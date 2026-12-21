@@ -356,24 +356,36 @@ export async function openSyncNoticeTarget(notice) {
         await getGroups();
         const group = groups.find(g => g.id === target.groupId);
         if (!group || !group.chats.includes(target.name)) throw missing();
-        if (!await scriptModule.confirmChatSwitchGuard()) {
-            return false;
+        let guardPromise = null;
+        try {
+            guardPromise = scriptModule.confirmChatSwitchGuard();
+            if (!await guardPromise) {
+                return false;
+            }
+            // `openGroupChat` switches chats within the selected group only.
+            if (selected_group !== target.groupId && !await openGroupById(target.groupId, { skipSwitchGuard: true })) {
+                throw failure(t`The group of this chat could not be opened.`, 'GROUP_OPEN_FAILED');
+            }
+            return await openGroupChat(target.groupId, target.name, { skipSwitchGuard: true });
+        } finally {
+            guardPromise?.releaseBumpedEpoch?.();
         }
-        // `openGroupChat` switches chats within the selected group only.
-        if (selected_group !== target.groupId && !await openGroupById(target.groupId, { skipSwitchGuard: true })) {
-            throw failure(t`The group of this chat could not be opened.`, 'GROUP_OPEN_FAILED');
-        }
-        return await openGroupChat(target.groupId, target.name, { skipSwitchGuard: true });
     }
     const index = await findCharacterIndex(target.avatar);
     if (index < 0) throw missing();
-    if (!await scriptModule.confirmChatSwitchGuard()) {
-        return false;
+    let guardPromise = null;
+    try {
+        guardPromise = scriptModule.confirmChatSwitchGuard();
+        if (!await guardPromise) {
+            return false;
+        }
+        if (!await scriptModule.selectCharacterById(index, { skipSwitchGuard: true })) {
+            return false;
+        }
+        return await scriptModule.openCharacterChat(target.name, { skipSwitchGuard: true });
+    } finally {
+        guardPromise?.releaseBumpedEpoch?.();
     }
-    if (!await scriptModule.selectCharacterById(index, { skipSwitchGuard: true })) {
-        return false;
-    }
-    return await scriptModule.openCharacterChat(target.name, { skipSwitchGuard: true });
 }
 
 /** @returns {Promise<boolean>} true when the chat was opened */

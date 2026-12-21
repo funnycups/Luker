@@ -394,7 +394,6 @@
     "Available Models": "Các Model hiện có",
     "Prompt Post-Processing": "Xử lý hậu kỳ Prompt",
     "Applies additional processing to the prompt before sending it to the API.": "Áp dụng xử lý bổ sung cho Prompt trước khi gửi nó tới API.",
-    "Verifies your API connection by sending a short test message. Be aware that you'll be credited for it!": "Xác minh kết nối API của bạn bằng cách gửi một tin nhắn kiểm tra ngắn. Hãy nhớ rằng bạn sẽ được ghi nhận về điều đó!",
     "Test Message": "Test tin nhắn",
     "Auto-connect to Last Server": "Tự động kết nối với link trước đó",
     "Missing key": "❌ Thiếu Key",
@@ -1463,5 +1462,6 @@
     "The server must be accessible from the Luker host machine.": "Máy chủ phải có thể truy cập được từ máy chủ Luker.",
     "To enable multi-account features, restart the Luker server with": "Để bật tính năng đa tài khoản, hãy khởi động lại máy chủ Luker bằng",
     "Luker Documentation Site": "Tài liệu về Luker",
-    "Join the Luker Discord": "Tham gia Kênh Discord của Luker"
+    "Join the Luker Discord": "Tham gia Kênh Discord của Luker",
+    "Verifies your API connection by sending a short test message. This may incur usage charges.": "Xác minh kết nối API của bạn bằng cách gửi tin nhắn kiểm tra ngắn. Việc này có thể phát sinh phí sử dụng."
 }

@@ -277,7 +277,7 @@ function trackListener(event, handler) {
 }
 
 describe('PER_SWIPE_EXTRA_FIELDS and clearPerSwipeExtraFields', () => {
-    test('exports the exact 11 per-swipe extra fields', () => {
+    test('exports the exact 12 per-swipe extra fields', () => {
         expect(PER_SWIPE_EXTRA_FIELDS).toEqual([
             'token_count',
             'reasoning',
@@ -290,6 +290,7 @@ describe('PER_SWIPE_EXTRA_FIELDS and clearPerSwipeExtraFields', () => {
             'responses_output_items',
             'citations',
             'finish_reason',
+            'swipe_tool_calls',
         ]);
     });
 

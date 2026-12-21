@@ -19,10 +19,11 @@ import { stripJsonlExt } from '../storage/name-validation.js';
 import { assertWritable } from '../storage/read-only-mode.js';
 import { applyJsonPatch } from '../storage/repositories/json-patch.js';
 import { withCompositeWorldMutation, withWorldReferenceOperation } from '../storage/world-reference-coordination.js';
-import { resolvePathWithinParent } from '../util.js';
+import { resolvePathWithinParent, sanitizeFileName } from '../util.js';
 import { invalidateAllCharacterCaches, readCharacterData } from './cache.js';
 import { writeCharacterChatPointer } from './chat-pointer.js';
 import {
+    getCharacterChatsFolder,
     moveDirectoryAsync,
     removeEmptyDirIfPresent,
     requireCharactersDirectory,
@@ -402,14 +403,17 @@ export async function renameCharacterAtomic(
         throw new CharacterValidationError('Both avatarUrl and newName are required.');
     }
 
-    const sanitizedNewName = sanitize(newName);
+    const sanitizedNewName = sanitizeFileName(newName);
     if (!sanitizedNewName) {
         throw new CharacterValidationError('New character name is invalid after sanitization.');
     }
     assertWritable();
 
     const oldAvatarName = avatarUrl;
-    const oldInternalName = oldAvatarName.replace(/\.png$/i, '');
+    const oldInternalName = getCharacterChatsFolder(oldAvatarName);
+    if (!oldInternalName) {
+        throw new CharacterValidationError('Character avatar filename is invalid after sanitization.');
+    }
     assertWritable();
     const engine = getStorageEngine();
 

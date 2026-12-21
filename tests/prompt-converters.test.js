@@ -101,6 +101,11 @@ describe('convertTextCompletionPrompt', () => {
 
 
 describe('calculateClaudeBudgetTokens', () => {
+    test('missing effort returns null for both model kinds', () => {
+        expect(mod.calculateClaudeBudgetTokens(8192, undefined, true, true)).toBeNull();
+        expect(mod.calculateClaudeBudgetTokens(8192, undefined, true, false)).toBeNull();
+    });
+
     describe('adaptive model (Opus 4.6+)', () => {
         test('auto returns null', () => {
             expect(mod.calculateClaudeBudgetTokens(8192, 'auto', true, true)).toBeNull();
@@ -180,6 +185,37 @@ describe('calculateGoogleBudgetTokens', () => {
         expect(mod.calculateGoogleBudgetTokens(8192, 'medium', 'gpt-4')).toBeNull();
     });
 
+    test('Gemini 4 Carbon and Argon use low, medium, and high thinking levels (no xhigh)', () => {
+        for (const model of ['gemini-4-carbon', 'gemini-4-argon']) {
+            expect(mod.calculateGoogleBudgetTokens(8192, 'auto', model)).toBeNull();
+            expect(mod.calculateGoogleBudgetTokens(8192, 'min', model)).toBe('low');
+            expect(mod.calculateGoogleBudgetTokens(8192, 'low', model)).toBe('low');
+            expect(mod.calculateGoogleBudgetTokens(8192, 'medium', model)).toBe('medium');
+            expect(mod.calculateGoogleBudgetTokens(8192, 'high', model)).toBe('high');
+            expect(mod.calculateGoogleBudgetTokens(8192, 'max', model)).toBe('high');
+        }
+    });
+
+    test('Gemini 4 Hydrogen and Neon support xhigh for max effort', () => {
+        for (const model of ['gemini-4-hydrogen', 'gemini-4-neon']) {
+            expect(mod.calculateGoogleBudgetTokens(8192, 'auto', model)).toBeNull();
+            expect(mod.calculateGoogleBudgetTokens(8192, 'min', model)).toBe('low');
+            expect(mod.calculateGoogleBudgetTokens(8192, 'low', model)).toBe('low');
+            expect(mod.calculateGoogleBudgetTokens(8192, 'medium', model)).toBe('medium');
+            expect(mod.calculateGoogleBudgetTokens(8192, 'high', model)).toBe('high');
+            expect(mod.calculateGoogleBudgetTokens(8192, 'max', model)).toBe('xhigh');
+        }
+    });
+
+    test('Gemini Helium supports minimal through xhigh thinking levels', () => {
+        expect(mod.calculateGoogleBudgetTokens(8192, 'auto', 'gemini-helium')).toBeNull();
+        expect(mod.calculateGoogleBudgetTokens(8192, 'min', 'gemini-helium')).toBe('minimal');
+        expect(mod.calculateGoogleBudgetTokens(8192, 'low', 'gemini-helium')).toBe('low');
+        expect(mod.calculateGoogleBudgetTokens(8192, 'medium', 'gemini-helium')).toBe('medium');
+        expect(mod.calculateGoogleBudgetTokens(8192, 'high', 'gemini-helium')).toBe('high');
+        expect(mod.calculateGoogleBudgetTokens(8192, 'max', 'gemini-helium')).toBe('xhigh');
+    });
+
     describe('gemini-3 flash', () => {
         test('auto returns null', () => expect(mod.calculateGoogleBudgetTokens(8192, 'auto', 'gemini-3.5-flash')).toBeNull());
 
@@ -199,6 +235,13 @@ describe('calculateGoogleBudgetTokens', () => {
         expect(mod.calculateGoogleBudgetTokens(8192, 'min', 'gemini-3.7-flash')).toBe('low');
         expect(mod.calculateGoogleBudgetTokens(8192, 'medium', 'gemini-3.7-flash')).toBe('medium');
         expect(mod.calculateGoogleBudgetTokens(8192, 'max', 'gemini-3.7-flash')).toBe('high');
+    });
+
+    test('Gemini 3.8 Flash uses Gemini 3 thinking levels without minimal', () => {
+        expect(mod.calculateGoogleBudgetTokens(8192, 'auto', 'gemini-3.8-flash')).toBeNull();
+        expect(mod.calculateGoogleBudgetTokens(8192, 'min', 'gemini-3.8-flash')).toBe('low');
+        expect(mod.calculateGoogleBudgetTokens(8192, 'low', 'gemini-3.8-flash')).toBe('low');
+        expect(mod.calculateGoogleBudgetTokens(8192, 'max', 'gemini-3.8-flash')).toBe('high');
     });
 
     test('Gemini 3.6 Flash uses Gemini 3 thinking levels', () => {
@@ -1793,7 +1836,7 @@ describe('convertGooglePrompt', () => {
         expect(result.contents[0].parts[0].text).toBe('A\n\nB');
     });
 
-    for (const model of ['gemini-3.7-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-4-argon']) {
+    for (const model of ['gemini-4-carbon', 'gemini-4-neon', 'gemini-4-hydrogen', 'gemini-4-argon', 'gemini-helium', 'gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite']) {
         test(`converts a trailing prefill to a user turn on ${model}`, () => {
             const messages = [
                 { role: 'user', content: 'Hi' },
@@ -1804,6 +1847,39 @@ describe('convertGooglePrompt', () => {
             expect(result.contents[1].parts[0].text).toBe('Prefill');
         });
     }
+
+    test('attaches a Gemini 4 reply signature only to its last text part', () => {
+        const messages = [
+            { role: 'user', content: 'Hi' },
+            { role: 'assistant', signature: 'reply-signature', content: [
+                { type: 'text', text: 'First part' },
+                { type: 'text', text: 'Last part' },
+            ] },
+            { role: 'user', content: 'Go on' },
+        ];
+        const { contents } = mod.convertGooglePrompt(messages, 'gemini-4-carbon', false, names);
+        expect(contents[1]).toEqual({ role: 'model', parts: [
+            { text: 'First part' },
+            { text: 'Last part', thoughtSignature: 'reply-signature' },
+        ] });
+    });
+
+    test('injects skip_thought_signature_validator on Gemini 4 unsigned functionCall parts while preserving signed ones', () => {
+        const messages = [
+            { role: 'user', content: 'Load context' },
+            { role: 'assistant', tool_calls: [
+                { id: 'tc1', function: { name: 'load_ctx', arguments: '{"chapter":1}' } },
+                { id: 'tc2', signature: 'real-sig', function: { name: 'load_meta', arguments: '{}' } },
+            ] },
+            { role: 'tool', tool_call_id: 'tc1', content: 'Context text' },
+            { role: 'tool', tool_call_id: 'tc2', content: 'Meta text' },
+        ];
+        const { contents } = mod.convertGooglePrompt(messages, 'gemini-4-carbon', false, names);
+        expect(contents[1].parts).toEqual([
+            { functionCall: { id: 'tc1', name: 'load_ctx', args: { chapter: 1 } }, thoughtSignature: 'skip_thought_signature_validator' },
+            { functionCall: { id: 'tc2', name: 'load_meta', args: {} }, thoughtSignature: 'real-sig' },
+        ]);
+    });
 
     test('keeps non-trailing model turns on models without prefill support', () => {
         const messages = [

@@ -37,6 +37,7 @@ import {
     chat_metadata,
     name1,
     name2,
+    systemUserName,
 } from '../state/chat-session-store.js';
 import {
     abortController,
@@ -113,6 +114,28 @@ export function hasMessageReasoning(message) {
  */
 export function isHiddenChatMessage(message) {
     return !message || message.is_system === true || message?.extra?.[IGNORE_SYMBOL] === true;
+}
+
+/**
+ * Gets the tool calls that belong to the active swipe of a message.
+ * @param {object} message Assistant message
+ * @returns {Array<{ text?: string, tool_invocations: any[], api?: string, model?: string }>}
+ */
+function getSwipeToolCalls(message) {
+    const calls = message?.extra?.swipe_tool_calls;
+    return Array.isArray(calls) ? calls.filter(call => Array.isArray(call?.tool_invocations)) : [];
+}
+
+/**
+ * Builds the prompt messages for the tool calls of the active swipe: the text written before each call, then the call itself.
+ * @param {object} message Assistant message
+ * @returns {object[]} Messages that go before the swipe in the prompt
+ */
+function expandSwipeToolCalls(message) {
+    return getSwipeToolCalls(message).flatMap(({ text, tool_invocations, api, model }) => {
+        const toolMessage = { name: systemUserName, is_system: true, is_user: false, mes: '', extra: { tool_invocations, api, model } };
+        return text ? [{ ...message, mes: text, extra: { api, model } }, toolMessage] : [toolMessage];
+    });
 }
 
 /**
@@ -283,6 +306,100 @@ export function createGenerationOrchestrator(host) {
         }
         acknowledgeHandledGenerationIds(normalizedIds);
         return true;
+    }
+
+    function renderSwipeToolCalls(message, messageElement) {
+        if (typeof host.renderSwipeToolCalls === 'function') {
+            host.renderSwipeToolCalls(message, messageElement);
+            return;
+        }
+        if (!messageElement?.length) {
+            return;
+        }
+        const container = messageElement.find('.mes_swipe_tool_calls').empty();
+        const formatMessage = host.messageFormatting ?? host.getContext?.()?.messageFormatting;
+        for (const call of getSwipeToolCalls(message)) {
+            if (call.text && typeof formatMessage === 'function') {
+                container.append(formatMessage(call.text, message.name, false, false, -1));
+            }
+            if (typeof host.ToolManager?.formatToolInvocationMessage === 'function') {
+                container.append(host.ToolManager.formatToolInvocationMessage(call.tool_invocations));
+            }
+        }
+    }
+
+    /**
+     * Runs the tools that the model called, until they are done or the user stops the reply.
+     * @param {any} data Response data or streamed tool calls
+     * @param {string?} reasoningText Reasoning that came with the calls
+     * @returns {Promise<{ invocations: any[], errors: any[], stealthCalls: any[], isStopped: boolean }>}
+     */
+    async function runTools(data, reasoningText) {
+        // A tool can generate text itself, which replaces the global abort controller
+        const toolAbortController = new AbortController();
+        const { signal } = toolAbortController;
+        const stopTools = () => toolAbortController.abort();
+        eventSource.on(event_types.GENERATION_STOPPED, stopTools);
+        host.setIsRunningTools?.(true);
+        try {
+            const result = await host.ToolManager.invokeFunctionTools(data, { reasoningText, signal });
+            return { ...result, isStopped: signal.aborted };
+        } finally {
+            host.setIsRunningTools?.(false);
+            eventSource.removeListener(event_types.GENERATION_STOPPED, stopTools);
+        }
+    }
+
+    /**
+     * Saves completed tool invocations (into the chat or onto the active swipe)
+     * and determines whether generation stops (aborted/stale) or recurses.
+     * @param {object} genCtx
+     * @param {{ invocations: any[], isStopped: boolean }} toolResult
+     * @param {object} [options]
+     * @returns {Promise<{ done: true, value: any } | { done: false, nextType: string }>}
+     */
+    async function followUpToolCalls(genCtx, { invocations, isStopped }, {
+        saveToolOptions = {},
+        toolRoundGenIds = [],
+        isStale = genCtx.isStaleEpoch,
+        staleReturnValue = undefined,
+        clearProcessorOnStop = false,
+    } = {}) {
+        const swipeMessage = genCtx.type === 'swipe' ? chat.at(-1) : null;
+        if (swipeMessage) {
+            await host.ToolManager.saveFunctionToolInvocations(invocations, swipeMessage);
+        } else if (Object.keys(saveToolOptions).length > 0) {
+            await host.ToolManager.saveFunctionToolInvocations(invocations, saveToolOptions);
+        } else {
+            await host.ToolManager.saveFunctionToolInvocations(invocations);
+        }
+        if (isStale()) {
+            return { done: true, value: staleReturnValue };
+        }
+        if (swipeMessage && invocations.length) {
+            host.syncMesToSwipe?.();
+            renderSwipeToolCalls(swipeMessage, $('#chat').children('.mes').last());
+            await eventSource.emit(event_types.TOOL_CALLS_RENDERED, invocations);
+            if (isStale()) {
+                return { done: true, value: staleReturnValue };
+            }
+        }
+        if (isStopped) {
+            const persistedOk = await persistCommittedGenerationReply(genCtx, toolRoundGenIds, {
+                isAborted: true,
+                messageId: chat.length - 1,
+                isStale,
+            });
+            if (!persistedOk) {
+                return { done: true, value: staleReturnValue };
+            }
+            genCtx.unblockThisGeneration(genCtx.type);
+            if (clearProcessorOnStop) {
+                setStreamingProcessor(null);
+            }
+            return { done: true, value: undefined };
+        }
+        return { done: false, nextType: swipeMessage ? 'swipe' : 'normal' };
     }
 
     function modifyLastPromptLine(genCtx, lastMesString) {
@@ -703,16 +820,6 @@ export function createGenerationOrchestrator(host) {
 
         genCtx.isContinue = genCtx.type == 'continue';
 
-        // Rewrite the generation timer to account for the time passed for all the continuations.
-        const continuedStart = computeContinuedGenerationStart({
-            dryRun: genCtx.dryRun,
-            isContinue: genCtx.isContinue,
-            lastMessage: chat.length ? lastMessage : null,
-        });
-        if (continuedStart) {
-            setGenerationStarted(continuedStart);
-        }
-
         if (!genCtx.dryRun && !genCtx.sharesInFlightController) {
             host.deactivateSendButtons();
         }
@@ -768,18 +875,44 @@ export function createGenerationOrchestrator(host) {
             host.setExtensionPrompt(inject_ids.DEPTH_PROMPT, depthPromptText, extension_prompt_types.IN_CHAT, depthPromptDepth, host.extension_settings.note.allowWIScan, depthPromptRole);
         }
 
-        // First message in fresh 1-on-1 chat reacts to user/character settings changes
-        const rawChat = chat;
-        if (rawChat.length) {
-            rawChat[0].mes = host.substituteParams(rawChat[0].mes);
-        }
-
         // Collect messages with usable content
+        const rawChat = chat;
         const canUseTools = host.ToolManager.isToolCallingSupported();
         genCtx.canPerformToolCalls = !genCtx.dryRun && host.ToolManager.canPerformToolCalls(genCtx.type) && genCtx.depth < host.ToolManager.RECURSE_LIMIT;
-        let coreChat = rawChat.filter(x => !x.is_system || (canUseTools && Array.isArray(x.extra?.tool_invocations)));
-        if (genCtx.type === 'swipe') {
-            coreChat.pop();
+        const coreMessages = [];
+        for (let i = rawChat.length - 1; i >= 0; i--) {
+            const message = rawChat[i];
+            const isToolMessage = message.is_system && Array.isArray(message.extra?.tool_invocations);
+            const isSwipeTarget = genCtx.type === 'swipe' && i === rawChat.length - 1;
+            const swipeToolCalls = canUseTools && (!isSwipeTarget || genCtx.depth) ? expandSwipeToolCalls(message) : [];
+            if (isSwipeTarget) {
+                coreMessages.push(...swipeToolCalls.reverse());
+            } else if (!message.is_system || (canUseTools && isToolMessage)) {
+                coreMessages.push(message, ...swipeToolCalls.reverse());
+            }
+        }
+        let coreChat = coreMessages.reverse();
+
+        // Continue writes to the last chat message, so it must also be the last message in the prompt.
+        if (genCtx.isContinue && !genCtx.dryRun && coreChat.at(-1) !== rawChat.at(-1)) {
+            globalThis.toastr.warning(t`Cannot continue a hidden message. Unhide it first.`, undefined, { preventDuplicates: true });
+            genCtx.unblockThisGeneration(genCtx.type);
+            return stopPhase();
+        }
+
+        // Rewrite the generation timer to account for the time passed for all the continuations.
+        const continuedStart = computeContinuedGenerationStart({
+            dryRun: genCtx.dryRun,
+            isContinue: genCtx.isContinue,
+            lastMessage: rawChat.length ? lastMessage : null,
+        });
+        if (continuedStart) {
+            setGenerationStarted(continuedStart);
+        }
+
+        // First message in fresh 1-on-1 chat reacts to user/character settings changes
+        if (rawChat.length) {
+            rawChat[0].mes = host.substituteParams(rawChat[0].mes);
         }
 
         // Tool invocation summaries are persisted as compact system display messages
@@ -830,6 +963,7 @@ export function createGenerationOrchestrator(host) {
                 ...chatItem,
                 ...(nextExtra !== chatItem.extra ? { extra: nextExtra } : {}),
                 mes: regexedMessage,
+                original_mes: message,
                 index,
             };
         }));
@@ -1390,7 +1524,7 @@ export function createGenerationOrchestrator(host) {
                 chat2[i] = genCtx.coreChat[j].mes;
                 if (i === 0 && genCtx.isContinue) {
                     chat2[i] = chat2[i].slice(0, chat2[i].lastIndexOf(genCtx.coreChat[j].mes) + genCtx.coreChat[j].mes.length);
-                    continueMag = genCtx.coreChat[j].mes;
+                    continueMag = genCtx.coreChat[j].original_mes ?? genCtx.coreChat[j].mes;
                 }
                 continue;
             }
@@ -1423,7 +1557,7 @@ export function createGenerationOrchestrator(host) {
                 chat2[i] = chat2[i].includes(FORMAT_TOKEN)
                     ? chat2[i].slice(0, chat2[i].lastIndexOf(FORMAT_TOKEN))
                     : chat2[i].slice(0, chat2[i].lastIndexOf(genCtx.coreChat[j].mes) + genCtx.coreChat[j].mes.length);
-                continueMag = genCtx.coreChat[j].mes;
+                continueMag = genCtx.coreChat[j].original_mes ?? genCtx.coreChat[j].mes;
             }
 
             if (genCtx.coreChat[j].is_user) {
@@ -1894,7 +2028,6 @@ export function createGenerationOrchestrator(host) {
         }
 
         if (host.isStreamingEnabled(genCtx.effectiveOaiSettings) && genCtx.type !== 'quiet') {
-            genCtx.continue_mag = genCtx.promptReasoning.removePrefix(genCtx.continue_mag);
             const StreamingProcessorCtor = host.StreamingProcessor;
             const streamProcessor = new StreamingProcessorCtor(
                 genCtx.type,
@@ -1975,26 +2108,24 @@ export function createGenerationOrchestrator(host) {
                     const deletedToolRoundReplayExtra = hasToolCalls && shouldDeleteMessage
                         ? extractToolRoundReplayExtra({ streamProcessor, messageExtra: lastMessage?.extra })
                         : null;
+                    const streamStaleReturn = Object.defineProperties(new String(''), {
+                        'messageChunk': { value: '' },
+                        'fromStream': { value: true },
+                    });
                     let invocationResult;
-                    let shouldContinueAfterTools = false;
+                    let followUpResult = null;
                     if (toolRoundGenIds.length > 0) {
                         deferGenerationPersist(toolRoundGenIds);
                     }
                     try {
                         hasToolCalls && shouldDeleteMessage && await host.deleteLastMessage();
                         if (genCtx.isStaleEpoch() || streamProcessor.isStaleEpoch()) {
-                            return Object.defineProperties(new String(''), {
-                                'messageChunk': { value: '' },
-                                'fromStream': { value: true },
-                            });
+                            return streamStaleReturn;
                         }
                         if (hasToolCalls && !shouldDeleteMessage && !onlyHadPreview) {
                             await streamProcessor.finalizeIntermediaryMessage(streamProcessor.messageId, getMessage, { unlockUI: false });
                             if (genCtx.isStaleEpoch() || streamProcessor.isStaleEpoch()) {
-                                return Object.defineProperties(new String(''), {
-                                    'messageChunk': { value: '' },
-                                    'fromStream': { value: true },
-                                });
+                                return streamStaleReturn;
                             }
                         } else if (hasToolCalls && !shouldDeleteMessage && onlyHadPreview && lastMessage) {
                             const previewReplayExtra = extractToolRoundReplayExtra({ streamProcessor, messageExtra: lastMessage.extra });
@@ -2003,14 +2134,9 @@ export function createGenerationOrchestrator(host) {
                                 applyToolRoundReplayExtra(lastMessage.extra, { replayExtra: previewReplayExtra });
                             }
                         }
-                        invocationResult = await host.ToolManager.invokeFunctionTools(streamProcessor.toolCalls, {
-                            reasoningText: streamProcessor.reasoningHandler.reasoning,
-                        });
+                        invocationResult = await runTools(streamProcessor.toolCalls, streamProcessor.reasoningHandler.reasoning);
                         if (genCtx.isStaleEpoch() || streamProcessor.isStaleEpoch()) {
-                            return Object.defineProperties(new String(''), {
-                                'messageChunk': { value: '' },
-                                'fromStream': { value: true },
-                            });
+                            return streamStaleReturn;
                         }
                         const shouldStopGeneration = (!invocationResult.invocations.length && shouldDeleteMessage) || invocationResult.stealthCalls.length;
                         if (hasToolCalls) {
@@ -2026,10 +2152,7 @@ export function createGenerationOrchestrator(host) {
                                             deferEmit: true,
                                         });
                                         if (genCtx.isStaleEpoch() || streamProcessor.isStaleEpoch()) {
-                                            return Object.defineProperties(new String(''), {
-                                                'messageChunk': { value: '' },
-                                                'fromStream': { value: true },
-                                            });
+                                            return streamStaleReturn;
                                         }
                                     }
                                     const targetMessageId = Number.isInteger(streamProcessor.messageId) && streamProcessor.messageId >= 0
@@ -2041,19 +2164,13 @@ export function createGenerationOrchestrator(host) {
                                         isStale: () => genCtx.isStaleEpoch() || streamProcessor.isStaleEpoch(),
                                     });
                                     if (!persistedOk) {
-                                        return Object.defineProperties(new String(''), {
-                                            'messageChunk': { value: '' },
-                                            'fromStream': { value: true },
-                                        });
+                                        return streamStaleReturn;
                                     }
                                     genCtx.unblockThisGeneration(genCtx.type);
                                     if (onlyHadPreview) {
                                         await eventSource.emit(event_types.MESSAGE_RECEIVED, targetMessageId, genCtx.type);
                                         if (genCtx.isStaleEpoch() || streamProcessor.isStaleEpoch()) {
-                                            return Object.defineProperties(new String(''), {
-                                                'messageChunk': { value: '' },
-                                                'fromStream': { value: true },
-                                            });
+                                            return streamStaleReturn;
                                         }
                                         await eventSource.emit(event_types.CHARACTER_MESSAGE_RENDERED, targetMessageId, genCtx.type);
                                     }
@@ -2077,26 +2194,23 @@ export function createGenerationOrchestrator(host) {
                                     ...(name2 ? { originName: name2 } : {}),
                                 } : {}),
                             };
-                            if (Object.keys(saveToolOptions).length > 0) {
-                                await host.ToolManager.saveFunctionToolInvocations(invocationResult.invocations, saveToolOptions);
-                            } else {
-                                await host.ToolManager.saveFunctionToolInvocations(invocationResult.invocations);
+                            followUpResult = await followUpToolCalls(genCtx, invocationResult, {
+                                saveToolOptions,
+                                toolRoundGenIds,
+                                isStale: () => genCtx.isStaleEpoch() || streamProcessor.isStaleEpoch(),
+                                staleReturnValue: streamStaleReturn,
+                            });
+                            if (followUpResult.done) {
+                                return followUpResult.value;
                             }
-                            if (genCtx.isStaleEpoch() || streamProcessor.isStaleEpoch()) {
-                                return Object.defineProperties(new String(''), {
-                                    'messageChunk': { value: '' },
-                                    'fromStream': { value: true },
-                                });
-                            }
-                            shouldContinueAfterTools = true;
                         }
                     } finally {
                         if (toolRoundGenIds.length > 0) {
                             releaseGenerationPersistDeferral(toolRoundGenIds);
                         }
                     }
-                    if (shouldContinueAfterTools) {
-                        return host.Generate('normal', {
+                    if (followUpResult && !followUpResult.done) {
+                        return host.Generate(followUpResult.nextType, {
                             automatic_trigger: genCtx.automatic_trigger,
                             force_name2: genCtx.force_name2,
                             quiet_prompt: genCtx.quiet_prompt,
@@ -2187,15 +2301,19 @@ export function createGenerationOrchestrator(host) {
                             }
                         }
                     }
+                    const finishedProcessor = streamProcessor;
                     const inheritedDeferredIds = normalizeGenerationIdList(genCtx.deferredGenerationIds);
                     if (inheritedDeferredIds.length > 0) {
-                        await streamProcessor.onFinishStreaming(streamProcessor.messageId, getMessage, {
+                        await finishedProcessor.onFinishStreaming(finishedProcessor.messageId, getMessage, {
                             deferredGenerationIds: inheritedDeferredIds,
                         });
                     } else {
-                        await streamProcessor.onFinishStreaming(streamProcessor.messageId, getMessage);
+                        await finishedProcessor.onFinishStreaming(finishedProcessor.messageId, getMessage);
                     }
-                    clearStreamingProcessorIfOwned();
+                    // This also saves the chat. A swipe may have started meanwhile, with a processor of its own.
+                    if (streamingProcessor === finishedProcessor) {
+                        setStreamingProcessor(null);
+                    }
                     if (genCtx.isStaleEpoch() || streamProcessor.isStaleEpoch()) {
                         return Object.defineProperties(new String(''), {
                             'messageChunk': { value: '' },
@@ -2296,7 +2414,6 @@ export function createGenerationOrchestrator(host) {
         }
 
         if (genCtx.isContinue) {
-            genCtx.continue_mag = genCtx.promptReasoning.removePrefix(genCtx.continue_mag);
             getMessage = genCtx.continue_mag + getMessage;
         }
 
@@ -2443,7 +2560,7 @@ export function createGenerationOrchestrator(host) {
                     messageExtra: lastMessageBeforeToolDelete?.extra,
                 })
                 : null;
-            let shouldContinueAfterTools = false;
+            let followUpResult = null;
             if (toolRoundGenIds.length > 0) {
                 deferGenerationPersist(toolRoundGenIds);
             }
@@ -2452,7 +2569,7 @@ export function createGenerationOrchestrator(host) {
                 if (genCtx.isStaleEpoch()) {
                     return;
                 }
-                const invocationResult = await host.ToolManager.invokeFunctionTools(data, { reasoningText: reasoning });
+                const invocationResult = await runTools(data, reasoning);
                 if (genCtx.isStaleEpoch()) {
                     return;
                 }
@@ -2491,23 +2608,24 @@ export function createGenerationOrchestrator(host) {
                             ...(name2 ? { originName: name2 } : {}),
                         } : {}),
                     };
-                    if (Object.keys(saveToolOptions).length > 0) {
-                        await host.ToolManager.saveFunctionToolInvocations(invocationResult.invocations, saveToolOptions);
-                    } else {
-                        await host.ToolManager.saveFunctionToolInvocations(invocationResult.invocations);
+                    followUpResult = await followUpToolCalls(genCtx, invocationResult, {
+                        saveToolOptions,
+                        toolRoundGenIds,
+                        isStale: genCtx.isStaleEpoch,
+                        staleReturnValue: undefined,
+                        clearProcessorOnStop: true,
+                    });
+                    if (followUpResult.done) {
+                        return followUpResult.value;
                     }
-                    if (genCtx.isStaleEpoch()) {
-                        return;
-                    }
-                    shouldContinueAfterTools = true;
                 }
             } finally {
                 if (toolRoundGenIds.length > 0) {
                     releaseGenerationPersistDeferral(toolRoundGenIds);
                 }
             }
-            if (shouldContinueAfterTools) {
-                return host.Generate('normal', {
+            if (followUpResult && !followUpResult.done) {
+                return host.Generate(followUpResult.nextType, {
                     automatic_trigger: genCtx.automatic_trigger,
                     force_name2: genCtx.force_name2,
                     quiet_prompt: genCtx.quiet_prompt,

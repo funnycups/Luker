@@ -723,9 +723,7 @@ export async function importCharacterChats(
 
         for (const { header, body } of parsedChats) {
             const baseName = `${safeCharacterName} - ${humanizedDateTime()} imported`;
-            const finalBaseName = parsedChats.length > 1
-                ? await resolveAvailableTargetName(repo, handle, resolvedCharDir, baseName, { isGroup: false })
-                : baseName;
+            const finalBaseName = await resolveAvailableTargetName(repo, handle, resolvedCharDir, baseName, { isGroup: false });
             const targetMeta = resolveChatTarget(owner, {
                 isGroup: false,
                 charDir: resolvedCharDir,

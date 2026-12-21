@@ -40,6 +40,11 @@ const MINIMAX_TABLE = {
             retired: true,
         },
         {
+            match: /^minimax-m4(?:$|[.-])/i,
+            family: 'minimax-m4',
+            contextWindow: 1000000,
+        },
+        {
             match: /^minimax-m3\.1(?:$|[.-])/i,
             family: 'minimax-m3.1',
             contextWindow: 1000000,

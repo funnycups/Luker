@@ -31,6 +31,10 @@ export function createGroupGenerationController({
     getChatTransitionEpoch,
     bumpChatTransitionEpoch,
     endChatTransition = undefined,
+    setChatLoading = undefined,
+    startChatOpen = undefined,
+    watchChatOpens = undefined,
+    isChatLoadFailed = undefined,
     onReplayPersistedSettled = undefined,
     confirmChatSwitchGuard,
     flushPendingSettingsSave = async () => {},
@@ -71,6 +75,14 @@ export function createGroupGenerationController({
     getJQuery = () => globalThis.$,
     getToastr = () => globalThis.toastr,
 }) {
+    function releaseChatTransition(expectedEpoch = undefined) {
+        if (endChatTransition?.(expectedEpoch)) {
+            setChatLoading?.(false);
+            return true;
+        }
+        return false;
+    }
+
     async function generateGroupWrapper(byAutoMode, type = null, params = {}) {
         if (getOnlineStatus() === 'no_connection') {
             setIsGroupGenerating(false);
@@ -295,43 +307,72 @@ export function createGroupGenerationController({
             return false;
         }
 
-        if (getSelectedGroup() !== groupId) {
-            if (!await confirmChatSwitchGuard({ skipConfirmation: skipSwitchGuard })) {
-                return false;
+        let activeTransitionEpoch = null;
+        let enteredGetGroupChat = false;
+        try {
+            if (getSelectedGroup() !== groupId) {
+                const wasSuperseded = watchChatOpens?.();
+                const guardPromise = confirmChatSwitchGuard({ skipConfirmation: skipSwitchGuard });
+                const confirmed = await guardPromise;
+                const bumpedEpoch = guardPromise?.getBumpedEpoch?.() ?? null;
+                if (bumpedEpoch !== null) {
+                    activeTransitionEpoch = bumpedEpoch;
+                }
+                if (!confirmed || wasSuperseded?.()) {
+                    return false;
+                }
+                if (!getGroups().find(x => x.id === groupId)) {
+                    return false;
+                }
             }
-        }
 
-        select_group_chats(groupId, false);
+            select_group_chats(groupId, false);
 
-        if (getSelectedGroup() !== groupId) {
-            const flushEpoch = getChatTransitionEpoch();
-            await flushPendingSettingsSave();
-            if (getChatTransitionEpoch() !== flushEpoch) {
-                return false;
-            }
-            bumpChatTransitionEpoch();
-            setGroupChatQueueOrder(new Map());
-            setCharacterId(undefined);
-            setCharacterName('');
-            resetSelectedGroup();
-            const clearEpoch = await clearChat({ clearData: true });
-            let enteredGetGroupChat = false;
-            try {
+            if (getSelectedGroup() !== groupId) {
+                const isOpenOutdated = startChatOpen?.();
+                const flushEpoch = getChatTransitionEpoch();
+                await flushPendingSettingsSave();
+                if (isOpenOutdated?.() || getChatTransitionEpoch() !== flushEpoch || !getGroups().find(x => x.id === groupId)) {
+                    return false;
+                }
+                activeTransitionEpoch = bumpChatTransitionEpoch();
+                setGroupChatQueueOrder(new Map());
+                setCharacterId(undefined);
+                setCharacterName('');
+                resetSelectedGroup();
+                const clearEpoch = await clearChat({ clearData: true });
+                if (clearEpoch !== null && clearEpoch !== undefined) {
+                    activeTransitionEpoch = clearEpoch;
+                }
+                if (
+                    isOpenOutdated?.()
+                    || !getGroups().find(x => x.id === groupId)
+                    || (activeTransitionEpoch !== null && activeTransitionEpoch !== undefined && getChatTransitionEpoch() !== activeTransitionEpoch)
+                ) {
+                    return false;
+                }
                 cancelTtsPlay();
                 setSelectedGroup(groupId);
                 setEditedMessageId(undefined);
                 updateChatMetadata({}, true);
                 enteredGetGroupChat = true;
-                await getGroupChat(groupId);
-            } finally {
-                if (!enteredGetGroupChat && clearEpoch !== null && clearEpoch !== undefined) {
-                    endChatTransition?.(clearEpoch);
+                const loaded = await getGroupChat(groupId);
+                if (loaded === false || isChatLoadFailed?.() || isOpenOutdated?.()) {
+                    return false;
                 }
+                return true;
+            }
+
+            if (activeTransitionEpoch !== null && activeTransitionEpoch !== undefined) {
+                releaseChatTransition(activeTransitionEpoch);
+                activeTransitionEpoch = null;
             }
             return true;
+        } finally {
+            if (!enteredGetGroupChat && activeTransitionEpoch !== null && activeTransitionEpoch !== undefined) {
+                releaseChatTransition(activeTransitionEpoch);
+            }
         }
-
-        return true;
     }
 
     async function openGroupChat(groupId, chatId, { skipSwitchGuard = false } = {}) {
@@ -340,33 +381,60 @@ export function createGroupGenerationController({
         if (!group || !group.chats.includes(chatId)) {
             return false;
         }
-        const ownsChat = captureGroupChatEntryOwnership(groupId);
-        if (!ownsChat) return false;
-        if (!await confirmChatSwitchGuard({ skipConfirmation: skipSwitchGuard }) || !ownsChat()) {
-            return false;
-        }
-        if (!await waitForChatSwitchAvailability() || !ownsChat()) {
-            return false;
-        }
+        const preGuardOwnsChat = captureGroupChatEntryOwnership(groupId, { peek: true });
+        if (!preGuardOwnsChat) return false;
 
-        bumpChatTransitionEpoch();
-        const clearEpoch = await clearChat({ clearData: true, isCurrent: ownsChat });
+        const wasSuperseded = watchChatOpens?.();
+        let activeTransitionEpoch = null;
         let enteredGetGroupChat = false;
         try {
-            if (!ownsChat()) return false;
+            const guardPromise = confirmChatSwitchGuard({ skipConfirmation: skipSwitchGuard });
+            const confirmed = await guardPromise;
+            const bumpedEpoch = guardPromise?.getBumpedEpoch?.() ?? null;
+            if (bumpedEpoch !== null) {
+                activeTransitionEpoch = bumpedEpoch;
+            }
+            if (!confirmed || wasSuperseded?.() || !preGuardOwnsChat()) {
+                return false;
+            }
+            if (!await waitForChatSwitchAvailability() || wasSuperseded?.() || !preGuardOwnsChat()) {
+                return false;
+            }
+            const availableGroup = getGroups().find(x => x.id === groupId);
+            if (!availableGroup || !availableGroup.chats.includes(chatId)) {
+                return false;
+            }
+            const ownsChat = captureGroupChatEntryOwnership(groupId);
+            if (!ownsChat) return false;
+            const isOpenOutdated = startChatOpen?.();
+            const isCurrentOpen = (expectedChatId = undefined) => !isOpenOutdated?.()
+                && (expectedChatId === undefined ? ownsChat() : ownsChat(expectedChatId));
+
+            activeTransitionEpoch = bumpChatTransitionEpoch();
+            const clearEpoch = await clearChat({ clearData: true, isCurrent: () => isCurrentOpen() });
+            if (clearEpoch !== null && clearEpoch !== undefined) {
+                activeTransitionEpoch = clearEpoch;
+            }
+            if (!isCurrentOpen() || (activeTransitionEpoch !== null && activeTransitionEpoch !== undefined && getChatTransitionEpoch() !== activeTransitionEpoch)) {
+                return false;
+            }
             const currentGroup = getGroups().find(x => x.id === groupId);
+            if (!currentGroup || !currentGroup.chats.includes(chatId)) return false;
             currentGroup.chat_id = chatId;
             currentGroup.date_last_chat = Date.now();
             updateChatMetadata({}, true);
 
-            await editGroup(groupId, true, false);
-            if (!ownsChat(chatId)) return false;
+            // Save the group after the chat loads, so that a chat that can't be loaded doesn't become the group's chat.
             enteredGetGroupChat = true;
-            await getGroupChat(groupId);
+            const loaded = await getGroupChat(groupId);
+            if (loaded === false || isChatLoadFailed?.() || !isCurrentOpen(chatId)) {
+                return false;
+            }
+            await editGroup(groupId, true, false);
             return true;
         } finally {
-            if (!enteredGetGroupChat && clearEpoch !== null && clearEpoch !== undefined) {
-                endChatTransition?.(clearEpoch);
+            if (!enteredGetGroupChat && activeTransitionEpoch !== null && activeTransitionEpoch !== undefined) {
+                releaseChatTransition(activeTransitionEpoch);
             }
         }
     }
@@ -386,13 +454,24 @@ export function createGroupGenerationController({
             return;
         }
 
-        if (getSelectedGroup() === openGroupId) {
-            if (!await confirmChatSwitchGuard()) {
-                return;
+        let guardPromise = null;
+        let guardTransitionEpoch = null;
+        try {
+            if (getSelectedGroup() === openGroupId) {
+                guardPromise = confirmChatSwitchGuard();
+                const confirmed = await guardPromise;
+                guardTransitionEpoch = guardPromise?.getBumpedEpoch?.() ?? null;
+                if (!confirmed) {
+                    return;
+                }
+            }
+
+            await deleteGroup(openGroupId);
+        } finally {
+            if (!guardPromise?.releaseBumpedEpoch?.() && guardTransitionEpoch !== null) {
+                releaseChatTransition(guardTransitionEpoch);
             }
         }
-
-        deleteGroup(openGroupId);
     }
 
     return {

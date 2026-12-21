@@ -11,6 +11,7 @@ import { enumTypes, SlashCommandEnumValue } from './slash-commands/SlashCommandE
 import { SlashCommandParser } from './slash-commands/SlashCommandParser.js';
 import { slashCommandReturnHelper } from './slash-commands/SlashCommandReturnHelper.js';
 import { isTrueBoolean } from './utils.js';
+import { t } from './i18n.js';
 import { resolveModelCapabilities } from './lib/provider-capabilities.js';
 import { validateToolCall } from './lib/tool-call-validation.js';
 import { isToolResult } from './lib/tool-result.js';
@@ -758,11 +759,18 @@ export class ToolManager {
         const plainTextEnabled = Boolean(settings.function_calling_plain_text);
 
         // OpenAI/Azure Chat Completions models whose native function tools require the Responses API
-        // (e.g. GPT-6 Astra, GPT-6.1 Sol) or lack native tool support (o1, gpt-5-chat-latest).
+        // (e.g. GPT-6 Astra, GPT-6.1 Sol/Terra) or lack native tool support (o1, gpt-5-chat-latest),
+        // and GPT-6 Sol/Luna which allow Chat Completions tools only without reasoning.
         // Plain-text function calling does not send native `tools` upstream and remains usable.
+        const effortForSource = settings.reasoning_effort_by_source?.[settings.chat_completion_source]
+            ?? settings.reasoning_effort;
+        const reasoningDisabledForGpt6 = effortForSource === 'off' || effortForSource === 'min' || effortForSource === 'none';
+
         if (!plainTextEnabled
             && [chat_completion_sources.OPENAI, chat_completion_sources.AZURE_OPENAI].includes(settings.chat_completion_source)
-            && resolveModelCapabilities(model, { source: settings.chat_completion_source }).tools.chatCompletions === 'unsupported') {
+            && (resolveModelCapabilities(model, { source: settings.chat_completion_source }).tools.chatCompletions === 'unsupported'
+                || /^gpt-(?:6-astra|6\.1-(?:sol|terra))/.test(model)
+                || (/^gpt-6-(sol|luna)/.test(model) && !reasoningDisabledForGpt6))) {
             return false;
         }
 
@@ -954,9 +962,12 @@ export class ToolManager {
     /**
      * Check for function tool calls in the response data and invoke them.
      * @param {any} data Reply data
+     * @param {object} [options] Options
+     * @param {string?} [options.reasoningText] Reasoning that came with the tool calls
+     * @param {AbortSignal?} [options.signal] When aborted, the running tool is not waited for and the rest is skipped
      * @returns {Promise<ToolInvocationResult>} Successful tool invocations
      */
-    static async invokeFunctionTools(data, { reasoningText = null } = {}) {
+    static async invokeFunctionTools(data, { reasoningText = null, signal = null } = {}) {
         /** @type {ToolInvocationResult} */
         const result = {
             invocations: [],
@@ -969,6 +980,10 @@ export class ToolManager {
             return result;
         }
 
+        const stopped = new Promise(resolve => signal?.addEventListener('abort', () => {
+            resolve(new Error('The user stopped this tool before it was done. It may still have taken effect.'));
+        }, { once: true }));
+
         for (const toolCall of toolCalls) {
             if (!toolCall || !toolCall.function || typeof toolCall.function !== 'object') {
                 continue;
@@ -980,10 +995,13 @@ export class ToolManager {
             const name = toolCall.function.name;
             const displayName = ToolManager.getDisplayName(name);
             const isStealth = ToolManager.isStealthTool(name);
-            const message = await ToolManager.formatToolCallMessage(name, parameters);
+            const message = !signal?.aborted && await ToolManager.formatToolCallMessage(name, parameters);
             const toast = message && toastr.info(message, 'Tool Calling', { timeOut: 0, tapToDismiss: false });
-            const toolResult = await ToolManager.invokeFunctionTool(name, parameters);
-            toastr.clear(toast);
+            // The model needs a result for every call, also for those that never ran
+            const toolResult = signal?.aborted
+                ? new Error('The user stopped the reply, so this tool was not run.')
+                : await Promise.race([ToolManager.invokeFunctionTool(name, parameters), stopped]);
+            toast && toastr.clear(toast);
             console.log('[ToolManager] Function tool result:', result);
 
             const extraContent = toolCall.extra_content && typeof toolCall.extra_content === 'object'
@@ -991,7 +1009,7 @@ export class ToolManager {
                 : null;
             // Handle tool errors — still create an invocation so the LLM sees the failure
             if (toolResult instanceof Error) {
-                result.errors.push(toolResult);
+                !signal?.aborted && result.errors.push(toolResult);
                 if (isStealth) {
                     result.stealthCalls.push(name);
                 } else {
@@ -1051,7 +1069,7 @@ export class ToolManager {
      * @param {ToolInvocation[]} invocations Tool invocations.
      * @returns {string} Formatted message with tool invocations.
      */
-    static #formatToolInvocationMessage(invocations) {
+    static formatToolInvocationMessage(invocations) {
         const data = structuredClone(invocations);
         const detailsElement = document.createElement('details');
         const summaryElement = document.createElement('summary');
@@ -1076,13 +1094,34 @@ export class ToolManager {
     }
 
     /**
-     * Saves function tool invocations as a compact system message with optional
-     * standalone tool-round replay metadata preserved in `extra`.
+     * Saves function tool invocations as a compact system message (with optional
+     * standalone tool-round replay metadata preserved in `extra`), or attaches
+     * them to the active swipe of an assistant message when a swipe message is provided.
      * @param {ToolInvocation[]} invocations Successful tool invocations
-     * @param {{ lukerGenerationId?: string, lukerGenerationIds?: string[], standaloneToolTurn?: boolean, originName?: string, replayExtra?: Record<string, any> }} [options]
+     * @param {ChatMessage | { swipeMessage?: ChatMessage?, lukerGenerationId?: string, lukerGenerationIds?: string[], standaloneToolTurn?: boolean, originName?: string, replayExtra?: Record<string, any> } | null} [optionsOrSwipeMessage]
      */
-    static async saveFunctionToolInvocations(invocations, options = {}) {
+    static async saveFunctionToolInvocations(invocations, optionsOrSwipeMessage = {}) {
         if (!Array.isArray(invocations) || invocations.length === 0) {
+            return;
+        }
+        const isChatMessageArg = Boolean(
+            optionsOrSwipeMessage
+            && typeof optionsOrSwipeMessage === 'object'
+            && typeof optionsOrSwipeMessage.mes === 'string',
+        );
+        const options = isChatMessageArg ? {} : (optionsOrSwipeMessage || {});
+        const swipeMessage = isChatMessageArg ? optionsOrSwipeMessage : (options.swipeMessage || null);
+        if (swipeMessage) {
+            swipeMessage.extra ??= {};
+            swipeMessage.extra.swipe_tool_calls ??= [];
+            swipeMessage.extra.swipe_tool_calls.push({
+                // '...' is the placeholder shown while nothing has been written yet
+                text: swipeMessage.mes === '...' ? '' : swipeMessage.mes,
+                tool_invocations: invocations,
+                api: getGeneratingApi(),
+                model: getGeneratingModel(),
+            });
+            await eventSource.emit(event_types.TOOL_CALLS_PERFORMED, invocations);
             return;
         }
         const extra = {
@@ -1097,7 +1136,7 @@ export class ToolManager {
             force_avatar: system_avatar,
             is_system: true,
             is_user: false,
-            mes: ToolManager.#formatToolInvocationMessage(invocations),
+            mes: ToolManager.formatToolInvocationMessage(invocations),
             extra,
         };
         chat.push(message);
@@ -1121,7 +1160,7 @@ export class ToolManager {
      * @returns {void}
      */
     static showToolCallError(errors) {
-        toastr.error('An error occurred while invoking function tools. Click here for more details.', 'Tool Calling', {
+        toastr.error(t`An error occurred while invoking function tools. Click here for more details.`, 'Tool Calling', {
             onclick: () => Popup.show.text('Tool Calling Errors', DOMPurify.sanitize(errors.map(e => `${e.cause}: ${e.message}`).join('<br>'))),
             timeOut: 5000,
         });

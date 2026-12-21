@@ -5,10 +5,12 @@ import fetch from 'node-fetch';
 import FormData from 'form-data';
 import express from 'express';
 
-import { getConfigValue, mergeObjectWithYaml, excludeKeysByYaml, trimV1 } from '../util.js';
+import { CustomAuthError, redactCustomKey, resolveCustomAuth } from '../custom-auth.js';
+import { getConfigValue, mergeObjectWithYaml, excludeKeysByYaml, trimV1, isValidHostLabel } from '../util.js';
 import { redactError, redactText, sanitizeUrl } from '../util/redact.js';
-import { setAdditionalHeaders, setAdditionalHeadersByType } from '../additional-headers.js';
+import { setAdditionalHeadersByType } from '../additional-headers.js';
 import { SECRET_KEYS, SecretResolutionError, requireRequestSecret, resolveRequestSecret } from './secrets.js';
+import { NANOGPT_HOST } from '../nanogpt-host.js';
 import { AIMLAPI_HEADERS, OPENROUTER_HEADERS, SILICONFLOW_ENDPOINT, ZAI_ENDPOINT, POLLINATIONS_ENDPOINT } from '../constants.js';
 import { assertHttpUpstreamUrl, isInvalidUrlError, resolveEndpointMode, resolveUpstreamEndpoint } from '../util/upstream-endpoint.js';
 import { buildValidatedSubdomainUrl } from '../util/base-url.js';
@@ -86,6 +88,7 @@ function cleanupUploadedFile(file) {
 
 router.post('/caption-image', async (request, response) => {
     try {
+        const customAuth = request.body.api === 'custom' ? resolveCustomAuth(request.user.directories, request.body, request.body.server_url) : undefined;
         let key = '';
         let headers = {};
         let bodyParams = {};
@@ -126,8 +129,12 @@ router.post('/caption-image', async (request, response) => {
 
         const directSecretKey = Object.hasOwn(DIRECT_CAPTION_SECRET_KEYS, api) ? DIRECT_CAPTION_SECRET_KEYS[api] : null;
         if (directSecretKey) {
-            const isAnonymousPollinations = api === 'pollinations' && request.body.pollinations_endpoint === POLLINATIONS_ENDPOINT.ANONYMOUS;
-            key = isAnonymousPollinations ? 'anonymous' : resolveRequestSecret(request, directSecretKey);
+            if (api === 'custom' && customAuth) {
+                key = customAuth.key;
+            } else {
+                const isAnonymousPollinations = api === 'pollinations' && request.body.pollinations_endpoint === POLLINATIONS_ENDPOINT.ANONYMOUS;
+                key = isAnonymousPollinations ? 'anonymous' : resolveRequestSecret(request, directSecretKey);
+            }
         }
 
         if (api === 'custom') {
@@ -185,7 +192,7 @@ router.post('/caption-image', async (request, response) => {
         }
 
         if (request.body.api === 'custom') {
-            apiUrl = `${request.body.server_url}/chat/completions`;
+            apiUrl = `${customAuth?.endpoint ?? request.body.server_url}/chat/completions`;
         }
 
         if (request.body.api === 'aimlapi') {
@@ -210,7 +217,7 @@ router.post('/caption-image', async (request, response) => {
         }
 
         if (request.body.api === 'nanogpt') {
-            apiUrl = 'https://nano-gpt.com/api/v1/chat/completions';
+            apiUrl = `${NANOGPT_HOST}/api/v1/chat/completions`;
         }
 
         if (request.body.api === 'chutes') {
@@ -246,13 +253,10 @@ router.post('/caption-image', async (request, response) => {
             apiUrl = `${trimV1(request.body.server_url)}/v1/chat/completions`;
         }
 
-        if (endpoint?.mode === 'reverse_proxy') {
-            setAdditionalHeadersByType(headers, null, apiUrl, request.user.directories, null);
-        } else {
-            setAdditionalHeaders(request, { headers }, apiUrl);
-        }
+        // The key for the selected API is set above; only add request overrides and client name headers here.
+        setAdditionalHeadersByType(headers, null, apiUrl, request.user.directories, null);
 
-        if ((request.body.api === 'custom' || ['koboldcpp', 'vllm', 'llamacpp', 'ooba'].includes(request.body.api)) && (key || headers.Authorization)) {
+        if (!customAuth && (request.body.api === 'custom' || ['koboldcpp', 'vllm', 'llamacpp', 'ooba'].includes(request.body.api)) && (key || headers.Authorization)) {
             const rawServerUrl = String(request.body.server_url || '').trim();
             await assertSavedSecretAllowedForUrl(request, {
                 targetUrl: rawServerUrl || apiUrl,
@@ -261,11 +265,13 @@ router.post('/caption-image', async (request, response) => {
                 mode: 'cc',
             });
         }
-        console.debug('Multimodal captioning request', body);
+        console.debug('Multimodal captioning request', redactCustomKey(customAuth, body));
 
         const requestHeaders = {
             'Content-Type': 'application/json',
-            ...(endpoint?.mode === 'base_url' && !key ? {} : { Authorization: `Bearer ${key}` }),
+            ...(customAuth
+                ? customAuth.headers
+                : (endpoint?.mode === 'base_url' && !key ? {} : { Authorization: `Bearer ${key}` })),
             ...headers,
         };
 
@@ -273,17 +279,18 @@ router.post('/caption-image', async (request, response) => {
             method: 'POST',
             headers: requestHeaders,
             body: JSON.stringify(body),
+            redirect: customAuth?.redirect,
         });
 
         if (!result.ok) {
             const text = await result.text();
-            console.warn('Multimodal captioning request failed', result.statusText, text);
-            return response.status(500).send(text);
+            console.warn('Multimodal captioning request failed', result.statusText, redactCustomKey(customAuth, text));
+            return response.status(500).send(redactCustomKey(customAuth, text));
         }
 
         /** @type {any} */
         const data = await result.json();
-        console.info('Multimodal captioning response', data);
+        console.info('Multimodal captioning response', redactCustomKey(customAuth, data));
         const caption = data?.choices?.[0]?.message?.content ?? data?.message?.content?.[0]?.text;
 
         if (!caption) {
@@ -292,6 +299,9 @@ router.post('/caption-image', async (request, response) => {
 
         return response.json({ caption });
     } catch (error) {
+        if (error instanceof CustomAuthError) {
+            return response.status(400).json({ error: { message: error.message, code: error.code } });
+        }
         if (error instanceof ProbeError) {
             return response.status(error.status).json({ error: error.code, message: error.message });
         }
@@ -506,7 +516,7 @@ router.post('/nanogpt/models/embedding', requireRequestSecret(SECRET_KEYS.NANOGP
     try {
         const key = request.resolvedSecret;
 
-        const result = await fetch('https://nano-gpt.com/api/v1/embedding-models', {
+        const result = await fetch(`${NANOGPT_HOST}/api/v1/embedding-models`, {
             method: 'GET',
             headers: {
                 'Authorization': `Bearer ${key}`,
@@ -988,11 +998,17 @@ router.post('/chutes/transcribe-audio', async (request, response) => {
             return response.sendStatus(400);
         }
 
+        if (!isValidHostLabel(request.body?.model)) {
+            console.warn('Chutes transcription model is not valid');
+            cleanupUploadedFile(request.file);
+            return response.sendStatus(400);
+        }
+
         const apiUrl = buildValidatedSubdomainUrl({
             subdomain: request.body?.model,
             suffix: '.chutes.ai',
             path: '/transcribe',
-            allowMultipleLabels: true,
+            allowMultipleLabels: false,
             fieldName: 'Chutes model',
         });
 

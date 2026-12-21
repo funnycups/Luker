@@ -286,6 +286,15 @@ export class DataMaidService {
             if (typeof image !== 'string' || !image) return;
             if (image.startsWith('http') || image.startsWith('data:')) return;
             knownImageFullPaths.add(path.normalize(path.join(this.directories.root, image)));
+            // Uploaded image paths are stored URL-encoded, the files on disk are not
+            try {
+                const decodedImage = decodeURIComponent(image);
+                if (decodedImage !== image) {
+                    knownImageFullPaths.add(path.normalize(path.join(this.directories.root, decodedImage)));
+                }
+            } catch {
+                // Not a valid encoded path, the as-is variant is enough
+            }
         };
 
         const addFileRef = (fileUrl) => {

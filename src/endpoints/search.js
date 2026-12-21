@@ -4,10 +4,11 @@ import { load } from 'cheerio';
 import ipRegex from 'ip-regex';
 
 import { decode } from 'html-entities';
-import { resolveRequestSecret, SECRET_KEYS, SecretResolutionError } from './secrets.js';
+import { parseRequestedSecretId, resolveRequestSecret, SECRET_KEYS, SecretResolutionError } from './secrets.js';
 import { trimV1 } from '../util.js';
 import { redactError, redactText } from '../util/redact.js';
-import { setAdditionalHeaders } from '../additional-headers.js';
+import { setAdditionalHeadersByType } from '../additional-headers.js';
+import { TEXTGEN_TYPES } from '../constants.js';
 import { getUntrustedRequestAgent } from '../private-request-filter.js';
 
 export const router = express.Router();
@@ -1103,7 +1104,8 @@ router.post('/koboldcpp', async (request, response) => {
             body: JSON.stringify({ q: query }),
         };
 
-        setAdditionalHeaders(request, args, baseUrl);
+        // This route only serves KoboldCpp, so only its key may be attached.
+        setAdditionalHeadersByType(args.headers, TEXTGEN_TYPES.KOBOLDCPP, baseUrl, request.user.directories, parseRequestedSecretId(request));
         const result = await fetch(`${baseUrl}/api/extra/websearch`, args);
 
         if (!result.ok) {

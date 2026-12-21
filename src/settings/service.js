@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import { promises as fsPromises } from 'node:fs';
 import path from 'node:path';
 
@@ -180,12 +181,14 @@ async function getLatestBackup(userDirectories, handle) {
         throw err;
     }
     const prefix = getSettingsBackupFilePrefix(handle);
-    const matching = entries.filter(x => x.startsWith(prefix) && x.endsWith('.json'));
-    const withStats = await Promise.all(matching.map(async (name) => ({
-        name,
-        ctime: (await fsPromises.stat(path.join(userDirectories.backups, name))).ctimeMs,
-    })));
-    const latestBackup = withStats.sort((a, b) => b.ctime - a.ctime)[0]?.name;
+    // Backup filenames embed a sortable timestamp: `${prefix}YYYYMMDD-HHmmss.json`.
+    // Picking the lexicographically greatest name avoids a stat per backup file.
+    let latestBackup = null;
+    for (const name of entries) {
+        if (name.startsWith(prefix) && name.endsWith('.json') && (latestBackup === null || name > latestBackup)) {
+            latestBackup = name;
+        }
+    }
     return latestBackup ? path.join(userDirectories.backups, latestBackup) : null;
 }
 
@@ -195,7 +198,14 @@ async function isDuplicateBackup(userDirectories, handle, currentSerialized) {
         return false;
     }
     try {
-        return (await fsPromises.readFile(latestBackup, 'utf8')) === currentSerialized;
+        const stat = await fsPromises.stat(latestBackup);
+        const currentBuffer = Buffer.from(currentSerialized, 'utf8');
+        // A cheap size check avoids reading a potentially large backup file when lengths differ.
+        if (stat.size !== currentBuffer.length) {
+            return false;
+        }
+        const existingBuffer = await fsPromises.readFile(latestBackup);
+        return existingBuffer.equals(currentBuffer);
     } catch {
         return false;
     }
@@ -601,11 +611,15 @@ export async function restoreSettingsSnapshot(owner, name, { syncGate = true } =
             }
             throw err;
         }
+        const content = raw.replace(/^\uFEFF/, '');
         let parsed;
         try {
-            parsed = JSON.parse(raw);
+            parsed = JSON.parse(content);
         } catch {
-            throw new SettingsValidationError('Snapshot file is corrupt.', { code: 'corrupt_snapshot' });
+            parsed = null;
+        }
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            throw new SettingsValidationError('The snapshot is not a valid settings file.', { code: 'corrupt_snapshot' });
         }
         await getSettingsRepo().save(handle, parsed);
         invalidateLegacyThemeMigration(handle);

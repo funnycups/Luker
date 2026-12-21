@@ -3,7 +3,7 @@ import path from 'node:path';
 
 import { sync as commandExistsSync } from 'command-exists';
 import git from 'isomorphic-git';
-import simpleGit from 'simple-git';
+import { simpleGit } from 'simple-git';
 
 import { gitHttpClient as http } from './http-client.js';
 import { buildProxyEnvForUrl } from '../request-proxy.js';
@@ -255,13 +255,13 @@ async function resolveHeadOidOrNull(dir) {
 }
 
 /**
- * @param {{ backend?: string }} [options]
+ * @param {{ backend?: string, config?: string[] }} [options] The config values are passed to the system git binary with -c.
  * @returns {GitClient}
  */
 export function createGitClient(options = {}) {
     const backend = resolveGitBackend(options.backend);
     if (backend === GIT_BACKENDS.SYSTEM) {
-        return new SimpleGitClient();
+        return new SimpleGitClient(options.config);
     }
 
     return new IsomorphicGitClient();
@@ -271,16 +271,20 @@ export function createGitClient(options = {}) {
  * @implements {GitClient}
  */
 class SimpleGitClient {
-    constructor() {
+    /**
+     * @param {string[]} [config] Values for git's -c option
+     */
+    constructor(config = []) {
         this.backend = GIT_BACKENDS.SYSTEM;
-        this.git = simpleGit(createHardenedSimpleGitOptions());
+        this.config = Array.isArray(config) ? config : [];
+        this.git = simpleGit(createHardenedSimpleGitOptions({ config: this.config }));
     }
 
     /**
      * @param {string} dir
      */
     #forDir(dir) {
-        return simpleGit(createHardenedSimpleGitOptions({ baseDir: dir }));
+        return simpleGit(createHardenedSimpleGitOptions({ baseDir: dir, config: this.config }));
     }
 
     /**
@@ -313,7 +317,7 @@ class SimpleGitClient {
         cloneOptions['--config'] = 'core.symlinks=false';
 
         const proxyEnv = await buildProxyEnvForUrl(url);
-        const gitInstance = proxyEnv ? simpleGit(createHardenedSimpleGitOptions()).env(proxyEnv) : this.git;
+        const gitInstance = proxyEnv ? simpleGit(createHardenedSimpleGitOptions({ config: this.config })).env(proxyEnv) : this.git;
         await gitInstance.clone(url, localPath, cloneOptions);
     }
 

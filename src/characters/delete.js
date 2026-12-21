@@ -25,6 +25,7 @@ import { rollbackStagedTrashEntry, stageTrashEntry } from '../trash/service.js';
 import { isPathUnderParent } from '../util.js';
 import { invalidateAllCharacterCaches } from './cache.js';
 import {
+    getCharacterChatsFolder,
     requireCharactersDirectory,
     resolveCharacterPath,
     resolveCharacterSkillScopeDir,
@@ -58,9 +59,9 @@ export async function deleteCharacter(owner, { avatarUrl, deleteChats = false, s
     }
     resolveCharacterPath(owner, avatarUrl);
 
-    const dirName = avatarUrl.replace(/\.png$/i, '');
-    if (!dirName.length) {
-        throw new CharacterForbiddenError('Malicious dirname prevented');
+    const dirName = getCharacterChatsFolder(avatarUrl);
+    if (!dirName) {
+        throw new CharacterForbiddenError('Character chats folder name is empty after sanitizing');
     }
     assertWritable();
 
@@ -93,9 +94,9 @@ function normalizeValidatedAvatars(owner, avatars) {
         if (path.dirname(avatarPath) !== resolvedCharsDir) {
             throw new CharacterForbiddenError('Malicious filename prevented');
         }
-        const dirName = raw.replace(/\.png$/i, '');
-        if (!dirName.length) {
-            throw new CharacterForbiddenError('Malicious dirname prevented');
+        const dirName = getCharacterChatsFolder(raw);
+        if (!dirName) {
+            throw new CharacterForbiddenError('Character chats folder name is empty after sanitizing');
         }
         const lockKey = normalizeCharacterLockKey(avatarPath);
         if (seenKeys.has(lockKey)) {

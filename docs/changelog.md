@@ -18,6 +18,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 ### Platform
 
+- Now tracks SillyTavern 1.20.1.
 - Restored automatic word wrapping for standard message code blocks and added a per-block word-wrap toggle alongside the copy button while keeping oversized single-line blocks horizontally scrollable.
 - Replaced the raw YAML config page under Account → User management → Server → Config with a categorized visual server config center featuring cross-section search, URL-extracting import domain whitelist management, live reload for common runtime settings, pending-restart tracking, external override indicators, and a Raw YAML editor view.
 - Unified dropdown selectors and World Info keyword tag inputs onto self-developed controls across Workbench, Preset Manager, Connection Profile, World Info, Memory Graph filters, and high-frequency settings panels.

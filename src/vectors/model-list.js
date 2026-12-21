@@ -25,7 +25,7 @@ import {
     resolveVertexBaseUrl,
 } from '../util/upstream-endpoint.js';
 import { setAdditionalHeadersByType } from '../additional-headers.js';
-import { OPENROUTER_HEADERS, TEXTGEN_TYPES } from '../constants.js';
+import { CLIENT_NAME_HEADERS, OPENROUTER_HEADERS, TEXTGEN_TYPES } from '../constants.js';
 import { fetchGoogleModels } from '../endpoints/backends/google-models.js';
 import { buildVertexModelsUrl, fetchVertexModels, getVertexModelsHost } from '../endpoints/backends/vertex-models.js';
 import { normalizeVertexRegion } from '../endpoints/vertex-host.js';
@@ -607,6 +607,10 @@ async function listVertexAi(request, fetchImpl, probeContext) {
     return models.filter(model => String(model.id).includes('embedding'));
 }
 
+function hasNonClientNameHeaders(headers) {
+    return Object.keys(headers).some(key => !Object.hasOwn(CLIENT_NAME_HEADERS, key));
+}
+
 async function listOllama(request, credentials, fetchImpl, probeContext) {
     const rawCustomUrl = credentials.reverseProxy || String(request.body.apiUrl || '').trim();
     if (!rawCustomUrl) {
@@ -637,7 +641,7 @@ async function listOllama(request, credentials, fetchImpl, probeContext) {
             });
         }
         setAdditionalHeadersByType(headers, TEXTGEN_TYPES.OLLAMA, base, request.user.directories, credentials.secretId || null);
-        if (!probeContext.isDraftProbe && Object.keys(headers).length > 0) {
+        if (!probeContext.isDraftProbe && hasNonClientNameHeaders(headers)) {
             await assertSavedSecretAllowedForUrl(request, {
                 targetUrl: rawCustomUrl || base,
                 alternateTargetUrl: resolveAlternateTargetUrl(rawCustomUrl, base),
@@ -682,7 +686,7 @@ async function listOpenAICompatibleServer(request, credentials, type, fetchImpl,
         }
         if (!credentials.reverseProxy) {
             setAdditionalHeadersByType(headers, type, base, request.user.directories, parseRequestedSecretId(request));
-            if (!probeContext.isDraftProbe && Object.keys(headers).length > 0) {
+            if (!probeContext.isDraftProbe && hasNonClientNameHeaders(headers)) {
                 await assertSavedSecretAllowedForUrl(request, {
                     targetUrl: rawCustomUrl || base,
                     alternateTargetUrl: resolveAlternateTargetUrl(rawCustomUrl, base),

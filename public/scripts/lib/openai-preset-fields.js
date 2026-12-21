@@ -24,6 +24,7 @@ export const settingsToUpdate = {
     group_models: ['#cc_group_models', 'group_models', true, true],
     sort_models: ['#cc_sort_models', 'sort_models', false, true],
     openai_model: ['#openai_model_id', 'openai_model', false, true],
+    openai_token_limit_parameter: ['#openai_token_limit_parameter', 'openai_token_limit_parameter', false, true],
     claude_model: ['#claude_model_id', 'claude_model', false, true],
     openrouter_model: ['#model_openrouter_select', 'openrouter_model', false, true],
     openrouter_use_fallback: ['#openrouter_use_fallback', 'openrouter_use_fallback', true, true],

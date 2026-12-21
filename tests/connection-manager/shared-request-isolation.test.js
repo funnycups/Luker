@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { jest, describe, test, expect, beforeEach } from '@jest/globals';
+import { SCRIPT_EXPORT_NAMES } from '../bookmarks/_mocks/script-exports.js';
 
 const settings = {
     disabledExtensions: [],
@@ -10,6 +11,7 @@ const processRequestMock = jest.fn(async () => ({ content: 'ok' }));
 const substituteParamsMock = jest.fn((value) => String(value ?? '').replace(/\{\{user\}\}/g, 'Alice'));
 
 jest.unstable_mockModule('../../public/script.js', () => ({
+    ...Object.fromEntries(SCRIPT_EXPORT_NAMES.map((name) => [name, () => {}])),
     CONNECT_API_MAP: {
         openai: { selected: 'openai', source: 'openai' },
         makersuite: { selected: 'openai', source: 'makersuite' },
@@ -17,6 +19,10 @@ jest.unstable_mockModule('../../public/script.js', () => ({
         openai_responses: { selected: 'openai', source: 'openai_responses' },
     },
     createModelIcon: () => '',
+    event_types: {},
+    eventSource: { on: () => {}, emit: async () => {} },
+    extension_prompt_types: {},
+    extension_prompt_roles: {},
     getRequestHeaders: () => ({}),
     substituteParams: substituteParamsMock,
 }));
@@ -26,6 +32,7 @@ jest.unstable_mockModule('../../public/scripts/extensions.js', () => ({
 }));
 jest.unstable_mockModule('../../public/scripts/i18n.js', () => ({
     t: (strings, ...vals) => strings.reduce((acc, s, i) => acc + s + (vals[i] ?? ''), ''),
+    translate: (text) => text,
 }));
 jest.unstable_mockModule('../../public/scripts/openai.js', () => ({
     oai_settings: {
@@ -38,8 +45,12 @@ jest.unstable_mockModule('../../public/scripts/openai.js', () => ({
         custom_include_body: 'reasoning_effort: high',
     },
     proxies,
+    isCustomConnectionTransition: () => false,
     ZAI_ENDPOINT: { COMMON: 'common', CODING: 'coding' },
     POLLINATIONS_ENDPOINT: { AUTHENTICATED: 'authenticated', ANONYMOUS: 'anonymous' },
+}));
+jest.unstable_mockModule('../../public/scripts/preset-manager.js', () => ({
+    getPresetManager: () => null,
 }));
 jest.unstable_mockModule('../../public/scripts/secrets.js', () => ({
     SECRET_KEYS: { MAKERSUITE: 'api_key_makersuite', CUSTOM: 'api_key_custom' },

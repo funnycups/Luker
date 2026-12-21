@@ -158,6 +158,10 @@ function optionToItem(opt, groupDisabled = false) {
     };
 }
 
+function isHiddenNativeElement(el) {
+    return Boolean(el?.hidden || el?.style?.display === 'none');
+}
+
 function readNativeModel(selectEl, actionExt = null) {
     const children = Array.from(selectEl.children);
     const hasOptgroups = children.some((el) => el.tagName === 'OPTGROUP');
@@ -165,11 +169,12 @@ function readNativeModel(selectEl, actionExt = null) {
     if (actionExt?.hasGroups) {
         const flatOptions = [];
         for (const child of children) {
-            if (child.tagName === 'OPTION' && !child.hidden) {
+            if (isHiddenNativeElement(child)) continue;
+            if (child.tagName === 'OPTION') {
                 flatOptions.push(optionToItem(child));
             } else if (child.tagName === 'OPTGROUP') {
                 for (const opt of child.children) {
-                    if (opt.tagName === 'OPTION' && !opt.hidden) {
+                    if (opt.tagName === 'OPTION' && !isHiddenNativeElement(opt)) {
                         flatOptions.push(optionToItem(opt, Boolean(child.disabled)));
                     }
                 }
@@ -180,7 +185,7 @@ function readNativeModel(selectEl, actionExt = null) {
 
     if (!hasOptgroups) {
         const ungrouped = children
-            .filter((el) => el.tagName === 'OPTION' && !el.hidden)
+            .filter((el) => el.tagName === 'OPTION' && !isHiddenNativeElement(el))
             .map((opt) => optionToItem(opt));
         return {
             pinned: [],
@@ -198,7 +203,8 @@ function readNativeModel(selectEl, actionExt = null) {
     let groupSeq = 0;
 
     for (const child of children) {
-        if (child.tagName === 'OPTION' && !child.hidden) {
+        if (isHiddenNativeElement(child)) continue;
+        if (child.tagName === 'OPTION') {
             const item = optionToItem(child);
             ungrouped.push(item);
             flatOptions.push(item);
@@ -207,7 +213,7 @@ function readNativeModel(selectEl, actionExt = null) {
             const groupDisabled = Boolean(child.disabled);
             const items = [];
             for (const opt of child.children) {
-                if (opt.tagName !== 'OPTION' || opt.hidden) continue;
+                if (opt.tagName !== 'OPTION' || isHiddenNativeElement(opt)) continue;
                 const item = optionToItem(opt, groupDisabled);
                 items.push(item);
                 flatOptions.push(item);

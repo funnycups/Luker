@@ -35,6 +35,7 @@ import {
     name1,
     name2,
     neutralCharacterName,
+    setChatLoading,
     setChatMetadata,
     setThisEditMesId,
     systemUserName,
@@ -81,6 +82,14 @@ export function createCharacterCatalogController(host) {
     let importFlashTimeout;
     let saveCharactersPage = 0;
 
+    function releaseChatTransition(expectedEpoch = undefined) {
+        if (host.endChatTransition?.(expectedEpoch)) {
+            setChatLoading(false);
+            return true;
+        }
+        return false;
+    }
+
     /**
      * Switches the currently selected character to the one with the given ID.
      * @param {number|string} id Character array index
@@ -106,52 +115,89 @@ export function createCharacterCatalogController(host) {
             || (thisChid !== undefined && String(thisChid) !== String(id))
             || inTempChat;
 
-        if (isLeavingActiveChat) {
-            if (!await host.confirmChatSwitchGuard({ skipConfirmation: skipSwitchGuard })) {
-                return false;
-            }
-        }
-
-        if (host.getSelectedGroup() || String(this_chid) !== String(id)) {
-            if (typeof host.flushPendingSettingsSave === 'function') {
-                const flushEpoch = host.getChatTransitionEpoch();
-                await host.flushPendingSettingsSave();
-                if (host.getChatTransitionEpoch() !== flushEpoch || characters[id] === undefined) {
+        let activeTransitionEpoch = null;
+        let enteredLoadChat = false;
+        try {
+            if (isLeavingActiveChat) {
+                const wasSuperseded = host.watchChatOpens?.();
+                const guardPromise = host.confirmChatSwitchGuard({ skipConfirmation: skipSwitchGuard });
+                const confirmed = await guardPromise;
+                const bumpedEpoch = guardPromise?.getBumpedEpoch?.() ?? null;
+                if (bumpedEpoch !== null) {
+                    activeTransitionEpoch = bumpedEpoch;
+                }
+                if (!confirmed || wasSuperseded?.()) {
+                    return false;
+                }
+                if (characters[id] === undefined) {
                     return false;
                 }
             }
-            host.cancelDebounce(host.getSaveCharacterDebounced());
-            $('#avatar_url_pole').val('');
-            host.setCharacterId(undefined);
-            host.setCharacterName('');
-            host.resetSelectedGroup();
-            const clearPromise = host.clearChat({ clearData: true });
-            const clearEpoch = host.getChatTransitionEpoch();
-            await clearPromise;
-            if (host.getChatTransitionEpoch() !== clearEpoch) {
-                return false;
+
+            if (host.getSelectedGroup() || String(this_chid) !== String(id)) {
+                const isOpenOutdated = host.startChatOpen?.();
+                if (typeof host.flushPendingSettingsSave === 'function') {
+                    const flushEpoch = host.getChatTransitionEpoch();
+                    await host.flushPendingSettingsSave();
+                    if (isOpenOutdated?.() || host.getChatTransitionEpoch() !== flushEpoch || characters[id] === undefined) {
+                        return false;
+                    }
+                }
+                host.cancelDebounce(host.getSaveCharacterDebounced());
+                $('#avatar_url_pole').val('');
+                host.setCharacterId(undefined);
+                host.setCharacterName('');
+                host.resetSelectedGroup();
+                const clearPromise = host.clearChat({ clearData: true });
+                const fallbackClearEpoch = host.getChatTransitionEpoch();
+                const resolvedClearEpoch = await clearPromise;
+                const clearEpoch = resolvedClearEpoch !== undefined ? resolvedClearEpoch : fallbackClearEpoch;
+                if (clearEpoch !== null && clearEpoch !== undefined) {
+                    activeTransitionEpoch = clearEpoch;
+                }
+                if (
+                    isOpenOutdated?.()
+                    || clearEpoch === null
+                    || host.getChatTransitionEpoch() !== clearEpoch
+                    || characters[id] === undefined
+                ) {
+                    return false;
+                }
+                host.cancelTtsPlay();
+                setThisEditMesId(undefined);
+                setSelectedButton('character_edit');
+                host.setCharacterId(id);
+                host.beginChatTransition();
+                activeTransitionEpoch = host.getChatTransitionEpoch();
+                setChatMetadata({});
+                enteredLoadChat = true;
+                await host.loadChat();
+                if (isOpenOutdated?.() || host.isChatLoadFailed?.()) {
+                    return false;
+                }
+                return true;
+            } else {
+                if (activeTransitionEpoch !== null && activeTransitionEpoch !== undefined) {
+                    releaseChatTransition(activeTransitionEpoch);
+                    activeTransitionEpoch = null;
+                }
+                const targetAvatar = String(characters[id]?.avatar || '');
+                const clickEpoch = host.getChatTransitionEpoch();
+                await unshallowCharacter(this_chid);
+                const currentChid = this_chid;
+                if (host.getChatTransitionEpoch() !== clickEpoch
+                    || String(currentChid) !== String(id)
+                    || String(characters[currentChid]?.avatar || '') !== targetAvatar) {
+                    return false;
+                }
+                switchMenu && setSelectedButton('character_edit');
+                select_selected_character(currentChid, { switchMenu });
+                return true;
             }
-            host.cancelTtsPlay();
-            setThisEditMesId(undefined);
-            setSelectedButton('character_edit');
-            host.setCharacterId(id);
-            host.beginChatTransition();
-            setChatMetadata({});
-            await host.loadChat();
-            return true;
-        } else {
-            const targetAvatar = String(characters[id]?.avatar || '');
-            const clickEpoch = host.getChatTransitionEpoch();
-            await unshallowCharacter(this_chid);
-            const currentChid = this_chid;
-            if (host.getChatTransitionEpoch() !== clickEpoch
-                || String(currentChid) !== String(id)
-                || String(characters[currentChid]?.avatar || '') !== targetAvatar) {
-                return false;
+        } finally {
+            if (!enteredLoadChat && activeTransitionEpoch !== null && activeTransitionEpoch !== undefined) {
+                releaseChatTransition(activeTransitionEpoch);
             }
-            switchMenu && setSelectedButton('character_edit');
-            select_selected_character(currentChid, { switchMenu });
-            return true;
         }
     }
 
@@ -427,10 +473,10 @@ export function createCharacterCatalogController(host) {
 
         if (indexOf !== -1) {
             const existingChat = characters[indexOf]?.chat;
-            if (!getData.chat && existingChat) {
-                getData.chat = existingChat;
-            }
-            if (preserveChat && existingChat) {
+            const isActiveSoloCharacter = !host.getSelectedGroup() && this_chid !== undefined && String(this_chid) === String(indexOf);
+            // The open chat is the client's to change. A refresh asked for before another chat was opened
+            // would bring back the chat that was open before, and the next save would write into it.
+            if (existingChat && (!getData.chat || preserveChat || isActiveSoloCharacter)) {
                 getData.chat = existingChat;
             }
             characters[indexOf] = getData;
@@ -1322,6 +1368,7 @@ export function createCharacterCatalogController(host) {
             getName2: () => name2,
             getNeutralCharacterName: () => neutralCharacterName,
             confirmChatSwitchGuard: host.confirmChatSwitchGuard,
+            releaseChatTransition,
             waitForChatSwitchAvailability: host.waitForChatSwitchAvailability,
             confirmTempChatClose: async () => Boolean(await host.Popup.show.confirm(
                 t`You are currently in a temporary chat.`,
@@ -1351,27 +1398,56 @@ export function createCharacterCatalogController(host) {
             buildDefaultChatName: (charObj) => `${sanitizeDefaultChatPrefix(host.getCharacterName(charObj))} - ${host.humanizedDateTime()}`,
             notifyInfoCharDelete: (name) => select_rm_info('char_delete', name),
             teardownActiveChatUI: async () => {
-                await host.clearChat({ clearData: true });
-                $('#character_cross').trigger('click');
-                $('#avatar_url_pole').val('');
-                host.setCharacterId(undefined);
-                host.setCharacterName(systemUserName);
-                host.setActiveCharacter(null);
-                host.resetSelectedGroup();
-                setThisEditMesId(undefined);
-                const liveChat = chat;
-                liveChat.splice(0, liveChat.length, ...host.getSafetyChat());
-                host.beginChatTransition();
-                setChatMetadata({});
-                $(document.getElementById('rm_button_selected_ch')).children('h2').text('');
-                setSelectedButton('characters');
-                host.setMenuType('characters');
-                host.selectRightMenuWithAnimation('rm_characters_block');
-                await host.maybeApplyCharacterBoundPreset();
-                await host.printMessages();
-                await printCharacters(false);
-                await settleChatChanged();
-                await eventSource.emit(event_types.CHAT_CHANGED, host.getCurrentChatId());
+                const isOpenOutdated = host.startChatOpen?.();
+                let activeTransitionEpoch = null;
+                let teardownSettled = false;
+                try {
+                    const clearPromise = host.clearChat({ clearData: true });
+                    const fallbackClearEpoch = host.getChatTransitionEpoch();
+                    const resolvedClearEpoch = await clearPromise;
+                    const clearEpoch = resolvedClearEpoch !== undefined ? resolvedClearEpoch : fallbackClearEpoch;
+                    if (clearEpoch !== null && clearEpoch !== undefined) {
+                        activeTransitionEpoch = clearEpoch;
+                    }
+                    if (
+                        isOpenOutdated?.()
+                        || (clearEpoch !== null && clearEpoch !== undefined && host.getChatTransitionEpoch() !== clearEpoch)
+                    ) {
+                        return;
+                    }
+                    $('#character_cross').trigger('click');
+                    $('#avatar_url_pole').val('');
+                    host.setCharacterId(undefined);
+                    host.setCharacterName(systemUserName);
+                    host.setActiveCharacter(null);
+                    host.resetSelectedGroup();
+                    setThisEditMesId(undefined);
+                    const liveChat = chat;
+                    liveChat.splice(0, liveChat.length, ...host.getSafetyChat());
+                    host.beginChatTransition();
+                    const teardownEpoch = host.getChatTransitionEpoch();
+                    activeTransitionEpoch = teardownEpoch;
+                    setChatMetadata({});
+                    releaseChatTransition(teardownEpoch);
+                    teardownSettled = true;
+                    $(document.getElementById('rm_button_selected_ch')).children('h2').text('');
+                    setSelectedButton('characters');
+                    host.setMenuType('characters');
+                    host.selectRightMenuWithAnimation('rm_characters_block');
+                    await host.maybeApplyCharacterBoundPreset();
+                    if (isOpenOutdated?.() || host.getChatTransitionEpoch() !== teardownEpoch) return;
+                    await host.printMessages();
+                    if (isOpenOutdated?.() || host.getChatTransitionEpoch() !== teardownEpoch) return;
+                    await printCharacters(false);
+                    if (isOpenOutdated?.() || host.getChatTransitionEpoch() !== teardownEpoch) return;
+                    await settleChatChanged();
+                    if (isOpenOutdated?.() || host.getChatTransitionEpoch() !== teardownEpoch) return;
+                    await eventSource.emit(event_types.CHAT_CHANGED, host.getCurrentChatId());
+                } finally {
+                    if (!teardownSettled && activeTransitionEpoch !== null && activeTransitionEpoch !== undefined) {
+                        releaseChatTransition(activeTransitionEpoch);
+                    }
+                }
             },
             printCharacters,
             selectCharacterById,

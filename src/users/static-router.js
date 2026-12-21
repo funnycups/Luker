@@ -5,7 +5,7 @@ import express from 'express';
 
 import { PUBLIC_DIRECTORIES } from '../constants.js';
 import { extensionsEnabledFeatureGuard } from '../endpoints/extensions.js';
-import { invalidateFirefoxCache, isPathUnderParent, resolveExtensionFile } from '../util.js';
+import { invalidateFirefoxCache, isPathUnderParent, resolveExtensionFile, setUserFileHeaders } from '../util.js';
 
 /**
  * Creates a route handler for serving files from a specific directory.
@@ -30,6 +30,7 @@ function createRouteHandler(directoryFn) {
             }
 
             invalidateFirefoxCache(filePath, req, res);
+            setUserFileHeaders(filePath, res);
             return res.sendFile(filePath, { root: directory });
         } catch (error) {
             return res.sendStatus(500);

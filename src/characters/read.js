@@ -22,6 +22,7 @@ import {
 import { packCardAppFiles } from './card-app-files.js';
 import {
     calculateChatSize,
+    getCharacterChatsFolder,
     mapWithConcurrency,
     processCharacter,
     requireCharactersDirectory,
@@ -254,7 +255,10 @@ export async function getCharacterSnapshot(owner, avatarUrl) {
 export async function listCharacterChats(owner, avatarUrl, { simple = false, metadata = false } = {}) {
     const handle = resolveHandle(owner);
     resolveCharacterPath(owner, avatarUrl);
-    const characterDirectory = avatarUrl.replace(/\.png$/i, '');
+    const characterDirectory = getCharacterChatsFolder(avatarUrl);
+    if (!characterDirectory) {
+        throw new CharacterValidationError('Invalid character avatar filename.');
+    }
     const repo = getChatRepo();
     const entries = await repo.listForCharacter(handle, characterDirectory, { orderBy: 'name' });
 
@@ -284,6 +288,7 @@ export async function listCharacterChats(owner, avatarUrl, { simple = false, met
             file_name: `${entry.key.name}.jsonl`,
             file_size: formatBytes(info.byteSize),
             chat_items: info.messageCount,
+            is_empty: info.messageCount === 0,
             mes: lastMessage?.mes || '[The chat is empty]',
             last_mes: lastMessage?.send_date || new Date(info.updatedAt).toISOString(),
             sort_time: sortTime,

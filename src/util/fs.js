@@ -38,20 +38,49 @@ export function ensureDirectory(dirPath) {
 export function removeOldBackups(directory, prefix, limit = null) {
     const MAX_BACKUPS = limit ?? Number(getConfigValue('backups.common.numberOfBackups', 50, 'number'));
 
-    let files = fs.readdirSync(directory).filter(f => f.startsWith(prefix));
+    // A negative or non-numeric limit means "keep everything". Guard against it here
+    // as well, so a bad config value can never wipe the backup directory.
+    if (!Number.isFinite(MAX_BACKUPS) || MAX_BACKUPS < 0) {
+        return;
+    }
+
+    // Backup file names embed a zero-padded YYYYMMDD-HHmmss timestamp, so sorting
+    // by that suffix is equivalent to sorting by creation time. This avoids a
+    // statSync call per file on every single backup write.
+    // The strict pattern guarantees this function can never delete a file that is not
+    // a timestamped backup of this exact prefix, even if callers pass a short prefix.
+    const backupPattern = new RegExp(`^${escapeRegExp(prefix)}.*\\d{8}-\\d{6}\\.(?:json|jsonl)$`);
+    const files = fs.readdirSync(directory).filter(f => backupPattern.test(f));
     if (files.length > MAX_BACKUPS) {
-        files = files.map(f => path.join(directory, f));
-        files.sort((a, b) => fs.statSync(a).mtimeMs - fs.statSync(b).mtimeMs);
+        files.sort((a, b) => getBackupTimestamp(b).localeCompare(getBackupTimestamp(a), 'en'));
 
-        while (files.length > MAX_BACKUPS) {
-            const oldest = files.shift();
-            if (!oldest) {
-                break;
+        for (const file of files.slice(MAX_BACKUPS)) {
+            try {
+                fs.unlinkSync(path.join(directory, file));
+            } catch (error) {
+                console.error(`Failed to remove old backup ${file}:`, error.message);
             }
-
-            fs.unlinkSync(oldest);
         }
     }
+}
+
+/**
+ * Escapes a string so it can be embedded in a regular expression as a literal.
+ * @param {string} value Raw string
+ * @returns {string} Escaped string
+ */
+function escapeRegExp(value) {
+    return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Extracts the sortable timestamp suffix from a backup file name.
+ * @param {string} fileName Backup file name
+ * @returns {string} Timestamp (YYYYMMDD-HHmmss) or the file name if it cannot be parsed
+ */
+function getBackupTimestamp(fileName) {
+    const match = fileName.match(/(\d{8}-\d{6})(?:\.[^.]+)?$/);
+    return match ? match[1] : fileName;
 }
 
 /**
@@ -199,35 +228,40 @@ export function tryDeleteFile(filePath) {
 }
 
 /**
- * Reads the first line of a file asynchronously.
+ * Reads the first line of a file asynchronously. The file is closed again when the promise settles, because Windows
+ * can't replace a file that is still open.
  * @param {string} filePath Path to the file
- * @returns {Promise<string>} The first line of the file
+ * @returns {Promise<string>} The first line of the file, empty if the file is empty
  */
-export function readFirstLine(filePath) {
+export async function readFirstLine(filePath) {
     const stream = fs.createReadStream(filePath, { encoding: 'utf8' });
-    const rl = readline.createInterface({ input: stream });
-    return new Promise((resolve, reject) => {
-        let resolved = false;
-        rl.on('line', line => {
-            resolved = true;
-            rl.close();
-            stream.close();
-            resolve(line);
-        });
+    const closed = new Promise(resolve => stream.once('close', resolve));
+    try {
+        for await (const line of readline.createInterface({ input: stream })) {
+            return line;
+        }
+        return '';
+    } finally {
+        stream.destroy();
+        await closed;
+    }
+}
 
-        rl.on('error', error => {
-            resolved = true;
-            reject(error);
-        });
-
-        // Handle empty files
-        stream.on('end', () => {
-            if (!resolved) {
-                resolved = true;
-                resolve('');
-            }
-        });
-    });
+/**
+ * Resolves a file inside a directory to its real location on disk, following links.
+ * @param {string} directoryPath Directory the file belongs to. May be a link itself.
+ * @param {string} relativePath Path of the file, relative to the directory
+ * @returns {{root: string, file: string}?} The real directory and the file path relative to it.
+ * Null if the file does not exist, or if its real location is not inside the directory.
+ */
+export function resolveFileInDirectory(directoryPath, relativePath) {
+    try {
+        const root = fs.realpathSync(directoryPath);
+        const file = fs.realpathSync(path.join(directoryPath, relativePath));
+        return isPathUnderParent(root, file) ? { root, file: path.relative(root, file) } : null;
+    } catch {
+        return null;
+    }
 }
 
 /**

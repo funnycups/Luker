@@ -17,8 +17,10 @@ import { getChatRepo } from '../storage/index.js';
 import {
     clientRelativePath,
     getArrayBufferSlice,
+    getImportImageExtension,
     getUniqueName,
     humanizedDateTime,
+    sanitizeFileName,
     sanitizeSafeCharacterReplacements,
 } from '../util.js';
 import { readCharacterData } from './cache.js';
@@ -43,6 +45,24 @@ export const SUPPORTED_IMPORT_FORMATS = Object.freeze([
     'charx',
     'byaf',
 ]);
+
+/**
+ * Gets the avatar image for a character imported from a file without an embedded image.
+ * Keeps the current avatar if an existing character is being replaced.
+ * @param {import('../users.js').UserDirectoryList} directories User directories
+ * @param {string|undefined} preservedFileName Preserved file name
+ * @returns {string} Path to the avatar image
+ */
+function getImportAvatarPath(directories, preservedFileName) {
+    if (preservedFileName) {
+        const avatarPath = path.join(directories.characters, `${preservedFileName}.png`);
+        if (fs.existsSync(avatarPath)) {
+            return avatarPath;
+        }
+    }
+
+    return DEFAULT_AVATAR_PATH;
+}
 
 function assertImporterArgs(owner, inputPath, writeCard, resolveUniqueName) {
     if (typeof owner?.directories?.characters !== 'string' || !owner.directories.characters) {
@@ -77,8 +97,8 @@ export async function importFromYaml(owner, inputPath, { preservedFileName, writ
         throw new CharacterValidationError('Invalid YAML character data.');
     }
     console.info('Importing from YAML');
-    yamlData.name = sanitize(typeof yamlData.name === 'string' ? yamlData.name : String(yamlData.name ?? ''));
-    const fileName = preservedFileName || await resolveUniqueName(yamlData.name);
+    yamlData.name = sanitizeFileName(typeof yamlData.name === 'string' ? yamlData.name : String(yamlData.name ?? ''));
+    const fileName = preservedFileName || (yamlData.name ? await resolveUniqueName(yamlData.name) : '');
     if (!isValidCharacterStem(fileName)) {
         return '';
     }
@@ -97,8 +117,9 @@ export async function importFromYaml(owner, inputPath, { preservedFileName, writ
         creator: '',
         tags: '',
     });
+    const avatarPath = getImportAvatarPath(owner.directories, preservedFileName);
     const result = await writeCard({
-        inputFile: DEFAULT_AVATAR_PATH,
+        inputFile: avatarPath,
         data: JSON.stringify(char),
         outputFile: fileName,
     });
@@ -129,8 +150,8 @@ export async function importFromCharX(owner, inputPath, { preservedFileName, wri
     processedCard.create_date = new Date().toISOString();
     _.set(processedCard, 'data.name', sanitize(String(_.get(processedCard, 'data.name', processedCard.name) ?? '')));
 
-    const processedCardName = _.get(processedCard, 'data.name', 'Unnamed');
-    const fileName = preservedFileName || await resolveUniqueName(processedCardName);
+    const processedCardName = sanitizeFileName(String(_.get(processedCard, 'data.name', 'Unnamed') ?? ''));
+    const fileName = preservedFileName || (processedCardName ? await resolveUniqueName(processedCardName) : '');
     if (!isValidCharacterStem(fileName)) {
         return '';
     }
@@ -180,9 +201,9 @@ export async function importFromByaf(owner, inputPath, { preservedFileName, user
         : '';
     const rawName = displayName || cardName;
     const sanitizedBaseName = rawName.trim()
-        ? sanitize(rawName, { replacement: sanitizeSafeCharacterReplacements })
+        ? sanitizeFileName(rawName, { replacement: sanitizeSafeCharacterReplacements })
         : '';
-    const fileName = preservedFileName || await resolveUniqueName(sanitizedBaseName);
+    const fileName = preservedFileName || (sanitizedBaseName ? await resolveUniqueName(sanitizedBaseName) : '');
     if (!isValidCharacterStem(fileName)) {
         return '';
     }
@@ -213,7 +234,11 @@ export async function importFromByaf(owner, inputPath, { preservedFileName, user
         if (typeof owner.directories?.userImages === 'string' && owner.directories.userImages
             && typeof owner.directories?.root === 'string' && owner.directories.root) {
             for (const bg of byafData.chatBackgrounds) {
-                const extension = path.extname(bg.paths?.[0]) || '.png';
+                const extension = getImportImageExtension(bg.paths?.[0]);
+                if (!extension) {
+                    console.warn(`Skipped background ${bg.paths?.[0]} from BYAF import: not a supported image type`);
+                    continue;
+                }
                 const baseName = `${path.basename(fileName)}_bg`;
                 const filePath = path.join(owner.directories.userImages, fileName);
                 if (!fs.existsSync(filePath)) fs.mkdirSync(filePath, { recursive: true });
@@ -242,7 +267,11 @@ export async function importFromByaf(owner, inputPath, { preservedFileName, user
         for (const icon of altImagesName ? byafData.images.slice(1) : []) {
             const altImagesFolder = path.join(owner.directories.characters, altImagesName);
             if (!fs.existsSync(altImagesFolder)) fs.mkdirSync(altImagesFolder, { recursive: true });
-            const extension = path.extname(icon.filename) || '.png';
+            const extension = getImportImageExtension(icon.filename);
+            if (!extension) {
+                console.warn(`Skipped alternate icon ${icon.filename} from BYAF import: not a supported image type`);
+                continue;
+            }
             const file = getUniqueName(`${sanitize(icon.label, { replacement: sanitizeSafeCharacterReplacements }) || 'alt'}`, (name) => fs.existsSync(path.join(altImagesFolder, `${name}${extension}`)));
             if (Buffer.isBuffer(icon.image)) {
                 writeFileAtomicSync(path.join(altImagesFolder, `${file}${extension}`), icon.image);
@@ -274,11 +303,12 @@ export async function importFromJson(owner, inputPath, { preservedFileName, writ
     assertImporterArgs(owner, inputPath, writeCard, resolveUniqueName);
     const data = fs.readFileSync(inputPath, 'utf8');
     let jsonData = JSON.parse(data);
+    const avatarPath = getImportAvatarPath(owner.directories, preservedFileName);
 
     if (jsonData.spec !== undefined) {
         console.info(`Importing from ${jsonData.spec} json`);
-        const baseName = sanitize(String(jsonData.data?.name || jsonData.name || ''));
-        const pngName = preservedFileName || await resolveUniqueName(baseName);
+        const baseName = sanitizeFileName(String(jsonData.data?.name || jsonData.name || ''));
+        const pngName = preservedFileName || (baseName ? await resolveUniqueName(baseName) : '');
         if (!isValidCharacterStem(pngName)) {
             return '';
         }
@@ -287,7 +317,7 @@ export async function importFromJson(owner, inputPath, { preservedFileName, writ
         jsonData = getStoredCharaCardV2(jsonData);
         jsonData.create_date = new Date().toISOString();
         const result = await writeCard({
-            inputFile: DEFAULT_AVATAR_PATH,
+            inputFile: avatarPath,
             data: JSON.stringify(jsonData),
             outputFile: pngName,
         });
@@ -296,8 +326,8 @@ export async function importFromJson(owner, inputPath, { preservedFileName, writ
 
     if (jsonData.name !== undefined) {
         console.info('Importing from v1 json');
-        jsonData.name = sanitize(String(jsonData.name ?? ''));
-        const pngName = preservedFileName || await resolveUniqueName(jsonData.name);
+        jsonData.name = sanitizeFileName(String(jsonData.name ?? ''));
+        const pngName = preservedFileName || (jsonData.name ? await resolveUniqueName(jsonData.name) : '');
         if (!isValidCharacterStem(pngName)) {
             return '';
         }
@@ -315,7 +345,7 @@ export async function importFromJson(owner, inputPath, { preservedFileName, writ
             tags: jsonData.tags,
         });
         const result = await writeCard({
-            inputFile: DEFAULT_AVATAR_PATH,
+            inputFile: avatarPath,
             data: JSON.stringify(char),
             outputFile: pngName,
         });
@@ -324,8 +354,8 @@ export async function importFromJson(owner, inputPath, { preservedFileName, writ
 
     if (jsonData.char_name !== undefined) {
         console.info('Importing from gradio json');
-        jsonData.char_name = sanitize(String(jsonData.char_name ?? ''));
-        const pngName = preservedFileName || await resolveUniqueName(jsonData.char_name);
+        jsonData.char_name = sanitizeFileName(String(jsonData.char_name ?? ''));
+        const pngName = preservedFileName || (jsonData.char_name ? await resolveUniqueName(jsonData.char_name) : '');
         if (!isValidCharacterStem(pngName)) {
             return '';
         }
@@ -343,7 +373,7 @@ export async function importFromJson(owner, inputPath, { preservedFileName, writ
             tags: jsonData.tags,
         });
         const result = await writeCard({
-            inputFile: DEFAULT_AVATAR_PATH,
+            inputFile: avatarPath,
             data: JSON.stringify(char),
             outputFile: pngName,
         });

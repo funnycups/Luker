@@ -182,6 +182,7 @@ export async function deleteGroup(owner, id, { syncGate = true } = {}) {
  *   chatData: any[],
  *   registerGroupId: string,
  *   force?: boolean,
+ *   isNewChat?: boolean,
  *   checkIntegrity?: boolean,
  *   allowHeaderless?: boolean,
  *   syncGate?: boolean,
@@ -193,6 +194,7 @@ export async function saveGroupChatAndRegister(owner, {
     chatData,
     registerGroupId,
     force = false,
+    isNewChat = false,
     checkIntegrity = isChatIntegrityCheckEnabled(),
     allowHeaderless = true,
     syncGate = true,
@@ -223,6 +225,7 @@ export async function saveGroupChatAndRegister(owner, {
                 {
                     chatData,
                     force,
+                    isNewChat,
                     checkIntegrity,
                     allowHeaderless,
                     syncGate: false,

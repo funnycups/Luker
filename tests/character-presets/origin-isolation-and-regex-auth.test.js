@@ -222,6 +222,7 @@ jest.unstable_mockModule('../../public/scripts/openai.js', () => ({
     getChatCompletionModel: jest.fn(),
     getChatCompletionPreset: () => ({}),
     getPresetApplicationPromise: () => Promise.resolve(),
+    isCustomConnectionTransition: () => false,
     maybeApplyCharacterBoundPreset: jest.fn(),
     oai_settings: mockState.oaiSettings,
     openai_setting_names: mockState.openaiNames,

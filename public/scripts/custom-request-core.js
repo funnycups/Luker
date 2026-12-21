@@ -112,6 +112,8 @@ export function createCompletionServices({
     isOpenAIConnectionPresetField,
     getOpenAISettingsToUpdate,
     getOpenAISettings,
+    applyOpenAITokenLimit = null,
+    settingsForCustomRequest = null,
     substituteParams = (value) => value,
     flushPendingSettingsSave = null,
     getLukerResponseMeta = defaultGetLukerResponseMeta,
@@ -853,34 +855,41 @@ export function createCompletionServices({
         }
 
         static async processRequest(requestData, options = {}, extractData = true, signal = null) {
-            const { presetName, activity } = options || {};
+            const { presetName, customConnection, activity } = options || {};
             requestData = this.createRequestData(requestData);
 
-            let appliedPreset = false;
-            if (presetName) {
+            let hasSettings = false;
+            if (presetName || customConnection) {
                 const presetManager = getPresetManager(this.TYPE);
                 if (presetManager) {
-                    await presetManager.ensurePresetHydrated?.(presetName, { signal });
-                    const preset = presetManager.getCompletionPresetByName(presetName);
+                    if (presetName) {
+                        await presetManager.ensurePresetHydrated?.(presetName, { signal });
+                    }
+                    const preset = (presetName ? presetManager.getCompletionPresetByName(presetName) : {}) ?? (customConnection ? {} : undefined);
                     if (preset) {
-                        requestData = await this.presetToGeneratePayload(preset, {}, requestData);
-                        appliedPreset = true;
+                        requestData = await this.presetToGeneratePayload(preset, {}, requestData, customConnection);
+                        hasSettings = true;
                     } else {
                         console.warn(`Preset "${presetName}" not found, continuing with default settings`);
                     }
                 } else {
+                    if (customConnection) {
+                        requestData = await this.presetToGeneratePayload({}, {}, requestData, customConnection);
+                        hasSettings = true;
+                    }
                     console.warn('Preset manager not found, continuing with default settings');
                 }
             }
 
-            if (!appliedPreset) {
+            if (!hasSettings) {
                 applyCustomParamMacroSubstitution(requestData);
+                applyOpenAITokenLimit?.(requestData, getOpenAISettings(), requestData.max_completion_tokens ?? requestData.max_tokens);
             }
 
             return await this.sendRequest(requestData, extractData, signal, { activity });
         }
 
-        static async presetToGeneratePayload(preset, overridePreset = {}, overridePayload = {}) {
+        static async presetToGeneratePayload(preset, overridePreset = {}, overridePayload = {}, customConnection = undefined) {
             if (!preset || typeof preset !== 'object') {
                 throw new Error('Invalid preset: must be an object');
             }
@@ -890,7 +899,7 @@ export function createCompletionServices({
 
             const oai_settings = getOpenAISettings();
             const settingsToUpdate = getOpenAISettingsToUpdate();
-            const settings = structuredClone(oai_settings);
+            let settings = structuredClone(oai_settings);
             for (const [key, value] of Object.entries(preset)) {
                 const settingToUpdate = settingsToUpdate[key];
                 if (!settingToUpdate) continue;
@@ -952,7 +961,17 @@ export function createCompletionServices({
                     settings[field] = effectiveOverridePayload[field];
                 }
             }
-            if (effectiveOverridePayload.chat_completion_source) {
+            if (customConnection && typeof settingsForCustomRequest === 'function') {
+                settings = settingsForCustomRequest(settings, customConnection, effectiveOverridePayload);
+                for (const field of ['custom_url', 'custom_include_headers', 'custom_include_body', 'custom_exclude_body', 'custom_prompt_post_processing', 'custom_auth', 'secret_id']) {
+                    delete effectiveOverridePayload[field];
+                }
+                effectiveOverridePayload.model = settings.custom_model;
+                effectiveOverridePayload.chat_completion_source = 'custom';
+            } else if (effectiveOverridePayload.chat_completion_source) {
+                if (effectiveOverridePayload.chat_completion_source !== 'custom') {
+                    delete settings.custom_provider_state;
+                }
                 settings.chat_completion_source = effectiveOverridePayload.chat_completion_source;
             }
 
@@ -960,7 +979,7 @@ export function createCompletionServices({
             const payload = data.generate_data;
 
             const merged = this.createRequestData({ ...payload, ...effectiveOverridePayload });
-            if (isolateConnectionFields && !String(effectiveOverridePayload.secret_id ?? '').trim()) {
+            if (isolateConnectionFields && !customConnection && !String(effectiveOverridePayload.secret_id ?? '').trim()) {
                 delete merged.secret_id;
             }
             // Ensure caller override templates are macro-substituted and never overwrite
@@ -973,6 +992,7 @@ export function createCompletionServices({
                 }
             }
             applyCustomParamMacroSubstitution(merged);
+            applyOpenAITokenLimit?.(merged, settings, effectiveOverridePayload.max_completion_tokens ?? effectiveOverridePayload.max_tokens ?? settings.openai_max_tokens);
             reconcileGeminiStickyToggles(merged, {
                 reconcileRequestImages: !Object.hasOwn(effectiveOverridePayload, 'request_images'),
                 reconcileWebSearch: !Object.hasOwn(effectiveOverridePayload, 'enable_web_search'),

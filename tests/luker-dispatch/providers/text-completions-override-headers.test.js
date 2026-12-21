@@ -6,6 +6,7 @@
 import { jest } from '@jest/globals';
 
 jest.unstable_mockModule('../../../src/additional-headers.js', () => ({
+    addClientNameHeaders: jest.fn(),
     getOverrideHeaders: jest.fn(() => ({ 'Authorization': 'Bearer override-key' })),
 }));
 

@@ -1,10 +1,18 @@
+import fs from 'node:fs';
+
 import _ from 'lodash';
 
 import { applyPatch as applyJsonPatch } from '../../public/scripts/util/fast-json-patch.js';
 import { NotFoundError, UnreadableResourceError } from '../storage/errors.js';
 import { getChatRepo } from '../storage/index.js';
 import { assertSafeRepoName } from '../storage/name-validation.js';
-import { isChatIntegrityCheckEnabled } from './backups.js';
+import { tryReadFileSync } from '../util.js';
+import {
+    CHAT_PRE_OVERWRITE_BACKUP_PREFIX,
+    backupChatSync,
+    isChatIntegrityCheckEnabled,
+    snapshotChatBeforeOverwrite,
+} from './backups.js';
 import {
     afterChatWrite,
     assertIntegrityMatchesExpected,
@@ -34,13 +42,13 @@ import {
  * Saves a full chat payload with integrity checking, backup scheduling, and index refresh.
  * @param {{ handle: string, directories?: object }} owner
  * @param {object} target
- * @param {{ chatData: object[], force?: boolean, checkIntegrity?: boolean, allowHeaderless?: boolean, syncGate?: boolean }} options
+ * @param {{ chatData: object[], force?: boolean, isNewChat?: boolean, checkIntegrity?: boolean, allowHeaderless?: boolean, syncGate?: boolean }} options
  * @returns {Promise<{ integrity: string }>}
  */
 export async function saveChat(
     owner,
     target,
-    { chatData, force = false, checkIntegrity = true, allowHeaderless = false, syncGate = true } = {},
+    { chatData, force = false, isNewChat = false, checkIntegrity = true, allowHeaderless = false, syncGate = true } = {},
 ) {
     const resolved = resolveChatTarget(owner, target);
     assertSafeRepoName(resolved.name, { field: resolved.isGroup ? 'id' : 'file_name', extension: '.jsonl' });
@@ -77,6 +85,89 @@ export async function saveChat(
 
     return withOptionalSyncGate(owner, syncGate, async () => {
         const repo = getChatRepo();
+
+        // A chat the client just started must not replace a chat that already has messages.
+        if (doIntegrityCheck && isNewChat) {
+            let existing = null;
+            try {
+                existing = await repo.get(resolved.handle, resolved.charDir, resolved.name, resolved.repoOptions);
+            } catch (err) {
+                if (err instanceof UnreadableResourceError) {
+                    throw new ChatIntegrityConflictError({
+                        currentIntegrity: '',
+                        expectedIntegrity: slugFromHeader,
+                    });
+                }
+                throw err;
+            }
+            if (existing && Array.isArray(existing.body) && existing.body.length > 0) {
+                throw new ChatIntegrityConflictError({
+                    currentIntegrity: typeof existing.integrity === 'string' ? existing.integrity : '',
+                    expectedIntegrity: slugFromHeader,
+                });
+            }
+        }
+
+        // When integrity checking is active, an incoming save without a slug must not
+        // overwrite an existing chat that already carries an integrity slug (or is unreadable).
+        if (doIntegrityCheck && expectedIntegrity === null && !isNewChat) {
+            let existing = null;
+            try {
+                existing = await repo.get(resolved.handle, resolved.charDir, resolved.name, resolved.repoOptions);
+            } catch (err) {
+                if (err instanceof UnreadableResourceError) {
+                    throw new ChatIntegrityConflictError({
+                        currentIntegrity: '',
+                        expectedIntegrity: '',
+                    });
+                }
+                throw err;
+            }
+            const existingIntegrity = typeof existing?.integrity === 'string' ? existing.integrity.trim() : '';
+            if (existingIntegrity) {
+                throw new ChatIntegrityConflictError({
+                    currentIntegrity: existingIntegrity,
+                    expectedIntegrity: '',
+                });
+            }
+        }
+
+        // Before a confirmed forced overwrite replaces an existing chat, synchronously
+        // snapshot its previous content so the user can restore the pre-overwrite state.
+        if (force && owner?.directories?.backups && resolved.backupName) {
+            let previousChat = null;
+            let unreadableExisting = false;
+            try {
+                previousChat = await repo.get(resolved.handle, resolved.charDir, resolved.name, resolved.repoOptions);
+            } catch (err) {
+                if (err instanceof UnreadableResourceError) {
+                    unreadableExisting = true;
+                } else {
+                    throw err;
+                }
+            }
+            if (previousChat) {
+                snapshotChatBeforeOverwrite({
+                    backupName: resolved.backupName,
+                    backupDirectory: owner.directories.backups,
+                    header: previousChat.header,
+                    body: previousChat.body,
+                    integrity: previousChat.integrity,
+                    contextLabel: resolved.isGroup ? 'group/save' : 'save',
+                });
+            } else if (unreadableExisting && resolved.logicalFilePath && fs.existsSync(resolved.logicalFilePath)) {
+                const previousBytes = tryReadFileSync(resolved.logicalFilePath);
+                if (previousBytes) {
+                    backupChatSync(
+                        owner.directories.backups,
+                        resolved.backupName,
+                        previousBytes,
+                        CHAT_PRE_OVERWRITE_BACKUP_PREFIX,
+                    );
+                }
+            }
+        }
+
         let integrity;
         try {
             ({ integrity } = await repo.save(

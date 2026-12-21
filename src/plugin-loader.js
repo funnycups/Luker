@@ -4,7 +4,7 @@ import url from 'node:url';
 
 import express from 'express';
 import * as isomorphicGit from 'isomorphic-git';
-import { default as git, CheckRepoActions } from 'simple-git';
+import { simpleGit as git, CheckRepoActions } from 'simple-git';
 import { canFallbackToBuiltinGit, shouldUseSystemGit } from './git/client.js';
 import {
     buildCloneUrlCandidates,

@@ -396,7 +396,6 @@
     "Available Models": "Verfügbare Modelle",
     "Prompt Post-Processing": "Zeitnahe Nachbearbeitung",
     "Applies additional processing to the prompt before sending it to the API.": "Wendet zusätzliche Verarbeitungsvorgänge auf die Eingabeaufforderung an, bevor sie an die API gesendet wird.",
-    "Verifies your API connection by sending a short test message. Be aware that you'll be credited for it!": "Überprüft deine API-Verbindung durch Senden einer kurzen Testnachricht. Sei dir bewusst, dass du dafür gutgeschrieben wirst!",
     "Test Message": "Testnachricht",
     "Auto-connect to Last Server": "Automatisch mit dem letzten Server verbinden",
     "Missing key": "❌ Fehlender Schlüssel",
@@ -1465,5 +1464,6 @@
     "The server must be accessible from the Luker host machine.": "Der Server muss vom Luker-Hostcomputer aus zugänglich sein.",
     "To enable multi-account features, restart the Luker server with": "Um die Multi-Account-Funktion zu aktivieren, starten Sie den Luker-Server neu mit",
     "Luker Documentation Site": "Luker-Dokumentationsseite",
-    "Join the Luker Discord": "Trete dem Luker Discord bei"
+    "Join the Luker Discord": "Trete dem Luker Discord bei",
+    "Verifies your API connection by sending a short test message. This may incur usage charges.": "Überprüft deine API-Verbindung durch Senden einer kurzen Testnachricht. Dabei können Nutzungsgebühren anfallen."
 }

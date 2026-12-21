@@ -11,7 +11,9 @@ import { ProbeError, assertSavedSecretAllowedForUrl } from './model-list-probe-u
 import { createHash } from 'node:crypto';
 import { runLukerDispatch } from '../../luker-dispatch/runner.js';
 import { createTextDispatchPipeline } from '../../luker-dispatch/text-pipeline.js';
-import { dispatchTextCompletions } from '../../luker-dispatch/providers/text-completions/dispatch.js';
+import { dispatchTextCompletions, resolveApiServer } from '../../luker-dispatch/providers/text-completions/dispatch.js';
+
+export { resolveApiServer };
 
 export const router = express.Router();
 
@@ -57,8 +59,12 @@ async function guardTextGenSavedSecretUrl(request, rawServerUrl, apiType) {
 router.post('/status', async function (request, response) {
     if (!request.body) return response.sendStatus(400);
 
+    const apiServer = resolveApiServer(request.body.api_type, request.body.api_server);
+    if (!apiServer) return response.sendStatus(400);
+    request.body.api_server = apiServer;
+
     try {
-        const rawApiServer = String(request.body.api_server || '');
+        const rawApiServer = apiServer;
         if (request.body.api_server.indexOf('localhost') !== -1) {
             request.body.api_server = request.body.api_server.replace('localhost', '127.0.0.1');
         }
@@ -197,15 +203,16 @@ router.post('/status', async function (request, response) {
 });
 
 router.post('/props', async function (request, response) {
-    if (!request.body.api_server) return response.sendStatus(400);
+    const apiServer = resolveApiServer(request.body?.api_type, request.body?.api_server);
+    if (!apiServer) return response.sendStatus(400);
 
     try {
-        const baseUrl = trimV1(request.body.api_server);
+        const baseUrl = trimV1(apiServer);
         const args = {
             headers: {},
         };
 
-        await guardTextGenSavedSecretUrl(request, request.body.api_server, request.body.api_type);
+        await guardTextGenSavedSecretUrl(request, apiServer, request.body.api_type);
         setAdditionalHeaders(request, args, baseUrl);
 
         const apiType = request.body.api_type;
@@ -254,8 +261,14 @@ router.post('/props', async function (request, response) {
  * emitted chunks/end/error events out via the standard job replay path.
  */
 router.post('/generate', async (req, res) => {
+    if (!req.body) return res.sendStatus(400);
+
+    const apiServer = resolveApiServer(req.body.api_type, req.body.api_server);
+    if (!apiServer) return res.sendStatus(400);
+    req.body.api_server = apiServer;
+
     try {
-        await guardTextGenSavedSecretUrl(req, req.body?.api_server, req.body?.api_type);
+        await guardTextGenSavedSecretUrl(req, apiServer, req.body.api_type);
     } catch (error) {
         if (error instanceof ProbeError || error instanceof SecretResolutionError) {
             return res.status(error.status).json({ error: { code: error.code, message: error.message } });
@@ -474,7 +487,10 @@ const tabby = express.Router();
 
 tabby.post('/download', async function (request, response) {
     try {
-        const baseUrl = String(request.body.api_server).replace(/\/$/, '');
+        const apiServer = resolveApiServer(request.body.api_type, request.body.api_server);
+        if (!apiServer) return response.sendStatus(400);
+
+        const baseUrl = apiServer.replace(/\/$/, '');
 
         const args = {
             method: 'POST',
@@ -483,7 +499,7 @@ tabby.post('/download', async function (request, response) {
             timeout: 0,
         };
 
-        await guardTextGenSavedSecretUrl(request, request.body.api_server, request.body.api_type || TEXTGEN_TYPES.TABBY);
+        await guardTextGenSavedSecretUrl(request, apiServer, request.body.api_type || TEXTGEN_TYPES.TABBY);
         setAdditionalHeaders(request, args, baseUrl);
 
         // Check key permissions

@@ -2,6 +2,7 @@ import express from 'express';
 
 import {
     EXPORTABLE_KEYS,
+    HOST_SECRET_PREFIX,
     SECRET_KEYS,
     SECRETS_FILE,
     SecretManager,
@@ -9,6 +10,7 @@ import {
     allowKeysExposure,
     deleteSecret,
     getAllSecrets,
+    getHostSecretKey,
     isKeysExposureAllowed,
     migrateFlatSecrets,
     parseRequestedSecretId,
@@ -23,6 +25,7 @@ import { StorageReadOnlyError } from '../storage/errors.js';
 
 export {
     EXPORTABLE_KEYS,
+    HOST_SECRET_PREFIX,
     SECRET_KEYS,
     SECRETS_FILE,
     SecretManager,
@@ -30,6 +33,7 @@ export {
     allowKeysExposure,
     deleteSecret,
     getAllSecrets,
+    getHostSecretKey,
     isKeysExposureAllowed,
     migrateFlatSecrets,
     parseRequestedSecretId,
@@ -45,14 +49,14 @@ export const router = express.Router();
 
 router.post('/write', (request, response) => {
     try {
-        const { key, value, label, activate } = request.body;
+        const { key, value, label, activate = true } = request.body;
 
-        if (!key || typeof value !== 'string') {
+        if (!key || typeof value !== 'string' || typeof activate !== 'boolean') {
             return response.status(400).send('Invalid key or value');
         }
 
         const manager = new SecretManager(request.user.directories);
-        const id = manager.writeSecret(key, value, label, { activate: activate !== false });
+        const id = manager.writeSecret(key, value, label, { activate });
 
         return response.send({ id });
     } catch (error) {

@@ -66,12 +66,12 @@ describe('dispatchNovelAI', () => {
         expect(init.method).toBe('POST');
     });
 
-    test('non-streaming, default (non-kayra/erato) model → API_NOVELAI URL', async () => {
+    test('non-streaming, legacy model also routes to text.novelai.net', async () => {
         const ctx = fakeCtx({ body: { model: 'euterpe-v2' } });
         await dispatchNovelAI(ctx);
 
         const [url] = ctx.fetch.mock.calls[0];
-        expect(String(url)).toBe('https://api.novelai.net/ai/generate');
+        expect(String(url)).toBe('https://text.novelai.net/ai/generate');
     });
 
     test('streaming: forwards raw SSE chunks then end (kayra)', async () => {

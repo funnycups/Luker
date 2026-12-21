@@ -28,6 +28,7 @@ import {
     buildGeminiFunctionDeclaration,
     convertGeminiToolChoice,
     getConfigValue,
+    isValidHostLabel,
 } from '../../../util.js';
 import {
     resolveModelCapabilities,
@@ -93,6 +94,13 @@ export async function dispatchMakerSuite(ctx) {
     const vertexRegion = body.vertexai_region || 'us-central1';
 
     if (useVertexAi) {
+        if (!isValidHostLabel(vertexRegion)) {
+            console.warn('Vertex AI region is not valid');
+            const err = createDispatchHttpError('Vertex AI region is not valid.', 400);
+            ctx.inspection.fail(err, 400);
+            ctx.emit.error(err);
+            return;
+        }
         let vertexEndpoint;
         try {
             vertexEndpoint = resolveVertexBaseUrl(body, vertexRegion, getVertexApiHost);
@@ -180,6 +188,9 @@ export async function dispatchMakerSuite(ctx) {
     const aspectRatio = typeof body.request_image_aspect_ratio === 'string' ? body.request_image_aspect_ratio.trim() : '';
     const imageSize = typeof body.request_image_resolution === 'string' ? body.request_image_resolution.trim() : '';
     const caps = resolveModelCapabilities(model, { source: useVertexAi ? 'vertexai' : 'makersuite' });
+    const normalizedModelId = String(caps.modelId || model).replace(/^.*\//, '');
+    const isGeminiHelium = /^gemini-helium(?:-|$)/i.test(normalizedModelId);
+    const isGemini4 = /^gemini-(?:4|helium)(?:-|$)/i.test(normalizedModelId);
 
     const responseMimeType = body.responseMimeType ?? (body.json_schema ? 'application/json' : undefined);
     const responseSchema = body.responseSchema ?? (body.json_schema ? body.json_schema.value : undefined);
@@ -247,7 +258,7 @@ export async function dispatchMakerSuite(ctx) {
             delete generationConfig.stopSequences;
         }
 
-        if (caps.params.temperature === 'unsupported') {
+        if (caps.params.temperature === 'unsupported' || isGeminiHelium) {
             delete generationConfig.temperature;
             delete generationConfig.topP;
             delete generationConfig.topK;
@@ -255,6 +266,12 @@ export async function dispatchMakerSuite(ctx) {
         }
         if (caps.params.seed === 'unsupported') {
             delete generationConfig.seed;
+        }
+
+        // Foreground segment output limit for Gemini 4 Carbon / Argon
+        const gemini4UnaryLimit = stream ? 65536 : 32768;
+        if (/^gemini-4-(?:carbon|argon)(?:-|$)/i.test(normalizedModelId) && generationConfig.maxOutputTokens > gemini4UnaryLimit) {
+            generationConfig.maxOutputTokens = gemini4UnaryLimit;
         }
 
         const enableImageModality = requestImages && caps.media.imageOutput !== 'unsupported';
@@ -290,14 +307,30 @@ export async function dispatchMakerSuite(ctx) {
             tools.push({ googleSearch: {} });
         }
 
-        if (caps.reasoning.mode === 'thinking_level' || caps.reasoning.mode === 'thinking_budget') {
+        if (caps.reasoning.mode === 'thinking_level' || caps.reasoning.mode === 'thinking_budget' || isGeminiHelium) {
             const reasoningToken = normalizeReasoningToken(reasoningEffort);
             const thinkingConfig = { includeThoughts: includeReasoning };
 
-            if (reasoningToken === 'off') {
+            if (isGeminiHelium && caps.reasoning.mode !== 'thinking_level' && caps.reasoning.mode !== 'thinking_budget') {
+                const heliumLevelMap = {
+                    off: 'LOW',
+                    minimal: 'LOW',
+                    low: 'LOW',
+                    medium: 'MEDIUM',
+                    high: 'HIGH',
+                    xhigh: 'XHIGH',
+                    max: 'XHIGH',
+                };
+                if (Object.hasOwn(heliumLevelMap, reasoningToken)) {
+                    thinkingConfig.thinkingLevel = heliumLevelMap[reasoningToken];
+                }
+            } else if (reasoningToken === 'off') {
                 if (caps.reasoning.canDisable) {
                     if (caps.reasoning.mode === 'thinking_level') {
-                        thinkingConfig.thinkingLevel = resolveReasoningEffort('off', caps);
+                        const offLevel = resolveReasoningEffort('off', caps);
+                        if (typeof offLevel === 'string' && offLevel.length > 0) {
+                            thinkingConfig.thinkingLevel = isGemini4 ? offLevel.toUpperCase() : offLevel;
+                        }
                     } else if (caps.reasoning.offBehavior === 'budget_zero') {
                         thinkingConfig.thinkingBudget = 0;
                     }
@@ -308,7 +341,7 @@ export async function dispatchMakerSuite(ctx) {
                     thinkingConfig.thinkingBudget = thinkingBudget;
                 }
                 if (typeof thinkingBudget === 'string' && thinkingBudget.length > 0) {
-                    thinkingConfig.thinkingLevel = thinkingBudget;
+                    thinkingConfig.thinkingLevel = isGemini4 ? thinkingBudget.toUpperCase() : thinkingBudget;
                 }
             }
 

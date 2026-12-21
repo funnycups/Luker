@@ -5,6 +5,7 @@ import { guardAbortedFetch } from '../../util/node-fetch.js';
 
 const fetch = guardAbortedFetch(rawFetch);
 import urlJoin from 'url-join';
+import { CustomAuthError, redactCustomKey, resolveCustomAuth } from '../../custom-auth.js';
 
 import {
     AIMLAPI_HEADERS,
@@ -17,9 +18,12 @@ import {
     color,
     flattenSchema,
     getConfigValue,
+    isValidHostLabel,
     mergeObjectWithYaml,
     trimTrailingSlash,
 } from '../../util.js';
+import { NANOGPT_HOST } from '../../nanogpt-host.js';
+import { addClientNameHeaders } from '../../additional-headers.js';
 import { normalizeProviderBaseUrl } from '../../util/base-url.js';
 import {
     assertHttpUpstreamUrl,
@@ -97,7 +101,7 @@ const API_GROQ = 'https://api.groq.com/openai/v1';
 const API_MAKERSUITE = 'https://generativelanguage.googleapis.com';
 const API_CHUTES = 'https://llm.chutes.ai/v1';
 const API_ELECTRONHUB = 'https://api.electronhub.ai/v1';
-const API_NANOGPT = 'https://nano-gpt.com/api/v1';
+const API_NANOGPT = `${NANOGPT_HOST}/api/v1`;
 const API_DEEPSEEK = 'https://api.deepseek.com/beta';
 const API_XAI = 'https://api.x.ai/v1';
 const API_AIMLAPI = 'https://api.aimlapi.com/v1';
@@ -439,6 +443,7 @@ router.post('/status', async function (request, statusResponse) {
     };
     statusResponse.on('close', onResponseClose);
     let proxyCleanup = () => {};
+    let customAuth;
 
     try {
         if (!request.body) {
@@ -447,6 +452,9 @@ router.post('/status', async function (request, statusResponse) {
             }
             return statusResponse.sendStatus(400);
         }
+
+        customAuth = request.body.chat_completion_source === CHAT_COMPLETION_SOURCES.CUSTOM
+            ? resolveCustomAuth(request.user.directories, request.body) : undefined;
 
         const { draftApiKey, draftNoAuth } = parseDraftProbeAuth(request, PROBE_URL_FIELDS);
         const byteBudget = isDraftProbe ? { remaining: MAX_MODEL_LIST_BYTES } : null;
@@ -527,16 +535,23 @@ router.post('/status', async function (request, statusResponse) {
             if (isDraftProbe && !customUrl) {
                 throw new ProbeError(400, 'invalid_request', 'Custom endpoint URL is required.');
             }
-            hasCustomUrl = Boolean(customUrl);
-            apiUrl = normalizeProviderBaseUrl('custom', customUrl);
-            apiKey = await resolveProbeApiKey(SECRET_KEYS.CUSTOM, {
-                endpointMode: 'official',
-                targetUrl: customUrl || apiUrl,
-                alternateTargetUrl: resolveAlternateTargetUrl(customUrl, apiUrl),
-                officialOrigin: '',
-            });
+            if (customAuth) {
+                apiUrl = customAuth.endpoint;
+                apiKey = customAuth.key;
+                hasCustomUrl = Boolean(apiUrl);
+            } else {
+                hasCustomUrl = Boolean(customUrl);
+                apiUrl = normalizeProviderBaseUrl('custom', customUrl);
+                apiKey = await resolveProbeApiKey(SECRET_KEYS.CUSTOM, {
+                    endpointMode: 'official',
+                    targetUrl: customUrl || apiUrl,
+                    alternateTargetUrl: resolveAlternateTargetUrl(customUrl, apiUrl),
+                    officialOrigin: '',
+                });
+            }
             headers = {};
             mergeObjectWithYaml(headers, request.body.custom_include_headers);
+            addClientNameHeaders(headers);
         } else if (source === CHAT_COMPLETION_SOURCES.COHERE) {
             apiUrl = API_COHERE_V1;
             apiKey = await resolveProbeApiKey(SECRET_KEYS.COHERE, {
@@ -562,7 +577,7 @@ router.post('/status', async function (request, statusResponse) {
             apiUrl = API_NANOGPT;
             apiKey = await resolveProbeApiKey(SECRET_KEYS.NANOGPT, {
                 targetUrl: apiUrl,
-                officialOrigin: 'https://nano-gpt.com',
+                officialOrigin: ['https://nano-gpt.com', 'https://api.nano-gpt.com'],
             });
             headers = {};
             queryParams = { detailed: true };
@@ -657,21 +672,30 @@ router.post('/status', async function (request, statusResponse) {
                         }))
                     : [];
 
-                // Add fast router versions for models that have them
-                const fastRouters = {
-                    'accounts/fireworks/models/glm-5p2': 'accounts/fireworks/routers/glm-5p2-fast',
-                    'accounts/fireworks/models/kimi-k2p6': 'accounts/fireworks/routers/kimi-k2p6-fast',
-                    'accounts/fireworks/models/kimi-k2p7-code': 'accounts/fireworks/routers/kimi-k2p7-code-fast',
-                    'accounts/fireworks/models/kimi-k3': 'accounts/fireworks/routers/kimi-k3-fast',
+                // Add router versions (fast, ultrafast) for models that have them
+                const routerVariants = {
+                    fast: {
+                        'accounts/fireworks/models/glm-5p2': 'accounts/fireworks/routers/glm-5p2-fast',
+                        'accounts/fireworks/models/kimi-k2p6': 'accounts/fireworks/routers/kimi-k2p6-fast',
+                        'accounts/fireworks/models/kimi-k2p7-code': 'accounts/fireworks/routers/kimi-k2p7-code-fast',
+                        'accounts/fireworks/models/glm-5p3': 'accounts/fireworks/routers/glm-5p3-fast',
+                        'accounts/fireworks/models/kimi-k3': 'accounts/fireworks/routers/kimi-k3-fast',
+                    },
+                    ultrafast: {
+                        'accounts/fireworks/models/deepseek-v4p1-flash-1017': 'accounts/fireworks/routers/deepseek-v4p1-flash-1017-ultrafast',
+                        'accounts/fireworks/models/kimi-k3p1-pro': 'accounts/fireworks/routers/kimi-k3p1-pro-ultrafast',
+                    },
                 };
-                for (const [standardId, fastId] of Object.entries(fastRouters)) {
-                    const standard = models.find(m => m.id === standardId);
-                    if (standard) {
-                        models.push({
-                            ...standard,
-                            id: fastId,
-                            name: standard.name + ' (fast)',
-                        });
+                for (const [variant, routers] of Object.entries(routerVariants)) {
+                    for (const [standardId, routerId] of Object.entries(routers)) {
+                        const standard = models.find(m => m.id === standardId);
+                        if (standard) {
+                            models.push({
+                                ...standard,
+                                id: routerId,
+                                name: `${standard.name} (${variant})`,
+                            });
+                        }
                     }
                 }
                 return models;
@@ -848,6 +872,9 @@ router.post('/status', async function (request, statusResponse) {
 
             const region = String(request.body.vertexai_region || 'us-central1');
             try {
+                if (!isValidHostLabel(region)) {
+                    throw new Error('Vertex AI region is not valid.');
+                }
                 const { mode, origin, rawUrl } = resolveStatusVertexBaseUrl(request.body, region);
                 if (mode === 'base_url') {
                     const authMode = request.body.vertexai_auth_mode || 'express';
@@ -1158,14 +1185,18 @@ router.post('/status', async function (request, statusResponse) {
             modelsUrl.searchParams.append(key, queryParams[key]);
         });
 
-        const requestHeaders = (isDraftProbe || (endpointMode === 'base_url' && !apiKey))
-            ? { ...(apiKey ? { 'Authorization': 'Bearer ' + apiKey } : {}), ...headers }
-            : { 'Authorization': 'Bearer ' + apiKey, ...headers };
+        const requestHeaders = customAuth
+            ? { ...customAuth.headers, ...headers }
+            : ((isDraftProbe || (endpointMode === 'base_url' && !apiKey))
+                ? { ...(apiKey ? { 'Authorization': 'Bearer ' + apiKey } : {}), ...headers }
+                : { 'Authorization': 'Bearer ' + apiKey, ...headers });
 
         const response = await fetchImpl(modelsUrl, {
             method: 'GET',
             headers: requestHeaders,
-            ...(isDraftProbe ? { redirect: 'manual', signal: abortController.signal } : {}),
+            ...(isDraftProbe
+                ? { redirect: 'manual', signal: abortController.signal }
+                : (customAuth?.redirect ? { redirect: customAuth.redirect } : {})),
         });
 
         if (isDraftProbe) {
@@ -1225,11 +1256,14 @@ router.post('/status', async function (request, statusResponse) {
             console.error(
                 `Chat Completion status check failed (GET ${sanitizeUrl(modelsUrl)} -> ${response.status} ${response.statusText}).`,
                 'Either Access Token is incorrect or API endpoint is down.',
-                bodySnippet ? `Response body: ${redactText(bodySnippet)}` : '',
+                bodySnippet ? `Response body: ${redactCustomKey(customAuth, redactText(bodySnippet))}` : '',
             );
             statusResponse.send({ error: true, data: { data: [] } });
         }
     } catch (e) {
+        if (e instanceof CustomAuthError) {
+            return statusResponse.status(400).send({ error: { message: e.message, code: e.code } });
+        }
         if (e instanceof SecretResolutionError) {
             if (isDraftProbe) {
                 const probeError = new ProbeError(400, e.code, e.message);
@@ -1432,7 +1466,7 @@ const CHAT_GENERATE_URL_GUARD_CONFIG = Object.freeze({
     [CHAT_COMPLETION_SOURCES.AIMLAPI]: { secretKey: SECRET_KEYS.AIMLAPI, officialOrigin: 'https://api.aimlapi.com', normSource: 'aimlapi' },
     [CHAT_COMPLETION_SOURCES.CHUTES]: { secretKey: SECRET_KEYS.CHUTES, officialOrigin: ['https://llm.chutes.ai', 'https://api.chutes.ai'], normSource: 'chutes' },
     [CHAT_COMPLETION_SOURCES.ELECTRONHUB]: { secretKey: SECRET_KEYS.ELECTRONHUB, officialOrigin: 'https://api.electronhub.ai', normSource: 'electronhub' },
-    [CHAT_COMPLETION_SOURCES.NANOGPT]: { secretKey: SECRET_KEYS.NANOGPT, officialOrigin: 'https://nano-gpt.com', normSource: 'nanogpt' },
+    [CHAT_COMPLETION_SOURCES.NANOGPT]: { secretKey: SECRET_KEYS.NANOGPT, officialOrigin: ['https://nano-gpt.com', 'https://api.nano-gpt.com'], normSource: 'nanogpt' },
     [CHAT_COMPLETION_SOURCES.FIREWORKS]: { secretKey: SECRET_KEYS.FIREWORKS, officialOrigin: 'https://api.fireworks.ai', normSource: 'fireworks' },
     [CHAT_COMPLETION_SOURCES.MOONSHOT]: { secretKey: SECRET_KEYS.MOONSHOT, officialOrigin: 'https://api.moonshot.ai', normSource: 'moonshot' },
     [CHAT_COMPLETION_SOURCES.MINIMAX]: { secretKey: SECRET_KEYS.MINIMAX, officialOrigin: ['https://api.minimax.io', 'https://api.minimaxi.com'], normSource: 'minimax' },
@@ -1443,7 +1477,7 @@ const CHAT_GENERATE_URL_GUARD_CONFIG = Object.freeze({
     [CHAT_COMPLETION_SOURCES.WORKERS_AI]: { secretKey: SECRET_KEYS.WORKERS_AI, officialOrigin: 'https://api.cloudflare.com', normSource: 'workers_ai' },
 });
 
-async function guardChatGenerateSavedSecretUrl(req) {
+async function guardChatGenerateSavedSecretUrl(req, { skipCustomGuard = false } = {}) {
     const body = req.body || {};
     const source = String(body.chat_completion_source || '');
     if (!source) return;
@@ -1455,6 +1489,7 @@ async function guardChatGenerateSavedSecretUrl(req) {
     let normSource = '';
 
     if (source === CHAT_COMPLETION_SOURCES.CUSTOM) {
+        if (skipCustomGuard) return;
         rawUrl = String(body.custom_url || '').trim();
         secretKey = SECRET_KEYS.CUSTOM;
         normSource = 'custom';
@@ -1508,8 +1543,20 @@ async function guardChatGenerateSavedSecretUrl(req) {
 }
 
 router.post('/generate', async (req, res) => {
+    let customAuth;
+    if (req.body?.chat_completion_source === CHAT_COMPLETION_SOURCES.CUSTOM) {
+        try {
+            customAuth = resolveCustomAuth(req.user.directories, req.body);
+        } catch (error) {
+            if (error instanceof CustomAuthError) {
+                return res.status(400).send({ error: { message: error.message, code: error.code } });
+            }
+            console.error('Chat completion custom auth failed:', redactError(error));
+            return res.status(500).json({ error: { code: 'internal_error', message: 'Internal server error.' } });
+        }
+    }
     try {
-        await guardChatGenerateSavedSecretUrl(req);
+        await guardChatGenerateSavedSecretUrl(req, { skipCustomGuard: Boolean(customAuth) });
     } catch (error) {
         if (error instanceof ProbeError || error instanceof SecretResolutionError) {
             return res.status(error.status).json({ error: { code: error.code, message: error.message } });
@@ -1598,7 +1645,7 @@ multimodalModels.post('/aimlapi', async (_req, res) => {
 
 multimodalModels.post('/nanogpt', async (_req, res) => {
     try {
-        const response = await fetch('https://nano-gpt.com/api/v1/models?detailed=true');
+        const response = await fetch(`${NANOGPT_HOST}/api/v1/models?detailed=true`);
 
         if (!response.ok) {
             return res.json([]);

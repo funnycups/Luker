@@ -82,7 +82,7 @@ export const RUNTIME_CONFIG_FIELDS = Object.freeze([
         key: 'whitelistImportDomains',
         section: 'imports',
         type: 'hostList',
-        defaultValue: ['localhost', 'cdn.discordapp.com', 'files.catbox.moe', 'raw.githubusercontent.com'],
+        defaultValue: ['cdn.discordapp.com', 'files.catbox.moe', 'raw.githubusercontent.com'],
         applyMode: 'live',
     }),
     defineField({
@@ -350,10 +350,10 @@ export const RUNTIME_CONFIG_FIELDS = Object.freeze([
         applyMode: 'restart',
     }),
     defineField({
-        key: 'privateAddressWhitelist.enabled',
+        key: 'privateAddressWhitelist.mode',
         section: 'security',
-        type: 'boolean',
-        defaultValue: false,
+        type: 'tribool',
+        defaultValue: 'auto',
         applyMode: 'restart',
     }),
     defineField({

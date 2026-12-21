@@ -134,9 +134,9 @@ export function createMessageRenderer(host) {
             }
 
             const regexPlacement = getRegexPlacement();
-            const usableMessages = chat.map((x, index) => ({ message: x, index: index })).filter(x => !x.message.is_system);
-            const indexOf = usableMessages.findIndex(x => x.index === Number(messageId));
-            const depth = messageId >= 0 && indexOf !== -1 ? (usableMessages.length - indexOf - 1) : undefined;
+            // Hidden messages don't count towards the depth, but have one themselves: the number of visible messages after them
+            const isChatMessage = messageId !== null && messageId >= 0 && messageId < chat.length;
+            const depth = isChatMessage ? chat.slice(Number(messageId) + 1).filter(x => !x.is_system).length : undefined;
 
             mes = MessageFormatter.runStage(MessageFormatter.stage.BEFORE_REGEX, mes,
                 { ch_name, isSystem, isUser, messageId, isReasoning },
@@ -267,7 +267,10 @@ export function createMessageRenderer(host) {
     function createModelIcon(apiName, modelName = '') {
         const image = new Image();
         image.classList.add('icon-svg');
-        image.src = `/img/${apiName}.svg`;
+        // Icons are files in /img/, named after the API. Other names have no icon.
+        if (typeof apiName === 'string' && /^[\w-]+$/.test(apiName)) {
+            image.src = `/img/${apiName}.svg`;
+        }
         image.title = modelName ? `${apiName} - ${modelName}` : apiName;
         return image;
     }
@@ -543,6 +546,38 @@ export function createMessageRenderer(host) {
     }
 
     /**
+     * Gets the tool calls that belong to the active swipe of a message.
+     * @param {object} message Assistant message
+     * @returns {Array<object>} Tool calls in the order they were made
+     */
+    function getSwipeToolCalls(message) {
+        const calls = message?.extra?.swipe_tool_calls;
+        return Array.isArray(calls) ? calls.filter(call => Array.isArray(call?.tool_invocations)) : [];
+    }
+
+    /**
+     * Renders the active swipe's tool calls into `.mes_swipe_tool_calls`.
+     * @param {object} message Assistant message
+     * @param {any} messageElement Message element
+     */
+    function renderSwipeToolCalls(message, messageElement) {
+        const container = messageElement.find('.mes_swipe_tool_calls').empty();
+        const calls = getSwipeToolCalls(message);
+        if (!calls.length) {
+            return;
+        }
+        const formatToolInvocation = typeof host.formatToolInvocationMessage === 'function'
+            ? host.formatToolInvocationMessage
+            : (invocations) => host.ToolManager.formatToolInvocationMessage(invocations);
+        for (const call of calls) {
+            if (call.text) {
+                container.append(messageFormatting(call.text, message.name, false, false, -1));
+            }
+            container.append(formatToolInvocation(call.tool_invocations));
+        }
+    }
+
+    /**
      * Formats the title for the generation timer.
      * @param {any} gen_started Date when generation was started
      * @param {any} gen_finished Date when generation was finished
@@ -770,6 +805,7 @@ export function createMessageRenderer(host) {
         if (type === 'swipe') {
             newMessage.attr('swipeid', params.swipeId);
             newMessage.find('.mes_text').html(messageText).attr('title', title);
+            renderSwipeToolCalls(mes, newMessage);
             newMessage.find('.timestamp').text(timestamp).attr('title', `${params.extra.api} - ${params.extra.model}`);
             host.updateReasoningUI(newMessage);
             host.renderMessageCitations(mes, newMessage, { sourcesLabel: t`Sources` });
@@ -787,6 +823,7 @@ export function createMessageRenderer(host) {
             }
         } else {
             newMessage.find('.mes_text').append(messageText);
+            renderSwipeToolCalls(mes, newMessage);
             host.renderMessageCitations(mes, newMessage, { sourcesLabel: t`Sources` });
             host.appendMediaToMessage(mes, newMessage, scroll ? SCROLL_BEHAVIOR.ADJUST : SCROLL_BEHAVIOR.NONE);
         }
@@ -927,6 +964,7 @@ export function createMessageRenderer(host) {
         host.renderMessageCitations(mes, messageElement, { sourcesLabel: t`Sources` });
         host.appendMediaToMessage(mes, messageElement, adjustMediaScroll);
         messageElement.find('.mes_text').html(messageHTML);
+        renderSwipeToolCalls(mes, messageElement);
         host.addCopyToCodeBlocks(messageElement);
 
         // Set the swipes counter for all non-user messages.
@@ -1118,6 +1156,8 @@ export function createMessageRenderer(host) {
         updateMessageBlock,
         updateMessageItemizedPromptButton,
         getMessageTextHTML,
+        getSwipeToolCalls,
+        renderSwipeToolCalls,
         addOneMessage,
         updateMessageElement,
         getCharacterAvatar,

@@ -82,7 +82,9 @@ export function createShellDomBindings(host) {
             host.cancelStatusCheck('Canceled because main api changed');
             host.changeMainAPI();
             host.saveSettingsDebounced();
-            await eventSource.emit(event_types.MAIN_API_CHANGED, { apiId: main_api });
+            if (!host.isCustomConnectionTransition?.()) {
+                await eventSource.emit(event_types.MAIN_API_CHANGED, { apiId: main_api });
+            }
         });
 
         ////////////////// OPTIMIZED RANGE SLIDER LISTENERS////////////////

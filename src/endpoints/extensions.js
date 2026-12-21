@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import express from 'express';
 import * as isomorphicGit from 'isomorphic-git';
 import sanitize from 'sanitize-filename';
-import { CheckRepoActions, default as simpleGit } from 'simple-git';
+import { CheckRepoActions, simpleGit } from 'simple-git';
 
 import { PUBLIC_DIRECTORIES } from '../constants.js';
 import { color, getConfigValue, hasSymbolicLinks, isValidUrl } from '../util.js';
@@ -19,6 +19,12 @@ import {
     noSymlinkFs,
     shouldUseSystemGit,
 } from '../git/client.js';
+import {
+    getGitRemoteConfig,
+    GitRemoteNotAllowedError,
+    prepareGitRemoteUrl,
+} from '../git/remote-access.js';
+import { isPrivateRequestFilterEnabled } from '../private-request-filter.js';
 import {
     buildCloneUrlCandidates,
     extractHttpStatusCode,
@@ -43,7 +49,48 @@ const OPTIONS = Object.freeze({ timeout: { block: 5 * 60 * 1000 } });
  * @param {string} baseDir
  */
 function createExtensionGit(baseDir) {
-    return simpleGit(createHardenedSimpleGitOptions({ baseDir, ...OPTIONS }));
+    return simpleGit(createHardenedSimpleGitOptions({ baseDir, ...OPTIONS, config: getGitRemoteConfig() }));
+}
+
+/**
+ * Gets the remote URL of a repository in a form that can be shown: without a user name or access token in it.
+ * @param {string} remoteUrl Remote URL as configured in the repository
+ * @returns {string} Remote URL without credentials
+ */
+function getDisplayRemoteUrl(remoteUrl) {
+    try {
+        const url = new URL(remoteUrl);
+        if (!url.username && !url.password) {
+            return remoteUrl;
+        }
+        url.username = '';
+        url.password = '';
+        return url.toString();
+    } catch {
+        // Not a URL, like the "git@host:owner/repo.git" form
+        return remoteUrl;
+    }
+}
+
+/**
+ * Prepares the origin remote of an extension repository before it is fetched or pulled:
+ * refuses it if the private request filter does not allow it, and updates it to the URL it redirects to.
+ * @param {import('simple-git').SimpleGit} git Git instance of the extension repository
+ * @returns {Promise<void>}
+ */
+async function prepareOriginRemote(git) {
+    if (!isPrivateRequestFilterEnabled()) {
+        return;
+    }
+    const remoteUrl = String(await git.remote(['get-url', 'origin'])).trim();
+    if (!remoteUrl) {
+        return;
+    }
+    const preparedUrl = await prepareGitRemoteUrl(remoteUrl);
+    if (preparedUrl !== remoteUrl) {
+        console.info(`Updating the remote of the extension to ${getDisplayRemoteUrl(preparedUrl)}, where ${getDisplayRemoteUrl(remoteUrl)} redirects to`);
+        await git.remote(['set-url', 'origin', preparedUrl]);
+    }
 }
 
 /**
@@ -217,7 +264,8 @@ async function listServerRefsWithCandidates({ remoteUrl, prefix }) {
 }
 
 async function fetchWithIsomorphicCandidates(extensionPath, options) {
-    const remoteUrl = await getRemoteUrlWithIsomorphic(extensionPath);
+    const rawRemoteUrl = await getRemoteUrlWithIsomorphic(extensionPath);
+    const remoteUrl = rawRemoteUrl ? await prepareGitRemoteUrl(rawRemoteUrl) : '';
     const candidates = remoteUrl ? buildCloneUrlCandidates(remoteUrl) : [''];
     let lastError;
 
@@ -279,9 +327,10 @@ async function checkIfRepoIsUpToDateWithIsomorphic(extensionPath) {
         };
     }
 
+    const preparedRemoteUrl = await prepareGitRemoteUrl(remoteUrl);
     const targetRef = `refs/heads/${currentBranch}`;
     const { refs, resolvedUrl } = await listServerRefsWithCandidates({
-        remoteUrl,
+        remoteUrl: preparedRemoteUrl,
         prefix: targetRef,
     });
     const match = refs.find(ref => ref.ref === targetRef);
@@ -289,8 +338,8 @@ async function checkIfRepoIsUpToDateWithIsomorphic(extensionPath) {
 
     return {
         isUpToDate: !remoteCommitHash || currentCommitHash === remoteCommitHash,
-        remoteUrl,
-        resolvedRemoteUrl: resolvedUrl || remoteUrl,
+        remoteUrl: getDisplayRemoteUrl(preparedRemoteUrl),
+        resolvedRemoteUrl: resolvedUrl || preparedRemoteUrl,
         currentBranchName: currentBranch,
         currentCommitHash,
         remoteCommitHash,
@@ -350,6 +399,13 @@ function hasExtensionGitRepo(extensionPath) {
  * @returns {{ status: number, message: string }}
  */
 function formatExtensionErrorResponse(error) {
+    if (error instanceof GitRemoteNotAllowedError) {
+        return {
+            status: 403,
+            message: error.message,
+        };
+    }
+
     const raw = /** @type {any} */ (error);
     const rawMessage = redactText(raw?.message || String(error || ''));
     const lowerMessage = rawMessage.toLowerCase();
@@ -440,9 +496,10 @@ async function getVersionWithIsomorphic(extensionPath) {
     }
 
     try {
+        const preparedRemoteUrl = await prepareGitRemoteUrl(remoteUrl);
         const targetRef = `refs/heads/${currentBranchName}`;
         const { refs } = await listServerRefsWithCandidates({
-            remoteUrl,
+            remoteUrl: preparedRemoteUrl,
             prefix: targetRef,
         });
         const match = refs.find(ref => ref.ref === targetRef);
@@ -452,17 +509,20 @@ async function getVersionWithIsomorphic(extensionPath) {
             currentBranchName,
             currentCommitHash,
             isUpToDate: !remoteCommitHash || currentCommitHash === remoteCommitHash,
-            remoteUrl,
+            remoteUrl: getDisplayRemoteUrl(preparedRemoteUrl),
             remoteCommitHash,
         };
     } catch (error) {
+        if (error instanceof GitRemoteNotAllowedError) {
+            throw error;
+        }
         console.error(`Failed to query remote refs for extension at ${extensionPath}`, redactError(error));
         return {
             isGitRepo: true,
             currentBranchName,
             currentCommitHash,
             isUpToDate: true,
-            remoteUrl,
+            remoteUrl: getDisplayRemoteUrl(remoteUrl),
             remoteCommitHash: '',
         };
     }
@@ -521,10 +581,11 @@ async function updateWithIsomorphic(extensionPath) {
 }
 
 async function forceUpdateWithIsomorphic(extensionPath) {
-    const remoteUrl = String(await getRemoteUrlWithIsomorphic(extensionPath) || '').trim();
-    if (!remoteUrl) {
+    const rawRemoteUrl = String(await getRemoteUrlWithIsomorphic(extensionPath) || '').trim();
+    if (!rawRemoteUrl) {
         throw createExtensionUpdateConflictError('Cannot determine extension remote URL.');
     }
+    const remoteUrl = await prepareGitRemoteUrl(rawRemoteUrl);
 
     const currentBranch = String(await isomorphicGit.currentBranch({
         fs,
@@ -562,7 +623,7 @@ async function forceUpdateWithIsomorphic(extensionPath) {
 
     return {
         isUpToDate: false,
-        remoteUrl: resolvedCloneUrl || remoteUrl,
+        remoteUrl: getDisplayRemoteUrl(resolvedCloneUrl || remoteUrl),
         currentBranchName: usedBranch,
         currentCommitHash,
         forced: true,
@@ -712,7 +773,7 @@ async function checkIfRepoIsUpToDate(extensionPath) {
     if (!branchName) {
         return {
             isUpToDate: true,
-            remoteUrl,
+            remoteUrl: getDisplayRemoteUrl(remoteUrl),
             remoteCommitHash: '',
         };
     }
@@ -723,7 +784,7 @@ async function checkIfRepoIsUpToDate(extensionPath) {
 
     return {
         isUpToDate: !remoteCommitHash || remoteCommitHash === currentCommitHash,
-        remoteUrl,
+        remoteUrl: getDisplayRemoteUrl(remoteUrl),
         remoteCommitHash,
     };
 }
@@ -779,7 +840,7 @@ router.post('/install', async (request, response, next) => {
         }
 
         const configuredBackend = getConfiguredGitBackend();
-        const git = createGitClient({ backend: configuredBackend });
+        const git = createGitClient({ backend: configuredBackend, config: getGitRemoteConfig() });
 
         // make sure the third-party directory exists
         if (!fs.existsSync(path.join(request.user.directories.extensions))) {
@@ -824,27 +885,28 @@ router.post('/install', async (request, response, next) => {
         if (branch) {
             cloneOptions.branch = branch;
         }
+        const cloneUrl = await prepareGitRemoteUrl(parsedUrl.href);
         if (git.backend === GIT_BACKENDS.BUILTIN) {
             const resolvedCloneUrl = await cloneWithIsomorphicRetry({
-                url,
+                url: cloneUrl,
                 extensionPath: clonePath,
                 branch,
             });
-            console.info(`Extension has been cloned with isomorphic-git to ${extensionPath} from ${resolvedCloneUrl} at ${branch || '(default)'} branch`);
+            console.info(`Extension has been cloned with isomorphic-git to ${extensionPath} from ${getDisplayRemoteUrl(resolvedCloneUrl)} at ${branch || '(default)'} branch`);
         } else {
             try {
-                await git.clone(url, clonePath, cloneOptions);
-                console.info(`Extension has been cloned to ${extensionPath} from ${url} at ${branch || '(default)'} branch`);
+                await git.clone(cloneUrl, clonePath, cloneOptions);
+                console.info(`Extension has been cloned to ${extensionPath} from ${getDisplayRemoteUrl(cloneUrl)} at ${branch || '(default)'} branch`);
             } catch (error) {
                 if (!canFallbackToBuiltinGit(configuredBackend, error)) {
                     throw error;
                 }
                 const resolvedCloneUrl = await cloneWithIsomorphicRetry({
-                    url,
+                    url: cloneUrl,
                     extensionPath: clonePath,
                     branch,
                 });
-                console.info(`Extension has been cloned with isomorphic-git to ${extensionPath} from ${resolvedCloneUrl} at ${branch || '(default)'} branch`);
+                console.info(`Extension has been cloned with isomorphic-git to ${extensionPath} from ${getDisplayRemoteUrl(resolvedCloneUrl)} at ${branch || '(default)'} branch`);
             }
         }
 
@@ -1013,6 +1075,7 @@ router.post('/update', async (request, response, next) => {
                 await cleanupStagedWorkPath();
                 return response.status(422).send('This extension is not a Git repository. Reinstall it from its repository URL to enable updates.');
             }
+            await prepareOriginRemote(git);
             const { isUpToDate, remoteUrl } = await checkIfRepoIsUpToDate(workPath);
             const currentBranch = await git.branch();
             if (!isUpToDate) {
@@ -1098,6 +1161,7 @@ router.post('/branches', async (request, response, next) => {
 
         try {
             const git = createExtensionGit(extensionPath);
+            await prepareOriginRemote(git);
             const remotes = await git.getRemotes(true);
             const remoteGit = await withResolvedGitProxy(git, remotes[0]?.refs?.fetch || '');
             // Unshallow the repository if it is shallow
@@ -1342,6 +1406,7 @@ router.post('/version', async (request, response) => {
             const currentBranchName = currentBranch.current || '';
             const remotes = await git.getRemotes(true);
             const remoteUrl = remotes[0]?.refs?.fetch || '';
+            const displayRemoteUrl = getDisplayRemoteUrl(remoteUrl);
             console.debug(extensionName, currentBranchName, currentCommitHash);
 
             if (!currentBranchName || !remoteUrl) {
@@ -1350,13 +1415,17 @@ router.post('/version', async (request, response) => {
                     currentBranchName,
                     currentCommitHash,
                     isUpToDate: true,
-                    remoteUrl,
+                    remoteUrl: displayRemoteUrl,
                     remoteCommitHash: '',
                 });
             }
 
             try {
-                const remoteGit = await withResolvedGitProxy(git, remoteUrl);
+                await prepareOriginRemote(git);
+                const updatedRemotes = await git.getRemotes(true);
+                const activeRemoteUrl = updatedRemotes[0]?.refs?.fetch || remoteUrl;
+                const activeDisplayRemoteUrl = getDisplayRemoteUrl(activeRemoteUrl);
+                const remoteGit = await withResolvedGitProxy(git, activeRemoteUrl);
                 const lsRemoteOutput = await remoteGit.listRemote(['origin', `refs/heads/${currentBranchName}`]);
                 const remoteCommitHash = parseLsRemoteSha(lsRemoteOutput);
                 return response.send({
@@ -1364,11 +1433,11 @@ router.post('/version', async (request, response) => {
                     currentBranchName,
                     currentCommitHash,
                     isUpToDate: !remoteCommitHash || remoteCommitHash === currentCommitHash,
-                    remoteUrl,
+                    remoteUrl: activeDisplayRemoteUrl,
                     remoteCommitHash,
                 });
             } catch (remoteError) {
-                if (isGitUnavailableError(remoteError)) {
+                if (remoteError instanceof GitRemoteNotAllowedError || isGitUnavailableError(remoteError)) {
                     throw remoteError;
                 }
                 console.error(`Failed to query remote refs for extension at ${extensionPath}`, redactError(remoteError));
@@ -1377,11 +1446,14 @@ router.post('/version', async (request, response) => {
                     currentBranchName,
                     currentCommitHash,
                     isUpToDate: true,
-                    remoteUrl,
+                    remoteUrl: displayRemoteUrl,
                     remoteCommitHash: '',
                 });
             }
         } catch (error) {
+            if (error instanceof GitRemoteNotAllowedError) {
+                throw error;
+            }
             if (canFallbackToBuiltinGit(configuredBackend, error)) {
                 return response.send(await getVersionWithIsomorphic(extensionPath));
             }
@@ -1393,6 +1465,10 @@ router.post('/version', async (request, response) => {
             return response.send({ ...EMPTY_EXTENSION_VERSION });
         }
     } catch (error) {
+        if (error instanceof GitRemoteNotAllowedError) {
+            console.warn('Getting extension version failed', error.reason);
+            return response.status(403).send(error.message);
+        }
         console.error('Getting extension version failed', error);
         return response.status(500).send('Internal Server Error. Check the server logs for more details.');
     }

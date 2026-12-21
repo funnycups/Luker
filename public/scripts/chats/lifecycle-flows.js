@@ -122,144 +122,155 @@ export async function executeDeleteCharacterChatFlow(
     const chatFileBase = String(fileName || '').replace(/\.jsonl$/i, '');
     const deletedCurrentChat = previousSelectedChat.replace(/\.jsonl$/i, '') === chatFileBase;
 
-    if (deletedCurrentChat && !deps.getSelectedGroup() && Number(characterId) === Number(deps.getThisChid())) {
-        if (!await deps.confirmChatSwitchGuard({ skipConfirmation: skipSwitchGuard })) {
+    let guardPromise = null;
+    let guardTransitionEpoch = null;
+    try {
+        if (deletedCurrentChat && !deps.getSelectedGroup() && Number(characterId) === Number(deps.getThisChid())) {
+            guardPromise = deps.confirmChatSwitchGuard({ skipConfirmation: skipSwitchGuard });
+            const confirmed = await guardPromise;
+            guardTransitionEpoch = guardPromise?.getBumpedEpoch?.() ?? null;
+            if (!confirmed) {
+                return false;
+            }
+        }
+
+        let mediaPaths = [];
+        let deleteLorebooks = [];
+        if (mediaPrompt) {
+            const extras = await resolveChatDeletionExtras(
+                deps,
+                {
+                    scope: 'chat',
+                    char_dir: String(character.avatar || '').replace(/\.png$/i, ''),
+                    chat_name: chatFileBase,
+                },
+                {
+                    confirmLabel: deps.t`Delete chat and selected images`,
+                    skipLabel: deps.t`Delete chat only`,
+                    errorTitle: deps.t`Failed to delete chat.`,
+                },
+            );
+            if (extras.cancelled) {
+                return false;
+            }
+            mediaPaths = extras.mediaPaths;
+            deleteLorebooks = extras.deleteLorebooks;
+        }
+
+        const fetchFn = deps.fetch || globalThis.fetch;
+        const headers = createIdempotencyHeaders(deps.getRequestHeaders());
+        await deps.flushPendingSettingsSave();
+
+        const response = await fetchFn('/api/chats/delete-atomic', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+                avatarUrl: character.avatar,
+                chatFile: chatFileBase,
+                mediaPaths,
+                ...(deleteLorebooks.length > 0 ? { deleteLorebooks } : {}),
+                selectFallbackChat: deletedCurrentChat,
+                undoable: true,
+            }),
+            cache: 'no-cache',
+        });
+
+        if (!response.ok) {
+            const errPayload = await response.json().catch(() => null);
+            if (response.status === 503 || errPayload?.error === 'storage_read_only') {
+                deps.toastr.error(deps.t`Storage is currently read-only.`);
+            } else if (response.status === 404 || errPayload?.code === 'chat_not_found') {
+                deps.toastr.error(deps.t`This chat no longer exists. Reload the chat list and try again.`);
+            } else {
+                deps.toastr.error(deps.t`Failed to delete chat.`);
+            }
+            console.error('Failed to delete chat for character.');
             return false;
         }
-    }
 
-    let mediaPaths = [];
-    let deleteLorebooks = [];
-    if (mediaPrompt) {
-        const extras = await resolveChatDeletionExtras(
-            deps,
-            {
-                scope: 'chat',
-                char_dir: String(character.avatar || '').replace(/\.png$/i, ''),
-                chat_name: chatFileBase,
-            },
-            {
-                confirmLabel: deps.t`Delete chat and selected images`,
-                skipLabel: deps.t`Delete chat only`,
-                errorTitle: deps.t`Failed to delete chat.`,
-            },
-        );
-        if (extras.cancelled) {
-            return false;
-        }
-        mediaPaths = extras.mediaPaths;
-        deleteLorebooks = extras.deleteLorebooks;
-    }
-
-    const fetchFn = deps.fetch || globalThis.fetch;
-    const headers = createIdempotencyHeaders(deps.getRequestHeaders());
-    await deps.flushPendingSettingsSave();
-
-    const response = await fetchFn('/api/chats/delete-atomic', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-            avatarUrl: character.avatar,
-            chatFile: chatFileBase,
-            mediaPaths,
-            ...(deleteLorebooks.length > 0 ? { deleteLorebooks } : {}),
-            selectFallbackChat: deletedCurrentChat,
-            undoable: true,
-        }),
-        cache: 'no-cache',
-    });
-
-    if (!response.ok) {
-        const errPayload = await response.json().catch(() => null);
-        if (response.status === 503 || errPayload?.error === 'storage_read_only') {
-            deps.toastr.error(deps.t`Storage is currently read-only.`);
-        } else if (response.status === 404 || errPayload?.code === 'chat_not_found') {
-            deps.toastr.error(deps.t`This chat no longer exists. Reload the chat list and try again.`);
-        } else {
-            deps.toastr.error(deps.t`Failed to delete chat.`);
-        }
-        console.error('Failed to delete chat for character.');
-        return false;
-    }
-
-    const result = await response.json();
-    const hasDeletedLorebooks = Boolean(result.deletedLorebook)
+        const result = await response.json();
+        const hasDeletedLorebooks = Boolean(result.deletedLorebook)
         || (Array.isArray(result.deletedLorebooks) && result.deletedLorebooks.length > 0);
-    deps.reconcileServerSettingsDelta(result.settingsDelta?.operations || []);
-    if (hasDeletedLorebooks) {
-        await deps.syncAfterLorebooksMutated?.();
-    }
+        deps.reconcileServerSettingsDelta(result.settingsDelta?.operations || []);
+        if (hasDeletedLorebooks) {
+            await deps.syncAfterLorebooksMutated?.();
+        }
 
-    const nextChatFile = typeof result.nextChatFile === 'string' && result.nextChatFile ? result.nextChatFile : '';
-    const replacementChatName = nextChatFile || deps.buildDefaultChatName(character);
+        const nextChatFile = typeof result.nextChatFile === 'string' && result.nextChatFile ? result.nextChatFile : '';
+        const replacementChatName = nextChatFile || deps.buildDefaultChatName(character);
 
-    if (deletedCurrentChat) {
-        if (Number(characterId) === Number(deps.getThisChid())) {
-            await deps.transitionToReplacementChat(characterId, replacementChatName);
-        } else {
-            character.chat = replacementChatName;
+        if (deletedCurrentChat) {
+            if (Number(characterId) === Number(deps.getThisChid())) {
+                await deps.transitionToReplacementChat(characterId, replacementChatName);
+            } else {
+                character.chat = replacementChatName;
+            }
+        }
+
+        const undoToken = typeof result?.undoToken === 'string' && result.undoToken ? result.undoToken : null;
+        if (!undoToken) {
+            deps.toastr.success(deps.t`Chat deleted.`);
+            await deps.emitEvent(deps.eventTypes.CHAT_DELETED, fileName);
+            return true;
+        }
+
+        deps.showUndoToast({
+            message: deps.t`Chat deleted.`,
+            onUndo: async () => {
+                try {
+                    await deps.flushPendingSettingsSave();
+                    const restoreResult = await restoreTrashToken(undoToken, {
+                        getRequestHeaders: deps.getRequestHeaders,
+                        fetchImpl: fetchFn,
+                    });
+
+                    deps.reconcileServerSettingsDelta(restoreResult.settingsDelta?.operations || []);
+                    const lorebookRestored = Array.isArray(restoreResult.restored?.repoRecords)
+                    && restoreResult.restored.repoRecords.some((rec) => rec?.kind === 'world_info');
+                    if (lorebookRestored || hasDeletedLorebooks) {
+                        await deps.syncAfterLorebooksMutated?.();
+                    }
+
+                    const restoredPointer = Array.isArray(restoreResult.updatedCharacters)
+                        ? restoreResult.updatedCharacters.find((c) => c?.avatar === character.avatar)?.chat
+                        : undefined;
+
+                    if (deletedCurrentChat) {
+                        if (Number(characterId) !== Number(deps.getThisChid())) {
+                            if (restoredPointer || String(character.chat || '') === replacementChatName) {
+                                character.chat = restoredPointer || chatFileBase;
+                            }
+                        } else if (restoredPointer || String(character.chat || '') === replacementChatName) {
+                            character.chat = restoredPointer || chatFileBase;
+                            await deps.reopenRestoredChat(characterId, chatFileBase);
+                        }
+                    }
+
+                    await deps.refreshVisibleDeletedChatViews(fileName);
+                } catch (error) {
+                    console.error('Failed to restore chat from server trash', error);
+                    notifyTrashRestoreError(error, deps, deps.t`Failed to restore chat.`);
+                }
+            },
+            onCommit: async () => {
+                try {
+                    await commitTrashToken(undoToken, {
+                        getRequestHeaders: deps.getRequestHeaders,
+                        fetchImpl: fetchFn,
+                    });
+                } catch (error) {
+                    logTrashCommitFailure('chat', error);
+                }
+                await deps.emitEvent(deps.eventTypes.CHAT_DELETED, fileName);
+            },
+        });
+
+        return true;
+    } finally {
+        if (!guardPromise?.releaseBumpedEpoch?.() && guardTransitionEpoch !== null) {
+            deps.releaseChatTransition?.(guardTransitionEpoch);
         }
     }
-
-    const undoToken = typeof result?.undoToken === 'string' && result.undoToken ? result.undoToken : null;
-    if (!undoToken) {
-        deps.toastr.success(deps.t`Chat deleted.`);
-        await deps.emitEvent(deps.eventTypes.CHAT_DELETED, fileName);
-        return true;
-    }
-
-    deps.showUndoToast({
-        message: deps.t`Chat deleted.`,
-        onUndo: async () => {
-            try {
-                await deps.flushPendingSettingsSave();
-                const restoreResult = await restoreTrashToken(undoToken, {
-                    getRequestHeaders: deps.getRequestHeaders,
-                    fetchImpl: fetchFn,
-                });
-
-                deps.reconcileServerSettingsDelta(restoreResult.settingsDelta?.operations || []);
-                const lorebookRestored = Array.isArray(restoreResult.restored?.repoRecords)
-                    && restoreResult.restored.repoRecords.some((rec) => rec?.kind === 'world_info');
-                if (lorebookRestored || hasDeletedLorebooks) {
-                    await deps.syncAfterLorebooksMutated?.();
-                }
-
-                const restoredPointer = Array.isArray(restoreResult.updatedCharacters)
-                    ? restoreResult.updatedCharacters.find((c) => c?.avatar === character.avatar)?.chat
-                    : undefined;
-
-                if (deletedCurrentChat) {
-                    if (Number(characterId) !== Number(deps.getThisChid())) {
-                        if (restoredPointer || String(character.chat || '') === replacementChatName) {
-                            character.chat = restoredPointer || chatFileBase;
-                        }
-                    } else if (restoredPointer || String(character.chat || '') === replacementChatName) {
-                        character.chat = restoredPointer || chatFileBase;
-                        await deps.reopenRestoredChat(characterId, chatFileBase);
-                    }
-                }
-
-                await deps.refreshVisibleDeletedChatViews(fileName);
-            } catch (error) {
-                console.error('Failed to restore chat from server trash', error);
-                notifyTrashRestoreError(error, deps, deps.t`Failed to restore chat.`);
-            }
-        },
-        onCommit: async () => {
-            try {
-                await commitTrashToken(undoToken, {
-                    getRequestHeaders: deps.getRequestHeaders,
-                    fetchImpl: fetchFn,
-                });
-            } catch (error) {
-                logTrashCommitFailure('chat', error);
-            }
-            await deps.emitEvent(deps.eventTypes.CHAT_DELETED, fileName);
-        },
-    });
-
-    return true;
 }
 
 /**
@@ -287,158 +298,169 @@ export async function executeDeleteGroupChatFlow(
 
     const previousGroupChatId = String(group.chat_id || '');
     const deletedCurrentChat = previousGroupChatId === chatId;
-    if (deletedCurrentChat && deps.getSelectedGroup() === groupId && jumpToNewChat) {
-        if (!await deps.confirmChatSwitchGuard({ skipConfirmation: skipSwitchGuard })) {
-            return false;
-        }
-    }
-
-    let mediaPaths = [];
-    let deleteLorebooks = [];
-    if (mediaPrompt) {
-        const extras = await resolveChatDeletionExtras(
-            deps,
-            {
-                scope: 'chat',
-                is_group: true,
-                chat_name: String(chatId),
-            },
-            {
-                confirmLabel: deps.t`Delete group chat and selected images`,
-                skipLabel: deps.t`Delete group chat only`,
-                errorTitle: deps.t`Group chat could not be deleted`,
-            },
-        );
-        if (extras.cancelled) {
-            return false;
-        }
-        mediaPaths = extras.mediaPaths;
-        deleteLorebooks = extras.deleteLorebooks;
-    }
-
-    const fetchFn = deps.fetch || globalThis.fetch;
-    const headers = createIdempotencyHeaders(deps.getRequestHeaders());
-    await deps.flushPendingSettingsSave();
-
-    const response = await fetchFn('/api/chats/group/delete-atomic', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-            groupId,
-            chatFile: chatId,
-            mediaPaths,
-            ...(deleteLorebooks.length > 0 ? { deleteLorebooks } : {}),
-            selectFallbackChat: deletedCurrentChat,
-            undoable: true,
-        }),
-        cache: 'no-cache',
-    });
-
-    if (!response.ok) {
-        const errPayload = await response.json().catch(() => null);
-        if (response.status === 503 || errPayload?.error === 'storage_read_only') {
-            deps.toastr.error(deps.t`Storage is currently read-only.`);
-        } else {
-            deps.toastr.error(
-                deps.t`Check the server connection and reload the page to prevent data loss.`,
-                deps.t`Group chat could not be deleted`,
-            );
-        }
-        console.error('Group chat could not be deleted');
-        return false;
-    }
-
-    const result = await response.json();
-    const hasDeletedLorebooks = Boolean(result.deletedLorebook)
-        || (Array.isArray(result.deletedLorebooks) && result.deletedLorebooks.length > 0);
-    deps.reconcileServerSettingsDelta(result.settingsDelta?.operations || []);
-    if (hasDeletedLorebooks) {
-        await deps.syncAfterLorebooksMutated?.();
-    }
-
-    if (result.updatedGroup && typeof result.updatedGroup === 'object') {
-        group.chats = Array.isArray(result.updatedGroup.chats) ? [...result.updatedGroup.chats] : [];
-        group.chat_id = result.updatedGroup.chat_id ?? '';
-    } else {
-        group.chats = group.chats.filter((name) => name !== chatId);
-    }
-
-    if (deletedCurrentChat) {
-        if (deps.getSelectedGroup() === groupId && jumpToNewChat) {
-            deps.updateChatMetadata({}, true);
-            if (group.chats.length > 0) {
-                const fallbackChatId = (typeof result.nextChatFile === 'string' && result.nextChatFile)
-                    ? result.nextChatFile
-                    : group.chats[group.chats.length - 1];
-                await deps.openGroupChat(groupId, fallbackChatId, { skipSwitchGuard: true });
-            } else {
-                await deps.createNewGroupChat(groupId);
+    let guardPromise = null;
+    let guardTransitionEpoch = null;
+    try {
+        if (deletedCurrentChat && deps.getSelectedGroup() === groupId && jumpToNewChat) {
+            guardPromise = deps.confirmChatSwitchGuard({ skipConfirmation: skipSwitchGuard });
+            const confirmed = await guardPromise;
+            guardTransitionEpoch = guardPromise?.getBumpedEpoch?.() ?? null;
+            if (!confirmed) {
+                return false;
             }
         }
-    }
 
-    const replacementChatId = String(group.chat_id || '');
-    const undoToken = typeof result?.undoToken === 'string' && result.undoToken ? result.undoToken : null;
+        let mediaPaths = [];
+        let deleteLorebooks = [];
+        if (mediaPrompt) {
+            const extras = await resolveChatDeletionExtras(
+                deps,
+                {
+                    scope: 'chat',
+                    is_group: true,
+                    chat_name: String(chatId),
+                },
+                {
+                    confirmLabel: deps.t`Delete group chat and selected images`,
+                    skipLabel: deps.t`Delete group chat only`,
+                    errorTitle: deps.t`Group chat could not be deleted`,
+                },
+            );
+            if (extras.cancelled) {
+                return false;
+            }
+            mediaPaths = extras.mediaPaths;
+            deleteLorebooks = extras.deleteLorebooks;
+        }
 
-    if (!undoToken) {
-        deps.toastr.success(deps.t`Group chat deleted.`);
-        await deps.emitEvent(deps.eventTypes.GROUP_CHAT_DELETED, chatId);
-        return true;
-    }
+        const fetchFn = deps.fetch || globalThis.fetch;
+        const headers = createIdempotencyHeaders(deps.getRequestHeaders());
+        await deps.flushPendingSettingsSave();
 
-    deps.showUndoToast({
-        message: deps.t`Group chat deleted.`,
-        onUndo: async () => {
-            try {
-                await deps.flushPendingSettingsSave();
-                const restoreResult = await restoreTrashToken(undoToken, {
-                    getRequestHeaders: deps.getRequestHeaders,
-                    fetchImpl: fetchFn,
-                });
+        const response = await fetchFn('/api/chats/group/delete-atomic', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+                groupId,
+                chatFile: chatId,
+                mediaPaths,
+                ...(deleteLorebooks.length > 0 ? { deleteLorebooks } : {}),
+                selectFallbackChat: deletedCurrentChat,
+                undoable: true,
+            }),
+            cache: 'no-cache',
+        });
 
-                deps.reconcileServerSettingsDelta(restoreResult.settingsDelta?.operations || []);
-                const liveGroupChatIdBeforeApply = String(group.chat_id || '');
-                applyUpdatedGroupsInPlace(deps.groups, restoreResult.updatedGroups);
+        if (!response.ok) {
+            const errPayload = await response.json().catch(() => null);
+            if (response.status === 503 || errPayload?.error === 'storage_read_only') {
+                deps.toastr.error(deps.t`Storage is currently read-only.`);
+            } else {
+                deps.toastr.error(
+                    deps.t`Check the server connection and reload the page to prevent data loss.`,
+                    deps.t`Group chat could not be deleted`,
+                );
+            }
+            console.error('Group chat could not be deleted');
+            return false;
+        }
 
-                const lorebookRestored = Array.isArray(restoreResult.restored?.repoRecords)
-                    && restoreResult.restored.repoRecords.some((rec) => rec?.kind === 'world_info');
-                if (lorebookRestored || hasDeletedLorebooks) {
-                    await deps.syncAfterLorebooksMutated?.();
+        const result = await response.json();
+        const hasDeletedLorebooks = Boolean(result.deletedLorebook)
+        || (Array.isArray(result.deletedLorebooks) && result.deletedLorebooks.length > 0);
+        deps.reconcileServerSettingsDelta(result.settingsDelta?.operations || []);
+        if (hasDeletedLorebooks) {
+            await deps.syncAfterLorebooksMutated?.();
+        }
+
+        if (result.updatedGroup && typeof result.updatedGroup === 'object') {
+            group.chats = Array.isArray(result.updatedGroup.chats) ? [...result.updatedGroup.chats] : [];
+            group.chat_id = result.updatedGroup.chat_id ?? '';
+        } else {
+            group.chats = group.chats.filter((name) => name !== chatId);
+        }
+
+        if (deletedCurrentChat) {
+            if (deps.getSelectedGroup() === groupId && jumpToNewChat) {
+                deps.updateChatMetadata({}, true);
+                if (group.chats.length > 0) {
+                    const fallbackChatId = (typeof result.nextChatFile === 'string' && result.nextChatFile)
+                        ? result.nextChatFile
+                        : group.chats[group.chats.length - 1];
+                    await deps.openGroupChat(groupId, fallbackChatId, { skipSwitchGuard: true });
+                } else {
+                    await deps.createNewGroupChat(groupId);
                 }
+            }
+        }
 
-                const restoredEntry = Array.isArray(restoreResult.updatedGroups)
-                    ? restoreResult.updatedGroups.find((g) => String(g?.id) === String(groupId))
-                    : null;
-                const shouldReopenDeletedChat = deletedCurrentChat
+        const replacementChatId = String(group.chat_id || '');
+        const undoToken = typeof result?.undoToken === 'string' && result.undoToken ? result.undoToken : null;
+
+        if (!undoToken) {
+            deps.toastr.success(deps.t`Group chat deleted.`);
+            await deps.emitEvent(deps.eventTypes.GROUP_CHAT_DELETED, chatId);
+            return true;
+        }
+
+        deps.showUndoToast({
+            message: deps.t`Group chat deleted.`,
+            onUndo: async () => {
+                try {
+                    await deps.flushPendingSettingsSave();
+                    const restoreResult = await restoreTrashToken(undoToken, {
+                        getRequestHeaders: deps.getRequestHeaders,
+                        fetchImpl: fetchFn,
+                    });
+
+                    deps.reconcileServerSettingsDelta(restoreResult.settingsDelta?.operations || []);
+                    const liveGroupChatIdBeforeApply = String(group.chat_id || '');
+                    applyUpdatedGroupsInPlace(deps.groups, restoreResult.updatedGroups);
+
+                    const lorebookRestored = Array.isArray(restoreResult.restored?.repoRecords)
+                    && restoreResult.restored.repoRecords.some((rec) => rec?.kind === 'world_info');
+                    if (lorebookRestored || hasDeletedLorebooks) {
+                        await deps.syncAfterLorebooksMutated?.();
+                    }
+
+                    const restoredEntry = Array.isArray(restoreResult.updatedGroups)
+                        ? restoreResult.updatedGroups.find((g) => String(g?.id) === String(groupId))
+                        : null;
+                    const shouldReopenDeletedChat = deletedCurrentChat
                     && deps.getSelectedGroup() === groupId
                     && (liveGroupChatIdBeforeApply === replacementChatId || Boolean(restoredEntry?.chatIdRestored));
 
-                if (shouldReopenDeletedChat) {
-                    await deps.openGroupChat(groupId, chatId, { skipSwitchGuard: true });
-                } else if (deps.isPastChatsPopupVisible?.()) {
-                    await deps.displayPastChats([chatId]);
+                    if (shouldReopenDeletedChat) {
+                        await deps.openGroupChat(groupId, chatId, { skipSwitchGuard: true });
+                    } else if (deps.isPastChatsPopupVisible?.()) {
+                        await deps.displayPastChats([chatId]);
+                    }
+
+                    await deps.refreshWelcomeScreenIfVisible?.();
+                } catch (error) {
+                    console.error('Failed to restore group chat from server trash', error);
+                    notifyTrashRestoreError(error, deps, deps.t`Failed to restore group chat.`);
                 }
+            },
+            onCommit: async () => {
+                try {
+                    await commitTrashToken(undoToken, {
+                        getRequestHeaders: deps.getRequestHeaders,
+                        fetchImpl: fetchFn,
+                    });
+                } catch (error) {
+                    logTrashCommitFailure('group chat', error);
+                }
+                await deps.emitEvent(deps.eventTypes.GROUP_CHAT_DELETED, chatId);
+            },
+        });
 
-                await deps.refreshWelcomeScreenIfVisible?.();
-            } catch (error) {
-                console.error('Failed to restore group chat from server trash', error);
-                notifyTrashRestoreError(error, deps, deps.t`Failed to restore group chat.`);
-            }
-        },
-        onCommit: async () => {
-            try {
-                await commitTrashToken(undoToken, {
-                    getRequestHeaders: deps.getRequestHeaders,
-                    fetchImpl: fetchFn,
-                });
-            } catch (error) {
-                logTrashCommitFailure('group chat', error);
-            }
-            await deps.emitEvent(deps.eventTypes.GROUP_CHAT_DELETED, chatId);
-        },
-    });
-
-    return true;
+        return true;
+    } finally {
+        if (!guardPromise?.releaseBumpedEpoch?.() && guardTransitionEpoch !== null) {
+            deps.releaseChatTransition?.(guardTransitionEpoch);
+        }
+    }
 }
 
 /**

@@ -242,7 +242,7 @@ export function selectInstructPreset(preset, { quiet = false, isAuto = false } =
     if (!power_user.instruct.enabled) {
         power_user.instruct.enabled = true;
         $('#instruct_enabled').prop('checked', true).trigger('change');
-        !quiet && toastr.info('Instruct Mode enabled');
+        !quiet && toastr.info(t`Instruct Mode enabled`);
     }
 
     updateBindModelTemplatesState();

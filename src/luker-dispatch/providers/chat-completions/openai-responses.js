@@ -12,12 +12,11 @@ import { dispatchLog as console } from '../../logging.js';
 // head/chunk/end/error events; never touches Express.
 
 import { SECRET_KEYS } from '../../../secrets/manager.js';
-import { excludeKeysByYaml } from '../../../util.js';
 import { normalizeProviderBaseUrl } from '../../../util/base-url.js';
 import { getPromptNames } from '../../../prompt-converters.js';
 import { resolveEffectiveApiKey } from '../../../request-inspector.js';
 import { createDispatchHttpError } from '../../context.js';
-import { applyAdditionalParameters } from './custom-params.js';
+import { applyAdditionalParameters, reapplyAdditionalBodyExcludes } from './custom-params.js';
 import { resolveOpenAIEffort } from './reasoning-params.js';
 import {
     handleProviderDispatchError,
@@ -430,7 +429,7 @@ export async function dispatchOpenAIResponses(ctx) {
         const requestBody = buildResponsesRequestBody(body, { applyEncryptedInclude: false });
         applyAdditionalParameters(requestBody, headers, body);
         applyResponsesEncryptedReasoningInclude(requestBody, body);
-        excludeKeysByYaml(requestBody, body?.custom_exclude_body);
+        reapplyAdditionalBodyExcludes(requestBody, body);
 
         const endpointUrl = `${apiUrl}/responses`;
         const requestHeaders = {

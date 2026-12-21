@@ -54,17 +54,18 @@ const GEMINI_TABLE = {
     shared(lower) {
         const isGemini3 = /^gemini-3/i.test(lower);
         const isGemini4 = /^gemini-4/i.test(lower);
+        const isGeminiHelium = /^gemini-helium(?:-|$)/i.test(lower);
         const isGemini5Plus = /^gemini-(?:[5-9]|\d{2,})(?:\.|-|$)/i.test(lower);
         const isGemini25 = /^gemini-2\.5/i.test(lower);
         const isImageFamily = /(?:^|-)image(?:$|-)|nano-banana/i.test(lower);
-        const requiresToolThoughtSignature = isGemini3 || isGemini4 || isGemini5Plus || /nano-banana/i.test(lower);
+        const requiresToolThoughtSignature = isGemini3 || isGemini4 || isGeminiHelium || isGemini5Plus || /nano-banana/i.test(lower);
         return {
-            prefill: /^gemini-3\.[678]-flash|^gemini-3\.5-flash-lite|^gemini-(?:[4-9]|\d{2,})/i.test(lower)
+            prefill: /^gemini-3\.[678]-flash|^gemini-3\.5-flash-lite|^gemini-(?:[4-9]|\d{2,})|^gemini-helium(?:-|$)/i.test(lower)
                 ? 'unsupported'
                 : 'supported',
             media: {
-                mediaResolution: isGemini3 || isGemini4 || isGemini5Plus,
-                thoughtSignature: isGemini25 || isGemini3 || isGemini4 || isGemini5Plus || /nano-banana/i.test(lower),
+                mediaResolution: isGemini3 || isGemini4 || isGeminiHelium || isGemini5Plus,
+                thoughtSignature: isGemini25 || isGemini3 || isGemini4 || isGeminiHelium || isGemini5Plus || /nano-banana/i.test(lower),
                 requiresToolThoughtSignature,
                 requiresImageThoughtSignature: isImageFamily && requiresToolThoughtSignature,
             },
@@ -76,7 +77,6 @@ const GEMINI_TABLE = {
             match: /^gemma-3n-e4b-it/i,
             family: 'gemma-3',
             contextWindow: 8192,
-            bounds: { temperature: { min: 0, max: 1.0 } },
             systemMessage: 'unsupported',
             tools: { functionCalling: 'unsupported', chatCompletions: 'unsupported', streamArguments: 'unsupported', webSearch: 'unsupported', combineBuiltinAndFunction: 'unsupported' },
             media: { imageOutput: 'unsupported', imageSize: false },
@@ -85,7 +85,6 @@ const GEMINI_TABLE = {
             match: /^gemma-3-27b-it/i,
             family: 'gemma-3',
             contextWindow: 131072,
-            bounds: { temperature: { min: 0, max: 1.0 } },
             systemMessage: 'unsupported',
             tools: { functionCalling: 'unsupported', chatCompletions: 'unsupported', streamArguments: 'unsupported', webSearch: 'unsupported', combineBuiltinAndFunction: 'unsupported' },
             media: { imageOutput: 'unsupported', imageSize: false },
@@ -94,7 +93,6 @@ const GEMINI_TABLE = {
             match: /^gemma-3/i,
             family: 'gemma-3',
             contextWindow: 32768,
-            bounds: { temperature: { min: 0, max: 1.0 } },
             systemMessage: 'unsupported',
             tools: { functionCalling: 'unsupported', chatCompletions: 'unsupported', streamArguments: 'unsupported', webSearch: 'unsupported', combineBuiltinAndFunction: 'unsupported' },
             media: { imageOutput: 'unsupported', imageSize: false },
@@ -103,7 +101,6 @@ const GEMINI_TABLE = {
             match: /^gemma-4/i,
             family: 'gemma-4',
             contextWindow: 262144,
-            bounds: { temperature: { min: 0, max: 1.0 } },
             tools: { functionCalling: 'supported', chatCompletions: 'supported', streamArguments: 'unsupported', webSearch: 'unsupported', combineBuiltinAndFunction: 'unsupported' },
             media: { imageOutput: 'unsupported', imageSize: false },
         },
@@ -224,10 +221,24 @@ const GEMINI_TABLE = {
             },
         },
 
-        // --- Gemini 4 & 5+ ---
-        // Official Gemini docs (verified 2026-11-28): Neon and Hydrogen support
-        // low/medium/high/xhigh; Argon, Carbon, and other Gemini 4+ accept low/medium/high.
-        // All Gemini 4+ drop `minimal` and text sampling parameters.
+        // --- Gemini 4, Helium & 5+ ---
+        // Official Gemini docs: Neon and Hydrogen support low/medium/high/xhigh;
+        // Helium supports minimal/low/medium/high/xhigh; Argon, Carbon, and other
+        // Gemini 4+ accept low/medium/high. All drop text sampling parameters.
+        {
+            match: /^gemini-helium(?:-|$)/i,
+            family: 'gemini-helium',
+            contextWindow: 1000000,
+            params: NO_SAMPLING,
+            reasoning: {
+                mode: 'thinking_level',
+                canDisable: true,
+                effortLevels: ['minimal', 'low', 'medium', 'high', 'xhigh'],
+                offBehavior: 'low',
+            },
+            tools: { functionCalling: 'supported', chatCompletions: 'supported', streamArguments: 'supported', webSearch: 'supported', combineBuiltinAndFunction: 'supported' },
+            media: { imageOutput: 'unsupported', imageSize: false },
+        },
         {
             match: /^gemini-4-(?:neon|hydrogen)(?:$|-)/i,
             family: 'gemini-4',
@@ -402,7 +413,7 @@ const GEMINI_TABLE = {
             media: { imageOutput: 'unsupported', imageSize: false },
         },
         {
-            match: /vision|ultra|gemma/i,
+            match: /vision|ultra/i,
             family: 'gemini-legacy',
             bounds: { temperature: { min: 0, max: 1.0 } },
         },

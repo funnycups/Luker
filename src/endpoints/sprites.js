@@ -9,7 +9,7 @@ import { sync as writeFileAtomicSync } from 'write-file-atomic';
 import { getSpritesPath, importRisuSprites } from '../media/sprites.js';
 import { isForwardedStorageError } from '../middleware/storage-errors.js';
 import { assertWritable } from '../storage/read-only-mode.js';
-import { getImageBuffers } from '../util.js';
+import { clientRelativeUrl, getImageBuffers } from '../util.js';
 
 export { importRisuSprites };
 
@@ -39,7 +39,7 @@ router.get('/get', function (request, response) {
 
                     return {
                         label: label,
-                        path: `/characters/${name}/${file}` + (mtime ? `?t=${mtime}` : ''),
+                        path: clientRelativeUrl(request.user.directories.root, pathToSprite) + (mtime ? `?t=${mtime}` : ''),
                     };
                 });
         }

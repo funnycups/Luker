@@ -7,7 +7,7 @@ import express from 'express';
 import sanitize from 'sanitize-filename';
 import writeFileAtomic from 'write-file-atomic';
 
-import { clientRelativePath, removeFileExtension, getImages, isPathUnderParent } from '../util.js';
+import { clientRelativePath, clientRelativeUrl, removeFileExtension, getImages, isPathUnderParent } from '../util.js';
 import { MEDIA_EXTENSIONS, MEDIA_REQUEST_TYPE } from '../constants.js';
 import { assertWritable, isReadOnly } from '../storage/read-only-mode.js';
 import { StorageReadOnlyError } from '../storage/errors.js';
@@ -128,7 +128,7 @@ router.post('/upload', async (request, response) => {
         ensureDirectoryExistence(pathToNewFile);
         const imageBuffer = Buffer.from(image, 'base64');
         await writeFileAtomic(pathToNewFile, imageBuffer);
-        const savedPath = clientRelativePath(request.user.directories.root, pathToNewFile);
+        const savedPath = clientRelativeUrl(request.user.directories.root, pathToNewFile);
         if (request.body.attribution) {
             try {
                 await appendMediaAttribution(request.user, request.body.attribution, savedPath, request.body.ch_name);
@@ -223,20 +223,39 @@ router.post('/delete', async (request, response) => {
 
         const userRoot = path.resolve(request.user.directories.root);
         const userImagesDir = path.resolve(request.user.directories.userImages);
-        const pathToDelete = path.resolve(userRoot, relPath);
+        let pathToDelete = path.resolve(userRoot, relPath);
         if (!isPathUnderParent(userImagesDir, pathToDelete)) {
             return response.status(400).send('Invalid path');
         }
-        const transientSession = assertTransientMediaMutation(request, pathToDelete);
+        let transientSession = assertTransientMediaMutation(request, pathToDelete);
 
         let lstat;
         try {
             lstat = await fs.promises.lstat(pathToDelete);
         } catch (err) {
             if (err?.code === 'ENOENT') {
-                return response.status(404).send('File not found');
+                // Uploaded paths are URL-encoded, older ones may be stored as-is
+                const rawRelPath = request.body.path.trim().replace(/^\/+/, '');
+                const rawCandidate = rawRelPath && !rawRelPath.includes('\0') && !rawRelPath.includes('\\')
+                    ? path.resolve(userRoot, rawRelPath)
+                    : null;
+                if (rawCandidate && rawCandidate !== pathToDelete && isPathUnderParent(userImagesDir, rawCandidate)) {
+                    transientSession = assertTransientMediaMutation(request, rawCandidate);
+                    try {
+                        lstat = await fs.promises.lstat(rawCandidate);
+                        pathToDelete = rawCandidate;
+                    } catch (rawErr) {
+                        if (rawErr?.code === 'ENOENT') {
+                            return response.status(404).send('File not found');
+                        }
+                        throw rawErr;
+                    }
+                } else {
+                    return response.status(404).send('File not found');
+                }
+            } else {
+                throw err;
             }
-            throw err;
         }
         if (lstat.isSymbolicLink() || !lstat.isFile()) {
             return response.status(400).send('Invalid path');

@@ -4,7 +4,7 @@ import process from 'node:process';
 
 import { sync as commandExistsSync } from 'command-exists';
 import isDocker from 'is-docker';
-import { CheckRepoActions, default as simpleGit } from 'simple-git';
+import { CheckRepoActions, simpleGit } from 'simple-git';
 
 import { serverDirectory } from '../server-directory.js';
 import { compareSemver } from '../semver.js';
@@ -181,7 +181,7 @@ export async function getVersion({ baseDir = serverDirectory, env = process.env,
         }
     }
 
-    const stCompatVersion = String(env?.LUKER_ST_COMPAT_VERSION || '1.19.1').trim() || '1.19.1';
+    const stCompatVersion = String(env?.LUKER_ST_COMPAT_VERSION || '1.20.1').trim() || '1.20.1';
     const agent = `Luker:${lukerVersion}:Cohee#1207`;
     const compatAgent = `Luker:${stCompatVersion}:Cohee#1207`;
     const isNpmPackage = !isDockerRuntime

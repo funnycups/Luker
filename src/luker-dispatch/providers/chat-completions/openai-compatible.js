@@ -23,6 +23,9 @@ import {
 } from '../../../constants.js';
 import { createHmac } from 'node:crypto';
 import { SECRET_KEYS } from '../../../secrets/manager.js';
+import { NANOGPT_HOST } from '../../../nanogpt-host.js';
+import { CustomAuthError, redactCustomKey, resolveCustomAuth } from '../../../custom-auth.js';
+import { addClientNameHeaders } from '../../../additional-headers.js';
 import { getCookieSecret } from '../../../users.js';
 import { TEXT_COMPLETION_MODELS } from '../../../endpoints/tokenizers.js';
 import {
@@ -70,7 +73,7 @@ const geminiHistoryCache = new GeminiHistoryCache();
 const API_OPENAI = 'https://api.openai.com/v1';
 const API_PERPLEXITY = 'https://api.perplexity.ai';
 const API_GROQ = 'https://api.groq.com/openai/v1';
-const API_NANOGPT = 'https://nano-gpt.com/api/v1';
+const API_NANOGPT = `${NANOGPT_HOST}/api/v1`;
 const API_POLLINATIONS = 'https://gen.pollinations.ai/v1';
 const API_POLLINATIONS_ANON = 'https://text.pollinations.ai/v1';
 const API_MOONSHOT = 'https://api.moonshot.ai/v1';
@@ -315,7 +318,7 @@ async function resolveOpenRouter(ctx) {
             },
         };
     }
-    const isClaude = /^anthropic\/claude/.test(body.model);
+    const isClaude = /^~?anthropic\/claude/.test(body.model); // "~" marks the "latest" aliases
     const isGemini = /google\/gemini/.test(body.model);
     const modelCacheSupport = isGemini ? await isOpenRouterModelCacheable(ctx, body.model) : false;
     const enableGeminiSystemPromptCache = resolveGeminiSystemPromptCache(body);
@@ -361,8 +364,9 @@ async function resolveOpenRouter(ctx) {
 async function resolveCustom(ctx) {
     const body = ctx.body;
     const isTextCompletion = detectTextCompletion(body);
-    const apiUrl = normalizeProviderBaseUrl('custom', body.custom_url);
-    const apiKey = ctx.secrets.read(SECRET_KEYS.CUSTOM);
+    const customAuth = resolveCustomAuth(ctx.user?.directories, body);
+    const apiUrl = customAuth?.endpoint ?? normalizeProviderBaseUrl('custom', body.custom_url);
+    const apiKey = customAuth ? customAuth.key : ctx.secrets.read(SECRET_KEYS.CUSTOM);
     /** @type {any} */
     const headers = {};
     /** @type {any} */
@@ -386,7 +390,7 @@ async function resolveCustom(ctx) {
             },
         };
     }
-    return { apiUrl, apiKey, headers, bodyParams };
+    return { apiUrl, apiKey, headers, bodyParams, customAuth };
 }
 
 /** PERPLEXITY */
@@ -485,7 +489,7 @@ async function resolveNanogpt(ctx) {
     const headers = {};
     /** @type {any} */
     const bodyParams = {};
-    const { cacheTTL, enableSystemPromptCache } = resolveClaudeCacheConfig(body);
+    const { cacheTTL, enableSystemPromptCache, cachingAtDepth } = resolveClaudeCacheConfig(body);
     if (body.nanogpt_provider) headers['X-Provider'] = body.nanogpt_provider;
     if (body.nanogpt_payg_override) {
         headers['X-Billing-Mode'] = 'paygo';
@@ -503,7 +507,16 @@ async function resolveNanogpt(ctx) {
     if (!body.include_reasoning) reasoning.exclude = true;
     if (Object.keys(reasoning).length) bodyParams.reasoning = reasoning;
     const isClaude = /(?:^|\/)claude[-_]/.test(body.model);
-    if (enableSystemPromptCache && isClaude) {
+    if (isClaude && cachingAtDepth !== -1 && Array.isArray(body.messages)) {
+        // Inline markers replace NanoGPT's automatic placement, so the system prompt needs its own
+        if (enableSystemPromptCache) {
+            cachingSystemPromptForOpenRouter(body.messages, cacheTTL);
+        }
+
+        cachingAtDepthForOpenRouterClaude(body.messages, cachingAtDepth, cacheTTL);
+    }
+
+    if (isClaude && (enableSystemPromptCache || cachingAtDepth !== -1)) {
         bodyParams.cache_control = { 'enabled': true, 'ttl': cacheTTL };
     }
     renameAssistantReasoningToReasoningContent(body.messages);
@@ -737,12 +750,16 @@ export async function dispatchOpenAICompatible(ctx) {
         return;
     }
 
+    // Declared outside the try block: the error path below removes a managed Custom key from logs and errors.
+    let customAuth;
     try {
         const isTextCompletion = detectTextCompletion(body);
         if (!isTextCompletion && Array.isArray(body.messages)) {
             body.messages = hoistToolMediaToUserMessages(body.messages);
         }
-        const { apiUrl, apiKey, endpointMode = 'official', headers, bodyParams, geminiCacheOptions } = await resolver(ctx);
+        const resolved = await resolver(ctx);
+        const { apiUrl, apiKey, endpointMode = 'official', headers, bodyParams, geminiCacheOptions } = resolved;
+        customAuth = resolved.customAuth;
         if (ctx.signal?.aborted) {
             throw createFetchAbortError(ctx.signal.reason);
         }
@@ -856,35 +873,72 @@ export async function dispatchOpenAICompatible(ctx) {
             reasoningActive: thinkingActive,
         });
 
+        // Respect explicit OpenAI output token limit parameter overrides when requested by the caller.
+        if (source === CHAT_COMPLETION_SOURCES.OPENAI && !isTextCompletion) {
+            if (body.openai_token_limit_parameter === 'max_tokens') {
+                const limit = requestBody.max_tokens ?? requestBody.max_completion_tokens;
+                if (limit !== undefined) requestBody.max_tokens = limit;
+                delete requestBody.max_completion_tokens;
+            } else if (body.openai_token_limit_parameter === 'max_completion_tokens') {
+                const limit = requestBody.max_completion_tokens ?? requestBody.max_tokens;
+                if (limit !== undefined) requestBody.max_completion_tokens = limit;
+                delete requestBody.max_tokens;
+            }
+        }
+
         applyAdditionalParameters(requestBody, headers, body);
+        if (source === CHAT_COMPLETION_SOURCES.CUSTOM) {
+            addClientNameHeaders(headers);
+        }
 
         const requestHeaders = {
             'Content-Type': 'application/json',
-            ...(endpointMode === 'base_url' && !apiKey ? {} : { 'Authorization': 'Bearer ' + apiKey }),
+            ...(customAuth
+                ? customAuth.headers
+                : (endpointMode === 'base_url' && !apiKey ? {} : { 'Authorization': 'Bearer ' + apiKey })),
             ...headers,
         };
-        ctx.inspection.attach(endpointUrl, resolveEffectiveApiKey(requestHeaders, apiKey, ['authorization']), requestBody);
+        const safeWireBody = redactCustomKey(customAuth, requestBody);
+        ctx.inspection.attach(
+            endpointUrl,
+            resolveEffectiveApiKey(requestHeaders, apiKey, ['authorization', 'x-api-key', 'api-key']),
+            safeWireBody,
+        );
 
-        console.debug('Chat Completion request:', requestBody);
+        console.debug('Chat Completion request:', safeWireBody);
 
         const resp = await ctx.fetch(endpointUrl, {
             method: 'POST',
             headers: requestHeaders,
             body: JSON.stringify(requestBody),
             signal: ctx.signal,
+            ...(customAuth?.redirect ? { redirect: customAuth.redirect } : {}),
         });
 
         await relayUpstreamResponse(ctx, resp, {
             label: 'OpenAI-compatible',
             stream: Boolean(requestBody.stream),
-            logResponse: (json) => console.debug('Chat Completion response:', json),
+            logResponse: (json) => console.debug('Chat Completion response:', redactCustomKey(customAuth, json)),
+            transformErrorText: customAuth?.key ? (text) => redactCustomKey(customAuth, text) : null,
         });
     } catch (err) {
-        if (err?.status === 400) {
-            ctx.inspection.fail(err, 400);
-            ctx.emit.error(err);
+        if (err instanceof CustomAuthError) {
+            const authErr = createDispatchHttpError(err.message, 400, err.code);
+            ctx.inspection.fail(authErr, 400);
+            ctx.emit.error(authErr, { status: 400, code: err.code });
             return;
         }
-        handleProviderDispatchError(ctx, err, 'OpenAI-compatible');
+        if (err?.status === 400) {
+            const safeErr = customAuth?.key
+                ? createDispatchHttpError(redactCustomKey(customAuth, String(err.message ?? '')), 400, err.code)
+                : err;
+            ctx.inspection.fail(safeErr, 400);
+            ctx.emit.error(safeErr);
+            return;
+        }
+        handleProviderDispatchError(ctx, err, 'OpenAI-compatible', {
+            transformErrorText: customAuth?.key ? (text) => redactCustomKey(customAuth, text) : null,
+            omitExtraProps: Boolean(customAuth?.key),
+        });
     }
 }

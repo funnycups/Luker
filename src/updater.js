@@ -5,7 +5,7 @@ import path from 'node:path';
 
 import { sync as commandExistsSync } from 'command-exists';
 import isDocker from 'is-docker';
-import { CheckRepoActions, default as simpleGit } from 'simple-git';
+import { CheckRepoActions, simpleGit } from 'simple-git';
 import { serverDirectory } from './server-directory.js';
 import { compareSemver } from './semver.js';
 import { getUpdateRing, normalizeUpdateRing } from './update-settings.js';

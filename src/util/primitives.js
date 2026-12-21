@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import _ from 'lodash';
 import bytes from 'bytes';
+import sanitize from 'sanitize-filename';
 
 /**
  * Delays the current async function by the given amount of milliseconds.
@@ -265,6 +266,21 @@ export function sanitizeSafeCharacterReplacements(char) {
 }
 
 /**
+ * Sanitizes a value for use as a single file or folder name.
+ * Returns an empty string when nothing usable is left, so callers can reject the name.
+ * @param {unknown} value Name to sanitize
+ * @param {Parameters<typeof sanitize>[1]} [options] Options for sanitize()
+ * @returns {string} Sanitized name, or an empty string if the name is not usable
+ */
+export function sanitizeFileName(value, options) {
+    if (typeof value !== 'string') {
+        return '';
+    }
+    const name = sanitize(value, options);
+    return name === '.' || name === '..' ? '' : name;
+}
+
+/**
  * Strip the last file extension from a given file name. If there are multiple extensions, only the last is removed.
  * @param {string} filename The file name to remove the extension from.
  * @returns The file name, sans extension
@@ -292,6 +308,30 @@ export function generateTimestamp() {
  */
 export function trimV1(str) {
     return String(str ?? '').replace(/\/$/, '').replace(/\/v1$/, '');
+}
+
+/**
+ * Checks whether a URL uses HTTPS and points to one of the given domains or their subdomains.
+ * @param {any} url URL to check
+ * @param {string[]} domains Allowed domains, e.g. `['example.com']`
+ * @returns {boolean} True if the URL is an HTTPS URL on an allowed domain
+ */
+export function isHttpsUrlOnDomain(url, domains) {
+    try {
+        const { protocol, hostname } = new URL(String(url));
+        return protocol === 'https:' && domains.some(domain => hostname === domain || hostname.endsWith(`.${domain}`));
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * Checks if a value can be used as one part of a host name, like a region or a deployment name.
+ * @param {any} value Value to check
+ * @returns {boolean} True if the value consists only of letters, digits and hyphens
+ */
+export function isValidHostLabel(value) {
+    return typeof value === 'string' && /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(value);
 }
 
 /**

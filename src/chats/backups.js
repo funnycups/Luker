@@ -15,6 +15,7 @@ import {
 import { applyIntegrityToMetadata } from './transforms.js';
 
 export const CHAT_BACKUPS_PREFIX = 'chat_';
+export const CHAT_PRE_OVERWRITE_BACKUP_PREFIX = 'chat_pre_overwrite_';
 
 function isChatBackupEnabled() {
     return !!getConfigValue('backups.chat.enabled', true, 'boolean');
@@ -162,6 +163,54 @@ export function scheduleChatBackup({
         runBackup(backupDirectory, backupName, jsonlData);
     } catch (backupErr) {
         console.error(`Chat backup after ${contextLabel} failed`, backupErr);
+    }
+}
+
+/**
+ * Writes a chat backup synchronously without going through the per-chat throttle.
+ * @param {string} directory Target backups directory.
+ * @param {string} name Character directory name or group chat id.
+ * @param {string} data Serialized JSONL chat payload.
+ * @param {string} [backupPrefix] Filename prefix for the backup file.
+ */
+export function backupChatSync(directory, name, data, backupPrefix = CHAT_BACKUPS_PREFIX) {
+    backupChat(directory, name, data, backupPrefix);
+}
+
+/**
+ * Synchronously writes a pre-overwrite snapshot of an existing chat before a
+ * forced save replaces it, bypassing backup throttling so the snapshot is
+ * guaranteed to be on disk before the overwrite.
+ * @param {object} params
+ * @param {string} params.backupName Character directory name or group chat id.
+ * @param {string} params.backupDirectory Target backups directory.
+ * @param {object} params.header Existing chat header object.
+ * @param {object[]} params.body Existing chat message array.
+ * @param {string} [params.integrity] Existing chat integrity slug.
+ * @param {string} [params.contextLabel] Context label for error logging.
+ */
+export function snapshotChatBeforeOverwrite({
+    backupName,
+    backupDirectory,
+    header,
+    body,
+    integrity,
+    contextLabel = 'overwrite',
+} = {}) {
+    if (!backupName || !backupDirectory || !isChatBackupEnabled()) {
+        return;
+    }
+    try {
+        const headerWithIntegrity = {
+            ...(header ?? {}),
+            chat_metadata: applyIntegrityToMetadata(header?.chat_metadata, integrity),
+        };
+        const jsonlData = [headerWithIntegrity, ...(Array.isArray(body) ? body : [])]
+            .map(m => JSON.stringify(m))
+            .join('\n');
+        backupChat(backupDirectory, backupName, jsonlData, CHAT_PRE_OVERWRITE_BACKUP_PREFIX);
+    } catch (backupErr) {
+        console.error(`Pre-overwrite chat snapshot before ${contextLabel} failed`, backupErr);
     }
 }
 

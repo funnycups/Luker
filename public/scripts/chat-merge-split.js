@@ -363,9 +363,11 @@ export async function openMergeDialog({ isGroup, avatarUrl, groupId, characterNa
     const result = await shown;
     if (result !== POPUP_RESULT.AFFIRMATIVE) return { openedNewChat: false };
     if (!capturedTargetName || capturedSegments.length === 0) return { openedNewChat: false };
-    if (!await confirmChatSwitchGuard()) return { openedNewChat: false };
-
+    let guardPromise = null;
     try {
+        guardPromise = confirmChatSwitchGuard();
+        if (!await guardPromise) return { openedNewChat: false };
+
         const created = await postMergeChats({ isGroup, avatarUrl, groupId, segments: capturedSegments, targetName: capturedTargetName });
         await emitChatMerged({
             isGroup,
@@ -384,6 +386,8 @@ export async function openMergeDialog({ isGroup, avatarUrl, groupId, characterNa
     } catch (e) {
         globalThis.toastr?.error(e.userMessage || String(e));
         return { openedNewChat: false };
+    } finally {
+        guardPromise?.releaseBumpedEpoch?.();
     }
 }
 

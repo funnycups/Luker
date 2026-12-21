@@ -153,7 +153,7 @@ describe('application runtime stores', () => {
         expect(runtimeStores.characters).toEqual([]);
         expect(runtimeStores.this_chid).toBeUndefined();
         expect(runtimeStores.CLIENT_VERSION).toBe('Luker:UNKNOWN:Cohee#1207');
-        expect(runtimeStores.EXTENSIONS_CLIENT_VERSION).toBe('Luker:1.19.1:Cohee#1207');
+        expect(runtimeStores.EXTENSIONS_CLIENT_VERSION).toBe('Luker:1.20.1:Cohee#1207');
         expect(runtimeStores.chat_metadata).toEqual({});
         expect(runtimeStores.deliveryClient).toBeNull();
         expect(runtimeStores.streamingProcessor).toBeNull();
@@ -356,7 +356,7 @@ describe('application runtime stores', () => {
         runtimeStores.setSettingsReady(true);
         runtimeStores.setDisplayVersion('Luker 2.0.0');
         runtimeStores.setClientVersion('Luker:2.0.0:Agent');
-        runtimeStores.setExtensionsClientVersion('Luker:1.19.1:Compat');
+        runtimeStores.setExtensionsClientVersion('Luker:1.20.1:Compat');
         runtimeStores.setCharDragDropHandler(charDropStub);
         runtimeStores.setChatDragDropHandler(chatDropStub);
         runtimeStores.setMenuType('character_edit');
@@ -379,8 +379,8 @@ describe('application runtime stores', () => {
         expect(runtimeStores.displayVersion).toBe('Luker 2.0.0');
         expect(uiShellStore.CLIENT_VERSION).toBe('Luker:2.0.0:Agent');
         expect(runtimeStores.CLIENT_VERSION).toBe('Luker:2.0.0:Agent');
-        expect(uiShellStore.EXTENSIONS_CLIENT_VERSION).toBe('Luker:1.19.1:Compat');
-        expect(runtimeStores.EXTENSIONS_CLIENT_VERSION).toBe('Luker:1.19.1:Compat');
+        expect(uiShellStore.EXTENSIONS_CLIENT_VERSION).toBe('Luker:1.20.1:Compat');
+        expect(runtimeStores.EXTENSIONS_CLIENT_VERSION).toBe('Luker:1.20.1:Compat');
         expect(uiShellStore.charDragDropHandler).toBe(charDropStub);
         expect(runtimeStores.charDragDropHandler).toBe(charDropStub);
         expect(uiShellStore.chatDragDropHandler).toBe(chatDropStub);

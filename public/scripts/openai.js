@@ -3,7 +3,7 @@
 * By CncAnon (@CncAnon1)
 * https://github.com/CncAnon1/TavernAITurbo
 */
-import { Fuse, DOMPurify, lodash } from '../lib.js';
+import { Fuse, DOMPurify, lodash, yaml } from '../lib.js';
 import { createPresetLineage, preparePresetMutation } from './character/preset-mutation.js';
 
 import {
@@ -57,7 +57,8 @@ import {
 } from './prompt-injections.js';
 
 import { forceCharacterEditorTokenize, getCustomStoppingStrings, persona_description_positions, power_user } from './power-user.js';
-import { SECRET_KEYS, secret_state, writeSecret } from './secrets.js';
+import { SECRET_KEYS, secret_state, writeSecret, updateSecretDisplay } from './secrets.js';
+import { CUSTOM_CONNECTION_FIELDS, CUSTOM_CREDENTIAL_KEYS, CUSTOM_PROVIDER_CONTROLS, applyCustomSnapshot, captureCustomConnection, ensureCustomProviderState, getCustomAuth, getCustomProvider, listCustomProviders, normalizeCustomEndpoint, reconcileCustomCredential, settingsForCustomRequest, switchCustomProvider, validateCustomSnapshot } from './custom-providers.js';
 import { extension_settings } from './extensions.js';
 import { acquire as acquireRequestSlot } from './extensions/connection-manager/request-throttler.js';
 import { getMaxRequestRetries, resolveProfile } from './extensions/connection-manager/max-retries.js';
@@ -929,10 +930,11 @@ const default_settings = {
     personality_format: default_personality_format,
     sort_models: 'alphabetically',
     group_models: false,
-    openai_model: 'gpt-5.6-terra',
-    claude_model: 'claude-sonnet-5',
-    google_model: 'gemini-3.7-flash',
-    vertexai_model: 'gemini-3.7-flash',
+    openai_model: 'gpt-6-sol',
+    openai_token_limit_parameter: 'auto',
+    claude_model: 'claude-sonnet-5-5',
+    google_model: 'gemini-3.8-flash',
+    vertexai_model: 'gemini-3.8-flash',
     ai21_model: 'jamba-large',
     mistralai_model: 'mistral-large-latest',
     cohere_model: 'command-r-plus',
@@ -947,7 +949,7 @@ const default_settings = {
     nanogpt_model: 'gpt-4o-mini',
     nanogpt_provider: '',
     nanogpt_payg_override: false,
-    deepseek_model: 'deepseek-v4-flash',
+    deepseek_model: 'deepseek-flash',
     aimlapi_model: 'chatgpt-4o-latest',
     xai_model: 'grok-3-beta',
     pollinations_model: 'openai',
@@ -968,6 +970,7 @@ const default_settings = {
     custom_include_body: '',
     custom_exclude_body: '',
     custom_include_headers: '',
+    additional_parameters: {},
     responses_url: '',
     openai_responses_model: '',
     openrouter_model: openrouter_website_model,
@@ -3200,7 +3203,7 @@ function saveModelList(data) {
             modelList: model_list,
             savedModelId: oai_settings.custom_model,
         });
-        if (!oai_settings.custom_model && model_list.length > 0) {
+        if (!oai_settings.custom_model && model_list.length > 0 && !oai_settings.custom_provider_state?.active) {
             oai_settings.custom_model = model_list[0].id;
             $('#custom_model_id').val(oai_settings.custom_model).trigger('input');
         }
@@ -3316,7 +3319,7 @@ function saveModelList(data) {
         syncLukerSelect(/** @type {HTMLSelectElement | null} */ (document.getElementById('model_nanogpt_select')));
     }
 
-    if (oai_settings.chat_completion_source == chat_completion_sources.DEEPSEEK) {
+    if (oai_settings.chat_completion_source == chat_completion_sources.DEEPSEEK && model_list.length > 0) {
         syncSourceModelInputs({
             selectSelector: '#model_deepseek_select',
             datalistSelector: '#model_deepseek_select_fill',
@@ -3686,6 +3689,30 @@ function getVerbosity(settings = null) {
 }
 
 /**
+ * Choose the token limit key independently of model-specific sampling rules.
+ * @param {Record<string, any>} payload Request after model-specific adjustments
+ * @param {ChatCompletionSettings} settings Chat completion settings
+ * @param {number} limit Response budget, including any per-request override
+ */
+export function applyOpenAITokenLimit(payload, settings, limit) {
+    if (payload.chat_completion_source !== chat_completion_sources.OPENAI || textCompletionModels.includes(payload.model)) {
+        return;
+    }
+
+    const mode = settings.openai_token_limit_parameter ?? 'auto';
+    // New GPT generations can arrive in the API model list before they have dedicated rules.
+    const major = /^(?:openai\/)?gpt-(\d+)(?:\.\d+)?(?:-|$)/i.exec(payload.model)?.[1];
+    const useCompletionTokens = Number(major) >= 5 || payload.max_completion_tokens != null;
+    if (mode === 'max_completion_tokens' || (mode === 'auto' && useCompletionTokens)) {
+        payload.max_completion_tokens = limit;
+        delete payload.max_tokens;
+    } else if (mode === 'max_tokens') {
+        payload.max_tokens = limit;
+        delete payload.max_completion_tokens;
+    }
+}
+
+/**
  * Build the generation parameter object for an OAI request.
  * @param {ChatCompletionSettings} settings Initial chat completion settings
  * @param {string} model Model name
@@ -3695,6 +3722,14 @@ function getVerbosity(settings = null) {
  * @returns {Promise<object>} Final generation parameters object appropriate for the chat completion source
  */
 export async function createGenerationParameters(settings, model, type, messages, { jsonSchema = null, tools = null, toolChoice = null, replaceTools = false, responseLength = null, allowStreamingForQuiet = false, promptNames = null, pauseTurnContinuation = false, plainTextFunctionCalling = null, requestScope = 'chat' } = {}) {
+    if (settings === oai_settings && customConnectionTransition) throw new Error('A connection profile is still being applied.');
+    // The provider this request belongs to, fixed now: by the time the request is ready, another one may be selected.
+    const customProviderId = settings.chat_completion_source === chat_completion_sources.CUSTOM
+        ? settings.custom_provider_state?.active?.provider?.id ?? null : null;
+    // Tool/bias preparation can await; freeze a managed tuple before another selection can change it.
+    if (settings === oai_settings && settings.chat_completion_source === chat_completion_sources.CUSTOM && settings.custom_provider_state?.active) {
+        settings = settingsForCustomRequest(settings, captureCurrentCustomConnection());
+    }
     // HACK: Filter out null and non-object messages
     if (!Array.isArray(messages)) {
         throw new Error('messages must be an array');
@@ -3719,7 +3754,7 @@ export async function createGenerationParameters(settings, model, type, messages
 
     // DeepSeek only accepts image blocks in user messages. Media can also be
     // attached to system and assistant messages by the shared inlining path.
-    const isDeepSeekVisionModel = typeof model === 'string' && model.toLowerCase().includes('deepseek-v4-flash-vision-exp');
+    const isDeepSeekVisionModel = typeof model === 'string' && /deepseek-(?:flash|v4-flash)/i.test(model);
     if (isDeepSeekVisionModel) {
         messages = messages.flatMap((message) => {
             if (!['system', 'assistant'].includes(message.role) || !Array.isArray(message.content)) {
@@ -3996,6 +4031,13 @@ export async function createGenerationParameters(settings, model, type, messages
 
     if (settings.chat_completion_source === chat_completion_sources.CUSTOM) {
         generate_data.custom_url = settings.custom_url;
+        generate_data.custom_auth = getCustomAuth(settings);
+    } else {
+        // Every other source: the user's own request fields, applied last on the server
+        const additionalParameters = getAdditionalParameters(settings);
+        if (Object.values(additionalParameters).some(Boolean)) {
+            generate_data.additional_parameters = Object.fromEntries(Object.entries(additionalParameters).map(([field, value]) => [field, substituteParams(value)]));
+        }
     }
 
     if (settings.chat_completion_source === chat_completion_sources.OPENAI_RESPONSES) {
@@ -4092,11 +4134,13 @@ export async function createGenerationParameters(settings, model, type, messages
     // authoritatively on the backend via `normalizeChatRequest`.
     reconcileGeminiStickyToggles(generate_data, { plainTextTools: isPlainTextTools });
 
+    applyOpenAITokenLimit(generate_data, settings, generate_data.max_tokens);
+
     if (jsonSchema) {
         generate_data.json_schema = jsonSchema;
     }
 
-    return { generate_data, stream, canMultiSwipe };
+    return { generate_data, stream, canMultiSwipe, customProviderId };
 }
 
 function getPlainTextFunctionCallRetryConfig(settings = null) {
@@ -4523,7 +4567,7 @@ async function sendOpenAIRequest(type, messages, signal, {
     const modeOptions = functionCallOptions && typeof functionCallOptions === 'object' ? functionCallOptions : {};
 
     const model = getChatCompletionModel(requestSettings);
-    const { generate_data, stream, canMultiSwipe } = await createGenerationParameters(requestSettings, model, type, messages, {
+    const { generate_data, stream, canMultiSwipe, customProviderId } = await createGenerationParameters(requestSettings, model, type, messages, {
         jsonSchema,
         tools,
         toolChoice,
@@ -4538,7 +4582,8 @@ async function sendOpenAIRequest(type, messages, signal, {
     const stickyWebSearch = Boolean(generate_data.enable_web_search);
     const shouldRunChatCompletionHooks = requestScope !== 'extension_internal';
     if (shouldRunChatCompletionHooks) {
-        await eventSource.emit(event_types.CHAT_COMPLETION_SETTINGS_READY, generate_data);
+        // The second argument tells a provider extension whose request this is. The selected provider may have changed since.
+        await eventSource.emit(event_types.CHAT_COMPLETION_SETTINGS_READY, generate_data, { customProviderId });
     }
 
     let requestBody = structuredClone(generate_data);
@@ -6290,6 +6335,10 @@ export class ChatCompletion {
  * @param {ChatCompletionSettings} settings Settings to migrate
  */
 function migrateChatCompletionSettings(settings) {
+    if (Object.hasOwn(settings, 'openai_token_limit_parameter') && !['auto', 'max_tokens', 'max_completion_tokens'].includes(settings.openai_token_limit_parameter)) {
+        settings.openai_token_limit_parameter = default_settings.openai_token_limit_parameter;
+    }
+
     const migrateMap = [
         { oldKey: 'names_in_completion', oldValue: true, newKey: 'names_behavior', newValue: character_names_behavior.COMPLETION },
         { oldKey: 'chat_completion_source', oldValue: 'palm', newKey: 'chat_completion_source', newValue: chat_completion_sources.MAKERSUITE },
@@ -6311,7 +6360,7 @@ function migrateChatCompletionSettings(settings) {
         { oldKey: 'claude_use_sysprompt', oldValue: true, newKey: 'use_sysprompt', newValue: true },
         { oldKey: 'use_makersuite_sysprompt', oldValue: true, newKey: 'use_sysprompt', newValue: true },
         { oldKey: 'mistralai_model', oldValue: /^(mistral-medium|mistral-small)$/, newKey: 'mistralai_model', newValue: (settings.mistralai_model + '-latest') },
-        { oldKey: 'deepseek_model', oldValue: /^deepseek-(chat|reasoner|coder)$/, newKey: 'deepseek_model', newValue: 'deepseek-v4-flash' },
+        { oldKey: 'deepseek_model', oldValue: /^deepseek-(chat|reasoner|coder|v4-flash)$/, newKey: 'deepseek_model', newValue: 'deepseek-flash' },
         { oldKey: 'openrouter_sort_models', oldValue: 'alphabetically', newKey: 'sort_models', newValue: 'alphabetically' },
         { oldKey: 'openrouter_sort_models', oldValue: 'pricing.prompt', newKey: 'sort_models', newValue: 'pricing.prompt' },
         { oldKey: 'openrouter_sort_models', oldValue: 'context_length', newKey: 'sort_models', newValue: 'context_length' },
@@ -6401,6 +6450,10 @@ export function hydrateOpenAIPresetData(data = {}, options = {}) {
 }
 
 function loadOpenAISettings(data, settings) {
+    // Private metadata is deliberately absent from settingsToUpdate/preset serialization.
+    if (settings.custom_provider_state !== undefined) oai_settings.custom_provider_state = structuredClone(settings.custom_provider_state);
+    else delete oai_settings.custom_provider_state;
+
     hydrateOpenAIPresetData(data);
 
     $('#settings_preset_openai').empty();
@@ -6614,6 +6667,9 @@ function loadOpenAISettings(data, settings) {
         });
     }
 
+    $('#openai_token_limit_parameter')
+        .val(oai_settings.openai_token_limit_parameter ?? default_settings.openai_token_limit_parameter)
+        .prop('disabled', textCompletionModels.includes(oai_settings.openai_model));
     $('#openrouter_providers_chat').trigger('change');
     $('#openrouter_quantizations_chat').trigger('change');
     $('#nanogpt_provider').trigger('change');
@@ -7412,6 +7468,17 @@ async function getStatusOpen({ preferActiveSecret = false } = {}) {
 }
 
 async function getStatusOpenInner({ preferActiveSecret = false } = {}) {
+    if (customConnectionTransition) return;
+    const revision = customConnectionRevision;
+    const statusSignal = abortStatusCheck.signal;
+    let customAuth;
+    if (oai_settings.chat_completion_source === chat_completion_sources.CUSTOM) {
+        try { customAuth = getCustomAuth(oai_settings); } catch (error) { showCustomProviderError(error); setOnlineStatus('no_connection'); return resultCheckStatus(); }
+        if (customAuth && oai_settings.custom_provider_state.active.models.mode === 'manual') {
+            setOnlineStatus(t`Not checked; use Test Message`);
+            return resultCheckStatus();
+        }
+    }
     const noValidateSources = [
         chat_completion_sources.AI21,
         chat_completion_sources.PERPLEXITY,
@@ -7488,6 +7555,9 @@ async function getStatusOpenInner({ preferActiveSecret = false } = {}) {
 
     if (oai_settings.chat_completion_source === chat_completion_sources.CUSTOM) {
         data.custom_url = oai_settings.custom_url;
+        data.custom_include_body = substituteParams(oai_settings.custom_include_body);
+        data.custom_exclude_body = substituteParams(oai_settings.custom_exclude_body);
+        data.custom_auth = customAuth;
     }
 
     if (oai_settings.chat_completion_source === chat_completion_sources.OPENAI_RESPONSES) {
@@ -7528,7 +7598,7 @@ async function getStatusOpenInner({ preferActiveSecret = false } = {}) {
 
     const canBypass = (oai_settings.chat_completion_source === chat_completion_sources.OPENAI && oai_settings.bypass_status_check) || oai_settings.chat_completion_source === chat_completion_sources.CUSTOM;
     if (canBypass) {
-        setOnlineStatus(t`Status check bypassed`);
+        setOnlineStatus(customAuth ? t`Not checked; use Test Message` : t`Status check bypassed`);
     }
 
     try {
@@ -7539,27 +7609,33 @@ async function getStatusOpenInner({ preferActiveSecret = false } = {}) {
             method: 'POST',
             headers: getRequestHeaders(),
             body: JSON.stringify(data),
-            signal: abortStatusCheck.signal,
+            signal: statusSignal,
             cache: 'no-cache',
         });
 
+        const responseData = await response.json().catch(() => null);
+        if (revision !== customConnectionRevision || customConnectionTransition || statusSignal.aborted) return;
+        if (responseData?.error?.code === 'CUSTOM_AUTH') {
+            showCustomProviderError(new Error(responseData.error.message));
+            setOnlineStatus('no_connection');
+            return resultCheckStatus();
+        }
         if (!response.ok) {
             throw new Error(response.statusText);
         }
 
-        const responseData = await response.json();
-
-        if ('data' in responseData && Array.isArray(responseData.data)) {
+        if (responseData && 'data' in responseData && Array.isArray(responseData.data)) {
             saveModelList(responseData.data);
         }
-        if (!('error' in responseData)) {
+        if (responseData && !('error' in responseData)) {
             setOnlineStatus(t`Valid`);
         }
-        if (responseData.bypass) {
-            setOnlineStatus(t`Status check bypassed`);
+        if (responseData?.bypass) {
+            setOnlineStatus(customAuth ? t`Not checked; use Test Message` : t`Status check bypassed`);
         }
     } catch (error) {
-        if (error instanceof AbortReason) {
+        if (revision !== customConnectionRevision || customConnectionTransition) return;
+        if (statusSignal.aborted || error instanceof AbortReason) {
             return resultCheckStatus();
         }
         console.error(error);
@@ -7643,6 +7719,7 @@ async function saveOpenAIPresetBody(name, presetBody, triggerUi = true) {
             $(`#settings_preset_openai option[value="${value}"]`).prop('selected', true);
             $('#settings_preset_openai').trigger('change');
         }
+        eventSource.emit(event_types.OAI_PRESET_SAVED, { data: presetBody, presetName: data.name });
         return;
     }
 
@@ -7661,6 +7738,7 @@ async function saveOpenAIPresetBody(name, presetBody, triggerUi = true) {
         $('#settings_preset_openai').append(option);
         refreshOpenLukerSelect(document.getElementById('settings_preset_openai'));
     }
+    eventSource.emit(event_types.OAI_PRESET_SAVED, { data: presetBody, presetName: data.name });
 }
 
 /**
@@ -7701,6 +7779,7 @@ async function saveOpenAIPreset(name, settings, triggerUi = true) {
         if (snapshot) {
             refreshCharacterBoundPresetRuntimeBody(snapshot, presetBody);
         }
+        eventSource.emit(event_types.OAI_PRESET_SAVED, { data: presetBody, presetName: decision.name });
         // Skip the selector `.trigger('change')` — the card-bound option is
         // already the current selection, and firing change would re-enter
         // onSettingsPresetChange → getSelectedCardBoundBody → re-apply loop.
@@ -8612,10 +8691,6 @@ function onSettingsPresetChange(event) {
                     presetNameBefore: presetNameBefore,
                 });
             } finally {
-                if (oai_settings.bind_preset_to_connection) {
-                    $('.model_custom_select').empty();
-                }
-
                 for (const [key, [selector, setting, isCheckbox, isConnection]] of Object.entries(settingsToUpdate)) {
                     if (isConnectionProfileOnlyPresetField(key)) {
                         continue;
@@ -8876,6 +8951,7 @@ async function onModelChange() {
         if (value) {
             $('#openai_model_id').val(value).trigger('input');
         }
+        $('#openai_token_limit_parameter').prop('disabled', textCompletionModels.includes(value));
     }
 
     if ($(this).is('#model_openrouter_select')) {
@@ -9013,7 +9089,7 @@ async function onModelChange() {
         $('#deepseek_model_id').val(value).trigger('input');
     }
 
-    if (value && $(this).is('#model_custom_select')) {
+    if (value && $(this).is('#model_custom_select') && value !== oai_settings.custom_model) {
         console.log('Custom model picked from list:', value);
         $('#custom_model_id').val(value).trigger('input');
     }
@@ -9412,6 +9488,7 @@ function onReverseProxyInput() {
 
 async function onConnectButtonClick(e) {
     e.stopPropagation();
+    if (customConnectionTransition) return;
 
     /** @type {Object.<string, {key: string, selector: string, proxy?: boolean, keyless?: boolean}>} */
     const apiSourceConfig = {
@@ -9464,8 +9541,21 @@ async function onConnectButtonClick(e) {
     if (config) {
         const apiKey = String($(config.selector).val()).trim();
         if (apiKey.length) {
-            await writeSecret(config.key, apiKey);
-            wroteNewSecret = true;
+            const managed = oai_settings.chat_completion_source === chat_completion_sources.CUSTOM && oai_settings.custom_provider_state?.active;
+            if (managed) {
+                if (managed.auth.mode === 'none') { showCustomProviderError(new Error(t`This setup does not accept a key.`)); return; }
+                const revision = customConnectionRevision;
+                const endpoint = normalizeCustomEndpoint(oai_settings.custom_url);
+                if (endpoint.startsWith('http:') && !await Popup.show.confirm(t`Send a key over HTTP?`, t`This API root is not encrypted. Only approve it on a trusted local network.`)) return;
+                const id = await writeSecret(config.key, apiKey, undefined, { activate: false });
+                if (!id) { showCustomProviderError(new Error(t`Could not save the connection key.`)); return; }
+                if (revision !== customConnectionRevision) return;
+                managed.credential = validateCustomSnapshot({ ...captureCurrentCustomConnection(), credential: { mode: 'reference', key: config.key, id, endpoint } }).credential;
+                customConnectionChanged('edit', { invalidateStatus: true, clearKey: true });
+            } else {
+                await writeSecret(config.key, apiKey);
+                wroteNewSecret = true;
+            }
         }
 
         if (!secret_state[config.key] && (!config.proxy || !hasCustomEndpoint) && !config.keyless) {
@@ -9518,7 +9608,7 @@ function toggleChatCompletionForms() {
     } else if (oai_settings.chat_completion_source == chat_completion_sources.NANOGPT) {
         $('#model_nanogpt_select').trigger('change');
     } else if (oai_settings.chat_completion_source == chat_completion_sources.CUSTOM) {
-        // input-driven, no trigger.
+        syncCustomModelSelect();
     } else if (oai_settings.chat_completion_source == chat_completion_sources.DEEPSEEK) {
         // input-driven, no trigger.
     } else if (oai_settings.chat_completion_source == chat_completion_sources.AIMLAPI) {
@@ -9550,8 +9640,49 @@ function toggleChatCompletionForms() {
     });
 
     syncCustomModelsToModelPicker({ triggerModelChange: true });
+    applyCustomProviderControls();
     setToolReasoningControls();
     updateKimiPartialNameVisibility();
+    renderAdditionalParametersSummary();
+}
+
+/**
+ * The input of each control a Custom provider may show or hide. The control's block is its closest data-source element.
+ * @type {Record<import('./custom-providers.js').CustomProviderControl, string>}
+ */
+const CUSTOM_PROVIDER_CONTROL_INPUTS = {
+    temperature: '#temp_openai', top_p: '#top_p_openai', top_k: '#top_k_openai', top_a: '#top_a_openai', min_p: '#min_p_openai',
+    repetition_penalty: '#repetition_penalty_openai', frequency_penalty: '#freq_pen_openai', presence_penalty: '#pres_pen_openai',
+    seed: '#seed_openai', n: '#n_openai', logit_bias: '#openai_logit_bias_preset', reasoning_effort: '#openai_reasoning_effort',
+    verbosity: '#openai_verbosity', show_thoughts: '#openai_show_thoughts', function_calling: '#openai_function_calling',
+    web_search: '#openai_enable_web_search', inline_media: '#openai_media_inlining', inline_image_quality: '#openai_inline_image_quality',
+    request_images: '#openai_request_images', system_prompt: '#use_sysprompt',
+};
+
+/**
+ * Gets the ID of the named Custom provider that is the selected connection.
+ * @returns {string|null} Provider ID, or null for Manual and for every other source or API
+ */
+export function getActiveCustomProviderId() {
+    if (main_api !== 'openai' || oai_settings.chat_completion_source !== chat_completion_sources.CUSTOM) return null;
+    return oai_settings.custom_provider_state?.active?.provider?.id ?? null;
+}
+
+/**
+ * Shows and hides the controls a selected Custom provider declared, on top of what the Custom source shows by default.
+ * Everything a provider did not name keeps the visibility its data-source attribute gives it.
+ */
+function applyCustomProviderControls() {
+    const controls = getCustomProvider(getActiveCustomProviderId())?.controls;
+    for (const name of CUSTOM_PROVIDER_CONTROLS) {
+        const block = $(CUSTOM_PROVIDER_CONTROL_INPUTS[name]).closest('[data-source]');
+        if (!block.length) continue;
+        const matchesSource = String(block.data('source')).split(',').includes(oai_settings.chat_completion_source);
+        let visible = block.data('source-mode') !== 'except' ? matchesSource : !matchesSource;
+        if (controls?.hide?.includes(name)) visible = false;
+        if (controls?.show?.includes(name)) visible = true;
+        block.toggle(visible);
+    }
 }
 
 async function testApiConnection() {
@@ -9571,6 +9702,7 @@ async function testApiConnection() {
 }
 
 function reconnectOpenAi() {
+    if (customConnectionTransition) return;
     if (main_api == 'openai') {
         setOnlineStatus('no_connection');
         resultCheckStatus();
@@ -9583,25 +9715,127 @@ function onProxyAccessKeyShowClick() {
     $(this).toggleClass('fa-eye-slash fa-eye');
 }
 
+/** The three additional parameter fields of a connection. Each one holds YAML text. */
+export const ADDITIONAL_PARAMETER_FIELDS = Object.freeze(['include_body', 'exclude_body', 'include_headers']);
+
+/**
+ * Gets the additional parameters of a Chat Completion source.
+ * Custom keeps them in its own three settings; every other source has an entry in `additional_parameters`.
+ * @param {object} [settings] Chat Completion settings
+ * @param {string} [source] Chat Completion source, defaults to the selected one
+ * @returns {{include_body: string, exclude_body: string, include_headers: string}} YAML text per field, empty if unset
+ */
+export function getAdditionalParameters(settings = oai_settings, source = settings.chat_completion_source) {
+    const stored = source === chat_completion_sources.CUSTOM
+        ? { include_body: settings.custom_include_body, exclude_body: settings.custom_exclude_body, include_headers: settings.custom_include_headers }
+        : settings.additional_parameters?.[source];
+    return {
+        include_body: String(stored?.include_body ?? ''),
+        exclude_body: String(stored?.exclude_body ?? ''),
+        include_headers: String(stored?.include_headers ?? ''),
+    };
+}
+
+/**
+ * Sets the additional parameters of a Chat Completion source. Fields that are not passed keep their value.
+ * @param {{include_body?: string, exclude_body?: string, include_headers?: string}} values YAML text per field
+ * @param {string} [source] Chat Completion source, defaults to the selected one
+ */
+export function setAdditionalParameters(values, source = oai_settings.chat_completion_source) {
+    const next = { ...getAdditionalParameters(oai_settings, source) };
+    for (const field of ADDITIONAL_PARAMETER_FIELDS) {
+        if (values[field] !== undefined) next[field] = String(values[field] ?? '');
+    }
+
+    if (source === chat_completion_sources.CUSTOM) {
+        for (const field of ADDITIONAL_PARAMETER_FIELDS) {
+            const key = `custom_${field}`;
+            if (oai_settings[key] === next[field]) continue;
+            oai_settings[key] = next[field];
+            customConnectionEdited(key);
+        }
+    } else {
+        if (!oai_settings.additional_parameters || typeof oai_settings.additional_parameters !== 'object') oai_settings.additional_parameters = {};
+        if (Object.values(next).some(Boolean)) {
+            oai_settings.additional_parameters[source] = next;
+        } else {
+            delete oai_settings.additional_parameters[source];
+        }
+    }
+
+    renderAdditionalParametersSummary();
+    saveSettingsDebounced();
+}
+
+/**
+ * Counts what a set of additional parameters does, for display.
+ * @param {{include_body: string, exclude_body: string, include_headers: string}} parameters YAML text per field
+ * @returns {{added: number, removed: number, headers: number, invalid: string[]}} Counts, and the fields that are not valid YAML
+ */
+export function countAdditionalParameters(parameters) {
+    const result = { added: 0, removed: 0, headers: 0, invalid: [] };
+    const parse = (field) => {
+        const text = parameters[field];
+        if (!text.trim()) return undefined;
+        try {
+            return yaml.parse(text);
+        } catch {
+            result.invalid.push(field);
+            return undefined;
+        }
+    };
+    const countKeys = (value) => (Array.isArray(value) ? value : [value])
+        .filter(item => item && typeof item === 'object' && !Array.isArray(item))
+        .reduce((count, item) => count + Object.keys(item).length, 0);
+
+    result.added = countKeys(parse('include_body'));
+    const removed = parse('exclude_body');
+    result.removed = Array.isArray(removed) ? removed.length : removed && typeof removed === 'object' ? Object.keys(removed).length : typeof removed === 'string' ? 1 : 0;
+    result.headers = countKeys(parse('include_headers'));
+    return result;
+}
+
+/**
+ * Shows on the connection panel whether the selected source has additional parameters, without opening the dialog.
+ * A screenshot of the panel is then enough to see that a connection sends something of its own.
+ */
+export function renderAdditionalParametersSummary() {
+    const button = document.getElementById('customize_additional_parameters');
+    const summary = document.getElementById('additional_parameters_summary');
+    if (!button || !summary) return;
+
+    const counts = countAdditionalParameters(getAdditionalParameters());
+    const total = counts.added + counts.removed + counts.headers;
+    const active = total > 0 || counts.invalid.length > 0;
+
+    button.classList.toggle('additional_parameters_active', active);
+    const badge = button.querySelector('.additional_parameters_count');
+    if (badge) badge.textContent = active ? String(total) : '';
+
+    const parts = [];
+    if (counts.added) parts.push(t`body added: ${counts.added}`);
+    if (counts.removed) parts.push(t`body removed: ${counts.removed}`);
+    if (counts.headers) parts.push(t`headers: ${counts.headers}`);
+    if (counts.invalid.length) parts.push(t`invalid YAML, ignored`);
+    summary.textContent = active ? t`Additional parameters:` + ' ' + parts.join(', ') : '';
+    summary.classList.toggle('displayNone', !active);
+}
+
 async function onCustomizeParametersClick() {
+    const source = oai_settings.chat_completion_source;
     const template = $(await renderTemplateAsync('customEndpointAdditionalParameters'));
+    const sourceName = $(`#chat_completion_source option[value="${source}"]`).first().text() || source;
+    template.find('#additional_parameters_source').text(source === chat_completion_sources.CUSTOM ? $('#chat_completion_source option:selected').text() || sourceName : sourceName);
 
-    template.find('#custom_include_body').val(oai_settings.custom_include_body).on('input', function () {
-        oai_settings.custom_include_body = String($(this).val());
-        saveSettingsDebounced();
-    });
-
-    template.find('#custom_exclude_body').val(oai_settings.custom_exclude_body).on('input', function () {
-        oai_settings.custom_exclude_body = String($(this).val());
-        saveSettingsDebounced();
-    });
-
-    template.find('#custom_include_headers').val(oai_settings.custom_include_headers).on('input', function () {
-        oai_settings.custom_include_headers = String($(this).val());
-        saveSettingsDebounced();
-    });
+    const current = getAdditionalParameters(oai_settings, source);
+    for (const field of ADDITIONAL_PARAMETER_FIELDS) {
+        template.find(`#custom_${field}`).val(current[field]).on('input', function () {
+            setAdditionalParameters({ [field]: String($(this).val()) }, source);
+        });
+    }
 
     await callGenericPopup(template, POPUP_TYPE.TEXT, '', { wide: true, large: true });
+    renderAdditionalParametersSummary();
 }
 
 /**
@@ -10007,7 +10241,15 @@ function onVertexAIAuthModeChange() {
         const mode = $(this).data('mode');
         $(this).toggle(mode === authMode);
         $(this).find('option').toggle(mode === authMode);
+        $(this).filter('optgroup').prop('disabled', mode !== authMode);
     });
+
+    const modelSelect = $('#model_vertexai_select');
+    const selectedMode = modelSelect.find('option:selected').closest('[data-mode]').data('mode');
+    if (selectedMode && selectedMode !== authMode) {
+        modelSelect.val(default_settings.vertexai_model).trigger('change');
+        syncLukerSelect(/** @type {HTMLSelectElement | null} */ (modelSelect[0]));
+    }
 
     saveSettingsDebounced();
 }
@@ -10388,12 +10630,12 @@ function registerConnectionProfileAdditionalParameterSlashCommands() {
                     return JSON.stringify(Array.isArray(oai_settings[settingKey]) ? oai_settings[settingKey] : []);
                 }
                 const parsed = raw ? (() => { try { return JSON.parse(raw); } catch { return null; } })() : [];
-                if (!Array.isArray(parsed)) {
+                if (!Array.isArray(parsed) || !parsed.every(item => typeof item === 'string')) {
                     throw new Error(t`Value must be a JSON-serialized array of strings.`);
                 }
-                const normalized = parsed.map(item => String(item));
-                oai_settings[settingKey] = normalized;
-                $(selector).val(normalized).trigger('change');
+                oai_settings[settingKey] = parsed;
+                // Refresh the widget without dropping selected entries disabled for the current model.
+                $(selector).val(parsed).trigger('change.select2');
                 if (typeof onAfterApply === 'function') {
                     onAfterApply();
                 }
@@ -10523,7 +10765,350 @@ function registerConnectionProfileAdditionalParameterSlashCommands() {
     }));
 }
 
+let customConnectionRevision = 0;
+let customConnectionTransition = 0;
+let settingsSaveDeferred = false;
+
+/** Longest a transition may hold back settings saves and status updates before it is released for its owner. */
+const CUSTOM_CONNECTION_TRANSITION_TIMEOUT = 30000;
+
+/**
+ * Suppress connection-dependent requests during a profile's final overlay.
+ * @returns {() => void} Release function. Safe to call more than once.
+ */
+export function beginCustomConnectionTransition() {
+    customConnectionTransition++;
+    let released = false;
+    let timer = null;
+    const release = () => {
+        if (released) return;
+        released = true;
+        clearTimeout(timer);
+        customConnectionTransition--;
+        // A save requested during the transition was held back, not dropped.
+        if (customConnectionTransition === 0 && settingsSaveDeferred) {
+            settingsSaveDeferred = false;
+            saveSettingsDebounced();
+        }
+    };
+    // Settings saves are held back while a transition is open, so one that never ends must not stay open.
+    timer = setTimeout(() => {
+        console.warn('A Custom connection transition was not released in time. Releasing it so settings can be saved again.');
+        release();
+    }, CUSTOM_CONNECTION_TRANSITION_TIMEOUT);
+    return release;
+}
+
+/**
+ * Holds a settings save back while a Custom connection transition is open.
+ * The save is repeated once the last open transition is released.
+ * @returns {boolean} True if the save was held back and the caller should not save now
+ */
+export function deferSettingsSaveForCustomConnection() {
+    if (!customConnectionTransition) return false;
+    settingsSaveDeferred = true;
+    return true;
+}
+
+/** Whether the active Custom tuple is being restored by a Profile. */
+export function isCustomConnectionTransition() {
+    return customConnectionTransition > 0;
+}
+
+/** Reproject a restored tuple after a compositional load or rollback. */
+export function refreshCustomConnection() {
+    renderCustomProviderSetup();
+    updateSecretDisplay();
+}
+
+/** Publish the final tuple after staging has ended; only real connection replacements invalidate discovery. */
+export function commitCustomConnection(oldProviderId, reason = 'profile restore') {
+    customConnectionChanged(reason, { oldProviderId, invalidateStatus: true, clearModels: true, clearKey: true });
+}
+
+/** Connect the committed Chat Completion source once, without submitting pending key input. */
+export async function connectChatCompletion() {
+    startStatusLoading();
+    await getStatusOpen();
+}
+
+function currentCustomSecretId() {
+    const customSecrets = Array.isArray(secret_state[SECRET_KEYS.CUSTOM]) ? secret_state[SECRET_KEYS.CUSTOM] : [];
+    return customSecrets.find(item => item.active)?.id ?? null;
+}
+
+/** Capture the active tuple for private Profile persistence. */
+export function captureCurrentCustomConnection() {
+    return captureCustomConnection(oai_settings, currentCustomSecretId());
+}
+
+function showCustomProviderError(error) {
+    $('#custom_provider_error').text(error.message);
+}
+
+function customConnectionChanged(reason, { oldProviderId = oai_settings.custom_provider_state?.active?.provider?.id ?? null, invalidateStatus = false, clearModels = false, clearKey = false } = {}) {
+    if (customConnectionTransition) return;
+    if (invalidateStatus) {
+        customConnectionRevision++;
+        cancelStatusCheck();
+        $('#custom_provider_error').text('');
+        if (main_api === 'openai' && oai_settings.chat_completion_source === 'custom') setOnlineStatus('no_connection');
+        resultCheckStatus();
+    }
+    if (clearModels) {
+        model_list = [];
+        $('.model_custom_select').empty().append(new Option(t`None`, ''));
+    }
+    if (clearKey) $('#api_key_custom').val('');
+    renderCustomProviderSetup();
+    updateSecretDisplay();
+    updateFeatureSupportFlags();
+    saveSettingsDebounced();
+    void eventSource.emit(event_types.CUSTOM_CONNECTION_CHANGED, { oldProviderId, newProviderId: oai_settings.custom_provider_state?.active?.provider?.id ?? null, reason });
+}
+
+function customConnectionEdited(field, previousValue) {
+    if (customConnectionTransition) return;
+    const endpointChanged = field === 'custom_url' && previousValue !== oai_settings.custom_url;
+    const active = oai_settings.custom_provider_state?.active;
+    if (endpointChanged && active) {
+        active.credential = active.credential.mode === 'legacy-custom' && active.credential.id
+            ? { mode: 'unbound' } : reconcileCustomCredential(active.auth, active.credential, oai_settings.custom_url);
+    }
+    customConnectionChanged('edit', { invalidateStatus: endpointChanged || field === 'custom_include_headers', clearModels: endpointChanged });
+}
+
+/** Restore a resolved tuple; a missing helper does not prevent using saved values. */
+export function restoreCustomConnection(snapshot, reason = 'profile restore') {
+    const value = validateCustomSnapshot(snapshot);
+    if (value.credential.mode === 'reference' && !secret_state[value.credential.key]?.some(item => item.id === value.credential.id)) throw new Error('The profile key no longer exists. Choose a stored key.');
+    if (value.credential.mode === 'legacy-custom' && value.credential.id && !secret_state[SECRET_KEYS.CUSTOM]?.some(item => item.id === value.credential.id)) throw new Error('The captured Custom key no longer exists. Choose a stored key.');
+    if (value.credential.mode === 'reference' && value.credential.endpoint !== normalizeCustomEndpoint(value.settings.custom_url)) throw new Error('The profile key is not approved for this API root.');
+    const oldProviderId = oai_settings.custom_provider_state?.active?.provider?.id ?? null;
+    applyCustomSnapshot(oai_settings, value, currentCustomSecretId());
+    customConnectionChanged(reason, { oldProviderId, invalidateStatus: true, clearModels: true, clearKey: true });
+}
+
+/**
+ * Select within Chat Completion / Custom only. No implicit API switch or paid request.
+ * @param {string|null} id Opaque registered/saved provider ID, or null for remembered Manual
+ * @returns {Promise<void>}
+ */
+export async function selectCustomProvider(id) {
+    if (main_api !== 'openai' || oai_settings.chat_completion_source !== chat_completion_sources.CUSTOM) throw new Error('Select Chat Completion → Custom before choosing a provider setup.');
+    if ((oai_settings.custom_provider_state?.active?.provider?.id ?? null) === id) return;
+    const oldProviderId = oai_settings.custom_provider_state?.active?.provider?.id ?? null;
+    switchCustomProvider(oai_settings, id, currentCustomSecretId());
+    customConnectionChanged('selection', { oldProviderId, invalidateStatus: true, clearModels: true, clearKey: true });
+}
+
+/** Bind a masked vault entry to the visible connection, without rotating its category. */
+export async function bindCustomCredential(key, id) {
+    if (!oai_settings.custom_provider_state?.active) throw new Error('No managed Custom connection is selected.');
+    if (!CUSTOM_CREDENTIAL_KEYS.includes(key) || !secret_state[key]?.some(item => item.id === id)) throw new Error('Choose an existing eligible Chat Completion key.');
+    const endpoint = normalizeCustomEndpoint(oai_settings.custom_url);
+    const revision = customConnectionRevision;
+    if (oai_settings.custom_provider_state.active.auth.mode === 'none') throw new Error('This connection does not accept a key.');
+    if (endpoint.startsWith('http:') && !await Popup.show.confirm(t`Send a key over HTTP?`, t`This API root is not encrypted. Only approve it on a trusted local network.`)) return;
+    if (revision !== customConnectionRevision) throw new Error('The connection changed. Select its key again.');
+    oai_settings.custom_provider_state.active.credential = validateCustomSnapshot({ ...captureCurrentCustomConnection(), credential: { mode: 'reference', key, id, endpoint } }).credential;
+    customConnectionChanged('edit', { invalidateStatus: true });
+}
+
+/** Prefix of a source dropdown option that stands for a named Custom provider setup. */
+const CUSTOM_PROVIDER_OPTION_PREFIX = 'custom:';
+
+/**
+ * Splits a source dropdown value into the Chat Completion source and, for a named setup, its provider ID.
+ * @param {string} value Selected option value
+ * @returns {{source: string, providerId?: string}} The source to use and the provider ID if the option names a setup
+ */
+function parseSourceOption(value) {
+    return value.startsWith(CUSTOM_PROVIDER_OPTION_PREFIX)
+        ? { source: chat_completion_sources.CUSTOM, providerId: value.slice(CUSTOM_PROVIDER_OPTION_PREFIX.length) }
+        : { source: value };
+}
+
+/**
+ * Lists the named Custom provider setups in the source dropdown, in their own group, and shows the active one as selected.
+ * They stay Custom connections: the group only makes them findable by name where every other provider is picked.
+ * @param {Map<string, {label: string, owner: string, registered: boolean}>} entries Setups by provider ID, including unavailable saved ones
+ * @param {string[]} labels Labels of the registered setups, to tell apart equal names
+ * @param {string} activeId Provider ID of the active setup, or an empty string for Manual
+ */
+function renderCustomProviderSourceOptions(entries, labels, activeId) {
+    const select = /** @type {HTMLSelectElement} */ (document.getElementById('chat_completion_source'));
+    if (!select) return;
+    const groupId = 'chat_completion_custom_providers';
+    document.getElementById(groupId)?.remove();
+
+    // Saved setups of removed extensions are only listed while they are the active connection.
+    const listed = [...entries].filter(([key, entry]) => entry.registered || key === activeId)
+        .sort((a, b) => a[1].label.localeCompare(b[1].label) || a[0].localeCompare(b[0]));
+    if (listed.length) {
+        const group = document.createElement('optgroup');
+        group.id = groupId;
+        group.label = t`Custom Providers`;
+        for (const [key, entry] of listed) {
+            const label = labels.filter(label => label === entry.label).length > 1 ? `${entry.label} (${entry.owner})` : entry.label;
+            group.append(new Option(label, CUSTOM_PROVIDER_OPTION_PREFIX + key));
+        }
+        select.querySelector('optgroup')?.after(group);
+    }
+
+    const isCustom = oai_settings.chat_completion_source === chat_completion_sources.CUSTOM;
+    select.value = isCustom && activeId ? CUSTOM_PROVIDER_OPTION_PREFIX + activeId : oai_settings.chat_completion_source;
+    syncLukerSelect(select);
+}
+
+/**
+ * Makes the Custom model dropdown show the model in use, adding it to the list if it is not there.
+ * The dropdown is the model picker of a named provider, and a stale selection must never be read back as a choice.
+ */
+function syncCustomModelSelect() {
+    const select = /** @type {HTMLSelectElement} */ (document.getElementById('model_custom_select'));
+    if (!select) return;
+    const model = oai_settings.custom_model ?? '';
+    if (model && ![...select.options].some(option => option.value === model)) {
+        select.add(new Option(model, model));
+    }
+    select.value = model;
+    syncLukerSelect(select);
+}
+
+function renderCustomProviderSetup() {
+    const state = oai_settings.custom_provider_state;
+    const card = document.getElementById('custom_provider_card');
+    if (!card) return;
+    if (state && state.version !== 1) {
+        $('#custom_provider_card, #custom_credential_binding, #custom_provider_advanced').addClass('displayNone');
+        showCustomProviderError(new Error('Unsupported Custom provider state version. Keep this record and use a supporting build.'));
+        return;
+    }
+    const registrations = listCustomProviders();
+    const active = state?.active;
+    const id = active?.provider?.id ?? '';
+    const saved = Object.values(state?.drafts ?? {});
+    if (active?.provider) saved.push({ provider: active.provider });
+    const entries = new Map(registrations.map(entry => [entry.id, { label: entry.definition.label, owner: entry.ownerExtension, registered: true }]));
+    for (const slot of saved) {
+        if (!entries.has(slot.provider.id)) entries.set(slot.provider.id, { label: `${slot.provider.label} (${t`extension unavailable`})`, owner: slot.provider.id.split(':')[0], registered: false });
+    }
+    const labels = registrations.map(entry => entry.definition.label);
+    renderCustomProviderSourceOptions(entries, labels, id);
+
+    // The provider card: who this is and which extension added it. Hidden for the Manual connection.
+    const named = Boolean(active?.provider);
+    const definition = getCustomProvider(id);
+    const entry = entries.get(id);
+    $('#custom_provider_card').toggleClass('displayNone', !named);
+    $('#custom_provider_name').text(entry?.label ?? '');
+    $('#custom_provider_owner').text((entry?.owner ?? '').replace(/^third-party\//, ''));
+    $('#custom_provider_info').text(named ? definition ? definition.note ?? '' : t`extension unavailable` : '');
+    // A place for the provider's own inputs. It is emptied whenever another connection takes over.
+    const slot = document.getElementById('custom_provider_extension_settings');
+    // Also when the provider's extension is gone: its inputs would look alive without doing anything.
+    if (slot && (slot.dataset.provider !== id || !definition)) {
+        slot.replaceChildren();
+        slot.dataset.provider = id;
+    }
+    applyCustomProviderControls();
+    for (const [selector, url] of [['#custom_provider_documentation', definition?.documentationUrl], ['#custom_provider_support', definition?.supportUrl]]) $(selector).attr('href', url ?? '').toggleClass('displayNone', !url);
+
+    for (const [field, selector] of [['custom_url', '#custom_api_url_text'], ['custom_model', '#custom_model_id'], ['custom_prompt_post_processing', '#custom_prompt_post_processing'], ['custom_include_headers', '#custom_include_headers'], ['custom_include_body', '#custom_include_body'], ['custom_exclude_body', '#custom_exclude_body']]) $(selector).val(oai_settings[field]);
+    if (active?.models.suggestions?.length && !model_list.length) {
+        const models = /** @type {HTMLSelectElement} */ (document.getElementById('model_custom_select'));
+        if (models) {
+            models.replaceChildren(new Option(t`None`, ''), ...active.models.suggestions.map(model => new Option(model.label ?? model.id, model.id)));
+        }
+    }
+    syncCustomModelSelect();
+    $('#custom_credential_binding').toggleClass('displayNone', !active);
+    $('#api_key_custom').prop('disabled', active?.auth.mode === 'none');
+
+    // A named provider brings its own endpoint and model source, so the manual fields step back.
+    // The Advanced switch brings them back, together with the actions that change the setup itself.
+    const details = !named || Boolean($('#custom_provider_details_toggle').prop('checked'));
+    const otherDrafts = saved.some(slot => slot.provider.id !== id);
+    $('#custom_provider_advanced').toggleClass('displayNone', !named && !otherDrafts);
+    $('#custom_provider_details').toggleClass('displayNone', !named);
+    $('#custom_provider_actions').toggleClass('displayNone', !details || (!named && !otherDrafts));
+    $('#custom_endpoint_block').toggleClass('displayNone', !details);
+    $('#custom_key_block').toggleClass('displayNone', named && active.auth.mode === 'none');
+    $('#custom_key_optional').toggleClass('displayNone', named && active.auth.mode !== 'none' && active.auth.required);
+    $('#custom_model_id_block').toggleClass('displayNone', !details && active.models.mode === 'discover');
+    $('#custom_model_select_block').toggleClass('displayNone', !details && active.models.mode === 'manual' && !active.models.suggestions?.length);
+    $('#custom_key_title').text(named ? t`API Key` : t`Custom API Key`);
+    $('#custom_model_select_title').text(named ? t`Model` : t`Available Models`);
+    // Prompt post-processing is shared by several sources. For a named provider it is one of the connection details.
+    const isCustomSource = oai_settings.chat_completion_source === chat_completion_sources.CUSTOM;
+    $('#prompt_post_processing_form').toggleClass('displayNone', isCustomSource && !details);
+    const modified = definition && CUSTOM_CONNECTION_FIELDS.some(field => definition.defaults[field] !== oai_settings[field]);
+    $('#custom_provider_modified').text(named && definition ? modified ? t`Changed from the provider defaults.` : t`Using the provider defaults.` : '');
+    $('#custom_provider_reset').prop('disabled', !definition).toggleClass('displayNone', !named);
+    $('#custom_provider_detach').prop('disabled', !named).toggleClass('displayNone', !named);
+    $('#custom_provider_forget').prop('disabled', !otherDrafts);
+    const credentialSelect = /** @type {HTMLSelectElement | null} */ (document.getElementById('custom_credential_select'));
+    if (!credentialSelect) return;
+    const unbound = new Option(t`Choose a saved key`, 'unbound');
+    unbound.disabled = active?.auth.mode === 'none';
+    credentialSelect.replaceChildren(unbound);
+    if (active && (active.auth.mode === 'none' || !active.auth.required)) credentialSelect.add(new Option(t`No key`, 'none'));
+    if (active?.credential.mode === 'legacy-custom') credentialSelect.add(new Option(t`Captured Manual key selection`, 'legacy'));
+    if (active?.auth.mode !== 'none') for (const key of CUSTOM_CREDENTIAL_KEYS) for (const secret of secret_state[key] ?? []) credentialSelect.add(new Option(`${key.replace('api_key_', '')}: ${secret.label || t`Unlabeled`} (••••••••)`, JSON.stringify([key, secret.id])));
+    credentialSelect.value = active?.credential.mode === 'reference' ? JSON.stringify([active.credential.key, active.credential.id]) : active?.credential.mode === 'none' ? 'none' : active?.credential.mode === 'legacy-custom' ? 'legacy' : 'unbound';
+    syncLukerSelect(credentialSelect);
+    syncLukerSelect(/** @type {HTMLSelectElement | null} */ (document.getElementById('custom_prompt_post_processing')));
+}
+
+function initCustomProviderSetup() {
+    const handleError = error => { showCustomProviderError(error); renderCustomProviderSetup(); };
+    $('#custom_provider_details_toggle').on('input', renderCustomProviderSetup);
+    $('#custom_credential_select').on('change', async function () {
+        const value = String($(this).val());
+        try {
+            if (value === 'unbound') {
+                oai_settings.custom_provider_state.active.credential = validateCustomSnapshot({ ...captureCurrentCustomConnection(), credential: { mode: 'unbound' } }).credential;
+                customConnectionChanged('edit', { invalidateStatus: true });
+            } else if (value === 'none') {
+                const active = oai_settings.custom_provider_state.active;
+                if (active.auth.mode !== 'none' && active.auth.required) throw new Error('This provider requires a key.');
+                active.credential = validateCustomSnapshot({ ...captureCurrentCustomConnection(), credential: { mode: 'none' } }).credential;
+                customConnectionChanged('edit', { invalidateStatus: true });
+            } else if (value && value !== 'legacy') await bindCustomCredential(...JSON.parse(value));
+        } catch (error) { handleError(error); }
+    });
+    $('#custom_provider_reset').on('click', async () => {
+        const active = oai_settings.custom_provider_state?.active;
+        const definition = getCustomProvider(active?.provider?.id);
+        if (!definition || !await Popup.show.confirm(t`Reset provider defaults?`, t`This replaces the connection fields. Your stored keys are kept.`)) return;
+        const credential = reconcileCustomCredential(definition.auth, active.credential, definition.defaults.custom_url);
+        restoreCustomConnection({ version: 1, settings: definition.defaults, provider: active.provider, models: definition.models, auth: definition.auth, credential }, 'reset');
+    });
+    $('#custom_provider_detach').on('click', () => {
+        const snapshot = captureCurrentCustomConnection();
+        snapshot.provider = null;
+        restoreCustomConnection(snapshot, 'detach');
+    });
+    $('#custom_provider_forget').on('click', async () => {
+        const state = ensureCustomProviderState(oai_settings);
+        const select = document.createElement('select');
+        for (const [id, snapshot] of Object.entries(state.drafts)) select.add(new Option(snapshot.provider.label, id));
+        if (!select.options.length || !await Popup.show.confirm(t`Forget saved setup?`, select)) return;
+        delete state.drafts[select.value];
+        renderCustomProviderSetup();
+        saveSettingsDebounced();
+    });
+    eventSource.on(event_types.CUSTOM_PROVIDER_REGISTRY_CHANGED, renderCustomProviderSetup);
+    eventSource.on(event_types.SETTINGS_LOADED_AFTER, renderCustomProviderSetup);
+    eventSource.on(event_types.SECRET_WRITTEN, renderCustomProviderSetup);
+    eventSource.on(event_types.SECRET_DELETED, renderCustomProviderSetup);
+    eventSource.on(event_types.CHATCOMPLETION_SOURCE_CHANGED, renderCustomProviderSetup);
+    renderCustomProviderSetup();
+}
+
 export function initOpenAI() {
+    initCustomProviderSetup();
     void ensureAllBuiltinPresetsLoaded().catch((err) => {
         console.warn('[openai] Built-in preset preload failed:', err);
     });
@@ -10756,11 +11341,18 @@ export function initOpenAI() {
         }
     };
 
-    $('#chat_completion_source').on('change', function (_e, data) {
+    $('#chat_completion_source').on('change', function (event, data) {
+        const { source, providerId } = parseSourceOption(String($(this).find(':selected').val() || '').trim());
+        if (customConnectionTransition) {
+            oai_settings.chat_completion_source = source;
+            toggleChatCompletionForms();
+            return;
+        }
+        customConnectionRevision++;
         cancelStatusCheck('Chat Completion source changed');
         model_list = [];
         const previousSource = String(oai_settings.chat_completion_source || '').trim();
-        const nextSource = String($(this).find(':selected').val() || '').trim();
+        const nextSource = source;
         oai_settings.chat_completion_source = nextSource;
         if (previousSource && nextSource && previousSource !== nextSource) {
             syncBaseUrlSlotForSource(previousSource, oai_settings.base_url);
@@ -10775,8 +11367,20 @@ export function initOpenAI() {
         }
         toggleChatCompletionForms();
         saveSettingsDebounced();
-        if (!data?.skipReconnect) {
-            reconnectOpenAi();
+
+        // A named setup was picked, or the user picked plain Custom, which means the Manual connection.
+        // Code that only re-triggers this event keeps whichever setup is active.
+        const pickedByUser = Boolean(event?.originalEvent);
+        const targetProvider = providerId ?? (pickedByUser && source === chat_completion_sources.CUSTOM ? null : undefined);
+        const activeProvider = oai_settings.custom_provider_state?.active?.provider?.id ?? null;
+        if (targetProvider !== undefined && targetProvider !== activeProvider) {
+            // Selecting a setup never connects on its own: the user chooses a key and clicks Connect.
+            void selectCustomProvider(targetProvider).catch(error => { showCustomProviderError(error); renderCustomProviderSetup(); });
+        } else {
+            if (!data?.skipReconnect) {
+                reconnectOpenAi();
+            }
+            renderCustomProviderSetup();
         }
         forceCharacterEditorTokenize();
         updateFeatureSupportFlags();
@@ -10805,6 +11409,11 @@ export function initOpenAI() {
         if (data?.source !== 'preset') {
             $('#chat_completion_source').trigger('change');
         }
+        saveSettingsDebounced();
+    });
+
+    $('#openai_token_limit_parameter').on('input', function () {
+        oai_settings.openai_token_limit_parameter = String($(this).val());
         saveSettingsDebounced();
     });
 
@@ -10930,7 +11539,9 @@ export function initOpenAI() {
     });
 
     $('#custom_api_url_text').on('input', function () {
+        const previous = oai_settings.custom_url;
         oai_settings.custom_url = String($(this).val());
+        customConnectionEdited('custom_url', previous);
         saveSettingsDebounced();
     });
 
@@ -10941,6 +11552,7 @@ export function initOpenAI() {
 
     $('#custom_prompt_post_processing').on('change', function () {
         oai_settings.custom_prompt_post_processing = String($(this).val());
+        customConnectionEdited('custom_prompt_post_processing');
         updateFeatureSupportFlags();
         saveSettingsDebounced();
     });
@@ -11141,7 +11753,7 @@ export function initOpenAI() {
     });
 
     $('#openrouter_providers_chat').on('change', function () {
-        const selectedProviders = $(this).val();
+        const selectedProviders = Array.from(this.selectedOptions).map(option => option.value);
 
         // Not a multiple select?
         if (!Array.isArray(selectedProviders)) {
@@ -11204,6 +11816,11 @@ export function initOpenAI() {
         $(input).on('input', function () {
             const value = String($(this).val() || '').trim();
             oai_settings[key] = value;
+            if (key === 'openai_model') {
+                $('#openai_token_limit_parameter').prop('disabled', textCompletionModels.includes(value));
+            } else if (key === 'custom_model') {
+                customConnectionEdited('custom_model');
+            }
             const $picker = $(select);
             const pickerEl = $picker.get(0);
             if (value && $picker.find(`option[value="${CSS.escape(value)}"]`).length > 0) {

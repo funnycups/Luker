@@ -86,6 +86,10 @@ export function DIRECT_SECRET_KEY_BY_SOURCE(source, sd = {}) {
             return 'api_key_falai';
         case 'workersai':
             return 'api_key_workers_ai';
+        case 'minimax':
+            return 'api_key_minimax';
+        case 'custom':
+            return 'api_key_custom_openai_sd';
         case 'comfy':
             return 'api_key_comfy_runpod';
         default:

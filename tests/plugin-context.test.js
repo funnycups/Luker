@@ -1131,6 +1131,9 @@ describe.each([
         expect(Object.values(emptyState).every(val => val === null)).toBe(true);
         expect(dirtyEvents).toHaveLength(0);
 
+        expect(typeof context.secrets.HOST_SECRET_PREFIX).toBe('string');
+        expect(typeof context.secrets.getHostSecretKey).toBe('function');
+        expect(context.secrets.getHostSecretKey('api.example.com')).toBe(`${context.secrets.HOST_SECRET_PREFIX}api.example.com`);
         expect(typeof context.secrets.SecretResolutionError).toBe('function');
         expect(typeof context.secrets.resolveSecretValue).toBe('function');
         expect(typeof context.secrets.resolveRequestSecret).toBe('function');
@@ -1148,13 +1151,15 @@ describe.each([
         expect(await readEmptyPromise).toBe('');
         expect(dirtyEvents).toHaveLength(0);
 
-        // Write standard + custom secret keys
+        // Write standard + custom secret keys (including non-activating write)
         const id1 = await context.secrets.write(owner, SECRET_KEYS.OPENAI, 'sk-first-123456', 'Primary');
         const id2 = await context.secrets.write(owner, SECRET_KEYS.OPENAI, 'sk-second-654321', 'Backup');
+        const idInactive = await context.secrets.write(owner, SECRET_KEYS.OPENAI, 'sk-inactive-000000', 'Standby', { activate: false });
         const customId = await context.secrets.write(owner, 'custom_plugin_token', 'tok-xyz-12345678', 'Plugin Token');
-        expect(dirtyEvents).toHaveLength(3);
+        expect(dirtyEvents).toHaveLength(4);
 
         expect(await context.secrets.read(owner, SECRET_KEYS.OPENAI)).toBe('sk-second-654321');
+        expect(await context.secrets.read(owner, SECRET_KEYS.OPENAI, idInactive)).toBe('sk-inactive-000000');
         expect(await context.secrets.read(owner, SECRET_KEYS.OPENAI, id1)).toBe('sk-first-123456');
         expect(context.secrets.resolveSecretValue({
             directories,
@@ -1177,21 +1182,22 @@ describe.each([
         expect(await context.secrets.read(owner, 'custom_plugin_token')).toBe('tok-xyz-12345678');
 
         await context.secrets.rotate(owner, SECRET_KEYS.OPENAI, id1);
-        expect(dirtyEvents).toHaveLength(4);
+        expect(dirtyEvents).toHaveLength(5);
         expect(await context.secrets.read(owner, SECRET_KEYS.OPENAI)).toBe('sk-first-123456');
 
         await context.secrets.rename(owner, SECRET_KEYS.OPENAI, id2, 'Renamed Backup');
-        expect(dirtyEvents).toHaveLength(5);
+        expect(dirtyEvents).toHaveLength(6);
 
         const stateAfter = await context.secrets.getState(owner);
-        expect(stateAfter[SECRET_KEYS.OPENAI]).toHaveLength(2);
+        expect(stateAfter[SECRET_KEYS.OPENAI]).toHaveLength(3);
         expect(stateAfter[SECRET_KEYS.OPENAI].find(entry => entry.id === id2).label).toBe('Renamed Backup');
         expect(stateAfter[SECRET_KEYS.OPENAI].find(entry => entry.id === id1).active).toBe(true);
-        expect(dirtyEvents).toHaveLength(5);
+        expect(dirtyEvents).toHaveLength(6);
 
+        await context.secrets.delete(owner, SECRET_KEYS.OPENAI, idInactive);
         await context.secrets.delete(owner, SECRET_KEYS.OPENAI, id1);
         await context.secrets.delete(owner, 'custom_plugin_token', customId);
-        expect(dirtyEvents).toHaveLength(7);
+        expect(dirtyEvents).toHaveLength(9);
         expect(await context.secrets.read(owner, SECRET_KEYS.OPENAI)).toBe('sk-second-654321');
         expect(await context.secrets.read(owner, 'custom_plugin_token')).toBe('');
     });

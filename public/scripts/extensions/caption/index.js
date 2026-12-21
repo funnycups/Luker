@@ -173,7 +173,7 @@ function migrateSettings() {
     }
 
     if (!extension_settings.caption.multimodal_model) {
-        extension_settings.caption.multimodal_model = 'gpt-5.6-luna';
+        extension_settings.caption.multimodal_model = 'gpt-6-luna';
     }
 
     if (initializePromptDefaults(extension_settings.caption, { prompt: PROMPT_DEFAULT })) {
@@ -471,7 +471,7 @@ export async function init() {
             })();
 
             if (!hasCaptionModule) {
-                toastr.error('Choose other captioning source in the extension settings.', 'Captioning is not available');
+                toastr.error(t`Choose other captioning source in the extension settings.`, 'Captioning is not available');
                 return;
             }
 

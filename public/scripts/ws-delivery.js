@@ -1179,6 +1179,8 @@ export const PROXY_PATTERNS = [
     '/api/sd/aimlapi/generate-image',
     '/api/sd/zai/generate',
     '/api/sd/workersai/generate',
+    '/api/sd/custom-openai/generate',
+    '/api/sd/minimax/generate',
 ];
 
 function isRequestLike(input) {

@@ -20,6 +20,9 @@ import {
     CharacterValidationError,
 } from '../characters/errors.js';
 import {
+    getCharacterChatsFolder,
+} from '../characters/common.js';
+import {
     batchDuplicateCharacters,
     bulkMergeCharacterAttributes,
     createCharacter,
@@ -49,6 +52,7 @@ import {
 } from '../characters/service.js';
 import { normalizeCharacterStateNamespace } from '../characters/state.js';
 import { sendJsonResource, sendPrivateRepresentation, sendResourceReadError } from '../http-resource-cache.js';
+import cacheBuster from '../middleware/cacheBuster.js';
 import validateAvatarUrlMiddleware, { forbiddenRegExp, getFileNameValidationFunction } from '../middleware/validateFileName.js';
 import {
     ConflictError,
@@ -61,6 +65,7 @@ import {
 import { TrashConflictError, TrashValidationError } from '../trash/errors.js';
 import { tryParse } from '../util.js';
 
+export { getCharacterChatsFolder };
 export const router = express.Router();
 
 function ownerFromRequest(request) {
@@ -327,6 +332,9 @@ router.post('/edit', validateAvatarUrlMiddleware, async function (request, respo
             crop: uploadPath ? tryParse(request.query.crop) : undefined,
             syncGate: false,
         });
+        if (uploadPath) {
+            cacheBuster.bust(request, response);
+        }
         return response.sendStatus(200);
     } catch (err) {
         if (err instanceof StorageReadOnlyError) {
@@ -362,6 +370,7 @@ router.post('/edit-avatar', validateAvatarUrlMiddleware, async function (request
             crop: tryParse(request.query.crop),
             syncGate: false,
         });
+        cacheBuster.bust(request, response);
         return response.sendStatus(200);
     } catch (err) {
         if (err instanceof StorageReadOnlyError) {

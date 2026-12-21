@@ -13,6 +13,7 @@ import { createQuotaMiddleware } from './users/quota-middleware.js';
  * @property {string} salt - Salt used for hashing the password
  * @property {boolean} enabled - Whether the user is enabled
  * @property {boolean} admin - Whether the user is an admin (can manage other users)
+ * @property {number} [sessionEpoch] - Incremented to end all sessions of the user, absent until first used
  */
 
 /**
@@ -92,6 +93,10 @@ export {
     getPasswordSalt,
     getCookieSessionName,
     getSessionCookieAge,
+    getSessionTimeoutMs,
+    isSessionExpired,
+    setSessionUser,
+    endAllUserSessions,
     getPasswordHash,
     getCsrfSecret,
     getAccountVersion,

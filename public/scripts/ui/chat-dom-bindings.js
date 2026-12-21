@@ -153,6 +153,10 @@ export function createChatDomBindings(host) {
 
         const userInputGenerateMutex = new SimpleMutex((...args) => host.sendTextareaMessage(...args));
         $('#send_but').on('click', async function () {
+            if (typeof host.sendChatInput === 'function') {
+                await host.sendChatInput();
+                return;
+            }
             await userInputGenerateMutex.update();
         });
 
@@ -241,41 +245,49 @@ export function createChatDomBindings(host) {
             const isDeletingCurrentChat = group
                 ? (selectedGroup === group && String(groups.find(x => x.id === group)?.chat_id || '').replace(/\.jsonl$/i, '') === normalizedTarget)
                 : (!selectedGroup && thisChid !== undefined && String(characters[thisChid]?.chat || '').replace(/\.jsonl$/i, '') === normalizedTarget);
-            if (isDeletingCurrentChat && !await host.confirmChatSwitchGuard()) {
-                return;
-            }
-
-            // Close past chat popup.
-            $('#select_chat_cross').trigger('click');
-
-            const loader = host.loader;
-            const loaderHandle = loader.show({
-                slug: 'chat-delete',
-                title: t`Delete Chat`,
-                message: t`Deleting chat…`,
-                toastMode: loader.ToastMode.STATIC,
-            });
-
+            let guardPromise = null;
             try {
-                if (group) {
-                    await host.deleteGroupChat(group, chatFile, { skipSwitchGuard: true });
-                } else {
-                    await host.delChat(`${normalizedTarget}.jsonl`, { skipSwitchGuard: true });
+                if (isDeletingCurrentChat) {
+                    guardPromise = host.confirmChatSwitchGuard();
+                    if (!await guardPromise) {
+                        return;
+                    }
                 }
-            } catch (error) {
-                loaderHandle.hide();
-                throw error;
-            }
 
-            if (fromSlashCommand) {  // When called from `/delchat` command, don't re-open the history view.
-                $('#options').hide();  // Hide option popup menu.
-                await loaderHandle.hide();
-            } else {  // Open the history view again after 2 seconds (delay to avoid edge cases for deleting last chat).
-                setTimeout(async function () {
-                    $('#option_select_chat').trigger('click');
+                // Close past chat popup.
+                $('#select_chat_cross').trigger('click');
+
+                const loader = host.loader;
+                const loaderHandle = loader.show({
+                    slug: 'chat-delete',
+                    title: t`Delete Chat`,
+                    message: t`Deleting chat…`,
+                    toastMode: loader.ToastMode.STATIC,
+                });
+
+                try {
+                    if (group) {
+                        await host.deleteGroupChat(group, chatFile, { skipSwitchGuard: true });
+                    } else {
+                        await host.delChat(`${normalizedTarget}.jsonl`, { skipSwitchGuard: true });
+                    }
+                } catch (error) {
+                    loaderHandle.hide();
+                    throw error;
+                }
+
+                if (fromSlashCommand) {  // When called from `/delchat` command, don't re-open the history view.
                     $('#options').hide();  // Hide option popup menu.
                     await loaderHandle.hide();
-                }, 2000);
+                } else {  // Open the history view again after 2 seconds (delay to avoid edge cases for deleting last chat).
+                    setTimeout(async function () {
+                        $('#option_select_chat').trigger('click');
+                        $('#options').hide();  // Hide option popup menu.
+                        await loaderHandle.hide();
+                    }, 2000);
+                }
+            } finally {
+                guardPromise?.releaseBumpedEpoch?.();
             }
         }
 
@@ -442,18 +454,24 @@ export function createChatDomBindings(host) {
                 const selectedGroup = host.getSelectedGroup();
                 const thisChid = this_chid;
                 if (selectedGroup || thisChid !== undefined) {
-                    if (!await host.confirmChatSwitchGuard()) {
-                        return;
-                    }
-                    let deleteCurrentChat = false;
-                    const result = await host.Popup.show.confirm(t`Start new chat?`, await host.renderTemplateAsync('newChatConfirm'), {
-                        onClose: () => { deleteCurrentChat = !!$('#del_chat_checkbox').prop('checked'); },
-                    });
-                    if (!result) {
-                        return;
-                    }
+                    let guardPromise = null;
+                    try {
+                        guardPromise = host.confirmChatSwitchGuard();
+                        if (!await guardPromise) {
+                            return;
+                        }
+                        let deleteCurrentChat = false;
+                        const result = await host.Popup.show.confirm(t`Start new chat?`, await host.renderTemplateAsync('newChatConfirm'), {
+                            onClose: () => { deleteCurrentChat = !!$('#del_chat_checkbox').prop('checked'); },
+                        });
+                        if (!result) {
+                            return;
+                        }
 
-                    await host.doNewChat({ deleteCurrentChat: deleteCurrentChat, skipSwitchGuard: true });
+                        await host.doNewChat({ deleteCurrentChat: deleteCurrentChat, skipSwitchGuard: true });
+                    } finally {
+                        guardPromise?.releaseBumpedEpoch?.();
+                    }
                 } else {
                     const alreadyInTempChat = thisChid === undefined && name2 === neutralCharacterName;
                     await host.newAssistantChat({ temporary: alreadyInTempChat });
@@ -491,8 +509,16 @@ export function createChatDomBindings(host) {
                     globalThis.toastr.warning(t`Confirm the edit to start a generation.`, t`You cannot send a message during a swipe-edit.`);
                     return;
                 }
-                if (chat.length && chat.length - 1 === this_edit_mes_id) {
-                    globalThis.toastr.warning(t`Finish the edit before starting a generation.`, t`You cannot continue the message you are editing.`);
+                const canContinue = typeof host.canContinueMessage === 'function'
+                    ? host.canContinueMessage()
+                    : (() => {
+                        if (chat.length && chat.length - 1 === this_edit_mes_id) {
+                            globalThis.toastr.warning(t`Finish the edit before starting a generation.`, t`You cannot continue the message you are editing.`);
+                            return false;
+                        }
+                        return true;
+                    })();
+                if (!canContinue) {
                     return;
                 }
 
@@ -606,7 +632,7 @@ export function createChatDomBindings(host) {
                     const messageId = $(this).closest('.mes').attr('mesid');
                     const text = chat[messageId].mes;
                     await host.copyText(text);
-                    globalThis.toastr.info('Copied!', '', { timeOut: 2000 });
+                    globalThis.toastr.info(t`Copied!`, '', { timeOut: 2000 });
                 } catch (err) {
                     console.error('Failed to copy: ', err);
                 }

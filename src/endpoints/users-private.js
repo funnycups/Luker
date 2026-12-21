@@ -15,7 +15,7 @@ import ipaddr from 'ipaddr.js';
 import yauzl from 'yauzl';
 import { RateLimiterMemory, RateLimiterRes } from 'rate-limiter-flexible';
 
-import { getUserAvatar, toKey, getPasswordHash, getPasswordSalt, createBackupArchive, ensurePublicDirectoriesExist, toAvatarKey, getAccountVersion, getUserDirectories, getUserBackupTargets, normalizeUserBackupSelection } from '../users.js';
+import { getUserAvatar, toKey, getPasswordHash, getPasswordSalt, createBackupArchive, ensurePublicDirectoriesExist, toAvatarKey, getAccountVersion, endAllUserSessions, getUserDirectories, getUserBackupTargets, normalizeUserBackupSelection } from '../users.js';
 import { PUBLIC_DIRECTORIES, UPLOADS_DIRECTORY } from '../constants.js';
 import { checkForNewContent } from './content-manager.js';
 import { diskCache, invalidateAllCharacterCaches } from '../characters/cache.js';
@@ -1510,6 +1510,14 @@ router.post('/logout', async (request, response) => {
         if (!request.session) {
             console.error('Session not available');
             return response.sendStatus(500);
+        }
+
+        // Logging out ends the user's sessions on all devices.
+        /** @type {import('../users.js').User} */
+        const user = await storage.getItem(toKey(request.user.profile.handle));
+        if (user) {
+            endAllUserSessions(user);
+            await storage.setItem(toKey(user.handle), user);
         }
 
         request.session.handle = null;

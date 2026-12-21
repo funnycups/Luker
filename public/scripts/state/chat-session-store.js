@@ -18,6 +18,10 @@ export let chat_metadata = {};
 export let swipeState = SWIPE_STATE.NONE;
 /** @type {boolean} */
 export let isChatSaving = false;
+/** Set when a chat could not be loaded. The page reloads next, and until then its chat must not be saved. @type {boolean} */
+export let chatLoadFailed = false;
+/** Set while a chat load has emptied the chat and not yet replaced it with the loaded messages. @type {boolean} */
+export let isChatLoading = false;
 /** @type {boolean} */
 export let swipes = true;
 /** @type {boolean} */
@@ -151,6 +155,24 @@ export function setChatSaving(flag) {
  * @param {boolean} flag
  * @returns {boolean}
  */
+export function setChatLoadFailed(flag) {
+    chatLoadFailed = Boolean(flag);
+    return chatLoadFailed;
+}
+
+/**
+ * @param {boolean} flag
+ * @returns {boolean}
+ */
+export function setChatLoading(flag) {
+    isChatLoading = Boolean(flag);
+    return isChatLoading;
+}
+
+/**
+ * @param {boolean} flag
+ * @returns {boolean}
+ */
 export function setSwipesEnabled(flag) {
     swipes = Boolean(flag);
     return swipes;
@@ -275,6 +297,8 @@ export function resetChatSessionStore() {
     chat_metadata = {};
     swipeState = SWIPE_STATE.NONE;
     isChatSaving = false;
+    chatLoadFailed = false;
+    isChatLoading = false;
     swipes = true;
     swipesHidden = false;
     lastSwipeInfo = { now: performance.now(), direction: SWIPE_DIRECTION.RIGHT };
@@ -305,6 +329,10 @@ export const chatSessionState = Object.freeze({
     set swipeState(value) { setSwipeState(value); },
     get isChatSaving() { return isChatSaving; },
     set isChatSaving(value) { setChatSaving(value); },
+    get chatLoadFailed() { return chatLoadFailed; },
+    set chatLoadFailed(value) { setChatLoadFailed(value); },
+    get isChatLoading() { return isChatLoading; },
+    set isChatLoading(value) { setChatLoading(value); },
     get swipes() { return swipes; },
     set swipes(value) { setSwipesEnabled(value); },
     get swipesHidden() { return swipesHidden; },

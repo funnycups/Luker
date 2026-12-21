@@ -1,8 +1,10 @@
 import { CONNECT_API_MAP, createModelIcon, getRequestHeaders, substituteParams } from '../../script.js';
 import { extension_settings, openThirdPartyExtensionMenu } from '../extensions.js';
 import { t } from '../i18n.js';
-import { oai_settings, proxies, ZAI_ENDPOINT, POLLINATIONS_ENDPOINT } from '../openai.js';
+import { oai_settings, proxies, ZAI_ENDPOINT, POLLINATIONS_ENDPOINT, isCustomConnectionTransition } from '../openai.js';
 import { SECRET_KEYS, secret_state } from '../secrets.js';
+import { getCustomAuth, getProfileCustomConnection, resolveLegacyCustomConnection } from '../custom-providers.js';
+import { getPresetManager } from '../preset-manager.js';
 import { textgen_types, textgenerationwebui_settings } from '../textgen-settings.js';
 import { getTokenCountAsync } from '../tokenizers.js';
 import { createThumbnail, isValidUrl } from '../utils.js';
@@ -158,6 +160,10 @@ export async function getMultimodalCaption(base64Img, prompt) {
     }
 
     if (isLlamaCpp) {
+        if (extension_settings.caption.multimodal_model === 'llamacpp_current') {
+            requestBody.model = textgenerationwebui_settings.llamacpp_model;
+        }
+
         requestBody.server_url = extension_settings.caption.alt_endpoint_enabled
             ? extension_settings.caption.alt_endpoint_url
             : textgenerationwebui_settings.server_urls[textgen_types.LLAMACPP];
@@ -176,6 +182,7 @@ export async function getMultimodalCaption(base64Img, prompt) {
     }
 
     if (isCustom) {
+        if (isCustomConnectionTransition()) throw new Error('A connection profile is still being applied.');
         if (extension_settings.caption.multimodal_model === 'custom_current') {
             requestBody.model = oai_settings.custom_model || '';
         }
@@ -188,6 +195,7 @@ export async function getMultimodalCaption(base64Img, prompt) {
         requestBody.custom_include_headers = substituteParams(oai_settings.custom_include_headers);
         requestBody.custom_include_body = substituteParams(oai_settings.custom_include_body);
         requestBody.custom_exclude_body = substituteParams(oai_settings.custom_exclude_body);
+        requestBody.custom_auth = getCustomAuth(oai_settings);
     }
 
     if (extension_settings.caption.multimodal_api === 'zai') {
@@ -373,7 +381,7 @@ export function isWebLlmSupported() {
     if (!('gpu' in navigator)) {
         const warningKey = 'webllm_browser_warning_shown';
         if (!sessionStorage.getItem(warningKey)) {
-            toastr.error('Your browser does not support the WebGPU API. Please use a different browser.', 'WebLLM', {
+            toastr.error(t`Your browser does not support the WebGPU API. Please use a different browser.`, 'WebLLM', {
                 preventDuplicates: true,
                 timeOut: 0,
                 extendedTimeOut: 0,
@@ -386,7 +394,7 @@ export function isWebLlmSupported() {
     if (!('llm' in Luker)) {
         const warningKey = 'webllm_extension_warning_shown';
         if (!sessionStorage.getItem(warningKey)) {
-            toastr.error('WebLLM extension is not installed. Click here to install it.', 'WebLLM', {
+            toastr.error(t`WebLLM extension is not installed. Click here to install it.`, 'WebLLM', {
                 timeOut: 0,
                 extendedTimeOut: 0,
                 preventDuplicates: true,
@@ -452,6 +460,24 @@ export async function getWebLlmContextSize() {
     await engine.loadModel();
     const model = await engine.getCurrentModelInfo();
     return model?.context_size;
+}
+
+/**
+ * Gets the additional parameters a Connection Profile saved, as a request field.
+ * A profile saved before the feature existed has none; the request then uses the ones of its source.
+ * @param {object} profile Connection profile
+ * @returns {{additional_parameters?: object}} Field to spread into the request data
+ */
+function getProfileAdditionalParameters(profile) {
+    const saved = profile?.['additional-parameters'];
+    if (typeof saved !== 'string') return {};
+    if (!saved.trim()) return { additional_parameters: {} };
+    try {
+        const parsed = JSON.parse(saved);
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? { additional_parameters: parsed } : {};
+    } catch {
+        return {};
+    }
 }
 
 /**
@@ -535,12 +561,90 @@ export class ConnectionManagerRequestService {
                     const providerFields = resolveProviderConnectionSettingsOverrides(profile, selectedApiMap.source);
 
                     const messages = Array.isArray(prompt) ? prompt : [{ role: 'user', content: prompt }];
+                    const activePresetName = String(
+                        oai_settings?.preset_settings_openai
+                        || context.getPresetManager?.('openai')?.getSelectedPresetName?.()
+                        || '',
+                    ).trim();
+                    const resolvedPresetName = includePreset
+                        ? (trimmedExplicitPreset || activePresetName || undefined)
+                        : undefined;
+
+                    const applyPlainTextToolsEnvelope = (payload) => {
+                        if (knobs.plainTextFunctionCalling
+                            && Array.isArray(payload.tools)
+                            && payload.tools.length > 0
+                            && !payload.luker_plain_text_tools) {
+                            const toolChoice = payload.tool_choice !== undefined
+                                ? structuredClone(payload.tool_choice)
+                                : 'auto';
+                            const requiredFunctionName = String(
+                                toolChoice?.function?.name
+                                || toolChoice?.name
+                                || '',
+                            ).trim();
+                            payload.luker_plain_text_tools = {
+                                mode: 'prompt_xml',
+                                tools: structuredClone(payload.tools),
+                                toolChoice,
+                                protocolStyle: 'json_schema',
+                                requiredFunctionName,
+                                retry: {
+                                    enabled: knobs.plainTextFunctionCallingErrorRetry,
+                                    maxAttempts: knobs.plainTextFunctionCallingErrorRetryMaxAttempts,
+                                },
+                            };
+                            delete payload.tools;
+                            delete payload.tool_choice;
+                        }
+                    };
+
+                    let customConnection = getProfileCustomConnection(profile);
+                    if (customConnection === null) {
+                        if (!overridePayload.custom_connection) throw new Error('This profile excludes its Custom connection. Supply a complete custom_connection override.');
+                        customConnection = overridePayload.custom_connection;
+                    } else if (customConnection === undefined && selectedApiMap.source === 'custom') {
+                        const preset = includePreset ? getPresetManager('openai')?.getCompletionPresetByName(resolvedPresetName || profile.preset) : {};
+                        const customSecrets = Array.isArray(secret_state[SECRET_KEYS.CUSTOM]) ? secret_state[SECRET_KEYS.CUSTOM] : [];
+                        customConnection = resolveLegacyCustomConnection(oai_settings, profile, preset ?? {}, customSecrets.find(item => item.active)?.id ?? null);
+                    }
+                    if (customConnection) {
+                        const overrides = { ...overridePayload };
+                        delete overrides.custom_connection;
+                        const customPayload = {
+                            stream,
+                            messages,
+                            max_tokens: maxTokens,
+                            network_proxy: getProfileNetworkProxy(profile) || undefined,
+                            ...overrides,
+                            ...requestTimeoutFields,
+                        };
+                        applyPlainTextToolsEnvelope(customPayload);
+                        return await withProfileRetry(
+                            () => context.ChatCompletionService.processRequest(
+                                customPayload,
+                                {
+                                    presetName: resolvedPresetName,
+                                    customConnection,
+                                },
+                                extractData,
+                                signal,
+                            ),
+                            {
+                                profileName: retryProfileName,
+                                signal,
+                                label: 'connection-manager-request',
+                            },
+                        );
+                    }
+
                     const requestPayload = {
                         stream,
                         messages,
                         max_tokens: maxTokens,
                         model: profile.model,
                         chat_completion_source: selectedApiMap.source,
+                        ...getProfileAdditionalParameters(profile),
                         secret_id: profile['secret-id'],
                         base_url: String(profile['base-url'] || ''),
                         ...apiUrlFields,
@@ -579,41 +683,7 @@ export class ConnectionManagerRequestService {
                     // Translate profile plain-text function-calling knobs into the
                     // authoritative backend `luker_plain_text_tools` envelope (matching
                     // openai.js) and never emit obsolete `function_calling_plain_text*` fields.
-                    if (knobs.plainTextFunctionCalling
-                        && Array.isArray(requestPayload.tools)
-                        && requestPayload.tools.length > 0
-                        && !requestPayload.luker_plain_text_tools) {
-                        const toolChoice = requestPayload.tool_choice !== undefined
-                            ? structuredClone(requestPayload.tool_choice)
-                            : 'auto';
-                        const requiredFunctionName = String(
-                            toolChoice?.function?.name
-                            || toolChoice?.name
-                            || '',
-                        ).trim();
-                        requestPayload.luker_plain_text_tools = {
-                            mode: 'prompt_xml',
-                            tools: structuredClone(requestPayload.tools),
-                            toolChoice,
-                            protocolStyle: 'json_schema',
-                            requiredFunctionName,
-                            retry: {
-                                enabled: knobs.plainTextFunctionCallingErrorRetry,
-                                maxAttempts: knobs.plainTextFunctionCallingErrorRetryMaxAttempts,
-                            },
-                        };
-                        delete requestPayload.tools;
-                        delete requestPayload.tool_choice;
-                    }
-
-                    const activePresetName = String(
-                        oai_settings?.preset_settings_openai
-                        || context.getPresetManager?.('openai')?.getSelectedPresetName?.()
-                        || '',
-                    ).trim();
-                    const resolvedPresetName = includePreset
-                        ? (trimmedExplicitPreset || activePresetName || undefined)
-                        : undefined;
+                    applyPlainTextToolsEnvelope(requestPayload);
 
                     return await withProfileRetry(
                         () => context.ChatCompletionService.processRequest(
@@ -668,7 +738,7 @@ export class ConnectionManagerRequestService {
             if (error?.name === 'AbortError' || error?.code === 20) {
                 throw error;
             }
-            throw new Error('API request failed', { cause: error });
+            throw new Error(Object.hasOwn(profile, 'custom-connection') ? `API request failed: ${error.message}` : 'API request failed', { cause: error });
         }
     }
 
@@ -763,7 +833,7 @@ export class ConnectionManagerRequestService {
         }
 
         const apiMap = CONNECT_API_MAP[profile.api];
-        if (!Object.hasOwn(this.getAllowedTypes(), apiMap.selected)) {
+        if (!apiMap || !Object.hasOwn(this.getAllowedTypes(), apiMap.selected)) {
             return false;
         }
 

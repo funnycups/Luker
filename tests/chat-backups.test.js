@@ -274,28 +274,32 @@ describe('live backup config via env + saveChat', () => {
     });
 
     test('toggling backups.chat.enabled off and back on takes effect immediately', async () => {
+        const regularBackups = () => fs.readdirSync(backupsDir).filter(f => !f.startsWith('chat_pre_overwrite_'));
+
         setBackupConfig({ enabled: false, throttleInterval: 0 });
         await saveChat(owner, { charDir: 'Alpha', name: 'a' }, {
             chatData: makeChat('disabled'),
             force: true,
         });
-        expect(fs.readdirSync(backupsDir)).toHaveLength(0);
+        expect(regularBackups()).toHaveLength(0);
 
         setBackupConfig({ enabled: true, throttleInterval: 0 });
         await saveChat(owner, { charDir: 'Alpha', name: 'a' }, {
             chatData: makeChat('enabled'),
             force: true,
         });
-        expect(fs.readdirSync(backupsDir)).toHaveLength(1);
+        expect(regularBackups()).toHaveLength(1);
     });
 
     test('saves while backups.chat.enabled is false do not arm throttle cooldown after re-enabling', async () => {
+        const regularBackups = () => fs.readdirSync(backupsDir).filter(f => !f.startsWith('chat_pre_overwrite_'));
+
         setBackupConfig({ enabled: false, throttleInterval: 60000 });
         await saveChat(owner, { charDir: 'CooldownChar', name: 'cd' }, {
             chatData: makeChat('while-disabled'),
             force: true,
         });
-        expect(fs.readdirSync(backupsDir)).toHaveLength(0);
+        expect(regularBackups()).toHaveLength(0);
 
         setBackupConfig({ enabled: true, throttleInterval: 60000 });
         await saveChat(owner, { charDir: 'CooldownChar', name: 'cd' }, {
@@ -303,7 +307,7 @@ describe('live backup config via env + saveChat', () => {
             force: true,
         });
 
-        const files = fs.readdirSync(backupsDir);
+        const files = regularBackups();
         expect(files).toHaveLength(1);
         expect(fs.readFileSync(path.join(backupsDir, files[0]), 'utf8')).toContain('"after-reenable"');
     });
@@ -318,11 +322,11 @@ describe('live backup config via env + saveChat', () => {
             chatData: makeChat('two'),
             force: true,
         });
-        const initialFiles = fs.readdirSync(backupsDir);
+        const initialFiles = fs.readdirSync(backupsDir).sort();
         expect(initialFiles).toHaveLength(2);
-        const past = new Date(Date.now() - 10_000);
-        for (const f of initialFiles) {
-            fs.utimesSync(path.join(backupsDir, f), past, past);
+        for (const [idx, f] of initialFiles.entries()) {
+            const agedName = f.replace(/\d{8}-\d{6}(?=\.jsonl$)/, `20200101-00000${idx}`);
+            fs.renameSync(path.join(backupsDir, f), path.join(backupsDir, agedName));
         }
 
         setBackupConfig({ enabled: true, maxTotalBackups: 1, numberOfBackups: 50, throttleInterval: 0 });
@@ -336,6 +340,8 @@ describe('live backup config via env + saveChat', () => {
     });
 
     test('changing backups.chat.throttleInterval rebuilds the throttled wrapper without stale cooldown', async () => {
+        const regularBackups = () => fs.readdirSync(backupsDir).filter(f => !f.startsWith('chat_pre_overwrite_'));
+
         setBackupConfig({ enabled: true, throttleInterval: 60000 });
         await saveChat(owner, { charDir: 'ThrottleChar', name: 't' }, {
             chatData: makeChat('first'),
@@ -346,7 +352,7 @@ describe('live backup config via env + saveChat', () => {
             force: true,
         });
 
-        const filesAfterThrottle = fs.readdirSync(backupsDir);
+        const filesAfterThrottle = regularBackups();
         expect(filesAfterThrottle).toHaveLength(1);
         const contentBeforeReload = fs.readFileSync(path.join(backupsDir, filesAfterThrottle[0]), 'utf8');
         expect(contentBeforeReload).toContain('"first"');
@@ -358,7 +364,7 @@ describe('live backup config via env + saveChat', () => {
             force: true,
         });
 
-        const filesAfterReload = fs.readdirSync(backupsDir);
+        const filesAfterReload = regularBackups();
         const latestContent = filesAfterReload
             .map(f => fs.readFileSync(path.join(backupsDir, f), 'utf8'))
             .join('\n');

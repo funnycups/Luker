@@ -20,6 +20,7 @@ import { assertWritable } from '../storage/read-only-mode.js';
 import { normalizeChatTimestampMs } from '../chats/transforms.js';
 import { withWorldReferenceOperation, withWorldReferenceWrite } from '../storage/world-reference-coordination.js';
 import { resolveOwnerDirectories, withOptionalSyncGate } from '../trash/service.js';
+import { sanitizeFileName } from '../util.js';
 import { loadAvatarImageBuffer } from './avatar.js';
 import {
     invalidateAllCharacterCaches,
@@ -55,6 +56,19 @@ export function requireCharactersDirectory(owner) {
         throw new CharacterValidationError('Invalid character owner: missing characters directory.');
     }
     return charactersDir;
+}
+
+/**
+ * Gets the name of the chats folder for a character avatar file name.
+ * @param {unknown} avatarUrl Avatar file name of the character
+ * @returns {string} Folder name, or an empty string if the avatar file name is not a usable file name
+ */
+export function getCharacterChatsFolder(avatarUrl) {
+    const avatarName = sanitizeFileName(avatarUrl);
+    if (!avatarName || avatarName !== avatarUrl) {
+        return '';
+    }
+    return sanitizeFileName(avatarName.replace(/\.png$/i, ''));
 }
 
 export function resolveCharacterPath(owner, avatarUrl) {
@@ -411,6 +425,9 @@ export async function writeCharacterCard(owner, options = {}) {
     }
 
     const requestedOutputFileName = resolveCharacterOutputFileName(charactersDir, inputFile, outputFile, { outputFileName });
+    if (!sanitizeFileName(path.parse(requestedOutputFileName).name)) {
+        throw new CharacterValidationError('Character file name is empty after sanitizing.');
+    }
     const requestedOutputPath = resolveCharacterPath(owner, requestedOutputFileName);
     assertWritable();
     let resolvedOutputFileName = requestedOutputFileName;

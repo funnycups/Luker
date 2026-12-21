@@ -333,19 +333,25 @@ export interface ChatSummaryInfo {
     file_name?: string;
     file_size?: string;
     chat_items?: number;
+    is_empty?: boolean;
     mes?: string;
     last_mes?: number | string;
     sort_time?: number;
     chat_metadata?: Record<string, unknown>;
     match?: boolean;
+    match_message?: string;
 }
 
 export interface ChatSearchResult {
     file_name: string;
     file_size: string;
     message_count: number;
+    is_empty?: boolean;
     last_mes: number | string;
     preview_message: string;
+    match_message?: string;
+    avatar?: string;
+    group?: string;
 }
 
 export interface RecentChatEntry {
@@ -353,6 +359,7 @@ export interface RecentChatEntry {
     file_name: string;
     file_size: string;
     chat_items: number;
+    is_empty?: boolean;
     mes: string;
     last_mes: number | string;
     sort_time: number;
@@ -369,7 +376,7 @@ export interface ServerPluginChatsApi {
     getChatSummary(owner: PluginUserOwner, target: PluginChatTarget): Promise<ChatSummaryInfo | null>;
     searchChats(
         owner: PluginUserOwner,
-        options?: { query?: string; charDir?: string; groupId?: string },
+        options?: { query?: string; charDir?: string; groupId?: string; all?: boolean; max?: number },
     ): Promise<ChatSearchResult[]>;
     getRecentChats(
         owner: PluginUserOwner,
@@ -399,6 +406,7 @@ export interface ServerPluginChatsApi {
         options: {
             chatData: Array<Record<string, unknown>>;
             force?: boolean;
+            isNewChat?: boolean;
             checkIntegrity?: boolean;
             allowHeaderless?: boolean;
             syncGate?: boolean;
@@ -1422,6 +1430,7 @@ export interface ServerPluginSecretKeys {
     readonly HUGGINGFACE: 'api_key_huggingface';
     readonly STABILITY: 'api_key_stability';
     readonly CUSTOM_OPENAI_TTS: 'api_key_custom_openai_tts';
+    readonly CUSTOM_OPENAI_SD: 'api_key_custom_openai_sd';
     readonly TAVILY: 'api_key_tavily';
     readonly CHUTES: 'api_key_chutes';
     readonly ELECTRONHUB: 'api_key_electronhub';
@@ -1448,6 +1457,7 @@ export interface ServerPluginSecretKeys {
     readonly ZAI_SEARCH: 'api_key_zai_search';
     readonly SILICONFLOW: 'api_key_siliconflow';
     readonly ELEVENLABS: 'api_key_elevenlabs';
+    readonly FISH_AUDIO: 'api_key_fish_audio';
     readonly POLLINATIONS: 'api_key_pollinations';
     readonly VOLCENGINE_APP_ID: 'volcengine_app_id';
     readonly VOLCENGINE_ACCESS_KEY: 'volcengine_access_key';
@@ -1467,7 +1477,9 @@ export declare class SecretResolutionError extends Error {
  */
 export interface ServerPluginSecretsApi {
     readonly SECRET_KEYS: ServerPluginSecretKeys;
+    readonly HOST_SECRET_PREFIX: 'api_key_host_';
     readonly SecretResolutionError: typeof SecretResolutionError;
+    getHostSecretKey(host: string): string;
     parseRequestedSecretId(request?: Request | { body?: Record<string, unknown> }): string;
     resolveSecretValue(params: {
         directories: Partial<PluginUserDirectories> & { root: string };
@@ -1493,7 +1505,7 @@ export interface ServerPluginSecretsApi {
         },
     ): RequestHandler;
     read(owner: PluginRootUserOwner, key: string, id?: string | null): Promise<string>;
-    write(owner: PluginRootUserOwner, key: string, value: string, label?: string): Promise<string>;
+    write(owner: PluginRootUserOwner, key: string, value: string, label?: string, options?: { activate?: boolean }): Promise<string>;
     delete(owner: PluginRootUserOwner, key: string, id?: string | null): Promise<void>;
     rotate(owner: PluginRootUserOwner, key: string, id: string): Promise<void>;
     rename(owner: PluginRootUserOwner, key: string, id: string, label: string): Promise<void>;
@@ -2651,6 +2663,7 @@ export interface ServerPluginGroupsServiceApi {
             chatData: Array<Record<string, unknown>>;
             registerGroupId: string;
             force?: boolean;
+            isNewChat?: boolean;
             checkIntegrity?: boolean;
             allowHeaderless?: boolean;
             syncGate?: boolean;

@@ -165,6 +165,38 @@ describe('activity-guard chat-switch confirmation coordinator', () => {
         expect(confirmDialog).toHaveBeenCalledTimes(2);
     });
 
+    test('skipConfirmation bypasses pending dialog lock and reports bumped epoch only when cleanup runs', async () => {
+        const gate = deferred();
+        let epoch = 10;
+        const confirmDialog = jest.fn(() => gate.promise);
+        const onEpochBump = jest.fn(() => ++epoch);
+        const onStopGeneration = jest.fn();
+        const onCancelActivities = jest.fn();
+        let superseded = false;
+
+        const run = createChatSwitchConfirmRunner({
+            getBlockingReasons: () => ['Unsaved message edit'],
+            isGenerating: () => false,
+            confirmDialog,
+            onEpochBump,
+            onStopGeneration,
+            onCancelActivities,
+        });
+
+        const dialogCall = run({ isSuperseded: () => superseded });
+        const programmaticEpochs = [];
+        await expect(run({
+            skipConfirmation: true,
+            onBumpedEpoch: (bumped) => programmaticEpochs.push(bumped),
+        })).resolves.toBe(true);
+        expect(programmaticEpochs).toEqual([11]);
+
+        superseded = true;
+        gate.resolve(true);
+        await expect(dialogCall).resolves.toBe(false);
+        expect(onEpochBump).toHaveBeenCalledTimes(1);
+    });
+
     test('resets re-entrancy lock if confirmDialog rejects', async () => {
         const confirmDialog = jest.fn()
             .mockRejectedValueOnce(new Error('dialog failure'))

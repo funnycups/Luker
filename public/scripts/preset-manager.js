@@ -28,7 +28,7 @@ import { t, translate } from './i18n.js';
 import { instruct_presets } from './instruct-mode.js';
 import { ensureKoboldPresetHydrated, kai_settings } from './kai-settings.js';
 import { convertNovelPreset, ensureNovelPresetHydrated } from './nai-settings.js';
-import { applyPresetBodyChangesToSettings, captureCharacterBoundSettingsSave, ensureOpenAIPresetHydrated, persistCapturedCharacterBoundSettings, getActiveCardBoundGhostSnapshot, getChatCompletionPreset, getPresetApplicationPromise, maybeApplyCharacterBoundPreset, oai_settings, openai_setting_names, openai_settings } from './openai.js';
+import { applyPresetBodyChangesToSettings, captureCharacterBoundSettingsSave, ensureOpenAIPresetHydrated, persistCapturedCharacterBoundSettings, getActiveCardBoundGhostSnapshot, getChatCompletionPreset, getPresetApplicationPromise, isCustomConnectionTransition, maybeApplyCharacterBoundPreset, oai_settings, openai_setting_names, openai_settings } from './openai.js';
 import { decodeCardBoundOptionValue } from './lib/preset-ref-codec.js';
 import {
     ensureBuiltinPresetLoaded,
@@ -2639,7 +2639,7 @@ class PresetManager {
  * @returns {Promise<string>} Selected or current preset name
  */
 async function presetCommandCallback(_, name) {
-    const shouldReconnect = online_status !== 'no_connection';
+    const shouldReconnect = !isCustomConnectionTransition() && online_status !== 'no_connection';
     const presetManager = getPresetManager();
     const allPresets = presetManager.getAllPresets();
     const currentPreset = presetManager.getSelectedPresetName();

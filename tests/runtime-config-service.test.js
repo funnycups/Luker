@@ -504,7 +504,7 @@ describe('runtime config service state, safety, overrides, and boot snapshot', (
         captureRuntimeConfigBootSnapshot(configPath);
 
         const state = await readStructuredConfigState(configPath);
-        const expectedDefault = ['localhost', 'cdn.discordapp.com', 'files.catbox.moe', 'raw.githubusercontent.com'];
+        const expectedDefault = ['cdn.discordapp.com', 'files.catbox.moe', 'raw.githubusercontent.com'];
         expect(state.envOverrides.whitelistImportDomains).toEqual({
             envKey: 'LUKER_WHITELISTIMPORTDOMAINS',
             value: expectedDefault,

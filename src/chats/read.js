@@ -8,6 +8,7 @@ import { ChatValidationError } from './errors.js';
 import { formatChatExport } from './importers.js';
 import { ensureRecentChatIndex } from './recent-index.js';
 import {
+    getMatchPreview,
     getPreviewMessage,
     getRecentChatSortTime,
     normalizeChatTimestampMs,
@@ -55,6 +56,7 @@ export async function getChatSummary(owner, target) {
         file_name: `${resolved.name}.jsonl`,
         file_size: formatBytes(info.byteSize),
         chat_items: info.messageCount,
+        is_empty: info.messageCount === 0,
         mes: lastMessage?.mes || '[The chat is empty]',
         last_mes,
         sort_time: normalizeRecentChatSortTime(last_mes, updatedAtMs),
@@ -62,17 +64,61 @@ export async function getChatSummary(owner, target) {
 }
 
 /**
- * Searches chats scoped to a character directory or a parent group id.
+ * Searches chats scoped to a character directory, a parent group id, or all chats for the user.
  * @param {{ handle: string, directories?: object }} owner
- * @param {{ query?: string, charDir?: string, groupId?: string }} options
- * @returns {Promise<Array<{ file_name: string, file_size: string, message_count: number, last_mes: string, preview_message: string }>>}
+ * @param {{ query?: string, charDir?: string, groupId?: string, all?: boolean, max?: number }} options
+ * @returns {Promise<Array<{ file_name: string, file_size: string, message_count: number, is_empty: boolean, last_mes: string, preview_message: string, match_message?: string, avatar?: string, group?: string }>>}
  */
-export async function searchChats(owner, { query, charDir, groupId } = {}) {
+export async function searchChats(owner, { query, charDir, groupId, all = false, max } = {}) {
     const handle = resolveHandle(owner);
     const repo = getChatRepo();
+    const searchAll = Boolean(all);
 
+    /** @type {Array<{ entry: object, avatar?: string, group?: string }>} */
     let candidates = [];
-    if (groupId) {
+    if (searchAll) {
+        const groupRepo = getGroupRepo();
+        const [allEntries, groupRefs] = await Promise.all([
+            repo.listAll(handle, { orderBy: 'updatedAt' }),
+            groupRepo.list(handle),
+        ]);
+
+        const groupIdByChatName = new Map();
+        for (const ref of groupRefs) {
+            const gid = ref?.key?.id;
+            if (!gid) {
+                continue;
+            }
+            const groupDoc = await groupRepo.get(handle, gid);
+            if (!groupDoc || !Array.isArray(groupDoc.chats)) {
+                continue;
+            }
+            const resolvedGroupId = String(groupDoc.id || gid);
+            for (const chatId of groupDoc.chats) {
+                const normalizedChat = stripJsonlExt(String(chatId ?? '').trim());
+                if (normalizedChat && !groupIdByChatName.has(normalizedChat)) {
+                    groupIdByChatName.set(normalizedChat, resolvedGroupId);
+                }
+            }
+        }
+
+        const sortedEntries = [...allEntries].sort(
+            (a, b) => normalizeChatTimestampMs(b.updatedAt) - normalizeChatTimestampMs(a.updatedAt),
+        );
+        for (const entry of sortedEntries) {
+            if (entry.key.isGroup) {
+                const ownerGroupId = groupIdByChatName.get(String(entry.key.name));
+                if (!ownerGroupId) {
+                    continue;
+                }
+                candidates.push({ entry, group: ownerGroupId });
+            } else if (entry.key.charDir) {
+                candidates.push({ entry, avatar: `${entry.key.charDir}.png` });
+            } else {
+                candidates.push({ entry });
+            }
+        }
+    } else if (groupId) {
         const safeGroupId = String(groupId).trim();
         if (!safeGroupId || hasUnsafePathToken(safeGroupId)) {
             throw new ChatValidationError('invalid_target', 400);
@@ -81,29 +127,30 @@ export async function searchChats(owner, { query, charDir, groupId } = {}) {
         const groupChatIds = new Set(Array.isArray(group?.chats) ? group.chats.map(String) : []);
         if (groupChatIds.size > 0) {
             const allGroupChats = await repo.listAllGroupChats(handle, { orderBy: 'updatedAt' });
-            candidates = allGroupChats.filter(entry => groupChatIds.has(String(entry.key.name)));
+            candidates = allGroupChats
+                .filter(entry => groupChatIds.has(String(entry.key.name)))
+                .map(entry => ({ entry }));
         }
     } else if (charDir !== undefined && charDir !== null && String(charDir).trim() !== '') {
         const safeCharDir = resolveCharDirectory(charDir, null);
         if (owner?.directories?.chats && !isPathUnderParent(owner.directories.chats, path.join(owner.directories.chats, safeCharDir))) {
             throw new ChatValidationError('invalid_target', 400);
         }
-        candidates = await repo.listForCharacter(handle, safeCharDir, { orderBy: 'updatedAt' });
+        const entries = await repo.listForCharacter(handle, safeCharDir, { orderBy: 'updatedAt' });
+        candidates = entries.map(entry => ({ entry }));
     } else {
         return [];
     }
 
     const fragments = query ? String(query).trim().toLowerCase().split(/\s+/).filter(Boolean) : [];
-    const hasTextMatch = (textArray) => {
-        if (fragments.length === 0) {
-            return true;
-        }
-        return fragments.every(fragment =>
-            textArray.some(text => String(text ?? '').toLowerCase().includes(fragment)));
-    };
+    const limit = Number(max) > 0 ? Number(max) : Number.MAX_SAFE_INTEGER;
 
     const results = [];
-    for (const entry of candidates) {
+    for (const { entry, avatar, group } of candidates) {
+        if (results.length >= limit) {
+            break;
+        }
+
         const chat = await repo.get(handle, entry.key.charDir, entry.key.name, {
             isGroup: entry.key.isGroup,
             groupId: entry.key.groupId,
@@ -114,17 +161,35 @@ export async function searchChats(owner, { query, charDir, groupId } = {}) {
 
         const body = Array.isArray(chat.body) ? chat.body : [];
         const messageCount = body.length;
-        const last = body.length > 0 ? body[body.length - 1] : null;
-        const allText = body.map(m => m?.mes ?? '');
+        const isEmpty = messageCount === 0;
+        const last = messageCount > 0 ? body[messageCount - 1] : null;
 
-        const matchedByText = hasTextMatch(allText);
-        const matchedByName = hasTextMatch([entry.key.name]);
+        let matchedByText = false;
+        let matchedMessage = '';
+        if (fragments.length === 0) {
+            matchedByText = true;
+        } else {
+            let missing = fragments;
+            for (const message of body) {
+                const text = String(message?.mes ?? '');
+                const lowered = text.toLowerCase();
+                missing = missing.filter(fragment => !lowered.includes(fragment));
+                if (missing.length === 0) {
+                    matchedByText = true;
+                    matchedMessage = text;
+                    break;
+                }
+            }
+        }
+
+        const loweredName = String(entry.key.name ?? '').toLowerCase();
+        const matchedByName = fragments.length === 0 || fragments.every(fragment => loweredName.includes(fragment));
         const matched = matchedByText || matchedByName;
 
         if (!matched) {
             continue;
         }
-        if (query && messageCount === 0 && !matchedByName) {
+        if (query && isEmpty && !matchedByName) {
             continue;
         }
 
@@ -135,13 +200,24 @@ export async function searchChats(owner, { query, charDir, groupId } = {}) {
         );
 
         const updatedAtMs = normalizeChatTimestampMs(entry.updatedAt);
-        results.push({
+        const item = {
             file_name: `${entry.key.name}.jsonl`,
             file_size: formatBytes(serializedSize),
             message_count: messageCount,
+            is_empty: isEmpty,
             last_mes: last?.send_date || new Date(updatedAtMs).toISOString(),
             preview_message: getPreviewMessage(last?.mes || ''),
-        });
+        };
+        if (matchedMessage) {
+            item.match_message = getMatchPreview(matchedMessage, fragments);
+        }
+        if (avatar !== undefined) {
+            item.avatar = avatar;
+        }
+        if (group !== undefined) {
+            item.group = group;
+        }
+        results.push(item);
     }
 
     return results;
@@ -204,6 +280,7 @@ function buildChatInfoItem(chatId, info) {
         file_name: `${chatId}.jsonl`,
         file_size: formatBytes(info.byteSize),
         chat_items: info.messageCount,
+        is_empty: info.messageCount === 0,
         mes: lastMessage?.mes || '[The chat is empty]',
         last_mes,
         sort_time: normalizeRecentChatSortTime(last_mes, updatedAtMs),

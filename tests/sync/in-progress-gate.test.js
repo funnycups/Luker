@@ -653,7 +653,7 @@ describe('gate coverage', () => {
         expect(vectors).toMatch(/const vectors = await getBatchVector\([^;]*\);\s*await runGatedWrite\(/);
         const extensions = read('endpoints/extensions.js');
         expect(extensions.match(/swapDirectoryInto\(/g)).toHaveLength(2);
-        expect(extensions).toMatch(/await git\.clone\(url, clonePath, cloneOptions\)/);
+        expect(extensions).toMatch(/await git\.clone\(cloneUrl, clonePath, cloneOptions\)/);
         expect(read('endpoints/assets.js')).toMatch(/runGatedWrite\(syncOwner,\s*async \(\) => \{\s*fs\.renameSync\(tempPath, file_path\);/);
         expect(read('endpoints/skills.js')).toMatch(/runGatedWrite\(owner,\s*\(\) => repo\.install\(args\)\)/);
         expect(read('endpoints/users-private.js').match(/runWholesaleWrite\(/g)).toHaveLength(4);

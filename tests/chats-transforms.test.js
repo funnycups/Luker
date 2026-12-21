@@ -758,9 +758,10 @@ describe('src/chats/backups.js', () => {
 
         const initialFiles = fs.readdirSync(backupDir).sort();
         expect(initialFiles).toHaveLength(2);
-        const past = new Date(Date.now() - 10_000);
-        for (const f of initialFiles) {
-            fs.utimesSync(path.join(backupDir, f), past, past);
+        // Backups are ordered by their embedded YYYYMMDD-HHmmss timestamp suffix.
+        for (const [idx, f] of initialFiles.entries()) {
+            const agedName = f.replace(/\d{8}-\d{6}(?=\.jsonl$)/, `20200101-00000${idx}`);
+            fs.renameSync(path.join(backupDir, f), path.join(backupDir, agedName));
         }
 
         process.env.SILLYTAVERN_BACKUPS_CHAT_MAXTOTALBACKUPS = '1';

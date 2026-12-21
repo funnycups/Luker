@@ -80,6 +80,7 @@ export function getSourceSettings(source, request) {
             const apiUrl = credentials.reverseProxy || String(request.body.apiUrl || '');
             return {
                 apiUrl,
+                model: String(request.body.model || ''),
                 ...credentials,
             };
         }

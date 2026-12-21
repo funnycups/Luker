@@ -8,6 +8,7 @@ import mime from 'mime-types';
 import { getPipeline, isLocalInferenceUnavailable, sendLocalInferenceUnavailable } from '../transformers.js';
 import { forwardFetchResponse } from '../util.js';
 import { requireRequestSecret, resolveRequestSecret, SECRET_KEYS, SecretResolutionError } from './secrets.js';
+import { router as fishAudioRouter } from './fish-audio.js';
 
 export const router = express.Router();
 
@@ -175,6 +176,7 @@ pollinations.post('/generate', requireRequestSecret(SECRET_KEYS.POLLINATIONS), a
 });
 
 router.use('/pollinations', pollinations);
+router.use('/fish-audio', fishAudioRouter);
 
 function unlinkIfExists(filePath) {
     if (!filePath) return;

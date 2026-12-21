@@ -108,7 +108,7 @@ export function extractStreamingReply(data, state = {}, { chatCompletionSource, 
             targetState.images.push(...inlineData.map(x => `data:${x.mimeType};base64,${x.data}`).filter(isDataURL));
         }
         if (showThoughts) {
-            targetState.reasoning = (targetState.reasoning || '') + (data?.candidates?.[0]?.content?.parts?.filter(x => x.thought)?.map(x => x.text)?.[0] || '');
+            targetState.reasoning = (targetState.reasoning || '') + (data?.candidates?.[0]?.content?.parts?.filter(x => x.thought && typeof x.text === 'string')?.map(x => x.text)?.join('') || '');
         }
         const parts = data?.candidates?.[0]?.content?.parts || [];
         parts.forEach((part) => {
@@ -116,7 +116,7 @@ export function extractStreamingReply(data, state = {}, { chatCompletionSource, 
                 targetState.signature = part.thoughtSignature;
             }
         });
-        return data?.candidates?.[0]?.content?.parts?.filter(x => !x.thought)?.map(x => x.text)?.[0] || '';
+        return data?.candidates?.[0]?.content?.parts?.filter(x => !x.thought && typeof x.text === 'string')?.map(x => x.text)?.join('') || '';
     }
 
     if (chatCompletionSource === chat_completion_sources.COHERE) {

@@ -38,6 +38,7 @@ export const PER_SWIPE_EXTRA_FIELDS = Object.freeze([
     'responses_output_items',
     'citations',
     'finish_reason',
+    'swipe_tool_calls',
 ]);
 
 /**
@@ -631,7 +632,6 @@ export function createSwipeController(host) {
         // Cancel pending save to prevent accidental swipe_id overwrites.
         host.cancelDebouncedChatSave();
 
-        setSwipeState(SWIPE_STATE.SWIPING);
         let generation;
 
         const thisMesDiv = chatElement.children('.mes').filter(`[mesid="${mesId}"]`);
@@ -640,9 +640,15 @@ export function createSwipeController(host) {
         const thisMesTextHeight = thisMesText[0]?.scrollHeight;
         if (![thisMesDiv.length, thisMesText.length].every(num => num > 0)) {
             console.error(`Message #${mesId}'s DOM element is not valid.`);
-            setSwipeState(SWIPE_STATE.NONE);
             return;
         }
+
+        setSwipeState(SWIPE_STATE.SWIPING);
+        // After each wait, check this before using the chat. Message #mesId may be another message by then, or not exist.
+        const swipedMessage = chat[mesId];
+        const isChatLoadOutdated = typeof host.watchChatLoads === 'function' ? host.watchChatLoads() : null;
+        const isChatOutdated = () => Boolean(isChatLoadOutdated?.()) || chat[mesId] !== swipedMessage;
+
         const originalSwipeId = Number(chat[mesId]?.swipe_id ?? 0);
         let newSwipeId = Number(forceSwipeId ?? originalSwipeId);
 
@@ -674,6 +680,13 @@ export function createSwipeController(host) {
         const thisMesDivWidth = thisMesDiv.width() + 30;
         let swipeRange = (direction === SWIPE_DIRECTION.RIGHT) ? -thisMesDivWidth : thisMesDivWidth;
 
+        /** Allows for another swipe, and for sending messages. */
+        function releaseSwipe() {
+            setSwipeState(SWIPE_STATE.NONE);
+            delete document.body.dataset.swiping;
+            showSwipeButtons();
+        }
+
         /**
          * Waits for the generation to end, reverts the swipe if swipe_id has not changed.
          * @param {boolean} revert Attempt to revert the swipe without saving.
@@ -688,6 +701,11 @@ export function createSwipeController(host) {
                 }
             } catch (error) {
                 console.warn(`Swipe failed, Swiping back. ${error}`);
+            }
+
+            if (isChatOutdated()) {
+                releaseSwipe();
+                return;
             }
 
             // Clamp ID between swipes.
@@ -712,6 +730,11 @@ export function createSwipeController(host) {
                     ].filter(Boolean));
                 } catch (error) {
                     console.warn(error);
+                }
+
+                if (isChatOutdated()) {
+                    releaseSwipe();
+                    return;
                 }
             }
 
@@ -750,10 +773,7 @@ export function createSwipeController(host) {
                 host.saveChatDebounced();
             }
 
-            // Allow for another swipe.
-            setSwipeState(SWIPE_STATE.NONE);
-            delete document.body.dataset.swiping;
-            showSwipeButtons();
+            releaseSwipe();
         }
 
         async function standardSwipe(targetSwipeId) {
@@ -761,6 +781,10 @@ export function createSwipeController(host) {
             if (targetSwipeId !== originalSwipeId || source == SWIPE_SOURCE.DELETE || source == SWIPE_SOURCE.BACK) {
                 // Update the chat.
                 await loadFromSwipeId(mesId, targetSwipeId);
+                if (isChatOutdated()) {
+                    releaseSwipe();
+                    return;
+                }
                 // Transition to the new chat.
                 await animateSwipe();
             }
@@ -784,6 +808,7 @@ export function createSwipeController(host) {
                 delete targetMessage.extra.title;
                 delete targetMessage.extra.append_title;
                 delete targetMessage.extra.var_ops;
+                delete targetMessage.extra.swipe_tool_calls;
             }
             delete targetMessage.gen_started;
             delete targetMessage.gen_finished;
@@ -935,12 +960,18 @@ export function createSwipeController(host) {
             if (!skipSwipeOut) {
                 // Swipe out.
                 await animateSwipeTransition(mesId, { xEnd: `${swipeRange}px`, duration: swipeDuration });
+                if (isChatOutdated()) return;
             }
 
             if (runGenerate) {
                 await updateSwipeCounter(mesId);
                 // Shows "..." while generating.
                 thisMesDiv.find('.mes_text').html('...');
+                if (typeof host.renderSwipeToolCalls === 'function') {
+                    host.renderSwipeToolCalls(chat[mesId], thisMesDiv);
+                } else {
+                    thisMesDiv.find('.mes_swipe_tool_calls').empty();
+                }
                 // Resets the timer.
                 thisMesDiv.find('.mes_timer').html('');
                 thisMesDiv.find('.tokenCounterDisplay').text('');
@@ -958,6 +989,7 @@ export function createSwipeController(host) {
 
                     const tokenCountText = (chat[mesId]?.extra?.reasoning || '') + chat[mesId].mes;
                     const tokenCount = await host.getTokenCountAsync(tokenCountText, 0);
+                    if (isChatOutdated()) return;
                     chat[mesId].extra.token_count = tokenCount;
                     thisMesDiv.find('.tokenCounterDisplay').text(`${tokenCount}t`);
                 }
@@ -972,11 +1004,13 @@ export function createSwipeController(host) {
             }
 
             await settleMessageSwiped();
+            if (isChatOutdated()) return;
             await eventSource.emit(event_types.MESSAGE_SWIPED, mesId, {
                 pendingGeneration: Boolean(runGenerate),
                 previousSwipeId: originalSwipeId,
                 nextSwipeId: newSwipeId,
             });
+            if (isChatOutdated()) return;
 
             if (runGenerate && !is_send_press) {
                 setIsSendPress(true);
@@ -996,8 +1030,7 @@ export function createSwipeController(host) {
         }
 
         if (host.isHordeGenerationNotAllowed()) {
-            setSwipeState(SWIPE_STATE.NONE);
-            delete document.body.dataset.swiping;
+            releaseSwipe();
             return host.unblockGeneration();
         }
         document.body.dataset.swiping = 'true';
@@ -1100,8 +1133,9 @@ export function createSwipeController(host) {
                 return;
             }
         } finally {
-            setSwipeState(SWIPE_STATE.NONE);
-            delete document.body.dataset.swiping;
+            if (swipeState !== SWIPE_STATE.NONE || document.body.dataset.swiping) {
+                releaseSwipe();
+            }
         }
     }
 

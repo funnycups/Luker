@@ -6,7 +6,7 @@ import { sync as writeFileAtomicSync } from 'write-file-atomic';
 
 import { SYNC_CATEGORIES, resolveCategoryPaths } from './categories.js';
 import { isChatPublicationArtifactPath, isStagingEntryName, recoverStagedSwaps } from './staging.js';
-import { readCommitFiles, readBlobBytes, blobOidOf, resolveTreePathUnder } from './pipeline/git-tree.js';
+import { readCommitEntries, readCommitFiles, readBlobBytes, blobOidOf, resolveTreePathUnder } from './pipeline/git-tree.js';
 import { assertSafeProjectionPath } from './materialize.js';
 import { authorForDevice } from './pipeline/commit-provenance.js';
 import { assertConfinedPath } from '../storage/path-confinement.js';
@@ -467,7 +467,7 @@ async function commitIfTreeChanged(workdir, gitdir, deviceLabel, directories) {
     }
 
     const previousHeadOid = await resolveHeadOidOrNull(workdir, gitdir);
-    if (!(await indexDiffersFromHeadTree(workdir, gitdir))) {
+    if (!(await indexDiffersFromHeadTree(workdir, gitdir, previousHeadOid))) {
         return { committed: false, oid: previousHeadOid };
     }
 
@@ -523,35 +523,46 @@ async function collectWorkdirFiles(dir, prefix, out, directories) {
  * @param {string} gitdir
  * @returns {Promise<boolean>}
  */
-async function indexDiffersFromHeadTree(dir, gitdir) {
-    let differs = false;
+async function indexDiffersFromHeadTree(dir, gitdir, headOid) {
+    /** @type {Map<string, string>} */
+    const stagedFiles = new Map();
     await git.walk({
         fs: atomicFs,
         dir,
         gitdir,
-        trees: [git.TREE({ ref: 'HEAD' }), git.STAGE()],
-        map: async (filepath, [head, stage]) => {
-            if (differs || filepath === '.') return;
-            // Presence mismatch: a file only on one side is by definition a diff.
-            if (!head !== !stage) {
-                differs = true;
-                return;
-            }
-            if (!head || !stage) return;
-            const [headType, stageType] = await Promise.all([head.type(), stage.type()]);
-            // Skip non-blob/tree entries (commits-as-submodules, etc.) — same
-            // policy as statusMatrix; we don't snapshot submodules anyway.
-            if (headType === 'commit' || stageType === 'commit') return;
-            if (headType !== stageType) {
-                differs = true;
-                return;
-            }
-            if (headType === 'tree') return; // recursion handled by walk()
-            const [headOid, stageOid] = await Promise.all([head.oid(), stage.oid()]);
-            if (headOid !== stageOid) differs = true;
+        trees: [git.STAGE()],
+        map: async (filepath, [stage]) => {
+            if (!stage || filepath === '.') return;
+            const stageType = await stage.type();
+            if (stageType !== 'blob') return;
+            stagedFiles.set(filepath, await stage.oid());
         },
     });
-    return differs;
+
+    if (!headOid) {
+        return stagedFiles.size > 0;
+    }
+
+    // Read HEAD's tree via raw object parsing rather than git.TREE({ ref: 'HEAD' })
+    // so a hostile/legacy HEAD tree carrying unsafe entries (e.g. `..` or `.git`)
+    // never blocks writing a clean snapshot commit.
+    const { files: headFiles, rejected } = await readCommitEntries({ gitdir, commitOid: headOid });
+    for (const entry of rejected.values()) {
+        if (entry.mode !== '160000') {
+            return true;
+        }
+    }
+
+    if (headFiles.size !== stagedFiles.size) {
+        return true;
+    }
+    for (const [filepath, stageOid] of stagedFiles) {
+        const headEntry = headFiles.get(filepath);
+        if (!headEntry || headEntry.oid !== stageOid) {
+            return true;
+        }
+    }
+    return false;
 }
 
 /**

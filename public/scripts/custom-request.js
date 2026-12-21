@@ -4,7 +4,8 @@ import { extractJsonFromData, extractMessageFromData, getGenerateUrl, getRequest
 import { getTextGenServer, createTextGenGenerationData, setting_names, textgenerationwebui_settings } from './textgen-settings.js';
 import { extractReasoningFromData } from './reasoning.js';
 import { formatInstructModeChat, formatInstructModePrompt, getInstructStoppingSequences } from './instruct-mode.js';
-import { tryParseStreamingError, createGenerationParameters, isOpenAIConnectionPresetField, settingsToUpdate, oai_settings } from './openai.js';
+import { tryParseStreamingError, createGenerationParameters, isOpenAIConnectionPresetField, settingsToUpdate, oai_settings, applyOpenAITokenLimit } from './openai.js';
+import { settingsForCustomRequest } from './custom-providers.js';
 import { createCompletionServices } from './custom-request-core.js';
 
 export { createCompletionServices };
@@ -30,6 +31,8 @@ const { TextCompletionService, ChatCompletionService } = createCompletionService
     isOpenAIConnectionPresetField: (...args) => isOpenAIConnectionPresetField(...args),
     getOpenAISettingsToUpdate: () => settingsToUpdate,
     getOpenAISettings: () => oai_settings,
+    applyOpenAITokenLimit: (...args) => applyOpenAITokenLimit(...args),
+    settingsForCustomRequest: (...args) => settingsForCustomRequest(...args),
     substituteParams: (...args) => substituteParams(...args),
     flushPendingSettingsSave: (...args) => scriptModule.flushPendingSettingsSave?.(...args),
 });

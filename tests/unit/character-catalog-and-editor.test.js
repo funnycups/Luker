@@ -472,6 +472,7 @@ function makeBaseCatalogHost(overrides = {}) {
         clearChat: jest.fn(async () => {}),
         getChatTransitionEpoch: () => 1,
         beginChatTransition: jest.fn(),
+        endChatTransition: jest.fn(() => true),
         cancelTtsPlay: jest.fn(),
         loadChat: jest.fn(async () => {}),
         selectRightMenuWithAnimation: jest.fn(),
@@ -1301,5 +1302,66 @@ describe('createCharacterCatalogController', () => {
             expect.stringContaining('ECONNREFUSED'),
             'Could not import character',
         );
+    });
+
+    test('deleteCharacter teardownActiveChatUI closes chatTransitionInProgress and isChatLoading on completion and preemption', async () => {
+        globalThis.fetch = jest.fn(async (url) => {
+            if (String(url).startsWith('/api/characters/delete-batch')) {
+                return createResponse({
+                    jsonBody: {
+                        deleted: ['alice.png'],
+                        failed: [],
+                        deletedChats: {},
+                        updatedGroups: [],
+                        settingsDelta: { operations: [] },
+                    },
+                });
+            }
+            return createResponse({ jsonBody: {} });
+        });
+
+        let epoch = 0;
+        let inProgress = false;
+        let openCounter = 0;
+        const watchChatOpens = () => {
+            const num = openCounter;
+            return () => num !== openCounter;
+        };
+        const startChatOpen = () => {
+            openCounter++;
+            return watchChatOpens();
+        };
+
+        const { host } = makeBaseCatalogHost({
+            characters: [{ name: 'Alice', avatar: 'alice.png', chat: 'c1' }],
+            this_chid: 0,
+            host: {
+                startChatOpen,
+                watchChatOpens,
+                getChatTransitionEpoch: () => epoch,
+                beginChatTransition: () => {
+                    inProgress = true;
+                    epoch += 1;
+                },
+                endChatTransition: (expectedEpoch) => {
+                    if (expectedEpoch !== undefined && expectedEpoch !== epoch) {
+                        return false;
+                    }
+                    inProgress = false;
+                    return true;
+                },
+                clearChat: jest.fn(async () => {
+                    inProgress = true;
+                    appRuntimeState.chatSession.isChatLoading = true;
+                    epoch += 1;
+                    return epoch;
+                }),
+            },
+        });
+        const controller = createCharacterCatalogController(host);
+
+        expect(await controller.deleteCharacter('alice.png', { deleteChats: true, mediaPrompt: false })).toBe(true);
+        expect(inProgress).toBe(false);
+        expect(appRuntimeState.chatSession.isChatLoading).toBe(false);
     });
 });

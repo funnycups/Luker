@@ -15,7 +15,7 @@ import { getStorageEngine } from '../storage/index.js';
 import { assertWritable } from '../storage/read-only-mode.js';
 import { applyJsonPatch } from '../storage/repositories/json-patch.js';
 import { withWorldReferenceOperation, withWorldReferenceWrite } from '../storage/world-reference-coordination.js';
-import { deepMerge } from '../util.js';
+import { deepMerge, sanitizeFileName } from '../util.js';
 import { TavernCardValidator } from '../validator/TavernCardValidator.js';
 import { invalidateAllCharacterCaches, readCharacterData } from './cache.js';
 import { extractCardAppFiles } from './card-app-files.js';
@@ -75,17 +75,17 @@ export async function createCharacter(owner, { body, avatarFilePath, crop, syncG
         throw new CharacterValidationError('Character payload body is required.');
     }
 
-    const sanitizedChName = sanitize(String(body.ch_name ?? ''));
+    const sanitizedChName = sanitizeFileName(String(body.ch_name ?? ''));
     const hasExplicitFileName = body.file_name !== undefined && body.file_name !== null;
     if (hasExplicitFileName) {
-        if (!isValidCharacterStem(body.file_name)) {
+        if (!isValidCharacterStem(body.file_name) || !sanitizeFileName(body.file_name)) {
             throw new CharacterValidationError('Invalid character filename.');
         }
         resolveCharacterPath(owner, `${body.file_name}.png`);
     } else if (!isValidCharacterStem(sanitizedChName)) {
         throw new CharacterValidationError('Invalid character name.');
     }
-    const explicitFileName = hasExplicitFileName ? body.file_name : '';
+    const explicitFileName = hasExplicitFileName ? sanitizeFileName(body.file_name) : '';
     assertWritable();
 
     return await withOptionalSyncGate(owner, syncGate, () =>
@@ -765,8 +765,8 @@ export async function importCharacter(owner, { filePath, format, preservedName, 
         if (preservedName === '.' || preservedName === '..' || /[/\\\x00]/.test(preservedName)) {
             throw new CharacterValidationError('Invalid preserved character filename.');
         }
-        preservedFileName = path.parse(preservedName).name;
-        if (!preservedFileName || preservedFileName === '.' || preservedFileName === '..') {
+        preservedFileName = sanitizeFileName(path.parse(preservedName).name);
+        if (!preservedFileName) {
             throw new CharacterValidationError('Invalid preserved character filename.');
         }
         preservedAvatarPath = resolveCharacterPath(owner, `${preservedFileName}.png`);

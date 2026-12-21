@@ -8,7 +8,13 @@ import { DEFAULT_USER } from '../constants.js';
 import { getIpFromRequest } from '../express-common.js';
 import { serverDirectory } from '../server-directory.js';
 import { color } from '../util.js';
-import { getAccountVersion, getPasswordHash } from './crypto.js';
+import {
+    getAccountVersion,
+    getPasswordHash,
+    getSessionTimeoutMs,
+    isSessionExpired,
+    setSessionUser,
+} from './crypto.js';
 import { getUserDirectories } from './directories.js';
 import { getAllUserHandles, toKey } from './storage.js';
 
@@ -121,8 +127,7 @@ export function createAuthMiddleware(userConfig) {
         if (userHandles.length === 1) {
             const user = await storage.getItem(toKey(userHandles[0]));
             if (user && !user.password) {
-                request.session.handle = userHandles[0];
-                request.session.version = getAccountVersion(user);
+                setSessionUser(request.session, user);
                 return true;
             }
         }
@@ -216,8 +221,7 @@ export function createAuthMiddleware(userConfig) {
             if (remoteUser.toLowerCase() === userHandle) {
                 const user = await storage.getItem(toKey(userHandle));
                 if (user && user.enabled) {
-                    request.session.handle = userHandle;
-                    request.session.version = getAccountVersion(user);
+                    setSessionUser(request.session, user);
                     return true;
                 }
             }
@@ -240,8 +244,7 @@ export function createAuthMiddleware(userConfig) {
             return false;
         }
 
-        request.session.handle = resolved.profile.handle;
-        request.session.version = getAccountVersion(resolved.profile);
+        setSessionUser(request.session, resolved.profile);
         return true;
     }
 
@@ -339,6 +342,16 @@ export function createAuthMiddleware(userConfig) {
             request.session.csrfToken = null;
             request.session = null;
             return response.sendStatus(403);
+        }
+
+        // The server enforces sessionTimeout itself instead of relying on the cookie expiry alone.
+        if (isSessionExpired(request.session, getSessionTimeoutMs())) {
+            console.info('Session expired for user:', handle);
+            request.session.handle = null;
+            request.session.csrfToken = null;
+            request.session.version = null;
+            request.session.touch = null;
+            return next();
         }
 
         const directories = getUserDirectories(handle);

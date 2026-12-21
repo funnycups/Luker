@@ -97,7 +97,7 @@ const CLAUDE_TABLE = {
             tools: CLAUDE_5_TOOLS,
         },
         {
-            match: /^claude-(?:fable-5[.-]1|mythos-5[.-]1)/i,
+            match: /^claude-(?:fable-5[.-][12]|mythos-5[.-]1)/i,
             family: 'claude-5.1',
             contextWindow: 1000000,
             params: NO_SAMPLING_PARAMS,

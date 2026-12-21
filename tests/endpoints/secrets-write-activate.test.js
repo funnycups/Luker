@@ -58,7 +58,9 @@ jest.unstable_mockModule('../../public/scripts/i18n.js', () => ({
 }));
 
 jest.unstable_mockModule('../../public/scripts/openai.js', () => ({
+    bindCustomCredential: jest.fn(),
     chat_completion_sources: { OPENROUTER: 'openrouter' },
+    oai_settings: {},
 }));
 
 jest.unstable_mockModule('../../public/scripts/popup.js', () => ({
@@ -107,6 +109,7 @@ jest.unstable_mockModule('../../public/scripts/user.js', () => ({
 
 jest.unstable_mockModule('../../public/scripts/utils.js', () => ({
     copyText: jest.fn(),
+    escapeHtml: (s) => String(s ?? ''),
     isTrueBoolean: (val) => val === 'true',
     uuidv4: () => 'uuid-test',
 }));

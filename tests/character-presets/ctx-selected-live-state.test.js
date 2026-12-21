@@ -69,7 +69,10 @@ const deletePresetState = jest.fn(async () => ({}));
 const deleteAllPresetState = jest.fn(async () => ({}));
 const renamePresetStateTarget = jest.fn(async () => true);
 
+import { SCRIPT_EXPORT_NAMES } from '../bookmarks/_mocks/script-exports.js';
+
 jest.unstable_mockModule('../../public/script.js', () => ({
+    ...Object.fromEntries(SCRIPT_EXPORT_NAMES.map((name) => [name, () => {}])),
     characters: charactersArray,
     get this_chid() { return currentCharacterId; },
     activateSendButtons: () => {},
@@ -231,7 +234,9 @@ jest.unstable_mockModule('../../public/scripts/preset-persistence.js', () => ({
 }));
 
 jest.unstable_mockModule('../../public/scripts/openai.js', () => ({
+    getActiveCustomProviderId: () => '',
     getChatCompletionModel: () => 'test-model',
+    selectCustomProvider: async () => false,
     oai_settings: {},
     openai_settings: [],
     openai_setting_names: {},
@@ -354,6 +359,7 @@ jest.unstable_mockModule('../../public/scripts/util/AccountStorage.js', () => ({
 }));
 jest.unstable_mockModule('../../public/scripts/utils.js', () => ({
     areLookupNamesEqual: (a, b) => String(a ?? '').trim().toLowerCase() === String(b ?? '').trim().toLowerCase(),
+    getCallingExtensionId: () => '',
     findCanonicalNameInList: (list, name) => {
         const cleaned = String(name ?? '').trim().toLowerCase();
         if (!cleaned || !Array.isArray(list)) return '';
@@ -458,7 +464,7 @@ jest.unstable_mockModule('../../public/scripts/skills/api.js', () => ({
     skillsApi: {},
 }));
 jest.unstable_mockModule('../../public/scripts/secrets.js', () => ({
-    SECRET_KEYS: {}, secret_state: {},
+    HOST_SECRET_PREFIX: 'host:', SECRET_KEYS: {}, getHostSecretKey: (h) => `host:${h}`, secret_state: {},
 }));
 jest.unstable_mockModule('../../public/scripts/embedding-service.js', () => ({
     EmbeddingService: class {},

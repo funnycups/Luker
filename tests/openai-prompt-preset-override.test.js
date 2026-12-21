@@ -284,4 +284,35 @@ describe('openai-prompt-override', () => {
             getStoppingStrings: mainStops,
         })).toEqual([]);
     });
+
+    test('applyConnectionFieldsToSettingsSnapshot isolates custom_provider_state and additional_parameters', () => {
+        const snapshot = {
+            chat_completion_source: 'custom',
+            custom_url: 'https://provider-a.example/v1',
+            custom_provider_state: {
+                version: 1,
+                active: { provider: { id: 'ext:a' }, auth: { mode: 'bearer' }, credential: { mode: 'unbound' } },
+            },
+            additional_parameters: {
+                openai: { include_body: 'foo: 1', exclude_body: '', include_headers: '' },
+            },
+        };
+
+        applyConnectionFieldsToSettingsSnapshot(snapshot, {
+            chat_completion_source: 'openai',
+            openai_model: 'gpt-5',
+            custom_provider_state: null,
+            additional_parameters: {
+                openai: { include_body: '', exclude_body: '', include_headers: '' },
+            },
+        });
+
+        expect(snapshot.chat_completion_source).toBe('openai');
+        expect(snapshot.custom_provider_state).toBeUndefined();
+        expect(snapshot.additional_parameters.openai).toEqual({
+            include_body: '',
+            exclude_body: '',
+            include_headers: '',
+        });
+    });
 });

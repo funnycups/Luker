@@ -10,7 +10,7 @@ import { createTextDispatchPipeline } from '../luker-dispatch/text-pipeline.js';
 import { dispatchNovelAI } from '../luker-dispatch/providers/novelai.js';
 import { dispatchSdNovelImage, importNovelVibeFile } from '../luker-dispatch/providers/sd/novel-image.js';
 
-const API_NOVELAI = 'https://api.novelai.net';
+const TEXT_NOVELAI = 'https://text.novelai.net';
 const IMAGE_NOVELAI = 'https://image.novelai.net';
 
 export const router = express.Router();
@@ -81,13 +81,21 @@ router.post('/generate-voice', requireRequestSecret(SECRET_KEYS.NOVEL), async (r
     }
 
     try {
-        const url = `${API_NOVELAI}/ai/generate-voice?text=${encodeURIComponent(text)}&voice=-1&seed=${encodeURIComponent(voice)}&opus=false&version=v2`;
-        const result = await fetch(url, {
-            method: 'GET',
+        // text.novelai.net only accepts POST here. The old GET request on api.novelai.net was turned off.
+        const result = await fetch(`${TEXT_NOVELAI}/ai/generate-voice`, {
+            method: 'POST',
             headers: {
                 'Authorization': `Bearer ${token}`,
                 'Accept': 'audio/mpeg',
+                'Content-Type': 'application/json',
             },
+            body: JSON.stringify({
+                text: text,
+                voice: -1,
+                seed: voice,
+                opus: false,
+                version: 'v2',
+            }),
         });
 
         if (!result.ok) {

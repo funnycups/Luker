@@ -193,14 +193,14 @@ describe('groups domain service', () => {
         expect(await chatRepo.get(h.handle, '', 'bookmark-rollback', { isGroup: true, groupId: 'bookmark-rollback' })).toBeNull();
 
         // Rollback must NOT delete a pre-existing chat if GroupRepo.save fails.
-        await chatRepo.save(h.handle, '', 'bookmark-existing', { chat_metadata: {} }, [{ name: 'User', mes: 'pre-existing' }], null, {
+        const preExisting = await chatRepo.save(h.handle, '', 'bookmark-existing', { chat_metadata: {} }, [{ name: 'User', mes: 'pre-existing' }], null, {
             isGroup: true,
             groupId: 'bookmark-existing',
         });
         const existingSaveSpy = jest.spyOn(groupRepo, 'save').mockRejectedValueOnce(new Error('existing_group_boom'));
         await expect(saveGroupChatAndRegister(owner, {
             id: 'bookmark-existing',
-            chatData: [{ chat_metadata: {} }, { name: 'User', mes: 'updated' }],
+            chatData: [{ chat_metadata: { integrity: preExisting.integrity } }, { name: 'User', mes: 'updated' }],
             registerGroupId: group.id,
         })).rejects.toThrow('existing_group_boom');
         existingSaveSpy.mockRestore();
@@ -269,14 +269,14 @@ describe('groups domain service', () => {
         expect(await chatRepo.get(h.handle, '', 'bookmark-suffix-new', { isGroup: true, groupId: 'bookmark-suffix-new' })).toBeNull();
 
         // (c) Pre-existing bare-named chat updated via .jsonl-suffixed id is preserved if GroupRepo.save fails.
-        await chatRepo.save(h.handle, '', 'bookmark-suffix-existing', { chat_metadata: {} }, [{ name: 'User', mes: 'keep me' }], null, {
+        const suffixExisting = await chatRepo.save(h.handle, '', 'bookmark-suffix-existing', { chat_metadata: {} }, [{ name: 'User', mes: 'keep me' }], null, {
             isGroup: true,
             groupId: 'bookmark-suffix-existing',
         });
         const existingSpy = jest.spyOn(groupRepo, 'save').mockRejectedValueOnce(new Error('suffix_existing_boom'));
         await expect(saveGroupChatAndRegister(owner, {
             id: 'bookmark-suffix-existing.jsonl',
-            chatData: [{ chat_metadata: {} }, { name: 'User', mes: 'updated' }],
+            chatData: [{ chat_metadata: { integrity: suffixExisting.integrity } }, { name: 'User', mes: 'updated' }],
             registerGroupId: group.id,
         })).rejects.toThrow('suffix_existing_boom');
         existingSpy.mockRestore();

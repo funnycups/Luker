@@ -1,7 +1,7 @@
 // #48 — private-request-filter (and ws-ticket reachability) in a real
 // browser session.
 //
-// (1) privateAddressWhitelist.enabled=true: when the filter is on, any
+// (1) privateAddressWhitelist.mode=true: when the filter is on, any
 //     outgoing fetch from the server to a private IP that is NOT in the
 //     whitelist must fail. We trigger an outgoing fetch by aiming the
 //     text-completions backend at 192.168.99.123 — a private IP that is
@@ -26,7 +26,7 @@ test.beforeAll(async ({ workerResources }, testInfo) => {
         extraEnv: {
             // Enable the private request filter via env override. config keys
             // SILLYTAVERN_<UPPER_KEY>_<...> per src/util.js keyToEnv.
-            SILLYTAVERN_PRIVATEADDRESSWHITELIST_ENABLED: 'true',
+            SILLYTAVERN_PRIVATEADDRESSWHITELIST_MODE: 'true',
             // Default whitelist keeps 127.0.0.0/8 + ::1 — anything else
             // (including 192.168.x.x) should be blocked.
         },

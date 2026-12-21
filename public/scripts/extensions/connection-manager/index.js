@@ -1,6 +1,6 @@
 import { DOMPurify, Fuse } from '../../../lib.js';
 
-import { activateSendButtons, CONNECT_API_MAP, deactivateSendButtons, event_types, eventSource, getRequestHeaders, main_api, online_status, saveSettings, saveSettingsDebounced } from '../../../script.js';
+import { activateSendButtons, cancelStatusCheck, CONNECT_API_MAP, deactivateSendButtons, event_types, eventSource, getRequestHeaders, main_api, online_status, resultCheckStatus, saveSettings, saveSettingsDebounced } from '../../../script.js';
 import { extension_settings, getContext, renderExtensionTemplateAsync } from '../../extensions.js';
 import { EmbeddingService } from '../../embedding-service.js';
 import { callGenericPopup, Popup, POPUP_TYPE } from '../../popup.js';
@@ -13,10 +13,12 @@ import { enumTypes, SlashCommandEnumValue } from '../../slash-commands/SlashComm
 import { SlashCommandClosure } from '../../slash-commands/SlashCommandClosure.js';
 import { SlashCommandParser } from '../../slash-commands/SlashCommandParser.js';
 import { SlashCommandScope } from '../../slash-commands/SlashCommandScope.js';
-import { collapseSpaces, getUniqueName, isFalseBoolean, isTrueBoolean, uuidv4, waitUntilCondition } from '../../utils.js';
+import { collapseSpaces, escapeHtml, getUniqueName, isFalseBoolean, isTrueBoolean, uuidv4, waitUntilCondition } from '../../utils.js';
 import { t, translate } from '../../i18n.js';
 import { getSecretLabelById, SECRET_KEYS, writeSecret } from '../../secrets.js';
-import { applyProxyProfileEntry, getCurrentProxyProfileEntry, oai_settings, proxies, updateReverseProxyConflictWarning, whenChatCompletionModelListReady } from '../../openai.js';
+import { applyProxyProfileEntry, beginCustomConnectionTransition, captureCurrentCustomConnection, commitCustomConnection, connectChatCompletion, getCurrentProxyProfileEntry, oai_settings, proxies, refreshCustomConnection, restoreCustomConnection, settingsToUpdate, updateReverseProxyConflictWarning, whenChatCompletionModelListReady } from '../../openai.js';
+import { CUSTOM_CONNECTION_FIELDS, getCustomProvider, getProfileCustomConnection, resolveLegacyCustomConnection } from '../../custom-providers.js';
+import { getPresetManager } from '../../preset-manager.js';
 import { enhanceLukerSelect, syncLukerSelect } from '../../lens-shared/select.js';
 import { enhanceGroupedPresetSelect, syncGroupedPresetSelect } from '../../lens-shared/grouped-preset-select.js';
 import { buildPluginGroupedPresetModel } from '../../lens-shared/preset-selectors.js';
@@ -78,6 +80,25 @@ import {
 } from './behavior-summary-models.js';
 import { getWorkbenchApi } from '../../lens-shared/workbench-api.js';
 import { createConnectionManagerWorkbenchApi, serializePublicProfile } from './workbench-api.js';
+
+const CUSTOM_CONNECTION_COMMANDS = [
+    'api',
+    'api-url',
+    'model',
+    'prompt-post-processing',
+    'additional-parameters',
+    'custom-include-body',
+    'custom-exclude-body',
+    'custom-include-headers',
+    'secret-id',
+];
+
+const ALLOW_EMPTY_COMMANDS = new Set([
+    ...ALLOW_EMPTY,
+    // A profile without additional parameters has to remove the ones of the previous connection
+    'additional-parameters',
+    'prompt-post-processing',
+]);
 
 const MODULE_NAME = 'connection-manager';
 const NONE = '<None>';
@@ -180,6 +201,7 @@ const profilesProvider = () => [
  * @property {string} [api] API
  * @property {string} [preset] Settings Preset
  * @property {string} [model] Model
+ * @property {string} [openrouter-providers] JSON array of OpenRouter providers
  * @property {string} [proxy] Proxy Preset
  * @property {string} ['proxy-url'] Reverse proxy URL snapshot
  * @property {string} ['proxy-password'] Reverse proxy password snapshot
@@ -191,6 +213,7 @@ const profilesProvider = () => [
  * @property {string} [start-reply-with] Start Reply With
  * @property {string} [reasoning-template] Reasoning Template
  * @property {string} [prompt-post-processing] Prompt Post-Processing
+ * @property {string} [additional-parameters] Additional Parameters JSON
  * @property {string} [custom-models] Custom model IDs list (JSON-encoded array)
  * @property {string} [function-calling-plain-text] Plain-text Function Calling
  * @property {string} [function-calling-plain-text-error-retry] Retry malformed plain-text tool calls
@@ -207,6 +230,7 @@ const profilesProvider = () => [
  * @property {string} [retry-status-whitelist] Comma-separated HTTP status codes / ranges to retry (e.g. "429, 500-599"). Empty/missing = use built-in default set (429 + 5xx).
  * @property {boolean|string} [auto-continue-on-truncated] Auto-continue main chat when finish_reason=length. Missing/false = disabled.
  * @property {number} [auto-continue-on-truncated-max-attempts] Max successive auto-continue attempts (1-10). 0/missing = disabled.
+ * @property {import('../../custom-providers.js').CustomConnectionSnapshot | {version: 1, excluded: true}} [custom-connection] Atomic resolved Custom connection
  */
 
 /**
@@ -284,10 +308,25 @@ function setProfileCommandValue(profile, command, value) {
  * @param {boolean} [cleanUp] Whether to clean up the profile
  */
 async function readProfileFromCommands(mode, profile, cleanUp = false) {
-    const commands = getCommandsForMode(mode);
+    const baseCommands = getCommandsForMode(mode);
+    const commands = mode === 'cc' && !baseCommands.includes('additional-parameters')
+        ? [...baseCommands, 'additional-parameters']
+        : baseCommands;
     const opposingCommands = mode === 'cc' ? TC_COMMANDS : CC_COMMANDS;
+    const custom = mode === 'cc' && oai_settings.chat_completion_source === 'custom';
+    const atomic = Object.hasOwn(profile, 'custom-connection') || custom;
     for (const command of commands) {
         try {
+            if (command === 'additional-parameters' && !SlashCommandParser.commands[command]) {
+                continue;
+            }
+
+            // The provider selection only belongs to OpenRouter. Other profiles must not show or overwrite it.
+            if (command === 'openrouter-providers' && oai_settings.chat_completion_source !== 'openrouter') {
+                delete profile[command];
+                continue;
+            }
+
             if (command === 'proxy') {
                 const proxyEntry = getCurrentProxyProfileEntry({ persist: true });
                 if (proxyEntry.name || proxyEntry.url || proxyEntry.password) {
@@ -340,11 +379,12 @@ async function readProfileFromCommands(mode, profile, cleanUp = false) {
                 }
             }
 
-            const allowEmpty = ALLOW_EMPTY.includes(command);
+            const allowEmpty = ALLOW_EMPTY_COMMANDS.has(command);
             const args = getNamedArguments();
             const result = await SlashCommandParser.commands[command].callback(args, '');
             if (result || (allowEmpty && result === '')) {
-                profile[command] = result;
+                // The /prompt-post-processing getter reports "none" for an empty setting; store the real value.
+                profile[command] = command === 'prompt-post-processing' && result === 'none' ? '' : result;
                 continue;
             }
             delete profile[command];
@@ -366,6 +406,26 @@ async function readProfileFromCommands(mode, profile, cleanUp = false) {
 
             delete profile[command];
         }
+    }
+
+    if (custom && atomic) {
+        profile.api = 'custom';
+        if (profile['custom-connection']?.version === 1 && profile['custom-connection']?.excluded === true) {
+            profile['custom-connection'] = { version: 1, excluded: true };
+        } else {
+            const snapshot = captureCurrentCustomConnection();
+            profile['custom-connection'] = snapshot;
+            profile['api-url'] = snapshot.settings.custom_url;
+            profile.model = snapshot.settings.custom_model;
+            profile['prompt-post-processing'] = snapshot.settings.custom_prompt_post_processing;
+            if (snapshot.credential.mode === 'legacy-custom' || snapshot.credential.mode === 'reference' && snapshot.credential.key === 'api_key_custom') {
+                profile['secret-id'] = snapshot.credential.id;
+            } else {
+                delete profile['secret-id'];
+            }
+        }
+    } else if (!custom) {
+        delete profile['custom-connection'];
     }
 }
 
@@ -397,12 +457,12 @@ async function createConnectionProfile(forceName = null) {
     }
     name = DOMPurify.sanitize(String(name)).trim();
     if (!name) {
-        toastr.error('Name cannot be empty.');
+        toastr.error(t`Name cannot be empty.`);
         return null;
     }
 
     if (isNameTaken(name) || name === NONE) {
-        toastr.error('A profile with the same name already exists.');
+        toastr.error(t`A profile with the same name already exists.`);
         return null;
     }
 
@@ -431,7 +491,7 @@ async function deleteConnectionProfile(profileId = extension_settings.connection
     const name = profile.name;
     const confirm = skipConfirm === true
         ? true
-        : await Popup.show.confirm(t`Are you sure you want to delete the selected profile?`, name);
+        : await Popup.show.confirm(t`Are you sure you want to delete the selected profile?`, escapeHtml(name));
 
     const index = extension_settings.connectionManager.profiles.indexOf(profile);
     if (!confirm || index === -1) {
@@ -596,21 +656,43 @@ function makeProfileDisplayModel(profile) {
     const mode = resolveProfileMode(profile);
     const chatSource = mode === 'cc' ? resolveChatSourceFromApiAlias(profile?.api) : '';
     const secretLabel = profile?.['secret-id'] ? getSecretLabelById(profile['secret-id']) : '';
-    return buildConnectionProfileViewModel(profile, {
+    const displayModel = buildConnectionProfileViewModel(profile, {
         mode,
         chatSource,
         secretLabel,
         connectApiMap: CONNECT_API_MAP,
         mainApi: main_api,
     });
+    if (profile && Object.hasOwn(profile, 'custom-connection')) {
+        let customValue;
+        try {
+            const snapshot = getProfileCustomConnection(profile);
+            customValue = snapshot
+                ? `${snapshot.provider?.label ?? t`Manual`} · ${snapshot.settings.custom_url} · ${snapshot.settings.custom_model}${snapshot.provider && !getCustomProvider(snapshot.provider.id) ? ` (${t`extension unavailable`})` : ''}`
+                : t`Excluded: keep the current connection. Background requests require a complete override.`;
+        } catch (error) {
+            customValue = error.message;
+        }
+        const customKeys = new Set(CUSTOM_CONNECTION_COMMANDS);
+        displayModel.summary = [
+            { key: 'custom-connection', labelKey: 'Custom connection', value: customValue },
+            ...displayModel.summary.filter(row => !customKeys.has(row.key)),
+        ];
+        displayModel.details = displayModel.details.filter(row => !customKeys.has(row.key));
+    }
+    return displayModel;
 }
+
+let transactionalQueue = Promise.resolve();
 
 /**
  * Applies the connection profile.
  * @param {ConnectionProfile} profile Connection profile
+ * @param {function(): boolean} [isCurrent] Whether this selection still owns connection qualification
+ * @param {function(): Promise<void>} [qualifyConnection] Qualify the committed connection within the selection flow
  * @returns {Promise<void>}
  */
-async function applyConnectionProfile(profile) {
+async function applyConnectionProfile(profile, isCurrent = () => true, qualifyConnection = () => connectChatCompletion()) {
     if (!profile) {
         return;
     }
@@ -627,165 +709,297 @@ async function applyConnectionProfile(profile) {
         return;
     }
 
-    // Abort any ongoing profile application
-    ConnectionManagerSpinner.abort();
+    const snapshot = getProfileCustomConnection(profile);
+    const apiMap = profile.api ? (CONNECT_API_MAP?.[profile.api] ?? getContext()?.CONNECT_API_MAP?.[profile.api]) : null;
+    if (profile.api && !apiMap) {
+        throw new Error(`Unknown API: ${profile.api}`);
+    }
+    const preset = profile.preset ? (getPresetManager('openai')?.getCompletionPresetByName(profile.preset) ?? {}) : {};
+    const changesLegacyRoot = profile['api-url'] !== undefined && profile['api-url'] !== oai_settings.custom_url
+        || oai_settings.bind_preset_to_connection && CUSTOM_CONNECTION_FIELDS.some(field => field !== 'custom_model' && preset[field] !== undefined && preset[field] !== oai_settings[field]);
+    const legacy = snapshot === undefined && (profile.api === 'custom' || !profile.api && oai_settings.chat_completion_source === 'custom' && changesLegacyRoot)
+        ? resolveLegacyCustomConnection(oai_settings, profile, preset)
+        : undefined;
+    const resolvedCustomConnection = snapshot ?? legacy;
+    const compositional = snapshot === null;
+    const transactional = snapshot !== undefined || legacy !== undefined;
 
-    const commands = getCommandsForMode(mode);
-    const spinner = new ConnectionManagerSpinner();
-    spinner.start();
-    const errors = [];
+    const runApply = async () => {
+        let previous = null;
+        let previousMainApi = main_api;
+        let previousProviderId = null;
+        let previousApi = '';
 
-    const apiAlias = String(profile.api || '').trim().toLowerCase();
-    const targetChatSource = mode === 'cc' ? resolveChatSourceFromApiAlias(apiAlias) : '';
-    const providerFieldOverrides = mode === 'cc'
-        ? resolveProviderConnectionSettingsOverrides(profile, targetChatSource)
-        : {};
-    const connectButtonSelector = CONNECT_API_MAP?.[apiAlias]?.button
-        || (mode === 'cc' && apiAlias ? '#api_button_openai' : '');
-    const preConnectCommands = mode === 'cc'
-        ? new Set([
-            'api',
-            'proxy',
-            'base-url',
-            'custom-include-body',
-            'custom-exclude-body',
-            'custom-include-headers',
-            'api-url',
-            ...CHAT_PROVIDER_CONNECTION_PROFILE_KEYS,
-            'secret-id',
-        ])
-        : new Set(['api', 'api-url', 'secret-id']);
-    let connectionTriggered = false;
-    const triggerDeferredConnectOnce = () => {
-        if (connectionTriggered || !connectButtonSelector || errors.length > 0 || spinner.isAborted()) {
-            return;
+        if (transactional) {
+            const connectionFields = Object.values(settingsToUpdate).filter(([, , , connection]) => connection).map(([, field]) => field);
+            previous = {
+                ...Object.fromEntries(connectionFields.map(field => [field, structuredClone(oai_settings[field])])),
+                custom_provider_state: structuredClone(oai_settings.custom_provider_state),
+            };
+            previousMainApi = main_api;
+            previousProviderId = previous.custom_provider_state?.active?.provider?.id ?? null;
+            previousApi = await SlashCommandParser.commands.api.callback(getNamedArguments(), '');
+            // Ordinary commands own their reconnects; cancel only a confirmed atomic replacement here.
+            if (!compositional && $('.api_button.disabled').length) {
+                cancelStatusCheck('Canceled because a Custom connection Profile is being applied');
+                resultCheckStatus();
+            }
+        } else {
+            // Abort any ongoing profile application
+            ConnectionManagerSpinner.abort();
         }
-        connectionTriggered = true;
-        $(connectButtonSelector).trigger('click');
-    };
 
-    try {
-        for (const command of commands) {
-            if (spinner.isAborted()) {
-                throw new Error('Profile application aborted');
+        const release = transactional ? beginCustomConnectionTransition() : () => {};
+
+        const baseCommands = getCommandsForMode(mode);
+        const commands = mode === 'cc' && !baseCommands.includes('additional-parameters') && Object.hasOwn(profile, 'additional-parameters')
+            ? [...baseCommands, 'additional-parameters']
+            : baseCommands;
+        const spinner = new ConnectionManagerSpinner();
+        spinner.start();
+        const errors = [];
+
+        const restorePrevious = async () => {
+            if (!previous) return;
+            await SlashCommandParser.commands.api.callback(getNamedArguments(), previousApi);
+            Object.assign(oai_settings, previous);
+            if (previous.custom_provider_state === undefined) delete oai_settings.custom_provider_state;
+            for (const [selector, field, checkbox, connection] of Object.values(settingsToUpdate)) {
+                if (!connection) continue;
+                if (checkbox) $(selector).prop('checked', oai_settings[field]);
+                else $(selector).val(oai_settings[field]);
             }
+            refreshCustomConnection();
+        };
 
-            if (!preConnectCommands.has(command)) {
-                triggerDeferredConnectOnce();
+        const apiAlias = String(profile.api || '').trim().toLowerCase();
+        const targetChatSource = mode === 'cc' ? resolveChatSourceFromApiAlias(apiAlias) : '';
+        const providerFieldOverrides = mode === 'cc'
+            ? resolveProviderConnectionSettingsOverrides(profile, targetChatSource)
+            : {};
+        const connectButtonSelector = CONNECT_API_MAP?.[apiAlias]?.button
+            || (mode === 'cc' && apiAlias ? '#api_button_openai' : '');
+        const preConnectCommands = mode === 'cc'
+            ? new Set([
+                'api',
+                'proxy',
+                'base-url',
+                'custom-include-body',
+                'custom-exclude-body',
+                'custom-include-headers',
+                'api-url',
+                ...CHAT_PROVIDER_CONNECTION_PROFILE_KEYS,
+                'secret-id',
+            ])
+            : new Set(['api', 'api-url', 'secret-id']);
+        let connectionTriggered = false;
+        const triggerDeferredConnectOnce = () => {
+            if (transactional || connectionTriggered || !connectButtonSelector || errors.length > 0 || spinner.isAborted()) {
+                return;
             }
+            connectionTriggered = true;
+            $(connectButtonSelector).trigger('click');
+        };
 
-            if (command === 'proxy' && (Object.hasOwn(profile, 'proxy-url') || Object.hasOwn(profile, 'proxy-password'))) {
-                applyProxyProfileEntry({
-                    name: String(profile.proxy || ''),
-                    url: String(profile['proxy-url'] || ''),
-                    password: String(profile['proxy-password'] || ''),
-                });
-                continue;
+        let failed = false;
+        try {
+            if (resolvedCustomConnection) {
+                await SlashCommandParser.commands.api.callback(getNamedArguments(), 'custom');
             }
-
-            if (command === 'base-url') {
-                const value = String(profile['base-url'] || '').trim();
-                oai_settings.base_url = value;
-                if (targetChatSource) {
-                    if (!oai_settings.base_urls_by_source || typeof oai_settings.base_urls_by_source !== 'object' || Array.isArray(oai_settings.base_urls_by_source)) {
-                        oai_settings.base_urls_by_source = {};
-                    }
-                    if (value) {
-                        oai_settings.base_urls_by_source[targetChatSource] = value;
-                    } else {
-                        delete oai_settings.base_urls_by_source[targetChatSource];
-                    }
+            for (const command of commands) {
+                if (!transactional && spinner.isAborted()) {
+                    throw new Error('Profile application aborted');
                 }
-                $('#openai_base_url').val(value);
-                $('.reverse_proxy_warning').toggle(oai_settings.reverse_proxy !== '' || oai_settings.base_url !== '');
-                updateReverseProxyConflictWarning();
-                continue;
-            }
 
-            const providerFieldSpec = CHAT_PROVIDER_CONNECTION_FIELD_BY_PROFILE_KEY[command];
-            if (providerFieldSpec) {
-                const resolvedValue = providerFieldOverrides[providerFieldSpec.settingKey];
-                oai_settings[providerFieldSpec.settingKey] = resolvedValue;
-                const $el = $(providerFieldSpec.selector);
-                if (providerFieldSpec.type === 'boolean') {
-                    if (typeof $el.prop === 'function') {
-                        $el.prop('checked', Boolean(resolvedValue));
-                    }
-                } else {
-                    $el.val(String(resolvedValue ?? ''));
-                    if (command === 'vertexai-auth-mode' && targetChatSource === providerFieldSpec.source) {
-                        $el.trigger('change');
-                    }
-                }
-                continue;
-            }
-
-            if (command === 'api-url' && mode === 'cc') {
-                const apiUrlOverrides = resolveApiUrlSettingsOverrides(targetChatSource, profile['api-url']);
-                for (const [sourceKey, spec] of Object.entries(CHAT_SOURCE_API_URL_FIELDS)) {
-                    const resetValue = apiUrlOverrides[spec.settingKey];
-                    oai_settings[spec.settingKey] = resetValue;
-                    if (sourceKey !== targetChatSource) {
-                        $(spec.selector).val(resetValue);
-                    }
-                }
-                if (!Object.hasOwn(CHAT_SOURCE_API_URL_FIELDS, targetChatSource)) {
+                if ((snapshot !== undefined || resolvedCustomConnection) && CUSTOM_CONNECTION_COMMANDS.includes(command)) {
                     continue;
                 }
-            }
 
-            const step = resolveProfileCommandExecution(profile, command);
-            if (step.skip) {
-                continue;
-            }
-            const argument = step.argument;
-            try {
-                // Once all endpoint, header, proxy, and secret commands have
-                // settled, the deferred connect above starts a single clean
-                // /status fetch for the target profile. Wait for it before
-                // /model runs so exact-match sees the target's model list.
-                if (command === 'model' && mode === 'cc') {
-                    try {
-                        await whenChatCompletionModelListReady();
-                    } catch (waitError) {
-                        console.warn('Model list readiness wait failed; proceeding with /model', waitError);
+                if (command === 'additional-parameters' && !SlashCommandParser.commands[command]) {
+                    continue;
+                }
+
+                if (!preConnectCommands.has(command)) {
+                    triggerDeferredConnectOnce();
+                }
+
+                if (command === 'proxy' && (Object.hasOwn(profile, 'proxy-url') || Object.hasOwn(profile, 'proxy-password'))) {
+                    applyProxyProfileEntry({
+                        name: String(profile.proxy || ''),
+                        url: String(profile['proxy-url'] || ''),
+                        password: String(profile['proxy-password'] || ''),
+                    });
+                    continue;
+                }
+
+                if (command === 'base-url') {
+                    if (compositional) {
+                        continue;
                     }
-                    if (spinner.isAborted()) {
-                        throw new Error('Profile application aborted');
+                    const value = String(profile['base-url'] || '').trim();
+                    oai_settings.base_url = value;
+                    if (targetChatSource) {
+                        if (!oai_settings.base_urls_by_source || typeof oai_settings.base_urls_by_source !== 'object' || Array.isArray(oai_settings.base_urls_by_source)) {
+                            oai_settings.base_urls_by_source = {};
+                        }
+                        if (value) {
+                            oai_settings.base_urls_by_source[targetChatSource] = value;
+                        } else {
+                            delete oai_settings.base_urls_by_source[targetChatSource];
+                        }
+                    }
+                    $('#openai_base_url').val(value);
+                    $('.reverse_proxy_warning').toggle(oai_settings.reverse_proxy !== '' || oai_settings.base_url !== '');
+                    updateReverseProxyConflictWarning();
+                    continue;
+                }
+
+                const providerFieldSpec = CHAT_PROVIDER_CONNECTION_FIELD_BY_PROFILE_KEY[command];
+                if (providerFieldSpec) {
+                    if (compositional) {
+                        continue;
+                    }
+                    const resolvedValue = providerFieldOverrides[providerFieldSpec.settingKey];
+                    oai_settings[providerFieldSpec.settingKey] = resolvedValue;
+                    const $el = $(providerFieldSpec.selector);
+                    if (providerFieldSpec.type === 'boolean') {
+                        if (typeof $el.prop === 'function') {
+                            $el.prop('checked', Boolean(resolvedValue));
+                        }
+                    } else {
+                        $el.val(String(resolvedValue ?? ''));
+                        if (command === 'vertexai-auth-mode' && targetChatSource === providerFieldSpec.source) {
+                            $el.trigger('change');
+                        }
+                    }
+                    continue;
+                }
+
+                if (command === 'api-url' && mode === 'cc') {
+                    const apiUrlOverrides = resolveApiUrlSettingsOverrides(targetChatSource, profile['api-url']);
+                    for (const [sourceKey, spec] of Object.entries(CHAT_SOURCE_API_URL_FIELDS)) {
+                        const resetValue = apiUrlOverrides[spec.settingKey];
+                        oai_settings[spec.settingKey] = resetValue;
+                        if (sourceKey !== targetChatSource) {
+                            $(spec.selector).val(resetValue);
+                        }
+                    }
+                    if (!Object.hasOwn(CHAT_SOURCE_API_URL_FIELDS, targetChatSource)) {
+                        continue;
                     }
                 }
-                const cmdObj = SlashCommandParser.commands[command];
-                if (!cmdObj || typeof cmdObj.callback !== 'function') {
-                    throw new Error(`Missing slash command handler: ${command}`);
+
+                let argument;
+                let forceEmpty;
+                if (command === 'prompt-post-processing' || command === 'additional-parameters') {
+                    // Profiles saved before the fix may hold the getter's "none" instead of an empty value.
+                    const rawValue = profile[command];
+                    argument = command === 'prompt-post-processing' && rawValue === 'none' ? '' : rawValue;
+                    forceEmpty = ALLOW_EMPTY_COMMANDS.has(command);
+                    if (!argument && !(forceEmpty && argument === '')) {
+                        continue;
+                    }
+                } else {
+                    const step = resolveProfileCommandExecution(profile, command);
+                    if (step.skip) {
+                        continue;
+                    }
+                    argument = step.argument;
+                    forceEmpty = step.forceEmpty;
                 }
-                const extraArgs = {};
-                if (step.forceEmpty) {
-                    extraArgs.force = 'true';
+
+                try {
+                    // Once all endpoint, header, proxy, and secret commands have
+                    // settled, the deferred connect above starts a single clean
+                    // /status fetch for the target profile. Wait for it before
+                    // /model runs so exact-match sees the target's model list.
+                    if (command === 'model' && mode === 'cc') {
+                        try {
+                            await whenChatCompletionModelListReady();
+                        } catch (waitError) {
+                            console.warn('Model list readiness wait failed; proceeding with /model', waitError);
+                        }
+                        if (!transactional && spinner.isAborted()) {
+                            throw new Error('Profile application aborted');
+                        }
+                    }
+                    const cmdObj = SlashCommandParser.commands[command];
+                    if (!cmdObj || typeof cmdObj.callback !== 'function') {
+                        throw new Error(`Missing slash command handler: ${command}`);
+                    }
+                    const extraArgs = {};
+                    if (forceEmpty) {
+                        extraArgs.force = 'true';
+                    }
+                    if (transactional) {
+                        extraArgs.connect = 'false';
+                        extraArgs.quiet = 'true';
+                    } else if (command === 'api' || command === 'api-url') {
+                        extraArgs.connect = 'false';
+                    }
+                    const args = getNamedArguments(extraArgs);
+                    await cmdObj.callback(args, argument);
+                } catch (error) {
+                    if (!transactional && spinner.isAborted()) {
+                        throw error;
+                    }
+                    if (transactional) {
+                        throw new Error(`Could not apply profile setting ${command}.`, { cause: error });
+                    }
+                    console.error(`Failed to execute command: ${command} ${argument}`, error);
+                    errors.push({ command, error });
                 }
-                if (command === 'api' || command === 'api-url') {
-                    extraArgs.connect = 'false';
-                }
-                const args = getNamedArguments(extraArgs);
-                await cmdObj.callback(args, argument);
-            } catch (error) {
-                if (spinner.isAborted()) {
-                    throw error;
-                }
-                console.error(`Failed to execute command: ${command} ${argument}`, error);
-                errors.push({ command, error });
             }
+            if (resolvedCustomConnection) {
+                await SlashCommandParser.commands.api.callback(getNamedArguments(), 'custom');
+                // Save the actual outgoing tuple, never a preset's temporary connection fields.
+                Object.assign(oai_settings, Object.fromEntries(CUSTOM_CONNECTION_FIELDS.map(field => [field, previous[field]])));
+                oai_settings.custom_provider_state = structuredClone(previous.custom_provider_state);
+                restoreCustomConnection(resolvedCustomConnection);
+            } else if (compositional) {
+                await restorePrevious();
+            } else {
+                triggerDeferredConnectOnce();
+            }
+        } catch (error) {
+            failed = true;
+            if (transactional) {
+                await restorePrevious();
+                if (error && typeof error === 'object') {
+                    error._customConnectionRestored = true;
+                }
+            }
+            throw error;
+        } finally {
+            spinner.stop();
+            release();
+            if (failed && transactional) resultCheckStatus();
         }
-        triggerDeferredConnectOnce();
-    } finally {
-        spinner.stop();
+
+        if (transactional && !compositional) {
+            commitCustomConnection(previousProviderId);
+            if (previousMainApi !== main_api) await eventSource.emit(event_types.MAIN_API_CHANGED, { apiId: main_api });
+            if (previous.chat_completion_source !== oai_settings.chat_completion_source) await eventSource.emit(event_types.CHATCOMPLETION_SOURCE_CHANGED, oai_settings.chat_completion_source);
+            // A newer selection may have arrived while commands or final events were awaited.
+            if (isCurrent()) await qualifyConnection();
+            return;
+        }
+
+        if (errors.length > 0) {
+            const failedList = errors.map((entry) => entry.command).join(', ');
+            const applyError = new Error(`Failed to apply connection profile commands: ${failedList}`);
+            applyError.errors = errors.map((entry) => entry.error);
+            throw applyError;
+        }
+    };
+
+    if (transactional) {
+        const queued = transactionalQueue.catch(() => {}).then(runApply);
+        transactionalQueue = queued;
+        return await queued;
     }
 
-    if (errors.length > 0) {
-        const failedList = errors.map((entry) => entry.command).join(', ');
-        const applyError = new Error(`Failed to apply connection profile commands: ${failedList}`);
-        applyError.errors = errors.map((entry) => entry.error);
-        throw applyError;
-    }
+    return await runApply();
 }
 
 /**
@@ -1916,6 +2130,16 @@ export async function init() {
     let mainSwitchSeq = 0;
     let inFlightMainSwitches = 0;
     let lastStableSelectedId = extension_settings.connectionManager.selectedProfile ?? null;
+    let qualifyingProfile = false;
+
+    async function qualifyConnection() {
+        qualifyingProfile = true;
+        try {
+            await connectChatCompletion();
+        } finally {
+            qualifyingProfile = false;
+        }
+    }
 
     /**
      * 共享主聊天连接切换逻辑（应用失败或找不到目标配置时自动回滚至最近一次稳定生效的 selectedProfile，并防止并发切换竞态误回滚）。
@@ -1930,6 +2154,12 @@ export async function init() {
         }
         const rollbackId = lastStableSelectedId;
         const nextId = String(profileId || '').trim();
+
+        // Unblock a superseded Profile operation already awaiting qualification.
+        if (qualifyingProfile) {
+            cancelStatusCheck('Canceled because another connection Profile was selected');
+            resultCheckStatus();
+        }
 
         // 立即中断前序仍在等待中的切换任务，避免旧任务继续执行后续子命令
         ConnectionManagerSpinner.abort();
@@ -1988,7 +2218,7 @@ export async function init() {
             toggleProfileSpecificButtons();
 
             try {
-                await applyConnectionProfile(profile);
+                await applyConnectionProfile(profile, () => switchSeq === mainSwitchSeq, qualifyConnection);
             } catch (error) {
                 if (switchSeq === mainSwitchSeq) {
                     const rollbackProfile = rollbackId
@@ -1997,9 +2227,9 @@ export async function init() {
                     const validRollbackId = rollbackProfile ? rollbackProfile.id : null;
                     extension_settings.connectionManager.selectedProfile = validRollbackId;
                     lastStableSelectedId = validRollbackId;
-                    if (rollbackProfile && rollbackProfile.id !== profile.id) {
+                    if (rollbackProfile && rollbackProfile.id !== profile.id && !Object.hasOwn(profile, 'custom-connection') && !error?._customConnectionRestored) {
                         try {
-                            await applyConnectionProfile(rollbackProfile);
+                            await applyConnectionProfile(rollbackProfile, () => switchSeq === mainSwitchSeq, qualifyConnection);
                         } catch (rollbackError) {
                             console.error(`Failed to roll back to connection profile "${rollbackProfile.name}":`, rollbackError);
                         }
@@ -2021,6 +2251,7 @@ export async function init() {
                 }
                 if (switchSeq === mainSwitchSeq) {
                     console.error(`Failed to apply connection profile "${profile.name}":`, error);
+                    toastr.error(error.message, t`Could not load connection profile`);
                 }
                 return null;
             }
@@ -2058,17 +2289,13 @@ export async function init() {
             return;
         }
         try {
-            await applyConnectionProfile(profile);
+            await applySelectedMainProfile(profile.id, { syncSelect: true, throwOnError: true });
         } catch (error) {
             console.error('Failed to reload connection profile', error);
-            toastr.error('Failed to reload connection profile');
+            toastr.error(error.message, t`Could not load connection profile`);
             return;
         }
-        applyCacheBlockVisibility();
-        syncProfileEditorControls();
-        await renderDetailsContent(detailsContent);
-        await eventSource.emit(event_types.CONNECTION_PROFILE_LOADED, profile.name);
-        toastr.success('Connection profile reloaded', '', { timeOut: 1500 });
+        toastr.success(t`Connection profile reloaded`, '', { timeOut: 1500 });
     });
 
     const createButton = document.getElementById('create_connection_profile');
@@ -2103,7 +2330,7 @@ export async function init() {
         await eventSource.emit(event_types.CONNECTION_PROFILE_UPDATED, oldProfile, profile);
         await eventSource.emit(event_types.CONNECTION_PROFILE_LOADED, profile.name);
         if (saved.ok) {
-            toastr.success('Connection profile updated', '', { timeOut: 1500 });
+            toastr.success(t`Connection profile updated`, '', { timeOut: 1500 });
         }
     });
 
@@ -2137,7 +2364,7 @@ export async function init() {
         }
         newName = DOMPurify.sanitize(String(newName)).trim();
         if (!newName) {
-            toastr.error('Name cannot be empty.');
+            toastr.error(t`Name cannot be empty.`);
             return;
         }
 
@@ -2146,7 +2373,7 @@ export async function init() {
         }
 
         if (extension_settings.connectionManager.profiles.some(p => p.name === newName) || newName === NONE) {
-            toastr.error('A profile with the same name already exists.');
+            toastr.error(t`A profile with the same name already exists.`);
             return;
         }
 
@@ -2171,7 +2398,7 @@ export async function init() {
             toggleProfileSpecificButtons();
             return;
         }
-        toastr.success('Connection profile renamed.');
+        toastr.success(t`Connection profile renamed.`);
         await eventSource.emit(event_types.CONNECTION_PROFILE_UPDATED, oldProfile, profile);
         if (updatedAuxiliary) {
             await eventSource.emit(event_types.SETTINGS_UPDATED);
@@ -2631,7 +2858,7 @@ export async function init() {
         ],
         callback: async (_args, name) => {
             if (!name || typeof name !== 'string') {
-                toastr.warning('Please provide a name for the new connection profile.');
+                toastr.warning(t`Please provide a name for the new connection profile.`);
                 return '';
             }
             const profile = await createConnectionProfile(name);
@@ -2655,7 +2882,7 @@ export async function init() {
             const selectedProfile = extension_settings.connectionManager.selectedProfile;
             const profile = extension_settings.connectionManager.profiles.find(p => p.id === selectedProfile);
             if (!profile) {
-                toastr.warning('No profile selected.');
+                toastr.warning(t`No profile selected.`);
                 return '';
             }
             const oldProfile = structuredClone(profile);

@@ -298,7 +298,7 @@ function applySourceVisibility($form, mode, sourceId) {
         $form.find(`[data-row="${rowName}"]`).toggle(!!show);
     };
 
-    showRow('model', !!def.needsModel || sourceId === 'webllm');
+    showRow('model', !!def.needsModel || !!def.modelOptional || sourceId === 'webllm');
     showRow('api-url', !!def.needsUrl || !!def.urlOptional);
     showRow('proxy-password', !!def.needsUrl || !!def.urlOptional);
     showRow('secret-id', !!def.secretKey);

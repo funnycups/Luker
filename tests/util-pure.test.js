@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { describe, test, expect, jest } from '@jest/globals';
 import {
+    isValidHostLabel,
     keyToEnv,
     keyToLukerEnv,
     getConfigEnvKeys,
@@ -13,6 +14,7 @@ import {
     humanizedDateTime,
     tryParse,
     clientRelativePath,
+    clientRelativeUrl,
     getUniqueName,
     removeFileExtension,
     removeColorFormatting,
@@ -213,7 +215,13 @@ describe('normalizeZipEntryPath', () => {
         expect(normalizeZipEntryPath('/absolute/path.txt')).toBe('absolute/path.txt');
     });
 
+    test('should preserve file and directory names starting with two dots', () => {
+        expect(normalizeZipEntryPath('..icon.png')).toBe('..icon.png');
+        expect(normalizeZipEntryPath('..assets/icon.png')).toBe('..assets/icon.png');
+    });
+
     test('should reject path traversal', () => {
+        expect(normalizeZipEntryPath('..')).toBeNull();
         expect(normalizeZipEntryPath('../etc/passwd')).toBeNull();
     });
 
@@ -324,6 +332,16 @@ describe('clientRelativePath', () => {
         expect(() => clientRelativePath('/data/user', '/other/path')).toThrow('Input path does not start with the root directory');
         expect(() => clientRelativePath('/data/user', '/data/user2/images/pic.png')).toThrow('Input path does not start with the root directory');
         expect(() => clientRelativePath('/data/user', '/data/user/../other/pic.png')).toThrow('Input path does not start with the root directory');
+    });
+});
+
+describe('clientRelativeUrl', () => {
+    test('should encode # and ?', () => {
+        expect(clientRelativeUrl('/data/user', '/data/user/images/Chatbot #T4LK1-e/pic?1.png')).toBe('/images/Chatbot %23T4LK1-e/pic%3F1.png');
+    });
+
+    test('should keep other characters unchanged', () => {
+        expect(clientRelativeUrl('/data/user', '/data/user/images/Café chat/pic 1.png')).toBe('/images/Café chat/pic 1.png');
     });
 });
 
@@ -1203,5 +1221,23 @@ describe('createDrainingThrottle', () => {
         expect(() => throttle.run('boom')).toThrow('callback failed');
         throttle.flush();
         expect(seen).toEqual(['first', 'reentrant', 'boom']);
+    });
+});
+
+describe('isValidHostLabel', () => {
+    test('accepts letters, digits and hyphens', () => {
+        expect(isValidHostLabel('eastus')).toBe(true);
+        expect(isValidHostLabel('us-central1')).toBe(true);
+        expect(isValidHostLabel('chutes-qwen-qwen3-embedding-8b')).toBe(true);
+    });
+
+    test('rejects anything that would change the host name', () => {
+        expect(isValidHostLabel('east.us')).toBe(false);
+        expect(isValidHostLabel('east/us')).toBe(false);
+        expect(isValidHostLabel('east us')).toBe(false);
+        expect(isValidHostLabel('-eastus')).toBe(false);
+        expect(isValidHostLabel('')).toBe(false);
+        expect(isValidHostLabel(undefined)).toBe(false);
+        expect(isValidHostLabel(42)).toBe(false);
     });
 });

@@ -24,6 +24,7 @@ import { recoverTransientSessions } from '../transient-sessions.js';
 import { getAccessLogPath, migrateAccessLog } from '../middleware/accessLogWriter.js';
 import initRequestProxy, { hasSystemProxyResolver } from '../request-proxy.js';
 import initPrivateRequestFilter from '../private-request-filter.js';
+import { getDockerPrivateRanges } from '../docker-networks.js';
 import { storageErrorHandler } from '../middleware/storage-errors.js';
 import {
     getVersion,
@@ -130,6 +131,7 @@ export function createServerLifecycle({
     const storageErrorHandlerImpl = deps.storageErrorHandler ?? storageErrorHandler;
     const managedLanListenerImpl = deps.managedLanListener ?? managedLanListener;
     const initPrivateRequestFilterFn = deps.initPrivateRequestFilter ?? initPrivateRequestFilter;
+    const getDockerPrivateRangesFn = deps.getDockerPrivateRanges ?? getDockerPrivateRanges;
     const initRequestProxyFn = deps.initRequestProxy ?? initRequestProxy;
     const hasSystemProxyResolverFn = deps.hasSystemProxyResolver ?? hasSystemProxyResolver;
     const getConfigValueFn = deps.getConfigValue ?? getConfigValue;
@@ -307,15 +309,17 @@ export function createServerLifecycle({
         // Add private request filter.
         const requestFilterOptions = {
             listen: cliArgs.listen,
-            enabled: !!getConfigValueFn('privateAddressWhitelist.enabled', false, 'boolean'),
+            userAccounts: !!getConfigValueFn('enableUserAccounts', false, 'boolean'),
+            mode: getConfigValueFn('privateAddressWhitelist.mode', 'auto'),
             privateAddressWhitelist: getConfigValueFn('privateAddressWhitelist.allowedRanges', ['127.0.0.0/8', '::1/128']),
+            dockerRanges: await getDockerPrivateRangesFn(),
             logBlocked: !!getConfigValueFn('privateAddressWhitelist.log.blockedRequests', true, 'boolean'),
             logAllowed: !!getConfigValueFn('privateAddressWhitelist.log.allowedRequests', false, 'boolean'),
             allowUnresolvedHosts: !!getConfigValueFn('privateAddressWhitelist.allowUnresolvedHosts', false, 'boolean'),
             enableKeepAlive: cliArgs.enableKeepAlive,
             requestProxyEnabled: Boolean(cliArgs.requestProxyEnabled || cliArgs.systemProxyUrl || hasSystemProxyResolverFn()),
         };
-        initPrivateRequestFilterFn(requestFilterOptions);
+        const privateRequestFilterEnabled = initPrivateRequestFilterFn(requestFilterOptions);
 
         // Add request proxy.
         initRequestProxyFn({
@@ -325,7 +329,7 @@ export function createServerLifecycle({
             systemProxyUrl: cliArgs.systemProxyUrl,
             systemProxyBypass: cliArgs.systemProxyBypass,
             enableKeepAlive: cliArgs.enableKeepAlive,
-            privateRequestFilterEnabled: requestFilterOptions.enabled,
+            privateRequestFilterEnabled,
         });
 
         // Wait for frontend libs to compile

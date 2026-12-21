@@ -5,7 +5,7 @@ export const DEFAULT_SAVE_EDIT_TIMEOUT = debounce_timeout.relaxed;
 export const DEFAULT_PRINT_TIMEOUT = debounce_timeout.quick;
 export const DEFAULT_DISPLAY_VERSION = 'Luker';
 export const DEFAULT_CLIENT_VERSION = 'Luker:UNKNOWN:Cohee#1207';
-export const DEFAULT_EXTENSIONS_CLIENT_VERSION = 'Luker:1.19.1:Cohee#1207';
+export const DEFAULT_EXTENSIONS_CLIENT_VERSION = 'Luker:1.20.1:Cohee#1207';
 export const DEFAULT_ANIMATION_EASING = 'ease-in-out';
 
 /**

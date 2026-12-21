@@ -564,16 +564,16 @@ describe('dispatchMakerSuite', () => {
             }
         });
 
-        test('gemini-4-neon and gemini-4-hydrogen forward xhigh while gemini-4-argon clamps xhigh to high', async () => {
+        test('gemini-4-neon and gemini-4-hydrogen forward XHIGH while gemini-4-argon clamps xhigh to HIGH', async () => {
             for (const model of ['gemini-4-neon', 'gemini-4-hydrogen']) {
                 const ctx = fakeCtx({ body: { model, reasoning_effort: 'xhigh' } });
                 await dispatchMakerSuite(ctx);
-                expect(thinkingConfigFromCtx(ctx).thinkingLevel).toBe('xhigh');
+                expect(thinkingConfigFromCtx(ctx).thinkingLevel).toBe('XHIGH');
             }
 
             const argon = fakeCtx({ body: { model: 'gemini-4-argon', reasoning_effort: 'xhigh' } });
             await dispatchMakerSuite(argon);
-            expect(thinkingConfigFromCtx(argon).thinkingLevel).toBe('high');
+            expect(thinkingConfigFromCtx(argon).thinkingLevel).toBe('HIGH');
         });
 
         test('gemini-5-pro uses thinkingLevel instead of legacy integer thinkingBudget', async () => {
@@ -608,18 +608,18 @@ describe('dispatchMakerSuite', () => {
             expect(thinkingConfigFromCtx(ctx).thinkingLevel).toBe('high');
         });
 
-        test('gemini-4-argon + high → thinkingConfig carries includeThoughts and thinkingLevel === high', async () => {
+        test('gemini-4-argon + high → thinkingConfig carries includeThoughts and thinkingLevel === HIGH', async () => {
             const ctx = fakeCtx({ body: { model: 'gemini-4-argon', reasoning_effort: 'high', include_reasoning: true } });
             await dispatchMakerSuite(ctx);
             const cfg = thinkingConfigFromCtx(ctx);
             expect(cfg.includeThoughts).toBe(true);
-            expect(cfg.thinkingLevel).toBe('high');
+            expect(cfg.thinkingLevel).toBe('HIGH');
         });
 
-        test('gemini-4-argon + off → thinkingLevel === low (no minimal support)', async () => {
+        test('gemini-4-argon + off → thinkingLevel === LOW (no minimal support)', async () => {
             const ctx = fakeCtx({ body: { model: 'gemini-4-argon', reasoning_effort: 'off' } });
             await dispatchMakerSuite(ctx);
-            expect(thinkingConfigFromCtx(ctx).thinkingLevel).toBe('low');
+            expect(thinkingConfigFromCtx(ctx).thinkingLevel).toBe('LOW');
         });
 
         test('gemini-4-argon drops deprecated sampling parameters', async () => {

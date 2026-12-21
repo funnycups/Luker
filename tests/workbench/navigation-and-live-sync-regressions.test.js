@@ -233,6 +233,7 @@ jest.unstable_mockModule('../../public/scripts/utils.js', () => ({
     clamp: (v, min, max) => Math.max(min, Math.min(max, v)),
     deepMerge: (a, b) => ({ ...a, ...b }),
     delay: async () => {},
+    escapeHtml: (s) => String(s ?? ''),
     getBase64Async: async () => '',
     getCharaFilename: () => '',
     initScrollHeight: jest.fn(),

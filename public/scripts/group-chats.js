@@ -116,6 +116,10 @@ import {
     reconcileServerSettingsDelta,
     syncAfterBatchLorebooksMutated,
     this_chid,
+    startChatOpen,
+    watchChatOpens,
+    reloadAfterChatLoadError,
+    chatLoadFailed,
 } from '../script.js';
 import { createGroupGenerationController } from './lib/group-generation-controller.js';
 import { settleChatChanged } from './floor-state.js';
@@ -132,6 +136,7 @@ import { fetchMediaDeletionCandidates, promptMediaDeletion } from './media-delet
 import { buildBoundLorebooksPromptHtml } from './character/delete-character-flow.js';
 import { executeDeleteGroupChatFlow, executeDeleteGroupFlow, fetchGroupChatList } from './chats/lifecycle-flows.js';
 import { executeGroupChatSaveAttempt } from './chats/persistence.js';
+import { setChatLoading } from './state/chat-session-store.js';
 import { is_group_generating, setIsGroupGenerating } from './state/generation-runtime-store.js';
 
 export {
@@ -319,42 +324,72 @@ export async function getGroupChat(groupId, reload = false) {
     const group = groups.find((x) => x.id === groupId);
     if (!group) {
         console.warn('Group not found', groupId);
-        if (selected_group === groupId) {
-            endChatTransition();
+        if (selected_group === groupId && endChatTransition()) {
+            setChatLoading(false);
         }
-        return;
+        return false;
     }
-    if (selected_group !== groupId) return;
+    if (selected_group !== groupId) return false;
 
-    const chat_id = group.chat_id;
+    const isOpenOutdated = watchChatOpens();
+    let expectedChatId = group.chat_id;
     const loadSequence = ++groupChatLoadSequence;
-    const ownsChat = () => loadSequence === groupChatLoadSequence
-        && selected_group === groupId
-        && groups.find(x => x.id === groupId)?.chat_id === chat_id;
     const loadEpoch = ensureChatTransition();
+    const ownsChat = () => {
+        if (
+            isOpenOutdated()
+            || loadSequence !== groupChatLoadSequence
+            || getChatTransitionEpoch() !== loadEpoch
+            || selected_group !== groupId
+        ) {
+            return false;
+        }
+        const currentGroup = groups.find(x => x.id === groupId);
+        return Boolean(currentGroup) && currentGroup.chat_id === expectedChatId;
+    };
+    setChatLoading(true);
     let transitionEnded = false;
     const finishTransition = () => {
-        if (!transitionEnded && ownsChat()) {
+        if (!transitionEnded) {
             transitionEnded = true;
-            endChatTransition(loadEpoch);
+            if (loadSequence === groupChatLoadSequence && endChatTransition(loadEpoch)) {
+                setChatLoading(false);
+            }
         }
     };
     // A reload also revokes write authority until its read has been validated.
     updateChatMetadata({}, true);
     try {
         await validateGroup(group);
-        if (!ownsChat()) return;
+        if (!ownsChat()) return false;
         await unshallowGroupMembers(groupId);
-        if (!ownsChat()) return;
+        if (!ownsChat()) return false;
 
+        let chat_id = expectedChatId;
         let data;
-        try {
-            data = await loadGroupChat(chat_id);
-        } catch {
-            // The loader reports the target-specific error; keep acknowledged caches.
-            return;
+        if (!String(chat_id || '').trim()) {
+            chat_id = humanizedDateTime();
+            expectedChatId = chat_id;
+            group.chat_id = chat_id;
+            if (!Array.isArray(group.chats)) {
+                group.chats = [];
+            }
+            if (!group.chats.includes(chat_id)) {
+                group.chats.push(chat_id);
+            }
+            data = [];
+            await editGroup(groupId, true, false);
+            if (!ownsChat()) return false;
+        } else {
+            try {
+                data = await loadGroupChat(chat_id);
+            } catch (error) {
+                if (!ownsChat()) return false;
+                finishTransition();
+                return await reloadAfterChatLoadError(error);
+            }
+            if (!ownsChat()) return false;
         }
-        if (!ownsChat()) return;
         const rawMetadata = data?.[0]?.chat_metadata;
         const metadata = (rawMetadata && typeof rawMetadata === 'object' && !Array.isArray(rawMetadata))
             ? rawMetadata
@@ -391,7 +426,7 @@ export async function getGroupChat(groupId, reload = false) {
         finishTransition();
 
         await loadItemizedPrompts(chat_id);
-        if (!ownsChat()) return;
+        if (!ownsChat()) return false;
         let initialized = false;
 
         // The display lane resolves preset-scoped regex rules while rendering, so a
@@ -399,9 +434,9 @@ export async function getGroupChat(groupId, reload = false) {
         // any group-matched preset settled before this render. The CHAT_CHANGED
         // handlers that also run these fire after printMessages.
         await maybeApplyCharacterBoundPreset();
-        if (!ownsChat()) return;
+        if (!ownsChat()) return false;
         await autoSelectPreset();
-        if (!ownsChat()) return;
+        if (!ownsChat()) return false;
 
         if (group && Array.isArray(group.members) && freshChat) {
             chat.splice(0, chat.length);
@@ -413,7 +448,7 @@ export async function getGroupChat(groupId, reload = false) {
                 }
 
                 const mes = await getFirstCharacterMessage(character);
-                if (!ownsChat()) return;
+                if (!ownsChat()) return false;
 
                 // No first message
                 if (!(mes?.mes)) {
@@ -422,18 +457,18 @@ export async function getGroupChat(groupId, reload = false) {
 
                 chat.push(mes);
                 await eventSource.emit(event_types.MESSAGE_RECEIVED, (chat.length - 1), 'first_message');
-                if (!ownsChat()) return;
+                if (!ownsChat()) return false;
                 addOneMessage(mes);
                 await eventSource.emit(event_types.CHARACTER_MESSAGE_RENDERED, (chat.length - 1), 'first_message');
-                if (!ownsChat()) return;
+                if (!ownsChat()) return false;
             }
             initialized = await saveGroupChat(groupId, false);
-            if (!ownsChat()) return;
+            if (!ownsChat()) return false;
             // The writer owns the acknowledged payload snapshot and rotated token.
         } else {
             chatElement.find('.mes').remove();
             await printMessages();
-            if (!ownsChat()) return;
+            if (!ownsChat()) return false;
         }
 
         if (reload) {
@@ -441,9 +476,10 @@ export async function getGroupChat(groupId, reload = false) {
         }
 
         await settleChatChanged();
-        if (!ownsChat()) return;
+        if (!ownsChat()) return false;
         await eventSource.emit(event_types.CHAT_CHANGED, getCurrentChatId());
         if (initialized && ownsChat()) await eventSource.emit(event_types.GROUP_CHAT_CREATED);
+        return true;
     } finally {
         finishTransition();
     }
@@ -944,6 +980,8 @@ async function getGroups() {
     }
 
     if (Array.isArray(data)) {
+        // The open chat is the client's to change, as in getOneCharacter.
+        const openChatId = groups.find(x => x.id === selected_group)?.chat_id;
         groups = data.slice();
 
         // Convert groups to new format
@@ -968,6 +1006,11 @@ async function getGroups() {
             if (Array.isArray(group.chats) && group.chats.some(x => typeof x === 'number')) {
                 group.chats = group.chats.map(x => String(x));
             }
+        }
+
+        const openGroup = groups.find(x => x.id === selected_group);
+        if (openGroup && openChatId) {
+            openGroup.chat_id = openChatId;
         }
     }
 }
@@ -1158,6 +1201,10 @@ const {
     getChatTransitionEpoch: (...args) => getChatTransitionEpoch(...args),
     bumpChatTransitionEpoch: (...args) => bumpChatTransitionEpoch(...args),
     endChatTransition: (...args) => endChatTransition(...args),
+    setChatLoading: (...args) => setChatLoading(...args),
+    startChatOpen: (...args) => startChatOpen(...args),
+    watchChatOpens: (...args) => watchChatOpens(...args),
+    isChatLoadFailed: () => chatLoadFailed,
     onReplayPersistedSettled: () => drainPendingReplayPersistedRecovery(),
     confirmChatSwitchGuard: (...args) => confirmChatSwitchGuard(...args),
     flushPendingSettingsSave: (...args) => flushPendingSettingsSave(...args),
@@ -1432,12 +1479,34 @@ async function deleteGroup(id) {
                 $('#rm_button_selected_ch').children('h2').text('');
             }
             if (wasSelectedGroup) {
-                await clearChat();
-                selected_group = null;
-                resetChatState();
-                await printMessages();
-                await getCharacters();
-                $('#rm_button_selected_ch').children('h2').text('');
+                const isOpenOutdated = startChatOpen();
+                const entryEpoch = getChatTransitionEpoch();
+                let activeTransitionEpoch = entryEpoch;
+                try {
+                    await clearChat();
+                    if (isOpenOutdated() || getChatTransitionEpoch() !== entryEpoch) {
+                        return;
+                    }
+                    selected_group = null;
+                    resetChatState();
+                    activeTransitionEpoch = getChatTransitionEpoch();
+                    if (endChatTransition(activeTransitionEpoch)) {
+                        setChatLoading(false);
+                    }
+                    await printMessages();
+                    if (isOpenOutdated() || getChatTransitionEpoch() !== activeTransitionEpoch) {
+                        return;
+                    }
+                    await getCharacters();
+                    if (isOpenOutdated() || getChatTransitionEpoch() !== activeTransitionEpoch) {
+                        return;
+                    }
+                    $('#rm_button_selected_ch').children('h2').text('');
+                } finally {
+                    if (endChatTransition(activeTransitionEpoch)) {
+                        setChatLoading(false);
+                    }
+                }
             } else {
                 await printCharacters(false);
             }
@@ -2191,43 +2260,64 @@ async function createGroup() {
     }
 }
 
-function captureGroupChatEntryOwnership(groupId) {
+function captureGroupChatEntryOwnership(groupId, { peek = false } = {}) {
     const group = groups.find(x => x.id === groupId);
     if (!group || selected_group !== groupId) return null;
     const originatingChatId = group.chat_id;
-    const loadSequence = ++groupChatLoadSequence;
-    return (chatId = originatingChatId) => loadSequence === groupChatLoadSequence
-        && selected_group === groupId
-        && groups.find(x => x.id === groupId)?.chat_id === chatId;
+    const loadSequence = peek ? groupChatLoadSequence : ++groupChatLoadSequence;
+    return (chatId = originatingChatId) => {
+        if (loadSequence !== groupChatLoadSequence || selected_group !== groupId) {
+            return false;
+        }
+        const currentGroup = groups.find(x => x.id === groupId);
+        return Boolean(currentGroup) && currentGroup.chat_id === chatId;
+    };
 }
 
 /**
  * Creates a new group chat within the specified group.
  * @param {string} groupId Group ID
- * @returns {Promise<void>} Promise that resolves when the new group chat is created
+ * @returns {Promise<string|false>} Created chat ID when opened, or false if preempted/invalid
  */
 export async function createNewGroupChat(groupId) {
     const ownsChat = captureGroupChatEntryOwnership(groupId);
-    if (!ownsChat) return;
+    if (!ownsChat) return false;
+    const isOpenOutdated = startChatOpen();
+    const isCurrentOpen = (expectedChatId = undefined) => !isOpenOutdated()
+        && (expectedChatId === undefined ? ownsChat() : ownsChat(expectedChatId));
 
-    bumpChatTransitionEpoch();
-    const clearEpoch = await clearChat({ clearData: true, isCurrent: ownsChat });
+    let activeTransitionEpoch = bumpChatTransitionEpoch();
     let enteredGetGroupChat = false;
     try {
-        if (!ownsChat()) return;
+        const clearEpoch = await clearChat({ clearData: true, isCurrent: () => isCurrentOpen() });
+        if (clearEpoch !== null && clearEpoch !== undefined) {
+            activeTransitionEpoch = clearEpoch;
+        }
+        if (!isCurrentOpen() || (activeTransitionEpoch !== null && activeTransitionEpoch !== undefined && getChatTransitionEpoch() !== activeTransitionEpoch)) {
+            return false;
+        }
         const group = groups.find(x => x.id === groupId);
+        if (!group) return false;
         const newChatName = humanizedDateTime();
         group.chats.push(newChatName);
         group.chat_id = newChatName;
         updateChatMetadata({}, true);
 
         await editGroup(group.id, true, false);
-        if (!ownsChat(newChatName)) return;
+        if (!isCurrentOpen(newChatName) || (activeTransitionEpoch !== null && activeTransitionEpoch !== undefined && getChatTransitionEpoch() !== activeTransitionEpoch)) {
+            return false;
+        }
         enteredGetGroupChat = true;
-        await getGroupChat(group.id);
+        const loaded = await getGroupChat(group.id);
+        if (loaded === false || chatLoadFailed || !isCurrentOpen(newChatName)) {
+            return false;
+        }
+        return newChatName;
     } finally {
-        if (!enteredGetGroupChat && clearEpoch !== null && clearEpoch !== undefined) {
-            endChatTransition(clearEpoch);
+        if (!enteredGetGroupChat && activeTransitionEpoch !== null && activeTransitionEpoch !== undefined) {
+            if (endChatTransition(activeTransitionEpoch)) {
+                setChatLoading(false);
+            }
         }
     }
 }
@@ -2299,6 +2389,13 @@ async function deleteGroupChatInternal(groupId, chatId, { jumpToNewChat = true, 
         groups,
         getSelectedGroup: () => selected_group,
         confirmChatSwitchGuard,
+        releaseChatTransition: (expectedEpoch) => {
+            if (endChatTransition(expectedEpoch)) {
+                setChatLoading(false);
+                return true;
+            }
+            return false;
+        },
         fetchMediaDeletionCandidates,
         promptMediaDeletion,
         promptBoundLorebooksDeletion: async (entries) => {

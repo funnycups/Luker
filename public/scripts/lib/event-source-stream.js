@@ -13,7 +13,7 @@ export class EventSourceStream {
         let lastEventId = '';
         const invalidLines = [];
 
-        function emitEventBlock(eventChunk, controller) {
+        function emitEventBlock(eventChunk, controller, isFinal = false) {
             if (!eventChunk) return;
             let eventType = '';
             const lines = eventChunk.split(/\r\n|\n|\r/g);
@@ -56,6 +56,15 @@ export class EventSourceStream {
                 eventData = eventData.slice(0, -1);
             }
 
+            // A proxy may strip the final blank line, but the stream can also end mid-JSON.
+            if (isFinal && eventData !== '[DONE]') {
+                try {
+                    JSON.parse(eventData);
+                } catch {
+                    return;
+                }
+            }
+
             const event = new MessageEvent(eventType || 'message', { data: eventData, lastEventId });
             controller.enqueue(event);
         }
@@ -80,7 +89,7 @@ export class EventSourceStream {
                 if (streamBuffer) {
                     const tail = streamBuffer;
                     streamBuffer = '';
-                    emitEventBlock(tail, controller);
+                    emitEventBlock(tail, controller, true);
                 }
             },
         });

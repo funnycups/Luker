@@ -3,6 +3,7 @@ import { Buffer } from 'node:buffer';
 import { ProxyAgent, proxies } from 'proxy-agent';
 
 import { getConfigValue } from '../../util.js';
+import { isPrivateRequestFilterEnabled, resolvePrivateRequestFilterState } from '../../private-request-filter.js';
 import { redactError, redactText } from '../../util/redact.js';
 
 // downstream-limit(transport): cap buffered model catalog response at 10 MiB to prevent Node.js V8 heap OOM on misconfigured or untrusted streams
@@ -493,7 +494,12 @@ export function createTransientProbeProxyFetch(baseFetch, rawProxyUrl) {
         return { fetchImpl: baseFetch, cleanup: () => {} };
     }
 
-    if (getConfigValue('privateAddressWhitelist.enabled', false, 'boolean') === true) {
+    const privateFilterActive = isPrivateRequestFilterEnabled()
+        || resolvePrivateRequestFilterState(getConfigValue('privateAddressWhitelist.mode', 'auto'), {
+            listen: !!getConfigValue('listen', false, 'boolean'),
+            userAccounts: !!getConfigValue('enableUserAccounts', false, 'boolean'),
+        }).enabled;
+    if (privateFilterActive) {
         throw new ProbeError(400, 'proxy_not_allowed', 'Per-request network proxy cannot be used while private address filtering is enabled.');
     }
 

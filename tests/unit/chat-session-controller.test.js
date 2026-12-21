@@ -15,8 +15,10 @@ import {
     createChatSessionController,
     describeChatRenameFailure,
 } from '../../public/scripts/chats/session-controller.js';
+import { createCharacterCatalogController } from '../../public/scripts/character/catalog-controller.js';
 import { loadCharacterResource } from '../../public/scripts/character/resource-read.js';
 import { event_types, eventSource } from '../../public/scripts/events.js';
+import { createGroupGenerationController } from '../../public/scripts/lib/group-generation-controller.js';
 import { createChatTransitionCoordinator } from '../../public/scripts/lib/chat-transition-coordinator.js';
 import { resetResourceReads } from '../../public/scripts/resource-read.js';
 import {
@@ -24,6 +26,7 @@ import {
     resetAllRuntimeStores,
     setCharacters,
     setChat,
+    setChatLoading,
     setChatMetadata,
     setExtensionPrompts,
     setIsDeleteMode,
@@ -155,6 +158,7 @@ function createHarness(overrides = {}) {
         set extension_prompts(v) { setExtensionPrompts(v); },
         get is_delete_mode() { return appRuntimeState.chatSession.is_delete_mode; },
         set is_delete_mode(v) { setIsDeleteMode(v); },
+        get isChatLoading() { return appRuntimeState.chatSession.isChatLoading; },
         get this_edit_mes_id() { return appRuntimeState.chatSession.this_edit_mes_id; },
         set this_edit_mes_id(v) { setThisEditMesId(v); },
         get selected_button() { return appRuntimeState.uiShell.selected_button; },
@@ -178,17 +182,35 @@ function createHarness(overrides = {}) {
         ToastMode: { STATIC: 'static' },
     };
 
+    let chatOpenCounter = 0;
+    let chatLoadFailed = false;
+    const defaultWatchChatOpens = () => {
+        const openNumber = chatOpenCounter;
+        return () => openNumber !== chatOpenCounter;
+    };
+    const defaultStartChatOpen = () => {
+        chatOpenCounter++;
+        return defaultWatchChatOpens();
+    };
+    const effectiveWatchChatOpens = overrides.watchChatOpens ?? defaultWatchChatOpens;
+
     const coordinator = createChatTransitionCoordinator({
         isGenerating: () => false,
-        hasActiveMessageEdit: () => false,
+        hasActiveMessageEdit: () => Boolean(overrides.hasActiveMessageEdit?.()),
         getStreamingProcessor: () => null,
         clearStreamingProcessorIfSame: () => {},
         stopGeneration: () => {},
-        confirmPopup: async () => 1,
+        confirmPopup: overrides.confirmPopup ?? (async () => 1),
         escapeHtml: (s) => String(s ?? ''),
         t: (strings, ...vals) => strings.reduce((acc, s, i) => acc + s + (vals[i] ?? ''), ''),
         translate: (s) => s,
         negativePopupResult: 0,
+        watchChatOpens: effectiveWatchChatOpens,
+        setChatLoading: (value) => setChatLoading(value),
+    });
+
+    const defaultReloadAfterChatLoadError = jest.fn(async () => {
+        chatLoadFailed = true;
     });
 
     const host = {
@@ -198,6 +220,10 @@ function createHarness(overrides = {}) {
         POPUP_RESULT: { AFFIRMATIVE: 1, CANCELLED: 0 },
         regex_placement: { AI_OUTPUT: 2 },
         system_message_types: { ASSISTANT_NOTE: 'assistant_note' },
+        startChatOpen: defaultStartChatOpen,
+        watchChatOpens: defaultWatchChatOpens,
+        reloadAfterChatLoadError: defaultReloadAfterChatLoadError,
+        isChatLoadFailed: () => chatLoadFailed,
         getGroups: () => state.groups,
         getSelectedGroup: () => state.selected_group,
         getChatElement: () => chatElement,
@@ -266,6 +292,7 @@ function createHarness(overrides = {}) {
         uuidv4: jest.fn(() => 'generated-uuid'),
         consumePendingForceOverwrite: jest.fn(),
         resolveChatStateTarget: jest.fn(() => ({ kind: 'character', id: '0' })),
+        invalidateChatWriteSnapshot: jest.fn(),
         rememberChatMetadataSnapshot: jest.fn(),
         rememberChatMessageSnapshot: jest.fn(),
         delay: jest.fn(async () => {}),
@@ -494,6 +521,9 @@ describe('chat session controller', () => {
         expect(state.chat[0].mes).toBe('Hello from Alice');
         expect(state.chat[0].swipes).toEqual(['Hello from Alice', 'Alt greeting 1']);
         expect(state.chat_metadata.integrity).toBe('generated-uuid');
+        expect(host.invalidateChatWriteSnapshot).toHaveBeenCalledWith({ kind: 'character', id: '0' });
+        expect(host.rememberChatMetadataSnapshot).not.toHaveBeenCalled();
+        expect(host.rememberChatMessageSnapshot).not.toHaveBeenCalled();
         expect(host.maybeApplyCharacterBoundPreset).toHaveBeenCalledWith({ preserveSelectionForSameContext: true });
         expect(host.autoSelectPreset).toHaveBeenCalledTimes(1);
         expect(host.saveChatConditional).toHaveBeenCalledTimes(1);
@@ -510,27 +540,277 @@ describe('chat session controller', () => {
         ]);
     });
 
-    test('getChat protects existing data on corrupted response and surfaces error toast on unexpected payload', async () => {
+    test('getChat triggers reloadAfterChatLoadError and locks chatLoadFailed on corrupted or unexpected payload', async () => {
         const corruptedHarness = createHarness({
             fetch: jest.fn(async () => makeResponse({ jsonData: { corrupted: true } })),
         });
         corruptedHarness.state.chat.push({ mes: 'existing' });
         await corruptedHarness.controller.getChat();
         expect(corruptedHarness.state.chat).toHaveLength(1);
-        expect(corruptedHarness.toastr.error).toHaveBeenCalledWith(
-            'Chat data is corrupted. Reload the page to retry.',
-            'Chat load failed',
-        );
+        expect(corruptedHarness.host.reloadAfterChatLoadError).toHaveBeenCalledTimes(1);
+        expect(corruptedHarness.host.reloadAfterChatLoadError.mock.calls[0][0].message).toContain('corrupted');
+        expect(corruptedHarness.host.isChatLoadFailed()).toBe(true);
+        expect(corruptedHarness.host.saveChatConditional).not.toHaveBeenCalled();
 
         const unexpectedHarness = createHarness({
             fetch: jest.fn(async () => makeResponse({ jsonData: { unexpected: true } })),
         });
         await unexpectedHarness.controller.getChat();
         expect(unexpectedHarness.coordinator.isChatTransitionInProgress()).toBe(false);
-        expect(unexpectedHarness.toastr.error).toHaveBeenCalledWith(
-            'Chat could not be loaded. Reload the page to retry.',
-            'Chat load failed',
-        );
+        expect(unexpectedHarness.host.reloadAfterChatLoadError).toHaveBeenCalledTimes(1);
+        expect(unexpectedHarness.host.isChatLoadFailed()).toBe(true);
+    });
+
+    test('replaceCurrentChat invokes reloadAfterChatLoadError when chat list fetch fails', async () => {
+        const harness = createHarness({
+            fetch: jest.fn(async () => makeResponse({ ok: false, status: 500, jsonData: {} })),
+        });
+
+        await harness.controller.replaceCurrentChat();
+
+        expect(harness.host.reloadAfterChatLoadError).toHaveBeenCalledTimes(1);
+        expect(harness.host.isChatLoadFailed()).toBe(true);
+        expect(harness.coordinator.isChatTransitionInProgress()).toBe(false);
+    });
+
+    test('solo openCharacterChat and group openGroupChat share monotonic startChatOpen token and abort superseded opens', async () => {
+        let sharedOpenCount = 0;
+        const sharedWatchChatOpens = () => {
+            const num = sharedOpenCount;
+            return () => num !== sharedOpenCount;
+        };
+        const sharedStartChatOpen = () => {
+            sharedOpenCount++;
+            return sharedWatchChatOpens();
+        };
+        let releaseSoloGuard;
+        const soloGuardPromise = new Promise((resolve) => { releaseSoloGuard = resolve; });
+
+        const harness = createHarness({
+            startChatOpen: sharedStartChatOpen,
+            watchChatOpens: sharedWatchChatOpens,
+            confirmChatSwitchGuard: jest.fn(() => soloGuardPromise),
+        });
+
+        const groupState = {
+            selected_group: null,
+            groups: [{ id: 'g1', name: 'Party', chat_id: 'gchat-1', chats: ['gchat-1', 'gchat-2'], members: [] }],
+        };
+        const getGroupChat = jest.fn(async () => true);
+        const editGroup = jest.fn(async () => {});
+        const groupController = createGroupGenerationController({
+            getOnlineStatus: () => 'connected',
+            getMenuType: () => '',
+            getGroups: () => groupState.groups,
+            getSelectedGroup: () => groupState.selected_group,
+            setSelectedGroup: (v) => { groupState.selected_group = v; },
+            getOpenGroupId: () => 'g1',
+            getIsGroupGenerating: () => false,
+            setIsGroupGenerating: () => {},
+            setGroupGenerationId: () => {},
+            getGroupChatQueueOrder: () => new Map(),
+            setGroupChatQueueOrder: () => {},
+            getCharacters: () => harness.state.characters,
+            getChat: () => harness.state.chat,
+            getPowerUser: () => ({}),
+            getEventSource: () => eventSource,
+            getEventTypes: () => event_types,
+            getSystemMessageTypes: () => ({}),
+            getGroupActivationStrategy: () => ({}),
+            select_group_chats: () => {},
+            delay: async () => {},
+            sendSystemMessage: () => {},
+            getChatTransitionEpoch: () => harness.coordinator.getChatTransitionEpoch(),
+            bumpChatTransitionEpoch: () => harness.coordinator.bumpChatTransitionEpoch(),
+            endChatTransition: (e) => harness.coordinator.endChatTransition(e),
+            startChatOpen: sharedStartChatOpen,
+            watchChatOpens: sharedWatchChatOpens,
+            isChatLoadFailed: () => false,
+            confirmChatSwitchGuard: async () => true,
+            shouldBlockChatSwitchWhileSaving: () => false,
+            waitForChatSwitchAvailability: async () => true,
+            stopGeneration: () => {},
+            unshallowGroupMembers: async () => {},
+            hideSwipeButtons: () => {},
+            showSwipeButtons: () => {},
+            setCharacterName: () => {},
+            setCharacterId: () => {},
+            setSendButtonState: () => {},
+            deactivateSendButtons: () => {},
+            activateSendButtons: () => {},
+            getBiasStrings: () => ({}),
+            sendMessageAsUser: async () => {},
+            saveChatConditional: async () => {},
+            printGroupMembers: () => {},
+            getCharacterName: () => '',
+            Generate: async () => ({}),
+            shouldAutoContinue: () => false,
+            activateSwipe: () => [],
+            activateListOrder: () => [],
+            activateNaturalOrder: () => [],
+            activatePooledOrder: () => [],
+            shuffle: (a) => a,
+            resetSelectedGroup: () => { groupState.selected_group = null; },
+            clearChat: async () => harness.coordinator.getChatTransitionEpoch(),
+            cancelTtsPlay: () => {},
+            setEditedMessageId: () => {},
+            updateChatMetadata: () => {},
+            getGroupChat,
+            editGroup,
+            deleteGroup: async () => {},
+            captureGroupChatEntryOwnership: () => () => true,
+            confirmDialog: async () => true,
+            t: (s) => (Array.isArray(s) ? s.join('') : String(s)),
+        });
+
+        // Start solo chat open, then supersede it by opening a group chat before solo guard settles
+        const soloOpenPromise = harness.controller.openCharacterChat('TargetSoloChat');
+        const groupOpened = await groupController.openGroupChat('g1', 'gchat-2');
+        releaseSoloGuard(true);
+        const soloOpened = await soloOpenPromise;
+
+        expect(groupOpened).toBe(true);
+        expect(getGroupChat).toHaveBeenCalledWith('g1');
+        expect(editGroup).toHaveBeenCalledWith('g1', true, false);
+        expect(soloOpened).toBe(false);
+        expect(sharedOpenCount).toBe(1);
+        expect(harness.state.characters[0].chat).toBe('Alice - Initial');
+    });
+
+    test('selectCharacterById and openCharacterChat supersede each other across shared startChatOpen', async () => {
+        let sharedCounter = 0;
+        const sharedWatchChatOpens = () => {
+            const openNumber = sharedCounter;
+            return () => openNumber !== sharedCounter;
+        };
+        const sharedStartChatOpen = () => {
+            sharedCounter++;
+            return sharedWatchChatOpens();
+        };
+
+        // Direction 1: openCharacterChat starts first, selectCharacterById supersedes it before switch guard resolves
+        let releaseOpenGuard;
+        const harness1 = createHarness({
+            startChatOpen: sharedStartChatOpen,
+            watchChatOpens: sharedWatchChatOpens,
+            confirmChatSwitchGuard: jest.fn(() => new Promise((resolve) => {
+                releaseOpenGuard = resolve;
+            })),
+        });
+        harness1.state.characters.push({
+            name: 'Bob',
+            avatar: 'bob.png',
+            chat: 'Bob - Initial',
+            first_mes: 'Hi from Bob',
+            data: { name: 'Bob', first_mes: 'Hi from Bob', alternate_greetings: [] },
+        });
+        let bobLoadFailed = false;
+        const catalog1 = createCharacterCatalogController({
+            shouldBlockChatSwitchWhileSaving: () => false,
+            getSelectedGroup: () => harness1.state.selected_group,
+            confirmChatSwitchGuard: jest.fn(async () => true),
+            startChatOpen: sharedStartChatOpen,
+            watchChatOpens: sharedWatchChatOpens,
+            isChatLoadFailed: () => bobLoadFailed,
+            flushPendingSettingsSave: jest.fn(async () => {}),
+            getChatTransitionEpoch: () => harness1.coordinator.getChatTransitionEpoch(),
+            beginChatTransition: () => harness1.coordinator.beginChatTransition(),
+            endChatTransition: (e) => harness1.coordinator.endChatTransition(e),
+            cancelDebounce: jest.fn(),
+            getSaveCharacterDebounced: () => harness1.state.saveCharacterDebounced,
+            setCharacterId: (v) => { harness1.state.this_chid = v === undefined ? undefined : String(v); },
+            setCharacterName: (v) => { harness1.state.name2 = v; },
+            resetSelectedGroup: () => { harness1.state.selected_group = null; },
+            clearChat: jest.fn(async () => harness1.coordinator.getChatTransitionEpoch()),
+            cancelTtsPlay: jest.fn(),
+            loadChat: jest.fn(async () => {}),
+        });
+
+        const openPromise1 = harness1.controller.openCharacterChat('Alice - Superseded');
+        const selectedBob = await catalog1.selectCharacterById(1);
+        releaseOpenGuard(true);
+        const openResult1 = await openPromise1;
+
+        expect(selectedBob).toBe(true);
+        expect(openResult1).toBe(false);
+        expect(harness1.state.this_chid).toBe('1');
+        expect(harness1.state.characters[0].chat).toBe('Alice - Initial');
+
+        // Direction 2: selectCharacterById starts first and suspends in flushPendingSettingsSave;
+        // openCharacterChat supersedes it via shared startChatOpen.
+        const fetchMock = jest.fn(async (url) => {
+            if (url === '/api/chats/get') {
+                return makeResponse({ jsonData: [{ chat_metadata: { integrity: 'loaded-int' } }, { mes: 'hi' }] });
+            }
+            if (url === '/api/characters/merge-attributes') {
+                return makeResponse({ jsonData: { ok: true } });
+            }
+            if (String(url).includes('/api/bootstrap/metadata')) {
+                return makeResponse({ jsonData: { account: 'default' } });
+            }
+            return makeResponse({ jsonData: {} });
+        });
+        const harness2 = createHarness({
+            fetch: fetchMock,
+            startChatOpen: sharedStartChatOpen,
+            watchChatOpens: sharedWatchChatOpens,
+        });
+        harness2.state.characters.push({
+            name: 'Bob',
+            avatar: 'bob.png',
+            chat: 'Bob - Initial',
+            first_mes: 'Hi from Bob',
+            data: { name: 'Bob', first_mes: 'Hi from Bob', alternate_greetings: [] },
+        });
+        let markFlushStarted;
+        const flushStarted = new Promise((resolve) => {
+            markFlushStarted = resolve;
+        });
+        let releaseFlush;
+        const loadChatSpy = jest.fn(async () => {});
+        const catalog2 = createCharacterCatalogController({
+            shouldBlockChatSwitchWhileSaving: () => false,
+            getSelectedGroup: () => harness2.state.selected_group,
+            confirmChatSwitchGuard: jest.fn(async () => true),
+            startChatOpen: sharedStartChatOpen,
+            watchChatOpens: sharedWatchChatOpens,
+            isChatLoadFailed: () => false,
+            flushPendingSettingsSave: jest.fn(() => {
+                markFlushStarted();
+                return new Promise((resolve) => {
+                    releaseFlush = resolve;
+                });
+            }),
+            getChatTransitionEpoch: () => harness2.coordinator.getChatTransitionEpoch(),
+            beginChatTransition: () => harness2.coordinator.beginChatTransition(),
+            endChatTransition: (e) => harness2.coordinator.endChatTransition(e),
+            cancelDebounce: jest.fn(),
+            getSaveCharacterDebounced: () => harness2.state.saveCharacterDebounced,
+            setCharacterId: (v) => { harness2.state.this_chid = v === undefined ? undefined : String(v); },
+            setCharacterName: (v) => { harness2.state.name2 = v; },
+            resetSelectedGroup: () => { harness2.state.selected_group = null; },
+            clearChat: jest.fn(async () => harness2.coordinator.getChatTransitionEpoch()),
+            cancelTtsPlay: jest.fn(),
+            loadChat: loadChatSpy,
+        });
+
+        const selectPromise2 = catalog2.selectCharacterById(1, { skipSwitchGuard: true });
+        await flushStarted;
+        const openResult2 = await harness2.controller.openCharacterChat('Alice - Winner', { skipSwitchGuard: true });
+        releaseFlush();
+        const selectResult2 = await selectPromise2;
+
+        expect(openResult2).toBe(true);
+        expect(selectResult2).toBe(false);
+        expect(loadChatSpy).not.toHaveBeenCalled();
+        expect(harness2.state.this_chid).toBe('0');
+        expect(harness2.state.characters[0].chat).toBe('Alice - Winner');
+
+        // Direction 3: selectCharacterById returns false when loadChat triggers chatLoadFailed
+        bobLoadFailed = true;
+        harness1.state.this_chid = '0';
+        const failedSwitch = await catalog1.selectCharacterById(1, { skipSwitchGuard: true });
+        expect(failedSwitch).toBe(false);
     });
 
     test('openCharacterChat normalizes .jsonl suffix, updates pointer, loads chat, and syncs remote name', async () => {
@@ -622,7 +902,7 @@ describe('chat session controller', () => {
     });
 
     test('closeCurrentChat resets selection, metadata, edit state, and emits CHAT_CHANGED', async () => {
-        const { controller, host, state } = createHarness();
+        const { controller, coordinator, host, state } = createHarness();
         state.this_edit_mes_id = 3;
         $('#avatar_url_pole').val('alice.png');
         $('#rm_button_selected_ch h2').text('Alice');
@@ -630,6 +910,8 @@ describe('chat session controller', () => {
         const closed = await controller.closeCurrentChat({ skipSwitchGuard: true });
 
         expect(closed).toBe(true);
+        expect(coordinator.isChatTransitionInProgress()).toBe(false);
+        expect(state.isChatLoading).toBe(false);
         expect(host.cancelDebounce).toHaveBeenCalledWith(state.saveCharacterDebounced);
         expect($('#avatar_url_pole').val()).toBe('');
         expect(state.this_chid).toBeUndefined();
@@ -642,18 +924,36 @@ describe('chat session controller', () => {
     });
 
     test('newAssistantChat delegates permanent chats and initializes temporary assistant chats cleanly', async () => {
-        const { controller, host, state } = createHarness();
+        const { controller, coordinator, host, state } = createHarness();
 
         expect(await controller.newAssistantChat({ temporary: false, skipSwitchGuard: true })).toBe(true);
         expect(host.openPermanentAssistantChat).toHaveBeenCalledWith({ skipSwitchGuard: true });
 
         state.chat.push({ mes: 'old' });
         expect(await controller.newAssistantChat({ temporary: true, skipSwitchGuard: true })).toBe(true);
+        expect(coordinator.isChatTransitionInProgress()).toBe(false);
+        expect(state.isChatLoading).toBe(false);
         expect(state.this_chid).toBeUndefined();
         expect(state.name2).toBe('Assistant');
         expect(state.chat).toHaveLength(0);
         expect(state.chat_metadata).toEqual({});
         expect(host.sendSystemMessage).toHaveBeenCalledWith('assistant_note');
+
+        // Temporary assistant chat bumps startChatOpen so an in-flight openCharacterChat is superseded
+        let releaseGuard;
+        const raceHarness = createHarness({
+            confirmChatSwitchGuard: jest.fn(({ skipConfirmation } = {}) => (
+                skipConfirmation
+                    ? Promise.resolve(true)
+                    : new Promise((resolve) => { releaseGuard = resolve; })
+            )),
+        });
+        const pendingOpen = raceHarness.controller.openCharacterChat('Alice - Stale');
+        const openedTemp = await raceHarness.controller.newAssistantChat({ temporary: true, skipSwitchGuard: true });
+        releaseGuard(true);
+        expect(openedTemp).toBe(true);
+        expect(await pendingOpen).toBe(false);
+        expect(raceHarness.state.characters[0].chat).toBe('Alice - Initial');
     });
 
     test('updateRemoteChatName rolls back on write failure and invalidates in-flight character resource reads on success', async () => {
@@ -781,18 +1081,24 @@ describe('chat session controller', () => {
         });
         globalThis.fetch = fetchMock;
 
-        const { controller, host, state } = createHarness({ fetch: fetchMock });
+        const { controller, coordinator, host, state } = createHarness({ fetch: fetchMock });
         await controller.replaceCurrentChat();
         expect(state.characters[0].chat).toBe('picked');
         expect(state.chat).toEqual([{ mes: 'reloaded' }]);
 
         state.this_chid = undefined;
+        host.resetChatState.mockImplementationOnce(() => {
+            coordinator.beginChatTransition();
+            state.chat_metadata = {};
+        });
         await controller.reloadCurrentChatUnsafe();
         expect(host.preserveNeutralChat).toHaveBeenCalledTimes(1);
         expect(host.resetChatState).toHaveBeenCalledTimes(1);
         expect(host.restoreNeutralChat).toHaveBeenCalledTimes(1);
         expect(host.loadCharacters).toHaveBeenCalledTimes(1);
         expect(host.refreshSwipeButtons).toHaveBeenCalledTimes(1);
+        expect(coordinator.isChatTransitionInProgress()).toBe(false);
+        expect(state.isChatLoading).toBe(false);
     });
 
     test('renameChat updates character pointer and emits CHAT_RENAMED', async () => {
@@ -811,5 +1117,420 @@ describe('chat session controller', () => {
         expect(state.characters[0].chat).toBe('Renamed Chat');
         expect(host.reloadCurrentChat).toHaveBeenCalledTimes(1);
         expect(emitted.some((e) => e.type === event_types.CHAT_RENAMED)).toBe(true);
+    });
+
+    test('early exits after clearChat release chatTransitionInProgress and isChatLoading without clobbering newer epochs', async () => {
+        // 1. openCharacterChat preempted during clearChat releases both flags when no newer epoch took over
+        const openHarness = createHarness();
+        openHarness.host.saveItemizedPrompts.mockImplementationOnce(async () => {
+            expect(openHarness.coordinator.isChatTransitionInProgress()).toBe(true);
+            expect(openHarness.state.isChatLoading).toBe(true);
+            openHarness.host.startChatOpen();
+        });
+        expect(await openHarness.controller.openCharacterChat('SupersededTarget', { skipSwitchGuard: true })).toBe(false);
+        expect(openHarness.coordinator.isChatTransitionInProgress()).toBe(false);
+        expect(openHarness.state.isChatLoading).toBe(false);
+
+        // 2. reloadCurrentChatUnsafe preempted during clearChat releases both flags
+        const reloadHarness = createHarness();
+        reloadHarness.host.saveItemizedPrompts.mockImplementationOnce(async () => {
+            expect(reloadHarness.coordinator.isChatTransitionInProgress()).toBe(true);
+            expect(reloadHarness.state.isChatLoading).toBe(true);
+            reloadHarness.host.startChatOpen();
+        });
+        await reloadHarness.controller.reloadCurrentChatUnsafe();
+        expect(reloadHarness.coordinator.isChatTransitionInProgress()).toBe(false);
+        expect(reloadHarness.state.isChatLoading).toBe(false);
+
+        // 3. selectCharacterById preempted during clearChat releases both flags
+        const selectHarness = createHarness();
+        selectHarness.state.characters.push({
+            name: 'Bob',
+            avatar: 'bob.png',
+            chat: 'Bob - Initial',
+            first_mes: 'Hi from Bob',
+            data: { name: 'Bob', first_mes: 'Hi from Bob', alternate_greetings: [] },
+        });
+        const catalog = createCharacterCatalogController({
+            shouldBlockChatSwitchWhileSaving: () => false,
+            getSelectedGroup: () => selectHarness.state.selected_group,
+            confirmChatSwitchGuard: jest.fn(async () => true),
+            startChatOpen: selectHarness.host.startChatOpen,
+            watchChatOpens: selectHarness.host.watchChatOpens,
+            isChatLoadFailed: () => false,
+            flushPendingSettingsSave: jest.fn(async () => {}),
+            getChatTransitionEpoch: () => selectHarness.coordinator.getChatTransitionEpoch(),
+            beginChatTransition: () => selectHarness.coordinator.beginChatTransition(),
+            endChatTransition: (e) => selectHarness.coordinator.endChatTransition(e),
+            cancelDebounce: jest.fn(),
+            getSaveCharacterDebounced: () => selectHarness.state.saveCharacterDebounced,
+            setCharacterId: (v) => { selectHarness.state.this_chid = v === undefined ? undefined : String(v); },
+            setCharacterName: (v) => { selectHarness.state.name2 = v; },
+            resetSelectedGroup: () => { selectHarness.state.selected_group = null; },
+            clearChat: (opts) => selectHarness.controller.clearChat(opts),
+            cancelTtsPlay: jest.fn(),
+            loadChat: () => selectHarness.controller.getChat(),
+        });
+        selectHarness.host.saveItemizedPrompts.mockImplementationOnce(async () => {
+            expect(selectHarness.coordinator.isChatTransitionInProgress()).toBe(true);
+            expect(selectHarness.state.isChatLoading).toBe(true);
+            selectHarness.host.startChatOpen();
+        });
+        expect(await catalog.selectCharacterById(1, { skipSwitchGuard: true })).toBe(false);
+        expect(selectHarness.coordinator.isChatTransitionInProgress()).toBe(false);
+        expect(selectHarness.state.isChatLoading).toBe(false);
+
+        // 4. doNewChat (createNewCharacterChatForContext) preempted during clearChat releases isChatLoading too
+        const newChatHarness = createHarness();
+        newChatHarness.host.saveItemizedPrompts.mockImplementationOnce(async () => {
+            expect(newChatHarness.coordinator.isChatTransitionInProgress()).toBe(true);
+            expect(newChatHarness.state.isChatLoading).toBe(true);
+            newChatHarness.host.startChatOpen();
+        });
+        await newChatHarness.controller.doNewChat({ skipSwitchGuard: true });
+        expect(newChatHarness.coordinator.isChatTransitionInProgress()).toBe(false);
+        expect(newChatHarness.state.isChatLoading).toBe(false);
+
+        // 5. replaceCurrentChat superseded by a newer transition epoch must NOT clear the newer epoch's isChatLoading
+        let releaseListFetch;
+        const replaceHarness = createHarness({
+            fetch: jest.fn(() => new Promise((resolve) => {
+                releaseListFetch = resolve;
+            })),
+        });
+        const replacePromise = replaceHarness.controller.replaceCurrentChat();
+        await Promise.resolve();
+        await Promise.resolve();
+        // A newer chat open starts its own clearChat transition and sets isChatLoading = true
+        replaceHarness.host.startChatOpen();
+        const newerEpoch = await replaceHarness.controller.clearChat({ clearData: true });
+        expect(replaceHarness.coordinator.getChatTransitionEpoch()).toBe(newerEpoch);
+        expect(replaceHarness.coordinator.isChatTransitionInProgress()).toBe(true);
+        expect(replaceHarness.state.isChatLoading).toBe(true);
+
+        releaseListFetch(makeResponse({ jsonData: [] }));
+        await replacePromise;
+
+        expect(replaceHarness.coordinator.getChatTransitionEpoch()).toBe(newerEpoch);
+        expect(replaceHarness.coordinator.isChatTransitionInProgress()).toBe(true);
+        expect(replaceHarness.state.isChatLoading).toBe(true);
+    });
+
+    test('cancelling confirmChatSwitchGuard does not bump startChatOpen or abort an earlier in-flight chat load', async () => {
+        let markChatFetchStarted;
+        const chatFetchStarted = new Promise((resolve) => { markChatFetchStarted = resolve; });
+        let releaseChatFetch;
+        const fetchMock = jest.fn(async (url) => {
+            if (url === '/api/chats/get') {
+                markChatFetchStarted();
+                await new Promise((resolve) => { releaseChatFetch = resolve; });
+                return makeResponse({
+                    jsonData: [{ chat_metadata: { integrity: 'bob-int' } }, { mes: 'Hello from Bob chat', is_user: false }],
+                });
+            }
+            if (url === '/api/characters/merge-attributes') {
+                return makeResponse({ jsonData: { ok: true } });
+            }
+            if (String(url).includes('/api/bootstrap/metadata')) {
+                return makeResponse({ jsonData: { account: 'default' } });
+            }
+            return makeResponse({ jsonData: {} });
+        });
+        globalThis.fetch = fetchMock;
+
+        let sharedOpenCount = 0;
+        const sharedWatchChatOpens = () => {
+            const num = sharedOpenCount;
+            return () => num !== sharedOpenCount;
+        };
+        const sharedStartChatOpen = () => {
+            sharedOpenCount++;
+            return sharedWatchChatOpens();
+        };
+
+        const guardMock = jest.fn(async ({ skipConfirmation } = {}) => Boolean(skipConfirmation));
+        const harness = createHarness({
+            fetch: fetchMock,
+            startChatOpen: sharedStartChatOpen,
+            watchChatOpens: sharedWatchChatOpens,
+            confirmChatSwitchGuard: guardMock,
+        });
+        harness.state.characters.push({
+            name: 'Bob',
+            avatar: 'bob.png',
+            chat: 'Bob - Active',
+            first_mes: 'Hi from Bob',
+            data: { name: 'Bob', first_mes: 'Hi from Bob', alternate_greetings: [] },
+        });
+        const catalog = createCharacterCatalogController({
+            shouldBlockChatSwitchWhileSaving: () => false,
+            getSelectedGroup: () => harness.state.selected_group,
+            confirmChatSwitchGuard: guardMock,
+            startChatOpen: sharedStartChatOpen,
+            watchChatOpens: sharedWatchChatOpens,
+            isChatLoadFailed: () => false,
+            flushPendingSettingsSave: jest.fn(async () => {}),
+            getChatTransitionEpoch: () => harness.coordinator.getChatTransitionEpoch(),
+            beginChatTransition: () => harness.coordinator.beginChatTransition(),
+            endChatTransition: (e) => harness.coordinator.endChatTransition(e),
+            cancelDebounce: jest.fn(),
+            getSaveCharacterDebounced: () => harness.state.saveCharacterDebounced,
+            setCharacterId: (v) => { harness.state.this_chid = v === undefined ? undefined : String(v); },
+            setCharacterName: (v) => { harness.state.name2 = v; },
+            resetSelectedGroup: () => { harness.state.selected_group = null; },
+            clearChat: (opts) => harness.controller.clearChat(opts),
+            cancelTtsPlay: jest.fn(),
+            loadChat: () => harness.controller.getChat(),
+        });
+
+        // Start in-flight switch to Bob
+        const inFlightSelect = catalog.selectCharacterById(1, { skipSwitchGuard: true });
+        await chatFetchStarted;
+        expect(sharedOpenCount).toBe(1);
+
+        // User triggers openCharacterChat and selectCharacterById(0), then clicks Cancel in confirmChatSwitchGuard
+        expect(await harness.controller.openCharacterChat('Bob - Other')).toBe(false);
+        expect(await catalog.selectCharacterById(0)).toBe(false);
+        expect(await harness.controller.doNewChat()).toBe(false);
+        expect(await harness.controller.closeCurrentChat()).toBe(false);
+        expect(sharedOpenCount).toBe(1);
+
+        // Release Bob's chat payload and verify the in-flight load finishes intact
+        releaseChatFetch();
+        expect(await inFlightSelect).toBe(true);
+        expect(harness.state.this_chid).toBe('1');
+        expect(harness.state.characters[1].chat).toBe('Bob - Active');
+        expect(harness.state.chat).toEqual([{ mes: 'Hello from Bob chat', is_user: false }]);
+        expect(harness.coordinator.isChatTransitionInProgress()).toBe(false);
+        expect(harness.state.isChatLoading).toBe(false);
+    });
+
+    test('getChat aborts via watchChatOpens when a newer switch claims startChatOpen before mutating chid or epoch', async () => {
+        let markAliceFetchStarted;
+        const aliceFetchStarted = new Promise((resolve) => { markAliceFetchStarted = resolve; });
+        let releaseAliceFetch;
+        const fetchMock = jest.fn(async (url) => {
+            if (url === '/api/chats/get') {
+                markAliceFetchStarted();
+                await new Promise((resolve) => { releaseAliceFetch = resolve; });
+                return makeResponse({ ok: false, status: 500 });
+            }
+            return makeResponse({ jsonData: {} });
+        });
+        globalThis.fetch = fetchMock;
+
+        const harness = createHarness({ fetch: fetchMock });
+        const getChatPromise = harness.controller.getChat();
+        await aliceFetchStarted;
+
+        // A new switch (e.g. selectCharacterById suspended in flushPendingSettingsSave) claims startChatOpen
+        // while this_chid and chatTransitionEpoch have not changed yet.
+        harness.host.startChatOpen();
+        releaseAliceFetch();
+        await getChatPromise;
+
+        expect(harness.host.reloadAfterChatLoadError).not.toHaveBeenCalled();
+        expect(harness.coordinator.isChatTransitionInProgress()).toBe(false);
+        expect(harness.state.isChatLoading).toBe(false);
+    });
+
+    test('doNewChat with deleteCurrentChat returns false and skips deleting previous group chat when createNewGroupChat is preempted', async () => {
+        const harness = createHarness();
+        const group = { id: 'g1', name: 'Party', chat_id: 'old-chat', chats: ['old-chat', 'other-chat'] };
+        harness.state.groups.push(group);
+        harness.state.selected_group = 'g1';
+        harness.host.createNewGroupChat = jest.fn(async () => {
+            // Simulate concurrent openGroupChat preempting createNewGroupChat and changing group.chat_id
+            group.chat_id = 'other-chat';
+            return false;
+        });
+
+        const created = await harness.controller.doNewChat({ deleteCurrentChat: true, skipSwitchGuard: true });
+
+        expect(created).toBe(false);
+        expect(harness.host.deleteGroupChat).not.toHaveBeenCalled();
+    });
+
+    test('confirmChatSwitchGuard ignores stale confirmations after concurrent startChatOpen and releases guard-bumped epoch if caller aborts early', async () => {
+        // 1. Stale confirmation after concurrent startChatOpen must not bump epoch or kill the newer reload
+        let resolveConfirmPopup;
+        let hasUnsavedEdit = true;
+        let markReloadFetch;
+        const reloadFetchStarted = new Promise((resolve) => { markReloadFetch = resolve; });
+        let releaseReloadFetch;
+        const fetchMock = jest.fn(async (url) => {
+            if (url === '/api/chats/get') {
+                markReloadFetch();
+                await new Promise((resolve) => { releaseReloadFetch = resolve; });
+                return makeResponse({
+                    jsonData: [{ chat_metadata: { integrity: 'reloaded-int' } }, { mes: 'Fresh reload' }],
+                });
+            }
+            return makeResponse({ jsonData: {} });
+        });
+        globalThis.fetch = fetchMock;
+
+        const staleConfirmHarness = createHarness({
+            fetch: fetchMock,
+            hasActiveMessageEdit: () => hasUnsavedEdit,
+            confirmPopup: jest.fn(() => new Promise((resolve) => { resolveConfirmPopup = resolve; })),
+        });
+        staleConfirmHarness.host.confirmChatSwitchGuard = (opts) => staleConfirmHarness.coordinator.confirmChatSwitchGuard(opts);
+
+        const openPromise = staleConfirmHarness.controller.openCharacterChat('Alice - Other');
+        await Promise.resolve();
+
+        // While the confirm dialog is open, reloadCurrentChatUnsafe starts a fresh chat open + getChat
+        const reloadPromise = staleConfirmHarness.controller.reloadCurrentChatUnsafe();
+        await reloadFetchStarted;
+        const reloadEpoch = staleConfirmHarness.coordinator.getChatTransitionEpoch();
+
+        // User clicks "Switch anyway" on the stale dialog: must return false without bumping epoch
+        resolveConfirmPopup(1);
+        expect(await openPromise).toBe(false);
+        expect(staleConfirmHarness.coordinator.getChatTransitionEpoch()).toBe(reloadEpoch);
+
+        releaseReloadFetch();
+        await reloadPromise;
+        expect(staleConfirmHarness.state.chat).toEqual([{ mes: 'Fresh reload' }]);
+        expect(staleConfirmHarness.coordinator.isChatTransitionInProgress()).toBe(false);
+        expect(staleConfirmHarness.state.isChatLoading).toBe(false);
+
+        // 2. Valid confirmChatSwitchGuard bumps epoch over an in-flight transition, then waitForChatSwitchAvailability fails
+        let releaseInFlightFetch;
+        let markInFlightStarted;
+        const inFlightStarted = new Promise((resolve) => { markInFlightStarted = resolve; });
+        const abortFetchMock = jest.fn(async (url) => {
+            if (url === '/api/chats/get') {
+                markInFlightStarted();
+                await new Promise((resolve) => { releaseInFlightFetch = resolve; });
+                return makeResponse({ jsonData: [{ chat_metadata: { integrity: 'int-1' } }] });
+            }
+            return makeResponse({ jsonData: {} });
+        });
+        globalThis.fetch = abortFetchMock;
+
+        const abortAfterGuardHarness = createHarness({
+            fetch: abortFetchMock,
+            hasActiveMessageEdit: () => true,
+            confirmPopup: jest.fn(async () => 1),
+            waitForChatSwitchAvailability: jest.fn(async () => false),
+        });
+        abortAfterGuardHarness.host.confirmChatSwitchGuard = (opts) => abortAfterGuardHarness.coordinator.confirmChatSwitchGuard(opts);
+
+        const inFlightGetChat = abortAfterGuardHarness.controller.getChat();
+        await inFlightStarted;
+        expect(abortAfterGuardHarness.coordinator.isChatTransitionInProgress()).toBe(true);
+        expect(abortAfterGuardHarness.state.isChatLoading).toBe(true);
+
+        expect(await abortAfterGuardHarness.controller.openCharacterChat('Alice - Blocked')).toBe(false);
+        releaseInFlightFetch();
+        await inFlightGetChat;
+
+        expect(abortAfterGuardHarness.coordinator.isChatTransitionInProgress()).toBe(false);
+        expect(abortAfterGuardHarness.state.isChatLoading).toBe(false);
+    });
+
+    test('superseded switch waking from confirmChatSwitchGuard does not clobber a concurrent reload transition or leak nested permanent assistant bumps', async () => {
+        // 1. No-blocker confirmChatSwitchGuard superseded by a concurrent reloadCurrentChatUnsafe must NOT release reload's active transition
+        let markReloadFetch;
+        const reloadFetchStarted = new Promise((resolve) => { markReloadFetch = resolve; });
+        let releaseReloadFetch;
+        const fetchMock = jest.fn(async (url) => {
+            if (url === '/api/chats/get') {
+                markReloadFetch();
+                await new Promise((resolve) => { releaseReloadFetch = resolve; });
+                return makeResponse({
+                    jsonData: [{ chat_metadata: { integrity: 'reload-int' } }, { mes: 'Reloaded safely' }],
+                });
+            }
+            return makeResponse({ jsonData: {} });
+        });
+        globalThis.fetch = fetchMock;
+
+        const concurrentHarness = createHarness({ fetch: fetchMock });
+        concurrentHarness.host.confirmChatSwitchGuard = (opts) => concurrentHarness.coordinator.confirmChatSwitchGuard(opts);
+        let releaseItemizedSave;
+        concurrentHarness.host.saveItemizedPrompts = jest.fn(() => new Promise((resolve) => {
+            releaseItemizedSave = resolve;
+        }));
+
+        const supersededOpen = concurrentHarness.controller.openCharacterChat('Alice - Superseded');
+        const activeReload = concurrentHarness.controller.reloadCurrentChatUnsafe();
+
+        expect(await supersededOpen).toBe(false);
+        // Reload is still mid-clearChat awaiting saveItemizedPrompts: transition lock and loading flag MUST remain true
+        expect(concurrentHarness.coordinator.isChatTransitionInProgress()).toBe(true);
+        expect(concurrentHarness.state.isChatLoading).toBe(true);
+        releaseItemizedSave();
+        await reloadFetchStarted;
+        expect(concurrentHarness.coordinator.isChatTransitionInProgress()).toBe(true);
+        expect(concurrentHarness.state.isChatLoading).toBe(true);
+
+        releaseReloadFetch();
+        await activeReload;
+        expect(concurrentHarness.coordinator.isChatTransitionInProgress()).toBe(false);
+        expect(concurrentHarness.state.isChatLoading).toBe(false);
+
+        // 2. Nested confirmChatSwitchGuard bump inside openPermanentAssistantChat must still release transition lock on failure
+        let markInFlight;
+        const inFlightStarted = new Promise((resolve) => { markInFlight = resolve; });
+        let releaseInFlight;
+        const nestedFetchMock = jest.fn(async (url) => {
+            if (url === '/api/chats/get') {
+                markInFlight();
+                await new Promise((resolve) => { releaseInFlight = resolve; });
+                return makeResponse({ jsonData: [{ chat_metadata: { integrity: 'int-old' } }] });
+            }
+            return makeResponse({ jsonData: {} });
+        });
+        globalThis.fetch = nestedFetchMock;
+
+        const nestedHarness = createHarness({
+            fetch: nestedFetchMock,
+            hasActiveMessageEdit: () => true,
+            confirmPopup: jest.fn(async () => 1),
+        });
+        nestedHarness.host.confirmChatSwitchGuard = (opts) => nestedHarness.coordinator.confirmChatSwitchGuard(opts);
+        nestedHarness.host.openPermanentAssistantChat = jest.fn(async ({ skipSwitchGuard } = {}) => {
+            const guardPromise = nestedHarness.host.confirmChatSwitchGuard({ skipConfirmation: Boolean(skipSwitchGuard) });
+            try {
+                if (!await guardPromise) return false;
+                return false;
+            } finally {
+                guardPromise?.releaseBumpedEpoch?.();
+            }
+        });
+
+        const oldGetChat = nestedHarness.controller.getChat();
+        await inFlightStarted;
+        expect(nestedHarness.coordinator.isChatTransitionInProgress()).toBe(true);
+
+        expect(await nestedHarness.controller.newAssistantChat({ temporary: false })).toBe(false);
+        releaseInFlight();
+        await oldGetChat;
+
+        expect(nestedHarness.coordinator.isChatTransitionInProgress()).toBe(false);
+        expect(nestedHarness.state.isChatLoading).toBe(false);
+    });
+
+    test('doNewChat with deleteCurrentChat skips deleting previous solo chat when new chat load fails to establish integrity', async () => {
+        const fetchMock = jest.fn(async (url) => {
+            if (url === '/api/chats/get') {
+                // Bump epoch mid-fetch so getChat aborts without establishing chat_metadata.integrity
+                soloAbortHarness.coordinator.bumpChatTransitionEpoch();
+                return makeResponse({ jsonData: { new_chat: true } });
+            }
+            return makeResponse({ jsonData: { ok: true } });
+        });
+        globalThis.fetch = fetchMock;
+
+        const soloAbortHarness = createHarness({ fetch: fetchMock });
+        const created = await soloAbortHarness.controller.doNewChat({ deleteCurrentChat: true, skipSwitchGuard: true });
+
+        expect(created).toBe(false);
+        expect(soloAbortHarness.state.characters[0].chat).toBe('Alice - Initial');
+        const deleteCall = fetchMock.mock.calls.find(([url]) => url === '/api/chats/delete-atomic');
+        expect(deleteCall).toBeUndefined();
     });
 });

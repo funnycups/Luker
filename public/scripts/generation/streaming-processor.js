@@ -216,7 +216,7 @@ export function createStreamingProcessorClass(host) {
         }
 
         #updateMessageBlockVisibility() {
-            if (this.messageDom instanceof HTMLElement && Array.isArray(this.toolCalls) && this.toolCalls.length > 0) {
+            if (this.type !== 'swipe' && this.messageDom instanceof HTMLElement && Array.isArray(this.toolCalls) && this.toolCalls.length > 0) {
                 const shouldHide = ['', '...'].includes(this.result) && !this.showingToolCallPreview && !this.reasoningHandler.reasoning;
                 this.messageDom.classList.toggle('displayNone', shouldHide);
             }
@@ -319,7 +319,7 @@ export function createStreamingProcessorClass(host) {
             // Token count update.
             const tokenCountText = this.reasoningHandler.reasoning + processedText;
             const powerUser = host.getPowerUser();
-            const currentTokenCount = isFinal && powerUser.message_token_count_enabled ? await host.resolveAssistantTokenCount(tokenCountText) : 0;
+            const currentTokenCount = isFinal && powerUser.message_token_count_enabled ? await this.#getTokenCount(tokenCountText) : 0;
             if (this.isStaleEpoch() || !chat[messageId]) {
                 return;
             }
@@ -368,6 +368,29 @@ export function createStreamingProcessorClass(host) {
 
             if (!scrollLock && !this.isStaleEpoch()) {
                 host.scrollChatToBottom({ waitForFrame: true });
+            }
+        }
+
+        /**
+         * Gets the final message token count, returning promptly if generation is stopped while the count is pending.
+         * A generation that was stopped before this point still gets counted: Stop aborts first and finalizes after,
+         * so bailing out on an already aborted signal would drop the count of every stopped message.
+         * @param {string} text Message text to count
+         * @returns {Promise<number>} Token count, or 0 if generation was aborted while counting
+         */
+        async #getTokenCount(text) {
+            const signal = this.abortController.signal;
+
+            let onAbort;
+            const aborted = new Promise(resolve => {
+                onAbort = () => resolve(0);
+                signal.addEventListener('abort', onAbort, { once: true });
+            });
+
+            try {
+                return await Promise.race([host.resolveAssistantTokenCount(text), aborted]);
+            } finally {
+                signal.removeEventListener('abort', onAbort);
             }
         }
 
@@ -470,6 +493,7 @@ export function createStreamingProcessorClass(host) {
             if (message && Array.isArray(this.swipes) && this.swipes.length > 0) {
                 const swipeInfoExtra = structuredClone(message.extra ?? {});
                 host.clearPerSwipeExtraFields(swipeInfoExtra);
+                delete swipeInfoExtra.swipe_tool_calls;
                 const swipeInfo = {
                     send_date: message.send_date,
                     gen_started: message.gen_started,

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 FunnyCups (https://github.com/funnycups)
 
-const VERTEX_REGION_RE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i;
+const VERTEX_REGION_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
 
 /**
  * Validates and trims a Vertex AI location string. Empty/unset returns `''`

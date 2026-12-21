@@ -506,10 +506,21 @@ describe('Standalone endpoints strict secret_id resolution', () => {
             expect(upstreamHits[0].headers['x-api-access-key']).toBe('acc-alt');
 
             upstreamHits = [];
-            const blockedUrlRes = await request(makeApp())
+            const nonVolcRes = await request(makeApp())
                 .post('/api/volcengine/generate-voice')
                 .send({
                     provider_endpoint: `${upstreamBaseUrl}/unsaved-volc`,
+                    resource_id: 'res-1',
+                    text: 'hi',
+                    voice_speaker: 'spk-1',
+                });
+            expect(nonVolcRes.status).toBe(400);
+            expect(upstreamHits).toHaveLength(0);
+
+            const blockedUrlRes = await request(makeApp())
+                .post('/api/volcengine/generate-voice')
+                .send({
+                    provider_endpoint: 'https://unsaved.volces.com/api/v3/tts/unidirectional',
                     resource_id: 'res-1',
                     text: 'hi',
                     voice_speaker: 'spk-1',

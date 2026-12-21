@@ -121,7 +121,7 @@ describe('Draft Model-List Probing on /status and /api/vector/models', () => {
 
     beforeAll(async () => {
         prevAllowKeysEnv = process.env.LUKER_ALLOWKEYSEXPOSURE;
-        prevWhitelistEnv = process.env.LUKER_PRIVATEADDRESSWHITELIST_ENABLED;
+        prevWhitelistEnv = process.env.LUKER_PRIVATEADDRESSWHITELIST_MODE;
 
         tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-draft-probe-'));
         userRoot = path.join(tempRoot, handle);
@@ -187,7 +187,7 @@ describe('Draft Model-List Probing on /status and /api/vector/models', () => {
         redirectTargetHits = [];
         proxyHits = [];
         process.env.LUKER_ALLOWKEYSEXPOSURE = 'false';
-        process.env.LUKER_PRIVATEADDRESSWHITELIST_ENABLED = 'false';
+        process.env.LUKER_PRIVATEADDRESSWHITELIST_MODE = 'false';
         reloadConfigCache();
         writeSettings({ extension_settings: { connectionManager: { profiles: [] } } });
         clearSecrets();
@@ -204,8 +204,8 @@ describe('Draft Model-List Probing on /status and /api/vector/models', () => {
     afterAll(async () => {
         if (prevAllowKeysEnv === undefined) delete process.env.LUKER_ALLOWKEYSEXPOSURE;
         else process.env.LUKER_ALLOWKEYSEXPOSURE = prevAllowKeysEnv;
-        if (prevWhitelistEnv === undefined) delete process.env.LUKER_PRIVATEADDRESSWHITELIST_ENABLED;
-        else process.env.LUKER_PRIVATEADDRESSWHITELIST_ENABLED = prevWhitelistEnv;
+        if (prevWhitelistEnv === undefined) delete process.env.LUKER_PRIVATEADDRESSWHITELIST_MODE;
+        else process.env.LUKER_PRIVATEADDRESSWHITELIST_MODE = prevWhitelistEnv;
         reloadConfigCache();
 
         await closeServer(proxyServer);
@@ -801,8 +801,8 @@ describe('Draft Model-List Probing on /status and /api/vector/models', () => {
         expect(proxiedRes.body).toEqual({ data: [{ id: 'gpt-test' }] });
         expect(proxyHits).toHaveLength(1);
 
-        // When privateAddressWhitelist.enabled is true, network_proxy is rejected with proxy_not_allowed
-        process.env.LUKER_PRIVATEADDRESSWHITELIST_ENABLED = 'true';
+        // When privateAddressWhitelist.mode is true, network_proxy is rejected with proxy_not_allowed
+        process.env.LUKER_PRIVATEADDRESSWHITELIST_MODE = 'true';
         reloadConfigCache();
         proxyHits = [];
 

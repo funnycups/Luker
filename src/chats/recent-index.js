@@ -64,6 +64,7 @@ function buildRecentChatIndexRecord(name, info, descriptor, groupTag) {
         file_name: `${name}.jsonl`,
         file_size: formatBytes(info.byteSize),
         chat_items: info.messageCount,
+        is_empty: info.messageCount === 0,
         mes: lastMessage?.mes || '[The chat is empty]',
         last_mes,
         sort_time: normalizeRecentChatSortTime(last_mes, updatedAtMs),

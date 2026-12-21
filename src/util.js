@@ -15,9 +15,12 @@ export {
     tryParse,
     getUniqueName,
     sanitizeSafeCharacterReplacements,
+    sanitizeFileName,
     removeFileExtension,
     generateTimestamp,
     trimV1,
+    isHttpsUrlOnDomain,
+    isValidHostLabel,
     modelIdMatchesFamily,
     normalizeOpenAIBaseUrl,
     trimTrailingSlash,
@@ -28,6 +31,7 @@ export {
 
 export {
     clientRelativePath,
+    clientRelativeUrl,
     isPathUnderParent,
     isGitMetadataSegment,
     hasGitMetadataSegment,
@@ -39,6 +43,7 @@ export {
 export {
     extractFileFromZipBuffer,
     normalizeZipEntryPath,
+    getImportImageExtension,
     extractFilesFromZipBuffer,
     getImageBuffers,
 } from './util/zip.js';
@@ -94,11 +99,12 @@ export {
     tryReadFileSync,
     tryDeleteFile,
     readFirstLine,
+    resolveFileInDirectory,
     hasSymbolicLinks,
     resolveExtensionFile,
 } from './util/fs.js';
 
-export { forwardFetchResponse, makeHttp2Request, invalidateFirefoxCache } from './util/http.js';
+export { forwardFetchResponse, makeHttp2Request, invalidateFirefoxCache, setUserFileHeaders } from './util/http.js';
 
 export { resolveEnvGitMetadata, resolveBuildMetadata, getVersion } from './util/version.js';
 

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Buffer } from 'node:buffer';
 import yauzl from 'yauzl';
-import mime from 'mime-types';
+import { IMPORT_IMAGE_EXTENSIONS } from '../constants.js';
 
 /**
  * Extracts a file with given extension from an ArrayBuffer containing a ZIP archive.
@@ -92,7 +92,7 @@ export function normalizeZipEntryPath(entryName) {
     normalized = normalized.replace(/^\.\/+/g, '');
     normalized = path.posix.normalize(normalized);
 
-    if (!normalized || normalized === '.' || normalized.startsWith('..')) {
+    if (!normalized || normalized === '.' || normalized === '..' || normalized.startsWith('../')) {
         return null;
     }
 
@@ -101,6 +101,20 @@ export function normalizeZipEntryPath(entryName) {
     }
 
     return normalized;
+}
+
+/**
+ * Gets the extension to store an image from an imported archive with.
+ * @param {string} [fileName] File name inside of the archive
+ * @param {string?} [fallback='.png'] Extension to use for a name without one
+ * @returns {string?} Extension with a leading dot, or null if the file is not a supported image
+ */
+export function getImportImageExtension(fileName, fallback = '.png') {
+    const extension = path.extname(String(fileName ?? '')).toLowerCase();
+    if (!extension) {
+        return fallback;
+    }
+    return IMPORT_IMAGE_EXTENSIONS.has(extension.slice(1)) ? extension : null;
 }
 
 /**
@@ -218,8 +232,7 @@ export async function getImageBuffers(zipFilePath) {
             } else {
                 zipfile.readEntry();
                 zipfile.on('entry', (entry) => {
-                    const mimeType = mime.lookup(entry.fileName);
-                    if (mimeType && mimeType.startsWith('image/') && !entry.fileName.startsWith('__MACOSX')) {
+                    if (getImportImageExtension(entry.fileName, null) && !entry.fileName.startsWith('__MACOSX')) {
                         zipfile.openReadStream(entry, (err, readStream) => {
                             if (err) {
                                 reject(err);
@@ -233,6 +246,8 @@ export async function getImageBuffers(zipFilePath) {
                                     imageBuffers.push([path.parse(entry.fileName).base, Buffer.concat(chunks)]);
                                     zipfile.readEntry(); // Continue to the next entry
                                 });
+
+                                readStream.on('error', reject);
                             }
                         });
                     } else {

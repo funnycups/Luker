@@ -111,6 +111,7 @@ jest.unstable_mockModule('../../src/storage/index.js', () => ({
 }));
 
 jest.unstable_mockModule('../../src/util.js', () => ({
+    color: { yellow: (s) => s, red: (s) => s, green: (s) => s, blue: (s) => s },
     getConfigValue: (_key, defaultValue) => defaultValue,
     trimTrailingSlash: (value) => String(value ?? '').replace(/\/$/, ''),
     trimV1: (value) => String(value ?? '').replace(/\/$/, '').replace(/\/v1$/, ''),

@@ -6,6 +6,7 @@ import {
     chat_metadata,
     eventSource,
     event_types,
+    getCurrentChatId,
     getRequestHeaders,
     getCharacterDescription,
     getCharacterName,
@@ -1778,6 +1779,7 @@ export async function askForPersonaSelection(title, text, personas, { okButton =
 
                 saveSettingsDebounced();
                 updatePersonaConnectionsAvatarList();
+                void emitPersonaLockChanged('character');
                 if (power_user.persona_show_notifications) {
                     const name = targetedChar.type == 'character'
                         ? getCharacterName(characters[targetedChar.id])
@@ -1959,6 +1961,7 @@ async function selectCurrentPersona({ toastPersonaNameChange = true } = {}) {
             }
             saveMetadataDebounced();
             updatePersonaUIStates();
+            await emitPersonaLockChanged('chat');
         }
 
         // As the last step, inform user if the persona is only temporarily chosen
@@ -2022,6 +2025,10 @@ export function isPersonaLocked(type = 'chat') {
  * @returns {Promise<void>}
  */
 export async function setPersonaLockState(state, type = 'chat') {
+    // Locking and unlocking the default both toggle it, so the wanted state must not be there already
+    if (type === 'default' && isPersonaLocked(type) === state) {
+        return;
+    }
     return state ? await lockPersona(type) : await unlockPersona(type);
 }
 
@@ -2038,6 +2045,16 @@ export async function togglePersonaLock(type = 'chat') {
         await lockPersona(type);
         return true;
     }
+}
+
+/**
+ * Tells listeners that persona locks changed. Locking one persona can unlock others, so the event names only the kind
+ * of lock. Use {@link getPersonaStates} to read the new state of a persona.
+ * @param {PersonaLockType} type - Lock type
+ * @returns {Promise<void>}
+ */
+async function emitPersonaLockChanged(type) {
+    await eventSource.emit(event_types.PERSONA_LOCK_CHANGED, { type });
 }
 
 /**
@@ -2093,6 +2110,9 @@ async function unlockPersona(type = 'chat') {
     }
 
     updatePersonaUIStates();
+    if (type !== 'default') {
+        await emitPersonaLockChanged(type);
+    }
 }
 
 /**
@@ -2243,6 +2263,9 @@ async function lockPersona(type = 'chat') {
     }
 
     updatePersonaUIStates();
+    if (type !== 'default') {
+        await emitPersonaLockChanged(type);
+    }
 }
 
 
@@ -2271,7 +2294,7 @@ async function deletePersona(avatarId, { silent = false } = {}) {
 
     if (!silent) {
         const confirm = await Popup.show.confirm(
-            t`Delete Persona` + `: ${name}`,
+            t`Delete Persona` + `: ${escapeHtml(name)}`,
             t`Are you sure you want to delete this avatar?` + '<br />' + t`All information associated with its linked persona will be lost.`);
 
         if (!confirm) {
@@ -2521,7 +2544,7 @@ async function toggleDefaultPersona(avatarId, { quiet = false } = {}) {
 
     if (avatarId === currentDefault) {
         if (!quiet) {
-            const confirm = await Popup.show.confirm(t`Are you sure you want to remove the default persona?`, power_user.personas[avatarId]);
+            const confirm = await Popup.show.confirm(t`Are you sure you want to remove the default persona?`, escapeHtml(power_user.personas[avatarId]));
             if (!confirm) {
                 console.debug('User cancelled removing default persona');
                 return;
@@ -2536,7 +2559,7 @@ async function toggleDefaultPersona(avatarId, { quiet = false } = {}) {
     } else {
         if (!quiet) {
             const confirm = await Popup.show.confirm(t`Set Default Persona`,
-                t`Are you sure you want to set \"${power_user.personas[avatarId]}\" as the default persona?`
+                t`Are you sure you want to set \"${escapeHtml(power_user.personas[avatarId])}\" as the default persona?`
                 + '<br /><br />'
                 + t`This name and avatar will be used for all new chats, as well as existing chats where the user persona is not locked.`);
             if (!confirm) {
@@ -2554,6 +2577,7 @@ async function toggleDefaultPersona(avatarId, { quiet = false } = {}) {
     saveSettingsDebounced();
     await getUserAvatars(true, avatarId);
     updatePersonaUIStates();
+    await emitPersonaLockChanged('default');
 }
 
 /**
@@ -2566,7 +2590,7 @@ async function toggleDefaultPersona(avatarId, { quiet = false } = {}) {
  * @param {string} avatarId - The avatar id of the persona to get the state for
  * @returns {PersonaState} An object describing the state of the given persona
  */
-function getPersonaStates(avatarId) {
+export function getPersonaStates(avatarId) {
     const isDefaultPersona = power_user.default_persona === avatarId;
     const hasChatLock = chat_metadata.persona == avatarId;
 
@@ -2787,12 +2811,39 @@ async function loadPersonaForCurrentChat({ doRender = false } = {}) {
                     previousAvatar: user_avatar,
                 };
             }
-            chatPersona = dedicatedEntries[0].avatar;
-            selectedPersonaNameHint = String(dedicatedEntries[0].name || '').trim();
-            if (selectedPersonaNameHint) {
-                runtimePersonaNameHints.set(chatPersona, selectedPersonaNameHint);
+            const currentChatId = getCurrentChatId();
+            if (dedicatedEntries.length > 1) {
+                const candidateAvatars = dedicatedEntries.map(entry => entry.avatar);
+                /** @type {{personas: string[], connection: PersonaConnection, selected: string?|undefined}} */
+                const request = { personas: [...candidateAvatars], connection: getCurrentConnectionObj(), selected: undefined };
+                await eventSource.emit(event_types.PERSONA_SELECTION_REQUESTED, request);
+
+                // The answer belongs to the chat it was asked for
+                if (getCurrentChatId() !== currentChatId) {
+                    return false;
+                }
+
+                // Listeners can answer with one of the personas, or with null for none of them
+                if (request.selected === null) {
+                    chatPersona = '';
+                } else if (candidateAvatars.includes(request.selected)) {
+                    const selectedEntry = dedicatedEntries.find(entry => entry.avatar === request.selected);
+                    chatPersona = selectedEntry.avatar;
+                    selectedPersonaNameHint = String(selectedEntry.name || '').trim();
+                } else {
+                    chatPersona = dedicatedEntries[0].avatar;
+                    selectedPersonaNameHint = String(dedicatedEntries[0].name || '').trim();
+                }
+            } else {
+                chatPersona = dedicatedEntries[0].avatar;
+                selectedPersonaNameHint = String(dedicatedEntries[0].name || '').trim();
             }
-            connectType = 'character';
+            if (chatPersona) {
+                if (selectedPersonaNameHint) {
+                    runtimePersonaNameHints.set(chatPersona, selectedPersonaNameHint);
+                }
+                connectType = 'character';
+            }
         }
     }
 
@@ -2881,7 +2932,7 @@ async function loadPersonaForCurrentChat({ doRender = false } = {}) {
                 || getPersonaNameByAvatar(chatPersona, { preferredCharacterAvatar })
                 || getDedicatedPersonaEntryFromCharacterByAvatar(preferredCharacterAvatar, chatPersona)?.name
                 || chatPersona;
-            let message = t`Auto-selected persona based on ${connectType} connection.<br />Your messages will now be sent as ${selectedPersonaName}.`;
+            let message = t`Auto-selected persona based on ${connectType} connection.<br />Your messages will now be sent as ${escapeHtml(selectedPersonaName)}.`;
             if (willAutoLock) {
                 message += '<br /><br />' + t`Auto-locked this persona to current chat.`;
             }
@@ -2949,6 +3000,7 @@ export async function showCharConnections() {
                 if (changed) {
                     saveSettingsDebounced();
                     updatePersonaConnectionsAvatarList();
+                    void emitPersonaLockChanged('character');
                     if (power_user.persona_show_notifications) {
                         const preferredCharacterAvatar = getCurrentCharacterAvatarForDedicatedPersona();
                         const personaName = getPersonaNameByAvatar(personaId, { preferredCharacterAvatar }) || personaId;
@@ -2974,6 +3026,7 @@ export async function showCharConnections() {
             });
             saveSettingsDebounced();
             updatePersonaConnectionsAvatarList();
+            void emitPersonaLockChanged('character');
             if (power_user.persona_show_notifications) {
                 const preferredCharacterAvatar = getCurrentCharacterAvatarForDedicatedPersona();
                 const personaName = getPersonaNameByAvatar(personaId, { preferredCharacterAvatar }) || personaId;
@@ -3111,13 +3164,15 @@ async function onPersonasRestoreInput(e) {
 async function syncUserNameToPersona({ start = 0, end = chat.length - 1, quiet = false, nameFilter = '' } = {}) {
     const isRangeAll = start === 0 && end === chat.length - 1;
     const hasNameFilter = nameFilter?.trim();
+    const personaText = escapeHtml(name1);
+    const filterText = escapeHtml(nameFilter);
     const confirmMessage = isRangeAll && !hasNameFilter
-        ? t`All user-sent messages in this chat will be attributed to ${name1}.`
+        ? t`All user-sent messages in this chat will be attributed to ${personaText}.`
         : isRangeAll && hasNameFilter
-            ? t`User-sent messages with name "${nameFilter}" will be attributed to ${name1}.`
+            ? t`User-sent messages with name "${filterText}" will be attributed to ${personaText}.`
             : !isRangeAll && !hasNameFilter
-                ? t`User-sent messages in the specified range will be attributed to ${name1}.`
-                : t`User-sent messages with name "${nameFilter}" in the specified range will be attributed to ${name1}.`;
+                ? t`User-sent messages in the specified range will be attributed to ${personaText}.`
+                : t`User-sent messages with name "${filterText}" in the specified range will be attributed to ${personaText}.`;
 
     if (!quiet) {
         const confirmation = await Popup.show.confirm(t`Are you sure?`, confirmMessage);
@@ -3171,7 +3226,7 @@ export async function duplicatePersona(avatarId, { silent = false, select = fals
     }
 
     if (!silent) {
-        const confirm = await Popup.show.confirm(t`Are you sure you want to duplicate this persona?`, personaName);
+        const confirm = await Popup.show.confirm(t`Are you sure you want to duplicate this persona?`, escapeHtml(personaName));
 
         if (!confirm) {
             console.debug('User cancelled duplicating persona');
@@ -3684,12 +3739,12 @@ async function lockPersonaCallback(_args, value) {
  */
 async function setNameCallback({ mode = 'all' }, name) {
     if (!name) {
-        toastr.warning('You must specify a name to change to');
+        toastr.warning(t`You must specify a name to change to`);
         return '';
     }
 
     if (!['lookup', 'temp', 'all'].includes(mode)) {
-        toastr.warning('Mode must be one of "lookup", "temp" or "all"');
+        toastr.warning(t`Mode must be one of "lookup", "temp" or "all"`);
         return '';
     }
 

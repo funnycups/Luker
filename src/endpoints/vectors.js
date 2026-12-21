@@ -8,6 +8,7 @@ import { guardAbortedFetch } from '../util/node-fetch.js';
 
 const fetch = guardAbortedFetch(rawFetch);
 import sanitize from 'sanitize-filename';
+import { sanitizeFileName } from '../util.js';
 
 import { getNomicAIBatchVector, getNomicAIVector } from '../vectors/nomicai-vectors.js';
 import { getOpenAIVector, getOpenAIBatchVector } from '../vectors/openai-vectors.js';
@@ -251,7 +252,12 @@ function getModelScope(sourceSettings) {
  */
 async function getIndex(directories, collectionId, source, sourceSettings) {
     const model = getModelScope(sourceSettings);
-    const pathToFile = path.join(directories.vectors, sanitize(source), sanitize(collectionId), sanitize(model));
+    const sourceFolder = sanitizeFileName(source);
+    const collectionFolder = sanitizeFileName(collectionId);
+    if (!sourceFolder || !collectionFolder) {
+        throw new Error('Vector source or collection ID is empty after sanitizing');
+    }
+    const pathToFile = path.join(directories.vectors, sourceFolder, collectionFolder, sanitize(model));
     const store = new vectra.LocalIndex(pathToFile);
 
     if (!await store.isIndexCreated()) {
@@ -481,7 +487,7 @@ const VECTOR_CLOUD_GUARD_CONFIG = Object.freeze({
     cohere: { secretKey: SECRET_KEYS.COHERE, officialOrigin: ['https://api.cohere.ai', 'https://api.cohere.com'] },
     jina: { secretKey: SECRET_KEYS.JINA, officialOrigin: 'https://api.jina.ai' },
     chutes: { secretKey: SECRET_KEYS.CHUTES, officialOrigin: 'https://api.chutes.ai' },
-    nanogpt: { secretKey: SECRET_KEYS.NANOGPT, officialOrigin: 'https://nano-gpt.com' },
+    nanogpt: { secretKey: SECRET_KEYS.NANOGPT, officialOrigin: ['https://nano-gpt.com', 'https://api.nano-gpt.com'] },
     siliconflow: { secretKey: SECRET_KEYS.SILICONFLOW, officialOrigin: ['https://api.siliconflow.com', 'https://api.siliconflow.cn'] },
     workers_ai: { secretKey: SECRET_KEYS.WORKERS_AI, officialOrigin: 'https://api.cloudflare.com' },
     nomicai: { secretKey: SECRET_KEYS.NOMICAI, officialOrigin: 'https://api-atlas.nomic.ai' },
@@ -1043,15 +1049,14 @@ router.post('/purge-all', async (req, res, next) => {
 router.post('/purge', async (req, res, next) => {
     try {
         assertWritable();
-        if (!req.body.collectionId) {
+        const collectionFolder = sanitizeFileName(String(req.body.collectionId ?? ''));
+        if (!collectionFolder) {
             return res.sendStatus(400);
         }
 
-        const collectionId = String(req.body.collectionId);
-
         await runGatedWrite({ userRoot: req.user.directories.root, handle: req.user?.profile?.handle ?? null }, async () => {
             for (const source of SOURCES) {
-                const sourcePath = path.join(req.user.directories.vectors, sanitize(source), sanitize(collectionId));
+                const sourcePath = path.join(req.user.directories.vectors, sanitize(source), collectionFolder);
                 if (!fs.existsSync(sourcePath)) {
                     continue;
                 }

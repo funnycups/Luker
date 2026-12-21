@@ -63,20 +63,27 @@ function chunkToStr(c) {
 describe('dispatchTextCompletions', () => {
     describe('URL suffix per api_type', () => {
         const cases = [
-            [TEXTGEN_TYPES.OOBA, 'http://127.0.0.1:5000/v1/completions'],
-            [TEXTGEN_TYPES.TOGETHERAI, 'http://127.0.0.1:5000/v1/completions'],
-            [TEXTGEN_TYPES.DREAMGEN, 'http://127.0.0.1:5000/api/openai/v1/completions'],
-            [TEXTGEN_TYPES.MANCER, 'http://127.0.0.1:5000/oai/v1/completions'],
-            [TEXTGEN_TYPES.LLAMACPP, 'http://127.0.0.1:5000/completion'],
-            [TEXTGEN_TYPES.OLLAMA, 'http://127.0.0.1:5000/api/generate'],
-            [TEXTGEN_TYPES.OPENROUTER, 'http://127.0.0.1:5000/v1/chat/completions'],
+            [TEXTGEN_TYPES.OOBA, undefined, 'http://127.0.0.1:5000/v1/completions'],
+            [TEXTGEN_TYPES.TOGETHERAI, undefined, 'https://api.together.xyz/v1/completions'],
+            [TEXTGEN_TYPES.DREAMGEN, undefined, 'https://dreamgen.com/api/openai/v1/completions'],
+            [TEXTGEN_TYPES.MANCER, 'https://neuro.mancer.tech', 'https://neuro.mancer.tech/oai/v1/completions'],
+            [TEXTGEN_TYPES.LLAMACPP, undefined, 'http://127.0.0.1:5000/completion'],
+            [TEXTGEN_TYPES.OLLAMA, undefined, 'http://127.0.0.1:5000/api/generate'],
+            [TEXTGEN_TYPES.OPENROUTER, undefined, 'https://openrouter.ai/api/v1/chat/completions'],
         ];
-        test.each(cases)('%s → %s', async (apiType, expectedUrl) => {
-            const ctx = fakeCtx({ body: { api_type: apiType } });
+        test.each(cases)('%s → %s', async (apiType, apiServer, expectedUrl) => {
+            const ctx = fakeCtx({ body: { api_type: apiType, ...(apiServer ? { api_server: apiServer } : {}) } });
             await dispatchTextCompletions(ctx);
             expect(ctx.fetch).toHaveBeenCalledTimes(1);
             const [url] = ctx.fetch.mock.calls[0];
             expect(String(url)).toBe(expectedUrl);
+        });
+
+        test('MANCER rejects non-mancer.tech host', async () => {
+            const ctx = fakeCtx({ body: { api_type: TEXTGEN_TYPES.MANCER, api_server: 'http://127.0.0.1:5000' } });
+            await dispatchTextCompletions(ctx);
+            expect(ctx.fetch).not.toHaveBeenCalled();
+            expect(ctx._emitted.some(e => e.kind === 'error')).toBe(true);
         });
     });
 

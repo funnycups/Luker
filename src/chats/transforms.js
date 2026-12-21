@@ -125,6 +125,21 @@ export function getPreviewMessage(lastMessage) {
 }
 
 /**
+ * Cuts out the part of a message around the first search term found in it.
+ * @param {string} message - The message text
+ * @param {string[]} fragments - The lowercase search terms
+ * @returns {string} The excerpt
+ */
+export function getMatchPreview(message, fragments) {
+    const strlen = 400;
+    const lowered = message.toLowerCase();
+    const positions = fragments.map(fragment => lowered.indexOf(fragment)).filter(index => index >= 0);
+    const start = Math.max(0, Math.min(...positions, message.length) - strlen / 4);
+    const end = start + strlen;
+    return (start > 0 ? '...' : '') + message.substring(start, end) + (end < message.length ? '...' : '');
+}
+
+/**
  * Parses a chat timestamp (Date, unix ms, ISO, meridiem, or humanized format)
  * into epoch milliseconds for sorting.
  * @param {unknown} timestamp
@@ -579,11 +594,13 @@ export async function resolveAvailableTargetName(repo, handle, charDir, desiredN
  * @property {string} [file_name] - The name of the chat file (with extension)
  * @property {string} [file_size] - The size of the chat file in a human-readable format
  * @property {number} [chat_items] - The number of chat items in the file
+ * @property {boolean} [is_empty] - Whether the file has no messages, at most the header with the chat details
  * @property {string} [mes] - The last message in the chat
  * @property {number|string} [last_mes] - The timestamp of the last message
  * @property {number} [sort_time] - Normalized numeric timestamp used for sorting
  * @property {object} [chat_metadata] - Additional chat metadata
  * @property {boolean} [match] - Whether the chat matches the search criteria
+ * @property {string} [match_message] - The message that completed the match, if a matcher found one
  */
 
 /**
@@ -623,6 +640,7 @@ export async function getChatInfo(pathToFile, additionalData = {}, withMetadata 
         file_name: parsedPath.base,
         file_size: formatBytes(stats.size),
         chat_items: 0,
+        is_empty: true,
         mes: '[The chat is empty]',
         last_mes: stats.mtimeMs,
         sort_time: stats.mtimeMs,
@@ -674,6 +692,7 @@ export async function getChatInfo(pathToFile, additionalData = {}, withMetadata 
                     matchBuffer.push(jsonData.mes || '');
                     if (matcher(matchBuffer)) {
                         hasAnyMatch = true;
+                        chatData.match_message = String(jsonData.mes || '');
                         matchBuffer = [];
                     }
                 }
@@ -686,7 +705,9 @@ export async function getChatInfo(pathToFile, additionalData = {}, withMetadata 
                 const jsonData = tryParse(lastLine);
                 if (jsonData && (jsonData.name || jsonData.character_name || jsonData.chat_metadata)) {
                     chatData.chat_items = (itemCounter - 1);
-                    chatData.mes = jsonData.mes || '[The message is empty]';
+                    // A single line is the header, unless it is a message from a file without one
+                    chatData.is_empty = itemCounter === 1 && jsonData.mes === undefined;
+                    chatData.mes = chatData.is_empty ? chatData.mes : (jsonData.mes || '[The message is empty]');
                     chatData.last_mes = jsonData.send_date || new Date(Math.round(stats.mtimeMs)).toISOString();
                     chatData.sort_time = normalizeRecentChatSortTime(chatData.last_mes, stats.mtimeMs);
                     chatData.match = hasMatcher ? hasAnyMatch : true;
@@ -695,6 +716,7 @@ export async function getChatInfo(pathToFile, additionalData = {}, withMetadata 
                 } else {
                     console.warn('Found an invalid or corrupted last line in a chat file:', pathToFile);
                     chatData.chat_items = Math.max(itemCounter - 2, 0);
+                    chatData.is_empty = false;
                     chatData.mes = '[The message is empty]';
                     chatData.match = hasMatcher ? hasAnyMatch : true;
                     resolve(chatData);

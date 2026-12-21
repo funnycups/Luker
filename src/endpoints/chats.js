@@ -21,6 +21,7 @@ import {
     ChatValidationError,
 } from '../chats/errors.js';
 import { isChatIntegrityCheckEnabled } from '../chats/backups.js';
+import { removeInjectFilters } from '../chats/importers.js';
 import {
     isChatMessageLike,
     normalizeChatStateNamespace,
@@ -59,6 +60,7 @@ import {
 import { GroupNotFoundError, GroupValidationError } from '../groups/errors.js';
 import { saveGroupChatAndRegister } from '../groups/service.js';
 
+export { removeInjectFilters };
 export const router = express.Router();
 
 // Reasons the rename route reports to the client. The frontend turns them into
@@ -425,6 +427,7 @@ router.post('/save', validateAvatarUrlMiddleware, async function (request, respo
             {
                 chatData,
                 force: Boolean(request.body?.force),
+                isNewChat: Boolean(request.body?.new_chat),
                 checkIntegrity: isChatIntegrityCheckEnabled(),
                 allowHeaderless: false,
                 syncGate: false,
@@ -1017,6 +1020,7 @@ router.post('/group/save', async function (request, response) {
                     chatData,
                     registerGroupId,
                     force: Boolean(request.body.force),
+                    isNewChat: Boolean(request.body.new_chat),
                     checkIntegrity: isChatIntegrityCheckEnabled(),
                     allowHeaderless: true,
                     syncGate: false,
@@ -1033,6 +1037,7 @@ router.post('/group/save', async function (request, response) {
             {
                 chatData,
                 force: Boolean(request.body.force),
+                isNewChat: Boolean(request.body.new_chat),
                 checkIntegrity: isChatIntegrityCheckEnabled(),
                 allowHeaderless: true,
                 syncGate: false,
@@ -1219,11 +1224,14 @@ router.post('/group/meta/patch', async function (request, response) {
 
 router.post('/search', validateAvatarUrlMiddleware, async function (request, response) {
     try {
-        const { query, avatar_url, group_id } = request.body || {};
+        const { query, avatar_url, group_id, all, max } = request.body || {};
+        const searchAll = Boolean(all);
         const results = await searchChats(ownerFromRequest(request), {
             query,
-            groupId: group_id,
-            charDir: group_id ? '' : resolveAvatarDirectoryName(avatar_url),
+            all: searchAll,
+            max,
+            groupId: searchAll ? undefined : group_id,
+            charDir: (searchAll || group_id) ? '' : resolveAvatarDirectoryName(avatar_url),
         });
         return response.send(results);
     } catch (error) {

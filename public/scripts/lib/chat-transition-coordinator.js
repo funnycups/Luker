@@ -26,6 +26,8 @@ export function createChatTransitionCoordinator({
     t,
     translate,
     negativePopupResult = 0,
+    watchChatOpens = undefined,
+    setChatLoading = undefined,
     activityGuard = {
         getChatSwitchBlockingLabels,
         hasChatSwitchGuard,
@@ -74,14 +76,15 @@ export function createChatTransitionCoordinator({
     function beginSoloChatLoad(isTargetCurrent = () => true) {
         const loadSequence = ++soloChatLoadSequence;
         const loadEpoch = chatTransitionEpoch;
-        const isCurrent = () => loadSequence === soloChatLoadSequence
-            && chatTransitionEpoch === loadEpoch
+        const ownsLoadEpoch = () => loadSequence === soloChatLoadSequence
+            && chatTransitionEpoch === loadEpoch;
+        const isCurrent = () => ownsLoadEpoch()
             && Boolean(isTargetCurrent());
         return {
             loadSequence,
             loadEpoch,
             isCurrent,
-            endTransition: () => (isCurrent() ? endChatTransition(loadEpoch) : false),
+            endTransition: () => (ownsLoadEpoch() ? endChatTransition(loadEpoch) : false),
         };
     }
 
@@ -108,7 +111,7 @@ export function createChatTransitionCoordinator({
             return Boolean(result);
         },
         onEpochBump: () => {
-            bumpChatTransitionEpoch();
+            return bumpChatTransitionEpoch();
         },
         onStopGeneration: () => {
             const proc = getStreamingProcessor();
@@ -124,8 +127,25 @@ export function createChatTransitionCoordinator({
         },
     });
 
-    async function confirmChatSwitchGuard({ skipConfirmation = false } = {}) {
-        return await runChatSwitchConfirm({ skipConfirmation });
+    function confirmChatSwitchGuard({ skipConfirmation = false } = {}) {
+        const isSuperseded = watchChatOpens?.();
+        let bumpedEpoch = null;
+        const promise = runChatSwitchConfirm({
+            skipConfirmation,
+            isSuperseded,
+            onBumpedEpoch: (epoch) => {
+                bumpedEpoch = epoch;
+            },
+        });
+        promise.getBumpedEpoch = () => bumpedEpoch;
+        promise.releaseBumpedEpoch = () => {
+            if (bumpedEpoch !== null && endChatTransition(bumpedEpoch)) {
+                setChatLoading?.(false);
+                return true;
+            }
+            return false;
+        };
+        return promise;
     }
 
     /**

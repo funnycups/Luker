@@ -1,6 +1,6 @@
 import path from 'node:path';
 import fs from 'node:fs';
-import { finished } from 'node:stream/promises';
+import { pipeline } from 'node:stream/promises';
 
 import mime from 'mime-types';
 import express from 'express';
@@ -9,7 +9,7 @@ import sanitize from 'sanitize-filename';
 import { UNSAFE_EXTENSIONS } from '../constants.js';
 import { assertWritable, isReadOnly } from '../storage/read-only-mode.js';
 import { StorageReadOnlyError } from '../storage/errors.js';
-import { clientRelativePath, isValidUrl } from '../util.js';
+import { clientRelativePath, clientRelativeUrl, isValidUrl } from '../util.js';
 import {
     HostNotWhitelistedError,
     buildHostNotWhitelistedPayload,
@@ -30,6 +30,13 @@ const VALID_CATEGORIES = ['bgm', 'ambient', 'blip', 'live2d', 'vrm', 'character'
  * @returns {{error: boolean, message?: string}} Whether validation failed, and why if so
  */
 export function validateAssetFileName(inputFilename) {
+    if (typeof inputFilename !== 'string') {
+        return {
+            error: true,
+            message: 'Filename is required.',
+        };
+    }
+
     if (!/^[a-zA-Z0-9_\-.]+$/.test(inputFilename)) {
         return {
             error: true,
@@ -273,7 +280,7 @@ router.post('/download', async (request, response) => {
         }
         const fileStream = fs.createWriteStream(tempPath, { flags: 'wx' });
         // @ts-ignore
-        await finished(res.body.pipe(fileStream));
+        await pipeline(res.body, fileStream);
 
         if (category === 'character') {
             const fileContent = fs.readFileSync(tempPath);
@@ -421,7 +428,7 @@ router.post('/character', async (request, response) => {
                 });
 
             for (let i of files)
-                output.push(`/characters/${name}/${category}/${i}`);
+                output.push(clientRelativeUrl(request.user.directories.root, path.join(folderPath, i)));
         }
         return response.send(output);
     } catch (err) {

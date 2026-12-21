@@ -1,5 +1,5 @@
 import { DOMPurify, Handlebars } from '../lib.js';
-import { applyLocale } from './i18n.js';
+import { applyLocale, t } from './i18n.js';
 import { resolvePublicAssetUrl } from './util/asset-url.js';
 
 /**
@@ -85,7 +85,7 @@ export async function renderTemplateAsync(templateId, templateData = {}, sanitiz
         return result;
     } catch (err) {
         console.error('Error rendering template', templateId, templateData, err);
-        toastr.error('Check the DevTools console for more information.', 'Error rendering template');
+        toastr.error(t`Check the DevTools console for more information.`, 'Error rendering template');
     }
 }
 
@@ -127,6 +127,6 @@ export function renderTemplate(templateId, templateData = {}, sanitize = true, l
         return result;
     } catch (err) {
         console.error('Error rendering template', templateId, templateData, err);
-        toastr.error('Check the DevTools console for more information.', 'Error rendering template');
+        toastr.error(t`Check the DevTools console for more information.`, 'Error rendering template');
     }
 }

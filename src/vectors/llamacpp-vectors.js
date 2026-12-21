@@ -41,7 +41,8 @@ export async function getLlamaCppBatchVector(texts, apiUrl, directories, sourceS
         setAdditionalHeadersByType(headers, TEXTGEN_TYPES.LLAMACPP, baseUrl, directories, secretId);
     }
 
-    const body = { input: texts };
+    const model = typeof settings.model === 'string' && settings.model ? settings.model : undefined;
+    const body = { input: texts, ...(model ? { model } : {}) };
     const authForFingerprint = headers['Authorization'] || '';
     if (request) attachInspectionEndpoint(request, url.toString(), String(authForFingerprint), body);
 

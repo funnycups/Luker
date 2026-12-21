@@ -16,11 +16,14 @@ jest.unstable_mockModule('../public/scripts/utils.js', () => ({
     delay: jest.fn(async () => {}),
 }));
 
+/** @type {typeof import('../public/scripts/sse-stream.js').default} */
+let EventSourceStream;
 /** @type {typeof import('../public/scripts/sse-stream.js').SmoothEventSourceStream} */
 let SmoothEventSourceStream;
 
 beforeAll(async () => {
     const mod = await import('../public/scripts/sse-stream.js');
+    EventSourceStream = mod.default;
     SmoothEventSourceStream = mod.SmoothEventSourceStream;
 });
 
@@ -217,5 +220,32 @@ describe('SmoothEventSourceStream strict protocol compatibility', () => {
         expect(turn.reasoning).toBe('Step');
         expect(turn.text).toBe('Done');
         expect(turn.finishReason).toBe('stop');
+    });
+});
+
+describe('EventSourceStream at stream close', () => {
+    async function readEvents(input) {
+        const stream = new Response(input).body.pipeThrough(new EventSourceStream());
+        const data = [];
+        for await (const event of stream) {
+            data.push(event.data);
+        }
+        return data;
+    }
+
+    test('delivers complete JSON without a final blank line', async () => {
+        expect(await readEvents('data: {"text":"end"}\n')).toEqual(['{"text":"end"}']);
+    });
+
+    test('delivers [DONE] without a trailing newline', async () => {
+        expect(await readEvents('data: [DONE]')).toEqual(['[DONE]']);
+    });
+
+    test('drops truncated JSON and preserves earlier events', async () => {
+        expect(await readEvents('data: {"text":"ok"}\n\ndata: {"text":')).toEqual(['{"text":"ok"}']);
+    });
+
+    test('leaves blank-line-terminated non-JSON events unchanged', async () => {
+        expect(await readEvents('data: plain text\n\n')).toEqual(['plain text']);
     });
 });

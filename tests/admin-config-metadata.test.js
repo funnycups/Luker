@@ -231,10 +231,10 @@ describe('searchConfigFields and resolveHiddenAncestor', () => {
         expect(discreetHit.hiddenByKey).toBe('enableUserAccounts');
         expect(discreetHit.hiddenByLabel).toBeTruthy();
 
-        const byKeyword = searchConfigFields('ssrf', { 'privateAddressWhitelist.enabled': false });
+        const byKeyword = searchConfigFields('ssrf', { 'privateAddressWhitelist.mode': false });
         const ssrfHit = byKeyword.find(h => h.key === 'privateAddressWhitelist.allowedRanges');
         expect(ssrfHit).toBeDefined();
-        expect(ssrfHit.hiddenByKey).toBe('privateAddressWhitelist.enabled');
+        expect(ssrfHit.hiddenByKey).toBe('privateAddressWhitelist.mode');
     });
 
     test('resolves controlling ancestor across multi-dependency visibility rules', () => {

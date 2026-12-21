@@ -28,6 +28,7 @@ import {
     autoContinueOnTruncatedCount,
     characters,
     chat,
+    chatLoadFailed,
     chatSaveTimeout,
     chat_metadata,
     converter,
@@ -63,6 +64,8 @@ import {
     setAmountGen,
     setAnimationDurationValue,
     setAutoContinueOnTruncatedCount,
+    setChatLoadFailed,
+    setChatLoading,
     setChatMetadata,
     setChatSaveTimeout,
     setClientVersion,
@@ -248,6 +251,8 @@ import {
     maybeApplyCharacterBoundPreset,
     initOpenAI,
     captureCharacterBoundSettingsSave,
+    isCustomConnectionTransition,
+    deferSettingsSaveForCustomConnection,
 } from './scripts/openai.js';
 
 import { openManageBoundPresetsDialog } from './scripts/character/manage-bound-presets-dialog.js';
@@ -405,7 +410,7 @@ import { loader } from './scripts/action-loader.js';
 import { BulkEditOverlay } from './scripts/BulkEditOverlay.js';
 import { initTextGenModels, initTextGenModelSelects } from './scripts/textgen-models.js';
 import { enhanceContainerSelects, syncLukerSelect } from './scripts/lens-shared/select.js';
-import { appendFileContent, hasPendingFileAttachment, populateFileAttachment, decodeStyleTags, encodeStyleTags, hideChatMessageRange, isExternalMediaAllowed, preserveNeutralChat, restoreNeutralChat, formatCreatorNotes, initChatUtilities, addDOMPurifyHooks } from './scripts/chats.js';
+import { appendFileContent, attachFiles, clearPendingFileAttachments, getPendingFileAttachments, hasPendingFileAttachment, populateFileAttachment, decodeStyleTags, encodeStyleTags, hideChatMessageRange, isExternalMediaAllowed, preserveNeutralChat, restoreNeutralChat, formatCreatorNotes, initChatUtilities, addDOMPurifyHooks } from './scripts/chats.js';
 import { wireEntryPoints as wireChatMergeSplit } from './scripts/chat-merge-split.js';
 import { autoSelectPreset, getPresetManager, initPresetManager } from './scripts/preset-manager.js';
 import { evaluateMacros, getLastMessageId, initMacros } from './scripts/macros.js';
@@ -560,6 +565,7 @@ export {
     characters,
     chat,
     chatDragDropHandler,
+    chatLoadFailed,
     chat_metadata,
     comment_avatar,
     converter,
@@ -570,6 +576,7 @@ export {
     depth_prompt_role_default,
     displayVersion,
     extension_prompts,
+    isChatLoading,
     isChatSaving,
     is_send_press,
     lastSwipeInfo,
@@ -583,6 +590,7 @@ export {
     online_status,
     recentSwipes,
     selected_button,
+    setChatLoading,
     settings,
     settingsReady,
     streamingProcessor,
@@ -596,6 +604,9 @@ export {
 } from './scripts/state/index.js';
 
 export {
+    attachFiles,
+    clearPendingFileAttachments,
+    getPendingFileAttachments,
     user_avatar,
     setUserAvatar,
     setImmersiveMode,
@@ -879,7 +890,7 @@ async function getClientVersion() {
         }));
         setCurrentVersion(lukerVersion);
 
-        const stCompatVersion = data.stCompatVersion || '1.19.1';
+        const stCompatVersion = data.stCompatVersion || '1.20.1';
         $('#version_display').text(`${displayVersion} · SillyTavern ${stCompatVersion}`);
         $('#version_display_welcome').text(displayVersion);
         syncUpdateCenterControls();
@@ -1459,6 +1470,7 @@ function initStandaloneMode() {
 }
 
 export function cancelStatusCheck(reason = 'Manually cancelled status check') {
+    if (isCustomConnectionTransition()) return;
     abortStatusCheck?.abort(new AbortReason(reason));
     setAbortStatusCheck(new AbortController());
     setOnlineStatus('no_connection');
@@ -1597,6 +1609,10 @@ const characterCatalog = createCharacterCatalogController({
     clearChat: (...args) => clearChat(...args),
     getChatTransitionEpoch: (...args) => getChatTransitionEpoch(...args),
     beginChatTransition: (...args) => beginChatTransition(...args),
+    endChatTransition: (...args) => endChatTransition(...args),
+    startChatOpen,
+    watchChatOpens,
+    isChatLoadFailed: () => chatLoadFailed,
     cancelTtsPlay: (...args) => cancelTtsPlay(...args),
     loadChat: (...args) => getChat(...args),
     selectRightMenuWithAnimation: (...args) => selectRightMenuWithAnimation(...args),
@@ -1708,6 +1724,11 @@ const chatSessionController = createChatSessionController({
     get loader() { return loader; },
     get regex_placement() { return regex_placement; },
     get system_message_types() { return system_message_types; },
+    startChatLoad,
+    startChatOpen,
+    watchChatOpens,
+    reloadAfterChatLoadError,
+    isChatLoadFailed: () => chatLoadFailed,
     getGroups: () => groups,
     getSelectedGroup: () => selected_group,
     getChatElement: () => chatElement,
@@ -1768,6 +1789,7 @@ const chatSessionController = createChatSessionController({
     uuidv4,
     consumePendingForceOverwrite: (...args) => consumePendingForceOverwrite(...args),
     resolveChatStateTarget: (...args) => resolveChatStateTarget(...args),
+    invalidateChatWriteSnapshot: (...args) => invalidateChatWriteSnapshot(...args),
     rememberChatMetadataSnapshot: (...args) => rememberChatMetadataSnapshot(...args),
     rememberChatMessageSnapshot: (...args) => rememberChatMessageSnapshot(...args),
     delay,
@@ -1846,6 +1868,93 @@ export function cancelDebouncedChatSave() {
     }
 }
 
+let chatLoadCount = 0;
+/**
+ * Set while another character is selected for a moment, as /ask does. The chat in memory still belongs to the
+ * character selected before, so a save in that time would write it into the other character's chat file.
+ */
+let areChatSavesPaused = false;
+let chatOpenCount = 0;
+/** Whether a reply is waiting for its tools */
+let isRunningTools = false;
+
+/**
+ * Starts a character or group chat load.
+ * @returns {() => boolean} Tells whether another chat load has started, or the chat has been cleared, since.
+ */
+export function startChatLoad() {
+    chatLoadCount++;
+    return watchChatLoads();
+}
+
+/**
+ * @returns {() => boolean} Tells whether a character or group chat load has started, or the chat has been cleared, since.
+ */
+export function watchChatLoads() {
+    const loadNumber = chatLoadCount;
+    return () => loadNumber !== chatLoadCount;
+}
+
+/**
+ * @returns {() => boolean} Tells whether another chat has been opened since.
+ */
+export function watchChatOpens() {
+    const openNumber = chatOpenCount;
+    return () => openNumber !== chatOpenCount;
+}
+
+/**
+ * Starts opening a chat. Code that opens a chat calls this first, and after each wait it stops if another chat has been opened since.
+ * @returns {() => boolean} Tells whether another chat has been opened since.
+ */
+export function startChatOpen() {
+    chatOpenCount++;
+    return watchChatOpens();
+}
+
+/**
+ * Pauses or resumes chat saves while another character is selected for a moment. See {@link areChatSavesPaused}.
+ * @param {boolean} value
+ */
+export function setChatSavesPaused(value) {
+    areChatSavesPaused = Boolean(value);
+}
+
+/**
+ * Sets whether a reply is currently waiting for function tools to finish.
+ * @param {boolean} value
+ */
+export function setIsRunningTools(value) {
+    isRunningTools = Boolean(value);
+}
+
+/**
+ * Tells the user that a chat could not be loaded, then reloads the page.
+ * Showing a fresh chat instead would save it over the real chat file.
+ * @param {Error} error The load error
+ * @returns {Promise<never>} Never settles, so that the caller doesn't go on with the chat that was not loaded.
+ */
+export async function reloadAfterChatLoadError(error) {
+    console.error('Chat could not be loaded:', error);
+    // The popup for an earlier load error is already open.
+    if (chatLoadFailed) {
+        return new Promise(() => { });
+    }
+    setChatLoadFailed(true);
+    try {
+        await Popup.show.text(t`ERROR: Chat could not be loaded.`, t`<p>After you click OK, the page will be reloaded to prevent data corruption.</p>`);
+        // Block input until the reload. Don't auto-load the same chat after it, or a chat that can't be read would show this on every page load.
+        document.body.inert = true;
+        setActiveCharacter(null);
+        setActiveGroup(null);
+        await Promise.race([saveSettings(), delay(DEFAULT_SAVE_EDIT_TIMEOUT)]);
+    } catch (reloadError) {
+        console.error('Error before reloading the page:', reloadError);
+    }
+    window.location.reload();
+    return new Promise(() => { });
+}
+
 /**
  * Visually removes all chat message elements.
  * @param {object} [options] Options
@@ -1853,6 +1962,10 @@ export function cancelDebouncedChatSave() {
  * @param {function(): boolean} [options.isCurrent] Whether the originating chat entry still owns the clear.
  */
 export async function clearChat({ clearData = false, isCurrent = undefined } = {}) {
+    if (clearData) {
+        chatLoadCount++;
+    }
+    chatElement.removeClass('chat_opened');
     return chatSessionController.clearChat({ clearData, isCurrent });
 }
 
@@ -1925,8 +2038,10 @@ async function getSettledSendTextareaState(maxWaitMs = 700) {
 
 /**
  * Send the message currently typed into the chat box.
+ * @param {object} [options] Send options
+ * @param {number} [options.forceChId] In a group chat, the character ID of the member who replies, instead of the group's reply order. Ignored if that character is not a member
  */
-export async function sendTextareaMessage() {
+export async function sendTextareaMessage({ forceChId } = {}) {
     // don't proceed during swipeGenerate()
     if (swipeState == SWIPE_STATE.EDITING) {
         toastr.warning(t`Confirm the edit to start a generation.`, t`You cannot send a message during a swipe-edit.`);
@@ -1964,14 +2079,44 @@ export async function sendTextareaMessage() {
         await newAssistantChat({ temporary: false });
     }
 
+    // Generation trusts this ID, so only a member of the open group may get through.
+    let force_chid = undefined;
+    if (selected_group && forceChId !== undefined) {
+        const group = groups.find(x => x.id === selected_group);
+        if (Number.isInteger(forceChId) && group?.members?.includes(characters[forceChId]?.avatar)) {
+            force_chid = forceChId;
+        } else {
+            console.warn(`WARN: Character ${forceChId} is not a member of this group. Using the group's reply order.`);
+        }
+    }
+
     try {
         setPendingUserInputText(textareaText);
-        let generation = await Generate(generateType);
+        let generation = await Generate(generateType, { force_chid });
         return generation;
     } finally {
         setPendingUserInputText(null);
         showSwipeButtons();
     }
+}
+
+const userInputGenerateMutex = new SimpleMutex(sendTextareaMessage);
+
+/**
+ * Sends from the chat box exactly like the send button: slash commands run, attachments go along,
+ * and a generation starts. A send that is already running wins, so concurrent calls are ignored.
+ * @param {string} [text] Text to put into the chat box first. Leave it out to send what is already typed.
+ * @param {object} [options] Send options
+ * @param {number} [options.forceChId] In a group chat, the character ID of the member who replies, instead of the group's reply order. Ignored if that character is not a member
+ * @returns {Promise<void>}
+ */
+export async function sendChatInput(text, { forceChId } = {}) {
+    if (typeof text === 'string') {
+        const textarea = /** @type {HTMLTextAreaElement} */ (document.getElementById('send_textarea'));
+        textarea.value = text;
+        textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    await userInputGenerateMutex.update({ forceChId });
 }
 
 export function messageFormatting(mes, ch_name, isSystem, isUser, messageId, sanitizerOverrides = {}, isReasoning = false) {
@@ -2043,6 +2188,7 @@ const messageRenderer = createMessageRenderer({
     moment,
     get COMMENT_NAME_DEFAULT() { return COMMENT_NAME_DEFAULT; },
     get MessageFormatter() { return MessageFormatter; },
+    get ToolManager() { return ToolManager; },
     get regex_placement() { return regex_placement; },
     get getRegexedString() { return getRegexedString; },
     fixMarkdown,
@@ -2640,14 +2786,15 @@ export async function getExtensionPrompt(position = extension_prompt_types.IN_PR
         }
         return true;
     };
-    const promptPromises = Object.keys(extension_prompts)
+    const candidates = Object.keys(extension_prompts)
         .sort()
         .map((x) => extension_prompts[x])
         .filter(x => x.position == position && x.value)
         .filter(x => depth === undefined || x.depth === undefined || x.depth === depth)
-        .filter(x => role === undefined || x.role === undefined || x.role === role)
-        .filter(filterByFunction);
-    const prompts = await Promise.all(promptPromises);
+        .filter(x => role === undefined || x.role === undefined || x.role === role);
+    // The filter function may be async, so it cannot be passed to Array.filter directly
+    const passes = await Promise.all(candidates.map(filterByFunction));
+    const prompts = candidates.filter((_, index) => passes[index]);
 
     let values = prompts.map(x => x.value.trim()).join(separator);
     if (wrap && values.length && !values.startsWith(separator)) {
@@ -2670,9 +2817,12 @@ export async function getExtensionPrompt(position = extension_prompt_types.IN_PR
  * @param {string} value Input string
  * @param {string?} name1Override Override for name1
  * @param {string?} name2Override Override for name2
+ * @param {Object} [options] Macro substitution options
+ * @param {typeof substituteParams} [options.substitute]
+ * @param {boolean} [options.deferOriginal=false] Preserve {{original}} for the prompt override pass
  * @returns {string} Processed string
  */
-export function baseChatReplace(value, name1Override = null, name2Override = null, { substitute = substituteParams } = {}) {
+export function baseChatReplace(value, name1Override = null, name2Override = null, { substitute = substituteParams, deferOriginal = false } = {}) {
     if (typeof value === 'string' && value.length > 0) {
         // skipSideEffects:true — character card fields (first_mes, alternate
         // greetings, persona blocks) get rendered into prompt templates on every
@@ -2680,7 +2830,9 @@ export function baseChatReplace(value, name1Override = null, name2Override = nul
         // when first_mes lands in chat[0] and op-log scans it, not every time
         // the prompt is rebuilt. Without this flag, every generation would reset
         // chat_metadata.variables back to the first_mes initial values.
-        value = substitute(value, { name1Override, name2Override, replaceCharacterCard: false, skipSideEffects: true });
+        // The experimental engine needs an explicit placeholder until the base prompt is available.
+        const dynamicMacros = deferOriginal && power_user.experimental_macro_engine ? { original: '{{original}}' } : undefined;
+        value = substitute(value, { name1Override, name2Override, replaceCharacterCard: false, skipSideEffects: true, dynamicMacros });
 
         if (power_user.collapse_newlines) {
             value = collapseNewlines(value);
@@ -2852,11 +3004,11 @@ export function getCharacterCardFieldsLazy({ chid = undefined, replace = baseCha
         system: () => {
             if (!character) return '';
             const systemPrompt = chat_metadata.system_prompt || getCharacterSystemPrompt(character) || '';
-            return power_user.prefer_character_prompt ? replace(systemPrompt.trim()) : '';
+            return power_user.prefer_character_prompt ? replace(systemPrompt.trim(), null, null, { deferOriginal: true }) : '';
         },
         jailbreak: () => {
             if (!character) return '';
-            return power_user.prefer_character_jailbreak ? replace(getCharacterPostHistoryInstructions(character)?.trim()) : '';
+            return power_user.prefer_character_jailbreak ? replace(getCharacterPostHistoryInstructions(character)?.trim(), null, null, { deferOriginal: true }) : '';
         },
         version: () => getCharacterVersion(character),
         charDepthPrompt: () => {
@@ -3236,16 +3388,31 @@ export async function generateRawData({ prompt = '', api = null, instructOverrid
 
             switch (api) {
                 case 'kobold':
-                case 'koboldhorde':
+                case 'koboldhorde': {
+                    const isHorde = api === 'koboldhorde';
+                    let maxLength = Number(effectiveAmountGen);
+                    let maxContext = max_context;
+
+                    if (isHorde && (horde_settings.auto_adjust_context_length || horde_settings.auto_adjust_response_length)) {
+                        const adjustedParams = await adjustHordeGenerationParams(max_context, effectiveAmountGen);
+                        if (horde_settings.auto_adjust_response_length) {
+                            maxLength = Math.min(maxLength, adjustedParams.maxLength);
+                            maxLength = Math.max(maxLength, MIN_LENGTH); // prevent validation errors
+                        }
+                        if (horde_settings.auto_adjust_context_length) {
+                            maxContext = adjustedParams.maxContextLength;
+                        }
+                    }
+
                     if (kai_settings.preset_settings === 'gui') {
-                        generateData = { prompt: prompt, gui_settings: true, max_length: effectiveAmountGen, max_context_length: max_context, api_server: kai_settings.api_server };
+                        generateData = { prompt: prompt, gui_settings: true, max_length: maxLength, max_context_length: maxContext, api_server: kai_settings.api_server };
                     } else {
-                        const isHorde = api === 'koboldhorde';
                         const koboldSettings = peekPresetSlot(koboldai_settings, koboldai_setting_names[kai_settings.preset_settings])
                             || await ensureKoboldPresetHydrated(kai_settings.preset_settings, { signal: eventAbortController.signal });
-                        generateData = getKoboldGenerationData(prompt.toString(), koboldSettings, effectiveAmountGen, max_context, isHorde, 'quiet');
+                        generateData = getKoboldGenerationData(prompt.toString(), koboldSettings, maxLength, maxContext, isHorde, 'quiet');
                     }
                     break;
+                }
                 case 'novel': {
                     const novelSettings = peekPresetSlot(novelai_settings, novelai_setting_names[nai_settings.preset_settings_novel])
                         || await ensureNovelPresetHydrated(nai_settings.preset_settings_novel, { signal: eventAbortController.signal });
@@ -3693,9 +3860,19 @@ const generationOrchestrator = createGenerationOrchestrator({
     extractMessageById: (...args) => extractMessageById(...args),
     getGeneratingApi: (...args) => getGeneratingApi(...args),
     getGeneratingModel: (...args) => getGeneratingModel(...args),
+    setIsRunningTools,
+    syncMesToSwipe: (...args) => syncMesToSwipe(...args),
     shiftUpByOne: (e, i, a) => shiftUpByOne(e, i, a),
     shiftDownByOne: (e, i, a) => shiftDownByOne(e, i, a),
 });
+
+function canContinueMessage() {
+    if (chat.length && chat.length - 1 === this_edit_mes_id) {
+        toastr.warning(t`Finish the edit before starting a generation.`, t`You cannot continue the message you are editing.`);
+        return false;
+    }
+    return true;
+}
 
 /**
  * MARK:Generate()
@@ -3706,6 +3883,10 @@ const generationOrchestrator = createGenerationOrchestrator({
  * @returns {Promise<any>} Returns a promise that resolves when the text is done generating.
  */
 export async function Generate(type, options = {}, dryRun = false) {
+    if (type === 'continue' && !dryRun && !canContinueMessage()) {
+        unblockGeneration(type);
+        return;
+    }
     return await generationOrchestrator.generateInternal(type, options, dryRun);
 }
 //MARK: Generate() ends
@@ -3828,8 +4009,8 @@ function unblockGeneration(type, { suppress = false } = {}) {
         return;
     }
 
-    // Don't unblock if a parallel stream is still running
-    if (type === 'quiet' && streamingProcessor && !streamingProcessor.isFinished) {
+    // Don't unblock if a parallel stream is still running, or if a tool of a reply generated this
+    if (type === 'quiet' && (isRunningTools || (streamingProcessor && !streamingProcessor.isFinished))) {
         return;
     }
 
@@ -4944,8 +5125,7 @@ export async function saveReply({ type, getMessage, fromStreaming = false, title
     const generationFinished = new Date();
     if (type === 'swipe') {
         oldMessage = lastMessage.mes;
-        lastMessage.swipes.length++;
-        if (lastMessage.swipe_id === lastMessage.swipes.length - 1) {
+        if (lastMessage.swipe_id >= lastMessage.swipes.length - 1) {
             lastMessage.title = title;
             lastMessage.mes = getMessage;
             lastMessage.gen_started = generation_started;
@@ -5112,6 +5292,7 @@ export async function saveReply({ type, getMessage, fromStreaming = false, title
     if (Array.isArray(swipes) && swipes.length > 0) {
         const swipeInfoExtra = structuredClone(item.extra ?? {});
         clearPerSwipeExtraFields(swipeInfoExtra);
+        delete swipeInfoExtra.swipe_tool_calls;
         /** @type {SwipeInfo} */
         const swipeInfo = {
             send_date: item.send_date,
@@ -5266,6 +5447,7 @@ export function setCharacterName(value) {
  * @param {string|'no_connection'} value Connection status value
  */
 export function setOnlineStatus(value) {
+    if (isCustomConnectionTransition()) return;
     const previousStatus = online_status;
     setOnlineStatusValue(value);
     displayOnlineStatus();
@@ -5581,6 +5763,13 @@ export async function saveChatMetadata(withMetadata = undefined, retryCount = 0)
  * @returns {Promise<void>}
  */
 export async function saveChat() {
+    if (chatLoadFailed) {
+        return;
+    }
+    if (areChatSavesPaused) {
+        console.warn('saveChat skipped: another character is selected for a moment');
+        return;
+    }
     return await chatPersistenceController.saveChat(...arguments);
 }
 
@@ -5609,6 +5798,8 @@ const chatTransitionCoordinator = createChatTransitionCoordinator({
     t: (...args) => t(...args),
     translate: (...args) => translate(...args),
     negativePopupResult: 0,
+    watchChatOpens: () => watchChatOpens(),
+    setChatLoading: (value) => setChatLoading(value),
 });
 
 export function getChatTransitionEpoch() {
@@ -5627,8 +5818,8 @@ export function bumpChatTransitionEpoch() {
  * @param {boolean} [options.skipConfirmation=false] Skip modal dialog while still cancelling/fencing active work
  * @returns {Promise<boolean>} True if safe to proceed, false if cancelled
  */
-export async function confirmChatSwitchGuard({ skipConfirmation = false } = {}) {
-    return await chatTransitionCoordinator.confirmChatSwitchGuard({ skipConfirmation });
+export function confirmChatSwitchGuard({ skipConfirmation = false } = {}) {
+    return chatTransitionCoordinator.confirmChatSwitchGuard({ skipConfirmation });
 }
 
 /**
@@ -6032,6 +6223,9 @@ export function requestAsyncDiffForNextSettingsSave() {
  * The returned payload belongs to this attempt, not subsequent queued changes.
  */
 export async function saveSettings(loopCounter = 0, options = null) {
+    if (deferSettingsSaveForCustomConnection()) {
+        return { ok: false, deferred: true };
+    }
     return settingsBootstrapController.saveSettings(loopCounter, options);
 }
 
@@ -6332,6 +6526,13 @@ export async function saveMetadata(options = {}) {
 }
 
 export async function saveChatConditional(options = {}) {
+    if (chatLoadFailed) {
+        return new Promise(() => { });
+    }
+    if (areChatSavesPaused) {
+        console.warn('saveChatConditional skipped: another character is selected for a moment');
+        return;
+    }
     return await chatPersistenceController.saveChatConditional(options);
 }
 
@@ -6468,6 +6669,8 @@ const swipeController = createSwipeController({
     get Popup() { return Popup; },
     getChatElement: () => chatElement,
     getPowerUser: () => power_user,
+    watchChatLoads,
+    renderSwipeToolCalls: (...args) => messageRenderer.renderSwipeToolCalls(...args),
     isGenerating,
     isStreamingEnabled,
     isHordeGenerationNotAllowed,
@@ -6833,6 +7036,8 @@ const chatDomBindings = createChatDomBindings({
     get Popup() { return Popup; },
     get POPUP_TYPE() { return POPUP_TYPE; },
     get POPUP_RESULT() { return POPUP_RESULT; },
+    sendChatInput,
+    canContinueMessage,
     getSelectedGroup: () => selected_group,
     getGroups: () => groups,
     getChatElement: () => chatElement,
@@ -6955,6 +7160,7 @@ const characterDomBindings = createCharacterDomBindings({
 const shellDomBindings = createShellDomBindings({
     cancelStatusCheck,
     changeMainAPI,
+    isCustomConnectionTransition,
     saveSettingsDebounced: (...args) => saveSettingsDebounced(...args),
     doDrawerOpenClick(...args) { return doDrawerOpenClick.apply(this, args); },
     doNavbarIconClick(...args) { return doNavbarIconClick.apply(this, args); },
@@ -6969,6 +7175,8 @@ const shellDomBindings = createShellDomBindings({
 
 // MARK: DOM Handlers Start
 jQuery(async function () {
+    eventSource.on(event_types.CHAT_CHANGED, chatId => chatElement.toggleClass('chat_opened', !!chatId));
+
     await waitForPageLoad();
 
     // Wire the diagnostics menu before startup work begins. The preloader

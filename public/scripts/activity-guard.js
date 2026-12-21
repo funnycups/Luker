@@ -406,10 +406,10 @@ export function buildChatSwitchBlockingReasons({
  * @param {() => string[]} deps.getBlockingReasons
  * @param {() => boolean} [deps.isGenerating]
  * @param {(reasons: string[]) => Promise<boolean>|boolean} deps.confirmDialog
- * @param {() => void} deps.onEpochBump
+ * @param {() => number|void} deps.onEpochBump
  * @param {() => void} deps.onStopGeneration
  * @param {() => void} deps.onCancelActivities
- * @returns {(options?: { skipConfirmation?: boolean }) => Promise<boolean>}
+ * @returns {(options?: { skipConfirmation?: boolean, isSuperseded?: () => boolean, onBumpedEpoch?: (epoch: number) => void }) => Promise<boolean>}
  */
 export function createChatSwitchConfirmRunner(deps) {
     if (!deps || typeof deps !== 'object') {
@@ -446,8 +446,8 @@ export function createChatSwitchConfirmRunner(deps) {
 
     let inFlight = false;
 
-    return async function runChatSwitchConfirm({ skipConfirmation = false } = {}) {
-        if (inFlight) {
+    return async function runChatSwitchConfirm({ skipConfirmation = false, isSuperseded = undefined, onBumpedEpoch = undefined } = {}) {
+        if (inFlight && !skipConfirmation) {
             return false;
         }
 
@@ -457,7 +457,10 @@ export function createChatSwitchConfirmRunner(deps) {
         }
 
         const runCleanup = () => {
-            onEpochBump();
+            const bumpedEpoch = onEpochBump();
+            if (typeof bumpedEpoch === 'number') {
+                onBumpedEpoch?.(bumpedEpoch);
+            }
             if (isGenerating()) {
                 onStopGeneration();
             }
@@ -472,7 +475,7 @@ export function createChatSwitchConfirmRunner(deps) {
         inFlight = true;
         try {
             const confirmed = await confirmDialog(reasons);
-            if (!confirmed) {
+            if (!confirmed || isSuperseded?.()) {
                 return false;
             }
             runCleanup();

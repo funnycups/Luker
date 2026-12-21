@@ -23,6 +23,7 @@ beforeAll(async () => {
         },
     }));
     jest.unstable_mockModule('../public/scripts/utils.js', () => ({
+        cancelDebounce: jest.fn(),
         debounce: (fn) => fn,
         escapeRegex: (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
     }));

@@ -23,8 +23,10 @@ export function createMessageEditorController(host) {
     // Common code for message editor done and auto-save
     function updateMessage(div) {
         const mesBlock = div.closest('.mes_block');
-        let text = mesBlock.find('.edit_textarea').val()
-            ?? mesBlock.find('.mes_text').text();
+        let text = mesBlock.find('.edit_textarea').val();
+        if (typeof text !== 'string') {
+            return;
+        }
         const mesElement = div.closest('.mes');
         const mes = chat[mesElement.attr('mesid')];
 
@@ -134,7 +136,11 @@ export function createMessageEditorController(host) {
     }
 
     function messageEditAuto(div) {
-        const { mesBlock, text, mes, bias } = updateMessage(div);
+        const updatedMessage = updateMessage(div);
+        if (!updatedMessage) {
+            return;
+        }
+        const { mesBlock, text, mes, bias } = updatedMessage;
 
         mesBlock.find('.mes_text').val('');
         mesBlock.find('.mes_text').val(host.messageFormatting(
@@ -326,7 +332,13 @@ export function createMessageEditorController(host) {
         }
         const editedMessageId = Number(currentEditMesId);
 
-        let { mesBlock, bias, mes } = updateMessage(div);
+        const updatedMessage = updateMessage(div);
+        if (!updatedMessage) {
+            // The editor textarea is gone, so there is nothing to save. Close the editor instead of leaving it half open.
+            await messageEditCancel(editedMessageId);
+            return;
+        }
+        let { mesBlock, bias, mes } = updatedMessage;
         host.clearNativeReplayBlocks(mes);
 
         const messageElement = host.getChatElement().children('.mes').filter(`[mesid="${editedMessageId}"]`);

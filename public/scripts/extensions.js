@@ -1,4 +1,5 @@
 import { Popper } from '../lib.js';
+import { resumeCustomProviderOwner, suspendCustomProviderOwner } from './custom-providers.js';
 
 import { eventSource, event_types, saveSettings, saveSettingsDebounced, getRequestHeaders, animation_duration, EXTENSIONS_CLIENT_VERSION, buildObjectPatchOperationsAsync, buildObjectPatchOperations, cloneAsJsonWire } from '../script.js';
 import { POPUP_RESULT, POPUP_TYPE, Popup, callGenericPopup } from './popup.js';
@@ -297,6 +298,15 @@ function getExtensionType(externalId) {
 }
 
 /**
+ * Gets the folder name of a third-party extension.
+ * @param {string} name Extension name, with or without the leading 'third-party/' or '/'
+ * @returns {string} Folder name
+ */
+function getExtensionFolder(name) {
+    return name.replace(/^third-party(?=\/)/, '').replace(/^\//, '');
+}
+
+/**
  * Generates a CSS selector for an extension based on its name, allowing omission of a common prefix.
  * @param {string} name Name of the extension, with or without the "third-party" prefix
  * @param {object} [options] Optional parameters
@@ -424,6 +434,8 @@ function hasExtensionHook(name, hookName) {
  * @returns {Promise<void>}
  */
 async function callExtensionHook(name, hookName) {
+    if (['disable', 'delete', 'clean'].includes(hookName)) suspendCustomProviderOwner(name);
+    if (['activate', 'enable'].includes(hookName)) resumeCustomProviderOwner(name);
     const manifest = manifests[name];
 
     if (!manifest) {
@@ -1619,7 +1631,7 @@ async function updateExtension(extensionName, quiet, timeout = null, force = fal
 
         if (data.isUpToDate) {
             if (!quiet) {
-                toastr.success('Extension is already up to date');
+                toastr.success(t`Extension is already up to date`);
             }
         } else {
             const fullExtensionName = extensionName.startsWith('third-party') ? extensionName : `third-party${extensionName}`;
@@ -1802,12 +1814,13 @@ async function moveExtension(extensionName, source, destination) {
 
 /**
  * Deletes an extension via the API.
- * @param {string} extensionName Extension name to delete
+ * @param {string} extensionName Extension name to delete, with or without the leading 'third-party/'
  * @param {boolean} [shouldClean=false] Whether to also run the 'clean' hook before deleting
  * @returns {Promise<boolean>} True if the extension was deleted
  */
 export async function deleteExtension(extensionName, shouldClean = false) {
-    const fullExtensionName = extensionName.startsWith('third-party') ? extensionName : `third-party${extensionName}`;
+    const folderName = getExtensionFolder(extensionName);
+    const fullExtensionName = `third-party/${folderName}`;
 
     if (shouldClean) {
         await callExtensionHook(fullExtensionName, 'clean');
@@ -1820,8 +1833,8 @@ export async function deleteExtension(extensionName, shouldClean = false) {
             method: 'POST',
             headers: getRequestHeaders(),
             body: JSON.stringify({
-                extensionName,
-                global: getExtensionType(extensionName) === 'global',
+                extensionName: folderName,
+                global: getExtensionType(fullExtensionName) === 'global',
             }),
         });
 
@@ -1832,8 +1845,8 @@ export async function deleteExtension(extensionName, shouldClean = false) {
             return false;
         }
     } catch (error) {
-        console.error('Error:', error);
-        toastr.error(t`Extension delete failed`);
+        console.error('Extension deletion failed:', error);
+        toastr.error(t`Extension ${folderName} could not be deleted. See the browser console for details.`);
         return false;
     }
 
@@ -1841,7 +1854,7 @@ export async function deleteExtension(extensionName, shouldClean = false) {
     if (!(await saveSettings()).ok) return false;
 
     requiresReload = true;
-    toastr.success(t`Extension ${extensionName} deleted`, t`Reload the page to apply changes`);
+    toastr.success(t`Extension ${folderName} deleted`, t`Reload the page to apply changes`);
     return true;
 }
 

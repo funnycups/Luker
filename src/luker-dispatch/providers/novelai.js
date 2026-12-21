@@ -11,9 +11,7 @@ import { dispatchLog as console } from '../logging.js';
 // Preserved from the legacy handler:
 //   • API key resolved via ctx.secrets.read(SECRET_KEYS.NOVEL); missing key
 //     emits error
-//   • Model-family URL branch:
-//       model contains 'kayra' | 'erato' → TEXT_NOVELAI
-//       otherwise                       → API_NOVELAI
+//   • Host routing: all text models use TEXT_NOVELAI (text.novelai.net)
 //   • Streaming vs non-streaming suffix:
 //       stream    → `${base}/ai/generate-stream`
 //       non-stream→ `${base}/ai/generate`
@@ -38,7 +36,6 @@ import { pipeResponseBodyToEmit } from '../response-stream.js';
 import { isAbortError } from '../../endpoints/backends/model-list-probe-utils.js';
 import util from 'node:util';
 
-const API_NOVELAI = 'https://api.novelai.net';
 const TEXT_NOVELAI = 'https://text.novelai.net';
 
 // ---------------------------------------------------------------------------
@@ -222,9 +219,8 @@ export async function dispatchNovelAI(ctx) {
     }
 
     try {
-        const model = String(body.model || '');
-        const baseURL = (model.includes('kayra') || model.includes('erato')) ? TEXT_NOVELAI : API_NOVELAI;
-        const url = body.streaming ? `${baseURL}/ai/generate-stream` : `${baseURL}/ai/generate`;
+        // All text models are served by text.novelai.net; Clio left api.novelai.net on 2026-11-20
+        const url = body.streaming ? `${TEXT_NOVELAI}/ai/generate-stream` : `${TEXT_NOVELAI}/ai/generate`;
 
         ctx.inspection.attach(url, apiKey, data);
 

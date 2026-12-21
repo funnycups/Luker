@@ -16,7 +16,8 @@ import {
     getUserTargetByType,
     seedContentForUser,
 } from '../content-seeding/index.js';
-import { isValidUrl } from '../util.js';
+import { isValidUrl, sanitizeFileName } from '../util.js';
+import { getUntrustedRequestAgent } from '../private-request-filter.js';
 import {
     HostNotWhitelistedError,
     buildHostNotWhitelistedPayload,
@@ -178,7 +179,7 @@ async function downloadPygmalionCharacter(id) {
             throw new Error('Failed to download avatar');
         }
 
-        const avatarResult = await fetch(avatarUrl);
+        const avatarResult = await fetchCardAvatar(avatarUrl);
         const avatarBuffer = Buffer.from(await avatarResult.arrayBuffer());
 
         const cardBuffer = write(avatarBuffer, JSON.stringify(characterData));
@@ -489,7 +490,7 @@ async function downloadPerchanceCharacter(slug) {
                 'data': charData,
             }));
 
-            const fileName = `${charData.name}.png`;
+            const fileName = `${sanitizeFileName(charData.name) || sanitizeFileName(slug) || 'character'}.png`;
             const fileType = 'image/png';
 
             return { buffer, fileName, fileType };
@@ -509,7 +510,7 @@ async function downloadPerchanceCharacter(slug) {
  */
 async function extractPerchanceCharacterFromGz(result) {
     const compressedBuffer = await result.arrayBuffer();
-    const decompressedBuffer = zlib.gunzipSync(compressedBuffer);
+    const decompressedBuffer = zlib.gunzipSync(compressedBuffer, { maxOutputLength: 50 * 1024 * 1024 });
 
     // inside the gz file, there is a file of the same name without extensions, but it is a json file
 
@@ -527,6 +528,21 @@ async function extractPerchanceCharacterFromGz(result) {
     }
 
     return perchanceCharData.addCharacter;
+}
+
+/**
+ * Downloads an avatar image from a URL that a downloaded card names.
+ * The URL is written by whoever made the card, so only public web addresses are requested.
+ * @param {string} avatarUrl URL of the avatar
+ * @param {Record<string, string>} [headers] Request headers
+ * @returns {Promise<import('node-fetch').Response>} Response of the image host
+ */
+async function fetchCardAvatar(avatarUrl, headers = {}) {
+    const url = new URL(avatarUrl);
+    if (!['http:', 'https:'].includes(url.protocol)) {
+        throw new Error(`Avatar URL has an unsupported protocol: ${url.protocol}`);
+    }
+    return await fetch(url, { headers, agent: getUntrustedRequestAgent() });
 }
 
 /** * Fetches the avatar from Perchance URL or uses a default avatar if not available.
@@ -559,7 +575,14 @@ async function fetchPerchanceAvatar(avatarUrl, isAvatarBase64) {
 
     // Fetch avatar from URL
     console.log('Fetching Perchance avatar from URL:', avatarUrl);
-    const avatarResponse = await fetch(avatarUrl, { headers: { 'User-Agent': USER_AGENT } });
+    /** @type {import('node-fetch').Response} */
+    let avatarResponse;
+    try {
+        avatarResponse = await fetchCardAvatar(avatarUrl, { 'User-Agent': USER_AGENT });
+    } catch (error) {
+        console.warn('Could not fetch Perchance avatar, using default avatar:', error?.message);
+        return defaultAvatarBuffer;
+    }
 
     if (avatarResponse.ok) {
         const avatarContentType = avatarResponse.headers.get('content-type');
@@ -763,7 +786,7 @@ router.post('/importUUID', async (request, response) => {
         }
 
         if (result.fileType) response.set('Content-Type', result.fileType);
-        response.set('Content-Disposition', `attachment; filename="${result.fileName}"`);
+        response.set('Content-Disposition', `attachment; filename="${encodeURI(result.fileName)}"`);
         response.set('X-Custom-Content-Type', uuidType);
         return response.send(result.buffer);
     } catch (error) {

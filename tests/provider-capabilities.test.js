@@ -531,11 +531,11 @@ describe('provider-capabilities (unified declarative schema & normalizer)', () =
             expect('tool_choice' in dsrOff).toBe(false);
             expect('logprobs' in dsrOff).toBe(false);
 
-            // gpt-5.4-chat-latest keeps 1M ctx + xhigh, gemma-2 keeps temp max 1.0, qwen3.5 matches toggle
+            // gpt-5.4-chat-latest keeps 1M ctx + xhigh, gemma-2 allows temp max 2.0, qwen3.5 matches toggle
             const gpt54Chat = resolveModelCapabilities('gpt-5.4-chat-latest', { source: 'openai' });
             expect(gpt54Chat.contextWindow).toBe(1000000);
             expect(resolveReasoningEffort('xhigh', gpt54Chat)).toBe('xhigh');
-            expect(resolveModelCapabilities('gemma-2-27b-it', { source: 'makersuite' }).bounds.temperature.max).toBe(1.0);
+            expect(resolveModelCapabilities('gemma-2-27b-it', { source: 'makersuite' }).bounds.temperature.max).toBe(2.0);
             expect(resolveReasoningEffort('high', resolveModelCapabilities('qwen/qwen3.5-32b', { source: 'groq' }))).toBe('default');
         });
 

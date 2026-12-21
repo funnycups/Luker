@@ -31,6 +31,7 @@ import {
     clamp,
     deepMerge,
     delay,
+    escapeHtml,
     getBase64Async,
     getCharaFilename,
     initScrollHeight,
@@ -171,6 +172,7 @@ const sources = {
     chutes: 'chutes',
     electronhub: 'electronhub',
     nanogpt: 'nanogpt',
+    minimax: 'minimax',
     bfl: 'bfl',
     falai: 'falai',
     xai: 'xai',
@@ -178,6 +180,7 @@ const sources = {
     zai: 'zai',
     openrouter: 'openrouter',
     workersai: 'workersai',
+    custom: 'custom',
     chat_image: 'chat_image',
 };
 const comfyTypes = {
@@ -479,6 +482,10 @@ const defaultSettings = {
     drawthings_url: 'http://localhost:7860',
     drawthings_auth: '',
 
+    // Custom OpenAI-compatible endpoint settings
+    custom_url: '',
+    custom_params: '',
+
     hr_upscaler: 'Latent',
     hr_scale: 1.0,
     hr_scale_min: 1.0,
@@ -537,6 +544,11 @@ const defaultSettings = {
 
     // BFL API settings
     bfl_upsampling: false,
+
+    // MiniMax API settings
+    minimax_endpoint: 'global',
+    minimax_optimizer: false,
+    minimax_style_type: '漫画',
 
     // Google settings
     google_api: 'makersuite',
@@ -896,7 +908,16 @@ function toggleSourceControls({ preserveFocused = false } = {}) {
         const source = $(this).data('sd-comfy-type').split(',');
         $(this).toggle(source.includes(extension_settings.sd.comfy_type));
     });
+    toggleMinimaxModelControls();
     refreshSdConnectionProfileUi({ preserveFocused });
+}
+
+function toggleMinimaxModelControls() {
+    const currentModel = extension_settings.sd.model || '';
+    $('[data-minimax-model]').each(function () {
+        const match = $(this).data('minimax-model').split(',');
+        $(this).toggle(match.includes(currentModel));
+    });
 }
 
 const generationPresetState = { bucket: null, suppressSync: 0 };
@@ -1182,6 +1203,8 @@ function applySettingsToUiInner({ preserveFocused = false } = {}) {
         ['#sd_vlad_auth', sd.vlad_auth],
         ['#sd_drawthings_url', sd.drawthings_url],
         ['#sd_drawthings_auth', sd.drawthings_auth],
+        ['#sd_custom_url', sd.custom_url],
+        ['#sd_custom_params', sd.custom_params],
         ['#sd_openai_style', sd.openai_style],
         ['#sd_openai_quality', sd.openai_quality],
         ['#sd_openai_quality_gpt', sd.openai_quality_gpt],
@@ -1193,6 +1216,8 @@ function applySettingsToUiInner({ preserveFocused = false } = {}) {
         ['#sd_seed', sd.seed],
         ['#sd_stability_style_preset', sd.stability_style_preset],
         ['#sd_huggingface_model_id', sd.huggingface_model_id],
+        ['#sd_minimax_endpoint', sd.minimax_endpoint],
+        ['#sd_minimax_style_type', sd.minimax_style_type],
         ['#sd_google_api', sd.google_api],
         ['#sd_google_duration', sd.google_duration],
         ['#sd_novel_url', sd.novel_url || ''],
@@ -1244,6 +1269,7 @@ function applySettingsToUiInner({ preserveFocused = false } = {}) {
         ['#sd_tool_visible', sd.tool_visible],
         ['#sd_function_tool', sd.function_tool],
         ['#sd_bfl_upsampling', sd.bfl_upsampling],
+        ['#sd_minimax_optimizer', !!sd.minimax_optimizer],
         ['#sd_google_enhance', sd.google_enhance],
     ];
     for (const [selector, checked] of checkboxBindings) {
@@ -1553,7 +1579,7 @@ async function onDeleteStyleClick() {
         return;
     }
 
-    const confirmed = await callGenericPopup(t`Are you sure you want to delete the style "${selectedStyle}"?`, POPUP_TYPE.CONFIRM, '', { okButton: 'Delete', cancelButton: 'Cancel' });
+    const confirmed = await callGenericPopup(t`Are you sure you want to delete the style "${escapeHtml(selectedStyle)}"?`, POPUP_TYPE.CONFIRM, '', { okButton: 'Delete', cancelButton: 'Cancel' });
 
     if (!confirmed) {
         return;
@@ -2071,7 +2097,7 @@ async function onViewAnlasClick() {
     const result = await loadNovelSubscriptionData();
 
     if (!result) {
-        toastr.warning('Are you subscribed?', 'Could not load NovelAI subscription data');
+        toastr.warning(t`Are you subscribed?`, 'Could not load NovelAI subscription data');
         return;
     }
 
@@ -2177,6 +2203,16 @@ function onDrawthingsAuthInput() {
     saveSettingsDebounced();
 }
 
+function onCustomUrlInput() {
+    extension_settings.sd.custom_url = $('#sd_custom_url').val();
+    saveSettingsDebounced();
+}
+
+function onCustomParamsInput() {
+    extension_settings.sd.custom_params = $('#sd_custom_params').val();
+    saveSettingsDebounced();
+}
+
 function onHrUpscalerChange() {
     extension_settings.sd.hr_upscaler = $('#sd_hr_upscaler').find(':selected').val();
     saveSettingsDebounced();
@@ -2266,7 +2302,7 @@ async function validateAutoUrl() {
         }
 
         await loadSettingOptions();
-        toastr.success('SD WebUI API connected.');
+        toastr.success(t`SD WebUI API connected.`);
     } catch (error) {
         toastr.error(`Could not validate SD WebUI API: ${error.message}`);
     }
@@ -2289,7 +2325,7 @@ async function validateSdcppUrl() {
         }
 
         await loadSettingOptions();
-        toastr.success('stable-diffusion.cpp server connected.');
+        toastr.success(t`stable-diffusion.cpp server connected.`);
     } catch (error) {
         toastr.error(`Could not validate stable-diffusion.cpp server: ${error.message}`);
     }
@@ -2312,7 +2348,7 @@ async function validateDrawthingsUrl() {
         }
 
         await loadSettingOptions();
-        toastr.success('SD Drawthings API connected.');
+        toastr.success(t`SD Drawthings API connected.`);
     } catch (error) {
         toastr.error(`Could not validate SD Drawthings API: ${error.message}`);
     }
@@ -2335,7 +2371,7 @@ async function validateVladUrl() {
         }
 
         await loadSettingOptions();
-        toastr.success('SD.Next API connected.');
+        toastr.success(t`SD.Next API connected.`);
     } catch (error) {
         toastr.error(`Could not validate SD.Next API: ${error.message}`);
     }
@@ -2360,7 +2396,7 @@ async function validateComfyUrl() {
 
         await loadSettingOptions();
         await refreshLoraCatalog({ force: true });
-        toastr.success('ComfyUI API connected.');
+        toastr.success(t`ComfyUI API connected.`);
     } catch (error) {
         toastr.error(`Could not validate ComfyUI API: ${error.message}`);
     }
@@ -2384,7 +2420,7 @@ async function validateComfyRunPodUrl() {
         }
 
         await loadSettingOptions();
-        toastr.success('ComfyUI RunPod API connected.');
+        toastr.success(t`ComfyUI RunPod API connected.`);
     } catch (error) {
         toastr.error(`Could not validate ComfyUI RunPod API: ${error.message}`);
     }
@@ -2394,6 +2430,7 @@ async function onModelChange() {
     const selectedModel = $('#sd_model').find(':selected');
     extension_settings.sd.model = selectedModel.val();
     saveSettingsDebounced();
+    toggleMinimaxModelControls();
 
     if (extension_settings.sd.model && extension_settings.sd.source === sources.electronhub) {
         const cachedModel = selectedModel.data('model');
@@ -2413,11 +2450,11 @@ async function onModelChange() {
         return;
     }
 
-    toastr.info('Updating remote model...', 'Please wait');
+    toastr.info(t`Updating remote model...`, 'Please wait');
     if (extension_settings.sd.source === sources.auto || extension_settings.sd.source === sources.vlad) {
         await updateAutoRemoteModel();
     }
-    toastr.success('Model successfully loaded!', t`Image Generation`);
+    toastr.success(t`Model successfully loaded!`, t`Image Generation`);
 }
 
 async function getAutoRemoteModel() {
@@ -2633,6 +2670,8 @@ async function loadSamplers() {
             samplers = ['N/A'];
             break;
         case sources.workersai:
+        case sources.minimax:
+        case sources.custom:
         case sources.chat_image:
             samplers = ['N/A'];
             break;
@@ -2887,6 +2926,12 @@ async function loadModels() {
             case sources.workersai:
                 models = await loadWorkersAIImageModels();
                 break;
+            case sources.minimax:
+                models = await loadMinimaxModels();
+                break;
+            case sources.custom:
+                models = await loadCustomOpenAiModels();
+                break;
             case sources.chat_image:
                 models = await loadChatImageModels();
                 break;
@@ -2902,6 +2947,7 @@ async function loadModels() {
     }
 
     switchModelSpecificControls(extension_settings.sd.model);
+    toggleMinimaxModelControls();
 
     $('#sd_model').empty();
     for (const model of models) {
@@ -3004,6 +3050,15 @@ async function loadBflModels() {
     ];
 }
 
+async function loadMinimaxModels() {
+    $('#sd_minimax_key').toggleClass('success', !!secret_state[SECRET_KEYS.MINIMAX]);
+
+    return [
+        { value: 'image-01', text: 'image-01' },
+        { value: 'image-01-live', text: 'image-01-live' },
+    ];
+}
+
 async function loadFalaiModels() {
     $('#sd_falai_key').toggleClass('success', !!secret_state[SECRET_KEYS.FALAI]);
 
@@ -3034,7 +3089,7 @@ async function loadWorkersAIImageModels() {
     }
 
     if (!oai_settings.workers_ai_account_id) {
-        toastr.warning('Workers AI account ID is required. Save it in the "API Connections" panel.', t`Image Generation`);
+        toastr.warning(t`Workers AI account ID is required. Save it in the "API Connections" panel.`, t`Image Generation`);
         return [];
     }
 
@@ -3329,6 +3384,28 @@ async function loadAimlapiModels() {
     return (json.data || []);
 }
 
+async function loadCustomOpenAiModels() {
+    $('#sd_custom_key').toggleClass('success', !!secret_state[SECRET_KEYS.CUSTOM_OPENAI_SD]);
+
+    if (!extension_settings.sd.custom_url) {
+        return [];
+    }
+
+    const result = await fetch('/api/sd/custom-openai/models', {
+        method: 'POST',
+        headers: getRequestHeaders(),
+        body: JSON.stringify({ url: extension_settings.sd.custom_url }),
+    });
+
+    if (!result.ok) {
+        return [];
+    }
+
+    const json = await result.json();
+
+    return (json.data || []);
+}
+
 async function loadVladModels() {
     if (!extension_settings.sd.vlad_url) {
         return [];
@@ -3582,6 +3659,8 @@ async function loadSchedulers() {
             schedulers = ['N/A'];
             break;
         case sources.workersai:
+        case sources.minimax:
+        case sources.custom:
         case sources.chat_image:
             schedulers = ['N/A'];
             break;
@@ -3711,6 +3790,8 @@ async function loadVaes() {
             vaes = ['N/A'];
             break;
         case sources.workersai:
+        case sources.minimax:
+        case sources.custom:
         case sources.chat_image:
             vaes = ['N/A'];
             break;
@@ -3900,7 +3981,7 @@ function getRawLastMessage() {
             };
         }
 
-        toastr.warning('No usable messages found.', t`Image Generation`);
+        toastr.warning(t`No usable messages found.`, t`Image Generation`);
         throw new Error('No usable messages found.');
     };
 
@@ -4000,7 +4081,7 @@ async function generatePicture(initiator, args, trigger, message, callback) {
     }
 
     if (!isValidState()) {
-        toastr.warning('Image generation is not available. Check your settings and try again.');
+        toastr.warning(t`Image generation is not available. Check your settings and try again.`);
         return;
     }
 
@@ -4283,7 +4364,7 @@ async function generateMultimodalPrompt(generationType, quietPrompt) {
     }
 
     try {
-        const toast = toastr.info('Generating multimodal caption...', t`Image Generation`);
+        const toast = toastr.info(t`Generating multimodal caption...`, t`Image Generation`);
         const response = await fetch(avatarUrl);
 
         if (!response.ok) {
@@ -4303,7 +4384,7 @@ async function generateMultimodalPrompt(generationType, quietPrompt) {
         return caption;
     } catch (error) {
         console.error(error);
-        toastr.error('Multimodal captioning failed. Please try again.', t`Image Generation`);
+        toastr.error(t`Multimodal captioning failed. Please try again.`, t`Image Generation`);
         throw new Error('Multimodal captioning failed.');
     }
 }
@@ -4336,7 +4417,7 @@ async function generatePrompt(quietPrompt) {
     const processedReply = processReply(reply);
 
     if (!processedReply) {
-        toastr.error('Prompt generation produced no text. Make sure you\'re using a valid instruct template and try again', t`Image Generation`);
+        toastr.error(t`Prompt generation produced no text. Make sure you\'re using a valid instruct template and try again`, t`Image Generation`);
         throw new Error('Prompt generation failed.');
     }
 
@@ -4472,6 +4553,9 @@ async function sendGenerationRequest(generationType, prompt, additionalNegativeP
                 case sources.bfl:
                     inner = await generateBflImage(prefixedPrompt, signal, extraOptions);
                     break;
+                case sources.minimax:
+                    inner = await generateMinimaxImage(prefixedPrompt, signal, extraOptions);
+                    break;
                 case sources.falai:
                     inner = await generateFalaiImage(prefixedPrompt, negativePrompt, signal, extraOptions);
                     break;
@@ -4489,6 +4573,9 @@ async function sendGenerationRequest(generationType, prompt, additionalNegativeP
                     break;
                 case sources.workersai:
                     inner = await generateWorkersAIImage(prefixedPrompt, negativePrompt, signal, extraOptions);
+                    break;
+                case sources.custom:
+                    inner = await generateCustomImage(prefixedPrompt, signal, extraOptions);
                     break;
                 case sources.chat_image:
                     inner = await generateChatImage(prefixedPrompt, negativePrompt, signal, extraOptions);
@@ -4524,7 +4611,7 @@ async function sendGenerationRequest(generationType, prompt, additionalNegativeP
             onError(err);
         }
         activity?.setError(String(err?.message || err));
-        toastr.error('Image generation failed. Please try again.' + '\n\n' + String(err), t`Image Generation`);
+        toastr.error(t`Image generation failed. Please try again.` + '\n\n' + String(err), t`Image Generation`);
         return;
     }
 
@@ -4534,7 +4621,7 @@ async function sendGenerationRequest(generationType, prompt, additionalNegativeP
             onError(new Error('Chat changed, generated image discarded.'));
         }
         activity?.setError('Chat changed, generated image discarded.');
-        toastr.warning('Chat changed, generated image discarded.', t`Image Generation`);
+        toastr.warning(t`Chat changed, generated image discarded.`, t`Image Generation`);
         return;
     }
 
@@ -4625,7 +4712,7 @@ async function generatePollinationsImage(prompt, negativePrompt, signal, extraOp
  * Gets an aspect ratio for Stability that is the closest to the given width and height.
  * @param {number} width Target width
  * @param {number} height Target height
- * @param {'google'|'stability'|'zai'|'xai'} source Source of the request, used to determine aspect ratio
+ * @param {'google'|'stability'|'zai'|'xai'|'minimax'} source Source of the request, used to determine aspect ratio
  * @returns {string} Closest aspect ratio as a string
  */
 function getClosestAspectRatio(width, height, source) {
@@ -4672,6 +4759,17 @@ function getClosestAspectRatio(width, height, source) {
                     '20:9': 20 / 9,
                     '1:2': 1 / 2,
                     '2:1': 2 / 1,
+                };
+            case 'minimax':
+                return {
+                    '1:1': 1,
+                    '16:9': 16 / 9,
+                    '4:3': 4 / 3,
+                    '3:2': 3 / 2,
+                    '2:3': 2 / 3,
+                    '3:4': 3 / 4,
+                    '9:16': 9 / 16,
+                    '21:9': 21 / 9,
                 };
             default:
                 console.warn(`Unknown source "${source}" for aspect ratio calculation.`);
@@ -5294,6 +5392,34 @@ async function generateAimlapiImage(prompt, signal, extraOptions = {}) {
 }
 
 /**
+ * Generates an image via a user-configured OpenAI-compatible endpoint.
+ */
+async function generateCustomImage(prompt, signal, extraOptions = {}) {
+    const targetWidth = extraOptions.width ?? extension_settings.sd.width;
+    const targetHeight = extraOptions.height ?? extension_settings.sd.height;
+    const body = {
+        url: extension_settings.sd.custom_url,
+        prompt,
+        model: extension_settings.sd.model,
+        n: 1,
+        size: `${targetWidth}x${targetHeight}`,
+        response_format: 'b64_json',
+        custom_params: extension_settings.sd.custom_params,
+    };
+
+    const res = await fetch('/api/sd/custom-openai/generate', {
+        method: 'POST',
+        headers: generationRequestHeaders(extraOptions),
+        signal,
+        body: JSON.stringify(body),
+    });
+    if (!res.ok) throw new Error(await res.text());
+
+    const { format, data } = await res.json();
+    return { format, data };
+}
+
+/**
  * Generates an image in local ComfyUI or serverless runpod using the provided prompt and configuration settings.
  *
  * @param {string} prompt - The main instruction used to guide the image generation.
@@ -5613,6 +5739,48 @@ async function generateBflImage(prompt, signal, extraOptions = {}) {
     if (result.ok) {
         const data = await result.json();
         return { format: 'jpg', data: data.image };
+    } else {
+        const text = await result.text();
+        throw new Error(text);
+    }
+}
+
+/**
+ * Generates an image using the MiniMax API.
+ * @param {string} prompt - The main instruction used to guide the image generation.
+ * @param {AbortSignal} signal - An AbortSignal object that can be used to cancel the request.
+ * @returns {Promise<{format: string, data: string}>} - A promise that resolves with the generated image.
+ */
+async function generateMinimaxImage(prompt, signal, extraOptions = {}) {
+    const targetWidth = extraOptions.width ?? extension_settings.sd.width;
+    const targetHeight = extraOptions.height ?? extension_settings.sd.height;
+    const seed = extraOptions.seed ?? extension_settings.sd.seed;
+    const body = {
+        prompt: prompt,
+        model: extension_settings.sd.model,
+        aspect_ratio: extraOptions.aspectRatio || getClosestAspectRatio(targetWidth, targetHeight, 'minimax'),
+        prompt_optimizer: !!extension_settings.sd.minimax_optimizer,
+        minimax_endpoint: extension_settings.sd.minimax_endpoint,
+    };
+
+    if (Number.isInteger(seed) && seed >= 0) {
+        body.seed = seed;
+    }
+
+    if (extension_settings.sd.model === 'image-01-live') {
+        body.style_type = extension_settings.sd.minimax_style_type;
+    }
+
+    const result = await fetch('/api/sd/minimax/generate', {
+        method: 'POST',
+        headers: generationRequestHeaders(extraOptions),
+        signal: signal,
+        body: JSON.stringify(body),
+    });
+
+    if (result.ok) {
+        const data = await result.json();
+        return { format: data.format || 'jpeg', data: data.image };
     } else {
         const text = await result.text();
         throw new Error(text);
@@ -6389,6 +6557,8 @@ function isValidState() {
             return secret_state[SECRET_KEYS.NANOGPT];
         case sources.bfl:
             return secret_state[SECRET_KEYS.BFL];
+        case sources.minimax:
+            return secret_state[SECRET_KEYS.MINIMAX];
         case sources.falai:
             return secret_state[SECRET_KEYS.FALAI];
         case sources.xai:
@@ -6401,6 +6571,8 @@ function isValidState() {
             return secret_state[SECRET_KEYS.OPENROUTER];
         case sources.workersai:
             return !!oai_settings.workers_ai_account_id && secret_state[SECRET_KEYS.WORKERS_AI];
+        case sources.custom:
+            return !!extension_settings.sd.custom_url;
         case sources.chat_image:
             return !!String(extension_settings.sd.chat_image_url || '').trim() && !!secret_state[SECRET_KEYS.CUSTOM];
         default:
@@ -6687,6 +6859,8 @@ function registerFunctionTool() {
             const loras = validateLorasArg(args.loras, { available: names, includeWeight });
             if (!loras.ok) throw new Error(loras.error);
             const url = await generatePicture(initiators.tool, { loras: loras.value }, args.prompt);
+            // Most failures are only shown to the user, so the model has to be told
+            if (!url) throw new Error('No image was generated. The generation failed or was stopped.');
             return encodeURI(url);
         },
     });
@@ -7170,6 +7344,8 @@ export async function init() {
     $('#sd_drawthings_validate').on('click', validateDrawthingsUrl);
     $('#sd_drawthings_url').on('input', onDrawthingsUrlInput);
     $('#sd_drawthings_auth').on('input', onDrawthingsAuthInput);
+    $('#sd_custom_url').on('input', onCustomUrlInput);
+    $('#sd_custom_params').on('input', onCustomParamsInput);
     $('#sd_vlad_validate').on('click', validateVladUrl);
     $('#sd_vlad_url').on('input', onVladUrlInput);
     $('#sd_vlad_auth').on('input', onVladAuthInput);
@@ -7221,6 +7397,21 @@ export async function init() {
     $('#sd_huggingface_model_id').on('input', onHFModelInput);
     $('#sd_function_tool').on('input', onFunctionToolInput);
     $('#sd_bfl_upsampling').on('input', onBflUpsamplingInput);
+
+    $('#sd_minimax_endpoint').on('change', function () {
+        extension_settings.sd.minimax_endpoint = String($(this).val() || 'global');
+        saveSettingsDebounced();
+    });
+
+    $('#sd_minimax_optimizer').on('input', function () {
+        extension_settings.sd.minimax_optimizer = !!$(this).prop('checked');
+        saveSettingsDebounced();
+    });
+
+    $('#sd_minimax_style_type').on('change', function () {
+        extension_settings.sd.minimax_style_type = String($(this).val() || '漫画');
+        saveSettingsDebounced();
+    });
 
     $('#sd_google_api').on('input', function () {
         extension_settings.sd.google_api = String($(this).val());
@@ -7397,7 +7588,12 @@ export async function init() {
 
     [event_types.SECRET_WRITTEN, event_types.SECRET_DELETED, event_types.SECRET_ROTATED].forEach(event => {
         eventSource.on(event, async (/** @type {string} */ key) => {
-            const expectedKey = DIRECT_SECRET_KEY_BY_SOURCE(extension_settings.sd.source, extension_settings.sd);
+            const extraSecretKeyMap = {
+                [sources.minimax]: SECRET_KEYS.MINIMAX,
+                [sources.custom]: SECRET_KEYS.CUSTOM_OPENAI_SD,
+            };
+            const expectedKey = DIRECT_SECRET_KEY_BY_SOURCE(extension_settings.sd.source, extension_settings.sd)
+                || extraSecretKeyMap[extension_settings.sd.source];
             if (!expectedKey || expectedKey !== key) {
                 return;
             }

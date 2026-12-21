@@ -121,6 +121,17 @@ async function getExistingChatNames() {
     return [];
 }
 
+/**
+ * Checks whether the checkpoint chat linked to a message still exists.
+ * If the list of chats can't be retrieved, the checkpoint is assumed to exist.
+ * @param {string} checkpointName - Name of the checkpoint chat.
+ * @returns {Promise<boolean>} - Whether the checkpoint chat exists.
+ */
+async function checkpointChatExists(checkpointName) {
+    const existingChats = await getExistingChatNames();
+    return existingChats.length === 0 || existingChats.includes(checkpointName);
+}
+
 async function getBookmarkName({ isReplace = false, forceName = null } = {}) {
     const mainChatName = (getCurrentChatDetails()).sessionName;
 
@@ -197,7 +208,7 @@ export function showBookmarksButtons() {
 
 async function saveBookmarkMenu() {
     if (!chat.length) {
-        toastr.warning('The chat is empty.', 'Checkpoint creation failed');
+        toastr.warning(t`The chat is empty.`, 'Checkpoint creation failed');
         return;
     }
 
@@ -320,12 +331,12 @@ async function emitBranchCreatedEvent(mesId, createdName) {
 // Export is used by Timelines extension. Do not remove.
 export async function createBranch(mesId, { swipeId = null } = {}) {
     if (!chat.length) {
-        toastr.warning('The chat is empty.', 'Branch creation failed');
+        toastr.warning(t`The chat is empty.`, 'Branch creation failed');
         return;
     }
 
     if (mesId < 0 || mesId >= chat.length) {
-        toastr.warning('Invalid message ID.', 'Branch creation failed');
+        toastr.warning(t`Invalid message ID.`, 'Branch creation failed');
         return;
     }
 
@@ -333,7 +344,7 @@ export async function createBranch(mesId, { swipeId = null } = {}) {
     const selectedSwipeId = swipeId === null ? null : Number(swipeId);
 
     if (selectedSwipeId !== null && (!Number.isInteger(selectedSwipeId) || selectedSwipeId < 0 || selectedSwipeId >= (lastMes?.swipes?.length ?? 0))) {
-        toastr.warning('Invalid swipe ID.', 'Branch creation failed');
+        toastr.warning(t`Invalid swipe ID.`, 'Branch creation failed');
         return;
     }
 
@@ -362,15 +373,15 @@ export async function createBranch(mesId, { swipeId = null } = {}) {
  */
 export async function createNewBookmark(mesId, { forceName = null } = {}) {
     if (this_chid === undefined && !selected_group) {
-        toastr.info('No character selected.', 'Create Checkpoint');
+        toastr.info(t`No character selected.`, 'Create Checkpoint');
         return null;
     }
     if (!chat.length) {
-        toastr.warning('The chat is empty.', 'Create Checkpoint');
+        toastr.warning(t`The chat is empty.`, 'Create Checkpoint');
         return null;
     }
     if (!chat[mesId]) {
-        toastr.warning('Invalid message ID.', 'Create Checkpoint');
+        toastr.warning(t`Invalid message ID.`, 'Create Checkpoint');
         return null;
     }
 
@@ -405,7 +416,7 @@ export async function createNewBookmark(mesId, { forceName = null } = {}) {
     const mes = $(`.mes[mesid="${mesId}"]`);
     updateBookmarkDisplay(mes, createdName);
 
-    toastr.success('Click the flag icon next to the message to open the checkpoint chat.', 'Create Checkpoint', { timeOut: 10000 });
+    toastr.success(t`Click the flag icon next to the message to open the checkpoint chat.`, 'Create Checkpoint', { timeOut: 10000 });
     return createdName;
 }
 
@@ -451,68 +462,74 @@ export async function convertSoloToGroupChat() {
         return;
     }
 
-    if (!await confirmChatSwitchGuard()) {
-        return;
+    let guardPromise = null;
+    try {
+        guardPromise = confirmChatSwitchGuard();
+        if (!await guardPromise) {
+            return;
+        }
+
+        const character = characters[this_chid];
+        const avatarUrl = String(character?.avatar || '').trim();
+        const chatFile = String(character?.chat || '').trim();
+        if (!avatarUrl || !chatFile) {
+            console.error('Missing active character avatar or chat file for group conversion');
+            toastr.error(t`Group chat creation unsuccessful`);
+            return;
+        }
+
+        const name = getUniqueName(`Group: ${getCharacterName(character)}`, y => groups.findIndex(x => x.name === y) !== -1);
+        const members = [avatarUrl];
+
+        await saveChatConditional();
+        await flushPendingSettingsSave();
+
+        const response = await fetch('/api/chats/convert-to-group', {
+            method: 'POST',
+            headers: createIdempotencyHeaders(getRequestHeaders()),
+            body: JSON.stringify({
+                avatarUrl,
+                chatFile,
+                groupName: name,
+                members,
+            }),
+            cache: 'no-cache',
+        });
+
+        if (!response.ok) {
+            const errPayload = await readAtomicErrorPayload(response);
+            console.error('Group conversion unsuccessful', errPayload);
+            notifyAtomicMutationError(response, errPayload, 'Convert to group chat', 'Group chat creation unsuccessful');
+            return;
+        }
+
+        const result = await response.json();
+        const group = result?.group;
+        if (!group || typeof group !== 'object' || !group.id) {
+            console.error('Invalid group conversion response');
+            toastr.error(t`Group chat creation unsuccessful`);
+            return;
+        }
+
+        reconcileServerSettingsDelta(result.settingsDelta?.operations || []);
+
+        const existingIdx = groups.findIndex((x) => String(x?.id) === String(group.id));
+        if (existingIdx >= 0) {
+            groups[existingIdx] = group;
+        } else {
+            groups.push(group);
+        }
+
+        await printCharacters(false);
+
+        // Click on the freshly selected group to open it
+        setActiveGroup(group.id);
+        await openGroupById(group.id, { skipSwitchGuard: true });
+
+        toastr.success(t`The chat has been successfully converted!`);
+    } finally {
+        guardPromise?.releaseBumpedEpoch?.();
     }
-
-    const character = characters[this_chid];
-    const avatarUrl = String(character?.avatar || '').trim();
-    const chatFile = String(character?.chat || '').trim();
-    if (!avatarUrl || !chatFile) {
-        console.error('Missing active character avatar or chat file for group conversion');
-        toastr.error('Group chat creation unsuccessful');
-        return;
-    }
-
-    const name = getUniqueName(`Group: ${getCharacterName(character)}`, y => groups.findIndex(x => x.name === y) !== -1);
-    const members = [avatarUrl];
-
-    await saveChatConditional();
-    await flushPendingSettingsSave();
-
-    const response = await fetch('/api/chats/convert-to-group', {
-        method: 'POST',
-        headers: createIdempotencyHeaders(getRequestHeaders()),
-        body: JSON.stringify({
-            avatarUrl,
-            chatFile,
-            groupName: name,
-            members,
-        }),
-        cache: 'no-cache',
-    });
-
-    if (!response.ok) {
-        const errPayload = await readAtomicErrorPayload(response);
-        console.error('Group conversion unsuccessful', errPayload);
-        notifyAtomicMutationError(response, errPayload, 'Convert to group chat', 'Group chat creation unsuccessful');
-        return;
-    }
-
-    const result = await response.json();
-    const group = result?.group;
-    if (!group || typeof group !== 'object' || !group.id) {
-        console.error('Invalid group conversion response');
-        toastr.error('Group chat creation unsuccessful');
-        return;
-    }
-
-    reconcileServerSettingsDelta(result.settingsDelta?.operations || []);
-
-    const existingIdx = groups.findIndex((x) => String(x?.id) === String(group.id));
-    if (existingIdx >= 0) {
-        groups[existingIdx] = group;
-    } else {
-        groups.push(group);
-    }
-
-    await printCharacters(false);
-
-    // Click on the freshly selected group to open it
-    setActiveGroup(group.id);
-    await openGroupById(group.id, { skipSwitchGuard: true });
-
-    toastr.success(t`The chat has been successfully converted!`);
 }
 
 /**
@@ -523,28 +540,34 @@ export async function convertSoloToGroupChat() {
  */
 export async function branchChat(mesId, { swipeId = null } = {}) {
     if (this_chid === undefined && !selected_group) {
-        toastr.info('No character selected.', 'Create Branch');
+        toastr.info(t`No character selected.`, 'Create Branch');
         return null;
     }
 
-    if (!await confirmChatSwitchGuard()) {
-        return null;
+    let guardPromise = null;
+    try {
+        guardPromise = confirmChatSwitchGuard();
+        if (!await guardPromise) {
+            return null;
+        }
+
+        const fileName = await createBranch(mesId, { swipeId });
+        if (!fileName) {
+            return null;
+        }
+
+        await saveItemizedPrompts(fileName);
+
+        if (selected_group) {
+            await openGroupChat(selected_group, fileName, { skipSwitchGuard: true });
+        } else {
+            await openCharacterChat(fileName, { skipSwitchGuard: true });
+        }
+
+        return fileName;
+    } finally {
+        guardPromise?.releaseBumpedEpoch?.();
     }
-
-    const fileName = await createBranch(mesId, { swipeId });
-    if (!fileName) {
-        return null;
-    }
-
-    await saveItemizedPrompts(fileName);
-
-    if (selected_group) {
-        await openGroupChat(selected_group, fileName, { skipSwitchGuard: true });
-    } else {
-        await openCharacterChat(fileName, { skipSwitchGuard: true });
-    }
-
-    return fileName;
 }
 
 function registerBookmarksSlashCommands() {
@@ -557,7 +580,7 @@ function registerBookmarksSlashCommands() {
      */
     function validateMessageId(mesId, context) {
         if (isNaN(mesId)) {
-            toastr.warning('Invalid message ID was provided', context);
+            toastr.warning(t`Invalid message ID was provided`, context);
             return false;
         }
         if (!chat[mesId]) {
@@ -604,7 +627,7 @@ function registerBookmarksSlashCommands() {
             if (!validateMessageId(mesId, 'Create Checkpoint')) return '';
 
             if (typeof text !== 'string') {
-                toastr.warning('Checkpoint name must be a string or empty', 'Create Checkpoint');
+                toastr.warning(t`Checkpoint name must be a string or empty`, 'Create Checkpoint');
                 return '';
             }
 
@@ -658,7 +681,12 @@ function registerBookmarksSlashCommands() {
 
             const checkPointName = chat[mesId].extra?.bookmark_link;
             if (!checkPointName) {
-                toastr.warning('No checkpoint is linked to the selected message', 'Open Checkpoint');
+                toastr.warning(t`No checkpoint is linked to the selected message`, 'Open Checkpoint');
+                return '';
+            }
+
+            if (!await checkpointChatExists(checkPointName)) {
+                toastr.warning(t`The checkpoint chat linked to the selected message no longer exists.`, t`Open Checkpoint`);
                 return '';
             }
 
@@ -776,30 +804,41 @@ export function initBookmarks() {
             return;
         }
 
-        if (!await confirmChatSwitchGuard()) {
+        if ($(this).hasClass('mes_bookmark') && !await checkpointChatExists(fileName)) {
+            toastr.warning(t`The checkpoint chat no longer exists. Shift+click the flag to create a new checkpoint.`, t`Open Checkpoint`);
             return;
         }
 
-        const loaderHandle = loader.show({
-            slug: 'chat-load',
-            title: t`Chat History`,
-            message: t`Loading chat…`,
-            toastMode: loader.ToastMode.STATIC,
-        });
-
-        let switched = false;
+        let guardPromise = null;
         try {
-            if (selected_group) {
-                switched = await openGroupChat(selected_group, fileName, { skipSwitchGuard: true });
-            } else {
-                switched = await openCharacterChat(fileName, { skipSwitchGuard: true });
+            guardPromise = confirmChatSwitchGuard();
+            if (!await guardPromise) {
+                return;
+            }
+
+            const loaderHandle = loader.show({
+                slug: 'chat-load',
+                title: t`Chat History`,
+                message: t`Loading chat…`,
+                toastMode: loader.ToastMode.STATIC,
+            });
+
+            let switched = false;
+            try {
+                if (selected_group) {
+                    switched = await openGroupChat(selected_group, fileName, { skipSwitchGuard: true });
+                } else {
+                    switched = await openCharacterChat(fileName, { skipSwitchGuard: true });
+                }
+            } finally {
+                await loaderHandle.hide();
+            }
+
+            if (switched) {
+                $('#shadow_select_chat_popup').css('display', 'none');
             }
         } finally {
-            await loaderHandle.hide();
-        }
-
-        if (switched) {
-            $('#shadow_select_chat_popup').css('display', 'none');
+            guardPromise?.releaseBumpedEpoch?.();
         }
     });
 

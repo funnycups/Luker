@@ -20,19 +20,69 @@ export function blobOidOf(bytes) {
 }
 
 /**
- * A tree path is unsafe when any segment is empty, `.`, `..` or a
- * case-insensitive `.git`. isomorphic-git's tree parser only rejects `/`
- * and `\` inside entry names, and tree contents come from other devices,
- * so these paths must never be turned into filesystem paths.
+ * A tree path is unsafe when any segment is empty, `.`, `..`, a
+ * case-insensitive `.git`, contains backslashes or NTFS stream syntax, or
+ * collapses under Windows/HFS+ normalization to `.`, `..`, `.git`, or a
+ * `.git` 8.3 short name. Tree contents come from other devices, so these
+ * entries must never be turned into filesystem paths.
  *
  * @param {string} relPath
  * @returns {boolean}
  */
 export function isUnsafeTreePath(relPath) {
-    return relPath.split('/').some(segment => segment === '' || segment === '.' || segment === '..' || segment.toLowerCase() === '.git');
+    return relPath.split('/').some(segment => {
+        if (segment === '' || segment === '.' || segment === '..' || segment.toLowerCase() === '.git') {
+            return true;
+        }
+        if (segment.includes('\\') || segment.includes('\0')) {
+            return true;
+        }
+        // Strip HFS+ ignorable characters and NTFS alternate data stream suffixes,
+        // then trim Win32 trailing dots/spaces to catch `.git.`, `.. `, `.git~1`, etc.
+        const hfsClean = segment.replace(/[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/g, '');
+        const ntfsBase = hfsClean.split(':')[0];
+        const normalized = ntfsBase.toLowerCase().replace(/[. ]+$/, '');
+        if ((normalized === '' && ntfsBase !== '') || normalized === '.git' || /^\.?git~[1-9]$/.test(normalized)) {
+            return true;
+        }
+        return false;
+    });
 }
 
 const SYMLINK_MODE = '120000';
+
+/**
+ * Parses a raw Git tree object buffer (`<mode> <name>\0<20-byte sha1>`).
+ * Reading raw tree bytes via `git.readObject({ format: 'content' })` keeps
+ * per-entry classification and reporting in `readCommitEntries` instead of
+ * letting a single unsafe entry abort reading the entire commit tree.
+ *
+ * @param {Uint8Array} raw
+ * @returns {Array<{ mode: string, path: string, oid: string, type: 'tree' | 'blob' | 'commit' }>}
+ */
+function parseRawGitTree(raw) {
+    const buffer = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
+    const entries = [];
+    let cursor = 0;
+    while (cursor < buffer.length) {
+        const space = buffer.indexOf(0x20, cursor);
+        if (space === -1) {
+            throw new Error(`Invalid git tree object: missing space separator at offset ${cursor}`);
+        }
+        const nul = buffer.indexOf(0x00, space + 1);
+        if (nul === -1 || nul + 21 > buffer.length) {
+            throw new Error(`Invalid git tree object: truncated entry at offset ${cursor}`);
+        }
+        let mode = buffer.subarray(cursor, space).toString('utf8');
+        if (mode === '40000') mode = '040000';
+        const entryPath = buffer.subarray(space + 1, nul).toString('utf8');
+        const oid = buffer.subarray(nul + 1, nul + 21).toString('hex');
+        const type = mode === '040000' ? 'tree' : (mode === '160000' ? 'commit' : 'blob');
+        entries.push({ mode, path: entryPath, oid, type });
+        cursor = nul + 21;
+    }
+    return entries;
+}
 
 /**
  * Every regular blob in a commit's tree, keyed by POSIX path, plus the
@@ -51,11 +101,16 @@ export async function readCommitEntries({ gitdir, commitOid }) {
     if (!commitOid) return { files, rejected };
     const { commit } = await git.readCommit({ fs: atomicFs, gitdir, oid: commitOid });
     const collect = async (treeOid, prefix) => {
-        const { tree } = await git.readTree({ fs: atomicFs, gitdir, oid: treeOid });
+        const { object, type } = await git.readObject({ fs: atomicFs, gitdir, oid: treeOid, format: 'content' });
+        if (type !== 'tree') {
+            throw new Error(`Expected git tree object for ${treeOid}, received ${type}`);
+        }
+        const tree = parseRawGitTree(/** @type {Uint8Array} */ (object));
         for (const entry of tree) {
             const relPath = prefix ? `${prefix}/${entry.path}` : entry.path;
-            if (entry.type === 'tree' && !isUnsafeTreePath(relPath)) await collect(entry.oid, relPath);
-            else if (entry.type === 'blob' && entry.mode !== SYMLINK_MODE && !isUnsafeTreePath(relPath)) files.set(relPath, { oid: entry.oid, mode: entry.mode });
+            const entryUnsafe = entry.path.includes('/') || isUnsafeTreePath(relPath);
+            if (entry.type === 'tree' && !entryUnsafe) await collect(entry.oid, relPath);
+            else if (entry.type === 'blob' && entry.mode !== SYMLINK_MODE && !entryUnsafe) files.set(relPath, { oid: entry.oid, mode: entry.mode });
             else rejected.set(relPath, { oid: entry.oid, mode: entry.mode });
         }
     };

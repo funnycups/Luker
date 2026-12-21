@@ -3,6 +3,7 @@
 import { DragAndDropHandler } from '../dragdrop.js';
 import { event_types, eventSource } from '../events.js';
 import { t, translate } from '../i18n.js';
+import { escapeHtml } from '../lib/html-escape.js';
 import {
     characters,
     create_save,
@@ -139,7 +140,7 @@ export function createCharacterDomBindings(host) {
         $('#delete_button').on('click', async function () {
             const thisChid = this_chid;
             if (thisChid === undefined || !characters[thisChid]) {
-                globalThis.toastr.warning('No character selected.');
+                globalThis.toastr.warning(t`No character selected.`);
                 return;
             }
 
@@ -381,17 +382,22 @@ export function createCharacterDomBindings(host) {
                     break;
                 case 'character_source': {
                     const source = host.getCharacterSource(this_chid);
-                    if (source && host.isValidUrl(source)) {
-                        const url = new URL(source);
-                        const confirm = await host.Popup.show.confirm('Open Source', `<span>Do you want to open the link to ${url.hostname} in a new tab?</span><var>${url}</var>`);
+                    const url = source && host.isValidUrl(source) ? new URL(source) : null;
+                    // A source is a web page. Anything else is not offered as a link.
+                    if (url && ['http:', 'https:'].includes(url.protocol)) {
+                        const confirm = await host.Popup.show.confirm('Open Source', `<span>Do you want to open the link to ${escapeHtml(url.hostname)} in a new tab?</span><var>${escapeHtml(url.href)}</var>`);
                         if (confirm) {
-                            window.open(source, '_blank');
+                            window.open(url.href, '_blank');
                         }
                     } else {
-                        globalThis.toastr.info('This character doesn\'t seem to have a source.');
+                        globalThis.toastr.info(t`This character doesn't seem to have a source.`);
                     }
                 } break;
                 case 'replace_update': {
+                    // The dropdown is reset at the end of this handler, but the file
+                    // picker suspends the page on iOS, so reset before the first await.
+                    $('#char-management-dropdown').prop('selectedIndex', 0);
+
                     let onlineUrl = host.getCharacterSource(this_chid);
 
                     async function captureReplaceContext(character) {
@@ -589,9 +595,46 @@ export function createCharacterDomBindings(host) {
 
                     const POPUP_RESULT_URL = host.POPUP_RESULT.CUSTOM1;
                     const POPUP_RESULT_FILE = host.POPUP_RESULT.CUSTOM2;
+
+                    async function uploadReplacementCard(event) {
+                        const file = event.target.files[0];
+                        // Clear the input up front: a kept value makes re-selecting
+                        // the same card fire no change event, so the retry dies silently.
+                        event.target.value = '';
+                        if (!file) {
+                            return;
+                        }
+
+                        try {
+                            const liveCharacter = characters[this_chid];
+                            const replaceContext = (liveCharacter && String(liveCharacter.avatar || '').trim() === initialReplaceContext.previousAvatar)
+                                ? initialReplaceContext
+                                : await captureReplaceContext(liveCharacter);
+                            const data = new Map();
+                            data.set(file, replaceContext.previousAvatar);
+                            const importedAvatars = await host.processDroppedFiles([file], data, {
+                                preserveChat: replaceContext.currentChatFile,
+                                replaceMode: true,
+                            });
+                            await finishCharacterReplacement(importedAvatars?.[0] || '', replaceContext);
+                        } catch (error) {
+                            console.error('Failed to replace the character card', error);
+                            globalThis.toastr.error(t`Failed to replace the character card.`, 'Something went wrong');
+                        }
+                    }
+
+                    let pickerOpened = false;
+                    function openReplacementPicker() {
+                        pickerOpened = true;
+                        $('#character_replace_file')
+                            .off('change')
+                            .on('change', uploadReplacementCard)
+                            .trigger('click');
+                    }
+
                     const result = await host.Popup.show.confirm(t`Replace Character`,
                         `<p>${t`Choose a new character card to replace this character with.`}</p>` +
-                        `<p>${t`You can also replace this character with the one from the online source.`}${onlineUrl ? `<br />This character was downloaded from: <var>${onlineUrl}</var>` : ''}</p>` +
+                        `<p>${t`You can also replace this character with the one from the online source.`}${onlineUrl ? `<br />This character was downloaded from: <var>${escapeHtml(onlineUrl)}</var>` : ''}</p>` +
                         `<p>${t`All chats, assets and group memberships will be preserved. Local bindings on this card (presets, personas, orchestration, memory graph, CardApp) are kept. If the new card brings conflicting bindings, you will be asked.`}<br />${t`Proceed?`}</p>`,
                         {
                             okButton: false,
@@ -603,45 +646,28 @@ export function createCharacterDomBindings(host) {
                                 text: t`Replace with File`,
                                 result: POPUP_RESULT_FILE,
                                 classes: ['popup-button-ok'],
+                                // Open the picker from the button's own click. Once
+                                // the popup promise resolves the browser no longer
+                                // treats it as a user gesture, and iOS silently
+                                // ignores a file input click without one.
+                                action: openReplacementPicker,
                             }],
                             defaultResult: onlineUrl ? POPUP_RESULT_URL : POPUP_RESULT_FILE,
                         });
 
                     switch (result) {
                         case POPUP_RESULT_FILE: {
-                            async function uploadReplacementCard(event) {
-                                const file = event.target.files[0];
-                                // Clear the input up front: a kept value makes re-selecting
-                                // the same card fire no change event, so the retry dies silently.
-                                event.target.value = '';
-                                if (!file) {
-                                    return;
-                                }
-
-                                try {
-                                    const liveCharacter = characters[this_chid];
-                                    const replaceContext = (liveCharacter && String(liveCharacter.avatar || '').trim() === initialReplaceContext.previousAvatar)
-                                        ? initialReplaceContext
-                                        : await captureReplaceContext(liveCharacter);
-                                    const data = new Map();
-                                    data.set(file, replaceContext.previousAvatar);
-                                    const importedAvatars = await host.processDroppedFiles([file], data, {
-                                        preserveChat: replaceContext.currentChatFile,
-                                        replaceMode: true,
-                                    });
-                                    await finishCharacterReplacement(importedAvatars?.[0] || '', replaceContext);
-                                } catch (error) {
-                                    console.error('Failed to replace the character card', error);
-                                    globalThis.toastr.error('Failed to replace the character card.', 'Something went wrong');
-                                }
+                            // A click on the button has opened the picker already.
+                            // Confirming with the keyboard does not click it.
+                            if (!pickerOpened) {
+                                openReplacementPicker();
                             }
-                            $('#character_replace_file').off('change').on('change', uploadReplacementCard).trigger('click');
                             break;
                         }
                         case POPUP_RESULT_URL: {
                             const inputUrl = await host.Popup.show.input(t`Replace Character from URL`,
                                 `<p>${t`Enter the URL of the character card to replace this character with.`}</p>` +
-                                (onlineUrl ? `<p>${t`This character was downloaded from: <var>${onlineUrl}</var>`}</p>` : ''),
+                                (onlineUrl ? `<p>${t`This character was downloaded from: <var>${escapeHtml(onlineUrl)}</var>`}</p>` : ''),
                                 onlineUrl);
                             if (!inputUrl) {
                                 break;

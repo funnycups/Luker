@@ -19,6 +19,7 @@ import {
     is_delete_mode,
     name2,
     neutralCharacterName,
+    setChatLoading,
     setChatMetadata,
     setName2,
     setThisEditMesId,
@@ -71,6 +72,14 @@ export function describeChatRenameFailure(status, payload) {
  * @param {object} host Host dependency bridge
  */
 export function createChatSessionController(host) {
+    function releaseChatTransition(expectedEpoch = undefined) {
+        if (host.endChatTransition(expectedEpoch)) {
+            setChatLoading(false);
+            return true;
+        }
+        return false;
+    }
+
     async function refreshVisibleDeletedChatViews(fileName = '') {
         if ($('#select_chat_popup').is(':visible')) {
             await displayPastChats(fileName ? [fileName] : []);
@@ -88,6 +97,7 @@ export function createChatSessionController(host) {
             getSelectedGroup: () => host.getSelectedGroup(),
             getThisChid: () => this_chid,
             confirmChatSwitchGuard: host.confirmChatSwitchGuard,
+            releaseChatTransition,
             fetchMediaDeletionCandidates: host.fetchMediaDeletionCandidates,
             promptMediaDeletion: host.promptMediaDeletion,
             promptBoundLorebooksDeletion: async (entries) => {
@@ -105,6 +115,7 @@ export function createChatSessionController(host) {
             syncAfterLorebooksMutated: host.syncAfterBatchLorebooksMutated,
             buildDefaultChatName: (charObj) => `${host.sanitizeDefaultChatPrefix(host.getCharacterName(charObj))} - ${host.humanizedDateTime()}`,
             transitionToReplacementChat: async (_cid, replacementChatName) => {
+                const isOpenOutdated = host.startChatOpen?.();
                 host.beginChatTransition();
                 setChatMetadata({});
                 const expectedChid = this_chid;
@@ -114,7 +125,8 @@ export function createChatSessionController(host) {
                     const liveChid = this_chid;
                     const liveCharacters = characters;
                     if (
-                        replaceEpoch !== null
+                        !isOpenOutdated?.()
+                        && replaceEpoch !== null
                         && host.getChatTransitionEpoch() === replaceEpoch
                         && liveChid === expectedChid
                         && liveCharacters[liveChid]
@@ -126,7 +138,7 @@ export function createChatSessionController(host) {
                     }
                 } finally {
                     if (!enteredGetChat && replaceEpoch !== null) {
-                        host.endChatTransition(replaceEpoch);
+                        releaseChatTransition(replaceEpoch);
                     }
                 }
             },
@@ -165,14 +177,22 @@ export function createChatSessionController(host) {
     }
 
     async function replaceCurrentChat() {
+        const isOpenOutdated = host.startChatOpen?.();
         const expectedChid = this_chid;
         const replaceEpoch = await clearChat({ clearData: true });
         let enteredGetChat = false;
+        let transitionReleased = false;
+        const finishReplaceTransition = () => {
+            if (!transitionReleased && replaceEpoch !== null) {
+                transitionReleased = true;
+                releaseChatTransition(replaceEpoch);
+            }
+        };
 
         try {
             const initialChid = this_chid;
             const initialCharacters = characters;
-            if (replaceEpoch === null || host.getChatTransitionEpoch() !== replaceEpoch || initialChid !== expectedChid || !initialCharacters[initialChid]) {
+            if (isOpenOutdated?.() || replaceEpoch === null || host.getChatTransitionEpoch() !== replaceEpoch || initialChid !== expectedChid || !initialCharacters[initialChid]) {
                 return;
             }
             const chatsResponse = await globalThis.fetch('/api/characters/chats', {
@@ -181,12 +201,12 @@ export function createChatSessionController(host) {
                 body: JSON.stringify({ avatar_url: initialCharacters[initialChid].avatar }),
             });
 
-            if (host.getChatTransitionEpoch() !== replaceEpoch || this_chid !== expectedChid) {
+            if (isOpenOutdated?.() || host.getChatTransitionEpoch() !== replaceEpoch || this_chid !== expectedChid) {
                 return;
             }
             if (chatsResponse.ok) {
                 const chats = Object.values(await chatsResponse.json());
-                if (host.getChatTransitionEpoch() !== replaceEpoch || this_chid !== expectedChid) {
+                if (isOpenOutdated?.() || host.getChatTransitionEpoch() !== replaceEpoch || this_chid !== expectedChid) {
                     return;
                 }
                 chats.sort((a, b) => host.sortMoments(host.timestampToMoment(a.last_mes), host.timestampToMoment(b.last_mes)));
@@ -198,7 +218,7 @@ export function createChatSessionController(host) {
                     liveCharacters[liveChid].chat = chats[0].file_name.replace(/\.jsonl$/i, '');
                     $('#selected_chat_pole').val(liveCharacters[liveChid].chat);
                     await updateRemoteChatName(liveChid, liveCharacters[liveChid].chat);
-                    if (host.getChatTransitionEpoch() !== replaceEpoch || this_chid !== expectedChid) {
+                    if (isOpenOutdated?.() || host.getChatTransitionEpoch() !== replaceEpoch || this_chid !== expectedChid) {
                         return;
                     }
                     enteredGetChat = true;
@@ -208,16 +228,19 @@ export function createChatSessionController(host) {
                     liveCharacters[liveChid].chat = `${name2} - ${host.humanizedDateTime()}`;
                     $('#selected_chat_pole').val(liveCharacters[liveChid].chat);
                     await updateRemoteChatName(liveChid, liveCharacters[liveChid].chat);
-                    if (host.getChatTransitionEpoch() !== replaceEpoch || this_chid !== expectedChid) {
+                    if (isOpenOutdated?.() || host.getChatTransitionEpoch() !== replaceEpoch || this_chid !== expectedChid) {
                         return;
                     }
                     enteredGetChat = true;
                     await getChat();
                 }
+            } else {
+                finishReplaceTransition();
+                return await host.reloadAfterChatLoadError(new Error(`Chat list could not be loaded (HTTP ${chatsResponse.status})`));
             }
         } finally {
-            if (!enteredGetChat && replaceEpoch !== null) {
-                host.endChatTransition(replaceEpoch);
+            if (!enteredGetChat) {
+                finishReplaceTransition();
             }
         }
     }
@@ -240,36 +263,46 @@ export function createChatSessionController(host) {
         if (clearData) {
             host.beginChatTransition();
             clearEpoch = host.getChatTransitionEpoch();
+            setChatLoading(true);
+            host.startChatLoad?.();
         }
 
-        host.stopLukerGenerationRecovery();
-        host.cancelDebouncedChatSave();
-        host.cancelDebouncedMetadataSave();
-        host.closeMessageEditor();
-        setExtensionPrompts({});
-        if (is_delete_mode) {
-            $('#dialogue_del_mes_cancel').trigger('click');
-        }
-        // This will also remove non '.mes' elements, e.g. '<div id="show_more_messages">Show more messages</div>'.
-        chatElement.children().remove();
-        if ($('.zoomed_avatar[forChar]').length) {
-            console.debug('saw avatars to remove');
-            $('.zoomed_avatar[forChar]').remove();
-        } else {
-            console.debug('saw no avatars');
-        }
+        try {
+            host.stopLukerGenerationRecovery();
+            host.cancelDebouncedChatSave();
+            host.cancelDebouncedMetadataSave();
+            host.closeMessageEditor();
+            setExtensionPrompts({});
+            if (is_delete_mode) {
+                $('#dialogue_del_mes_cancel').trigger('click');
+            }
+            // This will also remove non '.mes' elements, e.g. '<div id="show_more_messages">Show more messages</div>'.
+            chatElement.children().remove();
+            chatElement.removeClass('chat_opened');
+            if ($('.zoomed_avatar[forChar]').length) {
+                console.debug('saw avatars to remove');
+                $('.zoomed_avatar[forChar]').remove();
+            } else {
+                console.debug('saw no avatars');
+            }
 
-        if (!isCurrent) await host.saveItemizedPrompts(host.getCurrentChatId());
-        host.getItemizedPrompts().length = 0;
+            if (!isCurrent) await host.saveItemizedPrompts(host.getCurrentChatId());
+            host.getItemizedPrompts().length = 0;
 
-        if (clearData && (!isCurrent || isCurrent()) && host.getChatTransitionEpoch() === clearEpoch) {
-            chat.length = 0;
-            // Revoke write authority in the same synchronous turn as clearing chat[]
-            // so concurrent saves during reload/switch never see an empty chat with
-            // a valid integrity token.
-            setChatMetadata({});
+            if (clearData && (!isCurrent || isCurrent()) && host.getChatTransitionEpoch() === clearEpoch) {
+                chat.length = 0;
+                // Revoke write authority in the same synchronous turn as clearing chat[]
+                // so concurrent saves during reload/switch never see an empty chat with
+                // a valid integrity token.
+                setChatMetadata({});
+            }
+            return clearEpoch;
+        } catch (error) {
+            if (clearEpoch !== null) {
+                releaseChatTransition(clearEpoch);
+            }
+            throw error;
         }
-        return clearEpoch;
     }
 
     async function deleteLastMessage() {
@@ -422,26 +455,60 @@ export function createChatSessionController(host) {
      * @returns {Promise<void>} A promise that resolves when the chat is reloaded.
      */
     async function reloadCurrentChatUnsafe() {
+        const isOpenOutdated = host.startChatOpen?.();
         host.preserveNeutralChat();
-        await clearChat({ clearData: true });
+        const clearEpoch = await clearChat({ clearData: true });
+        let handedOff = false;
+        try {
+            if (isOpenOutdated?.() || (clearEpoch !== null && host.getChatTransitionEpoch() !== clearEpoch)) {
+                return;
+            }
 
-        const selectedGroup = host.getSelectedGroup();
-        if (selectedGroup) {
-            await host.getGroupChat(selectedGroup, true);
-        } else if (this_chid !== undefined) {
-            await getChat();
-        } else {
-            host.resetChatState();
-            host.restoreNeutralChat();
-            await host.loadCharacters();
-            // Restore the previous preset before the display lane resolves
-            // preset-scoped regex rules.
-            await host.maybeApplyCharacterBoundPreset();
-            await host.printMessages();
-            await settleChatChanged();
-            await eventSource.emit(event_types.CHAT_CHANGED, host.getCurrentChatId());
+            const selectedGroup = host.getSelectedGroup();
+            if (selectedGroup) {
+                handedOff = true;
+                await host.getGroupChat(selectedGroup, true);
+            } else if (this_chid !== undefined) {
+                handedOff = true;
+                await getChat();
+            } else {
+                handedOff = true;
+                host.resetChatState();
+                const neutralEpoch = host.getChatTransitionEpoch();
+                host.restoreNeutralChat();
+                try {
+                    await host.loadCharacters();
+                    if (isOpenOutdated?.() || host.getChatTransitionEpoch() !== neutralEpoch) {
+                        return;
+                    }
+                    // Restore the previous preset before the display lane resolves
+                    // preset-scoped regex rules.
+                    await host.maybeApplyCharacterBoundPreset();
+                    if (isOpenOutdated?.() || host.getChatTransitionEpoch() !== neutralEpoch) {
+                        return;
+                    }
+                } finally {
+                    releaseChatTransition(neutralEpoch);
+                }
+                await host.printMessages();
+                if (isOpenOutdated?.() || host.getChatTransitionEpoch() !== neutralEpoch) {
+                    return;
+                }
+                await settleChatChanged();
+                if (isOpenOutdated?.() || host.getChatTransitionEpoch() !== neutralEpoch) {
+                    return;
+                }
+                await eventSource.emit(event_types.CHAT_CHANGED, host.getCurrentChatId());
+            }
+        } finally {
+            if (!handedOff && clearEpoch !== null) {
+                releaseChatTransition(clearEpoch);
+            }
         }
 
+        if (isOpenOutdated?.()) {
+            return;
+        }
         host.refreshSwipeButtons();
     }
 
@@ -449,16 +516,22 @@ export function createChatSessionController(host) {
         const expectedChid = this_chid;
         const initialCharacter = expectedChid !== undefined ? characters[expectedChid] : null;
         if (!initialCharacter) {
-            host.endChatTransition();
+            releaseChatTransition();
             return;
         }
         host.ensureChatTransition();
+        setChatLoading(true);
+        host.startChatLoad?.();
         // Revoke write authority until the reloaded chat payload is validated.
         setChatMetadata({});
         const expectedAvatar = String(initialCharacter.avatar || '');
         const initialChat = String(initialCharacter.chat || '');
         let expectedChat = null;
+        const isOpenOutdated = host.watchChatOpens?.();
         const loadGuard = host.getChatTransitionCoordinator().beginSoloChatLoad(() => {
+            if (isOpenOutdated?.()) {
+                return false;
+            }
             const liveChid = this_chid;
             if (host.getSelectedGroup() || String(liveChid) !== String(expectedChid)) {
                 return false;
@@ -472,6 +545,15 @@ export function createChatSessionController(host) {
             }
             return true;
         });
+        let transitionFinished = false;
+        const finishLoadTransition = () => {
+            if (!transitionFinished) {
+                transitionFinished = true;
+                if (loadGuard.endTransition()) {
+                    setChatLoading(false);
+                }
+            }
+        };
 
         try {
             const loadResult = await loadSoloCharacterAndChat({
@@ -514,14 +596,14 @@ export function createChatSessionController(host) {
             }
             const data = loadResult.data;
 
-            // Corrupted chat file — do NOT overwrite server data
+            // Corrupted chat file — lock saves and reload so empty memory cannot overwrite server data
             if (data?.corrupted) {
-                loadGuard.endTransition();
-                globalThis.toastr.error(t`Chat data is corrupted. Reload the page to retry.`, t`Chat load failed`);
-                return;
+                finishLoadTransition();
+                return await host.reloadAfterChatLoadError(new Error('Chat data is corrupted'));
             }
 
             const liveChat = chat;
+            let isNewChatOnServer = false;
             if (Array.isArray(data) && data.length > 0) {
                 if (!isPlainObject(data[0])) {
                     throw new Error('Unexpected chat payload');
@@ -534,6 +616,7 @@ export function createChatSessionController(host) {
                 // New chat (data.new_chat === true) or legacy empty response
                 liveChat.splice(0, liveChat.length);
                 setChatMetadata({});
+                isNewChatOnServer = true;
             } else {
                 // Do not treat an unexpected 200 payload as an empty chat and overwrite server data.
                 throw new Error('Unexpected chat payload');
@@ -544,10 +627,15 @@ export function createChatSessionController(host) {
             if (!liveMetadata.integrity) {
                 liveMetadata.integrity = host.uuidv4();
             }
-            loadGuard.endTransition();
-            host.consumePendingForceOverwrite(host.resolveChatStateTarget());
-            host.rememberChatMetadataSnapshot();
-            host.rememberChatMessageSnapshot();
+            finishLoadTransition();
+            const target = host.resolveChatStateTarget();
+            host.consumePendingForceOverwrite(target);
+            if (isNewChatOnServer) {
+                host.invalidateChatWriteSnapshot(target);
+            } else {
+                host.rememberChatMetadataSnapshot();
+                host.rememberChatMessageSnapshot();
+            }
             await getChatResult(loadGuard.isCurrent);
             if (!loadGuard.isCurrent()) {
                 return;
@@ -569,9 +657,10 @@ export function createChatSessionController(host) {
             if (!loadGuard.isCurrent()) {
                 return;
             }
-            loadGuard.endTransition();
-            globalThis.toastr.error(t`Chat could not be loaded. Reload the page to retry.`, t`Chat load failed`);
-            console.log(error);
+            finishLoadTransition();
+            return await host.reloadAfterChatLoadError(error);
+        } finally {
+            finishLoadTransition();
         }
     }
 
@@ -710,34 +799,67 @@ export function createChatSessionController(host) {
         if (initialChid === undefined || !characters[initialChid]) {
             return false;
         }
-        if (!await host.confirmChatSwitchGuard({ skipConfirmation: skipSwitchGuard })) {
-            return false;
+        const wasSuperseded = host.watchChatOpens?.();
+        let activeTransitionEpoch = null;
+        let enteredGetChat = false;
+        let loadEpoch = null;
+        let chidSnapshot;
+        let previousChat;
+        try {
+            const guardPromise = host.confirmChatSwitchGuard({ skipConfirmation: skipSwitchGuard });
+            const confirmed = await guardPromise;
+            const bumpedEpoch = guardPromise?.getBumpedEpoch?.() ?? null;
+            if (bumpedEpoch !== null) {
+                activeTransitionEpoch = bumpedEpoch;
+            }
+            if (!confirmed || wasSuperseded?.()) {
+                return false;
+            }
+            if (!await host.waitForChatSwitchAvailability() || wasSuperseded?.()) {
+                return false;
+            }
+            chidSnapshot = this_chid;
+            if (chidSnapshot === undefined || chidSnapshot !== initialChid || !characters[chidSnapshot]) {
+                return false;
+            }
+            const isOpenOutdated = host.startChatOpen?.();
+            const clearEpoch = await clearChat({ clearData: true });
+            if (clearEpoch !== null) {
+                activeTransitionEpoch = clearEpoch;
+            }
+            previousChat = characters[chidSnapshot]?.chat;
+            const liveCharacters = characters;
+            if (
+                isOpenOutdated?.()
+                || clearEpoch === null
+                || host.getChatTransitionEpoch() !== clearEpoch
+                || this_chid !== chidSnapshot
+                || !liveCharacters[chidSnapshot]
+            ) {
+                return false;
+            }
+            liveCharacters[chidSnapshot].chat = file_name;
+            host.beginChatTransition();
+            loadEpoch = host.getChatTransitionEpoch();
+            activeTransitionEpoch = loadEpoch;
+            setChatMetadata({});
+            enteredGetChat = true;
+            await getChat();
+            if (host.isChatLoadFailed?.() || isOpenOutdated?.() || host.getChatTransitionEpoch() !== loadEpoch || String(characters[chidSnapshot]?.chat || '') !== file_name) {
+                return false;
+            }
+            if (!chat_metadata.integrity) {
+                characters[chidSnapshot].chat = previousChat;
+                return false;
+            }
+            $('#selected_chat_pole').val(file_name);
+            await updateRemoteChatName(chidSnapshot, file_name);
+            return true;
+        } finally {
+            if (!enteredGetChat && activeTransitionEpoch !== null) {
+                releaseChatTransition(activeTransitionEpoch);
+            }
         }
-        if (!await host.waitForChatSwitchAvailability()) {
-            return false;
-        }
-        const chidSnapshot = this_chid;
-        if (chidSnapshot === undefined || !characters[chidSnapshot]) {
-            return false;
-        }
-        const clearPromise = clearChat({ clearData: true });
-        const clearEpoch = host.getChatTransitionEpoch();
-        await clearPromise;
-        const liveCharacters = characters;
-        if (host.getChatTransitionEpoch() !== clearEpoch || this_chid !== chidSnapshot || !liveCharacters[chidSnapshot]) {
-            return false;
-        }
-        liveCharacters[chidSnapshot].chat = file_name;
-        host.beginChatTransition();
-        const loadEpoch = host.getChatTransitionEpoch();
-        setChatMetadata({});
-        await getChat();
-        if (host.getChatTransitionEpoch() !== loadEpoch) {
-            return false;
-        }
-        $('#selected_chat_pole').val(file_name);
-        await updateRemoteChatName(chidSnapshot, file_name);
-        return true;
     }
 
     /**
@@ -902,34 +1024,59 @@ export function createChatSessionController(host) {
         const newChatName = `${prefix} - ${host.humanizedDateTime()}`;
 
         if (isCurrentChatFileActionContextActive(context)) {
+            const previousChat = character.chat;
+            const isOpenOutdated = host.startChatOpen?.();
             const clearEpoch = await clearChat({ clearData: true });
-            const liveCharacter = characters[characterId];
-            if (!liveCharacter) {
-                if (clearEpoch !== null) {
-                    host.endChatTransition(clearEpoch);
-                }
-                return '';
-            }
-            host.beginChatTransition();
-            const transitionEpoch = host.getChatTransitionEpoch();
+            let activeTransitionEpoch = clearEpoch;
             let enteredGetChat = false;
+            let loadEpoch = null;
+            let liveCharacter = null;
             try {
+                liveCharacter = characters[characterId];
+                if (
+                    isOpenOutdated?.()
+                    || clearEpoch === null
+                    || host.getChatTransitionEpoch() !== clearEpoch
+                    || !liveCharacter
+                    || !isCurrentChatFileActionContextActive(context)
+                ) {
+                    return '';
+                }
+                host.beginChatTransition();
+                loadEpoch = host.getChatTransitionEpoch();
+                activeTransitionEpoch = loadEpoch;
                 setChatMetadata({});
                 liveCharacter.chat = newChatName;
                 $('#selected_chat_pole').val(liveCharacter.chat);
                 enteredGetChat = true;
                 await getChat();
             } finally {
-                if (!enteredGetChat) {
-                    host.endChatTransition(transitionEpoch);
+                if (!enteredGetChat && activeTransitionEpoch !== null) {
+                    releaseChatTransition(activeTransitionEpoch);
                 }
             }
+            if (
+                host.isChatLoadFailed?.()
+                || isOpenOutdated?.()
+                || host.getChatTransitionEpoch() !== loadEpoch
+                || String(characters[characterId]?.chat || '') !== newChatName
+                || !chat_metadata.integrity
+            ) {
+                if (!host.isChatLoadFailed?.() && characters[characterId]?.chat === newChatName && !chat_metadata.integrity) {
+                    characters[characterId].chat = previousChat;
+                    $('#selected_chat_pole').val(previousChat);
+                }
+                return '';
+            }
             await updateRemoteChatName(characterId, newChatName);
+            if (isOpenOutdated?.() || String(characters[characterId]?.chat || '') !== newChatName) {
+                return '';
+            }
             return liveCharacter.chat;
         }
 
         await updateRemoteChatName(characterId, newChatName);
-        return newChatName;
+        return String(characters[characterId]?.chat || '') === newChatName ? newChatName : '';
     }
 
     async function createNewGroupChatForContext(context) {
@@ -940,8 +1087,13 @@ export function createChatSessionController(host) {
         }
 
         if (isCurrentChatFileActionContextActive(context)) {
-            await host.createNewGroupChat(groupId);
-            return String(group.chat_id || '').trim();
+            const created = await host.createNewGroupChat(groupId);
+            if (created === false || host.isChatLoadFailed?.()) {
+                return '';
+            }
+            return typeof created === 'string' && created.trim()
+                ? created.trim()
+                : String(group.chat_id || '').trim();
         }
 
         const newChatName = host.humanizedDateTime();
@@ -1027,7 +1179,9 @@ export function createChatSessionController(host) {
                 template.find('.select_chat_block_filename').text(chatEntry.file_name);
                 template.find('.chat_file_size').text(`(${chatEntry.file_size},`);
                 template.find('.chat_messages_num').text(`${chatEntry.message_count} 💬)`);
-                template.find('.select_chat_block_mes').text(chatEntry.preview_message);
+                template.find('.select_chat_block_mes')
+                    .text(chatEntry.is_empty ? t`No messages, only chat details` : chatEntry.preview_message)
+                    .toggleClass('empty_chat_preview', !!chatEntry.is_empty);
                 template.find('.PastChat_cross').attr('file_name', chatId);
                 template.find('.chat_messages_date').text(host.timestampToMoment(chatEntry.last_mes).format('lll'));
 
@@ -1045,7 +1199,7 @@ export function createChatSessionController(host) {
             }
         } catch (error) {
             console.error('Error loading chats:', error);
-            globalThis.toastr.error('Could not load chat data. Try reloading the page.');
+            globalThis.toastr.error(t`Could not load chat data. Try reloading the page.`);
         }
     }
 
@@ -1055,49 +1209,74 @@ export function createChatSessionController(host) {
             return false;
         }
 
-        if (!await host.confirmChatSwitchGuard({ skipConfirmation: skipSwitchGuard })) {
-            return false;
-        }
+        const wasSuperseded = host.watchChatOpens?.();
+        let guardTransitionEpoch = null;
+        try {
+            const guardPromise = host.confirmChatSwitchGuard({ skipConfirmation: skipSwitchGuard });
+            const confirmed = await guardPromise;
+            const bumpedEpoch = guardPromise?.getBumpedEpoch?.() ?? null;
+            if (bumpedEpoch !== null) {
+                guardTransitionEpoch = bumpedEpoch;
+            }
+            if (!confirmed || wasSuperseded?.()) {
+                return false;
+            }
 
-        const actionContext = buildCurrentChatFileActionContext();
-        if (!actionContext) {
-            return false;
-        }
-        const deleteSaveContext = deleteCurrentChat ? host.buildActiveChatSaveContext() : null;
+            const actionContext = buildCurrentChatFileActionContext();
+            if (!actionContext) {
+                return false;
+            }
+            const deleteSaveContext = deleteCurrentChat ? host.buildActiveChatSaveContext() : null;
 
-        const canChangeChat = deleteCurrentChat
-            ? await host.waitForChatSwitchAvailability({ requireCompletedSave: true })
-            : await host.waitForChatSwitchAvailability();
-        if (!canChangeChat) {
-            return false;
-        }
+            const canChangeChat = deleteCurrentChat
+                ? await host.waitForChatSwitchAvailability({ requireCompletedSave: true })
+                : await host.waitForChatSwitchAvailability();
+            if (!canChangeChat || wasSuperseded?.()) {
+                return false;
+            }
 
-        // Make it easier to find in backups
-        if (deleteCurrentChat) {
-            if (deleteSaveContext?.kind === 'group') {
-                await host.saveGroupChat(deleteSaveContext.groupId, true, false, 0, { ...deleteSaveContext, skipSerialization: true });
-                host.finishActiveChatSaveContext(deleteSaveContext);
-            } else if (deleteSaveContext?.kind === 'character') {
-                await host.saveChatInternal({ _context: deleteSaveContext });
-                host.finishActiveChatSaveContext(deleteSaveContext);
+            // Make it easier to find in backups
+            if (deleteCurrentChat) {
+                if (deleteSaveContext?.kind === 'group') {
+                    await host.saveGroupChat(deleteSaveContext.groupId, true, false, 0, { ...deleteSaveContext, skipSerialization: true });
+                    host.finishActiveChatSaveContext(deleteSaveContext);
+                } else if (deleteSaveContext?.kind === 'character') {
+                    await host.saveChatInternal({ _context: deleteSaveContext });
+                    host.finishActiveChatSaveContext(deleteSaveContext);
+                } else {
+                    await host.saveChatConditional();
+                }
+                if (wasSuperseded?.()) {
+                    return false;
+                }
+            }
+
+            if (actionContext.kind === 'group') {
+                const previousChatFile = actionContext.chatFile;
+                const nextGroupChat = await createNewGroupChatForContext(actionContext);
+                if (!nextGroupChat) {
+                    return false;
+                }
+                if (deleteCurrentChat && nextGroupChat !== previousChatFile) {
+                    await host.deleteGroupChat(actionContext.groupId, actionContext.chatFile, { jumpToNewChat: false, skipSwitchGuard: true });
+                }
             } else {
-                await host.saveChatConditional();
+                const previousChatFile = actionContext.chatFile;
+                const nextCharacterChat = await createNewCharacterChatForContext(actionContext);
+                if (!nextCharacterChat) {
+                    return false;
+                }
+                if (deleteCurrentChat && nextCharacterChat !== previousChatFile) {
+                    await deleteCharacterChatByName(actionContext.characterId, actionContext.chatFile, { skipSwitchGuard: true });
+                }
+            }
+
+            return true;
+        } finally {
+            if (guardTransitionEpoch !== null) {
+                releaseChatTransition(guardTransitionEpoch);
             }
         }
-
-        if (actionContext.kind === 'group') {
-            await createNewGroupChatForContext(actionContext);
-            if (deleteCurrentChat) {
-                await host.deleteGroupChat(actionContext.groupId, actionContext.chatFile, { jumpToNewChat: false, skipSwitchGuard: true });
-            }
-        } else {
-            await createNewCharacterChatForContext(actionContext);
-            if (deleteCurrentChat) {
-                await deleteCharacterChatByName(actionContext.characterId, actionContext.chatFile, { skipSwitchGuard: true });
-            }
-        }
-
-        return true;
     }
 
     /**
@@ -1164,29 +1343,58 @@ export function createChatSessionController(host) {
      * @returns {Promise<boolean>} True if the chat was successfully closed, false otherwise.
      */
     async function closeCurrentChat({ skipSwitchGuard = false } = {}) {
-        if (!await host.confirmChatSwitchGuard({ skipConfirmation: skipSwitchGuard })) {
-            return false;
+        const wasSuperseded = host.watchChatOpens?.();
+        let activeTransitionEpoch = null;
+        let closedTransitionSettled = false;
+        try {
+            const guardPromise = host.confirmChatSwitchGuard({ skipConfirmation: skipSwitchGuard });
+            const confirmed = await guardPromise;
+            const bumpedEpoch = guardPromise?.getBumpedEpoch?.() ?? null;
+            if (bumpedEpoch !== null) {
+                activeTransitionEpoch = bumpedEpoch;
+            }
+            if (!confirmed || wasSuperseded?.()) {
+                return false;
+            }
+            if (!await host.waitForChatSwitchAvailability() || wasSuperseded?.()) {
+                return false;
+            }
+            const isOpenOutdated = host.startChatOpen?.();
+            host.cancelDebounce(host.getSaveCharacterDebounced());
+            $('#avatar_url_pole').val('');
+            const clearEpoch = await clearChat({ clearData: true });
+            if (clearEpoch !== null) {
+                activeTransitionEpoch = clearEpoch;
+            }
+            if (isOpenOutdated?.() || (clearEpoch !== null && host.getChatTransitionEpoch() !== clearEpoch)) {
+                return false;
+            }
+            host.resetSelectedGroup();
+            host.setCharacterId(undefined);
+            host.setCharacterName('');
+            host.setActiveCharacter(null);
+            host.setActiveGroup(null);
+            setThisEditMesId(undefined);
+            host.beginChatTransition();
+            const closeEpoch = host.getChatTransitionEpoch();
+            activeTransitionEpoch = closeEpoch;
+            setChatMetadata({});
+            releaseChatTransition(closeEpoch);
+            closedTransitionSettled = true;
+            setSelectedButton('characters');
+            $('#rm_button_selected_ch').children('h2').text('');
+            host.select_rm_characters();
+            await settleChatChanged();
+            if (isOpenOutdated?.() || host.getChatTransitionEpoch() !== closeEpoch) {
+                return false;
+            }
+            await eventSource.emit(event_types.CHAT_CHANGED, host.getCurrentChatId());
+            return true;
+        } finally {
+            if (!closedTransitionSettled && activeTransitionEpoch !== null) {
+                releaseChatTransition(activeTransitionEpoch);
+            }
         }
-        if (!await host.waitForChatSwitchAvailability()) {
-            return false;
-        }
-        host.cancelDebounce(host.getSaveCharacterDebounced());
-        $('#avatar_url_pole').val('');
-        await clearChat({ clearData: true });
-        host.resetSelectedGroup();
-        host.setCharacterId(undefined);
-        host.setCharacterName('');
-        host.setActiveCharacter(null);
-        host.setActiveGroup(null);
-        setThisEditMesId(undefined);
-        host.beginChatTransition();
-        setChatMetadata({});
-        setSelectedButton('characters');
-        $('#rm_button_selected_ch').children('h2').text('');
-        host.select_rm_characters();
-        await settleChatChanged();
-        await eventSource.emit(event_types.CHAT_CHANGED, host.getCurrentChatId());
-        return true;
     }
 
     /**
@@ -1241,30 +1449,50 @@ export function createChatSessionController(host) {
         const thisChid = this_chid;
         const neutralName = neutralCharacterName;
         const inTempChat = !selectedGroup && thisChid === undefined && name2 === neutralName;
-        if (thisChid !== undefined || selectedGroup || inTempChat) {
-            if (!await host.confirmChatSwitchGuard({ skipConfirmation: skipSwitchGuard })) {
+        const wasSuperseded = host.watchChatOpens?.();
+        let guardTransitionEpoch = null;
+        try {
+            if (thisChid !== undefined || selectedGroup || inTempChat) {
+                const guardPromise = host.confirmChatSwitchGuard({ skipConfirmation: skipSwitchGuard });
+                const confirmed = await guardPromise;
+                const bumpedEpoch = guardPromise?.getBumpedEpoch?.() ?? null;
+                if (bumpedEpoch !== null) {
+                    guardTransitionEpoch = bumpedEpoch;
+                }
+                if (!confirmed || wasSuperseded?.()) {
+                    return false;
+                }
+            }
+
+            if (!temporary) {
+                const opened = await host.openPermanentAssistantChat({ skipSwitchGuard: true });
+                return opened !== false;
+            }
+
+            const isOpenOutdated = host.startChatOpen?.();
+            await clearChat();
+            if (isOpenOutdated?.()) {
                 return false;
             }
+            if (this_chid !== undefined || host.getSelectedGroup()) {
+                host.resetSelectedGroup();
+                host.setCharacterId(undefined);
+                host.setActiveCharacter(null);
+                host.setActiveGroup(null);
+            }
+            chat.splice(0, chat.length);
+            host.beginChatTransition();
+            const assistantEpoch = host.getChatTransitionEpoch();
+            setChatMetadata({});
+            releaseChatTransition(assistantEpoch);
+            host.setCharacterName(neutralName);
+            host.sendSystemMessage(host.system_message_types.ASSISTANT_NOTE);
+            return true;
+        } finally {
+            if (guardTransitionEpoch !== null) {
+                releaseChatTransition(guardTransitionEpoch);
+            }
         }
-
-        if (!temporary) {
-            const opened = await host.openPermanentAssistantChat({ skipSwitchGuard: true });
-            return opened !== false;
-        }
-
-        await clearChat();
-        if (this_chid !== undefined || host.getSelectedGroup()) {
-            host.resetSelectedGroup();
-            host.setCharacterId(undefined);
-            host.setActiveCharacter(null);
-            host.setActiveGroup(null);
-        }
-        chat.splice(0, chat.length);
-        host.beginChatTransition();
-        setChatMetadata({});
-        host.setCharacterName(neutralName);
-        host.sendSystemMessage(host.system_message_types.ASSISTANT_NOTE);
-        return true;
     }
 
     return {

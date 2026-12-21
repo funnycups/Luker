@@ -1044,7 +1044,7 @@ export class DataPages extends LukerWindow {
                     <button class="dw-version${this.choices[c.key] === v.id ? ' on' : ''}" data-act="choose" data-key="${esc(c.key)}" data-v="${v.id}" ${c.unknown ? 'disabled' : ''}>
                         <span class="dw-version-head"><span class="dw-ring"></span><span>${v.current ? t`Current version` : t`Version from ${esc(v.from)}`}</span>${v.inUse ? `<span class="dw-pilltag is-ok">${t`In use`}</span>` : ''}</span>
                         ${preview(v.preview)}
-                        ${v.sameAs?.length ? `<span class="dw-version-note">${t`Same as ${v.sameAs.join(', ')}`}</span>` : ''}
+                        ${v.sameAs?.length ? `<span class="dw-version-note">${t`Same as ${v.sameAs.map(esc).join(', ')}`}</span>` : ''}
                         <span class="dw-version-act">${v.current ? t`Keep current version` : t`Use this version`}</span>
                     </button>`).join('')}
                 </div>

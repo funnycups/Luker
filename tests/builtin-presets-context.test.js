@@ -76,7 +76,10 @@ jest.unstable_mockModule('../public/scripts/preset-manager.js', () => ({
     getPresetManager: (api) => (api === 'kobold' ? mockKoboldPresetManager : mockOpenAiPresetManager),
 }));
 
+import { SCRIPT_EXPORT_NAMES } from './bookmarks/_mocks/script-exports.js';
+
 jest.unstable_mockModule('../public/script.js', () => ({
+    ...Object.fromEntries(SCRIPT_EXPORT_NAMES.map((name) => [name, () => {}])),
     characters: [],
     get this_chid() { return undefined; },
     activateSendButtons: () => {},
@@ -238,7 +241,9 @@ jest.unstable_mockModule('../public/scripts/preset-persistence.js', () => ({
 }));
 
 jest.unstable_mockModule('../public/scripts/openai.js', () => ({
+    getActiveCustomProviderId: () => '',
     getChatCompletionModel: () => 'test-model',
+    selectCustomProvider: async () => false,
     get oai_settings() { return state.oaiSettings; },
     get openai_settings() { return state.userPresetNames.map(n => state.userPresetBodies[n]); },
     get openai_setting_names() { return Object.fromEntries(state.userPresetNames.map((n, i) => [n, i])); },
@@ -362,6 +367,7 @@ jest.unstable_mockModule('../public/scripts/tool-calling.js', () => ({
 jest.unstable_mockModule('../public/scripts/util/AccountStorage.js', () => ({ accountStorage: {} }));
 jest.unstable_mockModule('../public/scripts/utils.js', () => ({
     areLookupNamesEqual: (a, b) => String(a ?? '').trim().toLowerCase() === String(b ?? '').trim().toLowerCase(),
+    getCallingExtensionId: () => '',
     findCanonicalNameInList: (list, name) => {
         const cleaned = String(name ?? '').trim().toLowerCase();
         if (!cleaned || !Array.isArray(list)) return '';
@@ -440,7 +446,7 @@ jest.unstable_mockModule('../public/scripts/instruct-mode.js', () => ({
     formatInstructModeExamples: () => [],
 }));
 jest.unstable_mockModule('../public/scripts/skills/api.js', () => ({ skillsApi: {} }));
-jest.unstable_mockModule('../public/scripts/secrets.js', () => ({ SECRET_KEYS: {}, secret_state: {} }));
+jest.unstable_mockModule('../public/scripts/secrets.js', () => ({ HOST_SECRET_PREFIX: 'host:', SECRET_KEYS: {}, getHostSecretKey: (h) => `host:${h}`, secret_state: {} }));
 jest.unstable_mockModule('../public/scripts/embedding-service.js', () => ({ EmbeddingService: class {} }));
 jest.unstable_mockModule('../public/scripts/user.js', () => ({ accountsEnabled: false, currentUser: null }));
 

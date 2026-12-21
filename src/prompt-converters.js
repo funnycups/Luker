@@ -1421,26 +1421,41 @@ export function convertGooglePrompt(messages, model, useSysPrompt, names) {
         if (geminiCaps.media.thoughtSignature && message.role === 'model') {
             const skipSignatureMagic = 'skip_thought_signature_validator';
             const textSignature = message.signature;
+            const isGemini4Family = geminiCaps.family === 'gemini-4' || /^gemini-helium(?:-|$)/i.test(model);
 
-            parts.forEach((part) => {
-                if (part.thoughtSignature) {
-                    return;
+            if (isGemini4Family) {
+                if (isThoughtSignaturesEnabled() && textSignature) {
+                    const signedPart = parts.findLast(part => typeof part.text === 'string');
+                    if (signedPart && !signedPart.thoughtSignature) {
+                        signedPart.thoughtSignature = textSignature;
+                    }
                 }
-                if (isThoughtSignaturesEnabled() && textSignature && typeof part.text === 'string') {
-                    part.thoughtSignature = textSignature;
-                } else if (geminiCaps.media.requiresToolThoughtSignature) {
-                    // Gemini 3/4: Fall back to bypass magic for function calls (mandatory) and images
+                parts.forEach((part) => {
                     if (part.functionCall && !part.thoughtSignature) {
                         part.thoughtSignature = skipSignatureMagic;
                     }
-                    if (geminiCaps.media.requiresImageThoughtSignature) {
-                        if (typeof part.text === 'string' || part.inlineData) {
+                });
+            } else {
+                parts.forEach((part) => {
+                    if (part.thoughtSignature) {
+                        return;
+                    }
+                    if (isThoughtSignaturesEnabled() && textSignature && typeof part.text === 'string') {
+                        part.thoughtSignature = textSignature;
+                    } else if (geminiCaps.media.requiresToolThoughtSignature) {
+                        // Gemini 3/4: Fall back to bypass magic for function calls (mandatory) and images
+                        if (part.functionCall && !part.thoughtSignature) {
                             part.thoughtSignature = skipSignatureMagic;
                         }
+                        if (geminiCaps.media.requiresImageThoughtSignature) {
+                            if (typeof part.text === 'string' || part.inlineData) {
+                                part.thoughtSignature = skipSignatureMagic;
+                            }
+                        }
                     }
-                }
-                // Gemini 2.5 without stored signatures: signatures are optional, no bypass needed
-            });
+                    // Gemini 2.5 without stored signatures: signatures are optional, no bypass needed
+                });
+            }
         }
 
         // One input message = one output content entry, with ONE exception:
@@ -2051,6 +2066,10 @@ export function cachingSystemPromptForOpenRouter(messages, ttl = undefined) {
  * @returns {number|string|null} Budget tokens, effort string, or null
  */
 export function calculateClaudeBudgetTokens(maxTokens, reasoningEffort, stream, isAdaptiveModel) {
+    if (!reasoningEffort) {
+        return null;
+    }
+
     // Adaptive thinking for Opus 4.6+: return effort string (like Gemini 3)
     if (isAdaptiveModel) {
         switch (reasoningEffort) {

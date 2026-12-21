@@ -67,7 +67,10 @@ jest.unstable_mockModule('../../public/lib.js', () => ({
     sha256: () => '00',
 }));
 
+import { SCRIPT_EXPORT_NAMES } from '../bookmarks/_mocks/script-exports.js';
+
 jest.unstable_mockModule('../../public/script.js', () => ({
+    ...Object.fromEntries(SCRIPT_EXPORT_NAMES.map((name) => [name, () => {}])),
     activateSendButtons: jest.fn(),
     CONNECT_API_MAP: { openai: { selected: 'openai' } },
     deactivateSendButtons: jest.fn(),
@@ -101,7 +104,7 @@ jest.unstable_mockModule('../../public/script.js', () => ({
 }));
 
 jest.unstable_mockModule('../../public/scripts/extensions.js', () => ({
-    extension_settings,
+    ...Object.fromEntries(['EMPTY_AUTHOR', 'ModuleWorkerWrapper', 'UNSET_VALUE', 'bootstrapExtensions', 'cancelDebouncedMetadataSave', 'deleteCharacterState', 'deleteExtension', 'deleteGlobalState', 'disableExtension', 'doDailyExtensionUpdatesCheck', 'enableExtension', 'extensionNames', 'extensionTypes', 'extension_settings', 'findExtension', 'getAuthorFromUrl', 'getCharacterState', 'getCharacterStateBatch', 'getContext', 'getExtensionApi', 'getExtensionManifest', 'getGlobalState', 'getGlobalStateBatch', 'initExtensions', 'installExtension', 'isOfficialExtension', 'loadExtensionSettings', 'openThirdPartyExtensionMenu', 'patchCharacterState', 'patchGlobalState', 'primeExtensionSettings', 'registerExtensionApi', 'renderExtensionTemplate', 'renderExtensionTemplateAsync', 'runGenerationInterceptors', 'saveMetadataDebounced', 'setCharacterState', 'setGlobalState', 'updateCharacterState', 'updateGlobalState', 'writeExtensionField', 'writeExtensionFieldBulk'].map((name) => [name, () => {}])), extension_settings,
     getContext: () => ({
         extensionSettings: extension_settings,
         registerExtensionApi: jest.fn((name, api) => {
@@ -118,22 +121,22 @@ jest.unstable_mockModule('../../public/scripts/extensions.js', () => ({
 }));
 
 jest.unstable_mockModule('../../public/scripts/popup.js', () => ({
-    callGenericPopup: jest.fn(async () => popupInputResult),
+    ...Object.fromEntries(['POPUP_RESULT', 'POPUP_TYPE', 'Popup', 'PopupUtils', 'callGenericPopup', 'fixToastrForDialogs', 'getTopmostModalLayer'].map((name) => [name, () => {}])), callGenericPopup: jest.fn(async () => popupInputResult),
     Popup: { show: { confirm: jest.fn(async () => true) } },
     POPUP_RESULT: { AFFIRMATIVE: 1 },
     POPUP_TYPE: { INPUT: 2, TEXT: 1 },
 }));
 
 jest.unstable_mockModule('../../public/scripts/slash-commands/SlashCommand.js', () => ({
-    SlashCommand: class {
+    ...Object.fromEntries(['SlashCommand'].map((name) => [name, () => {}])), SlashCommand: class {
         static fromProps(props) { return props; }
     },
 }));
 jest.unstable_mockModule('../../public/scripts/slash-commands/SlashCommandAbortController.js', () => ({
-    SlashCommandAbortController: class {},
+    ...Object.fromEntries(['SlashCommandAbortController', 'SlashCommandAbortSignal'].map((name) => [name, () => {}])), SlashCommandAbortController: class {},
 }));
 jest.unstable_mockModule('../../public/scripts/slash-commands/SlashCommandArgument.js', () => ({
-    ARGUMENT_TYPE: { STRING: 'string', BOOLEAN: 'boolean', NUMBER: 'number', CLOSURE: 'closure' },
+    ...Object.fromEntries(['ARGUMENT_TYPE', 'SlashCommandArgument', 'SlashCommandNamedArgument'].map((name) => [name, () => {}])), ARGUMENT_TYPE: { STRING: 'string', BOOLEAN: 'boolean', NUMBER: 'number', CLOSURE: 'closure' },
     SlashCommandArgument: class {
         static fromProps(props) { return props; }
     },
@@ -142,21 +145,21 @@ jest.unstable_mockModule('../../public/scripts/slash-commands/SlashCommandArgume
     },
 }));
 jest.unstable_mockModule('../../public/scripts/slash-commands/SlashCommandCommonEnumsProvider.js', () => ({
-    commonEnumProviders: new Proxy({}, { get: () => () => () => [] }),
+    ...Object.fromEntries(['commonEnumMatchProviders', 'commonEnumProviders', 'enumIcons'].map((name) => [name, () => {}])), commonEnumProviders: new Proxy({}, { get: () => () => () => [] }),
     enumIcons: {},
 }));
 jest.unstable_mockModule('../../public/scripts/slash-commands/SlashCommandDebugController.js', () => ({
-    SlashCommandDebugController: class {},
+    ...Object.fromEntries(['SlashCommandDebugController'].map((name) => [name, () => {}])), SlashCommandDebugController: class {},
 }));
 jest.unstable_mockModule('../../public/scripts/slash-commands/SlashCommandEnumValue.js', () => ({
-    enumTypes: {},
+    ...Object.fromEntries(['SlashCommandEnumValue', 'enumTypes'].map((name) => [name, () => {}])), enumTypes: {},
     SlashCommandEnumValue: class {},
 }));
 jest.unstable_mockModule('../../public/scripts/slash-commands/SlashCommandClosure.js', () => ({
-    SlashCommandClosure: class {},
+    ...Object.fromEntries(['SlashCommandClosure'].map((name) => [name, () => {}])), SlashCommandClosure: class {},
 }));
 jest.unstable_mockModule('../../public/scripts/slash-commands/SlashCommandParser.js', () => ({
-    SlashCommandParser: {
+    ...Object.fromEntries(['PARSER_FLAG', 'SlashCommandParser'].map((name) => [name, () => {}])), SlashCommandParser: {
         commands: slashCommands,
         addCommandObject: jest.fn((cmd) => {
             slashCommands[cmd.name] = cmd;
@@ -164,20 +167,38 @@ jest.unstable_mockModule('../../public/scripts/slash-commands/SlashCommandParser
     },
 }));
 jest.unstable_mockModule('../../public/scripts/slash-commands/SlashCommandScope.js', () => ({
-    SlashCommandScope: class {},
+    ...Object.fromEntries(['SlashCommandScope', 'SlashCommandScopeVariableExistsError', 'SlashCommandScopeVariableNotFoundError'].map((name) => [name, () => {}])), SlashCommandScope: class {},
 }));
 
 jest.unstable_mockModule('../../public/scripts/utils.js', () => ({
+    ...Object.fromEntries(['PAGINATION_TEMPLATE', 'RateLimiter', 'Stopwatch', 'addLongPressEvent', 'areLookupNamesEqual', 'arraysEqual', 'blockProgrammaticFocus', 'bufferToBase64', 'buildPresetNameIndexMap', 'calculateThumbnailSize', 'canUseNegativeLookbehind', 'cancelDebounce', 'checkOverwriteExistingData', 'clamp', 'clearInfoBlock', 'collapseSpaces', 'compareIgnoreCaseAndAccents', 'convertImageFile', 'convertTextToBase64', 'convertValueType', 'copyText', 'countOccurrences', 'createThumbnail', 'createTimeout', 'debounce', 'debounceAsync', 'debouncedThrottle', 'deepMerge', 'delay', 'deleteValueByPath', 'download', 'dynamicSelect2DataViaAjax', 'ensureImageFormatSupported', 'ensurePlainObject', 'equalsIgnoreCaseAndAccents', 'escapeHtml', 'escapeRegex', 'extractAllWords', 'extractDataFromPng', 'extractTextFromEpub', 'extractTextFromHTML', 'extractTextFromMarkdown', 'extractTextFromOffice', 'extractTextFromPDF', 'fetchFa', 'fetchFaFile', 'fetchWithImportApproval', 'findCanonicalIndexInList', 'findCanonicalNameInList', 'findChar', 'findPersona', 'flashHighlight', 'focusWithoutVirtualKeyboard', 'formatTime', 'getAudioDurationFromDataURL', 'getBase64Async', 'getCallingExtensionId', 'getCharIndex', 'getCharaFilename', 'getFileBuffer', 'getFileExtension', 'getFileText', 'getFreeName', 'getImageSizeFromDataURL', 'getOrderedPresetNames', 'getReadableText', 'getSanitizedFilename', 'getSelect2OptionId', 'getSortableDelay', 'getStringHash', 'getUniqueName', 'getVideoDurationFromDataURL', 'getVideoThumbnail', 'hasAnimation', 'highlightRegex', 'humanFileSize', 'importFromExternalUrl', 'includesIgnoreCaseAndAccents', 'incrementString', 'initScrollHeight', 'isDataURL', 'isDigitsOnly', 'isElementInViewport', 'isExternalUrl', 'isFalseBoolean', 'isObject', 'isOdd', 'isSameFile', 'isSelect2ChoiceElement', 'isSubsetOf', 'isTrueBoolean', 'isUuid', 'isValidUrl', 'loadFileToDocument', 'localizePagination', 'logSlashCommandWarn', 'navigation_option', 'normalizeArray', 'normalizeLookupText', 'onlyUnique', 'onlyUniqueJson', 'paginationDropdownChangeHandler', 'parseJsonFile', 'parseStringArray', 'promptForAvatarFile', 'regexFromString', 'removeFromArray', 'renderPaginationDropdown', 'resetScrollHeight', 'resetScrollHeights', 'resolveAvatarData', 'restoreCaretPosition', 'restoreProgrammaticFocus', 'runAfterAnimation', 'sanitizeSelector', 'saveBase64AsFile', 'saveCaretPosition', 'select2ChoiceClickSubscribe', 'select2ModifyOptions', 'setDatasetProperty', 'setInfoBlock', 'setValueByPath', 'setupScrollToTop', 'shakeElement', 'shiftDownByOne', 'shiftUpByOne', 'showFontAwesomePicker', 'shuffle', 'sortByCssOrder', 'sortIgnoreCaseAndAccents', 'sortMoments', 'splitRecursive', 'stringFormat', 'stringToRange', 'supportedImageMimeTypes', 'textValueMatcher', 'throttle', 'timestampToMoment', 'toggleDrawer', 'trimSpaces', 'trimToEndSentence', 'trimToStartSentence', 'urlContentToDataUri', 'uuidv4', 'versionCompare', 'waitUntilCondition'].map((name) => [name, () => {}])),
+    cancelDebounce: () => {},
     collapseSpaces: (s) => String(s ?? '').trim(),
+    copyText: () => {},
+    createThumbnail: async (s) => s,
+    debounce: (fn) => fn,
+    deepMerge: (a, b) => ({ ...a, ...b }),
+    delay: async () => {},
+    download: () => {},
+    escapeHtml: (s) => String(s ?? ''),
+    escapeRegex: (s) => String(s ?? ''),
+    getCallingExtensionId: () => '',
+    getCharaFilename: () => '',
+    getFileText: async () => '',
+    getStringHash: () => 0,
     getUniqueName: (name) => name,
     isFalseBoolean: (v) => v === 'false',
     isTrueBoolean: (v) => v === 'true',
+    isValidUrl: () => true,
+    onlyUnique: (v, i, a) => a.indexOf(v) === i,
+    stringFormat: (s) => String(s ?? ''),
+    timestampToMoment: () => ({ format: () => '' }),
     uuidv4: () => 'uuid-mock',
     waitUntilCondition: jest.fn(async () => {}),
 }));
 
 jest.unstable_mockModule('../../public/scripts/extensions/connection-manager/embed-rerank.js', () => ({
-    createEmbeddingProfileStub: jest.fn(),
+    ...Object.fromEntries(['EMBEDDING_MODE_NAME', 'RERANK_MODE_NAME', 'createEmbeddingProfileStub', 'createRerankProfileStub', 'deleteEmbeddingProfile', 'deleteRerankProfile', 'getEmbeddingProfileById', 'getEmbeddingSourceDef', 'getRerankProfileById', 'getRerankSourceDef', 'listEmbeddingProfiles', 'listEmbeddingSourceDefs', 'listRerankProfiles', 'listRerankSourceDefs', 'mountInlineProfileEditor', 'renderProfileSelect', 'upsertEmbeddingProfile', 'upsertRerankProfile'].map((name) => [name, () => {}])), createEmbeddingProfileStub: jest.fn(),
     deleteEmbeddingProfile: jest.fn(),
     createRerankProfileStub: jest.fn(),
     deleteRerankProfile: jest.fn(),
@@ -190,17 +211,22 @@ jest.unstable_mockModule('../../public/scripts/extensions/connection-manager/emb
 }));
 
 jest.unstable_mockModule('../../public/scripts/i18n.js', () => ({
+    ...Object.fromEntries(['addLocaleData', 'applyLocale', 'createScopedI18n', 'getCurrentLocale', 'initLocales', 't', 'translate'].map((name) => [name, () => {}])),
+    applyLocale: () => {},
     t: (strings, ...values) => String.raw({ raw: strings }, ...values),
     translate: (s) => s,
 }));
 
 jest.unstable_mockModule('../../public/scripts/secrets.js', () => ({
+    ...Object.fromEntries(['HOST_SECRET_PREFIX', 'SECRET_KEYS', 'canViewSecrets', 'checkOpenRouterAuth', 'deleteSecret', 'findSecret', 'formatSecretValueForLabel', 'getHostSecretKey', 'getSecretLabelById', 'initSecrets', 'primeSecretStateSnapshot', 'readSecretState', 'renameSecret', 'resolveSecretKey', 'rotateSecret', 'secret_state', 'updateSecretDisplay', 'writeSecret'].map((name) => [name, () => {}])),
     getSecretLabelById: () => '',
     SECRET_KEYS: { OPENAI: 'api_key_openai', CUSTOM: 'api_key_custom' },
     writeSecret: jest.fn(),
 }));
 
+jest.unstable_mockModule('../../public/scripts/preset-manager.js', () => ({ getPresetManager: () => null }));
 jest.unstable_mockModule('../../public/scripts/openai.js', () => ({
+    ...Object.fromEntries(['ADDITIONAL_PARAMETER_FIELDS', 'ChatCompletion', 'IdentifierNotFoundError', 'MINIMAX_ENDPOINT', 'Message', 'MessageCollection', 'POLLINATIONS_ENDPOINT', 'SILICONFLOW_ENDPOINT', 'TokenHandler', 'ZAI_ENDPOINT', 'applyOpenAITokenLimit', 'applyPresetBodyChangesToSettings', 'applyPresetByName', 'applyProxyProfileEntry', 'areComparableOpenAIPresetBodiesEqual', 'beginCustomConnectionTransition', 'bindCurrentChatCompletionPresetToCharacter', 'bindCustomCredential', 'captureCharacterBoundSettingsSave', 'captureCurrentCustomConnection', 'chat_completion_sources', 'clearCharacterBoundChatCompletionPreset', 'commitCustomConnection', 'connectChatCompletion', 'countAdditionalParameters', 'createGenerationParameters', 'custom_prompt_post_processing_types', 'deferSettingsSaveForCustomConnection', 'ensureOpenAIPresetHydrated', 'formatWorldInfo', 'getActiveCardBoundGhostSnapshot', 'getActiveCustomProviderId', 'getAdditionalParameters', 'getChatCompletionModel', 'getChatCompletionPreset', 'getCurrentPresetBodyForBinding', 'getCurrentProxyProfileEntry', 'getLastOpenAIGenerationId', 'getPresetApplicationPromise', 'getPromptPosition', 'getPromptRole', 'getStreamingReply', 'hasUnsavedOpenAIPresetChanges', 'hydrateOpenAIPresetData', 'initOpenAI', 'isAudioInliningSupported', 'isChatCompletionResponseEmpty', 'isCustomConnectionTransition', 'isImageInliningSupported', 'isLastOpenAIReplyPersistedByServer', 'isOpenAIConnectionPresetField', 'isReasoningSignatureSupported', 'isVideoInliningSupported', 'loadOpenAISettings', 'loadProxyPresets', 'maybeApplyCharacterBoundPreset', 'model_list', 'oai_settings', 'openai_messages_count', 'openai_setting_names', 'openai_settings', 'parseExampleIntoIndividual', 'persistCapturedCharacterBoundSettings', 'prepareOpenAIMessages', 'prepareOpenAIPresetSettings', 'promptManager', 'proxies', 'reasoning_effort_types', 'refreshCharacterBoundPresetCache', 'refreshCharacterBoundPresetRuntimeBody', 'refreshCustomConnection', 'renderAdditionalParametersSummary', 'restoreCustomConnection', 'saveOpenAIPreset', 'selectCustomProvider', 'selected_proxy', 'sendOpenAIRequest', 'setAdditionalParameters', 'setOpenAIMessageExamples', 'setOpenAIMessages', 'settingsToUpdate', 'setupChatCompletionPromptManager', 'stripOpenAIConnectionFieldsFromPreset', 'syncSavedCharacterBoundPreset', 'tool_reasoning_modes', 'tryParseStreamingError', 'updateReverseProxyConflictWarning', 'verbosity_levels', 'whenChatCompletionModelListReady'].map((name) => [name, () => {}])),
     applyProxyProfileEntry: jest.fn(),
     chat_completion_sources: { OPENAI: 'openai', CUSTOM: 'custom', CLAUDE: 'claude', OPENROUTER: 'openrouter' },
     getCurrentProxyProfileEntry: () => ({ name: '', url: '', password: '' }),
@@ -211,22 +237,29 @@ jest.unstable_mockModule('../../public/scripts/openai.js', () => ({
 }));
 
 jest.unstable_mockModule('../../public/scripts/undo-toast.js', () => ({
-    showUndoToast: jest.fn(),
+    ...Object.fromEntries(['DEFAULT_UNDO_TOAST_WINDOW_MS', 'showUndoToast'].map((name) => [name, () => {}])), showUndoToast: jest.fn(),
 }));
 jest.unstable_mockModule('/scripts/power-user.js', () => ({
+    ...Object.fromEntries(['MAX_CONTEXT_DEFAULT', 'MAX_RESPONSE_DEFAULT', 'addEphemeralStoppingString', 'applyMessageNotificationPreference', 'applyMobileKeepAliveChoice', 'applyPowerUserSettings', 'applyStylePins', 'chat_styles', 'clearMessageProgressNotification', 'collapseNewlines', 'context_presets', 'deleteUserTheme', 'deleteUserThemes', 'doRandomChat', 'ensureAllContextPresetsHydrated', 'ensureMessageNotificationPermission', 'fixMarkdown', 'flushEphemeralStoppingStrings', 'forceCharacterEditorTokenize', 'fuzzySearchCharacters', 'fuzzySearchGroups', 'fuzzySearchPersonas', 'fuzzySearchTags', 'fuzzySearchWorldInfo', 'generatedTextFiltered', 'getActiveTheme', 'getContextSettings', 'getCustomStoppingStrings', 'getNotificationEnvironment', 'getThemeObject', 'isOnboardingCompleted', 'listThemes', 'loadMovingUIState', 'loadPowerUserSettings', 'markOnboardingCompleted', 'notifyMessageComplete', 'notifyMessageFailure', 'notifyMessageProgressStart', 'performFuzzySearch', 'persona_description_positions', 'playMessageSound', 'power_user', 'registerDebugFunction', 'renameUserTheme', 'renderStoryString', 'resetMovableStyles', 'restoreDeletedThemes', 'scopedKeepAliveShouldHold', 'send_on_enter_options', 'sortEntitiesList', 'syncMessageNotificationUi', 'syncMobileKeepAliveUi', 'syncNativeSystemBarsColor', 'syncPipReopenBanner', 'toastPositionClasses'].map((name) => [name, () => {}])),
+    fuzzySearchCharacters: () => [],
+    fuzzySearchGroups: () => [],
+    fuzzySearchPersonas: () => [],
+    fuzzySearchTags: () => [],
+    fuzzySearchWorldInfo: () => [],
     performFuzzySearch: () => [],
+    power_user: {},
 }));
 jest.unstable_mockModule('/scripts/streaming-display.js', () => ({
-    StreamingDisplay: class {},
+    ...Object.fromEntries(['StreamingDisplay'].map((name) => [name, () => {}])), StreamingDisplay: class {},
 }));
 jest.unstable_mockModule('../../public/scripts/extensions/shared.js', () => ({
-    ConnectionManagerRequestService: {},
+    ...Object.fromEntries(['ConnectionManagerRequestService', 'countWebLlmTokens', 'generateWebLlmChatPrompt', 'getMultimodalCaption', 'getWebLlmContextSize', 'isWebLlmSupported'].map((name) => [name, () => {}])), ConnectionManagerRequestService: {},
 }));
 jest.unstable_mockModule('/scripts/reasoning.js', () => ({
-    formatReasoning: (v) => v,
+    ...Object.fromEntries(['DEFAULT_REASONING_TEMPLATE', 'PromptReasoning', 'ReasoningHandler', 'ReasoningState', 'ReasoningType', 'clearNativeReplayBlocks', 'ensureAllReasoningTemplatesHydrated', 'extractNativeTurnFromData', 'extractReasoningBlocksFromData', 'extractReasoningDetailsFromData', 'extractReasoningFromData', 'extractReasoningSignatureFromData', 'formatReasoning', 'getReasoningTemplateByName', 'initReasoning', 'isHiddenReasoningModel', 'loadReasoningTemplates', 'parseReasoningFromString', 'parseReasoningInSwipes', 'reasoning_templates', 'registerReasoningSlashCommands', 'removeReasoningFromString', 'updateReasoningUI'].map((name) => [name, () => {}])), formatReasoning: (v) => v,
 }));
 jest.unstable_mockModule('../../public/scripts/lens-shared/behavior-summary.js', () => ({
-    createExternalFieldFocuser: () => () => {},
+    ...Object.fromEntries(['createBehaviorSummary', 'createExternalFieldFocuser', 'mountBehaviorSummary', 'renderTemplateParts', 'summaryModelToLines'].map((name) => [name, () => {}])), createExternalFieldFocuser: () => () => {},
     mountBehaviorSummary: () => ({ refresh: () => {}, destroy: () => {} }),
 }));
 
@@ -550,7 +583,7 @@ describe('connection-manager extension API surface and rollback guards', () => {
         expect(created).toBeTruthy();
         expect(Object.hasOwn(created, 'exclude')).toBe(false);
         expect(created['function-calling-plain-text']).toBe('false');
-        expect(created['prompt-post-processing']).toBe('none');
+        expect(created['prompt-post-processing']).toBe('');
     });
 
     test('rename dialog is pure rename with no Save and Update button and no-ops when name is unchanged', async () => {

@@ -30,7 +30,7 @@ export const EMBEDDING_SOURCE_DEFS = [
     { id: 'palm', label: 'Google AI Studio (PaLM)', needsModel: true, needsUrl: false, needsKey: true, secretKey: 'api_key_makersuite', urlOptional: true, defaultModel: 'text-embedding-005' },
     { id: 'vertexai', label: 'Google Vertex AI', needsModel: true, needsUrl: false, needsKey: true, secretKey: 'api_key_vertexai', urlOptional: true, defaultModel: 'text-embedding-005' },
     { id: 'ollama', label: 'Ollama', needsModel: true, needsUrl: true, needsKey: false, secretKey: null, urlOptional: false, defaultModel: 'mxbai-embed-large' },
-    { id: 'llamacpp', label: 'llama.cpp', needsModel: false, needsUrl: true, needsKey: false, secretKey: null, urlOptional: false, defaultModel: '' },
+    { id: 'llamacpp', label: 'llama.cpp', needsModel: false, modelOptional: true, needsUrl: true, needsKey: false, secretKey: null, urlOptional: false, defaultModel: '' },
     { id: 'vllm', label: 'vLLM', needsModel: true, needsUrl: true, needsKey: false, secretKey: null, urlOptional: false, defaultModel: '' },
     { id: 'koboldcpp', label: 'KoboldCpp', needsModel: false, needsUrl: true, needsKey: false, secretKey: null, urlOptional: false, defaultModel: '' },
 ];

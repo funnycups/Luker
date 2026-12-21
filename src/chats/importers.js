@@ -1,5 +1,6 @@
 import _ from 'lodash';
 
+import { tryParse } from '../util.js';
 import { ChatValidationError } from './errors.js';
 import { createChatHeader, withEmbeddedIntegrity } from './transforms.js';
 
@@ -173,6 +174,38 @@ export function parseCharacterJsonImport(userName, characterName, jsonData) {
 }
 
 /**
+ * Removes stored /inject filters from the metadata header of a JSONL chat file.
+ * The injections themselves are kept; an imported chat starts without filters
+ * until they are set again by running /inject in this installation.
+ * @param {string} data JSONL chat file contents
+ * @returns {string} Chat file contents without stored inject filters
+ */
+export function removeInjectFilters(data) {
+    if (typeof data !== 'string') {
+        return data;
+    }
+    const newlineIndex = data.indexOf('\n');
+    const headerLine = newlineIndex === -1 ? data : data.slice(0, newlineIndex);
+    const rest = newlineIndex === -1 ? '' : data.slice(newlineIndex);
+    const header = tryParse(headerLine);
+    const injects = header?.chat_metadata?.script_injects;
+
+    if (!_.isPlainObject(injects)) {
+        return data;
+    }
+
+    let changed = false;
+    for (const inject of Object.values(injects)) {
+        if (_.isPlainObject(inject) && Object.hasOwn(inject, 'filter')) {
+            delete inject.filter;
+            changed = true;
+        }
+    }
+
+    return changed ? JSON.stringify(header) + rest : data;
+}
+
+/**
  * Parses a character JSONL import, validating the header shape and flattening
  * nested Chub `mes` / `swipes` payloads.
  * @param {string} userName
@@ -181,7 +214,10 @@ export function parseCharacterJsonImport(userName, characterName, jsonData) {
  * @returns {{ header: object, body: object[] }}
  */
 export function parseCharacterJsonlImport(userName, characterName, rawText) {
-    const parsedAll = parseJsonlLines(rawText);
+    const cleanedText = typeof rawText === 'string'
+        ? removeInjectFilters(rawText.replace(/^\uFEFF/, ''))
+        : rawText;
+    const parsedAll = parseJsonlLines(cleanedText);
     const parsedHeader = parsedAll[0];
 
     if (!_.isObjectLike(parsedHeader) || Array.isArray(parsedHeader)) {
@@ -208,7 +244,10 @@ export function parseCharacterJsonlImport(userName, characterName, rawText) {
  * @returns {{ header: object, body: object[] }}
  */
 export function parseGroupJsonlImport(rawText) {
-    const parsed = parseJsonlLines(rawText);
+    const cleanedText = typeof rawText === 'string'
+        ? removeInjectFilters(rawText.replace(/^\uFEFF/, ''))
+        : rawText;
+    const parsed = parseJsonlLines(cleanedText);
     const looksLikeHeader = _.isObjectLike(parsed[0]) && !Array.isArray(parsed[0]) && (
         Object.hasOwn(parsed[0], 'chat_metadata')
         || Object.hasOwn(parsed[0], 'user_name')

@@ -33,6 +33,7 @@ import {
     getPasswordHash,
     getUserDirectories,
     ensurePublicDirectoriesExist,
+    endAllUserSessions,
 } from '../users.js';
 import {
     resolvePath,
@@ -1071,6 +1072,7 @@ router.post('/disable', requireAdminMiddleware, async (request, response) => {
         }
 
         user.enabled = false;
+        endAllUserSessions(user);
         await storage.setItem(toKey(request.body.handle), user);
         return response.sendStatus(204);
     } catch (error) {

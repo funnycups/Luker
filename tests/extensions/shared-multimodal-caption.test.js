@@ -28,13 +28,20 @@ const oaiSettings = {
     workers_ai_account_id: '',
 };
 
+import { SCRIPT_EXPORT_NAMES } from '../bookmarks/_mocks/script-exports.js';
+
 const secretState = {
     api_key_openai: true,
 };
 
 jest.unstable_mockModule('../../public/script.js', () => ({
+    ...Object.fromEntries(SCRIPT_EXPORT_NAMES.map((name) => [name, () => {}])),
     CONNECT_API_MAP: {},
     createModelIcon: () => '',
+    event_types: {},
+    eventSource: { on: () => {}, emit: async () => {} },
+    extension_prompt_types: {},
+    extension_prompt_roles: {},
     getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
     substituteParams: (s) => s,
 }));
@@ -44,12 +51,17 @@ jest.unstable_mockModule('../../public/scripts/extensions.js', () => ({
 }));
 jest.unstable_mockModule('../../public/scripts/i18n.js', () => ({
     t: (strings, ...vals) => strings.reduce((acc, s, i) => acc + s + (vals[i] ?? ''), ''),
+    translate: (text) => text,
 }));
 jest.unstable_mockModule('../../public/scripts/openai.js', () => ({
     oai_settings: oaiSettings,
     proxies: [],
+    isCustomConnectionTransition: () => false,
     ZAI_ENDPOINT: { COMMON: 'common' },
     POLLINATIONS_ENDPOINT: { AUTHENTICATED: 'authenticated' },
+}));
+jest.unstable_mockModule('../../public/scripts/preset-manager.js', () => ({
+    getPresetManager: () => null,
 }));
 jest.unstable_mockModule('../../public/scripts/secrets.js', () => ({
     SECRET_KEYS: {

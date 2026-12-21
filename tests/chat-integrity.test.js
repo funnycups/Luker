@@ -107,8 +107,8 @@ describe('saveChat integrity check (FsEngine + ChatRepo)', () => {
         fs.rmSync(tmpDir, { recursive: true, force: true });
     });
 
-    function save(chatData, { force = false } = {}) {
-        return saveChat(owner, { charDir, name: chatName }, { chatData, force });
+    function save(chatData, { force = false, isNewChat = false } = {}) {
+        return saveChat(owner, { charDir, name: chatName }, { chatData, force, isNewChat });
     }
 
     test('writes a new file when none exists', async () => {
@@ -203,13 +203,45 @@ describe('saveChat integrity check (FsEngine + ChatRepo)', () => {
         expect(fs.readFileSync(chatFile, 'utf8')).toBe(originalWithBom);
     });
 
-    test('skips the check when the incoming chat has no integrity slug', async () => {
-        fs.writeFileSync(chatFile, toJsonl(makeChat(SLUG)));
-        const { integrity } = await save(makeChat(null, 'No slug incoming'));
-        expect(integrity).not.toBe(SLUG);
+    test('refuses to overwrite an existing chat with an integrity slug when the incoming chat has no slug', async () => {
+        const originalBytes = toJsonl(makeChat(SLUG));
+        fs.writeFileSync(chatFile, originalBytes);
+
+        const err = await captureError(() => save(makeChat(null, 'No slug incoming')));
+        expect(err).toBeInstanceOf(ChatIntegrityConflictError);
+        expect(err.status).toBe(409);
+        expect(err.code).toBe('integrity');
+        expect(err.currentIntegrity).toBe(SLUG);
+        expect(fs.readFileSync(chatFile, 'utf8')).toBe(originalBytes);
+    });
+
+    test('still allows saving without an integrity slug to a new or legacy file', async () => {
+        const { integrity } = await save(makeChat(null, 'Brand new without slug'));
+        expect(typeof integrity).toBe('string');
+        expect(integrity.length).toBeGreaterThan(0);
 
         const loaded = await getChat(owner, { charDir, name: chatName });
-        expect(loaded.integrity).toBe(integrity);
-        expect(loaded.body[0].mes).toBe('No slug incoming');
+        expect(loaded.body[0].mes).toBe('Brand new without slug');
+    });
+
+    test('refuses a new chat over a file that already has messages, with or without a slug', async () => {
+        for (const slug of [SLUG, null]) {
+            const originalBytes = toJsonl(makeChat(slug));
+            fs.writeFileSync(chatFile, originalBytes);
+
+            const err = await captureError(() => save(makeChat(slug ?? OTHER_SLUG, 'New chat'), { isNewChat: true }));
+            expect(err).toBeInstanceOf(ChatIntegrityConflictError);
+            expect(fs.readFileSync(chatFile, 'utf8')).toBe(originalBytes);
+        }
+    });
+
+    test('allows a new chat over a missing file or a file with only a header', async () => {
+        const created = await save(makeChat(SLUG, 'Fresh'), { isNewChat: true });
+        expect(typeof created.integrity).toBe('string');
+
+        fs.writeFileSync(chatFile, toJsonl([makeChat(SLUG)[0]]));
+        const overHeaderOnly = await save(makeChat(SLUG, 'Over header only'), { isNewChat: true });
+        expect(typeof overHeaderOnly.integrity).toBe('string');
+        expect((await getChat(owner, { charDir, name: chatName })).body[0].mes).toBe('Over header only');
     });
 });

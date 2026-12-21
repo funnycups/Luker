@@ -1,6 +1,7 @@
 import rawFetch from 'node-fetch';
 import { guardAbortedFetch } from '../util/node-fetch.js';
 import { SECRET_KEYS, parseRequestedSecretId, resolveRequestSecret, resolveSecretValue } from '../secrets/manager.js';
+import { NANOGPT_HOST } from '../nanogpt-host.js';
 import { OPENROUTER_HEADERS } from '../constants.js';
 import { attachInspectionEndpoint, getInspectionAbortSignal } from '../request-inspector.js';
 import { buildValidatedSubdomainUrl, normalizeProviderBaseUrl } from '../util/base-url.js';
@@ -56,7 +57,7 @@ const SOURCES = {
     },
     'nanogpt': {
         secretKey: SECRET_KEYS.NANOGPT,
-        url: 'https://nano-gpt.com/api/v1',
+        url: `${NANOGPT_HOST}/api/v1`,
         model: 'text-embedding-3-small',
         headers: {},
         processBody: () => {},

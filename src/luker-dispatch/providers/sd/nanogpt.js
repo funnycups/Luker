@@ -19,8 +19,10 @@ import { dispatchLog as console } from '../../logging.js';
 //   • signal:ctx.signal threaded through the upstream POST — the legacy
 //     handler ignored aborts.
 
+import { Buffer } from 'node:buffer';
 import { attachDispatchHttpStatus } from '../../context.js';
 import { SECRET_KEYS } from '../../../secrets/manager.js';
+import { NANOGPT_HOST } from '../../../nanogpt-host.js';
 import { extractImageMeta } from '../../../request-inspector.js';
 import {
     handleSdDispatchError,
@@ -30,7 +32,7 @@ import {
     stripInternalSdDispatchFields,
 } from './sd-auth.js';
 
-const DEFAULT_API_URL = 'https://nano-gpt.com/api/generate-image';
+const DEFAULT_API_URL = `${NANOGPT_HOST}/api/generate-image`;
 
 function resolveNanoGptUrl(rawApiUrl) {
     const trimmed = String(rawApiUrl || '').trim().replace(/\/+$/, '');
@@ -106,7 +108,22 @@ export async function dispatchSdNanoGpt(ctx) {
 
         /** @type {any} */
         const data = await result.json();
-        const image = data?.data?.[0]?.b64_json;
+        const choice = data?.data?.[0];
+        let image = choice?.b64_json;
+
+        // Large images are returned as a download URL instead of inline base64.
+        if (!image && choice?.url) {
+            const imageResult = await ctx.fetch(choice.url, { signal: ctx.signal });
+            if (!imageResult.ok) {
+                console.warn('NanoGPT image download failed.', imageResult.status);
+                const err = new Error(`NanoGPT image download failed (${imageResult.status})`);
+                ctx.inspection.failImage(err, 500);
+                ctx.emit.error(err);
+                return;
+            }
+            image = Buffer.from(await imageResult.arrayBuffer()).toString('base64');
+        }
+
         if (!image) {
             console.warn('NanoGPT returned invalid data.');
             const err = new Error('NanoGPT returned invalid data');

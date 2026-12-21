@@ -118,10 +118,12 @@ import {
     setPresetState,
 } from './presets/service.js';
 import {
+    HOST_SECRET_PREFIX,
     SECRET_KEYS,
     SECRETS_FILE,
     SecretManager,
     SecretResolutionError,
+    getHostSecretKey,
     parseRequestedSecretId,
     requireRequestSecret,
     resolveRequestSecret,
@@ -875,7 +877,9 @@ export function createPluginContext({ host, pluginInfo, pluginDir = null, regist
 
     const secrets = Object.freeze({
         SECRET_KEYS: FROZEN_SECRET_KEYS,
+        HOST_SECRET_PREFIX,
         SecretResolutionError,
+        getHostSecretKey,
         parseRequestedSecretId,
         resolveSecretValue,
         resolveRequestSecret,
@@ -884,9 +888,9 @@ export function createPluginContext({ host, pluginInfo, pluginDir = null, regist
             assertOwnerRoot(owner, 'secrets.read');
             return new SecretManager(owner.directories).readSecret(key, id);
         },
-        async write(owner, key, value, label = 'Unlabeled') {
+        async write(owner, key, value, label = 'Unlabeled', options) {
             const { userRoot, handle } = assertOwnerRoot(owner, 'secrets.write');
-            return runGatedWrite({ userRoot, handle }, () => new SecretManager(owner.directories).writeSecret(key, value, label));
+            return runGatedWrite({ userRoot, handle }, () => new SecretManager(owner.directories).writeSecret(key, value, label, options));
         },
         async delete(owner, key, id = null) {
             const { userRoot, handle } = assertOwnerRoot(owner, 'secrets.delete');

@@ -125,6 +125,7 @@ export function createResponseExtractor(host) {
                     case textgen_types.INFERMATICAI:
                     case textgen_types.APHRODITE:
                     case textgen_types.MANCER:
+                    case textgen_types.GENERIC:
                     case textgen_types.TABBY: {
                         logprobs = host.parseTabbyLogprobs(data) || null;
                     } break;

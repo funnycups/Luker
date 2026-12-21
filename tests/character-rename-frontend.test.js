@@ -209,13 +209,17 @@ jest.unstable_mockModule('../public/script.js', () => ({
     getChatTransitionEpoch: () => 0,
     bumpChatTransitionEpoch: jest.fn(),
     ensureChatTransition: jest.fn(),
-    endChatTransition: jest.fn(),
+    endChatTransition: jest.fn(() => true),
     drainPendingReplayPersistedRecovery: jest.fn(),
     flushPendingSettingsSave: jest.fn(async () => {}),
     printCharacters: printCharactersMock,
     reconcileServerSettingsDelta: jest.fn(),
     syncAfterBatchLorebooksMutated: jest.fn(async () => {}),
     this_chid: 0,
+    startChatOpen: () => () => false,
+    watchChatOpens: () => () => false,
+    reloadAfterChatLoadError: jest.fn(async () => {}),
+    chatLoadFailed: false,
     saveSettingsDebounced: saveSettingsDebouncedMock,
 }));
 

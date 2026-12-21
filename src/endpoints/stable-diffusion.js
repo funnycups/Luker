@@ -12,6 +12,7 @@ import urlJoin from 'url-join';
 
 import { delay, getBasicAuthHeader, isValidUrl } from '../util.js';
 import { requireRequestSecret, SECRET_KEYS, SecretResolutionError } from './secrets.js';
+import { NANOGPT_HOST } from '../nanogpt-host.js';
 import { getFileNameValidationFunction } from '../middleware/validateFileName.js';
 import { assertWritable } from '../storage/read-only-mode.js';
 import { isForwardedStorageError } from '../middleware/storage-errors.js';
@@ -33,8 +34,10 @@ import { dispatchSdBfl } from '../luker-dispatch/providers/sd/bfl.js';
 import { dispatchSdFalai } from '../luker-dispatch/providers/sd/falai.js';
 import { dispatchSdXai } from '../luker-dispatch/providers/sd/xai.js';
 import { dispatchSdAimlapi } from '../luker-dispatch/providers/sd/aimlapi.js';
+import { dispatchSdCustomOpenai, isWebUrl } from '../luker-dispatch/providers/sd/custom-openai.js';
 import { dispatchSdZai } from '../luker-dispatch/providers/sd/zai.js';
 import { dispatchSdWorkersai } from '../luker-dispatch/providers/sd/workersai.js';
+import { dispatchSdMinimax } from '../luker-dispatch/providers/sd/minimax.js';
 import { dispatchSdChatImage } from '../luker-dispatch/providers/sd/chat-image.js';
 import { normalizeModelsUrl, resolveSdSecret } from '../luker-dispatch/providers/sd/sd-auth.js';
 import { createProxyBoundFetch, createRequestProxyAgent } from '../request-proxy.js';
@@ -1074,11 +1077,11 @@ const nanogpt = express.Router();
 
 nanogpt.post('/models', async (request, response) => {
     try {
-        await guardSdSavedSecretUrl(request, [SECRET_KEYS.NANOGPT], { officialOrigin: 'https://nano-gpt.com' });
+        await guardSdSavedSecretUrl(request, [SECRET_KEYS.NANOGPT], { officialOrigin: ['https://nano-gpt.com', 'https://api.nano-gpt.com'] });
         const key = resolveSdSecret({ body: request.body, user: request.user }, [SECRET_KEYS.NANOGPT]);
         const proxyFetch = createProxyBoundFetch(fetch, createRequestProxyAgent(request.body?.network_proxy));
         const rawBase = String(request.body?.api_url || '').trim().replace(/\/+$/, '').replace(/\/v1(?:\/chat\/completions)?$/i, '');
-        const modelsUrl = rawBase ? (rawBase.endsWith('/api') ? `${rawBase}/models` : `${rawBase}/api/models`) : 'https://nano-gpt.com/api/models';
+        const modelsUrl = rawBase ? (rawBase.endsWith('/api') ? `${rawBase}/models` : `${rawBase}/api/models`) : `${NANOGPT_HOST}/api/models`;
 
         const modelsResponse = await proxyFetch(modelsUrl, {
             method: 'GET',
@@ -1117,7 +1120,7 @@ nanogpt.post('/generate', (req, res) => runGuardedSdDispatch(req, res, {
     endpoint: 'sd/nanogpt',
     select: () => dispatchSdNanoGpt,
     primaryKeys: [SECRET_KEYS.NANOGPT],
-    officialOrigin: 'https://nano-gpt.com',
+    officialOrigin: ['https://nano-gpt.com', 'https://api.nano-gpt.com'],
 }));
 
 const bfl = express.Router();
@@ -1245,6 +1248,83 @@ aimlapi.post('/generate-image', (req, res) => runGuardedSdDispatch(req, res, {
     primaryKeys: [SECRET_KEYS.AIMLAPI],
     officialOrigin: 'https://api.aimlapi.com',
 }));
+
+const customOpenai = express.Router();
+
+customOpenai.post('/models', async (request, response) => {
+    try {
+        const { url } = request.body;
+
+        if (!isWebUrl(url)) {
+            console.warn('Custom OpenAI-compatible endpoint: invalid URL.');
+            return response.sendStatus(400);
+        }
+
+        const key = resolveSdSecret({ body: request.body, user: request.user }, [SECRET_KEYS.CUSTOM_OPENAI_SD], { allowEmpty: true });
+        if (key && !String(request.body?.reverse_proxy || '').trim()) {
+            await assertSavedSecretAllowedForUrl(request, {
+                targetUrl: url,
+                officialOrigin: '',
+                mode: 'media',
+            });
+        }
+        const proxyFetch = createProxyBoundFetch(fetch, createRequestProxyAgent(request.body?.network_proxy));
+
+        const modelsResponse = await proxyFetch(urlJoin(url, '/models'), {
+            method: 'GET',
+            headers: key ? { Authorization: `Bearer ${key}` } : {},
+        });
+
+        if (!modelsResponse.ok) {
+            console.warn('Custom OpenAI-compatible endpoint returned an error while listing models.');
+            return response.sendStatus(500);
+        }
+
+        /** @type {any} */
+        const data = await modelsResponse.json();
+        const models = (data.data || [])
+            .filter(model => !model.type || model.type === 'image')
+            .map(model => ({ value: model.id, text: model.name || model.id }));
+
+        return response.send({ data: models });
+    } catch (error) {
+        if (error instanceof ProbeError || error instanceof SecretResolutionError) {
+            return response.status(error.status).json({ error: { code: error.code, message: error.message } });
+        }
+        console.error(error);
+        return response.sendStatus(500);
+    }
+});
+
+customOpenai.post('/generate', async (req, res) => {
+    try {
+        const url = req.body?.url;
+        if (!isWebUrl(url)) {
+            console.warn('Custom OpenAI-compatible endpoint: invalid URL.');
+            return res.sendStatus(400);
+        }
+        if (!String(req.body?.reverse_proxy || '').trim()) {
+            const key = resolveSdSecret({ body: req.body, user: req.user }, [SECRET_KEYS.CUSTOM_OPENAI_SD], { allowEmpty: true });
+            if (key) {
+                await assertSavedSecretAllowedForUrl(req, {
+                    targetUrl: url,
+                    officialOrigin: '',
+                    mode: 'media',
+                });
+            }
+        }
+    } catch (error) {
+        if (error instanceof ProbeError || error instanceof SecretResolutionError) {
+            return res.status(error.status).json({ error: { code: error.code, message: error.message } });
+        }
+        console.error(error);
+        return res.sendStatus(500);
+    }
+    return runLukerDispatch(req, res, {
+        endpoint: 'sd/custom_openai',
+        select: () => dispatchSdCustomOpenai,
+    });
+});
 
 const zai = express.Router();
 
@@ -1411,6 +1491,15 @@ workersai.post('/generate', (req, res) => runLukerDispatch(req, res, {
     select: () => dispatchSdWorkersai,
 }));
 
+const minimax = express.Router();
+
+minimax.post('/generate', (req, res) => runGuardedSdDispatch(req, res, {
+    endpoint: 'sd/minimax',
+    select: () => dispatchSdMinimax,
+    primaryKeys: [SECRET_KEYS.MINIMAX],
+    officialOrigin: ['https://api.minimax.io', 'https://api.minimaxi.com'],
+}));
+
 const chatImage = express.Router();
 
 chatImage.post('/models', async (request, response) => {
@@ -1472,6 +1561,8 @@ router.use('/bfl', bfl);
 router.use('/falai', falai);
 router.use('/xai', xai);
 router.use('/aimlapi', aimlapi);
+router.use('/custom-openai', customOpenai);
 router.use('/zai', zai);
 router.use('/workersai', workersai);
+router.use('/minimax', minimax);
 router.use('/chat-image', chatImage);

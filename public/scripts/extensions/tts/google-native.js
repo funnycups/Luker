@@ -9,6 +9,7 @@ import {
     resolveGoogleNativeTtsVertexFields,
 } from './google-native-connection.js';
 import { getPreviewString, saveTtsProviderSettings } from './index.js';
+import { isGeminiDeveloperTts, resolveGoogleTtsModel } from './google-native-models.js';
 
 const CONNECTION_PROFILE_EVENTS = [
     event_types.CONNECTION_PROFILE_CREATED,
@@ -25,7 +26,7 @@ export class GoogleNativeTtsProvider {
 
     defaultSettings = {
         voiceMap: {},
-        model: 'gemini-3.1-flash-tts-preview',
+        model: '',
         apiType: 'makersuite',
         connectionProfile: '',
     };
@@ -34,6 +35,7 @@ export class GoogleNativeTtsProvider {
         this.onConnectionProfilesChanged = () => {
             this.renderConnectionProfileSelect();
             this.renderConnStatus();
+            this.updateModelControls();
         };
     }
 
@@ -45,13 +47,13 @@ export class GoogleNativeTtsProvider {
 
     get settingsHtml() {
         return `
-        <small>Hint: Save an API key in the Google AI Studio/Vertex AI connection settings</small>
+        <small>${translate('Hint: Save an API key in the Google AI Studio/Vertex AI connection settings')}</small>
         <div id="google-native-tts-settings">
             <div>
-                <label for="google-tts-api-type">API Type:</label>
+                <label for="google-tts-api-type">${translate('API Type:')}</label>
                 <select id="google-tts-api-type">
-                    <option value="makersuite">Google AI Studio (MakerSuite)</option>
-                    <option value="vertexai" disabled>Google Vertex AI (unsupported)</option>
+                    <option value="makersuite">${translate('Google AI Studio (MakerSuite)')}</option>
+                    <option value="vertexai" disabled>${translate('Google Vertex AI (unsupported)')}</option>
                 </select>
             </div>
             <div>
@@ -60,11 +62,15 @@ export class GoogleNativeTtsProvider {
                 <small id="google-tts-conn-status" class="google-tts-conn-status"></small>
             </div>
             <div>
-                <label for="google-tts-model">Model:</label>
+                <label for="google-tts-model">${translate('Model:')}</label>
                 <select id="google-tts-model">
-                    <option value="gemini-2.5-flash-preview-tts">Gemini 2.5 Flash Preview TTS</option>
-                    <option value="gemini-2.5-pro-preview-tts">Gemini 2.5 Pro Preview TTS</option>
-                    <option value="gemini-3.1-flash-tts-preview">Gemini 3.1 Flash TTS Preview</option>
+                    <option value="gemini-3.8-flash-lite-tts">Gemini 3.8 Flash-Lite TTS</option>
+                    <option value="gemini-3.8-flash-tts">Gemini 3.8 Flash TTS</option>
+                    <optgroup id="google-tts-legacy-models" label="${translate('Legacy models (custom endpoints only)')}">
+                        <option value="gemini-2.5-flash-preview-tts">Gemini 2.5 Flash Preview TTS</option>
+                        <option value="gemini-2.5-pro-preview-tts">Gemini 2.5 Pro Preview TTS</option>
+                        <option value="gemini-3.1-flash-tts-preview">Gemini 3.1 Flash TTS Preview</option>
+                    </optgroup>
                 </select>
             </div>
         </div>`;
@@ -123,11 +129,12 @@ export class GoogleNativeTtsProvider {
         this.settings.connectionProfile = String(this.settings.connectionProfile || '').trim();
 
         $('#google-tts-api-type').val(this.settings.apiType);
-        $('#google-tts-model').val(this.settings.model);
         this.renderConnectionProfileSelect();
+        this.updateModelControls();
 
-        $('#google-tts-api-type, #google-tts-model').on('change', () => this.onSettingsChange({ resetVoices: true }));
-        $('#google-tts-connection-profile').on('change', () => this.onSettingsChange({ resetVoices: false }));
+        $('#google-tts-api-type').on('change', () => this.onSettingsChange({ resetVoices: true, updateModel: false }));
+        $('#google-tts-model').on('change', () => this.onSettingsChange({ resetVoices: true, updateModel: true }));
+        $('#google-tts-connection-profile').on('change', () => this.onSettingsChange({ resetVoices: false, updateModel: false }));
 
         this.dispose();
         CONNECTION_PROFILE_EVENTS.forEach(event => {
@@ -144,9 +151,11 @@ export class GoogleNativeTtsProvider {
         }
     }
 
-    onSettingsChange({ resetVoices = true } = {}) {
+    onSettingsChange({ resetVoices = true, updateModel = true } = {}) {
         this.settings.apiType = $('#google-tts-api-type').val();
-        this.settings.model = $('#google-tts-model').val();
+        if (updateModel) {
+            this.settings.model = $('#google-tts-model').val();
+        }
         this.settings.connectionProfile = String($('#google-tts-connection-profile').val() || '').trim();
 
         if (resetVoices) {
@@ -154,6 +163,14 @@ export class GoogleNativeTtsProvider {
         }
         saveTtsProviderSettings();
         this.renderConnStatus();
+        this.updateModelControls();
+    }
+
+    updateModelControls() {
+        const reverseProxy = this.reverseProxy;
+        const isNative = isGeminiDeveloperTts(this.settings.apiType, reverseProxy);
+        $('#google-tts-legacy-models').prop('disabled', isNative);
+        $('#google-tts-model').val(resolveGoogleTtsModel(this.settings.model, this.settings.apiType, reverseProxy));
     }
 
     async checkReady() {
@@ -163,6 +180,7 @@ export class GoogleNativeTtsProvider {
     async onRefreshClick() {
         this.renderConnectionProfileSelect();
         this.renderConnStatus();
+        this.updateModelControls();
         await this.checkReady();
     }
 
@@ -307,6 +325,15 @@ export class GoogleNativeTtsProvider {
             el.text(t`Profile: ${resolved.profileName} · Key bound: ${keyState} · Endpoint: ${endpoint}`);
         } catch (error) {
             el.text(this.localizeConnectionError(error));
+        }
+    }
+
+    get reverseProxy() {
+        try {
+            const { requestFields } = this.resolveConnection();
+            return requestFields.reverse_proxy || requestFields.base_url || '';
+        } catch {
+            return '';
         }
     }
 

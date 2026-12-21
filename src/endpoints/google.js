@@ -15,7 +15,42 @@ import {
 } from '../google/api-config.js';
 import { getVertexApiHost } from '../google/vertex-host.js';
 import { SECRET_KEYS, parseRequestedSecretId, resolveRequestSecret } from './secrets.js';
+import { isValidHostLabel } from '../util.js';
 import { resolveEndpointMode } from '../util/upstream-endpoint.js';
+
+const DEFAULT_GEMINI_TTS_MODEL = 'gemini-3.8-flash-lite-tts';
+const LEGACY_GEMINI_TTS_MODEL = 'gemini-3.1-flash-tts-preview';
+
+// These preview IDs retire on December 18, 2026 on the Gemini Developer API.
+const GEMINI_TTS_REPLACEMENTS = new Map([
+    ['gemini-2.5-flash-preview-tts', DEFAULT_GEMINI_TTS_MODEL],
+    ['gemini-2.5-pro-preview-tts', 'gemini-3.8-flash-tts'],
+    [LEGACY_GEMINI_TTS_MODEL, DEFAULT_GEMINI_TTS_MODEL],
+]);
+
+/**
+ * @param {string | undefined} api The configured Google API type.
+ * @param {string | undefined} customRoute The configured reverse proxy or custom base URL, if used.
+ * @returns {boolean} Whether the request goes directly to the Gemini Developer API.
+ */
+function isGeminiDeveloperTts(api, customRoute) {
+    return api !== 'vertexai' && !customRoute;
+}
+
+/**
+ * Selects a Google TTS model without rewriting a custom endpoint's model IDs.
+ * @param {string | null | undefined} model The configured model, if set.
+ * @param {string | undefined} api The configured Google API type.
+ * @param {string | undefined} customRoute The configured reverse proxy or custom base URL, if used.
+ * @returns {string} The model to send to the speech API.
+ */
+function resolveGoogleTtsModel(model, api, customRoute) {
+    if (!isGeminiDeveloperTts(api, customRoute)) {
+        return model || LEGACY_GEMINI_TTS_MODEL;
+    }
+
+    return model ? GEMINI_TTS_REPLACEMENTS.get(model) ?? model : DEFAULT_GEMINI_TTS_MODEL;
+}
 import { abortableDelay, assertSavedSecretAllowedForUrl, isAbortError } from './backends/model-list-probe-utils.js';
 import { runLukerDispatch } from '../luker-dispatch/runner.js';
 import { dispatchSdGoogleImage } from '../luker-dispatch/providers/sd/google-image.js';
@@ -52,6 +87,13 @@ function createCompleteWavFile(pcmData, sampleRate) {
 }
 
 async function assertGoogleSavedSecretAllowed(request, { mode: guardMode = 'cc' } = {}) {
+    if (request.body.api === 'vertexai') {
+        const region = request.body.vertexai_region || 'us-central1';
+        if (!isValidHostLabel(region)) {
+            throw Object.assign(new Error('Vertex AI region is not valid.'), { status: 400 });
+        }
+    }
+
     const { mode, rawUrl } = resolveEndpointMode(request.body);
     if (mode !== 'base_url') {
         return;
@@ -219,7 +261,9 @@ router.post('/list-native-voices', async (_, response) => {
 
 router.post('/generate-native-tts', async (request, response) => {
     try {
-        const { text, voice, model } = request.body;
+        const { text, voice, model: configuredModel, api, reverse_proxy: reverseProxy, base_url: baseUrl } = request.body;
+        const customRoute = reverseProxy || baseUrl;
+        const model = resolveGoogleTtsModel(configuredModel, api, customRoute);
         await assertGoogleSavedSecretAllowed(request, { mode: 'tts' });
         const { url, headers, apiName, safetySettings } = await getGoogleApiConfig(request, model);
 
@@ -240,7 +284,8 @@ router.post('/generate-native-tts', async (request, response) => {
                     },
                 },
             },
-            safetySettings: safetySettings,
+            // Use Google's defaults for direct speech requests; leave custom routes unchanged.
+            ...(!isGeminiDeveloperTts(api, customRoute) ? { safetySettings } : {}),
         };
 
         const result = await fetch(url, {

@@ -1,5 +1,5 @@
 import { power_user } from '../power-user.js';
-import { debounce, escapeRegex } from '../utils.js';
+import { cancelDebounce, debounce, escapeRegex } from '../utils.js';
 import { AutoCompleteOption } from './AutoCompleteOption.js';
 import { AutoCompleteFuzzyScore } from './AutoCompleteFuzzyScore.js';
 import { BlankAutoCompleteOption } from './BlankAutoCompleteOption.js';
@@ -37,13 +37,20 @@ export const AUTOCOMPLETE_STATE = {
  */
 function rafThrottle(fn) {
     let rafId = null;
-    return () => {
+    const throttled = () => {
         if (rafId !== null) return;
         rafId = requestAnimationFrame(() => {
             rafId = null;
             fn();
         });
     };
+    throttled.cancel = () => {
+        if (rafId !== null) {
+            cancelAnimationFrame(rafId);
+            rafId = null;
+        }
+    };
+    return throttled;
 }
 
 /** @type {Set<AutoComplete>} */
@@ -215,9 +222,14 @@ export class AutoComplete {
     destroy() {
         if (this._destroyed) return;
         this._destroyed = true;
-        this.hide();
         this._abortController?.abort();
         this._abortController = null;
+        cancelDebounce(this.renderDebounced);
+        cancelDebounce(this.renderDetailsDebounced);
+        this.updatePositionDebounced?.cancel?.();
+        this.updateDetailsPositionDebounced?.cancel?.();
+        this.updateFloatingPositionDebounced?.cancel?.();
+        this.hide();
         if (this._onWindowResize) {
             window.removeEventListener('resize', this._onWindowResize);
             this._onWindowResize = null;
@@ -229,10 +241,17 @@ export class AutoComplete {
         if (this._cursorClone) {
             this._cursorClone.remove();
             this._cursorClone = null;
+            this._cursorBefore = null;
             this._cursorLocator = null;
+            this._cursorAfter = null;
         }
         liveAutoCompletes.delete(this);
         releaseDisconnectObserverIfIdle();
+    }
+
+    /** Release the listeners and UI owned by this autocomplete. */
+    dispose() {
+        this.destroy();
     }
 
     /**
@@ -787,8 +806,10 @@ export class AutoComplete {
             this._cursorClone.style.visibility = 'hidden';
             this._cursorClone.style.pointerEvents = 'none';
             document.body.append(this._cursorClone);
+            this._cursorBefore = document.createTextNode('');
             this._cursorLocator = document.createElement('span');
-            this._cursorClone.append(this._cursorLocator);
+            this._cursorAfter = document.createTextNode('');
+            this._cursorClone.append(this._cursorBefore, this._cursorLocator, this._cursorAfter);
             this._cursorCloneObserver = new MutationObserver(muts => {
                 if (!this.textarea.isConnected || muts.find(it => Array.from(it.removedNodes).includes(this.textarea))) {
                     this.destroy();
@@ -798,24 +819,16 @@ export class AutoComplete {
                 this._cursorCloneObserver.observe(this.textarea.parentElement, { childList: true });
             }
         }
+        this._cursorClone.style.width = `${inputRect.width}px`;
         this._cursorClone.style.height = `${inputRect.height}px`;
         this._cursorClone.style.left = `${inputRect.left}px`;
         this._cursorClone.style.top = `${inputRect.top}px`;
         this._cursorClone.style.whiteSpace = style.whiteSpace;
         this._cursorClone.style.tabSize = style.tabSize;
         const text = this.textarea.value;
-        const before = text.slice(0, this.textarea.selectionStart);
-        const atChar = text[this.textarea.selectionStart] || '';
-        this._cursorClone.childNodes.forEach((n, i) => {
-            if (i === 0) n.textContent = before;
-            else this._cursorClone.removeChild(n);
-        });
-        this._cursorLocator.textContent = atChar;
-        // Restore any trailing text after cursor
-        const after = text.slice(this.textarea.selectionStart + 1);
-        if (after) {
-            this._cursorClone.append(document.createTextNode(after));
-        }
+        this._cursorBefore.data = text.slice(0, this.textarea.selectionStart);
+        this._cursorLocator.textContent = text[this.textarea.selectionStart] || '';
+        this._cursorAfter.data = text.slice(this.textarea.selectionStart + 1);
         this._cursorClone.scrollTop = this.textarea.scrollTop;
         this._cursorClone.scrollLeft = this.textarea.scrollLeft;
         const locatorRect = this._cursorLocator.getBoundingClientRect();
@@ -1000,8 +1013,9 @@ export class AutoComplete {
         // await keyup to see if cursor position or text has changed
         const oldText = this.textarea.value;
         await new Promise(resolve => {
-            window.addEventListener('keyup', resolve, { once: true });
+            window.addEventListener('keyup', resolve, { once: true, signal: this._abortController?.signal });
         });
+        if (this._destroyed) return;
         if (this.selectionStart != this.textarea.selectionStart) {
             this.selectionStart = this.textarea.selectionStart;
             this.show(this.isReplaceable || oldText != this.textarea.value);

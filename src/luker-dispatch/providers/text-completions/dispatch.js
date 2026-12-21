@@ -47,11 +47,49 @@ import {
     FEATHERLESS_HEADERS,
 } from '../../../constants.js';
 import { SECRET_KEYS } from '../../../secrets/manager.js';
-import { getOverrideHeaders } from '../../../additional-headers.js';
-import { trimV1, getConfigValue } from '../../../util.js';
+import { addClientNameHeaders, getOverrideHeaders } from '../../../additional-headers.js';
+import { trimV1, getConfigValue, isHttpsUrlOnDomain } from '../../../util.js';
 import { pipeResponseBodyToEmit } from '../../response-stream.js';
 import { resolveEffectiveApiKey } from '../../../request-inspector.js';
 import { isAbortError } from '../../../endpoints/backends/model-list-probe-utils.js';
+
+/**
+ * Hosted providers with one official API host. Requests for these types always use this URL.
+ * Keep in sync with the server constants in public/scripts/textgen-settings.js.
+ */
+const HOSTED_PROVIDER_SERVERS = Object.freeze({
+    [TEXTGEN_TYPES.TOGETHERAI]: 'https://api.together.xyz',
+    [TEXTGEN_TYPES.INFERMATICAI]: 'https://api.totalgpt.ai',
+    [TEXTGEN_TYPES.DREAMGEN]: 'https://dreamgen.com',
+    [TEXTGEN_TYPES.OPENROUTER]: 'https://openrouter.ai/api',
+    [TEXTGEN_TYPES.FEATHERLESS]: 'https://api.featherless.ai/v1',
+});
+
+/**
+ * Hosted providers that allow a custom base URL within their own domain.
+ */
+const HOSTED_PROVIDER_DOMAINS = Object.freeze({
+    [TEXTGEN_TYPES.MANCER]: ['mancer.tech'],
+});
+
+/**
+ * Resolves the API server URL to use for a text completion API type.
+ * Hosted providers always use their official host; self-hosted backends use the requested URL.
+ * @param {string} apiType Text completion API type
+ * @param {any} apiServer API server URL from the request
+ * @returns {string|null} API server URL to use, or null if the URL is not usable for this API type
+ */
+export function resolveApiServer(apiType, apiServer) {
+    if (Object.hasOwn(HOSTED_PROVIDER_SERVERS, apiType)) {
+        return HOSTED_PROVIDER_SERVERS[apiType];
+    }
+
+    if (Object.hasOwn(HOSTED_PROVIDER_DOMAINS, apiType)) {
+        return isHttpsUrlOnDomain(apiServer, HOSTED_PROVIDER_DOMAINS[apiType]) ? String(apiServer) : null;
+    }
+
+    return apiServer ? String(apiServer) : null;
+}
 
 /**
  * Per-api_type URL suffix. Mirrors legacy switch at
@@ -176,7 +214,7 @@ function buildHeaders(ctx, apiType, apiServer) {
     Object.assign(headers, baseHeaders, authHeaders);
 
     // Config.yaml requestOverrides keyed by URL host. Mirrors the tail of
-    // setAdditionalHeadersByType (additional-headers.js:251-262).
+    // setAdditionalHeadersByType (additional-headers.js).
     if (typeof apiServer === 'string' && apiServer.length > 0) {
         try {
             const url = new URL(apiServer);
@@ -186,6 +224,8 @@ function buildHeaders(ctx, apiType, apiServer) {
             }
         } catch { /* invalid URL — skip overrides */ }
     }
+
+    addClientNameHeaders(headers);
 
     return headers;
 }
@@ -380,8 +420,9 @@ export async function dispatchTextCompletions(ctx) {
         ctx.emit.error(err);
         return;
     }
-    if (!body.api_server) {
-        const err = createDispatchHttpError('text-completions dispatch: api_server missing', 400);
+    const resolvedApiServer = resolveApiServer(apiType, body.api_server);
+    if (!resolvedApiServer) {
+        const err = createDispatchHttpError('text-completions dispatch: api_server missing or invalid', 400);
         ctx.inspection.fail(err, 400);
         ctx.emit.error(err);
         return;
@@ -391,7 +432,7 @@ export async function dispatchTextCompletions(ctx) {
         // localhost → 127.0.0.1 rewrite. Node fetch does not resolve
         // "localhost" to IPv4 on IPv6-preferred stacks, so upstreams
         // listening on 127.0.0.1 only would silently fail. Legacy line 367.
-        let apiServer = body.api_server;
+        let apiServer = resolvedApiServer;
         if (apiServer.indexOf('localhost') !== -1) {
             apiServer = apiServer.replace('localhost', '127.0.0.1');
         }

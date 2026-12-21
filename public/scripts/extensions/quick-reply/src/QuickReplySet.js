@@ -310,7 +310,7 @@ export class QuickReplySet {
                 // JSON data
                 if (data.label === undefined || data.message === undefined) {
                     // not a QR
-                    toastr.error('Not a QR.');
+                    toastr.error(t`Not a QR.`);
                     return;
                 }
             } else {

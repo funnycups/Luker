@@ -69,6 +69,7 @@ export function emitCapabilityConflict(ctx, conflict, label) {
  *   stream?: boolean,
  *   completeInspection?: boolean,
  *   logResponse?: ((parsed: any) => void) | null,
+ *   transformErrorText?: ((text: string) => string) | null,
  * }} options
  * @returns {Promise<void>}
  */
@@ -77,6 +78,7 @@ export async function relayUpstreamResponse(ctx, resp, {
     stream = false,
     completeInspection = false,
     logResponse = null,
+    transformErrorText = null,
 }) {
     // Synchronize the effective upstream streaming mode before emitting head so
     // runner content-type normalization, job accumulation, and Request Inspector
@@ -98,7 +100,10 @@ export async function relayUpstreamResponse(ctx, resp, {
         } catch (readErr) {
             console.error(`${label} failed to read HTTP ${resp.status} error response body:`, readErr);
         }
-        const safeErrText = redactText(errText);
+        const redactedErrText = redactText(errText);
+        const safeErrText = typeof transformErrorText === 'function'
+            ? transformErrorText(redactedErrText)
+            : redactedErrText;
         console.warn(`${label} returned error: ${resp.status} ${resp.statusText} ${safeErrText}`);
         const msg = `${label} upstream ${resp.status}: ${safeErrText}`;
         ctx.inspection.fail(new Error(msg), resp?.status ?? 502);
@@ -170,9 +175,22 @@ export async function relayUpstreamResponse(ctx, resp, {
  * @param {object} ctx DispatchContext
  * @param {unknown} err
  * @param {string} label
+ * @param {{ transformErrorText?: ((text: string) => string) | null, omitExtraProps?: boolean }} [options]
  */
-export function handleProviderDispatchError(ctx, err, label) {
-    const safeErr = redactError(err);
+export function handleProviderDispatchError(ctx, err, label, { transformErrorText = null, omitExtraProps = false } = {}) {
+    let safeErr = redactError(err);
+    if (typeof transformErrorText === 'function') {
+        const rawMessage = String(safeErr?.message ?? safeErr ?? '');
+        const cleanMessage = transformErrorText(rawMessage);
+        const cleanErr = new Error(cleanMessage);
+        if (typeof safeErr?.code === 'string' && safeErr.code) {
+            cleanErr.code = safeErr.code;
+        }
+        if (Number.isInteger(safeErr?.status)) {
+            cleanErr.status = safeErr.status;
+        }
+        safeErr = cleanErr;
+    }
     const isAbort = isAbortError(err) || isAbortError(safeErr) || Boolean(ctx.signal?.aborted);
     if (isAbort) {
         try {
@@ -188,6 +206,10 @@ export function handleProviderDispatchError(ctx, err, label) {
     } catch (inspectionErr) {
         console.error(`[${label}] Failed to record failed request inspection state:`, inspectionErr);
     }
-    console.error(`Error communicating with ${label}:`, safeErr);
+    if (omitExtraProps) {
+        console.error(`Error communicating with ${label}:`, safeErr?.message || '', safeErr?.code ?? '');
+    } else {
+        console.error(`Error communicating with ${label}:`, safeErr);
+    }
     ctx.emit.error(safeErr);
 }
