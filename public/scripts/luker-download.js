@@ -192,24 +192,27 @@ async function waitForTicketCompletion(statusUrl, {
         }
         const bytesWritten = Number(data?.bytesWritten || 0);
         const resolvedName = String(data?.fileName || fileName || '');
+        const status = data?.status;
 
-        if (data?.status === 'done') {
+        if (status === 'done') {
             report(bytesWritten);
             return { fileName: resolvedName, size: bytesWritten };
         }
 
-        if (data?.status === 'error') {
+        if (status === 'error') {
             throw new Error(String(data.error || 'Download failed.'));
         }
 
-        if (data?.status === 'aborted') {
+        if (status === 'aborted') {
             const err = new Error('Download was interrupted or cancelled.');
             err.aborted = true;
             throw err;
         }
 
-        if (data?.status === 'streaming') {
+        if (status === 'streaming') {
             report(bytesWritten);
+        } else if (status !== 'pending') {
+            throw new Error(`Unexpected download ticket status: ${String(status ?? 'missing')}`);
         }
 
         await sleepWithSignal(interval, signal);

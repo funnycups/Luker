@@ -278,4 +278,33 @@ describe('luker-download native streaming flow', () => {
             pollIntervalMs: 1,
         })).rejects.toMatchObject({ name: 'AbortError' });
     });
+
+    test('downloadFromServer rejects immediately when statusUrl returns an unrecognized ticket status', async () => {
+        globalThis.fetch = jest.fn(async (url) => {
+            if (url === '/api/users/backup/ticket') {
+                return jsonResponse({
+                    ticket: 'e'.repeat(64),
+                    downloadUrl: `/api/users/backup/download/${'e'.repeat(64)}`,
+                    statusUrl: `/api/users/backup/ticket/${'e'.repeat(64)}`,
+                    fileName: 'alice-2026.zip',
+                });
+            }
+            return jsonResponse({ ok: true });
+        });
+
+        const guard = new Promise((_resolve, reject) => {
+            setTimeout(() => reject(new Error('poll loop did not terminate on invalid status payload')), 120);
+        });
+
+        await expect(Promise.race([
+            downloadFromServer({
+                ticketUrl: '/api/users/backup/ticket',
+                mimeType: 'application/zip',
+                headers: { 'Content-Type': 'application/json' },
+                body: '{}',
+                pollIntervalMs: 1,
+            }),
+            guard,
+        ])).rejects.toThrow(/unexpected download ticket status/i);
+    });
 });
