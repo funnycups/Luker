@@ -1682,6 +1682,8 @@ describe.each(['fs', 'sqlite'])('src/ai/vfs LukerVfs (%s engine)', (storageMode)
         await setupVfs.mkdir('/scratch/cdir', { recursive: true });
         await setupVfs.writeFile('/scratch/cdir/a.txt', 'hello');
         await expect(setupVfs.cp('/scratch/cdir', '/scratch/cdir/sub', { recursive: true })).rejects.toThrow(/EINVAL/);
+        await expect(setupVfs.cp('/', '/scratch/cdir/root-copy', { recursive: true })).rejects.toThrow(/EINVAL/);
+        expect(await setupVfs.exists('/scratch/cdir/root-copy')).toBe(false);
         await expect(setupVfs.cp('/scratch/cdir/a.txt', '/scratch/cdir/a.txt')).rejects.toThrow(/EINVAL/);
     });
 

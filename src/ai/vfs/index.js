@@ -1183,7 +1183,7 @@ export function createLukerVfs({
                 if (!options.recursive) {
                     throw vfsError('EISDIR', `Cannot copy directory without recursive flag: ${src}`);
                 }
-                if (resolvedDest.startsWith(`${resolvedSrc}/`)) {
+                if (resolvedSrc === '/' || resolvedDest.startsWith(`${resolvedSrc}/`)) {
                     throw vfsError('EINVAL', `Cannot copy directory '${src}' into itself '${dest}'`);
                 }
                 await vfs.mkdir(resolvedDest, { recursive: true });
