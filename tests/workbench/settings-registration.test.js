@@ -7,6 +7,7 @@ import { createWorkbenchRegistry } from '../../public/scripts/extensions/workben
 import { createWorkbenchApi, WORKBENCH_API_VERSION } from '../../public/scripts/extensions/workbench/api.js';
 import { mountExtensionSettings } from '../../public/scripts/lens-shared/settings-schema/index.js';
 import { getWorkbenchApi } from '../../public/scripts/lens-shared/workbench-api.js';
+import { readPluginSetting } from '../../public/scripts/extensions/workbench/model/plugin-settings.js';
 import { createSampleDef } from './_sample-def.js';
 
 function setLukerContext(ctx) {
@@ -202,5 +203,18 @@ describe('plugins fall back to the native settings UI when the Workbench is unav
         setLukerContext({});
         const mounted = mount(createSampleDef().def);
         expect(mounted.mode).toBe('none');
+    });
+
+    test('readPluginSetting propagates errors thrown by a registered store getter', () => {
+        const registry = createWorkbenchRegistry();
+        const api = createWorkbenchApi(registry);
+        const def = createSampleDef().def;
+        def.store = {
+            get: () => { throw new Error('broken store'); },
+            set: () => {},
+            subscribe: () => () => {},
+        };
+        expect(api.registerSettings(def)).not.toBeNull();
+        expect(() => readPluginSetting('sample_ext', 'updateEvery', registry)).toThrow('broken store');
     });
 });

@@ -16,10 +16,6 @@ import { defaultRegistry } from '../registry.js';
 export function readPluginSetting(settingsId, key, registry = defaultRegistry) {
     const def = registry.getSettingsDef(settingsId);
     if (!def) return '';
-    try {
-        const value = def.store.get(key);
-        return value === undefined || value === null ? '' : String(value);
-    } catch {
-        return '';
-    }
+    const value = def.store.get(key);
+    return value === undefined || value === null ? '' : String(value);
 }
