@@ -98,12 +98,120 @@ function resolveRequestTargetAuthority(req, opts) {
         return `${formattedHost}${portSuffix}`;
     }
 
-    const headerHost = typeof req?.getHeader === 'function' ? req.getHeader('host') : undefined;
+    const headerHost = readClientRequestHeader(req, 'host');
     if (typeof headerHost === 'string' && headerHost.trim()) {
         return headerHost.trim();
     }
     const fallbackPort = opts?.port && Number(opts.port) !== defaultPort ? `:${opts.port}` : '';
     return `localhost${fallbackPort}`;
+}
+
+function extractLeadingHeaderBlock(data) {
+    if (typeof data === 'string') {
+        const endOfHeaders = data.indexOf('\r\n\r\n');
+        return endOfHeaders !== -1 ? data.slice(0, endOfHeaders + 4) : null;
+    }
+    if (Buffer.isBuffer(data)) {
+        const endOfHeaders = data.indexOf('\r\n\r\n');
+        return endOfHeaders !== -1 ? data.subarray(0, endOfHeaders + 4).toString('latin1') : null;
+    }
+    return null;
+}
+
+function readClientRequestHeader(req, name) {
+    const direct = typeof req?.getHeader === 'function' ? req.getHeader(name) : undefined;
+    if (direct !== undefined) {
+        return direct;
+    }
+    const headerBlock = typeof req?._header === 'string'
+        ? req._header
+        : extractLeadingHeaderBlock(req?.outputData?.[0]?.data);
+    if (!headerBlock) {
+        return undefined;
+    }
+    const targetLower = name.toLowerCase();
+    const lines = headerBlock.slice(0, -4).split('\r\n');
+    const matches = [];
+    for (let i = 1; i < lines.length; i += 1) {
+        const line = lines[i];
+        const colonIdx = line.indexOf(':');
+        if (colonIdx <= 0) {
+            continue;
+        }
+        if (line.slice(0, colonIdx).trim().toLowerCase() === targetLower) {
+            matches.push(line.slice(colonIdx + 1).trim());
+        }
+    }
+    if (matches.length === 0) {
+        return undefined;
+    }
+    return matches.length === 1 ? matches[0] : matches.join(', ');
+}
+
+function captureRawArrayHeaderBlock(req) {
+    if (!req || typeof req.getHeaderNames !== 'function' || req.getHeaderNames().length > 0) {
+        return null;
+    }
+    return typeof req._header === 'string'
+        ? req._header
+        : extractLeadingHeaderBlock(req.outputData?.[0]?.data);
+}
+
+function rewriteSerializedHeaderBlock(rawHeaderBlock, req) {
+    const lines = rawHeaderBlock.slice(0, -4).split('\r\n');
+    const reqLineMatch = /^(\S+)\s+\S+\s+(HTTP\/\d+\.\d+)$/i.exec(lines[0] || '');
+    const requestLine = reqLineMatch
+        ? `${reqLineMatch[1]} ${req.path} ${reqLineMatch[2]}`
+        : `${req.method || 'GET'} ${req.path} HTTP/1.1`;
+
+    const rawNames = typeof req.getRawHeaderNames === 'function'
+        ? req.getRawHeaderNames()
+        : (typeof req.getHeaderNames === 'function' ? req.getHeaderNames() : []);
+    /** @type {Map<string, { name: string, value: unknown, emitted: boolean }>} */
+    const overrides = new Map();
+    for (const rawName of rawNames) {
+        const value = typeof req.getHeader === 'function' ? req.getHeader(rawName) : undefined;
+        if (value !== undefined) {
+            overrides.set(rawName.toLowerCase(), { name: rawName, value, emitted: false });
+        }
+    }
+
+    const outLines = [requestLine];
+    const pushFormattedHeader = (headerName, headerValue) => {
+        if (Array.isArray(headerValue)) {
+            for (const item of headerValue) {
+                outLines.push(`${headerName}: ${item}`);
+            }
+        } else {
+            outLines.push(`${headerName}: ${headerValue}`);
+        }
+    };
+
+    for (let i = 1; i < lines.length; i += 1) {
+        const line = lines[i];
+        const colonIdx = line.indexOf(':');
+        if (colonIdx > 0) {
+            const lower = line.slice(0, colonIdx).trim().toLowerCase();
+            const override = overrides.get(lower);
+            if (override) {
+                if (!override.emitted) {
+                    pushFormattedHeader(override.name, override.value);
+                    override.emitted = true;
+                }
+                continue;
+            }
+        }
+        outLines.push(line);
+    }
+
+    for (const override of overrides.values()) {
+        if (!override.emitted) {
+            pushFormattedHeader(override.name, override.value);
+            override.emitted = true;
+        }
+    }
+
+    return `${outLines.join('\r\n')}\r\n\r\n`;
 }
 
 function hasSerializedRequestHeader(req) {
@@ -129,11 +237,45 @@ function adjustRequestOutputSize(req, sizeDelta) {
     }
 }
 
-function refreshSerializedRequestHeader(req) {
-    if (!req || typeof req._implicitHeader !== 'function') {
+function patchQueuedLeadingHeaderChunk(req) {
+    if (!Array.isArray(req.outputData) || req.outputData.length === 0 || typeof req._header !== 'string') {
+        return;
+    }
+    const first = req.outputData[0]?.data;
+    if (typeof first === 'string') {
+        const endOfHeaders = first.indexOf('\r\n\r\n');
+        if (endOfHeaders !== -1) {
+            const updated = req._header + first.slice(endOfHeaders + 4);
+            req.outputData[0].data = updated;
+            adjustRequestOutputSize(req, updated.length - first.length);
+        }
+    } else if (Buffer.isBuffer(first)) {
+        const endOfHeaders = first.indexOf('\r\n\r\n');
+        if (endOfHeaders !== -1) {
+            const updated = Buffer.concat([
+                Buffer.from(req._header, 'latin1'),
+                first.subarray(endOfHeaders + 4),
+            ]);
+            req.outputData[0].data = updated;
+            adjustRequestOutputSize(req, updated.length - first.length);
+        }
+    }
+}
+
+function refreshSerializedRequestHeader(req, rawArrayHeaderBlock = null) {
+    if (!req) {
         return;
     }
     const wasHeaderSent = Boolean(req._headerSent);
+    if (typeof rawArrayHeaderBlock === 'string') {
+        req._header = rewriteSerializedHeaderBlock(rawArrayHeaderBlock, req);
+        patchQueuedLeadingHeaderChunk(req);
+        req._headerSent = wasHeaderSent;
+        return;
+    }
+    if (typeof req._implicitHeader !== 'function') {
+        return;
+    }
     const hasOutputQueue = Array.isArray(req.outputData);
     const prevOutputLen = hasOutputQueue ? req.outputData.length : 0;
     const prevOutputSize = typeof req.outputSize === 'number' ? req.outputSize : 0;
@@ -154,27 +296,7 @@ function refreshSerializedRequestHeader(req) {
         }
     }
 
-    if (hasOutputQueue && req.outputData.length > 0 && typeof req._header === 'string') {
-        const first = req.outputData[0]?.data;
-        if (typeof first === 'string') {
-            const endOfHeaders = first.indexOf('\r\n\r\n');
-            if (endOfHeaders !== -1) {
-                const updated = req._header + first.slice(endOfHeaders + 4);
-                req.outputData[0].data = updated;
-                adjustRequestOutputSize(req, updated.length - first.length);
-            }
-        } else if (Buffer.isBuffer(first)) {
-            const endOfHeaders = first.indexOf('\r\n\r\n');
-            if (endOfHeaders !== -1) {
-                const updated = Buffer.concat([
-                    Buffer.from(req._header, 'latin1'),
-                    first.subarray(endOfHeaders + 4),
-                ]);
-                req.outputData[0].data = updated;
-                adjustRequestOutputSize(req, updated.length - first.length);
-            }
-        }
-    }
+    patchQueuedLeadingHeaderChunk(req);
 
     if (wasHeaderSent) {
         req._headerSent = true;
@@ -195,6 +317,7 @@ function loadNormalizedHttpProxyAgent() {
                 constructor(uri, opts) {
                     super(uri, opts);
                     this.preparedRequests = new WeakSet();
+                    this.rawArrayHeaders = new WeakMap();
                     if (
                         this.proxy?.protocol === 'https:'
                         && this.connectOpts
@@ -212,17 +335,32 @@ function loadNormalizedHttpProxyAgent() {
 
                 addRequest(req, opts) {
                     const hadSerializedHeader = hasSerializedRequestHeader(req);
+                    if (req && typeof req === 'object' && !this.rawArrayHeaders.has(req)) {
+                        const rawArrayHeader = captureRawArrayHeaderBlock(req);
+                        if (rawArrayHeader) {
+                            this.rawArrayHeaders.set(req, rawArrayHeader);
+                        }
+                    }
                     if (req) {
                         req._header = null;
                     }
                     this.setRequestProps(req, opts);
                     if (hadSerializedHeader) {
-                        refreshSerializedRequestHeader(req);
+                        refreshSerializedRequestHeader(
+                            req,
+                            (req && typeof req === 'object') ? (this.rawArrayHeaders.get(req) ?? null) : null,
+                        );
                     }
                     return (/** @type {any} */ (Agent.prototype)).addRequest.call(this, req, opts);
                 }
 
                 setRequestProps(req, opts) {
+                    if (req && typeof req === 'object' && !this.rawArrayHeaders.has(req)) {
+                        const rawArrayHeader = captureRawArrayHeaderBlock(req);
+                        if (rawArrayHeader) {
+                            this.rawArrayHeaders.set(req, rawArrayHeader);
+                        }
+                    }
                     const originPath = extractOriginRequestPath(req?.path);
                     const protocol = opts?.secureEndpoint ? 'https:' : 'http:';
                     const authority = resolveRequestTargetAuthority(req, opts);
@@ -251,6 +389,12 @@ function loadNormalizedHttpProxyAgent() {
 
                 async connect(req, opts) {
                     const hadSerializedHeader = hasSerializedRequestHeader(req);
+                    if (req && typeof req === 'object' && !this.rawArrayHeaders.has(req)) {
+                        const rawArrayHeader = captureRawArrayHeaderBlock(req);
+                        if (rawArrayHeader) {
+                            this.rawArrayHeaders.set(req, rawArrayHeader);
+                        }
+                    }
                     if (req && typeof req === 'object' && this.preparedRequests.has(req)) {
                         this.preparedRequests.delete(req);
                     } else if (typeof req?.path === 'string') {
@@ -259,7 +403,10 @@ function loadNormalizedHttpProxyAgent() {
                         this.preparedRequests.delete(req);
                     }
                     if (hadSerializedHeader || hasSerializedRequestHeader(req)) {
-                        refreshSerializedRequestHeader(req);
+                        refreshSerializedRequestHeader(
+                            req,
+                            (req && typeof req === 'object') ? (this.rawArrayHeaders.get(req) ?? null) : null,
+                        );
                     }
                     const socket = this.proxy?.protocol === 'https:'
                         ? tls.connect(this.connectOpts)
@@ -312,7 +459,7 @@ for (const proto of ['socks', 'socks4', 'socks4a', 'socks5', 'socks5h']) {
 class NormalizedProxyAgent extends ProxyAgent {
     async connect(req, opts) {
         const { secureEndpoint } = opts;
-        const upgradeHeader = typeof req?.getHeader === 'function' ? req.getHeader('upgrade') : undefined;
+        const upgradeHeader = readClientRequestHeader(req, 'upgrade');
         const isWebSocket = typeof upgradeHeader === 'string' && upgradeHeader.toLowerCase() === 'websocket';
         const protocol = secureEndpoint
             ? (isWebSocket ? 'wss:' : 'https:')

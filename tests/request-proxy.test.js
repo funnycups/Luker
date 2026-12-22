@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import crypto from 'node:crypto';
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
@@ -1419,6 +1420,210 @@ describe('initRequestProxy system proxy integration', () => {
             initRequestProxy({ enabled: false, url: '', bypass: [], enableKeepAlive: false, privateRequestFilterEnabled: false, quiet: true });
             for (const s of activeSockets) s.destroy();
             await new Promise((resolve) => proxyServer.close(resolve));
+        }
+    });
+
+    test('preserves array-form options.headers including duplicate header entries and WebSocket upgrades through HTTP proxies', async () => {
+        const usr = ['arr', 'proxy', 'user'].join('-');
+        const pwd = ['arr', 'proxy', 'secret'].join('-');
+        const at = String.fromCharCode(64);
+        const httpProto = ['http', '://'].join('');
+        const expectedAuth = `Basic ${Buffer.from(`${usr}:${pwd}`).toString('base64')}`;
+
+        const activeSockets = new Set();
+        const clientErrors = [];
+        const seenHttp = [];
+        const seenConnect = [];
+
+        const wsSockets = new Set();
+        const wsServer = http.createServer();
+        wsServer.on('upgrade', (req, socket) => {
+            wsSockets.add(socket);
+            socket.once('close', () => wsSockets.delete(socket));
+            const key = req.headers['sec-websocket-key'];
+            const accept = crypto.createHash('sha1')
+                .update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+                .digest('base64');
+            socket.write([
+                'HTTP/1.1 101 Switching Protocols',
+                'Upgrade: websocket',
+                'Connection: Upgrade',
+                `Sec-WebSocket-Accept: ${accept}`,
+                '\r\n',
+            ].join('\r\n'));
+            socket.on('data', (chunk) => socket.write(chunk));
+        });
+        await new Promise((resolve) => wsServer.listen(0, '127.0.0.1', resolve));
+        const wsPort = wsServer.address().port;
+
+        const proxyServer = http.createServer((req, res) => {
+            const chunks = [];
+            req.on('data', (c) => chunks.push(c));
+            req.on('end', () => {
+                const dupValues = [];
+                for (let i = 0; i < req.rawHeaders.length; i += 2) {
+                    if (req.rawHeaders[i].toLowerCase() === 'x-dup') {
+                        dupValues.push(req.rawHeaders[i + 1]);
+                    }
+                }
+                seenHttp.push({
+                    method: req.method,
+                    url: req.url,
+                    host: req.headers.host || '',
+                    proxyAuthorization: req.headers['proxy-authorization'] || '',
+                    dupValues,
+                    body: Buffer.concat(chunks).toString('utf8'),
+                });
+                res.writeHead(200, {
+                    'content-type': 'text/plain',
+                    connection: 'keep-alive',
+                    'content-length': '2',
+                });
+                res.end('ok');
+            });
+        });
+        proxyServer.on('connect', (req, clientSocket, head) => {
+            seenConnect.push({
+                authority: req.url,
+                proxyAuthorization: req.headers['proxy-authorization'] || '',
+            });
+            const upstream = net.connect(wsPort, '127.0.0.1', () => {
+                clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+                if (head?.length) upstream.write(head);
+                upstream.pipe(clientSocket);
+                clientSocket.pipe(upstream);
+            });
+            upstream.on('error', () => clientSocket.destroy());
+            clientSocket.on('error', () => upstream.destroy());
+        });
+        proxyServer.on('connection', (socket) => {
+            activeSockets.add(socket);
+            socket.once('close', () => activeSockets.delete(socket));
+        });
+        proxyServer.on('clientError', (err, socket) => {
+            clientErrors.push(err.code || err.message);
+            socket.end('HTTP/1.1 400 Bad Request\r\n\r\n');
+        });
+        await new Promise((resolve) => proxyServer.listen(0, '127.0.0.1', resolve));
+        const proxyPort = proxyServer.address().port;
+
+        try {
+            initRequestProxy({
+                enabled: true,
+                url: `${httpProto}${usr}:${pwd}${at}127.0.0.1:${proxyPort}`,
+                bypass: [],
+                enableKeepAlive: true,
+                privateRequestFilterEnabled: false,
+                quiet: true,
+            });
+
+            // 1. Flat array headers with duplicate header names + body
+            const status1 = await new Promise((resolve, reject) => {
+                const req = http.request({
+                    method: 'POST',
+                    host: 'array-headers.public.invalid',
+                    port: 8080,
+                    path: '/flat-array',
+                    headers: [
+                        'Host', 'array-headers.public.invalid:8080',
+                        'X-Dup', 'alpha',
+                        'X-Dup', 'beta',
+                        'Content-Length', '9',
+                    ],
+                }, (res) => {
+                    res.resume();
+                    res.on('end', () => resolve(res.statusCode));
+                });
+                req.on('error', reject);
+                req.end('flat-body');
+            });
+            expect(status1).toBe(200);
+
+            // 2. Reused keep-alive socket with tuple array headers + deferred streaming chunks
+            const status2 = await new Promise((resolve, reject) => {
+                const req = http.request({
+                    method: 'POST',
+                    host: 'array-headers.public.invalid',
+                    port: 8080,
+                    path: '/tuple-stream',
+                    headers: [
+                        ['Host', 'array-headers.public.invalid:8080'],
+                        ['X-Dup', 'first'],
+                        ['X-Dup', 'second'],
+                    ],
+                }, (res) => {
+                    res.resume();
+                    res.on('end', () => resolve(res.statusCode));
+                });
+                req.on('error', reject);
+                setImmediate(() => {
+                    req.write('chunkA-');
+                    req.end('chunkB');
+                });
+            });
+            expect(status2).toBe(200);
+
+            // 3. WebSocket upgrade using array-form headers tunnels via CONNECT
+            const wsEcho = await new Promise((resolve, reject) => {
+                const req = http.request({
+                    host: 'ws-array.public.invalid',
+                    port: wsPort,
+                    path: '/ws-array',
+                    headers: [
+                        'Host', `ws-array.public.invalid:${wsPort}`,
+                        'Connection', 'Upgrade',
+                        'Upgrade', 'websocket',
+                        'Sec-WebSocket-Key', Buffer.from('0123456789abcdef').toString('base64'),
+                        'Sec-WebSocket-Version', '13',
+                    ],
+                });
+                req.on('upgrade', (_res, socket) => {
+                    socket.once('data', (chunk) => {
+                        socket.destroy();
+                        resolve(chunk.toString('utf8'));
+                    });
+                    socket.write('ws-array-ok');
+                });
+                req.on('response', (res) => {
+                    res.resume();
+                    reject(new Error(`Unexpected plain HTTP response ${res.statusCode} for WebSocket upgrade`));
+                });
+                req.on('error', reject);
+                req.end();
+            });
+            expect(wsEcho).toBe('ws-array-ok');
+
+            expect(clientErrors).toEqual([]);
+            expect(seenHttp).toEqual([
+                {
+                    method: 'POST',
+                    url: 'http://array-headers.public.invalid:8080/flat-array',
+                    host: 'array-headers.public.invalid:8080',
+                    proxyAuthorization: expectedAuth,
+                    dupValues: ['alpha', 'beta'],
+                    body: 'flat-body',
+                },
+                {
+                    method: 'POST',
+                    url: 'http://array-headers.public.invalid:8080/tuple-stream',
+                    host: 'array-headers.public.invalid:8080',
+                    proxyAuthorization: expectedAuth,
+                    dupValues: ['first', 'second'],
+                    body: 'chunkA-chunkB',
+                },
+            ]);
+            expect(seenConnect).toEqual([
+                {
+                    authority: `ws-array.public.invalid:${wsPort}`,
+                    proxyAuthorization: expectedAuth,
+                },
+            ]);
+        } finally {
+            initRequestProxy({ enabled: false, url: '', bypass: [], enableKeepAlive: false, privateRequestFilterEnabled: false, quiet: true });
+            for (const s of activeSockets) s.destroy();
+            for (const s of wsSockets) s.destroy();
+            await new Promise((resolve) => proxyServer.close(resolve));
+            await new Promise((resolve) => wsServer.close(resolve));
         }
     });
 });
