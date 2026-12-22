@@ -97,4 +97,31 @@ describe('POST /api/search/visit URL validation', () => {
             expect(getUntrustedRequestAgent()).toBeDefined();
         });
     }
+
+    test('sets direct-fallback headers when Jina Reader fails and falls back to direct HTML fetch', async () => {
+        fetchMock
+            .mockResolvedValueOnce({
+                ok: false,
+                status: 503,
+                statusText: 'Service Unavailable',
+                headers: { get: () => 'text/plain' },
+                text: async () => 'upstream overloaded\nretry later',
+            })
+            .mockResolvedValueOnce({
+                ok: true,
+                headers: { get: () => 'text/html' },
+                text: async () => '<html><body><p>Direct content</p></body></html>',
+            });
+
+        const response = await fetch(`${baseUrl}/api/search/visit`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ url: 'https://example.com/article', html: true, reader: 'jina' }),
+        });
+
+        expect(response.status).toBe(200);
+        expect(response.headers.get('x-luker-visit-mode')).toBe('direct-fallback');
+        expect(response.headers.get('x-luker-visit-reader-warning')).toContain('503');
+        expect(await response.text()).toBe('<html><body><p>Direct content</p></body></html>');
+    });
 });

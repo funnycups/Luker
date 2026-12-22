@@ -1105,7 +1105,8 @@ router.post('/koboldcpp', async (request, response) => {
         };
 
         // This route only serves KoboldCpp, so only its key may be attached.
-        setAdditionalHeadersByType(args.headers, TEXTGEN_TYPES.KOBOLDCPP, baseUrl, request.user.directories, parseRequestedSecretId(request));
+        const strictSecretId = request.body?.strict_secret_id === true || request.body?.strict_secret_id === 'true';
+        setAdditionalHeadersByType(args.headers, TEXTGEN_TYPES.KOBOLDCPP, baseUrl, request.user.directories, parseRequestedSecretId(request), strictSecretId);
         const result = await fetch(`${baseUrl}/api/extra/websearch`, args);
 
         if (!result.ok) {
@@ -1197,6 +1198,7 @@ router.post('/visit', async (request, response) => {
 
         console.info('Visiting web URL', url);
 
+        let jinaFallbackWarning = '';
         if (reader === 'jina') {
             try {
                 const readerResult = await fetchViaJinaReader(url);
@@ -1209,7 +1211,9 @@ router.post('/visit', async (request, response) => {
                 response.setHeader('Content-Type', 'text/plain; charset=utf-8');
                 return response.send(readerResult.content);
             } catch (error) {
-                console.warn('Jina Reader request failed, falling back to direct visit', summarizeVisitErrorBody(error?.message || ''));
+                const rawReason = summarizeVisitErrorBody(error?.message || '') || 'Jina Reader request failed';
+                jinaFallbackWarning = rawReason.replace(/[\r\n]+/g, ' ').replace(/[^\x20-\x7E]/g, '').trim() || 'Jina Reader request failed';
+                console.warn('Jina Reader request failed, falling back to direct visit', rawReason);
             }
         }
 
@@ -1227,6 +1231,11 @@ router.post('/visit', async (request, response) => {
             console.error(message);
             const status = result.status >= 500 ? 502 : result.status;
             return response.status(status).send(message);
+        }
+
+        if (jinaFallbackWarning) {
+            response.setHeader('X-Luker-Visit-Mode', 'direct-fallback');
+            response.setHeader('X-Luker-Visit-Reader-Warning', jinaFallbackWarning);
         }
 
         const contentType = String(result.headers.get('content-type'));

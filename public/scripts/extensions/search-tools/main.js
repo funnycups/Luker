@@ -524,17 +524,28 @@ async function visitWebPage(args = {}, { abortSignal = null } = {}) {
         throw new Error(`Visit request failed (${response.status}): ${text || response.statusText}`);
     }
 
+    const visitMode = String(response.headers?.get?.('X-Luker-Visit-Mode') || '').trim().toLowerCase();
+    const readerWarning = String(response.headers?.get?.('X-Luker-Visit-Reader-Warning') || '').trim();
+    const isDirectFallback = visitMode === 'direct-fallback';
+
     const html = await response.text();
     const parsed = htmlToReadableText(html);
     const fullText = normalizeMultilineText(parsed.text || fallbackStripHtml(html));
     const excerpt = maxChars > 0 ? fullText.slice(0, maxChars) : fullText;
+    const finalText = isDirectFallback
+        ? `[Note: Jina Reader extraction failed (${readerWarning || 'unknown error'}); fetched raw HTML directly instead.]\n\n${excerpt}`
+        : excerpt;
 
     return {
         url,
         title: parsed.title || '',
-        text: excerpt,
-        text_excerpt: excerpt,
+        text: finalText,
+        text_excerpt: finalText,
         source: 'visit',
+        ...(isDirectFallback ? {
+            fetch_mode: 'direct_html_fallback',
+            reader_warning: readerWarning || 'unknown error',
+        } : {}),
         total_chars: fullText.length,
         truncated: maxChars > 0 ? (fullText.length > excerpt.length) : false,
     };
