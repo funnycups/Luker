@@ -16,7 +16,7 @@ import initRequestProxy, {
     captureRequestProxyState,
     restoreRequestProxyState,
 } from '../../src/request-proxy.js';
-import { redactError } from '../../src/util/redact.js';
+import { redactError, redactText, sanitizeUrl } from '../../src/util/redact.js';
 import { startTlsFixture } from '../sync/_lib/network-fixtures.js';
 
 const execFileAsync = promisify(execFile);
@@ -987,5 +987,120 @@ describe('createGuardedHttpAgents', () => {
         const ownProtoDesc = Object.getOwnPropertyDescriptor(safeErr, '__proto__');
         expect(ownProtoDesc?.value).toEqual({ tag: 'proto-own-data', secret: '***' });
         expect(redactError(safeErr)).toBe(safeErr);
+    });
+
+    test('redacts sparse arrays, throwing array element getters, subclass prototype getters, DOMException metadata, Headers, URLSearchParams, and null-prototype inputs without throwing', () => {
+        const usr = ['sub', 'proxy', 'user'].join('-');
+        const pwd = ['sub', 'proxy', 'secret'].join('-');
+        const querySecret = ['query', 'param', 'secret'].join('-');
+        const bearerSecret = `sk-${'a'.repeat(24)}`;
+        const arrPropSecret = ['array', 'prop', 'secret'].join('-');
+        const at = String.fromCharCode(64);
+        const socksProto = ['socks5', '://'].join('');
+        const httpProto = ['http', '://'].join('');
+        const maskedAuth = `${['***', '***'].join(':')}${at}127.0.0.1:1080`;
+
+        class PrivateProxyError extends Error {
+            #endpoint;
+            #password;
+            #innerCause;
+
+            constructor(message, endpoint, password, innerCause) {
+                super(message);
+                this.#endpoint = endpoint;
+                this.#password = password;
+                this.#innerCause = innerCause;
+            }
+
+            get endpoint() {
+                return this.#endpoint;
+            }
+
+            get password() {
+                return this.#password;
+            }
+
+            get cause() {
+                return this.#innerCause;
+            }
+        }
+
+        const sparse = new Array(4);
+        sparse[2] = `${socksProto}${usr}:${pwd}${at}127.0.0.1:1080`;
+        Object.defineProperty(sparse, 3, {
+            enumerable: true,
+            configurable: true,
+            get() {
+                throw new RangeError('element getter boom');
+            },
+        });
+        sparse.token = arrPropSecret;
+
+        const innerCause = new Error(`upstream dial ${httpProto}${usr}:${pwd}${at}127.0.0.1:8080/v1`);
+        const subErr = new PrivateProxyError(
+            'proxy handshake rejected',
+            `${socksProto}${usr}:${pwd}${at}127.0.0.1:1080`,
+            pwd,
+            innerCause,
+        );
+        subErr.items = sparse;
+        subErr.searchParams = new URLSearchParams([
+            ['api_key', querySecret],
+            ['redirect', `${httpProto}${usr}:${pwd}${at}127.0.0.1:8080/cb`],
+            ['page', '2'],
+        ]);
+        subErr.requestHeaders = new Headers({
+            Authorization: `Bearer ${bearerSecret}`,
+            'Proxy-Authorization': `Basic ${pwd}`,
+            'X-Trace': 'trace-1',
+        });
+
+        const safeSub = redactError(subErr);
+        expect(safeSub).not.toBe(subErr);
+        expect(safeSub).toBeInstanceOf(Error);
+        expect(safeSub.endpoint).toBe(`${socksProto}${maskedAuth}`);
+        expect(safeSub.password).toBe('***');
+        expect(safeSub.cause).toBeInstanceOf(Error);
+        expect(safeSub.cause.message).not.toContain(usr);
+        expect(safeSub.cause.message).not.toContain(pwd);
+        expect(Array.isArray(safeSub.items)).toBe(true);
+        expect(safeSub.items.length).toBe(4);
+        expect(0 in safeSub.items).toBe(false);
+        expect(1 in safeSub.items).toBe(false);
+        expect(safeSub.items[2]).toBe(`${socksProto}${maskedAuth}`);
+        expect(safeSub.items[3]).toBeUndefined();
+        expect(safeSub.items.token).toBe('***');
+        expect(safeSub.searchParams).toBeInstanceOf(URLSearchParams);
+        expect(safeSub.searchParams.get('api_key')).toBe('***');
+        expect(safeSub.searchParams.get('redirect')).toBe(`${httpProto}${['***', '***'].join(':')}${at}127.0.0.1:8080/cb`);
+        expect(safeSub.searchParams.get('page')).toBe('2');
+        expect(safeSub.requestHeaders).toBeInstanceOf(Headers);
+        expect(safeSub.requestHeaders.get('authorization')).toBe('***');
+        expect(safeSub.requestHeaders.get('proxy-authorization')).toBe('***');
+        expect(safeSub.requestHeaders.get('x-trace')).toBe('trace-1');
+        expect(redactError(safeSub)).toBe(safeSub);
+
+        const domErr = new DOMException(
+            `Blocked ${httpProto}${usr}:${pwd}${at}127.0.0.1:8080`,
+            'NetworkError',
+        );
+        const safeDom = redactError(domErr);
+        expect(safeDom.name).toBe('NetworkError');
+        expect(safeDom.code).toBe(domErr.code);
+        expect(safeDom.message).not.toContain(usr);
+        expect(safeDom.message).not.toContain(pwd);
+        expect(redactError(safeDom)).toBe(safeDom);
+
+        const nullProtoErr = new Error('placeholder');
+        Object.defineProperty(nullProtoErr, 'message', {
+            value: Object.create(null),
+            configurable: true,
+        });
+        nullProtoErr.password = pwd;
+        const safeNullProtoErr = redactError(nullProtoErr);
+        expect(safeNullProtoErr.password).toBe('***');
+        expect(safeNullProtoErr.message).toBe('');
+        expect(redactText(Object.create(null))).toBe('');
+        expect(sanitizeUrl(Object.create(null))).toBe('');
     });
 });

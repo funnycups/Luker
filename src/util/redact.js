@@ -73,11 +73,22 @@ function sanitizeFallbackUrl(raw) {
  * @param {string | URL | null | undefined} input
  * @returns {string}
  */
+function safeToString(value) {
+    if (typeof value === 'string') {
+        return value;
+    }
+    try {
+        return String(value);
+    } catch {
+        return '';
+    }
+}
+
 export function sanitizeUrl(input) {
     if (input === null || input === undefined) {
         return '';
     }
-    const raw = String(input);
+    const raw = safeToString(input);
     if (!raw) {
         return '';
     }
@@ -156,7 +167,7 @@ export function redactText(input) {
     if (input === null || input === undefined) {
         return '';
     }
-    let out = String(input);
+    let out = safeToString(input);
     if (!out) {
         return '';
     }
@@ -176,6 +187,16 @@ export function redactText(input) {
     }
 
     return out;
+}
+
+function isErrorInstance(value) {
+    if (value instanceof Error) {
+        return true;
+    }
+    if (typeof (/** @type {any} */ (Error)).isError === 'function' && (/** @type {any} */ (Error)).isError(value)) {
+        return true;
+    }
+    return typeof globalThis.DOMException === 'function' && value instanceof globalThis.DOMException;
 }
 
 function isPlainObject(value) {
@@ -224,7 +245,7 @@ export function redactError(err) {
     if (typeof err === 'string') {
         return redactText(err);
     }
-    if (!(err instanceof Error)) {
+    if (!isErrorInstance(err)) {
         return err;
     }
 
@@ -252,7 +273,48 @@ export function redactError(err) {
             }
             return { kind: 'primitive', value };
         }
-        if (value instanceof Error || Array.isArray(value) || isPlainObject(value)) {
+        if (value instanceof URLSearchParams) {
+            let paramsChanged = false;
+            const nextParams = new URLSearchParams();
+            for (const [paramKey, paramVal] of value.entries()) {
+                const safeParamVal = SENSITIVE_URL_QUERY_KEYS.has(paramKey.toLowerCase())
+                    ? (paramVal.length > 0 ? '***' : paramVal)
+                    : redactText(paramVal);
+                if (safeParamVal !== paramVal) {
+                    paramsChanged = true;
+                }
+                nextParams.append(paramKey, safeParamVal);
+            }
+            if (paramsChanged) {
+                ownerRecord.selfChanged = true;
+                return { kind: 'primitive', value: nextParams };
+            }
+            return { kind: 'primitive', value };
+        }
+        if (typeof globalThis.Headers === 'function' && value instanceof globalThis.Headers) {
+            let headersChanged = false;
+            /** @type {Array<[string, string]>} */
+            const nextEntries = [];
+            for (const [headerKey, headerVal] of value.entries()) {
+                const safeHeaderVal = UNCONDITIONAL_SENSITIVE_PROP_KEYS.has(headerKey.toLowerCase())
+                    ? (headerVal.length > 0 ? '***' : headerVal)
+                    : redactText(headerVal);
+                if (safeHeaderVal !== headerVal) {
+                    headersChanged = true;
+                }
+                nextEntries.push([headerKey, safeHeaderVal]);
+            }
+            if (headersChanged) {
+                ownerRecord.selfChanged = true;
+                const nextHeaders = new globalThis.Headers();
+                for (const [headerKey, safeHeaderVal] of nextEntries) {
+                    nextHeaders.append(headerKey, safeHeaderVal);
+                }
+                return { kind: 'primitive', value: nextHeaders };
+            }
+            return { kind: 'primitive', value };
+        }
+        if (isErrorInstance(value) || Array.isArray(value) || isPlainObject(value)) {
             ownerRecord.children.push(value);
             visit(value);
             return { kind: 'ref', target: value };
@@ -260,8 +322,42 @@ export function redactError(err) {
         return { kind: 'primitive', value };
     };
 
-    const inspectObjectProperty = (current, key, lowerKeys, record) => {
-        const desc = Object.getOwnPropertyDescriptor(current, key);
+    const isCanonicalArrayIndex = (key, length) => {
+        if (typeof key !== 'string') {
+            return false;
+        }
+        const idx = Number(key);
+        return Number.isInteger(idx) && idx >= 0 && idx < length && String(idx) === key;
+    };
+
+    const inspectArrayElements = (arr, ownerRecord) => {
+        const len = arr.length;
+        const entries = new Array(len);
+        for (let i = 0; i < len; i += 1) {
+            if (!Object.prototype.hasOwnProperty.call(arr, i)) {
+                continue;
+            }
+            const elemDesc = Object.getOwnPropertyDescriptor(arr, i);
+            if (!elemDesc) {
+                continue;
+            }
+            if (!Object.prototype.hasOwnProperty.call(elemDesc, 'value')) {
+                if (typeof elemDesc.get !== 'function') {
+                    continue;
+                }
+                const read = safeGetProperty(arr, i);
+                entries[i] = read.ok
+                    ? inspectValue(read.value, ownerRecord)
+                    : { kind: 'primitive', value: undefined };
+                continue;
+            }
+            entries[i] = inspectValue(elemDesc.value, ownerRecord);
+        }
+        return entries;
+    };
+
+    const inspectObjectProperty = (current, key, lowerKeys, record, explicitDesc = undefined) => {
+        const desc = explicitDesc ?? Object.getOwnPropertyDescriptor(current, key);
         if (!desc) {
             return;
         }
@@ -337,13 +433,27 @@ export function redactError(err) {
                 nodeKind: 'array',
                 source: current,
                 entries: [],
+                props: [],
                 children: [],
                 selfChanged: false,
                 needsClone: false,
                 clone: current,
             };
             nodes.set(current, record);
-            record.entries = current.map(item => inspectValue(item, record));
+            record.entries = inspectArrayElements(current, record);
+
+            const ownKeys = Reflect.ownKeys(current);
+            const extraKeys = ownKeys.filter(k => k !== 'length' && !isCanonicalArrayIndex(k, current.length));
+            if (extraKeys.length > 0) {
+                const lowerKeys = new Set(
+                    extraKeys
+                        .filter(k => typeof k === 'string')
+                        .map(k => /** @type {string} */ (k).toLowerCase()),
+                );
+                for (const key of extraKeys) {
+                    inspectObjectProperty(current, key, lowerKeys, record);
+                }
+            }
             return;
         }
 
@@ -374,7 +484,7 @@ export function redactError(err) {
         }
 
         const msgRead = safeGetProperty(current, 'message');
-        const rawMessage = msgRead.ok ? String(msgRead.value ?? '') : '';
+        const rawMessage = msgRead.ok ? safeToString(msgRead.value ?? '') : '';
         const redactedMessage = redactText(rawMessage);
 
         const stackRead = safeGetProperty(current, 'stack');
@@ -414,32 +524,66 @@ export function redactError(err) {
             record.selfChanged = true;
         }
 
-        if (Object.prototype.hasOwnProperty.call(current, 'cause')) {
-            const causeDesc = Object.getOwnPropertyDescriptor(current, 'cause');
+        const ownNames = Object.getOwnPropertyNames(current);
+        const seenNames = new Set(ownNames);
+        /** @type {Array<{ key: string, desc: PropertyDescriptor }>} */
+        const protoGetters = [];
+        let proto = Object.getPrototypeOf(current);
+        while (
+            proto
+            && proto !== Error.prototype
+            && proto !== Object.prototype
+            && proto.constructor?.name !== 'Error'
+            && proto.constructor?.name !== 'Object'
+        ) {
+            for (const key of Object.getOwnPropertyNames(proto)) {
+                if (key === 'constructor' || seenNames.has(key)) {
+                    continue;
+                }
+                const desc = Object.getOwnPropertyDescriptor(proto, key);
+                if (desc && !Object.prototype.hasOwnProperty.call(desc, 'value') && typeof desc.get === 'function') {
+                    seenNames.add(key);
+                    protoGetters.push({ key, desc });
+                }
+            }
+            proto = Object.getPrototypeOf(proto);
+        }
+
+        const findErrorDesc = (targetKey) => {
+            if (Object.prototype.hasOwnProperty.call(current, targetKey)) {
+                return Object.getOwnPropertyDescriptor(current, targetKey);
+            }
+            return protoGetters.find(item => item.key === targetKey)?.desc;
+        };
+
+        const causeDesc = findErrorDesc('cause');
+        if (causeDesc) {
             const causeRead = safeGetProperty(current, 'cause');
             if (causeRead.ok && causeRead.value !== undefined) {
                 record.hasCause = true;
-                record.causeEnumerable = Boolean(causeDesc?.enumerable);
+                record.causeEnumerable = Boolean(causeDesc.enumerable);
                 record.causeEntry = inspectValue(causeRead.value, record);
             }
         }
 
         let skipErrorsKey = false;
-        if (Object.prototype.hasOwnProperty.call(current, 'errors')) {
-            const errorsDesc = Object.getOwnPropertyDescriptor(current, 'errors');
+        const errorsDesc = findErrorDesc('errors');
+        if (errorsDesc) {
             const errorsRead = safeGetProperty(current, 'errors');
             if (!errorsRead.ok) {
                 skipErrorsKey = true;
             } else if (Array.isArray(errorsRead.value)) {
                 skipErrorsKey = true;
                 record.hasOwnErrors = true;
-                record.errorsEnumerable = Boolean(errorsDesc?.enumerable);
-                record.errorEntries = errorsRead.value.map(item => inspectValue(item, record));
+                record.errorsEnumerable = Boolean(errorsDesc.enumerable);
+                record.errorEntries = inspectArrayElements(errorsRead.value, record);
             }
         }
 
-        const ownNames = Object.getOwnPropertyNames(current);
-        const lowerKeys = new Set(ownNames.map(k => k.toLowerCase()));
+        const lowerKeys = new Set([
+            ...ownNames.map(k => k.toLowerCase()),
+            ...protoGetters.map(item => item.key.toLowerCase()),
+        ]);
         for (const key of ownNames) {
             if (key === 'message' || key === 'stack' || key === 'name' || key === 'cause') {
                 continue;
@@ -448,6 +592,15 @@ export function redactError(err) {
                 continue;
             }
             inspectObjectProperty(current, key, lowerKeys, record);
+        }
+        for (const { key, desc } of protoGetters) {
+            if (key === 'message' || key === 'stack' || key === 'name' || key === 'cause') {
+                continue;
+            }
+            if (key === 'errors' && skipErrorsKey) {
+                continue;
+            }
+            inspectObjectProperty(current, key, lowerKeys, record, desc);
         }
     }
 
@@ -497,7 +650,21 @@ export function redactError(err) {
         if (!record.needsClone) continue;
         if (record.nodeKind === 'array') {
             for (let i = 0; i < record.entries.length; i += 1) {
-                record.clone[i] = resolveEntry(record.entries[i]);
+                if (Object.prototype.hasOwnProperty.call(record.entries, i)) {
+                    record.clone[i] = resolveEntry(record.entries[i]);
+                }
+            }
+            for (const prop of record.props) {
+                if (prop.setterOnlyDesc) {
+                    Object.defineProperty(record.clone, prop.key, prop.setterOnlyDesc);
+                } else {
+                    Object.defineProperty(record.clone, prop.key, {
+                        value: resolveEntry(prop.entry),
+                        enumerable: prop.enumerable,
+                        writable: prop.writable,
+                        configurable: prop.configurable,
+                    });
+                }
             }
             continue;
         }
@@ -531,7 +698,12 @@ export function redactError(err) {
             });
         }
         if (record.hasOwnErrors) {
-            const resolvedErrors = record.errorEntries.map(resolveEntry);
+            const resolvedErrors = new Array(record.errorEntries.length);
+            for (let i = 0; i < record.errorEntries.length; i += 1) {
+                if (Object.prototype.hasOwnProperty.call(record.errorEntries, i)) {
+                    resolvedErrors[i] = resolveEntry(record.errorEntries[i]);
+                }
+            }
             if (record.isAggregate || !record.errorsEnumerable) {
                 Object.defineProperty(clone, 'errors', {
                     value: resolvedErrors,
