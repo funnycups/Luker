@@ -73,7 +73,11 @@ final class ViewController: UIViewController {
 
     private var bootGeneration = 0
     private var navigationFailureAlertShown = false
-    private var popupViewController: LukerPopupWebViewController?
+    private let popupCoordinator = LukerManagedPopupCoordinator<LukerPopupWebViewController>()
+    private var popupViewController: LukerPopupWebViewController? {
+        get { popupCoordinator.activePopup }
+        set { popupCoordinator.activePopup = newValue }
+    }
     private var activeMainJSDialogs: [UUID: ActiveJSDialogSession] = [:]
 
     // MARK: - HTTP authentication state
@@ -1463,18 +1467,10 @@ final class ViewController: UIViewController {
             },
             onClosed: { [weak self] in
                 guard let self else { return }
-                if let createdController {
-                    if self.popupViewController === createdController {
-                        self.popupViewController = nil
-                    }
-                    self.handleMainJSDialogs(
-                        forPopup: createdController,
-                        isPopupClosing: true,
-                        preserveHostDialogs: true
-                    )
-                    self.cancelHttpAuthChallenges(forPopup: createdController, isPopupClosing: true)
-                }
-                self.resumeDeferredDialogsWhenRootSettles()
+                self.popupCoordinator.handlePopupClosed(
+                    createdController,
+                    handlers: self.popupTeardownHandlers
+                )
             }
         )
         createdController = controller
@@ -1555,32 +1551,52 @@ final class ViewController: UIViewController {
         }
     }
 
+    private var popupTeardownHandlers: LukerPopupTeardownHandlers<LukerPopupWebViewController> {
+        LukerPopupTeardownHandlers(
+            closePopup: { popup, animated in
+                popup.closePopup(animated: animated)
+            },
+            handleMainJSDialogs: { [weak self] popup, preserveHostDialogs in
+                self?.handleMainJSDialogs(
+                    forPopup: popup,
+                    isPopupClosing: true,
+                    preserveHostDialogs: preserveHostDialogs
+                )
+            },
+            cancelHttpAuthChallenges: { [weak self] popup, preserveHostChallenges, presentNextImmediately in
+                self?.cancelHttpAuthChallenges(
+                    forPopup: popup,
+                    isPopupClosing: true,
+                    preserveHostChallenges: preserveHostChallenges,
+                    presentNextImmediately: presentNextImmediately
+                )
+            },
+            resumeDeferredDialogsInline: { [weak self] in
+                self?.resumeDeferredDialogsWhenRootSettles()
+            },
+            resumeDeferredDialogsDeferred: { [weak self] in
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    if self.popupViewController != nil {
+                        self.presentNextHttpAuthDialog()
+                    } else {
+                        self.resumeDeferredDialogsWhenRootSettles()
+                    }
+                }
+            }
+        )
+    }
+
     private func dismissPopupWindow(
         animated: Bool,
         preserveHostDialogs: Bool = true,
         preserveHostHttpAuth: Bool = true
     ) {
-        guard let popup = popupViewController else { return }
-        popupViewController = nil
-        if !preserveHostDialogs {
-            handleMainJSDialogs(
-                forPopup: popup,
-                isPopupClosing: true,
-                preserveHostDialogs: false
-            )
-        }
-        popup.closePopup(animated: animated)
-        if preserveHostDialogs {
-            handleMainJSDialogs(
-                forPopup: popup,
-                isPopupClosing: true,
-                preserveHostDialogs: true
-            )
-        }
-        cancelHttpAuthChallenges(
-            forPopup: popup,
-            isPopupClosing: true,
-            preserveHostChallenges: preserveHostHttpAuth
+        popupCoordinator.dismissActivePopup(
+            animated: animated,
+            preserveHostDialogs: preserveHostDialogs,
+            preserveHostHttpAuth: preserveHostHttpAuth,
+            handlers: popupTeardownHandlers
         )
     }
 
@@ -1839,7 +1855,8 @@ final class ViewController: UIViewController {
     private func cancelHttpAuthChallenges(
         forPopup popup: LukerPopupWebViewController,
         isPopupClosing: Bool = true,
-        preserveHostChallenges: Bool = true
+        preserveHostChallenges: Bool = true,
+        presentNextImmediately: Bool = true
     ) {
         let plan = httpAuthChallenges.preparePopupTeardown(
             forPopup: popup,
@@ -1852,7 +1869,7 @@ final class ViewController: UIViewController {
         for item in plan.sessionsToCancel {
             item.resolve(.cancelAuthenticationChallenge)
         }
-        if plan.shouldPresentNext {
+        if presentNextImmediately, plan.shouldPresentNext {
             presentNextHttpAuthDialog()
         }
     }

@@ -771,4 +771,142 @@ final class LukerModalTransitionPolicyTests: XCTestCase {
         }
         XCTAssertEqual(teardownOutcomes, [.cancelAuthenticationChallenge])
     }
+
+    func testHostInitiatedPopupDismissalIsolatesTeardownFlagsAndDefersInlineResumption() {
+        class TestHost {}
+        final class TestPopup: TestHost {
+            var onClosed: (() -> Void)?
+            func closeSynchronously() {
+                onClosed?()
+            }
+        }
+        final class TestAlert {}
+
+        let rootHost = TestHost()
+        let popup = TestPopup()
+        let coordinator = LukerManagedPopupCoordinator<TestPopup>()
+        let authQueue = LukerHttpAuthChallengeQueue<TestHost, TestPopup, TestAlert>()
+
+        var events: [String] = []
+        var authOutcomes: [URLSession.AuthChallengeDisposition] = []
+        authQueue.enqueue(LukerHttpAuthChallengeSession(
+            key: "example.com:443:reset",
+            host: "example.com",
+            port: 443,
+            realm: "reset",
+            prefill: nil,
+            presenter: popup,
+            popupOwner: nil
+        ) { disposition, _ in
+            authOutcomes.append(disposition)
+            events.append("authResolved:\(disposition.rawValue)")
+        })
+        _ = authQueue.activateNext(on: popup)
+
+        let handlers = LukerPopupTeardownHandlers<TestPopup>(
+            closePopup: { target, _ in
+                events.append("closePopup")
+                target.closeSynchronously()
+            },
+            handleMainJSDialogs: { _, preserve in
+                events.append("jsDialogs:preserve=\(preserve)")
+            },
+            cancelHttpAuthChallenges: { target, preserve, presentNextImmediately in
+                events.append("authTeardown:preserve=\(preserve):presentNext=\(presentNextImmediately)")
+                let plan = authQueue.preparePopupTeardown(
+                    forPopup: target,
+                    isPopupClosing: true,
+                    preserveHostChallenges: preserve
+                )
+                for item in plan.sessionsToCancel {
+                    item.resolve(.cancelAuthenticationChallenge)
+                }
+                if presentNextImmediately, plan.shouldPresentNext {
+                    _ = authQueue.activateNext(on: rootHost)
+                    events.append("rehostedAuthPresentedOnRoot")
+                }
+            },
+            resumeDeferredDialogsInline: {
+                events.append("resumeInline")
+            },
+            resumeDeferredDialogsDeferred: {
+                events.append("resumeDeferred")
+            }
+        )
+        popup.onClosed = {
+            coordinator.handlePopupClosed(popup, handlers: handlers)
+        }
+        coordinator.activePopup = popup
+
+        // Full reset dismissal (preserveHostDialogs: false, preserveHostHttpAuth: false)
+        // when popup.closePopup completes synchronously must cancel the popup-hosted
+        // challenge directly without requeuing/re-presenting via onClosed, and must defer
+        // root dialog resumption so caller recovery alerts are not preempted inline.
+        coordinator.dismissActivePopup(
+            animated: false,
+            preserveHostDialogs: false,
+            preserveHostHttpAuth: false,
+            handlers: handlers
+        )
+
+        XCTAssertNil(coordinator.activePopup)
+        XCTAssertFalse(authQueue.hasActiveSession)
+        XCTAssertNil(authQueue.peekNext())
+        XCTAssertEqual(authOutcomes, [.cancelAuthenticationChallenge])
+        XCTAssertEqual(
+            events,
+            [
+                "closePopup",
+                "resumeDeferred",
+                "jsDialogs:preserve=false",
+                "authTeardown:preserve=false:presentNext=false",
+                "authResolved:\(URLSession.AuthChallengeDisposition.cancelAuthenticationChallenge.rawValue)",
+            ]
+        )
+
+        // Popup-initiated self-close still performs default preserve-and-resume handoff inline.
+        events.removeAll()
+        let selfClosingPopup = TestPopup()
+        selfClosingPopup.onClosed = {
+            coordinator.handlePopupClosed(selfClosingPopup, handlers: handlers)
+        }
+        coordinator.activePopup = selfClosingPopup
+        selfClosingPopup.closeSynchronously()
+
+        XCTAssertNil(coordinator.activePopup)
+        XCTAssertEqual(
+            events,
+            [
+                "jsDialogs:preserve=true",
+                "authTeardown:preserve=true:presentNext=true",
+                "resumeInline",
+            ]
+        )
+
+        // Deferred UIKit dismissal completion after host-initiated teardown must also skip
+        // duplicate preserve=true handoffs and only trigger deferred root resumption.
+        events.removeAll()
+        let asyncPopup = TestPopup()
+        var asyncHandlers = handlers
+        asyncHandlers.closePopup = { _, _ in
+            events.append("closePopupDeferred")
+        }
+        coordinator.activePopup = asyncPopup
+        coordinator.dismissActivePopup(
+            animated: false,
+            preserveHostDialogs: false,
+            preserveHostHttpAuth: true,
+            handlers: asyncHandlers
+        )
+        coordinator.handlePopupClosed(asyncPopup, handlers: asyncHandlers)
+        XCTAssertEqual(
+            events,
+            [
+                "closePopupDeferred",
+                "jsDialogs:preserve=false",
+                "authTeardown:preserve=true:presentNext=false",
+                "resumeDeferred",
+            ]
+        )
+    }
 }

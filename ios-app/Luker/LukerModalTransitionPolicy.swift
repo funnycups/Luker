@@ -399,6 +399,58 @@ final class LukerHttpAuthChallengeQueue<Host: AnyObject, Popup: AnyObject, Alert
     }
 }
 
+struct LukerPopupTeardownHandlers<Popup: AnyObject> {
+    var closePopup: (_ popup: Popup, _ animated: Bool) -> Void
+    var handleMainJSDialogs: (_ popup: Popup, _ preserveHostDialogs: Bool) -> Void
+    var cancelHttpAuthChallenges: (
+        _ popup: Popup,
+        _ preserveHostChallenges: Bool,
+        _ presentNextImmediately: Bool
+    ) -> Void
+    var resumeDeferredDialogsInline: () -> Void
+    var resumeDeferredDialogsDeferred: () -> Void
+}
+
+final class LukerManagedPopupCoordinator<Popup: AnyObject> {
+    var activePopup: Popup?
+    private let hostClaimedPopups = NSHashTable<AnyObject>.weakObjects()
+
+    func dismissActivePopup(
+        animated: Bool,
+        preserveHostDialogs: Bool = true,
+        preserveHostHttpAuth: Bool = true,
+        handlers: LukerPopupTeardownHandlers<Popup>
+    ) {
+        guard let popup = activePopup else { return }
+        activePopup = nil
+        hostClaimedPopups.add(popup)
+        handlers.closePopup(popup, animated)
+        handlers.handleMainJSDialogs(popup, preserveHostDialogs)
+        handlers.cancelHttpAuthChallenges(popup, preserveHostHttpAuth, false)
+    }
+
+    func handlePopupClosed(
+        _ popup: Popup?,
+        handlers: LukerPopupTeardownHandlers<Popup>
+    ) {
+        guard let popup else {
+            handlers.resumeDeferredDialogsInline()
+            return
+        }
+        if hostClaimedPopups.contains(popup) {
+            hostClaimedPopups.remove(popup)
+            handlers.resumeDeferredDialogsDeferred()
+            return
+        }
+        if let current = activePopup, current === popup {
+            activePopup = nil
+        }
+        handlers.handleMainJSDialogs(popup, true)
+        handlers.cancelHttpAuthChallenges(popup, true, true)
+        handlers.resumeDeferredDialogsInline()
+    }
+}
+
 enum LukerModalTransitionPolicy {
     /// Bounds retries to the 4 discrete UIKit transition steps in the worst-case
     /// modal handoff chain: a closing popup finishes its in-flight presentation,
