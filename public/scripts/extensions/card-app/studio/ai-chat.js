@@ -668,8 +668,43 @@ function buildTools() {
 // ==================== Patch Implementation ====================
 
 /**
+ * Create a structured multiple_matches error when an anchor hits more than one location.
+ * @param {string} mode
+ * @returns {Error}
+ */
+function createMultipleMatchesError(mode) {
+    const err = new Error(`multiple_matches: old_text matches multiple locations (${mode}). Include more surrounding context.`);
+    err.code = 'multiple_matches';
+    return err;
+}
+
+/**
+ * Non-mutating anchor-miss diagnostic explaining why old_text failed to match.
+ * @param {string} content
+ * @param {string} oldText
+ * @returns {{ reason: string, hint: string }}
+ */
+function diagnoseAnchorMiss(content, oldText) {
+    const normalizeTrailing = (s) => s.replace(/[ \t]+$/gm, '');
+    const normalizeIndent = (s) => s.replace(/^[ \t]+/gm, (m) => m.replace(/\t/g, ' '));
+    const indentContent = normalizeIndent(normalizeTrailing(content));
+    const indentOld = normalizeIndent(normalizeTrailing(oldText));
+    if (oldText && indentContent.includes(indentOld)) {
+        return {
+            reason: 'indentation_mismatch',
+            hint: 'Matching text exists with different leading tabs/spaces. Call read_file and supply the exact indentation.',
+        };
+    }
+    return {
+        reason: 'not_found',
+        hint: 'Use read_file to inspect the current file content before retrying the patch.',
+    };
+}
+
+/**
  * Apply a search/replace patch to file content.
- * Tolerates minor trailing whitespace differences.
+ * Matches exact text or text differing only in trailing whitespace.
+ * Rejects ambiguous anchors that match more than one location.
  * @param {string} content - Current file content
  * @param {string} oldText - Text to find
  * @param {string} newText - Replacement text
@@ -677,8 +712,12 @@ function buildTools() {
  */
 export function applyPatch(content, oldText, newText) {
     // 1. Exact match
-    if (content.includes(oldText)) {
-        return content.replace(oldText, newText);
+    const exactIdx = content.indexOf(oldText);
+    if (exactIdx !== -1) {
+        if (oldText.length > 0 && content.indexOf(oldText, exactIdx + 1) !== -1) {
+            throw createMultipleMatchesError('exact');
+        }
+        return content.slice(0, exactIdx) + newText + content.slice(exactIdx + oldText.length);
     }
 
     // 2. Normalize trailing whitespace per line
@@ -686,10 +725,12 @@ export function applyPatch(content, oldText, newText) {
     const normalizedContent = normalizeTrailing(content);
     const normalizedOld = normalizeTrailing(oldText);
 
-    if (normalizedContent.includes(normalizedOld)) {
-        // Find the position in normalized content, then map back to original
-        const idx = normalizedContent.indexOf(normalizedOld);
-        // Count how many characters in original content correspond to idx in normalized
+    const idx = normalizedContent.indexOf(normalizedOld);
+    if (idx !== -1) {
+        if (normalizedOld.length > 0 && normalizedContent.indexOf(normalizedOld, idx + 1) !== -1) {
+            throw createMultipleMatchesError('trailing_whitespace');
+        }
+        // Map normalized match offsets back to original content
         const contentLines = content.split('\n');
         const normLines = normalizedContent.split('\n');
         let origStart = -1;
@@ -702,7 +743,6 @@ export function applyPatch(content, oldText, newText) {
             const normLine = normLines[i];
 
             if (origStart === -1 && normCharCount + normLine.length >= idx) {
-                // Start is in this line
                 const lineOffset = idx - normCharCount;
                 origStart = charCount + lineOffset;
             }
@@ -722,18 +762,6 @@ export function applyPatch(content, oldText, newText) {
         if (origStart !== -1 && origEnd !== -1) {
             return content.substring(0, origStart) + newText + content.substring(origEnd);
         }
-    }
-
-    // 3. Normalize all whitespace (tabs vs spaces)
-    const normalizeIndent = (s) => s.replace(/^[ \t]+/gm, (m) => m.replace(/\t/g, ' '));
-    const indentContent = normalizeIndent(normalizeTrailing(content));
-    const indentOld = normalizeIndent(normalizeTrailing(oldText));
-
-    if (indentContent.includes(indentOld)) {
-        // Fallback: just do the replacement on normalized and return
-        // This loses original indentation style but at least works
-        const result = indentContent.replace(indentOld, newText);
-        return result;
     }
 
     return null;
@@ -947,9 +975,21 @@ export async function executeTool(charId, toolName, args, options = {}) {
                     };
                 }
                 const current = await fetchFileContent(charId, args.path);
-                const patched = applyPatch(current, args.old_text, args.new_text);
+                let patched;
+                try {
+                    patched = applyPatch(current, args.old_text, args.new_text);
+                } catch (err) {
+                    if (err?.code === 'multiple_matches') {
+                        return { ok: false, error: 'multiple_matches', detail: err.message };
+                    }
+                    throw err;
+                }
                 if (patched === null) {
-                    return { ok: false, error: `old_text not found in ${args.path}. Use read_file to check current content.` };
+                    return {
+                        ok: false,
+                        error: `old_text not found in ${args.path}. Use read_file to check current content.`,
+                        diagnosis: diagnoseAnchorMiss(current, args.old_text),
+                    };
                 }
                 await saveFileContent(charId, args.path, patched);
                 return { ok: true, message: `File ${args.path} patched successfully.` };

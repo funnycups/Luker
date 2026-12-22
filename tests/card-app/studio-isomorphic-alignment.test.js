@@ -741,4 +741,35 @@ describe('CardApp Studio isomorphic alignment', () => {
         document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
         expect(document.getElementById('card-app-studio-left')).toBeNull();
     });
+
+    test('8. applyPatch refuses indentation-mismatch fuzzy fallback and rejects ambiguous duplicate anchors', async () => {
+        const tabFile = 'function demo() {\n\tconst a = 1;\n\tconst b = 2;\n}\n';
+        expect(applyPatch(tabFile, '    const a = 1;', '    const a = 9;')).toBeNull();
+
+        const dupFile = 'const x = 1;\nconst y = 2;\nconst x = 1;\n';
+        expect(() => applyPatch(dupFile, 'const x = 1;', 'const x = 9;')).toThrow(/multiple_matches/);
+
+        const dupTrailingFile = 'const x = 1;  \nconst y = 2;\nconst x = 1;\t\n';
+        expect(() => applyPatch(dupTrailingFile, 'const x = 1;', 'const x = 9;')).toThrow(/multiple_matches/);
+
+        ensureCharFiles('alice').set('tab.js', tabFile);
+        const mismatchRes = await executeTool('alice', TOOL_NAMES.PATCH_FILE, {
+            path: 'tab.js',
+            old_text: '    const a = 1;',
+            new_text: '    const a = 9;',
+        }, { deferWriteOps: false });
+        expect(mismatchRes.ok).toBe(false);
+        expect(mismatchRes.diagnosis).toBeDefined();
+        expect(ensureCharFiles('alice').get('tab.js')).toBe(tabFile);
+
+        ensureCharFiles('alice').set('dup.js', dupFile);
+        const dupRes = await executeTool('alice', TOOL_NAMES.PATCH_FILE, {
+            path: 'dup.js',
+            old_text: 'const x = 1;',
+            new_text: 'const x = 9;',
+        }, { deferWriteOps: false });
+        expect(dupRes.ok).toBe(false);
+        expect(dupRes.error).toBe('multiple_matches');
+        expect(ensureCharFiles('alice').get('dup.js')).toBe(dupFile);
+    });
 });

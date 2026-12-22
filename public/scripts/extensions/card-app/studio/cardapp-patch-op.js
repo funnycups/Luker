@@ -1,16 +1,15 @@
-// Custom edits-lib op for CardApp's 3-tier fuzzy patch semantics.
+// Custom edits-lib op for CardApp's exact / trailing-whitespace patch semantics.
 //
 // File-op surface — registered at CardApp boot via direct import of
-// edits-lib's registerOp. The op is a thin wrapper around the existing
-// applyPatch helper from studio.js so patch behavior is preserved
-// bit-for-bit (exact → trim trailing whitespace → tab/space
-// indent normalization).
+// edits-lib's registerOp. The op wraps applyPatch so patch behavior matches
+// Studio execution (exact → trailing whitespace normalization, failing closed
+// on ambiguous multi-match anchors).
 
 /**
  * @param {object} deps
  * @param {(content: string, oldText: string, newText: string) => string|null} deps.applyPatch
- *   Three-tier fuzzy matcher. Returns the patched content, or null when
- *   no tier matches.
+ *   Exact / trailing-whitespace matcher. Returns the patched content, null when
+ *   not found, or throws with code `multiple_matches` when ambiguous.
  */
 export function createCardAppPatchFileOp({ applyPatch }) {
     if (typeof applyPatch !== 'function') {
@@ -51,8 +50,21 @@ export function createCardAppPatchFileOp({ applyPatch }) {
                     current: '',
                 };
             }
-            // Run the 3-tier matcher in detect-only mode (it has no side effects).
-            const probe = applyPatch(current, edit.old_text, edit.new_text);
+            // Run the matcher in detect-only mode (it has no side effects).
+            let probe;
+            try {
+                probe = applyPatch(current, edit.old_text, edit.new_text);
+            } catch (err) {
+                if (err?.code === 'multiple_matches') {
+                    return {
+                        reason: 'patch_target_ambiguous',
+                        detail: err.message,
+                        baseline: edit.old_text,
+                        current,
+                    };
+                }
+                throw err;
+            }
             if (probe === null) {
                 return {
                     reason: 'patch_target_missing',
