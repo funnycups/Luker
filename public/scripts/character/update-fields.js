@@ -59,8 +59,7 @@ function resolveCharacterTarget(characterIdOrAvatar, list) {
 
 async function resolveDeps(deps = {}) {
     const needScript = deps.characters === undefined
-        || typeof deps.updateCharacterData !== 'function'
-        || typeof deps.unshallowCharacter !== 'function';
+        || typeof deps.updateCharacterData !== 'function';
     const needExt = typeof deps.writeExtensionField !== 'function';
     const [scriptMod, extMod] = await Promise.all([
         needScript ? import('../../script.js') : Promise.resolve(null),
@@ -89,6 +88,7 @@ async function resolveDeps(deps = {}) {
  * @param {{
  *   characters?: any[],
  *   updateCharacterData?: Function,
+ *   unshallowCharacter?: Function,
  *   writeExtensionField?: Function,
  * }} [deps] Optional dependency overrides (defaults to core Layer-1 bindings)
  * @returns {Promise<void>}
@@ -98,7 +98,7 @@ export async function updateCharacterFields(characterIdOrAvatar, fields, deps = 
         throw new TypeError('updateCharacterFields requires a plain fields object');
     }
 
-    const {
+    let {
         characters: list,
         updateCharacterData: updateCharacterDataFn,
         unshallowCharacter: unshallowCharacterFn,
@@ -112,9 +112,14 @@ export async function updateCharacterFields(characterIdOrAvatar, fields, deps = 
 
     const { characterId } = target;
     let character = target.character;
-    if (character?.shallow && typeof unshallowCharacterFn === 'function') {
-        await unshallowCharacterFn(characterId);
-        character = list?.[characterId] ?? character;
+    if (character?.shallow) {
+        if (typeof unshallowCharacterFn !== 'function') {
+            ({ unshallowCharacter: unshallowCharacterFn } = await import('../../script.js'));
+        }
+        if (typeof unshallowCharacterFn === 'function') {
+            await unshallowCharacterFn(characterId);
+            character = list?.[characterId] ?? character;
+        }
     }
     const prevExt = (character?.data?.extensions && typeof character.data.extensions === 'object')
         ? character.data.extensions

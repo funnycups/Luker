@@ -504,6 +504,7 @@ export function buildContext(container, charId, config) {
             const { lukerCtx, characterId } = requireActiveWriteTarget('update character fields');
             await lukerCtx.character.updateFields(characterId, fields, {
                 characters: lukerCtx.characters,
+                unshallowCharacter: lukerCtx.unshallowCharacter,
                 updateCharacterData: lukerCtx.updateCharacterData,
                 writeExtensionField: lukerCtx.writeExtensionField,
             });

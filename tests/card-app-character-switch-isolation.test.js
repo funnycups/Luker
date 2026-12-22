@@ -234,7 +234,7 @@ describe('CardApp character switch isolation (context.js + index.js)', () => {
         });
 
         expect(updateCharacterDataMock).toHaveBeenCalledTimes(1);
-        expect(updateCharacterDataMock).toHaveBeenCalledWith(0, { description: 'Alice updated description' });
+        expect(updateCharacterDataMock).toHaveBeenCalledWith(0, { description: 'Alice updated description' }, { immediate: true });
         expect(writeExtensionFieldMock).toHaveBeenCalledTimes(1);
         expect(writeExtensionFieldMock).toHaveBeenCalledWith(0, 'talkativeness', 0.8);
 
