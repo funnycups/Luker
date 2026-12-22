@@ -20,6 +20,10 @@ const secretsMock = {
     resolveSecretValue: jest.fn(() => 'test-key'),
     resolveRequestSecret: jest.fn(() => 'test-key'),
     parseRequestedSecretId: jest.fn(() => ''),
+    parseStrictSecretId: (source) => {
+        const raw = source?.body ? source.body.strict_secret_id : source;
+        return raw === true || raw === 'true';
+    },
     requireRequestSecret: () => (req, _res, next) => {
         req.resolvedSecret = 'test-key';
         next();

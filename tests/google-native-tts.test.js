@@ -11,6 +11,10 @@ jest.unstable_mockModule('node-fetch', () => ({ default: fetchMock }));
 const secretsMock = {
     readSecret: () => 'test-api-key',
     parseRequestedSecretId: () => '',
+    parseStrictSecretId: (source) => {
+        const raw = source?.body ? source.body.strict_secret_id : source;
+        return raw === true || raw === 'true';
+    },
     resolveRequestSecret: () => 'test-api-key',
     requireRequestSecret: () => (req, _res, next) => {
         req.resolvedSecret = 'test-api-key';

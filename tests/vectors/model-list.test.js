@@ -82,6 +82,10 @@ jest.unstable_mockModule('../../src/secrets/manager.js', () => ({
     },
     SecretResolutionError: MockSecretResolutionError,
     parseRequestedSecretId: mockParseRequestedSecretId,
+    parseStrictSecretId: (source) => {
+        const raw = source?.body ? source.body.strict_secret_id : source;
+        return raw === true || raw === 'true';
+    },
     resolveSecretValue: mockResolveSecretValue,
     resolveRequestSecret: (request, key, options = {}) => {
         const secretId = Object.hasOwn(options, 'secretId')
