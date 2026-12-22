@@ -54,7 +54,6 @@ export const settingsToUpdate = {
     pollinations_endpoint: ['#pollinations_endpoint', 'pollinations_endpoint', false, true],
     moonshot_model: ['#moonshot_model_id', 'moonshot_model', false, true],
     fireworks_model: ['#model_fireworks_select', 'fireworks_model', false, true],
-    cometapi_model: ['#model_cometapi_select', 'cometapi_model', false, true],
     custom_model: ['#custom_model_id', 'custom_model', false, true],
     openai_responses_model: ['#model_responses_select', 'openai_responses_model', false, true],
     custom_url: ['#custom_api_url_text', 'custom_url', false, true],

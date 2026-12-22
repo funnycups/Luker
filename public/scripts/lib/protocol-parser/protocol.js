@@ -27,7 +27,6 @@ const OPENAI_CHAT_SOURCES = new Set([
     'pollinations',
     'moonshot',
     'fireworks',
-    'cometapi',
     'azure_openai',
     'zai',
     'siliconflow',

@@ -56,7 +56,6 @@ const API_DISPLAY_META = Object.freeze({
     azure_openai: { value: 'Azure OpenAI' },
     workers_ai: { value: 'Cloudflare Workers AI' },
     togetherai: { value: 'TogetherAI' },
-    cometapi: { value: 'CometAPI' },
     kobold: { valueKey: 'KoboldAI', value: 'KoboldAI Classic' },
     horde: { valueKey: 'AI Horde', value: 'AI Horde' },
     novel: { valueKey: 'NovelAI', value: 'NovelAI' },
