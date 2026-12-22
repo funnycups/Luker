@@ -512,7 +512,16 @@ function registerSettingsHandler(tx) {
             return JSON.parse(fs.readFileSync(fp, 'utf-8'));
         },
         read(key) {
-            const entry = readCurrentJsonFileEntry(filePath(key), { retainOversized: true });
+            const fp = filePath(key);
+            let entry;
+            try {
+                entry = readCurrentJsonFileEntry(fp, { retainOversized: true });
+            } catch (error) {
+                if (error instanceof SyntaxError) {
+                    return { exists: true, valid: false, detail: `Invalid settings JSON at ${fp}; restore or repair this file` };
+                }
+                throw error;
+            }
             if (entry == null) return { exists: false };
             return { exists: true, valid: true, value: entry.value, cacheEntry: entry };
         },
