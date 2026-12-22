@@ -870,7 +870,7 @@ describe('4. CardApp Studio BehaviorSummary card regressions', () => {
         const cardAppRoot = document.getElementById('card_app_settings');
         const summaryEl = cardAppRoot.querySelector('[data-bsum-id="card-app-settings-summary"]');
         expect(summaryEl).not.toBeNull();
-        expect(summaryEl.textContent).toContain('Workbench → API & Feature Presets');
+        expect(summaryEl.textContent).toContain('configured below.');
 
         const retryTok = [...summaryEl.querySelectorAll('button.luker-bsum-tok')].find(b => b.dataset.bsumFields === 'toolCallRetryMax');
         expect(retryTok).toBeTruthy();
@@ -894,7 +894,9 @@ describe('4. CardApp Studio BehaviorSummary card regressions', () => {
         const wbHost = document.createElement('div');
         document.body.appendChild(wbHost);
         const wbView = renderWorkbenchSettings(wbDef, wbHost, { toast: () => {} });
-        expect(wbHost.querySelector('[data-bsum-id="card-app-settings-summary"]')).not.toBeNull();
+        const wbSummaryEl = wbHost.querySelector('[data-bsum-id="card-app-settings-summary"]');
+        expect(wbSummaryEl).not.toBeNull();
+        expect(wbSummaryEl.textContent).toContain('Workbench → API & Feature Presets');
         wbView.destroy();
         wbUi.destroy();
     });
