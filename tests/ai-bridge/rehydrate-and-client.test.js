@@ -136,6 +136,21 @@ describe('ai-bridge targeted live cache rehydration', () => {
         expect(depsIdle.invalidateFloorStateCache).toHaveBeenCalledWith('rpg_vars');
         expect(depsIdle.reloadCurrentChat).toHaveBeenCalledTimes(1);
 
+        // #-bearing chat keys match active chat without truncation across string and object targets
+        const depsHash = makeDeps({
+            isGenerationInFlight: jest.fn(() => false),
+            getActiveChatKey: () => 'Alice #1/Branch #2',
+            invalidateChatStateCache: jest.fn(),
+        });
+        await rehydrateMutations([
+            { domain: 'chat', target: 'Alice #1/Branch #2', action: 'write' },
+            { domain: 'memory_graph', target: 'Alice #1/Branch #2', action: 'write', meta: { upsertedNodeIds: ['n_hash'] } },
+            { domain: 'floor_state', target: { chatKey: 'Alice #1/Branch #2', namespace: 'quest#2' }, action: 'write' },
+        ], depsHash);
+        expect(depsHash.reloadCurrentChat).toHaveBeenCalledTimes(1);
+        expect(depsHash.mgApi.reloadActiveStore).toHaveBeenCalledTimes(1);
+        expect(depsHash.invalidateFloorStateCache).toHaveBeenCalledWith('quest#2');
+
         // Cross-tab mismatch: mutation targets Bob/chat_9 while active tab is Alice/chat_1 -> never reload Alice
         const depsCrossTab = makeDeps({
             isGenerationInFlight: jest.fn(() => false),

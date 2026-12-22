@@ -43,10 +43,15 @@ function buildActiveChatKey(ctx) {
     return '';
 }
 
-function parseChatKeyFromTarget(target) {
+function parseChatKeyFromTarget(target, domain = '') {
     if (typeof target === 'string') {
         const raw = target.trim();
         if (!raw) return { chatKey: '', namespace: '' };
+        // Direct chat / memory_graph string targets carry the raw chatKey verbatim
+        // (chat filenames and character directory names may legitimately contain '#').
+        if (domain === 'chat' || domain === 'memory_graph') {
+            return { chatKey: raw.includes('/') ? raw : '', namespace: '' };
+        }
         const hashIdx = raw.lastIndexOf('#');
         if (hashIdx > 0) {
             const left = raw.slice(0, hashIdx).trim();
@@ -56,11 +61,12 @@ function parseChatKeyFromTarget(target) {
         return { chatKey: raw.includes('/') ? raw : '', namespace: '' };
     }
     if (target && typeof target === 'object') {
-        const explicitKey = String(target.chatKey || '').trim();
+        const explicitKey = typeof target.chatKey === 'string' ? target.chatKey.trim() : '';
+        const namespace = typeof target.namespace === 'string' ? target.namespace.trim() : '';
         if (explicitKey) {
             return {
                 chatKey: explicitKey,
-                namespace: String(target.namespace || '').trim(),
+                namespace,
             };
         }
         const chatId = stripExt(target.chatId || target.file_name || target.fileName || '', '.jsonl');
@@ -68,13 +74,13 @@ function parseChatKeyFromTarget(target) {
             const gid = String(target.groupId || target.id || '').trim();
             return {
                 chatKey: gid && chatId ? `group:${gid}/${chatId}` : '',
-                namespace: String(target.namespace || '').trim(),
+                namespace,
             };
         }
         const av = stripExt(target.avatar || target.avatarUrl || target.avatar_url || '', '.png');
         return {
             chatKey: av && chatId ? `${av}/${chatId}` : '',
-            namespace: String(target.namespace || '').trim(),
+            namespace,
         };
     }
     return { chatKey: '', namespace: '' };
@@ -786,8 +792,14 @@ export async function rehydrateMutations(mutations, depsOverride = {}) {
                 case 'preset':
                 case 'preset_state': {
                     deps.invalidateResourceReadsByPrefix('/api/presets/');
+                    if (domain === 'preset_state') {
+                        deps.invalidateResourceReadsByPrefix('/api/state/');
+                    }
                     applyEmbeddedSettingsDelta(mutation);
                     const presetInfo = normalizePresetTarget(target);
+                    if (presetInfo.avatar) {
+                        await deps.invalidateCharacterResource(presetInfo.avatar);
+                    }
                     if (domain === 'preset' && presetInfo.name) {
                         if (action === 'delete') {
                             await deps.removeDeletedPreset({ apiId: presetInfo.apiId, name: presetInfo.name });
@@ -832,7 +844,7 @@ export async function rehydrateMutations(mutations, depsOverride = {}) {
                 case 'chat':
                 case 'chat_state':
                 case 'floor_state': {
-                    const parsed = parseChatKeyFromTarget(target);
+                    const parsed = parseChatKeyFromTarget(target, domain);
                     const isMatchingChat = matchesActiveChat(parsed.chatKey);
                     const stateTarget = chatTargetFromKey(parsed.chatKey);
                     const namespaces = parsed.namespace
@@ -869,7 +881,7 @@ export async function rehydrateMutations(mutations, depsOverride = {}) {
                 }
 
                 case 'memory_graph': {
-                    const parsed = parseChatKeyFromTarget(target);
+                    const parsed = parseChatKeyFromTarget(target, domain);
                     const isMatchingChat = matchesActiveChat(parsed.chatKey);
                     const stateTarget = chatTargetFromKey(parsed.chatKey);
 

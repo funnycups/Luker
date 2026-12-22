@@ -450,7 +450,7 @@ export async function writeBoundPresetDirect(ctx, avatar, presetName, presetDoc,
         afterSnapshot,
         event: {
             domain: 'bound_preset',
-            target: `${avatar}#${presetName}`,
+            target: { avatar, name: presetName, apiId: 'openai' },
             action: beforeSnapshot.existed ? 'write' : 'create',
         },
         skipLedger,
@@ -504,7 +504,7 @@ export async function deleteBoundPresetDirect(
             afterSnapshot: { existed: false, kind: 'json', value: null },
             event: {
                 domain: 'preset_state',
-                target: `${avatar}#${presetName}#${ns}`,
+                target: { avatar, name: presetName, namespace: ns, apiId: 'openai' },
                 action: 'delete',
             },
             skipLedger,
@@ -520,7 +520,7 @@ export async function deleteBoundPresetDirect(
         afterSnapshot: { existed: false, kind: 'json', value: null },
         event: {
             domain: 'bound_preset',
-            target: `${avatar}#${presetName}`,
+            target: { avatar, name: presetName, apiId: 'openai' },
             action: 'delete',
         },
         skipLedger,
@@ -597,7 +597,7 @@ export async function renameBoundPresetDirect(ctx, avatar, oldName, newName) {
             kind: 'json',
             beforeSnapshot: { existed: true, kind: 'json', value },
             afterSnapshot: { existed: false, kind: 'json', value: null },
-            event: { domain: 'preset_state', target: `${avatar}#${oldName}#${ns}`, action: 'delete' },
+            event: { domain: 'preset_state', target: { avatar, name: oldName, namespace: ns, apiId: 'openai' }, action: 'delete' },
         });
     }
     await recordVfsMutation(ctx, {
@@ -607,7 +607,7 @@ export async function renameBoundPresetDirect(ctx, avatar, oldName, newName) {
         kind: 'json',
         beforeSnapshot: beforeOld,
         afterSnapshot: { existed: false, kind: 'json', value: null },
-        event: { domain: 'bound_preset', target: `${avatar}#${oldName}`, action: 'delete' },
+        event: { domain: 'bound_preset', target: { avatar, name: oldName, apiId: 'openai' }, action: 'delete' },
     });
     await recordVfsMutation(ctx, {
         resourceId: `bound_preset:${encodeResourceSeg(avatar)}#${encodeResourceSeg(newName)}`,
@@ -618,7 +618,7 @@ export async function renameBoundPresetDirect(ctx, avatar, oldName, newName) {
         afterSnapshot: { existed: true, kind: 'json', value: beforeOld.value },
         event: {
             domain: 'bound_preset',
-            target: `${avatar}#${newName}`,
+            target: { avatar, name: newName, apiId: 'openai' },
             action: beforeNew.existed ? 'write' : 'create',
         },
     });
@@ -638,7 +638,7 @@ export async function renameBoundPresetDirect(ctx, avatar, oldName, newName) {
                 : { existed: false, kind: 'json', value: null },
             event: {
                 domain: 'preset_state',
-                target: `${avatar}#${newName}#${ns}`,
+                target: { avatar, name: newName, namespace: ns, apiId: 'openai' },
                 action: hasSourceAfter ? (hadTargetBefore ? 'write' : 'create') : 'delete',
             },
         });
@@ -671,7 +671,7 @@ export async function writeBoundPresetStateDirect(ctx, avatar, presetName, names
         afterSnapshot,
         event: {
             domain: 'preset_state',
-            target: `${avatar}#${presetName}#${namespace}`,
+            target: { avatar, name: presetName, namespace, apiId: 'openai' },
             action: beforeSnapshot.existed ? 'write' : 'create',
         },
         skipLedger,
@@ -696,7 +696,7 @@ export async function deleteBoundPresetStateDirect(ctx, avatar, presetName, name
         afterSnapshot: { existed: false, kind: 'json', value: null },
         event: {
             domain: 'preset_state',
-            target: `${avatar}#${presetName}#${namespace}`,
+            target: { avatar, name: presetName, namespace, apiId: 'openai' },
             action: 'delete',
         },
         skipLedger,
@@ -728,7 +728,7 @@ export async function writeCharacterStateDirect(ctx, avatar, namespace, data, { 
         afterSnapshot,
         event: {
             domain: 'character_state',
-            target: `${avatar}#${namespace}`,
+            target: { avatar, namespace },
             action: beforeSnapshot.existed ? 'write' : 'create',
         },
         skipLedger,
@@ -752,7 +752,7 @@ export async function deleteCharacterStateDirect(ctx, avatar, namespace, { skipL
         afterSnapshot: { existed: false, kind: 'json', value: null },
         event: {
             domain: 'character_state',
-            target: `${avatar}#${namespace}`,
+            target: { avatar, namespace },
             action: 'delete',
         },
         skipLedger,

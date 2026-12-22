@@ -868,4 +868,123 @@ describe('src/ai/bash-runner, file-ops, service & /api/ai endpoints', () => {
             localHub.dispose();
         }
     });
+
+    test('preserves # in character avatars, chat names, preset names, and state namespaces across ai_vfs_mutated and rehydrateMutations', async () => {
+        const created = await createCharacter(owner, {
+            body: { ch_name: 'Alice #1', description: 'Hash character' },
+        });
+        const avatar = created.avatarName;
+        expect(avatar).toContain('#');
+
+        const chatFileName = 'Branch #2';
+        await saveChat(owner, { isGroup: false, avatarUrl: avatar, fileName: chatFileName }, {
+            chatData: [
+                { user_name: 'User', character_name: 'Alice #1', chat_metadata: {} },
+                { name: 'User', is_user: true, is_system: false, mes: 'Floor 0' },
+                { name: 'Alice #1', is_user: false, is_system: false, mes: 'Floor 1' },
+            ],
+        });
+
+        const ws = await connectWs(wsUrl, ['luker-ws-ticket.ticket-tester']);
+        openSockets.push(ws);
+        const receivedFrames = [];
+        ws.on('message', (data) => receivedFrames.push(JSON.parse(String(data))));
+
+        ws.send(JSON.stringify({
+            type: 'hello',
+            tabId: 'tab-hash',
+            context: {
+                characterAvatar: avatar,
+                chatId: chatFileName,
+                isGroup: false,
+                focusedAt: 3000,
+            },
+        }));
+        await waitForCondition(() => hub.getTabContext(owner.handle, 'tab-hash') !== null);
+
+        // Perform VFS writes touching #-bearing avatar, bound preset, character state, multiple chat floors, floor state, and memory graph
+        await request(app)
+            .post('/api/ai/vfs/write')
+            .send({
+                sessionId: 'sess-hash',
+                tabId: 'tab-hash',
+                path: `/character/by-avatar/${avatar}/bound-presets/Preset #2.json`,
+                content: JSON.stringify({ temperature: 0.88, prompts: [] }),
+            })
+            .expect(200);
+        await request(app)
+            .post('/api/ai/vfs/write')
+            .send({
+                sessionId: 'sess-hash',
+                tabId: 'tab-hash',
+                path: `/character/by-avatar/${avatar}/state/profile#v2.json`,
+                content: JSON.stringify({ rank: 'S' }),
+            })
+            .expect(200);
+        await request(app)
+            .post('/api/ai/vfs/bash')
+            .send({
+                sessionId: 'sess-hash',
+                tabId: 'tab-hash',
+                command: [
+                    'echo \'{"name":"User","is_user":true,"is_system":false,"mes":"Updated Floor 0","extra":{}}\' > /scratch/f0.json',
+                    'echo \'{"name":"Alice #1","is_user":false,"is_system":false,"mes":"Updated Floor 1","extra":{}}\' > /scratch/f1.json',
+                    'cp /scratch/f0.json /chat/floors/0.json',
+                    'cp /scratch/f1.json /chat/floors/1.json',
+                    'echo \'{"stage":3}\' > /scratch/fs.json',
+                    'cp /scratch/fs.json "/chat/floor-state/quest#sub.json"',
+                    'echo \'{"id":"n_1","type":"fact","title":"Hash Fact","seqTo":1,"fields":{}}\' > /scratch/mg.json',
+                    'cp /scratch/mg.json /memory-graph/nodes/n_1.json',
+                ].join(' && '),
+            })
+            .expect(200);
+
+        await waitForCondition(() => receivedFrames.filter((f) => f.type === 'ai_vfs_mutated').length >= 3);
+        const allMutations = receivedFrames
+            .filter((f) => f.type === 'ai_vfs_mutated')
+            .flatMap((f) => f.mutations);
+
+        // Multi-floor edits in the same bash run coalesce into a single chat mutation
+        const chatMutations = allMutations.filter((m) => m.domain === 'chat');
+        expect(chatMutations).toHaveLength(1);
+
+        const activeChatKey = `${avatar.replace(/\.png$/i, '')}/${chatFileName}`;
+        const refreshCharacterBoundPreset = jest.fn(async () => {});
+        const invalidateCharacterResource = jest.fn(async () => {});
+        const invalidateFloorStateCache = jest.fn();
+        const invalidateChatStateCache = jest.fn();
+        const reloadCurrentChat = jest.fn(async () => {});
+        const mgApi = {
+            reloadActiveStore: jest.fn(async () => ({ ok: true })),
+            syncVectorsForMutation: jest.fn(async () => ({ skipped: false })),
+        };
+
+        const rehydrateRes = await rehydrateMutations(allMutations, {
+            getActiveChatKey: () => activeChatKey,
+            hasActiveChat: () => true,
+            isGenerationInFlight: () => false,
+            refreshCharacterBoundPreset,
+            invalidateCharacterResource,
+            invalidateFloorStateCache,
+            invalidateChatStateCache,
+            reloadCurrentChat,
+            getExtensionApi: (name) => (name === 'memory-graph' ? mgApi : null),
+            invalidateResourceReadsByPrefix: jest.fn(),
+            emitEvent: jest.fn(async () => {}),
+            eventTypes: {},
+        });
+
+        expect(rehydrateRes.errors).toEqual([]);
+        expect(refreshCharacterBoundPreset).toHaveBeenCalledWith({
+            avatar,
+            name: 'Preset #2',
+        });
+        expect(invalidateCharacterResource).toHaveBeenCalledWith(avatar);
+        for (const [calledAvatar] of invalidateCharacterResource.mock.calls) {
+            expect(calledAvatar).toBe(avatar);
+        }
+        expect(invalidateFloorStateCache).toHaveBeenCalledWith('quest#sub');
+        expect(reloadCurrentChat).toHaveBeenCalledTimes(1);
+        expect(mgApi.reloadActiveStore).toHaveBeenCalledTimes(1);
+    });
 });

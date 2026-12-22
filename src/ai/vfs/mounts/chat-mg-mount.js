@@ -192,7 +192,7 @@ export async function writeChatMetadataDirect(ctx, target, chatKey, nextMeta, { 
         kind: 'json',
         beforeSnapshot,
         afterSnapshot,
-        event: { domain: 'chat', target: chatKey, action: 'write' },
+        event: { domain: 'chat', target: { chatKey }, action: 'write' },
         skipLedger,
     });
 }
@@ -244,7 +244,7 @@ export async function writeChatFloorDirect(ctx, target, chatKey, floorIndex, nex
         kind: 'json',
         beforeSnapshot,
         afterSnapshot,
-        event: { domain: 'chat', target: `${chatKey}#${floorIndex}`, action: existed ? 'write' : 'create' },
+        event: { domain: 'chat', target: { chatKey }, action: existed ? 'write' : 'create' },
         skipLedger,
     });
 }
@@ -272,7 +272,7 @@ export async function deleteChatFloorDirect(ctx, target, chatKey, floorIndex, { 
         kind: 'json',
         beforeSnapshot,
         afterSnapshot: { existed: false, kind: 'json', value: null },
-        event: { domain: 'chat', target: `${chatKey}#${floorIndex}`, action: 'delete' },
+        event: { domain: 'chat', target: { chatKey }, action: 'delete' },
         skipLedger,
     });
 }
@@ -311,7 +311,7 @@ export async function writePlainChatStateDirect(ctx, target, chatKey, namespace,
         kind: 'json',
         beforeSnapshot,
         afterSnapshot,
-        event: { domain: 'chat_state', target: `${chatKey}#${namespace}`, action: beforeSnapshot.existed ? 'write' : 'create' },
+        event: { domain: 'chat_state', target: { chatKey, namespace }, action: beforeSnapshot.existed ? 'write' : 'create' },
         skipLedger,
     });
 }
@@ -341,7 +341,7 @@ export async function deletePlainChatStateDirect(ctx, target, chatKey, namespace
         kind: 'json',
         beforeSnapshot,
         afterSnapshot: { existed: false, kind: 'json', value: null },
-        event: { domain: 'chat_state', target: `${chatKey}#${namespace}`, action: 'delete' },
+        event: { domain: 'chat_state', target: { chatKey, namespace }, action: 'delete' },
         skipLedger,
     });
 }
@@ -451,7 +451,7 @@ export async function writeFloorStateDirect(ctx, target, chatKey, namespace, nex
             ? { existed: true, kind: 'json', value: beforeValue }
             : { existed: false, kind: 'json', value: null },
         afterSnapshot: { existed: true, kind: 'json', value: cloneJson(afterValue) },
-        event: { domain: 'floor_state', target: `${chatKey}#${namespace}`, action: beforeExisted ? 'write' : 'create' },
+        event: { domain: 'floor_state', target: { chatKey, namespace }, action: beforeExisted ? 'write' : 'create' },
         skipLedger,
     });
 }
@@ -471,7 +471,7 @@ export async function deleteFloorStateDirect(ctx, target, chatKey, namespace, { 
         kind: 'json',
         beforeSnapshot,
         afterSnapshot: { existed: false, kind: 'json', value: null },
-        event: { domain: 'floor_state', target: `${chatKey}#${namespace}`, action: 'delete' },
+        event: { domain: 'floor_state', target: { chatKey, namespace }, action: 'delete' },
         skipLedger,
     });
 }
@@ -574,7 +574,7 @@ export async function writeMgNodeDirect(ctx, target, chatKey, nodeId, rawNode, {
         afterSnapshot,
         event: {
             domain: 'memory_graph',
-            target: chatKey,
+            target: { chatKey },
             action: beforeSnapshot.existed ? 'write' : 'create',
             meta: { upsertedNodeIds: [nodeId], deletedNodeIds: [] },
         },
@@ -627,7 +627,7 @@ export async function deleteMgNodeDirect(ctx, target, chatKey, nodeId, { skipLed
         afterSnapshot: { existed: false, kind: 'json', value: null },
         event: {
             domain: 'memory_graph',
-            target: chatKey,
+            target: { chatKey },
             action: 'delete',
             meta: { upsertedNodeIds: [], deletedNodeIds: [nodeId] },
         },
@@ -672,7 +672,7 @@ export async function writeMgEdgesDirect(ctx, target, chatKey, rawEdges, { skipL
         afterSnapshot,
         event: {
             domain: 'memory_graph',
-            target: chatKey,
+            target: { chatKey },
             action: 'write',
             meta: { upsertedNodeIds: [], deletedNodeIds: [] },
         },

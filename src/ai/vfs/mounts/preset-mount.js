@@ -121,7 +121,7 @@ export async function writeGlobalPresetDirect(ctx, apiId, name, nextPreset, { sk
         afterSnapshot,
         event: {
             domain: 'preset',
-            target: `${apiId}:${name}`,
+            target: { apiId, name },
             action: beforeSnapshot.existed ? 'write' : 'create',
         },
         skipLedger,
@@ -266,7 +266,7 @@ export async function deleteGlobalPresetDirect(ctx, apiId, name, { skipLedger = 
             kind: 'json',
             beforeSnapshot: { existed: true, kind: 'json', value },
             afterSnapshot: { existed: false, kind: 'json', value: null },
-            event: { domain: 'preset_state', target: `${apiId}:${name}#${ns}`, action: 'delete' },
+            event: { domain: 'preset_state', target: { apiId, name, namespace: ns }, action: 'delete' },
             skipLedger,
         });
     }
@@ -280,7 +280,7 @@ export async function deleteGlobalPresetDirect(ctx, apiId, name, { skipLedger = 
         afterSnapshot: { existed: false, kind: 'json', value: null },
         event: {
             domain: 'preset',
-            target: `${apiId}:${name}`,
+            target: { apiId, name },
             action: 'delete',
             ...(settingsChanged ? { settingsChanged: true } : {}),
         },
@@ -400,7 +400,7 @@ export async function renameGlobalPresetDirect(ctx, apiId, oldName, newName, { s
             kind: 'json',
             beforeSnapshot: { existed: true, kind: 'json', value },
             afterSnapshot: { existed: false, kind: 'json', value: null },
-            event: { domain: 'preset_state', target: `${apiId}:${oldName}#${ns}`, action: 'delete' },
+            event: { domain: 'preset_state', target: { apiId, name: oldName, namespace: ns }, action: 'delete' },
             skipLedger,
         });
     }
@@ -412,7 +412,7 @@ export async function renameGlobalPresetDirect(ctx, apiId, oldName, newName, { s
         kind: 'json',
         beforeSnapshot: beforeOld,
         afterSnapshot: { existed: false, kind: 'json', value: null },
-        event: { domain: 'preset', target: `${apiId}:${oldName}`, action: 'delete' },
+        event: { domain: 'preset', target: { apiId, name: oldName }, action: 'delete' },
         skipLedger,
     });
 
@@ -425,7 +425,7 @@ export async function renameGlobalPresetDirect(ctx, apiId, oldName, newName, { s
         afterSnapshot: afterNew,
         event: {
             domain: 'preset',
-            target: `${apiId}:${newName}`,
+            target: { apiId, name: newName },
             action: beforeNew.existed ? 'write' : 'create',
             ...(settingsChanged ? { settingsChanged: true } : {}),
         },
@@ -440,7 +440,7 @@ export async function renameGlobalPresetDirect(ctx, apiId, oldName, newName, { s
             kind: 'json',
             beforeSnapshot: { existed: false, kind: 'json', value: null },
             afterSnapshot: { existed: true, kind: 'json', value },
-            event: { domain: 'preset_state', target: `${apiId}:${newName}#${ns}`, action: 'create' },
+            event: { domain: 'preset_state', target: { apiId, name: newName, namespace: ns }, action: 'create' },
             skipLedger,
         });
     }
@@ -504,7 +504,7 @@ export async function writeGlobalPresetStateDirect(ctx, apiId, name, namespace, 
         afterSnapshot,
         event: {
             domain: 'preset_state',
-            target: `${apiId}:${name}#${namespace}`,
+            target: { apiId, name, namespace },
             action: beforeSnapshot.existed ? 'write' : 'create',
         },
         skipLedger,
@@ -530,7 +530,7 @@ export async function deleteGlobalPresetStateDirect(ctx, apiId, name, namespace,
         afterSnapshot: { existed: false, kind: 'json', value: null },
         event: {
             domain: 'preset_state',
-            target: `${apiId}:${name}#${namespace}`,
+            target: { apiId, name, namespace },
             action: 'delete',
         },
         skipLedger,
