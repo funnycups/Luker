@@ -376,7 +376,10 @@ final class LukerPopupWebViewController: UIViewController {
         }
     }
 
-    func closePopup(animated: Bool) {
+    func closePopup(
+        animated: Bool,
+        remainingDeferrals: Int = LukerModalTransitionPolicy.maxTransitionDeferrals
+    ) {
         if !animated {
             hasRequestedImmediateClose = true
         }
@@ -407,36 +410,39 @@ final class LukerPopupWebViewController: UIViewController {
             }
             return
         }
-        if isBeingPresented {
-            Self.lukerRunAfterTransition(
-                on: transitionCoordinator,
-                hopMainQueueAfterCoordinator: transitionCoordinator != nil
-            ) { [weak self] in
-                self?.closePopup(animated: shouldAnimate)
+        if remainingDeferrals > 0 {
+            if isBeingPresented {
+                Self.lukerRunAfterTransition(
+                    on: transitionCoordinator,
+                    hopMainQueueAfterCoordinator: transitionCoordinator != nil
+                ) { [weak self] in
+                    self?.closePopup(animated: shouldAnimate, remainingDeferrals: remainingDeferrals - 1)
+                }
+                return
             }
-            return
-        }
-        if let activeCoordinator = presentedViewController?.lukerActiveModalTransitionCoordinator
-            ?? transitionCoordinator
-            ?? presentingViewController?.transitionCoordinator {
-            Self.lukerRunAfterTransition(
-                on: activeCoordinator,
-                hopMainQueueAfterCoordinator: true
-            ) { [weak self] in
-                self?.closePopup(animated: shouldAnimate)
+            if let activeCoordinator = presentedViewController?.lukerActiveModalTransitionCoordinator
+                ?? transitionCoordinator
+                ?? presentingViewController?.transitionCoordinator {
+                Self.lukerRunAfterTransition(
+                    on: activeCoordinator,
+                    hopMainQueueAfterCoordinator: true
+                ) { [weak self] in
+                    self?.closePopup(animated: shouldAnimate, remainingDeferrals: remainingDeferrals - 1)
+                }
+                return
             }
-            return
-        }
-        if let child = presentedViewController, (child.isBeingPresented || child.isBeingDismissed) {
-            DispatchQueue.main.async { [weak self] in
-                self?.closePopup(animated: shouldAnimate)
+            if let child = presentedViewController,
+               (child.lukerIsBeingPresentedInModalChain || child.lukerIsBeingDismissedInModalChain) {
+                DispatchQueue.main.async { [weak self] in
+                    self?.closePopup(animated: shouldAnimate, remainingDeferrals: remainingDeferrals - 1)
+                }
+                return
             }
-            return
         }
         let completion: () -> Void = { [weak self] in
             guard let self else { return }
-            if self.presentingViewController != nil && !self.isBeingDismissed {
-                self.closePopup(animated: false)
+            if self.presentingViewController != nil && !self.isBeingDismissed && remainingDeferrals > 0 {
+                self.closePopup(animated: false, remainingDeferrals: remainingDeferrals - 1)
             } else {
                 self.notifyClosedIfNeeded()
             }

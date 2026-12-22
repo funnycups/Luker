@@ -339,6 +339,30 @@ extension UIViewController {
         return nil
     }
 
+    var lukerIsBeingPresentedInModalChain: Bool {
+        var current: UIViewController? = self
+        var visited = Set<ObjectIdentifier>()
+        while let controller = current, visited.insert(ObjectIdentifier(controller)).inserted {
+            if controller.isBeingPresented {
+                return true
+            }
+            current = controller.presentedViewController
+        }
+        return false
+    }
+
+    var lukerIsBeingDismissedInModalChain: Bool {
+        var current: UIViewController? = self
+        var visited = Set<ObjectIdentifier>()
+        while let controller = current, visited.insert(ObjectIdentifier(controller)).inserted {
+            if controller.isBeingDismissed {
+                return true
+            }
+            current = controller.presentedViewController
+        }
+        return false
+    }
+
     func lukerModalHostSnapshot(
         isRootHost: Bool,
         isClosingPopup: (UIViewController) -> Bool
@@ -376,8 +400,8 @@ extension UIViewController {
             isHostBeingDismissed: host.isBeingDismissed,
             isHostClosing: isHostClosing(),
             isModalPresentedOnHost: modal != nil && host.presentedViewController === modal,
-            isModalBeingPresented: modal?.isBeingPresented ?? false,
-            isModalBeingDismissed: modal?.isBeingDismissed ?? false,
+            isModalBeingPresented: modal?.lukerIsBeingPresentedInModalChain ?? false,
+            isModalBeingDismissed: modal?.lukerIsBeingDismissedInModalChain ?? false,
             modalHasTransitionCoordinator: modal?.lukerActiveModalTransitionCoordinator != nil,
             hostHasTransitionCoordinator: host.transitionCoordinator != nil,
             remainingDeferrals: remainingDeferrals,
@@ -387,7 +411,7 @@ extension UIViewController {
         case .dismissNow:
             guard let modal else { return }
             modalsPendingDismissal.add(modal)
-            modal.dismiss(animated: false) { [weak host, weak modal] in
+            host.dismiss(animated: false) { [weak host, weak modal] in
                 if let modal {
                     modalsPendingDismissal.remove(modal)
                 }

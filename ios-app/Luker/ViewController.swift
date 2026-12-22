@@ -1773,7 +1773,9 @@ final class ViewController: UIViewController {
         }
     }
 
-    private func presentNextHttpAuthDialog() {
+    private func presentNextHttpAuthDialog(
+        remainingDeferrals: Int = LukerModalTransitionPolicy.maxTransitionDeferrals
+    ) {
         var validPending: [HttpAuthChallengeSession] = []
         var stalePopupChallenges: [HttpAuthChallengeSession] = []
         for item in pendingHttpAuthChallenges where !item.isResolved {
@@ -1797,7 +1799,7 @@ final class ViewController: UIViewController {
 
         guard !httpAuthDialogVisible, let next = pendingHttpAuthChallenges.first else { return }
         let hostPresenter = resolveModalPresentationHost(preferred: next.presenter)
-        let step = modalPresentationStep(for: hostPresenter, remainingDeferrals: 1)
+        let step = modalPresentationStep(for: hostPresenter, remainingDeferrals: remainingDeferrals)
         switch step {
         case .presentNow:
             break
@@ -1807,7 +1809,7 @@ final class ViewController: UIViewController {
             scheduleAfterModalTransitionStep(step, targetHost: hostPresenter) { [weak self] in
                 guard let self else { return }
                 self.httpAuthWaitingOnTransition = false
-                self.presentNextHttpAuthDialog()
+                self.presentNextHttpAuthDialog(remainingDeferrals: remainingDeferrals - 1)
             }
             return
         case .abort:

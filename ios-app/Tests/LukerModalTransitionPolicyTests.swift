@@ -140,7 +140,8 @@ final class LukerModalTransitionPolicyTests: XCTestCase {
             .waitForHostTransition(useCoordinator: true)
         )
 
-        // Settled (0 remaining): Target host can now present immediately.
+        // Settled (0 remaining): Target host can now present immediately, whereas an unsettled
+        // coordinator-less pending host aborts instead of spinning main-queue retries forever.
         XCTAssertEqual(
             LukerModalTransitionPolicy.decideModalPresentationStep(
                 target: readyHostSnapshot(),
@@ -150,6 +151,26 @@ final class LukerModalTransitionPolicyTests: XCTestCase {
                 remainingDeferrals: 0
             ),
             .presentNow
+        )
+        XCTAssertEqual(
+            LukerModalTransitionPolicy.decideModalPresentationStep(
+                target: pendingPopup,
+                root: readyHostSnapshot(),
+                isPendingManagedPopup: true,
+                isTargetClosing: false,
+                remainingDeferrals: 1
+            ),
+            .waitForRootPopupAttachment(usePresentedCoordinator: false, useRootCoordinator: false)
+        )
+        XCTAssertEqual(
+            LukerModalTransitionPolicy.decideModalPresentationStep(
+                target: pendingPopup,
+                root: readyHostSnapshot(),
+                isPendingManagedPopup: true,
+                isTargetClosing: false,
+                remainingDeferrals: 0
+            ),
+            .abort
         )
     }
 
