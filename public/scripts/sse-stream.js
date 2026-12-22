@@ -30,13 +30,80 @@ function getDelay(s) {
     return defaultDelayMs;
 }
 
+const CHOICE_ONE_SHOT_KEYS = [
+    'finish_reason',
+    'native_finish_reason',
+    'stop_reason',
+    'stop_sequence',
+    'stop_details',
+    'logprobs',
+];
+
+const DELTA_OR_MESSAGE_ONE_SHOT_KEYS = [
+    'finish_reason',
+    'native_finish_reason',
+    'tool_calls',
+    'function_call',
+    'reasoning_details',
+    'reasoning_blocks',
+    'images',
+    'audio',
+    'refusal',
+    'citations',
+    'signature',
+];
+
+function stripChoiceOneShotMetadata(choiceClone, containerKey) {
+    for (const key of CHOICE_ONE_SHOT_KEYS) {
+        delete choiceClone[key];
+    }
+    const container = containerKey ? choiceClone[containerKey] : null;
+    if (container && typeof container === 'object') {
+        for (const key of DELTA_OR_MESSAGE_ONE_SHOT_KEYS) {
+            delete container[key];
+        }
+    }
+}
+
 /**
  * Parses the stream data and returns the parsed data and the chunk to be sent.
  * @param {object} json The JSON data.
  * @returns {AsyncGenerator<{data: object, chunk: string, reasoning?: boolean, passthrough?: boolean}>} The parsed data and the chunk to be sent.
  */
 async function* parseStreamData(json) {
-    if (json.delta && typeof json.delta === 'object' && json.delta.message && typeof json.delta.message === 'object' && json.type === 'content-delta') {
+    if (typeof json.type === 'string' && json.type.startsWith('response.')) {
+        // OpenAI Responses API
+        if (json.type === 'response.output_text.delta' && typeof json.delta === 'string') {
+            const chars = Array.from(json.delta);
+            if (chars.length === 0) {
+                yield { data: json, chunk: '', passthrough: true };
+                return;
+            }
+            for (let i = 0; i < chars.length; i++) {
+                const isLast = i === chars.length - 1;
+                const frameData = { ...json, delta: chars[i] };
+                if (!isLast) {
+                    delete frameData.logprobs;
+                }
+                yield { data: frameData, chunk: chars[i] };
+            }
+            return;
+        }
+        if ((json.type === 'response.reasoning_text.delta' || json.type === 'response.reasoning_summary_text.delta')
+            && typeof json.delta === 'string') {
+            const chars = Array.from(json.delta);
+            if (chars.length === 0) {
+                yield { data: json, chunk: '', passthrough: true };
+                return;
+            }
+            for (const ch of chars) {
+                yield { data: { ...json, delta: ch }, chunk: ch, reasoning: true };
+            }
+            return;
+        }
+        yield { data: json, chunk: '', passthrough: true };
+        return;
+    } else if (json.delta && typeof json.delta === 'object' && json.delta.message && typeof json.delta.message === 'object' && json.type === 'content-delta') {
         // Cohere
         const content = json.delta.message.content;
         if (content && typeof content === 'object') {
@@ -189,25 +256,37 @@ async function* parseStreamData(json) {
         return;
     } else if (typeof json.token === 'string' && json.token.length > 0) {
         // NovelAI / KoboldCpp Classic
-        for (let i = 0; i < json.token.length; i++) {
-            const str = json.token[i];
+        const chars = Array.from(json.token);
+        for (let i = 0; i < chars.length; i++) {
+            const isLast = i === chars.length - 1;
+            const frameData = { ...json, token: chars[i] };
+            if (!isLast) {
+                delete frameData.logprobs;
+            }
             yield {
-                data: { ...json, token: str },
-                chunk: str,
+                data: frameData,
+                chunk: chars[i],
             };
         }
         return;
     } else if (typeof json.content === 'string' && json.content.length > 0 && json.object !== 'chat.completion.chunk') {
-        // llama.cpp?
+        // llama.cpp
         const isNotPrimary = json?.index > 0;
         if (isNotPrimary) {
             throw new Error('Not a primary swipe', { cause: NOT_PRIMARY });
         }
-        for (let i = 0; i < json.content.length; i++) {
-            const str = json.content[i];
+        const chars = Array.from(json.content);
+        for (let i = 0; i < chars.length; i++) {
+            const isLast = i === chars.length - 1;
+            const frameData = { ...json, content: chars[i] };
+            if (!isLast) {
+                delete frameData.completion_probabilities;
+                delete frameData.stop;
+                delete frameData.stop_reason;
+            }
             yield {
-                data: { ...json, content: str },
-                chunk: str,
+                data: frameData,
+                chunk: chars[i],
             };
         }
         return;
@@ -218,119 +297,207 @@ async function* parseStreamData(json) {
             throw new Error('Not a primary swipe', { cause: NOT_PRIMARY });
         }
 
-        if (typeof json.choices[0].text === 'string' && json.choices[0].text.length > 0) {
-            for (let j = 0; j < json.choices[0].text.length; j++) {
-                const str = json.choices[0].text[j];
-                const choiceClone = structuredClone(json.choices[0]);
-                choiceClone.text = str;
-                const choices = [choiceClone];
-                yield {
-                    data: { ...json, choices },
-                    chunk: str,
-                };
-            }
+        const choice0 = json.choices[0];
+        if (!choice0 || typeof choice0 !== 'object') {
+            yield { data: json, chunk: '', passthrough: true };
             return;
-        } else if (typeof json.choices[0].thinking === 'string' && json.choices[0].thinking.length > 0) {
-            for (let j = 0; j < json.choices[0].thinking.length; j++) {
-                const str = json.choices[0].thinking[j];
-                const choiceClone = structuredClone(json.choices[0]);
-                choiceClone.thinking = str;
-                const choices = [choiceClone];
-                yield {
-                    data: { ...json, choices },
-                    chunk: str,
-                    reasoning: true,
-                };
-            }
-            return;
-        } else if (typeof json.choices[0].delta === 'object') {
-            if (typeof json.choices[0].delta.text === 'string' && json.choices[0].delta.text.length > 0) {
-                for (let j = 0; j < json.choices[0].delta.text.length; j++) {
-                    const str = json.choices[0].delta.text[j];
-                    const choiceClone = structuredClone(json.choices[0]);
-                    choiceClone.delta.text = str;
-                    const choices = [choiceClone];
-                    yield {
-                        data: { ...json, choices },
-                        chunk: str,
-                    };
-                }
-                return;
-            } else if (typeof json.choices[0].delta.reasoning_content === 'string' && json.choices[0].delta.reasoning_content.length > 0) {
-                for (let j = 0; j < json.choices[0].delta.reasoning_content.length; j++) {
-                    const str = json.choices[0].delta.reasoning_content[j];
-                    const isLastSymbol = j === json.choices[0].delta.reasoning_content.length - 1;
-                    const choiceClone = structuredClone(json.choices[0]);
-                    choiceClone.delta.reasoning_content = str;
-                    choiceClone.delta.content = isLastSymbol ? choiceClone.delta.content : '';
-                    const choices = [choiceClone];
-                    yield {
-                        data: { ...json, choices },
-                        chunk: str,
+        }
+
+        /** @type {Array<{ chunk: string, reasoning: boolean, containerKey: string | null, mutate: (choiceClone: object) => void }>} */
+        const emissions = [];
+
+        if (choice0.delta && typeof choice0.delta === 'object') {
+            const delta = choice0.delta;
+            if (typeof delta.reasoning_content === 'string' && delta.reasoning_content.length > 0) {
+                for (const ch of Array.from(delta.reasoning_content)) {
+                    emissions.push({
+                        chunk: ch,
                         reasoning: true,
-                    };
+                        containerKey: 'delta',
+                        mutate: (c) => {
+                            c.delta.reasoning_content = ch;
+                            delete c.delta.reasoning;
+                            if (typeof c.delta.content === 'string') c.delta.content = '';
+                            if (typeof c.delta.text === 'string') c.delta.text = '';
+                        },
+                    });
                 }
-                return;
-            } else if (typeof json.choices[0].delta.reasoning === 'string' && json.choices[0].delta.reasoning.length > 0) {
-                for (let j = 0; j < json.choices[0].delta.reasoning.length; j++) {
-                    const str = json.choices[0].delta.reasoning[j];
-                    const isLastSymbol = j === json.choices[0].delta.reasoning.length - 1;
-                    const choiceClone = structuredClone(json.choices[0]);
-                    choiceClone.delta.reasoning = str;
-                    choiceClone.delta.content = isLastSymbol ? choiceClone.delta.content : '';
-                    const choices = [choiceClone];
-                    yield {
-                        data: { ...json, choices },
-                        chunk: str,
+            } else if (typeof delta.reasoning === 'string' && delta.reasoning.length > 0) {
+                for (const ch of Array.from(delta.reasoning)) {
+                    emissions.push({
+                        chunk: ch,
                         reasoning: true,
-                    };
+                        containerKey: 'delta',
+                        mutate: (c) => {
+                            c.delta.reasoning = ch;
+                            delete c.delta.reasoning_content;
+                            if (typeof c.delta.content === 'string') c.delta.content = '';
+                            if (typeof c.delta.text === 'string') c.delta.text = '';
+                        },
+                    });
                 }
-                return;
-            } else if (typeof json.choices[0].delta.content === 'string' && json.choices[0].delta.content.length > 0) {
-                for (let j = 0; j < json.choices[0].delta.content.length; j++) {
-                    const str = json.choices[0].delta.content[j];
-                    const choiceClone = structuredClone(json.choices[0]);
-                    choiceClone.delta.content = str;
-                    const choices = [choiceClone];
-                    yield {
-                        data: { ...json, choices },
-                        chunk: str,
-                    };
-                }
-                return;
-            } else if (Array.isArray(json.choices[0].delta.content) && json.choices[0].delta.content.length > 0) {
-                if (Array.isArray(json.choices[0].delta.content[0].thinking) && json.choices[0].delta.content[0].thinking.length > 0) {
-                    if (typeof json.choices[0].delta.content[0].thinking[0].text === 'string' && json.choices[0].delta.content[0].thinking[0].text.length > 0) {
-                        for (let j = 0; j < json.choices[0].delta.content[0].thinking[0].text.length; j++) {
-                            const str = json.choices[0].delta.content[0].thinking[0].text[j];
-                            const choiceClone = structuredClone(json.choices[0]);
-                            choiceClone.delta.content[0].thinking[0].text = str;
-                            const choices = [choiceClone];
-                            yield {
-                                data: { ...json, choices },
-                                chunk: str,
-                                reasoning: true,
-                            };
-                        }
-                        return;
-                    }
+            } else if (Array.isArray(delta.content)
+                && delta.content.length === 1
+                && Array.isArray(delta.content[0]?.thinking)
+                && delta.content[0].thinking.length === 1
+                && typeof delta.content[0].thinking[0]?.text === 'string'
+                && delta.content[0].thinking[0].text.length > 0) {
+                for (const ch of Array.from(delta.content[0].thinking[0].text)) {
+                    emissions.push({
+                        chunk: ch,
+                        reasoning: true,
+                        containerKey: 'delta',
+                        mutate: (c) => {
+                            c.delta.content[0].thinking[0].text = ch;
+                        },
+                    });
                 }
             }
-        } else if (typeof json.choices[0].message === 'object') {
-            if (typeof json.choices[0].message.content === 'string' && json.choices[0].message.content.length > 0) {
-                for (let j = 0; j < json.choices[0].message.content.length; j++) {
-                    const str = json.choices[0].message.content[j];
-                    const choiceClone = structuredClone(json.choices[0]);
-                    choiceClone.message.content = str;
-                    const choices = [choiceClone];
-                    yield {
-                        data: { ...json, choices },
-                        chunk: str,
-                    };
+
+            if (typeof delta.text === 'string' && delta.text.length > 0) {
+                for (const ch of Array.from(delta.text)) {
+                    emissions.push({
+                        chunk: ch,
+                        reasoning: false,
+                        containerKey: 'delta',
+                        mutate: (c) => {
+                            c.delta.text = ch;
+                            delete c.delta.reasoning_content;
+                            delete c.delta.reasoning;
+                            if (typeof c.delta.content === 'string') c.delta.content = '';
+                        },
+                    });
                 }
-                return;
+            }
+            if (typeof delta.content === 'string' && delta.content.length > 0) {
+                for (const ch of Array.from(delta.content)) {
+                    emissions.push({
+                        chunk: ch,
+                        reasoning: false,
+                        containerKey: 'delta',
+                        mutate: (c) => {
+                            c.delta.content = ch;
+                            delete c.delta.reasoning_content;
+                            delete c.delta.reasoning;
+                            if (typeof c.delta.text === 'string') c.delta.text = '';
+                        },
+                    });
+                }
+            }
+        } else if (choice0.message && typeof choice0.message === 'object') {
+            const msg = choice0.message;
+            if (typeof msg.reasoning_content === 'string' && msg.reasoning_content.length > 0) {
+                for (const ch of Array.from(msg.reasoning_content)) {
+                    emissions.push({
+                        chunk: ch,
+                        reasoning: true,
+                        containerKey: 'message',
+                        mutate: (c) => {
+                            c.message.reasoning_content = ch;
+                            delete c.message.reasoning;
+                            if (typeof c.message.content === 'string') c.message.content = '';
+                        },
+                    });
+                }
+            } else if (typeof msg.reasoning === 'string' && msg.reasoning.length > 0) {
+                for (const ch of Array.from(msg.reasoning)) {
+                    emissions.push({
+                        chunk: ch,
+                        reasoning: true,
+                        containerKey: 'message',
+                        mutate: (c) => {
+                            c.message.reasoning = ch;
+                            delete c.message.reasoning_content;
+                            if (typeof c.message.content === 'string') c.message.content = '';
+                        },
+                    });
+                }
+            }
+            if (typeof msg.content === 'string' && msg.content.length > 0) {
+                for (const ch of Array.from(msg.content)) {
+                    emissions.push({
+                        chunk: ch,
+                        reasoning: false,
+                        containerKey: 'message',
+                        mutate: (c) => {
+                            c.message.content = ch;
+                            delete c.message.reasoning_content;
+                            delete c.message.reasoning;
+                        },
+                    });
+                }
+            }
+        } else {
+            if (typeof choice0.reasoning === 'string' && choice0.reasoning.length > 0) {
+                for (const ch of Array.from(choice0.reasoning)) {
+                    emissions.push({
+                        chunk: ch,
+                        reasoning: true,
+                        containerKey: null,
+                        mutate: (c) => {
+                            c.reasoning = ch;
+                            delete c.thinking;
+                            if (typeof c.text === 'string') c.text = '';
+                        },
+                    });
+                }
+            } else if (typeof choice0.thinking === 'string' && choice0.thinking.length > 0) {
+                for (const ch of Array.from(choice0.thinking)) {
+                    emissions.push({
+                        chunk: ch,
+                        reasoning: true,
+                        containerKey: null,
+                        mutate: (c) => {
+                            c.thinking = ch;
+                            if (typeof c.text === 'string') c.text = '';
+                        },
+                    });
+                }
+            }
+            if (typeof choice0.text === 'string' && choice0.text.length > 0) {
+                for (const ch of Array.from(choice0.text)) {
+                    emissions.push({
+                        chunk: ch,
+                        reasoning: false,
+                        containerKey: null,
+                        mutate: (c) => {
+                            c.text = ch;
+                            delete c.reasoning;
+                            delete c.thinking;
+                        },
+                    });
+                }
             }
         }
+
+        if (emissions.length === 0) {
+            yield { data: json, chunk: '', passthrough: true };
+            return;
+        }
+
+        for (let idx = 0; idx < emissions.length; idx++) {
+            const item = emissions[idx];
+            const isLastEmission = idx === emissions.length - 1;
+            const choiceClone = structuredClone(choice0);
+            item.mutate(choiceClone);
+            if (!isLastEmission) {
+                stripChoiceOneShotMetadata(choiceClone, item.containerKey);
+            }
+            const choices = isLastEmission && json.choices.length > 1
+                ? [choiceClone, ...json.choices.slice(1)]
+                : [choiceClone];
+            const frameData = { ...json, choices };
+            if (!isLastEmission) {
+                delete frameData.usage;
+                delete frameData.citations;
+            }
+            yield {
+                data: frameData,
+                chunk: item.chunk,
+                ...(item.reasoning ? { reasoning: true } : {}),
+            };
+        }
+        return;
     }
 
     throw new Error('Unknown event data format');

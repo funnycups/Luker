@@ -221,6 +221,82 @@ describe('SmoothEventSourceStream strict protocol compatibility', () => {
         expect(turn.text).toBe('Done');
         expect(turn.finishReason).toBe('stop');
     });
+
+    test('OpenAI / OpenRouter: preserves astral emoji code points without lone surrogates and emits reasoning_details, tool_calls, images, finish_reason, and usage only once per chunk', async () => {
+        const sse = [
+            'data: {"choices":[{"index":0,"delta":{"reasoning":"🧠Think","reasoning_details":[{"type":"reasoning.text","text":"🧠Think","index":0}]}}]}\n\n',
+            'data: {"choices":[{"index":0,"delta":{"reasoning":"!","content":"Hi🚀","reasoning_details":[{"type":"reasoning.text","text":"!","index":0}],"images":[{"type":"image_url","image_url":{"url":"data:image/png;base64,AA=="}}],"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"lookup","arguments":"{\\"q\\":\\"🌟\\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}\n\n',
+            'data: [DONE]\n\n',
+        ].join('');
+
+        const events = await collectSmoothEvents(sse);
+        const jsonFrames = events.filter(e => e.data !== '[DONE]');
+
+        // Every emitted JSON string and decoded delta text must be free of lone UTF-16 surrogates.
+        for (const evt of jsonFrames) {
+            expect(evt.data.isWellFormed()).toBe(true);
+            const parsedFrame = JSON.parse(evt.data);
+            const d = parsedFrame?.choices?.[0]?.delta;
+            if (typeof d?.reasoning === 'string') {
+                expect(d.reasoning.isWellFormed()).toBe(true);
+            }
+            if (typeof d?.content === 'string') {
+                expect(d.content.isWellFormed()).toBe(true);
+            }
+        }
+
+        const parser = createProtocolStreamParser('openrouter');
+        for (const evt of events) {
+            parser.feedFrame(evt.data);
+        }
+        const turn = parser.finish();
+        expect(turn.reasoning).toBe('🧠Think!');
+        expect(turn.text).toBe('Hi🚀');
+        expect(turn.reasoningDetails).toMatchObject([
+            { type: 'reasoning.text', text: '🧠Think!', index: 0 },
+        ]);
+        expect(turn.images).toEqual(['data:image/png;base64,AA==']);
+        expect(turn.toolCalls).toEqual([
+            {
+                id: 'call_1',
+                type: 'function',
+                function: { name: 'lookup', arguments: '{"q":"🌟"}' },
+            },
+        ]);
+        expect(turn.finishReason).toBe('tool_calls');
+        expect(turn.usage).toMatchObject({ prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 });
+    });
+
+    test('OpenAI Responses: splits output_text and reasoning summary deltas by Unicode code point', async () => {
+        const sse = [
+            'event: response.created\ndata: {"type":"response.created","response":{"id":"resp_1","status":"in_progress"}}\n\n',
+            'event: response.reasoning_summary_text.delta\ndata: {"type":"response.reasoning_summary_text.delta","delta":"🧭Go"}\n\n',
+            'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"Ok🎉"}\n\n',
+            'event: response.completed\ndata: {"type":"response.completed","response":{"id":"resp_1","status":"completed","usage":{"input_tokens":4,"output_tokens":3,"total_tokens":7}}}\n\n',
+        ].join('');
+
+        const events = await collectSmoothEvents(sse);
+        const reasoningFrames = events
+            .map(e => JSON.parse(e.data))
+            .filter(p => p.type === 'response.reasoning_summary_text.delta');
+        const textFrames = events
+            .map(e => JSON.parse(e.data))
+            .filter(p => p.type === 'response.output_text.delta');
+
+        expect(reasoningFrames.map(f => f.delta)).toEqual(['🧭', 'G', 'o']);
+        expect(textFrames.map(f => f.delta)).toEqual(['O', 'k', '🎉']);
+
+        const parser = createProtocolStreamParser('openai_responses');
+        for (const evt of events) {
+            const eventName = evt.type && evt.type !== 'message' ? evt.type : '';
+            parser.feedFrame(evt.data, eventName);
+        }
+        const turn = parser.finish();
+        expect(turn.reasoning).toBe('🧭Go');
+        expect(turn.text).toBe('Ok🎉');
+        expect(turn.finishReason).toBe('stop');
+        expect(turn.usage).toMatchObject({ prompt_tokens: 4, completion_tokens: 3, total_tokens: 7 });
+    });
 });
 
 describe('EventSourceStream at stream close', () => {
