@@ -1190,39 +1190,39 @@ final class ViewController: UIViewController {
         remainingDeferrals: Int = LukerModalTransitionPolicy.maxTransitionDeferrals
     ) {
         guard LukerDeepLinkRouter.shared.pendingEndpointSettings else { return }
-        DispatchQueue.main.async { [weak self] in
-            guard let self,
-                  LukerDeepLinkRouter.shared.pendingEndpointSettings,
-                  self.isViewAppeared else {
-                return
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in
+                self?.schedulePendingEndpointSettingsIfReady(remainingDeferrals: remainingDeferrals)
             }
-            let step = LukerModalTransitionPolicy.decideDeferredDialogResumeStep(
-                hasActiveManagedPopup: self.popupViewController != nil,
-                root: self.modalHostSnapshot(for: self),
-                remainingDeferrals: remainingDeferrals
-            )
-            switch step {
-            case .resumeNow:
-                self.presentPendingEndpointSettingsIfReady()
-            case .waitForPresentedDismissal(let useCoordinator, let hopMainQueue):
-                let coordinator = useCoordinator ? self.presentedViewController?.lukerActiveModalTransitionCoordinator : nil
-                Self.lukerRunAfterTransition(
-                    on: coordinator,
-                    hopMainQueueAfterCoordinator: hopMainQueue
-                ) { [weak self] in
-                    self?.schedulePendingEndpointSettingsIfReady(remainingDeferrals: remainingDeferrals - 1)
-                }
-            case .waitForHostTransition(let useCoordinator):
-                let coordinator = useCoordinator ? self.transitionCoordinator : nil
-                Self.lukerRunAfterTransition(
-                    on: coordinator,
-                    hopMainQueueAfterCoordinator: coordinator != nil
-                ) { [weak self] in
-                    self?.schedulePendingEndpointSettingsIfReady(remainingDeferrals: remainingDeferrals - 1)
-                }
-            case .skip:
-                break
+            return
+        }
+        guard isViewAppeared else { return }
+        let step = LukerModalTransitionPolicy.decideDeferredDialogResumeStep(
+            hasActiveManagedPopup: popupViewController != nil,
+            root: modalHostSnapshot(for: self),
+            remainingDeferrals: remainingDeferrals
+        )
+        switch step {
+        case .resumeNow:
+            presentPendingEndpointSettingsIfReady()
+        case .waitForPresentedDismissal(let useCoordinator, let hopMainQueue):
+            let coordinator = useCoordinator ? presentedViewController?.lukerActiveModalTransitionCoordinator : nil
+            Self.lukerRunAfterTransition(
+                on: coordinator,
+                hopMainQueueAfterCoordinator: hopMainQueue
+            ) { [weak self] in
+                self?.schedulePendingEndpointSettingsIfReady(remainingDeferrals: remainingDeferrals - 1)
             }
+        case .waitForHostTransition(let useCoordinator):
+            let coordinator = useCoordinator ? transitionCoordinator : nil
+            Self.lukerRunAfterTransition(
+                on: coordinator,
+                hopMainQueueAfterCoordinator: coordinator != nil
+            ) { [weak self] in
+                self?.schedulePendingEndpointSettingsIfReady(remainingDeferrals: remainingDeferrals - 1)
+            }
+        case .skip:
+            break
         }
     }
 
