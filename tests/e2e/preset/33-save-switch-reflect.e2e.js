@@ -82,8 +82,14 @@ test.describe('#33 — preset save → switch → field roundtrip (real UI)', ()
         // Step 3: switch to Default.
         await selectPresetByName(page, 'Default');
 
-        // Step 4: switch back to PRESET_A. DOM input values reflect saved values.
+        // Step 4: switch back to PRESET_A and wait for settings persistence before restart.
+        const switchPersisted = page.waitForResponse((response) => {
+            const pathname = new URL(response.url()).pathname;
+            return (pathname === '/api/settings/save' || pathname === '/api/settings/patch')
+                && response.request().method() === 'POST';
+        }, { timeout: 15_000 });
         await selectPresetByName(page, PRESET_A);
+        expect((await switchPersisted).ok()).toBe(true);
 
         await expect.poll(async () => Number(await page.locator('#temp_counter_openai').inputValue()), { timeout: 10_000 }).toBe(VALUES_A.temperature);
         await expect.poll(async () => Number(await page.locator('#top_p_counter_openai').inputValue()), { timeout: 10_000 }).toBe(VALUES_A.top_p);
