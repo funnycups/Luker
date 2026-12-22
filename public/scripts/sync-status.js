@@ -327,7 +327,7 @@ export function acknowledgeLiveReconcileSeq(seq) {
     }
 }
 
-/** Resets the local live-reconcile baseline (intended for unit tests). */
+/** Resets the local live-reconcile baseline and clears deferred rehydration state on account reset or logout. */
 export function resetLiveReconcileSeqTracking() {
     lastSeenLiveReconcileSeq = null;
     clearDeferredRehydrateState();

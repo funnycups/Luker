@@ -11,6 +11,7 @@ import { debounce } from './utils.js';
 import { downloadFromServer } from './luker-download.js';
 import { openDataWindow } from './data-window.js';
 import { resetResourceReads } from './resource-read.js';
+import { resetLiveReconcileSeqTracking } from './sync-status.js';
 
 /**
  * @type {import('../../src/users.js').UserViewModel} Logged in user
@@ -199,6 +200,7 @@ export async function getCurrentUser() {
         const nextUser = await response.json();
         if (currentUser?.handle && currentUser.handle !== nextUser?.handle) {
             resetResourceReads();
+            resetLiveReconcileSeqTracking();
         }
         currentUser = nextUser;
         $('#admin_button').toggle(isAdmin());
@@ -1346,6 +1348,7 @@ export async function requestStorageMigrationReset() {
  */
 async function logout() {
     resetResourceReads();
+    resetLiveReconcileSeqTracking();
     await fetch('/api/users/logout', {
         method: 'POST',
         headers: getRequestHeaders({ omitContentType: true }),
