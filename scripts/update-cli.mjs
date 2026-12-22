@@ -297,24 +297,24 @@ export async function runUpdateCli(options = {}) {
     }
 
     const proxySnapshot = captureRequestProxyState();
-    const proxySettings = resolveUpdateCliProxySettings({
-        repoDir,
-        configPath: effectiveConfigPath,
-        env: effectiveEnv,
-    });
-    const osSystemProxyResolver = options.osSystemProxyResolver !== undefined
-        ? options.osSystemProxyResolver
-        : createOsSystemProxyResolver({ env: effectiveEnv });
-
-    initRequestProxy({
-        ...proxySettings,
-        osSystemProxyResolver,
-        enableKeepAlive: false,
-        privateRequestFilterEnabled: false,
-        quiet: true,
-    });
-
     try {
+        const proxySettings = resolveUpdateCliProxySettings({
+            repoDir,
+            configPath: effectiveConfigPath,
+            env: effectiveEnv,
+        });
+        const osSystemProxyResolver = options.osSystemProxyResolver !== undefined
+            ? options.osSystemProxyResolver
+            : createOsSystemProxyResolver({ env: effectiveEnv });
+
+        initRequestProxy({
+            ...proxySettings,
+            osSystemProxyResolver,
+            enableKeepAlive: false,
+            privateRequestFilterEnabled: false,
+            quiet: true,
+        });
+
         onLog({
             timestamp: Date.now(),
             level: 'info',

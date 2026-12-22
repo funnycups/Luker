@@ -579,4 +579,38 @@ describe('unified proxy integration across updater, CLI, and server lifecycle', 
             osSystemProxyResolver: osResolverForWhitespace,
         }));
     });
+
+    test('runUpdateCli releases captured request proxy snapshot when config.yaml fails to parse', async () => {
+        const brokenDir = makeTempDir('luker-cli-broken-yaml-');
+        fs.writeFileSync(path.join(brokenDir, 'config.yaml'), 'requestProxy:\n  enabled: [unclosed\n');
+
+        proxySnapshot = captureRequestProxyState();
+        initRequestProxy({
+            enabled: true,
+            url: 'http://127.0.0.1:18991',
+            bypass: [],
+            enableKeepAlive: false,
+            privateRequestFilterEnabled: false,
+            quiet: true,
+        });
+        const installedBeforeCli = http.globalAgent;
+        const destroySpy = jest.spyOn(installedBeforeCli, 'destroy');
+
+        await expect(runUpdateCli({
+            argv: ['--ring', 'release'],
+            repoDir: brokenDir,
+            env: {},
+            onLog: () => {},
+        })).rejects.toThrow();
+
+        initRequestProxy({
+            enabled: false,
+            url: '',
+            bypass: [],
+            enableKeepAlive: false,
+            privateRequestFilterEnabled: false,
+            quiet: true,
+        });
+        expect(destroySpy).toHaveBeenCalledTimes(1);
+    });
 });
