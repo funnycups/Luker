@@ -57,6 +57,9 @@ function writeValidBundleOutput(bundleDir) {
 function runAndroidBootstrap(runtimeRoot) {
     const capturePath = path.join(runtimeRoot, 'captured-env.json');
     fs.copyFileSync(ANDROID_BOOTSTRAP, path.join(runtimeRoot, 'bootstrap.js'));
+    const prebuiltDest = path.join(runtimeRoot, 'src', 'frontend-bundles', 'prebuilt.js');
+    fs.mkdirSync(path.dirname(prebuiltDest), { recursive: true });
+    fs.copyFileSync(path.join(REPO_ROOT, 'src', 'frontend-bundles', 'prebuilt.js'), prebuiltDest);
     fs.writeFileSync(
         path.join(runtimeRoot, 'server.js'),
         `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(capturePath)}, JSON.stringify({ prebuilt: process.env.LUKER_PREBUILT_BUNDLES_DIR ?? null }));\n`,
@@ -136,11 +139,7 @@ describe('prebuilt warmup and Android bootstrap validation', () => {
         expect(runAndroidBootstrap(incompleteRuntime).prebuilt).toBeNull();
 
         const completePrebuilt = path.join(completeRuntime, '_prebuilt-bundles');
-        fs.mkdirSync(completePrebuilt, { recursive: true });
-        fs.writeFileSync(path.join(completePrebuilt, 'asset-manifest.json'), '{}\n');
-        for (const legacy of ['lib.core.bundle.js', 'lib.optional.bundle.js', 'codemirror.bundle.js']) {
-            fs.writeFileSync(path.join(completePrebuilt, legacy), `// ${legacy}\n`);
-        }
+        writeValidBundleOutput(completePrebuilt);
         expect(runAndroidBootstrap(completeRuntime).prebuilt).toBe(fs.realpathSync(completePrebuilt));
     });
 });
