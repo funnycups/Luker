@@ -135,6 +135,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Fixed synced chats recording truncated timestamps in database modes, synced changes not refreshing Recent Chats, character cards, or skill listings immediately, and initial sync setup skipping post-sync cache refreshes.
 - Fixed administrator backup restores and LAN migrations locking and triggering sync on the administrator account instead of the target account, and isolated full account resets from concurrent reads and sync cycles.
 - Fixed LAN sync failing to resolve local network interfaces when VPN or virtual tunnel routes override default routing, closing temporary outbound listeners prematurely, and marking unaccepted pending pairings as failed during scheduled sync runs.
+- Fixed large user backups and chat exports exhausting renderer memory and crashing the page during in-page buffering.
 
 ### Extension API
 

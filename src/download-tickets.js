@@ -1,0 +1,250 @@
+import crypto from 'node:crypto';
+
+// Unclaimed tickets expire so abandoned browser/picker prompts release memory
+// without imposing any wall-clock deadline once streaming actually starts.
+const DEFAULT_PENDING_TTL_MS = 10 * 60 * 1000;
+// Terminal states stay readable briefly so the client's final status poll
+// observes completion, final byte count, or the concrete failure reason.
+const DEFAULT_COMPLETED_TTL_MS = 60 * 1000;
+const DEFAULT_CLEANUP_INTERVAL_MS = 60 * 1000;
+const TICKET_PATTERN = /^[a-f0-9]{64}$/i;
+
+const TERMINAL_STATES = new Set(['done', 'error', 'aborted']);
+
+/**
+ * Normalizes and validates a 64-character hex ticket string.
+ * @param {unknown} raw
+ * @returns {string}
+ */
+function normalizeTicket(raw) {
+    const value = String(raw ?? '').trim().toLowerCase();
+    return TICKET_PATTERN.test(value) ? value : '';
+}
+
+/**
+ * Creates an in-process single-use download ticket store.
+ *
+ * Tickets bridge authenticated POST requests (JSON payload + CSRF protection)
+ * to plain same-origin GET navigation downloads so browsers and native
+ * WebViews stream response bodies directly to disk instead of buffering them
+ * in page memory.
+ *
+ * @template T
+ * @param {object} [options]
+ * @param {() => number} [options.now]
+ * @param {number} [options.pendingTtlMs]
+ * @param {number} [options.completedTtlMs]
+ * @param {number} [options.cleanupIntervalMs]
+ */
+export function createDownloadTicketStore({
+    now = () => Date.now(),
+    pendingTtlMs = DEFAULT_PENDING_TTL_MS,
+    completedTtlMs = DEFAULT_COMPLETED_TTL_MS,
+    cleanupIntervalMs = DEFAULT_CLEANUP_INTERVAL_MS,
+} = {}) {
+    /**
+     * @type {Map<string, {
+     *   ticket: string,
+     *   ownerHandle: string,
+     *   fileName: string,
+     *   payload: T,
+     *   status: 'pending' | 'streaming' | 'done' | 'error' | 'aborted',
+     *   bytesWritten: number,
+     *   error: string | null,
+     *   createdAt: number,
+     *   updatedAt: number,
+     *   completedAt: number | null,
+     * }>}
+     */
+    const entries = new Map();
+
+    function sweep() {
+        const currentTime = now();
+        for (const [key, entry] of entries) {
+            if (entry.status === 'pending' && currentTime - entry.createdAt > pendingTtlMs) {
+                entries.delete(key);
+            } else if (TERMINAL_STATES.has(entry.status) && entry.completedAt !== null && currentTime - entry.completedAt > completedTtlMs) {
+                entries.delete(key);
+            }
+            // Active `'streaming'` entries are intentionally never expired by wall clock.
+        }
+    }
+
+    const timer = cleanupIntervalMs > 0
+        ? setInterval(sweep, cleanupIntervalMs)
+        : null;
+    timer?.unref?.();
+
+    /**
+     * @param {{ ownerHandle: string, fileName: string, payload: T }} params
+     */
+    function create({ ownerHandle, fileName, payload }) {
+        const ticket = crypto.randomBytes(32).toString('hex');
+        const createdAt = now();
+        const normalizedFileName = String(fileName || '').trim();
+        entries.set(ticket, {
+            ticket,
+            ownerHandle: String(ownerHandle || ''),
+            fileName: normalizedFileName,
+            payload,
+            status: 'pending',
+            bytesWritten: 0,
+            error: null,
+            createdAt,
+            updatedAt: createdAt,
+            completedAt: null,
+        });
+        return {
+            ticket,
+            fileName: normalizedFileName,
+            expiresAt: createdAt + pendingTtlMs,
+        };
+    }
+
+    /**
+     * Atomically verifies owner + pending state and marks the ticket streaming.
+     * @param {string} rawTicket
+     * @param {string} ownerHandle
+     */
+    function claim(rawTicket, ownerHandle) {
+        const ticket = normalizeTicket(rawTicket);
+        if (!ticket) {
+            return { ok: false, status: 404, error: 'Download ticket not found.' };
+        }
+        const entry = entries.get(ticket);
+        if (!entry) {
+            return { ok: false, status: 404, error: 'Download ticket not found.' };
+        }
+        if (entry.ownerHandle !== String(ownerHandle || '')) {
+            return { ok: false, status: 403, error: 'Unauthorized' };
+        }
+        if (entry.status !== 'pending') {
+            return { ok: false, status: 410, error: 'Download ticket has already been used.' };
+        }
+        if (now() - entry.createdAt > pendingTtlMs) {
+            entries.delete(ticket);
+            return { ok: false, status: 410, error: 'Download ticket has expired.' };
+        }
+        entry.status = 'streaming';
+        entry.updatedAt = now();
+        return { ok: true, entry };
+    }
+
+    /**
+     * Returns the client-facing status snapshot for a ticket owned by `ownerHandle`.
+     * @param {string} rawTicket
+     * @param {string} ownerHandle
+     */
+    function getStatus(rawTicket, ownerHandle) {
+        const ticket = normalizeTicket(rawTicket);
+        if (!ticket) {
+            return { ok: false, status: 404, error: 'Download ticket not found.' };
+        }
+        const entry = entries.get(ticket);
+        if (!entry) {
+            return { ok: false, status: 404, error: 'Download ticket not found.' };
+        }
+        if (entry.ownerHandle !== String(ownerHandle || '')) {
+            return { ok: false, status: 403, error: 'Unauthorized' };
+        }
+        if (entry.status === 'pending' && now() - entry.createdAt > pendingTtlMs) {
+            entries.delete(ticket);
+            return { ok: false, status: 410, error: 'Download ticket has expired.' };
+        }
+        return {
+            ok: true,
+            status: {
+                status: entry.status,
+                bytesWritten: entry.bytesWritten,
+                fileName: entry.fileName,
+                error: entry.error,
+            },
+        };
+    }
+
+    /**
+     * @param {string} rawTicket
+     * @param {number} bytesWritten
+     */
+    function updateProgress(rawTicket, bytesWritten) {
+        const entry = entries.get(normalizeTicket(rawTicket));
+        if (!entry || entry.status !== 'streaming') {
+            return;
+        }
+        const safeBytes = Number.isFinite(bytesWritten) && bytesWritten >= 0 ? Math.floor(bytesWritten) : entry.bytesWritten;
+        entry.bytesWritten = Math.max(entry.bytesWritten, safeBytes);
+        entry.updatedAt = now();
+    }
+
+    /**
+     * @param {string} rawTicket
+     * @param {number} [bytesWritten]
+     */
+    function markDone(rawTicket, bytesWritten) {
+        const entry = entries.get(normalizeTicket(rawTicket));
+        if (!entry || TERMINAL_STATES.has(entry.status)) {
+            return;
+        }
+        if (Number.isFinite(bytesWritten) && bytesWritten >= 0) {
+            entry.bytesWritten = Math.max(entry.bytesWritten, Math.floor(bytesWritten));
+        }
+        const completedAt = now();
+        entry.status = 'done';
+        entry.error = null;
+        entry.updatedAt = completedAt;
+        entry.completedAt = completedAt;
+    }
+
+    /**
+     * @param {string} rawTicket
+     * @param {string} errorMessage
+     */
+    function markError(rawTicket, errorMessage) {
+        const entry = entries.get(normalizeTicket(rawTicket));
+        if (!entry || TERMINAL_STATES.has(entry.status)) {
+            return;
+        }
+        const completedAt = now();
+        entry.status = 'error';
+        entry.error = String(errorMessage || 'Download failed.');
+        entry.updatedAt = completedAt;
+        entry.completedAt = completedAt;
+    }
+
+    /**
+     * @param {string} rawTicket
+     * @param {number} [bytesWritten]
+     */
+    function markAborted(rawTicket, bytesWritten) {
+        const entry = entries.get(normalizeTicket(rawTicket));
+        if (!entry || TERMINAL_STATES.has(entry.status)) {
+            return;
+        }
+        if (Number.isFinite(bytesWritten) && bytesWritten >= 0) {
+            entry.bytesWritten = Math.max(entry.bytesWritten, Math.floor(bytesWritten));
+        }
+        const completedAt = now();
+        entry.status = 'aborted';
+        entry.updatedAt = completedAt;
+        entry.completedAt = completedAt;
+    }
+
+    function dispose() {
+        if (timer) {
+            clearInterval(timer);
+        }
+        entries.clear();
+    }
+
+    return {
+        create,
+        claim,
+        getStatus,
+        updateProgress,
+        markDone,
+        markError,
+        markAborted,
+        sweep,
+        dispose,
+    };
+}

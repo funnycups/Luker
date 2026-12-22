@@ -349,10 +349,9 @@ export function createChatDomBindings(host) {
             };
             try {
                 await host.downloadFromServer({
-                    url: '/api/chats/export',
+                    ticketUrl: '/api/chats/export/ticket',
                     fileName: exportfilename,
                     mimeType: format === 'txt' ? 'text/plain' : 'application/x-ndjson',
-                    method: 'POST',
                     headers: host.getRequestHeaders(),
                     body: JSON.stringify(body),
                 });

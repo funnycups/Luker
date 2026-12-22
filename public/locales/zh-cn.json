@@ -6803,6 +6803,7 @@
     "Choose a version for at least one file first": "先给至少一个文件选版本",
     "Packing…": "正在打包…",
     "Downloaded ${0} (${1})": "已下载 ${0}（${1}）",
+    "Download started: ${0}": "已开始下载：${0}",
     "The server has disabled backup downloads": "服务器关闭了备份下载",
     "Content to back up": "要备份的内容",
     "Download backup": "下载备份",

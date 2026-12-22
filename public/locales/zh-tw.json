@@ -6660,6 +6660,7 @@
     "Choose a version for at least one file first": "先給至少一個檔案選版本",
     "Packing…": "正在打包…",
     "Downloaded ${0} (${1})": "已下載 ${0}（${1}）",
+    "Download started: ${0}": "已開始下載：${0}",
     "The server has disabled backup downloads": "伺服器關閉了備份下載",
     "Content to back up": "要備份的內容",
     "Download backup": "下載備份",

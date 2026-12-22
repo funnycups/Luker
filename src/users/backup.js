@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
+import { Transform } from 'node:stream';
 
 import archiver from 'archiver';
 
@@ -218,8 +219,15 @@ function getBackupArchivePath(rootPath, targetPath) {
  * @param {string} handle User handle
  * @param {import('express').Response} response Express response object to write to
  * @param {Record<string, boolean|string|number>} [selectionInput] Backup selection payload
- * @param {{ includeGlobalExtensions?: boolean }} [options] Additional target options
- * @returns {Promise<void>} Promise that resolves when the archive is created
+ * @param {{
+ *   includeGlobalExtensions?: boolean,
+ *   fileName?: string,
+ *   onProgress?: (bytesWritten: number) => void,
+ *   onComplete?: (bytesWritten: number) => void,
+ *   onError?: (error: Error) => void,
+ *   onAbort?: (bytesWritten: number) => void,
+ * }} [options] Additional target options
+ * @returns {Promise<void>} Promise that resolves when archive assembly has been queued
  */
 export async function createBackupArchive(handle, response, selectionInput = undefined, options = {}) {
     const directories = getUserDirectories(handle);
@@ -232,116 +240,170 @@ export async function createBackupArchive(handle, response, selectionInput = und
 
     console.info('Backup requested for', handle, selection);
     const archive = archiver('zip');
+    let bytesWritten = 0;
+    let settled = false;
 
-    const onResponseClose = () => {
-        if (!response.writableFinished) {
-            archive.unpipe(response);
-            archive.destroy();
+    const byteCounter = new Transform({
+        transform(chunk, _encoding, callback) {
+            bytesWritten += chunk.length;
+            options?.onProgress?.(bytesWritten);
+            callback(null, chunk);
+        },
+    });
+
+    const detachResponseListeners = () => {
+        response.off?.('close', onResponseClose);
+        response.off?.('finish', onResponseFinish);
+        response.off?.('error', onStreamError);
+    };
+
+    const onResponseFinish = () => {
+        detachResponseListeners();
+        if (!settled) {
+            settled = true;
+            options?.onComplete?.(Math.max(bytesWritten, archive.pointer()));
         }
     };
 
-    archive.on('error', function (err) {
-        response.off?.('close', onResponseClose);
+    const onResponseClose = () => {
+        detachResponseListeners();
+        if (!response.writableFinished) {
+            archive.unpipe(byteCounter);
+            byteCounter.unpipe(response);
+            archive.destroy();
+            byteCounter.destroy();
+            if (!settled) {
+                settled = true;
+                options?.onAbort?.(bytesWritten);
+            }
+        }
+    };
+
+    const onStreamError = (err) => {
+        detachResponseListeners();
+        if (!settled) {
+            settled = true;
+            options?.onError?.(err);
+        }
         if (!response.headersSent) {
             response.status(500).send({ error: err.message });
         } else if (!response.destroyed && !response.writableEnded) {
             response.destroy(err);
         }
-    });
+    };
+
+    archive.on('error', onStreamError);
+    byteCounter.on('error', onStreamError);
+    response.once?.('error', onStreamError);
 
     // Log archive size when the source stream has been fully drained.
     // Do not force-close the HTTP response here; the pipe lifecycle handles it.
     archive.on('end', function () {
-        response.off?.('close', onResponseClose);
         console.info(`Archive wrote ${archive.pointer()} bytes`);
     });
 
+    response.once?.('finish', onResponseFinish);
     response.once?.('close', onResponseClose);
 
-    const timestamp = generateTimestamp();
+    const attachmentName = (typeof options?.fileName === 'string' && options.fileName.trim())
+        ? path.basename(options.fileName.trim())
+        : `${handle}-${generateTimestamp()}.zip`;
 
     // Set the archive name
-    response.attachment(`${handle}-${timestamp}.zip`);
+    response.attachment(attachmentName);
 
-    // This is the streaming magic
+    // Stream directly through the zero-copy byte counter to the HTTP response.
     // @ts-ignore
-    archive.pipe(response);
+    archive.pipe(byteCounter).pipe(response);
 
-    const manifest = {
-        schemaVersion: 1,
-        createdAt: new Date().toISOString(),
-        handle,
-        selection,
-    };
+    try {
+        const manifest = {
+            schemaVersion: 1,
+            createdAt: new Date().toISOString(),
+            handle,
+            selection,
+        };
 
-    archive.append(JSON.stringify(manifest, null, 2), { name: 'manifest.json' });
+        archive.append(JSON.stringify(manifest, null, 2), { name: 'manifest.json' });
 
-    // When the storage engine is anything other than `fs`, repo data lives in
-    // a database rather than on disk. Skip the engine dump entirely for pure
-    // filesystem selections; otherwise capture only the selected categories
-    // and record them in `_engine_meta.json` so restores intersect accurately.
-    const engine = getStorageEngine();
-    if (engine.kind !== 'fs') {
-        const engineCategories = selectionToEngineCategories(selection);
-        if (hasAnyEngineCategory(engineCategories)) {
-            const dumpStream = await engine.dumpUser(handle, { categories: engineCategories });
-            if (dumpStream != null) {
-                const engineMeta = {
-                    engineKind: engine.kind,
-                    schemaVersion: 1,
-                    createdAt: new Date().toISOString(),
-                    handle,
-                    categories: engineCategories,
-                };
-                // _engine_meta.json MUST be appended before _engine_dump.bin so
-                // restoreUserBackupArchive's analyze pass observes the meta entry
-                // first when walking the central directory in order.
-                archive.append(JSON.stringify(engineMeta, null, 2), { name: ENGINE_META_ENTRY });
-                archive.append(dumpStream, { name: ENGINE_DUMP_ENTRY });
+        // When the storage engine is anything other than `fs`, repo data lives in
+        // a database rather than on disk. Skip the engine dump entirely for pure
+        // filesystem selections; otherwise capture only the selected categories
+        // and record them in `_engine_meta.json` so restores intersect accurately.
+        const engine = getStorageEngine();
+        if (engine.kind !== 'fs') {
+            const engineCategories = selectionToEngineCategories(selection);
+            if (hasAnyEngineCategory(engineCategories)) {
+                const dumpStream = await engine.dumpUser(handle, { categories: engineCategories });
+                if (dumpStream != null) {
+                    const engineMeta = {
+                        engineKind: engine.kind,
+                        schemaVersion: 1,
+                        createdAt: new Date().toISOString(),
+                        handle,
+                        categories: engineCategories,
+                    };
+                    // _engine_meta.json MUST be appended before _engine_dump.bin so
+                    // restoreUserBackupArchive's analyze pass observes the meta entry
+                    // first when walking the central directory in order.
+                    archive.append(JSON.stringify(engineMeta, null, 2), { name: ENGINE_META_ENTRY });
+                    archive.append(dumpStream, { name: ENGINE_DUMP_ENTRY });
+                }
             }
         }
-    }
 
-    for (const filePath of targets.files) {
-        if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
-            continue;
-        }
+        for (const filePath of targets.files) {
+            if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
+                continue;
+            }
 
-        const archivePath = getBackupArchivePath(directories.root, filePath);
-        archive.file(filePath, { name: archivePath });
-    }
-
-    const extensionDirectories = new Set([
-        path.resolve(directories.extensions),
-        path.resolve(PUBLIC_DIRECTORIES.globalExtensions),
-    ]);
-
-    for (const directoryPath of targets.directories) {
-        if (!fs.existsSync(directoryPath) || !fs.statSync(directoryPath).isDirectory()) {
-            continue;
-        }
-
-        const archivePath = getBackupArchivePath(directories.root, directoryPath);
-        if (extensionDirectories.has(path.resolve(directoryPath))) {
-            appendExtensionDirectoryToArchive(archive, directoryPath, archivePath);
-        } else {
-            archive.directory(directoryPath, archivePath, (entry) => {
-                const segments = String(entry.name || '').split(/[\\/]+/);
-                return (hasGitMetadataSegment(entry.name) || segments.some(isStagingEntryName)) ? false : entry;
-            });
-        }
-    }
-
-    for (const { directory, match } of targets.filteredDirectories) {
-        if (!fs.existsSync(directory) || !fs.statSync(directory).isDirectory()) {
-            continue;
-        }
-
-        for (const filePath of collectMatchingDirectoryFiles(directory, match)) {
             const archivePath = getBackupArchivePath(directories.root, filePath);
             archive.file(filePath, { name: archivePath });
         }
-    }
 
-    archive.finalize();
+        const extensionDirectories = new Set([
+            path.resolve(directories.extensions),
+            path.resolve(PUBLIC_DIRECTORIES.globalExtensions),
+        ]);
+
+        for (const directoryPath of targets.directories) {
+            if (!fs.existsSync(directoryPath) || !fs.statSync(directoryPath).isDirectory()) {
+                continue;
+            }
+
+            const archivePath = getBackupArchivePath(directories.root, directoryPath);
+            if (extensionDirectories.has(path.resolve(directoryPath))) {
+                appendExtensionDirectoryToArchive(archive, directoryPath, archivePath);
+            } else {
+                archive.directory(directoryPath, archivePath, (entry) => {
+                    const segments = String(entry.name || '').split(/[\\/]+/);
+                    return (hasGitMetadataSegment(entry.name) || segments.some(isStagingEntryName)) ? false : entry;
+                });
+            }
+        }
+
+        for (const { directory, match } of targets.filteredDirectories) {
+            if (!fs.existsSync(directory) || !fs.statSync(directory).isDirectory()) {
+                continue;
+            }
+
+            for (const filePath of collectMatchingDirectoryFiles(directory, match)) {
+                const archivePath = getBackupArchivePath(directories.root, filePath);
+                archive.file(filePath, { name: archivePath });
+            }
+        }
+
+        archive.finalize();
+    } catch (error) {
+        detachResponseListeners();
+        archive.unpipe(byteCounter);
+        byteCounter.unpipe(response);
+        archive.destroy();
+        byteCounter.destroy();
+        if (!settled) {
+            settled = true;
+            options?.onError?.(error);
+        }
+        throw error;
+    }
 }

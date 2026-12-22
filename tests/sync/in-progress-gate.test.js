@@ -393,7 +393,8 @@ describe('isGatedPath', () => {
 
     test('does NOT match read-only paths', () => {
         const allowed = [
-            '/api/chats/get', '/api/chats/recent', '/api/chats/search', '/api/chats/export',
+            '/api/chats/get', '/api/chats/recent', '/api/chats/search', '/api/chats/export', '/api/chats/export/ticket',
+            '/api/users/backup', '/api/users/backup/ticket',
             '/api/chats/state/get', '/api/chats/state/get-batch', '/api/settings/get', '/api/settings/bootstrap',
             '/api/settings/get-snapshots', '/api/presets/state/get', '/api/presets/state/get-batch',
             '/api/worldinfo/get', '/api/worldinfo/list', '/api/characters/all', '/api/characters/get', '/api/characters/chats',

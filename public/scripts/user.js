@@ -239,25 +239,31 @@ export function clientBackupTimestamp() {
 }
 
 /**
- * Streams a user's backup ZIP from the server into a download.
+ * Streams a user's backup ZIP from the server through the host's native
+ * download pipeline using a single-use server download ticket.
  * @param {string} handle Handle of the user to backup
  * @param {Record<string, boolean>} selection Backup category selection
  * @param {object} [options]
  * @param {(progress: { loaded: number, total: number }) => void} [options.onProgress] Download progress; total is 0 when unknown
- * @returns {Promise<{ fileName: string, size: number }>} Saved file name and byte count (0 when the Android bridge saves it)
+ * @param {AbortSignal|null} [options.signal] Optional abort signal for status polling
+ * @returns {Promise<{ fileName: string, size: number, via?: 'android'|'browser' }>} Saved file name and byte count (0 when the Android bridge saves it)
  */
-export async function downloadUserBackup(handle, selection, { onProgress = null } = {}) {
-    const fileName = `${handle}-${clientBackupTimestamp()}.zip`;
+export async function downloadUserBackup(handle, selection, { onProgress = null, signal = null } = {}) {
+    const fallbackFileName = `${handle}-${clientBackupTimestamp()}.zip`;
     const result = await downloadFromServer({
-        url: '/api/users/backup',
-        fileName,
+        ticketUrl: '/api/users/backup/ticket',
+        fileName: fallbackFileName,
         mimeType: 'application/zip',
-        method: 'POST',
         headers: getRequestHeaders(),
         body: JSON.stringify({ handle, selection }),
         onProgress,
+        signal,
     });
-    return { fileName, size: Number(result?.size || 0) };
+    return {
+        fileName: result?.fileName || fallbackFileName,
+        size: Number(result?.size || 0),
+        via: result?.via,
+    };
 }
 
 export async function restoreUserData(uploadId, handle, selection, mode, callback, { onPhaseProgress = null, scratchCreds = null } = {}) {

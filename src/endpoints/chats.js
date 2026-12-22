@@ -10,6 +10,7 @@ import {
     acknowledgePersistedTasksById,
 } from '../luker-dispatch/chat-persistence.js';
 import { isPathUnderParent } from '../util.js';
+import { createDownloadTicketStore } from '../download-tickets.js';
 import { ConflictError, InvalidArgumentError, NotFoundError, StorageReadOnlyError } from '../storage/errors.js';
 import { TrashConflictError, TrashValidationError } from '../trash/errors.js';
 import { assertSafeRepoName, stripJsonlExt } from '../storage/name-validation.js';
@@ -885,33 +886,157 @@ router.post('/delete', validateAvatarUrlMiddleware, async function (request, res
     }
 });
 
-router.post('/export', validateAvatarUrlMiddleware, async function (request, response) {
+const chatExportTickets = createDownloadTicketStore();
+
+function parseChatExportRequest(request, response) {
     if (!request.body?.file || (!request.body.avatar_url && request.body.is_group === false)) {
-        return response.sendStatus(400);
+        response.sendStatus(400);
+        return null;
     }
 
     const isGroup = Boolean(request.body.is_group);
-    const exportfilename = request.body.exportfilename;
+    const target = isGroup
+        ? { isGroup: true, id: request.body.file }
+        : { isGroup: false, avatarUrl: request.body.avatar_url, file: request.body.file };
+    const format = request.body.format;
+    const rawName = String(request.body.exportfilename || '').trim();
+    const fallbackExt = format === 'txt' ? 'txt' : 'jsonl';
+    const exportfilename = path.basename(rawName || `${stripJsonlExt(String(request.body.file))}.${fallbackExt}`);
+
+    return {
+        isGroup,
+        target,
+        format,
+        exportfilename,
+        avatarUrl: request.body.avatar_url,
+        file: request.body.file,
+    };
+}
+
+function buildMissingChatExportError(parsed) {
+    const targetLabel = parsed.isGroup ? 'group' : (resolveAvatarDirectoryName(parsed.avatarUrl) || 'character');
+    return `Could not find chat to export. Source chat: ${targetLabel}/${stripJsonlExt(parsed.file)}.`;
+}
+
+router.post('/export', validateAvatarUrlMiddleware, async function (request, response) {
+    const parsed = parseChatExportRequest(request, response);
+    if (!parsed) {
+        return;
+    }
 
     try {
-        const target = isGroup
-            ? { isGroup: true, id: request.body.file }
-            : { isGroup: false, avatarUrl: request.body.avatar_url, file: request.body.file };
-        const exported = await exportChat(ownerFromRequest(request), target, request.body.format);
+        const exported = await exportChat(ownerFromRequest(request), parsed.target, parsed.format);
         if (exported == null) {
-            const targetLabel = isGroup ? 'group' : (resolveAvatarDirectoryName(request.body.avatar_url) || 'character');
-            const errorMessage = `Could not find chat to export. Source chat: ${targetLabel}/${stripJsonlExt(request.body.file)}.`;
+            const errorMessage = buildMissingChatExportError(parsed);
             console.error(errorMessage);
             return response.status(404).json({ error: errorMessage });
         }
 
-        console.info(`Chat exported as ${exportfilename}`);
+        console.info(`Chat exported as ${parsed.exportfilename}`);
         response.setHeader('Content-Type', exported.contentType);
-        response.setHeader('Content-Disposition', `attachment; filename="${encodeURI(path.basename(exportfilename))}"`);
+        response.setHeader('Content-Disposition', `attachment; filename="${encodeURI(parsed.exportfilename)}"`);
         return response.status(200).send(exported.content);
     } catch (error) {
         console.error('chat export failed.', error);
         return response.sendStatus(400);
+    }
+});
+
+router.post('/export/ticket', validateAvatarUrlMiddleware, async function (request, response) {
+    const parsed = parseChatExportRequest(request, response);
+    if (!parsed) {
+        return;
+    }
+
+    try {
+        const summary = await getChatSummary(ownerFromRequest(request), parsed.target);
+        if (summary == null) {
+            const errorMessage = buildMissingChatExportError(parsed);
+            console.error(errorMessage);
+            return response.status(404).json({ error: errorMessage });
+        }
+
+        const { ticket } = chatExportTickets.create({
+            ownerHandle: request.user.profile.handle,
+            fileName: parsed.exportfilename,
+            payload: parsed,
+        });
+
+        response.setHeader('Cache-Control', 'no-store');
+        return response.json({
+            ticket,
+            downloadUrl: `/api/chats/export/download/${ticket}`,
+            statusUrl: `/api/chats/export/ticket/${ticket}`,
+            fileName: parsed.exportfilename,
+        });
+    } catch (error) {
+        console.error('chat export ticket creation failed.', error);
+        return response.sendStatus(400);
+    }
+});
+
+router.get('/export/ticket/:ticket', function (request, response) {
+    response.setHeader('Cache-Control', 'no-store');
+    const lookup = chatExportTickets.getStatus(request.params.ticket, request.user.profile.handle);
+    if (!lookup.ok) {
+        return response.status(lookup.status).json({ error: lookup.error });
+    }
+    return response.json(lookup.status);
+});
+
+router.get('/export/download/:ticket', async function (request, response) {
+    response.setHeader('Cache-Control', 'no-store');
+    const claimed = chatExportTickets.claim(request.params.ticket, request.user.profile.handle);
+    if (!claimed.ok) {
+        return response.status(claimed.status).json({ error: claimed.error });
+    }
+
+    const { entry } = claimed;
+    const parsed = entry.payload;
+
+    try {
+        const exported = await exportChat(ownerFromRequest(request), parsed.target, parsed.format);
+        if (exported == null) {
+            const errorMessage = buildMissingChatExportError(parsed);
+            console.error(errorMessage);
+            chatExportTickets.markError(entry.ticket, errorMessage);
+            return response.status(404).json({ error: errorMessage });
+        }
+
+        const payloadBuffer = Buffer.isBuffer(exported.content)
+            ? exported.content
+            : Buffer.from(String(exported.content), 'utf8');
+        let settled = false;
+
+        const onFinish = () => {
+            response.off?.('close', onClose);
+            if (!settled) {
+                settled = true;
+                chatExportTickets.markDone(entry.ticket, payloadBuffer.byteLength);
+            }
+        };
+        const onClose = () => {
+            response.off?.('finish', onFinish);
+            if (!response.writableFinished && !settled) {
+                settled = true;
+                chatExportTickets.markAborted(entry.ticket, 0);
+            }
+        };
+        response.once?.('finish', onFinish);
+        response.once?.('close', onClose);
+
+        console.info(`Chat exported as ${entry.fileName}`);
+        response.setHeader('Content-Type', exported.contentType);
+        response.setHeader('X-Content-Type-Options', 'nosniff');
+        response.attachment(entry.fileName);
+        chatExportTickets.updateProgress(entry.ticket, payloadBuffer.byteLength);
+        return response.status(200).send(payloadBuffer);
+    } catch (error) {
+        console.error('chat export download failed.', error);
+        chatExportTickets.markError(entry.ticket, error?.message || 'Chat export failed');
+        if (!response.headersSent) {
+            return response.sendStatus(400);
+        }
     }
 });
 

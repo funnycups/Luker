@@ -1082,7 +1082,10 @@ export class DataPages extends LukerWindow {
         } else if (b.error) {
             status = `<div class="dw-banner error">${ic('x')}<span>${esc(b.error)}</span></div>`;
         } else if (b.done) {
-            status = `<div class="dw-banner">${ic('check')}<span>${t`Downloaded ${esc(b.done.fileName)} (${size(b.done.size)})`}</span></div>`;
+            const summary = b.done.size > 0
+                ? t`Downloaded ${esc(b.done.fileName)} (${size(b.done.size)})`
+                : t`Download started: ${esc(b.done.fileName)}`;
+            status = `<div class="dw-banner">${ic('check')}<span>${summary}</span></div>`;
         }
         const blocked = !this.snap.caps.allowFullBackup;
         return `

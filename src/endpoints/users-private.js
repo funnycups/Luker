@@ -22,7 +22,8 @@ import { diskCache, invalidateAllCharacterCaches } from '../characters/cache.js'
 import { deleteRecentChatIndexForHandle, invalidateRecentChatIndex } from '../chats/recent-index.js';
 import { invalidateLegacyThemeMigration } from '../themes/theme-migration.js';
 import { evictUserSkillResources, invalidateSkillMemoryIndex } from '../skills/index-invalidation.js';
-import { buildLanUrlCandidateDetails, color, Cache, getConfigValue, ensureDirectory, hasGitMetadataSegment, isMainServerLoopbackOnly, isValidUrl, normalizeZipEntryPath, trimTrailingSlash } from '../util.js';
+import { buildLanUrlCandidateDetails, color, Cache, generateTimestamp, getConfigValue, ensureDirectory, hasGitMetadataSegment, isMainServerLoopbackOnly, isValidUrl, normalizeZipEntryPath, trimTrailingSlash } from '../util.js';
+import { createDownloadTicketStore } from '../download-tickets.js';
 import {
     classifyExtensionGitPath,
     hasNonCanonicalGitSegment,
@@ -1667,43 +1668,144 @@ router.post('/change-password', async (request, response) => {
     }
 });
 
+const backupDownloadTickets = createDownloadTicketStore();
+
+/**
+ * Validates and authorizes a user backup request shared by direct streaming
+ * (`POST /backup`) and one-shot ticket issuance (`POST /backup/ticket`).
+ * Sends the HTTP error response and returns `null` when validation fails.
+ * @param {import('express').Request} request
+ * @param {import('express').Response} response
+ * @returns {Promise<{ handle: string, selection: Record<string, boolean>, isAdminUser: boolean } | null>}
+ */
+async function resolveAuthorizedBackupRequest(request, response) {
+    const allowFullDataBackup = !!getConfigValue('backups.allowFullDataBackup', true, 'boolean');
+
+    if (!allowFullDataBackup) {
+        console.warn('Backup failed: Full data backup is disabled in configuration');
+        response.status(403).json({ error: 'Full data backup is disabled' });
+        return null;
+    }
+
+    const handle = request.body.handle;
+
+    if (!handle || typeof handle !== 'string') {
+        console.warn('Backup failed: Missing required fields');
+        response.status(400).json({ error: 'Missing required fields' });
+        return null;
+    }
+
+    if (handle !== request.user.profile.handle && !request.user.profile.admin) {
+        console.error('Backup failed: Unauthorized');
+        response.status(403).json({ error: 'Unauthorized' });
+        return null;
+    }
+
+    if (handle !== request.user.profile.handle && !(await storage.getItem(toKey(handle)))) {
+        console.warn('Backup failed: User not found');
+        response.status(404).json({ error: 'User not found' });
+        return null;
+    }
+
+    const isAdminUser = Boolean(request.user?.profile?.admin);
+    const parsedSelection = parseBackupSelectionPayload(request.body.selection);
+    const selection = sanitizeBackupSelectionForUser(parsedSelection, isAdminUser);
+    if (!Object.values(selection).some(Boolean)) {
+        response.status(400).json({ error: 'At least one backup category must be selected.' });
+        return null;
+    }
+
+    return { handle, selection, isAdminUser };
+}
+
 router.post('/backup', async (request, response) => {
     try {
-        const allowFullDataBackup = !!getConfigValue('backups.allowFullDataBackup', true, 'boolean');
-
-        if (!allowFullDataBackup) {
-            console.warn('Backup failed: Full data backup is disabled in configuration');
-            return response.status(403).json({ error: 'Full data backup is disabled' });
+        const resolved = await resolveAuthorizedBackupRequest(request, response);
+        if (!resolved) {
+            return;
         }
 
-        const handle = request.body.handle;
-
-        if (!handle || typeof handle !== 'string') {
-            console.warn('Backup failed: Missing required fields');
-            return response.status(400).json({ error: 'Missing required fields' });
-        }
-
-        if (handle !== request.user.profile.handle && !request.user.profile.admin) {
-            console.error('Backup failed: Unauthorized');
-            return response.status(403).json({ error: 'Unauthorized' });
-        }
-
-        if (handle !== request.user.profile.handle && !(await storage.getItem(toKey(handle)))) {
-            console.warn('Backup failed: User not found');
-            return response.status(404).json({ error: 'User not found' });
-        }
-
-        const isAdminUser = Boolean(request.user?.profile?.admin);
-        const parsedSelection = parseBackupSelectionPayload(request.body.selection);
-        const selection = sanitizeBackupSelectionForUser(parsedSelection, isAdminUser);
-        if (!Object.values(selection).some(Boolean)) {
-            return response.status(400).json({ error: 'At least one backup category must be selected.' });
-        }
-
-        await createBackupArchive(handle, response, selection, { includeGlobalExtensions: isAdminUser });
+        await createBackupArchive(resolved.handle, response, resolved.selection, {
+            includeGlobalExtensions: resolved.isAdminUser,
+        });
     } catch (error) {
         console.error('Backup failed', error);
+        if (!response.headersSent) {
+            return response.sendStatus(500);
+        }
+    }
+});
+
+router.post('/backup/ticket', async (request, response) => {
+    try {
+        const resolved = await resolveAuthorizedBackupRequest(request, response);
+        if (!resolved) {
+            return;
+        }
+
+        const fileName = `${resolved.handle}-${generateTimestamp()}.zip`;
+        const { ticket } = backupDownloadTickets.create({
+            ownerHandle: request.user.profile.handle,
+            fileName,
+            payload: {
+                handle: resolved.handle,
+                selection: resolved.selection,
+                includeGlobalExtensions: resolved.isAdminUser,
+            },
+        });
+
+        response.setHeader('Cache-Control', 'no-store');
+        return response.json({
+            ticket,
+            downloadUrl: `/api/users/backup/download/${ticket}`,
+            statusUrl: `/api/users/backup/ticket/${ticket}`,
+            fileName,
+        });
+    } catch (error) {
+        console.error('Backup ticket creation failed', error);
         return response.sendStatus(500);
+    }
+});
+
+router.get('/backup/ticket/:ticket', (request, response) => {
+    response.setHeader('Cache-Control', 'no-store');
+    const lookup = backupDownloadTickets.getStatus(request.params.ticket, request.user.profile.handle);
+    if (!lookup.ok) {
+        return response.status(lookup.status).json({ error: lookup.error });
+    }
+    return response.json(lookup.status);
+});
+
+router.get('/backup/download/:ticket', async (request, response) => {
+    response.setHeader('Cache-Control', 'no-store');
+    const claimed = backupDownloadTickets.claim(request.params.ticket, request.user.profile.handle);
+    if (!claimed.ok) {
+        return response.status(claimed.status).json({ error: claimed.error });
+    }
+
+    const { entry } = claimed;
+    const allowFullDataBackup = !!getConfigValue('backups.allowFullDataBackup', true, 'boolean');
+    if (!allowFullDataBackup) {
+        backupDownloadTickets.markError(entry.ticket, 'Full data backup is disabled');
+        return response.status(403).json({ error: 'Full data backup is disabled' });
+    }
+
+    try {
+        response.setHeader('X-Content-Type-Options', 'nosniff');
+        await createBackupArchive(entry.payload.handle, response, entry.payload.selection, {
+            includeGlobalExtensions: entry.payload.includeGlobalExtensions,
+            fileName: entry.fileName,
+            onProgress: (bytesWritten) => backupDownloadTickets.updateProgress(entry.ticket, bytesWritten),
+            onComplete: (bytesWritten) => backupDownloadTickets.markDone(entry.ticket, bytesWritten),
+            onError: (err) => backupDownloadTickets.markError(entry.ticket, err?.message || 'Backup failed'),
+            onAbort: (bytesWritten) => backupDownloadTickets.markAborted(entry.ticket, bytesWritten),
+        });
+    } catch (error) {
+        console.error('Backup download failed', error);
+        backupDownloadTickets.markError(entry.ticket, error?.message || 'Backup failed');
+        if (!response.headersSent) {
+            return response.sendStatus(500);
+        }
     }
 });
 
