@@ -269,9 +269,10 @@ export function registerCoreMacros(MacroRegistry = activeMacroRegistry, context 
             // can't use the resolve callback because we need to inject our
             // own loop_key / loop_value via env.dynamicMacros below; calling
             // MacroEngine directly is the existing way to do that.
+            const vars = env?.variables ?? ctx.variables;
             const getters = {
-                local: (n) => ctx.variables.local.get(n),
-                global: (n) => ctx.variables.global.get(n),
+                local: (n) => vars?.local?.get?.(n),
+                global: (n) => vars?.global?.get?.(n),
             };
             const { container, body } = splitEachCollectionAndBody(
                 String(rawCollection ?? '').trim(),
