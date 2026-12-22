@@ -29,7 +29,8 @@ import { instruct_presets } from './instruct-mode.js';
 import { ensureKoboldPresetHydrated, kai_settings } from './kai-settings.js';
 import { convertNovelPreset, ensureNovelPresetHydrated } from './nai-settings.js';
 import { applyPresetBodyChangesToSettings, captureCharacterBoundSettingsSave, ensureOpenAIPresetHydrated, persistCapturedCharacterBoundSettings, getActiveCardBoundGhostSnapshot, getChatCompletionPreset, getPresetApplicationPromise, isCustomConnectionTransition, maybeApplyCharacterBoundPreset, oai_settings, openai_setting_names, openai_settings } from './openai.js';
-import { decodeCardBoundOptionValue } from './lib/preset-ref-codec.js';
+import { decodeCardBoundOptionValue, encodeCardBoundOptionValue } from './lib/preset-ref-codec.js';
+import { escapeHtml } from './lib/html-escape.js';
 import {
     ensureBuiltinPresetLoaded,
     getBuiltinPresetSync,
@@ -212,14 +213,15 @@ async function managePresetLinkedLorebook(apiId) {
         return;
     }
 
-    const extensions = ensurePlainObject(presetManager.readPresetExtensionField({ name: presetName, path: '' }) || {});
+    const origin = presetManager.getSelectedPresetOrigin();
+    const extensions = ensurePlainObject(presetManager.readPresetExtensionField({ name: presetName, path: '', origin }) || {});
     const payload = getPresetLinkedLorebookFromExtensions(extensions);
 
     if (payload) {
         const existing = world_names?.includes(payload.name) ? await loadWorldInfo(payload.name) : null;
         const canImport = !(existing && (await buildObjectPatchOperationsAsync(existing, payload.data)).length === 0);
         const header = t`This preset has a linked World/Lorebook.`;
-        const body = `${t`Preset`}: <code>${presetName}</code><br>${t`Linked World/Lorebook`}: <code>${payload.name}</code><br><br>${t`Import and activate it now?`}`;
+        const body = `${t`Preset`}: <code>${escapeHtml(presetName)}</code><br>${t`Linked World/Lorebook`}: <code>${escapeHtml(payload.name)}</code><br><br>${t`Import and activate it now?`}`;
         const action = await Popup.show.confirm(header, body, {
             okButton: canImport ? t`Import` : false,
             cancelButton: t`Close`,
@@ -246,7 +248,7 @@ async function managePresetLinkedLorebook(apiId) {
 
         const shouldUnlink = await Popup.show.confirm(
             t`Unlink linked World/Lorebook?`,
-            `${t`Preset`}: <code>${presetName}</code><br>${t`Linked World/Lorebook`}: <code>${payload.name}</code>`,
+            `${t`Preset`}: <code>${escapeHtml(presetName)}</code><br>${t`Linked World/Lorebook`}: <code>${escapeHtml(payload.name)}</code>`,
             {
                 okButton: t`Unlink`,
                 cancelButton: t`Keep`,
@@ -258,7 +260,7 @@ async function managePresetLinkedLorebook(apiId) {
 
         const nextExtensions = structuredClone(extensions);
         delete nextExtensions[PRESET_LINKED_LOREBOOK_KEY];
-        await presetManager.writePresetExtensionField({ name: presetName, path: '', value: nextExtensions });
+        await presetManager.writePresetExtensionField({ name: presetName, path: '', value: nextExtensions, origin });
         toastr.success(t`Linked World/Lorebook removed from preset.`);
         return;
     }
@@ -283,7 +285,7 @@ async function managePresetLinkedLorebook(apiId) {
 
     const nextExtensions = structuredClone(extensions);
     nextExtensions[PRESET_LINKED_LOREBOOK_KEY] = createPresetLinkedLorebookPayload(worldName, data);
-    await presetManager.writePresetExtensionField({ name: presetName, path: '', value: nextExtensions });
+    await presetManager.writePresetExtensionField({ name: presetName, path: '', value: nextExtensions, origin });
     toastr.success(t`Linked World/Lorebook saved to the current preset.`);
 }
 
@@ -403,6 +405,8 @@ function registerPresetManagers() {
                 searchPlaceholder: t`Search...`,
                 translate,
                 actions: {
+                    prompt: async (message, defaultValue = '') => await Popup.show.input(message, '', defaultValue),
+                    confirm: async (message) => (await Popup.show.confirm(message, '')) === POPUP_RESULT.AFFIRMATIVE,
                     deleteButtonTitle: primaryManager.isAdvancedFormatting() ? t`Delete template` : t`Delete preset`,
                     canDelete: ({ text, element }) => primaryManager.canDeletePreset(text, element),
                     onDelete: async ({ text, element }) => {
@@ -885,7 +889,7 @@ class PresetManager {
      * @returns {Promise<void>}
      */
     async selectPreset(value) {
-        const option = $(this.select).filter(function () {
+        const option = $(this.select).find('option').filter(function () {
             return $(this).val() === value;
         });
         option.prop('selected', true);
@@ -1078,6 +1082,7 @@ class PresetManager {
         }
         let errorToasted = false;
         try {
+            await eventSource.emit(event_types.PRESET_RENAMED_BEFORE, { apiId: this.apiId, oldName, newName });
             const headers = createIdempotencyHeaders(getRequestHeaders());
             await flushPendingSettingsSave();
 
@@ -1191,6 +1196,11 @@ class PresetManager {
 
             this.updatePresetNameInGroups(canonicalOldName, canonicalNewName);
             this.rebuildSelectWithGroups();
+            await eventSource.emit(event_types.PRESET_RENAMED, {
+                apiId: this.apiId,
+                oldName: canonicalOldName,
+                newName: canonicalNewName,
+            });
             return { oldName: canonicalOldName, newName: canonicalNewName };
         } catch (error) {
             if (!errorToasted) {
@@ -1356,6 +1366,9 @@ class PresetManager {
         const storedPreset = preset && typeof preset === 'object'
             ? structuredClone(preset)
             : preset;
+        if (this.isAdvancedFormatting() && storedPreset && typeof storedPreset === 'object') {
+            storedPreset.name = name;
+        }
 
         if (presetExists) {
             if (this.isKeyedApi()) {
@@ -1816,6 +1829,7 @@ class PresetManager {
                 await this.ensurePresetHydrated(resolvedName);
             } catch (error) {
                 console.warn(`Could not hydrate preset "${resolvedName}" before delete`, error);
+                continue;
             }
             const linkedLorebook = this.readPresetExtensionField({
                 name: resolvedName,
@@ -1865,6 +1879,9 @@ class PresetManager {
         }
 
         this._removeDeletedPresetsFromLocalState(deletedNames, { switchPresets });
+        for (const deletedName of deletedNames) {
+            await eventSource.emit(event_types.PRESET_DELETED, { apiId: this.apiId, name: deletedName });
+        }
 
         return true;
     }
@@ -2220,6 +2237,9 @@ class PresetManager {
                     return { ...current, chat_completion_preset: { presets: nextPresets, defaultPresetName: binding.defaultPresetName } };
                 });
                 if (!ok) throw new Error('Failed to save character-bound preset extensions');
+                if (targetId === Number(this_chid) && !selected_group) {
+                    await maybeApplyCharacterBoundPreset({ preserveSelectionForSameContext: true });
+                }
                 return;
             }
         }
@@ -2426,12 +2446,14 @@ class PresetManager {
     getGroupDepth(groupId) {
         const groups = this.getPresetGroups();
         const groupMap = new Map(groups.map(g => [g.id, g]));
+        const visited = new Set([groupId]);
         let depth = 0;
         let current = groupMap.get(groupId);
         while (current && current.parentId) {
+            if (visited.has(current.parentId)) break;
+            visited.add(current.parentId);
             depth++;
             current = groupMap.get(current.parentId);
-            if (depth > 100) break; // guard against circular refs
         }
         return depth;
     }
@@ -2641,13 +2663,15 @@ class PresetManager {
 async function presetCommandCallback(_, name) {
     const shouldReconnect = !isCustomConnectionTransition() && online_status !== 'no_connection';
     const presetManager = getPresetManager();
-    const allPresets = presetManager.getAllPresets();
-    const currentPreset = presetManager.getSelectedPresetName();
 
     if (!presetManager) {
         console.debug(`Preset Manager not found for API: ${main_api}`);
         return '';
     }
+
+    const allPresets = presetManager.getAllPresets();
+    const currentPreset = presetManager.getSelectedPresetName();
+    const currentOptionValue = String($(presetManager.select).val() ?? '');
 
     if (!name) {
         console.log('No name provided for /preset command, using current preset');
@@ -2659,19 +2683,29 @@ async function presetCommandCallback(_, name) {
         return currentPreset;
     }
 
+    const resolveCommandPresetValue = (targetName) => {
+        if (presetManager.apiId === 'openai' && !selected_group) {
+            const activeAvatar = characters[this_chid]?.avatar;
+            if (activeAvatar) {
+                const cardValue = presetManager.findPreset(targetName, { origin: { kind: 'character', avatar: activeAvatar } });
+                if (cardValue !== undefined) {
+                    return cardValue;
+                }
+            }
+        }
+        return presetManager.findPreset(targetName, { origin: 'global' }) ?? presetManager.findPreset(targetName, { origin: 'any' });
+    };
+
     // Find exact match
     const exactMatch = allPresets.find(p => p.toLowerCase().trim() === name.toLowerCase().trim());
 
     if (exactMatch) {
         console.log('Found exact preset match', exactMatch);
+        const presetValue = resolveCommandPresetValue(exactMatch);
 
-        if (currentPreset !== exactMatch) {
-            const presetValue = presetManager.findPreset(exactMatch);
-
-            if (presetValue) {
-                await presetManager.selectPreset(presetValue);
-                shouldReconnect && await waitForConnection();
-            }
+        if (presetValue !== undefined && String(presetValue) !== currentOptionValue) {
+            await presetManager.selectPreset(presetValue);
+            shouldReconnect && await waitForConnection();
         }
 
         return exactMatch;
@@ -2686,12 +2720,12 @@ async function presetCommandCallback(_, name) {
         }
 
         const fuzzyPresetName = fuzzyMatch[0].item;
-        const fuzzyPresetValue = presetManager.findPreset(fuzzyPresetName);
+        const fuzzyPresetValue = resolveCommandPresetValue(fuzzyPresetName);
 
-        if (fuzzyPresetValue) {
+        if (fuzzyPresetValue !== undefined) {
             console.log('Found fuzzy preset match', fuzzyPresetName);
 
-            if (currentPreset !== fuzzyPresetName) {
+            if (String(fuzzyPresetValue) !== currentOptionValue) {
                 await presetManager.selectPreset(fuzzyPresetValue);
                 shouldReconnect && await waitForConnection();
             }
@@ -2809,17 +2843,10 @@ export async function initPresetManager() {
                 }
                 try {
                     await renameCharacterBoundPreset(character, oldName, newName);
-                    // Rebuild the ghost optgroup + preserve selection.
-                    // `maybeApplyCharacterBoundPreset` calls
-                    // `upsertCharacterBoundRuntimeOptions`, which regenerates
-                    // each ghost <option>'s value via
-                    // `encodeCardBoundOptionValue(avatar, newName)` and its
-                    // textContent from the new name; the runtimeOptions Map
-                    // key is refreshed in the same pass. We do NOT hand-patch
-                    // the DOM `option.textContent` — doing so would desync
-                    // the Map (Task 3 depends on the Map to look up the
-                    // preset body by value).
-                    await maybeApplyCharacterBoundPreset();
+                    await maybeApplyCharacterBoundPreset({
+                        preserveSelectionForSameContext: true,
+                        reselectOptionValue: encodeCardBoundOptionValue(character.avatar, newName),
+                    });
                     toastr.success(t`Card-bound preset renamed`);
                 } catch (err) {
                     console.error('card-bound rename failed', err);
@@ -2848,18 +2875,11 @@ export async function initPresetManager() {
             return;
         }
 
-        await eventSource.emit(event_types.PRESET_RENAMED_BEFORE, { apiId: apiId, oldName: oldName, newName: newName });
-        let renamed;
         try {
-            renamed = await presetManager.renamePreset(newName);
+            await presetManager.renamePreset(newName);
         } catch {
             return;
         }
-        await eventSource.emit(event_types.PRESET_RENAMED, {
-            apiId: apiId,
-            oldName: renamed?.oldName || oldName,
-            newName: renamed?.newName || newName,
-        });
 
         const successToast = !presetManager.isAdvancedFormatting() ? t`Preset renamed` : t`Template renamed`;
         toastr.success(successToast);
@@ -2945,13 +2965,16 @@ export async function initPresetManager() {
         }
 
         const name = presetManager.getSelectedPresetName();
-        const data = await presetManager.getDefaultPreset(name);
-
         if (name == 'gui') {
             toastr.info(t`Cannot restore GUI preset`);
             return;
         }
 
+        const selectedOpt = $(presetManager.select).find('option:selected');
+        const isCharBoundSelected = presetManager.apiId === 'openai'
+            && selectedOpt.attr('data-luker-char-bound') === '1';
+
+        const data = isCharBoundSelected ? { isDefault: false } : await presetManager.getDefaultPreset(name);
         if (!data) {
             return;
         }
@@ -2997,7 +3020,8 @@ export async function initPresetManager() {
             invalidateResourceReadsByPrefix('/api/presets/');
             presetManager.updateList(restoredName, restoredPreset, { select: false });
             const option = presetManager.findPreset(restoredName, { origin: 'global' });
-            presetManager.selectPreset(option);
+            await flushPendingSettingsSave();
+            await presetManager.selectPreset(option);
             const successToast = !presetManager.isAdvancedFormatting() ? t`Default preset restored` : t`Default template restored`;
             toastr.success(successToast);
         } else {
@@ -3009,11 +3033,11 @@ export async function initPresetManager() {
                 return;
             }
 
-            const selectedOpt = $(presetManager.select).find('option:selected');
-            const option = (presetManager.apiId === 'openai' && selectedOpt.attr('data-luker-char-bound') === '1')
+            const option = isCharBoundSelected
                 ? selectedOpt.val()
                 : presetManager.findPreset(name, { origin: 'global' });
-            presetManager.selectPreset(option);
+            await flushPendingSettingsSave();
+            await presetManager.selectPreset(option);
             const successToast = !presetManager.isAdvancedFormatting() ? t`Preset restored` : t`Template restored`;
             toastr.success(successToast);
         }

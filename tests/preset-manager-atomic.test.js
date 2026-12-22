@@ -728,6 +728,7 @@ describe('PresetManager atomic rename, delete-batch & trash undo', () => {
         expect(JSON.parse(init.body)).toEqual({ apiId: 'openai', names: ['Beta'], undoable: false });
         expect(pm.getSelectedPresetName()).toBe('Alpha');
         expect(showUndoToastMock).not.toHaveBeenCalled();
+        expect(eventSourceMock.emit).toHaveBeenCalledWith(event_types.PRESET_DELETED, { apiId: 'openai', name: 'Beta' });
 
         // Deleting GUI preset on kobold remains blocked
         const koboldPm = getPresetManager('kobold');
@@ -825,7 +826,10 @@ describe('PresetManager atomic rename, delete-batch & trash undo', () => {
         });
 
         const oaiPm = getPresetManager('openai');
+        eventSourceMock.emit.mockClear();
         await oaiPm.renamePreset('NewOai', { oldName: 'OldOai' });
+        expect(eventSourceMock.emit).toHaveBeenCalledWith(event_types.PRESET_RENAMED_BEFORE, { apiId: 'openai', oldName: 'OldOai', newName: 'NewOai' });
+        expect(eventSourceMock.emit).toHaveBeenCalledWith(event_types.PRESET_RENAMED, { apiId: 'openai', oldName: 'OldOai', newName: 'NewOai' });
         expect(loadSync).not.toHaveBeenCalled();
         expect(mockState.openaiNames.OldOai).toBeUndefined();
         expect(mockState.openaiNames.NewOai).toBe(1);
@@ -845,5 +849,21 @@ describe('PresetManager atomic rename, delete-batch & trash undo', () => {
         expect(mockState.textgenPresets[1]).toEqual({ apiId: 'textgenerationwebui', name: 'NewTg', loaded: true });
         expect(loadSync).toHaveBeenCalledTimes(1);
         expect(loadSync).toHaveBeenCalledWith('textgenerationwebui', 'NewTg');
+    });
+
+    test('_collectLinkedLorebookExtensions skips corrupt presets whose async hydration fails instead of triggering sync XHR', async () => {
+        const pm = getPresetManager('openai');
+        const hydrateSpy = jest.spyOn(pm, 'ensurePresetHydrated').mockRejectedValueOnce(new Error('HTTP 422 corrupt preset'));
+        const readExtSpy = jest.spyOn(pm, 'readPresetExtensionField');
+        const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            const byName = await pm._collectLinkedLorebookExtensions(['Alpha']);
+            expect(byName.size).toBe(0);
+            expect(readExtSpy).not.toHaveBeenCalled();
+        } finally {
+            hydrateSpy.mockRestore();
+            readExtSpy.mockRestore();
+            warnSpy.mockRestore();
+        }
     });
 });

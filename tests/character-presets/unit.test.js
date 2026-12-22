@@ -70,6 +70,7 @@ test('add throws on duplicate name', async () => {
     const c = ctx.characters[0];
     await addCharacterBoundPreset(c, 'Foo', {});
     await expect(addCharacterBoundPreset(c, 'Foo', {})).rejects.toThrow(/already exists/);
+    await expect(addCharacterBoundPreset(c, 'foo', {})).rejects.toThrow(/already exists/);
 });
 
 test('add throws on empty name', async () => {

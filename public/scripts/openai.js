@@ -6984,13 +6984,13 @@ function getCharacterBoundContextKey(character) {
  * @param {Array<{name:string, preset:object}>} presets
  * @returns {{ prepared: boolean, selectedValue: string, selectedRestored: boolean, selectedBodyChanged: boolean }}
  */
-function upsertCharacterBoundRuntimeOptions(character, presets) {
+function upsertCharacterBoundRuntimeOptions(character, presets, { preferredSelectedValue = '' } = {}) {
     if (!character || !character.avatar || !Array.isArray(presets) || presets.length === 0) {
         removeCharacterBoundRuntimeOptions();
         return { prepared: false, selectedValue: '', selectedRestored: false, selectedBodyChanged: false };
     }
     const $sel = $('#settings_preset_openai');
-    const previousSelectedValue = String($sel.val() ?? '');
+    const previousSelectedValue = preferredSelectedValue || String($sel.val() ?? '');
     // Rebuild the DOM options, but re-use the cached body objects. Callers
     // hold `getPresetList().presets[i]` across a save, so replacing a body
     // would make their mutations invisible.
@@ -7034,6 +7034,13 @@ function upsertCharacterBoundRuntimeOptions(character, presets) {
     );
     if (selectedRestored) {
         setOpenAIPresetSelectValueSilently(previousSelectedValue);
+        if (preferredSelectedValue) {
+            const selectedEntry = characterBoundPresetState.runtimeOptions.get(previousSelectedValue);
+            lastOpenAIPresetSelectValue = previousSelectedValue;
+            if (selectedEntry?.name) {
+                oai_settings.preset_settings_openai = selectedEntry.name;
+            }
+        }
         updateCharacterBoundPresetBadge(true);
     } else {
         syncLukerSelect(/** @type {HTMLSelectElement | undefined} */ ($sel[0]));
@@ -7075,7 +7082,7 @@ function getCurrentPresetBodyForBinding() {
     return getChatCompletionPreset(oai_settings, { includeConnectionFields: false });
 }
 
-async function maybeApplyCharacterBoundPreset({ preserveSelectionForSameContext = false } = {}) {
+async function maybeApplyCharacterBoundPreset({ preserveSelectionForSameContext = false, reselectOptionValue = '' } = {}) {
     if (!openai_setting_names || Object.keys(openai_setting_names).length === 0) {
         updateCharacterBoundPresetBadge(false);
         return;
@@ -7163,7 +7170,9 @@ async function maybeApplyCharacterBoundPreset({ preserveSelectionForSameContext 
 
     if (boundList.length > 0) {
         // Render ghost optgroup with one option per card-bound preset.
-        const { prepared, selectedValue, selectedBodyChanged } = upsertCharacterBoundRuntimeOptions(character, boundList);
+        const { prepared, selectedValue, selectedBodyChanged } = upsertCharacterBoundRuntimeOptions(character, boundList, {
+            preferredSelectedValue: reselectOptionValue,
+        });
         if (!prepared) {
             characterBoundPresetState.active = false;
             characterBoundPresetState.appliedContextKey = contextKey;
@@ -8666,9 +8675,8 @@ function onSettingsPresetChange(event) {
 
             const needsUnsavedConfirm = isUserInitiated
                 && !wasCharacterBoundPreset
-                && !requestedUsingCharacterBound
                 && Boolean(presetNameBefore)
-                && requestedPresetName !== presetNameBefore
+                && (requestedUsingCharacterBound || requestedPresetName !== presetNameBefore)
                 && hasUnsavedOpenAIPresetChanges(presetNameBefore, { selectValue: previousSelectValue });
 
             let preset = requestedUsingCharacterBound

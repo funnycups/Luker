@@ -27,10 +27,15 @@ loadRealJQuery();
 
 const mockCharacters = [];
 const mockGlobalPresets = new Map();
+const mockPresetStates = new Map();
 const maybeApplyCharacterBoundPresetMock = jest.fn(async () => {});
 let nextConfirmResult = 1;
 let activeDisplayPopup = null;
 let onConfirmOpenHook = null;
+
+function stateKey(target, ns) {
+    return `${target?.origin?.avatar || 'global'}::${target?.name || ''}::${ns}`;
+}
 
 const realPresetsApi = createCharacterPresetsApi({
     getContext: () => ({
@@ -52,6 +57,17 @@ const realPresetsApi = createCharacterPresetsApi({
                 mockGlobalPresets.set(name, JSON.parse(JSON.stringify(body)));
             },
         }),
+        presets: {
+            state: {
+                deleteAll: async (target) => {
+                    const prefix = `${target?.origin?.avatar || 'global'}::${target?.name || ''}::`;
+                    for (const key of [...mockPresetStates.keys()]) {
+                        if (key.startsWith(prefix)) mockPresetStates.delete(key);
+                    }
+                    return { ok: true };
+                },
+            },
+        },
     }),
 });
 
@@ -103,9 +119,48 @@ jest.unstable_mockModule('../../public/scripts/popup.js', () => {
     };
 });
 
+jest.unstable_mockModule('../../public/scripts/utils.js', () => ({
+    getSanitizedFilename: async (name) => String(name || '').trim(),
+    equalsIgnoreCaseAndAccents: (a, b) => String(a ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase() === String(b ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase(),
+}));
+
 jest.unstable_mockModule('../../public/scripts/st-context.js', () => ({
     getContext: () => ({
         characters: mockCharacters,
+        presets: {
+            state: {
+                list: async ({ target } = {}) => {
+                    const prefix = `${target?.origin?.avatar || 'global'}::${target?.name || ''}::`;
+                    const namespaces = [...mockPresetStates.keys()]
+                        .filter((k) => k.startsWith(prefix))
+                        .map((k) => k.slice(prefix.length));
+                    return { ok: true, namespaces };
+                },
+                getBatch: async (namespaces, { target } = {}) => {
+                    const results = new Map();
+                    for (const ns of namespaces) {
+                        const key = stateKey(target, ns);
+                        if (mockPresetStates.has(key)) {
+                            results.set(ns, { ok: true, state: structuredClone(mockPresetStates.get(key)) });
+                        }
+                    }
+                    return { ok: true, results };
+                },
+                update: async (ns, updater, { target } = {}) => {
+                    const key = stateKey(target, ns);
+                    const next = updater(mockPresetStates.get(key) ?? null);
+                    mockPresetStates.set(key, structuredClone(next));
+                    return { ok: true, state: next };
+                },
+                deleteAll: async (target) => {
+                    const prefix = `${target?.origin?.avatar || 'global'}::${target?.name || ''}::`;
+                    for (const key of [...mockPresetStates.keys()]) {
+                        if (key.startsWith(prefix)) mockPresetStates.delete(key);
+                    }
+                    return { ok: true };
+                },
+            },
+        },
         getPresetManager: () => ({
             select: document.createElement('select'),
             ensurePresetHydrated: async () => {},
@@ -157,6 +212,7 @@ beforeEach(() => {
     document.body.innerHTML = '';
     mockCharacters.length = 0;
     mockGlobalPresets.clear();
+    mockPresetStates.clear();
     maybeApplyCharacterBoundPresetMock.mockClear();
     nextConfirmResult = 1;
     activeDisplayPopup = null;
@@ -343,5 +399,68 @@ describe('manage-bound-presets-dialog showUndoToast on discard', () => {
         expect(realPresetsApi.listCharacterBoundPresets(character)).toEqual([
             { name: 'DropCard', preset: { temperature: 0.95 }, isDefault: true },
         ]);
+    });
+
+    test('openClearWithSalvageDialog blocks empty save target without clearing and restores discarded preset state sidecars on Undo', async () => {
+        const character = {
+            avatar: 'Seraphina.png',
+            name: 'Seraphina',
+            data: {
+                name: 'Seraphina',
+                extensions: {
+                    luker: {
+                        chat_completion_preset: {
+                            presets: [
+                                { name: 'DropWithState', preset: { temperature: 0.7 } },
+                            ],
+                            defaultPresetName: 'DropWithState',
+                        },
+                    },
+                },
+            },
+        };
+        mockCharacters.push(character);
+        const ref = { origin: { avatar: 'Seraphina.png' }, name: 'DropWithState' };
+        mockPresetStates.set(stateKey(ref, 'notes'), { memo: 'preserve-me' });
+
+        // First attempt: leave save target empty -> dialog re-opens instead of clearing!
+        let attempt = 0;
+        onConfirmOpenHook = async (dlg) => {
+            attempt++;
+            if (attempt === 1) {
+                const input = dlg.querySelector('.luker-cbp-row[data-slot-name="DropWithState"] .luker-cbp-global-name');
+                input.value = '   ';
+                window.jQuery(input).trigger('input');
+                nextConfirmResult = POPUP_RESULT.AFFIRMATIVE;
+            } else {
+                // Second attempt: cancel out -> slot remains intact!
+                nextConfirmResult = POPUP_RESULT.CANCELLED;
+            }
+        };
+
+        const cancelled = await openClearWithSalvageDialog(character);
+        expect(cancelled).toBe(false);
+        expect(attempt).toBe(2);
+        expect(realPresetsApi.listCharacterBoundPresets(character)).toHaveLength(1);
+
+        // Now discard with Undo and confirm state sidecar is restored on Undo
+        onConfirmOpenHook = async (dlg) => {
+            const dropRadio = dlg.querySelector('.luker-cbp-row[data-slot-name="DropWithState"] input.luker-cbp-action[value="discard"]');
+            dropRadio.checked = true;
+            window.jQuery(dropRadio).trigger('change');
+            nextConfirmResult = POPUP_RESULT.AFFIRMATIVE;
+        };
+
+        const cleared = await openClearWithSalvageDialog(character);
+        expect(cleared).toBe(true);
+        expect(mockPresetStates.has(stateKey(ref, 'notes'))).toBe(false);
+
+        const undoBtn = document.querySelector('#toast-container .prompt-manager-toggle-undo-button');
+        expect(undoBtn).not.toBeNull();
+        undoBtn.click();
+        await flushAsync();
+        await flushAsync();
+
+        expect(mockPresetStates.get(stateKey(ref, 'notes'))).toEqual({ memo: 'preserve-me' });
     });
 });

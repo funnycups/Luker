@@ -188,7 +188,7 @@ import {
     importEmbeddedBookForCharacter,
     rebindPreviousPrimaryBook,
 } from './character/post-replace-actions.js';
-import { decodeCardBoundOptionValue } from './lib/preset-ref-codec.js';
+import { decodeCardBoundOptionValue, encodeCardBoundOptionValue } from './lib/preset-ref-codec.js';
 import { encodeBoundPresetStateKey } from './lib/bound-preset-state-key.js';
 import { createIdempotencyHeaders } from './lib/idempotency.js';
 import { toolResult } from './lib/tool-result.js';
@@ -1094,7 +1094,20 @@ async function renamePresetEntry(target, newName, options = {}) {
         if (!character) {
             throw new Error(`presets.rename: character not found for bound preset "${ref.name}" (${ref.origin.avatar})`);
         }
+        const selectedCard = getSelectedCardBoundPresetRef(ref.collection);
+        const wasSelected = Boolean(
+            selectedCard
+            && selectedCard.origin?.avatar === ref.origin.avatar
+            && areLookupNamesEqual(selectedCard.name, ref.name),
+        );
         await characterPresets.renameCharacterBoundPreset(character, ref.name, nextName);
+        if (ref.collection === 'openai' && String(characters[this_chid]?.avatar || '') === ref.origin.avatar) {
+            const openaiMod = await import('./openai.js');
+            await openaiMod.maybeApplyCharacterBoundPreset({
+                preserveSelectionForSameContext: true,
+                reselectOptionValue: wasSelected ? encodeCardBoundOptionValue(ref.origin.avatar, nextName) : '',
+            });
+        }
         return {
             ok: true,
             oldName: ref.name,
@@ -1166,6 +1179,11 @@ async function deletePresetBatch(names, options = {}) {
             && Boolean(selectedName)
             && outcome.deleted.some((name) => areLookupNamesEqual(name, selectedName));
         manager?._removeDeletedPresetsFromLocalState?.(outcome.deleted, { switchPresets });
+        if (options?.undoable === false || !outcome.undoToken) {
+            for (const deletedName of outcome.deleted) {
+                await eventSource.emit(event_types.PRESET_DELETED, { apiId: collection, name: deletedName });
+            }
+        }
     }
 
     return outcome;

@@ -12,6 +12,7 @@
 
 import { stripOpenAIConnectionFieldsFromPreset } from '../lib/openai-preset-fields.js';
 import { lookupPresetInRawList } from '../util/preset-hydration.js';
+import { areLookupNamesEqual } from '../util/lookup-name.js';
 
 const NAMESPACE = 'luker';
 const FIELD = 'chat_completion_preset';
@@ -190,7 +191,7 @@ export function createCharacterPresetsApi({ getContext }) {
         if (!trimmed) throw new Error('addCharacterBoundPreset: name required');
         const stripped = stripOpenAIConnectionFieldsFromPreset(structuredClone(presetBody));
         return mutateCharacterBoundState(character, cur => {
-            if (cur.presets.some(p => p.name === trimmed)) {
+            if (cur.presets.some(p => areLookupNamesEqual(p?.name, trimmed, { caseInsensitive: true }))) {
                 throw new Error(`addCharacterBoundPreset: preset already exists: ${trimmed}`);
             }
             return {
@@ -261,7 +262,7 @@ export function createCharacterPresetsApi({ getContext }) {
         await mutateCharacterBoundState(character, cur => {
             const idx = cur.presets.findIndex(p => p.name === oldTrim);
             if (idx < 0) throw new Error(`renameCharacterBoundPreset: not found: ${oldTrim}`);
-            if (cur.presets.some(p => p.name === newTrim)) {
+            if (cur.presets.some((p, i) => i !== idx && areLookupNamesEqual(p?.name, newTrim, { caseInsensitive: true }))) {
                 throw new Error(`renameCharacterBoundPreset: name already exists: ${newTrim}`);
             }
             previousDefault = cur.defaultPresetName;
