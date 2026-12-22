@@ -332,6 +332,18 @@ final class LukerPopupWebViewController: UIViewController {
         headerSeparatorHeightConstraint?.constant = hairline
     }
 
+    override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
+        super.viewWillTransition(to: size, with: coordinator)
+        coordinator.animate(alongsideTransition: { [weak self] _ in
+            guard let self,
+                  let popover = self.presentedViewController?.popoverPresentationController,
+                  popover.sourceView === self.view else {
+                return
+            }
+            popover.sourceRect = CGRect(x: size.width * 0.5, y: size.height * 0.5, width: 1, height: 1)
+        })
+    }
+
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         if isBeingDismissed || presentingViewController == nil {

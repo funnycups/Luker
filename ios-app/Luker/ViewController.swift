@@ -47,6 +47,7 @@ final class ViewController: UIViewController {
     }
     private struct ActiveJSDialogSession {
         weak var host: UIViewController?
+        weak var alert: UIAlertController?
         let cancel: () -> Void
     }
 
@@ -111,6 +112,7 @@ final class ViewController: UIViewController {
         weak var presenter: UIViewController?
         weak var popupOwner: LukerPopupWebViewController?
         weak var presentedHost: UIViewController?
+        weak var presentedAlert: UIAlertController?
         private var completionHandler: ((URLSession.AuthChallengeDisposition, URLCredential?) -> Void)?
         var onImplicitCancel: (() -> Void)?
 
@@ -1245,6 +1247,13 @@ final class ViewController: UIViewController {
             }
             activeMainJSDialogs.removeValue(forKey: id)
             session.cancel()
+            if let alert = session.alert,
+               session.host === self,
+               presentedViewController === alert,
+               !alert.isBeingDismissed,
+               !isBeingDismissed {
+                alert.dismiss(animated: false)
+            }
         }
     }
 
@@ -1332,6 +1341,10 @@ final class ViewController: UIViewController {
 
         if !canPresentModal(on: self) {
             if let coordinator = transitionCoordinator {
+                if let previousPending = popupViewController {
+                    popupViewController = nil
+                    previousPending.closePopup(animated: false)
+                }
                 popupViewController = controller
                 coordinator.animate(alongsideTransition: nil) { [weak self] _ in
                     guard let self else {
@@ -1626,6 +1639,7 @@ final class ViewController: UIViewController {
             )
             self.schedulePendingEndpointSettingsIfReady()
         })
+        pending.presentedAlert = alert
         hostPresenter.present(alert, animated: true)
     }
 
@@ -1675,10 +1689,19 @@ final class ViewController: UIViewController {
 
     private func cancelAllHttpAuthSessions() {
         if let active = activeHttpAuthSession {
+            let alert = active.presentedAlert
+            let host = active.presentedHost
             activeHttpAuthSession = nil
             activeHttpAuthSessionID = nil
             httpAuthDialogVisible = false
             active.resolve(.cancelAuthenticationChallenge)
+            if let alert,
+               host === self,
+               presentedViewController === alert,
+               !alert.isBeingDismissed,
+               !isBeingDismissed {
+                alert.dismiss(animated: false)
+            }
         } else {
             activeHttpAuthSessionID = nil
             httpAuthDialogVisible = false
@@ -1840,6 +1863,7 @@ extension ViewController: WKNavigationDelegate {
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         dismissPopupWindow(animated: false)
         cancelMainJSDialogs()
+        cancelAllHttpAuthSessions()
         LukerKeepAliveManager.shared.forceResetForProcessTermination()
         if case .needsEndpointSetup = currentBootState {
             clearWebViewForEndpointSetup()
@@ -2144,13 +2168,14 @@ extension ViewController: WKUIDelegate {
         func attemptPresentation(allowTransitionDeferral: Bool) {
             let host = self.activePresentationHost
             if self.canPresentModal(on: host) {
+                let alert = buildAlert(completion)
                 self.activeMainJSDialogs[dialogID] = ActiveJSDialogSession(
                     host: host,
+                    alert: alert,
                     cancel: { [weak completion] in
                         completion?.cancel()
                     }
                 )
-                let alert = buildAlert(completion)
                 host.present(alert, animated: true)
                 return
             }
