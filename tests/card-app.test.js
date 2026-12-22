@@ -484,6 +484,20 @@ describe('card-app HTTP routes security', () => {
         }
     });
 
+    test('enforces read-only guard even before initStorage is called', async () => {
+        const { isStorageInitialized } = await import('../src/storage/index.js');
+        expect(isStorageInitialized()).toBe(false);
+        const app = buildApp();
+        setReadOnly(true);
+        try {
+            const res = await request(app).put('/api/card-app/standalone-ro/index.js').send({ content: 'blocked\n' });
+            expect(res.status).toBe(503);
+            expect(res.body?.error).toBe('storage_read_only');
+        } finally {
+            setReadOnly(false);
+        }
+    });
+
     test('rejects write routes and uninitialized history repo creation with 503 when storage is read-only', async () => {
         const app = buildApp();
         const charId = 'ro-char';

@@ -14,7 +14,6 @@ import {
     resolveSafeCardAppPath,
 } from '../characters/card-app-files.js';
 import { StorageReadOnlyError } from '../storage/errors.js';
-import { isStorageInitialized } from '../storage/index.js';
 import { assertWritable } from '../storage/read-only-mode.js';
 import {
     getConfigValue,
@@ -71,9 +70,7 @@ function decodeCardAppPath(rawPath) {
 }
 
 function assertCardAppWritable() {
-    if (isStorageInitialized()) {
-        assertWritable();
-    }
+    assertWritable();
 }
 
 function sendCardAppError(response, err, message) {

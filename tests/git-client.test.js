@@ -157,6 +157,11 @@ function runRaceContract(backendLabel, makeClient) {
             }
             expect(fs.existsSync(path.join(dir, 'pwn.txt'))).toBe(false);
         });
+        test('log returns empty array for an initialized repository with unborn HEAD', async () => {
+            const client = makeClient();
+            await client.init(dir);
+            expect(await client.log(dir, 50)).toEqual([]);
+        });
     });
 }
 

@@ -358,7 +358,13 @@ class SimpleGitClient {
      */
     async log(dir, maxCount = 50) {
         const sg = this.#forDir(dir);
-        const log = await sg.log({ maxCount });
+        let log;
+        try {
+            log = await sg.log({ maxCount });
+        } catch (err) {
+            if (/does not have any commits yet/i.test(String(err?.message || err))) return [];
+            throw err;
+        }
         return log.all.map(entry => ({
             hash: entry.hash.substring(0, 7),
             fullHash: entry.hash,
@@ -507,6 +513,7 @@ class IsomorphicGitClient {
      * @returns {Promise<GitCommitInfo[]>}
      */
     async log(dir, maxCount = 50) {
+        if (!(await resolveHeadOidOrNull(dir))) return [];
         const commits = await git.log({ fs, dir, depth: maxCount });
         return commits.map(entry => ({
             hash: entry.oid.substring(0, 7),
