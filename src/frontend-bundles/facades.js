@@ -1,3 +1,5 @@
+// downstream-limit(hardware): bounds memoized facade strings in long-running dev servers undergoing repeated rebuilds
+const MAX_FACADE_CACHE_ENTRIES = 2048;
 const facadeSourceCache = new Map();
 
 /**
@@ -12,7 +14,10 @@ export function synthesizeFacadeSource(facadeEntry) {
         ? facadeEntry.hash
         : null;
     if (cacheKey && facadeSourceCache.has(cacheKey)) {
-        return facadeSourceCache.get(cacheKey);
+        const hit = facadeSourceCache.get(cacheKey);
+        facadeSourceCache.delete(cacheKey);
+        facadeSourceCache.set(cacheKey, hit);
+        return hit;
     }
 
     let source;
@@ -26,6 +31,10 @@ export function synthesizeFacadeSource(facadeEntry) {
     }
 
     if (cacheKey) {
+        if (facadeSourceCache.size >= MAX_FACADE_CACHE_ENTRIES) {
+            const oldestKey = facadeSourceCache.keys().next().value;
+            facadeSourceCache.delete(oldestKey);
+        }
         facadeSourceCache.set(cacheKey, source);
     }
     return source;

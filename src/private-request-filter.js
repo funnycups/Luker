@@ -28,14 +28,30 @@ const privateIpRanges = [
     ipMatch.getMatch('169.254.0.0/16'),
     // Shared address space, used by carrier-grade NAT and overlay networks
     ipMatch.getMatch('100.64.0.0/10'),
+    // Benchmarking (RFC 2544)
+    ipMatch.getMatch('198.18.0.0/15'),
+    // Multicast (IPv4)
+    ipMatch.getMatch('224.0.0.0/4'),
+    // Reserved for future use (IPv4)
+    ipMatch.getMatch('240.0.0.0/4'),
+    // Limited broadcast (IPv4)
+    ipMatch.getMatch('255.255.255.255/32'),
     // Unspecified address, reaches the local machine on most systems (IPv6)
     ipMatch.getMatch('::/128'),
     // Loopback (IPv6)
     ipMatch.getMatch('::1/128'),
+    // IPv4-compatible IPv6 (deprecated)
+    ipMatch.getMatch('::/96'),
+    // RFC 8215 local-use NAT64
+    ipMatch.getMatch('64:ff9b:1::/48'),
+    // 6to4 transition space (can embed private/loopback IPv4)
+    ipMatch.getMatch('2002::/16'),
     // Unique local address (IPv6)
     ipMatch.getMatch('fc00::/7'),
     // Link-local address (IPv6)
     ipMatch.getMatch('fe80::/10'),
+    // Multicast (IPv6)
+    ipMatch.getMatch('ff00::/8'),
 ];
 
 /**
@@ -252,17 +268,7 @@ let untrustedFilteringDelegated = false;
 /** @type {PrivateRequestAgent|null} */
 let strictAgent = null;
 
-/**
- * The agent for untrusted URLs while the filter also allows the Docker host and networks: it allows only the
- * configured whitelist. Null when the global agent does not allow more than that.
- * @type {PrivateRequestAgent|null}
- */
-let configuredOnlyAgent = null;
-
-/**
- * The agent of the enabled private request filter, null when the filter is off.
- * @type {PrivateRequestAgent|null}
- */
+/** @type {PrivateRequestAgent|null} */
 let filterAgent = null;
 
 /**
@@ -329,9 +335,6 @@ export async function checkPrivateRequestUrl(url) {
  * @returns {PrivateRequestAgent|undefined} The agent to pass to the outbound request, or undefined.
  */
 export function getUntrustedRequestAgent() {
-    if (configuredOnlyAgent) {
-        return configuredOnlyAgent;
-    }
     if (untrustedFilteringDelegated) {
         return undefined;
     }
@@ -398,9 +401,8 @@ export function resolvePrivateRequestFilterState(configValue, { listen, userAcco
  */
 export default function initPrivateRequestFilter({ listen, userAccounts, mode, privateAddressWhitelist, dockerRanges = [], logBlocked, logAllowed, allowUnresolvedHosts, enableKeepAlive, requestProxyEnabled }) {
     const { enabled, autoReasons } = resolvePrivateRequestFilterState(mode, { listen: !!listen, userAccounts: !!userAccounts });
-    untrustedFilteringDelegated = enabled || !!requestProxyEnabled;
+    untrustedFilteringDelegated = !!requestProxyEnabled;
     filterAgent = null;
-    configuredOnlyAgent = null;
 
     if (!enabled) {
         if (listen) {
@@ -414,10 +416,6 @@ export default function initPrivateRequestFilter({ listen, userAccounts, mode, p
     const agentOptions = { privateAddressWhitelist, logBlocked, logAllowed, allowUnresolvedHosts, enableKeepAlive };
     const automaticRanges = autoReasons.length > 0 ? dockerRanges : [];
     const agent = new PrivateRequestAgent({ ...agentOptions, privateAddressWhitelist: [privateAddressWhitelist ?? [], automaticRanges].flat() });
-
-    if (automaticRanges.length > 0 && !requestProxyEnabled) {
-        configuredOnlyAgent = new PrivateRequestAgent(agentOptions);
-    }
 
     http.globalAgent = agent;
     https.globalAgent = agent;

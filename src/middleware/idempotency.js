@@ -201,6 +201,18 @@ function sendSnapshot(res, snapshot) {
     return res.end(snapshot.body);
 }
 
+const STREAMING_CONTENT_TYPES = new Set([
+    'text/event-stream',
+    'application/x-ndjson',
+    'application/octet-stream',
+    'application/zip',
+]);
+
+function isStreamingContentType(contentType) {
+    const essence = extractMimeEssence(contentType);
+    return STREAMING_CONTENT_TYPES.has(essence);
+}
+
 function isCacheableStatus(status) {
     return ((status >= 200 && status < 300) || (status >= 400 && status < 500))
         && status !== 408
@@ -351,11 +363,19 @@ export function createIdempotencyMiddleware({
             };
 
             const chunks = [];
+            let bufferedBytes = 0;
+            let uncacheable = false;
             let captured = false;
             let writeHeadContentType = null;
             const origWrite = res.write;
             const origEnd = res.end;
             const origWriteHead = res.writeHead;
+
+            const markUncacheable = () => {
+                uncacheable = true;
+                chunks.length = 0;
+                bufferedBytes = 0;
+            };
 
             const restoreResponseMethods = () => {
                 res.write = origWrite;
@@ -383,6 +403,9 @@ export function createIdempotencyMiddleware({
                     for (const [k, v] of Object.entries(hdrs)) {
                         if (k.toLowerCase() === 'content-type') {
                             writeHeadContentType = normalizeContentType(v);
+                            if (isStreamingContentType(writeHeadContentType)) {
+                                markUncacheable();
+                            }
                         }
                     }
                 }
@@ -390,9 +413,21 @@ export function createIdempotencyMiddleware({
             };
 
             res.write = function wrappedWrite(chunk, encoding) {
-                const buf = toBufferChunk(chunk, encoding);
-                if (buf && buf.length > 0) {
-                    chunks.push(Buffer.from(buf));
+                if (!uncacheable) {
+                    const headerContentType = normalizeContentType(res.getHeader('content-type')) ?? writeHeadContentType;
+                    if (isStreamingContentType(headerContentType)) {
+                        markUncacheable();
+                    } else {
+                        const buf = toBufferChunk(chunk, encoding);
+                        if (buf && buf.length > 0) {
+                            if (bufferedBytes + buf.length > maxBytes) {
+                                markUncacheable();
+                            } else {
+                                chunks.push(Buffer.from(buf));
+                                bufferedBytes += buf.length;
+                            }
+                        }
+                    }
                 }
                 return origWrite.apply(this, arguments);
             };
@@ -403,20 +438,29 @@ export function createIdempotencyMiddleware({
                     res.off('close', onLeaderClose);
                     restoreResponseMethods();
 
-                    const buf = toBufferChunk(chunk, encoding);
-                    if (buf && buf.length > 0) {
-                        chunks.push(Buffer.from(buf));
+                    const contentType = normalizeContentType(res.getHeader('content-type')) ?? writeHeadContentType;
+                    const poisoned = Boolean(res.locals?.__idempotencyPoisoned || res.errored || req.aborted);
+                    if (poisoned || isStreamingContentType(contentType)) {
+                        markUncacheable();
+                    }
+                    if (!uncacheable) {
+                        const buf = toBufferChunk(chunk, encoding);
+                        if (buf && buf.length > 0) {
+                            if (bufferedBytes + buf.length > maxBytes) {
+                                markUncacheable();
+                            } else {
+                                chunks.push(Buffer.from(buf));
+                                bufferedBytes += buf.length;
+                            }
+                        }
                     }
 
                     const status = Number(res.statusCode) || 200;
-                    const contentType = normalizeContentType(res.getHeader('content-type')) ?? writeHeadContentType;
-                    const body = chunks.length === 0
-                        ? Buffer.alloc(0)
-                        : chunks.length === 1
-                            ? chunks[0]
-                            : Buffer.concat(chunks);
+                    const body = (!uncacheable && chunks.length > 0)
+                        ? (chunks.length === 1 ? chunks[0] : Buffer.concat(chunks))
+                        : Buffer.alloc(0);
                     const snapshot = { status, contentType, body };
-                    const cacheable = isCacheableStatus(status);
+                    const cacheable = !uncacheable && isCacheableStatus(status);
 
                     const result = origEnd.apply(this, arguments);
 

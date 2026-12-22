@@ -5,7 +5,13 @@ import { color, getConfigValue } from '../util.js';
 
 const enableAccessLog = getConfigValue('logging.enableAccessLog', true, 'boolean');
 
+// downstream-limit(hardware): bounds in-memory known-IP deduplication set against IPv6 rotation DoS
+const MAX_KNOWN_IPS = 4096;
 const knownIPs = new Set();
+
+function sanitizeUserAgentForLog(raw) {
+    return String(raw ?? '').replace(/[\x00-\x1f\x7f-\x9f]/g, ' ');
+}
 
 export const getAccessLogPath = () => path.join(globalThis.DATA_ROOT, 'access.log');
 
@@ -33,9 +39,13 @@ export function migrateAccessLog() {
 export default function accessLoggerMiddleware() {
     return function (req, res, next) {
         const clientIp = getIpAddress(req, true);
-        const userAgent = req.headers['user-agent'];
+        const userAgent = sanitizeUserAgentForLog(req.headers['user-agent']);
 
         if (!knownIPs.has(clientIp)) {
+            if (knownIPs.size >= MAX_KNOWN_IPS) {
+                const oldest = knownIPs.values().next().value;
+                knownIPs.delete(oldest);
+            }
             // Log new connection
             knownIPs.add(clientIp);
 

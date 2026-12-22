@@ -1,4 +1,5 @@
 import { Buffer } from 'node:buffer';
+import crypto from 'node:crypto';
 import path from 'node:path';
 
 import ipMatching from 'ip-matching';
@@ -11,12 +12,21 @@ import { color } from '../util.js';
 import {
     getAccountVersion,
     getPasswordHash,
+    getPasswordSalt,
     getSessionTimeoutMs,
     isSessionExpired,
     setSessionUser,
 } from './crypto.js';
 import { getUserDirectories } from './directories.js';
 import { getAllUserHandles, toKey } from './storage.js';
+
+const DUMMY_BASIC_AUTH_SALT = getPasswordSalt();
+
+function timingSafeStringEqual(a, b) {
+    const hashA = crypto.createHash('sha256').update(String(a ?? ''), 'utf8').digest();
+    const hashB = crypto.createHash('sha256').update(String(b ?? ''), 'utf8').digest();
+    return crypto.timingSafeEqual(hashA, hashB);
+}
 
 /**
  * Walks the basic-auth credential list without touching the request session.
@@ -49,15 +59,21 @@ export async function resolveUserFromBasicAuth(request) {
     const password = decoded.slice(colonIndex + 1);
 
     const userHandles = await getAllUserHandles();
+    let matchedUser = null;
+    let matchedHandle = '';
     for (const userHandle of userHandles) {
-        if (username !== userHandle) continue;
-        const user = await storage.getItem(toKey(userHandle));
-        if (user && user.enabled && user.password && user.password === getPasswordHash(password, user.salt)) {
-            return {
-                profile: user,
-                directories: getUserDirectories(userHandle),
-            };
+        if (timingSafeStringEqual(username, userHandle)) {
+            matchedHandle = userHandle;
+            matchedUser = await storage.getItem(toKey(userHandle));
         }
+    }
+    const candidateHash = getPasswordHash(password, matchedUser?.salt || DUMMY_BASIC_AUTH_SALT);
+    const hashMatches = timingSafeStringEqual(candidateHash, matchedUser?.password || '');
+    if (matchedUser && matchedUser.enabled && matchedUser.password && hashMatches) {
+        return {
+            profile: matchedUser,
+            directories: getUserDirectories(matchedHandle),
+        };
     }
 
     return null;

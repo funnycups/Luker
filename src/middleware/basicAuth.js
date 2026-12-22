@@ -3,10 +3,11 @@
  * allow access to the endpoint after successful authentication.
  */
 import { Buffer } from 'node:buffer';
+import crypto from 'node:crypto';
 import path from 'node:path';
 import storage from 'node-persist';
 import { RateLimiterMemory, RateLimiterRes } from 'rate-limiter-flexible';
-import { getAllUserHandles, toKey, getPasswordHash } from '../users.js';
+import { getAllUserHandles, toKey, getPasswordHash, getPasswordSalt } from '../users.js';
 import { getConfigValue, safeReadFileSync } from '../util.js';
 import { LAN_MIGRATION_PATH_PREFIX } from '../lan-migration.js';
 import { getIpAddress } from '../express-common.js';
@@ -85,8 +86,16 @@ export function isBasicAuthExemptRequest(request) {
  * @param {{ headers: Record<string, any>, ip?: string }} request
  * @returns {Promise<{ ok: boolean, reason?: string, status?: number, retryAfter?: number }>}
  */
+const DUMMY_PASSWORD_SALT = getPasswordSalt();
+
+function timingSafeStringEqual(a, b) {
+    const hashA = crypto.createHash('sha256').update(String(a ?? ''), 'utf8').digest();
+    const hashB = crypto.createHash('sha256').update(String(b ?? ''), 'utf8').digest();
+    return crypto.timingSafeEqual(hashA, hashB);
+}
+
 export async function tryBasicAuth(request) {
-    const ip = request.ip || getIpAddress(request, PREFER_REAL_IP_HEADER);
+    const ip = request.socket ? getIpAddress(request, PREFER_REAL_IP_HEADER) : (request.ip || 'unknown');
 
     const basicAuthUserName = getConfigValue('basicAuthUser.username');
     const basicAuthUserPassword = getConfigValue('basicAuthUser.password');
@@ -104,7 +113,7 @@ export async function tryBasicAuth(request) {
 
     try {
         const rateLimit = await basicAuthLimiter.get(ip);
-        if (rateLimit !== null && rateLimit.consumedPoints > basicAuthLimiter.points) {
+        if (rateLimit !== null && rateLimit.consumedPoints >= basicAuthLimiter.points) {
             throw rateLimit;
         }
 
@@ -114,26 +123,33 @@ export async function tryBasicAuth(request) {
             .split(':');
         const password = passwordParts.join(':');
 
-        if (!usePerUserAuth && username === basicAuthUserName && password === basicAuthUserPassword) {
-            await basicAuthLimiter.delete(ip);
-            return { ok: true };
-        } else if (usePerUserAuth) {
-            const userHandles = await getAllUserHandles();
-            for (const userHandle of userHandles) {
-                if (username === userHandle) {
-                    const user = await storage.getItem(toKey(userHandle));
-                    if (user && user.enabled && (user.password && user.password === getPasswordHash(password, user.salt))) {
-                        await basicAuthLimiter.delete(ip);
-                        return { ok: true };
-                    }
-                }
+        if (!usePerUserAuth) {
+            const userMatch = timingSafeStringEqual(username, basicAuthUserName);
+            const passMatch = timingSafeStringEqual(password, basicAuthUserPassword);
+            if (userMatch && passMatch) {
+                await basicAuthLimiter.delete(ip);
+                return { ok: true };
             }
             await basicAuthLimiter.consume(ip);
-            return { ok: false, reason: 'wrong_user_credentials', status: 401 };
+            return { ok: false, reason: 'wrong_credentials', status: 401 };
         }
 
+        const userHandles = await getAllUserHandles();
+        let matchedUser = null;
+        for (const userHandle of userHandles) {
+            if (timingSafeStringEqual(username, userHandle)) {
+                matchedUser = await storage.getItem(toKey(userHandle));
+            }
+        }
+        const candidateHash = getPasswordHash(password, matchedUser?.salt || DUMMY_PASSWORD_SALT);
+        const expectedHash = matchedUser?.password || '';
+        const hashMatches = timingSafeStringEqual(candidateHash, expectedHash);
+        if (matchedUser && matchedUser.enabled && matchedUser.password && hashMatches) {
+            await basicAuthLimiter.delete(ip);
+            return { ok: true };
+        }
         await basicAuthLimiter.consume(ip);
-        return { ok: false, reason: 'wrong_credentials', status: 401 };
+        return { ok: false, reason: 'wrong_user_credentials', status: 401 };
     } catch (error) {
         if (error instanceof RateLimiterRes) {
             return {

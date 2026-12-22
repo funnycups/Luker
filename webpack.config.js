@@ -24,8 +24,17 @@ export const VENDOR_ENTRY_NAMES = Object.freeze([
  * @returns {string} The cache version string.
  */
 export function getWebpackCacheVersion() {
+    const publicDir = path.resolve(process.cwd(), 'public');
+    const vendorStats = ['lib-bundle-core.js', 'lib-bundle-optional.js', 'lib-bundle-codemirror.js'].map((file) => {
+        try {
+            const st = fs.statSync(path.join(publicDir, file));
+            return [file, st.size, st.mtimeMs];
+        } catch {
+            return [file, null, null];
+        }
+    });
     return crypto.createHash('sha256')
-        .update(JSON.stringify([appVersion.lukerVersion, appVersion.gitRevision, webpackVersion]))
+        .update(JSON.stringify([appVersion.lukerVersion, appVersion.gitRevision, webpackVersion, vendorStats]))
         .digest('hex')
         .slice(0, 16);
 }

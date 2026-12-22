@@ -473,6 +473,7 @@ export interface ServerPluginChatsApi {
         options: {
             isGroup?: boolean;
             charDir?: string;
+            avatarUrl?: string;
             parentGroupId?: string;
             segments: Array<{ source: string; range?: [number, number] }>;
             targetName: string;
@@ -484,6 +485,7 @@ export interface ServerPluginChatsApi {
         options: {
             isGroup?: boolean;
             charDir?: string;
+            avatarUrl?: string;
             parentGroupId?: string;
             sourceName: string;
             splitPoints: number[];
@@ -638,7 +640,8 @@ export interface ServerPluginChatsApi {
     importCharacterChats(
         owner: PluginUserOwner,
         options: {
-            charDir: string;
+            charDir?: string;
+            avatarUrl?: string;
             characterName?: string;
             userName?: string;
             format: 'json' | 'jsonl';
@@ -1188,7 +1191,7 @@ export interface ServerPluginGroupsApi {
     list(ownerOrHandle: PluginOwnerOrHandle): Promise<GroupListItem[]>;
     listWithChatStats(ownerOrHandle: PluginOwnerOrHandle): Promise<Array<Record<string, unknown>>>;
     save(ownerOrHandle: PluginOwnerOrHandle, id: string, doc: Record<string, unknown>): Promise<void>;
-    delete(ownerOrHandle: PluginOwnerOrHandle, id: string): Promise<{ deleted: boolean; chatsDeleted: number }>;
+    delete(ownerOrHandle: PluginOwnerOrHandle, id: string, options?: { deleteChats?: boolean }): Promise<{ deleted: boolean; chatsDeleted: number }>;
 }
 
 export interface PresetFolderMap {

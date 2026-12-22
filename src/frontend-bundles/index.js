@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { getHashedVendorLibConfig, getWebpackRoot, pruneWebpackCache } from '../../webpack.config.js';
 import { serverDirectory } from '../server-directory.js';
+import { swapDirectoryInto } from '../sync/staging.js';
 import { getVersion } from '../util.js';
 import {
     ASSET_MANIFEST_FILENAME,
@@ -223,78 +224,87 @@ export async function runFrontendBuild({
         }
     }
 
-    const webpackConfig = getHashedVendorLibConfig({
-        forceDist,
-        pruneCache: false,
-        cacheVersion,
-        outputDir: resolvedOutputDir,
-        cacheDir: resolvedCacheDir,
-        publicDir: resolvedPublicDir,
-    });
-    const stageOne = await runStageOneWebpack(webpackConfig);
-    const vendorBundles = {
-        libCore: stageOne.entryFiles['lib.core'],
-        libOptional: stageOne.entryFiles['lib.optional'],
-        codemirror: stageOne.entryFiles.codemirror,
-    };
-    for (const [key, filename] of Object.entries(vendorBundles)) {
-        if (!filename) {
-            throw new Error(`Webpack vendor build did not emit required vendor entry: ${key}`);
-        }
-    }
-
-    const { parseAst } = await import('@rollup/wasm-node/parseAst');
-    const graph = buildFrontendGraph({ publicDir: resolvedPublicDir, parseAst });
-    const rollupResult = await buildRollupBundles({
-        publicDir: resolvedPublicDir,
-        outputDir: resolvedOutputDir,
-        graph,
-        vendorBundles,
-        minify,
-        cache,
-    });
-
-    const wrapperMap = [
-        ['libCore', 'lib.core.bundle.js'],
-        ['libOptional', 'lib.optional.bundle.js'],
-        ['codemirror', 'codemirror.bundle.js'],
-    ];
-    for (const [vendorKey, legacyFilename] of wrapperMap) {
-        const sourcePath = path.join(resolvedPublicDir, VENDOR_SOURCE_FILES[vendorKey]);
-        const exportInfo = scanModuleExports(sourcePath, { parseAst });
-        const wrapperSource = buildVendorWrapperSource({
-            hashedFilename: vendorBundles[vendorKey],
-            hasDefault: exportInfo.hasDefault,
+    const stagingOutputDir = `${resolvedOutputDir}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
+    fs.mkdirSync(path.dirname(stagingOutputDir), { recursive: true });
+    try {
+        const webpackConfig = getHashedVendorLibConfig({
+            forceDist,
+            pruneCache: false,
+            cacheVersion,
+            outputDir: stagingOutputDir,
+            cacheDir: resolvedCacheDir,
+            publicDir: resolvedPublicDir,
         });
-        fs.writeFileSync(path.join(resolvedOutputDir, legacyFilename), wrapperSource, 'utf8');
+        const stageOne = await runStageOneWebpack(webpackConfig);
+        const vendorBundles = {
+            libCore: stageOne.entryFiles['lib.core'],
+            libOptional: stageOne.entryFiles['lib.optional'],
+            codemirror: stageOne.entryFiles.codemirror,
+        };
+        for (const [key, filename] of Object.entries(vendorBundles)) {
+            if (!filename) {
+                throw new Error(`Webpack vendor build did not emit required vendor entry: ${key}`);
+            }
+        }
+
+        const { parseAst } = await import('@rollup/wasm-node/parseAst');
+        const graph = buildFrontendGraph({ publicDir: resolvedPublicDir, parseAst });
+        const rollupResult = await buildRollupBundles({
+            publicDir: resolvedPublicDir,
+            outputDir: stagingOutputDir,
+            graph,
+            vendorBundles,
+            minify,
+            cache,
+        });
+
+        const wrapperMap = [
+            ['libCore', 'lib.core.bundle.js'],
+            ['libOptional', 'lib.optional.bundle.js'],
+            ['codemirror', 'codemirror.bundle.js'],
+        ];
+        for (const [vendorKey, legacyFilename] of wrapperMap) {
+            const sourcePath = path.join(resolvedPublicDir, VENDOR_SOURCE_FILES[vendorKey]);
+            const exportInfo = scanModuleExports(sourcePath, { parseAst });
+            const wrapperSource = buildVendorWrapperSource({
+                hashedFilename: vendorBundles[vendorKey],
+                hasDefault: exportInfo.hasDefault,
+            });
+            fs.writeFileSync(path.join(stagingOutputDir, legacyFilename), wrapperSource, 'utf8');
+        }
+
+        const allFiles = new Set([
+            ...stageOne.emittedAssets,
+            ...rollupResult.emittedFiles,
+        ]);
+        const manifest = {
+            ...rollupResult.manifest,
+            cacheVersion,
+            files: [...allFiles].sort(),
+        };
+
+        const manifestPath = path.join(stagingOutputDir, ASSET_MANIFEST_FILENAME);
+        const tempManifestPath = `${manifestPath}.tmp.${process.pid}`;
+        fs.writeFileSync(tempManifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+        fs.renameSync(tempManifestPath, manifestPath);
+
+        const validation = validateBundleOutputDir(stagingOutputDir);
+        if (!validation.valid) {
+            throw new Error(`Built frontend bundle output failed validation: ${validation.error}`);
+        }
+
+        await swapDirectoryInto(stagingOutputDir, resolvedOutputDir);
+
+        return {
+            outputDir: resolvedOutputDir,
+            manifest,
+            rollupCache: rollupResult.rollupCache,
+            cacheVersion,
+            skipped: false,
+            warnings: rollupResult.warnings,
+        };
+    } catch (error) {
+        fs.rmSync(stagingOutputDir, { recursive: true, force: true });
+        throw error;
     }
-
-    const allFiles = new Set([
-        ...stageOne.emittedAssets,
-        ...rollupResult.emittedFiles,
-    ]);
-    const manifest = {
-        ...rollupResult.manifest,
-        cacheVersion,
-        files: [...allFiles].sort(),
-    };
-
-    const manifestPath = path.join(resolvedOutputDir, ASSET_MANIFEST_FILENAME);
-    const tempManifestPath = `${manifestPath}.tmp.${process.pid}`;
-    fs.writeFileSync(tempManifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
-    fs.renameSync(tempManifestPath, manifestPath);
-
-    const validation = validateBundleOutputDir(resolvedOutputDir);
-    if (!validation.valid) {
-        throw new Error(`Built frontend bundle output failed validation: ${validation.error}`);
-    }
-
-    return {
-        outputDir: resolvedOutputDir,
-        manifest,
-        rollupCache: rollupResult.rollupCache,
-        cacheVersion,
-        skipped: false,
-        warnings: rollupResult.warnings,
-    };
 }

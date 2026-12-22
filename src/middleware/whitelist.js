@@ -75,7 +75,7 @@ export default async function getWhitelistMiddleware() {
         const clientIp = getIpFromRequest(req);
         // A request has to pass with its own address and with the address its headers name, whoever wrote them
         const forwardedIp = enableForwardedWhitelist && getClaimedForwardedIp(req);
-        const userAgent = req.headers['user-agent'];
+        const userAgent = String(req.headers['user-agent'] ?? '').replace(/[\x00-\x1f\x7f-\x9f]/g, ' ');
 
         //clientIp = req.connection.remoteAddress.split(':').pop();
         if (!ipMatchesAny(clientIp, whitelist)

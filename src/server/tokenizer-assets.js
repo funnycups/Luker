@@ -69,19 +69,19 @@ export function mountTokenizerAssets(app) {
     // of going through /api/tokenizers/* for every count. Read-only static assets.
     app.use('/lib/tokenizers/web-tokenizers', express.static(
         path.join(serverDirectory, 'node_modules/@agnai/web-tokenizers/lib'),
-        { maxAge: '7d', immutable: true },
+        { maxAge: 0, etag: true },
     ));
     app.use('/lib/tokenizers/tiktoken/lite', express.static(
         path.join(serverDirectory, 'node_modules/tiktoken/lite'),
-        { maxAge: '7d', immutable: true },
+        { maxAge: 0, etag: true },
     ));
     app.use('/lib/tokenizers/tiktoken/encoders', express.static(
         path.join(serverDirectory, 'node_modules/tiktoken/encoders'),
-        { maxAge: '7d', immutable: true },
+        { maxAge: 0, etag: true },
     ));
     app.use('/tokenizers', express.static(
         path.join(serverDirectory, 'src/tokenizers'),
-        { maxAge: '7d', immutable: true },
+        { maxAge: 0, etag: true },
     ));
 
     app.get('/lib/tokenizers/sentencepiece-js-bundle.js', (_req, res) => {

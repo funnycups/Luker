@@ -152,6 +152,12 @@ export function resolveLocalModulePath(fromFile, specifier, publicDir) {
     if (!fs.existsSync(candidate) || !fs.statSync(candidate).isFile()) {
         return null;
     }
+    const realPublicDir = fs.realpathSync(publicDir);
+    const realCandidate = fs.realpathSync(candidate);
+    const realRel = toPosixPath(path.relative(realPublicDir, realCandidate));
+    if (realRel.startsWith('..') || path.isAbsolute(realRel)) {
+        return null;
+    }
     return candidate;
 }
 

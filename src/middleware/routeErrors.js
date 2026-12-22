@@ -45,6 +45,7 @@ export function routeErrorMiddleware(error, request, response, _next) {
     }
 
     if (response.headersSent) {
+        response.locals.__idempotencyPoisoned = true;
         return response.end();
     }
 
