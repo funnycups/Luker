@@ -336,11 +336,7 @@ function unquoteGVariantString(raw) {
         (trimmed.startsWith('\'') && trimmed.endsWith('\''))
         || (trimmed.startsWith('"') && trimmed.endsWith('"'))
     ) {
-        const quote = trimmed[0];
-        const inner = trimmed.slice(1, -1);
-        return inner
-            .replace(new RegExp(`\\\\${quote}`, 'g'), quote)
-            .replace(/\\\\/g, '\\');
+        return trimmed.slice(1, -1).replace(/\\([\\'"])/g, '$1');
     }
     return trimmed;
 }
@@ -355,7 +351,7 @@ function parseGVariantStringArray(raw) {
         return [];
     }
     const items = [];
-    const tokenRe = /'(?:\\'|[^'])*'|"(?:\\"|[^"])*"|[^,\s]+/g;
+    const tokenRe = /'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|[^,\s]+/g;
     let match;
     while ((match = tokenRe.exec(inner)) !== null) {
         const val = unquoteGVariantString(match[0]).trim();
@@ -403,27 +399,24 @@ export function parseGnomeGsettingsProxy(output) {
         return config;
     }
 
-    const httpEnabledRaw = unquoteGVariantString(entries.get('org.gnome.system.proxy.http enabled') ?? '').toLowerCase();
-    if (httpEnabledRaw !== 'false') {
-        const httpHost = unquoteGVariantString(entries.get('org.gnome.system.proxy.http host') ?? '');
-        const httpPort = unquoteGVariantString(entries.get('org.gnome.system.proxy.http port') ?? '');
-        const useAuth = unquoteGVariantString(entries.get('org.gnome.system.proxy.http use-authentication') ?? '').toLowerCase() === 'true';
-        const authUser = useAuth ? unquoteGVariantString(entries.get('org.gnome.system.proxy.http authentication-user') ?? '') : '';
-        const authPassword = useAuth ? unquoteGVariantString(entries.get('org.gnome.system.proxy.http authentication-password') ?? '') : '';
-        config.http = buildHostPortEndpoint(httpHost, httpPort, 'http', {
-            username: authUser,
-            password: authPassword,
-        });
-    }
+    // `org.gnome.system.proxy.http enabled` is deprecated (`Unused; ignore`) in
+    // `gsettings-desktop-schemas` with a schema default of `false`; GNOME activates
+    // manual HTTP/HTTPS/SOCKS proxies solely via `mode === 'manual'` + host/port.
+    const httpHost = unquoteGVariantString(entries.get('org.gnome.system.proxy.http host') ?? '');
+    const httpPort = unquoteGVariantString(entries.get('org.gnome.system.proxy.http port') ?? '');
+    const useAuth = unquoteGVariantString(entries.get('org.gnome.system.proxy.http use-authentication') ?? '').toLowerCase() === 'true';
+    const authUser = useAuth ? unquoteGVariantString(entries.get('org.gnome.system.proxy.http authentication-user') ?? '') : '';
+    const authPassword = useAuth ? unquoteGVariantString(entries.get('org.gnome.system.proxy.http authentication-password') ?? '') : '';
+    config.http = buildHostPortEndpoint(httpHost, httpPort, 'http', {
+        username: authUser,
+        password: authPassword,
+    });
 
+    const httpsHost = unquoteGVariantString(entries.get('org.gnome.system.proxy.https host') ?? '');
+    const httpsPort = unquoteGVariantString(entries.get('org.gnome.system.proxy.https port') ?? '');
+    const explicitHttps = buildHostPortEndpoint(httpsHost, httpsPort, 'http');
     const useSameProxy = unquoteGVariantString(entries.get('org.gnome.system.proxy use-same-proxy') ?? '').toLowerCase() === 'true';
-    if (useSameProxy && config.http) {
-        config.https = config.http;
-    } else {
-        const httpsHost = unquoteGVariantString(entries.get('org.gnome.system.proxy.https host') ?? '');
-        const httpsPort = unquoteGVariantString(entries.get('org.gnome.system.proxy.https port') ?? '');
-        config.https = buildHostPortEndpoint(httpsHost, httpsPort, 'http');
-    }
+    config.https = explicitHttps || (useSameProxy ? config.http : '');
 
     const socksHost = unquoteGVariantString(entries.get('org.gnome.system.proxy.socks host') ?? '');
     const socksPort = unquoteGVariantString(entries.get('org.gnome.system.proxy.socks port') ?? '');
@@ -461,7 +454,7 @@ export function parseKdeKioslavercProxy(output) {
         if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith(';')) {
             continue;
         }
-        const sectionMatch = /^\[(.+)\]$/.exec(trimmed);
+        const sectionMatch = /^\[([^\]]+)\](?:\[\$[a-z]+\])*$/i.exec(trimmed);
         if (sectionMatch) {
             sawSectionHeader = true;
             inProxySection = sectionMatch[1].trim().toLowerCase() === 'proxy settings';
@@ -480,7 +473,7 @@ export function parseKdeKioslavercProxy(output) {
     }
 
     const proxyType = Number.parseInt(entries.get('proxytype') ?? '0', 10);
-    if (!Number.isInteger(proxyType) || proxyType <= 0) {
+    if (proxyType !== 1 && proxyType !== 2) {
         return config;
     }
 
@@ -505,6 +498,28 @@ export function parseKdeKioslavercProxy(output) {
     return config;
 }
 
+function normalizeNoProxyEnvBypassList(rawBypass) {
+    return parseProxyBypassList(rawBypass).map((rule) => {
+        if (
+            rule === '*'
+            || rule === '<local>'
+            || rule.includes('*')
+            || rule.includes('/')
+            || rule.startsWith('.')
+            || rule.startsWith('[')
+        ) {
+            return rule;
+        }
+        const hostOnly = rule.replace(/:\d+$/, '');
+        if (!hostOnly || hostOnly.includes(':') || /^\d+(?:\.\d+){3}$/.test(hostOnly)) {
+            return rule;
+        }
+        // Per POSIX/curl/npm `NO_PROXY` convention, bare domain names match both
+        // the domain itself and its subdomains (`internal.corp` -> `.internal.corp`).
+        return `.${rule}`;
+    });
+}
+
 /**
  * Parses standard proxy environment variables (`http_proxy`/`HTTP_PROXY`,
  * `https_proxy`/`HTTPS_PROXY`, `all_proxy`/`ALL_PROXY`, `no_proxy`/`NO_PROXY`),
@@ -525,7 +540,7 @@ export function parseEnvProxyConfig(env = process.env) {
         socks: '',
         all: normalizeProxyEndpoint(rawAll, 'http'),
         pac: '',
-        bypass: parseProxyBypassList(rawBypass),
+        bypass: normalizeNoProxyEnvBypassList(rawBypass),
     };
 }
 
@@ -745,6 +760,9 @@ export function createOsSystemProxyResolver({
         if (hasConfiguredOsProxy(envConfig)) {
             return selectProxyFromOsConfig(envConfig, targetUrl);
         }
+        if (envConfig.bypass.length > 0 && shouldBypassProxy(targetUrl, envConfig.bypass, { bypassLoopback: true })) {
+            return '';
+        }
 
         const osConfig = await getOsConfig();
         return selectProxyFromOsConfig(osConfig, targetUrl);
@@ -752,10 +770,16 @@ export function createOsSystemProxyResolver({
 
     resolver.hasActiveProxy = async () => {
         const envConfig = parseEnvProxyConfig(env ?? process.env);
+        if (envConfig.bypass.includes('*')) {
+            return false;
+        }
         if (hasConfiguredOsProxy(envConfig)) {
             return true;
         }
         const osConfig = await getOsConfig();
+        if (osConfig?.bypass?.includes('*')) {
+            return false;
+        }
         return hasConfiguredOsProxy(osConfig);
     };
 

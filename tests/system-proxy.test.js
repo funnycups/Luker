@@ -447,4 +447,90 @@ describe('createOsSystemProxyResolver', () => {
             },
         })).rejects.toThrow(/kioslaverc unreadable/);
     });
+
+    test('parses GNOME manual proxy under schema default http.enabled=false and KDE immutable section headers', () => {
+        const gnomeSchemaDefaults = [
+            'org.gnome.system.proxy mode \'manual\'',
+            'org.gnome.system.proxy use-same-proxy true',
+            'org.gnome.system.proxy ignore-hosts [\'localhost\', \'corp\\\\\', \'*.lan\']',
+            'org.gnome.system.proxy.http enabled false',
+            'org.gnome.system.proxy.http host \'127.0.0.1\'',
+            'org.gnome.system.proxy.http port 7890',
+            'org.gnome.system.proxy.https host \'\'',
+            'org.gnome.system.proxy.https port 0',
+        ].join('\n');
+        const parsedDefaultSame = parseGnomeGsettingsProxy(gnomeSchemaDefaults);
+        expect(parsedDefaultSame.http).toBe('http://127.0.0.1:7890');
+        expect(parsedDefaultSame.https).toBe('http://127.0.0.1:7890');
+        expect(parsedDefaultSame.bypass).toEqual(['localhost', 'corp\\', '*.lan']);
+
+        const gnomeSeparateHttps = [
+            'org.gnome.system.proxy mode \'manual\'',
+            'org.gnome.system.proxy use-same-proxy true',
+            'org.gnome.system.proxy.http enabled false',
+            'org.gnome.system.proxy.http host \'127.0.0.1\'',
+            'org.gnome.system.proxy.http port 7890',
+            'org.gnome.system.proxy.https host \'127.0.0.1\'',
+            'org.gnome.system.proxy.https port 7891',
+        ].join('\n');
+        const parsedSeparate = parseGnomeGsettingsProxy(gnomeSeparateHttps);
+        expect(parsedSeparate.http).toBe('http://127.0.0.1:7890');
+        expect(parsedSeparate.https).toBe('http://127.0.0.1:7891');
+
+        const kdeImmutable = [
+            '[Proxy Settings][$i]',
+            'ProxyType=1',
+            'httpsProxy=127.0.0.1 7891',
+            'NoProxyFor=localhost,.corp',
+        ].join('\n');
+        expect(parseKdeKioslavercProxy(kdeImmutable)).toEqual({
+            http: '',
+            https: 'http://127.0.0.1:7891',
+            socks: '',
+            all: '',
+            pac: '',
+            bypass: ['localhost', '.corp'],
+        });
+
+        const kdeEnvType = [
+            '[Proxy Settings]',
+            'ProxyType=4',
+            'httpProxy=http_proxy',
+            'NoProxyFor=no_proxy',
+        ].join('\n');
+        expect(parseKdeKioslavercProxy(kdeEnvType)).toEqual({
+            http: '',
+            https: '',
+            socks: '',
+            all: '',
+            pac: '',
+            bypass: [],
+        });
+    });
+
+    test('applies NO_PROXY environment bypass rules when proxy endpoints come from native OS settings', async () => {
+        const execFileImpl = jest.fn(async () => ({
+            stdout: 'ProxyEnable REG_DWORD 0x1\r\nProxyServer REG_SZ 127.0.0.1:7890\r\nProxyOverride REG_SZ *.local\r\n',
+        }));
+
+        const resolver = createOsSystemProxyResolver({
+            platform: 'win32',
+            env: { NO_PROXY: 'internal.corp, 10.0.0.0/8' },
+            execFileImpl,
+        });
+
+        expect(await resolver('https://github.com/org/repo')).toBe('http://127.0.0.1:7890');
+        expect(await resolver('https://api.internal.corp/v1')).toBe('');
+        expect(await resolver('http://10.1.2.3/health')).toBe('');
+        expect(await resolver('http://printer.local/')).toBe('');
+        expect(await resolver.hasActiveProxy()).toBe(true);
+
+        const wildcardBypassResolver = createOsSystemProxyResolver({
+            platform: 'win32',
+            env: { HTTPS_PROXY: 'http://127.0.0.1:7890', NO_PROXY: '*' },
+            execFileImpl,
+        });
+        expect(await wildcardBypassResolver('https://github.com/org/repo')).toBe('');
+        expect(await wildcardBypassResolver.hasActiveProxy()).toBe(false);
+    });
 });
