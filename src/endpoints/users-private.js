@@ -15,11 +15,11 @@ import ipaddr from 'ipaddr.js';
 import yauzl from 'yauzl';
 import { RateLimiterMemory, RateLimiterRes } from 'rate-limiter-flexible';
 
-import { getUserAvatar, toKey, getPasswordHash, getPasswordSalt, createBackupArchive, ensurePublicDirectoriesExist, toAvatarKey, getAccountVersion, endAllUserSessions, getUserDirectories, getUserBackupTargets, normalizeUserBackupSelection } from '../users.js';
+import { getUserAvatar, toKey, getPasswordHash, getPasswordSalt, createBackupArchive, ensurePublicDirectoriesExist, toAvatarKey, getAccountVersion, endAllUserSessions, evictStorageUsageCache, getUserDirectories, getUserBackupTargets, normalizeUserBackupSelection } from '../users.js';
 import { PUBLIC_DIRECTORIES, UPLOADS_DIRECTORY } from '../constants.js';
 import { checkForNewContent } from './content-manager.js';
 import { diskCache, invalidateAllCharacterCaches } from '../characters/cache.js';
-import { invalidateRecentChatIndex } from '../chats/recent-index.js';
+import { deleteRecentChatIndexForHandle, invalidateRecentChatIndex } from '../chats/recent-index.js';
 import { invalidateLegacyThemeMigration } from '../themes/theme-migration.js';
 import { evictUserSkillResources, invalidateSkillMemoryIndex } from '../skills/index-invalidation.js';
 import { buildLanUrlCandidateDetails, color, Cache, getConfigValue, ensureDirectory, hasGitMetadataSegment, isMainServerLoopbackOnly, isValidUrl, normalizeZipEntryPath, trimTrailingSlash } from '../util.js';
@@ -49,7 +49,7 @@ import {
     hasAnyEngineCategory,
 } from '../storage/migration/selection-mapping.js';
 import { evictStatsForHandle, replaceStatsFromStorage } from '../stats/service.js';
-import { resetSettings } from '../settings/service.js';
+import { cancelSettingsBackups, resetSettings } from '../settings/service.js';
 import {
     CrossModeScratchCredsRequiredError,
     CrossModeScratchConnectionError,
@@ -70,6 +70,7 @@ import {
 import { getAdminSettings } from '../admin-settings.js';
 import { STAGING_PREFIX, isStagingEntryName } from '../sync/staging.js';
 import { runWholesaleWrite } from '../sync/in-progress-gate.js';
+import { syncService } from '../sync/sync-service.js';
 import { clearIdempotencyStoreForHandle } from '../middleware/idempotency.js';
 import { defaultAiService } from '../ai/service.js';
 import { purgeUserTrash } from '../trash/service.js';
@@ -104,7 +105,7 @@ function listCharacterPngAvatarsSync(charactersDir) {
     }
 }
 
-async function finalizeUserRestoreInvalidations(handle, directories, mode, preRestoreAvatars = []) {
+async function finalizeUserRestoreInvalidations(handle, directories, mode, preRestoreAvatars = [], selection = FULL_IMPORT_SELECTION) {
     const postRestoreAvatars = listCharacterPngAvatarsSync(directories?.characters);
     const avatars = [...new Set([...preRestoreAvatars, ...postRestoreAvatars])];
     const filePaths = typeof directories?.characters === 'string' && directories.characters
@@ -115,10 +116,18 @@ async function finalizeUserRestoreInvalidations(handle, directories, mode, preRe
     await invalidateRecentChatIndex({ handle, directories });
     invalidateLegacyThemeMigration(handle);
     invalidateSkillMemoryIndex(handle);
+    evictStorageUsageCache(handle);
     if (mode === 'overwrite') {
-        evictUserSkillResources(handle);
-        defaultAiService.evictUser(handle);
-        await purgeUserTrash({ handle, directories }, handle);
+        const allUserCategoriesSelected = BACKUP_CATEGORY_ORDER
+            .filter((key) => key !== 'globalExtensions')
+            .every((key) => Boolean(selection?.[key]));
+        if (allUserCategoriesSelected || selection?.skills) {
+            evictUserSkillResources(handle);
+        }
+        if (allUserCategoriesSelected) {
+            defaultAiService.evictUser(handle);
+            await purgeUserTrash({ handle, directories }, handle);
+        }
     }
     clearIdempotencyStoreForHandle(handle);
 }
@@ -126,6 +135,16 @@ async function finalizeUserRestoreInvalidations(handle, directories, mode, preRe
 const RESET_POINTS = getConfigValue('rateLimiting.accountsResetMaxAttempts', 5, 'number');
 const PREFER_REAL_IP_HEADER = getConfigValue('rateLimiting.preferRealIpHeader', false, 'boolean');
 const RESET_CACHE = new Cache(5 * 60 * 1000);
+
+/**
+ * Drops any pending account reset code cached for `handle`.
+ * @param {string} handle
+ */
+export function evictResetCacheForHandle(handle) {
+    if (typeof handle === 'string' && handle.length > 0) {
+        RESET_CACHE.remove(handle);
+    }
+}
 const FULL_IMPORT_SELECTION = Object.freeze({
     ...Object.fromEntries(Object.keys(normalizeUserBackupSelection({})).map((key) => [key, true])),
     globalExtensions: false,
@@ -479,10 +498,6 @@ function addRestoreReportSample(report, entry, reason) {
 
     if (!Array.isArray(report.sampleSkippedEntries)) {
         report.sampleSkippedEntries = [];
-    }
-
-    if (report.sampleSkippedEntries.length >= 30) {
-        return;
     }
 
     report.sampleSkippedEntries.push({ entry, reason });
@@ -1054,6 +1069,10 @@ async function restoreEngineDumpEntry(uploadPath, engine, handle, { categories =
 }
 
 async function restoreUserBackupArchive(uploadPath, directories, selection, mode, options = {}) {
+    assertWritable();
+    if (mode === 'overwrite' && selection?.settings && directories?.root) {
+        await cancelSettingsBackups(directories.root);
+    }
     const restoreStart = Date.now();
     const onProgress = typeof options.onProgress === 'function' ? options.onProgress : null;
     const reportProgress = (event) => {
@@ -1631,6 +1650,8 @@ router.post('/change-password', async (request, response) => {
             user.salt = '';
         }
 
+        endAllUserSessions(user);
+        defaultAiService.evictUser(user.handle);
         await storage.setItem(toKey(request.body.handle), user);
 
         // Update session version to keep the current session valid after password change
@@ -2107,7 +2128,7 @@ router.post('/restore-backup', async (request, response, next) => {
                     scratchCreds,
                 },
             );
-            await finalizeUserRestoreInvalidations(handle, directories, mode, preAvatars);
+            await finalizeUserRestoreInvalidations(handle, directories, mode, preAvatars, selection);
             return restored;
         });
 
@@ -2222,7 +2243,7 @@ router.post('/lan-migration/import', async (request, response, next) => {
                 mode,
                 { includeGlobalExtensions: isAdminUser, onProgress: stream?.onProgress, scratchCreds },
             );
-            await finalizeUserRestoreInvalidations(handle, directories, mode, preAvatars);
+            await finalizeUserRestoreInvalidations(handle, directories, mode, preAvatars, selection);
             return restored;
         });
 
@@ -2307,7 +2328,7 @@ router.post('/import/data-zip', async (request, response, next) => {
                 uploadPath, directories, FULL_IMPORT_SELECTION, mode,
                 { includeGlobalExtensions: false, scratchCreds },
             );
-            await finalizeUserRestoreInvalidations(handle, directories, mode, preAvatars);
+            await finalizeUserRestoreInvalidations(handle, directories, mode, preAvatars, FULL_IMPORT_SELECTION);
             return restored;
         });
 
@@ -2421,7 +2442,10 @@ router.post('/reset-step1', async (request, response) => {
         console.log();
         console.log(color.magenta(`${request.user.profile.name}, your account reset code is: `) + color.red(resetCode));
         console.log();
-        RESET_CACHE.set(request.user.profile.handle, resetCode);
+        RESET_CACHE.set(request.user.profile.handle, {
+            code: resetCode,
+            userCreated: request.user.profile.created,
+        });
         return response.sendStatus(204);
     } catch (error) {
         if (error instanceof RateLimiterRes) {
@@ -2454,9 +2478,16 @@ router.post('/reset-step2', async (request, response, next) => {
             throw rateLimit;
         }
 
-        const code = RESET_CACHE.get(request.user.profile.handle);
+        /** @type {{code: string, userCreated?: number}|undefined} */
+        const cachedReset = RESET_CACHE.get(request.user.profile.handle);
 
-        if (!code || code !== request.body.code) {
+        if (cachedReset && cachedReset.userCreated !== request.user.profile.created) {
+            RESET_CACHE.remove(request.user.profile.handle);
+            console.warn('Reset step 2 failed: Stale reset code for recreated handle', request.user.profile.handle);
+            return response.status(400).json({ error: 'Incorrect code' });
+        }
+
+        if (!cachedReset || cachedReset.code !== request.body.code) {
             await resetLimiter.consume(ip);
             console.warn('Reset step 2 failed: Incorrect code');
             return response.status(400).json({ error: 'Incorrect code' });
@@ -2464,7 +2495,10 @@ router.post('/reset-step2', async (request, response, next) => {
 
         const handle = request.user.profile.handle;
         console.info('Resetting account data:', handle);
+        await syncService.unregisterOwner(request.user.directories.root, { handle });
         await runWholesaleWrite({ handle, userRoot: request.user.directories.root }, async () => {
+            assertWritable();
+            await cancelSettingsBackups(request.user.directories.root);
             const preAvatars = listCharacterPngAvatarsSync(request.user.directories.characters);
             const prePaths = preAvatars.map(name => path.join(request.user.directories.characters, name));
             evictStatsForHandle(handle);
@@ -2472,10 +2506,11 @@ router.post('/reset-step2', async (request, response, next) => {
             await fsPromises.rm(request.user.directories.root, { recursive: true, force: true });
             invalidateAllCharacterCaches(handle, { avatars: preAvatars, filePaths: prePaths });
             diskCache.syncQueue.add(handle);
-            await invalidateRecentChatIndex({ handle, directories: request.user.directories });
+            deleteRecentChatIndexForHandle(handle);
             invalidateLegacyThemeMigration(handle);
             invalidateSkillMemoryIndex(handle);
             evictUserSkillResources(handle);
+            evictStorageUsageCache(handle);
             defaultAiService.evictUser(handle);
             await purgeUserTrash(request.user, handle);
             clearIdempotencyStoreForHandle(handle);

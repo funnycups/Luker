@@ -104,6 +104,28 @@ describe('users-admin /config/structured/{get,save} and config write serializati
         expect(saveRes.status).toBe(403);
     });
 
+    test('raw /config/save rejects non-mapping YAML roots and returns 503 when storage is read-only', async () => {
+        const { setReadOnly } = await import('../src/storage/read-only-mode.js');
+        const { storageErrorHandler } = await import('../src/middleware/storage-errors.js');
+        const app = buildApp({ admin: true });
+        app.use(storageErrorHandler);
+
+        for (const badYaml of ['', '- item1\n- item2\n', '42\n']) {
+            const res = await request(app).post('/api/users/config/save').send({ content: badYaml });
+            expect(res.status).toBe(400);
+        }
+        const preserved = await fsPromises.readFile(configPath, 'utf8');
+        expect(preserved).toBe(SAMPLE_CONFIG);
+
+        setReadOnly(true, 'migration');
+        try {
+            const roRes = await request(app).post('/api/users/config/save').send({ content: SAMPLE_CONFIG });
+            expect(roRes.status).toBe(503);
+        } finally {
+            setReadOnly(false);
+        }
+    });
+
     test('admin structured get returns full state shape with overrides and redacts sensitive external secrets', async () => {
         const envBasicSecret = 'ENV_BASIC_SECRET_SHOULD_NOT_LEAK_9f3c';
         const envProxySecret = 'http://env-user:ENV_PROXY_SECRET_SHOULD_NOT_LEAK_7a1b@proxy.internal:8080';

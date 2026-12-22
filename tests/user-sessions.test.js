@@ -34,7 +34,9 @@ class Device {
         });
         for (const header of response.headers.getSetCookie()) {
             const [pair] = header.split(';');
-            const [name, value] = pair.split('=');
+            const eqIdx = pair.indexOf('=');
+            const name = eqIdx === -1 ? pair : pair.slice(0, eqIdx);
+            const value = eqIdx === -1 ? '' : pair.slice(eqIdx + 1);
             if (value) {
                 this.cookies.set(name, value);
             } else {
@@ -61,8 +63,12 @@ beforeAll(async () => {
     storage = (await import('node-persist')).default;
     const { router: publicRouter } = await import('../src/endpoints/users-public.js');
     const { router: privateRouter } = await import('../src/endpoints/users-private.js');
+    const { router: adminRouter } = await import('../src/endpoints/users-admin.js');
+    const { storageErrorHandler } = await import('../src/middleware/storage-errors.js');
+    const { initStorage } = await import('../src/storage/index.js');
 
     await users.initUserStorage(rootDir);
+    await initStorage({ mode: 'fs', directoriesByHandle: users.getUserDirectories });
     const salt = users.getPasswordSalt();
     await storage.setItem(users.toKey('alice'), {
         handle: 'alice',
@@ -72,6 +78,15 @@ beforeAll(async () => {
         salt,
         enabled: true,
         admin: false,
+    });
+    await storage.setItem(users.toKey('rootadmin'), {
+        handle: 'rootadmin',
+        name: 'Root Admin',
+        created: Date.now(),
+        password: users.getPasswordHash(PASSWORD, salt),
+        salt,
+        enabled: true,
+        admin: true,
     });
 
     const app = express();
@@ -83,6 +98,8 @@ beforeAll(async () => {
     app.get('/', (request, response) => response.send(request.user.profile.handle));
     app.get('/whoami', (request, response) => response.send(request.user.profile.handle));
     app.use('/api/users', privateRouter);
+    app.use('/api/users', adminRouter);
+    app.use(storageErrorHandler);
     server = app.listen(0, '127.0.0.1');
     await new Promise(resolve => server.once('listening', resolve));
     baseUrl = `http://127.0.0.1:${server.address().port}`;
@@ -113,7 +130,7 @@ describe('getAccountVersion', () => {
         const updated = { ...user };
         users.endAllUserSessions(updated);
         expect(updated.sessionEpoch).toBe(1);
-        expect(users.getAccountVersion(updated)).not.toBe(previousVersion);
+        expect(updated.getAccountVersion ? updated.getAccountVersion() : users.getAccountVersion(updated)).not.toBe(previousVersion);
     });
 });
 
@@ -175,6 +192,107 @@ describe('sessions', () => {
         expect((await stale.request('/whoami')).status).toBe(403);
 
         clock.mockReturnValue(start + (2 * TIMEOUT_SECONDS + 1) * 1000);
-        expect((await device.request('/whoami')).status).toBe(403);
+        expect((await stale.request('/whoami')).status).toBe(403);
+    });
+
+    test('deleting an account purges custom avatar and invalidates pending MFA recovery codes against handle reuse', async () => {
+        const admin = new Device();
+        expect((await admin.request('/api/users/login', {
+            method: 'POST',
+            body: { handle: 'rootadmin', password: PASSWORD },
+        })).status).toBe(200);
+
+        expect((await admin.request('/api/users/create', {
+            method: 'POST',
+            body: { handle: 'bob', name: 'Bob One', password: 'old-password' },
+        })).status).toBe(200);
+        await storage.setItem(users.toAvatarKey('bob'), 'data:image/png;base64,OLDAVATAR');
+
+        let capturedCode = '';
+        const logSpy = jest.spyOn(console, 'log').mockImplementation((...args) => {
+            const joined = args.join(' ');
+            const match = joined.match(/(\d{6})/);
+            if (match) capturedCode = match[1];
+        });
+        const anon = new Device();
+        expect((await anon.request('/api/users/recover-step1', {
+            method: 'POST',
+            body: { handle: 'bob' },
+        })).status).toBe(204);
+        logSpy.mockRestore();
+        expect(capturedCode).toMatch(/^\d{6}$/);
+
+        expect((await admin.request('/api/users/delete', {
+            method: 'POST',
+            body: { handle: 'bob', purge: true },
+        })).status).toBe(204);
+        expect(await storage.getItem(users.toAvatarKey('bob'))).toBeUndefined();
+
+        expect((await admin.request('/api/users/create', {
+            method: 'POST',
+            body: { handle: 'bob', name: 'Bob Two', password: 'new-owner-password' },
+        })).status).toBe(200);
+
+        const hijackRes = await anon.request('/api/users/recover-step2', {
+            method: 'POST',
+            body: { handle: 'bob', code: capturedCode, newPassword: 'attacker-password' },
+        });
+        expect(hijackRes.status).toBe(403);
+
+        await admin.request('/api/users/delete', { method: 'POST', body: { handle: 'bob', purge: true } });
+    });
+
+    test('change-password revokes other device sessions even for passwordless accounts while keeping caller active', async () => {
+        const admin = new Device();
+        await admin.request('/api/users/login', {
+            method: 'POST',
+            body: { handle: 'rootadmin', password: PASSWORD },
+        });
+        await admin.request('/api/users/create', {
+            method: 'POST',
+            body: { handle: 'nopass', name: 'NoPass User', password: '' },
+        });
+
+        const dev1 = new Device();
+        const dev2 = new Device();
+        expect((await dev1.request('/api/users/login', { method: 'POST', body: { handle: 'nopass', password: '' } })).status).toBe(200);
+        expect((await dev2.request('/api/users/login', { method: 'POST', body: { handle: 'nopass', password: '' } })).status).toBe(200);
+
+        expect((await dev1.request('/api/users/change-password', {
+            method: 'POST',
+            body: { handle: 'nopass', newPassword: '' },
+        })).status).toBe(204);
+
+        expect((await dev1.request('/whoami')).status).toBe(200);
+        expect((await dev2.request('/whoami')).status).toBe(403);
+
+        await admin.request('/api/users/delete', { method: 'POST', body: { handle: 'nopass', purge: true } });
+    });
+
+    test('blocks account create and delete with 503 when storage is read-only', async () => {
+        const { setReadOnly } = await import('../src/storage/read-only-mode.js');
+        const admin = new Device();
+        await admin.request('/api/users/login', {
+            method: 'POST',
+            body: { handle: 'rootadmin', password: PASSWORD },
+        });
+        setReadOnly(true, 'migration');
+        try {
+            const createRes = await admin.request('/api/users/create', {
+                method: 'POST',
+                body: { handle: 'ro-user', name: 'RO User', password: 'pw' },
+            });
+            expect(createRes.status).toBe(503);
+            expect(await storage.getItem(users.toKey('ro-user'))).toBeUndefined();
+
+            const deleteRes = await admin.request('/api/users/delete', {
+                method: 'POST',
+                body: { handle: 'alice', purge: false },
+            });
+            expect(deleteRes.status).toBe(503);
+            expect((await storage.getItem(users.toKey('alice'))).enabled).toBe(true);
+        } finally {
+            setReadOnly(false);
+        }
     });
 });

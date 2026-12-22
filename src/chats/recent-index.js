@@ -83,24 +83,20 @@ async function listRecentChatDescriptors(directories, handle) {
     /** @type {RecentChatDescriptor[]} */
     const allChatFiles = [];
 
-    try {
-        const repo = getChatRepo();
-        const entries = await repo.listAll(handle, { orderBy: 'updatedAt' });
-        for (const entry of entries) {
-            if (entry.key.isGroup) {
-                allChatFiles.push({
-                    group: String(entry.key.groupId || entry.key.name),
-                    filePath: path.join(String(directories?.groupChats || ''), `${entry.key.name}.jsonl`),
-                });
-            } else if (entry.key.charDir) {
-                allChatFiles.push({
-                    avatar: `${entry.key.charDir}.png`,
-                    filePath: path.join(String(directories?.chats || ''), entry.key.charDir, `${entry.key.name}.jsonl`),
-                });
-            }
+    const repo = getChatRepo();
+    const entries = await repo.listAll(handle, { orderBy: 'updatedAt' });
+    for (const entry of entries) {
+        if (entry.key.isGroup) {
+            allChatFiles.push({
+                group: String(entry.key.groupId || entry.key.name),
+                filePath: path.join(String(directories?.groupChats || ''), `${entry.key.name}.jsonl`),
+            });
+        } else if (entry.key.charDir) {
+            allChatFiles.push({
+                avatar: `${entry.key.charDir}.png`,
+                filePath: path.join(String(directories?.chats || ''), entry.key.charDir, `${entry.key.name}.jsonl`),
+            });
         }
-    } catch (err) {
-        console.error('listRecentChatDescriptors: ChatRepo.listAll failed', err);
     }
 
     return allChatFiles;
@@ -310,6 +306,23 @@ export async function invalidateRecentChatIndex(owner) {
     const state = await getReadyRecentChatIndexState(owner);
     if (state) {
         state.entries = null;
+    }
+}
+
+/**
+ * Removes every cached recent-chat index entry belonging to `handle`.
+ * @param {string} handle
+ */
+export function deleteRecentChatIndexForHandle(handle) {
+    const normalized = String(handle || '').trim();
+    if (!normalized) {
+        return;
+    }
+    const prefix = `${normalized}::`;
+    for (const key of recentChatIndexCache.keys()) {
+        if (key.startsWith(prefix)) {
+            recentChatIndexCache.delete(key);
+        }
     }
 }
 

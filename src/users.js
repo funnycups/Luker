@@ -131,7 +131,7 @@ export {
     requireAdminMiddleware,
 } from './users/auth-middleware.js';
 
-export { isQuotaEnforcedRequest } from './users/quota-middleware.js';
+export { isQuotaEnforcedRequest, evictStorageUsageCache } from './users/quota-middleware.js';
 
 export {
     normalizeUserBackupSelection,

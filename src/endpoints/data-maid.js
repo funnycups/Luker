@@ -1,6 +1,7 @@
 import express from 'express';
 import { StorageReadOnlyError } from '../storage/errors.js';
 import { assertWritable } from '../storage/read-only-mode.js';
+import { evictStorageUsageCache } from '../users.js';
 import { runWholesaleWrite } from '../sync/in-progress-gate.js';
 import { DataMaidService } from '../data-maid/service.js';
 
@@ -106,11 +107,15 @@ router.post('/delete', async (req, res) => {
 
         await runWholesaleWrite(
             { handle: req.user.profile.handle, userRoot: req.user.directories.root },
-            () => DataMaidService.deleteEntries(
-                { handle: req.user.profile.handle, directories: req.user.directories },
-                tokenEntry,
-                hashes,
-            ),
+            async () => {
+                assertWritable();
+                await DataMaidService.deleteEntries(
+                    { handle: req.user.profile.handle, directories: req.user.directories },
+                    tokenEntry,
+                    hashes,
+                );
+                evictStorageUsageCache(req.user.profile.handle);
+            },
         );
 
         return res.sendStatus(204);

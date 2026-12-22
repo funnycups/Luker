@@ -8,7 +8,7 @@ import writeFileAtomic from 'write-file-atomic';
 
 import { getDefaultPresetFile } from '../content-seeding/index.js';
 import { NotFoundError } from '../storage/errors.js';
-import { getNamedDocRepo, getPresetRepo, getSettingsRepo, getWorldInfoRepo } from '../storage/index.js';
+import { getNamedDocRepo, getPresetRepo, getSettingsRepo, getWorldInfoRepo, isReadOnly } from '../storage/index.js';
 import { isPlainRecord } from '../storage/json-utils.js';
 import { assertWritable } from '../storage/read-only-mode.js';
 import { applyJsonPatch } from '../storage/repositories/json-patch.js';
@@ -170,6 +170,29 @@ export async function flushSettingsBackups(userRoot) {
     }
 }
 
+/**
+ * Cancels the root's pending autosave timer without triggering a new flush,
+ * and waits for any already-running flush to settle.
+ * @param {string} userRoot
+ * @returns {Promise<void>}
+ */
+export async function cancelSettingsBackups(userRoot) {
+    const entry = AUTOSAVE_FUNCTIONS.get(userRoot);
+    if (entry) {
+        AUTOSAVE_FUNCTIONS.delete(userRoot);
+        entry.cancel();
+        try {
+            await entry.finish();
+        } catch {
+            // Discarding retiring autosave state during destructive reset/delete/overwrite
+        }
+    }
+    const activeFlush = ACTIVE_FLUSHES.get(userRoot);
+    if (activeFlush) {
+        await activeFlush.catch(() => {});
+    }
+}
+
 async function getLatestBackup(userDirectories, handle) {
     let entries;
     try {
@@ -212,27 +235,35 @@ async function isDuplicateBackup(userDirectories, handle, currentSerialized) {
 }
 
 async function backupUserSettings(handle, userDirectories, preventDuplicates, repo = getSettingsRepo()) {
-    try {
-        await fsPromises.stat(userDirectories.root);
-    } catch (err) {
-        if (err?.code === 'ENOENT') {
-            return;
-        }
-        throw err;
-    }
-    await fsPromises.mkdir(userDirectories.backups, { recursive: true });
-
-    const settingsDoc = await repo.get(handle);
-    if (settingsDoc == null) return;
-    const serialized = JSON.stringify(settingsDoc, null, 4);
-
-    if (preventDuplicates && await isDuplicateBackup(userDirectories, handle, serialized)) {
+    if (isReadOnly()) {
         return;
     }
+    await withOptionalSyncGate({ handle, directories: userDirectories }, true, async () => {
+        if (isReadOnly()) {
+            return;
+        }
+        try {
+            await fsPromises.stat(userDirectories.root);
+        } catch (err) {
+            if (err?.code === 'ENOENT') {
+                return;
+            }
+            throw err;
+        }
+        await fsPromises.mkdir(userDirectories.backups, { recursive: true });
 
-    const backupFile = path.join(userDirectories.backups, `${getSettingsBackupFilePrefix(handle)}${generateTimestamp()}.json`);
-    await writeFileAtomic(backupFile, serialized, { encoding: 'utf8' });
-    removeOldBackups(userDirectories.backups, `settings_${handle}`);
+        const settingsDoc = await repo.get(handle);
+        if (settingsDoc == null) return;
+        const serialized = JSON.stringify(settingsDoc, null, 4);
+
+        if (preventDuplicates && await isDuplicateBackup(userDirectories, handle, serialized)) {
+            return;
+        }
+
+        const backupFile = path.join(userDirectories.backups, `${getSettingsBackupFilePrefix(handle)}${generateTimestamp()}.json`);
+        await writeFileAtomic(backupFile, serialized, { encoding: 'utf8' });
+        removeOldBackups(userDirectories.backups, `settings_${handle}`);
+    }, { dirty: false });
 }
 
 /**
@@ -320,15 +351,7 @@ export async function loadOrInitializeSettings(owner, { syncGate = true } = {}) 
     let parsedSettings = await getSettingsRepo().get(handle);
 
     if (parsedSettings == null) {
-        parsedSettings = await withOptionalSyncGate(resolvedOwner, syncGate, async () => {
-            const current = await getSettingsRepo().get(handle);
-            if (current != null) {
-                return current;
-            }
-            // Fresh user (or fresh-db user whose data hasn't been migrated yet)
-            // — seed the doc through the Repo so future /get + /patch calls work.
-            // A present but unparseable legacy file must surface instead of
-            // being replaced with {}.
+        const readLegacySeed = async () => {
             let seeded = {};
             if (directories?.root) {
                 const pathToSettings = path.join(directories.root, 'settings.json');
@@ -340,6 +363,20 @@ export async function loadOrInitializeSettings(owner, { syncGate = true } = {}) 
                         throw err;
                     }
                 }
+            }
+            return seeded;
+        };
+        if (isReadOnly()) {
+            return await readLegacySeed();
+        }
+        parsedSettings = await withOptionalSyncGate(resolvedOwner, syncGate, async () => {
+            const current = await getSettingsRepo().get(handle);
+            if (current != null) {
+                return current;
+            }
+            const seeded = await readLegacySeed();
+            if (isReadOnly()) {
+                return seeded;
             }
             await getSettingsRepo().save(handle, seeded);
             return seeded;

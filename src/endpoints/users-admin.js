@@ -15,26 +15,31 @@ import {
     getUserTotalStorageBytes,
 } from '../admin-settings.js';
 import { checkForNewContent, CONTENT_TYPES } from './content-manager.js';
-import { flushSettingsBackups } from '../settings/service.js';
+import { cancelSettingsBackups, flushSettingsBackups } from '../settings/service.js';
 import { diskCache, invalidateAllCharacterCaches } from '../characters/cache.js';
 import { evictUserSkillResources, invalidateSkillMemoryIndex } from '../skills/index-invalidation.js';
 import { evictStatsForHandle, flushAllStats, replaceAllStatsFromStorage } from '../stats/service.js';
-import { invalidateRecentChatIndex } from '../chats/recent-index.js';
+import { deleteRecentChatIndexForHandle, invalidateRecentChatIndex } from '../chats/recent-index.js';
 import { invalidateLegacyThemeMigration } from '../themes/theme-migration.js';
 import { withWriterLock } from '../sync/in-progress-gate.js';
 import { syncService } from '../sync/sync-service.js';
 import {
     KEY_PREFIX,
     toKey,
+    toAvatarKey,
     requireAdminMiddleware,
     getUserAvatar,
     getAllUserHandles,
     getPasswordSalt,
     getPasswordHash,
     getUserDirectories,
+    evictUserDirectoriesCache,
+    evictStorageUsageCache,
     ensurePublicDirectoriesExist,
     endAllUserSessions,
 } from '../users.js';
+import { evictMfaCacheForHandle } from './users-public.js';
+import { evictResetCacheForHandle } from './users-private.js';
 import {
     resolvePath,
     enumerateAggregateRoot,
@@ -565,8 +570,9 @@ router.post('/config/get', requireAdminMiddleware, async (_request, response) =>
     }
 });
 
-router.post('/config/save', requireAdminMiddleware, async (request, response) => {
+router.post('/config/save', requireAdminMiddleware, async (request, response, next) => {
     try {
+        assertWritable();
         const content = request.body?.content;
         if (typeof content !== 'string') {
             return response.status(400).json({ error: 'Missing config content' });
@@ -578,6 +584,9 @@ router.post('/config/save', requireAdminMiddleware, async (request, response) =>
         }
 
         const parsedConfig = yaml.parse(content);
+        if (parsedConfig === null || typeof parsedConfig !== 'object' || Array.isArray(parsedConfig)) {
+            return response.status(400).json({ error: 'config.yaml root must be a YAML mapping.' });
+        }
         const { codes: safetyCodes, errors: safetyErrors } = validateConfigSafety(parsedConfig);
         if (safetyCodes.length > 0) {
             return response.status(400).json({ error: safetyErrors.join(' '), codes: safetyCodes });
@@ -596,6 +605,9 @@ router.post('/config/save', requireAdminMiddleware, async (request, response) =>
             pendingRestartCount,
         });
     } catch (error) {
+        if (isForwardedStorageError(error)) {
+            return next(error);
+        }
         if (error instanceof Error && error.name.startsWith('YAML')) {
             return response.status(400).json({ error: error.message });
         }
@@ -619,8 +631,9 @@ router.post('/config/structured/get', requireAdminMiddleware, async (_request, r
     }
 });
 
-router.post('/config/structured/save', requireAdminMiddleware, async (request, response) => {
+router.post('/config/structured/save', requireAdminMiddleware, async (request, response, next) => {
     try {
+        assertWritable();
         const configPath = getConfigFilePath();
         if (!configPath) {
             return response.status(500).json({ error: 'Config path not initialized' });
@@ -651,13 +664,17 @@ router.post('/config/structured/save', requireAdminMiddleware, async (request, r
             state: result.state,
         });
     } catch (error) {
+        if (isForwardedStorageError(error)) {
+            return next(error);
+        }
         console.error('Structured config save failed:', error);
         return response.status(500).json({ error: String(error?.message || error) });
     }
 });
 
-router.post('/import-whitelist/add', requireAdminMiddleware, async (request, response) => {
+router.post('/import-whitelist/add', requireAdminMiddleware, async (request, response, next) => {
     try {
+        assertWritable();
         const configPath = getConfigFilePath();
         if (!configPath) {
             return response.status(500).json({ error: 'Config path not initialized' });
@@ -683,6 +700,9 @@ router.post('/import-whitelist/add', requireAdminMiddleware, async (request, res
             domains: result.domains,
         });
     } catch (error) {
+        if (isForwardedStorageError(error)) {
+            return next(error);
+        }
         console.error('Import whitelist add failed:', error);
         return response.status(500).json({ error: String(error?.message || error) });
     }
@@ -703,8 +723,9 @@ router.post('/backups/config/get', requireAdminMiddleware, async (_request, resp
     }
 });
 
-router.post('/backups/config/save', requireAdminMiddleware, async (request, response) => {
+router.post('/backups/config/save', requireAdminMiddleware, async (request, response, next) => {
     try {
+        assertWritable();
         const validated = validateBackupConfigPayload(request.body);
         if (!validated.ok) {
             return response.status(400).json({ error: validated.error });
@@ -733,6 +754,9 @@ router.post('/backups/config/save', requireAdminMiddleware, async (request, resp
             ...state,
         });
     } catch (error) {
+        if (isForwardedStorageError(error)) {
+            return next(error);
+        }
         console.error('Backup config save failed:', error);
         return response.status(500).json({ error: String(error?.message || error) });
     }
@@ -783,10 +807,11 @@ router.post('/backups/prune', requireAdminMiddleware, async (request, response, 
     }
 });
 
-router.post('/import/config', requireAdminMiddleware, async (request, response) => {
+router.post('/import/config', requireAdminMiddleware, async (request, response, next) => {
     let uploadPath = '';
 
     try {
+        assertWritable();
         if (!request.file) {
             return response.status(400).json({ error: 'No config file uploaded' });
         }
@@ -794,6 +819,9 @@ router.post('/import/config', requireAdminMiddleware, async (request, response) 
 
         const content = await fsPromises.readFile(uploadPath, 'utf8');
         const parsedConfig = yaml.parse(content);
+        if (parsedConfig === null || typeof parsedConfig !== 'object' || Array.isArray(parsedConfig)) {
+            return response.status(400).json({ error: 'config.yaml root must be a YAML mapping.' });
+        }
         const { codes: safetyCodes, errors: safetyErrors } = validateConfigSafety(parsedConfig);
         if (safetyCodes.length > 0) {
             return response.status(400).json({ error: safetyErrors.join(' '), codes: safetyCodes });
@@ -818,6 +846,9 @@ router.post('/import/config', requireAdminMiddleware, async (request, response) 
             pendingRestartCount,
         });
     } catch (error) {
+        if (isForwardedStorageError(error)) {
+            return next(error);
+        }
         if (error instanceof Error && error.name.startsWith('YAML')) {
             return response.status(400).json({ error: error.message });
         }
@@ -830,10 +861,11 @@ router.post('/import/config', requireAdminMiddleware, async (request, response) 
     }
 });
 
-router.post('/import/global-extensions', requireAdminMiddleware, async (request, response) => {
+router.post('/import/global-extensions', requireAdminMiddleware, async (request, response, next) => {
     let uploadPath = '';
 
     try {
+        assertWritable();
         if (!request.file) {
             return response.status(400).json({ error: 'No extensions ZIP uploaded' });
         }
@@ -852,6 +884,9 @@ router.post('/import/global-extensions', requireAdminMiddleware, async (request,
             ...result,
         });
     } catch (error) {
+        if (isForwardedStorageError(error)) {
+            return next(error);
+        }
         console.error('Global extensions import failed:', error);
         return response.status(500).json({ error: String(error?.message || error) });
     } finally {
@@ -1076,6 +1111,9 @@ router.post('/disable', requireAdminMiddleware, async (request, response) => {
         user.enabled = false;
         endAllUserSessions(user);
         defaultAiService.evictUser(user.handle);
+        await syncService.unregisterOwner(getUserDirectories(user.handle).root, { handle: user.handle });
+        evictMfaCacheForHandle(user.handle);
+        evictResetCacheForHandle(user.handle);
         await storage.setItem(toKey(request.body.handle), user);
         return response.sendStatus(204);
     } catch (error) {
@@ -1161,8 +1199,9 @@ router.post('/demote', requireAdminMiddleware, async (request, response) => {
     }
 });
 
-router.post('/create', requireAdminMiddleware, async (request, response) => {
+router.post('/create', requireAdminMiddleware, async (request, response, next) => {
     try {
+        assertWritable();
         if (!request.body.handle || !request.body.name) {
             console.warn('Create user failed: Missing required fields');
             return response.status(400).json({ error: 'Missing required fields' });
@@ -1209,13 +1248,17 @@ router.post('/create', requireAdminMiddleware, async (request, response) => {
         evictStatsForHandle(newUser.handle);
         return response.json({ handle: newUser.handle });
     } catch (error) {
+        if (isForwardedStorageError(error)) {
+            return next(error);
+        }
         console.error('User create failed:', error);
         return response.sendStatus(500);
     }
 });
 
-router.post('/delete', requireAdminMiddleware, async (request, response) => {
+router.post('/delete', requireAdminMiddleware, async (request, response, next) => {
     try {
+        assertWritable();
         if (!request.body.handle || typeof request.body.handle !== 'string') {
             console.warn('Delete user failed: Missing required fields');
             return response.status(400).json({ error: 'Missing required fields' });
@@ -1253,6 +1296,8 @@ router.post('/delete', requireAdminMiddleware, async (request, response) => {
         await syncService.unregisterOwner(directories.root, { handle: targetHandle });
 
         const performDelete = async () => {
+            assertWritable();
+            await cancelSettingsBackups(directories.root);
             // Order: snapshot character avatar filenames for cache invalidation,
             // evict cached stats, sweep engine rows, run the optional fs.rm dir
             // wipe, drop derived caches, and finally remove the keyv record.
@@ -1280,16 +1325,21 @@ router.post('/delete', requireAdminMiddleware, async (request, response) => {
 
             invalidateAllCharacterCaches(targetHandle, { avatars: preAvatars, filePaths: prePaths });
             diskCache.syncQueue.add(targetHandle);
-            await invalidateRecentChatIndex({ handle: targetHandle, directories });
+            deleteRecentChatIndexForHandle(targetHandle);
             invalidateLegacyThemeMigration(targetHandle);
             invalidateSkillMemoryIndex(targetHandle);
             evictUserSkillResources(targetHandle);
             defaultAiService.evictUser(targetHandle);
+            evictMfaCacheForHandle(targetHandle);
+            evictResetCacheForHandle(targetHandle);
+            evictStorageUsageCache(targetHandle);
+            evictUserDirectoriesCache(targetHandle);
 
             const trashTarget = globalThis.DATA_ROOT || directories;
             await purgeUserTrash(trashTarget, targetHandle);
             clearIdempotencyStoreForHandle(targetHandle);
 
+            await storage.removeItem(toAvatarKey(targetHandle));
             await storage.removeItem(userKey);
         };
 
@@ -1297,6 +1347,9 @@ router.post('/delete', requireAdminMiddleware, async (request, response) => {
 
         return response.sendStatus(204);
     } catch (error) {
+        if (isForwardedStorageError(error)) {
+            return next(error);
+        }
         console.error('User delete failed:', error);
         return response.sendStatus(500);
     }

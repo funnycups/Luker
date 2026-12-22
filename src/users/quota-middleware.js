@@ -5,6 +5,16 @@ import { QUOTA_ENFORCED_PATH_PREFIXES } from './config.js';
 const STORAGE_USAGE_CACHE = new Cache(5000);
 
 /**
+ * Invalidates cached storage usage bytes for a handle after bulk deletions, resets, or account removal.
+ * @param {string} handle
+ */
+export function evictStorageUsageCache(handle) {
+    if (typeof handle === 'string' && handle.length > 0) {
+        STORAGE_USAGE_CACHE.remove(handle);
+    }
+}
+
+/**
  * Checks whether a request targets a quota-enforced write endpoint.
  * @param {import('express').Request} request Request object
  * @returns {boolean}

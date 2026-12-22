@@ -353,6 +353,10 @@ router.post('/get', async (request, response) => {
     try {
         return response.send(await buildSettingsResponse(request));
     } catch (e) {
+        if (e instanceof StorageReadOnlyError) {
+            return response.status(503).send({ error: 'storage_read_only', message: e.message });
+        }
+        console.error('Failed to get settings:', e);
         return response.sendStatus(500);
     }
 });
@@ -365,6 +369,10 @@ router.post('/bootstrap', async (request, response) => {
             includeThemeContents: false,
         }));
     } catch (e) {
+        if (e instanceof StorageReadOnlyError) {
+            return response.status(503).send({ error: 'storage_read_only', message: e.message });
+        }
+        console.error('Failed to bootstrap settings:', e);
         return response.sendStatus(500);
     }
 });
