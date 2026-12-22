@@ -34,6 +34,7 @@ export const CANONICAL_REASONING_TOKENS = Object.freeze([
  */
 export function normalizeCanonicalReasoningToken(token) {
     if (token === 'min') return 'minimal';
+    if (token === 'none') return 'off';
     return typeof token === 'string' && CANONICAL_REASONING_TOKENS.includes(token)
         ? token
         : 'auto';
@@ -143,7 +144,7 @@ export const DEFAULT_CAPABILITIES = Object.freeze({
     }),
     tools: Object.freeze({
         functionCalling: /** @type {'supported'|'unsupported'|'unknown'} */ ('unknown'),
-        chatCompletions: /** @type {'supported'|'unsupported'|'unknown'} */ ('unknown'),
+        chatCompletions: /** @type {'supported'|'unsupported'|'when_reasoning_off'|'unknown'} */ ('unknown'),
         responsesApiOnly: false,
         streamArguments: /** @type {'supported'|'unsupported'|'unknown'} */ ('unknown'),
         eagerInputStreaming: false,

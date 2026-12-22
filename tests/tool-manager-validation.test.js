@@ -18,8 +18,21 @@ jest.unstable_mockModule('../public/script.js', () => ({
     systemUserName: 'System',
 }));
 jest.unstable_mockModule('../public/scripts/openai.js', () => ({
-    chat_completion_sources: {},
-    custom_prompt_post_processing_types: {},
+    chat_completion_sources: {
+        OPENAI: 'openai',
+        AZURE_OPENAI: 'azure_openai',
+        OPENAI_RESPONSES: 'openai_responses',
+        CUSTOM: 'custom',
+        MAKERSUITE: 'makersuite',
+        VERTEXAI: 'vertexai',
+    },
+    custom_prompt_post_processing_types: {
+        NONE: '',
+        MERGE: 'merge',
+        SEMI: 'semi',
+        STRICT: 'strict',
+        SINGLE: 'single',
+    },
     getChatCompletionModel: () => 'gpt-4o',
     model_list: [],
     oai_settings: {},
@@ -53,9 +66,6 @@ jest.unstable_mockModule('../public/scripts/slash-commands/SlashCommandReturnHel
 }));
 jest.unstable_mockModule('../public/scripts/utils.js', () => ({
     isTrueBoolean: () => false,
-}));
-jest.unstable_mockModule('../public/scripts/lib/provider-capabilities.js', () => ({
-    resolveModelCapabilities: () => ({}),
 }));
 
 let ToolManager;
@@ -171,5 +181,72 @@ describe('ToolManager.saveFunctionToolInvocations replay persistence', () => {
             lukerGenerationId: 'gen-42',
             lukerGenerationIds: ['gen-41', 'gen-42'],
         });
+    });
+});
+
+describe('ToolManager.isToolCallingSupported declarative capability gating', () => {
+    function makeToolSettings(overrides = {}) {
+        return {
+            chat_completion_source: 'openai',
+            function_calling: true,
+            function_calling_plain_text: false,
+            custom_prompt_post_processing: '',
+            reverse_proxy: '',
+            base_url: '',
+            reasoning_effort: 'auto',
+            reasoning_effort_by_source: {},
+            ...overrides,
+        };
+    }
+
+    test('blocks native Chat Completions tools on official gpt-6-sol and gpt-6-luna unless reasoning effort resolves to none', () => {
+        for (const source of ['openai', 'azure_openai']) {
+            for (const model of ['gpt-6-sol', 'gpt-6-luna']) {
+                // Default ('auto') and active reasoning tiers forbid native Chat Completions tools.
+                for (const effort of ['auto', 'low', 'medium', 'high', 'xhigh', 'minimal', 'min']) {
+                    expect(ToolManager.isToolCallingSupported(makeToolSettings({
+                        chat_completion_source: source,
+                        reasoning_effort: effort,
+                        reasoning_effort_by_source: { [source]: effort },
+                    }), model)).toBe(false);
+                }
+
+                // Explicit Off ('off' / 'none') resolves to wire 'none' and permits native tools.
+                for (const offEffort of ['off', 'none']) {
+                    expect(ToolManager.isToolCallingSupported(makeToolSettings({
+                        chat_completion_source: source,
+                        reasoning_effort: offEffort,
+                        reasoning_effort_by_source: { [source]: offEffort },
+                    }), model)).toBe(true);
+                }
+
+                // Falls back cleanly to settings.reasoning_effort when reasoning_effort_by_source has no entry.
+                expect(ToolManager.isToolCallingSupported(makeToolSettings({
+                    chat_completion_source: source,
+                    reasoning_effort: 'off',
+                    reasoning_effort_by_source: {},
+                }), model)).toBe(true);
+            }
+        }
+    });
+
+    test('permits gpt-6-sol and gpt-6-luna tools when plain-text function calling or custom base_url is active', () => {
+        expect(ToolManager.isToolCallingSupported(makeToolSettings({
+            chat_completion_source: 'openai',
+            function_calling_plain_text: true,
+            reasoning_effort_by_source: { openai: 'high' },
+        }), 'gpt-6-sol')).toBe(true);
+
+        expect(ToolManager.isToolCallingSupported(makeToolSettings({
+            chat_completion_source: 'openai',
+            base_url: 'https://proxy.example/v1',
+            reasoning_effort_by_source: { openai: 'high' },
+        }), 'gpt-6-luna')).toBe(true);
+
+        // Responses-only models remain unsupported for native Chat Completions tools even when reasoning is off.
+        expect(ToolManager.isToolCallingSupported(makeToolSettings({
+            chat_completion_source: 'openai',
+            reasoning_effort_by_source: { openai: 'off' },
+        }), 'gpt-6-astra')).toBe(false);
     });
 });

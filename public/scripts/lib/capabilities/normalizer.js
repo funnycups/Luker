@@ -165,18 +165,19 @@ function clampNumber(value, bounds) {
  *
  * @param {Record<string, any>} requestBody
  * @param {any} caps Canonical ModelCapabilities object
- * @param {{ source?: string, resolvedEffort?: string, reasoningActive?: boolean, apiFlavor?: 'chat'|'responses' }} [context]
+ * @param {{ source?: string, resolvedEffort?: string, reasoningActive?: boolean, apiFlavor?: 'chat'|'responses', isCustomEndpoint?: boolean }} [context]
  */
 export function applyCapabilitiesToChatRequest(requestBody, caps, {
     source = '',
     resolvedEffort,
     reasoningActive,
     apiFlavor = 'chat',
+    isCustomEndpoint = false,
 } = {}) {
     if (!requestBody || typeof requestBody !== 'object' || !caps) return;
 
     const normalizedSource = typeof source === 'string' ? source.toLowerCase() : '';
-    const isProxy = !normalizedSource || !DIRECT_SOURCES.has(normalizedSource);
+    const isProxy = Boolean(isCustomEndpoint) || !normalizedSource || !DIRECT_SOURCES.has(normalizedSource);
     if (isProxy && !caps.crossSourceModelRestrictions) {
         return;
     }

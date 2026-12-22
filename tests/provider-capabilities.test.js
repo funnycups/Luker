@@ -321,6 +321,39 @@ describe('provider-capabilities (unified declarative schema & normalizer)', () =
             }
         });
 
+        test('gpt-6-sol and gpt-6-luna allow Chat Completions tools only when reasoning effort resolves to none', () => {
+            for (const model of ['gpt-6-sol', 'gpt-6-luna', 'gpt-6-sol-2026-11']) {
+                const caps = resolveModelCapabilities(model, { source: 'openai' });
+                expect(caps.tools.chatCompletions).toBe('when_reasoning_off');
+                expect(caps.tools.responsesApiOnly).toBe(false);
+
+                for (const activeEffort of [undefined, 'auto', 'minimal', 'min', 'low', 'medium', 'high', 'xhigh', 'max']) {
+                    expect(validateChatRequest({
+                        source: 'openai',
+                        model,
+                        hasTools: true,
+                        reasoningEffort: activeEffort,
+                    })?.conflictCode).toBe('openai_chat_tools_require_reasoning_off');
+                }
+
+                for (const offEffort of ['off', 'none']) {
+                    expect(validateChatRequest({
+                        source: 'openai',
+                        model,
+                        hasTools: true,
+                        reasoningEffort: offEffort,
+                    })).toBeNull();
+                }
+
+                expect(validateChatRequest({
+                    source: 'openai',
+                    model,
+                    hasTools: false,
+                    reasoningEffort: 'auto',
+                })).toBeNull();
+            }
+        });
+
         test('GPT-5.1..5.4 non-chat allow sampling only when reasoning is off; gpt-5.3-chat-latest fixes medium', () => {
             const gpt54 = resolveModelCapabilities('gpt-5.4', { source: 'openai' });
             expect(isParamAllowed(gpt54, 'temperature', { resolvedEffort: undefined, apiFlavor: 'chat' })).toBe(true);
@@ -634,6 +667,27 @@ describe('provider-capabilities (unified declarative schema & normalizer)', () =
                 tools: [{ type: 'function', function: { name: 'do_thing', parameters: { type: 'object' } } }],
             })).rejects.toThrow('conflict');
             expect(generateTask).toHaveBeenCalledTimes(1);
+        });
+    });
+
+    describe('custom endpoint capability resolution', () => {
+        test('infers vendor from model name on custom endpoints instead of locking to source vendor', () => {
+            const unknownCaps = resolveModelCapabilities('my-local-model', {
+                source: 'openai',
+                isCustomEndpoint: true,
+            });
+            expect(unknownCaps.vendor).toBe('unknown');
+
+            const claudeOnOpenAIProxy = resolveModelCapabilities('claude-sonnet-4-5', {
+                source: 'openai',
+                isCustomEndpoint: true,
+            });
+            expect(claudeOnOpenAIProxy.vendor).toBe('claude');
+
+            const body = { model: 'my-local-model', max_tokens: 1000, temperature: 0.7 };
+            normalizeChatRequest(body, { source: 'openai', model: 'my-local-model', isCustomEndpoint: true });
+            expect(body.max_tokens).toBe(1000);
+            expect(body.temperature).toBe(0.7);
         });
     });
 });

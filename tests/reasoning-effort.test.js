@@ -100,4 +100,8 @@ describe('buildReasoningEffortBySource', () => {
         const map = buildReasoningEffortBySource('high');
         expect(map).not.toHaveProperty('ai21');
     });
+    test('exposes full canonical effort options and reasoning output on custom endpoints', () => {
+        expect(getReasoningOptions('ai21', { isCustomEndpoint: true })).toEqual(REASONING_TOKENS);
+        expect(supportsReasoningOutput('ai21', { isCustomEndpoint: true })).toBe(true);
+    });
 });

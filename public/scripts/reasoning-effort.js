@@ -58,15 +58,14 @@ export const REASONING_EFFORT_BY_SOURCE = {
     openrouter: { options: ['auto', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'], supportsOutput: true, hint: 'varies' },
     fireworks: { options: ['auto', 'off', 'low', 'medium', 'high', 'xhigh', 'max'], supportsOutput: true, hint: 'uniform' },
     nanogpt: { options: ['auto', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'], supportsOutput: true, hint: 'uniform' },
-    electronhub: { options: ['auto', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh'], supportsOutput: true, hint: 'uniform' },
-    siliconflow: { options: ['auto', 'off', 'high', 'max'], supportsOutput: true, hint: 'varies' },
-    workers_ai: { options: ['auto', 'off', 'low', 'medium', 'high', 'xhigh'], supportsOutput: true, hint: 'varies' },
-    chutes: { options: ['auto', 'off'], supportsOutput: true, hint: 'uniform' },
-    pollinations: { options: ['auto', 'minimal', 'low', 'medium', 'high'], supportsOutput: true, hint: 'uniform' },
-    aimlapi: { options: ['auto', 'low', 'medium', 'high'], supportsOutput: true, hint: 'uniform' },
+    electronhub: { options: ['auto', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'], supportsOutput: true, hint: 'uniform' },
+    siliconflow: { options: ['auto', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'], supportsOutput: true, hint: 'varies' },
+    workers_ai: { options: ['auto', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'], supportsOutput: true, hint: 'varies' },
+    chutes: { options: ['auto', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'], supportsOutput: true, hint: 'uniform' },
+    pollinations: { options: ['auto', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'], supportsOutput: true, hint: 'uniform' },
+    aimlapi: { options: ['auto', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'], supportsOutput: true, hint: 'uniform' },
     custom: { options: ['auto', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'], supportsOutput: true, hint: 'uniform' },
     minimax: { options: ['auto', 'off', 'low', 'medium', 'high', 'xhigh', 'max'], supportsOutput: true, hint: 'varies' },
-    cometapi: { options: [], supportsOutput: false, hint: null },
     ai21: { options: [], supportsOutput: false, hint: null },
 };
 
@@ -75,7 +74,10 @@ export function normalizeReasoningToken(token) {
     return REASONING_TOKENS.includes(token) ? token : 'auto';
 }
 
-export function getReasoningOptions(source) {
+export function getReasoningOptions(source, { isCustomEndpoint = false } = {}) {
+    if (isCustomEndpoint) {
+        return [...REASONING_TOKENS];
+    }
     return REASONING_EFFORT_BY_SOURCE[source]?.options ?? [];
 }
 
@@ -83,7 +85,10 @@ export function getReasoningHint(source) {
     return REASONING_EFFORT_BY_SOURCE[source]?.hint ?? null;
 }
 
-export function supportsReasoningOutput(source) {
+export function supportsReasoningOutput(source, { isCustomEndpoint = false } = {}) {
+    if (isCustomEndpoint) {
+        return true;
+    }
     return REASONING_EFFORT_BY_SOURCE[source]?.supportsOutput ?? false;
 }
 

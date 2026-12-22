@@ -10,6 +10,7 @@
 //   - https://developers.openai.com/api/reference/resources/responses/methods/create
 
 import { createCapabilityConflictError, resolveFromTable } from './schema.js';
+import { resolveReasoningEffort } from './normalizer.js';
 
 const REASONING_NO_SAMPLING = Object.freeze({
     temperature: 'unsupported',
@@ -109,7 +110,7 @@ const OPENAI_TABLE = {
                 responsesEffortLevels: ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
                 offBehavior: 'none',
             },
-            tools: { functionCalling: 'supported', chatCompletions: 'supported', responsesApiOnly: false },
+            tools: { functionCalling: 'supported', chatCompletions: 'when_reasoning_off', responsesApiOnly: false },
             crossSourceModelRestrictions: true,
         },
         {
@@ -403,9 +404,9 @@ export function resolveOpenAICapabilities(model) {
 
 /**
  * Validate OpenAI / Azure OpenAI Chat Completions request compatibility before fetch.
- * @param {{ model: unknown, hasTools?: boolean }} params
+ * @param {{ model: unknown, hasTools?: boolean, reasoningEffort?: unknown }} params
  */
-export function validateOpenAIChatRequest({ model, hasTools = false }) {
+export function validateOpenAIChatRequest({ model, hasTools = false, reasoningEffort }) {
     const caps = resolveOpenAICapabilities(model);
     const modelLabel = caps.modelId || String(model || 'unknown');
 
@@ -420,6 +421,15 @@ export function validateOpenAIChatRequest({ model, hasTools = false }) {
             `Model "${modelLabel}" does not support function calling on Chat Completions.`,
             { provider: 'openai', model: modelLabel, conflictCode: 'openai_chat_tools_unsupported' },
         );
+    }
+
+    if (hasTools && caps.tools.chatCompletions === 'when_reasoning_off') {
+        if (resolveReasoningEffort(reasoningEffort, caps) !== 'none') {
+            return createCapabilityConflictError(
+                `Model "${modelLabel}" only supports function calling on Chat Completions when reasoning effort is Off ("none"). Set Reasoning Effort to Off or switch to OpenAI Responses API.`,
+                { provider: 'openai', model: modelLabel, conflictCode: 'openai_chat_tools_require_reasoning_off' },
+            );
+        }
     }
 
     return null;

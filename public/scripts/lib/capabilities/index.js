@@ -105,17 +105,22 @@ const VENDOR_RESOLVERS = Object.freeze({
 
 /**
  * Resolve the canonical ModelCapabilities record for any model ID and optional
- * chat_completion_source. Direct sources resolve via their vendor table;
- * proxy/aggregator sources (or omitted source) infer the underlying vendor from
- * the model ID so model-intrinsic rules apply uniformly across every route.
+ * chat_completion_source. Direct sources on official endpoints resolve via
+ * their vendor table; proxy/aggregator sources, omitted sources, or custom
+ * endpoints infer the underlying vendor from the model ID so model-intrinsic
+ * rules apply uniformly without forcing the original vendor table onto custom
+ * relays.
  *
  * @param {unknown} model
- * @param {{ source?: string, enableAdaptiveThinking?: boolean }} [options]
+ * @param {{ source?: string, isCustomEndpoint?: boolean, enableAdaptiveThinking?: boolean }} [options]
  * @returns {any}
  */
 export function resolveModelCapabilities(model, options = {}) {
     const source = typeof options.source === 'string' ? options.source.toLowerCase() : '';
-    const vendor = SOURCE_TO_VENDOR[source] || inferModelVendor(model);
+    const inferredVendor = inferModelVendor(model);
+    const vendor = options.isCustomEndpoint
+        ? (inferredVendor !== 'unknown' ? inferredVendor : '')
+        : (SOURCE_TO_VENDOR[source] || inferredVendor);
     const resolver = VENDOR_RESOLVERS[vendor];
     if (resolver) {
         return resolver(model, options);
@@ -172,13 +177,14 @@ export function resolveModelContextWindow(model, { source = '', modelList = null
  * in place before `applyAdditionalParameters` applies user YAML overrides.
  *
  * @param {Record<string, any>} requestBody
- * @param {{ source?: string, model?: unknown, resolvedEffort?: string, reasoningActive?: boolean, apiFlavor?: 'chat'|'responses', enableAdaptiveThinking?: boolean }} [options]
+ * @param {{ source?: string, model?: unknown, resolvedEffort?: string, reasoningActive?: boolean, apiFlavor?: 'chat'|'responses', enableAdaptiveThinking?: boolean, isCustomEndpoint?: boolean }} [options]
  * @returns {any} Resolved ModelCapabilities
  */
 export function normalizeChatRequest(requestBody, options = {}) {
     const model = options.model ?? requestBody?.model;
     const caps = resolveModelCapabilities(model, {
         source: options.source,
+        isCustomEndpoint: options.isCustomEndpoint,
         enableAdaptiveThinking: options.enableAdaptiveThinking,
     });
     applyCapabilitiesToChatRequest(requestBody, caps, {
@@ -186,6 +192,7 @@ export function normalizeChatRequest(requestBody, options = {}) {
         resolvedEffort: options.resolvedEffort,
         reasoningActive: options.reasoningActive,
         apiFlavor: options.apiFlavor,
+        isCustomEndpoint: options.isCustomEndpoint,
     });
     return caps;
 }
@@ -194,11 +201,14 @@ export function normalizeChatRequest(requestBody, options = {}) {
  * Unified pre-fetch capability conflict validator. Returns a non-retryable
  * HTTP 400 conflict error on documented protocol incompatibilities, or `null`.
  *
- * @param {{ source?: string, model: unknown, [key: string]: any }} params
+ * @param {{ source?: string, model: unknown, isCustomEndpoint?: boolean, [key: string]: any }} params
  */
 export function validateChatRequest(params) {
     const source = typeof params?.source === 'string' ? params.source.toLowerCase() : '';
-    const vendor = SOURCE_TO_VENDOR[source] || inferModelVendor(params?.model);
+    const inferredVendor = inferModelVendor(params?.model);
+    const vendor = params?.isCustomEndpoint
+        ? (inferredVendor !== 'unknown' ? inferredVendor : '')
+        : (SOURCE_TO_VENDOR[source] || inferredVendor);
 
     switch (vendor) {
         case 'gemini':

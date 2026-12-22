@@ -1,7 +1,7 @@
 import { DOMPurify } from '../lib.js';
 
 import { addOneMessage, chat, event_types, eventSource, getGeneratingApi, getGeneratingModel, main_api, saveChatConditional, system_avatar, systemUserName } from '../script.js';
-import { chat_completion_sources, custom_prompt_post_processing_types, getChatCompletionModel, model_list, oai_settings } from './openai.js';
+import { chat_completion_sources, custom_prompt_post_processing_types, getChatCompletionModel, oai_settings } from './openai.js';
 import { Popup } from './popup.js';
 import { SlashCommand } from './slash-commands/SlashCommand.js';
 import { ARGUMENT_TYPE, SlashCommandArgument, SlashCommandNamedArgument } from './slash-commands/SlashCommandArgument.js';
@@ -12,7 +12,7 @@ import { SlashCommandParser } from './slash-commands/SlashCommandParser.js';
 import { slashCommandReturnHelper } from './slash-commands/SlashCommandReturnHelper.js';
 import { isTrueBoolean } from './utils.js';
 import { t } from './i18n.js';
-import { resolveModelCapabilities } from './lib/provider-capabilities.js';
+import { resolveModelCapabilities, resolveReasoningEffort } from './lib/provider-capabilities.js';
 import { validateToolCall } from './lib/tool-call-validation.js';
 import { isToolResult } from './lib/tool-result.js';
 import { applyToolRoundReplayExtra } from './lib/tool-turn-replay.js';
@@ -758,36 +758,8 @@ export class ToolManager {
 
         const plainTextEnabled = Boolean(settings.function_calling_plain_text);
 
-        // OpenAI/Azure Chat Completions models whose native function tools require the Responses API
-        // (e.g. GPT-6 Astra, GPT-6.1 Sol/Terra) or lack native tool support (o1, gpt-5-chat-latest),
-        // and GPT-6 Sol/Luna which allow Chat Completions tools only without reasoning.
-        // Plain-text function calling does not send native `tools` upstream and remains usable.
-        const effortForSource = settings.reasoning_effort_by_source?.[settings.chat_completion_source]
-            ?? settings.reasoning_effort;
-        const reasoningDisabledForGpt6 = effortForSource === 'off' || effortForSource === 'min' || effortForSource === 'none';
-
-        if (!plainTextEnabled
-            && [chat_completion_sources.OPENAI, chat_completion_sources.AZURE_OPENAI].includes(settings.chat_completion_source)
-            && (resolveModelCapabilities(model, { source: settings.chat_completion_source }).tools.chatCompletions === 'unsupported'
-                || /^gpt-(?:6-astra|6\.1-(?:sol|terra))/.test(model)
-                || (/^gpt-6-(sol|luna)/.test(model) && !reasoningDisabledForGpt6))) {
-            return false;
-        }
-
-        // Gemini image-generation models and Gemma 3 do not support native function declarations.
-        if (!plainTextEnabled
-            && [chat_completion_sources.MAKERSUITE, chat_completion_sources.VERTEXAI].includes(settings.chat_completion_source)
-            && resolveModelCapabilities(model, { source: settings.chat_completion_source }).tools.functionCalling === 'unsupported') {
-            return false;
-        }
-
         // SINGLE post-processing flattens all roles into a single user message, which destroys tool-call chains.
-        // The collapse of the *_TOOLS variants (commit 5d764c423) renamed the enum values, but third-party
-        // scripts following the upstream ST vocabulary (which still has merge_tools/semi_tools/strict_tools)
-        // can write the legacy strings into the live settings at runtime — outside the reach of the
-        // persisted-preset migration in migrateChatCompletionSettings. Normalize those aliases here so the
-        // tools array still reaches the request; the server-side postProcessPrompt has matching fall-through
-        // cases (src/prompt-converters.js) with tools:true, so the shapes are equivalent.
+        // Normalize legacy *_tools aliases so tools still reach the request.
         const { NONE, MERGE, SEMI, STRICT } = custom_prompt_post_processing_types;
         const legacyPostProcessingAliases = {
             merge_tools: MERGE,
@@ -802,25 +774,36 @@ export class ToolManager {
             return false;
         }
 
-        const currentModel = Array.isArray(model_list) ? model_list.find(m => m.id === model) : null;
-        if (currentModel) {
-            switch (settings.chat_completion_source) {
-                case chat_completion_sources.POLLINATIONS:
-                    return currentModel.tools;
-                case chat_completion_sources.FIREWORKS:
-                    return currentModel.supports_tools;
-                case chat_completion_sources.OPENROUTER:
-                    return currentModel.supported_parameters?.includes('tools');
-                case chat_completion_sources.MISTRALAI:
-                    return currentModel.capabilities?.function_calling;
-                case chat_completion_sources.AIMLAPI:
-                    return currentModel.features?.includes('openai/chat-completion.function');
-                case chat_completion_sources.CHUTES:
-                    return currentModel.supported_features?.includes('tools');
-                case chat_completion_sources.ELECTRONHUB:
-                    return currentModel.metadata?.function_call;
-                case chat_completion_sources.WORKERS_AI:
-                    return Array.isArray(currentModel.properties) && currentModel.properties.some(p => p.property_id === 'function_calling' && p.value === 'true');
+        // Plain-text function calling does not send native `tools` upstream and works across all sources.
+        if (plainTextEnabled) {
+            return true;
+        }
+
+        const isCustomEndpoint = Boolean(
+            String(settings.reverse_proxy || '').trim()
+            || String(settings.base_url || '').trim(),
+        );
+
+        // Enforce declarative model capabilities on official endpoints only.
+        if (!isCustomEndpoint) {
+            if ([chat_completion_sources.OPENAI, chat_completion_sources.AZURE_OPENAI].includes(settings.chat_completion_source)) {
+                const openaiCaps = resolveModelCapabilities(model, { source: settings.chat_completion_source });
+                if (openaiCaps.tools.chatCompletions === 'unsupported') {
+                    return false;
+                }
+                if (openaiCaps.tools.chatCompletions === 'when_reasoning_off') {
+                    const effortForSource = settings.reasoning_effort_by_source?.[settings.chat_completion_source]
+                        ?? settings.reasoning_effort;
+                    if (resolveReasoningEffort(effortForSource, openaiCaps) !== 'none') {
+                        return false;
+                    }
+                }
+            }
+
+            // Gemini image-generation models and Gemma 3 do not support native function declarations.
+            if ([chat_completion_sources.MAKERSUITE, chat_completion_sources.VERTEXAI].includes(settings.chat_completion_source)
+                && resolveModelCapabilities(model, { source: settings.chat_completion_source }).tools.functionCalling === 'unsupported') {
+                return false;
             }
         }
 
@@ -842,7 +825,6 @@ export class ToolManager {
             chat_completion_sources.POLLINATIONS,
             chat_completion_sources.MOONSHOT,
             chat_completion_sources.FIREWORKS,
-            chat_completion_sources.COMETAPI,
             chat_completion_sources.CHUTES,
             chat_completion_sources.ELECTRONHUB,
             chat_completion_sources.AZURE_OPENAI,
@@ -851,6 +833,7 @@ export class ToolManager {
             chat_completion_sources.NANOGPT,
             chat_completion_sources.WORKERS_AI,
             chat_completion_sources.MINIMAX,
+            chat_completion_sources.PERPLEXITY,
         ];
         return supportedSources.includes(settings.chat_completion_source);
     }

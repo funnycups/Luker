@@ -1703,6 +1703,9 @@ export function getTextGenModel(settings = null) {
 }
 
 export function isJsonSchemaSupported() {
+    if (main_api === 'openai') {
+        return true;
+    }
     return [TABBY, LLAMACPP].includes(textgenerationwebui_settings.type) && main_api === 'textgenerationwebui';
 }
 
