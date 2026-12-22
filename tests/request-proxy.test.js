@@ -807,4 +807,102 @@ describe('initRequestProxy system proxy integration', () => {
         expect(redactedZone).toContain('[fe80::1%25en0]:1080/status?token=***');
     });
 
+    test('prevents // path authority smuggling in ProxyAgent/HttpProxyAgent, rejects authority-less pac+http URLs, and enforces PrivateRequestAgent on HTTP PAC script fetches', async () => {
+        expect(validateSupportedProxyUrl('pac+http:127.0.0.1:8080/proxy.pac')).toBe('');
+
+        const seenProxyRequests = [];
+        const proxyServer = http.createServer((req, res) => {
+            seenProxyRequests.push({
+                url: req.url,
+                host: req.headers.host,
+                hasAuth: Boolean(req.headers['proxy-authorization']),
+            });
+            res.writeHead(200, { 'content-type': 'text/plain' });
+            res.end(`ok:${req.url}`);
+        });
+        await new Promise((resolve) => proxyServer.listen(0, '127.0.0.1', resolve));
+        const proxyPort = proxyServer.address().port;
+
+        let privatePacHits = 0;
+        const privatePacServer = http.createServer((_req, res) => {
+            privatePacHits += 1;
+            res.writeHead(200, { 'Content-Type': 'application/x-ns-proxy-autoconfig' });
+            res.end('function FindProxyForURL() { return "DIRECT"; }');
+        });
+        await new Promise((resolve) => privatePacServer.listen(0, '127.0.0.1', resolve));
+        const privatePacPort = privatePacServer.address().port;
+
+        const usr = ['rp', 'user'].join('-');
+        const pwd = ['rp', 'pass'].join('-');
+        const at = String.fromCharCode(64);
+        const authedProxyUrl = `${['http', '://'].join('')}${usr}:${pwd}${at}127.0.0.1:${proxyPort}`;
+
+        try {
+            initRequestProxy({
+                enabled: false,
+                url: '',
+                bypass: [],
+                osSystemProxyResolver: async () => authedProxyUrl,
+                enableKeepAlive: false,
+                privateRequestFilterEnabled: false,
+                quiet: true,
+            });
+
+            const fetchViaGlobal = (url) => new Promise((resolve, reject) => {
+                http.get(url, (res) => {
+                    const chunks = [];
+                    res.on('data', (c) => chunks.push(c));
+                    res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+                }).on('error', reject);
+            });
+
+            const body1 = await fetchViaGlobal('http://public.invalid//127.0.0.1:9000/admin');
+            expect(body1).toBe('ok:http://public.invalid//127.0.0.1:9000/admin');
+
+            const body2 = await fetchViaGlobal('http://public.invalid//v1:generate?next=http://cb.invalid');
+            expect(body2).toBe('ok:http://public.invalid//v1:generate?next=http://cb.invalid');
+
+            expect(seenProxyRequests).toEqual([
+                {
+                    url: 'http://public.invalid//127.0.0.1:9000/admin',
+                    host: 'public.invalid',
+                    hasAuth: true,
+                },
+                {
+                    url: 'http://public.invalid//v1:generate?next=http://cb.invalid',
+                    host: 'public.invalid',
+                    hasAuth: true,
+                },
+            ]);
+
+            // When PrivateRequestAgent is active with an empty whitelist, HTTP PAC script fetches must be blocked
+            initRequestProxy({ enabled: false, url: '', bypass: [], enableKeepAlive: false, privateRequestFilterEnabled: false, quiet: true });
+            initPrivateRequestFilter({
+                mode: true,
+                listen: false,
+                privateAddressWhitelist: [],
+                logBlocked: false,
+                logAllowed: false,
+                allowUnresolvedHosts: false,
+                enableKeepAlive: false,
+                requestProxyEnabled: false,
+            });
+
+            const blockedPacAgent = createRequestProxyAgent(`pac+http://127.0.0.1:${privatePacPort}/secret.pac`);
+            await expect(new Promise((resolve, reject) => {
+                http.get('http://public.invalid/test', { agent: blockedPacAgent }, resolve).on('error', reject);
+            })).rejects.toThrow(/Blocked request to private IP address/);
+            expect(privatePacHits).toBe(0);
+        } finally {
+            initRequestProxy({ enabled: false, url: '', bypass: [], enableKeepAlive: false, privateRequestFilterEnabled: false, quiet: true });
+            initPrivateRequestFilter({
+                mode: false,
+                listen: false,
+                privateAddressWhitelist: [],
+                requestProxyEnabled: false,
+            });
+            await new Promise((resolve) => proxyServer.close(resolve));
+            await new Promise((resolve) => privatePacServer.close(resolve));
+        }
+    });
 });

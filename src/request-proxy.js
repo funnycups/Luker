@@ -1,6 +1,8 @@
 import process from 'node:process';
 import http from 'node:http';
 import https from 'node:https';
+import net from 'node:net';
+import { Agent } from 'agent-base';
 import ipaddr from 'ipaddr.js';
 import { ProxyAgent, proxies } from 'proxy-agent';
 import { isValidUrl } from './util/lan-network.js';
@@ -44,6 +46,74 @@ const retainedSnapshotAgents = new Map();
 /** @type {WeakMap<object, Set<import('node:http').Agent>>} */
 const snapshotAgentSets = new WeakMap();
 
+function extractOriginRequestPath(rawPath) {
+    const pathStr = typeof rawPath === 'string' ? rawPath : '/';
+    if (/^https?:\/\//i.test(pathStr)) {
+        try {
+            const parsedOrigin = new URL(pathStr);
+            return `${parsedOrigin.pathname}${parsedOrigin.search}`;
+        } catch {
+            return '/';
+        }
+    }
+    return pathStr.startsWith('/') ? pathStr : `/${pathStr}`;
+}
+
+// `http-proxy-agent` resolves `new URL(req.path, base)`, which interprets leading
+// `//host/...` paths as scheme-relative authority overrides and skips `setRequestProps`
+// on direct `connect()` calls when `req.path` contains `://` in a path or query.
+// Wrap the lazy HTTP proxy loader so every `ProxyAgent`, `PacProxyAgent`, and
+// `GuardedHttpAgent` consumer preserves the true target authority and TLS SNI.
+const rawHttpProxyAgentLoader = proxies.http[0];
+let normalizedHttpProxyAgentPromise = null;
+function loadNormalizedHttpProxyAgent() {
+    if (!normalizedHttpProxyAgentPromise) {
+        normalizedHttpProxyAgentPromise = rawHttpProxyAgentLoader().then((HttpProxyAgent) => (
+            class NormalizedHttpProxyAgent extends HttpProxyAgent {
+                constructor(uri, opts) {
+                    super(uri, opts);
+                    if (
+                        this.proxy?.protocol === 'https:'
+                        && this.connectOpts
+                        && this.connectOpts.servername === undefined
+                        && typeof this.connectOpts.host === 'string'
+                        && this.connectOpts.host
+                        && !net.isIP(this.connectOpts.host)
+                    ) {
+                        this.connectOpts = {
+                            ...this.connectOpts,
+                            servername: this.connectOpts.host,
+                        };
+                    }
+                }
+
+                setRequestProps(req, opts) {
+                    const originPath = extractOriginRequestPath(req.path);
+                    req.path = '/';
+                    super.setRequestProps(req, opts);
+                    if (typeof req.path === 'string' && req.path.endsWith('/')) {
+                        req.path = `${req.path.slice(0, -1)}${originPath}`;
+                    }
+                }
+
+                async connect(req, opts) {
+                    if (typeof req.path === 'string' && !/^https?:\/\//i.test(req.path)) {
+                        req._header = null;
+                        this.setRequestProps(req, opts);
+                    }
+                    return super.connect(req, opts);
+                }
+            }
+        ));
+    }
+    return normalizedHttpProxyAgentPromise;
+}
+for (const proto of ['http', 'https']) {
+    if (Object.hasOwn(proxies, proto)) {
+        proxies[proto] = [loadNormalizedHttpProxyAgent, proxies[proto][1]];
+    }
+}
+
 // `socks-proxy-agent` reads WHATWG `url.hostname` without stripping surrounding
 // `[...]` brackets on IPv6 literals, causing `SocksClient` to fail DNS lookup with
 // `ENOTFOUND [::1]`. Wrap the lazy SOCKS agent loader once so every `ProxyAgent`
@@ -68,6 +138,56 @@ function loadNormalizedSocksProxyAgent() {
 for (const proto of ['socks', 'socks4', 'socks4a', 'socks5', 'socks5h']) {
     if (Object.hasOwn(proxies, proto)) {
         proxies[proto] = [loadNormalizedSocksProxyAgent, loadNormalizedSocksProxyAgent];
+    }
+}
+
+// `ProxyAgent.prototype.connect` builds `new URL(req.path, `${protocol}//${host}`)`,
+// which throws `ERR_INVALID_URL` or smuggles a spoofed authority into `getProxyForUrl`
+// when `req.path` starts with `//`. Construct the target URL from the actual request
+// authority and normalized origin path instead.
+class NormalizedProxyAgent extends ProxyAgent {
+    async connect(req, opts) {
+        const { secureEndpoint } = opts;
+        const upgradeHeader = req.getHeader('upgrade');
+        const isWebSocket = typeof upgradeHeader === 'string' && upgradeHeader.toLowerCase() === 'websocket';
+        const protocol = secureEndpoint
+            ? (isWebSocket ? 'wss:' : 'https:')
+            : (isWebSocket ? 'ws:' : 'http:');
+        const headerHost = req.getHeader('host');
+        const defaultPort = secureEndpoint ? 443 : 80;
+        const rawHost = typeof opts.host === 'string' && opts.host ? opts.host : 'localhost';
+        const formattedFallbackHost = net.isIPv6(rawHost) ? `[${rawHost}]` : rawHost;
+        const fallbackPort = opts.port && Number(opts.port) !== defaultPort ? `:${opts.port}` : '';
+        const authority = typeof headerHost === 'string' && headerHost.trim()
+            ? headerHost.trim()
+            : `${formattedFallbackHost}${fallbackPort}`;
+        const originPath = extractOriginRequestPath(req.path);
+        const targetUrl = `${protocol}//${authority}${originPath}`;
+
+        const proxy = await this.getProxyForUrl(targetUrl, req);
+        if (!proxy) {
+            return secureEndpoint ? this.httpsAgent : this.httpAgent;
+        }
+
+        const cacheKey = `${protocol}+${proxy}`;
+        let agent = this.cache.get(cacheKey);
+        if (!agent) {
+            const proxyUrl = new URL(proxy);
+            const proxyProto = proxyUrl.protocol.replace(/:$/, '').toLowerCase();
+            if (!Object.hasOwn(proxies, proxyProto)) {
+                throw new Error(`Unsupported protocol for proxy URL: ${sanitizeUrl(proxy)}`);
+            }
+            const AgentCtor = await proxies[proxyProto][secureEndpoint || isWebSocket ? 1 : 0]();
+            agent = new AgentCtor(proxy, this.connectOpts);
+            this.cache.set(cacheKey, agent);
+        }
+        return agent;
+    }
+}
+
+class UnderlyingDirectPacAgent extends Agent {
+    connect(_req, opts) {
+        return resolveUnderlyingDirectAgent(Boolean(opts.secureEndpoint));
     }
 }
 
@@ -142,6 +262,9 @@ export function validateSupportedProxyUrl(rawUrl) {
         }
         if (innerProto === 'data' || innerProto === 'file') {
             return innerParsed.pathname ? trimmed : '';
+        }
+        if (!innerRaw.slice(innerParsed.protocol.length).startsWith('//')) {
+            return '';
         }
         if (!innerParsed.hostname || /\s/.test(innerParsed.hostname) || !isValidExplicitPort(innerParsed.port)) {
             return '';
@@ -583,9 +706,13 @@ async function resolvePacProxyForUrl(pacProxyUrl, targetUrl) {
     let pacAgent = pacProxyAgents.get(validatedPacUrl);
     if (!pacAgent) {
         const PacProxyAgentCtor = await proxyEntry[1]();
-        // `agent: false` ensures PAC script fetches (including 3xx redirect hops)
-        // bypass global ProxyAgent so loading the PAC script never self-deadlocks.
-        pacAgent = new PacProxyAgentCtor(validatedPacUrl, { keepAlive: false, agent: false });
+        // Route PAC script fetches (including 3xx redirect hops) through the
+        // unwrapped underlying direct agent so loading the PAC script never
+        // self-deadlocks on global ProxyAgent while still enforcing PrivateRequestAgent.
+        pacAgent = new PacProxyAgentCtor(validatedPacUrl, {
+            keepAlive: false,
+            agent: new UnderlyingDirectPacAgent({ keepAlive: false }),
+        });
         pacProxyAgents.set(validatedPacUrl, pacAgent);
     }
 
@@ -895,7 +1022,7 @@ export function createRequestProxyAgent(url) {
     }
 
     const isPac = /^pac\+/i.test(raw);
-    const agent = new ProxyAgent({
+    const agent = new NormalizedProxyAgent({
         ...(isPac ? {
             httpAgent: resolveUnderlyingDirectAgent(false),
             httpsAgent: resolveUnderlyingDirectAgent(true),
@@ -940,7 +1067,7 @@ export function createProxyBoundFetch(fetchImpl, agent) {
 function installGlobalProxyAgent(getProxyForUrl, enableKeepAlive) {
     const httpAgent = http.globalAgent;
     const httpsAgent = https.globalAgent;
-    const proxyAgent = new ProxyAgent({
+    const proxyAgent = new NormalizedProxyAgent({
         httpAgent,
         httpsAgent,
         keepAlive: enableKeepAlive,
