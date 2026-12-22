@@ -15,7 +15,7 @@
  * AI, by hand, or replayed.
  */
 
-import { applyPathOp } from './path-ops.js';
+import { applyPathOp, isForbiddenVariableKey } from './path-ops.js';
 
 /**
  * @typedef {Object} VarOp
@@ -45,10 +45,14 @@ import { applyPathOp } from './path-ops.js';
 export function applyOp(state, op) {
     if (!state || typeof state !== 'object') return undefined;
     if (!op || typeof op !== 'object' || typeof op.key !== 'string' || !op.key) return undefined;
+    if (isForbiddenVariableKey(op.key)) {
+        console.warn('[variable-op-log] op key rejected (forbidden identifier)', op);
+        return undefined;
+    }
 
     const hasPath = typeof op.path === 'string' && op.path.length > 0;
     const isArrayOp = op.op === 'pushvar' || op.op === 'popvar';
-    const pathFlavored = (op.op === 'setvar' || op.op === 'deletevar' || op.op === 'incvar' || op.op === 'decvar') && hasPath;
+    const pathFlavored = (op.op === 'setvar' || op.op === 'addvar' || op.op === 'deletevar' || op.op === 'incvar' || op.op === 'decvar') && hasPath;
 
     if (isArrayOp || pathFlavored) {
         return applyPathOp(state, op);
@@ -104,7 +108,7 @@ export function applyAll(state, ops) {
  * @returns {any}
  */
 function addToVariable(state, key, delta) {
-    const current = state[key];
+    const current = Object.hasOwn(state, key) ? state[key] : undefined;
 
     // Array push (when stored value parses as a JSON array)
     if (typeof current === 'string') {

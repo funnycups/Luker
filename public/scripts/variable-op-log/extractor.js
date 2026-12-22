@@ -125,9 +125,11 @@ export function extractFromMessage(message, state, envFactory) {
     if (!message || typeof message.mes !== 'string') return [];
 
     const { mes, ops } = extractFromText(message.mes, state, envFactory);
+    if (mes !== message.mes) {
+        message.mes = mes;
+    }
     if (ops.length === 0) return [];
 
-    message.mes = mes;
     if (!message.extra || typeof message.extra !== 'object') {
         message.extra = {};
     }

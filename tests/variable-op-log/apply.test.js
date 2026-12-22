@@ -198,4 +198,19 @@ describe('apply: path-flavored ops dispatch to applyPathOp', () => {
         const state = {};
         expect(applyOp(state, { op: 'frobnicate', key: 'x' })).toBeUndefined();
     });
+
+    test('rejects prototype-polluting top-level op.key for both path and flat ops', () => {
+        const state = {};
+        applyOp(state, { op: 'setvar', key: '__proto__', path: 'polluted', value: 'yes' });
+        applyOp(state, { op: 'setvar', key: '__proto__', value: 'yes' });
+        applyOp(state, { op: 'addvar', key: 'constructor', value: 'bad' });
+        expect(({}).polluted).toBeUndefined();
+        expect(Object.keys(state)).toEqual([]);
+    });
+
+    test('addvar with path dispatches to applyPathOp instead of string-concating JSON root', () => {
+        const state = { roster: JSON.stringify({ alice: { hp: 50 } }) };
+        applyOp(state, { op: 'addvar', key: 'roster', path: 'alice.hp', value: '10' });
+        expect(JSON.parse(state.roster)).toEqual({ alice: { hp: 60 } });
+    });
 });

@@ -450,3 +450,40 @@ describe('applyPathOp: pushvar non-array leaf leaves state stable', () => {
         expect(state.roster).toBe(before);
     });
 });
+
+describe('applyPathOp: forbidden top-level key, dotted addvar, and array incvar', () => {
+    test('rejects __proto__, constructor, and prototype as top-level op.key', () => {
+        for (const forbidden of ['__proto__', 'constructor', 'prototype']) {
+            const state = {};
+            applyPathOp(state, { op: 'setvar', key: forbidden, path: 'polluted', value: 'yes' });
+            expect(({}).polluted).toBeUndefined();
+            expect(Object.keys(state)).toEqual([]);
+        }
+    });
+
+    test('dotted addvar performs numeric addition, array push, and string concatenation without corrupting JSON root', () => {
+        const state = { roster: JSON.stringify({ alice: { hp: 50, inv: ['sword'], tag: 'v' } }) };
+        applyPathOp(state, { op: 'addvar', key: 'roster', path: 'alice.hp', value: '15' });
+        applyPathOp(state, { op: 'addvar', key: 'roster', path: 'alice.hp', value: '-5' });
+        applyPathOp(state, { op: 'addvar', key: 'roster', path: 'alice.inv', value: 'shield' });
+        applyPathOp(state, { op: 'addvar', key: 'roster', path: 'alice.tag', value: '2' });
+        expect(JSON.parse(state.roster)).toEqual({
+            alice: { hp: 60, inv: ['sword', 'shield'], tag: 'v2' },
+        });
+    });
+
+    test('incvar creates array intermediate when next path segment is numeric', () => {
+        const state = {};
+        applyPathOp(state, { op: 'incvar', key: 'party', path: '0.hp' });
+        expect(Array.isArray(JSON.parse(state.party))).toBe(true);
+        expect(JSON.parse(state.party)).toEqual([{ hp: 1 }]);
+    });
+
+    test('incvar creates nested array intermediate for object root with numeric child segment', () => {
+        const state = {};
+        applyPathOp(state, { op: 'incvar', key: 'game', path: 'party.0.hp' });
+        const parsed = JSON.parse(state.game);
+        expect(Array.isArray(parsed.party)).toBe(true);
+        expect(parsed).toEqual({ party: [{ hp: 1 }] });
+    });
+});

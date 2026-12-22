@@ -20,6 +20,8 @@ import { chat, eventSource, event_types, saveChatConditional } from '../../scrip
 import { callGenericPopup, POPUP_TYPE } from '../popup.js';
 import { t, translate } from '../i18n.js';
 import { rebuildVariablesFromChat } from './index.js';
+import { mirrorMessageExtraToCurrentSwipe } from './floor-ops.js';
+import { isForbiddenVariableKey } from './path-ops.js';
 
 const OP_TYPES = ['setvar', 'addvar', 'incvar', 'decvar', 'deletevar', 'pushvar', 'popvar'];
 
@@ -38,9 +40,6 @@ export async function openVarOpsPanel(messageId) {
     const message = chat[messageId];
     if (!message) return;
 
-    if (!message.extra) message.extra = {};
-    if (!Array.isArray(message.extra.var_ops)) message.extra.var_ops = [];
-
     const root = $('<div class="var-ops-panel"></div>');
     const header = $('<div class="var-ops-panel__header"></div>');
     $('<div class="var-ops-panel__title"></div>')
@@ -58,7 +57,8 @@ export async function openVarOpsPanel(messageId) {
     root.append(header).append(list).append(addBar);
 
     // Local working copy — only commit on Save
-    let workingOps = JSON.parse(JSON.stringify(message.extra.var_ops));
+    const initialOps = Array.isArray(message.extra?.var_ops) ? message.extra.var_ops : [];
+    let workingOps = JSON.parse(JSON.stringify(initialOps));
 
     function renderList() {
         list.empty();
@@ -71,15 +71,16 @@ export async function openVarOpsPanel(messageId) {
             const row = renderOpRow(op, idx, () => {
                 workingOps.splice(idx, 1);
                 renderList();
-            }, (next) => {
+            }, (next, { rerender = false } = {}) => {
                 workingOps[idx] = next;
-                renderList();
+                if (rerender) renderList();
             });
             list.append(row);
         });
     }
 
     function renderOpRow(op, idx, onDelete, onChange) {
+        let current = op;
         const row = $('<div class="var-ops-panel__row"></div>');
 
         const opSelect = $('<select class="var-ops-panel__op text_pole"></select>');
@@ -88,28 +89,30 @@ export async function openVarOpsPanel(messageId) {
         }
         opSelect.on('change', function () {
             /** @type {any} */
-            const next = { op: this.value, key: op.key };
-            if (op.path) next.path = op.path;
-            if (opHasValue(this.value)) next.value = op.value ?? '';
-            onChange(next);
+            const next = { op: this.value, key: current.key };
+            if (current.path) next.path = current.path;
+            if (opHasValue(this.value)) next.value = current.value ?? '';
+            current = next;
+            onChange(next, { rerender: true });
         });
 
         const keyInput = $('<input type="text" class="var-ops-panel__key text_pole"/>')
             .attr('placeholder', translate('key', 'var_ops_panel.placeholder.key'))
             .val(op.key ?? '');
-        keyInput.on('change', function () {
-            const next = { ...op, key: String(this.value).trim() };
-            onChange(next);
+        keyInput.on('input change', function () {
+            current = { ...current, key: String(this.value).trim() };
+            onChange(current);
         });
 
         const pathInput = $('<input type="text" class="var-ops-panel__path text_pole"/>')
             .attr('placeholder', translate('path', 'var_ops_panel.placeholder.path'))
             .val(op.path ?? '');
-        pathInput.on('change', function () {
+        pathInput.on('input change', function () {
             const trimmed = String(this.value).trim();
-            const next = { ...op };
+            const next = { ...current };
             if (trimmed) next.path = trimmed;
             else delete next.path;
+            current = next;
             onChange(next);
         });
 
@@ -127,9 +130,9 @@ export async function openVarOpsPanel(messageId) {
             const valueInput = $('<textarea class="var-ops-panel__value text_pole" rows="1"></textarea>')
                 .attr('placeholder', translate('value', 'var_ops_panel.placeholder.value'))
                 .val(op.value ?? '');
-            valueInput.on('change', function () {
-                const next = { ...op, value: String(this.value) };
-                onChange(next);
+            valueInput.on('input change', function () {
+                current = { ...current, value: String(this.value) };
+                onChange(current);
             });
             const row2 = $('<div class="var-ops-panel__row-line"></div>')
                 .append($('<span class="var-ops-panel__label"></span>').text(translate('value', 'var_ops_panel.label.value')))
@@ -159,9 +162,9 @@ export async function openVarOpsPanel(messageId) {
         cancelButton: 'Cancel',
     });
 
-    if (!result) return;
+    if (!result || chat[messageId] !== message) return;
 
-    // Sanitize — drop ops with empty keys, normalize value field
+    // Sanitize — drop ops with empty or forbidden keys, normalize value field
     const cleaned = workingOps
         .map(op => {
             const out = {
@@ -173,18 +176,12 @@ export async function openVarOpsPanel(messageId) {
             if (opHasValue(out.op)) out.value = op.value ?? '';
             return out;
         })
-        .filter(op => op.key.length > 0);
+        .filter(op => op.key.length > 0 && !isForbiddenVariableKey(op.key));
 
+    if (!message.extra || typeof message.extra !== 'object') message.extra = {};
     message.extra.var_ops = cleaned;
-
-    // Mirror to swipe_info if applicable
-    if (typeof message.swipe_id === 'number' &&
-        Array.isArray(message.swipe_info) &&
-        message.swipe_id >= 0 &&
-        message.swipe_id < message.swipe_info.length) {
-        const slot = message.swipe_info[message.swipe_id];
-        if (slot) slot.extra = structuredClone(message.extra);
-    }
+    mirrorMessageExtraToCurrentSwipe(message);
+    refreshButtonVisibility(messageId);
 
     rebuildVariablesFromChat();
     await saveChatConditional();

@@ -70,7 +70,7 @@ export function lodashSetPath(container, path, value) {
         const seg = segs[i];
         const next = segs[i + 1];
         const wantArray = segIsArrayIndex(next);
-        const child = node[seg];
+        const child = Object.hasOwn(node, seg) ? node[seg] : undefined;
         if (child === undefined || child === null || typeof child !== 'object') {
             node[seg] = wantArray ? [] : {};
         }
@@ -93,7 +93,7 @@ export function lodashDeletePath(container, path) {
     let node = container;
     for (let i = 0; i < segs.length - 1; i++) {
         const seg = segs[i];
-        const child = node[seg];
+        const child = Object.hasOwn(node, seg) ? node[seg] : undefined;
         if (child === undefined || child === null || typeof child !== 'object') {
             return false;
         }
@@ -125,7 +125,7 @@ export function pushAtPath(container, path, value) {
     const nav = navigateToParent(container, path);
     if (!nav) return false;
     const { parent, lastSeg } = nav;
-    const existing = parent[lastSeg];
+    const existing = Object.hasOwn(parent, lastSeg) ? parent[lastSeg] : undefined;
     if (existing === undefined || existing === null) {
         parent[lastSeg] = [value];
         return true;
@@ -149,12 +149,12 @@ export function popAtPath(container, path) {
     if (segs.length === 0) return undefined;
     let node = container;
     for (let i = 0; i < segs.length - 1; i++) {
-        const child = node[segs[i]];
+        const child = Object.hasOwn(node, segs[i]) ? node[segs[i]] : undefined;
         if (child === undefined || child === null || typeof child !== 'object') return undefined;
         node = child;
     }
     const last = segs[segs.length - 1];
-    const arr = node[last];
+    const arr = Object.hasOwn(node, last) ? node[last] : undefined;
     if (!Array.isArray(arr) || arr.length === 0) return undefined;
     return arr.pop();
 }
@@ -174,6 +174,10 @@ export function popAtPath(container, path) {
 export function applyPathOp(state, op) {
     if (!state || typeof state !== 'object') return undefined;
     if (!op || typeof op.key !== 'string' || !op.key) return undefined;
+    if (isForbiddenVariableKey(op.key)) {
+        console.warn('[variable-op-log] op key rejected (forbidden identifier)', op);
+        return undefined;
+    }
 
     const path = typeof op.path === 'string' ? op.path : '';
     const segs = parsePathSegments(path);
@@ -267,6 +271,33 @@ export function applyPathOp(state, op) {
             state[op.key] = JSON.stringify(root);
             return state[op.key];
         }
+        case 'addvar': {
+            if (segs.length === 0) {
+                if (path.length > 0) {
+                    console.warn('[variable-op-log] addvar path rejected (forbidden segments)', op);
+                    return state[op.key];
+                }
+                return undefined;
+            }
+            const { root } = getOrInitRoot(state, op.key, firstSeg, op);
+            const node = ensureParentContainer(root, segs);
+            const leafKey = segs[segs.length - 1];
+            const current = Object.hasOwn(node, leafKey) ? node[leafKey] : undefined;
+            const rawDelta = op.value ?? '';
+            if (Array.isArray(current)) {
+                current.push(tryParseValue(rawDelta));
+            } else {
+                const numericDelta = isNumericScalar(rawDelta) ? Number(rawDelta) : NaN;
+                const numericCurrent = isNumericScalar(current) ? Number(current) : NaN;
+                if (Number.isNaN(numericDelta) || Number.isNaN(numericCurrent)) {
+                    node[leafKey] = String(current ?? '') + String(rawDelta);
+                } else {
+                    node[leafKey] = numericCurrent + numericDelta;
+                }
+            }
+            state[op.key] = JSON.stringify(root);
+            return state[op.key];
+        }
         case 'incvar':
         case 'decvar': {
             // No path / forbidden-only path → no-op. Pathless inc/dec belongs
@@ -274,19 +305,11 @@ export function applyPathOp(state, op) {
             if (segs.length === 0) return undefined;
             const delta = op.op === 'incvar' ? 1 : -1;
             const { root } = getOrInitRoot(state, op.key, firstSeg, op);
-            const parentSegs = segs.slice(0, -1);
             const leafKey = segs[segs.length - 1];
-            let node = root;
-            for (const seg of parentSegs) {
-                const next = node[seg];
-                if (next === undefined || next === null || typeof next !== 'object') {
-                    node[seg] = {};
-                }
-                node = node[seg];
-            }
-            const current = node[leafKey];
-            const numericCurrent = Number(current);
-            if (current === undefined || current === null || current === '' || Number.isNaN(numericCurrent)) {
+            const node = ensureParentContainer(root, segs);
+            const current = Object.hasOwn(node, leafKey) ? node[leafKey] : undefined;
+            const numericCurrent = isNumericScalar(current) ? Number(current) : NaN;
+            if (Number.isNaN(numericCurrent)) {
                 if (current === undefined || current === null || current === '') {
                     node[leafKey] = delta;
                 } else {
@@ -329,7 +352,8 @@ export function applyPathOp(state, op) {
  * @returns {{ root: object|Array<any>, exists: boolean }}
  */
 function getOrInitRoot(state, key, firstSeg, op) {
-    const raw = state[key];
+    const hasOwn = Object.hasOwn(state, key);
+    const raw = hasOwn ? state[key] : undefined;
     const isPushPopNoPath = (op.op === 'pushvar' || op.op === 'popvar') && (!op.path || op.path.length === 0);
     const wantArrayShape = isPushPopNoPath || (firstSeg !== undefined && segIsArrayIndex(firstSeg));
 
@@ -355,7 +379,12 @@ function getOrInitRoot(state, key, firstSeg, op) {
  * AI-generated `{{setvar::__proto__.x::y}}` macros, so this is a real
  * attack surface; lodash blocks these and so do we.
  */
-const FORBIDDEN_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype']);
+export const FORBIDDEN_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype']);
+
+/** @param {unknown} key */
+export function isForbiddenVariableKey(key) {
+    return typeof key === 'string' && FORBIDDEN_SEGMENTS.has(key);
+}
 
 /**
  * Parse a dotted path into segments. Numeric-only segments are kept as
@@ -387,6 +416,28 @@ function segIsArrayIndex(seg) {
     return /^\d+$/.test(seg);
 }
 
+function isNumericScalar(val) {
+    if (typeof val === 'number') return !Number.isNaN(val);
+    if (typeof val !== 'string') return false;
+    const trimmed = val.trim();
+    if (trimmed.length === 0) return false;
+    return !Number.isNaN(Number(trimmed));
+}
+
+function ensureParentContainer(root, segs) {
+    let node = root;
+    for (let i = 0; i < segs.length - 1; i++) {
+        const seg = segs[i];
+        const wantArray = segIsArrayIndex(segs[i + 1]);
+        const next = Object.hasOwn(node, seg) ? node[seg] : undefined;
+        if (next === undefined || next === null || typeof next !== 'object') {
+            node[seg] = wantArray ? [] : {};
+        }
+        node = node[seg];
+    }
+    return node;
+}
+
 /**
  * Walk to the parent of the last path segment, creating intermediate
  * objects/arrays as needed. Returns `{ parent, lastSeg }` or `null` when
@@ -405,7 +456,7 @@ function navigateToParent(container, path) {
         const seg = segs[i];
         const next = segs[i + 1];
         const wantArray = segIsArrayIndex(next);
-        const child = node[seg];
+        const child = Object.hasOwn(node, seg) ? node[seg] : undefined;
         if (child === undefined || child === null) {
             node[seg] = wantArray ? [] : {};
         } else if (typeof child !== 'object') {

@@ -188,4 +188,10 @@ describe('resolver: variable shorthand reads', () => {
         expect(resolveDisplayMacros('{{.X}}', env)).toBe('X');
         expect(calls).toEqual(['X']);
     });
+
+    test('preserves pushvar and popvar verbatim even when env.extra defines matching keys', () => {
+        expect(resolveDisplayMacros('{{pushvar::a::1}} {{popvar::a}}', {
+            extra: { pushvar: 'BAD', popvar: 'BAD' },
+        })).toBe('{{pushvar::a::1}} {{popvar::a}}');
+    });
 });

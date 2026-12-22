@@ -40,7 +40,7 @@
  * intentionally skip them.
  */
 const SIDE_EFFECT_OPS = new Set([
-    'setvar', 'addvar', 'incvar', 'decvar', 'deletevar',
+    'setvar', 'addvar', 'incvar', 'decvar', 'deletevar', 'pushvar', 'popvar',
     'setglobalvar', 'addglobalvar', 'incglobalvar', 'decglobalvar', 'deleteglobalvar',
 ]);
 

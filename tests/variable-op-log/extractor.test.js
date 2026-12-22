@@ -349,4 +349,22 @@ describe('extractor: variable shorthand → canonical VarOps', () => {
         expect(ops.map(o => o.op)).toEqual(['setvar', 'setvar', 'incvar', 'incvar']);
         expect(ops.map(o => o.key)).toEqual(['a', 'b', 'c', 'd']);
     });
+
+    test('extractFromMessage strips no-op shorthand macro text without creating message.extra', () => {
+        const msg = { mes: 'Hello {{.x ??= 5}}!' };
+        const ops = extractFromMessage(msg, { x: '1' }, () => ({}));
+        expect(ops).toEqual([]);
+        expect(msg.mes).toBe('Hello !');
+        expect(msg.extra).toBeUndefined();
+    });
+
+    test('dotted shorthand += and -= update nested JSON leaf end-to-end', () => {
+        const state = {};
+        extractFromText(
+            '{{.roster.alice.hp = 50}}{{.roster.alice.hp += 10}}{{.roster.alice.hp -= 5}}',
+            state,
+            () => ({}),
+        );
+        expect(JSON.parse(state.roster).alice.hp).toBe(55);
+    });
 });

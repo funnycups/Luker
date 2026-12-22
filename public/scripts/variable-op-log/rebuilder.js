@@ -21,6 +21,7 @@
  */
 
 import { applyOp } from './apply.js';
+import { isForbiddenVariableKey } from './path-ops.js';
 
 /**
  * @typedef {import('./apply.js').VarOp} VarOp
@@ -50,7 +51,7 @@ export function rebuildVariables(chat, state) {
         return { touchedMessages: 0, totalOps: 0, trackedKeys: 0 };
     }
 
-    const replayed = {};
+    const replayed = Object.create(null);
     const trackedKeys = new Set();
     let touchedMessages = 0;
     let totalOps = 0;
@@ -60,7 +61,7 @@ export function rebuildVariables(chat, state) {
         if (!Array.isArray(ops) || ops.length === 0) continue;
         touchedMessages++;
         for (const op of ops) {
-            if (!op || typeof op.key !== 'string' || !op.key) continue;
+            if (!op || typeof op.key !== 'string' || !op.key || isForbiddenVariableKey(op.key)) continue;
             trackedKeys.add(op.key);
             applyOp(replayed, op);
             totalOps++;
@@ -68,7 +69,7 @@ export function rebuildVariables(chat, state) {
     }
 
     for (const key of trackedKeys) {
-        if (Object.prototype.hasOwnProperty.call(replayed, key)) {
+        if (Object.hasOwn(replayed, key)) {
             state[key] = replayed[key];
         } else {
             // Key only appears in deletevar ops — remove from state
@@ -98,7 +99,7 @@ export function getTrackedKeys(chat) {
         const ops = msg?.extra?.var_ops;
         if (!Array.isArray(ops)) continue;
         for (const op of ops) {
-            if (op && typeof op.key === 'string' && op.key) {
+            if (op && typeof op.key === 'string' && op.key && !isForbiddenVariableKey(op.key)) {
                 out.add(op.key);
             }
         }

@@ -15,6 +15,8 @@
  * Pure module — no DOM, no globals.
  */
 
+import { FORBIDDEN_SEGMENTS, isForbiddenVariableKey } from './path-ops.js';
+
 /**
  * @typedef {import('./apply.js').VarOp} VarOp
  * @typedef {import('./scanner.js').MacroMatch} MacroMatch
@@ -115,6 +117,7 @@ function buildOp(op, key, path, value) {
  */
 function readCurrent(state, key, path) {
     if (!state || typeof state !== 'object') return undefined;
+    if (isForbiddenVariableKey(key) || !Object.hasOwn(state, key)) return undefined;
     const root = state[key];
     if (!path) return root;
     let container;
@@ -144,6 +147,7 @@ function navigatePath(container, path) {
     const segs = path.split('.');
     let node = container;
     for (const seg of segs) {
+        if (!seg || FORBIDDEN_SEGMENTS.has(seg)) return undefined;
         if (node === null || node === undefined) return undefined;
         if (typeof node !== 'object') return undefined;
         if (Array.isArray(node)) {
@@ -151,7 +155,7 @@ function navigatePath(container, path) {
             if (!Number.isInteger(idx) || idx < 0 || idx >= node.length) return undefined;
             node = node[idx];
         } else {
-            if (!Object.prototype.hasOwnProperty.call(node, seg)) return undefined;
+            if (!Object.hasOwn(node, seg)) return undefined;
             node = node[seg];
         }
     }
