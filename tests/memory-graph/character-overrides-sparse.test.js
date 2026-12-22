@@ -94,9 +94,10 @@ describe('getCharacterAdvancedOverrideByAvatar', () => {
         expect(override).not.toBe(ctx.characters[0].data.extensions.memory_graph.advancedOverride);
     });
 
-    test('returns null when the blob slot is missing or empty', () => {
+    test('returns null when the blob slot is missing, empty, or only holds promptDefaultsInitialized', () => {
         expect(getCharacterAdvancedOverrideByAvatar(makeContext(), 'a.png')).toBeNull();
         expect(getCharacterAdvancedOverrideByAvatar(makeContext({}), 'a.png')).toBeNull();
+        expect(getCharacterAdvancedOverrideByAvatar(makeContext({ promptDefaultsInitialized: true }), 'a.png')).toBeNull();
         expect(getCharacterAdvancedOverrideByAvatar(makeContext(undefined, { schemaOverride: undefined }), 'a.png')).toBeNull();
     });
 

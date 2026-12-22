@@ -103,7 +103,7 @@ export function getCharacterAdvancedOverrideByAvatar(context, avatar) {
     if (!override || typeof override !== 'object' || Array.isArray(override)) {
         return null;
     }
-    if (Object.keys(override).length === 0) {
+    if (!Object.keys(override).some(key => key !== 'promptDefaultsInitialized')) {
         return null;
     }
     // Return the raw sparse payload. The caller merges it over the normalized

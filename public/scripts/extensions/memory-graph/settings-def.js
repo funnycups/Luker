@@ -13,7 +13,13 @@ import { mountExtensionSettings } from '../../lens-shared/settings-schema/index.
 import { openWorkspaceInPopup } from '../../lens-shared/workspace-popup.js';
 import { getWorkbenchApi } from '../../lens-shared/workbench-api.js';
 import { CONFIG_FIELDS } from './settings-fields.js';
-import { getAdvancedScopeInfo, getSchemaScopeInfo, persistCharacterSchemaOverride, removeCharacterSchemaOverride } from './character-overrides.js';
+import {
+    getAdvancedScopeInfo,
+    getSchemaScopeInfo,
+    persistCharacterAdvancedOverridePatch,
+    persistCharacterSchemaOverride,
+    removeCharacterSchemaOverride,
+} from './character-overrides.js';
 import { i18n, i18nFormat } from './i18n.js';
 import {
     MEMORY_SETTING_KEYS,
@@ -32,6 +38,7 @@ import {
     saveMemoryAdvancedSettings,
     setMemorySetting,
     stopMemoryExtraction,
+    syncGenerationVisibleHistoryRuntimeRegexScripts,
 } from './main.js';
 import { FILTER_CHANGED_EVENT, readFilterSettings, writeFilterSettings } from './lens/filter/filter-runtime.js';
 import { CADENCE_PRESETS } from './lens/settings/settings-model.js';
@@ -211,7 +218,16 @@ function cadencePresetId(values) {
 
 async function writeAdvanced(patch) {
     const info = advancedInfo();
-    await saveMemoryAdvancedSettings(ctx(), { ...info.settings, ...patch }, info.hasOverride ? 'character' : 'global', info.avatar);
+    if (info.hasOverride && info.hasAvatar) {
+        invalidateLatestRecallSnapshot();
+        if (!await persistCharacterAdvancedOverridePatch(ctx(), info.avatar, { set: patch })) {
+            throw new Error(i18n('Failed to persist character advanced override.'));
+        }
+        syncGenerationVisibleHistoryRuntimeRegexScripts();
+        notifyMemorySettingsChanged();
+        return;
+    }
+    await saveMemoryAdvancedSettings(ctx(), { ...info.settings, ...patch }, 'global', info.avatar);
 }
 
 async function writeSchema(types, labels = null) {
@@ -388,7 +404,7 @@ const CADENCE_KEYS = new Set(['updateEvery', 'extractBatchTurns', 'extractContex
 const PROMPT_FIELDS = ADVANCED_FIELDS.filter(def => def.kind === 'text');
 const EXTRACTION_FIELDS = ADVANCED_FIELDS.filter(def => def.kind !== 'text' && def.group === 'extraction' && !CADENCE_KEYS.has(def.key));
 const RECALL_ADV_FIELDS = ADVANCED_FIELDS.filter(def => def.kind !== 'text' && def.group === 'recall' && def.key !== 'llmVisibleRecentMessages');
-const RUNTIME_FIELDS = ADVANCED_FIELDS.filter(def => def.kind !== 'text' && (def.group === 'runtime' || def.group === 'iteration' || def.group === 'query_rewrite'));
+const RUNTIME_FIELDS = ADVANCED_FIELDS.filter(def => def.kind !== 'text' && (def.group === 'runtime' || def.group === 'query_rewrite'));
 
 async function pickFile(accept) {
     return new Promise((resolve) => {

@@ -118,4 +118,36 @@ describe('memory-graph advanced settings tool-call retries', () => {
             body: expect.any(String),
         }));
     });
+
+    test('character save persists only changed keys as a sparse override instead of dumping all keys and prompts', async () => {
+        const settings = getSettings();
+        let writtenPayload = null;
+        const character = {
+            name: 'Alice',
+            avatar: 'alice.png',
+            data: { extensions: { memory_graph: {} } },
+        };
+        const ctx = {
+            characters: [character],
+            characterId: 0,
+            writeExtensionField: async (_idx, _mod, updater) => {
+                writtenPayload = updater(character.data.extensions.memory_graph);
+                character.data.extensions.memory_graph = writtenPayload;
+                return true;
+            },
+        };
+        const baseUpdate = Number(settings.updateEvery || 2);
+        const nextUpdate = baseUpdate + 1;
+        await saveMemoryAdvancedSettings(ctx, { ...settings, updateEvery: nextUpdate }, 'character', 'alice.png');
+        const override = writtenPayload?.advancedOverride;
+        expect(override).toBeDefined();
+        expect(override.updateEvery).toBe(nextUpdate);
+        expect(override).not.toHaveProperty('extractTemplate');
+        expect(override).not.toHaveProperty('extractEdgeRules');
+        expect(override).not.toHaveProperty('extractCrawlSystemPrompt');
+        expect(override).not.toHaveProperty('recallRouteSystemPrompt');
+        expect(override).not.toHaveProperty('recallFinalizeSystemPrompt');
+        expect(override).not.toHaveProperty('ragRewriteSystemPrompt');
+        expect(Object.keys(override).filter(k => k !== 'promptDefaultsInitialized')).toEqual(['updateEvery']);
+    });
 });

@@ -40,7 +40,6 @@ import {
     getEffectiveSettings,
     getEffectiveNodeTypeSchema,
     getAdvancedScopeInfo,
-    persistCharacterAdvancedOverride,
     persistCharacterAdvancedOverridePatch,
     removeCharacterAdvancedOverride,
 } from './character-overrides.js';
@@ -9455,7 +9454,22 @@ async function persistAdvancedToCharacter(context, avatar, advancedSettings) {
         return false;
     }
     invalidateLatestRecallSnapshot();
-    return await persistCharacterAdvancedOverride(context, targetAvatar, advancedSettings);
+    const globalNormalized = normalizeAdvancedSettings(getSettings(), defaultSettings);
+    const nextNormalized = normalizeAdvancedSettings(advancedSettings, globalNormalized);
+    const existing = getCharacterAdvancedOverrideByAvatar(context, targetAvatar) || {};
+    const set = {};
+    const unset = [];
+    for (const [key, nextVal] of Object.entries(nextNormalized)) {
+        if (key === 'promptDefaultsInitialized') continue;
+        const globalVal = globalNormalized[key];
+        const hadOverride = Object.prototype.hasOwnProperty.call(existing, key);
+        if (nextVal !== globalVal) {
+            set[key] = nextVal;
+        } else if (hadOverride) {
+            unset.push(key);
+        }
+    }
+    return await persistCharacterAdvancedOverridePatch(context, targetAvatar, { set, unset });
 }
 
 
@@ -10215,8 +10229,8 @@ export async function runRecallDebug(context, query = '') {
 
         const alwaysInjectNodes = collectAlwaysInjectNodes(
             store,
-            context,
             effectiveSettings,
+            context,
             computeRecallAlwaysInjectOptions(store, effectiveSettings),
         );
         const alwaysInjectSet = new Set(alwaysInjectNodes.map(n => n?.id).filter(Boolean));
