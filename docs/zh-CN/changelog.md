@@ -6,7 +6,7 @@
 
 ### 文档
 
-- 重写了[工作台](/zh-CN/features/workbench)文档以介绍统一的「AI 问问」能力，将 [CardApp Studio](/zh-CN/features/cardapp/studio) 与从零实战教程迁至 CardApp 栏目下，更新了[技能](/zh-CN/features/skills/management)与实战指南，并在[后端插件开发](/zh-CN/development/server-plugin)与[扩展 API 参考](/zh-CN/development/extension-api/)中补充了状态命名空间枚举、工作台技能作用域、服务端 AI 虚拟文件系统与工作台 agent 工具接口说明。
+- 改写了[工作台](/zh-CN/features/workbench)文档以介绍统一的「AI 问问」能力，将 [CardApp Studio](/zh-CN/features/cardapp/studio) 与从零实战教程迁至 CardApp 栏目下，更新了[技能](/zh-CN/features/skills/management)与实战指南，并在[后端插件开发](/zh-CN/development/server-plugin)与[扩展 API 参考](/zh-CN/development/extension-api/)中补充了状态命名空间枚举、工作台技能作用域、服务端 AI 虚拟文件系统与工作台 agent 工具接口说明。
 - 新增了[AI 帮答](/zh-CN/improvements/impersonate)文档，介绍独立配置、工具化起草与多候选草稿选择。
 - 更新了[后端插件开发](/zh-CN/development/server-plugin)文档，补充世界书、预设、主题、设置与群组领域服务接口、主题原子重命名、严格密钥解析、技能检查与 TypeScript 类型声明。
 - 更新了[扩展 API 参考](/zh-CN/development/extension-api/)文档，补充预设、角色卡、世界书、聊天与主题原子生命周期接口以及下拉选择器、标签输入框、撤销提示与任务模型分配原语说明。
@@ -138,7 +138,7 @@
 
 ### 扩展 API
 
-- 在前端扩展上下文各层补齐预设、角色卡、世界书、聊天与主题原子生命周期接口，以及全持久状态命名空间枚举、独立线程正则脚本测试、工作台 agent 工具注册、记忆图活跃存储重载与向量同步接口和下拉选择器、标签输入框、撤销提示、任务模型分配原语。
+- 在前端扩展上下文各层补齐预设、角色卡、世界书、聊天与主题原子生命周期接口，以及全持久状态命名空间枚举、独立线程正则脚本测试、工作台 agent 工具注册、记忆图活跃存储重新加载与向量同步接口和下拉选择器、标签输入框、撤销提示、任务模型分配原语。
 
 ### 服务端插件
 
