@@ -609,6 +609,11 @@ export function convertClaudeMessages(messages, prefillString, useSysPrompt, use
                     content: [{ type: 'text', text: getPromptPlaceholder() }],
                 });
                 targetList.push({ role, content: [...content] });
+            } else if (role === 'user' && useTools && content.some(block => block?.type === 'tool_result')) {
+                const combined = [...last.content, ...content];
+                const toolResults = combined.filter(block => block?.type === 'tool_result');
+                const nonToolResults = combined.filter(block => block?.type !== 'tool_result');
+                last.content = [...toolResults, ...nonToolResults];
             } else {
                 last.content.push(...content);
             }
@@ -1930,11 +1935,14 @@ export function mergeMessages(messages, names, { strict = false, placeholders = 
         const prev = mergedMessages.length > 0 ? mergedMessages[mergedMessages.length - 1] : null;
         if (prev
             && prev.role === message.role
-            && message.content
             && message.role !== 'tool'
             && !hasStructuredTurnFields(prev)
             && !hasStructuredTurnFields(message)) {
-            prev.content += '\n\n' + message.content;
+            if (prev.content && message.content) {
+                prev.content += '\n\n' + message.content;
+            } else if (!prev.content && message.content) {
+                prev.content = message.content;
+            }
             mergeTextField(prev, message, 'reasoning');
             mergeTextField(prev, message, 'reasoning_content');
         } else {

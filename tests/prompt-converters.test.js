@@ -3218,4 +3218,53 @@ describe('convertClaudeMessages protocol invariants', () => {
             }
         }
     });
+
+    test('convertClaudeMessages places tool_result blocks ahead of mid-turn injected user/system text blocks', () => {
+        const result = mod.convertClaudeMessages([
+            { role: 'user', content: 'Check the weather' },
+            {
+                role: 'assistant',
+                content: '',
+                tool_calls: [{ id: 'toolu_1', type: 'function', function: { name: 'get_weather', arguments: '{"city":"Tokyo"}' } }],
+            },
+            { role: 'system', content: '[Depth note injected before tool output]' },
+            { role: 'tool', tool_call_id: 'toolu_1', content: 'Sunny 22C' },
+        ], '', false, true, mod.getPromptNames({ body: {} }));
+
+        expect(result.messages).toHaveLength(3);
+        expect(result.messages[2].role).toBe('user');
+        expect(result.messages[2].content.map(b => b.type)).toEqual(['tool_result', 'text']);
+        expect(result.messages[2].content[0]).toMatchObject({
+            type: 'tool_result',
+            tool_use_id: 'toolu_1',
+            content: 'Sunny 22C',
+        });
+        expect(result.messages[2].content[1]).toEqual({
+            type: 'text',
+            text: '[Depth note injected before tool output]',
+        });
+    });
+
+    test('postProcessPrompt squashes consecutive same-role messages even when one turn has empty text content', () => {
+        const mergedTrailingEmpty = mod.postProcessPrompt([
+            { role: 'user', content: 'Hi' },
+            { role: 'assistant', content: 'Visible reply', reasoning: 'step 1' },
+            { role: 'assistant', content: '', reasoning: 'step 2' },
+            { role: 'user', content: 'Follow up' },
+        ], mod.PROMPT_PROCESSING_TYPE.STRICT, mod.getPromptNames({ body: {} }));
+
+        expect(mergedTrailingEmpty.map(m => m.role)).toEqual(['user', 'assistant', 'user']);
+        expect(mergedTrailingEmpty[1].content).toBe('Visible reply');
+        expect(mergedTrailingEmpty[1].reasoning).toBe('step 1\n\nstep 2');
+
+        const mergedLeadingEmpty = mod.postProcessPrompt([
+            { role: 'user', content: 'Hi' },
+            { role: 'assistant', content: '', reasoning: 'step 1' },
+            { role: 'assistant', content: 'Visible reply', reasoning: 'step 2' },
+        ], mod.PROMPT_PROCESSING_TYPE.MERGE, mod.getPromptNames({ body: {} }));
+
+        expect(mergedLeadingEmpty.map(m => m.role)).toEqual(['user', 'assistant']);
+        expect(mergedLeadingEmpty[1].content).toBe('Visible reply');
+        expect(mergedLeadingEmpty[1].reasoning).toBe('step 1\n\nstep 2');
+    });
 });
