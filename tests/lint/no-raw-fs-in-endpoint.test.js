@@ -171,5 +171,24 @@ ruleTester.run('no-raw-fs-in-endpoint', rule, {
             filename: endpointPath('src/endpoints/regression-async2.js'),
             errors: [{ messageId: 'rawFsInEndpoint' }],
         },
+        // Non-endpoint uses named import from node:fs with req.user.directories.* — flagged.
+        {
+            code: `import { rmSync } from 'node:fs';
+                   async function h(req) {
+                       const dirs = req.user.directories;
+                       rmSync(dirs.chats + '/x');
+                   }`,
+            filename: endpointPath('src/endpoints/regression-named.js'),
+            errors: [{ messageId: 'rawFsInEndpoint' }],
+        },
+        // Non-endpoint uses `* as fs from 'node:fs/promises'` with req.user.directories.* — flagged.
+        {
+            code: `import * as fs from 'node:fs/promises';
+                   async function h(req) {
+                       await fs.writeFile(req.user.directories.chats + '/x', 'data');
+                   }`,
+            filename: endpointPath('src/endpoints/regression-promises-ns.js'),
+            errors: [{ messageId: 'rawFsInEndpoint' }],
+        },
     ],
 });

@@ -60,8 +60,9 @@ function printHelp() {
 Usage:
   node scripts/audit-storage-names.js [--handle <handle>]
 
-Reports every name in worlds, themes, movingUI, quickReplies, groups, presets,
-and chats that:
+Reports every name in handle, worlds, themes, movingUI, quickReplies,
+globalStates, groups, presets (and preset states), and chats (and chat states)
+that:
   - sanitize-filename would rewrite (slashes, NUL, reserved characters)
   - ends with .json / .jsonl (filename leaking in where a bare name was expected)
   - exceeds ${MAX_NAME_LEN} bytes (MySQL/Postgres VARCHAR(128) limit)
@@ -150,6 +151,8 @@ async function auditHandle(handle, ctx) {
         if (reasons.length) findings.push({ bucket, name, reasons });
     };
 
+    record('handle', handle, classify(handle, ''));
+
     // World — listNames is cheaper than full list and surfaces the same names.
     try {
         const names = await ctx.repos.worldInfo.listNames(handle);
@@ -196,6 +199,13 @@ async function auditHandle(handle, ctx) {
                 const name = entry?.key?.name;
                 if (name) record(`preset/${folder}`, name, classify(name));
             }
+            if (typeof ctx.repos.preset.listStateRecords === 'function') {
+                const stateRecords = await ctx.repos.preset.listStateRecords(handle, apiId);
+                for (const rec of stateRecords) {
+                    if (rec?.name) record(`preset-state/${folder}`, rec.name, classify(rec.name, ''));
+                    if (rec?.namespace) record(`preset-state-ns/${folder}`, rec.namespace, classify(rec.namespace, ''));
+                }
+            }
         } catch (err) {
             console.warn(`[${handle}] preset/${folder} list failed: ${err.message}`);
         }
@@ -209,11 +219,24 @@ async function auditHandle(handle, ctx) {
             if (!key?.name) continue;
             const label = key.isGroup ? `chat/group/${key.groupId || ''}` : `chat/${key.charDir || '(none)'}`;
             record(label, key.name, classify(key.name, '.jsonl'));
+            if (key.isGroup && key.groupId) {
+                record('chat-group-id', key.groupId, classify(key.groupId, ''));
+            }
             if (!key.isGroup && key.charDir) {
                 // charDir is the per-character folder name, also a name we
                 // round-trip through FS / DB. Audit it once per chat row so
                 // we surface dir-level damage too.
                 record('chat-dir', key.charDir, classify(key.charDir, ''));
+            }
+            if (typeof ctx.repos.chat.listStateNamespaces === 'function') {
+                try {
+                    const nsList = await ctx.repos.chat.listStateNamespaces(handle, key);
+                    for (const ns of nsList || []) {
+                        if (ns) record(`chat-state-ns/${label}`, ns, classify(ns, ''));
+                    }
+                } catch (nsErr) {
+                    console.warn(`[${handle}] chat state namespaces failed for ${label}/${key.name}: ${nsErr.message}`);
+                }
             }
         }
     } catch (err) {
@@ -278,6 +301,9 @@ async function main() {
         printHandleReport(handle, findings);
     }
     console.log(`\nDone. ${totalIssues} unique name issue(s) across ${handles.length} handle(s).`);
+    if (ctx.engine?.close) {
+        await ctx.engine.close();
+    }
     process.exit(0);
 }
 

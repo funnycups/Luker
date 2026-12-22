@@ -65,34 +65,41 @@ const ASYNC_FS_METHODS = new Set([
     'realpath',
 ]);
 
-function isFsCall(node) {
+const ALL_FS_METHODS = new Set([...FS_METHODS, ...ASYNC_FS_METHODS]);
+const FS_MODULES = new Set(['fs', 'node:fs']);
+const FS_PROMISE_MODULES = new Set(['fs/promises', 'node:fs/promises']);
+
+function isFsCall(node, bindings) {
     if (node.type !== 'CallExpression') return false;
     const callee = node.callee;
-    if (!callee || callee.type !== 'MemberExpression') return false;
+    if (!callee) return false;
+
+    if (callee.type === 'Identifier') {
+        return bindings.namedFs.has(callee.name);
+    }
+
+    if (callee.type !== 'MemberExpression') return false;
     if (!callee.property || callee.property.type !== 'Identifier') return false;
     const methodName = callee.property.name;
 
-    // Pattern A: fs.<sync> or fsPromises.<method>
-    //   `fsPromises.X` is the alias form of `fs.promises.X`, so accept
-    //   either sync OR async method names on it.
     if (callee.object && callee.object.type === 'Identifier') {
         const objName = callee.object.name;
-        if (objName === 'fs') {
+        if (bindings.promiseNs.has(objName)) {
+            return ALL_FS_METHODS.has(methodName);
+        }
+        if (bindings.fsNs.has(objName) || objName === 'fs') {
             return FS_METHODS.has(methodName);
         }
         if (objName === 'fsPromises') {
-            return FS_METHODS.has(methodName) || ASYNC_FS_METHODS.has(methodName);
+            return ALL_FS_METHODS.has(methodName);
         }
         return false;
     }
 
-    // Pattern B: fs.promises.<async-method>
-    //   callee.object is itself a MemberExpression: { object: Identifier('fs'),
-    //   property: Identifier('promises') }, with `methodName` as the leaf.
     if (
         callee.object && callee.object.type === 'MemberExpression' &&
         callee.object.object && callee.object.object.type === 'Identifier' &&
-        callee.object.object.name === 'fs' &&
+        (bindings.fsNs.has(callee.object.object.name) || callee.object.object.name === 'fs') &&
         callee.object.property && callee.object.property.type === 'Identifier' &&
         callee.object.property.name === 'promises'
     ) {
@@ -103,23 +110,17 @@ function isFsCall(node) {
 }
 
 function isReqUserDirectories(node) {
-    // Match: request.user.directories.X OR req.user.directories.X
-    // AST shape for `request.user.directories.X` is MemberExpression chains:
-    //   { object: { object: { object: Identifier('request'),
-    //                         property: Identifier('user') },
-    //               property: Identifier('directories') },
-    //     property: Identifier('X') }
+    // Match 3-level `request.user.directories` / `req.user.directories`
+    // (4-level `.chats` etc. naturally contains the 3-level child node).
     if (!node || node.type !== 'MemberExpression') return false;
     const obj = node.object;
     if (!obj || obj.type !== 'MemberExpression') return false;
-    const obj2 = obj.object;
-    if (!obj2 || obj2.type !== 'MemberExpression') return false;
-    const root = obj2.object;
+    const root = obj.object;
     return (
         root && root.type === 'Identifier' &&
         (root.name === 'request' || root.name === 'req') &&
-        obj2.property && obj2.property.name === 'user' &&
-        obj.property && obj.property.name === 'directories'
+        obj.property && obj.property.name === 'user' &&
+        node.property && node.property.name === 'directories'
     );
 }
 
@@ -148,7 +149,28 @@ module.exports = {
 
         // Walk each function body; flag when the SAME function body contains
         // both an fs.* call and a request.user.directories.* access.
+        const bindings = { fsNs: new Set(), promiseNs: new Set(), namedFs: new Set() };
+
         return {
+            ImportDeclaration(node) {
+                const mod = node.source?.value;
+                if (typeof mod !== 'string') return;
+                const isSyncMod = FS_MODULES.has(mod);
+                const isPromiseMod = FS_PROMISE_MODULES.has(mod);
+                if (!isSyncMod && !isPromiseMod) return;
+                for (const spec of node.specifiers || []) {
+                    if (spec.type === 'ImportDefaultSpecifier' || spec.type === 'ImportNamespaceSpecifier') {
+                        (isPromiseMod ? bindings.promiseNs : bindings.fsNs).add(spec.local.name);
+                    } else if (spec.type === 'ImportSpecifier') {
+                        const imported = spec.imported?.name || '';
+                        if (isSyncMod && imported === 'promises') {
+                            bindings.promiseNs.add(spec.local.name);
+                        } else if (ALL_FS_METHODS.has(imported)) {
+                            bindings.namedFs.add(spec.local.name);
+                        }
+                    }
+                }
+            },
             ':function'(node) {
                 let hasFs = false;
                 let hasReqUserDir = false;
@@ -171,7 +193,7 @@ module.exports = {
                         continue;
                     }
                     if (cur.type) {
-                        if (isFsCall(cur)) {
+                        if (isFsCall(cur, bindings)) {
                             hasFs = true;
                             firstBadNode = firstBadNode || cur;
                         }

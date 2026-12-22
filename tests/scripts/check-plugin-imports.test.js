@@ -129,6 +129,33 @@ describe('scripts/check-plugin-imports.js', () => {
         ]);
     });
 
+    test('detects AST edge cases, query suffixes, template dynamic imports, and .mjs/.cjs files', () => {
+        writeFile(
+            tmpRoot,
+            'public/scripts/extensions/orchestrator/edge.mjs',
+            [
+                'import { "a" as a } from \'../../../script.js\';',
+                'export * as $ns from \'../memory-graph/api.js?v=2\';',
+                'function f(){}import(\'../search-tools/manifest.json\', { with: { type: \'json\' } });',
+                'const dyn = import(`../card-app/${part}.js`);',
+                'export { a, dyn };',
+            ].join('\n'),
+        );
+        const { coreViolations, pluginViolations } = findPluginViolations(tmpRoot);
+        expect(coreViolations.get('orchestrator')).toEqual([
+            expect.objectContaining({
+                file: 'public/scripts/extensions/orchestrator/edge.mjs',
+                line: 1,
+                spec: '../../../script.js',
+            }),
+        ]);
+        expect(pluginViolations.get('orchestrator').map(v => v.peer)).toEqual([
+            'memory-graph',
+            'search-tools',
+            'card-app',
+        ]);
+    });
+
     test('real repo has zero plugin, core, and reverse violations', () => {
         const { coreViolations, pluginViolations } = findPluginViolations();
         expect([...coreViolations.entries()]).toEqual([]);

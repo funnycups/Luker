@@ -65,7 +65,7 @@ const DEFAULT_ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 export const LOCALES = ['zh-cn', 'zh-tw'];
 export const SHARED_DIRS = ['iteration-library', 'lens-shared', 'lib', 'run-panel', 'skills'];
 export const LUKER_PLUGINS = ['orchestrator', 'memory-graph', 'search-tools', 'card-app', 'workbench'];
-const TRANSLATOR_NAMES = new Set(['t', 'i18n', 'translate', 'tr', 'tf', 'i18nFormat', 'tFormat', 'translator']);
+const TRANSLATOR_NAMES = new Set(['t', 'i18n', 'translate', 'tr', 'tf', 'i18nFormat', 'tFormat', 'translator', 'T']);
 const SCOPED_FACTORIES = new Set(['createPluginI18n', 'createScopedI18n']);
 const CORE_TRANSLATOR_PROPS = new Set(['translate', 't']);
 const CONTEXT_OBJECT_NAMES = new Set(['__ctx']);
@@ -168,8 +168,16 @@ const DATA_I18N_RE = /data-i18n\s*=\s*(["'])([\s\S]*?)\1/g;
 function dataI18nValues(text) {
     const out = [];
     DATA_I18N_RE.lastIndex = 0;
+    const decodeHtml = s => s
+        .replace(/&quot;/g, '"')
+        .replace(/&apos;|&#39;/g, '\'')
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(Number(dec)))
+        .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
+        .replace(/&amp;/g, '&');
     let m;
-    while ((m = DATA_I18N_RE.exec(text)) !== null) out.push(m[2]);
+    while ((m = DATA_I18N_RE.exec(text)) !== null) out.push(decodeHtml(m[2]));
     return out;
 }
 
@@ -401,7 +409,10 @@ export function collectInventory(root = DEFAULT_ROOT) {
     const publicDir = resolve(root, 'public');
     const rel = p => toPosix(relative(root, p));
     const isScanned = r => !r.startsWith('public/lib/')
+        && !r.startsWith('public/scripts/vendor/')
         && !r.startsWith('public/scripts/extensions/third-party/')
+        && !r.startsWith('public/scripts/extensions/tts/lib/')
+        && !r.startsWith('public/scripts/extensions/quick-reply/lib/')
         && !r.includes('.bundle.')
         && !r.endsWith('.min.js');
     const jsFiles = listFiles(publicDir, ['.js', '.mjs']).filter(f => isScanned(rel(f)));
@@ -554,6 +565,30 @@ export function collectInventory(root = DEFAULT_ROOT) {
         const lukerPlugin = LUKER_PLUGINS.includes(owner);
         walk(ast, n => {
             if (inTable(n)) return;
+            if (n.type === 'CallExpression' && n.callee?.type === 'MemberExpression' && !n.callee.computed) {
+                const mName = n.callee.property?.name;
+                if ((mName === 'setAttribute' || mName === 'attr') && stringValue(n.arguments[0]) === 'data-i18n') {
+                    const raw = stringValue(n.arguments[1]);
+                    if (raw) {
+                        dataI18n.push({ file: r, line: n.loc.start.line, raw });
+                        for (const k of splitI18nKeys(raw)) {
+                            addLiteral(k, r);
+                            if (shared) addShared(k, `${r}:${n.loc.start.line}`);
+                        }
+                    }
+                }
+            } else if (n.type === 'AssignmentExpression' && n.left?.type === 'MemberExpression'
+                && n.left.property?.name === 'i18n' && n.left.object?.type === 'MemberExpression'
+                && n.left.object.property?.name === 'dataset') {
+                const raw = stringValue(n.right);
+                if (raw) {
+                    dataI18n.push({ file: r, line: n.loc.start.line, raw });
+                    for (const k of splitI18nKeys(raw)) {
+                        addLiteral(k, r);
+                        if (shared) addShared(k, `${r}:${n.loc.start.line}`);
+                    }
+                }
+            }
             if (n.type === 'Literal' && typeof n.value === 'string') {
                 addLiteral(n.value, r);
                 for (const raw of dataI18nValues(n.value)) {

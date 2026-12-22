@@ -402,6 +402,40 @@ describe('check-i18n-coverage', () => {
         expect(count(root, 'plugin-missing')).toBe(2);
     });
 
+    test('decodes HTML entities in data-i18n and collects dataset.i18n/setAttribute/attr and T() wrapper', () => {
+        const root = makeTree({
+            'public/locales/zh-cn.json': '{\n    "k.core": "c",\n    "Enable \\"Request model reasoning\\".": "启用",\n    "Key saved; press \\"Test\\".": "已保存"\n}\n',
+            'public/locales/zh-tw.json': '{\n    "k.core": "c",\n    "Enable \\"Request model reasoning\\".": "啟用",\n    "Key saved; press \\"Test\\".": "已儲存"\n}\n',
+            'public/scripts/templates/entities.html': '<p data-i18n="Enable &quot;Request model reasoning&quot;.">x</p>\n<p data-i18n="Key saved; press &quot;Test&quot;.">y</p>\n',
+            'public/scripts/lib/dom-i18n.js': [
+                'el.setAttribute(\'data-i18n\', \'k.attr.set\');',
+                '$(el).attr(\'data-i18n\', \'k.attr.jq\');',
+                'el.dataset.i18n = \'k.attr.ds\';',
+                '',
+            ].join('\n'),
+            ...scopedTable('search-tools', { 'k.wrap': 'w' }),
+            'public/scripts/extensions/search-tools/settings-ui.js': 'import { i18n } from \'./i18n.js\';\nconst T = s => () => i18n(s);\nexport const x = [T(\'k.wrap\'), T(\'k.wrap.missing\')];\n',
+        });
+        const inv = collectInventory(root);
+        expect(inv.sharedCalls.has('k.attr.set')).toBe(true);
+        expect(inv.sharedCalls.has('k.attr.jq')).toBe(true);
+        expect(inv.sharedCalls.has('k.attr.ds')).toBe(true);
+        expect([...inv.callsByOwner.get('search-tools').keys()].sort()).toEqual(['k.wrap', 'k.wrap.missing']);
+        const checks = runChecks(inv).map(v => v.check);
+        expect(checks.filter(c => c === 'data-i18n-semicolon')).toHaveLength(1);
+        expect(checks.filter(c => c === 'plugin-missing')).toHaveLength(2);
+    });
+
+    test('excludes tts/lib, quick-reply/lib, and vendor directories from scanning', () => {
+        const root = makeTree({
+            ...scopedTable('search-tools', { 'k.present': 'p' }),
+            'public/scripts/extensions/tts/lib/vendor.js': 'export const bad = t(\'not.a.key\');\n',
+            'public/scripts/extensions/quick-reply/lib/vendor.js': 'export const bad = t(\'not.a.key\');\n',
+            'public/scripts/vendor/vendor.js': 'export const bad = t(\'not.a.key\');\n',
+        });
+        expect(checksOf(root)).toEqual([]);
+    });
+
     test('zh-cn.json and zh-tw.json key parity is enforced', () => {
         const root = makeTree({
             'public/locales/zh-cn.json': '{\n    "k.core": "c",\n    "k.cn_only": "a"\n}\n',

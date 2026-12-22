@@ -51,10 +51,15 @@ module.exports = {
         const repoRoot = resolveRepoRoot(absFile, cwd);
 
         function checkSource(sourceNode) {
-            if (!sourceNode || sourceNode.type !== 'Literal' || typeof sourceNode.value !== 'string') {
-                return;
+            if (!sourceNode) return;
+            let spec = null;
+            if (sourceNode.type === 'Literal' && typeof sourceNode.value === 'string') {
+                spec = sourceNode.value;
+            } else if (sourceNode.type === 'TemplateLiteral' && sourceNode.quasis.length > 0) {
+                spec = sourceNode.quasis[0].value.cooked ?? '';
             }
-            const violation = classifyImportBoundary(sourceNode.value, absFile, repoRoot);
+            if (!spec) return;
+            const violation = classifyImportBoundary(spec, absFile, repoRoot);
             if (!violation) return;
 
             context.report({

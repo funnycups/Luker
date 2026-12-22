@@ -62,6 +62,10 @@ import { helper } from './helper.js';`,
             filename: repoPath('public/scripts/lens-shared/view.js'),
         },
         {
+            code: 'import { helper } from \'./helper.js\';',
+            filename: repoPath('public/scripts/extensions/orchestrator/main.js'),
+        },
+        {
             code: 'const note = "import { x } from \'../../openai.js\'";',
             filename: repoPath('public/scripts/extensions/orchestrator/main.js'),
         },
@@ -75,6 +79,26 @@ import { helper } from './helper.js';`,
             code: 'import { x } from \'../../openai.js\';',
             filename: repoPath('public/scripts/extensions/orchestrator/main.js'),
             errors: [{ messageId: 'pluginToCore' }],
+        },
+        {
+            code: 'import { x } from \'/script.js?v=1\';',
+            filename: repoPath('public/scripts/extensions/orchestrator/main.js'),
+            errors: [{ messageId: 'pluginToCore' }],
+        },
+        {
+            code: 'import { getMultimodalCaption } from \'../shared.js?v=1\';',
+            filename: repoPath('public/scripts/extensions/orchestrator/main.js'),
+            errors: [{ messageId: 'pluginToCore' }],
+        },
+        {
+            code: 'const mod = import(`../../../script.js`);',
+            filename: repoPath('public/scripts/extensions/orchestrator/main.js'),
+            errors: [{ messageId: 'pluginToCore' }],
+        },
+        {
+            code: 'const mod = import(`../orchestrator/${name}.js`);',
+            filename: repoPath('public/scripts/extensions/search-tools/a.js'),
+            errors: [{ messageId: 'pluginToPlugin' }],
         },
         {
             code: 'import { b } from \'/scripts/utils.js\';',

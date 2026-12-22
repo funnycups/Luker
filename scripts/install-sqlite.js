@@ -9,7 +9,7 @@ const env = { ...process.env };
 // Node's Android build config references android_ndk_path in common.gypi.
 // node-gyp does not define it, so supply an empty value before invoking gyp.
 if (process.platform === 'android') {
-    const define = "android_ndk_path=''";
+    const define = 'android_ndk_path=\'\'';
     env.GYP_DEFINES = env.GYP_DEFINES ? `${env.GYP_DEFINES} ${define}` : define;
     console.log('Android detected: setting GYP_DEFINES for node-gyp');
 }

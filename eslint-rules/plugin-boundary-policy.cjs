@@ -64,11 +64,12 @@ function toPosixPath(filePath) {
  */
 function resolveSpecifier(specifier, fromFile, repoRoot) {
     if (typeof specifier !== 'string') return null;
-    if (specifier.startsWith('.')) {
-        return path.resolve(fromFile, '..', specifier);
+    const clean = specifier.replace(/[?#].*$/, '');
+    if (clean.startsWith('.')) {
+        return path.resolve(fromFile, '..', clean);
     }
-    if (specifier.startsWith('/scripts/') || specifier === '/script.js') {
-        return path.resolve(repoRoot, 'public', specifier.slice(1));
+    if (clean.startsWith('/scripts/') || clean === '/script.js') {
+        return path.resolve(repoRoot, 'public', clean.slice(1));
     }
     return null;
 }

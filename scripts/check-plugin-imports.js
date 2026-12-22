@@ -18,6 +18,7 @@ import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
+const acorn = require('acorn');
 const policy = require('../eslint-rules/plugin-boundary-policy.cjs');
 
 const REPO_ROOT = process.env.LUKER_LINT_ROOT
@@ -28,19 +29,6 @@ export const LUKER_PLUGIN_DIRS = policy.LUKER_PLUGIN_DIRS;
 export const BANNED_EXTENSION_PEERS = policy.BANNED_EXTENSION_PEERS;
 export const LUKER_PLATFORM_DIRS = policy.LUKER_PLATFORM_DIRS;
 export const PLATFORM_REVERSE_SCAN_DIRS = policy.PLATFORM_REVERSE_SCAN_DIRS;
-
-const IMPORT_RE = /(?:^|[\s;])import(?:\s+(?:[^'"]+from\s+)?)?['"]([^'"]+)['"]/g;
-const EXPORT_FROM_RE = /(?:^|[\s;])export\s+(?:\*(?:\s+as\s+\w+)?|\{[^}]*\})\s*from\s*['"]([^'"]+)['"]/g;
-const DYNAMIC_IMPORT_RE = /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
-const BLOCK_COMMENT_RE = /\/\*[\s\S]*?\*\//g;
-const LINE_COMMENT_RE = /\/\/[^\n]*/g;
-
-function maskComments(source) {
-    // Replace comments with same-length whitespace so offsets stay valid.
-    return source
-        .replace(BLOCK_COMMENT_RE, m => m.replace(/[^\n]/g, ' '))
-        .replace(LINE_COMMENT_RE, m => m.replace(/[^\n]/g, ' '));
-}
 
 function listJsFilesRecursive(dir) {
     const out = [];
@@ -57,7 +45,7 @@ function listJsFilesRecursive(dir) {
         const st = statSync(full);
         if (st.isDirectory()) {
             out.push(...listJsFilesRecursive(full));
-        } else if (name.endsWith('.js')) {
+        } else if (/\.(?:js|mjs|cjs)$/.test(name)) {
             out.push(full);
         }
     }
@@ -79,16 +67,48 @@ function collectCandidateFiles(repoRoot) {
     return files;
 }
 
+function readSpecifierFromNode(node) {
+    if (!node) return null;
+    if (node.type === 'Literal' && typeof node.value === 'string') return node.value;
+    if (node.type === 'TemplateLiteral' && node.quasis?.length > 0) {
+        return node.quasis[0].value.cooked ?? null;
+    }
+    return null;
+}
+
 function extractSpecifiers(source) {
     const out = [];
-    const masked = maskComments(source);
-    for (const re of [IMPORT_RE, EXPORT_FROM_RE, DYNAMIC_IMPORT_RE]) {
-        re.lastIndex = 0;
-        let m;
-        while ((m = re.exec(masked)) !== null) {
-            // The leading `(?:^|[\s;])` group may consume the preceding
-            // newline; anchor the reported offset on the keyword itself.
-            out.push({ spec: m[1], offset: m.index + Math.max(0, m[0].search(/\b(?:import|export)\b/)) });
+    let ast;
+    try {
+        ast = acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'module', allowHashBang: true });
+    } catch {
+        try {
+            ast = acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'script', allowHashBang: true });
+        } catch {
+            return out;
+        }
+    }
+    const stack = [ast];
+    while (stack.length > 0) {
+        const node = stack.pop();
+        if (!node || typeof node !== 'object') continue;
+        if (node.type === 'ImportDeclaration' || node.type === 'ExportNamedDeclaration' || node.type === 'ExportAllDeclaration') {
+            const spec = readSpecifierFromNode(node.source);
+            if (spec) out.push({ spec, offset: node.source.start });
+        } else if (node.type === 'ImportExpression') {
+            const spec = readSpecifierFromNode(node.source);
+            if (spec) out.push({ spec, offset: node.source.start });
+        }
+        for (const key of Object.keys(node)) {
+            if (key === 'loc' || key === 'range') continue;
+            const child = node[key];
+            if (Array.isArray(child)) {
+                for (const item of child) {
+                    if (item && typeof item === 'object' && item.type) stack.push(item);
+                }
+            } else if (child && typeof child === 'object' && child.type) {
+                stack.push(child);
+            }
         }
     }
     out.sort((a, b) => a.offset - b.offset);

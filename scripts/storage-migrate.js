@@ -366,9 +366,15 @@ async function main() {
         });
         if (!preflight.ok) {
             console.error(formatPreflightOffenders(preflight.offenders));
-            if (sourceEngine.close) { try { await sourceEngine.close(); } catch { /* best-effort */ } }
-            if (destEngine.close) { try { await destEngine.close(); } catch { /* best-effort */ } }
-            await releaseMigrationLock({ dataRoot, holderId: lockHolderId }).catch(() => {});
+            if (sourceEngine.close) {
+                try { await sourceEngine.close(); } catch (closeErr) { console.warn(`Failed to close source engine: ${closeErr?.message || closeErr}`); }
+            }
+            if (destEngine.close) {
+                try { await destEngine.close(); } catch (closeErr) { console.warn(`Failed to close destination engine: ${closeErr?.message || closeErr}`); }
+            }
+            await releaseMigrationLock({ dataRoot, holderId: lockHolderId }).catch((unlockErr) => {
+                console.warn(`Failed to release migration lock: ${unlockErr?.message || unlockErr}`);
+            });
             process.exit(2);
         }
     }
@@ -402,11 +408,25 @@ async function main() {
     }
 
     // Close engines before reporting summary so any teardown errors surface.
+    let closeFailed = false;
     if (sourceEngine.close) {
-        try { await sourceEngine.close(); } catch { /* best-effort */ }
+        try {
+            await sourceEngine.close();
+        } catch (closeErr) {
+            closeFailed = true;
+            console.error(`Failed to close source engine: ${closeErr?.message || closeErr}`);
+        }
     }
     if (destEngine.close) {
-        try { await destEngine.close(); } catch { /* best-effort */ }
+        try {
+            await destEngine.close();
+        } catch (closeErr) {
+            closeFailed = true;
+            console.error(`Failed to close destination engine: ${closeErr?.message || closeErr}`);
+        }
+    }
+    if (closeFailed) {
+        process.exit(1);
     }
 
     console.log(`Summary: ${okCount} migrated, ${failCount} failed.`);
@@ -530,7 +550,7 @@ export async function runFromZip({ args, dataRoot, getAllUserHandles, getUserDir
     const path = await import('node:path');
     const yauzl = (await import('yauzl')).default;
     const { initStorage, getStorageEngine } = await import('../src/storage/index.js');
-    const { initUserStorage } = await import('../src/users.js');
+    const { PUBLIC_DIRECTORIES } = await import('../src/constants.js');
     const { ENGINE_META_ENTRY } = await import('../src/storage/engine-backup-entries.js');
     const { crossModeRestore } = await import('../src/storage/migration/cross-mode-restore.js');
     const { getConfigValue } = await import('../src/util.js');
@@ -547,11 +567,10 @@ export async function runFromZip({ args, dataRoot, getAllUserHandles, getUserDir
         console.error('--from-zip: backup ZIP has no _engine_meta.json. Legacy fs-only backups cannot be ingested via --from-zip; restore from the web UI on an fs-mode server instead.');
         process.exit(2);
     }
-    console.log(`Cross-mode restore from ZIP:`);
+    console.log('Cross-mode restore from ZIP:');
     console.log(`  source engine: ${engineMeta.engineKind} (handle=${engineMeta.handle || '(unknown)'})`);
 
     // Initialize the LIVE engine from config.yaml.
-    await initUserStorage(dataRoot);
     await initStorage({
         mode: getConfigValue('storage.mode', 'fs'),
         directoriesByHandle: getUserDirectories,
@@ -600,7 +619,7 @@ export async function runFromZip({ args, dataRoot, getAllUserHandles, getUserDir
     }
 
     const mode = args.mode === 'merge' ? 'merge' : 'overwrite';
-    const dirs = getUserDirectories(targetHandle);
+    const dirs = { ...getUserDirectories(targetHandle), globalExtensions: PUBLIC_DIRECTORIES.globalExtensions };
     // Restore all categories — same as web UI's "select all".
     const selection = {
         settings: true, secrets: true, characters: true, chats: true,
@@ -635,16 +654,31 @@ export async function runFromZip({ args, dataRoot, getAllUserHandles, getUserDir
         console.log(`Done. Restored ${result.restoredCount} fs-tree files; cross-mode duration ${result.crossMode.durationMs}ms.`);
         const c = result.crossMode.converted;
         console.log(`  settings=${c.settings} presets=${c.presets} (states=${c.preset_states}) worlds=${c.worlds} chats=${c.chats} (states=${c.chat_states}) named_docs=${c.named_docs} groups=${c.groups} stats=${c.stats}`);
-        if (currentEngine.close) try { await currentEngine.close(); } catch {}
+        if (currentEngine.close) {
+            await currentEngine.close();
+        }
         process.exit(0);
     } catch (err) {
         console.error(`Cross-mode restore failed: ${err?.message || err}`);
         if (err?.snapshotPath) {
             console.error(`Snapshot preserved at: ${err.snapshotPath}`);
-            console.error(`Run restoreFromSnapshot manually if rollback was incomplete.`);
+            console.error('Run restoreFromSnapshot manually if rollback was incomplete.');
         }
-        if (currentEngine.close) try { await currentEngine.close(); } catch {}
+        if (currentEngine.close) {
+            try { await currentEngine.close(); } catch (closeErr) { console.warn(`Failed to close engine after error: ${closeErr?.message || closeErr}`); }
+        }
         process.exit(1);
+    }
+}
+
+function closeZipQuietly(zipfile) {
+    try {
+        zipfile.close();
+    } catch (err) {
+        // yauzl throws if close() runs twice on an already-ended handle.
+        if (!/closed/i.test(String(err?.message || ''))) {
+            console.warn(`Failed to close backup ZIP handle: ${err?.message || err}`);
+        }
     }
 }
 
@@ -661,14 +695,14 @@ function readEngineMetaFromZipCli(zipPath, yauzl, ENGINE_META_ENTRY) {
                 }
                 zipfile.openReadStream(entry, (streamErr, readStream) => {
                     if (settled) return;
-                    if (streamErr) { settled = true; try { zipfile.close(); } catch {} return reject(streamErr); }
+                    if (streamErr) { settled = true; closeZipQuietly(zipfile); return reject(streamErr); }
                     const chunks = [];
                     readStream.on('data', (c) => chunks.push(c));
-                    readStream.on('error', (e) => { if (!settled) { settled = true; try { zipfile.close(); } catch {} reject(e); } });
+                    readStream.on('error', (e) => { if (!settled) { settled = true; closeZipQuietly(zipfile); reject(e); } });
                     readStream.on('end', () => {
                         if (settled) return;
                         settled = true;
-                        try { zipfile.close(); } catch {}
+                        closeZipQuietly(zipfile);
                         try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch (e) { reject(e); }
                     });
                 });

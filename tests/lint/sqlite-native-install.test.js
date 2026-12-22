@@ -32,7 +32,7 @@ test('the root manifest approves the sqlite native install script', () => {
 test('the sqlite installer defines the Android gyp variable', () => {
     const source = read('scripts/install-sqlite.js');
 
-    expect(source).toContain('android_ndk_path=\'\'');
+    expect(source).toMatch(/android_ndk_path=(?:''|\\'\\')/);
     expect(source).toContain('process.platform === \'android\'');
 });
 

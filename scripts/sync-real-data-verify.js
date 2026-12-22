@@ -33,6 +33,7 @@
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
+import { USER_DIRECTORY_TEMPLATE } from '../src/constants.js';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -67,38 +68,7 @@ function log(level, ...parts) {
 }
 
 const USER_DIR_TEMPLATE = Object.freeze({
-    root: '',
-    thumbnails: 'thumbnails',
-    thumbnailsBg: 'thumbnails/bg',
-    thumbnailsAvatar: 'thumbnails/avatar',
-    thumbnailsPersona: 'thumbnails/persona',
-    worlds: 'worlds',
-    user: 'user',
-    avatars: 'User Avatars',
-    userImages: 'user/images',
-    groups: 'groups',
-    groupChats: 'group chats',
-    chats: 'chats',
-    characters: 'characters',
-    backgrounds: 'backgrounds',
-    novelAI_Settings: 'NovelAI Settings',
-    koboldAI_Settings: 'KoboldAI Settings',
-    openAI_Settings: 'OpenAI Settings',
-    textGen_Settings: 'TextGen Settings',
-    themes: 'themes',
-    movingUI: 'movingUI',
-    extensions: 'extensions',
-    instruct: 'instruct',
-    context: 'context',
-    quickreplies: 'QuickReplies',
-    assets: 'assets',
-    comfyWorkflows: 'user/workflows',
-    files: 'user/files',
-    vectors: 'vectors',
-    backups: 'backups',
-    sysprompt: 'sysprompt',
-    reasoning: 'reasoning',
-    cardApps: 'card-apps',
+    ...USER_DIRECTORY_TEMPLATE,
     skills: 'skills',
 });
 
@@ -313,7 +283,7 @@ async function main() {
         if (cmp.missing.length === 0 && cmp.mismatch.length === 0) {
             log('ok', `B mirrors A byte-identical: ${cmp.dstCount} files (extra on B: ${cmp.extra.length})`);
         } else {
-            log('bad', `tree diverges after pair`, { missing: cmp.missing.slice(0, 5), mismatch: cmp.mismatch.slice(0, 5), missingCount: cmp.missing.length, mismatchCount: cmp.mismatch.length });
+            log('bad', 'tree diverges after pair', { missing: cmp.missing.slice(0, 5), mismatch: cmp.mismatch.slice(0, 5), missingCount: cmp.missing.length, mismatchCount: cmp.mismatch.length });
             failures.push('initial pair byte-identity');
         }
         if (cmp.extra.length > 0) {
@@ -351,7 +321,7 @@ async function main() {
         }
         if (firstChatJsonl) {
             const existing = fs.readFileSync(firstChatJsonl, 'utf8');
-            fs.writeFileSync(firstChatJsonl, existing + `\n{"name":"verify-script","mes":"manual verify edit"}`);
+            fs.writeFileSync(firstChatJsonl, existing + '\n{"name":"verify-script","mes":"manual verify edit"}');
             editedFiles.push(path.relative(A_ROOT, firstChatJsonl));
         } else {
             log('  ', dim('no chat .jsonl found to edit — skipping that part'));
@@ -463,10 +433,10 @@ async function main() {
             failures.push('conflict pull HTTP'); throw new Error('conflict pull HTTP failed');
         }
         if (conflictPull.body.ok !== false) {
-            log('bad', `conflict pull should have returned ok:false`, conflictPull.body);
+            log('bad', 'conflict pull should have returned ok:false', conflictPull.body);
             failures.push('conflict pull ok=false');
         } else if (!Array.isArray(conflictPull.body.conflicts) || conflictPull.body.conflicts.length === 0) {
-            log('bad', `conflict pull missing conflicts array`, conflictPull.body);
+            log('bad', 'conflict pull missing conflicts array', conflictPull.body);
             failures.push('conflict pull conflict set');
         } else {
             const hit = conflictPull.body.conflicts.find(c => c.filepath === conflictRel);
@@ -493,7 +463,7 @@ async function main() {
             resolutions: { [conflictRel]: 'ours' },
         });
         if (resolvedPull.status !== 200 || !resolvedPull.body.ok) {
-            log('bad', `resolution pull failed`, resolvedPull.body);
+            log('bad', 'resolution pull failed', resolvedPull.body);
             failures.push('resolution pull');
         } else {
             // B picked 'ours' → B's content should remain.
@@ -517,7 +487,7 @@ async function main() {
             for (const f of failures) console.log(bad(`  - ${f}`));
         }
     } catch (e) {
-        console.error(bad(`Fatal error during verification:`), e);
+        console.error(bad('Fatal error during verification:'), e);
         failures.push(`exception: ${e?.message || e}`);
     } finally {
         await cleanup();
