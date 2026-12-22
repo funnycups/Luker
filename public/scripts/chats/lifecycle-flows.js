@@ -579,6 +579,7 @@ export async function executeRenameChatFlow(
     { characterId, groupId, oldFileName, newFileName, loader: showLoader },
 ) {
     const currentChatId = deps.getCurrentChatId();
+    const currentChatBase = String(currentChatId || '').replace(/\.jsonl$/i, '');
     const oldBase = String(oldFileName || '').replace(/\.jsonl$/i, '');
     const newBase = String(newFileName || '').trim().replace(/\.jsonl$/i, '');
 
@@ -591,16 +592,26 @@ export async function executeRenameChatFlow(
         return { ok: false, error: 'unchanged' };
     }
 
+    const fetchFn = deps.fetch || globalThis.fetch;
+    const isGroup = Boolean(groupId);
+    const avatarUrl = isGroup ? undefined : deps.characters[characterId]?.avatar;
+    const selectedGroupId = typeof deps.getSelectedGroup === 'function' ? deps.getSelectedGroup() : null;
+    const isRenamingActiveChat = Boolean(currentChatBase) && currentChatBase === oldBase && (
+        isGroup
+            ? String(selectedGroupId || '') === String(groupId)
+            : (!selectedGroupId && String(characterId) === String(deps.getThisChid()))
+    );
+
+    if (isRenamingActiveChat && typeof deps.saveChatConditional === 'function') {
+        await deps.saveChatConditional();
+    }
+
     const loaderHandle = showLoader ? deps.loader.show({
         slug: 'chat-rename',
         title: deps.t`Rename Chat`,
         message: deps.t`Renaming chat…`,
         toastMode: deps.loader.ToastMode.STATIC,
     }) : null;
-
-    const fetchFn = deps.fetch || globalThis.fetch;
-    const isGroup = Boolean(groupId);
-    const avatarUrl = isGroup ? undefined : deps.characters[characterId]?.avatar;
 
     try {
         const headers = createIdempotencyHeaders(deps.getRequestHeaders());
@@ -639,13 +650,16 @@ export async function executeRenameChatFlow(
             const currentCharChat = String(deps.characters[characterId]?.chat || '').replace(/\.jsonl$/i, '');
             if (payload?.updatedCharacterChat || currentCharChat === oldBase) {
                 deps.characters[characterId].chat = payload?.updatedCharacterChat || finalName;
+                if (payload?.updatedCharacterChat && avatarUrl) {
+                    deps.invalidateCharacterResource?.(avatarUrl);
+                }
                 if (String(characterId) === String(deps.getThisChid())) {
                     deps.updateSelectedChatPole?.(deps.characters[characterId].chat);
                 }
             }
         }
 
-        if (currentChatId) {
+        if (isRenamingActiveChat) {
             await deps.reloadCurrentChat();
         }
 

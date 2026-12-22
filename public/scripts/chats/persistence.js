@@ -624,9 +624,9 @@ export function createChatPersistenceController(host) {
 
             const characters = getCharacters();
             const thisChid = getThisChid();
-            const fileName = characters[thisChid]?.chat;
-            const avatar = characters[thisChid]?.avatar;
-            const charName = getCharacterName(characters[thisChid]);
+            const fileName = String(target?.file_name || context?.fileName || characters[thisChid]?.chat || '').trim();
+            const avatar = String(target?.avatar_url || context?.avatarUrl || characters[thisChid]?.avatar || '').trim();
+            const charName = String(target?.char_name || context?.charName || getCharacterName(characters[thisChid]) || '').trim();
 
             if (!fileName || !avatar || !charName) {
                 return false;
@@ -706,7 +706,7 @@ export function createChatPersistenceController(host) {
             ? options.lukerGenerationIds.map(id => (typeof id === 'string' ? id.trim() : '')).filter(Boolean)
             : [];
         const selectedGroup = getSelectedGroup();
-        const baseContext = selectedGroup ? buildActiveChatSaveContext() : null;
+        const baseContext = buildActiveChatSaveContext({ withMessages: false });
         if (selectedGroup && !baseContext) return false;
         const hasAckMeta = Boolean(lukerGenerationId || lukerGenerationIds.length > 0);
         const context = hasAckMeta
@@ -808,9 +808,9 @@ export function createChatPersistenceController(host) {
 
             const characters = getCharacters();
             const thisChid = getThisChid();
-            const fileName = characters[thisChid]?.chat;
-            const avatar = characters[thisChid]?.avatar;
-            const charName = getCharacterName(characters[thisChid]);
+            const fileName = String(target?.file_name || context?.fileName || characters[thisChid]?.chat || '').trim();
+            const avatar = String(target?.avatar_url || context?.avatarUrl || characters[thisChid]?.avatar || '').trim();
+            const charName = String(target?.char_name || context?.charName || getCharacterName(characters[thisChid]) || '').trim();
 
             if (!fileName || !avatar || !charName) {
                 return false;
@@ -864,7 +864,7 @@ export function createChatPersistenceController(host) {
             ? options.lukerGenerationIds.map(id => (typeof id === 'string' ? id.trim() : '')).filter(Boolean)
             : [];
         const selectedGroup = getSelectedGroup();
-        const baseContext = selectedGroup ? buildActiveChatSaveContext() : null;
+        const baseContext = buildActiveChatSaveContext({ withMessages: false });
         if (selectedGroup && !baseContext) return false;
         const hasAckMeta = Boolean(lukerGenerationId || lukerGenerationIds.length > 0);
         const context = hasAckMeta
@@ -1005,7 +1005,8 @@ export function createChatPersistenceController(host) {
      */
     async function saveChatMetadataInternal(withMetadata = undefined, retryCount = 0, context = null) {
         const liveChatMetadata = getChatMetadata();
-        if (!(context?.kind === 'group' ? context.metadataSnapshot?.integrity : liveChatMetadata?.integrity)) {
+        const effectiveIntegrity = context?.metadataSnapshot?.integrity ?? liveChatMetadata?.integrity;
+        if (!effectiveIntegrity) {
             if (isChatTransitionInProgress()) {
                 console.debug('[ChatWrite] Metadata save dropped: chat transition in progress.');
                 return false;
@@ -1199,7 +1200,7 @@ export function createChatPersistenceController(host) {
     async function saveChatMetadata(withMetadata = undefined, retryCount = 0) {
         const metadataPatch = cloneAsJsonWire(withMetadata) ?? withMetadata;
         const selectedGroup = getSelectedGroup();
-        const context = selectedGroup ? buildActiveChatSaveContext({ withMetadata: metadataPatch }) : null;
+        const context = buildActiveChatSaveContext({ withMetadata: metadataPatch, withMessages: Boolean(selectedGroup) });
         if (selectedGroup && !context) return false;
         return await trackChatSaving(() => runSerializedChatWrite(() => saveChatMetadataForContext(metadataPatch, retryCount, context)));
     }
@@ -1225,7 +1226,8 @@ export function createChatPersistenceController(host) {
             : (chatName != null ? String(chatName).trim() : '');
 
         const liveChatMetadata = getChatMetadata();
-        if (!liveChatMetadata?.integrity) {
+        const effectiveIntegrity = _context?.metadataSnapshot?.integrity ?? liveChatMetadata?.integrity;
+        if (!effectiveIntegrity) {
             if (isChatTransitionInProgress()) {
                 console.debug('[ChatWrite] Save dropped: chat transition in progress.');
                 return;
@@ -1322,7 +1324,7 @@ export function createChatPersistenceController(host) {
         }
 
         const useStagedContextMessages = Array.isArray(saveContext?.messagesSnapshot)
-            && (_retryAttempt > 0 || !Array.isArray(chatData) || !_context);
+            && (_retryAttempt > 0 || !Array.isArray(chatData));
         const sourceMessages = Array.isArray(chatData) ? chatData : chat;
         const endIndex = resolveMessageSliceEnd(sourceMessages, mesId);
         const liveTrimmedChat = useStagedContextMessages
@@ -1534,9 +1536,9 @@ export function createChatPersistenceController(host) {
         const throwOnError = Boolean(options && typeof options === 'object' && options.throwOnError);
 
         try {
-            // Group metadata failures use the complete writer. Preserve its messages
-            // before an awaited request can outlive the active target.
-            const saveContext = buildActiveChatSaveContext({ withMetadata, withMessages: Boolean(getSelectedGroup()) });
+            // Both solo and group metadata failures can fall back to full saveChatInternal / saveGroupChat.
+            // Always snapshot messages upfront before an awaited request can outlive the active target.
+            const saveContext = buildActiveChatSaveContext({ withMetadata, withMessages: true });
             if (!saveContext) {
                 return;
             }

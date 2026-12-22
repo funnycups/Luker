@@ -589,9 +589,14 @@ describe.each(ENDPOINT_HARNESSES)('atomic chat and group frontend lifecycle flow
         const poleValues = [];
         const events = [];
         const reloadCurrentChat = jest.fn(async () => {});
+        const saveChatConditional = jest.fn(async () => {});
+        const invalidateCharacterResource = jest.fn();
+        let activeChatId = 'SoloOld';
+        let selectedGroup = null;
 
         const deps = {
-            getCurrentChatId: () => 'SoloOld',
+            getCurrentChatId: () => activeChatId,
+            getSelectedGroup: () => selectedGroup,
             equalsIgnoreCaseAndAccents: (a, b) => String(a).toLowerCase() === String(b).toLowerCase(),
             loader: { show: () => ({ hide: jest.fn(async () => {}) }), ToastMode: { STATIC: 'static' } },
             characters,
@@ -606,6 +611,8 @@ describe.each(ENDPOINT_HARNESSES)('atomic chat and group frontend lifecycle flow
             },
             updateSelectedChatPole: (val) => poleValues.push(val),
             reloadCurrentChat,
+            saveChatConditional,
+            invalidateCharacterResource,
             emitEvent: async (type, payload) => events.push({ type, payload }),
             eventTypes: { CHAT_RENAMED: 'chat_renamed' },
             delay: async () => {},
@@ -623,10 +630,16 @@ describe.each(ENDPOINT_HARNESSES)('atomic chat and group frontend lifecycle flow
         expect(soloRes).toEqual({ ok: true });
         expect(characters[0].chat).toBe('SoloNew');
         expect(poleValues).toEqual(['SoloNew']);
+        expect(saveChatConditional).toHaveBeenCalledTimes(1);
+        expect(reloadCurrentChat).toHaveBeenCalledTimes(1);
+        expect(invalidateCharacterResource).toHaveBeenCalledWith('Alice.png');
         expect((await readCharacterChatPointer(owner, 'Alice.png')).chat).toBe('SoloNew');
         expect(await chatRepo.exists(harness.handle, 'Alice', 'SoloNew', { isGroup: false })).toBe(true);
         expect(await chatRepo.exists(harness.handle, 'Alice', 'SoloOld', { isGroup: false })).toBe(false);
 
+        // Renaming a group chat while active session is still on solo chat 'SoloNew' must NOT reload or save the active solo chat
+        activeChatId = 'SoloNew';
+        selectedGroup = null;
         const groupRes = await executeRenameChatFlow(deps, {
             groupId: 'g-ren',
             oldFileName: 'GroupOld',
@@ -634,6 +647,8 @@ describe.each(ENDPOINT_HARNESSES)('atomic chat and group frontend lifecycle flow
             loader: false,
         });
         expect(groupRes).toEqual({ ok: true });
+        expect(saveChatConditional).toHaveBeenCalledTimes(1);
+        expect(reloadCurrentChat).toHaveBeenCalledTimes(1);
         expect(groups[0].chats).toEqual(['GroupNew', 'OtherChat']);
         expect(groups[0].chat_id).toBe('GroupNew');
         expect(await chatRepo.exists(harness.handle, '', 'GroupNew', { isGroup: true, groupId: 'GroupNew' })).toBe(true);

@@ -803,4 +803,47 @@ describe('swipe, swipe_left, and swipe_right', () => {
         expect(host.unblockGeneration).toHaveBeenCalledTimes(1);
         expect(state.swipeState).toBe(SWIPE_STATE.NONE);
     });
+
+    test('deleteSwipe aborts persistence when chat switches mid-flight and cleans up --slide-mes-x-duration', async () => {
+        const { controller, host, state, mountMessageDom } = createSwipeHarness({
+            animation_duration: 10,
+        });
+        state.chat = [{
+            mes: 's0',
+            is_user: false,
+            extra: {},
+            swipes: ['s0', 's1'],
+            swipe_id: 0,
+            swipe_info: [{ extra: {} }, { extra: {} }],
+        }];
+        mountMessageDom(0, { isLast: true });
+
+        // First trigger a normal swipe transition so --slide-mes-x-duration is exercised and cleaned up
+        await controller.swipe(null, SWIPE_DIRECTION.RIGHT, { source: SWIPE_SOURCE.BUTTON });
+        expect(document.documentElement.style.getPropertyValue('--slide-mes-x-duration')).toBe('');
+
+        // Now simulate a chat switch occurring while MESSAGE_SWIPE_DELETED listeners await
+        trackListener(event_types.MESSAGE_SWIPE_DELETED, async () => {
+            state.chatLoadEpoch += 1;
+            state.chat = [{
+                mes: 'New chat floor 0',
+                is_user: false,
+                extra: {},
+                swipes: ['New chat floor 0'],
+                swipe_id: 0,
+                swipe_info: [{ extra: {} }],
+            }];
+        });
+
+        host.patchChatMessages.mockClear();
+        host.saveChatConditional.mockClear();
+        host.saveChatDebounced.mockClear();
+
+        await controller.deleteSwipe(0, 0);
+
+        expect(host.patchChatMessages).not.toHaveBeenCalled();
+        expect(host.saveChatConditional).not.toHaveBeenCalled();
+        expect(host.saveChatDebounced).not.toHaveBeenCalled();
+        expect(state.chat[0].mes).toBe('New chat floor 0');
+    });
 });

@@ -546,6 +546,8 @@ export function createSwipeController(host) {
             newSwipeId = Math.min(swipeId, message.swipes.length - 1);
         }
 
+        const isChatOutdated = typeof host.watchChatLoads === 'function' ? host.watchChatLoads() : () => false;
+
         chatMetadata.tainted = true;
 
         messageId = Number(messageId);
@@ -553,24 +555,38 @@ export function createSwipeController(host) {
         message.swipe_id = newSwipeId;
         await settleMessageSwipeDeleted({ messageId, swipeId, newSwipeId, wasActive: swipeId === currentSwipeId });
         await eventSource.emit(event_types.MESSAGE_SWIPE_DELETED, { messageId, swipeId, newSwipeId });
+        if (isChatOutdated() || chat[messageId] !== message) {
+            return newSwipeId;
+        }
 
         if (swipeId === currentSwipeId) {
             const direction = (swipeId <= newSwipeId) ? SWIPE_DIRECTION.RIGHT : SWIPE_DIRECTION.LEFT;
             // Animate swipe and swap displayed message when the currently visible swipe was deleted.
             await swipe(null, direction, { source: SWIPE_SOURCE.DELETE, repeated: false, forceMesId: messageId, forceSwipeId: newSwipeId });
+            if (isChatOutdated() || chat[messageId] !== message) {
+                return newSwipeId;
+            }
         } else {
             await updateSwipeCounter(messageId);
+            if (isChatOutdated() || chat[messageId] !== message) {
+                return newSwipeId;
+            }
             if (messageId !== chat.length - 1) {
                 await updateSwipeCounter(chat.length - 1);
+                if (isChatOutdated() || chat[messageId] !== message) {
+                    return newSwipeId;
+                }
             }
             refreshSwipeButtons();
             host.saveChatDebounced();
         }
 
         const patched = await host.patchChatMessages([
-            { op: 'replace', path: `/${messageId}`, value: chat[messageId] },
+            { op: 'replace', path: `/${messageId}`, value: message },
         ]);
-        if (!patched) {
+        if (patched) {
+            host.cancelDebouncedChatSave?.();
+        } else if (!isChatOutdated() && chat[messageId] === message) {
             await host.saveChatConditional();
         }
 
@@ -886,9 +902,9 @@ export function createSwipeController(host) {
                         // Remove the style when done.
                         swipedElementsDiv.removeClass('slide');
 
-                        document.documentElement.style.setProperty('--slide-mes-x-start', '');
-                        document.documentElement.style.setProperty('--slide-mes-x-end', '');
-                        document.documentElement.style.setProperty('--slide-mes-duration', '');
+                        document.documentElement.style.removeProperty('--slide-mes-x-start');
+                        document.documentElement.style.removeProperty('--slide-mes-x-end');
+                        document.documentElement.style.removeProperty('--slide-mes-x-duration');
                         return true;
                     };
                     // Wait for the animation's end.

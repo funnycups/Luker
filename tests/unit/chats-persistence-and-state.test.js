@@ -1579,4 +1579,74 @@ describe('createChatPersistenceController', () => {
             errorSpy.mockRestore();
         }
     });
+
+    test('solo saveMetadata fallback, saveChatConditional after close, and queued incremental writes isolate snapshotted targets across chat switches', async () => {
+        const gates = [];
+        const harness = createPersistenceHarness({
+            characters: [
+                { avatar: 'Alice.png', chat: 'chat-a', name: 'Alice' },
+                { avatar: 'Bob.png', chat: 'chat-b', name: 'Bob' },
+            ],
+            thisChid: 0,
+            chat: [{ mes: 'Alice original message', is_user: false }],
+            chatMetadata: { integrity: 'int-alice-1', note: 'n1' },
+            fetchImpl: jest.fn((url, init) => {
+                const body = typeof init?.body === 'string' ? JSON.parse(init.body) : init?.body;
+                harness.state.requests.push({ url, body });
+                return new Promise((resolve) => {
+                    gates.push({ url, body, resolve });
+                });
+            }),
+        });
+
+        const waitForGateCount = async (count) => {
+            for (let i = 0; i < 30 && gates.length < count; i += 1) {
+                await new Promise((r) => setTimeout(r, 0));
+            }
+            expect(gates.length).toBeGreaterThanOrEqual(count);
+        };
+
+        // 1. Solo saveMetadata starts on Alice; user switches to Bob while /api/chats/meta/patch is in flight;
+        // meta/patch fails (500) and falls back to saveChatInternal -> MUST write Alice's message, NOT Bob's!
+        const metaSavePromise = harness.controller.saveMetadata({ withMetadata: { note: 'n2' } });
+        await waitForGateCount(1);
+        expect(gates[0].url).toBe('/api/chats/meta/patch');
+
+        harness.state.thisChid = 1;
+        harness.state.chat = [{ mes: 'BOB SECRET MESSAGE', is_user: false }];
+        harness.state.chatMetadata = { integrity: 'int-bob-1' };
+
+        gates[0].resolve(createJsonResponse({ error: 'meta patch failed' }, 500));
+        await waitForGateCount(2);
+        expect(gates[1].url).toBe('/api/chats/save');
+        expect(gates[1].body.file_name).toBe('chat-a');
+        expect(gates[1].body.avatar_url).toBe('Alice.png');
+        expect(gates[1].body.chat.slice(1)).toEqual([{ mes: 'Alice original message', is_user: false }]);
+
+        gates[1].resolve(createJsonResponse({ ok: true, integrity: 'int-alice-2' }));
+        await metaSavePromise;
+
+        // 2. Solo saveChatConditional captures Bob's snapshot, then chat closes (live metadata emptied) before write runs
+        const closeSavePromise = harness.controller.saveChatConditional();
+        // Also queue an append on Bob before closing/switching
+        const queuedAppendPromise = harness.controller.appendChatMessages([{ mes: 'Bob appended', is_user: true }]);
+        await waitForGateCount(3);
+        expect(gates[2].url).toBe('/api/chats/save');
+
+        // Simulate chat closed while gate[2] is in flight (before queuedAppend runs!)
+        harness.state.thisChid = 0;
+        harness.state.chat = [{ mes: 'Back on Alice', is_user: false }];
+        harness.state.chatMetadata = {};
+
+        gates[2].resolve(createJsonResponse({ ok: true, integrity: 'int-bob-2' }));
+        await closeSavePromise;
+
+        await waitForGateCount(4);
+        expect(gates[3].url).toBe('/api/chats/append');
+        expect(gates[3].body.file_name).toBe('chat-b');
+        expect(gates[3].body.avatar_url).toBe('Bob.png');
+        gates[3].resolve(createJsonResponse({ ok: true, integrity: 'int-bob-3', appended: 1 }));
+        await expect(queuedAppendPromise).resolves.toBe(true);
+        expect(harness.toastr.error).not.toHaveBeenCalled();
+    });
 });

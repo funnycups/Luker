@@ -1292,6 +1292,7 @@ export function createChatSessionController(host) {
     async function renameGroupOrCharacterChat({ characterId, groupId, oldFileName, newFileName, loader: showLoader }) {
         return await executeRenameChatFlow({
             getCurrentChatId: host.getCurrentChatId,
+            getSelectedGroup: () => host.getSelectedGroup(),
             equalsIgnoreCaseAndAccents: host.equalsIgnoreCaseAndAccents,
             get loader() { return host.loader; },
             get characters() { return characters; },
@@ -1302,6 +1303,8 @@ export function createChatSessionController(host) {
             updateSelectedChatPole: (val) => {
                 $('#selected_chat_pole').val(val);
             },
+            saveChatConditional: host.saveChatConditional,
+            invalidateCharacterResource,
             reloadCurrentChat: host.reloadCurrentChat,
             emitEvent: (type, payload) => eventSource.emit(type, payload),
             eventTypes: event_types,
