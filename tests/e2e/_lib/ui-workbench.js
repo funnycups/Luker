@@ -143,11 +143,20 @@ export async function ensureWorkbenchExpandedChrome(page, { timeoutMs = 10_000 }
     const expandBtn = win.locator('.wb-titlebar .wb-focused-acts button.wb-focused-btn').last();
     if (await expandBtn.isVisible().catch(() => false)) {
         // A top-center host toast (e.g. "World/Lorebook imported") can sit directly over
-        // `.wb-titlebar`; dismiss any visible toast before clicking the expand button.
-        const toasts = page.locator('#toast-container .toast:visible');
-        const toastCount = await toasts.count().catch(() => 0);
-        for (let i = toastCount - 1; i >= 0; i--) {
-            await toasts.nth(i).click({ timeout: 2_000 }).catch(() => {});
+        // `.wb-titlebar`. Close visible toasts via their close button (or front card) so
+        // we never click a peeking behind-card and pin the expanded toast deck open.
+        for (let attempt = 0; attempt < 20; attempt++) {
+            const closeBtn = page.locator('#toast-container .toast:visible .toast-close-button:visible').first();
+            if (await closeBtn.isVisible().catch(() => false)) {
+                await closeBtn.click({ timeout: 2_000 }).catch(() => {});
+                continue;
+            }
+            const frontToast = page.locator('#toast-container .toast[data-stack-index="0"]:visible').first();
+            if (await frontToast.isVisible().catch(() => false)) {
+                await frontToast.click({ timeout: 2_000 }).catch(() => {});
+                continue;
+            }
+            break;
         }
         await expandBtn.click();
     }
