@@ -4,7 +4,6 @@ import path from 'node:path';
 import { sync as writeFileAtomicSync } from 'write-file-atomic';
 
 import { StorageReadOnlyError } from '../storage/errors.js';
-import { isStorageInitialized } from '../storage/index.js';
 import { assertWritable } from '../storage/read-only-mode.js';
 import { color, getConfigValue, uuidv4 } from '../util.js';
 
@@ -157,9 +156,7 @@ export function isKeysExposureAllowed() {
 }
 
 function assertSecretsWritable() {
-    if (isStorageInitialized()) {
-        assertWritable();
-    }
+    assertWritable();
 }
 
 /**

@@ -7,6 +7,7 @@ import request from 'supertest';
 
 import { router as secretsRouter } from '../../src/endpoints/secrets.js';
 import { SECRET_KEYS, isAllowedSecretKey, parseStrictSecretId } from '../../src/secrets/manager.js';
+import { setReadOnly } from '../../src/storage/read-only-mode.js';
 
 describe('secrets route validation and VoxSherpa key', () => {
     let userRoot;
@@ -85,5 +86,19 @@ describe('secrets route validation and VoxSherpa key', () => {
         expect(parseStrictSecretId({ body: { strict_secret_id: true } })).toBe(true);
         expect(parseStrictSecretId('false')).toBe(false);
         expect(parseStrictSecretId('true')).toBe(true);
+    });
+
+    test('blocks /api/secrets/write with 503 when read-only mode is enabled before storage init', async () => {
+        setReadOnly(true);
+        try {
+            const res = await request(app)
+                .post('/api/secrets/write')
+                .send({ key: SECRET_KEYS.OPENAI, value: 'sk-blocked', label: 'Blocked' });
+            expect(res.status).toBe(503);
+            expect(res.body).toMatchObject({ error: 'storage_read_only' });
+            expect(fs.existsSync(path.join(userRoot, 'secrets.json'))).toBe(false);
+        } finally {
+            setReadOnly(false);
+        }
     });
 });
