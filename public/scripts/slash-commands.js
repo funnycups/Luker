@@ -3602,7 +3602,7 @@ export function initDefaultSlashCommands() {
         `,
         namedArgumentList: [
             SlashCommandNamedArgument.fromProps({ name: 'include_body', description: t`YAML mapping merged into the request body`, typeList: [ARGUMENT_TYPE.STRING] }),
-            SlashCommandNamedArgument.fromProps({ name: 'exclude_body', description: t`YAML list of body fields to remove; dotted paths reach nested fields`, typeList: [ARGUMENT_TYPE.STRING] }),
+            SlashCommandNamedArgument.fromProps({ name: 'exclude_body', description: t`YAML list of body fields to remove, dotted paths reach nested fields`, typeList: [ARGUMENT_TYPE.STRING] }),
             SlashCommandNamedArgument.fromProps({ name: 'include_headers', description: t`YAML mapping of request headers to add`, typeList: [ARGUMENT_TYPE.STRING] }),
             SlashCommandNamedArgument.fromProps({ name: 'force', description: t`with no other argument, removes all additional parameters of the source`, typeList: [ARGUMENT_TYPE.BOOLEAN], defaultValue: 'false' }),
         ],

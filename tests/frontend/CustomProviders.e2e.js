@@ -707,7 +707,7 @@ test('Custom setup and Profile journey through the installed extension', async (
         await expect(page.locator('#openai_function_calling_supported')).toHaveAttribute('data-cc-toggle', 'true');
         await page.selectOption('#connection_profiles', 'manual-capabilities');
         await expect.poll(() => page.evaluate(() => SillyTavern.getContext().extensionSettings.connectionManager.selectedProfile)).toBe('manual-capabilities');
-        await expect.poll(() => page.evaluate(async () => (await import('/script.js')).online_status)).toBe('Not checked; use Test Message');
+        await expect.poll(() => page.evaluate(async () => (await import('/script.js')).online_status)).toBe('Not checked — use Test Message');
         await expect(page.locator('#openai_function_calling_supported')).toHaveAttribute('data-cc-toggle', 'false');
     });
 

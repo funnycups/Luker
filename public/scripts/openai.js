@@ -7596,7 +7596,7 @@ async function getStatusOpenInner({ preferActiveSecret = false } = {}) {
     if (oai_settings.chat_completion_source === chat_completion_sources.CUSTOM) {
         try { customAuth = getCustomAuth(oai_settings); } catch (error) { showCustomProviderError(error); setOnlineStatus('no_connection'); return resultCheckStatus(); }
         if (customAuth && oai_settings.custom_provider_state.active.models.mode === 'manual') {
-            setOnlineStatus(t`Not checked; use Test Message`);
+            setOnlineStatus(t`Not checked — use Test Message`);
             return resultCheckStatus();
         }
     }
@@ -7719,7 +7719,7 @@ async function getStatusOpenInner({ preferActiveSecret = false } = {}) {
 
     const canBypass = (oai_settings.chat_completion_source === chat_completion_sources.OPENAI && oai_settings.bypass_status_check) || oai_settings.chat_completion_source === chat_completion_sources.CUSTOM;
     if (canBypass) {
-        setOnlineStatus(customAuth ? t`Not checked; use Test Message` : t`Status check bypassed`);
+        setOnlineStatus(customAuth ? t`Not checked — use Test Message` : t`Status check bypassed`);
     }
 
     try {
@@ -7752,7 +7752,7 @@ async function getStatusOpenInner({ preferActiveSecret = false } = {}) {
             setOnlineStatus(t`Valid`);
         }
         if (responseData?.bypass) {
-            setOnlineStatus(customAuth ? t`Not checked; use Test Message` : t`Status check bypassed`);
+            setOnlineStatus(customAuth ? t`Not checked — use Test Message` : t`Status check bypassed`);
         }
     } catch (error) {
         if (revision !== customConnectionRevision || customConnectionTransition) return;
