@@ -133,6 +133,20 @@ function loadNormalizedHttpProxyAgent() {
                     }
                 }
 
+                addRequest(req, opts) {
+                    req._header = null;
+                    this.setRequestProps(req, opts);
+                    if (req?.outputData && req.outputData.length > 0 && typeof req.outputData[0].data === 'string') {
+                        req._implicitHeader();
+                        const first = req.outputData[0].data;
+                        const endOfHeaders = first.indexOf('\r\n\r\n');
+                        if (endOfHeaders !== -1) {
+                            req.outputData[0].data = req._header + first.slice(endOfHeaders + 4);
+                        }
+                    }
+                    return (/** @type {any} */ (Agent.prototype)).addRequest.call(this, req, opts);
+                }
+
                 setRequestProps(req, opts) {
                     const originPath = extractOriginRequestPath(req?.path);
                     const protocol = opts?.secureEndpoint ? 'https:' : 'http:';

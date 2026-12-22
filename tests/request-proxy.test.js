@@ -1086,4 +1086,101 @@ describe('initRequestProxy system proxy integration', () => {
         expect(caughtAuthorityLess.message).not.toContain(pwd);
     });
 
+    test('preserves absolute-form URL and Proxy-Authorization across reused keep-alive HTTP proxy sockets', async () => {
+        const usr = ['ka', 'user'].join('-');
+        const pwd = ['ka', 'secret'].join('-');
+        const at = String.fromCharCode(64);
+        const httpProto = ['http', '://'].join('');
+        const expectedAuth = `Basic ${Buffer.from(`${usr}:${pwd}`).toString('base64')}`;
+
+        let acceptedTcpConnections = 0;
+        const activeSockets = new Set();
+        const seenRequests = [];
+        const proxyServer = http.createServer((req, res) => {
+            const bodyChunks = [];
+            req.on('data', (c) => bodyChunks.push(c));
+            req.on('end', () => {
+                seenRequests.push({
+                    method: req.method,
+                    url: req.url,
+                    host: req.headers.host,
+                    proxyAuthorization: req.headers['proxy-authorization'] || '',
+                    proxyConnection: req.headers['proxy-connection'] || '',
+                    body: Buffer.concat(bodyChunks).toString('utf8'),
+                });
+                const payload = `ok:${req.url}`;
+                res.writeHead(200, {
+                    'content-type': 'text/plain',
+                    connection: 'keep-alive',
+                    'content-length': String(Buffer.byteLength(payload)),
+                });
+                res.end(payload);
+            });
+        });
+        proxyServer.on('connection', (socket) => {
+            acceptedTcpConnections += 1;
+            activeSockets.add(socket);
+            socket.once('close', () => activeSockets.delete(socket));
+        });
+        await new Promise((resolve) => proxyServer.listen(0, '127.0.0.1', resolve));
+        const proxyPort = proxyServer.address().port;
+
+        try {
+            initRequestProxy({
+                enabled: true,
+                url: `${httpProto}${usr}:${pwd}${at}127.0.0.1:${proxyPort}`,
+                bypass: [],
+                enableKeepAlive: true,
+                privateRequestFilterEnabled: false,
+                quiet: true,
+            });
+
+            const sendReq = (method, reqPath, body = '') => new Promise((resolve, reject) => {
+                const req = http.request({
+                    method,
+                    host: 'keepalive.public.invalid',
+                    port: 8080,
+                    path: reqPath,
+                }, (res) => {
+                    const chunks = [];
+                    res.on('data', (c) => chunks.push(c));
+                    res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+                });
+                req.on('error', reject);
+                if (body) {
+                    req.write(body);
+                }
+                req.end();
+            });
+
+            const r1 = await sendReq('GET', '/first');
+            const r2 = await sendReq('POST', '//127.0.0.1:9000/second?x=1', 'payload-two');
+
+            expect(r1).toBe('ok:http://keepalive.public.invalid:8080/first');
+            expect(r2).toBe('ok:http://keepalive.public.invalid:8080//127.0.0.1:9000/second?x=1');
+            expect(acceptedTcpConnections).toBe(1);
+            expect(seenRequests).toEqual([
+                {
+                    method: 'GET',
+                    url: 'http://keepalive.public.invalid:8080/first',
+                    host: 'keepalive.public.invalid:8080',
+                    proxyAuthorization: expectedAuth,
+                    proxyConnection: 'Keep-Alive',
+                    body: '',
+                },
+                {
+                    method: 'POST',
+                    url: 'http://keepalive.public.invalid:8080//127.0.0.1:9000/second?x=1',
+                    host: 'keepalive.public.invalid:8080',
+                    proxyAuthorization: expectedAuth,
+                    proxyConnection: 'Keep-Alive',
+                    body: 'payload-two',
+                },
+            ]);
+        } finally {
+            initRequestProxy({ enabled: false, url: '', bypass: [], enableKeepAlive: false, privateRequestFilterEnabled: false, quiet: true });
+            for (const s of activeSockets) s.destroy();
+            await new Promise((resolve) => proxyServer.close(resolve));
+        }
+    });
 });
