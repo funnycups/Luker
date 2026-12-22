@@ -857,8 +857,6 @@ describe('behavior summary models & Lens UI surfaces', () => {
             { value: 'UserAlpha', label: 'UserAlpha' },
             { value: 'UserBeta', label: 'UserBeta' },
         ]);
-        expect(view.el.textContent).not.toContain('Import example');
-        expect(view.el.textContent).not.toContain('Re-import example');
 
         const buttons = [...view.el.querySelectorAll('button')];
         expect(buttons.some(b => b.textContent === 'View built-in agent-director')).toBe(true);

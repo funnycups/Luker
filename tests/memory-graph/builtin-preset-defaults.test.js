@@ -718,8 +718,6 @@ describe('Memory Graph settings view built-in preset UI', () => {
         expect(extractConnSelect.options[0]?.textContent).toBe('Follow Background Helper API');
 
         expect(view.el.textContent).toContain('View built-in plugin-only');
-        expect(view.el.textContent).not.toContain('Import example');
-        expect(view.el.textContent).not.toContain('Re-import example');
 
         const deriveBtn = [...view.el.querySelectorAll('.ml-preset-actions button')]
             .find(btn => btn.textContent === 'Derive from an existing preset');

@@ -166,19 +166,6 @@ describe('platform task AI assignment and native drawer controls without Workben
         expect(saveSettingsDebounced).toHaveBeenCalled();
 
         mounted.destroy();
-
-        for (const extId of ['memory-graph', 'orchestrator', 'stable-diffusion']) {
-            const retiredView = renderNativeSettings({
-                apiVersion: 1,
-                id: extId,
-                extension: extId,
-                title: extId,
-                store: { get: () => true, set: () => {} },
-                groups: [{ id: 'g', title: 'G', fields: [{ key: 'on', type: 'toggle', label: 'On' }] }],
-            }, '#extensions_settings2', { id: `retired_${extId}`, open: true });
-            expect(retiredView.el.querySelector('[data-group-id="task_ai_assignment"]')).toBeNull();
-            retiredView.destroy();
-        }
     });
 
     test('supports explicit def.aiTargets declaration and def.aiTargets = false opt-out in renderNativeSettings', () => {

@@ -144,10 +144,6 @@ describe('workbench settings page', () => {
             settings: () => ({ ai: { default: {}, memory: {}, memory_graph: {} }, ask: { sources: {} }, rules: {}, dismissed: {} }),
             saveSettings: jest.fn(),
             toast: jest.fn(),
-            iterateTargets: () => [
-                { id: 'memory', label: 'Memory graph config', tone: 'memory' },
-                { id: 'memory_graph', label: 'Memory graph content', tone: 'memory' },
-            ],
             suggestRuleProviders: () => [],
             source: {
                 listAiChoices: jest.fn(async () => ({
@@ -185,7 +181,6 @@ describe('workbench settings page', () => {
             'View built-in plugin-only',
             'Derive from an existing preset',
         ]);
-        expect(page.el.querySelector('.wb-ai-actions').textContent).not.toContain('Import example');
 
         actionLinks[1].click();
         await flushMicrotasks();

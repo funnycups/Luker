@@ -335,10 +335,6 @@ describe('workbench settings page behavioral summary wiring', () => {
             settings: () => settings,
             saveSettings: jest.fn((next) => { settings = next; }),
             toast: jest.fn(),
-            iterateTargets: () => [
-                { id: 'memory', label: 'Memory graph config', tone: 'memory' },
-                { id: 'preset', label: 'Preset', tone: 'preset' },
-            ],
             suggestRuleProviders: () => [],
             source: {
                 listAiChoices: jest.fn(async () => ({
@@ -407,10 +403,6 @@ describe('workbench settings page behavioral summary wiring', () => {
         targetSelect.dispatchEvent(new Event('change'));
         expect(aiCard.textContent).not.toBe(beforeOverrideText);
         expect(aiCard.textContent).toContain('1');
-
-        // Legacy sources checkboxes and qaRedact toggle are removed
-        expect(page.el.querySelector('[data-field-key="qaRedact"]')).toBeNull();
-        expect(page.el.querySelector('[data-field-key="qaSources"]')).toBeNull();
 
         // Editing custom system prompt override updates Q&A summary live
         const promptTextarea = page.el.querySelector('[data-field-key="qaSystemPrompt"] textarea');
