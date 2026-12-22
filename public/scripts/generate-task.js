@@ -1382,7 +1382,7 @@ const RESPONSE_MODES = { TEXT: 'text', TOOL: 'tool', JSON: 'json' };
  *   `skipSideEffects:true`) to each task message's string `content` before
  *   assembly so registered macros — Luker built-ins (`{{user}}`, `{{char}}`,
  *   `{{datetime}}`, `{{random:a,b}}`, …) and any extension-registered macros
- *   that flow through the same engine (e.g. MagVarUpdate's `{{getvar::}}`) —
+ *   registered through `MacroRegistry` on the same engine —
  *   resolve in plugin requests just like in the main chat path. Set to `false`
  *   for authoring-class flows whose AI must see `{{...}}` literally (preset
  *   editor, character card editor, lorebook diff analysis); see the
