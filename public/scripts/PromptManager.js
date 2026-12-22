@@ -2703,11 +2703,17 @@ class PromptManager {
         const group = this.getPromptGroups().find(g => g.id === groupId);
         if (!group) return;
 
-        const entries = group.identifiers.map(id => this.getPromptOrderEntry(this.activeCharacter, id)).filter(Boolean);
-        const allEnabled = entries.every(e => e.enabled);
+        const entries = group.identifiers
+            .map(id => ({
+                prompt: this.getPromptById(id),
+                entry: this.getPromptOrderEntry(this.activeCharacter, id),
+            }))
+            .filter(({ prompt, entry }) => Boolean(prompt && entry && this.isPromptToggleAllowed(prompt)));
+        if (entries.length === 0) return;
+        const allEnabled = entries.every(({ entry }) => entry.enabled);
         const newState = !allEnabled;
 
-        for (const entry of entries) {
+        for (const { entry } of entries) {
             entry.enabled = newState;
         }
     }
@@ -3951,6 +3957,10 @@ class PromptManager {
      */
     _populatePromptManagerListItemsSync(listHeaderHtml) {
         if (!this.serviceSettings.prompts || !this.listElement) return;
+        if (this.#isDragActive()) {
+            this._pendingRenderAfterDrag = true;
+            return;
+        }
 
         // Validate groups before rendering
         this.validateGroups();
@@ -4055,6 +4065,14 @@ class PromptManager {
                     renderedChildIds.add(childGroup.id);
                 } else if (!childGroup && directIds.has(id)) {
                     renderPromptItem(prompt);
+                }
+            }
+
+            // Also render empty child subgroups that own no prompt identifiers yet.
+            for (const childGroup of childGroups) {
+                if (!renderedChildIds.has(childGroup.id)) {
+                    renderGroupAndChildren(childGroup.id);
+                    renderedChildIds.add(childGroup.id);
                 }
             }
 
@@ -4303,8 +4321,25 @@ class PromptManager {
                         } else {
                             this._groupEditCollapsed.add(groupId);
                             groupLabel.classList.add('collapsed');
+                            if (this._groupEditSelection?.size) {
+                                const groups = this.getPromptGroups();
+                                const hiddenIds = new Set();
+                                const collectHidden = (gid) => {
+                                    const g = groups.find(item => item.id === gid);
+                                    if (!g) return;
+                                    for (const id of g.identifiers) hiddenIds.add(id);
+                                    for (const child of groups) {
+                                        if (child.parentId === gid) collectHidden(child.id);
+                                    }
+                                };
+                                collectHidden(groupId);
+                                for (const id of hiddenIds) {
+                                    this._groupEditSelection.delete(id);
+                                }
+                            }
                         }
                         this._applyGroupEditCollapsedState();
+                        this.updateGroupEditUI();
                     }
                     return;
                 }
@@ -4345,12 +4380,13 @@ class PromptManager {
                 // Create sub-group
                 const subGroupAction = target.closest('.prompt-manager-group-subgroup');
                 if (subGroupAction) {
-                    const name = prompt(t`Enter sub-group name:`);
-                    if (name && name.trim()) {
-                        this.createPromptGroup(name.trim(), [], groupId);
+                    void Popup.show.input(t`Enter sub-group name:`, null, '').then((rawName) => {
+                        const name = String(rawName ?? '').trim();
+                        if (!name) return;
+                        this.createPromptGroup(name, [], groupId);
                         this.renderPromptManagerListItems();
                         this.saveServiceSettings();
-                    }
+                    });
                     return;
                 }
 
@@ -4425,6 +4461,8 @@ class PromptManager {
      */
     enterGroupEditMode() {
         this._teardownDeferredDraggable();
+        this._pendingRenderAfterDrag = false;
+        this._pendingRenderAfterDragTryGenerate = false;
         this._groupEditMode = true;
         this._groupEditSelection = new Set();
         this.renderGroupEditUI();
@@ -4490,8 +4528,8 @@ class PromptManager {
             this._groupEditSelection.add(identifier);
         }
 
-        // Auto-fill gaps only when the full list is visible so search-hidden
-        // entries are never silently pulled into batch operations.
+        // Auto-fill gaps only across visible items so search-hidden or
+        // collapsed-group entries are never silently pulled into batch operations.
         if (!isSearching && this._groupEditSelection.size > 1) {
             const promptOrder = this.getPromptOrderForCharacter(this.activeCharacter);
             const selectedIndices = [...this._groupEditSelection]
@@ -4503,7 +4541,12 @@ class PromptManager {
                 const min = selectedIndices[0];
                 const max = selectedIndices[selectedIndices.length - 1];
                 for (let i = min; i <= max; i++) {
-                    this._groupEditSelection.add(promptOrder[i].identifier);
+                    const entryId = promptOrder[i].identifier;
+                    const groupForEntry = this.getGroupForPrompt(entryId);
+                    if (groupForEntry && this._isGroupOrAncestorCollapsedInEdit(groupForEntry.id)) {
+                        continue;
+                    }
+                    this._groupEditSelection.add(entryId);
                 }
             }
         }
@@ -4672,15 +4715,20 @@ class PromptManager {
         const identifiers = [...this._groupEditSelection];
         const promptOrder = this.getPromptOrderForCharacter(this.activeCharacter);
 
-        // Determine target state: if any is disabled, enable all; otherwise disable all
-        const hasDisabled = identifiers.some(id => {
+        // Determine target state: if any toggleable entry is disabled, enable all; otherwise disable all
+        const toggleableIds = identifiers.filter(id => {
+            const prompt = this.getPromptById(id);
+            return prompt && this.isPromptToggleAllowed(prompt);
+        });
+        if (toggleableIds.length === 0) return;
+        const hasDisabled = toggleableIds.some(id => {
             const entry = promptOrder.find(e => e.identifier === id);
             return entry && !entry.enabled;
         });
         const targetEnabled = hasDisabled;
 
         let changedCount = 0;
-        for (const promptID of identifiers) {
+        for (const promptID of toggleableIds) {
             const promptOrderEntry = promptOrder.find(e => e.identifier === promptID);
             if (!promptOrderEntry || promptOrderEntry.enabled === targetEnabled) continue;
 
@@ -4744,7 +4792,7 @@ class PromptManager {
 
         for (const promptID of identifiers) {
             const prompt = this.getPromptById(promptID);
-            if (!prompt) continue;
+            if (!prompt || !this.isPromptDeletionAllowed(prompt)) continue;
 
             const detached = this.detachPrompt(prompt, this.activeCharacter);
             if (!detached) continue;
@@ -4858,13 +4906,14 @@ class PromptManager {
         this.log('Prompt import succeeded');
 
         if ('global' === this.configuration.promptOrder.strategy) {
-            const promptOrder = this.getPromptOrderForCharacter({ id: this.configuration.promptOrder.dummyId });
-            Object.assign(promptOrder, importData.data.prompt_order);
+            const dummyCharacter = { id: this.configuration.promptOrder.dummyId };
+            this.removePromptOrderForCharacter(dummyCharacter);
+            this.addPromptOrderForCharacter(dummyCharacter, importData.data.prompt_order);
             this.log('Prompt order import succeeded');
         } else if ('character' === this.configuration.promptOrder.strategy) {
             if ('character' === importData.type) {
-                const promptOrder = this.getPromptOrderForCharacter(this.activeCharacter);
-                Object.assign(promptOrder, importData.data.prompt_order);
+                this.removePromptOrderForCharacter(this.activeCharacter);
+                this.addPromptOrderForCharacter(this.activeCharacter, importData.data.prompt_order);
                 this.log(`Prompt order import for character ${this.activeCharacter.name} succeeded`);
             }
         } else {
@@ -5351,10 +5400,11 @@ class PromptManager {
         const handleAbort = new AbortController();
         this._dragHandleAbort = handleAbort;
         const onHandlePress = (event) => {
-            if (event.type === 'mousedown' && event.button !== 0) return;
+            if (event.type === 'pointerdown' && event.pointerType === 'mouse' && event.button !== 0) return;
             if (!(event.target instanceof Element) || !event.target.closest('.prompt-manager-marker-handle')) return;
             this.#clearDragHold();
             this._isDragPending = true;
+            const activePointerId = typeof event.pointerId === 'number' ? event.pointerId : null;
             const releaseController = new AbortController();
             this._dragHoldAbort = releaseController;
             const release = () => {
@@ -5363,21 +5413,34 @@ class PromptManager {
                     this.#flushPendingRenderAfterDrag();
                 }
             };
-            for (const releaseEvent of ['mouseup', 'touchend', 'touchcancel', 'blur']) {
-                window.addEventListener(releaseEvent, release, {
-                    capture: true,
-                    once: true,
-                    signal: releaseController.signal,
-                });
-            }
+            const onPointerRelease = (releaseEvent) => {
+                if (activePointerId !== null && typeof releaseEvent.pointerId === 'number' && releaseEvent.pointerId !== activePointerId) {
+                    return;
+                }
+                release();
+            };
+            const onPointerMove = (moveEvent) => {
+                if (moveEvent.pointerType === 'mouse' && moveEvent.buttons === 0) {
+                    release();
+                }
+            };
+            const onVisibilityChange = () => {
+                if (document.hidden) {
+                    release();
+                }
+            };
+            window.addEventListener('pointerup', onPointerRelease, { capture: true, signal: releaseController.signal });
+            window.addEventListener('pointercancel', onPointerRelease, { capture: true, signal: releaseController.signal });
+            window.addEventListener('dragend', release, { capture: true, signal: releaseController.signal });
+            window.addEventListener('blur', release, { capture: true, signal: releaseController.signal });
+            document.addEventListener('pointermove', onPointerMove, { capture: true, passive: true, signal: releaseController.signal });
+            document.addEventListener('visibilitychange', onVisibilityChange, { signal: releaseController.signal });
         };
-        for (const pressEvent of ['mousedown', 'touchstart']) {
-            listNode.addEventListener(pressEvent, onHandlePress, {
-                capture: true,
-                passive: true,
-                signal: handleAbort.signal,
-            });
-        }
+        listNode.addEventListener('pointerdown', onHandlePress, {
+            capture: true,
+            passive: true,
+            signal: handleAbort.signal,
+        });
 
         // Suppress native long-press context menu on drag handles.
         $(listSelector)
