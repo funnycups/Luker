@@ -70,6 +70,67 @@ enum LukerMainFrameNavigationPopupEvent: Equatable {
     case enteredNonReadyBootState
 }
 
+final class LukerJSDialogCompletion<Value> {
+    private var handler: ((Value) -> Void)?
+    private let cancelValue: Value
+    private var onCleanup: (() -> Void)?
+    private var onUserDismissed: (() -> Void)?
+
+    var isCompleted: Bool {
+        handler == nil
+    }
+
+    init(
+        cancelValue: Value,
+        handler: @escaping (Value) -> Void,
+        onCleanup: @escaping () -> Void = {},
+        onUserDismissed: @escaping () -> Void = {}
+    ) {
+        self.cancelValue = cancelValue
+        self.handler = handler
+        self.onCleanup = onCleanup
+        self.onUserDismissed = onUserDismissed
+    }
+
+    func complete(_ value: Value) {
+        guard let handler = self.handler else { return }
+        self.handler = nil
+        let cleanup = self.onCleanup
+        let notifyDismissed = self.onUserDismissed
+        self.onCleanup = nil
+        self.onUserDismissed = nil
+        cleanup?()
+        handler(value)
+        notifyDismissed?()
+    }
+
+    func cancel() {
+        guard let handler = self.handler else { return }
+        self.handler = nil
+        let cleanup = self.onCleanup
+        self.onCleanup = nil
+        self.onUserDismissed = nil
+        cleanup?()
+        handler(cancelValue)
+    }
+
+    deinit {
+        guard let handler = self.handler else { return }
+        self.handler = nil
+        let cleanup = self.onCleanup
+        self.onCleanup = nil
+        self.onUserDismissed = nil
+        handler(cancelValue)
+        if let cleanup {
+            if Thread.isMainThread {
+                cleanup()
+            } else {
+                DispatchQueue.main.async(execute: cleanup)
+            }
+        }
+    }
+}
+
 enum LukerModalTransitionPolicy {
     /// Bounds retries to the 4 discrete UIKit transition steps in the worst-case
     /// modal handoff chain: a closing popup finishes its in-flight presentation,

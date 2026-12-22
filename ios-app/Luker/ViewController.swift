@@ -71,54 +71,6 @@ final class ViewController: UIViewController {
         }
     }
 
-    private final class JSDialogCompletion<Value> {
-        private var handler: ((Value) -> Void)?
-        private let cancelValue: Value
-        private var onFinish: (() -> Void)?
-
-        var isCompleted: Bool {
-            handler == nil
-        }
-
-        init(
-            cancelValue: Value,
-            handler: @escaping (Value) -> Void,
-            onFinish: @escaping () -> Void
-        ) {
-            self.cancelValue = cancelValue
-            self.handler = handler
-            self.onFinish = onFinish
-        }
-
-        func complete(_ value: Value) {
-            guard let handler = self.handler else { return }
-            self.handler = nil
-            let finish = self.onFinish
-            self.onFinish = nil
-            finish?()
-            handler(value)
-        }
-
-        func cancel() {
-            complete(cancelValue)
-        }
-
-        deinit {
-            guard let handler = self.handler else { return }
-            self.handler = nil
-            let finish = self.onFinish
-            self.onFinish = nil
-            handler(cancelValue)
-            if let finish {
-                if Thread.isMainThread {
-                    finish()
-                } else {
-                    DispatchQueue.main.async(execute: finish)
-                }
-            }
-        }
-    }
-
     private var bootGeneration = 0
     private var navigationFailureAlertShown = false
     private var popupViewController: LukerPopupWebViewController?
@@ -2620,17 +2572,18 @@ extension ViewController: WKUIDelegate {
     private func presentMainJavaScriptDialog<Value>(
         in webView: WKWebView,
         cancelValue: Value,
-        buildAlert: @escaping (JSDialogCompletion<Value>) -> UIAlertController,
+        buildAlert: @escaping (LukerJSDialogCompletion<Value>) -> UIAlertController,
         completionHandler: @escaping (Value) -> Void
     ) {
         let dialogID = UUID()
-        let completion = JSDialogCompletion(
+        let completion = LukerJSDialogCompletion(
             cancelValue: cancelValue,
             handler: completionHandler,
-            onFinish: { [weak self] in
-                guard let self else { return }
-                self.activeMainJSDialogs.removeValue(forKey: dialogID)
-                self.resumeDeferredDialogsAfterModalDismissal()
+            onCleanup: { [weak self] in
+                self?.activeMainJSDialogs.removeValue(forKey: dialogID)
+            },
+            onUserDismissed: { [weak self] in
+                self?.resumeDeferredDialogsAfterModalDismissal()
             }
         )
 
@@ -2648,8 +2601,8 @@ extension ViewController: WKUIDelegate {
         for webView: WKWebView,
         dialogID: UUID,
         attemptID: UUID = UUID(),
-        completion: JSDialogCompletion<Value>,
-        buildAlert: @escaping (JSDialogCompletion<Value>) -> UIAlertController,
+        completion: LukerJSDialogCompletion<Value>,
+        buildAlert: @escaping (LukerJSDialogCompletion<Value>) -> UIAlertController,
         remainingDeferrals: Int,
         isDeferredRetry: Bool
     ) {

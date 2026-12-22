@@ -40,54 +40,6 @@ final class LukerPopupWebViewController: UIViewController {
     private static let webKitErrorDomain = "WebKitErrorDomain"
     private static let frameLoadInterruptedByPolicyChange = 102
 
-    private final class PopupJSDialogCompletion<Value> {
-        private var handler: ((Value) -> Void)?
-        private let cancelValue: Value
-        private var onFinish: (() -> Void)?
-
-        var isCompleted: Bool {
-            handler == nil
-        }
-
-        init(
-            cancelValue: Value,
-            handler: @escaping (Value) -> Void,
-            onFinish: @escaping () -> Void
-        ) {
-            self.cancelValue = cancelValue
-            self.handler = handler
-            self.onFinish = onFinish
-        }
-
-        func complete(_ value: Value) {
-            guard let handler = self.handler else { return }
-            self.handler = nil
-            let finish = self.onFinish
-            self.onFinish = nil
-            finish?()
-            handler(value)
-        }
-
-        func cancel() {
-            complete(cancelValue)
-        }
-
-        deinit {
-            guard let handler = self.handler else { return }
-            self.handler = nil
-            let finish = self.onFinish
-            self.onFinish = nil
-            handler(cancelValue)
-            if let finish {
-                if Thread.isMainThread {
-                    finish()
-                } else {
-                    DispatchQueue.main.async(execute: finish)
-                }
-            }
-        }
-    }
-
     private var popupWebView: WKWebView?
     private var initialURL: URL?
     private weak var hostRootController: UIViewController?
@@ -848,16 +800,17 @@ extension LukerPopupWebViewController: WKUIDelegate {
     private func presentJavaScriptDialog<Value>(
         in webView: WKWebView,
         cancelValue: Value,
-        buildAlert: @escaping (PopupJSDialogCompletion<Value>) -> UIAlertController,
+        buildAlert: @escaping (LukerJSDialogCompletion<Value>) -> UIAlertController,
         completionHandler: @escaping (Value) -> Void
     ) {
         let dialogID = UUID()
-        let completion = PopupJSDialogCompletion(
+        let completion = LukerJSDialogCompletion(
             cancelValue: cancelValue,
             handler: completionHandler,
-            onFinish: { [weak self] in
-                guard let self else { return }
-                self.activeJSDialogCancels.removeValue(forKey: dialogID)
+            onCleanup: { [weak self] in
+                self?.activeJSDialogCancels.removeValue(forKey: dialogID)
+            },
+            onUserDismissed: { [weak self] in
                 DispatchQueue.main.async { [weak self] in
                     guard let self, !self.isClosing, self.popupWebView != nil else { return }
                     self.onModalDismissed()
@@ -878,8 +831,8 @@ extension LukerPopupWebViewController: WKUIDelegate {
     private func attemptPopupJSDialogPresentation<Value>(
         for webView: WKWebView,
         dialogID: UUID,
-        completion: PopupJSDialogCompletion<Value>,
-        buildAlert: @escaping (PopupJSDialogCompletion<Value>) -> UIAlertController,
+        completion: LukerJSDialogCompletion<Value>,
+        buildAlert: @escaping (LukerJSDialogCompletion<Value>) -> UIAlertController,
         remainingDeferrals: Int,
         isDeferredRetry: Bool
     ) {

@@ -599,4 +599,63 @@ final class LukerModalTransitionPolicyTests: XCTestCase {
             .abort
         )
     }
+
+    func testJSDialogCompletionSeparatesTrackingCleanupFromUserDismissalResumption() {
+        // User action completion cleans up tracking, resolves WebKit's handler first, and then
+        // resumes deferred modals once.
+        var userEvents: [String] = []
+        let userCompletion = LukerJSDialogCompletion<Bool>(
+            cancelValue: false,
+            handler: { value in
+                userEvents.append("handler:\(value)")
+            },
+            onCleanup: {
+                userEvents.append("cleanup")
+            },
+            onUserDismissed: {
+                userEvents.append("resumed")
+            }
+        )
+        userCompletion.complete(true)
+        userCompletion.cancel()
+        XCTAssertEqual(userEvents, ["cleanup", "handler:true", "resumed"])
+
+        // Programmatic cancellation (teardown or .abort suppression) cleans up tracking and
+        // resolves WebKit's handler with cancelValue, without firing post-dismissal resumption.
+        var cancelEvents: [String] = []
+        let cancelledCompletion = LukerJSDialogCompletion<String?>(
+            cancelValue: nil,
+            handler: { value in
+                cancelEvents.append("handler:\(value ?? "nil")")
+            },
+            onCleanup: {
+                cancelEvents.append("cleanup")
+            },
+            onUserDismissed: {
+                cancelEvents.append("resumed")
+            }
+        )
+        cancelledCompletion.cancel()
+        cancelledCompletion.complete("ignored")
+        XCTAssertEqual(cancelEvents, ["cleanup", "handler:nil"])
+
+        // Deallocation fallback resolves WebKit's handler and cleans up tracking without
+        // firing post-dismissal resumption.
+        var deinitEvents: [String] = []
+        do {
+            _ = LukerJSDialogCompletion<Bool>(
+                cancelValue: false,
+                handler: { value in
+                    deinitEvents.append("handler:\(value)")
+                },
+                onCleanup: {
+                    deinitEvents.append("cleanup")
+                },
+                onUserDismissed: {
+                    deinitEvents.append("resumed")
+                }
+            )
+        }
+        XCTAssertEqual(deinitEvents, ["handler:false", "cleanup"])
+    }
 }
