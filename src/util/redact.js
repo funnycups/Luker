@@ -19,18 +19,6 @@ const TRAILING_URL_PUNCTUATION_RE = /[.,;:!?]+$/;
 const QUERY_CREDENTIAL_RE = /([?&])(key|api[_-]?key|apikey|access_token|token|secret|password|passwd|auth)=([^#&\s"'<>`[\]{}]+)/gi;
 const FALLBACK_URL_USERINFO_RE = /^(\s*[a-z][a-z0-9+.-]*:[\\/]+)([^/?#\\\s]+)@/i;
 const AUTHORITY_SCHEME_USERINFO_RE = /^(\s*(?:(?:pac\+)?(?:https?|ftp)|wss?|socks(?:4a?|5h?)?):[\\/]*)([^/?#\\\s]+)@/i;
-const NON_ENUMERABLE_ERROR_META_KEYS = [
-    'code',
-    'status',
-    'statusCode',
-    'syscall',
-    'errno',
-    'address',
-    'port',
-    'hostname',
-    'input',
-    'options',
-];
 
 const UNCONDITIONAL_SENSITIVE_PROP_KEYS = new Set([
     'password',
@@ -198,12 +186,23 @@ function isPlainObject(value) {
     return proto === Object.prototype || proto === null;
 }
 
-function isSensitivePlainObjectProperty(key, desc, lowerKeys) {
+function safeGetProperty(target, key) {
+    try {
+        return { ok: true, value: target[key] };
+    } catch {
+        return { ok: false, value: undefined };
+    }
+}
+
+function isSensitiveObjectProperty(key, desc, lowerKeys, isErrorNode = false) {
     const lower = key.toLowerCase();
     if (UNCONDITIONAL_SENSITIVE_PROP_KEYS.has(lower)) {
         return true;
     }
     if (CREDENTIAL_IDENTITY_PROP_KEYS.has(lower)) {
+        if (isErrorNode) {
+            return lowerKeys.has('password') || lowerKeys.has('passwd');
+        }
         return !desc.enumerable
             || lowerKeys.has('password')
             || lowerKeys.has('passwd')
@@ -240,12 +239,92 @@ export function redactError(err) {
             }
             return { kind: 'primitive', value: safeVal };
         }
+        if (value instanceof URL) {
+            const rawHref = value.href;
+            const safeHref = sanitizeUrl(rawHref);
+            if (safeHref !== rawHref) {
+                ownerRecord.selfChanged = true;
+                try {
+                    return { kind: 'primitive', value: new URL(safeHref) };
+                } catch {
+                    return { kind: 'primitive', value: safeHref };
+                }
+            }
+            return { kind: 'primitive', value };
+        }
         if (value instanceof Error || Array.isArray(value) || isPlainObject(value)) {
             ownerRecord.children.push(value);
             visit(value);
             return { kind: 'ref', target: value };
         }
         return { kind: 'primitive', value };
+    };
+
+    const inspectObjectProperty = (current, key, lowerKeys, record) => {
+        const desc = Object.getOwnPropertyDescriptor(current, key);
+        if (!desc) {
+            return;
+        }
+        const isErrorNode = record.nodeKind === 'error';
+        const isDataDescriptor = Object.prototype.hasOwnProperty.call(desc, 'value');
+
+        let val;
+        if (!isDataDescriptor) {
+            if (typeof desc.get !== 'function') {
+                if (!isErrorNode) {
+                    record.props.push({ key, setterOnlyDesc: desc });
+                }
+                return;
+            }
+            const read = safeGetProperty(current, key);
+            if (!read.ok) {
+                record.props.push({
+                    key,
+                    enumerable: Boolean(desc.enumerable),
+                    writable: true,
+                    configurable: true,
+                    entry: { kind: 'primitive', value: undefined },
+                });
+                return;
+            }
+            val = read.value;
+        } else {
+            val = desc.value;
+        }
+
+        if (
+            typeof key === 'string'
+            && typeof val === 'string'
+            && isSensitiveObjectProperty(key, desc, lowerKeys, isErrorNode)
+        ) {
+            if (val.length > 0 && val !== '***') {
+                record.selfChanged = true;
+                record.props.push({
+                    key,
+                    enumerable: Boolean(desc.enumerable),
+                    writable: true,
+                    configurable: true,
+                    entry: { kind: 'primitive', value: '***' },
+                });
+            } else {
+                record.props.push({
+                    key,
+                    enumerable: Boolean(desc.enumerable),
+                    writable: (isErrorNode || !isDataDescriptor) ? true : Boolean(desc.writable),
+                    configurable: (isErrorNode || !isDataDescriptor) ? true : Boolean(desc.configurable),
+                    entry: { kind: 'primitive', value: val },
+                });
+            }
+            return;
+        }
+
+        record.props.push({
+            key,
+            enumerable: Boolean(desc.enumerable),
+            writable: (isErrorNode || !isDataDescriptor) ? true : Boolean(desc.writable),
+            configurable: (isErrorNode || !isDataDescriptor) ? true : Boolean(desc.configurable),
+            entry: inspectValue(val, record),
+        });
     };
 
     function visit(current) {
@@ -289,60 +368,37 @@ export function redactError(err) {
             );
 
             for (const key of ownKeys) {
-                const desc = Object.getOwnPropertyDescriptor(current, key);
-                if (!desc) continue;
-                if (!Object.prototype.hasOwnProperty.call(desc, 'value')) {
-                    record.props.push({ key, accessor: true, desc });
-                    continue;
-                }
-                if (
-                    typeof key === 'string'
-                    && typeof desc.value === 'string'
-                    && isSensitivePlainObjectProperty(key, desc, lowerKeys)
-                ) {
-                    if (desc.value.length > 0 && desc.value !== '***') {
-                        record.selfChanged = true;
-                        record.props.push({
-                            key,
-                            accessor: false,
-                            desc,
-                            forceMutable: true,
-                            entry: { kind: 'primitive', value: '***' },
-                        });
-                    } else {
-                        record.props.push({
-                            key,
-                            accessor: false,
-                            desc,
-                            forceMutable: false,
-                            entry: { kind: 'primitive', value: desc.value },
-                        });
-                    }
-                    continue;
-                }
-                record.props.push({
-                    key,
-                    accessor: false,
-                    desc,
-                    forceMutable: false,
-                    entry: inspectValue(desc.value, record),
-                });
+                inspectObjectProperty(current, key, lowerKeys, record);
             }
             return;
         }
+
+        const msgRead = safeGetProperty(current, 'message');
+        const rawMessage = msgRead.ok ? String(msgRead.value ?? '') : '';
+        const redactedMessage = redactText(rawMessage);
+
+        const stackRead = safeGetProperty(current, 'stack');
+        const rawStack = stackRead.ok ? stackRead.value : undefined;
+        const redactedStack = typeof rawStack === 'string' ? redactText(rawStack) : rawStack;
+
+        const nameRead = safeGetProperty(current, 'name');
+        const rawName = (nameRead.ok && typeof nameRead.value === 'string') ? nameRead.value : 'Error';
+        const redactedName = redactText(rawName);
 
         const record = {
             nodeKind: 'error',
             source: current,
             isAggregate: current instanceof globalThis.AggregateError,
-            redactedMessage: redactText(current.message),
-            redactedStack: typeof current.stack === 'string' ? redactText(current.stack) : current.stack,
-            hasCause: Object.prototype.hasOwnProperty.call(current, 'cause') && current.cause !== undefined,
+            redactedName,
+            redactedMessage,
+            redactedStack,
+            hasCause: false,
+            causeEnumerable: false,
             causeEntry: undefined,
-            hasOwnErrors: Object.prototype.hasOwnProperty.call(current, 'errors') && Array.isArray(current.errors),
+            hasOwnErrors: false,
+            errorsEnumerable: false,
             errorEntries: undefined,
-            copiedProps: [],
-            nonEnumerableMeta: [],
+            props: [],
             children: [],
             selfChanged: false,
             needsClone: false,
@@ -350,33 +406,48 @@ export function redactError(err) {
         };
         nodes.set(current, record);
 
-        if (record.redactedMessage !== current.message || record.redactedStack !== current.stack) {
+        if (
+            (msgRead.ok && redactedMessage !== rawMessage)
+            || (stackRead.ok && redactedStack !== rawStack)
+            || (nameRead.ok && redactedName !== rawName)
+        ) {
             record.selfChanged = true;
         }
 
-        if (record.hasCause) {
-            record.causeEntry = inspectValue(current.cause, record);
-        }
-
-        if (record.hasOwnErrors) {
-            record.errorEntries = current.errors.map(item => inspectValue(item, record));
-        }
-
-        for (const [key, value] of Object.entries(current)) {
-            if (key === 'cause' || key === 'errors') continue;
-            record.copiedProps.push({ key, entry: inspectValue(value, record) });
-        }
-
-        for (const metaKey of NON_ENUMERABLE_ERROR_META_KEYS) {
-            if (
-                Object.prototype.hasOwnProperty.call(current, metaKey)
-                && !Object.prototype.propertyIsEnumerable.call(current, metaKey)
-            ) {
-                record.nonEnumerableMeta.push({
-                    key: metaKey,
-                    entry: inspectValue(current[metaKey], record),
-                });
+        if (Object.prototype.hasOwnProperty.call(current, 'cause')) {
+            const causeDesc = Object.getOwnPropertyDescriptor(current, 'cause');
+            const causeRead = safeGetProperty(current, 'cause');
+            if (causeRead.ok && causeRead.value !== undefined) {
+                record.hasCause = true;
+                record.causeEnumerable = Boolean(causeDesc?.enumerable);
+                record.causeEntry = inspectValue(causeRead.value, record);
             }
+        }
+
+        let skipErrorsKey = false;
+        if (Object.prototype.hasOwnProperty.call(current, 'errors')) {
+            const errorsDesc = Object.getOwnPropertyDescriptor(current, 'errors');
+            const errorsRead = safeGetProperty(current, 'errors');
+            if (!errorsRead.ok) {
+                skipErrorsKey = true;
+            } else if (Array.isArray(errorsRead.value)) {
+                skipErrorsKey = true;
+                record.hasOwnErrors = true;
+                record.errorsEnumerable = Boolean(errorsDesc?.enumerable);
+                record.errorEntries = errorsRead.value.map(item => inspectValue(item, record));
+            }
+        }
+
+        const ownNames = Object.getOwnPropertyNames(current);
+        const lowerKeys = new Set(ownNames.map(k => k.toLowerCase()));
+        for (const key of ownNames) {
+            if (key === 'message' || key === 'stack' || key === 'name' || key === 'cause') {
+                continue;
+            }
+            if (key === 'errors' && skipErrorsKey) {
+                continue;
+            }
+            inspectObjectProperty(current, key, lowerKeys, record);
         }
     }
 
@@ -432,22 +503,22 @@ export function redactError(err) {
         }
         if (record.nodeKind === 'object') {
             for (const prop of record.props) {
-                if (prop.accessor) {
-                    Object.defineProperty(record.clone, prop.key, prop.desc);
+                if (prop.setterOnlyDesc) {
+                    Object.defineProperty(record.clone, prop.key, prop.setterOnlyDesc);
                 } else {
                     Object.defineProperty(record.clone, prop.key, {
                         value: resolveEntry(prop.entry),
-                        enumerable: prop.desc.enumerable,
-                        writable: prop.forceMutable ? true : prop.desc.writable,
-                        configurable: prop.forceMutable ? true : prop.desc.configurable,
+                        enumerable: prop.enumerable,
+                        writable: prop.writable,
+                        configurable: prop.configurable,
                     });
                 }
             }
             continue;
         }
 
-        const { clone, source } = record;
-        clone.name = source.name;
+        const { clone } = record;
+        clone.name = record.redactedName;
         if (typeof record.redactedStack === 'string') {
             clone.stack = record.redactedStack;
         }
@@ -455,13 +526,13 @@ export function redactError(err) {
             Object.defineProperty(clone, 'cause', {
                 value: resolveEntry(record.causeEntry),
                 writable: true,
-                enumerable: Object.prototype.propertyIsEnumerable.call(source, 'cause'),
+                enumerable: record.causeEnumerable,
                 configurable: true,
             });
         }
         if (record.hasOwnErrors) {
             const resolvedErrors = record.errorEntries.map(resolveEntry);
-            if (record.isAggregate || !Object.prototype.propertyIsEnumerable.call(source, 'errors')) {
+            if (record.isAggregate || !record.errorsEnumerable) {
                 Object.defineProperty(clone, 'errors', {
                     value: resolvedErrors,
                     writable: true,
@@ -472,14 +543,11 @@ export function redactError(err) {
                 clone.errors = resolvedErrors;
             }
         }
-        for (const prop of record.copiedProps) {
-            clone[prop.key] = resolveEntry(prop.entry);
-        }
-        for (const meta of record.nonEnumerableMeta) {
-            Object.defineProperty(clone, meta.key, {
-                value: resolveEntry(meta.entry),
+        for (const prop of record.props) {
+            Object.defineProperty(clone, prop.key, {
+                value: resolveEntry(prop.entry),
+                enumerable: prop.enumerable,
                 writable: true,
-                enumerable: false,
                 configurable: true,
             });
         }

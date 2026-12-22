@@ -909,4 +909,83 @@ describe('createGuardedHttpAgents', () => {
             agents.destroy();
         }
     });
+
+    test('redacts getter-backed credentials, direct sensitive error fields, URL instances, and __proto__ keys without throwing', () => {
+        const usr = ['getter', 'proxy', 'user'].join('-');
+        const pwd = ['getter', 'proxy', 'secret'].join('-');
+        const directSecret = ['direct', 'field', 'secret'].join('-');
+        const configSecret = ['nested', 'config', 'secret'].join('-');
+        const at = String.fromCharCode(64);
+        const socksProto = ['socks5', '://'].join('');
+        const httpProto = ['http', '://'].join('');
+
+        const proxyMeta = { host: '127.0.0.1', port: 1080 };
+        Object.defineProperty(proxyMeta, 'password', {
+            enumerable: false,
+            configurable: true,
+            get() {
+                return pwd;
+            },
+        });
+        Object.defineProperty(proxyMeta, 'endpointUrl', {
+            enumerable: true,
+            configurable: true,
+            get() {
+                return `${socksProto}${usr}:${pwd}${at}127.0.0.1:1080`;
+            },
+        });
+        Object.defineProperty(proxyMeta, 'brokenGetter', {
+            enumerable: true,
+            configurable: true,
+            get() {
+                throw new Error('getter failed');
+            },
+        });
+
+        const err = new Error('proxy authentication failed');
+        err.password = directSecret;
+        err.targetUrl = new URL(`${httpProto}${usr}:${pwd}${at}127.0.0.1:8080/v1?token=${configSecret}`);
+        Object.defineProperty(err, 'options', {
+            value: { proxy: proxyMeta },
+            enumerable: false,
+            configurable: true,
+        });
+        Object.defineProperty(err, 'config', {
+            value: { proxyAuthorization: `Basic ${configSecret}` },
+            enumerable: false,
+            configurable: true,
+        });
+        Object.defineProperty(err, 'throwingProp', {
+            enumerable: true,
+            configurable: true,
+            get() {
+                throw new TypeError('invalid state');
+            },
+        });
+        Object.defineProperty(err, '__proto__', {
+            value: { tag: 'proto-own-data', secret: configSecret },
+            enumerable: true,
+            configurable: true,
+            writable: true,
+        });
+
+        const safeErr = redactError(err);
+        expect(safeErr).toBeInstanceOf(Error);
+        expect(Object.getPrototypeOf(safeErr)).toBe(Error.prototype);
+        expect(safeErr.password).toBe('***');
+        expect(safeErr.targetUrl).toBeInstanceOf(URL);
+        expect(safeErr.targetUrl.href).not.toContain(usr);
+        expect(safeErr.targetUrl.href).not.toContain(pwd);
+        expect(safeErr.targetUrl.href).not.toContain(configSecret);
+        expect(safeErr.options.proxy.password).toBe('***');
+        expect(Object.prototype.propertyIsEnumerable.call(safeErr.options.proxy, 'password')).toBe(false);
+        expect(safeErr.options.proxy.endpointUrl).toBe(`${socksProto}***:***@127.0.0.1:1080`);
+        expect(safeErr.options.proxy.brokenGetter).toBeUndefined();
+        expect(safeErr.config.proxyAuthorization).toBe('***');
+        expect(Object.prototype.propertyIsEnumerable.call(safeErr, 'config')).toBe(false);
+        expect(safeErr.throwingProp).toBeUndefined();
+        const ownProtoDesc = Object.getOwnPropertyDescriptor(safeErr, '__proto__');
+        expect(ownProtoDesc?.value).toEqual({ tag: 'proto-own-data', secret: '***' });
+        expect(redactError(safeErr)).toBe(safeErr);
+    });
 });
