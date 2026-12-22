@@ -1998,7 +1998,7 @@ function hasWorldInfoFile(lorebookName) {
 }
 
 export async function syncAfterBatchLorebooksMutated() {
-    await updateWorldInfoList();
+    await updateWorldInfoList({ evictCache: true });
     $('#persona_lore_button').toggleClass('world_set', Boolean(power_user.persona_description_lorebook));
     if (menu_type !== 'create' && this_chid !== undefined && characters[this_chid]) {
         const bound = String(characters[this_chid]?.data?.extensions?.world || '').trim();

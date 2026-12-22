@@ -468,4 +468,33 @@ describe('WorldInfo atomic delete-batch and server trash undo frontend flow', ()
             errSpy.mockRestore();
         }
     });
+
+    test('updateWorldInfoList({ evictCache: true }) evicts stale worldInfoCache entries so reloaded lorebooks reflect synced disk state', async () => {
+        const initialLoaded = await worldInfoMod.loadWorldInfo('BookA');
+        expect(initialLoaded?.entries?.[0]?.content).toBe('A');
+        expect(worldInfoMod.worldInfoCache.has('BookA')).toBe(true);
+
+        mockServerWorlds.set('BookA', { entries: { 0: { uid: 0, content: 'A-synced-from-remote' } } });
+        globalThis.fetch = jest.fn(async (url) => {
+            if (url === '/api/worldinfo/list') {
+                return {
+                    ok: true,
+                    status: 200,
+                    json: async () => [...mockServerWorlds.keys()].map((name) => ({ file_id: name })),
+                };
+            }
+            throw new Error(`Unexpected fetch URL: ${url}`);
+        });
+
+        // Plain list refresh leaves worldInfoCache untouched.
+        await updateWorldInfoList();
+        const stillCached = await worldInfoMod.loadWorldInfo('BookA');
+        expect(stillCached?.entries?.[0]?.content).toBe('A');
+
+        // Explicit cache eviction drops stale entries and reloads fresh content from disk.
+        await updateWorldInfoList({ evictCache: true });
+        expect(worldInfoMod.worldInfoCache.has('BookA')).toBe(false);
+        const refreshed = await worldInfoMod.loadWorldInfo('BookA');
+        expect(refreshed?.entries?.[0]?.content).toBe('A-synced-from-remote');
+    });
 });

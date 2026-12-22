@@ -2477,7 +2477,14 @@ export async function loadWorldInfo(name) {
     return data;
 }
 
-export async function updateWorldInfoList() {
+export async function updateWorldInfoList({ evictCache = false } = {}) {
+    if (evictCache) {
+        const cachedNames = [...worldInfoCache.keys(), ...(Array.isArray(world_names) ? world_names : [])];
+        worldInfoPersistence.invalidateWorldInfoRequestCache(cachedNames);
+        worldInfoCache.clear();
+        invalidateResourceReadsByPrefix('/api/worldinfo/');
+    }
+
     const result = await fetch('/api/worldinfo/list', {
         method: 'POST',
         headers: getRequestHeaders(),
@@ -2523,6 +2530,14 @@ export async function updateWorldInfoList() {
                     setWorldInfoManagerMetadata(name, entry?.extensions);
                 }
             });
+        }
+
+        if (evictCache && editorSelected) {
+            if (nextEditorIndex === -1) {
+                await hideWorldEditor();
+            } else {
+                reloadEditor(editorSelected);
+            }
         }
     }
 

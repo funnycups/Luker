@@ -9,10 +9,15 @@
 import * as scriptModule from '../script.js';
 import { invalidateAllCharacterResources } from './character/resource-read.js';
 import { eventSource, event_types } from './events.js';
+import { invalidateFloorStateCache } from './floor-state.js';
 import { getGroups, groups, openGroupById, openGroupChat, selected_group } from './group-chats.js';
 import { t } from './i18n.js';
 import { invalidateResourceReadsByPrefix } from './resource-read.js';
-import { isGenerationInFlight } from './state/generation-runtime-store.js';
+import {
+    isGenerationInFlight,
+    isGenerationRuntimeSettled,
+    onGenerationRuntimeSettled,
+} from './state/generation-runtime-store.js';
 import { initializeSyncActivity } from './sync-activity.js';
 
 /**
@@ -72,9 +77,10 @@ const SETTINGS_REHYDRATE_CATEGORIES = new Set([
     'extensions',
 ]);
 const CHARACTER_REHYDRATE_CATEGORIES = new Set(['characters', 'avatars', 'card-apps', 'worlds']);
+const WORLDS_REHYDRATE_CATEGORIES = new Set(['worlds']);
 const GROUPS_REHYDRATE_CATEGORIES = new Set(['groups', 'chats']);
 const CHAT_REHYDRATE_CATEGORIES = new Set(['chats']);
-const ALL_REHYDRATE_CATEGORIES = ['settings', 'characters', 'groups', 'chats'];
+const ALL_REHYDRATE_CATEGORIES = ['settings', 'characters', 'groups', 'chats', 'worlds'];
 
 /** Merge cases in `src/sync/pipeline/cycle.js` that reconcile changes into live files. */
 export const LIVE_APPLY_MERGE_CASES = new Set([
@@ -104,24 +110,24 @@ export function syncResponseAppliedLocalChanges(body) {
     return false;
 }
 
-/**
- * Invalidates frontend ETag resource reads immediately after a sync operation
- * writes to the local workspace, then safely rehydrates affected settings,
- * character catalog, and current chat state when no generation is in flight so
- * stale client snapshots cannot overwrite freshly synced files.
- *
- * @param {{ categories?: string[] | null, paths?: string[] | null }} [options]
- * @returns {Promise<void>}
- */
-export async function invalidateAndRehydrateAfterSyncWrite({ categories = null, paths = null } = {}) {
-    invalidateResourceReadsByPrefix('/api/');
-    invalidateAllCharacterResources();
+let pendingDeferredRehydrateAll = false;
+const pendingDeferredRehydrateCategories = new Set();
+let unsubscribeDeferredGenerationSettle = null;
 
-    if (isGenerationInFlight()) {
-        return;
+function isSyncRehydrateBlockedByGeneration() {
+    return Boolean(isGenerationInFlight() || !isGenerationRuntimeSettled());
+}
+
+function clearDeferredRehydrateState() {
+    pendingDeferredRehydrateAll = false;
+    pendingDeferredRehydrateCategories.clear();
+    if (typeof unsubscribeDeferredGenerationSettle === 'function') {
+        unsubscribeDeferredGenerationSettle();
     }
+    unsubscribeDeferredGenerationSettle = null;
+}
 
-    let effectiveCategories = null;
+function resolveEffectiveRehydrateCategories({ categories = null, paths = null } = {}) {
     if (Array.isArray(paths) && paths.length > 0) {
         const mapped = new Set();
         let hasUnknownPath = false;
@@ -131,13 +137,19 @@ export async function invalidateAndRehydrateAfterSyncWrite({ categories = null, 
             else hasUnknownPath = true;
         }
         if (!hasUnknownPath && mapped.size > 0) {
-            effectiveCategories = mapped;
+            return mapped;
         }
-    } else if (Array.isArray(categories) && categories.length > 0 && !categories.includes('all')) {
-        effectiveCategories = new Set(categories);
+        return null;
     }
+    if (Array.isArray(categories) && categories.length > 0 && !categories.includes('all')) {
+        return new Set(categories);
+    }
+    return null;
+}
 
+async function runSyncDomainRehydration(effectiveCategories) {
     const needsSettings = !effectiveCategories || [...effectiveCategories].some(cat => SETTINGS_REHYDRATE_CATEGORIES.has(cat));
+    const needsWorlds = !effectiveCategories || [...effectiveCategories].some(cat => WORLDS_REHYDRATE_CATEGORIES.has(cat));
     const needsCharacters = !effectiveCategories || [...effectiveCategories].some(cat => CHARACTER_REHYDRATE_CATEGORIES.has(cat));
     const needsGroups = !effectiveCategories || [...effectiveCategories].some(cat => GROUPS_REHYDRATE_CATEGORIES.has(cat));
     const needsChats = !effectiveCategories || [...effectiveCategories].some(cat => CHAT_REHYDRATE_CATEGORIES.has(cat));
@@ -147,6 +159,14 @@ export async function invalidateAndRehydrateAfterSyncWrite({ categories = null, 
             await scriptModule.getSettings();
         } catch (error) {
             console.error('[sync] failed to rehydrate settings after sync write', error);
+        }
+    }
+
+    if (needsWorlds && typeof scriptModule.syncAfterBatchLorebooksMutated === 'function') {
+        try {
+            await scriptModule.syncAfterBatchLorebooksMutated();
+        } catch (error) {
+            console.error('[sync] failed to rehydrate worldbooks after sync write', error);
         }
     }
 
@@ -176,6 +196,75 @@ export async function invalidateAndRehydrateAfterSyncWrite({ categories = null, 
             }
         }
     }
+}
+
+function enqueueDeferredSyncRehydration(effectiveCategories) {
+    if (!effectiveCategories) {
+        pendingDeferredRehydrateAll = true;
+    } else if (!pendingDeferredRehydrateAll) {
+        for (const cat of effectiveCategories) {
+            pendingDeferredRehydrateCategories.add(cat);
+        }
+    }
+    if (unsubscribeDeferredGenerationSettle) {
+        return;
+    }
+    unsubscribeDeferredGenerationSettle = onGenerationRuntimeSettled(() => {
+        if (isSyncRehydrateBlockedByGeneration()) {
+            return;
+        }
+        const runAll = pendingDeferredRehydrateAll;
+        const queued = runAll ? null : new Set(pendingDeferredRehydrateCategories);
+        clearDeferredRehydrateState();
+        if (!runAll && (!queued || queued.size === 0)) {
+            return;
+        }
+        void runSyncDomainRehydration(queued);
+    });
+}
+
+/**
+ * Invalidates frontend ETag resource reads immediately after a sync operation
+ * writes to the local workspace, then safely rehydrates affected settings,
+ * character catalog, and current chat state when no generation is in flight so
+ * stale client snapshots cannot overwrite freshly synced files.
+ *
+ * @param {{ categories?: string[] | null, paths?: string[] | null }} [options]
+ * @returns {Promise<void>}
+ */
+export async function invalidateAndRehydrateAfterSyncWrite({ categories = null, paths = null } = {}) {
+    invalidateResourceReadsByPrefix('/api/');
+    invalidateAllCharacterResources();
+
+    const effectiveCategories = resolveEffectiveRehydrateCategories({ categories, paths });
+    const needsChats = !effectiveCategories || [...effectiveCategories].some(cat => CHAT_REHYDRATE_CATEGORIES.has(cat));
+    if (needsChats) {
+        invalidateFloorStateCache(null);
+        if (typeof scriptModule.invalidateChatStateCache === 'function') {
+            try {
+                await scriptModule.invalidateChatStateCache();
+            } catch (error) {
+                console.error('[sync] failed to invalidate chat state cache after sync write', error);
+            }
+        }
+    }
+
+    if (isSyncRehydrateBlockedByGeneration()) {
+        enqueueDeferredSyncRehydration(effectiveCategories);
+        return;
+    }
+
+    let mergedCategories = effectiveCategories;
+    if (pendingDeferredRehydrateAll || pendingDeferredRehydrateCategories.size > 0) {
+        if (!mergedCategories || pendingDeferredRehydrateAll) {
+            mergedCategories = null;
+        } else {
+            mergedCategories = new Set([...pendingDeferredRehydrateCategories, ...mergedCategories]);
+        }
+        clearDeferredRehydrateState();
+    }
+
+    await runSyncDomainRehydration(mergedCategories);
 }
 
 const ENDPOINTS = {
@@ -225,6 +314,7 @@ export function acknowledgeLiveReconcileSeq(seq) {
 /** Resets the local live-reconcile baseline (intended for unit tests). */
 export function resetLiveReconcileSeqTracking() {
     lastSeenLiveReconcileSeq = null;
+    clearDeferredRehydrateState();
 }
 
 async function reconcileLiveSeqFromStatus(status) {
@@ -279,6 +369,9 @@ export function createPreviewCache() {
                 blobs.set(key, fetch(ENDPOINTS.blob(backendId, oid), { headers: scriptModule.getRequestHeaders() }).then(response => {
                     if (!response.ok) throw new Error(`HTTP ${response.status}`);
                     return response.blob();
+                }).catch(error => {
+                    blobs.delete(key);
+                    throw error;
                 }));
             }
             return blobs.get(key);
