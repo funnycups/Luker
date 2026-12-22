@@ -191,10 +191,10 @@ describe('subsystem autonomous binding sync', () => {
         expect(ctx.extensionSettings.workbench.ai).toEqual({
             default: { connection: 'Helper API Renamed', preset: 'Helper Preset Renamed' },
             ask: { connection: 'Helper API Renamed', preset: 'Helper Preset Renamed' },
-            card: { connection: 'Helper API Renamed', preset: 'Helper Preset Renamed' },
             'card-app-studio': { connection: 'Helper API Renamed', preset: 'Helper Preset Renamed' },
             targets: { world: { connection: 'Helper API Renamed', preset: 'Helper Preset Renamed' } },
         });
+        expect(ctx.extensionSettings.workbench.ai.card).toBeUndefined();
         // Workbench must not touch memory_graph settings
         expect(ctx.extensionSettings.memory_graph).toEqual({
             ragRewriteApiPresetName: 'Helper API',
