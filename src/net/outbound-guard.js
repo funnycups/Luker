@@ -227,7 +227,9 @@ class GuardedHttpAgent extends Agent {
             throw error;
         }
 
-        const ProxyAgentCtor = await proxies[proxyProto][this.secure ? 1 : 0]();
+        const upgradeHeader = typeof req.getHeader === 'function' ? req.getHeader('upgrade') : undefined;
+        const isWebSocketUpgrade = typeof upgradeHeader === 'string' && upgradeHeader.toLowerCase() === 'websocket';
+        const ProxyAgentCtor = await proxies[proxyProto][this.secure || isWebSocketUpgrade ? 1 : 0]();
         checkActive();
 
         const isHttpProxyProto = proxyProto === 'http' || proxyProto === 'https';
@@ -249,7 +251,7 @@ class GuardedHttpAgent extends Agent {
             } : {}),
         };
 
-        if (!this.secure && isHttpProxyProto && typeof req.path === 'string') {
+        if (!this.secure && !isWebSocketUpgrade && isHttpProxyProto && typeof req.path === 'string') {
             let originPath = req.path;
             if (/^https?:\/\//i.test(originPath)) {
                 try {
@@ -323,7 +325,13 @@ class GuardedHttpAgent extends Agent {
             throw this.createError('DNS_ERROR', 'Hostname has no valid address');
         }
         const literalFamily = net.isIP(hostname);
-        const port = Number(options.port ?? this.defaultPort);
+        const rawPort = options.port;
+        const port = (rawPort === undefined || rawPort === null || rawPort === '')
+            ? this.defaultPort
+            : Number(rawPort);
+        if (!Number.isInteger(port) || port < 1 || port > 65535) {
+            throw this.createError('INVALID_PORT', 'Outbound target port is out of range');
+        }
         if (!initialPermission && (isProhibitedHostname(hostname) || (literalFamily && isProhibitedAddress(hostname)))) {
             throw this.createError('PRIVATE_ADDRESS', 'Outbound connection to a prohibited address is not permitted');
         }

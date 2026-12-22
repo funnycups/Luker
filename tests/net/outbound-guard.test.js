@@ -762,4 +762,34 @@ describe('createGuardedHttpAgents', () => {
             await tlsFixture.close();
         }
     });
+
+    test('defaults empty-string port options to protocol default port and rejects out-of-range ports', async () => {
+        const observations = [];
+        const stopErr = Object.assign(new Error('validated'), { code: 'VALIDATED_OK' });
+        const agents = createGuardedHttpAgents({
+            allowPrivate: false,
+            resolveAll: async () => [{ address: '93.184.216.34', family: 4 }],
+            onValidatedDial: (obs) => {
+                observations.push(obs);
+                throw stopErr;
+            },
+        });
+
+        try {
+            await expect(agents.httpAgent.connect(
+                { path: '/items', destroyed: false, aborted: false, once: () => {}, removeListener: () => {} },
+                { host: 'public.example', port: '' },
+            )).rejects.toMatchObject({ code: 'VALIDATED_OK' });
+            expect(observations).toEqual([
+                { hostname: 'public.example', address: '93.184.216.34', family: 4, port: 80 },
+            ]);
+
+            await expect(agents.httpAgent.connect(
+                { path: '/bad', destroyed: false, aborted: false, once: () => {}, removeListener: () => {} },
+                { host: 'public.example', port: 0 },
+            )).rejects.toMatchObject({ code: 'INVALID_PORT' });
+        } finally {
+            agents.destroy();
+        }
+    });
 });
