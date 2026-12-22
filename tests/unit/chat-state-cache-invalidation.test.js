@@ -68,6 +68,12 @@ describe('chat state request cache invalidation and FloorState lifecycle', () =>
                 const data = serverStore.has(key) ? structuredClone(serverStore.get(key)) : null;
                 return makeJsonResponse({ data });
             }
+            if (urlStr.startsWith('/api/presets/state/get?')) {
+                const parsed = new URL(urlStr, 'http://localhost');
+                const key = `preset:${parsed.searchParams.get('apiId')}|${parsed.searchParams.get('name')}|${parsed.searchParams.get('namespace')}`;
+                const data = serverStore.has(key) ? structuredClone(serverStore.get(key)) : null;
+                return makeJsonResponse({ data });
+            }
             throw new Error(`Unexpected fetch: ${urlStr}`);
         });
 
@@ -75,7 +81,10 @@ describe('chat state request cache invalidation and FloorState lifecycle', () =>
             getSelectedGroup: () => null,
             getGroups: () => [],
             getCharacterName: (char) => char?.name || '',
-            getPresetManager: () => null,
+            getPresetManager: () => ({
+                getSelectedPresetName: () => 'Default',
+                getAllPresets: () => ['Default', 'Other'],
+            }),
             getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
         });
 
@@ -175,5 +184,39 @@ describe('chat state request cache invalidation and FloorState lifecycle', () =>
         } finally {
             await fsInst.destroy();
         }
+    });
+
+    test('invalidatePresetStateCache and invalidateAllPresetStateRequestCache support targeted and full cache eviction', async () => {
+        const serverStore = new Map([
+            ['preset:openai|Default|orchestrator', { step: 1 }],
+            ['preset:openai|Default|other_ns', { count: 10 }],
+            ['preset:openai|Other|orchestrator', { step: 5 }],
+        ]);
+        const { client } = createClientWithServerStore(serverStore);
+
+        const defaultTarget = { apiId: 'openai', name: 'Default' };
+        const otherTarget = { apiId: 'openai', name: 'Other' };
+
+        expect((await client.getPresetState('orchestrator', { target: defaultTarget })).state).toEqual({ step: 1 });
+        expect((await client.getPresetState('other_ns', { target: defaultTarget })).state).toEqual({ count: 10 });
+        expect((await client.getPresetState('orchestrator', { target: otherTarget })).state).toEqual({ step: 5 });
+
+        serverStore.set('preset:openai|Default|orchestrator', { step: 2 });
+        serverStore.set('preset:openai|Default|other_ns', { count: 20 });
+        serverStore.set('preset:openai|Other|orchestrator', { step: 50 });
+
+        // Without invalidation, cached v1 values are returned
+        expect((await client.getPresetState('orchestrator', { target: defaultTarget })).state).toEqual({ step: 1 });
+
+        // Targeted namespace invalidation
+        await client.invalidatePresetStateCache({ target: defaultTarget, namespaces: ['orchestrator'] });
+        expect((await client.getPresetState('orchestrator', { target: defaultTarget })).state).toEqual({ step: 2 });
+        expect((await client.getPresetState('other_ns', { target: defaultTarget })).state).toEqual({ count: 10 });
+        expect((await client.getPresetState('orchestrator', { target: otherTarget })).state).toEqual({ step: 5 });
+
+        // Full preset-state cache clear (e.g. after LAN/S3 sync pull)
+        await client.invalidatePresetStateCache();
+        expect((await client.getPresetState('other_ns', { target: defaultTarget })).state).toEqual({ count: 20 });
+        expect((await client.getPresetState('orchestrator', { target: otherTarget })).state).toEqual({ step: 50 });
     });
 });

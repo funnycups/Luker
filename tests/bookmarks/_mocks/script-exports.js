@@ -185,6 +185,7 @@ export const SCRIPT_EXPORT_NAMES = Object.freeze([
   "importCharacterChat",
   "invalidateChatStateCache",
   "invalidateChatWriteSnapshot",
+  "invalidatePresetStateCache",
   "isCharacterFavorite",
   "isChatLoading",
   "isChatSaving",

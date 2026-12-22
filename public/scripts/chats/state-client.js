@@ -348,7 +348,16 @@ export function createChatStateClient(host) {
         }, normalizedNamespaces);
     }
 
-    async function invalidateAllPresetStateRequestCache(target) {
+    async function invalidateAllPresetStateRequestCache(target = null) {
+        if (target === null || target === undefined) {
+            for (const cacheKey of new Set([...presetStateRequestCache.keys(), ...presetStateRequestGeneration.keys()])) {
+                presetStateRequestCache.delete(cacheKey);
+                presetStateRequestGeneration.set(cacheKey, (presetStateRequestGeneration.get(cacheKey) || 0) + 1);
+            }
+            invalidateResourceReadsByPrefix('/api/presets/state/get?');
+            return;
+        }
+
         const targetKey = getPresetStateTargetKey(target);
         if (!targetKey) {
             return;
@@ -363,6 +372,54 @@ export function createChatStateClient(host) {
         await invalidateState('/api/presets/state/get', {
             apiId: normalizePresetStateApiId(target.collection || target.apiId || target.type),
             name: target.name,
+        });
+    }
+
+    async function invalidatePresetStateCache({ target = null, namespaces = null } = {}) {
+        const hasExplicitTarget = target !== null && target !== undefined;
+        const hasNamespaceFilter = namespaces !== null && namespaces !== undefined;
+        const normalizedNamespaces = hasNamespaceFilter
+            ? [...new Set((Array.isArray(namespaces) ? namespaces : [namespaces])
+                .map(normalizeStateNamespace)
+                .filter(Boolean))]
+            : null;
+        if (hasNamespaceFilter && normalizedNamespaces.length === 0) {
+            return;
+        }
+
+        if (hasExplicitTarget) {
+            const resolvedTarget = resolvePresetStateTarget(target);
+            if (!resolvedTarget) {
+                return;
+            }
+            if (normalizedNamespaces) {
+                await invalidatePresetStateRequestCache(resolvedTarget, normalizedNamespaces);
+                return;
+            }
+            await invalidateAllPresetStateRequestCache(resolvedTarget);
+            return;
+        }
+
+        if (!normalizedNamespaces) {
+            await invalidateAllPresetStateRequestCache(null);
+            return;
+        }
+
+        const namespaceSet = new Set(normalizedNamespaces);
+        for (const cacheKey of new Set([...presetStateRequestCache.keys(), ...presetStateRequestGeneration.keys()])) {
+            const sep = cacheKey.lastIndexOf('::');
+            const ns = sep >= 0 ? cacheKey.slice(sep + 2) : '';
+            if (namespaceSet.has(ns)) {
+                presetStateRequestCache.delete(cacheKey);
+                presetStateRequestGeneration.set(cacheKey, (presetStateRequestGeneration.get(cacheKey) || 0) + 1);
+            }
+        }
+        invalidateResourceReadsWhere((url) => {
+            if (!url.startsWith('/api/presets/state/get?')) {
+                return false;
+            }
+            const query = new URLSearchParams(url.slice('/api/presets/state/get?'.length));
+            return namespaceSet.has(normalizeStateNamespace(query.get('namespace') || ''));
         });
     }
 
@@ -1597,6 +1654,7 @@ export function createChatStateClient(host) {
         resolvePresetStateTarget,
         getPresetStateTargetKey,
         invalidateAllPresetStateRequestCache,
+        invalidatePresetStateCache,
         rememberChatMetadataSnapshot,
         seedChatMetadataSnapshot,
         getChatMetadataSnapshot,

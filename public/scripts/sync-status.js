@@ -77,6 +77,14 @@ const SETTINGS_REHYDRATE_CATEGORIES = new Set([
     'extensions',
 ]);
 const CHARACTER_REHYDRATE_CATEGORIES = new Set(['characters', 'avatars', 'card-apps', 'worlds']);
+const PRESET_STATE_REHYDRATE_CATEGORIES = new Set([
+    'settings',
+    'characters',
+    'openai-presets',
+    'novelai-presets',
+    'koboldai-presets',
+    'textgen-presets',
+]);
 const WORLDS_REHYDRATE_CATEGORIES = new Set(['worlds']);
 const GROUPS_REHYDRATE_CATEGORIES = new Set(['groups', 'chats']);
 const CHAT_REHYDRATE_CATEGORIES = new Set(['chats']);
@@ -246,6 +254,14 @@ export async function invalidateAndRehydrateAfterSyncWrite({ categories = null, 
             } catch (error) {
                 console.error('[sync] failed to invalidate chat state cache after sync write', error);
             }
+        }
+    }
+    const needsPresetState = !effectiveCategories || [...effectiveCategories].some(cat => PRESET_STATE_REHYDRATE_CATEGORIES.has(cat));
+    if (needsPresetState && typeof scriptModule.invalidatePresetStateCache === 'function') {
+        try {
+            await scriptModule.invalidatePresetStateCache();
+        } catch (error) {
+            console.error('[sync] failed to invalidate preset state cache after sync write', error);
         }
     }
 

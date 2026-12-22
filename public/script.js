@@ -5694,6 +5694,10 @@ export async function invalidateChatStateCache(options = {}) {
     return chatStateClient.invalidateChatStateCache(options);
 }
 
+export async function invalidatePresetStateCache(options = {}) {
+    return chatStateClient.invalidatePresetStateCache(options);
+}
+
 export async function getPresetStateBatch(namespaces, options = {}) {
     return chatStateClient.getPresetStateBatch(namespaces, options);
 }

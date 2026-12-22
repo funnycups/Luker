@@ -13,6 +13,7 @@ const scriptMocks = {
     getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
     getSettings: jest.fn(async () => {}),
     invalidateChatStateCache: jest.fn(async () => {}),
+    invalidatePresetStateCache: jest.fn(async () => {}),
     openCharacterChat: jest.fn(async () => {}),
     reloadCurrentChat: jest.fn(async () => {}),
     selectCharacterById: jest.fn(async () => {}),
@@ -79,6 +80,7 @@ describe('sync workspace write cache invalidation and rehydration', () => {
         scriptMocks.getSettings.mockClear();
         scriptMocks.getCharacters.mockClear();
         scriptMocks.invalidateChatStateCache.mockClear();
+        scriptMocks.invalidatePresetStateCache.mockClear();
         scriptMocks.reloadCurrentChat.mockClear();
         scriptMocks.syncAfterBatchLorebooksMutated.mockClear();
         groupMocks.getGroups.mockClear();
@@ -462,8 +464,9 @@ describe('sync workspace write cache invalidation and rehydration', () => {
         };
         await checkSyncStatusNow();
 
-        // Immediate chat-state cache invalidation runs, while full rehydration waits for generation to settle.
+        // Immediate chat-state and preset-state cache invalidation runs, while full rehydration waits for generation to settle.
         expect(scriptMocks.invalidateChatStateCache).toHaveBeenCalledTimes(1);
+        expect(scriptMocks.invalidatePresetStateCache).toHaveBeenCalledTimes(1);
         expect(scriptMocks.getSettings).not.toHaveBeenCalled();
         expect(scriptMocks.syncAfterBatchLorebooksMutated).not.toHaveBeenCalled();
         expect(scriptMocks.reloadCurrentChat).not.toHaveBeenCalled();
