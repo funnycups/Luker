@@ -99,10 +99,14 @@ export async function preflightNameLengths(ctx) {
             const k = e?.key;
             if (!k?.name) continue;
             if (k.isGroup) {
-                const gid = k.groupId ?? k.name;
+                const gid = k.groupId || k.name;
                 record(handle, 'chat/group', gid);
+                if (k.name !== gid) {
+                    record(handle, 'chat/name', k.name);
+                }
+                if (k.charDir) record(handle, 'chat/charDir', k.charDir);
                 if (typeof sourceRepos.chat.listStateNamespaces === 'function') {
-                    const namespaces = await sourceRepos.chat.listStateNamespaces(handle, '', k.name, { isGroup: true, groupId: gid });
+                    const namespaces = await sourceRepos.chat.listStateNamespaces(handle, k.charDir ?? '', k.name, { isGroup: true, groupId: gid });
                     for (const ns of namespaces) {
                         record(handle, 'chat_state/namespace', ns);
                     }

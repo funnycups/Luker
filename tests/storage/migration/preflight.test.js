@@ -137,4 +137,39 @@ describe('preflightNameLengths', () => {
             handles: [handle],
         })).rejects.toThrow(/disk I\/O failure/);
     });
+
+    test('detects oversized group chat names and empty groupId fallback', async () => {
+        const longDistinctName = 'c'.repeat(130);
+        const longEmptyGidName = 'g'.repeat(130);
+        const groupChatCalls = [];
+        const customRepos = {
+            ...sourceRepos,
+            chat: {
+                listAll: async () => [
+                    { key: { kind: 'chat', handle, charDir: '', name: longDistinctName, isGroup: true, groupId: 'grp-short' } },
+                    { key: { kind: 'chat', handle, charDir: '', name: longEmptyGidName, isGroup: true, groupId: '' } },
+                ],
+                listStateNamespaces: async (h, charDir, name, opts) => {
+                    groupChatCalls.push({ h, charDir, name, opts });
+                    return [];
+                },
+            },
+        };
+
+        const r = await preflightNameLengths({
+            dstMode: 'mysql',
+            sourceRepos: customRepos,
+            handles: [handle],
+        });
+
+        expect(r.ok).toBe(false);
+        expect(r.offenders).toEqual(expect.arrayContaining([
+            { handle, bucket: 'chat/name', name: longDistinctName, bytes: 130 },
+            { handle, bucket: 'chat/group', name: longEmptyGidName, bytes: 130 },
+        ]));
+        expect(groupChatCalls).toEqual([
+            { h: handle, charDir: '', name: longDistinctName, opts: { isGroup: true, groupId: 'grp-short' } },
+            { h: handle, charDir: '', name: longEmptyGidName, opts: { isGroup: true, groupId: longEmptyGidName } },
+        ]);
+    });
 });
