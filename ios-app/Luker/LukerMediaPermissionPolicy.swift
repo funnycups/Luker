@@ -27,6 +27,41 @@ enum LukerMediaPermissionPolicy {
             && normalizedOriginPort == normalizedActivePort
     }
 
+    /// Returns true only when the request originates from the main frame and the
+    /// top-level document URL, delegate origin, and initiating frame origin all
+    /// match `activeEndpointURL`.
+    static func shouldAllowCameraCapture(
+        isMainFrame: Bool,
+        topLevelURL: URL?,
+        originHost: String?,
+        originPort: Int?,
+        originScheme: String?,
+        frameOriginHost: String?,
+        frameOriginPort: Int?,
+        frameOriginScheme: String?,
+        activeEndpointURL: URL?
+    ) -> Bool {
+        guard isMainFrame, let topLevelURL else {
+            return false
+        }
+        return shouldAllowCameraCapture(
+            originHost: topLevelURL.host,
+            port: topLevelURL.port,
+            scheme: topLevelURL.scheme,
+            activeEndpointURL: activeEndpointURL
+        ) && shouldAllowCameraCapture(
+            originHost: originHost,
+            port: originPort,
+            scheme: originScheme,
+            activeEndpointURL: activeEndpointURL
+        ) && shouldAllowCameraCapture(
+            originHost: frameOriginHost,
+            port: frameOriginPort,
+            scheme: frameOriginScheme,
+            activeEndpointURL: activeEndpointURL
+        )
+    }
+
     private static func normalizedHttpScheme(_ raw: String?) -> String? {
         guard let scheme = raw?.lowercased(), scheme == "http" || scheme == "https" else {
             return nil

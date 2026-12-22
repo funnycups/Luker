@@ -66,7 +66,7 @@ final class LukerBridge: NSObject {
         userContentController.addUserScript(WKUserScript(
             source: Self.bridgeScript,
             injectionTime: .atDocumentStart,
-            forMainFrameOnly: false
+            forMainFrameOnly: true
         ))
         userContentController.addUserScript(WKUserScript(
             source: Self.webKeepAliveScript,
@@ -123,6 +123,26 @@ final class LukerBridge: NSObject {
         _ message: WKScriptMessage,
         replyHandler: @escaping (Any?, String?) -> Void
     ) {
+        guard message.frameInfo.isMainFrame else {
+            replyHandler(nil, "unauthorized frame")
+            return
+        }
+        guard !LukerEndpointConfig.shared.selection.reportedBaseURLString.isEmpty else {
+            replyHandler(nil, "unauthorized origin")
+            return
+        }
+        let activeEndpointURL = LukerRuntimeManager.shared.serverURL
+        let origin = message.frameInfo.securityOrigin
+        let allowed = LukerMediaPermissionPolicy.shouldAllowCameraCapture(
+            originHost: origin.host,
+            port: origin.port,
+            scheme: origin.protocol,
+            activeEndpointURL: activeEndpointURL
+        )
+        guard allowed else {
+            replyHandler(nil, "unauthorized origin")
+            return
+        }
         guard message.name == Self.bridgeHandlerName,
               let body = message.body as? [String: Any] else {
             replyHandler(nil, "invalid message")

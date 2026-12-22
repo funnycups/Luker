@@ -152,4 +152,77 @@ final class LukerMediaPermissionPolicyTests: XCTestCase {
             )
         )
     }
+
+    func testRequiresMainFrameAndMatchingTopLevelAndFrameOrigins() {
+        let loopback = URL(string: "http://127.0.0.1:8000")
+        XCTAssertTrue(
+            LukerMediaPermissionPolicy.shouldAllowCameraCapture(
+                isMainFrame: true,
+                topLevelURL: URL(string: "http://127.0.0.1:8000/"),
+                originHost: "127.0.0.1",
+                originPort: 8000,
+                originScheme: "http",
+                frameOriginHost: "127.0.0.1",
+                frameOriginPort: 8000,
+                frameOriginScheme: "http",
+                activeEndpointURL: loopback
+            )
+        )
+        // Subframe spoofing top-level origin must be denied.
+        XCTAssertFalse(
+            LukerMediaPermissionPolicy.shouldAllowCameraCapture(
+                isMainFrame: false,
+                topLevelURL: URL(string: "http://127.0.0.1:8000/"),
+                originHost: "127.0.0.1",
+                originPort: 8000,
+                originScheme: "http",
+                frameOriginHost: "127.0.0.1",
+                frameOriginPort: 8000,
+                frameOriginScheme: "http",
+                activeEndpointURL: loopback
+            )
+        )
+        // Cross-origin frame or opaque sandbox frame must be denied even if top-level matches.
+        XCTAssertFalse(
+            LukerMediaPermissionPolicy.shouldAllowCameraCapture(
+                isMainFrame: true,
+                topLevelURL: URL(string: "http://127.0.0.1:8000/"),
+                originHost: "127.0.0.1",
+                originPort: 8000,
+                originScheme: "http",
+                frameOriginHost: "evil.example",
+                frameOriginPort: 443,
+                frameOriginScheme: "https",
+                activeEndpointURL: loopback
+            )
+        )
+        // External top-level page must be denied.
+        XCTAssertFalse(
+            LukerMediaPermissionPolicy.shouldAllowCameraCapture(
+                isMainFrame: true,
+                topLevelURL: URL(string: "https://evil.example/"),
+                originHost: "127.0.0.1",
+                originPort: 8000,
+                originScheme: "http",
+                frameOriginHost: "127.0.0.1",
+                frameOriginPort: 8000,
+                frameOriginScheme: "http",
+                activeEndpointURL: loopback
+            )
+        )
+        // Nil top-level URL must be denied.
+        XCTAssertFalse(
+            LukerMediaPermissionPolicy.shouldAllowCameraCapture(
+                isMainFrame: true,
+                topLevelURL: nil,
+                originHost: "127.0.0.1",
+                originPort: 8000,
+                originScheme: "http",
+                frameOriginHost: "127.0.0.1",
+                frameOriginPort: 8000,
+                frameOriginScheme: "http",
+                activeEndpointURL: loopback
+            )
+        )
+    }
 }

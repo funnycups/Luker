@@ -11,6 +11,10 @@ enum LukerDataMigrationOutcome: Equatable {
     case skippedTargetAlreadyPopulated
 }
 
+enum LukerDataMigrationError: Error, Equatable {
+    case entryConflict(path: String)
+}
+
 /// Crash-resumable migration helper for relocating Luker Full's iOS `dataRoot`
 /// from `Application Support/luker-data` into `Documents/`.
 enum LukerDataDirectoryMigration {
@@ -20,6 +24,7 @@ enum LukerDataDirectoryMigration {
     private static let runtimePersistDirName = "_runtime-persist"
     private static let safeModeSentinelName = ".luker-safe-mode.json"
     private static let finderMetadataName = ".DS_Store"
+    private static let tempMarker = ".luker-mig-"
 
     /// Returns `true` when `directory` contains live Luker data (`config.yaml` regular file,
     /// or `default-user` / `_storage` directory). Explicitly ignores `.luker-safe-mode.json`,
@@ -94,6 +99,7 @@ enum LukerDataDirectoryMigration {
         }
 
         var movedCount = 0
+        cleanupStaleTempFiles(in: targetDataRoot, fileManager: fileManager)
 
         let legacyPersistDir = legacyDataRoot.appendingPathComponent(runtimePersistDirName, isDirectory: true)
         var persistIsDir: ObjCBool = false
@@ -101,10 +107,13 @@ enum LukerDataDirectoryMigration {
            persistIsDir.boolValue
         {
             try fileManager.createDirectory(at: runtimePersistRoot, withIntermediateDirectories: true)
+            cleanupStaleTempFiles(in: runtimePersistRoot, fileManager: fileManager)
             movedCount += try mergeDirectoryContents(
                 from: legacyPersistDir,
                 to: runtimePersistRoot,
                 preserveExistingSafeMode: false,
+                preserveExistingTarget: true,
+                inProgress: inProgress,
                 fileManager: fileManager
             )
             try removeEmptyDirectory(legacyPersistDir, fileManager: fileManager)
@@ -114,6 +123,8 @@ enum LukerDataDirectoryMigration {
             from: legacyDataRoot,
             to: targetDataRoot,
             preserveExistingSafeMode: true,
+            preserveExistingTarget: false,
+            inProgress: inProgress,
             fileManager: fileManager
         )
 
@@ -136,12 +147,31 @@ enum LukerDataDirectoryMigration {
         return components.url
     }
 
+    private static func cleanupStaleTempFiles(in directory: URL, fileManager: FileManager) {
+        guard let entries = try? fileManager.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: nil,
+            options: []
+        ) else {
+            return
+        }
+        for entry in entries {
+            let name = entry.lastPathComponent
+            if name.contains(tempMarker) && name.hasSuffix(".tmp") {
+                try? fileManager.removeItem(at: entry)
+            }
+        }
+    }
+
     private static func mergeDirectoryContents(
         from sourceDir: URL,
         to targetDir: URL,
         preserveExistingSafeMode: Bool,
+        preserveExistingTarget: Bool,
+        inProgress: Bool,
         fileManager: FileManager
     ) throws -> Int {
+        cleanupStaleTempFiles(in: targetDir, fileManager: fileManager)
         let entries = try fileManager.contentsOfDirectory(
             at: sourceDir,
             includingPropertiesForKeys: nil,
@@ -178,16 +208,46 @@ enum LukerDataDirectoryMigration {
                     from: sourceEntry,
                     to: targetEntry,
                     preserveExistingSafeMode: false,
+                    preserveExistingTarget: preserveExistingTarget,
+                    inProgress: inProgress,
                     fileManager: fileManager
                 )
                 try removeEmptyDirectory(sourceEntry, fileManager: fileManager)
-            } else {
-                // Keep existing target entry when resuming or avoiding overwrite.
+            } else if preserveExistingTarget && sourceExists && !sourceIsDir.boolValue && !targetIsDir.boolValue {
                 try fileManager.removeItem(at: sourceEntry)
+            } else if inProgress && sourceExists && !sourceIsDir.boolValue && !targetIsDir.boolValue {
+                let sourceSize = (try? fileManager.attributesOfItem(atPath: sourceEntry.path)[.size] as? NSNumber)?.uint64Value
+                let targetSize = (try? fileManager.attributesOfItem(atPath: targetEntry.path)[.size] as? NSNumber)?.uint64Value
+                if let sourceSize, let targetSize, sourceSize == targetSize {
+                    try fileManager.removeItem(at: sourceEntry)
+                } else {
+                    try replaceAtomicallyAndRemove(from: sourceEntry, to: targetEntry, fileManager: fileManager)
+                    movedCount += 1
+                }
+            } else {
+                // Never delete the source entry on a type mismatch or non-resuming conflict.
+                throw LukerDataMigrationError.entryConflict(path: targetEntry.path)
             }
         }
 
         return movedCount
+    }
+
+    private static func replaceAtomicallyAndRemove(
+        from source: URL,
+        to destination: URL,
+        fileManager: FileManager
+    ) throws {
+        let staging = destination.deletingLastPathComponent()
+            .appendingPathComponent("\(destination.lastPathComponent)\(tempMarker)\(UUID().uuidString).tmp")
+        do {
+            try fileManager.copyItem(at: source, to: staging)
+            _ = try fileManager.replaceItemAt(destination, withItemAt: staging)
+        } catch let error {
+            try? fileManager.removeItem(at: staging)
+            throw error
+        }
+        try fileManager.removeItem(at: source)
     }
 
     private static func moveOrCopyAndRemove(
@@ -198,12 +258,13 @@ enum LukerDataDirectoryMigration {
         do {
             try fileManager.moveItem(at: source, to: destination)
         } catch {
+            let staging = destination.deletingLastPathComponent()
+                .appendingPathComponent("\(destination.lastPathComponent)\(tempMarker)\(UUID().uuidString).tmp")
             do {
-                try fileManager.copyItem(at: source, to: destination)
+                try fileManager.copyItem(at: source, to: staging)
+                try fileManager.moveItem(at: staging, to: destination)
             } catch let copyError {
-                if fileManager.fileExists(atPath: destination.path) {
-                    try? fileManager.removeItem(at: destination)
-                }
+                try? fileManager.removeItem(at: staging)
                 throw copyError
             }
             try fileManager.removeItem(at: source)

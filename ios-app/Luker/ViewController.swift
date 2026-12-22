@@ -1630,10 +1630,16 @@ extension ViewController: WKUIDelegate {
         let activeEndpointURL = LukerEndpointConfig.shared.selection.reportedBaseURLString.isEmpty
             ? nil
             : runtime.serverURL
+        let frameOrigin = frame.securityOrigin
         let allowed = LukerMediaPermissionPolicy.shouldAllowCameraCapture(
+            isMainFrame: frame.isMainFrame,
+            topLevelURL: webView.url,
             originHost: origin.host,
-            port: origin.port,
-            scheme: origin.protocol,
+            originPort: origin.port,
+            originScheme: origin.protocol,
+            frameOriginHost: frameOrigin.host,
+            frameOriginPort: frameOrigin.port,
+            frameOriginScheme: frameOrigin.protocol,
             activeEndpointURL: activeEndpointURL
         )
         guard allowed else {

@@ -279,4 +279,85 @@ final class LukerDataDirectoryMigrationTests: XCTestCase {
         let httpURL = URL(string: "https://example.com/Documents")!
         XCTAssertNil(LukerDataDirectoryMigration.sharedDocumentsURL(for: httpURL))
     }
+
+    func testThrowsConflictWithoutDeletingSourceWhenTargetHasNonResumingConflictingFile() throws {
+        let legacy = tempRoot.appendingPathComponent("Application Support/luker-data", isDirectory: true)
+        let target = tempRoot.appendingPathComponent("Documents", isDirectory: true)
+        let persist = tempRoot.appendingPathComponent("Application Support/luker-runtime-persist", isDirectory: true)
+        let marker = tempRoot.appendingPathComponent("Application Support/.luker-migration-in-progress")
+
+        try writeFile("legacy-plugin", at: legacy.appendingPathComponent("plugins/sample.js"))
+        try writeFile("existing-file", at: target.appendingPathComponent("plugins/sample.js"))
+
+        XCTAssertThrowsError(
+            try LukerDataDirectoryMigration.migrateLegacyDataIfNeeded(
+                legacyDataRoot: legacy,
+                targetDataRoot: target,
+                runtimePersistRoot: persist,
+                markerFile: marker
+            )
+        ) { error in
+            guard case LukerDataMigrationError.entryConflict = error else {
+                XCTFail("Expected entryConflict, got \(error)")
+                return
+            }
+        }
+        XCTAssertEqual(try readFile(at: legacy.appendingPathComponent("plugins/sample.js")), "legacy-plugin")
+        XCTAssertEqual(try readFile(at: target.appendingPathComponent("plugins/sample.js")), "existing-file")
+    }
+
+    func testResumeReplacesTruncatedTargetFileAndCleansStaleTempFiles() throws {
+        let legacy = tempRoot.appendingPathComponent("Application Support/luker-data", isDirectory: true)
+        let target = tempRoot.appendingPathComponent("Documents", isDirectory: true)
+        let persist = tempRoot.appendingPathComponent("Application Support/luker-runtime-persist", isDirectory: true)
+        let marker = tempRoot.appendingPathComponent("Application Support/.luker-migration-in-progress")
+
+        try writeFile("in-progress\n", at: marker)
+        try writeFile("full-legacy-chat-content", at: legacy.appendingPathComponent("default-user/chat.jsonl"))
+        try writeFile("partial", at: target.appendingPathComponent("default-user/chat.jsonl"))
+        try writeFile("stale-temp", at: target.appendingPathComponent("default-user/chat.jsonl.luker-mig-old.tmp"))
+
+        let outcome = try LukerDataDirectoryMigration.migrateLegacyDataIfNeeded(
+            legacyDataRoot: legacy,
+            targetDataRoot: target,
+            runtimePersistRoot: persist,
+            markerFile: marker
+        )
+
+        XCTAssertEqual(outcome, .migrated(movedCount: 1))
+        XCTAssertEqual(
+            try readFile(at: target.appendingPathComponent("default-user/chat.jsonl")),
+            "full-legacy-chat-content"
+        )
+        XCTAssertFalse(fileManager.fileExists(atPath: target.appendingPathComponent("default-user/chat.jsonl.luker-mig-old.tmp").path))
+        XCTAssertFalse(fileManager.fileExists(atPath: legacy.path))
+        XCTAssertFalse(fileManager.fileExists(atPath: marker.path))
+    }
+
+    func testResumeThrowsConflictOnFileDirectoryTypeMismatchWithoutDeletingSource() throws {
+        let legacy = tempRoot.appendingPathComponent("Application Support/luker-data", isDirectory: true)
+        let target = tempRoot.appendingPathComponent("Documents", isDirectory: true)
+        let persist = tempRoot.appendingPathComponent("Application Support/luker-runtime-persist", isDirectory: true)
+        let marker = tempRoot.appendingPathComponent("Application Support/.luker-migration-in-progress")
+
+        try writeFile("in-progress\n", at: marker)
+        try writeFile("source-dir-entry", at: legacy.appendingPathComponent("backups/item.zip"))
+        try writeFile("target-regular-file", at: target.appendingPathComponent("backups"))
+
+        XCTAssertThrowsError(
+            try LukerDataDirectoryMigration.migrateLegacyDataIfNeeded(
+                legacyDataRoot: legacy,
+                targetDataRoot: target,
+                runtimePersistRoot: persist,
+                markerFile: marker
+            )
+        ) { error in
+            guard case LukerDataMigrationError.entryConflict = error else {
+                XCTFail("Expected entryConflict, got \(error)")
+                return
+            }
+        }
+        XCTAssertEqual(try readFile(at: legacy.appendingPathComponent("backups/item.zip")), "source-dir-entry")
+        XCTAssertEqual(try readFile(at: target.appendingPathComponent("backups")), "target-regular-file")
+    }
 }
