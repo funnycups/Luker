@@ -9882,6 +9882,6 @@
     "Failed to save Quick Reply Set \"${0}\".${1}": "儲存快速回覆集「${0}」失敗。${1}",
     "Delete Quick Reply Set": "刪除快速回覆集",
     "Are you sure you want to delete the Quick Reply Set \"${0}\"?": "確定要刪除快速回覆集「${0}」嗎？",
-    "Selected connection profile was removed. Switched to Background Helper API.": "所選連線設定檔已被移除，已切換至後台輔助 API。",
+    "Selected connection profile was removed. Switched to Background Helper API.": "所選連線設定檔已被移除，已切換至背景輔助 API。",
     "Failed to retrieve attached file vectors. Original attachment text was kept.": "檢索附件向量失敗，已保留原始附件文字。"
 }
