@@ -7,6 +7,9 @@ import { buildContext } from './context.js';
 import { activateRendererBridge, deactivateRendererBridge } from './renderer.js';
 import { i18n as t } from './i18n.js';
 import { ensureCardAppSettings } from './defaults.js';
+import { STUDIO_SESSION_NAMESPACE, STUDIO_SESSION_VERSION, sessionBodyNamespace } from './studio-session-ns.js';
+import { readTaskAiAssignment, writeTaskAiAssignment } from '../../lens-shared/model/task-ai-assignment.js';
+import { subscribeBindingLifecycle, syncNamedBinding } from '../../lib/binding-lifecycle.js';
 
 const __ctx = Luker.getContext();
 const eventSource = __ctx.eventSource;
@@ -22,7 +25,6 @@ const MODULE_NAME = 'card-app';
 // Namespace owned by CardApp Studio. CardApp init errors are
 // appended here as a system message so the next Studio session can self-diagnose
 // without the user having to read DevTools or paste stack traces.
-const STUDIO_SESSION_NAMESPACE = 'cardapp_studio_sessions';
 
 // State
 let isCardAppActive = false;
@@ -123,7 +125,7 @@ async function activateCardApp() {
         try {
             const errorName = String(err?.name || 'Error');
             const errorMessage = String(err?.message || err || 'Unknown error');
-            const stack = String(err?.stack || '').slice(0, 4000);
+            const stack = String(err?.stack || '');
             const content = [
                 `CardApp init failed at ${new Date().toISOString()}.`,
                 `Entry: ${entry}`,
@@ -177,42 +179,99 @@ async function recordCardAppDiagnosticForStudio(content, targetAvatar = '') {
 
     const diagnosticMessage = {
         role: 'system',
-        content: String(content || '').slice(0, 16000),
+        content: String(content || ''),
     };
 
+    const now = Date.now();
+    let targetSessionId = '';
     let invalidFormat = false;
-    const result = await updateCharacterState(avatar, STUDIO_SESSION_NAMESPACE, (current) => {
+    let inlineToMigrate = [];
+    const indexResult = await updateCharacterState(avatar, STUDIO_SESSION_NAMESPACE, (current) => {
         let sessions = [];
         if (current != null && Object.keys(current).length > 0) {
-            if (current.version !== 1 || !Array.isArray(current.sessions)) {
+            if ((current.version !== 1 && current.version !== STUDIO_SESSION_VERSION) || !Array.isArray(current.sessions)) {
                 invalidFormat = true;
                 return null;
             }
-            sessions = current.sessions.map(s => ({ ...s, messages: Array.isArray(s.messages) ? s.messages.slice() : [] }));
+            if (current.version === 1) {
+                inlineToMigrate = current.sessions.filter(s => s?.id && 'messages' in s);
+            }
+            sessions = current.sessions.map(s => ({
+                id: String(s?.id || ''),
+                summary: String(s?.summary || 'New session'),
+                createdAt: Number(s?.createdAt) || Number(s?.updatedAt) || now,
+                updatedAt: Number(s?.updatedAt) || now,
+            })).filter(s => s.id);
         }
 
         if (sessions.length === 0) {
+            targetSessionId = `cardapp_diag_${now}`;
             sessions.push({
-                id: `cardapp_diag_${Date.now()}`,
-                messages: [diagnosticMessage],
-                updatedAt: Date.now(),
+                id: targetSessionId,
                 summary: 'CardApp diagnostic',
+                createdAt: now,
+                updatedAt: now,
             });
         } else {
             const latest = sessions[sessions.length - 1];
-            if (!Array.isArray(latest.messages)) latest.messages = [];
-            latest.messages.push(diagnosticMessage);
-            latest.updatedAt = Date.now();
+            targetSessionId = latest.id;
+            latest.updatedAt = now;
         }
 
-        return { version: 1, sessions };
+        return { version: STUDIO_SESSION_VERSION, sessions };
     });
     if (invalidFormat) {
         console.error(`[${MODULE_NAME}] diagnostic record aborted: CardApp Studio session storage has an unrecognized format`);
         return;
     }
-    if (!result?.ok) {
-        console.error(`[${MODULE_NAME}] diagnostic record failed: ${result?.reason || 'unknown'} ${result?.hint || ''}`.trim());
+    if (!indexResult?.ok) {
+        console.error(`[${MODULE_NAME}] diagnostic record failed: ${indexResult?.reason || 'unknown'} ${indexResult?.hint || ''}`.trim());
+        return;
+    }
+
+    for (const inline of inlineToMigrate) {
+        const inlineNs = sessionBodyNamespace(inline.id);
+        const inlineTs = Number(inline.updatedAt) || now;
+        const inlineResult = await updateCharacterState(avatar, inlineNs, (existing) => {
+            if (existing && typeof existing === 'object' && !Array.isArray(existing) && existing.id === inline.id && Array.isArray(existing.messages)) {
+                return null;
+            }
+            return {
+                id: String(inline.id),
+                summary: String(inline.summary || 'New session'),
+                createdAt: Number(inline.createdAt) || inlineTs,
+                updatedAt: inlineTs,
+                messages: Array.isArray(inline.messages) ? inline.messages : [],
+            };
+        });
+        if (!inlineResult?.ok) {
+            console.error(`[${MODULE_NAME}] diagnostic inline migration failed: ${inlineResult?.reason || 'unknown'} ${inlineResult?.hint || ''}`.trim());
+        }
+    }
+
+    if (!targetSessionId) return;
+    const bodyNs = sessionBodyNamespace(targetSessionId);
+    const bodyResult = await updateCharacterState(avatar, bodyNs, (existing) => {
+        const base = existing && typeof existing === 'object' && !Array.isArray(existing)
+            ? { ...existing }
+            : {
+                id: targetSessionId,
+                summary: 'CardApp diagnostic',
+                createdAt: now,
+                updatedAt: now,
+                messages: [],
+            };
+        const messages = Array.isArray(base.messages) ? base.messages.slice() : [];
+        messages.push(diagnosticMessage);
+        return {
+            ...base,
+            id: targetSessionId,
+            updatedAt: now,
+            messages,
+        };
+    });
+    if (!bodyResult?.ok) {
+        console.error(`[${MODULE_NAME}] diagnostic body write failed: ${bodyResult?.reason || 'unknown'} ${bodyResult?.hint || ''}`.trim());
     }
 }
 
@@ -417,11 +476,28 @@ registerExtensionApi('card-app', {
 });
 
 const initSettingsUi = async () => {
-    ensureCardAppSettings(getContext());
-    const { createCardAppSettingsUi } = await import('./settings-ui.js');
+    const context = getContext();
+    ensureCardAppSettings(context);
+    const { CARD_APP_STUDIO_AI_SLOT_ID, createCardAppSettingsUi } = await import('./settings-ui.js');
     const settingsUi = createCardAppSettingsUi({ getContext });
     settingsUi.ensureUi();
     settingsUi.refreshUiState();
+    const syncStudioSlot = (field, matcher, nextValue) => {
+        const liveCtx = getContext();
+        const slot = { ...readTaskAiAssignment(CARD_APP_STUDIO_AI_SLOT_ID, liveCtx) };
+        if (syncNamedBinding(slot, field, matcher, nextValue)) {
+            writeTaskAiAssignment(CARD_APP_STUDIO_AI_SLOT_ID, { [field]: slot[field] }, liveCtx);
+            settingsUi.refreshUiState();
+        }
+    };
+    if (context?.eventSource && context?.eventTypes) {
+        subscribeBindingLifecycle(context.eventSource, context.eventTypes, {
+            onChatConnectionRenamed: ({ oldName, newName }) => syncStudioSlot('connection', oldName, newName),
+            onChatConnectionDeleted: ({ needles }) => syncStudioSlot('connection', needles, ''),
+            onPresetRenamed: ({ oldName, newName }) => syncStudioSlot('preset', oldName, newName),
+            onPresetDeleted: ({ name }) => syncStudioSlot('preset', name, ''),
+        });
+    }
 };
 
 if (typeof jQuery === 'function') {

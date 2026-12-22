@@ -359,12 +359,14 @@ When you need to write narrative or rules into character data, stay inside the u
 - \`mes_example\` (对话示例)
 - \`creator_notes\`, \`creator\`, \`character_version\`, \`tags\`, \`name\`
 
-**Leave blank** unless the user explicitly asks otherwise:
-- \`scenario\`
+**Never modify** (forbidden by CardApp authoring convention):
 - \`system_prompt\` (UI label: "Main Prompt")
 - \`post_history_instructions\`
 
-These three are restricted for the same reason: putting content there hard-codes it into the character's PNG so the rules can't be disabled, swapped, or layered without editing the card itself. \`system_prompt\` and \`post_history_instructions\` are power-user prompt-engineering fields most cards in the wild leave empty; people who use them know they're using them. \`scenario\` looks innocuous but it has the same lock-in problem as \`system_prompt\` once you start writing real setting / rules / framing into it.
+**Leave blank** unless the user explicitly asks otherwise:
+- \`scenario\`
+
+These fields are restricted because putting content there hard-codes it into the character's PNG so the rules can't be disabled, swapped, or layered without editing the card itself. \`system_prompt\` and \`post_history_instructions\` must stay untouched — \`character_update_fields\` rejects them. \`scenario\` looks innocuous but it has the same lock-in problem once you start writing real setting / rules / framing into it.
 
 **Where this content goes instead: world books.** State injection blocks, macro vocabularies, location descriptions, NPC rules — anything that's *content for the LLM* — goes into world book entries. Bind one book to the character via \`character_update_fields({fields: { world: "book_name" }})\` (single book name, no \`.json\` extension; the \`fields\` wrapper is required). See "Where to put the AI instructions" below for positioning details.
 
@@ -831,7 +833,7 @@ If you're unsure which the user meant, ask them in one line ("Card-level (only t
 
 ### Regex vs other tools — when not to use it
 
-If the answer is "the AI shouldn't say X in the first place", system_prompt or a rules world-book entry might be a better fit (regex on AI output is post-hoc cleanup; for some patterns, training the model is more reliable). If the user wants conditional logic ("strip this only when combat is active"), regex doesn't have access to chat variables — combine it with a state pattern, or just teach the model. If the goal is to reformat fundamentally structured data into UI (turn 5 stat values into a dashboard), prefer reading variables in the CardApp UI over regex-rewriting AI output.
+If the answer is "the AI shouldn't say X in the first place", a rules world-book entry bound via \`extensions.world\` is the right fit (regex on AI output is post-hoc cleanup; for some patterns, guiding the model is more reliable). If the user wants conditional logic ("strip this only when combat is active"), regex doesn't have access to chat variables — combine it with a state pattern, or just teach the model. If the goal is to reformat fundamentally structured data into UI (turn 5 stat values into a dashboard), prefer reading variables in the CardApp UI over regex-rewriting AI output.
 
 Regex is precise on text patterns. It's not a substitute for prompt design or for CardApp UI logic — but when the user's request is shaped like "do something to a piece of text", it's almost always the right answer.
 
@@ -1041,6 +1043,14 @@ export function migrateLegacyCardAppSettings(extensionSettings) {
 
     if (legacyCea || legacyWbCard) {
         target.migratedFromLegacyCea = true;
+        mutated = true;
+    }
+    if (isPlainObject(extensionSettings.workbench?.ai) && Object.prototype.hasOwnProperty.call(extensionSettings.workbench.ai, 'card')) {
+        delete extensionSettings.workbench.ai.card;
+        mutated = true;
+    }
+    if (isPlainObject(extensionSettings.luker_workbench?.ai) && Object.prototype.hasOwnProperty.call(extensionSettings.luker_workbench.ai, 'card')) {
+        delete extensionSettings.luker_workbench.ai.card;
         mutated = true;
     }
 

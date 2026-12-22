@@ -148,43 +148,16 @@ let boundChatChangedSource = null;
 let boundChatChangedEvent = null;
 let chatSwitchGeneration = 0;
 
-const SESSION_NAMESPACE = 'cardapp_studio_sessions';
-const SESSION_VERSION = 2;
-const SESSION_BODY_PREFIX = 'cardapp_studio_session_';
+import {
+    STUDIO_SESSION_NAMESPACE as SESSION_NAMESPACE,
+    STUDIO_SESSION_VERSION as SESSION_VERSION,
+    sessionBodyNamespace,
+} from '../studio-session-ns.js';
 
 // ==================== Session Persistence (Character State V2) ====================
 
 function isPlainObject(value) {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
-function hashPair(text) {
-    let h1 = 0x811c9dc5;
-    let h2 = 0x01000193;
-    for (let i = 0; i < text.length; i++) {
-        const c = text.charCodeAt(i);
-        h1 = Math.imul(h1 ^ c, 0x01000193);
-        h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b);
-    }
-    return `${(h1 >>> 0).toString(36)}_${(h2 >>> 0).toString(36)}`;
-}
-
-function sessionBodyNamespace(id) {
-    const raw = String(id || '').trim();
-    if (!raw) {
-        const err = new Error(formatSaveSessionsError('VALIDATION_ARGS'));
-        err.reason = 'VALIDATION_ARGS';
-        throw err;
-    }
-    if (/^[a-z0-9_-]{1,48}$/.test(raw)) {
-        return `${SESSION_BODY_PREFIX}${raw}`;
-    }
-    const prefix = raw
-        .toLowerCase()
-        .replace(/[^a-z0-9_-]+/g, '_')
-        .replace(/^_+|_+$/g, '')
-        .slice(0, 24) || 's';
-    return `${SESSION_BODY_PREFIX}${prefix}_${hashPair(raw)}`;
 }
 
 function isInlineSession(session) {
@@ -862,7 +835,10 @@ async function fetchHistory(charId) {
     const response = await fetch(`/api/card-app/${encodeURIComponent(charId)}/history`, {
         headers: getRequestHeaders(),
     });
-    if (!response.ok) return [];
+    if (!response.ok) {
+        const detail = await response.text().catch(() => '');
+        throw new Error(detail ? `HTTP ${response.status}: ${detail}` : `HTTP ${response.status}`);
+    }
     const data = await response.json();
     return data.commits || [];
 }
@@ -1046,6 +1022,8 @@ async function loadLatestSessionForCurrentCharacter() {
                 renderChatMessage('user', msg.content, null, msg.attachments);
             } else if (msg.role === 'assistant' && msg.content) {
                 renderChatMessage('assistant', msg.content);
+            } else if (msg.role === 'system' && msg.content) {
+                renderChatMessage('system', msg.content);
             }
         }
     }
@@ -1102,6 +1080,7 @@ async function handleStudioChatChanged() {
             await saveCurrentSession(outgoingSessionId, outgoingMessages, summary, outgoingAvatar);
         } catch (err) {
             console.error(`[${MODULE_NAME}] Failed to save session before character switch:`, err);
+            toastr?.error?.(formatSaveSessionsError(err?.reason, err?.hint));
         }
     }
 
@@ -1883,6 +1862,7 @@ async function handleAISend() {
                 await renderSessionList();
             } catch (err) {
                 console.error(`[${MODULE_NAME}] Auto-save session failed:`, err);
+                toastr?.error?.(formatSaveSessionsError(err?.reason, err?.hint));
             }
         }
         if (activeAbortController === controller) {

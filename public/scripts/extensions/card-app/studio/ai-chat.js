@@ -214,7 +214,7 @@ function buildTools() {
             type: 'function',
             function: {
                 name: TOOL_NAMES.CHARACTER_UPDATE_FIELDS,
-                description: 'Update one or more character card fields. Supported keys: name, description, personality, scenario, first_mes, mes_example, system_prompt, post_history_instructions, creator_notes, creator, character_version, tags (comma-separated string), talkativeness (number 0-1), world (bound world book name, "" to unbind), depth_prompt_prompt, depth_prompt_depth, depth_prompt_role.',
+                description: 'Update one or more character card fields. Supported keys: name, description, personality, scenario, first_mes, mes_example, creator_notes, creator, character_version, tags (comma-separated string), talkativeness (number 0-1), world (bound world book name, "" to unbind), depth_prompt_prompt, depth_prompt_depth, depth_prompt_role. Note: system_prompt and post_history_instructions are forbidden and cannot be modified; place AI-facing rules in a bound world book entry.',
                 parameters: {
                     type: 'object',
                     properties: {
@@ -1034,12 +1034,16 @@ export async function executeTool(charId, toolName, args, options = {}) {
                     scenario: 'scenario',
                     first_mes: 'first_mes',
                     mes_example: 'mes_example',
-                    system_prompt: 'system_prompt',
-                    post_history_instructions: 'post_history_instructions',
                     creator_notes: 'creator_notes',
                     creator: 'creator',
                     character_version: 'character_version',
                 };
+                const FORBIDDEN_FIELDS = new Set(['system_prompt', 'post_history_instructions']);
+                for (const key of Object.keys(args.fields || {})) {
+                    if (FORBIDDEN_FIELDS.has(key)) {
+                        throw new Error(`character_update_fields: not_allowed — ${key} cannot be modified by CardApp Studio; place AI-facing rules in a bound world book entry.`);
+                    }
+                }
                 const EXT_FIELD_TO_PATH = {
                     talkativeness: ['talkativeness'],
                     depth_prompt_prompt: ['depth_prompt', 'prompt'],
@@ -1877,6 +1881,7 @@ export async function sendAIMessage(charId, conversationMessages, userMessage, o
                 },
                 abortSignal: abortSignal || undefined,
                 substituteMacros: false,
+                requestSource: 'card-app-studio',
             };
             const result = await ctx.generateTask(generateTaskOpts);
 
