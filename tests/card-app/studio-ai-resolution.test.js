@@ -47,7 +47,7 @@ const mockCtx = {
     saveSettingsDebounced: () => {},
     getCharaFilename: (_chid, opts) => String(opts?.manualAvatarKey || '').replace(/\.png$/i, ''),
     extensionSettings: {
-        character_editor_assistant: {
+        card_app: {
             cardAppStudioSystemPrompt: 'Test studio prompt',
         },
     },
@@ -142,9 +142,9 @@ beforeAll(async () => {
 
 beforeEach(() => {
     document.body.innerHTML = '';
-    delete mockCtx.extensionSettings.card_app;
+    mockCtx.extensionSettings.card_app = { cardAppStudioSystemPrompt: 'Test studio prompt' };
     delete mockCtx.extensionSettings.workbench;
-    mockCtx.extensionSettings.character_editor_assistant = {};
+    delete mockCtx.extensionSettings.character_editor_assistant;
     rawCharacters.splice(0, rawCharacters.length, {
         name: 'Alice',
         avatar: 'alice.png',
@@ -166,12 +166,12 @@ afterEach(async () => {
 });
 
 describe('CardApp Studio AI resolution', () => {
-    test('uses Workbench card assignment over shared default and auxiliary helper', async () => {
+    test('uses Workbench card-app-studio assignment over shared default and auxiliary helper', async () => {
         cmState = { auxiliaryProfile: 'AuxConn', auxiliaryPreset: 'AuxPreset' };
         mockCtx.extensionSettings.workbench = {
             ai: {
                 default: { connection: 'SharedConn', preset: 'SharedPreset' },
-                card: { connection: 'CardConn', preset: 'CardPreset' },
+                'card-app-studio': { connection: 'CardConn', preset: 'CardPreset' },
             },
         };
 
@@ -194,12 +194,12 @@ describe('CardApp Studio AI resolution', () => {
         }));
     });
 
-    test('falls back to Workbench shared default when card assignment is empty', async () => {
+    test('falls back to Workbench shared default when card-app-studio assignment is empty', async () => {
         cmState = { auxiliaryProfile: 'AuxConn', auxiliaryPreset: 'AuxPreset' };
         mockCtx.extensionSettings.workbench = {
             ai: {
                 default: { connection: 'SharedConn', preset: 'SharedPreset' },
-                card: { connection: '', preset: '' },
+                'card-app-studio': { connection: '', preset: '' },
             },
         };
 
@@ -222,13 +222,13 @@ describe('CardApp Studio AI resolution', () => {
         }));
     });
 
-    test('reads persisted workbench.ai card and default slots directly when Workbench extension is disabled', async () => {
+    test('reads persisted workbench.ai card-app-studio and default slots directly when Workbench extension is disabled', async () => {
         cmState = { auxiliaryProfile: 'AuxConn', auxiliaryPreset: 'AuxPreset' };
         workbenchApi = null;
         mockCtx.extensionSettings.workbench = {
             ai: {
                 default: { connection: 'SavedSharedConn', preset: 'SavedSharedPreset' },
-                card: { connection: 'SavedCardConn', preset: 'SavedCardPreset' },
+                'card-app-studio': { connection: 'SavedCardConn', preset: 'SavedCardPreset' },
             },
         };
 

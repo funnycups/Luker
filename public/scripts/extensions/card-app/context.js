@@ -365,11 +365,11 @@ export function buildContext(container, charId, config) {
          *   response text; non-silent mode resolves to undefined.
          */
         async sendMessage(text, options = {}) {
-            const liveCtx = getContext?.() || __ctx;
+            const { lukerCtx } = requireActiveWriteTarget('sendMessage');
             if (options.silent) {
-                return await liveCtx.generateQuietPrompt({ quietPrompt: String(text ?? '') });
+                return await lukerCtx.generateQuietPrompt({ quietPrompt: String(text ?? '') });
             }
-            return await liveCtx.chatInput.send(String(text ?? ''));
+            return await lukerCtx.chatInput.send(String(text ?? ''));
         },
 
         /**
@@ -395,7 +395,7 @@ export function buildContext(container, charId, config) {
          * @returns {Promise<void>}
          */
         async editMessage(messageId, newText) {
-            const context = getContext();
+            const { lukerCtx: context } = requireActiveWriteTarget('editMessage');
             const activeChat = Array.isArray(context?.chat) ? context.chat : (__ctx.chat || []);
             if (!Number.isInteger(messageId) || messageId < 0 || messageId >= activeChat.length || !activeChat[messageId]) {
                 return;
@@ -419,6 +419,7 @@ export function buildContext(container, charId, config) {
          * @returns {Promise<void>}
          */
         async deleteMessage(messageId) {
+            requireActiveWriteTarget('deleteMessage');
             const activeChat = __ctx.chat || [];
             if (messageId >= 0 && messageId < activeChat.length) {
                 await lukerDeleteMessage(messageId);
@@ -430,6 +431,7 @@ export function buildContext(container, charId, config) {
          * @returns {Promise<void>}
          */
         async deleteLastMessage() {
+            requireActiveWriteTarget('deleteLastMessage');
             await deleteLastMessage();
         },
 
@@ -438,6 +440,7 @@ export function buildContext(container, charId, config) {
          * @returns {Promise<void>}
          */
         async swipe() {
+            requireActiveWriteTarget('swipe');
             await swipe_right();
         },
 
@@ -446,6 +449,7 @@ export function buildContext(container, charId, config) {
          * @returns {Promise<void>}
          */
         async regenerate() {
+            requireActiveWriteTarget('regenerate');
             await __ctx.generate('regenerate');
         },
 
@@ -461,6 +465,7 @@ export function buildContext(container, charId, config) {
          * Stop the current generation.
          */
         stopGeneration() {
+            requireActiveWriteTarget('stopGeneration');
             return getContext().stopGeneration();
         },
 
@@ -469,6 +474,7 @@ export function buildContext(container, charId, config) {
          * @returns {Promise<void>}
          */
         async continueGeneration() {
+            requireActiveWriteTarget('continueGeneration');
             await __ctx.generate('continue');
         },
 
@@ -536,6 +542,7 @@ export function buildContext(container, charId, config) {
          * @returns {Promise<*>} the value written
          */
         async setVariable(key, value, options = {}) {
+            requireActiveWriteTarget('setVariable');
             return await lukerSetVariable(key, value, options);
         },
 
@@ -586,6 +593,7 @@ export function buildContext(container, charId, config) {
          * @returns {Promise<{ok: true, state: object|null, updated: boolean} | {ok: false, reason: string, hint: string}>}
          */
         async updateChatState(namespace, updater, options = {}) {
+            requireActiveWriteTarget('updateChatState');
             return await lukerUpdateChatState(namespace, updater, options);
         },
 
@@ -607,6 +615,7 @@ export function buildContext(container, charId, config) {
          * @returns {Promise<{ok: true} | {ok: false, reason: string, hint: string}>}
          */
         async patchChatState(namespace, operations, options = {}) {
+            requireActiveWriteTarget('patchChatState');
             return await lukerPatchChatState(namespace, operations, options);
         },
 
@@ -623,6 +632,7 @@ export function buildContext(container, charId, config) {
          * @returns {Promise<{ok: true} | {ok: false, reason: string, hint: string}>}
          */
         async deleteChatState(namespace, options = {}) {
+            requireActiveWriteTarget('deleteChatState');
             return await lukerDeleteChatState(namespace, options);
         },
 
@@ -777,6 +787,7 @@ export function buildContext(container, charId, config) {
          * @returns {Promise<void>}
          */
         async switchChat(chatId) {
+            requireActiveWriteTarget('switchChat');
             const id = String(chatId || '').replace(/\.jsonl$/i, '');
             if (!id) return;
             await openCharacterChat(id);
@@ -787,6 +798,7 @@ export function buildContext(container, charId, config) {
          * @returns {Promise<void>}
          */
         async newChat() {
+            requireActiveWriteTarget('newChat');
             await doNewChat();
         },
 
@@ -795,6 +807,7 @@ export function buildContext(container, charId, config) {
          * @returns {Promise<void>}
          */
         async closeChat() {
+            requireActiveWriteTarget('closeChat');
             await closeCurrentChat();
         },
 
@@ -820,6 +833,7 @@ export function buildContext(container, charId, config) {
          * @returns {Promise<void>}
          */
         async renameChat(oldChatId, newChatId) {
+            requireActiveWriteTarget('renameChat');
             const oldId = String(oldChatId || '').replace(/\.jsonl$/i, '');
             const newId = String(newChatId || '').replace(/\.jsonl$/i, '');
             if (!oldId || !newId) return;
@@ -834,6 +848,7 @@ export function buildContext(container, charId, config) {
          * @returns {Promise<*>}
          */
         async executeSlashCommand(command) {
+            requireActiveWriteTarget('executeSlashCommand');
             return await executeSlashCommandsWithOptions(command);
         },
 
@@ -846,6 +861,9 @@ export function buildContext(container, charId, config) {
          * @returns {number} Interval ID
          */
         setInterval(fn, ms) {
+            if (disposed) {
+                throw new Error('[CardApp] Cannot call setInterval after CardApp was disposed');
+            }
             const id = window.setInterval(fn, ms);
             intervals.push(id);
             return id;
@@ -858,6 +876,9 @@ export function buildContext(container, charId, config) {
          * @returns {number} Timeout ID
          */
         setTimeout(fn, ms) {
+            if (disposed) {
+                throw new Error('[CardApp] Cannot call setTimeout after CardApp was disposed');
+            }
             const id = window.setTimeout(fn, ms);
             timeouts.push(id);
             return id;
@@ -871,6 +892,9 @@ export function buildContext(container, charId, config) {
          * @param {object} [options]
          */
         addEventListener(target, event, handler, options) {
+            if (disposed) {
+                throw new Error('[CardApp] Cannot call addEventListener after CardApp was disposed');
+            }
             target.addEventListener(event, handler, options);
             eventListeners.push({ target, event, handler, options });
         },
@@ -882,9 +906,12 @@ export function buildContext(container, charId, config) {
          * @param {Function} fn
          */
         onDispose(fn) {
-            if (typeof fn === 'function') {
-                disposeCallbacks.push(fn);
+            if (typeof fn !== 'function') return;
+            if (disposed) {
+                fn();
+                return;
             }
+            disposeCallbacks.push(fn);
         },
 
         // ==================== World Info ====================
@@ -978,6 +1005,7 @@ export function buildContext(container, charId, config) {
          * @returns {Promise<string[]>} the resolved list actually written
          */
         async setChatWorldBooks(names = []) {
+            requireActiveWriteTarget('setChatWorldBooks');
             const list = Array.isArray(names) ? names : [names];
             const written = setChatWorldInfoSelection(list, __ctx.chatMetadata);
             await saveMetadata();
@@ -1023,6 +1051,7 @@ export function buildContext(container, charId, config) {
          * @returns {Promise<string>} the resolved book name
          */
         async createChatWorldBook(name) {
+            requireActiveWriteTarget('createChatWorldBook');
             const target = String(name || '').trim();
             if (!target) throw new Error('[CardApp] createChatWorldBook: name required');
             if (!__ctx.getWorldInfoNames().includes(target)) {
@@ -1050,6 +1079,7 @@ export function buildContext(container, charId, config) {
          * @returns {Promise<Object|null>} The new entry object (with uid), or null on failure
          */
         async createWorldBookEntry(bookName, fields = {}) {
+            requireActiveWriteTarget('createWorldBookEntry');
             const data = await loadWorldInfo(bookName);
             if (!data) throw new Error(`[CardApp] World book "${bookName}" not found`);
             const newEntry = createWorldInfoEntry(bookName, data);
@@ -1069,6 +1099,7 @@ export function buildContext(container, charId, config) {
          * @returns {Promise<void>}
          */
         async updateWorldBookEntry(bookName, uid, patch) {
+            requireActiveWriteTarget('updateWorldBookEntry');
             const data = await loadWorldInfo(bookName);
             if (!data) throw new Error(`[CardApp] World book "${bookName}" not found`);
             const entry = data.entries?.[uid];
@@ -1086,6 +1117,7 @@ export function buildContext(container, charId, config) {
          * @returns {Promise<void>}
          */
         async deleteWorldBookEntry(bookName, uid) {
+            requireActiveWriteTarget('deleteWorldBookEntry');
             const data = await loadWorldInfo(bookName);
             if (!data) throw new Error(`[CardApp] World book "${bookName}" not found`);
             await deleteWorldInfoEntry(data, uid, { silent: true });
@@ -1111,6 +1143,7 @@ export function buildContext(container, charId, config) {
          *   their newly-assigned uids
          */
         async replaceWorldBookEntries(bookName, entries) {
+            requireActiveWriteTarget('replaceWorldBookEntries');
             return await getContext().replaceWorldBookEntries(bookName, entries, { refreshEditor: true });
         },
 
@@ -1139,8 +1172,13 @@ export function buildContext(container, charId, config) {
          * @returns {Array<object>}
          */
         getRegexScripts(scope = 'character') {
-            const { getScriptsByType, normalizePluginScriptRecord } = getRegexApi();
+            const { SCRIPT_TYPES, getScriptsByType, normalizePluginScriptRecord } = getRegexApi();
             const scriptType = regexScopeToScriptType(scope);
+            if (scriptType === SCRIPT_TYPES.SCOPED) {
+                const bound = resolveBoundCharacter();
+                if (!bound) return [];
+                return getScriptsByType(scriptType, { target: { scriptType, characterId: bound.characterId, character: bound.character, avatar: bound.avatar } }).map(normalizePluginScriptRecord);
+            }
             return getScriptsByType(scriptType).map(normalizePluginScriptRecord);
         },
 
@@ -1179,7 +1217,9 @@ export function buildContext(container, charId, config) {
         async createRegexScript(fields = {}) {
             const { SCRIPT_TYPES, getScriptsByType, omitLegacyPluginScope, saveScriptsByType } = getRegexApi();
             const scriptType = SCRIPT_TYPES.SCOPED;
-            const current = getScriptsByType(scriptType);
+            const bound = requireActiveWriteTarget('createRegexScript');
+            const scopedOpts = { target: { scriptType, characterId: bound.characterId, character: bound.character, avatar: bound.avatar } };
+            const current = getScriptsByType(scriptType, scopedOpts);
             const source = (fields && typeof fields === 'object') ? fields : {};
             const { id: _ignoredId, ...userFields } = omitLegacyPluginScope(source);
             const newScript = {
@@ -1200,7 +1240,7 @@ export function buildContext(container, charId, config) {
                 id: uuidv4(),
             };
             const next = [...current, newScript];
-            await saveScriptsByType(next, scriptType);
+            await saveScriptsByType(next, scriptType, scopedOpts);
             return newScript;
         },
 
@@ -1218,16 +1258,18 @@ export function buildContext(container, charId, config) {
         async updateRegexScript(id, patch) {
             const { SCRIPT_TYPES, getScriptsByType, omitLegacyPluginScope, normalizePluginScriptRecord, saveScriptsByType } = getRegexApi();
             const scriptType = SCRIPT_TYPES.SCOPED;
+            const bound = requireActiveWriteTarget('updateRegexScript');
+            const scopedOpts = { target: { scriptType, characterId: bound.characterId, character: bound.character, avatar: bound.avatar } };
             const idStr = String(id || '').trim();
             if (!idStr) throw new Error('[CardApp] updateRegexScript requires a script id');
-            const current = getScriptsByType(scriptType);
+            const current = getScriptsByType(scriptType, scopedOpts);
             const idx = current.findIndex((s) => String(s?.id || '') === idStr);
             if (idx < 0) throw new Error(`[CardApp] Regex script "${idStr}" not found on this character`);
             const safePatch = (patch && typeof patch === 'object') ? omitLegacyPluginScope(patch) : {};
             const updated = { ...normalizePluginScriptRecord(current[idx]), ...safePatch, id: idStr };
             const next = current.slice();
             next[idx] = updated;
-            await saveScriptsByType(next, scriptType);
+            await saveScriptsByType(next, scriptType, scopedOpts);
             return normalizePluginScriptRecord(updated);
         },
 
@@ -1242,14 +1284,16 @@ export function buildContext(container, charId, config) {
         async deleteRegexScript(id) {
             const { SCRIPT_TYPES, getScriptsByType, saveScriptsByType } = getRegexApi();
             const scriptType = SCRIPT_TYPES.SCOPED;
+            const bound = requireActiveWriteTarget('deleteRegexScript');
+            const scopedOpts = { target: { scriptType, characterId: bound.characterId, character: bound.character, avatar: bound.avatar } };
             const idStr = String(id || '').trim();
             if (!idStr) throw new Error('[CardApp] deleteRegexScript requires a script id');
-            const current = getScriptsByType(scriptType);
+            const current = getScriptsByType(scriptType, scopedOpts);
             const next = current.filter((s) => String(s?.id || '') !== idStr);
             if (next.length === current.length) {
                 throw new Error(`[CardApp] Regex script "${idStr}" not found on this character`);
             }
-            await saveScriptsByType(next, scriptType);
+            await saveScriptsByType(next, scriptType, scopedOpts);
         },
 
         regex: Object.freeze({
@@ -1389,9 +1433,11 @@ export function buildContext(container, charId, config) {
          */
         getMemoryGraphSchema() {
             const lukerCtx = getContext();
+            const bound = resolveBoundCharacter(lukerCtx);
+            const scopedCtx = bound ? { ...lukerCtx, characterId: bound.characterId } : lukerCtx;
             const mg = requireExtensionApi('memory-graph');
-            const schemaInfo = mg.getSchemaScopeInfo(lukerCtx);
-            const advancedInfo = mg.getAdvancedScopeInfo(lukerCtx);
+            const schemaInfo = mg.getSchemaScopeInfo(scopedCtx);
+            const advancedInfo = mg.getAdvancedScopeInfo(scopedCtx);
             return {
                 schema: {
                     scope: schemaInfo.scope,

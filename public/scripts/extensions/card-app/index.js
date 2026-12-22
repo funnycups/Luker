@@ -55,7 +55,7 @@ function getCharId() {
     if (!context.characterId && context.characterId !== 0) return null;
     const character = context.characters[context.characterId];
     if (!character?.avatar) return null;
-    return character.avatar.replace('.png', '');
+    return character.avatar.replace(/\.png$/i, '');
 }
 
 /**

@@ -46,7 +46,7 @@ const eventSource = {
 };
 
 const extensionSettings = {
-    character_editor_assistant: {
+    card_app: {
         cardAppStudioSystemPrompt: 'Studio test system prompt',
         autoApprove: false,
     },
@@ -326,7 +326,7 @@ beforeEach(() => {
     extensionApis.clear();
     eventListeners.clear();
     generateTaskMock.mockReset();
-    extensionSettings.character_editor_assistant.autoApprove = false;
+    extensionSettings.card_app.autoApprove = false;
     extensionSettings.regex = [];
     delete extensionSettings.orchestrator;
     rawCharacters.splice(
@@ -515,7 +515,7 @@ describe('CardApp Studio isomorphic alignment', () => {
         ];
 
         await openStudioWithoutCodeMirror('alice');
-        expect(extensionSettings.character_editor_assistant.autoApprove).toBe(false);
+        expect(extensionSettings.card_app.autoApprove).toBe(false);
 
         const rejectedToolResults = [];
         generateTaskMock

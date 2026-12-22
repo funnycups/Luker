@@ -13,7 +13,7 @@ const mockCtx = {
     getRequestHeaders: () => ({}),
     saveSettingsDebounced: () => {},
     getCharaFilename: (_chid, opts) => String(opts?.manualAvatarKey || '').replace(/\.png$/i, ''),
-    extensionSettings: { character_editor_assistant: {} },
+    extensionSettings: { card_app: {} },
     getExtensionApi: () => null,
     getCharacterState: async () => ({ ok: true, state: { version: 1, sessions: [] } }),
     updateCharacterState: async () => ({ ok: true }),
@@ -69,7 +69,6 @@ beforeAll(async () => {
 beforeEach(() => {
     document.body.innerHTML = '';
     document.body.className = '';
-    globalThis.localStorage.setItem('luker_cea_studio_legacy_v2_wiped', '1');
     globalThis.toastr.warning.mockClear();
     globalThis.toastr.error.mockClear();
     createCodeEditorMock.mockReset();

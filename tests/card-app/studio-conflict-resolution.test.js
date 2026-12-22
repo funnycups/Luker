@@ -60,7 +60,7 @@ const mockCtx = {
     saveSettingsDebounced: jest.fn(),
     getCharaFilename: (_chid, opts) => String(opts?.manualAvatarKey || '').replace(/\.png$/i, ''),
     extensionSettings: {
-        character_editor_assistant: {
+        card_app: {
             cardAppStudioSystemPrompt: 'Studio conflict test prompt',
             toolCallRetryMax: 2,
         },

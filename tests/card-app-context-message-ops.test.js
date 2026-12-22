@@ -62,7 +62,8 @@ describe('CardApp context editMessage and stopGeneration', () => {
             getContext: () => ({
                 chat,
                 chatMetadata,
-                characters: {},
+                characterId: 0,
+                characters: [{ name: 'Char 1', avatar: 'char-1.png', data: { extensions: {} } }],
                 extensionSettings: {},
                 eventSource,
                 eventTypes: {

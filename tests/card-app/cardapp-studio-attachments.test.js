@@ -53,7 +53,7 @@ describe('CardApp Studio AI chat image attachments', () => {
                 DiffMatchPatch: class {},
                 showdown: { Converter: class { makeHtml(s) { return s; } } },
             },
-            extensionSettings: { character_editor_assistant: {} },
+            extensionSettings: { card_app: {} },
             edits: {
                 applyEdits: (...args) => realEditsEngine.applyEdits(...args),
                 showConflictResolution: async () => [],

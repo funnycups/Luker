@@ -10,6 +10,7 @@ import { createBehaviorSummary, summaryModelToLines } from '../../lens-shared/be
 import { readTaskAiAssignment, writeTaskAiAssignment } from '../../lens-shared/model/task-ai-assignment.js';
 import { createEmitter } from '../../lens-shared/settings-schema/core.js';
 import { mountExtensionSettings } from '../../lens-shared/settings-schema/index.js';
+import { getWorkbenchApi } from '../../lens-shared/workbench-api.js';
 import { buildCardAppSummaryModel } from './behavior-summary-model.js';
 import { defaultSettings, ensureCardAppSettings } from './defaults.js';
 import { i18n as defaultI18n } from './i18n.js';
@@ -101,6 +102,7 @@ export function createCardAppSettingsDef(deps = {}) {
     const buildSummaryModel = () => buildCardAppSummaryModel({
         toolCallRetryMax: store.get('toolCallRetryMax'),
         autoApprove: store.get('autoApprove'),
+        workbenchAvailable: Boolean(getWorkbenchApi(getContext())),
         i18n,
     });
     const summary = () => summaryModelToLines(buildSummaryModel()).join('\n\n');

@@ -169,7 +169,7 @@ function toSessionSummary(session) {
     const createdAt = Number(session?.createdAt) || updatedAt;
     return {
         id: String(session?.id || ''),
-        summary: String(session?.summary || 'New session'),
+        summary: String(session?.summary || t('New session')),
         createdAt,
         updatedAt,
     };
@@ -291,7 +291,7 @@ async function migrateInlineSessions(avatar, rawState) {
         const now = Number(session.updatedAt) || Date.now();
         const full = {
             id: String(session.id),
-            summary: String(session.summary || 'New session'),
+            summary: String(session.summary || t('New session')),
             createdAt: Number(session.createdAt) || now,
             updatedAt: now,
             messages: Array.isArray(session.messages) ? session.messages : [],
@@ -438,7 +438,7 @@ async function saveCurrentSession(sessionId, messages, summary = null, targetAva
         const hasExisting = isPlainObject(existing) && existing.id === sessionId;
         previousPaths = hasExisting ? collectMessageAttachmentPaths(existing.messages) : [];
         const createdAt = hasExisting && Number(existing.createdAt) ? Number(existing.createdAt) : now;
-        const resolvedSummary = summary || (hasExisting && existing.summary ? String(existing.summary) : 'New session');
+        const resolvedSummary = summary || (hasExisting && existing.summary ? String(existing.summary) : t('New session'));
         nextBodyRecord = {
             id: sessionId,
             summary: resolvedSummary,
@@ -550,9 +550,9 @@ async function deleteSession(sessionId, extraDroppedPaths = [], targetAvatar = g
  */
 function generateSessionSummary(messages) {
     const firstUserMsg = messages.find(m => m.role === 'user');
-    if (!firstUserMsg) return 'New session';
+    if (!firstUserMsg) return t('New session');
     const text = buildAttachmentSummaryLabel(firstUserMsg.content, firstUserMsg.attachments, t('[Image]'));
-    if (!text) return 'New session';
+    if (!text) return t('New session');
     return text.length > 50 ? text.substring(0, 47) + '...' : text;
 }
 
@@ -761,7 +761,7 @@ function buildRightPanelHtml() {
  <div class="card-app-studio-file-tree">
  <div class="card-app-studio-file-tree-header">
         <span>📁 ${escapeHtml(t('Files'))}</span>
- <button class="card-app-studio-btn small" data-studio-action="new-file" title="New file">+</button>
+ <button class="card-app-studio-btn small" data-studio-action="new-file" title="${escapeHtml(t('New file'))}">+</button>
  </div>
  <div class="card-app-studio-file-list" data-studio-file-list></div>
  </div>
@@ -889,12 +889,12 @@ function formatTimeAgo(dateStr) {
     const now = new Date();
     const diffMs = now - date;
     const diffMin = Math.floor(diffMs / 60000);
-    if (diffMin < 1) return 'just now';
-    if (diffMin < 60) return `${diffMin}m ago`;
+    if (diffMin < 1) return t('just now');
+    if (diffMin < 60) return tFormat('${0}m ago', diffMin);
     const diffHr = Math.floor(diffMin / 60);
-    if (diffHr < 24) return `${diffHr}h ago`;
+    if (diffHr < 24) return tFormat('${0}h ago', diffHr);
     const diffDay = Math.floor(diffHr / 24);
-    return `${diffDay}d ago`;
+    return tFormat('${0}d ago', diffDay);
 }
 
 async function confirmStudioAction(message) {
@@ -1030,15 +1030,15 @@ async function loadLatestSessionForCurrentCharacter() {
 }
 
 function resolveCharIdFromCharacter(context, character) {
-    const apiCharId = String(context?.getExtensionApi?.('card-app')?.getCharId?.() || '').trim();
-    if (apiCharId) return apiCharId;
     const avatar = String(character?.avatar || '').trim();
-    if (!avatar) return '';
-    if (typeof context?.getCharaFilename === 'function') {
-        const computed = String(context.getCharaFilename(null, { manualAvatarKey: avatar }) || '').trim();
-        if (computed) return computed;
+    if (avatar) {
+        if (typeof context?.getCharaFilename === 'function') {
+            const computed = String(context.getCharaFilename(null, { manualAvatarKey: avatar }) || '').trim();
+            if (computed) return computed;
+        }
+        return avatar.replace(/\.png$/i, '');
     }
-    return avatar.replace(/\.png$/i, '');
+    return String(context?.getExtensionApi?.('card-app')?.getCharId?.() || '').trim();
 }
 
 async function handleStudioChatChanged() {
@@ -1412,13 +1412,13 @@ function generateDiffPreview(oldContent, newContent, filePath) {
  */
 function getToolDisplay(name) {
     const map = {
-        cardapp_list_files: { icon: '📂', label: 'List files' },
-        cardapp_read_file: { icon: '📖', label: 'Read file' },
-        cardapp_write_file: { icon: '✏️', label: 'Write file' },
-        cardapp_patch_file: { icon: '🩹', label: 'Patch file' },
-        cardapp_delete_file: { icon: '🗑️', label: 'Delete file' },
-        cardapp_rename_file: { icon: '📝', label: 'Rename file' },
-        cardapp_set_enabled: { icon: '🔌', label: 'Toggle CardApp' },
+        cardapp_list_files: { icon: '📂', label: t('List files') },
+        cardapp_read_file: { icon: '📖', label: t('Read file') },
+        cardapp_write_file: { icon: '✏️', label: t('Write file') },
+        cardapp_patch_file: { icon: '🩹', label: t('Patch file') },
+        cardapp_delete_file: { icon: '🗑️', label: t('Delete file') },
+        cardapp_rename_file: { icon: '📝', label: t('Rename file') },
+        cardapp_set_enabled: { icon: '🔌', label: t('Toggle CardApp') },
     };
     return map[name] || { icon: '🔧', label: name };
 }
@@ -1459,8 +1459,12 @@ function renderChatMessage(role, content, toolInfo = null, attachments = []) {
  * @param {object} batch - { items: [{edit, displayPath, tool}, ...], live, newLive }
  * @returns {Promise<boolean>} Promise that resolves to true if approved, false if rejected
  */
-function renderPendingApproval(batch) {
+function renderPendingApproval(batch, abortSignal = null) {
     return new Promise((resolve) => {
+        if (abortSignal?.aborted) {
+            resolve(false);
+            return;
+        }
         const chatEl = document.querySelector('[data-studio-chat]');
         if (!chatEl) {
             resolve(false);
@@ -1542,22 +1546,28 @@ function renderPendingApproval(batch) {
         const approveBtn = msgEl.querySelector('[data-approval-action="approve"]');
         const rejectBtn = msgEl.querySelector('[data-approval-action="reject"]');
 
-        const handleApprove = () => {
+        let settled = false;
+        const cleanup = () => {
+            if (abortSignal) abortSignal.removeEventListener('abort', handleAbort);
+            approveBtn.removeEventListener('click', handleApprove);
+            rejectBtn.removeEventListener('click', handleReject);
+        };
+        const settle = (approved, cssClass) => {
+            if (settled) return;
+            settled = true;
+            cleanup();
             approveBtn.disabled = true;
             rejectBtn.disabled = true;
-            msgEl.classList.add('approved');
-            resolve(true);
+            if (cssClass) msgEl.classList.add(cssClass);
+            resolve(approved);
         };
-
-        const handleReject = () => {
-            approveBtn.disabled = true;
-            rejectBtn.disabled = true;
-            msgEl.classList.add('rejected');
-            resolve(false);
-        };
+        const handleApprove = () => settle(true, 'approved');
+        const handleReject = () => settle(false, 'rejected');
+        const handleAbort = () => settle(false, 'rejected');
 
         approveBtn.addEventListener('click', handleApprove, { once: true });
         rejectBtn.addEventListener('click', handleReject, { once: true });
+        if (abortSignal) abortSignal.addEventListener('abort', handleAbort, { once: true });
     });
 }
 
@@ -1826,8 +1836,8 @@ async function handleAISend() {
                 renderChatMessage('tool', '', { name, detail, ok: toolResult.ok });
             },
             onPendingApproval: isAutoApplyEnabled() ? null : async (batch) => {
-                if (!isCurrentTurnTarget()) return false;
-                return await renderPendingApproval(batch);
+                if (!isCurrentTurnTarget() || controller.signal.aborted) return false;
+                return await renderPendingApproval(batch, controller.signal);
             },
         });
         if (loadingEl?.parentNode) loadingEl.remove();

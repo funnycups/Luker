@@ -18,12 +18,15 @@ export function buildCardAppSummaryModel(state = {}) {
     const i18n = typeof state.i18n === 'function' ? state.i18n : defaultTranslate;
     const retries = normalizeToolCallRetryMax(state.toolCallRetryMax, 2);
     const autoApprove = Boolean(state.autoApprove);
+    const workbenchAvailable = state.workbenchAvailable !== false;
 
     return {
         tone: 'active',
         rows: [{
             role: i18n('CardApp Studio'),
-            template: i18n('${autoApprove} — up to ${toolCallRetryMax} tool-call retries, with AI connection and preset configured in Workbench → API & Feature Presets.'),
+            template: workbenchAvailable
+                ? i18n('${autoApprove} — up to ${toolCallRetryMax} tool-call retries, with AI connection and preset configured in Workbench → API & Feature Presets.')
+                : i18n('${autoApprove} — up to ${toolCallRetryMax} tool-call retries, with AI connection and preset configured below.'),
             tokens: {
                 autoApprove: {
                     field: 'autoApprove',

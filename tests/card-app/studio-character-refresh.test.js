@@ -25,7 +25,7 @@ const mockCtx = {
     saveSettingsDebounced: () => {},
     getCharaFilename: (_chid, opts) => String(opts?.manualAvatarKey || '').replace(/\.png$/i, ''),
     extensionSettings: {
-        character_editor_assistant: {
+        card_app: {
             cardAppStudioSystemPrompt: 'Test studio prompt',
         },
     },

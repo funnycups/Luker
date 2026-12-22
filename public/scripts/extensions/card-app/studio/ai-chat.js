@@ -2049,6 +2049,9 @@ export async function sendAIMessage(charId, conversationMessages, userMessage, o
                             batchError = 'Auto-apply detected drift between AI proposal and current files.';
                         } else {
                             const resolutions = await editsApi.showConflictResolution(applyResult.conflicts);
+                            if (abortSignal?.aborted) {
+                                throw createAbortError('Request aborted');
+                            }
                             if (!resolutions) {
                                 batchOutcome = 'conflict_cancelled';
                                 batchError = 'User cancelled conflict resolution.';
@@ -2162,6 +2165,9 @@ export async function sendAIMessage(charId, conversationMessages, userMessage, o
                             newLive: resolvedNewLive,
                         })
                         : true;
+                    if (abortSignal?.aborted) {
+                        throw createAbortError('Request aborted');
+                    }
                     if (approved) {
                         if (pendingFileOpItems.length > 0 && resolvedClean.length > 0) {
                             try {

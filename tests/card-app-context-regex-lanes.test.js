@@ -38,7 +38,8 @@ let buildContext;
 beforeAll(async () => {
     globalThis.Luker = {
         getContext: () => ({
-            characters: {},
+            characterId: 0,
+            characters: [{ name: 'Char 1', avatar: 'char-1.png', data: { extensions: {} } }],
             uuidv4: () => 'generated-id',
             extensionSettings: { regex: [] },
             swipe: { right: () => {} },
