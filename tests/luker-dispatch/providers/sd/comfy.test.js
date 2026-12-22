@@ -273,4 +273,70 @@ describe('dispatchSdComfy', () => {
         await new Promise(r => setImmediate(r));
         expect(interruptFired).toBe(false);
     });
+
+    test('forwards Basic auth when set, omits it when empty, and encodes /view query parameters', async () => {
+        FakeWebSocket.onNew = (ws) => {
+            ws.emit('open');
+            setTimeout(() => {
+                ws.emit('message', Buffer.from(JSON.stringify({
+                    type: 'executing',
+                    data: { prompt_id: PROMPT_ID, node: null },
+                })));
+            }, 20);
+        };
+        const recorded = [];
+        const onFetch = async (url, init) => {
+            const s = String(url);
+            recorded.push({ url: s, headers: init?.headers || {} });
+            if (s.endsWith('/prompt')) {
+                return new Response(JSON.stringify({ prompt_id: PROMPT_ID }), { status: 200 });
+            }
+            if (s.includes(`/history/${PROMPT_ID}`)) {
+                return new Response(JSON.stringify({
+                    [PROMPT_ID]: {
+                        status: { status_str: 'success' },
+                        outputs: {
+                            '1': { images: [{ filename: 'out & #1.png', subfolder: 'sub/dir', type: 'output' }] },
+                        },
+                    },
+                }), { status: 200 });
+            }
+            if (s.includes('/view')) {
+                return new Response(Buffer.from('PNG_DATA'), { status: 200 });
+            }
+            return new Response('', { status: 200 });
+        };
+
+        const authCtx = fakeCtx({ body: { auth: 'user:pass' }, onFetch });
+        await dispatchSdComfy(authCtx);
+        const expectedAuth = `Basic ${Buffer.from('user:pass').toString('base64')}`;
+        const viewCall = recorded.find(r => r.url.includes('/view'));
+        expect(recorded.find(r => r.url.endsWith('/prompt')).headers.Authorization).toBe(expectedAuth);
+        expect(recorded.find(r => r.url.includes('/history/')).headers.Authorization).toBe(expectedAuth);
+        expect(viewCall.headers.Authorization).toBe(expectedAuth);
+        const parsedView = new URL(viewCall.url);
+        expect(parsedView.searchParams.get('filename')).toBe('out & #1.png');
+        expect(parsedView.searchParams.get('subfolder')).toBe('sub/dir');
+        expect(parsedView.searchParams.get('type')).toBe('output');
+
+        recorded.length = 0;
+        let interruptAuth;
+        const noAuthCtx = fakeCtx({
+            body: { auth: '' },
+            onFetch: async (url, init) => {
+                if (String(url).endsWith('/interrupt')) {
+                    interruptAuth = init?.headers?.Authorization;
+                }
+                return onFetch(url, init);
+            },
+        });
+        FakeWebSocket.onNew = (ws) => {
+            setImmediate(() => ws.emit('open'));
+        };
+        const p = dispatchSdComfy(noAuthCtx);
+        await new Promise(r => setTimeout(r, 20));
+        noAuthCtx._abortController.abort('cancel');
+        await p;
+        expect(interruptAuth).toBeUndefined();
+    });
 });

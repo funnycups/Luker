@@ -63,6 +63,7 @@ export async function dispatchSdWebui(ctx) {
     ctx.inspection.startImage(extractImageMeta('sd_webui', body));
 
     const authHeader = getBasicAuthHeader(body.auth);
+    let onAbort = null;
 
     try {
         const loadedRefs = await loadReferenceInputs(ctx.user?.directories, body.references);
@@ -104,7 +105,7 @@ export async function dispatchSdWebui(ctx) {
 
         // Wire abort → /interrupt (dispatch replacement for the legacy
         // request.socket.on('close') hook).
-        const onAbort = () => fireInterrupt(ctx, body.url, authHeader);
+        onAbort = () => fireInterrupt(ctx, body.url, authHeader);
         if (ctx.signal.aborted) {
             onAbort();
         } else {
@@ -160,5 +161,9 @@ export async function dispatchSdWebui(ctx) {
         ctx.emit.end();
     } catch (error) {
         handleSdDispatchError(ctx, error);
+    } finally {
+        if (onAbort) {
+            ctx.signal?.removeEventListener?.('abort', onAbort);
+        }
     }
 }

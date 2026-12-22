@@ -94,7 +94,7 @@ const WS_OPEN_TIMEOUT_MS = 5000;
 /**
  * Wait for prompt completion using execution events or history polling.
  */
-async function waitForComfyCompletion(baseUrl, promptId, clientId, signal, ctxFetch, WebSocketCtor = WebSocketLib) {
+async function waitForComfyCompletion(baseUrl, promptId, clientId, signal, ctxFetch, WebSocketCtor = WebSocketLib, authHeader = '') {
     const parsedBase = new URL(baseUrl);
     const wsProtocol = parsedBase.protocol === 'https:' ? 'wss:' : 'ws:';
     const wsUrl = `${wsProtocol}//${parsedBase.host}/ws?clientId=${clientId}`;
@@ -182,7 +182,10 @@ async function waitForComfyCompletion(baseUrl, promptId, clientId, signal, ctxFe
         let lastError = null;
         for (let retry = 0; retry < POLL_RETRY_MAX; retry++) {
             try {
-                const result = await ctxFetch(historyUrl, { signal });
+                const result = await ctxFetch(historyUrl, {
+                    signal,
+                    ...(authHeader ? { headers: { 'Authorization': authHeader } } : {}),
+                });
                 if (!result.ok) throw new Error(`HTTP ${result.status}`);
                 /** @type {any} */
                 const history = await result.json();
@@ -217,11 +220,12 @@ export async function dispatchSdComfy(ctx) {
     try {
         const clientId = crypto.randomUUID();
         const baseUrl = body.url;
+        const authHeader = body.auth ? getBasicAuthHeader(body.auth) : '';
 
         const promptUrl = new URL(urlJoin(baseUrl, '/prompt'));
         const promptBody = JSON.parse(body.prompt);
         promptBody.client_id = clientId;
-        ctx.inspection.attach(promptUrl, '');
+        ctx.inspection.attach(promptUrl, body.auth || '');
 
         // Wire explicit abort signal -> POST /interrupt + inspection abort
         // BEFORE submitting /prompt so early cancellation still interrupts the
@@ -232,7 +236,7 @@ export async function dispatchSdComfy(ctx) {
                     const interruptUrl = new URL(urlJoin(baseUrl, '/interrupt'));
                     ctx.fetch(interruptUrl, {
                         method: 'POST',
-                        headers: { 'Authorization': getBasicAuthHeader(body.auth) },
+                        ...(authHeader ? { headers: { 'Authorization': authHeader } } : {}),
                     }).catch(() => {});
                 } catch { /* ignore */ }
                 try { ctx.inspection.abort(); } catch { /* ignore */ }
@@ -246,7 +250,10 @@ export async function dispatchSdComfy(ctx) {
 
         const promptResult = await ctx.fetch(promptUrl, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+                'Content-Type': 'application/json',
+                ...(authHeader ? { 'Authorization': authHeader } : {}),
+            },
             body: JSON.stringify(promptBody),
             signal: ctx.signal,
         });
@@ -282,11 +289,14 @@ export async function dispatchSdComfy(ctx) {
         const promptData = await promptResult.json();
         const promptId = promptData.prompt_id;
 
-        await waitForComfyCompletion(baseUrl, promptId, clientId, ctx.signal, ctx.fetch, ctx.WebSocket);
+        await waitForComfyCompletion(baseUrl, promptId, clientId, ctx.signal, ctx.fetch, ctx.WebSocket, authHeader);
         settled = true;
 
         const historyUrl = new URL(urlJoin(baseUrl, `/history/${promptId}`));
-        const historyResult = await ctx.fetch(historyUrl, { signal: ctx.signal });
+        const historyResult = await ctx.fetch(historyUrl, {
+            signal: ctx.signal,
+            ...(authHeader ? { headers: { 'Authorization': authHeader } } : {}),
+        });
         if (!historyResult.ok) {
             throw new Error('ComfyUI returned an error fetching history.');
         }
@@ -314,8 +324,13 @@ export async function dispatchSdComfy(ctx) {
             throw new Error('ComfyUI did not return any recognizable outputs.');
         }
         const imgUrl = new URL(urlJoin(baseUrl, '/view'));
-        imgUrl.search = `?filename=${imgInfo.filename}&subfolder=${imgInfo.subfolder}&type=${imgInfo.type}`;
-        const imgResponse = await ctx.fetch(imgUrl, { signal: ctx.signal });
+        imgUrl.searchParams.set('filename', String(imgInfo.filename ?? ''));
+        imgUrl.searchParams.set('subfolder', String(imgInfo.subfolder ?? ''));
+        imgUrl.searchParams.set('type', String(imgInfo.type ?? ''));
+        const imgResponse = await ctx.fetch(imgUrl, {
+            signal: ctx.signal,
+            ...(authHeader ? { headers: { 'Authorization': authHeader } } : {}),
+        });
         if (!imgResponse.ok) {
             throw new Error('ComfyUI returned an error.');
         }

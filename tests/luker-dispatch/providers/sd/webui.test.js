@@ -208,4 +208,20 @@ describe('dispatchSdWebui', () => {
         expect(ctx.inspection.failImage).toHaveBeenCalled();
         expect(ctx.inspection.failImage.mock.calls[0][1]).toBe(500);
     });
+
+    test('removes abort listener on completion so late signal abort does not POST /interrupt', async () => {
+        const onFetch = jest.fn(async (url) => {
+            if (String(url).includes('/options')) {
+                return new Response(JSON.stringify({ forge_preset: 'sd' }), { status: 200 });
+            }
+            return new Response(JSON.stringify({ images: ['AAAA'] }), { status: 200 });
+        });
+        const ctx = fakeCtx({ onFetch });
+        await dispatchSdWebui(ctx);
+        const interruptCallsBefore = onFetch.mock.calls.filter(([u]) => String(u).includes('/interrupt')).length;
+        ctx._abortController.abort('late abort after completion');
+        await new Promise(r => setImmediate(r));
+        const interruptCallsAfter = onFetch.mock.calls.filter(([u]) => String(u).includes('/interrupt')).length;
+        expect(interruptCallsAfter).toBe(interruptCallsBefore);
+    });
 });

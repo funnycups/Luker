@@ -149,5 +149,7 @@ export async function dispatchSdComfyRunPod(ctx) {
         ctx.emit.end();
     } catch (error) {
         handleSdDispatchError(ctx, error, 'ComfyUI error');
+    } finally {
+        ctx.signal?.removeEventListener?.('abort', onAbort);
     }
 }
