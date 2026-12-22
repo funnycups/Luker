@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 FunnyCups
 import { escapeHtml } from '../../lib/html-escape.js';
+import { ensureProposalBusStylesheetInjected } from '../ui/styles.js';
 
 /**
  * Renders the "turn actions" row above a message's proposal cards.
@@ -19,6 +20,7 @@ export function renderTurnActions({ pendingCount, committedCount, messageId, i18
     const showPending = pendingCount > 1;
     const showRollback = committedCount > 1;
     if (!showPending && !showRollback) return '';
+    ensureProposalBusStylesheetInjected();
     const msgAttr = escapeHtml(messageId);
     const btns = [];
     if (showPending) {

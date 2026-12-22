@@ -5,6 +5,8 @@
  */
 const STYLESHEET_ID = 'luker_lib_ui_stylesheet';
 const STYLESHEET_HREF = '/scripts/iteration-library/ui/styles.css';
+const PROPOSAL_BUS_STYLESHEET_ID = 'luker_lib_proposal_bus_stylesheet';
+const PROPOSAL_BUS_STYLESHEET_HREF = '/scripts/iteration-library/proposal-bus/proposal-bus.css';
 const REASONING_COPY_ATTR = 'data-luker-lib-copy-reasoning';
 
 let reasoningCopyListenerInstalled = false;
@@ -52,13 +54,30 @@ function installReasoningCopyListener() {
     });
 }
 
-export function ensureUiStylesheetInjected() {
-    if (typeof document === 'undefined') return;
-    installReasoningCopyListener();
-    if (document.getElementById(STYLESHEET_ID)) return;
+export function ensureProposalBusStylesheetInjected() {
+    if (typeof document === 'undefined' || !document.head) return;
+    if (
+        document.getElementById(PROPOSAL_BUS_STYLESHEET_ID)
+        || document.querySelector(`link[href*="${PROPOSAL_BUS_STYLESHEET_HREF}"]`)
+    ) {
+        return;
+    }
     const link = document.createElement('link');
-    link.id = STYLESHEET_ID;
+    link.id = PROPOSAL_BUS_STYLESHEET_ID;
     link.rel = 'stylesheet';
-    link.href = STYLESHEET_HREF;
+    link.href = PROPOSAL_BUS_STYLESHEET_HREF;
     document.head.appendChild(link);
+}
+
+export function ensureUiStylesheetInjected() {
+    if (typeof document === 'undefined' || !document.head) return;
+    installReasoningCopyListener();
+    if (!document.getElementById(STYLESHEET_ID)) {
+        const link = document.createElement('link');
+        link.id = STYLESHEET_ID;
+        link.rel = 'stylesheet';
+        link.href = STYLESHEET_HREF;
+        document.head.appendChild(link);
+    }
+    ensureProposalBusStylesheetInjected();
 }

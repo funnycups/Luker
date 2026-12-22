@@ -3,10 +3,51 @@
  */
 import { describe, it, expect, jest, beforeEach } from '@jest/globals';
 import { ensureUiStylesheetInjected } from '../../public/scripts/iteration-library/ui/styles.js';
+import * as uiNamespace from '../../public/scripts/iteration-library/ui/index.js';
+import * as proposalBusNamespace from '../../public/scripts/iteration-library/proposal-bus/index.js';
+import { renderProposalCard } from '../../public/scripts/iteration-library/proposal-bus/render-card.js';
+import { renderTurnActions } from '../../public/scripts/iteration-library/proposal-bus/render-turn.js';
 
-describe('reasoning copy interaction', () => {
+describe('reasoning copy interaction and shared stylesheet injection', () => {
     beforeEach(() => {
+        document.head.innerHTML = '';
         document.body.innerHTML = '';
+    });
+
+    it('idempotently injects both ui/styles.css and proposal-bus.css across ensureUiStylesheetInjected, renderProposalCard, and renderTurnActions without changing public exports', () => {
+        expect(Object.keys(uiNamespace).sort()).toEqual(['diff', 'ensureUiStylesheetInjected', 'message']);
+        expect(Object.keys(proposalBusNamespace).sort()).toEqual([
+            'createCustomToolAuthorHandler',
+            'createLorebookWriteHandler',
+            'createPresetCloneHandler',
+            'createProfileEditHandler',
+            'createProposalBus',
+            'createSkillAuthorHandler',
+            'customToolAuthor',
+            'lorebookWrite',
+            'presetClone',
+            'profileEdit',
+            'skillAuthor',
+        ]);
+
+        ensureUiStylesheetInjected();
+        ensureUiStylesheetInjected();
+        expect(document.head.querySelectorAll('#luker_lib_ui_stylesheet')).toHaveLength(1);
+        const busLinks = document.head.querySelectorAll('#luker_lib_proposal_bus_stylesheet');
+        expect(busLinks).toHaveLength(1);
+        expect(busLinks[0].getAttribute('href')).toBe('/scripts/iteration-library/proposal-bus/proposal-bus.css');
+
+        // Also injects on demand when proposalBus renderers run before ensureUiStylesheetInjected()
+        document.head.innerHTML = '';
+        renderProposalCard(
+            { id: 'p1', kind: 'k', status: 'pending', inverse: [] },
+            { renderDiffCard: () => '', label: () => 'L', icon: () => 'I', target: () => 'T' },
+        );
+        expect(document.head.querySelectorAll('#luker_lib_proposal_bus_stylesheet')).toHaveLength(1);
+
+        document.head.innerHTML = '';
+        renderTurnActions({ pendingCount: 2, committedCount: 0, messageId: 'm1' });
+        expect(document.head.querySelectorAll('#luker_lib_proposal_bus_stylesheet')).toHaveLength(1);
     });
 
     it('copies the reasoning body text when the copy button is clicked', () => {

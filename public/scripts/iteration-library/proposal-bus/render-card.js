@@ -18,6 +18,7 @@
  */
 
 import { conflictSummaryKey } from '../ui/strings.js';
+import { ensureProposalBusStylesheetInjected } from '../ui/styles.js';
 import { escapeHtml } from '../../lib/html-escape.js';
 
 function formatTime(ts) {
@@ -87,6 +88,7 @@ function conflictBlock(entry, i18n) {
 }
 
 export function renderProposalCard(entry, handler, opts = {}) {
+    ensureProposalBusStylesheetInjected();
     const i18n = typeof opts.i18n === 'function' ? opts.i18n : (s) => String(s ?? '');
     const helpers = { escapeHtml, formatTime, i18n };
     const body = handler.renderDiffCard(entry, helpers);
