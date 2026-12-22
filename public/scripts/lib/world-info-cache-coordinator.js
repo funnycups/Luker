@@ -676,7 +676,7 @@ export function createWorldInfoPersistenceCoordinator({
     }
 
     async function loadWorldInfo(name) {
-        const resolvedName = resolveWorldInfoName(name);
+        const resolvedName = String(resolveWorldInfoName(name) || '').trim();
         if (!resolvedName) {
             return;
         }
@@ -686,18 +686,22 @@ export function createWorldInfoPersistenceCoordinator({
     }
 
     function recordWorldInfoDeleted(resolvedWorldInfoName) {
-        pendingWorldInfoSaves.delete(resolvedWorldInfoName);
+        const key = String(resolvedWorldInfoName || '').trim();
+        if (!key) {
+            return;
+        }
+        pendingWorldInfoSaves.delete(key);
         if (pendingWorldInfoSaves.size === 0) {
             cancelDebounce(saveWorldDebounced);
         }
 
-        if (worldInfoCache.has(resolvedWorldInfoName)) {
-            worldInfoCache.delete(resolvedWorldInfoName);
+        if (worldInfoCache.has(key)) {
+            worldInfoCache.delete(key);
         }
-        worldInfoDeleteEpochs.set(resolvedWorldInfoName, (worldInfoDeleteEpochs.get(resolvedWorldInfoName) || 0) + 1);
-        worldInfoCacheWriteTokens.delete(resolvedWorldInfoName);
-        worldInfoCacheRollbackBaselines.delete(resolvedWorldInfoName);
-        worldInfoSnapshotCache.delete(resolvedWorldInfoName);
+        worldInfoDeleteEpochs.set(key, (worldInfoDeleteEpochs.get(key) || 0) + 1);
+        worldInfoCacheWriteTokens.delete(key);
+        worldInfoCacheRollbackBaselines.delete(key);
+        worldInfoSnapshotCache.delete(key);
         onInvalidateSearch();
     }
 
