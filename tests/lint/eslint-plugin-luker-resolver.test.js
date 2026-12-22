@@ -73,4 +73,40 @@ describe('.eslintrc.cjs eslint-plugin-luker resolver', () => {
             pkgB: path.join(checkoutB, 'eslint-rules', 'package.json'),
         });
     });
+
+    test('resolves eslint-plugin-luker for symlinked checkout origins after another checkout loads', () => {
+        const checkoutA = createCheckoutFixture('symlink-target-a');
+        const checkoutB = createCheckoutFixture('symlink-target-b');
+        const aliasParent = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-eslint-alias-'));
+        tempDirs.push(aliasParent);
+        const symlinkToA = path.join(aliasParent, 'worktree-link-a');
+        fs.symlinkSync(checkoutA, symlinkToA, 'dir');
+
+        const probeScript = `
+            const Module = require('node:module');
+            const path = require('node:path');
+            const [symlinkToA, checkoutB] = process.argv.slice(1);
+
+            require(path.join(symlinkToA, '.eslintrc.cjs'));
+            require(path.join(checkoutB, '.eslintrc.cjs'));
+
+            const reqRoot = Module.createRequire(path.join(symlinkToA, '__placeholder__.js'));
+            const reqNested = Module.createRequire(path.join(symlinkToA, 'src', 'endpoints', 'demo.js'));
+
+            process.stdout.write(JSON.stringify({
+                mainFromSymlinkRoot: reqRoot.resolve('eslint-plugin-luker'),
+                pkgFromSymlinkNested: reqNested.resolve('eslint-plugin-luker/package.json'),
+            }));
+        `;
+
+        const proc = spawnSync(process.execPath, ['-e', probeScript, symlinkToA, checkoutB], {
+            encoding: 'utf8',
+        });
+
+        expect(proc.status).toBe(0);
+        expect(JSON.parse(proc.stdout)).toEqual({
+            mainFromSymlinkRoot: path.join(checkoutA, 'eslint-rules', 'index.cjs'),
+            pkgFromSymlinkNested: path.join(checkoutA, 'eslint-rules', 'package.json'),
+        });
+    });
 });

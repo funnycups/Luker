@@ -24,31 +24,54 @@ Module._lukerPluginDefaultDir = checkoutPluginDir;
 
 if (!Module._lukerPluginResolverInstalled) {
     const origResolveFilename = Module._resolveFilename;
+    const resolveRealOrigin = (targetPath) => {
+        let current = path.resolve(targetPath);
+        const tail = [];
+        for (;;) {
+            try {
+                const realCurrent = fs.realpathSync(current);
+                return tail.length > 0 ? path.join(realCurrent, ...tail.reverse()) : realCurrent;
+            } catch {
+                const parentDir = path.dirname(current);
+                if (parentDir === current) {
+                    return null;
+                }
+                tail.push(path.basename(current));
+                current = parentDir;
+            }
+        }
+    };
     const pickLukerPluginDir = (parent, options) => {
         const origins = [
             ...(Array.isArray(options?.paths) ? options.paths : []),
             parent?.path,
             parent?.filename ? path.dirname(parent.filename) : null,
         ];
-        let bestRootLen = -1;
-        let matchedDir = null;
         for (const origin of origins) {
             if (typeof origin !== 'string' || !origin) {
                 continue;
             }
             const resolvedOrigin = path.resolve(origin);
-            for (const [root, pluginDir] of Module._lukerPluginRoots.entries()) {
-                const rel = path.relative(root, resolvedOrigin);
-                if (
-                    (!rel || (!rel.startsWith('..') && !path.isAbsolute(rel)))
-                    && root.length > bestRootLen
-                ) {
-                    bestRootLen = root.length;
-                    matchedDir = pluginDir;
+            const realOrigin = resolveRealOrigin(resolvedOrigin);
+            const candidates = realOrigin && realOrigin !== resolvedOrigin
+                ? [realOrigin, resolvedOrigin]
+                : [resolvedOrigin];
+            for (const candidateOrigin of candidates) {
+                let bestRootLen = -1;
+                let matchedDir = null;
+                for (const [root, pluginDir] of Module._lukerPluginRoots.entries()) {
+                    const rel = path.relative(root, candidateOrigin);
+                    if (
+                        (!rel || (!rel.startsWith('..') && !path.isAbsolute(rel)))
+                        && root.length > bestRootLen
+                    ) {
+                        bestRootLen = root.length;
+                        matchedDir = pluginDir;
+                    }
                 }
-            }
-            if (matchedDir) {
-                return matchedDir;
+                if (matchedDir) {
+                    return matchedDir;
+                }
             }
         }
         return Module._lukerPluginDefaultDir;
