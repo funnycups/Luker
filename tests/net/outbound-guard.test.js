@@ -6,6 +6,8 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import path from 'node:path';
+import vm from 'node:vm';
+import { Headers as FetchHeaders, Request as FetchRequest, Response as FetchResponse } from 'node-fetch';
 import { describe, expect, test } from '@jest/globals';
 import {
     createGuardedHttpAgents,
@@ -1102,5 +1104,159 @@ describe('createGuardedHttpAgents', () => {
         expect(safeNullProtoErr.message).toBe('');
         expect(redactText(Object.create(null))).toBe('');
         expect(sanitizeUrl(Object.create(null))).toBe('');
+    });
+
+    test('redacts Error-named subclasses, hostile prototype constructor getters, AggregateError.errors properties, huge sparse arrays, and Fetch Request/Response/Headers metadata', () => {
+        const usr = ['r8', 'proxy', 'user'].join('-');
+        const pwd = ['r8', 'proxy', 'secret'].join('-');
+        const apiSecret = `sk-${'b'.repeat(24)}`;
+        const cookieSecret = ['session', 'cookie', 'secret'].join('-');
+        const at = String.fromCharCode(64);
+        const httpProto = ['http', '://'].join('');
+        const socksProto = ['socks5', '://'].join('');
+        const maskedSocks = `${socksProto}${['***', '***'].join(':')}${at}127.0.0.1:1080`;
+
+        const createErrorNamedSubclass = () => {
+            class Error extends globalThis.Error {
+                #endpoint;
+                #apiKey;
+
+                constructor(message, endpoint, apiKey) {
+                    super(message);
+                    this.#endpoint = endpoint;
+                    this.#apiKey = apiKey;
+                }
+
+                get endpoint() {
+                    return this.#endpoint;
+                }
+
+                get apiKey() {
+                    return this.#apiKey;
+                }
+            }
+            return Error;
+        };
+
+        const NamedSubError = createErrorNamedSubclass();
+        const namedSubErr = new NamedSubError(
+            'upstream rejected request',
+            `${socksProto}${usr}:${pwd}${at}127.0.0.1:1080`,
+            pwd,
+        );
+        const safeNamedSub = redactError(namedSubErr);
+        expect(safeNamedSub).not.toBe(namedSubErr);
+        expect(safeNamedSub.endpoint).toBe(maskedSocks);
+        expect(safeNamedSub.apiKey).toBe('***');
+        expect(redactError(safeNamedSub)).toBe(safeNamedSub);
+
+        const hostileProto = Object.create(Error.prototype);
+        Object.defineProperty(hostileProto, 'constructor', {
+            configurable: true,
+            get() {
+                throw new TypeError('constructor getter boom');
+            },
+        });
+        Object.defineProperty(hostileProto, 'password', {
+            enumerable: true,
+            configurable: true,
+            get() {
+                return pwd;
+            },
+        });
+        const hostileErr = Object.setPrototypeOf(new Error('hostile proto failure'), hostileProto);
+        const safeHostile = redactError(hostileErr);
+        expect(safeHostile.password).toBe('***');
+        expect(redactError(safeHostile)).toBe(safeHostile);
+
+        const vmSubErr = vm.runInNewContext(`
+            class Error extends globalThis.Error {
+                #secret;
+                constructor(msg, secret) {
+                    super(msg);
+                    this.#secret = secret;
+                }
+                get secret() {
+                    return this.#secret;
+                }
+            }
+            new Error('cross-realm subclass', ${JSON.stringify(pwd)});
+        `);
+        const safeVmSub = redactError(vmSubErr);
+        expect(safeVmSub.secret).toBe('***');
+
+        const vmAgg = vm.runInNewContext(`
+            new AggregateError(
+                [new Error(${JSON.stringify(`${socksProto}${usr}:${pwd}${at}127.0.0.1:1080`)})],
+                'cross-realm aggregate',
+            );
+        `);
+        const safeVmAgg = redactError(vmAgg);
+        expect(safeVmAgg).toBeInstanceOf(AggregateError);
+        expect(safeVmAgg.errors[0].message).toBe(maskedSocks);
+
+        const aggWithArrayProp = new AggregateError([new Error('sub clean')], 'aggregate metadata');
+        aggWithArrayProp.errors.token = pwd;
+        const safeAggProp = redactError(aggWithArrayProp);
+        expect(safeAggProp).toBeInstanceOf(AggregateError);
+        expect(safeAggProp.errors.token).toBe('***');
+        expect(redactError(safeAggProp)).toBe(safeAggProp);
+
+        const hugeSparse = [];
+        hugeSparse[100_000_000] = `${socksProto}${usr}:${pwd}${at}127.0.0.1:1080`;
+        const hugeSparseErr = new Error('huge sparse carrier');
+        hugeSparseErr.items = hugeSparse;
+        const safeHugeSparse = redactError(hugeSparseErr);
+        expect(safeHugeSparse.items.length).toBe(100_000_001);
+        expect(0 in safeHugeSparse.items).toBe(false);
+        expect(safeHugeSparse.items[100_000_000]).toBe(maskedSocks);
+
+        const fetchErr = new Error('HTTP 401 Unauthorized');
+        fetchErr.nfHeaders = new FetchHeaders({
+            'Proxy-Authorization': `Basic ${pwd}`,
+            'X-Api-Key': pwd,
+            Cookie: `sid=${cookieSecret}`,
+            'X-Trace': 'ok-1',
+        });
+        fetchErr.request = new Request(`${httpProto}api.example.invalid:8080/v1/models?api_key=${pwd}`, {
+            method: 'POST',
+            headers: {
+                Authorization: `Bearer ${apiSecret}`,
+                'X-Client': 'unit-test',
+            },
+        });
+        fetchErr.nfRequest = new FetchRequest(`${httpProto}api.example.invalid:8080/v1/chat?token=${pwd}`, {
+            headers: {
+                'X-Api-Key': pwd,
+            },
+        });
+        fetchErr.response = new FetchResponse('unauthorized', {
+            status: 401,
+            statusText: 'Unauthorized',
+            headers: {
+                'Set-Cookie': `session=${cookieSecret}; HttpOnly`,
+                Authorization: `Bearer ${apiSecret}`,
+                'X-Request-Id': 'req-42',
+            },
+        });
+
+        const safeFetchErr = redactError(fetchErr);
+        expect(safeFetchErr).not.toBe(fetchErr);
+        expect(safeFetchErr.nfHeaders).toBeInstanceOf(FetchHeaders);
+        expect(safeFetchErr.nfHeaders.get('proxy-authorization')).toBe('***');
+        expect(safeFetchErr.nfHeaders.get('x-api-key')).toBe('***');
+        expect(safeFetchErr.nfHeaders.get('cookie')).toBe('***');
+        expect(safeFetchErr.nfHeaders.get('x-trace')).toBe('ok-1');
+        expect(safeFetchErr.request.url).toBe(`${httpProto}api.example.invalid:8080/v1/models?api_key=***`);
+        expect(safeFetchErr.request.method).toBe('POST');
+        expect(safeFetchErr.request.headers.get('authorization')).toBe('***');
+        expect(safeFetchErr.request.headers.get('x-client')).toBe('unit-test');
+        expect(safeFetchErr.nfRequest.url).toBe(`${httpProto}api.example.invalid:8080/v1/chat?token=***`);
+        expect(safeFetchErr.nfRequest.headers.get('x-api-key')).toBe('***');
+        expect(safeFetchErr.response.status).toBe(401);
+        expect(safeFetchErr.response.headers.get('set-cookie')).toBe('***');
+        expect(safeFetchErr.response.headers.get('authorization')).toBe('***');
+        expect(safeFetchErr.response.headers.get('x-request-id')).toBe('req-42');
+        expect(redactError(safeFetchErr)).toBe(safeFetchErr);
     });
 });

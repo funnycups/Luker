@@ -39,6 +39,14 @@ const UNCONDITIONAL_SENSITIVE_PROP_KEYS = new Set([
     'x-api-key',
 ]);
 
+const SENSITIVE_HTTP_HEADER_KEYS = new Set([
+    ...UNCONDITIONAL_SENSITIVE_PROP_KEYS,
+    'cookie',
+    'set-cookie',
+]);
+
+const NATIVE_ROOT_CTOR_RE = /^function\s+(?:Error|Object)\s*\(\)\s*\{\s*\[native code\]\s*\}$/;
+
 const CREDENTIAL_IDENTITY_PROP_KEYS = new Set([
     'userid',
     'username',
@@ -215,6 +223,218 @@ function safeGetProperty(target, key) {
     }
 }
 
+function getObjectTag(value) {
+    return Object.prototype.toString.call(value);
+}
+
+function isBuiltinRootPrototype(proto) {
+    if (!proto || proto === Error.prototype || proto === Object.prototype) {
+        return true;
+    }
+    const ctorDesc = Object.getOwnPropertyDescriptor(proto, 'constructor');
+    if (!ctorDesc || !Object.prototype.hasOwnProperty.call(ctorDesc, 'value') || typeof ctorDesc.value !== 'function') {
+        return false;
+    }
+    const ctor = ctorDesc.value;
+    const protoPropDesc = Object.getOwnPropertyDescriptor(ctor, 'prototype');
+    if (!protoPropDesc || !Object.prototype.hasOwnProperty.call(protoPropDesc, 'value') || protoPropDesc.value !== proto) {
+        return false;
+    }
+    const nameDesc = Object.getOwnPropertyDescriptor(ctor, 'name');
+    const ctorName = (nameDesc && Object.prototype.hasOwnProperty.call(nameDesc, 'value')) ? nameDesc.value : '';
+    if (ctorName !== 'Error' && ctorName !== 'Object') {
+        return false;
+    }
+    try {
+        return NATIVE_ROOT_CTOR_RE.test(Function.prototype.toString.call(ctor));
+    } catch {
+        return false;
+    }
+}
+
+function isHeadersInstance(value) {
+    if (typeof globalThis.Headers === 'function' && value instanceof globalThis.Headers) {
+        return true;
+    }
+    return Boolean(
+        value !== null
+        && typeof value === 'object'
+        && getObjectTag(value) === '[object Headers]'
+        && typeof (/** @type {any} */ (value)).entries === 'function'
+        && typeof (/** @type {any} */ (value)).get === 'function',
+    );
+}
+
+function isUrlInstance(value) {
+    if (value instanceof URL) {
+        return true;
+    }
+    return Boolean(
+        value !== null
+        && typeof value === 'object'
+        && getObjectTag(value) === '[object URL]'
+        && typeof (/** @type {any} */ (value)).href === 'string',
+    );
+}
+
+function isUrlSearchParamsInstance(value) {
+    if (isHeadersInstance(value)) {
+        return false;
+    }
+    if (value instanceof URLSearchParams) {
+        return true;
+    }
+    return Boolean(
+        value !== null
+        && typeof value === 'object'
+        && getObjectTag(value) === '[object URLSearchParams]'
+        && typeof (/** @type {any} */ (value)).entries === 'function',
+    );
+}
+
+function isRequestInstance(value) {
+    if (typeof globalThis.Request === 'function' && value instanceof globalThis.Request) {
+        return true;
+    }
+    if (value === null || typeof value !== 'object' || getObjectTag(value) !== '[object Request]') {
+        return false;
+    }
+    const headersRead = safeGetProperty(value, 'headers');
+    return headersRead.ok && isHeadersInstance(headersRead.value);
+}
+
+function isResponseInstance(value) {
+    if (typeof globalThis.Response === 'function' && value instanceof globalThis.Response) {
+        return true;
+    }
+    if (value === null || typeof value !== 'object' || getObjectTag(value) !== '[object Response]') {
+        return false;
+    }
+    const headersRead = safeGetProperty(value, 'headers');
+    return headersRead.ok && isHeadersInstance(headersRead.value);
+}
+
+function sanitizeHeadersObject(headersValue) {
+    let headersChanged = false;
+    /** @type {Array<[string, string]>} */
+    const nextEntries = [];
+    for (const [headerKey, headerVal] of headersValue.entries()) {
+        const strVal = safeToString(headerVal);
+        const safeHeaderVal = SENSITIVE_HTTP_HEADER_KEYS.has(safeToString(headerKey).toLowerCase())
+            ? (strVal.length > 0 ? '***' : strVal)
+            : redactText(strVal);
+        if (safeHeaderVal !== headerVal) {
+            headersChanged = true;
+        }
+        nextEntries.push([headerKey, safeHeaderVal]);
+    }
+    if (!headersChanged) {
+        return { changed: false, value: headersValue };
+    }
+    let nextHeaders = null;
+    const proto = Object.getPrototypeOf(headersValue);
+    const ctorDesc = proto ? Object.getOwnPropertyDescriptor(proto, 'constructor') : undefined;
+    const Ctor = (ctorDesc && Object.prototype.hasOwnProperty.call(ctorDesc, 'value') && typeof ctorDesc.value === 'function')
+        ? ctorDesc.value
+        : null;
+    if (Ctor) {
+        try {
+            const candidate = new Ctor();
+            if (typeof candidate?.append === 'function') {
+                nextHeaders = candidate;
+            }
+        } catch {
+            nextHeaders = null;
+        }
+    }
+    if (!nextHeaders && typeof globalThis.Headers === 'function') {
+        nextHeaders = new globalThis.Headers();
+    }
+    if (!nextHeaders) {
+        return { changed: true, value: Object.fromEntries(nextEntries) };
+    }
+    for (const [headerKey, safeHeaderVal] of nextEntries) {
+        nextHeaders.append(headerKey, safeHeaderVal);
+    }
+    return { changed: true, value: nextHeaders };
+}
+
+function sanitizeFetchRequestObject(reqValue) {
+    const urlRead = safeGetProperty(reqValue, 'url');
+    const hasStringUrl = urlRead.ok && typeof urlRead.value === 'string';
+    const safeUrl = hasStringUrl && urlRead.value ? sanitizeUrl(urlRead.value) : (hasStringUrl ? '' : undefined);
+    const urlChanged = hasStringUrl && safeUrl !== urlRead.value;
+
+    const referrerRead = safeGetProperty(reqValue, 'referrer');
+    const hasStringReferrer = referrerRead.ok && typeof referrerRead.value === 'string';
+    const safeReferrer = hasStringReferrer ? redactText(referrerRead.value) : undefined;
+    const referrerChanged = hasStringReferrer && safeReferrer !== referrerRead.value;
+
+    const headersRead = safeGetProperty(reqValue, 'headers');
+    const sanitizedHeaders = (headersRead.ok && isHeadersInstance(headersRead.value))
+        ? sanitizeHeadersObject(headersRead.value)
+        : { changed: false, value: headersRead.value };
+
+    if (!urlChanged && !referrerChanged && !sanitizedHeaders.changed) {
+        return { changed: false, value: reqValue };
+    }
+
+    const methodRead = safeGetProperty(reqValue, 'method');
+    const redirectRead = safeGetProperty(reqValue, 'redirect');
+    const snapshot = {
+        method: (methodRead.ok && typeof methodRead.value === 'string') ? methodRead.value : 'GET',
+        ...(hasStringUrl ? { url: safeUrl } : {}),
+        headers: sanitizedHeaders.value,
+        ...(redirectRead.ok && typeof redirectRead.value === 'string' ? { redirect: redirectRead.value } : {}),
+        ...(hasStringReferrer ? { referrer: safeReferrer } : {}),
+    };
+    Object.defineProperty(snapshot, Symbol.toStringTag, {
+        value: 'Request',
+        configurable: true,
+    });
+    return { changed: true, value: snapshot };
+}
+
+function sanitizeFetchResponseObject(resValue) {
+    const urlRead = safeGetProperty(resValue, 'url');
+    const hasStringUrl = urlRead.ok && typeof urlRead.value === 'string';
+    const safeUrl = hasStringUrl && urlRead.value ? sanitizeUrl(urlRead.value) : (hasStringUrl ? '' : undefined);
+    const urlChanged = hasStringUrl && safeUrl !== urlRead.value;
+
+    const statusTextRead = safeGetProperty(resValue, 'statusText');
+    const hasStringStatusText = statusTextRead.ok && typeof statusTextRead.value === 'string';
+    const safeStatusText = hasStringStatusText ? redactText(statusTextRead.value) : undefined;
+    const statusTextChanged = hasStringStatusText && safeStatusText !== statusTextRead.value;
+
+    const headersRead = safeGetProperty(resValue, 'headers');
+    const sanitizedHeaders = (headersRead.ok && isHeadersInstance(headersRead.value))
+        ? sanitizeHeadersObject(headersRead.value)
+        : { changed: false, value: headersRead.value };
+
+    if (!urlChanged && !statusTextChanged && !sanitizedHeaders.changed) {
+        return { changed: false, value: resValue };
+    }
+
+    const statusRead = safeGetProperty(resValue, 'status');
+    const okRead = safeGetProperty(resValue, 'ok');
+    const redirectedRead = safeGetProperty(resValue, 'redirected');
+    const typeRead = safeGetProperty(resValue, 'type');
+    const snapshot = {
+        ...(hasStringUrl ? { url: safeUrl } : {}),
+        ...(statusRead.ok && typeof statusRead.value === 'number' ? { status: statusRead.value } : {}),
+        ...(hasStringStatusText ? { statusText: safeStatusText } : {}),
+        ...(okRead.ok && typeof okRead.value === 'boolean' ? { ok: okRead.value } : {}),
+        ...(redirectedRead.ok && typeof redirectedRead.value === 'boolean' ? { redirected: redirectedRead.value } : {}),
+        ...(typeRead.ok && typeof typeRead.value === 'string' ? { type: typeRead.value } : {}),
+        headers: sanitizedHeaders.value,
+    };
+    Object.defineProperty(snapshot, Symbol.toStringTag, {
+        value: 'Response',
+        configurable: true,
+    });
+    return { changed: true, value: snapshot };
+}
+
 function isSensitiveObjectProperty(key, desc, lowerKeys, isErrorNode = false) {
     const lower = key.toLowerCase();
     if (UNCONDITIONAL_SENSITIVE_PROP_KEYS.has(lower)) {
@@ -260,7 +480,7 @@ export function redactError(err) {
             }
             return { kind: 'primitive', value: safeVal };
         }
-        if (value instanceof URL) {
+        if (isUrlInstance(value)) {
             const rawHref = value.href;
             const safeHref = sanitizeUrl(rawHref);
             if (safeHref !== rawHref) {
@@ -273,13 +493,22 @@ export function redactError(err) {
             }
             return { kind: 'primitive', value };
         }
-        if (value instanceof URLSearchParams) {
+        if (isHeadersInstance(value)) {
+            const sanitized = sanitizeHeadersObject(value);
+            if (sanitized.changed) {
+                ownerRecord.selfChanged = true;
+                return { kind: 'primitive', value: sanitized.value };
+            }
+            return { kind: 'primitive', value };
+        }
+        if (isUrlSearchParamsInstance(value)) {
             let paramsChanged = false;
             const nextParams = new URLSearchParams();
             for (const [paramKey, paramVal] of value.entries()) {
-                const safeParamVal = SENSITIVE_URL_QUERY_KEYS.has(paramKey.toLowerCase())
-                    ? (paramVal.length > 0 ? '***' : paramVal)
-                    : redactText(paramVal);
+                const strParamVal = safeToString(paramVal);
+                const safeParamVal = SENSITIVE_URL_QUERY_KEYS.has(safeToString(paramKey).toLowerCase())
+                    ? (strParamVal.length > 0 ? '***' : strParamVal)
+                    : redactText(strParamVal);
                 if (safeParamVal !== paramVal) {
                     paramsChanged = true;
                 }
@@ -291,26 +520,19 @@ export function redactError(err) {
             }
             return { kind: 'primitive', value };
         }
-        if (typeof globalThis.Headers === 'function' && value instanceof globalThis.Headers) {
-            let headersChanged = false;
-            /** @type {Array<[string, string]>} */
-            const nextEntries = [];
-            for (const [headerKey, headerVal] of value.entries()) {
-                const safeHeaderVal = UNCONDITIONAL_SENSITIVE_PROP_KEYS.has(headerKey.toLowerCase())
-                    ? (headerVal.length > 0 ? '***' : headerVal)
-                    : redactText(headerVal);
-                if (safeHeaderVal !== headerVal) {
-                    headersChanged = true;
-                }
-                nextEntries.push([headerKey, safeHeaderVal]);
-            }
-            if (headersChanged) {
+        if (isRequestInstance(value)) {
+            const sanitized = sanitizeFetchRequestObject(value);
+            if (sanitized.changed) {
                 ownerRecord.selfChanged = true;
-                const nextHeaders = new globalThis.Headers();
-                for (const [headerKey, safeHeaderVal] of nextEntries) {
-                    nextHeaders.append(headerKey, safeHeaderVal);
-                }
-                return { kind: 'primitive', value: nextHeaders };
+                return { kind: 'primitive', value: sanitized.value };
+            }
+            return { kind: 'primitive', value };
+        }
+        if (isResponseInstance(value)) {
+            const sanitized = sanitizeFetchResponseObject(value);
+            if (sanitized.changed) {
+                ownerRecord.selfChanged = true;
+                return { kind: 'primitive', value: sanitized.value };
             }
             return { kind: 'primitive', value };
         }
@@ -328,32 +550,6 @@ export function redactError(err) {
         }
         const idx = Number(key);
         return Number.isInteger(idx) && idx >= 0 && idx < length && String(idx) === key;
-    };
-
-    const inspectArrayElements = (arr, ownerRecord) => {
-        const len = arr.length;
-        const entries = new Array(len);
-        for (let i = 0; i < len; i += 1) {
-            if (!Object.prototype.hasOwnProperty.call(arr, i)) {
-                continue;
-            }
-            const elemDesc = Object.getOwnPropertyDescriptor(arr, i);
-            if (!elemDesc) {
-                continue;
-            }
-            if (!Object.prototype.hasOwnProperty.call(elemDesc, 'value')) {
-                if (typeof elemDesc.get !== 'function') {
-                    continue;
-                }
-                const read = safeGetProperty(arr, i);
-                entries[i] = read.ok
-                    ? inspectValue(read.value, ownerRecord)
-                    : { kind: 'primitive', value: undefined };
-                continue;
-            }
-            entries[i] = inspectValue(elemDesc.value, ownerRecord);
-        }
-        return entries;
     };
 
     const inspectObjectProperty = (current, key, lowerKeys, record, explicitDesc = undefined) => {
@@ -429,9 +625,11 @@ export function redactError(err) {
         }
 
         if (Array.isArray(current)) {
+            const len = current.length;
             const record = {
                 nodeKind: 'array',
                 source: current,
+                /** @type {Array<{ index: number, entry: any }>} */
                 entries: [],
                 props: [],
                 children: [],
@@ -440,10 +638,41 @@ export function redactError(err) {
                 clone: current,
             };
             nodes.set(current, record);
-            record.entries = inspectArrayElements(current, record);
 
             const ownKeys = Reflect.ownKeys(current);
-            const extraKeys = ownKeys.filter(k => k !== 'length' && !isCanonicalArrayIndex(k, current.length));
+            const extraKeys = [];
+            for (const key of ownKeys) {
+                if (key === 'length') {
+                    continue;
+                }
+                if (isCanonicalArrayIndex(key, len)) {
+                    const idx = Number(key);
+                    const elemDesc = Object.getOwnPropertyDescriptor(current, key);
+                    if (!elemDesc) {
+                        continue;
+                    }
+                    if (!Object.prototype.hasOwnProperty.call(elemDesc, 'value')) {
+                        if (typeof elemDesc.get !== 'function') {
+                            continue;
+                        }
+                        const read = safeGetProperty(current, idx);
+                        record.entries.push({
+                            index: idx,
+                            entry: read.ok
+                                ? inspectValue(read.value, record)
+                                : { kind: 'primitive', value: undefined },
+                        });
+                    } else {
+                        record.entries.push({
+                            index: idx,
+                            entry: inspectValue(elemDesc.value, record),
+                        });
+                    }
+                } else {
+                    extraKeys.push(key);
+                }
+            }
+
             if (extraKeys.length > 0) {
                 const lowerKeys = new Set(
                     extraKeys
@@ -495,10 +724,13 @@ export function redactError(err) {
         const rawName = (nameRead.ok && typeof nameRead.value === 'string') ? nameRead.value : 'Error';
         const redactedName = redactText(rawName);
 
+        const isAggregate = current instanceof globalThis.AggregateError
+            || (rawName === 'AggregateError' && Array.isArray(safeGetProperty(current, 'errors').value));
+
         const record = {
             nodeKind: 'error',
             source: current,
-            isAggregate: current instanceof globalThis.AggregateError,
+            isAggregate,
             redactedName,
             redactedMessage,
             redactedStack,
@@ -507,7 +739,7 @@ export function redactError(err) {
             causeEntry: undefined,
             hasOwnErrors: false,
             errorsEnumerable: false,
-            errorEntries: undefined,
+            errorsEntry: undefined,
             props: [],
             children: [],
             selfChanged: false,
@@ -529,15 +761,9 @@ export function redactError(err) {
         /** @type {Array<{ key: string, desc: PropertyDescriptor }>} */
         const protoGetters = [];
         let proto = Object.getPrototypeOf(current);
-        while (
-            proto
-            && proto !== Error.prototype
-            && proto !== Object.prototype
-            && proto.constructor?.name !== 'Error'
-            && proto.constructor?.name !== 'Object'
-        ) {
+        while (proto && !isBuiltinRootPrototype(proto)) {
             for (const key of Object.getOwnPropertyNames(proto)) {
-                if (key === 'constructor' || seenNames.has(key)) {
+                if (key === 'constructor' || key === '__proto__' || seenNames.has(key)) {
                     continue;
                 }
                 const desc = Object.getOwnPropertyDescriptor(proto, key);
@@ -576,7 +802,7 @@ export function redactError(err) {
                 skipErrorsKey = true;
                 record.hasOwnErrors = true;
                 record.errorsEnumerable = Boolean(errorsDesc.enumerable);
-                record.errorEntries = inspectArrayElements(errorsRead.value, record);
+                record.errorsEntry = inspectValue(errorsRead.value, record);
             }
         }
 
@@ -649,10 +875,8 @@ export function redactError(err) {
     for (const record of nodes.values()) {
         if (!record.needsClone) continue;
         if (record.nodeKind === 'array') {
-            for (let i = 0; i < record.entries.length; i += 1) {
-                if (Object.prototype.hasOwnProperty.call(record.entries, i)) {
-                    record.clone[i] = resolveEntry(record.entries[i]);
-                }
+            for (const { index, entry } of record.entries) {
+                record.clone[index] = resolveEntry(entry);
             }
             for (const prop of record.props) {
                 if (prop.setterOnlyDesc) {
@@ -698,12 +922,7 @@ export function redactError(err) {
             });
         }
         if (record.hasOwnErrors) {
-            const resolvedErrors = new Array(record.errorEntries.length);
-            for (let i = 0; i < record.errorEntries.length; i += 1) {
-                if (Object.prototype.hasOwnProperty.call(record.errorEntries, i)) {
-                    resolvedErrors[i] = resolveEntry(record.errorEntries[i]);
-                }
-            }
+            const resolvedErrors = resolveEntry(record.errorsEntry);
             if (record.isAggregate || !record.errorsEnumerable) {
                 Object.defineProperty(clone, 'errors', {
                     value: resolvedErrors,
