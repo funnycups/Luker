@@ -74,6 +74,10 @@ final class ViewController: UIViewController {
         private let cancelValue: Value
         private var onFinish: (() -> Void)?
 
+        var isCompleted: Bool {
+            handler == nil
+        }
+
         init(
             cancelValue: Value,
             handler: @escaping (Value) -> Void,
@@ -1000,24 +1004,22 @@ final class ViewController: UIViewController {
     }
 
     /// Presents a modal controller once any in-flight UIKit modal transition
-    /// settles. `remainingDeferrals` bounds retries to the discrete 4-step UIKit
-    /// transition chain (prior modal dismissal -> pending popup presentation ->
-    /// popup presentation animation -> target modal presentation).
+    /// settles. `remainingDeferrals` bounds retries to `LukerModalTransitionPolicy.maxTransitionDeferrals`.
     private func presentModalWhenReady(
         preferredHost: UIViewController? = nil,
-        remainingDeferrals: Int = 4,
+        remainingDeferrals: Int = LukerModalTransitionPolicy.maxTransitionDeferrals,
         suppressedDebugMessage: String,
         onSkipped: (() -> Void)? = nil,
         buildController: @escaping (UIViewController) -> UIViewController
     ) {
         let host = resolveModalPresentationHost(preferred: preferredHost)
-        if canPresentModal(on: host) {
+        let step = modalPresentationStep(for: host, remainingDeferrals: remainingDeferrals)
+        switch step {
+        case .presentNow:
             let modal = buildController(host)
             host.present(modal, animated: true)
-            return
-        }
-        if remainingDeferrals > 0 {
-            let retry: () -> Void = { [weak self, weak preferredHost] in
+        case .waitForPresentedDismissal, .waitForHostTransition, .waitForRootPopupAttachment:
+            scheduleAfterModalTransitionStep(step, targetHost: host) { [weak self, weak preferredHost] in
                 guard let self else {
                     onSkipped?()
                     return
@@ -1030,37 +1032,10 @@ final class ViewController: UIViewController {
                     buildController: buildController
                 )
             }
-            if let presented = host.presentedViewController, presented.isBeingDismissed {
-                if let coordinator = presented.transitionCoordinator {
-                    coordinator.animate(alongsideTransition: nil) { _ in retry() }
-                } else {
-                    DispatchQueue.main.async(execute: retry)
-                }
-                return
-            }
-            if host.isBeingPresented || host.isBeingDismissed || host.transitionCoordinator != nil {
-                if let coordinator = host.transitionCoordinator {
-                    coordinator.animate(alongsideTransition: nil) { _ in retry() }
-                } else {
-                    DispatchQueue.main.async(execute: retry)
-                }
-                return
-            }
-            if host !== self,
-               host.presentingViewController == nil,
-               popupViewController === host {
-                if let coordinator = presentedViewController?.transitionCoordinator ?? transitionCoordinator {
-                    coordinator.animate(alongsideTransition: nil) { _ in
-                        DispatchQueue.main.async(execute: retry)
-                    }
-                } else {
-                    DispatchQueue.main.async(execute: retry)
-                }
-                return
-            }
+        case .abort:
+            LukerDebugTrail.shared.append(category: "native", text: suppressedDebugMessage)
+            onSkipped?()
         }
-        LukerDebugTrail.shared.append(category: "native", text: suppressedDebugMessage)
-        onSkipped?()
     }
 
     private func presentShareSheet(
@@ -1103,7 +1078,7 @@ final class ViewController: UIViewController {
     private func showPendingCrashIfNeeded() {
         guard !pendingCrashShown else { return }
         guard view.window != nil else { return }
-        guard presentedViewController == nil, popupViewController == nil else {
+        guard canPresentModal(on: self), popupViewController == nil else {
             guard pendingCrashRetryCount < 20 else { return }
             pendingCrashRetryCount += 1
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
@@ -1338,27 +1313,92 @@ final class ViewController: UIViewController {
 
     private var activePresentationHost: UIViewController {
         if let popup = popupViewController,
-           !popup.isBeingDismissed {
+           LukerModalTransitionPolicy.isPopupUsableHost(
+               isBeingDismissed: popup.isBeingDismissed,
+               isClosing: popup.isClosing
+           ) {
             return popup
         }
         return self
     }
 
     private func canPresentModal(on host: UIViewController) -> Bool {
-        host.viewIfLoaded?.window != nil
-            && !host.isBeingPresented
-            && !host.isBeingDismissed
-            && host.transitionCoordinator == nil
-            && host.presentedViewController == nil
-            && (host === self || host.presentingViewController != nil)
+        modalHostSnapshot(for: host).canPresentImmediately
+    }
+
+    private func modalHostSnapshot(for host: UIViewController) -> LukerModalHostSnapshot {
+        host.lukerModalHostSnapshot(isRootHost: host === self) { modal in
+            (modal as? LukerPopupWebViewController)?.isClosing ?? false
+        }
+    }
+
+    private func modalPresentationStep(
+        for host: UIViewController,
+        remainingDeferrals: Int
+    ) -> LukerModalTransitionStep {
+        let targetSnapshot = modalHostSnapshot(for: host)
+        let rootSnapshot = (host === self) ? targetSnapshot : modalHostSnapshot(for: self)
+        let isPendingPopup = (host !== self)
+            && (host === popupViewController)
+            && (host.presentingViewController == nil)
+        let isTargetClosing = (host as? LukerPopupWebViewController)?.isClosing ?? false
+        return LukerModalTransitionPolicy.decideModalPresentationStep(
+            target: targetSnapshot,
+            root: rootSnapshot,
+            isPendingManagedPopup: isPendingPopup,
+            isTargetClosing: isTargetClosing,
+            remainingDeferrals: remainingDeferrals
+        )
+    }
+
+    private func scheduleAfterModalTransitionStep(
+        _ step: LukerModalTransitionStep,
+        targetHost: UIViewController,
+        _ retry: @escaping () -> Void
+    ) {
+        switch step {
+        case .waitForPresentedDismissal(let useCoordinator, let hopMainQueue):
+            let coordinator = useCoordinator ? targetHost.presentedViewController?.transitionCoordinator : nil
+            Self.lukerRunAfterTransition(
+                on: coordinator,
+                hopMainQueueAfterCoordinator: hopMainQueue,
+                retry
+            )
+        case .waitForHostTransition(let useCoordinator):
+            let coordinator = useCoordinator ? targetHost.transitionCoordinator : nil
+            Self.lukerRunAfterTransition(on: coordinator, retry)
+        case .waitForRootPopupAttachment(let usePresentedCoordinator, let useRootCoordinator):
+            let coordinator: UIViewControllerTransitionCoordinator?
+            if usePresentedCoordinator {
+                coordinator = presentedViewController?.transitionCoordinator
+            } else if useRootCoordinator {
+                coordinator = transitionCoordinator
+            } else {
+                coordinator = nil
+            }
+            Self.lukerRunAfterTransition(
+                on: coordinator,
+                hopMainQueueAfterCoordinator: coordinator != nil,
+                retry
+            )
+        case .presentNow, .abort:
+            break
+        }
     }
 
     private func resolveModalPresentationHost(preferred presenter: UIViewController? = nil) -> UIViewController {
         if let presenter,
            presenter !== self,
            !presenter.isBeingDismissed {
-            if presenter === popupViewController {
-                return presenter
+            if let popup = presenter as? LukerPopupWebViewController {
+                if popup === popupViewController,
+                   LukerModalTransitionPolicy.isPopupUsableHost(
+                       isBeingDismissed: popup.isBeingDismissed,
+                       isClosing: popup.isClosing
+                   ) {
+                    return popup
+                }
+                return activePresentationHost
             }
             if presenter.viewIfLoaded?.window != nil,
                presenter.presentingViewController != nil {
@@ -1371,7 +1411,7 @@ final class ViewController: UIViewController {
     private func dismissOrphanedAlert(_ alert: UIAlertController?, on host: UIViewController?) {
         guard let alert, let host, !host.isBeingDismissed else { return }
         if alert.isBeingPresented, let coordinator = alert.transitionCoordinator {
-            coordinator.animate(alongsideTransition: nil) { [weak host, weak alert] _ in
+            Self.lukerRunAfterTransition(on: coordinator) { [weak host, weak alert] in
                 guard let host,
                       let alert,
                       host.presentedViewController === alert,
@@ -1401,7 +1441,10 @@ final class ViewController: UIViewController {
     private func presentPopupWebView(_ popupWebView: WKWebView, initialURL: URL?) -> Bool {
         if let existing = popupViewController,
            presentedViewController === existing,
-           !existing.isBeingDismissed {
+           LukerModalTransitionPolicy.isPopupUsableHost(
+               isBeingDismissed: existing.isBeingDismissed,
+               isClosing: existing.isClosing
+           ) {
             cancelMainJSDialogs(hostedBy: existing)
             cancelHttpAuthChallenges(forPopup: existing)
             existing.replaceWebView(popupWebView, initialURL: initialURL)
@@ -1412,6 +1455,7 @@ final class ViewController: UIViewController {
         let controller = LukerPopupWebViewController(
             webView: popupWebView,
             initialURL: initialURL,
+            hostRootController: self,
             onHttpAuthChallenge: { [weak self] challenge, presenter, completionHandler in
                 guard let self else {
                     completionHandler(.cancelAuthenticationChallenge, nil)
@@ -1433,11 +1477,11 @@ final class ViewController: UIViewController {
             onClosed: { [weak self] in
                 guard let self else { return }
                 if let createdController {
-                    self.cancelMainJSDialogs(hostedBy: createdController)
-                    self.cancelHttpAuthChallenges(forPopup: createdController)
                     if self.popupViewController === createdController {
                         self.popupViewController = nil
                     }
+                    self.cancelMainJSDialogs(hostedBy: createdController)
+                    self.cancelHttpAuthChallenges(forPopup: createdController)
                 }
                 guard self.popupViewController == nil, self.presentedViewController == nil else {
                     return
@@ -1448,74 +1492,81 @@ final class ViewController: UIViewController {
         createdController = controller
         controller.loadViewIfNeeded()
 
-        let finishDeferredPopupPresentation: () -> Void = { [weak self] in
-            guard let self else {
-                controller.closePopup(animated: false)
-                return
-            }
-            guard self.popupViewController === controller else {
-                controller.closePopup(animated: false)
-                return
-            }
-            guard self.presentedViewController == nil, self.canPresentModal(on: self) else {
-                self.popupViewController = nil
-                controller.closePopup(animated: false)
-                return
-            }
-            self.present(controller, animated: true) { [weak self] in
+        let initialStep = modalPresentationStep(
+            for: self,
+            remainingDeferrals: LukerModalTransitionPolicy.maxTransitionDeferrals
+        )
+        switch initialStep {
+        case .presentNow:
+            popupViewController = controller
+            present(controller, animated: true) { [weak self] in
                 self?.presentNextHttpAuthDialog()
             }
-        }
+            return true
 
-        if let presented = presentedViewController {
-            if presented.isBeingDismissed {
-                if let previousPending = popupViewController, previousPending !== presented {
-                    popupViewController = nil
-                    previousPending.closePopup(animated: false)
-                }
-                popupViewController = controller
-                if let coordinator = presented.transitionCoordinator {
-                    coordinator.animate(alongsideTransition: nil) { _ in
-                        finishDeferredPopupPresentation()
-                    }
-                } else {
-                    DispatchQueue.main.async(execute: finishDeferredPopupPresentation)
-                }
-                return true
+        case .waitForPresentedDismissal, .waitForHostTransition, .waitForRootPopupAttachment:
+            if let previousPending = popupViewController, previousPending !== presentedViewController {
+                popupViewController = nil
+                previousPending.closePopup(animated: false)
             }
-            LukerDebugTrail.shared.append(
-                category: "native",
-                text: "popup presentation skipped: another modal is active"
-            )
+            popupViewController = controller
+            scheduleAfterModalTransitionStep(initialStep, targetHost: self) { [weak self] in
+                guard let self else {
+                    controller.closePopup(animated: false)
+                    return
+                }
+                self.attemptDeferredPopupPresentation(
+                    controller,
+                    remainingDeferrals: LukerModalTransitionPolicy.maxTransitionDeferrals - 1
+                )
+            }
+            return true
+
+        case .abort:
+            let reason = presentedViewController != nil
+                ? "popup presentation skipped: another modal is active"
+                : "popup presentation skipped: host cannot present modal"
+            LukerDebugTrail.shared.append(category: "native", text: reason)
             controller.closePopup(animated: false)
             return false
         }
+    }
 
-        if !canPresentModal(on: self) {
-            if let coordinator = transitionCoordinator {
-                if let previousPending = popupViewController {
-                    popupViewController = nil
-                    previousPending.closePopup(animated: false)
+    private func attemptDeferredPopupPresentation(
+        _ controller: LukerPopupWebViewController,
+        remainingDeferrals: Int
+    ) {
+        guard popupViewController === controller, !controller.isClosing else {
+            controller.closePopup(animated: false)
+            return
+        }
+        let step = modalPresentationStep(for: self, remainingDeferrals: remainingDeferrals)
+        switch step {
+        case .presentNow:
+            present(controller, animated: true) { [weak self] in
+                self?.presentNextHttpAuthDialog()
+            }
+        case .waitForPresentedDismissal, .waitForHostTransition, .waitForRootPopupAttachment:
+            scheduleAfterModalTransitionStep(step, targetHost: self) { [weak self] in
+                guard let self else {
+                    controller.closePopup(animated: false)
+                    return
                 }
-                popupViewController = controller
-                coordinator.animate(alongsideTransition: nil) { _ in
-                    finishDeferredPopupPresentation()
-                }
-                return true
+                self.attemptDeferredPopupPresentation(
+                    controller,
+                    remainingDeferrals: remainingDeferrals - 1
+                )
+            }
+        case .abort:
+            if popupViewController === controller {
+                popupViewController = nil
             }
             LukerDebugTrail.shared.append(
                 category: "native",
-                text: "popup presentation skipped: host cannot present modal"
+                text: "popup deferred presentation aborted: host unavailable"
             )
             controller.closePopup(animated: false)
-            return false
         }
-
-        popupViewController = controller
-        present(controller, animated: true) { [weak self] in
-            self?.presentNextHttpAuthDialog()
-        }
-        return true
     }
 
     private func dismissPopupWindow(animated: Bool) {
@@ -1653,7 +1704,10 @@ final class ViewController: UIViewController {
             if item.belongsToPopup {
                 guard let owner = item.popupOwner,
                       owner === popupViewController,
-                      !owner.isBeingDismissed else {
+                      LukerModalTransitionPolicy.isPopupUsableHost(
+                          isBeingDismissed: owner.isBeingDismissed,
+                          isClosing: owner.isClosing
+                      ) else {
                     item.resolve(.cancelAuthenticationChallenge)
                     continue
                 }
@@ -1664,43 +1718,20 @@ final class ViewController: UIViewController {
 
         guard !httpAuthDialogVisible, let next = pendingHttpAuthChallenges.first else { return }
         let hostPresenter = resolveModalPresentationHost(preferred: next.presenter)
-        guard canPresentModal(on: hostPresenter) else {
-            if let presented = hostPresenter.presentedViewController,
-               presented.isBeingDismissed,
-               let coordinator = presented.transitionCoordinator {
-                guard !httpAuthWaitingOnTransition else { return }
-                httpAuthWaitingOnTransition = true
-                coordinator.animate(alongsideTransition: nil) { [weak self] _ in
-                    guard let self else { return }
-                    self.httpAuthWaitingOnTransition = false
-                    self.presentNextHttpAuthDialog()
-                }
-                return
+        let step = modalPresentationStep(for: hostPresenter, remainingDeferrals: 1)
+        switch step {
+        case .presentNow:
+            break
+        case .waitForPresentedDismissal, .waitForHostTransition, .waitForRootPopupAttachment:
+            guard !httpAuthWaitingOnTransition else { return }
+            httpAuthWaitingOnTransition = true
+            scheduleAfterModalTransitionStep(step, targetHost: hostPresenter) { [weak self] in
+                guard let self else { return }
+                self.httpAuthWaitingOnTransition = false
+                self.presentNextHttpAuthDialog()
             }
-            if (hostPresenter.isBeingPresented || hostPresenter.isBeingDismissed),
-               let coordinator = hostPresenter.transitionCoordinator {
-                guard !httpAuthWaitingOnTransition else { return }
-                httpAuthWaitingOnTransition = true
-                coordinator.animate(alongsideTransition: nil) { [weak self] _ in
-                    guard let self else { return }
-                    self.httpAuthWaitingOnTransition = false
-                    self.presentNextHttpAuthDialog()
-                }
-                return
-            }
-            if hostPresenter !== self,
-               hostPresenter.presentingViewController == nil,
-               popupViewController === hostPresenter,
-               let coordinator = presentedViewController?.transitionCoordinator ?? transitionCoordinator {
-                guard !httpAuthWaitingOnTransition else { return }
-                httpAuthWaitingOnTransition = true
-                coordinator.animate(alongsideTransition: nil) { [weak self] _ in
-                    guard let self else { return }
-                    self.httpAuthWaitingOnTransition = false
-                    self.presentNextHttpAuthDialog()
-                }
-                return
-            }
+            return
+        case .abort:
             guard !httpAuthRetryScheduled else { return }
             httpAuthRetryScheduled = true
             DispatchQueue.main.asyncAfter(deadline: .now() + Self.httpAuthDialogRetryInterval) { [weak self] in
@@ -2391,6 +2422,7 @@ extension ViewController: WKUIDelegate {
     /// JS alert()/confirm()/prompt() land here; show them natively so the web
     /// UI can use the same dialogs it uses on Android.
     private func presentMainJavaScriptDialog<Value>(
+        in webView: WKWebView,
         cancelValue: Value,
         buildAlert: @escaping (JSDialogCompletion<Value>) -> UIAlertController,
         completionHandler: @escaping (Value) -> Void
@@ -2406,84 +2438,77 @@ extension ViewController: WKUIDelegate {
             }
         )
 
-        func attemptPresentation(allowTransitionDeferral: Bool) {
-            let host = self.activePresentationHost
-            if self.canPresentModal(on: host) {
-                let alert = buildAlert(completion)
-                self.activeMainJSDialogs[dialogID] = ActiveJSDialogSession(
-                    host: host,
-                    alert: alert,
-                    cancel: { [weak completion] in
-                        completion?.cancel()
-                    }
+        attemptMainJSDialogPresentation(
+            for: webView,
+            dialogID: dialogID,
+            completion: completion,
+            buildAlert: buildAlert,
+            remainingDeferrals: LukerModalTransitionPolicy.maxTransitionDeferrals,
+            isDeferredRetry: false
+        )
+    }
+
+    private func attemptMainJSDialogPresentation<Value>(
+        for webView: WKWebView,
+        dialogID: UUID,
+        completion: JSDialogCompletion<Value>,
+        buildAlert: @escaping (JSDialogCompletion<Value>) -> UIAlertController,
+        remainingDeferrals: Int,
+        isDeferredRetry: Bool
+    ) {
+        guard !completion.isCompleted else { return }
+        if isDeferredRetry, activeMainJSDialogs.removeValue(forKey: dialogID) == nil {
+            completion.cancel()
+            return
+        }
+        guard self.webView === webView else {
+            completion.cancel()
+            return
+        }
+
+        let host = activePresentationHost
+        let step = modalPresentationStep(for: host, remainingDeferrals: remainingDeferrals)
+        switch step {
+        case .presentNow:
+            let alert = buildAlert(completion)
+            activeMainJSDialogs[dialogID] = ActiveJSDialogSession(
+                host: host,
+                alert: alert,
+                cancel: { [weak completion] in
+                    completion?.cancel()
+                }
+            )
+            host.present(alert, animated: true)
+
+        case .waitForPresentedDismissal, .waitForHostTransition, .waitForRootPopupAttachment:
+            activeMainJSDialogs[dialogID] = ActiveJSDialogSession(
+                host: host,
+                cancel: { [weak completion] in
+                    completion?.cancel()
+                }
+            )
+            scheduleAfterModalTransitionStep(step, targetHost: host) { [weak self, weak webView] in
+                guard let self, let webView else {
+                    completion.cancel()
+                    return
+                }
+                self.attemptMainJSDialogPresentation(
+                    for: webView,
+                    dialogID: dialogID,
+                    completion: completion,
+                    buildAlert: buildAlert,
+                    remainingDeferrals: remainingDeferrals - 1,
+                    isDeferredRetry: true
                 )
-                host.present(alert, animated: true)
-                return
             }
-            if allowTransitionDeferral {
-                let retryAfterDeferral: () -> Void = { [weak self] in
-                    guard let self else {
-                        completion.cancel()
-                        return
-                    }
-                    self.activeMainJSDialogs.removeValue(forKey: dialogID)
-                    attemptPresentation(allowTransitionDeferral: false)
-                }
-                if let presented = host.presentedViewController, presented.isBeingDismissed {
-                    self.activeMainJSDialogs[dialogID] = ActiveJSDialogSession(
-                        host: presented,
-                        cancel: { [weak completion] in
-                            completion?.cancel()
-                        }
-                    )
-                    if let coordinator = presented.transitionCoordinator {
-                        coordinator.animate(alongsideTransition: nil) { _ in retryAfterDeferral() }
-                    } else {
-                        DispatchQueue.main.async(execute: retryAfterDeferral)
-                    }
-                    return
-                }
-                if host.isBeingPresented || host.isBeingDismissed || host.transitionCoordinator != nil {
-                    self.activeMainJSDialogs[dialogID] = ActiveJSDialogSession(
-                        host: host,
-                        cancel: { [weak completion] in
-                            completion?.cancel()
-                        }
-                    )
-                    if let coordinator = host.transitionCoordinator {
-                        coordinator.animate(alongsideTransition: nil) { _ in retryAfterDeferral() }
-                    } else {
-                        DispatchQueue.main.async(execute: retryAfterDeferral)
-                    }
-                    return
-                }
-                if host !== self,
-                   host.presentingViewController == nil,
-                   self.popupViewController === host {
-                    self.activeMainJSDialogs[dialogID] = ActiveJSDialogSession(
-                        host: host,
-                        cancel: { [weak completion] in
-                            completion?.cancel()
-                        }
-                    )
-                    if let coordinator = self.presentedViewController?.transitionCoordinator ?? self.transitionCoordinator {
-                        coordinator.animate(alongsideTransition: nil) { _ in
-                            DispatchQueue.main.async(execute: retryAfterDeferral)
-                        }
-                    } else {
-                        DispatchQueue.main.async(execute: retryAfterDeferral)
-                    }
-                    return
-                }
-            }
+
+        case .abort:
             LukerDebugTrail.shared.append(
                 category: "native",
                 text: "js dialog suppressed: modal presentation unavailable"
             )
             completion.cancel()
         }
-
-        attemptPresentation(allowTransitionDeferral: true)
     }
 
     func webView(
@@ -2493,6 +2518,7 @@ extension ViewController: WKUIDelegate {
         completionHandler: @escaping () -> Void
     ) {
         presentMainJavaScriptDialog(
+            in: webView,
             cancelValue: (),
             buildAlert: { completion in
                 let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
@@ -2512,6 +2538,7 @@ extension ViewController: WKUIDelegate {
         completionHandler: @escaping (Bool) -> Void
     ) {
         presentMainJavaScriptDialog(
+            in: webView,
             cancelValue: false,
             buildAlert: { completion in
                 let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
@@ -2535,6 +2562,7 @@ extension ViewController: WKUIDelegate {
         completionHandler: @escaping (String?) -> Void
     ) {
         presentMainJavaScriptDialog(
+            in: webView,
             cancelValue: nil,
             buildAlert: { completion in
                 let alert = UIAlertController(title: nil, message: prompt, preferredStyle: .alert)
