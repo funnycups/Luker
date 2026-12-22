@@ -10,6 +10,7 @@ import {
     registerOpenPopupDialog,
     unregisterOpenPopupDialog,
 } from './lib/popup-dialog.js';
+import { shouldBlockEscapeClose } from './lib/code-editor-core.js';
 import { shouldSendOnEnter } from './RossAscends-mods.js';
 import { t } from './i18n.js';
 import { power_user, toastPositionClasses } from './power-user.js';
@@ -198,6 +199,8 @@ export class Popup {
 
     /** @type {boolean} */ #allowEscapeClose;
     /** @type {boolean} */ #isClosingPrevented;
+    /** @type {boolean} */ #isCompleting = false;
+    /** @type {boolean} */ #isClosed = false;
     /** @type {number} */ #lastEscapePress = 0;
     /** @type {boolean} */ #isShowingForceCloseConfirm = false;
     /** @type {Element | null} */ #returnFocus = null;
@@ -603,7 +606,12 @@ export class Popup {
 
         // Bind dialog listeners manually, so we can be sure context is preserved
         const cancelListener = async (evt) => {
-            if (hasOpenPopupChildOverlay(this.dlg, document)) {
+            if (this.#isCompleting || this.#isClosed || this.dlg.hasAttribute('closing')) {
+                evt.preventDefault();
+                evt.stopPropagation();
+                return;
+            }
+            if (shouldBlockEscapeClose(document.activeElement) || hasOpenPopupChildOverlay(this.dlg, document)) {
                 evt.preventDefault();
                 evt.stopPropagation();
                 return;
@@ -678,6 +686,10 @@ export class Popup {
             if (evt.isComposing || evt.keyCode === 229)
                 return;
             switch (evt.key) {
+                case 'Escape': {
+                    evt.stopPropagation();
+                    break;
+                }
                 case 'Enter': {
                     // CTRL+Enter counts as a closing action, but all other modifiers (ALT, SHIFT) should not trigger this
                     if (evt.altKey || evt.shiftKey)
@@ -821,6 +833,11 @@ export class Popup {
      * @returns {Promise<string|number|boolean|undefined?>} A promise that resolves with the value of the popup when it is completed. <b>Returns `undefined` if the closing action was cancelled.</b>
      */
     async complete(result) {
+        if (this.#isCompleting || this.#isClosed) {
+            return this.#promise;
+        }
+        this.#isCompleting = true;
+
         // In all cases besides INPUT the popup value should be the result
         /** @type {POPUP_RESULT|number|boolean|string?} */
         let value = result;
@@ -834,26 +851,43 @@ export class Popup {
 
         // Cropped image should be returned as a data URL
         if (this.type === POPUP_TYPE.CROP) {
-            value = result >= POPUP_RESULT.AFFIRMATIVE
-                ? $(this.cropImage).data('cropper').getCroppedCanvas().toDataURL('image/jpeg')
-                : null;
+            if (result >= POPUP_RESULT.AFFIRMATIVE) {
+                const canvas = $(this.cropImage).data('cropper')?.getCroppedCanvas?.();
+                if (!canvas) {
+                    this.#isCompleting = false;
+                    toastr?.error?.(t`Image is not ready to crop yet.`);
+                    return undefined;
+                }
+                value = canvas.toDataURL('image/jpeg');
+            } else {
+                value = null;
+            }
         }
 
         if (this.customInputs?.length) {
-            this.inputResults = new Map(this.customInputs.map(input => {
-                /** @type {HTMLInputElement} */
-                const inputControl = this.dlg.querySelector(`#${input.id}`);
-                const value = ['text', 'textarea', 'number'].includes(input.type) ? inputControl.value : inputControl.checked;
-                return [inputControl.id, value];
-            }));
+            this.inputResults = new Map();
+            for (const input of this.customInputs) {
+                /** @type {HTMLInputElement | null} */
+                const inputControl = this.dlg.querySelector(`#${CSS.escape(String(input.id))}`);
+                if (!inputControl) continue;
+                const inputValue = ['text', 'textarea', 'number'].includes(input.type) ? inputControl.value : inputControl.checked;
+                this.inputResults.set(inputControl.id, inputValue);
+            }
         }
 
         this.value = value;
         this.result = result;
 
         if (this.onClosing) {
-            const shouldClose = await this.onClosing(this);
+            let shouldClose;
+            try {
+                shouldClose = await this.onClosing(this);
+            } catch (err) {
+                this.#isCompleting = false;
+                throw err;
+            }
             if (!shouldClose) {
+                this.#isCompleting = false;
                 this.#isClosingPrevented = true;
                 // Set values back if we cancel out of closing the popup
                 this.value = undefined;
@@ -886,7 +920,6 @@ export class Popup {
         // We close the dialog, first running the animation
         this.dlg.setAttribute('closing', '');
         cleanupPopupChildOverlays(this.dlg);
-        unregisterOpenPopupDialog(this.dlg);
         this.#detachTabTrap?.();
         this.#detachTabTrap = null;
         this.#detachBackdropClick?.();
@@ -897,8 +930,10 @@ export class Popup {
 
         // After the dialog is actually completely closed, remove it from the DOM
         runAfterAnimation(this.dlg, async () => {
+            this.#isClosed = true;
             // Call the close on the dialog
             this.dlg.close();
+            unregisterOpenPopupDialog(this.dlg);
 
             // Run a possible custom handler right before DOM removal
             if (this.onClose) {

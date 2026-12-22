@@ -13,6 +13,7 @@ import { DragAndDropHandler } from '../dragdrop.js';
 import { event_types, eventSource } from '../events.js';
 import { settleMessageDeleted } from '../floor-state.js';
 import { t } from '../i18n.js';
+import { isAnyNativePopupOpen } from '../lib/popup-dialog.js';
 import { SimpleMutex } from '../util/SimpleMutex.js';
 import { characters, this_chid } from '../state/character-catalog-store.js';
 import {
@@ -646,13 +647,14 @@ export function createChatDomBindings(host) {
                 return;
             }
             if (this_chid !== undefined || host.getSelectedGroup() || name2 === neutralCharacterName) {
+                const editMesId = Number($(this).closest('.mes').attr('mesid'));
                 const thisEditMesId = this_edit_mes_id;
                 if (thisEditMesId >= 0) {
-                    let mes_edited = host.getChatElement().find(`[mesid="${thisEditMesId}"]`).find('.mes_edit_done');
-                    if (Number(edit_mes_id) == chat.length - 1) { //if the generating swipe (...)
+                    const mes_edited = host.getChatElement().find(`[mesid="${thisEditMesId}"]`).find('.mes_edit_done');
+                    if (thisEditMesId === chat.length - 1 && chat[thisEditMesId]) {
                         let run_edit = true;
-                        if (chat[edit_mes_id].swipe_id !== undefined) {
-                            if (chat[edit_mes_id].swipes.length === chat[edit_mes_id].swipe_id) {
+                        if (chat[thisEditMesId].swipe_id !== undefined) {
+                            if (chat[thisEditMesId].swipes.length === chat[thisEditMesId].swipe_id) {
                                 run_edit = false;
                             }
                         }
@@ -662,9 +664,8 @@ export function createChatDomBindings(host) {
                     }
                     await host.messageEditDone(mes_edited);
                 }
-                var edit_mes_id = Number($(this).closest('.mes').attr('mesid'));
 
-                await host.messageEdit(edit_mes_id);
+                await host.messageEdit(editMesId);
             }
         });
 
@@ -969,7 +970,9 @@ export function createChatDomBindings(host) {
         });
 
         $(document).on('keydown', function (e) {
-            if (e.key === 'Escape' && !e.originalEvent.isComposing) {
+            if (e.key !== 'Escape' || e.isDefaultPrevented() || e.originalEvent?.isComposing || e.keyCode === 229) return;
+            if (host.Popup?.util?.isPopupOpen?.() || isAnyNativePopupOpen() || document.querySelector('dialog[open], .lw-ws-popup, .lw-dialog-backdrop, .lw-att-lightbox')) return;
+            {
                 const isEditVisible = $('#curEditTextarea').is(':visible') || $('.reasoning_edit_textarea').length > 0;
                 const powerUser = host.getPowerUser();
                 const thisEditMesId = this_edit_mes_id;

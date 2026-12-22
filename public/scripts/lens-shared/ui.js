@@ -4,7 +4,8 @@
 // built with h() using textContent / createTextNode — never innerHTML.
 
 import { resolvePublicAssetUrl } from '../lib/asset-url.js';
-import { cleanupPopupChildOverlays, hasOpenPopupChildOverlay } from '../lib/popup-dialog.js';
+import { cleanupPopupChildOverlays, getTopmostNativePopupDialog, hasOpenPopupChildOverlay } from '../lib/popup-dialog.js';
+import { shouldBlockEscapeClose } from '../lib/code-editor-core.js';
 import { h } from './util.js';
 import { fitToViewport } from './viewport.js';
 import { createLukerSelect } from './select.js';
@@ -359,7 +360,11 @@ function syncBodyDialogOpenClass(docBody, backdrop, isOpen) {
 function normalizeDialogCall(hostOrOptions, maybeOptions) {
     const hasHost = hostOrOptions instanceof Node;
     const options = (maybeOptions !== undefined ? maybeOptions : (hasHost ? {} : hostOrOptions)) || {};
-    const host = hasHost ? hostOrOptions : (options.host || globalThis.document?.body);
+    const doc = globalThis.document;
+    const defaultHost = getTopmostNativePopupDialog()
+        || doc?.querySelector('dialog[open]:not([closing]):last-of-type')
+        || doc?.body;
+    const host = hasHost ? hostOrOptions : (options.host || defaultHost);
     return { host, options };
 }
 
@@ -386,7 +391,7 @@ function attachModalLifecycle({
     const onDocKeydownCapture = (event) => {
         if (!isTopmost() || isImeComposing(event)) return;
         if (event.key === 'Escape') {
-            if (hasOpenPopupChildOverlay(backdrop, doc)) return;
+            if (shouldBlockEscapeClose(event.target) || hasOpenPopupChildOverlay(backdrop, doc)) return;
             event.preventDefault();
             event.stopPropagation();
             event.stopImmediatePropagation?.();
@@ -423,7 +428,7 @@ function attachModalLifecycle({
         event.preventDefault();
         event.stopPropagation();
         event.stopImmediatePropagation?.();
-        if (hasOpenPopupChildOverlay(backdrop, doc)) return;
+        if (shouldBlockEscapeClose(doc?.activeElement) || hasOpenPopupChildOverlay(backdrop, doc)) return;
         if (!isBusy()) {
             onDismiss();
         }
@@ -601,7 +606,7 @@ export function confirmDialog(hostOrOptions, maybeOptions) {
             },
             onKeydown: (event) => {
                 event.stopPropagation();
-                if (!busy && event.key === 'Escape' && !isImeComposing(event) && !hasOpenPopupChildOverlay(backdrop, doc)) {
+                if (!busy && event.key === 'Escape' && !isImeComposing(event) && !shouldBlockEscapeClose(event.target) && !hasOpenPopupChildOverlay(backdrop, doc)) {
                     event.preventDefault();
                     close(false);
                 }
@@ -771,7 +776,7 @@ export function promptDialog(hostOrOptions, maybeOptions) {
             },
             onKeydown: (event) => {
                 event.stopPropagation();
-                if (event.key === 'Escape' && !isImeComposing(event) && !hasOpenPopupChildOverlay(backdrop, doc)) {
+                if (event.key === 'Escape' && !isImeComposing(event) && !shouldBlockEscapeClose(event.target) && !hasOpenPopupChildOverlay(backdrop, doc)) {
                     event.preventDefault();
                     close(null);
                 }

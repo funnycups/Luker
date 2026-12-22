@@ -462,4 +462,78 @@ describe('openNativePopupDialog', () => {
             closeAllWorkspacePopups();
         }
     });
+
+    test('openNativePopupDialog, confirmDialog, and openWorkspaceInPopup yield Escape to CodeMirror panels and tooltips', async () => {
+        const { openWorkspaceInPopup, closeAllWorkspacePopups } = await import('../public/scripts/lens-shared/workspace-popup.js');
+        const { confirmDialog } = await import('../public/scripts/lens-shared/ui.js');
+
+        const makeEditorWithPanel = () => {
+            const editor = document.createElement('div');
+            editor.className = 'cm-editor';
+            const content = document.createElement('div');
+            content.className = 'cm-content';
+            const panel = document.createElement('div');
+            panel.className = 'cm-panels';
+            editor.append(content, panel);
+            return { editor, content, panel };
+        };
+
+        // 1. openNativePopupDialog yields Escape when CodeMirror panel is open
+        const ed1 = makeEditorWithPanel();
+        ed1.content.tabIndex = 0;
+        const dlgHandle = openNativePopupDialog({ content: ed1.editor });
+        ed1.content.focus();
+        ed1.content.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        expect(dlgHandle.isClosed()).toBe(false);
+        dlgHandle.dlg.dispatchEvent(new Event('cancel', { cancelable: true }));
+        expect(dlgHandle.isClosed()).toBe(false);
+        ed1.panel.remove();
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        expect(dlgHandle.isClosed()).toBe(true);
+
+        // 2. confirmDialog yields Escape when CodeMirror tooltip is open
+        const ed2 = makeEditorWithPanel();
+        ed2.panel.className = 'cm-tooltip';
+        const confirmPromise = confirmDialog(document.body, { title: 'Editor confirm' });
+        const backdrop = document.querySelector('.lw-dialog-backdrop');
+        backdrop.querySelector('.lw-dialog-body').appendChild(ed2.editor);
+        ed2.content.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        expect(backdrop.isConnected).toBe(true);
+        ed2.panel.remove();
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        expect(await confirmPromise).toBe(false);
+
+        // 3. openWorkspaceInPopup yields Escape when CodeMirror panel is open
+        const ed3 = makeEditorWithPanel();
+        try {
+            openWorkspaceInPopup({
+                id: 'cm-ws',
+                title: 'CM Workspace',
+                mount: (body) => {
+                    body.appendChild(ed3.editor);
+                    return { destroy: () => {} };
+                },
+            });
+            ed3.content.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+            expect(document.querySelector('.lw-ws-popup')).not.toBeNull();
+            ed3.panel.remove();
+            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+            expect(document.querySelector('.lw-ws-popup')).toBeNull();
+        } finally {
+            closeAllWorkspacePopups();
+        }
+    });
+
+    test('confirmDialog mounts inside topmost open native <dialog> when host is omitted', async () => {
+        const { confirmDialog } = await import('../public/scripts/lens-shared/ui.js');
+        const dlgHandle = openNativePopupDialog({ content: document.createElement('div') });
+        const confirmPromise = confirmDialog({ title: 'Nested top layer' });
+        const backdrop = dlgHandle.dlg.querySelector('.lw-dialog-backdrop');
+        expect(backdrop).not.toBeNull();
+        expect(document.body.querySelector(':scope > .lw-dialog-backdrop')).toBeNull();
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        expect(await confirmPromise).toBe(false);
+        expect(dlgHandle.isClosed()).toBe(false);
+        dlgHandle.close();
+    });
 });

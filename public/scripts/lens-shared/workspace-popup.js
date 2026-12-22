@@ -15,6 +15,7 @@ import {
     hasOpenPopupChildOverlay,
     isAnyNativePopupOpen,
 } from '../lib/popup-dialog.js';
+import { shouldBlockEscapeClose } from '../lib/code-editor-core.js';
 
 const STYLE_ID = 'luker-lens-workspace-popup-css';
 const t = (text) => globalThis.Luker?.getContext?.()?.translate?.(text) ?? String(text ?? '');
@@ -121,7 +122,7 @@ export function openWorkspaceInPopup(workspace, { opts = null, title = '' } = {}
         if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return;
         if (!isTopmostWorkspace()) return;
         if (hasBlockingModalOverlay()) return;
-        if (hasOpenPopupChildOverlay(root, doc)) return;
+        if (shouldBlockEscapeClose(event.target) || hasOpenPopupChildOverlay(root, doc)) return;
         if (instance?.onEscape?.()) {
             event.preventDefault();
             event.stopImmediatePropagation();

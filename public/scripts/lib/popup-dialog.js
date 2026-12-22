@@ -7,6 +7,8 @@
 // in the browser top layer, shares one focus/Escape/toast contract, and needs
 // zero dependency on core boot scripts or Workbench `tokens.css`.
 
+import { shouldBlockEscapeClose } from './code-editor-core.js';
+
 const FOCUSABLE_SELECTOR = [
     'button:not([disabled]):not([hidden]):not([tabindex="-1"])',
     'select:not([disabled]):not([hidden]):not([tabindex="-1"])',
@@ -353,7 +355,7 @@ export function openNativePopupDialog({
 
     const onDocumentKeydown = (event) => {
         if (event.key !== 'Escape' || isImeComposing(event) || !isTopmost()) return;
-        if (hasOpenPopupChildOverlay(dlg, doc)) return;
+        if (shouldBlockEscapeClose(event.target) || hasOpenPopupChildOverlay(dlg, doc)) return;
         event.preventDefault();
         event.stopImmediatePropagation();
         requestDismiss();
@@ -362,7 +364,7 @@ export function openNativePopupDialog({
     const onDialogCancel = (event) => {
         event.preventDefault();
         event.stopPropagation();
-        if (hasOpenPopupChildOverlay(dlg, doc)) return;
+        if (shouldBlockEscapeClose(doc?.activeElement) || hasOpenPopupChildOverlay(dlg, doc)) return;
         requestDismiss();
     };
 

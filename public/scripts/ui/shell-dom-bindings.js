@@ -169,6 +169,12 @@ export function createShellDomBindings(host) {
                 '.luker-select-panel',
                 '.luker-select-ctx-menu',
                 '.luker-tag-suggestions',
+                '.autoComplete-wrap',
+                '.autoComplete-detailsWrap',
+                '.lw-dialog-backdrop',
+                '.lw-ws-popup',
+                '.lw-att-lightbox',
+                '.dw-layer',
             ];
 
             for (const id of forbiddenTargets) {

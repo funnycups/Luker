@@ -727,7 +727,7 @@ export function createCurrentChatToolsController(host) {
         });
 
         currentChatToolsQuery.on('keydown', async (event) => {
-            if (event.key !== 'Enter') {
+            if (event.key !== 'Enter' || event.originalEvent?.isComposing || event.isComposing || event.keyCode === 229) {
                 return;
             }
             event.preventDefault();

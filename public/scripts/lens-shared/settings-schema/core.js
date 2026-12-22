@@ -944,7 +944,7 @@ export function bindTextCommitControl(inputEl, {
     };
 
     const onKeydown = (event) => {
-        if (event.isComposing) return;
+        if (event.isComposing || event.keyCode === 229) return;
         if (!multiline && event.key === 'Enter') {
             const value = inputEl.value;
             const browserWillNotFireChange = value === lastBrowserChangeBaseline;

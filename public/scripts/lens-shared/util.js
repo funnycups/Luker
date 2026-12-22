@@ -146,7 +146,8 @@ export async function copyText(text) {
         area.setAttribute('readonly', '');
         area.style.position = 'fixed';
         area.style.opacity = '0';
-        document.body.appendChild(area);
+        const mountTarget = document.querySelector('dialog[open]:not([closing]):last-of-type') ?? document.body;
+        mountTarget.appendChild(area);
         area.select();
         let ok = false;
         try { ok = document.execCommand('copy'); } catch { ok = false; }
