@@ -6,6 +6,9 @@
 //
 // FS and SQLite have no name-length limit, so this is a no-op for them.
 
+import { PRESET_FOLDER_BY_API_ID } from '../repositories/preset-repo.js';
+
+// downstream-limit(storage): MySQL and Postgres schema primary-key VARCHAR(128) columns
 const VARCHAR_LIMIT_BYTES = 128;
 
 function bytesOver(name) {
@@ -26,77 +29,95 @@ export async function preflightNameLengths(ctx) {
     if (dstMode !== 'mysql' && dstMode !== 'postgres') return { ok: true };
 
     const namedDocBuckets = ctx.namedDocBuckets ?? ['themes', 'movingUI', 'quickReplies', 'globalStates'];
-    const presetApiIds = ctx.presetApiIds ?? [];
+    const presetApiIds = ctx.presetApiIds ?? Object.keys(PRESET_FOLDER_BY_API_ID);
 
     const offenders = [];
+    const seenOffenderKeys = new Set();
     const record = (handle, bucket, name) => {
         const b = bytesOver(name);
-        if (b > VARCHAR_LIMIT_BYTES) offenders.push({ handle, bucket, name, bytes: b });
+        if (b > VARCHAR_LIMIT_BYTES) {
+            const dedupKey = `${handle}\0${bucket}\0${name}`;
+            if (!seenOffenderKeys.has(dedupKey)) {
+                seenOffenderKeys.add(dedupKey);
+                offenders.push({ handle, bucket, name, bytes: b });
+            }
+        }
     };
 
     for (const handle of handles) {
+        record(handle, 'handle', handle);
+
         // World
-        try {
-            for (const name of await sourceRepos.worldInfo.listNames(handle)) {
-                record(handle, 'world', name);
-            }
-        } catch { /* keep going — surface real per-handle issues without blocking the scan */ }
+        for (const name of await sourceRepos.worldInfo.listNames(handle)) {
+            record(handle, 'world', name);
+        }
 
         // Named-doc buckets
         for (const bucket of namedDocBuckets) {
-            try {
-                const entries = await sourceRepos.namedDoc.list(handle, bucket);
-                for (const e of entries) {
-                    const n = e?.key?.name;
-                    if (n) record(handle, `named-doc/${bucket}`, n);
-                }
-            } catch { /* keep going */ }
+            const entries = await sourceRepos.namedDoc.list(handle, bucket);
+            for (const e of entries) {
+                const n = e?.key?.name;
+                if (n) record(handle, `named-doc/${bucket}`, n);
+            }
         }
 
         // Group ids
-        try {
-            const groups = await sourceRepos.group.list(handle);
-            for (const e of groups) {
-                const id = e?.key?.id;
-                if (id) record(handle, 'group', id);
-            }
-        } catch { /* keep going */ }
-
-        // Presets — dedup folder; share apiIds collapse via the engine layer.
-        const seenFolders = new Set();
-        for (const apiId of presetApiIds) {
-            // Avoid duplicating work when several apiIds map to the same folder.
-            // The caller passes the canonical apiId list; we don't know the
-            // folder mapping here, so probe each apiId and tolerate the
-            // resulting overlap (record() dedups offenders implicitly because
-            // a duplicate name produces a duplicate row, which is still
-            // accurate for the operator).
-            try {
-                const entries = await sourceRepos.preset.list(handle, apiId);
-                for (const e of entries) {
-                    const n = e?.key?.name;
-                    if (n && !seenFolders.has(`${apiId}\0${n}`)) {
-                        seenFolders.add(`${apiId}\0${n}`);
-                        record(handle, `preset/${apiId}`, n);
-                    }
-                }
-            } catch { /* keep going */ }
+        const groups = await sourceRepos.group.list(handle);
+        for (const e of groups) {
+            const id = e?.key?.id;
+            if (id) record(handle, 'group', id);
         }
 
-        // Chats — name and charDir both land in VARCHAR(128) columns.
-        try {
-            const chats = await sourceRepos.chat.listAll(handle);
-            for (const e of chats) {
-                const k = e?.key;
-                if (!k?.name) continue;
-                if (k.isGroup) {
-                    record(handle, 'chat/group', k.groupId ?? k.name);
-                } else {
-                    record(handle, 'chat/name', k.name);
-                    if (k.charDir) record(handle, 'chat/charDir', k.charDir);
+        // Presets and preset_states — dedup by physical folder key when possible.
+        const seenFolders = new Set();
+        const seenStateFolders = new Set();
+        for (const apiId of presetApiIds) {
+            const entries = await sourceRepos.preset.list(handle, apiId);
+            for (const e of entries) {
+                const n = e?.key?.name;
+                if (n && !seenFolders.has(`${apiId}\0${n}`)) {
+                    seenFolders.add(`${apiId}\0${n}`);
+                    record(handle, `preset/${apiId}`, n);
                 }
             }
-        } catch { /* keep going */ }
+            if (typeof sourceRepos.preset.listStateRecords === 'function') {
+                const folderKey = PRESET_FOLDER_BY_API_ID[apiId] ?? apiId;
+                if (!seenStateFolders.has(folderKey)) {
+                    seenStateFolders.add(folderKey);
+                    const stateRecords = await sourceRepos.preset.listStateRecords(handle, apiId);
+                    for (const sr of stateRecords) {
+                        if (sr?.name) record(handle, 'preset_state/name', sr.name);
+                        if (sr?.namespace) record(handle, 'preset_state/namespace', sr.namespace);
+                    }
+                }
+            }
+        }
+
+        // Chats & chat_states — name, charDir, groupId, and namespace all land in VARCHAR(128) columns.
+        const chats = await sourceRepos.chat.listAll(handle);
+        for (const e of chats) {
+            const k = e?.key;
+            if (!k?.name) continue;
+            if (k.isGroup) {
+                const gid = k.groupId ?? k.name;
+                record(handle, 'chat/group', gid);
+                if (typeof sourceRepos.chat.listStateNamespaces === 'function') {
+                    const namespaces = await sourceRepos.chat.listStateNamespaces(handle, '', k.name, { isGroup: true, groupId: gid });
+                    for (const ns of namespaces) {
+                        record(handle, 'chat_state/namespace', ns);
+                    }
+                }
+            } else {
+                record(handle, 'chat/name', k.name);
+                if (k.charDir) record(handle, 'chat/charDir', k.charDir);
+                if (typeof sourceRepos.chat.listStateNamespaces === 'function') {
+                    const namespaces = await sourceRepos.chat.listStateNamespaces(handle, k.charDir, k.name, { isGroup: false });
+                    for (const ns of namespaces) {
+                        record(handle, 'chat_state/namespace', ns);
+                    }
+                }
+            }
+        }
     }
 
     if (offenders.length === 0) return { ok: true };

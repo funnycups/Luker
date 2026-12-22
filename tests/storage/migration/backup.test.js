@@ -1,7 +1,9 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { snapshotUser } from '../../../src/storage/migration/backup.js';
+import { SqliteEngine } from '../../../src/storage/engines/sqlite-engine.js';
+import { SettingsRepo } from '../../../src/storage/repositories/settings-repo.js';
+import { snapshotUser, restoreFromSnapshot } from '../../../src/storage/migration/backup.js';
 
 describe('snapshotUser', () => {
     let tmpRoot;
@@ -85,5 +87,29 @@ describe('snapshotUser', () => {
         });
         const base = path.basename(dest);
         expect(base).not.toMatch(/[:.]/);
+    });
+
+    test('restoreFromSnapshot evicts cached SqliteEngine handle before removing userRoot', async () => {
+        const userRoot = path.join(tmpRoot, 'u');
+        fs.mkdirSync(userRoot, { recursive: true });
+        const engine = new SqliteEngine({ directoriesByHandle: () => ({ root: userRoot }) });
+        try {
+            const settings = new SettingsRepo({ engine });
+            await settings.save('u', { stage: 'before-failure' });
+            const snap = await snapshotUser({
+                handle: 'u',
+                userRoot,
+                backupRoot: path.join(tmpRoot, 'backup'),
+                engine,
+            });
+            await settings.save('u', { stage: 'corrupted-mid-flight' });
+            // Simulate caller omitting engine dump replay (fs-only snapshot restore with live sqlite handle)
+            fs.rmSync(path.join(snap, '_engine_dump.bin'), { force: true });
+            fs.rmSync(path.join(snap, '_engine_meta.json'), { force: true });
+            await restoreFromSnapshot({ handle: 'u', userRoot, backupPath: snap, engine });
+            expect(await settings.get('u')).toEqual({ stage: 'before-failure' });
+        } finally {
+            engine.close();
+        }
     });
 });

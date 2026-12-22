@@ -114,6 +114,7 @@ export {
     cleanUploads,
     getUserDirectoriesList,
     getUserDirectories,
+    evictUserDirectoriesCache,
     getUserAvatar,
 } from './users/directories.js';
 

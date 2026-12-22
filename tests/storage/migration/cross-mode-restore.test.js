@@ -441,6 +441,44 @@ describe('crossModeRestore — error paths', () => {
         expect(isReadOnly()).toBe(false);
     });
 
+    test('refuses entry with StorageReadOnlyError and preserves global read-only flag when already read-only', async () => {
+        const { StorageReadOnlyError } = await import('../../../src/storage/errors.js');
+        const zipPath = path.join(dataRoot, 'src.zip');
+        await buildSqliteSourceZip(zipPath, path.join(dataRoot, 'src'), 'alice');
+        setReadOnly(true, 'server-wide migration active');
+        await expect(crossModeRestore(
+            zipPath,
+            { engineKind: 'sqlite', handle: 'alice' },
+            dirsForHandle('realuser'),
+            { settings: true },
+            'merge',
+            { dataRoot, currentEngine: dstEngine },
+        )).rejects.toBeInstanceOf(StorageReadOnlyError);
+        expect(isReadOnly()).toBe(true);
+    });
+
+    test('does not flip process-global read-only mode during single-user cross-mode restore', async () => {
+        const zipPath = path.join(dataRoot, 'src.zip');
+        await buildSqliteSourceZip(zipPath, path.join(dataRoot, 'src'), 'alice');
+        const observedFlags = [];
+        await crossModeRestore(
+            zipPath,
+            { engineKind: 'sqlite', handle: 'alice' },
+            dirsForHandle('realuser'),
+            { settings: true, chats: true },
+            'merge',
+            {
+                dataRoot,
+                currentEngine: dstEngine,
+                onProgress: () => {
+                    observedFlags.push(isReadOnly());
+                },
+            },
+        );
+        expect(observedFlags.length).toBeGreaterThan(0);
+        expect(observedFlags.every(flag => flag === false)).toBe(true);
+    });
+
     test('postgres ZIP without scratch creds throws CrossModeScratchCredsRequiredError', async () => {
         const zipPath = path.join(dataRoot, 'pg.zip');
         await new Promise((resolve, reject) => {

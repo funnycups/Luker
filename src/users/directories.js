@@ -5,6 +5,7 @@ import mime from 'mime-types';
 import storage from 'node-persist';
 
 import { PUBLIC_DIRECTORIES, SETTINGS_FILE, UPLOADS_DIRECTORY, USER_DIRECTORY_TEMPLATE } from '../constants.js';
+import { getSettingsRepo, isStorageInitialized } from '../storage/index.js';
 import { resolvePathWithinParent } from '../util.js';
 import { PUBLIC_USER_AVATAR } from './config.js';
 import { getAllUserHandles, toAvatarKey } from './storage.js';
@@ -93,6 +94,16 @@ export function getUserDirectories(handle) {
 }
 
 /**
+ * Removes cached directory mappings for a deleted user handle.
+ * @param {string} handle
+ */
+export function evictUserDirectoriesCache(handle) {
+    if (typeof handle === 'string' && handle.length > 0) {
+        DIRECTORIES_CACHE.delete(handle);
+    }
+}
+
+/**
  * Gets the avatar URL for the provided user.
  * @param {string} handle User handle
  * @returns {Promise<string>} User avatar URL
@@ -107,10 +118,16 @@ export async function getUserAvatar(handle) {
             return avatar;
         }
 
-        // Fallback to reading from files if custom avatar is not set
+        // Fallback to reading from SettingsRepo (or settings.json before storage init)
         const directory = getUserDirectories(handle);
-        const pathToSettings = path.join(directory.root, SETTINGS_FILE);
-        const settings = fs.existsSync(pathToSettings) ? JSON.parse(fs.readFileSync(pathToSettings, 'utf8')) : {};
+        let settings = null;
+        if (isStorageInitialized()) {
+            settings = await getSettingsRepo().get(handle);
+        }
+        if (!settings) {
+            const pathToSettings = path.join(directory.root, SETTINGS_FILE);
+            settings = fs.existsSync(pathToSettings) ? JSON.parse(fs.readFileSync(pathToSettings, 'utf8')) : {};
+        }
         const avatarFile = settings?.power_user?.default_persona || settings?.user_avatar;
         if (!avatarFile) {
             return PUBLIC_USER_AVATAR;

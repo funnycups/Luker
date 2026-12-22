@@ -1,4 +1,4 @@
-import { setReadOnly, withReadOnlyBypass } from '../read-only-mode.js';
+import { isReadOnly, setReadOnly, withReadOnlyBypass } from '../read-only-mode.js';
 import { PRESET_FOLDER_BY_API_ID } from '../repositories/preset-repo.js';
 import { BUCKET_TO_DIR } from '../repositories/named-doc-repo.js';
 import { snapshotUser, restoreFromSnapshot, removeSnapshot } from './backup.js';
@@ -301,6 +301,7 @@ export class MigrationRunner {
      */
     async migrateAllUsers(handles, { onProgress = () => {} } = {}) {
         const results = {};
+        const prevReadOnly = isReadOnly();
         setReadOnly(true);
         try {
             for (const handle of handles) {
@@ -316,7 +317,7 @@ export class MigrationRunner {
                 }
             }
         } finally {
-            setReadOnly(false);
+            setReadOnly(prevReadOnly);
         }
         return results;
     }

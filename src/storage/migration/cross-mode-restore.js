@@ -38,7 +38,7 @@ import {
     readStreamUtf8,
     sanitizeGitEntryContent,
 } from '../../git/safe-git-archive.js';
-import { setReadOnly } from '../read-only-mode.js';
+import { assertWritable } from '../read-only-mode.js';
 import { MigrationRunner } from './runner.js';
 import { snapshotUser, restoreFromSnapshot, removeSnapshot } from './backup.js';
 import { acquireMigrationLock, releaseMigrationLock, makeHolderId, startHeartbeat, stopHeartbeat } from './lock.js';
@@ -101,6 +101,7 @@ export async function crossModeRestore(zipPath, engineMeta, dirs, selection, mod
     if (!dirs?.root) throw new Error('crossModeRestore: dirs.root is required');
     if (!currentEngine?.kind) throw new Error('crossModeRestore: currentEngine is required');
     if (!dataRoot) throw new Error('crossModeRestore: dataRoot is required');
+    assertWritable();
 
     const requestedCategories = selectionToEngineCategories(selection);
     const exportedCategories = resolveExportedEngineCategories(engineMeta);
@@ -136,7 +137,6 @@ export async function crossModeRestore(zipPath, engineMeta, dirs, selection, mod
         throw err;
     }
     heartbeat = startHeartbeat({ dataRoot, holderId });
-    setReadOnly(true);
 
     // Ensure the live user dir exists before snapshotting — snapshotUser
     // throws if userRoot is missing (e.g. fresh user dir, CLI ingest into a
@@ -295,7 +295,6 @@ export async function crossModeRestore(zipPath, engineMeta, dirs, selection, mod
         // lose the structured payload the UI uses to prompt the operator.
         return await recoverCrossModeFailure(err, { destinationStarted, snapshotPath, transient, handle, dirs, currentEngine: snapshotEngine });
     } finally {
-        try { setReadOnly(false); } catch { /* best-effort */ }
         if (heartbeat) {
             try { stopHeartbeat(heartbeat); } catch { /* best-effort */ }
         }

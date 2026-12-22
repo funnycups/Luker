@@ -248,6 +248,39 @@ describe('getCookieSessionName', () => {
     });
 });
 
+describe('getUserAvatar with DB-backed SettingsRepo', () => {
+    test('reads default persona avatar from SettingsRepo in SQLite mode without settings.json on disk', async () => {
+        const fs = await import('node:fs');
+        const path = await import('node:path');
+        const { initStorage, getStorageEngine, getSettingsRepo } = await import('../src/storage/index.js');
+        const { getUserAvatar, getUserDirectories, evictUserDirectoriesCache } = await import('../src/users/directories.js');
+
+        const prevDataRoot = globalThis.DATA_ROOT;
+        const dataRoot = (await currentScopeForResources().directory('luker-avatar-sqlite')).path;
+        globalThis.DATA_ROOT = dataRoot;
+        const handle = 'sqlite-avatar-user';
+        evictUserDirectoriesCache?.(handle);
+        const dirs = getUserDirectories(handle);
+        fs.mkdirSync(dirs.avatars, { recursive: true });
+        const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+        fs.writeFileSync(path.join(dirs.avatars, 'hero.png'), pngBytes);
+
+        await initStorage({ mode: 'sqlite', directoriesByHandle: getUserDirectories });
+        try {
+            await getSettingsRepo().save(handle, {
+                power_user: { default_persona: 'hero.png' },
+            });
+            expect(fs.existsSync(path.join(dirs.root, 'settings.json'))).toBe(false);
+            const avatarDataUrl = await getUserAvatar(handle);
+            expect(avatarDataUrl).toBe(`data:image/png;base64,${pngBytes.toString('base64')}`);
+        } finally {
+            await getStorageEngine().close();
+            globalThis.DATA_ROOT = prevDataRoot;
+            await initStorage({ mode: 'fs', directoriesByHandle: getUserDirectories });
+        }
+    });
+});
+
 describe('createUserAccountReaders prefix filtering', () => {
     beforeEach(async () => {
         await storage.clear();

@@ -129,6 +129,9 @@ export async function restoreFromSnapshot({ handle, userRoot, backupPath, engine
     if (!await pathExists(backupPath)) {
         throw new Error(`restoreFromSnapshot: backupPath does not exist: ${backupPath}`);
     }
+    if (typeof engine?.closeHandle === 'function') {
+        engine.closeHandle(handle);
+    }
     if (await pathExists(userRoot)) {
         await fsPromises.rm(userRoot, { recursive: true, force: true });
     }

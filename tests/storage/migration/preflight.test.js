@@ -23,10 +23,18 @@ describe('preflightNameLengths', () => {
             themes: path.join(userDir, 'themes'),
             movingUI: path.join(userDir, 'movingUI'),
             quickreplies: path.join(userDir, 'QuickReplies'),
+            states: path.join(userDir, 'states'),
             groups: path.join(userDir, 'groups'),
             groupChats: path.join(userDir, 'group chats'),
             chats: path.join(userDir, 'chats'),
             koboldAI_Settings: path.join(userDir, 'KoboldAI Settings'),
+            openAI_Settings: path.join(userDir, 'OpenAI Settings'),
+            novelAI_Settings: path.join(userDir, 'NovelAI Settings'),
+            textGen_Settings: path.join(userDir, 'TextGen Settings'),
+            instruct: path.join(userDir, 'instruct'),
+            context: path.join(userDir, 'context'),
+            sysprompt: path.join(userDir, 'sysprompt'),
+            reasoning: path.join(userDir, 'reasoning'),
         };
         for (const d of Object.values(dirs)) fs.mkdirSync(d, { recursive: true });
         const engine = new FsEngine({ directoriesByHandle: () => dirs });
@@ -95,5 +103,38 @@ describe('preflightNameLengths', () => {
         expect(out).toContain('alice');
         expect(out).toContain('world');
         expect(out).toContain('130 bytes');
+    });
+
+    test('detects oversized preset_states and chat_states namespaces and propagates source repo errors', async () => {
+        const longNs = 'n'.repeat(129);
+        await sourceRepos.preset.setState(handle, 'openai', 'Default', longNs, { k: 1 });
+        await sourceRepos.chat.save(handle, 'Alice', 'chat1', { chat_metadata: {} }, [], null);
+        fs.writeFileSync(
+            path.join(tmpDir, handle, 'chats', 'Alice', `chat1.luker-state.${longNs}.json`),
+            JSON.stringify({ s: 1 }),
+        );
+
+        const r = await preflightNameLengths({
+            dstMode: 'mysql',
+            sourceRepos,
+            handles: [handle],
+        });
+        expect(r.ok).toBe(false);
+        expect(r.offenders.map(o => o.bucket)).toEqual(expect.arrayContaining([
+            'preset_state/namespace',
+            'chat_state/namespace',
+        ]));
+
+        const brokenRepos = {
+            ...sourceRepos,
+            worldInfo: {
+                listNames: async () => { throw new Error('disk I/O failure'); },
+            },
+        };
+        await expect(preflightNameLengths({
+            dstMode: 'postgres',
+            sourceRepos: brokenRepos,
+            handles: [handle],
+        })).rejects.toThrow(/disk I\/O failure/);
     });
 });

@@ -106,6 +106,7 @@ import { NamedDocRepo } from '../storage/repositories/named-doc-repo.js';
 import { GroupRepo } from '../storage/repositories/group-repo.js';
 import { StatsRepo } from '../storage/repositories/stats-repo.js';
 import { MigrationRunner } from '../storage/migration/runner.js';
+import { formatPreflightOffenders, preflightNameLengths } from '../storage/migration/preflight.js';
 import { acquireMigrationLock, releaseMigrationLock, makeHolderId, startHeartbeat, stopHeartbeat } from '../storage/migration/lock.js';
 import { persistStorageBackendToConfig, resolveStorageDbConfig } from '../storage/config-persistence.js';
 import {
@@ -1572,6 +1573,7 @@ router.post('/storage/migrate', requireAdminMiddleware, async (request, response
 
     let destEngine;
     let readOnlyAcquired = false;
+    const prevReadOnly = isReadOnly();
     const closeDestEngine = async () => {
         const engineToClose = destEngine;
         destEngine = null;
@@ -1604,6 +1606,21 @@ router.post('/storage/migrate', requireAdminMiddleware, async (request, response
         }
 
         const sourceEngine = getStorageEngine();
+        const sourceRepos = buildRepos(sourceEngine);
+        if (targetMode === 'mysql' || targetMode === 'postgres') {
+            const preflight = await preflightNameLengths({
+                dstMode: targetMode,
+                sourceRepos,
+                handles,
+            });
+            if (!preflight.ok) {
+                return response.status(400).send({
+                    error: 'migration_name_too_long',
+                    message: formatPreflightOffenders(preflight.offenders),
+                    offenders: preflight.offenders,
+                });
+            }
+        }
         if (targetMode === 'sqlite') {
             destEngine = new SqliteEngine({ directoriesByHandle: getUserDirectories });
         } else if (targetMode === 'fs') {
@@ -1615,7 +1632,7 @@ router.post('/storage/migrate', requireAdminMiddleware, async (request, response
         }
 
         const runner = new MigrationRunner({
-            sourceRepos: buildRepos(sourceEngine),
+            sourceRepos,
             sourceEngine,
             destRepos: buildRepos(destEngine),
             snapshotPaths: {
@@ -1758,7 +1775,7 @@ router.post('/storage/migrate', requireAdminMiddleware, async (request, response
                 });
             } finally {
                 if (readOnlyAcquired) {
-                    setReadOnly(false);
+                    setReadOnly(prevReadOnly);
                     readOnlyAcquired = false;
                 }
             }
@@ -1772,7 +1789,7 @@ router.post('/storage/migrate', requireAdminMiddleware, async (request, response
         });
     } finally {
         if (readOnlyAcquired) {
-            setReadOnly(false);
+            setReadOnly(prevReadOnly);
         }
         // Always release the lock, whether the migration ran to completion,
         // returned a 500 partial-failure, threw, or short-circuited via an
