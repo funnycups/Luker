@@ -8029,7 +8029,8 @@ export async function init() {
 
     subscribeBindingLifecycle(eventSource, event_types, {
         onChatConnectionRenamed: ({ oldName, newName }) => syncSdConnectionBindings(oldName, newName),
-        onChatConnectionDeleted: ({ needles }) => syncSdConnectionBindings(needles, ''),
+        // Intentionally keep deleted connection_profile names so the UI shows "(missing)"
+        // and generation fails fast instead of silently falling back to Direct API Key.
     });
 
     [event_types.CONNECTION_PROFILE_CREATED, event_types.CONNECTION_PROFILE_UPDATED, event_types.CONNECTION_PROFILE_DELETED].forEach(event => {
