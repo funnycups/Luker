@@ -2179,9 +2179,7 @@ export class DataPages extends LukerWindow {
         const b = this.f.backup;
         if (!b.running) return;
         const ctrl = b.abort;
-        b.abort = null;
-        b.running = false;
-        b.error = null;
+        Object.assign(b, { abort: null, running: false, stage: null, percent: 0, loaded: 0, error: null });
         ctrl?.abort();
         notifyJob(this.jobsKey, 'backup', true, {});
     }

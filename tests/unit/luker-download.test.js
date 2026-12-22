@@ -195,7 +195,7 @@ describe('luker-download native streaming flow', () => {
         ]);
     });
 
-    test('downloadFromServer direct-URL mode rejects non-GET methods or request bodies instead of firing a GET download', async () => {
+    test('downloadFromServer direct-URL mode rejects non-GET methods, request bodies, or custom headers instead of firing a GET download', async () => {
         await expect(downloadFromServer({
             url: '/api/users/backup',
             method: 'POST',
@@ -208,6 +208,74 @@ describe('luker-download native streaming flow', () => {
             mimeType: 'application/zip',
         })).rejects.toThrow(/ticketUrl/i);
 
+        await expect(downloadFromServer({
+            url: '/api/users/backup',
+            headers: { 'X-CSRF-Token': 'tok' },
+            mimeType: 'application/zip',
+        })).rejects.toThrow(/ticketUrl/i);
+
         expect(clickedAnchors).toEqual([]);
+    });
+
+    test('triggerNativeDownload normalizes null or blank mimeType for Android bridge and rejects blank URLs', () => {
+        const saveFileFromUrl = jest.fn();
+        window.LukerAndroid = { saveFileFromUrl };
+
+        expect(() => triggerNativeDownload({
+            url: '   ',
+            fileName: 'backup.zip',
+            mimeType: 'application/zip',
+        })).toThrow(/url is required/i);
+
+        expect(triggerNativeDownload({
+            url: '/api/users/backup/download/abc',
+            fileName: null,
+            mimeType: null,
+        })).toEqual({ via: 'android' });
+
+        expect(JSON.parse(saveFileFromUrl.mock.calls[0][0])).toEqual({
+            url: '/api/users/backup/download/abc',
+            fileName: '',
+            mimeType: 'application/octet-stream',
+            method: 'GET',
+            headers: {},
+            body: null,
+        });
+    });
+
+    test('downloadFromServer rejects with AbortError if signal aborts while parsing terminal status JSON', async () => {
+        const abort = new AbortController();
+        globalThis.fetch = jest.fn(async (url) => {
+            if (url === '/api/users/backup/ticket') {
+                return jsonResponse({
+                    ticket: 'd'.repeat(64),
+                    downloadUrl: `/api/users/backup/download/${'d'.repeat(64)}`,
+                    statusUrl: `/api/users/backup/ticket/${'d'.repeat(64)}`,
+                    fileName: 'alice-2026.zip',
+                });
+            }
+            return {
+                ok: true,
+                status: 200,
+                statusText: 'OK',
+                headers: new Headers({ 'content-type': 'application/json' }),
+                async json() {
+                    abort.abort();
+                    return { status: 'done', bytesWritten: 2048, fileName: 'alice-2026.zip', error: null };
+                },
+                clone() {
+                    return this;
+                },
+            };
+        });
+
+        await expect(downloadFromServer({
+            ticketUrl: '/api/users/backup/ticket',
+            mimeType: 'application/zip',
+            headers: { 'Content-Type': 'application/json' },
+            body: '{}',
+            signal: abort.signal,
+            pollIntervalMs: 1,
+        })).rejects.toMatchObject({ name: 'AbortError' });
     });
 });

@@ -57,17 +57,19 @@ const DEFAULT_POLL_INTERVAL_MS = 250;
  */
 export function triggerNativeDownload(opts) {
     const { url, fileName = '', mimeType = 'application/octet-stream' } = opts || {};
-    if (!url) {
+    const safeUrl = String(url ?? '').trim();
+    if (!safeUrl) {
         throw new Error('triggerNativeDownload: url is required');
     }
 
     const safeFileName = String(fileName ?? '');
+    const safeMimeType = String(mimeType ?? '').trim() || 'application/octet-stream';
     const bridge = (typeof window !== 'undefined') ? window.LukerAndroid : null;
     if (bridge && typeof bridge.saveFileFromUrl === 'function') {
         bridge.saveFileFromUrl(JSON.stringify({
-            url,
+            url: safeUrl,
             fileName: safeFileName,
-            mimeType,
+            mimeType: safeMimeType,
             method: 'GET',
             headers: {},
             body: null,
@@ -76,7 +78,7 @@ export function triggerNativeDownload(opts) {
     }
 
     const anchor = document.createElement('a');
-    anchor.href = url;
+    anchor.href = safeUrl;
     anchor.setAttribute('download', safeFileName);
     document.body.appendChild(anchor);
     anchor.click();
@@ -178,10 +180,16 @@ async function waitForTicketCompletion(statusUrl, {
             ...(signal ? { signal } : {}),
         });
         if (!res.ok) {
+            if (signal?.aborted) {
+                throw createAbortError();
+            }
             throw await buildResponseError(res);
         }
 
         const data = await res.json();
+        if (signal?.aborted) {
+            throw createAbortError();
+        }
         const bytesWritten = Number(data?.bytesWritten || 0);
         const resolvedName = String(data?.fileName || fileName || '');
 
@@ -229,36 +237,48 @@ export async function downloadFromServer(opts) {
         pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
     } = opts || {};
 
-    if (!mimeType || (!ticketUrl && !url)) {
+    const safeMimeType = String(mimeType ?? '').trim();
+    const safeTicketUrl = String(ticketUrl ?? '').trim();
+    const safeDirectUrl = String(url ?? '').trim();
+
+    if (!safeMimeType || (!safeTicketUrl && !safeDirectUrl)) {
         throw new Error('downloadFromServer: mimeType and ticketUrl (or url) are required');
     }
 
-    if (!ticketUrl) {
+    if (!safeTicketUrl) {
         const normalizedMethod = String(method ?? 'GET').trim().toUpperCase() || 'GET';
-        if (normalizedMethod !== 'GET' || body !== null) {
+        const hasCustomHeaders = headers != null && typeof headers === 'object' && Object.keys(headers).length > 0;
+        if (normalizedMethod !== 'GET' || body !== null || hasCustomHeaders) {
             throw new Error(
-                `downloadFromServer: direct url downloads only support GET without a request body (got method=${normalizedMethod}); pass ticketUrl to mint a single-use download ticket for POST downloads.`,
+                `downloadFromServer: direct url downloads only support GET without custom headers or a request body (got method=${normalizedMethod}); pass ticketUrl to mint a single-use download ticket for authenticated or POST downloads.`,
             );
         }
-        const dispatch = triggerNativeDownload({ url, fileName, mimeType });
-        return { via: dispatch.via, fileName, size: 0 };
+        const safeFileName = String(fileName ?? '');
+        const dispatch = triggerNativeDownload({ url: safeDirectUrl, fileName: safeFileName, mimeType: safeMimeType });
+        return { via: dispatch.via, fileName: safeFileName, size: 0 };
     }
 
     if (signal?.aborted) {
         throw createAbortError();
     }
 
-    const ticketResponse = await fetch(ticketUrl, {
+    const ticketResponse = await fetch(safeTicketUrl, {
         method: 'POST',
         headers,
         body,
         ...(signal ? { signal } : {}),
     });
     if (!ticketResponse.ok) {
+        if (signal?.aborted) {
+            throw createAbortError();
+        }
         throw await buildResponseError(ticketResponse);
     }
 
     const ticketData = await ticketResponse.json();
+    if (signal?.aborted) {
+        throw createAbortError();
+    }
     const downloadUrl = String(ticketData?.downloadUrl || '');
     const statusUrl = String(ticketData?.statusUrl || '');
     const resolvedFileName = String(ticketData?.fileName || fileName || '');
@@ -266,14 +286,10 @@ export async function downloadFromServer(opts) {
         throw new Error('Server did not return a download URL.');
     }
 
-    if (signal?.aborted) {
-        throw createAbortError();
-    }
-
     const dispatch = triggerNativeDownload({
         url: downloadUrl,
         fileName: resolvedFileName,
-        mimeType,
+        mimeType: safeMimeType,
     });
 
     if (dispatch.via === 'android' || !statusUrl) {
