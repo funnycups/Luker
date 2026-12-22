@@ -59,11 +59,56 @@ function extractOriginRequestPath(rawPath) {
     return pathStr.startsWith('/') ? pathStr : `/${pathStr}`;
 }
 
+function resolveRequestTargetAuthority(req, opts) {
+    const secureEndpoint = Boolean(opts?.secureEndpoint);
+    const defaultPort = secureEndpoint ? 443 : 80;
+    const rawDialHost = (typeof opts?.hostname === 'string' && opts.hostname.trim())
+        ? opts.hostname.trim()
+        : ((typeof opts?.host === 'string' && opts.host.trim()) ? opts.host.trim() : '');
+
+    if (rawDialHost) {
+        let hostPart = rawDialHost;
+        let inlinePort = '';
+        if (rawDialHost.startsWith('[')) {
+            const bracketMatch = /^\[([^\]]+)\](?::(\d+))?$/.exec(rawDialHost);
+            if (bracketMatch) {
+                hostPart = bracketMatch[1];
+                inlinePort = bracketMatch[2] || '';
+            } else {
+                hostPart = rawDialHost.replace(/^\[|\]$/g, '');
+            }
+        } else {
+            const hostPortMatch = /^([^:]+):(\d+)$/.exec(rawDialHost);
+            if (hostPortMatch) {
+                hostPart = hostPortMatch[1];
+                inlinePort = hostPortMatch[2];
+            }
+        }
+
+        const formattedHost = hostPart.includes(':') ? `[${hostPart}]` : hostPart;
+        const rawPort = (opts?.port !== undefined && opts?.port !== null && opts?.port !== '')
+            ? opts.port
+            : inlinePort;
+        const numericPort = rawPort !== '' ? Number(rawPort) : defaultPort;
+        const portSuffix = Number.isInteger(numericPort) && numericPort > 0 && numericPort !== defaultPort
+            ? `:${numericPort}`
+            : '';
+        return `${formattedHost}${portSuffix}`;
+    }
+
+    const headerHost = typeof req?.getHeader === 'function' ? req.getHeader('host') : undefined;
+    if (typeof headerHost === 'string' && headerHost.trim()) {
+        return headerHost.trim();
+    }
+    const fallbackPort = opts?.port && Number(opts.port) !== defaultPort ? `:${opts.port}` : '';
+    return `localhost${fallbackPort}`;
+}
+
 // `http-proxy-agent` resolves `new URL(req.path, base)`, which interprets leading
-// `//host/...` paths as scheme-relative authority overrides and skips `setRequestProps`
-// on direct `connect()` calls when `req.path` contains `://` in a path or query.
-// Wrap the lazy HTTP proxy loader so every `ProxyAgent`, `PacProxyAgent`, and
-// `GuardedHttpAgent` consumer preserves the true target authority and TLS SNI.
+// `//host/...` paths as scheme-relative authority overrides, trusts `req.getHeader('host')`
+// over socket dial options, and skips `setRequestProps` on direct `connect()` calls when
+// `req.path` contains `://`. Wrap the lazy HTTP proxy loader so every `ProxyAgent`,
+// `PacProxyAgent`, and `GuardedHttpAgent` consumer preserves the true target authority and TLS SNI.
 const rawHttpProxyAgentLoader = proxies.http[0];
 let normalizedHttpProxyAgentPromise = null;
 function loadNormalizedHttpProxyAgent() {
@@ -72,6 +117,7 @@ function loadNormalizedHttpProxyAgent() {
             class NormalizedHttpProxyAgent extends HttpProxyAgent {
                 constructor(uri, opts) {
                     super(uri, opts);
+                    this.preparedRequests = new WeakSet();
                     if (
                         this.proxy?.protocol === 'https:'
                         && this.connectOpts
@@ -88,18 +134,39 @@ function loadNormalizedHttpProxyAgent() {
                 }
 
                 setRequestProps(req, opts) {
-                    const originPath = extractOriginRequestPath(req.path);
-                    req.path = '/';
-                    super.setRequestProps(req, opts);
-                    if (typeof req.path === 'string' && req.path.endsWith('/')) {
-                        req.path = `${req.path.slice(0, -1)}${originPath}`;
+                    const originPath = extractOriginRequestPath(req?.path);
+                    const protocol = opts?.secureEndpoint ? 'https:' : 'http:';
+                    const authority = resolveRequestTargetAuthority(req, opts);
+                    req.path = `${protocol}//${authority}${originPath}`;
+
+                    const headers = typeof this.proxyHeaders === 'function'
+                        ? this.proxyHeaders()
+                        : { ...this.proxyHeaders };
+                    if (this.proxy?.username || this.proxy?.password) {
+                        const auth = `${decodeURIComponent(this.proxy.username)}:${decodeURIComponent(this.proxy.password)}`;
+                        headers['Proxy-Authorization'] = `Basic ${Buffer.from(auth).toString('base64')}`;
+                    }
+                    if (!headers['Proxy-Connection']) {
+                        headers['Proxy-Connection'] = this.keepAlive ? 'Keep-Alive' : 'close';
+                    }
+                    for (const name of Object.keys(headers)) {
+                        const value = headers[name];
+                        if (value) {
+                            req.setHeader(name, value);
+                        }
+                    }
+                    if (req && typeof req === 'object') {
+                        this.preparedRequests.add(req);
                     }
                 }
 
                 async connect(req, opts) {
-                    if (typeof req.path === 'string' && !/^https?:\/\//i.test(req.path)) {
+                    if (req && typeof req === 'object' && this.preparedRequests.has(req)) {
+                        this.preparedRequests.delete(req);
+                    } else if (typeof req?.path === 'string') {
                         req._header = null;
                         this.setRequestProps(req, opts);
+                        this.preparedRequests.delete(req);
                     }
                     return super.connect(req, opts);
                 }
@@ -143,25 +210,18 @@ for (const proto of ['socks', 'socks4', 'socks4a', 'socks5', 'socks5h']) {
 
 // `ProxyAgent.prototype.connect` builds `new URL(req.path, `${protocol}//${host}`)`,
 // which throws `ERR_INVALID_URL` or smuggles a spoofed authority into `getProxyForUrl`
-// when `req.path` starts with `//`. Construct the target URL from the actual request
-// authority and normalized origin path instead.
+// when `req.path` starts with `//` or `Host` differs from the socket dial options.
+// Construct the target URL from the actual socket dial authority and normalized origin path.
 class NormalizedProxyAgent extends ProxyAgent {
     async connect(req, opts) {
         const { secureEndpoint } = opts;
-        const upgradeHeader = req.getHeader('upgrade');
+        const upgradeHeader = typeof req?.getHeader === 'function' ? req.getHeader('upgrade') : undefined;
         const isWebSocket = typeof upgradeHeader === 'string' && upgradeHeader.toLowerCase() === 'websocket';
         const protocol = secureEndpoint
             ? (isWebSocket ? 'wss:' : 'https:')
             : (isWebSocket ? 'ws:' : 'http:');
-        const headerHost = req.getHeader('host');
-        const defaultPort = secureEndpoint ? 443 : 80;
-        const rawHost = typeof opts.host === 'string' && opts.host ? opts.host : 'localhost';
-        const formattedFallbackHost = net.isIPv6(rawHost) ? `[${rawHost}]` : rawHost;
-        const fallbackPort = opts.port && Number(opts.port) !== defaultPort ? `:${opts.port}` : '';
-        const authority = typeof headerHost === 'string' && headerHost.trim()
-            ? headerHost.trim()
-            : `${formattedFallbackHost}${fallbackPort}`;
-        const originPath = extractOriginRequestPath(req.path);
+        const authority = resolveRequestTargetAuthority(req, opts);
+        const originPath = extractOriginRequestPath(req?.path);
         const targetUrl = `${protocol}//${authority}${originPath}`;
 
         const proxy = await this.getProxyForUrl(targetUrl, req);
@@ -226,6 +286,19 @@ function isValidExplicitPort(port) {
     return Number.isInteger(portNum) && portNum >= 1 && portNum <= 65535;
 }
 
+function hasValidPercentEncoding(...segments) {
+    try {
+        for (const segment of segments) {
+            if (segment) {
+                decodeURIComponent(segment);
+            }
+        }
+        return true;
+    } catch {
+        return false;
+    }
+}
+
 /**
  * Validates that a string is a supported proxy URL and returns the trimmed URL,
  * or `''` if invalid or unsupported.
@@ -260,13 +333,26 @@ export function validateSupportedProxyUrl(rawUrl) {
         if (innerProto !== protocol.slice(4)) {
             return '';
         }
-        if (innerProto === 'data' || innerProto === 'file') {
+        if (innerProto === 'data') {
             return innerParsed.pathname ? trimmed : '';
+        }
+        if (innerProto === 'file') {
+            return (innerParsed.pathname && hasValidPercentEncoding(innerParsed.pathname)) ? trimmed : '';
         }
         if (!innerRaw.slice(innerParsed.protocol.length).startsWith('//')) {
             return '';
         }
         if (!innerParsed.hostname || /\s/.test(innerParsed.hostname) || !isValidExplicitPort(innerParsed.port)) {
+            return '';
+        }
+        if (!hasValidPercentEncoding(
+            innerParsed.username,
+            innerParsed.password,
+            innerProto === 'ftp' ? innerParsed.pathname : '',
+        )) {
+            return '';
+        }
+        if (innerProto === 'ftp' && (!innerParsed.pathname || !decodeURIComponent(innerParsed.pathname))) {
             return '';
         }
         return trimmed;
@@ -276,6 +362,9 @@ export function validateSupportedProxyUrl(rawUrl) {
         return '';
     }
     if (!parsed.hostname || /\s/.test(parsed.hostname) || !isValidExplicitPort(parsed.port)) {
+        return '';
+    }
+    if (!hasValidPercentEncoding(parsed.username, parsed.password)) {
         return '';
     }
     return trimmed;

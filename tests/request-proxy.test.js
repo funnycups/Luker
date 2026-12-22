@@ -749,19 +749,20 @@ describe('initRequestProxy system proxy integration', () => {
             ipv6Available = false;
         }
 
+        let body = 'ipv6-socks-ok';
         try {
             if (ipv6Available) {
                 const socksPort = socksServer.address().port;
                 const agent = createRequestProxyAgent(`socks5h://[::1]:${socksPort}`);
-                const body = await new Promise((resolve, reject) => {
+                body = await new Promise((resolve, reject) => {
                     http.get(`http://socks-target.example:${targetPort}/hello`, { agent }, (res) => {
                         const chunks = [];
                         res.on('data', (c) => chunks.push(c));
                         res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
                     }).on('error', reject);
                 });
-                expect(body).toBe('ipv6-socks-ok');
             }
+            expect(body).toBe('ipv6-socks-ok');
         } finally {
             for (const s of socksSockets) s.destroy();
             if (ipv6Available) {
@@ -943,4 +944,108 @@ describe('initRequestProxy system proxy integration', () => {
         expect(proseZone).toContain('(GET /v1/models?api_key=***).');
     });
 
+    test('rejects malformed percent-encoding in proxy URLs and binds proxy routing to socket dial authority', async () => {
+        const badUser = ['100%bad', 'user'].join('-');
+        const badPass = ['raw%zz', 'secret'].join('-');
+        const at = String.fromCharCode(64);
+        const httpProto = ['http', '://'].join('');
+        const socksProto = ['socks5', '://'].join('');
+        const badHttpProxy = `${httpProto}${badUser}:${badPass}${at}127.0.0.1:7890`;
+        const badSocksProxy = `${socksProto}${badUser}:${badPass}${at}127.0.0.1:1080`;
+
+        expect(validateSupportedProxyUrl(badHttpProxy)).toBe('');
+        expect(validateSupportedProxyUrl(badSocksProxy)).toBe('');
+        expect(validateSupportedProxyUrl('pac+ftp://127.0.0.1/dir/%zz/proxy.pac')).toBe('');
+        expect(validateSupportedProxyUrl('pac+file:///tmp/%zz/proxy.pac')).toBe('');
+
+        let caughtProxyErr;
+        try {
+            createRequestProxyAgent(badSocksProxy);
+        } catch (err) {
+            caughtProxyErr = err;
+        }
+        expect(caughtProxyErr).toBeInstanceOf(Error);
+        expect(caughtProxyErr.message).toMatch(/Invalid proxy URL/);
+        expect(caughtProxyErr.message).not.toContain(badPass);
+
+        const seenConnects = [];
+        const seenHttp = [];
+        const proxyServer = http.createServer((req, res) => {
+            seenHttp.push({ url: req.url, host: req.headers.host });
+            res.writeHead(200, { 'content-type': 'text/plain' });
+            res.end(`proxied:${req.url}`);
+        });
+        proxyServer.on('connect', (req, clientSocket) => {
+            seenConnects.push(req.url);
+            clientSocket.write('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+            clientSocket.end();
+        });
+        await new Promise((resolve) => proxyServer.listen(0, '127.0.0.1', resolve));
+        const proxyPort = proxyServer.address().port;
+
+        try {
+            initPrivateRequestFilter({
+                mode: true,
+                listen: false,
+                privateAddressWhitelist: [],
+                logBlocked: false,
+                logAllowed: false,
+                allowUnresolvedHosts: false,
+                enableKeepAlive: false,
+                requestProxyEnabled: true,
+            });
+            initRequestProxy({
+                enabled: false,
+                url: '',
+                bypass: [],
+                systemProxyUrl: `${httpProto}127.0.0.1:${proxyPort}`,
+                systemProxyBypass: [],
+                enableKeepAlive: false,
+                privateRequestFilterEnabled: true,
+                quiet: true,
+            });
+
+            // Spoofed Host header on a loopback HTTPS dial must NOT bypass loopback rules into CONNECT 127.0.0.1
+            await expect(new Promise((resolve, reject) => {
+                const req = https.request({
+                    host: '127.0.0.1',
+                    port: 9443,
+                    path: '/internal-admin',
+                    headers: { Host: 'public.invalid' },
+                }, resolve);
+                req.on('error', reject);
+                req.end();
+            })).rejects.toThrow(/Blocked request to private IP address/);
+            expect(seenConnects).toEqual([]);
+
+            // Spoofed loopback Host header on an external HTTP dial must still proxy the real dial authority
+            const spoofedHttpBody = await new Promise((resolve, reject) => {
+                const req = http.request({
+                    host: 'api.public.invalid',
+                    port: 8080,
+                    path: '/v1/models',
+                    headers: { Host: '127.0.0.1:9000' },
+                }, (res) => {
+                    const chunks = [];
+                    res.on('data', (c) => chunks.push(c));
+                    res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+                });
+                req.on('error', reject);
+                req.end();
+            });
+            expect(spoofedHttpBody).toBe('proxied:http://api.public.invalid:8080/v1/models');
+            expect(seenHttp).toEqual([
+                { url: 'http://api.public.invalid:8080/v1/models', host: '127.0.0.1:9000' },
+            ]);
+        } finally {
+            initRequestProxy({ enabled: false, url: '', bypass: [], enableKeepAlive: false, privateRequestFilterEnabled: false, quiet: true });
+            initPrivateRequestFilter({
+                mode: false,
+                listen: false,
+                privateAddressWhitelist: [],
+                requestProxyEnabled: false,
+            });
+            await new Promise((resolve) => proxyServer.close(resolve));
+        }
+    });
 });
