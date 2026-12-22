@@ -652,4 +652,114 @@ describe('createGuardedHttpAgents', () => {
             await new Promise((resolve) => directServer.close(resolve));
         }
     });
+
+    test('preserves IP pinning and Proxy-Authorization when HTTP paths contain :// or leading //', async () => {
+        const proxy = await startProxyFixture();
+        const proxyUrl = new URL(proxy.url);
+        proxyUrl.username = ['guard', 'user'].join('-');
+        proxyUrl.password = ['guard', 'pass'].join('-');
+        const expectedAuth = `Basic ${Buffer.from(`${proxyUrl.username}:${proxyUrl.password}`).toString('base64')}`;
+
+        const agents = createGuardedHttpAgents({
+            allowPrivate: false,
+            resolveAll: async () => [{ address: '93.184.216.34', family: 4 }],
+            resolveProxy: async () => proxyUrl.toString(),
+        });
+
+        try {
+            const nestedUrlBody = await new Promise((resolve, reject) => {
+                http.get('http://public.example/fetch/https://nested.example/item?next=http://cb.test', { agent: agents.httpAgent }, (res) => {
+                    const chunks = [];
+                    res.on('data', (c) => chunks.push(c));
+                    res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+                }).on('error', reject);
+            });
+            expect(nestedUrlBody).toBe('proxied:http://93.184.216.34/fetch/https://nested.example/item?next=http://cb.test');
+
+            const doubleSlashBody = await new Promise((resolve, reject) => {
+                http.get('http://public.example//127.0.0.1:9000/admin', { agent: agents.httpAgent }, (res) => {
+                    const chunks = [];
+                    res.on('data', (c) => chunks.push(c));
+                    res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+                }).on('error', reject);
+            });
+            expect(doubleSlashBody).toBe('proxied:http://93.184.216.34//127.0.0.1:9000/admin');
+
+            expect(proxy.httpRequests).toEqual([
+                {
+                    method: 'GET',
+                    url: 'http://93.184.216.34/fetch/https://nested.example/item?next=http://cb.test',
+                    host: 'public.example',
+                    proxyAuthorization: expectedAuth,
+                },
+                {
+                    method: 'GET',
+                    url: 'http://93.184.216.34//127.0.0.1:9000/admin',
+                    host: 'public.example',
+                    proxyAuthorization: expectedAuth,
+                },
+            ]);
+        } finally {
+            agents.destroy();
+            await proxy.close();
+        }
+    });
+
+    test('formats literal IPv6 HTTPS CONNECT authority without sending IPv6 literal SNI and rejects port-0 proxy URLs', async () => {
+        const ipv6Ip = '2001:4860:4860::8888';
+        const tlsFixture = await startTlsFixture({ ipSans: [ipv6Ip] });
+        const proxy = await startProxyFixture({ connectTargetPort: tlsFixture.port });
+
+        const publicAgents = createGuardedHttpAgents({
+            allowPrivate: false,
+            ca: tlsFixture.caPem,
+            resolveProxy: async () => proxy.url,
+        });
+        const privateAllowedAgents = createGuardedHttpAgents({
+            allowPrivate: true,
+            ca: tlsFixture.caPem,
+            resolveProxy: async () => proxy.url,
+        });
+        const badPortAgents = createGuardedHttpAgents({
+            allowPrivate: true,
+            resolveProxy: async () => 'http://127.0.0.1:0',
+        });
+
+        try {
+            const res1 = await new Promise((resolve, reject) => {
+                https.get(`https://[${ipv6Ip}]:${tlsFixture.port}/v6-public`, { agent: publicAgents.httpsAgent }, (res) => {
+                    const chunks = [];
+                    res.on('data', (c) => chunks.push(c));
+                    res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+                }).on('error', reject);
+            });
+            expect(res1).toBe('secure');
+
+            const res2 = await new Promise((resolve, reject) => {
+                https.get(`https://[${ipv6Ip}]:${tlsFixture.port}/v6-private-allowed`, { agent: privateAllowedAgents.httpsAgent }, (res) => {
+                    const chunks = [];
+                    res.on('data', (c) => chunks.push(c));
+                    res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+                }).on('error', reject);
+            });
+            expect(res2).toBe('secure');
+
+            expect(proxy.connectRequests).toEqual([
+                { authority: `[${ipv6Ip}]:${tlsFixture.port}` },
+                { authority: `[${ipv6Ip}]:${tlsFixture.port}` },
+            ]);
+            // RFC 6066 forbids IP literals in TLS SNI HostName; sniNames must hold no bracketed IPv6 string.
+            expect(tlsFixture.sniNames.filter(Boolean)).toEqual([]);
+
+            await expect(new Promise((resolve, reject) => {
+                http.get('http://s3.example/test', { agent: badPortAgents.httpAgent }, resolve).on('error', reject);
+            })).rejects.toMatchObject({ code: 'PROXY_ERROR' });
+        } finally {
+            publicAgents.destroy();
+            privateAllowedAgents.destroy();
+            badPortAgents.destroy();
+            await proxy.close();
+            await tlsFixture.close();
+        }
+    });
 });

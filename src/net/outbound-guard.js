@@ -4,8 +4,8 @@ import tls from 'node:tls';
 import { Agent } from 'agent-base';
 import { proxies } from 'proxy-agent';
 import ipaddr from 'ipaddr.js';
-import { evaluateProxyUrlForTarget, resolveProxyForUrl } from '../request-proxy.js';
-import { sanitizeUrl } from '../util/redact.js';
+import { evaluateProxyUrlForTarget, resolveProxyForUrl, validateSupportedProxyUrl } from '../request-proxy.js';
+import { redactError, redactText, sanitizeUrl } from '../util/redact.js';
 
 const PROHIBITED_CIDRS = [
     '0.0.0.0/8',
@@ -215,9 +215,14 @@ class GuardedHttpAgent extends Agent {
             error.proxyUrl = sanitizedProxy;
             throw error;
         }
-        const proxyProto = parsedProxy.protocol.replace(/:$/, '');
-        if (!Object.hasOwn(proxies, proxyProto)) {
+        const proxyProto = parsedProxy.protocol.replace(/:$/, '').toLowerCase();
+        if (!Object.hasOwn(proxies, proxyProto) || proxyProto.startsWith('pac+')) {
             const error = this.createError('PROXY_ERROR', `Unsupported proxy protocol: ${parsedProxy.protocol}`);
+            error.proxyUrl = sanitizedProxy;
+            throw error;
+        }
+        if (!validateSupportedProxyUrl(proxyUrl)) {
+            const error = this.createError('PROXY_ERROR', `Invalid proxy URL: ${sanitizedProxy}`);
             error.proxyUrl = sanitizedProxy;
             throw error;
         }
@@ -226,9 +231,10 @@ class GuardedHttpAgent extends Agent {
         checkActive();
 
         const isHttpProxyProto = proxyProto === 'http' || proxyProto === 'https';
-        const dialHost = address
-            ? ((this.secure && isHttpProxyProto && family === 6) ? `[${address}]` : address)
-            : hostname;
+        // Pass unbracketed IPv6 literals: `HttpsProxyAgent` brackets IPv6 in the
+        // `CONNECT [ipv6]:port` header itself while relying on `net.isIP(opts.host)`
+        // to avoid injecting an invalid RFC 6066 IP-literal TLS SNI extension.
+        const dialHost = address ?? hostname;
 
         const proxyAgent = new ProxyAgentCtor(proxyUrl, { keepAlive: false });
         const connectOpts = {
@@ -243,16 +249,43 @@ class GuardedHttpAgent extends Agent {
             } : {}),
         };
 
+        if (!this.secure && isHttpProxyProto && typeof req.path === 'string') {
+            let originPath = req.path;
+            if (/^https?:\/\//i.test(originPath)) {
+                try {
+                    const parsedOrigin = new URL(originPath);
+                    originPath = `${parsedOrigin.pathname}${parsedOrigin.search}`;
+                } catch {
+                    originPath = '/';
+                }
+            } else if (!originPath.startsWith('/')) {
+                originPath = `/${originPath}`;
+            }
+
+            if (typeof proxyAgent.setRequestProps === 'function') {
+                req._header = null;
+                req.path = '/';
+                proxyAgent.setRequestProps(req, connectOpts);
+            }
+
+            const targetHost = address
+                ? (family === 6 ? `[${address}]` : address)
+                : (literalFamily === 6 ? `[${hostname}]` : hostname);
+            const portSuffix = Number.isFinite(port) && port !== 80 ? `:${port}` : '';
+            req.path = `http://${targetHost}${portSuffix}${originPath}`;
+        }
+
         let socket;
         try {
             socket = await proxyAgent.connect(req, connectOpts);
         } catch (error) {
             proxyAgent.destroy();
             if (error instanceof Error) {
-                error.proxyUrl = sanitizedProxy;
-                throw error;
+                const safeError = /** @type {Error & { proxyUrl?: string }} */ (redactError(error));
+                safeError.proxyUrl = sanitizedProxy;
+                throw safeError;
             }
-            const wrapped = new Error(typeof error?.message === 'string' ? error.message : String(error));
+            const wrapped = new Error(redactText(typeof error?.message === 'string' ? error.message : String(error)));
             if (typeof error?.code === 'string') wrapped.code = error.code;
             if (typeof error?.syscall === 'string') wrapped.syscall = error.syscall;
             if (typeof error?.errno === 'number') wrapped.errno = error.errno;
@@ -261,30 +294,6 @@ class GuardedHttpAgent extends Agent {
             if (typeof error?.hostname === 'string') wrapped.hostname = error.hostname;
             wrapped.proxyUrl = sanitizedProxy;
             throw wrapped;
-        }
-
-        if (!this.secure && isHttpProxyProto && address && typeof req.path === 'string' && /^https?:\/\//i.test(req.path)) {
-            try {
-                const parsedReqUrl = new URL(req.path);
-                parsedReqUrl.hostname = family === 6 ? `[${address}]` : address;
-                req.path = parsedReqUrl.toString();
-                // HttpProxyAgent already materialized req._header and outputData[0]
-                // with the original Host header; regenerate the request line so the
-                // proxy dials the validated IP while preserving Host and proxy headers.
-                req._header = null;
-                if (typeof req._implicitHeader === 'function') {
-                    req._implicitHeader();
-                    if (Array.isArray(req.outputData) && req.outputData.length > 0) {
-                        const first = req.outputData[0].data;
-                        const headerEnd = typeof first === 'string' ? first.indexOf('\r\n\r\n') : -1;
-                        if (headerEnd !== -1) {
-                            req.outputData[0].data = req._header + first.substring(headerEnd + 4);
-                        }
-                    }
-                }
-            } catch {
-                // Keep original req.path if non-URL form was supplied by caller.
-            }
         }
 
         this.ownedSockets.add(socket);
