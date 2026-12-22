@@ -1534,6 +1534,13 @@ export function mergeUserAddendumIntoPromptMessages(promptMessages, addendumText
         if (String(message?.role || '').toLowerCase() !== 'user') {
             continue;
         }
+        if (Array.isArray(message?.content)) {
+            messages[index] = {
+                ...message,
+                content: [...message.content, { type: 'text', text: payload }],
+            };
+            return messages;
+        }
         const base = typeof message?.content === 'string'
             ? message.content
             : String(message?.content ?? '');
@@ -1704,9 +1711,13 @@ export function normalizeToolMessagesForPlainTextFunctionCalling(messages = [], 
                 `</${FUNCTION_CALLS_TAG}>`,
             ].filter(Boolean).join('\n');
 
-            next.content = [String(next.content ?? '').trim(), xmlPayload]
-                .filter(Boolean)
-                .join('\n\n');
+            if (Array.isArray(next.content)) {
+                next.content = [...next.content, { type: 'text', text: xmlPayload }];
+            } else {
+                next.content = [String(next.content ?? '').trim(), xmlPayload]
+                    .filter(Boolean)
+                    .join('\n\n');
+            }
             delete next.tool_calls;
         }
 

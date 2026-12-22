@@ -6,6 +6,7 @@ import {
     extractAllFunctionCallsFromText,
     extractDisplayTextFromPlainTextFunctionResponse,
     isToolCallMandatory,
+    mergeUserAddendumIntoPromptMessages,
     normalizeToolMessagesForPlainTextFunctionCalling,
     resolveFunctionCallMode,
     TOOL_PROTOCOL_STYLE,
@@ -257,5 +258,57 @@ describe('normalizeToolMessagesForPlainTextFunctionCalling', () => {
         ]);
         expect(typeof normalized[1].content).toBe('string');
         expect(normalized[1].content).toContain('<tool_result>\nok\n</tool_result>');
+    });
+
+    test('preserves multimodal content arrays when appending plain-text tool calls on assistant turns', () => {
+        const normalized = normalizeToolMessagesForPlainTextFunctionCalling([
+            {
+                role: 'assistant',
+                content: [
+                    { type: 'text', text: 'Inspecting frame' },
+                    { type: 'image_url', image_url: { url: 'data:image/png;base64,BBBB' } },
+                ],
+                tool_calls: [{ id: 'tc2', type: 'function', function: { name: 'inspect', arguments: '{"x":1}' } }],
+            },
+        ], { triggerSignal: '<TRIG/>' });
+
+        expect(Array.isArray(normalized[0].content)).toBe(true);
+        expect(normalized[0].content).toHaveLength(3);
+        expect(normalized[0].content[0]).toEqual({ type: 'text', text: 'Inspecting frame' });
+        expect(normalized[0].content[1]).toEqual({
+            type: 'image_url',
+            image_url: { url: 'data:image/png;base64,BBBB' },
+        });
+        expect(normalized[0].content[2].type).toBe('text');
+        expect(normalized[0].content[2].text).toContain('<TRIG/>');
+        expect(normalized[0].content[2].text).toContain('<tool>inspect</tool>');
+        expect(normalized[0].tool_calls).toBeUndefined();
+    });
+});
+
+describe('mergeUserAddendumIntoPromptMessages', () => {
+    test('preserves multimodal content arrays on the last user message', () => {
+        const messages = [
+            {
+                role: 'user',
+                content: [
+                    { type: 'text', text: 'Describe this image' },
+                    { type: 'image_url', image_url: { url: 'data:image/png;base64,CCCC' } },
+                ],
+            },
+        ];
+
+        const updated = mergeUserAddendumIntoPromptMessages(messages, 'Retry with tool XML', 'function_call_protocol');
+        expect(Array.isArray(updated[0].content)).toBe(true);
+        expect(updated[0].content).toHaveLength(3);
+        expect(updated[0].content[0]).toEqual({ type: 'text', text: 'Describe this image' });
+        expect(updated[0].content[1]).toEqual({
+            type: 'image_url',
+            image_url: { url: 'data:image/png;base64,CCCC' },
+        });
+        expect(updated[0].content[2]).toEqual({
+            type: 'text',
+            text: '<function_call_protocol>\nRetry with tool XML\n</function_call_protocol>',
+        });
     });
 });
