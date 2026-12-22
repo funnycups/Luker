@@ -20,8 +20,14 @@ class MockSecretResolutionError extends Error {
     }
 }
 
-function mockResolveSecretValue({ key, secretId = '', required = false }) {
+function mockResolveSecretValue({ key, secretId = '', required = false, strictSecretId = false }) {
     if (secretId === undefined || secretId === null || secretId === '') {
+        if (strictSecretId) {
+            if (required) {
+                throw new MockSecretResolutionError(400, 'secret_missing', `No API key bound to profile for ${key}.`);
+            }
+            return '';
+        }
         const value = globalThis.__testSecrets.get(key) || '';
         if (!value && required) {
             throw new MockSecretResolutionError(400, 'secret_missing', `No API key configured for ${key}.`);
@@ -61,6 +67,7 @@ jest.unstable_mockModule('../../src/secrets/manager.js', () => ({
         OPENAI: 'api_key_openai',
         COHERE: 'api_key_cohere',
         JINA: 'api_key_jina',
+        MISTRALAI: 'api_key_mistralai',
         TOGETHERAI: 'api_key_togetherai',
         OPENROUTER: 'api_key_openrouter',
         ELECTRONHUB: 'api_key_electronhub',
@@ -70,6 +77,8 @@ jest.unstable_mockModule('../../src/secrets/manager.js', () => ({
         WORKERS_AI: 'api_key_workers_ai',
         MAKERSUITE: 'api_key_makersuite',
         VERTEXAI: 'api_key_vertexai',
+        VLLM: 'api_key_vllm',
+        LLAMACPP: 'api_key_llamacpp',
     },
     SecretResolutionError: MockSecretResolutionError,
     parseRequestedSecretId: mockParseRequestedSecretId,
@@ -78,7 +87,10 @@ jest.unstable_mockModule('../../src/secrets/manager.js', () => ({
         const secretId = Object.hasOwn(options, 'secretId')
             ? options.secretId
             : mockParseRequestedSecretId(request);
-        return mockResolveSecretValue({ key, secretId, required: options.required });
+        const strictSecretId = Object.hasOwn(options, 'strictSecretId')
+            ? Boolean(options.strictSecretId)
+            : (request?.body?.strict_secret_id === true || request?.body?.strict_secret_id === 'true');
+        return mockResolveSecretValue({ key, secretId, required: options.required, strictSecretId });
     },
 }));
 
@@ -302,9 +314,33 @@ describe('listModels — OpenAI', () => {
             request: makeRequest({ base_url: 'https://nano-gw.example/api' }),
             fetchImpl: nanogpt.fetchImpl,
         });
-        expect(nanogpt.calls[0].url).toBe('https://nano-gw.example/api/v1/embedding-models');
+        expect(nanogpt.calls[0].url).toBe('https://nano-gw.example/api/v1/models');
         expect(nanogpt.calls[0].options.headers.Authorization).toBeUndefined();
         expect(nanoModels).toEqual([{ id: 'nano-embed', name: 'nano-embed' }]);
+
+        const siliconflow = makeFetch(() => jsonResponse({ data: [{ id: 'custom-embed-model' }] }));
+        const sfModels = await mod.listModels({
+            source: 'siliconflow',
+            request: makeRequest({ base_url: 'https://sf-gw.example/v1' }),
+            fetchImpl: siliconflow.fetchImpl,
+        });
+        expect(siliconflow.calls[0].url).toBe('https://sf-gw.example/v1/models');
+        expect(sfModels).toEqual([{ id: 'custom-embed-model' }]);
+
+        const mistral = makeFetch(() => jsonResponse({
+            data: [
+                { id: 'mistral-embed', capabilities: { embedding: true } },
+                { id: 'mistral-large', capabilities: { completion_chat: true } },
+            ],
+        }));
+        globalThis.__testSecrets.set('api_key_mistralai', 'mk-1');
+        const mistralModels = await mod.listModels({
+            source: 'mistral',
+            request: makeRequest({}),
+            fetchImpl: mistral.fetchImpl,
+        });
+        expect(mistral.calls[0].url).toBe('https://api.mistral.ai/v1/models');
+        expect(mistralModels).toEqual([{ id: 'mistral-embed', name: 'mistral-embed' }]);
 
         const ollama = makeFetch(() => jsonResponse({ models: [{ name: 'nomic-embed-text' }] }));
         const ollamaModels = await mod.listModels({
@@ -350,6 +386,23 @@ describe('listModels — Cohere', () => {
         });
 
         expect(calls[0].url).toBe('https://api.cohere.com/v1/models?endpoint=rerank');
+    });
+
+    test('allows saved Cohere secret on both api.cohere.ai and api.cohere.com official origins without profile allowlist', async () => {
+        globalThis.__testSecrets.set('api_key_cohere', 'co-saved');
+        globalThis.__testSettings = {};
+        const { fetchImpl, calls } = makeFetch(() => jsonResponse({ models: [{ name: 'embed-v4.0' }] }));
+
+        const models = await mod.listModels({
+            source: 'cohere',
+            mode: 'embed',
+            request: makeRequest({ base_url: 'https://api.cohere.ai/v1' }),
+            fetchImpl,
+        });
+
+        expect(calls[0].url).toBe('https://api.cohere.ai/v1/models?endpoint=embed');
+        expect(calls[0].options.headers.Authorization).toBe('Bearer co-saved');
+        expect(models).toEqual([{ id: 'embed-v4.0', name: 'embed-v4.0' }]);
     });
 });
 
@@ -483,6 +536,24 @@ describe('listModels — NanoGPT', () => {
 
         expect(calls[0].url).toBe('https://nano-gpt.com/api/v1/embedding-models');
         expect(models).toEqual([{ id: 'nvidia/Nemotron-3.5-Embed-1B-BF16', name: 'Nemotron 3.5 Embed 1B' }]);
+    });
+
+    test('allows saved NanoGPT secret on both nano-gpt.com and api.nano-gpt.com official origins without profile allowlist', async () => {
+        globalThis.__testSecrets.set('api_key_nanogpt', 'ng-saved');
+        globalThis.__testSettings = {};
+        const { fetchImpl, calls } = makeFetch(() => jsonResponse({
+            data: [{ id: 'text-embedding-3-small', name: 'TE3 Small' }],
+        }));
+
+        const models = await mod.listModels({
+            source: 'nanogpt',
+            request: makeRequest({ base_url: 'https://api.nano-gpt.com/api/v1' }),
+            fetchImpl,
+        });
+
+        expect(calls[0].url).toBe('https://api.nano-gpt.com/api/v1/models');
+        expect(calls[0].options.headers.Authorization).toBe('Bearer ng-saved');
+        expect(models).toEqual([{ id: 'text-embedding-3-small', name: 'TE3 Small' }]);
     });
 });
 
@@ -740,6 +811,27 @@ describe('listModels — OpenAI-compatible local servers', () => {
 
         expect(calls[0].url).toBe('http://localhost:8080/v1/models');
         expect(models).toEqual([{ id: 'embedding-model.gguf' }]);
+    });
+
+    test('strict_secret_id: true omits active saved vLLM / LlamaCpp Authorization headers', async () => {
+        globalThis.__testSecrets.set('api_key_vllm', 'sk-active-vllm');
+        globalThis.__testSecrets.set('api_key_llamacpp', 'sk-active-llamacpp');
+        const { fetchImpl, calls } = makeFetch(() => jsonResponse({ data: [{ id: 'bge-m3' }] }));
+
+        await mod.listModels({
+            source: 'vllm',
+            request: makeRequest({ apiUrl: 'http://127.0.0.1:8000', strict_secret_id: true }),
+            fetchImpl,
+        });
+        await mod.listModels({
+            source: 'llamacpp',
+            request: makeRequest({ apiUrl: 'http://127.0.0.1:8080', strict_secret_id: true }),
+            fetchImpl,
+        });
+
+        expect(calls).toHaveLength(2);
+        expect(calls[0].options.headers.Authorization).toBeUndefined();
+        expect(calls[1].options.headers.Authorization).toBeUndefined();
     });
 });
 

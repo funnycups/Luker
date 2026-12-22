@@ -115,9 +115,13 @@ export async function getOpenAIBatchVector(texts, source, directories, model = '
         key = proxyPassword;
     } else {
         const secretId = settings.secretId || (request ? parseRequestedSecretId(request) : '');
+        const strictSecretId = Boolean(settings.strictSecretId || settings.strict_secret_id || request?.body?.strict_secret_id);
         key = request?.user?.directories
-            ? resolveRequestSecret(request, config.secretKey, secretId ? { secretId } : {})
-            : resolveSecretValue({ directories, key: config.secretKey, secretId });
+            ? resolveRequestSecret(request, config.secretKey, {
+                ...(secretId ? { secretId } : {}),
+                ...(strictSecretId ? { strictSecretId: true } : {}),
+            })
+            : resolveSecretValue({ directories, key: config.secretKey, secretId, strictSecretId });
     }
 
     const hasCustomUrl = Boolean(reverseProxy || rawBaseUrl);

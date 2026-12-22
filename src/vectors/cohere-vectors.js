@@ -37,9 +37,13 @@ export async function getCohereBatchVector(texts, isQuery, directories, model, s
         key = proxyPassword;
     } else {
         const secretId = settings.secretId || (request ? parseRequestedSecretId(request) : '');
+        const strictSecretId = Boolean(settings.strictSecretId || settings.strict_secret_id || request?.body?.strict_secret_id);
         key = request?.user?.directories
-            ? resolveRequestSecret(request, SECRET_KEYS.COHERE, secretId ? { secretId } : {})
-            : resolveSecretValue({ directories, key: SECRET_KEYS.COHERE, secretId });
+            ? resolveRequestSecret(request, SECRET_KEYS.COHERE, {
+                ...(secretId ? { secretId } : {}),
+                ...(strictSecretId ? { strictSecretId: true } : {}),
+            })
+            : resolveSecretValue({ directories, key: SECRET_KEYS.COHERE, secretId, strictSecretId });
     }
 
     const hasCustomUrl = Boolean(reverseProxy || rawBaseUrl);

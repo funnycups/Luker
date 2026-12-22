@@ -172,7 +172,8 @@ router.post('/transcribe-audio', async function (request, response) {
 
         await guardKoboldSavedSecretUrl(request, server, TEXTGEN_TYPES.KOBOLDCPP);
         const headers = {};
-        setAdditionalHeadersByType(headers, TEXTGEN_TYPES.KOBOLDCPP, server, request.user.directories, parseRequestedSecretId(request));
+        const strictSecretId = request.body?.strict_secret_id === true || request.body?.strict_secret_id === 'true';
+        setAdditionalHeadersByType(headers, TEXTGEN_TYPES.KOBOLDCPP, server, request.user.directories, parseRequestedSecretId(request), strictSecretId);
 
         const fileBase64 = fs.readFileSync(request.file.path).toString('base64');
         fs.unlinkSync(request.file.path);
@@ -227,7 +228,8 @@ router.post('/embed', async function (request, response) {
 
         await guardKoboldSavedSecretUrl(request, server, TEXTGEN_TYPES.KOBOLDCPP);
         const headers = {};
-        setAdditionalHeadersByType(headers, TEXTGEN_TYPES.KOBOLDCPP, server, request.user.directories, parseRequestedSecretId(request));
+        const strictSecretId = request.body?.strict_secret_id === true || request.body?.strict_secret_id === 'true';
+        setAdditionalHeadersByType(headers, TEXTGEN_TYPES.KOBOLDCPP, server, request.user.directories, parseRequestedSecretId(request), strictSecretId);
 
         const embeddingsUrl = new URL(server);
         embeddingsUrl.pathname = '/api/extra/embeddings';

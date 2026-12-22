@@ -566,4 +566,45 @@ describe('POST /api/backends/chat-completions/status endpoint separation', () =>
 
         expect(upstreamHits).toHaveLength(0);
     });
+
+    test('supports Z.AI and keyless custom base_url probing across cloud sources', async () => {
+        const zaiRes = await request(makeApp())
+            .post('/api/backends/chat-completions/status')
+            .send({
+                chat_completion_source: 'zai',
+                base_url: `${upstreamBaseUrl}/zai/v4`,
+            });
+        expect(zaiRes.status).toBe(200);
+        expect(upstreamHits[0].url).toBe('/zai/v4/models');
+        expect(upstreamHits[0].headers.authorization).toBeUndefined();
+
+        const minimaxRes = await request(makeApp())
+            .post('/api/backends/chat-completions/status')
+            .send({
+                chat_completion_source: 'minimax',
+                base_url: `${upstreamBaseUrl}/mm/v1`,
+            });
+        expect(minimaxRes.status).toBe(200);
+        expect(upstreamHits[1].url).toBe('/mm/v1/models');
+        expect(upstreamHits[1].headers.authorization).toBeUndefined();
+
+        const cohereRes = await request(makeApp())
+            .post('/api/backends/chat-completions/status')
+            .send({
+                chat_completion_source: 'cohere',
+                base_url: upstreamBaseUrl,
+            });
+        expect(cohereRes.status).toBe(200);
+        expect(upstreamHits[2].url).toBe('/v1/models');
+        expect(upstreamHits[2].headers.authorization).toBeUndefined();
+
+        const cohereV2Res = await request(makeApp())
+            .post('/api/backends/chat-completions/status')
+            .send({
+                chat_completion_source: 'cohere',
+                base_url: `${upstreamBaseUrl}/cohere/v2`,
+            });
+        expect(cohereV2Res.status).toBe(200);
+        expect(upstreamHits[3].url).toBe('/cohere/v1/models');
+    });
 });

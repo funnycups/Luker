@@ -6,6 +6,7 @@ const fetch = guardAbortedFetch(rawFetch);
 import { setAdditionalHeadersByType } from '../additional-headers.js';
 import { TEXTGEN_TYPES } from '../constants.js';
 import { attachInspectionEndpoint, getInspectionAbortSignal } from '../request-inspector.js';
+import { parseRequestedSecretId } from '../secrets/manager.js';
 import { normalizeProviderBaseUrl } from '../util/base-url.js';
 import { resolveReverseProxyUrl } from '../util/upstream-endpoint.js';
 import { parseVectorJsonResponse, resolveVectorFetch } from './errors.js';
@@ -25,9 +26,15 @@ export async function getOllamaBatchVector(texts, apiUrl, model, keep, directori
     const settings = sourceSettings || {};
     const reverseProxy = typeof settings.reverseProxy === 'string' ? settings.reverseProxy.trim() : '';
     const proxyPassword = typeof settings.proxyPassword === 'string' ? settings.proxyPassword : '';
-    const secretId = typeof settings.secretId === 'string' && settings.secretId.trim()
+    const secretId = (typeof settings.secretId === 'string' && settings.secretId.trim()
         ? settings.secretId.trim()
-        : null;
+        : (request ? parseRequestedSecretId(request) : '')) || null;
+    const strictSecretId = Boolean(
+        settings.strictSecretId
+        || settings.strict_secret_id
+        || request?.body?.strict_secret_id === true
+        || request?.body?.strict_secret_id === 'true',
+    );
 
     const baseUrl = reverseProxy
         ? resolveReverseProxyUrl('ollama', reverseProxy)
@@ -38,7 +45,7 @@ export async function getOllamaBatchVector(texts, apiUrl, model, keep, directori
     if (reverseProxy && proxyPassword) {
         headers['Authorization'] = `Bearer ${proxyPassword}`;
     } else {
-        setAdditionalHeadersByType(headers, TEXTGEN_TYPES.OLLAMA, baseUrl, directories, secretId);
+        setAdditionalHeadersByType(headers, TEXTGEN_TYPES.OLLAMA, baseUrl, directories, secretId, strictSecretId);
     }
 
     const body = {

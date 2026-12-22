@@ -603,4 +603,17 @@ describe('dispatchOpenAIResponses', () => {
             'reasoning.encrypted_content',
         ]);
     });
+
+    test('omits Authorization header when using keyless custom responses_url', async () => {
+        const ctx = fakeCtx({
+            body: {
+                model: 'gpt-5.5',
+                responses_url: 'http://127.0.0.1:9/v1',
+            },
+            secretMap: {},
+        });
+        await dispatchOpenAIResponses(ctx);
+        const [, init] = ctx.fetch.mock.calls[0];
+        expect(init.headers.Authorization).toBeUndefined();
+    });
 });

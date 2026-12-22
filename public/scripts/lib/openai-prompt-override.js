@@ -143,6 +143,79 @@ export function resolveActiveConnectionProfileSecretId({
 }
 
 /**
+ * Determine whether a `cc` Connection Profile configures an explicit custom
+ * HTTP(S) endpoint (`base-url`, HTTP(S) `api-url`, or `custom-connection` URL)
+ * without binding any `secret-id`, legacy `proxy-password`, or `custom-connection`
+ * credential reference.
+ *
+ * @param {Record<string, any> | null | undefined} profile
+ * @returns {boolean}
+ */
+export function isKeylessCustomChatProfile(profile) {
+    if (!profile || typeof profile !== 'object' || String(profile.mode || '') !== 'cc') {
+        return false;
+    }
+    if (profile['strict-secret-id'] === true || profile['strict-secret-id'] === 'true') {
+        return true;
+    }
+    if (extractConnectionSecretId(profile)) {
+        return false;
+    }
+    if (String(profile['proxy-url'] || '').trim() || String(profile['proxy-password'] || '').trim()) {
+        return false;
+    }
+    const customConn = profile['custom-connection'];
+    if (customConn && typeof customConn === 'object') {
+        const cred = customConn.credential;
+        if (cred && typeof cred === 'object' && String(cred.id || '').trim()) {
+            return false;
+        }
+    }
+    const baseUrl = String(profile['base-url'] || '').trim();
+    const apiUrl = String(profile['api-url'] || '').trim();
+    const customUrl = String(customConn?.settings?.custom_url || '').trim();
+    return Boolean(
+        baseUrl
+        || /^https?:\/\//i.test(apiUrl)
+        || /^https?:\/\//i.test(customUrl),
+    );
+}
+
+/**
+ * Determine whether the currently selected main `cc` Connection Profile matches
+ * `chatCompletionSource` and is an explicitly keyless custom-endpoint profile.
+ *
+ * @param {object} [params]
+ * @param {object|null} [params.connectionManager]
+ * @param {string} [params.chatCompletionSource]
+ * @param {(apiAlias: string) => string} [params.resolveSourceFromAlias]
+ * @returns {boolean}
+ */
+export function isActiveConnectionProfileKeylessCustom({
+    connectionManager = null,
+    chatCompletionSource = '',
+    resolveSourceFromAlias = null,
+} = {}) {
+    const selectedId = String(connectionManager?.selectedProfile || '').trim();
+    const profiles = connectionManager?.profiles;
+    if (!selectedId || !Array.isArray(profiles)) {
+        return false;
+    }
+    const profile = profiles.find(p => p && p.id === selectedId);
+    if (!isKeylessCustomChatProfile(profile)) {
+        return false;
+    }
+    const currentSource = String(chatCompletionSource || '').trim();
+    if (currentSource && typeof resolveSourceFromAlias === 'function') {
+        const profileSource = String(resolveSourceFromAlias(profile.api) || '').trim();
+        if (profileSource && profileSource !== currentSource) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/**
  * Apply connection-only field overrides onto a target OpenAI settings snapshot in place.
  * Also propagates per-request `secret_id` onto the transient settings snapshot without
  * adding `secret_id` to `settingsToUpdate` (so chat-completion preset exports never include it).
@@ -171,6 +244,82 @@ export function applyConnectionFieldsToSettingsSnapshot(targetSettings, override
         } else {
             delete targetSettings.secret_id;
         }
+    }
+
+    if (Object.hasOwn(overrides, 'strict_secret_id')) {
+        if (overrides.strict_secret_id === true) {
+            targetSettings.strict_secret_id = true;
+        } else {
+            delete targetSettings.strict_secret_id;
+        }
+    }
+
+    if (Object.hasOwn(overrides, 'custom_connection')) {
+        targetSettings.custom_connection = overrides.custom_connection === null
+            ? null
+            : structuredClone(overrides.custom_connection);
+    }
+
+    if (Object.hasOwn(overrides, 'custom_connection_legacy_profile')) {
+        targetSettings.custom_connection_legacy_profile = overrides.custom_connection_legacy_profile
+            ? structuredClone(overrides.custom_connection_legacy_profile)
+            : null;
+    }
+
+    if (Object.hasOwn(overrides, 'custom_provider_state')) {
+        if (isPlainPresetObject(overrides.custom_provider_state)) {
+            targetSettings.custom_provider_state = structuredClone(overrides.custom_provider_state);
+        } else {
+            delete targetSettings.custom_provider_state;
+        }
+    } else if (targetSettings.chat_completion_source !== 'custom') {
+        delete targetSettings.custom_provider_state;
+    }
+
+    if (Object.hasOwn(overrides, 'additional_parameters')) {
+        const resolvedSource = String(overrides.chat_completion_source || targetSettings.chat_completion_source || '').trim();
+        const existingMap = isPlainPresetObject(targetSettings.additional_parameters)
+            ? structuredClone(targetSettings.additional_parameters)
+            : {};
+        const rawAdditional = overrides.additional_parameters;
+        if (isPlainPresetObject(rawAdditional)) {
+            if (resolvedSource && Object.hasOwn(rawAdditional, resolvedSource)) {
+                existingMap[resolvedSource] = structuredClone(rawAdditional[resolvedSource]);
+            } else if (resolvedSource && (
+                Object.hasOwn(rawAdditional, 'include_body')
+                || Object.hasOwn(rawAdditional, 'exclude_body')
+                || Object.hasOwn(rawAdditional, 'include_headers')
+            )) {
+                existingMap[resolvedSource] = {
+                    include_body: String(rawAdditional.include_body ?? ''),
+                    exclude_body: String(rawAdditional.exclude_body ?? ''),
+                    include_headers: String(rawAdditional.include_headers ?? ''),
+                };
+            } else {
+                for (const [src, params] of Object.entries(rawAdditional)) {
+                    existingMap[src] = structuredClone(params);
+                }
+            }
+        } else if (typeof rawAdditional === 'string' && resolvedSource) {
+            const trimmed = rawAdditional.trim();
+            if (!trimmed) {
+                existingMap[resolvedSource] = { include_body: '', exclude_body: '', include_headers: '' };
+            } else {
+                try {
+                    const parsed = JSON.parse(trimmed);
+                    existingMap[resolvedSource] = isPlainPresetObject(parsed)
+                        ? {
+                            include_body: String(parsed.include_body ?? ''),
+                            exclude_body: String(parsed.exclude_body ?? ''),
+                            include_headers: String(parsed.include_headers ?? ''),
+                        }
+                        : { include_body: '', exclude_body: '', include_headers: '' };
+                } catch {
+                    existingMap[resolvedSource] = { include_body: '', exclude_body: '', include_headers: '' };
+                }
+            }
+        }
+        targetSettings.additional_parameters = existingMap;
     }
 }
 

@@ -9,7 +9,7 @@ import { CustomAuthError, redactCustomKey, resolveCustomAuth } from '../custom-a
 import { getConfigValue, mergeObjectWithYaml, excludeKeysByYaml, trimV1, isValidHostLabel } from '../util.js';
 import { redactError, redactText, sanitizeUrl } from '../util/redact.js';
 import { setAdditionalHeadersByType } from '../additional-headers.js';
-import { SECRET_KEYS, SecretResolutionError, requireRequestSecret, resolveRequestSecret } from './secrets.js';
+import { SECRET_KEYS, SecretResolutionError, parseRequestedSecretId, requireRequestSecret, resolveRequestSecret } from './secrets.js';
 import { NANOGPT_HOST } from '../nanogpt-host.js';
 import { AIMLAPI_HEADERS, OPENROUTER_HEADERS, SILICONFLOW_ENDPOINT, ZAI_ENDPOINT, POLLINATIONS_ENDPOINT } from '../constants.js';
 import { assertHttpUpstreamUrl, isInvalidUrlError, resolveEndpointMode, resolveUpstreamEndpoint } from '../util/upstream-endpoint.js';
@@ -27,7 +27,7 @@ import { resolveSdSecret } from '../luker-dispatch/providers/sd/sd-auth.js';
 
 export const router = express.Router();
 
-const PROXY_CAPTION_APIS = {
+const CLOUD_CAPTION_APIS = {
     openai: {
         source: 'openai',
         secretKey: SECRET_KEYS.OPENAI,
@@ -41,7 +41,7 @@ const PROXY_CAPTION_APIS = {
         getDefaultUrl: () => 'https://api.x.ai/v1',
     },
     mistral: {
-        source: 'mistral',
+        source: 'mistralai',
         secretKey: SECRET_KEYS.MISTRALAI,
         officialOrigin: 'https://api.mistral.ai',
         getDefaultUrl: () => 'https://api.mistral.ai/v1',
@@ -55,28 +55,83 @@ const PROXY_CAPTION_APIS = {
     zai: {
         source: 'zai',
         secretKey: SECRET_KEYS.ZAI,
-        officialOrigin: 'https://api.z.ai',
+        officialOrigin: ['https://api.z.ai', 'https://open.bigmodel.cn'],
         getDefaultUrl: (body) => body?.zai_endpoint === ZAI_ENDPOINT.CODING
             ? 'https://api.z.ai/api/coding/paas/v4'
             : 'https://api.z.ai/api/paas/v4',
+    },
+    openrouter: {
+        source: 'openrouter',
+        secretKey: SECRET_KEYS.OPENROUTER,
+        officialOrigin: 'https://openrouter.ai',
+        getDefaultUrl: () => 'https://openrouter.ai/api/v1',
+        extraHeaders: OPENROUTER_HEADERS,
+    },
+    aimlapi: {
+        source: 'aimlapi',
+        secretKey: SECRET_KEYS.AIMLAPI,
+        officialOrigin: 'https://api.aimlapi.com',
+        getDefaultUrl: () => 'https://api.aimlapi.com/v1',
+        extraHeaders: AIMLAPI_HEADERS,
+    },
+    groq: {
+        source: 'groq',
+        secretKey: SECRET_KEYS.GROQ,
+        officialOrigin: 'https://api.groq.com',
+        getDefaultUrl: () => 'https://api.groq.com/openai/v1',
+    },
+    cohere: {
+        source: 'cohere',
+        secretKey: SECRET_KEYS.COHERE,
+        officialOrigin: ['https://api.cohere.ai', 'https://api.cohere.com'],
+        getDefaultUrl: () => 'https://api.cohere.ai/v2',
+        endpointSuffix: '/chat',
+    },
+    pollinations: {
+        source: 'pollinations',
+        secretKey: SECRET_KEYS.POLLINATIONS,
+        officialOrigin: 'https://gen.pollinations.ai',
+        getDefaultUrl: (body) => body?.pollinations_endpoint === POLLINATIONS_ENDPOINT.ANONYMOUS
+            ? 'https://text.pollinations.ai/v1'
+            : 'https://gen.pollinations.ai/v1',
+    },
+    nanogpt: {
+        source: 'nanogpt',
+        secretKey: SECRET_KEYS.NANOGPT,
+        officialOrigin: ['https://nano-gpt.com', 'https://api.nano-gpt.com'],
+        getDefaultUrl: () => `${NANOGPT_HOST}/api/v1`,
+    },
+    chutes: {
+        source: 'chutes',
+        secretKey: SECRET_KEYS.CHUTES,
+        officialOrigin: ['https://llm.chutes.ai', 'https://api.chutes.ai'],
+        getDefaultUrl: () => 'https://llm.chutes.ai/v1',
+    },
+    electronhub: {
+        source: 'electronhub',
+        secretKey: SECRET_KEYS.ELECTRONHUB,
+        officialOrigin: 'https://api.electronhub.ai',
+        getDefaultUrl: () => 'https://api.electronhub.ai/v1',
+    },
+    workers_ai: {
+        source: 'workers_ai',
+        secretKey: SECRET_KEYS.WORKERS_AI,
+        officialOrigin: 'https://api.cloudflare.com',
+        getDefaultUrl: (body) => {
+            const accountId = String(body?.workers_ai_account_id || '').trim();
+            return accountId
+                ? `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/v1`
+                : '';
+        },
     },
 };
 
 const DIRECT_CAPTION_SECRET_KEYS = Object.freeze({
     custom: SECRET_KEYS.CUSTOM,
-    openrouter: SECRET_KEYS.OPENROUTER,
     ooba: SECRET_KEYS.OOBA,
     koboldcpp: SECRET_KEYS.KOBOLDCPP,
     llamacpp: SECRET_KEYS.LLAMACPP,
     vllm: SECRET_KEYS.VLLM,
-    aimlapi: SECRET_KEYS.AIMLAPI,
-    groq: SECRET_KEYS.GROQ,
-    cohere: SECRET_KEYS.COHERE,
-    nanogpt: SECRET_KEYS.NANOGPT,
-    chutes: SECRET_KEYS.CHUTES,
-    electronhub: SECRET_KEYS.ELECTRONHUB,
-    pollinations: SECRET_KEYS.POLLINATIONS,
-    workers_ai: SECRET_KEYS.WORKERS_AI,
 });
 
 function cleanupUploadedFile(file) {
@@ -95,15 +150,23 @@ router.post('/caption-image', async (request, response) => {
         let endpoint = null;
         let apiUrl = '';
         const api = request.body.api;
-        const proxyConfig = Object.hasOwn(PROXY_CAPTION_APIS, api) ? PROXY_CAPTION_APIS[api] : null;
+        const cloudConfig = Object.hasOwn(CLOUD_CAPTION_APIS, api) ? CLOUD_CAPTION_APIS[api] : null;
 
-        if (proxyConfig) {
-            const { mode } = resolveEndpointMode(request.body);
-            const defaultUrl = proxyConfig.getDefaultUrl(request.body);
-            const savedSecret = mode === 'reverse_proxy' ? '' : resolveRequestSecret(request, proxyConfig.secretKey);
+        if (cloudConfig) {
+            const { mode, hasCustomUrl } = resolveEndpointMode(request.body);
+            if (api === 'workers_ai' && !hasCustomUrl && !String(request.body.workers_ai_account_id || '').trim()) {
+                return response.status(400).send({ error: 'Cloudflare Workers AI Account ID is required' });
+            }
+            const defaultUrl = cloudConfig.getDefaultUrl(request.body);
+            const isAnonymousPollinations = api === 'pollinations'
+                && mode === 'official'
+                && request.body.pollinations_endpoint === POLLINATIONS_ENDPOINT.ANONYMOUS;
+            const savedSecret = mode === 'reverse_proxy'
+                ? ''
+                : (isAnonymousPollinations ? 'anonymous' : resolveRequestSecret(request, cloudConfig.secretKey));
             try {
                 endpoint = resolveUpstreamEndpoint({
-                    source: proxyConfig.source,
+                    source: cloudConfig.source,
                     body: request.body,
                     defaultUrl,
                     readSecret: () => savedSecret,
@@ -116,12 +179,16 @@ router.post('/caption-image', async (request, response) => {
                 throw error;
             }
             key = endpoint.apiKey;
-            apiUrl = `${endpoint.url}/chat/completions`;
+            const endpointSuffix = cloudConfig.endpointSuffix || '/chat/completions';
+            apiUrl = `${endpoint.url}${endpointSuffix}`;
+            if (cloudConfig.extraHeaders) {
+                Object.assign(headers, cloudConfig.extraHeaders);
+            }
             if (endpoint.mode === 'base_url' && key) {
                 await assertSavedSecretAllowedForUrl(request, {
                     targetUrl: endpoint.rawUrl || endpoint.url,
                     alternateTargetUrl: resolveAlternateTargetUrl(endpoint.rawUrl, endpoint.url),
-                    officialOrigin: proxyConfig.officialOrigin,
+                    officialOrigin: cloudConfig.officialOrigin,
                     mode: 'cc',
                 });
             }
@@ -132,8 +199,7 @@ router.post('/caption-image', async (request, response) => {
             if (api === 'custom' && customAuth) {
                 key = customAuth.key;
             } else {
-                const isAnonymousPollinations = api === 'pollinations' && request.body.pollinations_endpoint === POLLINATIONS_ENDPOINT.ANONYMOUS;
-                key = isAnonymousPollinations ? 'anonymous' : resolveRequestSecret(request, directSecretKey);
+                key = resolveRequestSecret(request, directSecretKey);
             }
         }
 
@@ -186,50 +252,18 @@ router.post('/caption-image', async (request, response) => {
             excludeKeysByYaml(body, request.body.custom_exclude_body);
         }
 
-        if (request.body.api === 'openrouter') {
-            apiUrl = 'https://openrouter.ai/api/v1/chat/completions';
-            Object.assign(headers, OPENROUTER_HEADERS);
-        }
-
         if (request.body.api === 'custom') {
             apiUrl = `${customAuth?.endpoint ?? request.body.server_url}/chat/completions`;
         }
 
-        if (request.body.api === 'aimlapi') {
-            apiUrl = 'https://api.aimlapi.com/v1/chat/completions';
-            Object.assign(headers, AIMLAPI_HEADERS);
-        }
-
         if (request.body.api === 'groq') {
-            apiUrl = 'https://api.groq.com/openai/v1/chat/completions';
             if (body.messages?.[0]?.role === 'system') {
                 body.messages[0].role = 'user';
             }
         }
 
-        if (request.body.api === 'cohere') {
-            apiUrl = 'https://api.cohere.ai/v2/chat';
-        }
-
-        if (request.body.api === 'pollinations') {
-            const isAnonymous = request.body.pollinations_endpoint === POLLINATIONS_ENDPOINT.ANONYMOUS;
-            apiUrl = isAnonymous ? 'https://text.pollinations.ai/v1/chat/completions' : 'https://gen.pollinations.ai/v1/chat/completions';
-        }
-
-        if (request.body.api === 'nanogpt') {
-            apiUrl = `${NANOGPT_HOST}/api/v1/chat/completions`;
-        }
-
-        if (request.body.api === 'chutes') {
-            apiUrl = 'https://llm.chutes.ai/v1/chat/completions';
-        }
-
-        if (request.body.api === 'electronhub') {
-            apiUrl = 'https://api.electronhub.ai/v1/chat/completions';
-        }
-
-        // Handle video inlining for Z.AI
-        if (request.body.api === 'zai' && /data:video\/\w+;base64,/.test(request.body.image)) {
+        // Convert video data URLs to video_url parts for OpenAI-compatible captioning endpoints
+        if (/^data:video\/[a-z0-9.+-]+;base64,/i.test(String(request.body.image || ''))) {
             const message = body.messages.find(msg => Array.isArray(msg.content));
             if (message) {
                 const imgContent = message.content.find(c => c.type === 'image_url');
@@ -239,14 +273,6 @@ router.post('/caption-image', async (request, response) => {
                     delete imgContent.image_url;
                 }
             }
-        }
-
-        if (request.body.api === 'workers_ai') {
-            const accountId = String(request.body.workers_ai_account_id || '').trim();
-            if (!accountId) {
-                return response.status(400).send({ error: 'Cloudflare Workers AI Account ID is required' });
-            }
-            apiUrl = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/v1/chat/completions`;
         }
 
         if (['koboldcpp', 'vllm', 'llamacpp', 'ooba'].includes(request.body.api)) {
@@ -271,7 +297,7 @@ router.post('/caption-image', async (request, response) => {
             'Content-Type': 'application/json',
             ...(customAuth
                 ? customAuth.headers
-                : (endpoint?.mode === 'base_url' && !key ? {} : { Authorization: `Bearer ${key}` })),
+                : (key ? { Authorization: `Bearer ${key}` } : {})),
             ...headers,
         };
 
@@ -622,11 +648,14 @@ router.post('/workers-ai/models/embedding', requireRequestSecret(SECRET_KEYS.WOR
 router.post('/generate-image', async (request, response) => {
     try {
         if (!String(request.body?.reverse_proxy || '').trim()) {
-            const rawUrl = String(request.body?.api_url || request.body?.base_url || '').trim();
+            const rawUrl = String(request.body?.api_url || '').trim()
+                || String(request.body?.base_url || '').trim();
             if (rawUrl) {
                 const key = resolveSdSecret(
                     { body: request.body, user: request.user },
-                    [SECRET_KEYS.OPENAI],
+                    parseRequestedSecretId(request)
+                        ? [SECRET_KEYS.OPENAI, SECRET_KEYS.OPENAI_RESPONSES]
+                        : [SECRET_KEYS.OPENAI],
                     { allowEmpty: true },
                 );
                 if (key) {
@@ -661,8 +690,11 @@ router.post('/generate-video', async (request, response) => {
     response.on('close', onResponseClose);
 
     try {
-        const normalizedBody = (!request.body?.reverse_proxy && !request.body?.base_url && request.body?.api_url)
-            ? { ...request.body, base_url: request.body.api_url }
+        const hasReverseProxy = Boolean(String(request.body?.reverse_proxy || '').trim());
+        const hasBaseUrl = Boolean(String(request.body?.base_url || '').trim());
+        const rawApiUrl = String(request.body?.api_url || '').trim();
+        const normalizedBody = (!hasReverseProxy && !hasBaseUrl && rawApiUrl)
+            ? { ...request.body, base_url: rawApiUrl }
             : (request.body || {});
         let endpoint;
         try {
@@ -672,7 +704,9 @@ router.post('/generate-video', async (request, response) => {
                 defaultUrl: 'https://api.openai.com/v1',
                 readSecret: () => resolveSdSecret(
                     { body: normalizedBody, user: request.user },
-                    [SECRET_KEYS.OPENAI],
+                    parseRequestedSecretId({ body: normalizedBody })
+                        ? [SECRET_KEYS.OPENAI, SECRET_KEYS.OPENAI_RESPONSES]
+                        : [SECRET_KEYS.OPENAI],
                     { allowEmpty: true },
                 ),
             });

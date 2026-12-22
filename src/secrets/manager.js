@@ -70,7 +70,6 @@ export const SECRET_KEYS = {
     MINIMAX: 'api_key_minimax',
     MINIMAX_GROUP_ID: 'minimax_group_id',
     MOONSHOT: 'api_key_moonshot',
-    COMETAPI: 'api_key_cometapi',
     AZURE_OPENAI: 'api_key_azure_openai',
     ZAI: 'api_key_zai',
     ZAI_SEARCH: 'api_key_zai_search',
@@ -598,9 +597,10 @@ export function parseRequestedSecretId(request) {
  * @param {string | null} [params.secretId=''] Optional explicit secret id
  * @param {string[]} [params.fallbackKeys=[]] Additional SECRET_KEYS entries to check in order
  * @param {boolean} [params.required=false] Throw `secret_missing` when active lookup finds nothing
+ * @param {boolean} [params.strictSecretId=false] Forbid fallback to active global secret when `secretId` is empty
  * @returns {string} Resolved secret value, or empty string when not required and absent
  */
-export function resolveSecretValue({ directories, key, secretId = '', fallbackKeys = [], required = false }) {
+export function resolveSecretValue({ directories, key, secretId = '', fallbackKeys = [], required = false, strictSecretId = false }) {
     const normalizedSecretId = validateExplicitSecretId(secretId);
     const keys = [...new Set([key, ...fallbackKeys].filter(Boolean))];
 
@@ -616,6 +616,17 @@ export function resolveSecretValue({ directories, key, secretId = '', fallbackKe
             'secret_not_found',
             `Secret "${normalizedSecretId}" was not found for ${keys.join(', ')}.`,
         );
+    }
+
+    if (strictSecretId) {
+        if (required) {
+            throw new SecretResolutionError(
+                400,
+                'secret_missing',
+                `No API key bound to profile for ${keys.join(', ')}.`,
+            );
+        }
+        return '';
     }
 
     for (const candidateKey of keys) {
@@ -644,6 +655,7 @@ export function resolveSecretValue({ directories, key, secretId = '', fallbackKe
  * @param {boolean} [options.required=false] Throw `secret_missing` when active lookup finds nothing
  * @param {string[]} [options.fallbackKeys=[]] Additional SECRET_KEYS entries to check in order
  * @param {string | null} [options.secretId] Explicit override; passing `null`, `undefined`, or `''` reads the active secret
+ * @param {boolean} [options.strictSecretId] Explicit override forbidding active global fallback when `secretId` is empty
  * @returns {string} Resolved secret value, or empty string when not required and absent
  */
 export function resolveRequestSecret(request, key, options = {}) {
@@ -652,8 +664,11 @@ export function resolveRequestSecret(request, key, options = {}) {
     const secretId = Object.hasOwn(options, 'secretId')
         ? validateExplicitSecretId(options.secretId)
         : parseRequestedSecretId(request);
+    const strictSecretId = Object.hasOwn(options, 'strictSecretId')
+        ? Boolean(options.strictSecretId)
+        : (request?.body?.strict_secret_id === true || request?.body?.strict_secret_id === 'true');
 
-    return resolveSecretValue({ directories, key, secretId, fallbackKeys, required });
+    return resolveSecretValue({ directories, key, secretId, fallbackKeys, required, strictSecretId });
 }
 
 /**

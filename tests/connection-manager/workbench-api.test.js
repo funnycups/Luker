@@ -1,7 +1,35 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import { CC_PROFILE_DEFAULTS } from '../../public/scripts/extensions/connection-manager/profile-normalization.js';
-import { createConnectionManagerWorkbenchApi } from '../../public/scripts/extensions/connection-manager/workbench-api.js';
+import { validateCustomSnapshot } from '../../public/scripts/custom-connection.js';
+import { getProfileCustomConnection } from '../../public/scripts/custom-providers.js';
+
+const mockExtensionSettings = { connectionManager: { profiles: [] } };
+jest.unstable_mockModule('../../public/script.js', () => ({
+    CONNECT_API_MAP: {
+        openai: { selected: 'openai', type: 'openai' },
+        custom: { selected: 'openai', type: 'custom' },
+        deepseek: { selected: 'openai', type: 'deepseek' },
+    },
+}));
+jest.unstable_mockModule('../../public/scripts/extensions.js', () => ({
+    extension_settings: mockExtensionSettings,
+}));
+jest.unstable_mockModule('../../public/scripts/openai.js', () => ({
+    chat_completion_sources: {
+        CUSTOM: 'custom',
+        DEEPSEEK: 'deepseek',
+        OPENAI: 'openai',
+    },
+    proxies: [],
+}));
+
+const { createConnectionManagerWorkbenchApi } = await import(
+    '../../public/scripts/extensions/connection-manager/workbench-api.js'
+);
+const { resolveChatCompletionRequestProfile } = await import(
+    '../../public/scripts/extensions/connection-manager/profile-resolver.js'
+);
 
 function createHarness(overrides = {}) {
     const state = {
@@ -10,6 +38,7 @@ function createHarness(overrides = {}) {
         auxiliaryProfile: overrides.auxiliaryProfile ?? '',
         auxiliaryPreset: overrides.auxiliaryPreset ?? '',
     };
+    mockExtensionSettings.connectionManager = state;
 
     let saveSettingsResult = { ok: true };
     let saveSettingsError = null;
@@ -225,7 +254,7 @@ describe('connection-manager workbench API facade', () => {
             const catalog = api.getQuickProviderCatalog('chat');
             const byId = Object.fromEntries(catalog.map((p) => [p.id, p]));
 
-            for (const excluded of ['azure_openai', 'vertexai', 'workers_ai', 'cometapi']) {
+            for (const excluded of ['azure_openai', 'vertexai', 'workers_ai']) {
                 expect(byId[excluded]).toBeUndefined();
             }
 
@@ -248,6 +277,7 @@ describe('connection-manager workbench API facade', () => {
                 'fireworks',
                 'aimlapi',
                 'pollinations',
+                'zai',
                 'custom',
             ];
             for (const id of expectedSupported) {
@@ -257,7 +287,7 @@ describe('connection-manager workbench API facade', () => {
                 expect(byId[id].label.length).toBeGreaterThan(0);
             }
 
-            for (const noModelListId of ['perplexity', 'ai21', 'zai', 'minimax']) {
+            for (const noModelListId of ['perplexity', 'ai21', 'minimax']) {
                 expect(byId[noModelListId]).toBeDefined();
                 expect(byId[noModelListId].supportsModelList).toBe(false);
             }
@@ -269,7 +299,11 @@ describe('connection-manager workbench API facade', () => {
             expect(byId.openai.requiresUrl).toBe(false);
             expect(byId.openai.secretKey).toBe('api_key_openai');
             expect(byId.openai_responses.supportsUrlOverride).toBe(true);
-            expect(byId.openrouter.supportsUrlOverride).toBe(false);
+            expect(byId.openrouter.supportsUrlOverride).toBe(true);
+            expect(byId.groq.supportsUrlOverride).toBe(true);
+            expect(byId.minimax.supportsUrlOverride).toBe(true);
+            expect(byId.perplexity.supportsUrlOverride).toBe(true);
+            expect(byId.ai21.supportsUrlOverride).toBe(true);
         });
 
         test('embed catalog excludes workers_ai and vertexai and marks non-listing sources false', () => {
@@ -280,11 +314,11 @@ describe('connection-manager workbench API facade', () => {
             expect(byId.workers_ai).toBeUndefined();
             expect(byId.vertexai).toBeUndefined();
 
-            for (const noList of ['transformers', 'mistral', 'nomicai', 'koboldcpp']) {
+            for (const noList of ['transformers', 'nomicai', 'koboldcpp']) {
                 expect(byId[noList]).toBeDefined();
                 expect(byId[noList].supportsModelList).toBe(false);
             }
-            for (const withList of ['webllm', 'openai', 'cohere', 'jina', 'togetherai', 'openrouter', 'electronhub', 'chutes', 'nanogpt', 'siliconflow', 'palm', 'ollama', 'llamacpp', 'vllm']) {
+            for (const withList of ['webllm', 'openai', 'cohere', 'jina', 'mistral', 'togetherai', 'openrouter', 'electronhub', 'chutes', 'nanogpt', 'siliconflow', 'palm', 'ollama', 'llamacpp', 'vllm']) {
                 expect(byId[withList]).toBeDefined();
                 expect(byId[withList].supportsModelList).toBe(true);
             }
@@ -592,8 +626,54 @@ describe('connection-manager workbench API facade', () => {
             expect(res.profile['api-url']).toBe('http://127.0.0.1:4000/v1');
             expect(res.profile['base-url']).toBeUndefined();
             expect(res.profile['secret-id']).toBe('sec-api_key_custom-1');
+            expect(res.profile['custom-connection']).toEqual({
+                version: 1,
+                settings: {
+                    custom_url: 'http://127.0.0.1:4000/v1',
+                    custom_model: 'qwen-local',
+                    custom_include_headers: '',
+                    custom_include_body: '',
+                    custom_exclude_body: '',
+                    custom_prompt_post_processing: '',
+                },
+                provider: null,
+                models: { mode: 'discover', suggestions: [] },
+                auth: { mode: 'bearer', required: false },
+                credential: {
+                    mode: 'reference',
+                    key: 'api_key_custom',
+                    id: 'sec-api_key_custom-1',
+                    endpoint: 'http://127.0.0.1:4000/v1',
+                },
+            });
+            expect(() => validateCustomSnapshot(res.profile['custom-connection'])).not.toThrow();
             expect(h.mocks.applySelectedMainProfile).toHaveBeenCalledWith('uuid-1', { syncSelect: true, throwOnError: true });
             expect(h.state.selectedProfile).toBe('uuid-1');
+
+            const keylessRes = await h.api.createQuickProfile({
+                mode: 'chat',
+                name: 'Keyless Local Proxy',
+                source: 'custom',
+                apiUrl: 'HTTP://127.0.0.1:11434/v1/',
+                model: 'llama3',
+            });
+            expect(keylessRes.ok).toBe(true);
+            expect(keylessRes.profile['custom-connection']).toEqual({
+                version: 1,
+                settings: {
+                    custom_url: 'http://127.0.0.1:11434/v1',
+                    custom_model: 'llama3',
+                    custom_include_headers: '',
+                    custom_include_body: '',
+                    custom_exclude_body: '',
+                    custom_prompt_post_processing: '',
+                },
+                provider: null,
+                models: { mode: 'discover', suggestions: [] },
+                auth: { mode: 'bearer', required: false },
+                credential: { mode: 'none' },
+            });
+            expect(() => validateCustomSnapshot(keylessRes.profile['custom-connection'])).not.toThrow();
         });
 
         test('openai_responses profile with apiUrl stores api-url rather than base-url', async () => {
@@ -884,6 +964,272 @@ describe('connection-manager workbench API facade', () => {
             expect(res.profile['secret-id']).toBe('sec-api_key_deepseek-1');
             expect(res.profile['rpm-limit']).toBeUndefined();
             expect(res.profile['network-proxy']).toBeUndefined();
+            expect(Object.hasOwn(res.profile, 'custom-connection')).toBe(false);
+            expect(getProfileCustomConnection(res.profile)).toBeUndefined();
+        });
+
+        test('synchronizes custom-connection snapshot when editing Custom profile URL, model, and key, and takes effect in resolveChatCompletionRequestProfile', async () => {
+            const h = createHarness();
+            const created = await h.api.createQuickProfile({
+                mode: 'chat',
+                name: 'Custom Relay',
+                source: 'custom',
+                apiUrl: 'https://relay-one.example/v1',
+                apiKey: 'sk-initial',
+                model: 'model-v1',
+            });
+            expect(created.ok).toBe(true);
+
+            // Seed custom provider metadata and extra settings on the v1 snapshot to verify preservation across quick edits.
+            created.profile['custom-connection'].settings.custom_include_headers = 'X-Trace: 1';
+            created.profile['custom-connection'].settings.custom_include_body = 'top_k: 40';
+            created.profile['custom-connection'].settings.custom_exclude_body = '- frequency_penalty';
+            created.profile['custom-connection'].settings.custom_prompt_post_processing = 'merge';
+            created.profile['custom-connection'].provider = { id: 'ext:relay', label: 'Relay Provider' };
+            created.profile['custom-connection'].models = {
+                mode: 'manual',
+                suggestions: [{ id: 'model-v1', label: 'Model V1' }],
+            };
+            created.profile['custom-connection'].auth = { mode: 'header', name: 'x-api-key', required: true };
+
+            // Reject invalid Custom root (e.g. /chat/completions suffix) BEFORE writing an orphan secret.
+            const invalidUrlUpdate = await h.api.updateQuickProfile({
+                id: created.profile.id,
+                mode: 'chat',
+                name: 'Custom Relay',
+                source: 'custom',
+                apiUrl: 'https://relay-two.example/v1/chat/completions',
+                apiKey: 'sk-must-not-write',
+                model: 'model-bad',
+            });
+            expect(invalidUrlUpdate.ok).toBe(false);
+            expect(h.mocks.writeSecret).toHaveBeenCalledTimes(1);
+
+            // 1a. Same URL (with trailing slash) + model edit without new apiKey preserves existing reference credential & metadata.
+            const sameRootRes = await h.api.updateQuickProfile({
+                id: created.profile.id,
+                mode: 'chat',
+                name: 'Custom Relay',
+                source: 'custom',
+                apiUrl: 'https://relay-one.example/v1/',
+                apiKey: '',
+                model: 'model-v1-tuned',
+            });
+            expect(sameRootRes.ok).toBe(true);
+            expect(sameRootRes.profile['secret-id']).toBe('sec-api_key_custom-1');
+            expect(getProfileCustomConnection(sameRootRes.profile)).toEqual({
+                version: 1,
+                settings: {
+                    custom_url: 'https://relay-one.example/v1',
+                    custom_model: 'model-v1-tuned',
+                    custom_include_headers: 'X-Trace: 1',
+                    custom_include_body: 'top_k: 40',
+                    custom_exclude_body: '- frequency_penalty',
+                    custom_prompt_post_processing: 'merge',
+                },
+                provider: { id: 'ext:relay', label: 'Relay Provider' },
+                models: {
+                    mode: 'manual',
+                    suggestions: [{ id: 'model-v1', label: 'Model V1' }],
+                },
+                auth: { mode: 'header', name: 'x-api-key', required: true },
+                credential: {
+                    mode: 'reference',
+                    key: 'api_key_custom',
+                    id: 'sec-api_key_custom-1',
+                    endpoint: 'https://relay-one.example/v1',
+                },
+            });
+
+            // 1b. Changing URL without supplying a new apiKey downgrades credential to unbound and clears unapproved target['secret-id'].
+            const unapprovedUrlRes = await h.api.updateQuickProfile({
+                id: created.profile.id,
+                mode: 'chat',
+                name: 'Custom Relay',
+                source: 'custom',
+                apiUrl: 'https://relay-unapproved.example/v1',
+                apiKey: '',
+                model: 'model-v2',
+            });
+            expect(unapprovedUrlRes.ok).toBe(true);
+            expect(unapprovedUrlRes.profile['secret-id']).toBeUndefined();
+            expect(getProfileCustomConnection(unapprovedUrlRes.profile).credential).toEqual({ mode: 'unbound' });
+
+            // 1c. Updating URL, model, and supplying a new apiKey binds the new secret reference and resolves via resolveChatCompletionRequestProfile.
+            const updatedRes = await h.api.updateQuickProfile({
+                id: created.profile.id,
+                mode: 'chat',
+                name: 'Custom Relay',
+                source: 'custom',
+                apiUrl: 'https://relay-two.example/v1/',
+                apiKey: 'sk-rotated',
+                model: 'model-v3',
+            });
+            expect(updatedRes.ok).toBe(true);
+            expect(updatedRes.profile['secret-id']).toBe('sec-api_key_custom-2');
+            const snap = getProfileCustomConnection(updatedRes.profile);
+            expect(snap).toMatchObject({
+                version: 1,
+                settings: {
+                    custom_url: 'https://relay-two.example/v1',
+                    custom_model: 'model-v3',
+                    custom_include_headers: 'X-Trace: 1',
+                    custom_include_body: 'top_k: 40',
+                    custom_exclude_body: '- frequency_penalty',
+                    custom_prompt_post_processing: 'merge',
+                },
+                credential: {
+                    mode: 'reference',
+                    key: 'api_key_custom',
+                    id: 'sec-api_key_custom-2',
+                    endpoint: 'https://relay-two.example/v1',
+                },
+            });
+
+            const resolved = resolveChatCompletionRequestProfile({ profileName: 'Custom Relay' });
+            expect(resolved.requestApi).toBe('openai');
+            expect(resolved.apiSettingsOverride).toMatchObject({
+                chat_completion_source: 'custom',
+                custom_url: 'https://relay-two.example/v1',
+                custom_model: 'model-v3',
+                custom_include_headers: 'X-Trace: 1',
+                custom_include_body: 'top_k: 40',
+                custom_exclude_body: '- frequency_penalty',
+                custom_prompt_post_processing: 'merge',
+                secret_id: 'sec-api_key_custom-2',
+                custom_connection: snap,
+            });
+        });
+
+        test('deletes custom-connection snapshot when switching a Custom profile to openai so getProfileCustomConnection does not throw', async () => {
+            const h = createHarness();
+            const created = await h.api.createQuickProfile({
+                mode: 'chat',
+                name: 'Switchable Profile',
+                source: 'custom',
+                apiUrl: 'https://custom-origin.example/v1',
+                apiKey: 'sk-custom-orig',
+                model: 'custom-m1',
+            });
+            expect(created.ok).toBe(true);
+            expect(getProfileCustomConnection(created.profile)).toBeDefined();
+
+            const switched = await h.api.updateQuickProfile({
+                id: created.profile.id,
+                mode: 'chat',
+                name: 'Switchable Profile',
+                source: 'openai',
+                apiUrl: '',
+                apiKey: 'sk-openai-next',
+                model: 'gpt-5-mini',
+            });
+            expect(switched.ok).toBe(true);
+            expect(switched.profile.api).toBe('openai');
+            expect(Object.hasOwn(switched.profile, 'custom-connection')).toBe(false);
+            expect(() => getProfileCustomConnection(switched.profile)).not.toThrow();
+            expect(getProfileCustomConnection(switched.profile)).toBeUndefined();
+
+            const resolved = resolveChatCompletionRequestProfile({ profileName: 'Switchable Profile' });
+            expect(resolved.apiSettingsOverride).toMatchObject({
+                chat_completion_source: 'openai',
+                openai_model: 'gpt-5-mini',
+                base_url: '',
+                secret_id: 'sec-api_key_openai-2',
+                custom_provider_state: null,
+            });
+        });
+
+        test('creates a valid v1 custom-connection snapshot when switching an openai profile to custom', async () => {
+            const h = createHarness();
+            const oai = await h.api.createQuickProfile({
+                mode: 'chat',
+                name: 'From OpenAI',
+                source: 'openai',
+                apiKey: 'sk-oai-1',
+                model: 'gpt-4o',
+            });
+            expect(oai.ok).toBe(true);
+            expect(Object.hasOwn(oai.profile, 'custom-connection')).toBe(false);
+
+            // Switching to custom without supplying a key clears the incompatible openai secret-id and builds a keyless v1 snapshot.
+            const keylessCustom = await h.api.updateQuickProfile({
+                id: oai.profile.id,
+                mode: 'chat',
+                name: 'From OpenAI',
+                source: 'custom',
+                apiUrl: 'http://127.0.0.1:11434/v1/',
+                apiKey: '',
+                model: 'qwen3-local',
+            });
+            expect(keylessCustom.ok).toBe(true);
+            expect(keylessCustom.profile.api).toBe('custom');
+            expect(keylessCustom.profile['secret-id']).toBeUndefined();
+            expect(() => validateCustomSnapshot(keylessCustom.profile['custom-connection'])).not.toThrow();
+            expect(getProfileCustomConnection(keylessCustom.profile)).toEqual({
+                version: 1,
+                settings: {
+                    custom_url: 'http://127.0.0.1:11434/v1',
+                    custom_model: 'qwen3-local',
+                    custom_include_headers: '',
+                    custom_include_body: '',
+                    custom_exclude_body: '',
+                    custom_prompt_post_processing: '',
+                },
+                provider: null,
+                models: { mode: 'discover', suggestions: [] },
+                auth: { mode: 'bearer', required: false },
+                credential: { mode: 'none' },
+            });
+
+            // Switching another openai profile to custom WITH a new apiKey binds a valid reference credential.
+            const oai2 = await h.api.createQuickProfile({
+                mode: 'chat',
+                name: 'From OpenAI Keyed',
+                source: 'openai',
+                apiKey: 'sk-oai-2',
+                model: 'gpt-4o',
+            });
+            const keyedCustom = await h.api.updateQuickProfile({
+                id: oai2.profile.id,
+                mode: 'chat',
+                name: 'From OpenAI Keyed',
+                source: 'custom',
+                apiUrl: 'https://gateway.example/v1/',
+                apiKey: 'sk-custom-new',
+                model: 'deepseek-r1',
+            });
+            expect(keyedCustom.ok).toBe(true);
+            expect(keyedCustom.profile['secret-id']).toBe('sec-api_key_custom-3');
+            const keyedSnap = getProfileCustomConnection(keyedCustom.profile);
+            expect(keyedSnap).toEqual({
+                version: 1,
+                settings: {
+                    custom_url: 'https://gateway.example/v1',
+                    custom_model: 'deepseek-r1',
+                    custom_include_headers: '',
+                    custom_include_body: '',
+                    custom_exclude_body: '',
+                    custom_prompt_post_processing: '',
+                },
+                provider: null,
+                models: { mode: 'discover', suggestions: [] },
+                auth: { mode: 'bearer', required: false },
+                credential: {
+                    mode: 'reference',
+                    key: 'api_key_custom',
+                    id: 'sec-api_key_custom-3',
+                    endpoint: 'https://gateway.example/v1',
+                },
+            });
+
+            const resolvedKeyed = resolveChatCompletionRequestProfile({ profileName: 'From OpenAI Keyed' });
+            expect(resolvedKeyed.apiSettingsOverride).toMatchObject({
+                chat_completion_source: 'custom',
+                custom_url: 'https://gateway.example/v1',
+                custom_model: 'deepseek-r1',
+                secret_id: 'sec-api_key_custom-3',
+                custom_connection: keyedSnap,
+            });
         });
 
         test('allows editing non-catalog chat profile name and advanced options without corrupting its provider fields', async () => {
@@ -1696,6 +2042,73 @@ describe('connection-manager workbench API facade', () => {
             expect(res.ok).toBe(false);
             expect(h.state.profiles).toEqual([]);
             expect(h.mocks.saveSettings).not.toHaveBeenCalled();
+        });
+
+        test('createQuickProfile and updateQuickProfile stamp strict-secret-id: true on keyless custom-URL embed/rerank profiles and clear it when a key is added', async () => {
+            const h = createHarness();
+            const created = await h.api.createQuickProfile({
+                mode: 'embed',
+                name: 'Keyless Local Embed',
+                source: 'openai',
+                apiUrl: 'http://127.0.0.1:8080/v1',
+                apiKey: '',
+                model: 'bge-m3',
+            });
+            expect(created.ok).toBe(true);
+            expect(created.profile['strict-secret-id']).toBe(true);
+            expect(created.profile['proxy-password']).toBeUndefined();
+            expect(created.profile['secret-id']).toBeUndefined();
+
+            const updatedModel = await h.api.updateQuickProfile({
+                id: created.profile.id,
+                mode: 'embed',
+                name: 'Keyless Local Embed',
+                source: 'openai',
+                apiUrl: 'http://127.0.0.1:8080/v1',
+                apiKey: '',
+                model: 'bge-large',
+            });
+            expect(updatedModel.ok).toBe(true);
+            expect(updatedModel.profile['strict-secret-id']).toBe(true);
+
+            const updatedWithKey = await h.api.updateQuickProfile({
+                id: created.profile.id,
+                mode: 'embed',
+                name: 'Keyed Local Embed',
+                source: 'openai',
+                apiUrl: 'http://127.0.0.1:8080/v1',
+                apiKey: 'sk-local-added',
+                model: 'bge-large',
+            });
+            expect(updatedWithKey.ok).toBe(true);
+            expect(updatedWithKey.profile['proxy-password']).toBe('sk-local-added');
+            expect(updatedWithKey.profile['strict-secret-id']).toBeUndefined();
+
+            // Chat mode keyless custom-URL profile also stamps strict-secret-id: true and clears it once a secret is added
+            const createdChat = await h.api.createQuickProfile({
+                mode: 'chat',
+                name: 'Keyless Local Chat',
+                source: 'openai',
+                apiUrl: 'http://127.0.0.1:8080/v1',
+                apiKey: '',
+                model: 'local-qwen',
+            });
+            expect(createdChat.ok).toBe(true);
+            expect(createdChat.profile['strict-secret-id']).toBe(true);
+            expect(createdChat.profile['secret-id']).toBeUndefined();
+
+            const keyedChat = await h.api.updateQuickProfile({
+                id: createdChat.profile.id,
+                mode: 'chat',
+                name: 'Keyed Local Chat',
+                source: 'openai',
+                apiUrl: 'http://127.0.0.1:8080/v1',
+                apiKey: 'sk-chat-added',
+                model: 'local-qwen',
+            });
+            expect(keyedChat.ok).toBe(true);
+            expect(keyedChat.profile['secret-id']).toBe('sec-api_key_openai-1');
+            expect(keyedChat.profile['strict-secret-id']).toBeUndefined();
         });
     });
 });

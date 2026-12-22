@@ -5,7 +5,41 @@ import { dispatchLog as console } from '../../logging.js';
 import { pipeResponseBodyToEmit } from '../../response-stream.js';
 import { getConfigValue } from '../../../util.js';
 import { redactError, redactText } from '../../../util/redact.js';
+import { isInvalidUrlError, resolveUpstreamEndpoint } from '../../../util/upstream-endpoint.js';
 import { isAbortError } from '../../../endpoints/backends/model-list-probe-utils.js';
+
+/**
+ * Resolve and validate an endpoint for sources supporting `reverse_proxy` and `base_url`.
+ *
+ * @param {string} source Provider source identifier.
+ * @param {Record<string, any>} body Request body.
+ * @param {string} defaultUrl Official endpoint URL.
+ * @param {string} secretKey Secret store key.
+ * @param {object} ctx DispatchContext.
+ * @returns {{ mode: 'reverse_proxy' | 'base_url' | 'official', url: string, rawUrl: string, apiKey: string, hasCustomUrl: boolean }}
+ */
+export function resolveProxyCapableEndpoint(source, body, defaultUrl, secretKey, ctx) {
+    let endpoint;
+    try {
+        endpoint = resolveUpstreamEndpoint({
+            source,
+            body,
+            defaultUrl,
+            readSecret: () => ctx.secrets.read(secretKey),
+        });
+        new URL(endpoint.url);
+    } catch (parseErr) {
+        if (!isInvalidUrlError(parseErr)) {
+            throw parseErr;
+        }
+        const err = /** @type {Error & { status?: number }} */ (
+            new Error(`${source} upstream URL invalid: ${parseErr?.message || parseErr}`)
+        );
+        err.status = 400;
+        throw err;
+    }
+    return endpoint;
+}
 
 /**
  * Resolve Anthropic prompt-caching settings from request body overrides with

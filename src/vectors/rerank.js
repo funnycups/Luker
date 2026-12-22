@@ -58,7 +58,12 @@ function resolveTriplet(settings, request = null) {
     const secretId = reverseProxy
         ? ''
         : (settings?.secretId || (request ? parseRequestedSecretId(request) : ''));
-    return { reverseProxy, baseUrl, proxyPassword, secretId };
+    const strictSecretId = !reverseProxy && Boolean(
+        settings?.strictSecretId
+        || settings?.strict_secret_id
+        || request?.body?.strict_secret_id,
+    );
+    return { reverseProxy, baseUrl, proxyPassword, secretId, strictSecretId };
 }
 
 /**
@@ -66,12 +71,15 @@ function resolveTriplet(settings, request = null) {
  * @param {RerankSettings} settings
  */
 async function rerankCohere(settings, query, documents, topK, directories, request = null) {
-    const { reverseProxy, baseUrl: customBaseUrl, proxyPassword, secretId } = resolveTriplet(settings, request);
+    const { reverseProxy, baseUrl: customBaseUrl, proxyPassword, secretId, strictSecretId } = resolveTriplet(settings, request);
     const key = reverseProxy
         ? proxyPassword
         : (request?.user?.directories
-            ? resolveRequestSecret(request, SECRET_KEYS.COHERE, secretId ? { secretId } : {})
-            : resolveSecretValue({ directories, key: SECRET_KEYS.COHERE, secretId }));
+            ? resolveRequestSecret(request, SECRET_KEYS.COHERE, {
+                ...(secretId ? { secretId } : {}),
+                ...(strictSecretId ? { strictSecretId: true } : {}),
+            })
+            : resolveSecretValue({ directories, key: SECRET_KEYS.COHERE, secretId, strictSecretId }));
     const hasCustomUrl = Boolean(reverseProxy || customBaseUrl);
     if (!key && !hasCustomUrl) {
         throw new Error('No Cohere API key found for reranking');
@@ -119,12 +127,15 @@ async function rerankCohere(settings, query, documents, topK, directories, reque
  * @param {RerankSettings} settings
  */
 async function rerankJina(settings, query, documents, topK, directories, request = null) {
-    const { reverseProxy, baseUrl: customBaseUrl, proxyPassword, secretId } = resolveTriplet(settings, request);
+    const { reverseProxy, baseUrl: customBaseUrl, proxyPassword, secretId, strictSecretId } = resolveTriplet(settings, request);
     const key = reverseProxy
         ? proxyPassword
         : (request?.user?.directories
-            ? resolveRequestSecret(request, SECRET_KEYS.JINA, secretId ? { secretId } : {})
-            : resolveSecretValue({ directories, key: SECRET_KEYS.JINA, secretId }));
+            ? resolveRequestSecret(request, SECRET_KEYS.JINA, {
+                ...(secretId ? { secretId } : {}),
+                ...(strictSecretId ? { strictSecretId: true } : {}),
+            })
+            : resolveSecretValue({ directories, key: SECRET_KEYS.JINA, secretId, strictSecretId }));
     const hasCustomUrl = Boolean(reverseProxy || customBaseUrl);
     if (!key && !hasCustomUrl) {
         throw new Error('No Jina API key found for reranking');

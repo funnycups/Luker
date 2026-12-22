@@ -73,6 +73,25 @@ describe('getCommonCredentials', () => {
         expect(getCommonCredentials(undefined)).toEqual({ secretId: '', reverseProxy: '', proxyPassword: '' });
         expect(getCommonCredentials({})).toEqual({ secretId: '', reverseProxy: '', proxyPassword: '' });
     });
+
+    test('propagates strictSecretId: true only when body.strict_secret_id is true', () => {
+        expect(getCommonCredentials(req({ strict_secret_id: true }))).toEqual({
+            secretId: '',
+            reverseProxy: '',
+            proxyPassword: '',
+            strictSecretId: true,
+        });
+        expect(getCommonCredentials(req({ strict_secret_id: false }))).toEqual({
+            secretId: '',
+            reverseProxy: '',
+            proxyPassword: '',
+        });
+        expect(getSourceSettings('vllm', req({ apiUrl: 'http://127.0.0.1:8000', model: 'm1', strict_secret_id: true }))).toMatchObject({
+            apiUrl: 'http://127.0.0.1:8000',
+            model: 'm1',
+            strictSecretId: true,
+        });
+    });
 });
 
 describe('getSourceSettings — credential triplet propagation', () => {

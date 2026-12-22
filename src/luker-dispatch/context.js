@@ -176,6 +176,7 @@ export function createDispatchContext({ request, abortController, onEmit, onStre
                     fallbackKeys: opts?.fallbackKeys,
                     required: opts?.required,
                     ...(opts && Object.hasOwn(opts, 'secretId') ? { secretId: opts.secretId } : {}),
+                    ...(opts && Object.hasOwn(opts, 'strictSecretId') ? { strictSecretId: opts.strictSecretId } : {}),
                 });
             },
         },

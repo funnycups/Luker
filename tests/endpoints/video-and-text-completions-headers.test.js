@@ -8,6 +8,7 @@ import express from 'express';
 import { afterAll, beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import { SECRET_KEYS, SecretManager } from '../../src/secrets/manager.js';
 import { initStorage } from '../../src/storage/index.js';
+import { getUntrustedRequestAgent } from '../../src/private-request-filter.js';
 
 const fetchMock = jest.fn();
 
@@ -149,10 +150,14 @@ describe('video generation socket preservation and custom endpoint routing + tex
         const sm = new SecretManager(directories);
         sm.writeSecret(SECRET_KEYS.OPENAI, 'sk-oai-official', { label: 'OAI Official', activate: true });
         const oaiBound = sm.writeSecret(SECRET_KEYS.OPENAI, 'sk-oai-bound', { label: 'OAI Bound', activate: false });
+        const oaiResponsesBound = sm.writeSecret(SECRET_KEYS.OPENAI_RESPONSES, 'sk-oai-responses-bound', { label: 'OAI Responses Bound', activate: false });
         sm.writeSecret(SECRET_KEYS.MAKERSUITE, 'sk-google-official', { label: 'Google Official', activate: true });
         sm.writeSecret(SECRET_KEYS.ZAI, 'sk-zai-official', { label: 'ZAI Official', activate: true });
         sm.writeSecret(SECRET_KEYS.LLAMACPP, 'sk-llamacpp-active', { label: 'LlamaCpp Key', activate: true });
-        secretIds = { oaiBound: typeof oaiBound === 'string' ? oaiBound : oaiBound.id };
+        secretIds = {
+            oaiBound: typeof oaiBound === 'string' ? oaiBound : oaiBound.id,
+            oaiResponsesBound: typeof oaiResponsesBound === 'string' ? oaiResponsesBound : oaiResponsesBound.id,
+        };
     });
 
     const prevEnvOverrides = process.env.LUKER_REQUEST_OVERRIDES;
@@ -216,7 +221,43 @@ describe('video generation socket preservation and custom endpoint routing + tex
         expect(String(fetchMock.mock.calls[0][0])).toBe('https://sora-proxy.example/custom/v1/videos');
         expect(fetchMock.mock.calls[0][1].headers.Authorization).toBeUndefined();
 
-        // 3. Google /generate-video preserves existing socket close listeners
+        // 2b. OpenAI /generate-video maps api_url to base_url even when base_url / reverse_proxy are whitespace-only
+        fetchMock.mockReset();
+        fetchMock
+            .mockResolvedValueOnce({ ok: true, json: async () => ({ id: 'vid_ws' }) })
+            .mockResolvedValueOnce({ ok: true, json: async () => ({ status: 'completed' }) })
+            .mockResolvedValueOnce({ ok: true, arrayBuffer: async () => Buffer.from('ws-mp4') });
+
+        const oaiWhitespaceRes = await invokeExpressRouter(openaiRouter, 'POST', '/generate-video', {
+            prompt: 'Ocean waves',
+            reverse_proxy: '   ',
+            base_url: '   ',
+            api_url: '  https://video-gw.example/v1  ',
+            secret_id: secretIds.oaiBound,
+        }, { directories, socket: oaiSocket });
+
+        expect(oaiWhitespaceRes.status).toBe(200);
+        expect(String(fetchMock.mock.calls[0][0])).toBe('https://video-gw.example/v1/videos');
+        expect(fetchMock.mock.calls[0][1].headers.Authorization).toBe('Bearer sk-oai-bound');
+
+        // 2c. OpenAI /generate-video resolves explicit secret_id stored in SECRET_KEYS.OPENAI_RESPONSES
+        fetchMock.mockReset();
+        fetchMock
+            .mockResolvedValueOnce({ ok: true, json: async () => ({ id: 'vid_resp' }) })
+            .mockResolvedValueOnce({ ok: true, json: async () => ({ status: 'completed' }) })
+            .mockResolvedValueOnce({ ok: true, arrayBuffer: async () => Buffer.from('resp-mp4') });
+
+        const oaiResponsesProfileRes = await invokeExpressRouter(openaiRouter, 'POST', '/generate-video', {
+            prompt: 'Aurora borealis',
+            base_url: 'https://video-gw.example/v1',
+            secret_id: secretIds.oaiResponsesBound,
+        }, { directories, socket: oaiSocket });
+
+        expect(oaiResponsesProfileRes.status).toBe(200);
+        expect(String(fetchMock.mock.calls[0][0])).toBe('https://video-gw.example/v1/videos');
+        expect(fetchMock.mock.calls[0][1].headers.Authorization).toBe('Bearer sk-oai-responses-bound');
+
+        // 3. Google /generate-video preserves existing socket close listeners, strips auth headers on cross-host videoUri, and enforces getUntrustedRequestAgent()
         fetchMock.mockReset();
         const googleSocket = new EventEmitter();
         googleSocket.on('close', keepAliveCloseHandler);
@@ -241,6 +282,55 @@ describe('video generation socket preservation and custom endpoint routing + tex
         expect(googleRes.status).toBe(200);
         expect(googleRes.json).toEqual({ video: Buffer.from('veo-bytes').toString('base64') });
         expect(googleSocket.listeners('close')).toEqual([keepAliveCloseHandler]);
+        expect(fetchMock.mock.calls[2][0]).toBe('https://video-dl.example/out.mp4');
+        expect(fetchMock.mock.calls[2][1].headers).toBeUndefined();
+        const passedUntrustedAgent = fetchMock.mock.calls[2][1].agent;
+        expect(passedUntrustedAgent).toBe(getUntrustedRequestAgent());
+
+        // Verify the exact untrusted agent wired by /generate-video blocks loopback SSRF at socket connect time
+        let privateVideoHits = 0;
+        const privateVideoServer = http.createServer((_req, res) => {
+            privateVideoHits += 1;
+            res.writeHead(200, { 'Content-Type': 'video/mp4' });
+            res.end(Buffer.from('secret-mp4'));
+        });
+        await new Promise(resolve => privateVideoServer.listen(0, '127.0.0.1', resolve));
+        const privateVideoPort = privateVideoServer.address().port;
+        try {
+            await expect(new Promise((resolve, reject) => {
+                const probeReq = http.get(`http://127.0.0.1:${privateVideoPort}/secret.mp4`, { agent: passedUntrustedAgent }, resolve);
+                probeReq.on('error', reject);
+            })).rejects.toThrow(/private|forbidden|blocked|not allowed|address/i);
+            expect(privateVideoHits).toBe(0);
+        } finally {
+            privateVideoServer.closeAllConnections?.();
+            await new Promise(resolve => privateVideoServer.close(resolve));
+        }
+
+        // Same-host official Google videoUri retains x-goog-api-key header
+        fetchMock.mockReset();
+        fetchMock
+            .mockResolvedValueOnce({ ok: true, json: async () => ({ name: 'operations/veo-same' }) })
+            .mockResolvedValueOnce({
+                ok: true,
+                json: async () => ({
+                    done: true,
+                    response: {
+                        generateVideoResponse: {
+                            generatedSamples: [{ video: { uri: 'https://generativelanguage.googleapis.com/v1beta/files/veo-same:download?alt=media' } }],
+                        },
+                    },
+                }),
+            })
+            .mockResolvedValueOnce({ ok: true, arrayBuffer: async () => Buffer.from('veo-same-bytes') });
+
+        const googleSameHostRes = await invokeExpressRouter(googleRouter, 'POST', '/generate-video', {
+            prompt: 'Calm lake',
+            model: 'veo-3.1-generate-preview',
+            api: 'makersuite',
+        }, { directories, socket: googleSocket });
+        expect(googleSameHostRes.status).toBe(200);
+        expect(fetchMock.mock.calls[2][1].headers['x-goog-api-key']).toBe('sk-google-official');
 
         // 4. Z.AI /generate-video preserves existing socket close listeners and polls beyond 30 attempts without fixed cap
         fetchMock.mockReset();

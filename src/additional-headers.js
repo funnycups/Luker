@@ -8,8 +8,8 @@ import { getConfigValue } from './util.js';
  * @param {string|null} secretId Secret ID for the request (optional, used to determine which secret to use)
  * @returns {object} Headers for the request
  */
-function getMancerHeaders(directories, secretId = null) {
-    const apiKey = resolveSecretValue({ directories, key: SECRET_KEYS.MANCER, secretId });
+function getMancerHeaders(directories, secretId = null, strictSecretId = false) {
+    const apiKey = resolveSecretValue({ directories, key: SECRET_KEYS.MANCER, secretId, strictSecretId });
 
     return apiKey ? ({
         'X-API-KEY': apiKey,
@@ -21,10 +21,11 @@ function getMancerHeaders(directories, secretId = null) {
  * Gets the headers for the TogetherAI API.
  * @param {import('./users.js').UserDirectoryList} directories User directories
  * @param {string|null} secretId Secret ID for the request (optional, used to determine which secret to use)
+ * @param {boolean} [strictSecretId=false]
  * @returns {object} Headers for the request
  */
-function getTogetherAIHeaders(directories, secretId = null) {
-    const apiKey = resolveSecretValue({ directories, key: SECRET_KEYS.TOGETHERAI, secretId });
+function getTogetherAIHeaders(directories, secretId = null, strictSecretId = false) {
+    const apiKey = resolveSecretValue({ directories, key: SECRET_KEYS.TOGETHERAI, secretId, strictSecretId });
 
     return apiKey ? ({
         'Authorization': `Bearer ${apiKey}`,
@@ -35,10 +36,11 @@ function getTogetherAIHeaders(directories, secretId = null) {
  * Gets the headers for the InfermaticAI API.
  * @param {import('./users.js').UserDirectoryList} directories User directories
  * @param {string|null} secretId Secret ID for the request (optional, used to determine which secret to use)
+ * @param {boolean} [strictSecretId=false]
  * @returns {object} Headers for the request
  */
-function getInfermaticAIHeaders(directories, secretId = null) {
-    const apiKey = resolveSecretValue({ directories, key: SECRET_KEYS.INFERMATICAI, secretId });
+function getInfermaticAIHeaders(directories, secretId = null, strictSecretId = false) {
+    const apiKey = resolveSecretValue({ directories, key: SECRET_KEYS.INFERMATICAI, secretId, strictSecretId });
 
     return apiKey ? ({
         'Authorization': `Bearer ${apiKey}`,
@@ -49,10 +51,11 @@ function getInfermaticAIHeaders(directories, secretId = null) {
  * Gets the headers for the DreamGen API.
  * @param {import('./users.js').UserDirectoryList} directories User directories
  * @param {string|null} secretId Secret ID for the request (optional, used to determine which secret to use)
+ * @param {boolean} [strictSecretId=false]
  * @returns {object} Headers for the request
  */
-function getDreamGenHeaders(directories, secretId = null) {
-    const apiKey = resolveSecretValue({ directories, key: SECRET_KEYS.DREAMGEN, secretId });
+function getDreamGenHeaders(directories, secretId = null, strictSecretId = false) {
+    const apiKey = resolveSecretValue({ directories, key: SECRET_KEYS.DREAMGEN, secretId, strictSecretId });
 
     return apiKey ? ({
         'Authorization': `Bearer ${apiKey}`,
@@ -63,10 +66,11 @@ function getDreamGenHeaders(directories, secretId = null) {
  * Gets the headers for the OpenRouter API.
  * @param {import('./users.js').UserDirectoryList} directories User directories
  * @param {string|null} secretId Secret ID for the request (optional, used to determine which secret to use)
+ * @param {boolean} [strictSecretId=false]
  * @returns {object} Headers for the request
  */
-function getOpenRouterHeaders(directories, secretId = null) {
-    const apiKey = resolveSecretValue({ directories, key: SECRET_KEYS.OPENROUTER, secretId });
+function getOpenRouterHeaders(directories, secretId = null, strictSecretId = false) {
+    const apiKey = resolveSecretValue({ directories, key: SECRET_KEYS.OPENROUTER, secretId, strictSecretId });
     const baseHeaders = { ...OPENROUTER_HEADERS };
 
     return apiKey ? Object.assign(baseHeaders, { 'Authorization': `Bearer ${apiKey}` }) : baseHeaders;
@@ -76,10 +80,11 @@ function getOpenRouterHeaders(directories, secretId = null) {
  * Gets the headers for the vLLM API.
  * @param {import('./users.js').UserDirectoryList} directories User directories
  * @param {string|null} secretId Secret ID for the request (optional, used to determine which secret to use)
+ * @param {boolean} [strictSecretId=false]
  * @returns {object} Headers for the request
  */
-function getVllmHeaders(directories, secretId = null) {
-    const apiKey = resolveSecretValue({ directories, key: SECRET_KEYS.VLLM, secretId });
+function getVllmHeaders(directories, secretId = null, strictSecretId = false) {
+    const apiKey = resolveSecretValue({ directories, key: SECRET_KEYS.VLLM, secretId, strictSecretId });
 
     return apiKey ? ({
         'Authorization': `Bearer ${apiKey}`,
@@ -90,10 +95,11 @@ function getVllmHeaders(directories, secretId = null) {
  * Gets the headers for the Aphrodite API.
  * @param {import('./users.js').UserDirectoryList} directories User directories
  * @param {string|null} secretId Secret ID for the request (optional, used to determine which secret to use)
+ * @param {boolean} [strictSecretId=false]
  * @returns {object} Headers for the request
  */
-function getAphroditeHeaders(directories, secretId = null) {
-    const apiKey = resolveSecretValue({ directories, key: SECRET_KEYS.APHRODITE, secretId });
+function getAphroditeHeaders(directories, secretId = null, strictSecretId = false) {
+    const apiKey = resolveSecretValue({ directories, key: SECRET_KEYS.APHRODITE, secretId, strictSecretId });
 
     return apiKey ? ({
         'X-API-KEY': apiKey,
@@ -105,10 +111,11 @@ function getAphroditeHeaders(directories, secretId = null) {
  * Gets the headers for the Tabby API.
  * @param {import('./users.js').UserDirectoryList} directories User directories
  * @param {string|null} secretId Secret ID for the request (optional, used to determine which secret to use)
+ * @param {boolean} [strictSecretId=false]
  * @returns {object} Headers for the request
  */
-function getTabbyHeaders(directories, secretId = null) {
-    const apiKey = resolveSecretValue({ directories, key: SECRET_KEYS.TABBY, secretId });
+function getTabbyHeaders(directories, secretId = null, strictSecretId = false) {
+    const apiKey = resolveSecretValue({ directories, key: SECRET_KEYS.TABBY, secretId, strictSecretId });
 
     return apiKey ? ({
         'x-api-key': apiKey,
@@ -120,10 +127,11 @@ function getTabbyHeaders(directories, secretId = null) {
  * Gets the headers for the LlamaCPP API.
  * @param {import('./users.js').UserDirectoryList} directories User directories
  * @param {string|null} secretId Secret ID for the request (optional, used to determine which secret to use)
+ * @param {boolean} [strictSecretId=false]
  * @returns {object} Headers for the request
  */
-function getLlamaCppHeaders(directories, secretId = null) {
-    const apiKey = resolveSecretValue({ directories, key: SECRET_KEYS.LLAMACPP, secretId });
+function getLlamaCppHeaders(directories, secretId = null, strictSecretId = false) {
+    const apiKey = resolveSecretValue({ directories, key: SECRET_KEYS.LLAMACPP, secretId, strictSecretId });
 
     return apiKey ? ({
         'Authorization': `Bearer ${apiKey}`,
@@ -134,10 +142,11 @@ function getLlamaCppHeaders(directories, secretId = null) {
  * Gets the headers for the Ooba API.
  * @param {import('./users.js').UserDirectoryList} directories User directories
  * @param {string|null} secretId Secret ID for the request (optional, used to determine which secret to use)
+ * @param {boolean} [strictSecretId=false]
  * @returns {object} Headers for the request
  */
-function getOobaHeaders(directories, secretId = null) {
-    const apiKey = resolveSecretValue({ directories, key: SECRET_KEYS.OOBA, secretId });
+function getOobaHeaders(directories, secretId = null, strictSecretId = false) {
+    const apiKey = resolveSecretValue({ directories, key: SECRET_KEYS.OOBA, secretId, strictSecretId });
 
     return apiKey ? ({
         'Authorization': `Bearer ${apiKey}`,
@@ -148,10 +157,11 @@ function getOobaHeaders(directories, secretId = null) {
  * Gets the headers for the KoboldCpp API.
  * @param {import('./users.js').UserDirectoryList} directories
  * @param {string|null} secretId Secret ID for the request (optional, used to determine which secret to use)
+ * @param {boolean} [strictSecretId=false]
  * @returns {object} Headers for the request
  */
-function getKoboldCppHeaders(directories, secretId = null) {
-    const apiKey = resolveSecretValue({ directories, key: SECRET_KEYS.KOBOLDCPP, secretId });
+function getKoboldCppHeaders(directories, secretId = null, strictSecretId = false) {
+    const apiKey = resolveSecretValue({ directories, key: SECRET_KEYS.KOBOLDCPP, secretId, strictSecretId });
 
     return apiKey ? ({
         'Authorization': `Bearer ${apiKey}`,
@@ -162,10 +172,11 @@ function getKoboldCppHeaders(directories, secretId = null) {
  * Gets the headers for the Featherless API.
  * @param {import('./users.js').UserDirectoryList} directories
  * @param {string|null} secretId Secret ID for the request (optional, used to determine which secret to use)
+ * @param {boolean} [strictSecretId=false]
  * @returns {object} Headers for the request
  */
-function getFeatherlessHeaders(directories, secretId = null) {
-    const apiKey = resolveSecretValue({ directories, key: SECRET_KEYS.FEATHERLESS, secretId });
+function getFeatherlessHeaders(directories, secretId = null, strictSecretId = false) {
+    const apiKey = resolveSecretValue({ directories, key: SECRET_KEYS.FEATHERLESS, secretId, strictSecretId });
     const baseHeaders = { ...FEATHERLESS_HEADERS };
 
     return apiKey ? Object.assign(baseHeaders, { 'Authorization': `Bearer ${apiKey}` }) : baseHeaders;
@@ -175,10 +186,11 @@ function getFeatherlessHeaders(directories, secretId = null) {
  * Gets the headers for the HuggingFace API.
  * @param {import('./users.js').UserDirectoryList} directories
  * @param {string|null} secretId Secret ID for the request (optional, used to determine which secret to use)
+ * @param {boolean} [strictSecretId=false]
  * @returns {object} Headers for the request
  */
-function getHuggingFaceHeaders(directories, secretId = null) {
-    const apiKey = resolveSecretValue({ directories, key: SECRET_KEYS.HUGGINGFACE, secretId });
+function getHuggingFaceHeaders(directories, secretId = null, strictSecretId = false) {
+    const apiKey = resolveSecretValue({ directories, key: SECRET_KEYS.HUGGINGFACE, secretId, strictSecretId });
 
     return apiKey ? ({
         'Authorization': `Bearer ${apiKey}`,
@@ -189,10 +201,11 @@ function getHuggingFaceHeaders(directories, secretId = null) {
  * Gets the headers for the Generic text completion API.
  * @param {import('./users.js').UserDirectoryList} directories
  * @param {string|null} secretId Secret ID for the request (optional, used to determine which secret to use)
+ * @param {boolean} [strictSecretId=false]
  * @returns {object} Headers for the request
  */
-function getGenericHeaders(directories, secretId = null) {
-    const apiKey = resolveSecretValue({ directories, key: SECRET_KEYS.GENERIC, secretId });
+function getGenericHeaders(directories, secretId = null, strictSecretId = false) {
+    const apiKey = resolveSecretValue({ directories, key: SECRET_KEYS.GENERIC, secretId, strictSecretId });
 
     return apiKey ? ({
         'Authorization': `Bearer ${apiKey}`,
@@ -254,7 +267,8 @@ const HEADER_GETTERS = {
 export function setAdditionalHeaders(request, args, server) {
     const apiType = request.body?.api_type;
     const secretId = Object.hasOwn(HEADER_GETTERS, apiType) ? parseRequestedSecretId(request) : null;
-    setAdditionalHeadersByType(args.headers, apiType, server, request.user.directories, secretId);
+    const strictSecretId = request?.body?.strict_secret_id === true || request?.body?.strict_secret_id === 'true';
+    setAdditionalHeadersByType(args.headers, apiType, server, request.user.directories, secretId, strictSecretId);
 }
 
 /**
@@ -264,10 +278,11 @@ export function setAdditionalHeaders(request, args, server) {
  * @param {string|null} server API server for new request
  * @param {import('./users.js').UserDirectoryList} directories User directories
  * @param {string|null} secretId Secret ID for the request (optional, used for some API types to determine which secret to use)
+ * @param {boolean} [strictSecretId=false] Forbid fallback to active global secret when `secretId` is empty
  */
-export function setAdditionalHeadersByType(requestHeaders, type, server, directories, secretId = null) {
+export function setAdditionalHeadersByType(requestHeaders, type, server, directories, secretId = null, strictSecretId = false) {
     const getHeaders = type && Object.hasOwn(HEADER_GETTERS, type) ? HEADER_GETTERS[type] : null;
-    const headers = getHeaders ? getHeaders(directories, secretId) : {};
+    const headers = getHeaders ? getHeaders(directories, secretId, Boolean(strictSecretId)) : {};
 
     if (typeof server === 'string' && server.length > 0) {
         try {

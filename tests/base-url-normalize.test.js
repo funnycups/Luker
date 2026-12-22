@@ -18,8 +18,19 @@ describe('normalizeProviderBaseUrl', () => {
         ['claude', 'https://api.anthropic.com/v1/messages', 'https://api.anthropic.com/v1'],
 
         // Mistral.
+        ['mistralai', 'https://api.mistral.ai', 'https://api.mistral.ai/v1'],
         ['mistral', 'https://api.mistral.ai', 'https://api.mistral.ai/v1'],
         ['mistral', 'https://api.mistral.ai/v1/chat/completions', 'https://api.mistral.ai/v1'],
+
+        // Additional cloud chat sources.
+        ['minimax', 'https://api.minimax.io', 'https://api.minimax.io/v1'],
+        ['groq', 'https://api.groq.com', 'https://api.groq.com/openai/v1'],
+        ['fireworks', 'https://api.fireworks.ai', 'https://api.fireworks.ai/inference/v1'],
+        ['aimlapi', 'https://api.aimlapi.com', 'https://api.aimlapi.com/v1'],
+        ['pollinations', 'https://gen.pollinations.ai', 'https://gen.pollinations.ai/v1'],
+        ['perplexity', 'https://api.perplexity.ai/chat/completions', 'https://api.perplexity.ai'],
+        ['ai21', 'https://api.ai21.com', 'https://api.ai21.com/studio/v1'],
+        ['azure_openai', 'https://resource.openai.azure.com', 'https://resource.openai.azure.com'],
 
         // DeepSeek documents the host as the base; /v1 is left as an alias.
         ['deepseek', 'https://api.deepseek.com', 'https://api.deepseek.com'],

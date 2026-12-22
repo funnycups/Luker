@@ -61,13 +61,42 @@ export const CHAT_SOURCE_MODEL_FIELDS = Object.freeze({
     [chat_completion_sources.POLLINATIONS]: 'pollinations_model',
     [chat_completion_sources.MOONSHOT]: 'moonshot_model',
     [chat_completion_sources.FIREWORKS]: 'fireworks_model',
-    [chat_completion_sources.COMETAPI]: 'cometapi_model',
     [chat_completion_sources.AZURE_OPENAI]: 'azure_openai_model',
     [chat_completion_sources.ZAI]: 'zai_model',
     [chat_completion_sources.SILICONFLOW]: 'siliconflow_model',
     [chat_completion_sources.WORKERS_AI]: 'workers_ai_model',
     [chat_completion_sources.MINIMAX]: 'minimax_model',
 });
+
+/**
+ * Chat Completion sources that use dedicated URL fields instead of generic `base_url`
+ * (`azure_base_url` for Azure OpenAI, `custom_url` for Custom, `responses_url` for OpenAI Responses).
+ * @type {ReadonlySet<string>}
+ */
+export const BASE_URL_UNSUPPORTED_CHAT_SOURCES = Object.freeze(new Set([
+    chat_completion_sources.AZURE_OPENAI,
+    chat_completion_sources.CUSTOM,
+    chat_completion_sources.OPENAI_RESPONSES,
+]));
+
+/**
+ * Authoritative list of all HTTP cloud Chat Completion sources supporting `base_url`
+ * (and legacy `reverse_proxy`) endpoint overrides.
+ * @type {readonly string[]}
+ */
+export const BASE_URL_SUPPORTED_CHAT_SOURCES = Object.freeze(
+    Object.values(chat_completion_sources).filter((source) => !BASE_URL_UNSUPPORTED_CHAT_SOURCES.has(source)),
+);
+
+/**
+ * Returns whether a Chat Completion source accepts generic `base_url` / `reverse_proxy` overrides.
+ * @param {unknown} source
+ * @returns {boolean}
+ */
+export function supportsBaseUrlOverride(source) {
+    const normalized = String(source || '').trim();
+    return Boolean(normalized) && BASE_URL_SUPPORTED_CHAT_SOURCES.includes(normalized);
+}
 
 /**
  * Authoritative mapping from `/api` command aliases to `chat_completion_sources`.

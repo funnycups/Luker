@@ -3,10 +3,9 @@ import { jest } from '@jest/globals';
 import { selectChatCompletionDispatch } from '../../../src/endpoints/backends/chat-completions.js';
 
 /**
- * Every chat completion source that reaches a dispatch function. CometAPI is
- * omitted because its dispatch throws unconditionally while the provider is
- * disabled. Vertex AI runs through the reverse-proxy auth branch so the test
- * does not need a service-account fixture.
+ * Every chat completion source that reaches a dispatch function. Vertex AI
+ * runs through the reverse-proxy auth branch so the test does not need a
+ * service-account fixture.
  */
 const SOURCES = [
     'ai21',

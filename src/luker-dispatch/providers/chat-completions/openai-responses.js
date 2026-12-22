@@ -177,6 +177,17 @@ function canReplayResponsesOutputItems(message) {
     if (items.length === 0) {
         return false;
     }
+    const hasPlainReasoning = items.some((item) => {
+        if (item.type !== 'reasoning') return false;
+        const summaryHasText = Array.isArray(item.summary)
+            && item.summary.some(part => typeof part?.text === 'string' && part.text.trim().length > 0);
+        const contentHasText = Array.isArray(item.content)
+            && item.content.some(part => typeof part?.text === 'string' && part.text.trim().length > 0);
+        return summaryHasText || contentHasText;
+    });
+    if (hasPlainReasoning && message.reasoning === '') {
+        return false;
+    }
     const toolCalls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
     const nativeCalls = items.filter(item => item.type === 'function_call');
     if (nativeCalls.length !== toolCalls.length) {
@@ -434,7 +445,7 @@ export async function dispatchOpenAIResponses(ctx) {
         const endpointUrl = `${apiUrl}/responses`;
         const requestHeaders = {
             'Content-Type': 'application/json',
-            'Authorization': 'Bearer ' + apiKey,
+            ...(apiKey ? { 'Authorization': 'Bearer ' + apiKey } : {}),
             ...headers,
         };
         ctx.inspection.attach(endpointUrl, resolveEffectiveApiKey(requestHeaders, apiKey, ['authorization']), requestBody);

@@ -268,4 +268,37 @@ describe('dispatchAzureOpenAI', () => {
         expect(ctx.inspection.abort).toHaveBeenCalledTimes(1);
         expect(ctx.inspection.fail).not.toHaveBeenCalled();
     });
+
+    test('rejects native tools on gpt-6-sol and gpt-6-luna unless reasoning_effort is off', async () => {
+        const sampleTools = [{ type: 'function', function: { name: 'lookup', parameters: { type: 'object' } } }];
+
+        const blockedCtx = fakeCtx({
+            body: {
+                model: 'gpt-6-sol',
+                reasoning_effort: 'auto',
+                tools: sampleTools,
+            },
+        });
+        await dispatchAzureOpenAI(blockedCtx);
+        expect(blockedCtx.fetch).not.toHaveBeenCalled();
+        expect(blockedCtx._emitted.find((e) => e.kind === 'head')?.data.status).toBe(400);
+        const payload = JSON.parse(
+            new TextDecoder().decode(blockedCtx._emitted.find((e) => e.kind === 'chunk').data),
+        );
+        expect(payload.error.code).toBe('openai_chat_tools_require_reasoning_off');
+        expect(payload.error.non_retryable).toBe(true);
+
+        const allowedCtx = fakeCtx({
+            body: {
+                model: 'gpt-6-luna',
+                reasoning_effort: 'off',
+                tools: sampleTools,
+            },
+        });
+        await dispatchAzureOpenAI(allowedCtx);
+        expect(allowedCtx.fetch).toHaveBeenCalledTimes(1);
+        const sent = JSON.parse(allowedCtx.fetch.mock.calls[0][1].body);
+        expect(sent.reasoning_effort).toBe('none');
+        expect(sent.tools).toEqual(sampleTools);
+    });
 });

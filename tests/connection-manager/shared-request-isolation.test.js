@@ -290,4 +290,29 @@ describe('ConnectionManagerRequestService cc profile isolation and unified trans
         expect(payload.reverse_proxy).toBe('https://inline-proxy.example/v1');
         expect(payload.proxy_password).toBe('inline-proxy-secret');
     });
+
+    test('sendRequest attaches strict_secret_id: true on keyless custom-endpoint cc profiles without leaking global active secret', async () => {
+        settings.connectionManager.profiles = [
+            {
+                id: 'keyless-cc-gw',
+                name: 'Keyless CC Gateway',
+                mode: 'cc',
+                api: 'openai',
+                model: 'local-qwen',
+                'base-url': 'http://127.0.0.1:8080/v1',
+            },
+        ];
+
+        await ConnectionManagerRequestService.sendRequest('keyless-cc-gw', 'hello', 256, {
+            stream: false,
+            includePreset: false,
+            includeInstruct: false,
+        });
+
+        expect(processRequestMock).toHaveBeenCalledTimes(1);
+        const [payload] = processRequestMock.mock.calls[0];
+        expect(payload.base_url).toBe('http://127.0.0.1:8080/v1');
+        expect(payload.strict_secret_id).toBe(true);
+        expect(payload.secret_id).toBeUndefined();
+    });
 });

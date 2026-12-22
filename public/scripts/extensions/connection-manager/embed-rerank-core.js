@@ -18,7 +18,7 @@ export const EMBEDDING_SOURCE_DEFS = [
     { id: 'openai', label: 'OpenAI', needsModel: true, needsUrl: false, needsKey: true, secretKey: 'api_key_openai', urlOptional: true, defaultModel: 'text-embedding-3-small' },
     { id: 'cohere', label: 'Cohere', needsModel: true, needsUrl: false, needsKey: true, secretKey: 'api_key_cohere', urlOptional: true, defaultModel: 'embed-multilingual-v3.0' },
     { id: 'jina', label: 'Jina AI', needsModel: true, needsUrl: false, needsKey: true, secretKey: 'api_key_jina', urlOptional: true, defaultModel: 'jina-embeddings-v3' },
-    { id: 'mistral', label: 'Mistral', needsModel: false, needsUrl: false, needsKey: true, secretKey: 'api_key_mistralai', urlOptional: true, defaultModel: 'mistral-embed' },
+    { id: 'mistral', label: 'Mistral', needsModel: true, needsUrl: false, needsKey: true, secretKey: 'api_key_mistralai', urlOptional: true, defaultModel: 'mistral-embed' },
     { id: 'nomicai', label: 'NomicAI', needsModel: false, needsUrl: false, needsKey: true, secretKey: 'api_key_nomicai', urlOptional: true, defaultModel: 'nomic-embed-text-v1.5' },
     { id: 'togetherai', label: 'Together AI', needsModel: true, needsUrl: false, needsKey: true, secretKey: 'api_key_togetherai', urlOptional: true, defaultModel: 'togethercomputer/m2-bert-80M-32k-retrieval' },
     { id: 'openrouter', label: 'OpenRouter', needsModel: true, needsUrl: false, needsKey: true, secretKey: 'api_key_openrouter', urlOptional: true, defaultModel: 'openai/text-embedding-3-large' },
@@ -84,6 +84,14 @@ export function compactProfile(profile, mode) {
     // Booleans: only keep when 'true'
     for (const k of ['jina-late-chunking', 'ollama-keep']) {
         if (profile[k] !== 'true') delete profile[k];
+    }
+    if ((profile['strict-secret-id'] === true || profile['strict-secret-id'] === 'true')
+        && Boolean(profile['api-url'])
+        && !profile['proxy-password']
+        && !profile['secret-id']) {
+        profile['strict-secret-id'] = true;
+    } else {
+        delete profile['strict-secret-id'];
     }
     // Strip provider-specific fields that don't belong to the chosen source
     if (def) {

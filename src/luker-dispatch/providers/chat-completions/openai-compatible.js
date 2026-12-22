@@ -2,13 +2,13 @@
 import { dispatchLog as console } from '../../logging.js';
 // Copyright (C) 2026 FunnyCups (https://github.com/funnycups)
 //
-// Shared OpenAI-compatible chat-completions dispatch covering 13 providers
+// Shared OpenAI-compatible chat-completions dispatch covering 12 providers
 // that speak the OpenAI Chat Completions wire format and share one upstream
 // fetch/relay tail.
 //
 // Providers routed here (dispatch key = ctx.body.chat_completion_source):
 //   OPENAI, OPENROUTER, CUSTOM, PERPLEXITY, GROQ, FIREWORKS, NANOGPT,
-//   POLLINATIONS, MOONSHOT, COMETAPI, ZAI, SILICONFLOW, WORKERS_AI
+//   POLLINATIONS, MOONSHOT, ZAI, SILICONFLOW, WORKERS_AI
 //
 // Consumes a DispatchContext (see src/luker-dispatch/context.js) and emits
 // head/chunk/end/error events; never touches Express request/response.
@@ -35,7 +35,6 @@ import {
 import { createDispatchHttpError } from '../../context.js';
 import { normalizeProviderBaseUrl } from '../../../util/base-url.js';
 import { createFetchAbortError } from '../../../util/node-fetch.js';
-import { isInvalidUrlError, resolveUpstreamEndpoint } from '../../../util/upstream-endpoint.js';
 import {
     addAssistantPrefix,
     addOpenRouterSignatures,
@@ -60,6 +59,7 @@ import {
     handleProviderDispatchError,
     relayUpstreamResponse,
     resolveClaudeCacheConfig,
+    resolveProxyCapableEndpoint,
 } from './upstream-relay.js';
 import {
     normalizeChatRequest,
@@ -207,39 +207,6 @@ function setJsonObjectFormat(bodyParams, messages, jsonSchema) {
 // or throws (async allowed) to short-circuit dispatch.
 // ---------------------------------------------------------------------------
 
-/**
- * Resolve and validate an endpoint for sources supporting `reverse_proxy` and `base_url`.
- *
- * @param {string} source Provider source identifier.
- * @param {Record<string, any>} body Request body.
- * @param {string} defaultUrl Official endpoint URL.
- * @param {string} secretKey Secret store key.
- * @param {object} ctx DispatchContext.
- * @returns {{ mode: 'reverse_proxy' | 'base_url' | 'official', url: string, rawUrl: string, apiKey: string, hasCustomUrl: boolean }}
- */
-function resolveProxyCapableEndpoint(source, body, defaultUrl, secretKey, ctx) {
-    let endpoint;
-    try {
-        endpoint = resolveUpstreamEndpoint({
-            source,
-            body,
-            defaultUrl,
-            readSecret: () => ctx.secrets.read(secretKey),
-        });
-        new URL(endpoint.url);
-    } catch (parseErr) {
-        if (!isInvalidUrlError(parseErr)) {
-            throw parseErr;
-        }
-        const err = /** @type {Error & { status?: number }} */ (
-            new Error(`${source} upstream URL invalid: ${parseErr?.message || parseErr}`)
-        );
-        err.status = 400;
-        throw err;
-    }
-    return endpoint;
-}
-
 /** OPENAI */
 async function resolveOpenAI(ctx) {
     const body = ctx.body;
@@ -264,7 +231,6 @@ async function resolveOpenAI(ctx) {
     if (getConfigValue('openai.randomizeUserId', false, 'boolean')) {
         bodyParams.user = uuidv4();
     }
-    embedOpenRouterMedia(body.messages, { audio: true, video: false });
     if (endpoint.mode !== 'official' && Array.isArray(body.messages)) {
         renameAssistantReasoningToReasoningContent(body.messages);
     }
@@ -274,8 +240,9 @@ async function resolveOpenAI(ctx) {
 /** OPENROUTER */
 async function resolveOpenRouter(ctx) {
     const body = ctx.body;
-    const apiUrl = 'https://openrouter.ai/api/v1';
-    const apiKey = ctx.secrets.read(SECRET_KEYS.OPENROUTER);
+    const endpoint = resolveProxyCapableEndpoint('openrouter', body, 'https://openrouter.ai/api/v1', SECRET_KEYS.OPENROUTER, ctx);
+    const apiUrl = endpoint.url;
+    const apiKey = endpoint.apiKey;
     /** @type {any} */
     const headers = { ...OPENROUTER_HEADERS };
     const includeReasoning = Boolean(body.include_reasoning);
@@ -336,7 +303,6 @@ async function resolveOpenRouter(ctx) {
     }
     const isCacheableGemini = modelCacheSupport === true;
     if (Array.isArray(body.messages)) {
-        embedOpenRouterMedia(body.messages, { audio: true, video: true });
         addOpenRouterSignatures(body.messages, body.model);
         if (isClaude) {
             if (enableSystemPromptCache) {
@@ -357,7 +323,7 @@ async function resolveOpenRouter(ctx) {
         keepRecentTurns: body.gemini_cache_keep_recent_turns
             ?? getConfigValue('gemini.cacheKeepRecentTurns', 2, 'number'),
     } : null;
-    return { apiUrl, apiKey, headers, bodyParams, geminiCacheOptions };
+    return { apiUrl, apiKey, endpointMode: endpoint.mode, headers, bodyParams, geminiCacheOptions };
 }
 
 /** CUSTOM */
@@ -378,7 +344,9 @@ async function resolveCustom(ctx) {
         bodyParams.top_logprobs = bodyParams.logprobs;
         bodyParams.logprobs = true;
     }
-    embedOpenRouterMedia(body.messages, { audio: true, video: false });
+    if (body.min_p !== undefined) bodyParams.min_p = body.min_p;
+    if (body.top_a !== undefined) bodyParams.top_a = body.top_a;
+    if (body.repetition_penalty !== undefined) bodyParams.repetition_penalty = body.repetition_penalty;
     renameAssistantReasoningToReasoningContent(body.messages);
     if (body.json_schema) {
         bodyParams.response_format = {
@@ -396,31 +364,48 @@ async function resolveCustom(ctx) {
 /** PERPLEXITY */
 async function resolvePerplexity(ctx) {
     const body = ctx.body;
-    const apiUrl = API_PERPLEXITY;
-    const apiKey = ctx.secrets.read(SECRET_KEYS.PERPLEXITY);
+    const endpoint = resolveProxyCapableEndpoint('perplexity', body, API_PERPLEXITY, SECRET_KEYS.PERPLEXITY, ctx);
+    const apiUrl = endpoint.url;
+    const apiKey = endpoint.apiKey;
     const headers = {};
     /** @type {any} */
     const bodyParams = {};
     const effort = passthroughReasoningEffort(body.reasoning_effort);
     const perplexityCaps = resolveModelCapabilities(body.model, { source: CHAT_COMPLETION_SOURCES.PERPLEXITY });
-    if (effort && perplexityCaps.reasoning.mode !== 'none') {
+    if (effort && (endpoint.mode !== 'official' || perplexityCaps.reasoning.mode !== 'none')) {
         bodyParams.reasoning_effort = effort;
     }
-    body.messages = postProcessPrompt(stripNonChatReplayFields(body.messages), PROMPT_PROCESSING_TYPE.STRICT, getPromptNames(shim(ctx)));
+    let preparedMessages = stripNonChatReplayFields(body.messages);
+    if (endpoint.mode === 'official' && Array.isArray(preparedMessages)) {
+        preparedMessages = preparedMessages.map((msg) => {
+            if (!msg || typeof msg !== 'object' || (!('reasoning' in msg) && !('reasoning_content' in msg))) {
+                return msg;
+            }
+            const clone = { ...msg };
+            delete clone.reasoning;
+            delete clone.reasoning_content;
+            return clone;
+        });
+    }
+    body.messages = postProcessPrompt(preparedMessages, PROMPT_PROCESSING_TYPE.STRICT, getPromptNames(shim(ctx)));
     if (body.json_schema) {
         bodyParams.response_format = {
             type: 'json_schema',
             json_schema: { schema: body.json_schema.value },
         };
     }
-    return { apiUrl, apiKey, headers, bodyParams };
+    if (endpoint.mode !== 'official' && Array.isArray(body.messages)) {
+        renameAssistantReasoningToReasoningContent(body.messages);
+    }
+    return { apiUrl, apiKey, endpointMode: endpoint.mode, headers, bodyParams };
 }
 
 /** GROQ */
 async function resolveGroq(ctx) {
     const body = ctx.body;
-    const apiUrl = API_GROQ;
-    const apiKey = ctx.secrets.read(SECRET_KEYS.GROQ);
+    const endpoint = resolveProxyCapableEndpoint('groq', body, API_GROQ, SECRET_KEYS.GROQ, ctx);
+    const apiUrl = endpoint.url;
+    const apiKey = endpoint.apiKey;
     const headers = {};
     /** @type {any} */
     const bodyParams = {};
@@ -447,14 +432,18 @@ async function resolveGroq(ctx) {
             },
         };
     }
-    return { apiUrl, apiKey, headers, bodyParams };
+    if (endpoint.mode !== 'official' && Array.isArray(body.messages)) {
+        renameAssistantReasoningToReasoningContent(body.messages);
+    }
+    return { apiUrl, apiKey, endpointMode: endpoint.mode, headers, bodyParams };
 }
 
 /** FIREWORKS */
 async function resolveFireworks(ctx) {
     const body = ctx.body;
-    const apiUrl = API_FIREWORKS;
-    const apiKey = ctx.secrets.read(SECRET_KEYS.FIREWORKS);
+    const endpoint = resolveProxyCapableEndpoint('fireworks', body, API_FIREWORKS, SECRET_KEYS.FIREWORKS, ctx);
+    const apiUrl = endpoint.url;
+    const apiKey = endpoint.apiKey;
     const headers = {};
     /** @type {any} */
     const bodyParams = {};
@@ -477,14 +466,15 @@ async function resolveFireworks(ctx) {
         headers['x-session-affinity'] = createHmac('sha256', getAffinityKey()).update(body.chat_id).digest('hex').slice(0, 16);
     }
     renameAssistantReasoningToReasoningContent(body.messages);
-    return { apiUrl, apiKey, headers, bodyParams };
+    return { apiUrl, apiKey, endpointMode: endpoint.mode, headers, bodyParams };
 }
 
 /** NANOGPT */
 async function resolveNanogpt(ctx) {
     const body = ctx.body;
-    const apiUrl = API_NANOGPT;
-    const apiKey = ctx.secrets.read(SECRET_KEYS.NANOGPT);
+    const endpoint = resolveProxyCapableEndpoint('nanogpt', body, API_NANOGPT, SECRET_KEYS.NANOGPT, ctx);
+    const apiUrl = endpoint.url;
+    const apiKey = endpoint.apiKey;
     /** @type {any} */
     const headers = {};
     /** @type {any} */
@@ -520,21 +510,23 @@ async function resolveNanogpt(ctx) {
         bodyParams.cache_control = { 'enabled': true, 'ttl': cacheTTL };
     }
     renameAssistantReasoningToReasoningContent(body.messages);
-    return { apiUrl, apiKey, headers, bodyParams };
+    return { apiUrl, apiKey, endpointMode: endpoint.mode, headers, bodyParams };
 }
 
 /** POLLINATIONS */
 async function resolvePollinations(ctx) {
     const body = ctx.body;
     const isAnonymous = body.pollinations_endpoint === POLLINATIONS_ENDPOINT.ANONYMOUS;
-    const apiUrl = isAnonymous ? API_POLLINATIONS_ANON : API_POLLINATIONS;
-    const apiKey = isAnonymous ? 'anonymous' : ctx.secrets.read(SECRET_KEYS.POLLINATIONS);
+    const defaultApiUrl = isAnonymous ? API_POLLINATIONS_ANON : API_POLLINATIONS;
+    const endpoint = resolveProxyCapableEndpoint('pollinations', body, defaultApiUrl, SECRET_KEYS.POLLINATIONS, ctx);
+    const apiUrl = endpoint.url;
+    const apiKey = endpoint.mode === 'official' && isAnonymous ? 'anonymous' : endpoint.apiKey;
     const headers = {};
     /** @type {any} */
     const bodyParams = {
         seed: body.seed ?? Math.floor(Math.random() * 99999999),
     };
-    if (!isAnonymous) {
+    if (!isAnonymous || endpoint.mode !== 'official') {
         const effort = passthroughReasoningEffort(body.reasoning_effort);
         if (effort) bodyParams.reasoning_effort = effort;
         if (body.json_schema) {
@@ -544,7 +536,8 @@ async function resolvePollinations(ctx) {
             };
         }
     }
-    return { apiUrl, apiKey, headers, bodyParams };
+    renameAssistantReasoningToReasoningContent(body.messages);
+    return { apiUrl, apiKey, endpointMode: endpoint.mode, headers, bodyParams };
 }
 
 function applyKimiPartial(messages, content, name) {
@@ -623,11 +616,6 @@ async function resolveMoonshot(ctx) {
     return { apiUrl, apiKey, endpointMode: endpoint.mode, headers, bodyParams };
 }
 
-/** COMETAPI (temporarily disabled upstream) */
-async function resolveCometapi() {
-    throw createDispatchHttpError('This provider is temporarily disabled.', 400);
-}
-
 /** ZAI */
 async function resolveZai(ctx) {
     const body = ctx.body;
@@ -661,9 +649,11 @@ async function resolveZai(ctx) {
 /** SILICONFLOW */
 async function resolveSiliconflow(ctx) {
     const body = ctx.body;
-    const apiUrl = body.siliconflow_endpoint === SILICONFLOW_ENDPOINT.CN
+    const defaultApiUrl = body.siliconflow_endpoint === SILICONFLOW_ENDPOINT.CN
         ? API_SILICONFLOW_CN : API_SILICONFLOW;
-    const apiKey = ctx.secrets.read(SECRET_KEYS.SILICONFLOW);
+    const endpoint = resolveProxyCapableEndpoint('siliconflow', body, defaultApiUrl, SECRET_KEYS.SILICONFLOW, ctx);
+    const apiUrl = endpoint.url;
+    const apiKey = endpoint.apiKey;
     const headers = {};
     /** @type {any} */
     const bodyParams = {};
@@ -676,21 +666,28 @@ async function resolveSiliconflow(ctx) {
         setJsonObjectFormat(bodyParams, body.messages, body.json_schema);
     }
     renameAssistantReasoningToReasoningContent(body.messages);
-    return { apiUrl, apiKey, headers, bodyParams };
+    return { apiUrl, apiKey, endpointMode: endpoint.mode, headers, bodyParams };
 }
 
 /**
  * WORKERS_AI
- * Constructs a per-account URL.
+ * Constructs a per-account URL on the official endpoint, or honors explicit
+ * `base_url` / `reverse_proxy` overrides.
  */
 async function resolveWorkersai(ctx) {
     const body = ctx.body;
-    const apiKey = ctx.secrets.read(SECRET_KEYS.WORKERS_AI);
-    const accountId = String(body.workers_ai_account_id || '').trim();
-    if (!accountId) {
-        throw createDispatchHttpError('Cloudflare Workers AI Account ID is missing.', 400);
+    const hasOverride = Boolean(String(body.reverse_proxy || '').trim() || String(body.base_url || '').trim());
+    let defaultApiUrl = '';
+    if (!hasOverride) {
+        const accountId = String(body.workers_ai_account_id || '').trim();
+        if (!accountId) {
+            throw createDispatchHttpError('Cloudflare Workers AI Account ID is missing.', 400);
+        }
+        defaultApiUrl = `${API_WORKERS_AI}/${encodeURIComponent(accountId)}/ai/v1`;
     }
-    const apiUrl = `${API_WORKERS_AI}/${encodeURIComponent(accountId)}/ai/v1`;
+    const endpoint = resolveProxyCapableEndpoint('workers_ai', body, defaultApiUrl, SECRET_KEYS.WORKERS_AI, ctx);
+    const apiUrl = endpoint.url;
+    const apiKey = endpoint.apiKey;
     const headers = {};
     /** @type {any} */
     const bodyParams = { repetition_penalty: body.repetition_penalty };
@@ -703,7 +700,7 @@ async function resolveWorkersai(ctx) {
         };
     }
     renameAssistantReasoningToReasoningContent(body.messages);
-    return { apiUrl, apiKey, headers, bodyParams };
+    return { apiUrl, apiKey, endpointMode: endpoint.mode, headers, bodyParams };
 }
 
 const RESOLVERS = {
@@ -716,7 +713,6 @@ const RESOLVERS = {
     [CHAT_COMPLETION_SOURCES.NANOGPT]: resolveNanogpt,
     [CHAT_COMPLETION_SOURCES.POLLINATIONS]: resolvePollinations,
     [CHAT_COMPLETION_SOURCES.MOONSHOT]: resolveMoonshot,
-    [CHAT_COMPLETION_SOURCES.COMETAPI]: resolveCometapi,
     [CHAT_COMPLETION_SOURCES.ZAI]: resolveZai,
     [CHAT_COMPLETION_SOURCES.SILICONFLOW]: resolveSiliconflow,
     [CHAT_COMPLETION_SOURCES.WORKERS_AI]: resolveWorkersai,
@@ -731,7 +727,7 @@ function detectTextCompletion(body) {
 }
 
 /**
- * Dispatch a chat-completion request to one of 13 OpenAI-compatible upstreams.
+ * Dispatch a chat-completion request to one of 12 OpenAI-compatible upstreams.
  * Results flow via ctx.emit.{head,chunk,end,error}. Never touches Express.
  *
  * @param {object} ctx DispatchContext (see src/luker-dispatch/context.js)
@@ -756,6 +752,7 @@ export async function dispatchOpenAICompatible(ctx) {
         const isTextCompletion = detectTextCompletion(body);
         if (!isTextCompletion && Array.isArray(body.messages)) {
             body.messages = hoistToolMediaToUserMessages(body.messages);
+            embedOpenRouterMedia(body.messages, { audio: true, video: true });
         }
         const resolved = await resolver(ctx);
         const { apiUrl, apiKey, endpointMode = 'official', headers, bodyParams, geminiCacheOptions } = resolved;
@@ -765,11 +762,14 @@ export async function dispatchOpenAICompatible(ctx) {
         }
 
         // Reasoning effort. Official OpenAI is gated by the declarative capability table.
-        // Custom forwards any resolved effort: the endpoint may be a proxy for any model.
-        const modelCaps = resolveModelCapabilities(body.model, { source });
-        if (source === CHAT_COMPLETION_SOURCES.CUSTOM) {
+        // Custom and custom-endpoint routes with unknown model families forward any resolved effort.
+        const isCustomEndpoint = endpointMode !== 'official';
+        const modelCaps = resolveModelCapabilities(body.model, { source, isCustomEndpoint });
+        if (source === CHAT_COMPLETION_SOURCES.CUSTOM || (isCustomEndpoint && modelCaps.vendor === 'unknown')) {
             const effort = passthroughReasoningEffort(body.reasoning_effort);
-            if (effort) bodyParams.reasoning_effort = effort;
+            if (effort && bodyParams.reasoning_effort === undefined && bodyParams.thinking === undefined && bodyParams.enable_thinking === undefined) {
+                bodyParams.reasoning_effort = effort;
+            }
         } else if (source === CHAT_COMPLETION_SOURCES.OPENAI && modelCaps.reasoning.mode === 'effort') {
             const effort = resolveReasoningEffort(body.reasoning_effort, modelCaps);
             if (effort) bodyParams.reasoning_effort = effort;
@@ -803,8 +803,13 @@ export async function dispatchOpenAICompatible(ctx) {
 
         // Tools/tool_choice (chat-completion only).
         if (!isTextCompletion && Array.isArray(body.tools) && body.tools.length > 0) {
-            if (source === CHAT_COMPLETION_SOURCES.OPENAI) {
-                const capabilityConflict = validateChatRequest({ source, model: body.model, hasTools: true });
+            if (source === CHAT_COMPLETION_SOURCES.OPENAI && !isCustomEndpoint) {
+                const capabilityConflict = validateChatRequest({
+                    source,
+                    model: body.model,
+                    hasTools: true,
+                    reasoningEffort: body.reasoning_effort,
+                });
                 if (capabilityConflict) {
                     emitCapabilityConflict(ctx, capabilityConflict, 'OpenAI');
                     return;
@@ -828,7 +833,6 @@ export async function dispatchOpenAICompatible(ctx) {
             };
         }
 
-        const isCustomEndpoint = endpointMode !== 'official';
         /** @type {any} */
         const requestBody = {
             'messages': isTextCompletion === false
@@ -871,6 +875,7 @@ export async function dispatchOpenAICompatible(ctx) {
             model: body.model,
             resolvedEffort: bodyParams.reasoning_effort ?? bodyParams.reasoning?.effort,
             reasoningActive: thinkingActive,
+            isCustomEndpoint,
         });
 
         // Respect explicit OpenAI output token limit parameter overrides when requested by the caller.
@@ -895,7 +900,7 @@ export async function dispatchOpenAICompatible(ctx) {
             'Content-Type': 'application/json',
             ...(customAuth
                 ? customAuth.headers
-                : (endpointMode === 'base_url' && !apiKey ? {} : { 'Authorization': 'Bearer ' + apiKey })),
+                : (apiKey ? { 'Authorization': 'Bearer ' + apiKey } : {})),
             ...headers,
         };
         const safeWireBody = redactCustomKey(customAuth, requestBody);

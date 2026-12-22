@@ -53,6 +53,7 @@ const SOURCE_RULES = {
     // https://platform.claude.com/docs/en/api/overview
     claude: { basePath: '/v1' },
     // https://docs.mistral.ai/api/
+    mistralai: { basePath: '/v1' },
     mistral: { basePath: '/v1' },
     // https://api-docs.deepseek.com/ (base_url is the host; /v1 is an alias)
     deepseek: { basePath: '' },
@@ -68,7 +69,22 @@ const SOURCE_RULES = {
     // https://docs.cloud.google.com/gemini-enterprise-agent-platform/reference/models/inference
     vertexai: { basePath: '', stripVersion: true, stripModelEndpoint: true },
     // https://learn.microsoft.com/en-us/rest/api/microsoft-foundry/azureopenai/chat
+    azure_openai: { basePath: '' },
     azure: { basePath: '' },
+    // https://platform.minimax.io/docs/api-reference/text-post
+    minimax: { basePath: '/v1' },
+    // https://console.groq.com/docs/openai
+    groq: { basePath: '/openai/v1' },
+    // https://docs.fireworks.ai/api-reference/introduction
+    fireworks: { basePath: '/inference/v1' },
+    // https://docs.aimlapi.com/api-references/text-models-llm
+    aimlapi: { basePath: '/v1' },
+    // https://enter.pollinations.ai/api/docs
+    pollinations: { basePath: '/v1' },
+    // https://docs.perplexity.ai/api-reference/chat-completions-post
+    perplexity: { basePath: '' },
+    // https://docs.ai21.com/reference/jamba-15-api-ref
+    ai21: { basePath: '/studio/v1' },
 
     // Embeddings.
     // https://github.com/openai/openai-openapi

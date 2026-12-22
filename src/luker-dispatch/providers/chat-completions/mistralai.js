@@ -7,7 +7,7 @@ import { dispatchLog as console } from '../../logging.js';
 // head/chunk/end/error events; never touches Express request/response.
 
 import { SECRET_KEYS } from '../../../secrets/manager.js';
-import { convertMistralMessages, getPromptNames } from '../../../prompt-converters.js';
+import { convertMistralMessages, embedOpenRouterMedia, getPromptNames } from '../../../prompt-converters.js';
 import { resolveEffectiveApiKey } from '../../../request-inspector.js';
 import { attachDispatchHttpStatus, createDispatchHttpError } from '../../context.js';
 import { applyAdditionalParameters } from './custom-params.js';
@@ -64,6 +64,7 @@ export async function dispatchMistralAI(ctx) {
 
     try {
         const messages = convertMistralMessages(hoistToolMediaToUserMessages(body.messages), getPromptNames({ body }));
+        embedOpenRouterMedia(messages, { audio: true, video: true });
 
         const requestBody = {
             'model': body.model,

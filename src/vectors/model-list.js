@@ -45,6 +45,7 @@ const DEFAULT_URLS = {
     openai: 'https://api.openai.com/v1',
     cohere: 'https://api.cohere.com/v1',
     jina: 'https://api.jina.ai/v1',
+    mistral: 'https://api.mistral.ai/v1',
     togetherai: 'https://api.together.xyz/v1',
     openrouter: 'https://openrouter.ai/api/v1',
     electronhub: 'https://api.electronhub.ai/v1',
@@ -187,7 +188,7 @@ async function listCohere(request, credentials, mode, fetchImpl, probeContext) {
     const key = await resolveKey(request, SECRET_KEYS.COHERE, credentials, probeContext, {
         targetUrl: customUrl || modelsBase,
         alternateTargetUrl: resolveAlternateTargetUrl(customUrl, modelsBase),
-        officialOrigin: 'https://api.cohere.com',
+        officialOrigin: ['https://api.cohere.ai', 'https://api.cohere.com'],
     });
     if (!key && !customUrl) {
         if (probeContext.isDraftProbe) {
@@ -220,15 +221,43 @@ async function listJina(request, credentials, mode, fetchImpl, probeContext) {
         probeContext,
     });
     const items = Array.isArray(data?.data) ? data.data : [];
-    const filtered = mode === 'rerank'
-        ? items.filter(model => /reranker|colbert/i.test(String(model?.id || '')))
-        : items.filter(model => Array.isArray(model?.output_modalities) && model.output_modalities.includes('embeddings'));
+    const filtered = customUrl
+        ? items
+        : (mode === 'rerank'
+            ? items.filter(model => /reranker|colbert/i.test(String(model?.id || '')))
+            : items.filter(model => Array.isArray(model?.output_modalities) && model.output_modalities.includes('embeddings')));
     return filtered
         .map(model => {
             const id = String(model?.id || '').replace(/^jina-ai\//, '');
             return { id, name: String(model?.name || id) };
         })
         .filter(model => model.id);
+}
+
+async function listMistral(request, credentials, fetchImpl, probeContext) {
+    const { customUrl, base } = resolveCloudVectorEndpoint('mistral', request, credentials, DEFAULT_URLS.mistral);
+    const key = await resolveKey(request, SECRET_KEYS.MISTRALAI, credentials, probeContext, {
+        targetUrl: customUrl || base,
+        alternateTargetUrl: resolveAlternateTargetUrl(customUrl, base),
+        officialOrigin: 'https://api.mistral.ai',
+    });
+    if (!key && !customUrl) {
+        if (probeContext.isDraftProbe) {
+            throw new ProbeError(400, 'missing_api_key', 'No Mistral API key found.');
+        }
+        throw new Error('No Mistral API key found.');
+    }
+    const data = await fetchJson(`${base}/models`, {
+        headers: key ? { Authorization: `Bearer ${key}` } : {},
+        fetchImpl,
+        probeContext,
+    });
+    return mapOpenAIStyle(data, {
+        filter: customUrl
+            ? undefined
+            : model => Boolean(model?.capabilities?.embedding) || /embed/i.test(String(model?.id || '')),
+        map: model => ({ id: String(model?.id || ''), name: String(model?.name || model?.id || '') }),
+    });
 }
 
 async function listTogether(request, credentials, fetchImpl, probeContext) {
@@ -244,7 +273,7 @@ async function listTogether(request, credentials, fetchImpl, probeContext) {
         probeContext,
     });
     return mapOpenAIStyle(data, {
-        filter: model => String(model?.type || '') === 'embedding',
+        filter: customUrl ? undefined : model => String(model?.type || '') === 'embedding',
         map: model => ({ id: String(model?.id || ''), name: String(model?.display_name || model?.id || '') }),
     });
 }
@@ -282,7 +311,7 @@ async function listElectronHub(request, credentials, fetchImpl, probeContext) {
         probeContext,
     });
     return mapOpenAIStyle(data, {
-        filter: model => Array.isArray(model?.endpoints) && model.endpoints.includes('/v1/embeddings'),
+        filter: customUrl ? undefined : model => Array.isArray(model?.endpoints) && model.endpoints.includes('/v1/embeddings'),
         map: model => ({ id: String(model?.id || ''), name: String(model?.name || model?.id || '') }),
     });
 }
@@ -323,7 +352,7 @@ async function listNanoGpt(request, credentials, fetchImpl, probeContext) {
     const key = await resolveKey(request, SECRET_KEYS.NANOGPT, credentials, probeContext, {
         targetUrl: customUrl || 'https://nano-gpt.com',
         alternateTargetUrl: resolveAlternateTargetUrl(customUrl, base),
-        officialOrigin: 'https://nano-gpt.com',
+        officialOrigin: ['https://nano-gpt.com', 'https://api.nano-gpt.com'],
     });
     if (!key && !customUrl) {
         if (probeContext.isDraftProbe) {
@@ -331,7 +360,8 @@ async function listNanoGpt(request, credentials, fetchImpl, probeContext) {
         }
         throw new Error('No NanoGPT API key found.');
     }
-    const data = await fetchJson(`${base}/embedding-models`, {
+    const url = customUrl ? `${base}/models` : `${base}/embedding-models`;
+    const data = await fetchJson(url, {
         headers: {
             ...(key ? { Authorization: `Bearer ${key}` } : {}),
             'Accept-Encoding': 'identity',
@@ -360,7 +390,8 @@ async function listSiliconFlow(request, credentials, fetchImpl, probeContext) {
         }
         throw new Error('No SiliconFlow API key found.');
     }
-    const data = await fetchJson(`${base}/models?type=text&sub_type=embedding`, {
+    const url = customUrl ? `${base}/models` : `${base}/models?type=text&sub_type=embedding`;
+    const data = await fetchJson(url, {
         headers: key ? { Authorization: `Bearer ${key}` } : {},
         fetchImpl,
         probeContext,
@@ -604,7 +635,9 @@ async function listVertexAi(request, fetchImpl, probeContext) {
         ...(probeContext.signal ? { signal: probeContext.signal } : {}),
         ...(probeContext.isDraftProbe ? { redirect: 'manual', byteBudget: probeContext.byteBudget } : {}),
     });
-    return models.filter(model => String(model.id).includes('embedding'));
+    return mode !== 'official'
+        ? models
+        : models.filter(model => String(model.id).includes('embedding'));
 }
 
 function hasNonClientNameHeaders(headers) {
@@ -640,7 +673,8 @@ async function listOllama(request, credentials, fetchImpl, probeContext) {
                 mode: probeContext.mode,
             });
         }
-        setAdditionalHeadersByType(headers, TEXTGEN_TYPES.OLLAMA, base, request.user.directories, credentials.secretId || null);
+        const strictSecretId = request?.body?.strict_secret_id === true || request?.body?.strict_secret_id === 'true';
+        setAdditionalHeadersByType(headers, TEXTGEN_TYPES.OLLAMA, base, request.user.directories, parseRequestedSecretId(request) || credentials.secretId || null, strictSecretId);
         if (!probeContext.isDraftProbe && hasNonClientNameHeaders(headers)) {
             await assertSavedSecretAllowedForUrl(request, {
                 targetUrl: rawCustomUrl || base,
@@ -685,7 +719,8 @@ async function listOpenAICompatibleServer(request, credentials, type, fetchImpl,
             });
         }
         if (!credentials.reverseProxy) {
-            setAdditionalHeadersByType(headers, type, base, request.user.directories, parseRequestedSecretId(request));
+            const strictSecretId = request?.body?.strict_secret_id === true || request?.body?.strict_secret_id === 'true';
+            setAdditionalHeadersByType(headers, type, base, request.user.directories, parseRequestedSecretId(request), strictSecretId);
             if (!probeContext.isDraftProbe && hasNonClientNameHeaders(headers)) {
                 await assertSavedSecretAllowedForUrl(request, {
                     targetUrl: rawCustomUrl || base,
@@ -763,6 +798,8 @@ export async function listModels({ source, mode = 'embed', request, fetchImpl = 
                 return await listCohere(request, credentials, mode, fetchImpl, probeContext);
             case 'jina':
                 return await listJina(request, credentials, mode, fetchImpl, probeContext);
+            case 'mistral':
+                return await listMistral(request, credentials, fetchImpl, probeContext);
             case 'togetherai':
                 return await listTogether(request, credentials, fetchImpl, probeContext);
             case 'openrouter':

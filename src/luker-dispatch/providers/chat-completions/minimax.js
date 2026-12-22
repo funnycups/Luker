@@ -9,6 +9,7 @@ import { dispatchLog as console } from '../../logging.js';
 import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { MINIMAX_ENDPOINT } from '../../../constants.js';
 import {
+    embedOpenRouterMedia,
     getPromptNames,
     postProcessPrompt,
     PROMPT_PROCESSING_TYPE,
@@ -21,7 +22,7 @@ import { createDispatchHttpError } from '../../context.js';
 import { applyAdditionalParameters } from './custom-params.js';
 import { normalizeReasoningToken } from './reasoning-params.js';
 import { hoistToolMediaToUserMessages } from './tool-media.js';
-import { handleProviderDispatchError, relayUpstreamResponse } from './upstream-relay.js';
+import { handleProviderDispatchError, relayUpstreamResponse, resolveProxyCapableEndpoint } from './upstream-relay.js';
 import { normalizeChatRequest } from '../../../../public/scripts/lib/provider-capabilities.js';
 
 const API_MINIMAX = 'https://api.minimax.io/v1';
@@ -39,20 +40,23 @@ export async function dispatchMinimax(ctx) {
     const body = ctx.body || {};
     ctx.inspection.start();
 
-    const apiUrl = body.minimax_endpoint === MINIMAX_ENDPOINT.CN
+    const defaultApiUrl = body.minimax_endpoint === MINIMAX_ENDPOINT.CN
         ? API_MINIMAX_CN : API_MINIMAX;
 
-    const apiKey = ctx.secrets.read(SECRET_KEYS.MINIMAX) || '';
-
-    if (!apiKey) {
-        console.warn('MiniMax key is missing.');
-        const err = createDispatchHttpError('MiniMax key is missing', 400);
-        ctx.inspection.fail(err, 400);
-        ctx.emit.error(err);
-        return;
-    }
-
     try {
+        const endpoint = resolveProxyCapableEndpoint('minimax', body, defaultApiUrl, SECRET_KEYS.MINIMAX, ctx);
+        const apiUrl = endpoint.url;
+        const apiKey = endpoint.apiKey;
+        const isCustomEndpoint = endpoint.mode !== 'official';
+
+        if (!isCustomEndpoint && !apiKey) {
+            console.warn('MiniMax key is missing.');
+            const err = createDispatchHttpError('MiniMax key is missing', 400);
+            ctx.inspection.fail(err, 400);
+            ctx.emit.error(err);
+            return;
+        }
+
         // MiniMax does not allow consecutive messages with the same role.
         // Strip foreign replay envelopes first so consecutive same-role turns
         // merge cleanly instead of tripping "invalid chat setting (2013)".
@@ -61,14 +65,30 @@ export async function dispatchMinimax(ctx) {
             PROMPT_PROCESSING_TYPE.MERGE,
             getPromptNames({ body }),
         );
+        embedOpenRouterMedia(messages, { audio: true, video: true });
         renameAssistantReasoningToReasoningContent(messages);
-        const outboundMessages = serializeOutboundMessagesForSource(messages, 'minimax');
+        const outboundMessages = serializeOutboundMessagesForSource(messages, 'minimax', {
+            preserveToolCallExtraContent: isCustomEndpoint,
+            preserveReasoningContent: isCustomEndpoint,
+        });
 
         const bodyParams = {};
 
         if (Array.isArray(body.tools) && body.tools.length > 0) {
             bodyParams.tools = body.tools;
             bodyParams.tool_choice = body.tool_choice;
+        }
+
+        if (body.json_schema) {
+            bodyParams.response_format = {
+                type: 'json_schema',
+                json_schema: {
+                    name: body.json_schema.name,
+                    description: body.json_schema.description,
+                    schema: body.json_schema.value,
+                    strict: body.json_schema.strict ?? true,
+                },
+            };
         }
 
         const requestBody = {
@@ -82,7 +102,7 @@ export async function dispatchMinimax(ctx) {
             ...bodyParams,
         };
 
-        const minimaxCaps = normalizeChatRequest(requestBody, { source: 'minimax', model: body.model });
+        const minimaxCaps = normalizeChatRequest(requestBody, { source: 'minimax', model: body.model, isCustomEndpoint });
 
         const minimaxToken = normalizeReasoningToken(body.reasoning_effort);
         if (minimaxToken === 'off') {
@@ -95,10 +115,10 @@ export async function dispatchMinimax(ctx) {
             requestBody.reasoning_effort = minimaxToken;
         }
 
-        const fetchUrl = apiUrl + '/chat/completions';
+        const fetchUrl = apiUrl.endsWith('/') ? apiUrl + 'chat/completions' : apiUrl + '/chat/completions';
         const headers = {
             'Content-Type': 'application/json',
-            'Authorization': 'Bearer ' + apiKey,
+            ...(apiKey ? { 'Authorization': 'Bearer ' + apiKey } : {}),
         };
         applyAdditionalParameters(requestBody, headers, body);
         ctx.inspection.attach(fetchUrl, resolveEffectiveApiKey(headers, apiKey, ['authorization']), requestBody);

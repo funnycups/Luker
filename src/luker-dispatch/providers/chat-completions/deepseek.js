@@ -11,6 +11,7 @@ import {
     postProcessPrompt,
     PROMPT_PROCESSING_TYPE,
     addAssistantPrefix,
+    embedOpenRouterMedia,
     ensureDeepSeekReasoningContent,
     getPromptNames,
     serializeOutboundMessagesForSource,
@@ -77,7 +78,8 @@ export async function dispatchDeepSeek(ctx) {
     try {
         const bodyParams = {};
         const headers = {};
-        const deepseekCaps = resolveModelCapabilities(body.model, { source: 'deepseek' });
+        const isCustomEndpoint = endpointMode !== 'official';
+        const deepseekCaps = resolveModelCapabilities(body.model, { source: 'deepseek', isCustomEndpoint });
         const reasoningToken = normalizeReasoningToken(body.reasoning_effort);
         const thinkingActive = deepseekCaps.reasoning.alwaysOn
             || (reasoningToken !== 'auto' && reasoningToken !== 'off');
@@ -112,17 +114,32 @@ export async function dispatchDeepSeek(ctx) {
             body.messages.push(message);
         }
 
+        // DeepSeek only accepts image blocks in user messages.
+        const filteredMessages = Array.isArray(body.messages)
+            ? body.messages.flatMap((message) => {
+                if (!message || typeof message !== 'object' || message.role === 'user' || !Array.isArray(message.content)) {
+                    return [message];
+                }
+                const content = message.content.filter(block => block?.type !== 'image_url');
+                return content.length > 0 ? [{ ...message, content }] : [];
+            })
+            : body.messages;
+
         const processedMessages = addAssistantPrefix(
             postProcessPrompt(
-                hoistToolMediaToUserMessages(stripNonChatReplayFields(body.messages)),
+                hoistToolMediaToUserMessages(stripNonChatReplayFields(filteredMessages)),
                 PROMPT_PROCESSING_TYPE.SEMI,
                 getPromptNames({ body }),
             ),
             bodyParams.tools,
             'prefix',
         );
+        embedOpenRouterMedia(processedMessages, { audio: true, video: true });
         ensureDeepSeekReasoningContent(processedMessages);
-        const outboundMessages = serializeOutboundMessagesForSource(processedMessages, 'deepseek');
+        const outboundMessages = serializeOutboundMessagesForSource(processedMessages, 'deepseek', {
+            preserveToolCallExtraContent: isCustomEndpoint,
+            preserveReasoningContent: true,
+        });
 
         if (reasoningToken !== 'auto') {
             bodyParams.thinking = { type: reasoningToken === 'off' ? 'disabled' : 'enabled' };
@@ -149,13 +166,14 @@ export async function dispatchDeepSeek(ctx) {
             source: 'deepseek',
             model: body.model,
             reasoningActive: thinkingActive,
+            isCustomEndpoint,
         });
         applyAdditionalParameters(requestBody, headers, body);
 
         const fetchUrl = apiUrl.endsWith('/') ? apiUrl + 'chat/completions' : apiUrl + '/chat/completions';
         const requestHeaders = {
             'Content-Type': 'application/json',
-            ...(endpointMode === 'base_url' && !apiKey ? {} : { 'Authorization': 'Bearer ' + apiKey }),
+            ...(apiKey ? { 'Authorization': 'Bearer ' + apiKey } : {}),
             ...headers,
         };
         ctx.inspection.attach(fetchUrl, resolveEffectiveApiKey(requestHeaders, apiKey, ['authorization']), requestBody);

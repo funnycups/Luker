@@ -38,9 +38,13 @@ export async function getJinaBatchVector(texts, isQuery, directories, model, opt
         key = proxyPassword;
     } else {
         const secretId = settings.secretId || (request ? parseRequestedSecretId(request) : '');
+        const strictSecretId = Boolean(settings.strictSecretId || settings.strict_secret_id || request?.body?.strict_secret_id);
         key = request?.user?.directories
-            ? resolveRequestSecret(request, SECRET_KEYS.JINA, secretId ? { secretId } : {})
-            : resolveSecretValue({ directories, key: SECRET_KEYS.JINA, secretId });
+            ? resolveRequestSecret(request, SECRET_KEYS.JINA, {
+                ...(secretId ? { secretId } : {}),
+                ...(strictSecretId ? { strictSecretId: true } : {}),
+            })
+            : resolveSecretValue({ directories, key: SECRET_KEYS.JINA, secretId, strictSecretId });
     }
 
     const hasCustomUrl = Boolean(reverseProxy || rawBaseUrl);

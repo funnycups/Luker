@@ -16,8 +16,13 @@ import {
     resolveApiUrlSettingsOverrides,
     resolveChatSourceFromAlias,
     resolveProviderConnectionSettingsOverrides,
+    supportsBaseUrlOverride,
 } from '../lib/connection-field-registry.js';
-import { resolveActiveConnectionProfileSecretId } from '../lib/openai-prompt-override.js';
+import {
+    isActiveConnectionProfileKeylessCustom,
+    isKeylessCustomChatProfile,
+    resolveActiveConnectionProfileSecretId,
+} from '../lib/openai-prompt-override.js';
 import { resolveChatProfileKnobs, resolveLegacyProxyEntry } from './connection-manager/profile-normalization.js';
 
 const CAPTION_API_TO_CHAT_SOURCE = Object.freeze({
@@ -66,9 +71,9 @@ export async function getMultimodalCaption(base64Img, prompt) {
     const mainChatSource = resolveCaptionChatCompletionSource(oai_settings?.chat_completion_source);
     const isSameProviderAsMainChat = Boolean(captionChatSource && mainChatSource && captionChatSource === mainChatSource);
 
-    const isProxyCapableApi = ['openai', 'anthropic', 'google', 'mistral', 'vertexai', 'xai', 'zai', 'moonshot']
-        .includes(captionApi);
-    const allowCustomEndpoint = isProxyCapableApi && Boolean(extension_settings.caption.allow_reverse_proxy) && isSameProviderAsMainChat;
+    const allowCustomEndpoint = supportsBaseUrlOverride(captionChatSource)
+        && Boolean(extension_settings.caption.allow_reverse_proxy)
+        && isSameProviderAsMainChat;
     const hasReverseProxy = Boolean(String(oai_settings.reverse_proxy || '').trim());
     const hasBaseUrl = Boolean(String(oai_settings.base_url || '').trim());
     if (allowCustomEndpoint && hasReverseProxy && !isValidUrl(oai_settings.reverse_proxy)) {
@@ -116,6 +121,17 @@ export async function getMultimodalCaption(base64Img, prompt) {
             resolveSourceFromAlias: resolveCaptionChatCompletionSource,
         })
         : '';
+    const strictSecretId = Boolean(
+        isSameProviderAsMainChat
+        && (useBaseUrl || (isCustom && Boolean(String(oai_settings.custom_url || '').trim())))
+        && !useReverseProxy
+        && !activeSecretId
+        && isActiveConnectionProfileKeylessCustom({
+            connectionManager: extension_settings?.connectionManager,
+            chatCompletionSource: captionChatSource,
+            resolveSourceFromAlias: resolveCaptionChatCompletionSource,
+        }),
+    );
 
     const requestBody = {
         image: base64Img,
@@ -124,6 +140,7 @@ export async function getMultimodalCaption(base64Img, prompt) {
         proxy_password: proxyPassword,
         ...(baseUrl ? { base_url: baseUrl } : {}),
         ...(activeSecretId ? { secret_id: activeSecretId } : {}),
+        ...(strictSecretId ? { strict_secret_id: true } : {}),
         api: captionApi,
         model: extension_settings.caption.multimodal_model || 'gpt-4-turbo',
     };
@@ -252,7 +269,7 @@ function throwIfInvalidModel(useReverseProxy) {
         throw new Error('OpenAI API key is not set.');
     }
 
-    if (multimodalApi === 'openrouter' && !secret_state[SECRET_KEYS.OPENROUTER]) {
+    if (multimodalApi === 'openrouter' && !secret_state[SECRET_KEYS.OPENROUTER] && !useReverseProxy) {
         throw new Error('OpenRouter API key is not set.');
     }
 
@@ -260,7 +277,7 @@ function throwIfInvalidModel(useReverseProxy) {
         throw new Error('Anthropic (Claude) API key is not set.');
     }
 
-    if (multimodalApi === 'groq' && !secret_state[SECRET_KEYS.GROQ]) {
+    if (multimodalApi === 'groq' && !secret_state[SECRET_KEYS.GROQ] && !useReverseProxy) {
         throw new Error('Groq API key is not set.');
     }
 
@@ -292,7 +309,7 @@ function throwIfInvalidModel(useReverseProxy) {
         throw new Error('Mistral AI API key is not set.');
     }
 
-    if (multimodalApi === 'cohere' && !secret_state[SECRET_KEYS.COHERE]) {
+    if (multimodalApi === 'cohere' && !secret_state[SECRET_KEYS.COHERE] && !useReverseProxy) {
         throw new Error('Cohere API key is not set.');
     }
 
@@ -340,7 +357,7 @@ function throwIfInvalidModel(useReverseProxy) {
         throw new Error('Custom OpenAI-compatible Model ID is not set.');
     }
 
-    if (multimodalApi === 'aimlapi' && !secret_state[SECRET_KEYS.AIMLAPI]) {
+    if (multimodalApi === 'aimlapi' && !secret_state[SECRET_KEYS.AIMLAPI] && !useReverseProxy) {
         throw new Error('AI/ML API key is not set.');
     }
 
@@ -348,15 +365,15 @@ function throwIfInvalidModel(useReverseProxy) {
         throw new Error('Moonshot AI API key is not set.');
     }
 
-    if (multimodalApi === 'nanogpt' && !secret_state[SECRET_KEYS.NANOGPT]) {
+    if (multimodalApi === 'nanogpt' && !secret_state[SECRET_KEYS.NANOGPT] && !useReverseProxy) {
         throw new Error('NanoGPT API key is not set.');
     }
 
-    if (multimodalApi === 'electronhub' && !secret_state[SECRET_KEYS.ELECTRONHUB]) {
+    if (multimodalApi === 'electronhub' && !secret_state[SECRET_KEYS.ELECTRONHUB] && !useReverseProxy) {
         throw new Error('Electron Hub API key is not set.');
     }
 
-    if (multimodalApi === 'chutes' && !secret_state[SECRET_KEYS.CHUTES]) {
+    if (multimodalApi === 'chutes' && !secret_state[SECRET_KEYS.CHUTES] && !useReverseProxy) {
         throw new Error('Chutes API key is not set.');
     }
 
@@ -364,11 +381,11 @@ function throwIfInvalidModel(useReverseProxy) {
         throw new Error('Z.AI API key is not set.');
     }
 
-    if (multimodalApi === 'pollinations' && oai_settings.pollinations_endpoint !== POLLINATIONS_ENDPOINT.ANONYMOUS && !secret_state[SECRET_KEYS.POLLINATIONS]) {
+    if (multimodalApi === 'pollinations' && oai_settings.pollinations_endpoint !== POLLINATIONS_ENDPOINT.ANONYMOUS && !secret_state[SECRET_KEYS.POLLINATIONS] && !useReverseProxy) {
         throw new Error('Pollinations API key is not set.');
     }
 
-    if (multimodalApi === 'workers_ai' && (!secret_state[SECRET_KEYS.WORKERS_AI] || !oai_settings.workers_ai_account_id)) {
+    if (multimodalApi === 'workers_ai' && !useReverseProxy && (!secret_state[SECRET_KEYS.WORKERS_AI] || !oai_settings.workers_ai_account_id)) {
         throw new Error('Workers AI API key or account ID is not set.');
     }
 }
@@ -606,7 +623,13 @@ export class ConnectionManagerRequestService {
                     } else if (customConnection === undefined && selectedApiMap.source === 'custom') {
                         const preset = includePreset ? getPresetManager('openai')?.getCompletionPresetByName(resolvedPresetName || profile.preset) : {};
                         const customSecrets = Array.isArray(secret_state[SECRET_KEYS.CUSTOM]) ? secret_state[SECRET_KEYS.CUSTOM] : [];
-                        customConnection = resolveLegacyCustomConnection(oai_settings, profile, preset ?? {}, customSecrets.find(item => item.active)?.id ?? null);
+                        const hasBoundProfileSecret = Boolean(String(profile['secret-id'] || '').trim());
+                        customConnection = resolveLegacyCustomConnection(
+                            oai_settings,
+                            profile,
+                            preset ?? {},
+                            hasBoundProfileSecret ? (customSecrets.find(item => item.active)?.id ?? null) : null,
+                        );
                     }
                     if (customConnection) {
                         const overrides = { ...overridePayload };
@@ -638,6 +661,7 @@ export class ConnectionManagerRequestService {
                         );
                     }
 
+                    const strictChatSecretId = !legacyProxy.url && isKeylessCustomChatProfile(profile);
                     const requestPayload = {
                         stream,
                         messages,
@@ -646,6 +670,7 @@ export class ConnectionManagerRequestService {
                         chat_completion_source: selectedApiMap.source,
                         ...getProfileAdditionalParameters(profile),
                         secret_id: profile['secret-id'],
+                        ...(strictChatSecretId ? { strict_secret_id: true } : {}),
                         base_url: String(profile['base-url'] || ''),
                         ...apiUrlFields,
                         ...providerFields,
@@ -704,6 +729,8 @@ export class ConnectionManagerRequestService {
                         throw new Error(`API type ${selectedApiMap.selected} does not support text completions`);
                     }
 
+                    const strictTcSecretId = !String(profile['secret-id'] || '').trim()
+                        && Boolean(String(profile['api-url'] || '').trim());
                     const tcPayload = {
                         stream,
                         prompt,
@@ -712,6 +739,7 @@ export class ConnectionManagerRequestService {
                         api_type: selectedApiMap.type,
                         api_server: profile['api-url'],
                         secret_id: profile['secret-id'],
+                        ...(strictTcSecretId ? { strict_secret_id: true } : {}),
                         ...overridePayload,
                         ...requestTimeoutFields,
                     };

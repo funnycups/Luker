@@ -8,7 +8,7 @@ import { dispatchLog as console } from '../../logging.js';
 
 import { AZURE_OPENAI_KEYS } from '../../../constants.js';
 import { SECRET_KEYS } from '../../../secrets/manager.js';
-import { serializeOutboundMessagesForSource } from '../../../prompt-converters.js';
+import { embedOpenRouterMedia, serializeOutboundMessagesForSource } from '../../../prompt-converters.js';
 import { resolveEffectiveApiKey } from '../../../request-inspector.js';
 import { createDispatchHttpError } from '../../context.js';
 import { applyAdditionalParameters } from './custom-params.js';
@@ -49,7 +49,12 @@ export async function dispatchAzureOpenAI(ctx) {
     try {
         const hasTools = Array.isArray(body.tools) && body.tools.length > 0;
         if (hasTools) {
-            const capabilityConflict = validateChatRequest({ source: 'azure_openai', model: body.model, hasTools: true });
+            const capabilityConflict = validateChatRequest({
+                source: 'azure_openai',
+                model: body.model,
+                hasTools: true,
+                reasoningEffort: body.reasoning_effort,
+            });
             if (capabilityConflict) {
                 emitCapabilityConflict(ctx, capabilityConflict, 'Azure OpenAI');
                 return;
@@ -64,8 +69,10 @@ export async function dispatchAzureOpenAI(ctx) {
             }
         }
         if (Array.isArray(apiRequestBody.messages)) {
+            const hoistedMessages = hoistToolMediaToUserMessages(apiRequestBody.messages);
+            embedOpenRouterMedia(hoistedMessages, { audio: true, video: true });
             apiRequestBody.messages = serializeOutboundMessagesForSource(
-                hoistToolMediaToUserMessages(apiRequestBody.messages),
+                hoistedMessages,
                 'azure_openai',
             );
         }

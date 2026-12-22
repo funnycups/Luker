@@ -76,7 +76,6 @@ export const SECRET_KEYS = {
     MINIMAX: 'api_key_minimax',
     MINIMAX_GROUP_ID: 'minimax_group_id',
     MOONSHOT: 'api_key_moonshot',
-    COMETAPI: 'api_key_cometapi',
     ZAI: 'api_key_zai',
     ZAI_SEARCH: 'api_key_zai_search',
     SILICONFLOW: 'api_key_siliconflow',
@@ -148,7 +147,6 @@ const FRIENDLY_NAMES = {
     [SECRET_KEYS.MINIMAX]: 'MiniMax',
     [SECRET_KEYS.MINIMAX_GROUP_ID]: 'MiniMax Group ID',
     [SECRET_KEYS.MOONSHOT]: 'Moonshot AI',
-    [SECRET_KEYS.COMETAPI]: 'CometAPI',
     [SECRET_KEYS.AZURE_OPENAI]: 'Azure OpenAI',
     [SECRET_KEYS.ZAI]: 'Z.AI',
     [SECRET_KEYS.ZAI_SEARCH]: 'Z.AI Search',
@@ -198,7 +196,6 @@ const INPUT_MAP = {
     [SECRET_KEYS.VERTEXAI_SERVICE_ACCOUNT]: '#vertexai_service_account_json',
     [SECRET_KEYS.MOONSHOT]: '#api_key_moonshot',
     [SECRET_KEYS.FIREWORKS]: '#api_key_fireworks',
-    [SECRET_KEYS.COMETAPI]: '#api_key_cometapi',
     [SECRET_KEYS.AZURE_OPENAI]: '#api_key_azure_openai',
     [SECRET_KEYS.ZAI]: '#api_key_zai',
     [SECRET_KEYS.SILICONFLOW]: '#api_key_siliconflow',
@@ -1294,7 +1291,7 @@ function registerSecretSlashCommands() {
 export async function initSecrets() {
     $('#viewSecrets').on('click', viewSecrets);
     $(document).on('click', '.manage-api-keys', async function () {
-        const key = $(this).data('key');
+        const key = $(this).attr('data-key') || $(this).data('key');
         if (!key || !(Object.values(SECRET_KEYS).includes(key) || isHostSecretKey(key))) {
             console.error('Invalid key for manage-api-keys:', key);
             return;

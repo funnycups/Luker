@@ -10,9 +10,11 @@ import { CustomAuthError, redactCustomKey, resolveCustomAuth } from '../../custo
 import {
     AIMLAPI_HEADERS,
     CHAT_COMPLETION_SOURCES,
+    MINIMAX_ENDPOINT,
     OPENROUTER_HEADERS,
     SILICONFLOW_ENDPOINT,
     POLLINATIONS_ENDPOINT,
+    ZAI_ENDPOINT,
 } from '../../constants.js';
 import {
     color,
@@ -39,6 +41,7 @@ import {
     getPromptNames,
     postProcessPrompt,
     PROMPT_PROCESSING_TYPE,
+    stripUnusedReplayFieldsForSource,
 } from '../../prompt-converters.js';
 
 import { SECRET_KEYS, SecretResolutionError, resolveRequestSecret } from '../secrets.js';
@@ -106,7 +109,12 @@ const API_DEEPSEEK = 'https://api.deepseek.com/beta';
 const API_XAI = 'https://api.x.ai/v1';
 const API_AIMLAPI = 'https://api.aimlapi.com/v1';
 const API_MOONSHOT = 'https://api.moonshot.ai/v1';
-const API_COMETAPI = 'https://api.cometapi.com/v1';
+const API_ZAI_COMMON = 'https://api.z.ai/api/paas/v4';
+const API_ZAI_CODING = 'https://api.z.ai/api/coding/paas/v4';
+const API_MINIMAX = 'https://api.minimax.io/v1';
+const API_MINIMAX_CN = 'https://api.minimaxi.com/v1';
+const API_PERPLEXITY = 'https://api.perplexity.ai';
+const API_AI21 = 'https://api.ai21.com/studio/v1';
 const API_SILICONFLOW = 'https://api.siliconflow.com/v1';
 const API_SILICONFLOW_CN = 'https://api.siliconflow.cn/v1';
 const API_WORKERS_AI = 'https://api.cloudflare.com/client/v4/accounts';
@@ -484,11 +492,9 @@ router.post('/status', async function (request, statusResponse) {
         let headers = {};
         let queryParams = {};
         let hasCustomUrl = false;
-        let endpointMode = 'official';
 
         if (source === CHAT_COMPLETION_SOURCES.OPENAI) {
             const ep = resolveStatusEndpoint('openai', request.body, API_OPENAI);
-            endpointMode = ep.mode;
             hasCustomUrl = ep.hasCustomUrl;
             apiUrl = ep.apiUrl;
             apiKey = await resolveProbeApiKey(SECRET_KEYS.OPENAI, {
@@ -499,16 +505,19 @@ router.post('/status', async function (request, statusResponse) {
             });
             headers = {};
         } else if (source === CHAT_COMPLETION_SOURCES.OPENROUTER) {
-            apiUrl = 'https://openrouter.ai/api/v1';
+            const ep = resolveStatusEndpoint('openrouter', request.body, 'https://openrouter.ai/api/v1');
+            hasCustomUrl = ep.hasCustomUrl;
+            apiUrl = ep.apiUrl;
             apiKey = await resolveProbeApiKey(SECRET_KEYS.OPENROUTER, {
-                targetUrl: apiUrl,
+                endpointMode: ep.mode,
+                targetUrl: ep.rawUrl || apiUrl,
+                alternateTargetUrl: resolveAlternateTargetUrl(ep.rawUrl, apiUrl),
                 officialOrigin: 'https://openrouter.ai',
             });
             // OpenRouter needs to pass the Referer and X-Title: https://openrouter.ai/docs#requests
             headers = { ...OPENROUTER_HEADERS };
         } else if (source === CHAT_COMPLETION_SOURCES.MISTRALAI) {
-            const ep = resolveStatusEndpoint('mistral', request.body, API_MISTRAL);
-            endpointMode = ep.mode;
+            const ep = resolveStatusEndpoint('mistralai', request.body, API_MISTRAL);
             hasCustomUrl = ep.hasCustomUrl;
             apiUrl = ep.apiUrl;
             apiKey = await resolveProbeApiKey(SECRET_KEYS.MISTRALAI, {
@@ -553,37 +562,54 @@ router.post('/status', async function (request, statusResponse) {
             mergeObjectWithYaml(headers, request.body.custom_include_headers);
             addClientNameHeaders(headers);
         } else if (source === CHAT_COMPLETION_SOURCES.COHERE) {
-            apiUrl = API_COHERE_V1;
+            const ep = resolveStatusEndpoint('cohere', request.body, API_COHERE_V1);
+            hasCustomUrl = ep.hasCustomUrl;
+            apiUrl = ep.mode === 'base_url' ? ep.apiUrl.replace(/\/v2$/, '/v1') : ep.apiUrl;
             apiKey = await resolveProbeApiKey(SECRET_KEYS.COHERE, {
-                targetUrl: apiUrl,
-                officialOrigin: 'https://api.cohere.ai',
+                endpointMode: ep.mode,
+                targetUrl: ep.rawUrl || apiUrl,
+                alternateTargetUrl: resolveAlternateTargetUrl(ep.rawUrl, apiUrl),
+                officialOrigin: ['https://api.cohere.ai', 'https://api.cohere.com'],
             });
             headers = {};
         } else if (source === CHAT_COMPLETION_SOURCES.CHUTES) {
-            apiUrl = API_CHUTES;
+            const ep = resolveStatusEndpoint('chutes', request.body, API_CHUTES);
+            hasCustomUrl = ep.hasCustomUrl;
+            apiUrl = ep.apiUrl;
             apiKey = await resolveProbeApiKey(SECRET_KEYS.CHUTES, {
-                targetUrl: apiUrl,
-                officialOrigin: 'https://llm.chutes.ai',
+                endpointMode: ep.mode,
+                targetUrl: ep.rawUrl || apiUrl,
+                alternateTargetUrl: resolveAlternateTargetUrl(ep.rawUrl, apiUrl),
+                officialOrigin: ['https://llm.chutes.ai', 'https://api.chutes.ai'],
             });
             headers = {};
         } else if (source === CHAT_COMPLETION_SOURCES.ELECTRONHUB) {
-            apiUrl = API_ELECTRONHUB;
+            const ep = resolveStatusEndpoint('electronhub', request.body, API_ELECTRONHUB);
+            hasCustomUrl = ep.hasCustomUrl;
+            apiUrl = ep.apiUrl;
             apiKey = await resolveProbeApiKey(SECRET_KEYS.ELECTRONHUB, {
-                targetUrl: apiUrl,
+                endpointMode: ep.mode,
+                targetUrl: ep.rawUrl || apiUrl,
+                alternateTargetUrl: resolveAlternateTargetUrl(ep.rawUrl, apiUrl),
                 officialOrigin: 'https://api.electronhub.ai',
             });
             headers = {};
         } else if (source === CHAT_COMPLETION_SOURCES.NANOGPT) {
-            apiUrl = API_NANOGPT;
+            const ep = resolveStatusEndpoint('nanogpt', request.body, API_NANOGPT);
+            hasCustomUrl = ep.hasCustomUrl;
+            apiUrl = ep.apiUrl;
             apiKey = await resolveProbeApiKey(SECRET_KEYS.NANOGPT, {
-                targetUrl: apiUrl,
+                endpointMode: ep.mode,
+                targetUrl: ep.rawUrl || apiUrl,
+                alternateTargetUrl: resolveAlternateTargetUrl(ep.rawUrl, apiUrl),
                 officialOrigin: ['https://nano-gpt.com', 'https://api.nano-gpt.com'],
             });
             headers = {};
-            queryParams = { detailed: true };
+            if (!ep.hasCustomUrl) {
+                queryParams = { detailed: true };
+            }
         } else if (source === CHAT_COMPLETION_SOURCES.DEEPSEEK) {
             const ep = resolveStatusEndpoint('deepseek', request.body, API_DEEPSEEK.replace('/beta', ''));
-            endpointMode = ep.mode;
             hasCustomUrl = ep.hasCustomUrl;
             apiUrl = ep.apiUrl;
             apiKey = await resolveProbeApiKey(SECRET_KEYS.DEEPSEEK, {
@@ -596,7 +622,6 @@ router.post('/status', async function (request, statusResponse) {
             mergeObjectWithYaml(headers, request.body.custom_include_headers);
         } else if (source === CHAT_COMPLETION_SOURCES.XAI) {
             const ep = resolveStatusEndpoint('xai', request.body, API_XAI);
-            endpointMode = ep.mode;
             hasCustomUrl = ep.hasCustomUrl;
             apiUrl = ep.apiUrl;
             apiKey = await resolveProbeApiKey(SECRET_KEYS.XAI, {
@@ -607,39 +632,97 @@ router.post('/status', async function (request, statusResponse) {
             });
             headers = {};
         } else if (source === CHAT_COMPLETION_SOURCES.AIMLAPI) {
-            apiUrl = API_AIMLAPI;
+            const ep = resolveStatusEndpoint('aimlapi', request.body, API_AIMLAPI);
+            hasCustomUrl = ep.hasCustomUrl;
+            apiUrl = ep.apiUrl;
             apiKey = await resolveProbeApiKey(SECRET_KEYS.AIMLAPI, {
-                targetUrl: apiUrl,
+                endpointMode: ep.mode,
+                targetUrl: ep.rawUrl || apiUrl,
+                alternateTargetUrl: resolveAlternateTargetUrl(ep.rawUrl, apiUrl),
                 officialOrigin: 'https://api.aimlapi.com',
             });
             headers = { ...AIMLAPI_HEADERS };
         } else if (source === CHAT_COMPLETION_SOURCES.POLLINATIONS) {
             const isAnonymous = request.body.pollinations_endpoint === POLLINATIONS_ENDPOINT.ANONYMOUS;
-            apiUrl = 'https://gen.pollinations.ai/text';
-            apiKey = isDraftProbe && draftNoAuth
-                ? ''
-                : (isDraftProbe && draftApiKey
-                    ? draftApiKey
-                    : (isAnonymous ? 'anonymous' : resolveRequestSecret(request, SECRET_KEYS.POLLINATIONS)));
+            const ep = resolveStatusEndpoint('pollinations', request.body, 'https://gen.pollinations.ai/text');
+            hasCustomUrl = ep.hasCustomUrl;
+            apiUrl = ep.apiUrl;
+            if (ep.hasCustomUrl) {
+                apiKey = await resolveProbeApiKey(SECRET_KEYS.POLLINATIONS, {
+                    endpointMode: ep.mode,
+                    targetUrl: ep.rawUrl || apiUrl,
+                    alternateTargetUrl: resolveAlternateTargetUrl(ep.rawUrl, apiUrl),
+                    officialOrigin: 'https://gen.pollinations.ai',
+                });
+            } else {
+                apiKey = isDraftProbe && draftNoAuth
+                    ? ''
+                    : (isDraftProbe && draftApiKey
+                        ? draftApiKey
+                        : (isAnonymous ? 'anonymous' : resolveRequestSecret(request, SECRET_KEYS.POLLINATIONS)));
+            }
             headers = {};
         } else if (source === CHAT_COMPLETION_SOURCES.GROQ) {
-            apiUrl = API_GROQ;
+            const ep = resolveStatusEndpoint('groq', request.body, API_GROQ);
+            hasCustomUrl = ep.hasCustomUrl;
+            apiUrl = ep.apiUrl;
             apiKey = await resolveProbeApiKey(SECRET_KEYS.GROQ, {
-                targetUrl: apiUrl,
+                endpointMode: ep.mode,
+                targetUrl: ep.rawUrl || apiUrl,
+                alternateTargetUrl: resolveAlternateTargetUrl(ep.rawUrl, apiUrl),
                 officialOrigin: 'https://api.groq.com',
             });
             headers = {};
-        } else if (source === CHAT_COMPLETION_SOURCES.COMETAPI) {
-            if (isDraftProbe) {
-                throw new ProbeError(400, 'unsupported_source', 'This provider is temporarily disabled.');
-            }
-            apiUrl = API_COMETAPI;
-            apiKey = resolveRequestSecret(request, SECRET_KEYS.COMETAPI);
+        } else if (source === CHAT_COMPLETION_SOURCES.ZAI) {
+            const defaultApiUrl = request.body.zai_endpoint === ZAI_ENDPOINT.CODING
+                ? API_ZAI_CODING : API_ZAI_COMMON;
+            const ep = resolveStatusEndpoint('zai', request.body, defaultApiUrl);
+            hasCustomUrl = ep.hasCustomUrl;
+            apiUrl = ep.apiUrl;
+            apiKey = await resolveProbeApiKey(SECRET_KEYS.ZAI, {
+                endpointMode: ep.mode,
+                targetUrl: ep.rawUrl || apiUrl,
+                alternateTargetUrl: resolveAlternateTargetUrl(ep.rawUrl, apiUrl),
+                officialOrigin: ['https://api.z.ai', 'https://open.bigmodel.cn'],
+            });
+            headers = { 'Accept-Language': 'en-US,en' };
+        } else if (source === CHAT_COMPLETION_SOURCES.MINIMAX && resolveEndpointMode(request.body).hasCustomUrl) {
+            const defaultApiUrl = request.body.minimax_endpoint === MINIMAX_ENDPOINT.CN
+                ? API_MINIMAX_CN : API_MINIMAX;
+            const ep = resolveStatusEndpoint('minimax', request.body, defaultApiUrl);
+            hasCustomUrl = ep.hasCustomUrl;
+            apiUrl = ep.apiUrl;
+            apiKey = await resolveProbeApiKey(SECRET_KEYS.MINIMAX, {
+                endpointMode: ep.mode,
+                targetUrl: ep.rawUrl || apiUrl,
+                alternateTargetUrl: resolveAlternateTargetUrl(ep.rawUrl, apiUrl),
+                officialOrigin: ['https://api.minimax.io', 'https://api.minimaxi.com'],
+            });
             headers = {};
-            throw new Error('This provider is temporarily disabled.');
+        } else if (source === CHAT_COMPLETION_SOURCES.PERPLEXITY && resolveEndpointMode(request.body).hasCustomUrl) {
+            const ep = resolveStatusEndpoint('perplexity', request.body, API_PERPLEXITY);
+            hasCustomUrl = ep.hasCustomUrl;
+            apiUrl = ep.apiUrl;
+            apiKey = await resolveProbeApiKey(SECRET_KEYS.PERPLEXITY, {
+                endpointMode: ep.mode,
+                targetUrl: ep.rawUrl || apiUrl,
+                alternateTargetUrl: resolveAlternateTargetUrl(ep.rawUrl, apiUrl),
+                officialOrigin: 'https://api.perplexity.ai',
+            });
+            headers = {};
+        } else if (source === CHAT_COMPLETION_SOURCES.AI21 && resolveEndpointMode(request.body).hasCustomUrl) {
+            const ep = resolveStatusEndpoint('ai21', request.body, API_AI21);
+            hasCustomUrl = ep.hasCustomUrl;
+            apiUrl = ep.apiUrl;
+            apiKey = await resolveProbeApiKey(SECRET_KEYS.AI21, {
+                endpointMode: ep.mode,
+                targetUrl: ep.rawUrl || apiUrl,
+                alternateTargetUrl: resolveAlternateTargetUrl(ep.rawUrl, apiUrl),
+                officialOrigin: 'https://api.ai21.com',
+            });
+            headers = {};
         } else if (source === CHAT_COMPLETION_SOURCES.MOONSHOT) {
             const ep = resolveStatusEndpoint('moonshot', request.body, API_MOONSHOT);
-            endpointMode = ep.mode;
             hasCustomUrl = ep.hasCustomUrl;
             apiUrl = ep.apiUrl;
             apiKey = await resolveProbeApiKey(SECRET_KEYS.MOONSHOT, {
@@ -650,99 +733,111 @@ router.post('/status', async function (request, statusResponse) {
             });
             headers = {};
         } else if (source === CHAT_COMPLETION_SOURCES.FIREWORKS) {
-            const modelsUrl = 'https://api.fireworks.ai/v1/accounts/fireworks/models?filter=supports_serverless%3Dtrue&pageSize=200';
-            apiKey = await resolveProbeApiKey(SECRET_KEYS.FIREWORKS, {
-                targetUrl: modelsUrl,
-                officialOrigin: 'https://api.fireworks.ai',
-            });
-            if (isDraftProbe && !apiKey) {
-                throw new ProbeError(400, 'missing_api_key', 'Fireworks API key is missing.');
-            }
+            const ep = resolveStatusEndpoint('fireworks', request.body, '');
+            if (ep.hasCustomUrl) {
+                hasCustomUrl = ep.hasCustomUrl;
+                apiUrl = ep.apiUrl;
+                apiKey = await resolveProbeApiKey(SECRET_KEYS.FIREWORKS, {
+                    endpointMode: ep.mode,
+                    targetUrl: ep.rawUrl || apiUrl,
+                    alternateTargetUrl: resolveAlternateTargetUrl(ep.rawUrl, apiUrl),
+                    officialOrigin: 'https://api.fireworks.ai',
+                });
+                headers = {};
+            } else {
+                const modelsUrl = 'https://api.fireworks.ai/v1/accounts/fireworks/models?filter=supports_serverless%3Dtrue&pageSize=200';
+                apiKey = await resolveProbeApiKey(SECRET_KEYS.FIREWORKS, {
+                    targetUrl: modelsUrl,
+                    officialOrigin: 'https://api.fireworks.ai',
+                });
+                if (isDraftProbe && !apiKey) {
+                    throw new ProbeError(400, 'missing_api_key', 'Fireworks API key is missing.');
+                }
 
-            const mapFireworksModels = (data) => {
-                const models = Array.isArray(data?.models)
-                    ? data.models
-                        .filter(m => m?.contextLength > 0 && m?.kind !== 'EMBEDDING_MODEL')
-                        .map(m => ({
-                            id: m.name,
-                            name: m.displayName,
-                            context_length: m.contextLength,
-                            supports_tools: m.supportsTools,
-                            supports_image_input: m.supportsImageInput,
-                        }))
-                    : [];
+                const mapFireworksModels = (data) => {
+                    const models = Array.isArray(data?.models)
+                        ? data.models
+                            .filter(m => m?.contextLength > 0 && m?.kind !== 'EMBEDDING_MODEL')
+                            .map(m => ({
+                                id: m.name,
+                                name: m.displayName,
+                                context_length: m.contextLength,
+                                supports_tools: m.supportsTools,
+                                supports_image_input: m.supportsImageInput,
+                            }))
+                        : [];
 
-                // Add router versions (fast, ultrafast) for models that have them
-                const routerVariants = {
-                    fast: {
-                        'accounts/fireworks/models/glm-5p2': 'accounts/fireworks/routers/glm-5p2-fast',
-                        'accounts/fireworks/models/kimi-k2p6': 'accounts/fireworks/routers/kimi-k2p6-fast',
-                        'accounts/fireworks/models/kimi-k2p7-code': 'accounts/fireworks/routers/kimi-k2p7-code-fast',
-                        'accounts/fireworks/models/glm-5p3': 'accounts/fireworks/routers/glm-5p3-fast',
-                        'accounts/fireworks/models/kimi-k3': 'accounts/fireworks/routers/kimi-k3-fast',
-                    },
-                    ultrafast: {
-                        'accounts/fireworks/models/deepseek-v4p1-flash-1017': 'accounts/fireworks/routers/deepseek-v4p1-flash-1017-ultrafast',
-                        'accounts/fireworks/models/kimi-k3p1-pro': 'accounts/fireworks/routers/kimi-k3p1-pro-ultrafast',
-                    },
-                };
-                for (const [variant, routers] of Object.entries(routerVariants)) {
-                    for (const [standardId, routerId] of Object.entries(routers)) {
-                        const standard = models.find(m => m.id === standardId);
-                        if (standard) {
-                            models.push({
-                                ...standard,
-                                id: routerId,
-                                name: `${standard.name} (${variant})`,
-                            });
+                    // Add router versions (fast, ultrafast) for models that have them
+                    const routerVariants = {
+                        fast: {
+                            'accounts/fireworks/models/glm-5p2': 'accounts/fireworks/routers/glm-5p2-fast',
+                            'accounts/fireworks/models/kimi-k2p6': 'accounts/fireworks/routers/kimi-k2p6-fast',
+                            'accounts/fireworks/models/kimi-k2p7-code': 'accounts/fireworks/routers/kimi-k2p7-code-fast',
+                            'accounts/fireworks/models/glm-5p3': 'accounts/fireworks/routers/glm-5p3-fast',
+                            'accounts/fireworks/models/kimi-k3': 'accounts/fireworks/routers/kimi-k3-fast',
+                        },
+                        ultrafast: {
+                            'accounts/fireworks/models/deepseek-v4p1-flash-1017': 'accounts/fireworks/routers/deepseek-v4p1-flash-1017-ultrafast',
+                            'accounts/fireworks/models/kimi-k3p1-pro': 'accounts/fireworks/routers/kimi-k3p1-pro-ultrafast',
+                        },
+                    };
+                    for (const [variant, routers] of Object.entries(routerVariants)) {
+                        for (const [standardId, routerId] of Object.entries(routers)) {
+                            const standard = models.find(m => m.id === standardId);
+                            if (standard) {
+                                models.push({
+                                    ...standard,
+                                    id: routerId,
+                                    name: `${standard.name} (${variant})`,
+                                });
+                            }
                         }
                     }
-                }
-                return models;
-            };
+                    return models;
+                };
 
-            if (isDraftProbe) {
-                const response = await fetchImpl(modelsUrl, {
-                    method: 'GET',
-                    headers: {
-                        'Authorization': 'Bearer ' + apiKey,
-                        ...headers,
-                    },
-                    redirect: 'manual',
-                    signal: abortController.signal,
-                });
-                const data = await readProbeJsonResponse(response, byteBudget, abortController.signal);
-                const models = mapFireworksModels(data);
-                console.debug('Available Fireworks models:', models.map(m => m.id));
-                return statusResponse.send({ data: models });
-            }
-
-            try {
-                const response = await fetchImpl(modelsUrl, {
-                    method: 'GET',
-                    headers: {
-                        'Authorization': 'Bearer ' + apiKey,
-                        ...headers,
-                    },
-                });
-
-                if (response.ok) {
-                    /** @type {any} */
-                    const data = await response.json();
+                if (isDraftProbe) {
+                    const response = await fetchImpl(modelsUrl, {
+                        method: 'GET',
+                        headers: {
+                            'Authorization': 'Bearer ' + apiKey,
+                            ...headers,
+                        },
+                        redirect: 'manual',
+                        signal: abortController.signal,
+                    });
+                    const data = await readProbeJsonResponse(response, byteBudget, abortController.signal);
                     const models = mapFireworksModels(data);
                     console.debug('Available Fireworks models:', models.map(m => m.id));
                     return statusResponse.send({ data: models });
-                } else {
-                    console.warn('Fireworks models endpoint failed:', response.status, response.statusText);
+                }
+
+                try {
+                    const response = await fetchImpl(modelsUrl, {
+                        method: 'GET',
+                        headers: {
+                            'Authorization': 'Bearer ' + apiKey,
+                            ...headers,
+                        },
+                    });
+
+                    if (response.ok) {
+                        /** @type {any} */
+                        const data = await response.json();
+                        const models = mapFireworksModels(data);
+                        console.debug('Available Fireworks models:', models.map(m => m.id));
+                        return statusResponse.send({ data: models });
+                    } else {
+                        console.warn('Fireworks models endpoint failed:', response.status, response.statusText);
+                        return statusResponse.send({ error: true, data: { data: [] } });
+                    }
+                } catch (error) {
+                    console.error('Error fetching Fireworks models:', redactError(error));
                     return statusResponse.send({ error: true, data: { data: [] } });
                 }
-            } catch (error) {
-                console.error('Error fetching Fireworks models:', redactError(error));
-                return statusResponse.send({ error: true, data: { data: [] } });
             }
         } else if (source === CHAT_COMPLETION_SOURCES.CLAUDE) {
             const ep = resolveStatusEndpoint('claude', request.body, API_CLAUDE);
-            endpointMode = ep.mode;
             apiUrl = ep.apiUrl;
             apiKey = await resolveProbeApiKey(SECRET_KEYS.CLAUDE, {
                 endpointMode: ep.mode,
@@ -910,7 +1005,6 @@ router.post('/status', async function (request, statusResponse) {
             }
         } else if (source === CHAT_COMPLETION_SOURCES.MAKERSUITE) {
             const ep = resolveStatusEndpoint('makersuite', request.body, API_MAKERSUITE);
-            endpointMode = ep.mode;
             apiUrl = ep.apiUrl;
             apiKey = await resolveProbeApiKey(SECRET_KEYS.MAKERSUITE, {
                 endpointMode: ep.mode,
@@ -1079,82 +1173,101 @@ router.post('/status', async function (request, statusResponse) {
         } else if (source === CHAT_COMPLETION_SOURCES.SILICONFLOW) {
             const defaultApiUrl = request.body.siliconflow_endpoint === SILICONFLOW_ENDPOINT.CN
                 ? API_SILICONFLOW_CN : API_SILICONFLOW;
-            apiUrl = defaultApiUrl;
+            const ep = resolveStatusEndpoint('siliconflow', request.body, defaultApiUrl);
+            hasCustomUrl = ep.hasCustomUrl;
+            apiUrl = ep.apiUrl;
             apiKey = await resolveProbeApiKey(SECRET_KEYS.SILICONFLOW, {
-                targetUrl: apiUrl,
+                endpointMode: ep.mode,
+                targetUrl: ep.rawUrl || apiUrl,
+                alternateTargetUrl: resolveAlternateTargetUrl(ep.rawUrl, apiUrl),
                 officialOrigin: ['https://api.siliconflow.com', 'https://api.siliconflow.cn'],
             });
             headers = {};
-            queryParams = { type: 'text', sub_type: 'chat' };
+            if (!ep.hasCustomUrl) {
+                queryParams = { type: 'text', sub_type: 'chat' };
+            }
         } else if (source === CHAT_COMPLETION_SOURCES.WORKERS_AI) {
-            apiKey = isDraftProbe && draftNoAuth
-                ? ''
-                : (isDraftProbe && draftApiKey
-                    ? draftApiKey
-                    : resolveRequestSecret(request, SECRET_KEYS.WORKERS_AI));
-
-            if (!apiKey) {
-                if (isDraftProbe) {
-                    throw new ProbeError(400, 'missing_api_key', 'Cloudflare Workers AI API key is missing.');
-                }
-                console.warn('Cloudflare Workers AI API key is missing.');
-                return statusResponse.status(400).send({ error: true });
-            }
-
-            const accountId = String(request.body.workers_ai_account_id || '').trim();
-            if (!accountId) {
-                if (isDraftProbe) {
-                    throw new ProbeError(400, 'invalid_request', 'Cloudflare Account ID is required.');
-                }
-                console.warn('Cloudflare Workers AI Account ID is missing.');
-                return statusResponse.status(400).send({ error: true });
-            }
-
-            const modelsUrl = new URL(`${API_WORKERS_AI}/${encodeURIComponent(accountId)}/ai/models/search`);
-            modelsUrl.searchParams.set('task', 'Text Generation');
-            modelsUrl.searchParams.set('per_page', '1000');
-
-            if (isDraftProbe) {
-                const response = await fetchImpl(modelsUrl, {
-                    method: 'GET',
-                    headers: {
-                        'Authorization': 'Bearer ' + apiKey,
-                    },
-                    redirect: 'manual',
-                    signal: abortController.signal,
+            const ep = resolveStatusEndpoint('workers_ai', request.body, '');
+            if (ep.hasCustomUrl) {
+                hasCustomUrl = ep.hasCustomUrl;
+                apiUrl = ep.apiUrl;
+                apiKey = await resolveProbeApiKey(SECRET_KEYS.WORKERS_AI, {
+                    endpointMode: ep.mode,
+                    targetUrl: ep.rawUrl || apiUrl,
+                    alternateTargetUrl: resolveAlternateTargetUrl(ep.rawUrl, apiUrl),
+                    officialOrigin: 'https://api.cloudflare.com',
                 });
-                const data = await readProbeJsonResponse(response, byteBudget, abortController.signal);
-                const models = Array.isArray(data?.result)
-                    ? data.result.map(model => ({ ...model, id: model.name }))
-                    : [];
-                console.debug('Available Cloudflare Workers AI models:', models.map(m => m.id));
-                return statusResponse.send({ data: models });
-            }
+                headers = {};
+            } else {
+                apiKey = isDraftProbe && draftNoAuth
+                    ? ''
+                    : (isDraftProbe && draftApiKey
+                        ? draftApiKey
+                        : resolveRequestSecret(request, SECRET_KEYS.WORKERS_AI));
 
-            try {
-                const response = await fetchImpl(modelsUrl, {
-                    method: 'GET',
-                    headers: {
-                        'Authorization': 'Bearer ' + apiKey,
-                    },
-                });
+                if (!apiKey) {
+                    if (isDraftProbe) {
+                        throw new ProbeError(400, 'missing_api_key', 'Cloudflare Workers AI API key is missing.');
+                    }
+                    console.warn('Cloudflare Workers AI API key is missing.');
+                    return statusResponse.status(400).send({ error: true });
+                }
 
-                if (response.ok) {
-                    /** @type {any} */
-                    const data = await response.json();
+                const accountId = String(request.body.workers_ai_account_id || '').trim();
+                if (!accountId) {
+                    if (isDraftProbe) {
+                        throw new ProbeError(400, 'invalid_request', 'Cloudflare Account ID is required.');
+                    }
+                    console.warn('Cloudflare Workers AI Account ID is missing.');
+                    return statusResponse.status(400).send({ error: true });
+                }
+
+                const modelsUrl = new URL(`${API_WORKERS_AI}/${encodeURIComponent(accountId)}/ai/models/search`);
+                modelsUrl.searchParams.set('task', 'Text Generation');
+                modelsUrl.searchParams.set('per_page', '1000');
+
+                if (isDraftProbe) {
+                    const response = await fetchImpl(modelsUrl, {
+                        method: 'GET',
+                        headers: {
+                            'Authorization': 'Bearer ' + apiKey,
+                        },
+                        redirect: 'manual',
+                        signal: abortController.signal,
+                    });
+                    const data = await readProbeJsonResponse(response, byteBudget, abortController.signal);
                     const models = Array.isArray(data?.result)
                         ? data.result.map(model => ({ ...model, id: model.name }))
                         : [];
-
                     console.debug('Available Cloudflare Workers AI models:', models.map(m => m.id));
                     return statusResponse.send({ data: models });
-                } else {
-                    console.warn('Cloudflare Workers AI models endpoint failed:', response.status, response.statusText);
-                    return statusResponse.status(response.status).send({ error: true });
                 }
-            } catch (error) {
-                console.error('Error fetching Cloudflare Workers AI models:', redactError(error));
-                return statusResponse.status(500).send({ error: true });
+
+                try {
+                    const response = await fetchImpl(modelsUrl, {
+                        method: 'GET',
+                        headers: {
+                            'Authorization': 'Bearer ' + apiKey,
+                        },
+                    });
+
+                    if (response.ok) {
+                        /** @type {any} */
+                        const data = await response.json();
+                        const models = Array.isArray(data?.result)
+                            ? data.result.map(model => ({ ...model, id: model.name }))
+                            : [];
+
+                        console.debug('Available Cloudflare Workers AI models:', models.map(m => m.id));
+                        return statusResponse.send({ data: models });
+                    } else {
+                        console.warn('Cloudflare Workers AI models endpoint failed:', response.status, response.statusText);
+                        return statusResponse.status(response.status).send({ error: true });
+                    }
+                } catch (error) {
+                    console.error('Error fetching Cloudflare Workers AI models:', redactError(error));
+                    return statusResponse.status(500).send({ error: true });
+                }
             }
         } else {
             if (isDraftProbe) {
@@ -1187,9 +1300,7 @@ router.post('/status', async function (request, statusResponse) {
 
         const requestHeaders = customAuth
             ? { ...customAuth.headers, ...headers }
-            : ((isDraftProbe || (endpointMode === 'base_url' && !apiKey))
-                ? { ...(apiKey ? { 'Authorization': 'Bearer ' + apiKey } : {}), ...headers }
-                : { 'Authorization': 'Bearer ' + apiKey, ...headers });
+            : { ...(apiKey ? { 'Authorization': 'Bearer ' + apiKey } : {}), ...headers };
 
         const response = await fetchImpl(modelsUrl, {
             method: 'GET',
@@ -1421,7 +1532,7 @@ const CHAT_COMPLETION_DISPATCH_TABLE = {
     [CHAT_COMPLETION_SOURCES.MINIMAX]: dispatchMinimax,
     [CHAT_COMPLETION_SOURCES.ELECTRONHUB]: dispatchElectronHub,
     [CHAT_COMPLETION_SOURCES.AZURE_OPENAI]: dispatchAzureOpenAI,
-    // Shared OpenAI-compatible cascade (13 providers)
+    // Shared OpenAI-compatible cascade (12 providers)
     [CHAT_COMPLETION_SOURCES.OPENAI]: dispatchOpenAICompatible,
     [CHAT_COMPLETION_SOURCES.OPENROUTER]: dispatchOpenAICompatible,
     [CHAT_COMPLETION_SOURCES.CUSTOM]: dispatchOpenAICompatible,
@@ -1432,7 +1543,6 @@ const CHAT_COMPLETION_DISPATCH_TABLE = {
     [CHAT_COMPLETION_SOURCES.NANOGPT]: dispatchOpenAICompatible,
     [CHAT_COMPLETION_SOURCES.POLLINATIONS]: dispatchOpenAICompatible,
     [CHAT_COMPLETION_SOURCES.MOONSHOT]: dispatchOpenAICompatible,
-    [CHAT_COMPLETION_SOURCES.COMETAPI]: dispatchOpenAICompatible,
     [CHAT_COMPLETION_SOURCES.ZAI]: dispatchOpenAICompatible,
     [CHAT_COMPLETION_SOURCES.SILICONFLOW]: dispatchOpenAICompatible,
     [CHAT_COMPLETION_SOURCES.WORKERS_AI]: dispatchOpenAICompatible,
@@ -1471,7 +1581,6 @@ const CHAT_GENERATE_URL_GUARD_CONFIG = Object.freeze({
     [CHAT_COMPLETION_SOURCES.MOONSHOT]: { secretKey: SECRET_KEYS.MOONSHOT, officialOrigin: 'https://api.moonshot.ai', normSource: 'moonshot' },
     [CHAT_COMPLETION_SOURCES.MINIMAX]: { secretKey: SECRET_KEYS.MINIMAX, officialOrigin: ['https://api.minimax.io', 'https://api.minimaxi.com'], normSource: 'minimax' },
     [CHAT_COMPLETION_SOURCES.POLLINATIONS]: { secretKey: SECRET_KEYS.POLLINATIONS, officialOrigin: 'https://gen.pollinations.ai', normSource: 'pollinations' },
-    [CHAT_COMPLETION_SOURCES.COMETAPI]: { secretKey: SECRET_KEYS.COMETAPI, officialOrigin: 'https://api.cometapi.com', normSource: 'cometapi' },
     [CHAT_COMPLETION_SOURCES.ZAI]: { secretKey: SECRET_KEYS.ZAI, officialOrigin: ['https://api.z.ai', 'https://open.bigmodel.cn'], normSource: 'zai' },
     [CHAT_COMPLETION_SOURCES.SILICONFLOW]: { secretKey: SECRET_KEYS.SILICONFLOW, officialOrigin: ['https://api.siliconflow.com', 'https://api.siliconflow.cn'], normSource: 'siliconflow' },
     [CHAT_COMPLETION_SOURCES.WORKERS_AI]: { secretKey: SECRET_KEYS.WORKERS_AI, officialOrigin: 'https://api.cloudflare.com', normSource: 'workers_ai' },
@@ -1509,9 +1618,6 @@ async function guardChatGenerateSavedSecretUrl(req, { skipCustomGuard = false } 
         secretKey = authMode === 'full' ? SECRET_KEYS.VERTEXAI_SERVICE_ACCOUNT : SECRET_KEYS.VERTEXAI;
         officialOrigin = getVertexModelsHost(String(body.vertexai_region || 'us-central1'));
     } else if (Object.hasOwn(CHAT_GENERATE_URL_GUARD_CONFIG, source)) {
-        if (source === CHAT_COMPLETION_SOURCES.POLLINATIONS && body.pollinations_endpoint === POLLINATIONS_ENDPOINT.ANONYMOUS) {
-            return;
-        }
         if (String(body.reverse_proxy || '').trim()) return;
         rawUrl = String(body.base_url || '').trim();
         if (!rawUrl) return;
@@ -1568,10 +1674,19 @@ router.post('/generate', async (req, res) => {
     const postProcessingType = body.custom_prompt_post_processing;
     // Defer `custom_prompt_post_processing` to a runner hook so plain-text
     // function-calling expansion (history normalization + protocol injection)
-    // runs BEFORE post-processing on both Attempt 1 and retry rounds.
+    // runs BEFORE post-processing on both Attempt 1 and retry rounds, stripping
+    // structured replay sidecars unconsumed by the target channel before merging.
     const postProcessMessages = postProcessingType
         ? (messages) => (Array.isArray(messages)
-            ? postProcessPrompt(messages, postProcessingType, getPromptNames(req))
+            ? postProcessPrompt(
+                stripUnusedReplayFieldsForSource(
+                    messages,
+                    req.body?.chat_completion_source ?? body.chat_completion_source,
+                    { model: req.body?.model ?? body.model },
+                ),
+                postProcessingType,
+                getPromptNames(req),
+            )
             : messages)
         : null;
     if (postProcessMessages) {
@@ -1924,7 +2039,12 @@ router.post('/process', async function (request, response) {
             return response.status(400).send({ error: 'Unknown processing type' });
         }
 
-        const messages = postProcessPrompt(request.body.messages, request.body.type, getPromptNames(request));
+        const sourceMessages = request.body.chat_completion_source
+            ? stripUnusedReplayFieldsForSource(request.body.messages, request.body.chat_completion_source, {
+                model: request.body.model,
+            })
+            : request.body.messages;
+        const messages = postProcessPrompt(sourceMessages, request.body.type, getPromptNames(request));
         return response.send({ messages });
     } catch (error) {
         console.error(error);

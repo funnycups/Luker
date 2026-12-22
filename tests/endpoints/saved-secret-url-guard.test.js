@@ -13,6 +13,11 @@ import { router as textCompletionsRouter } from '../../src/endpoints/backends/te
 import { router as koboldRouter } from '../../src/endpoints/backends/kobold.js';
 import { router as sdRouter } from '../../src/endpoints/stable-diffusion.js';
 import { router as openaiRouter } from '../../src/endpoints/openai.js';
+import { router as googleRouter } from '../../src/endpoints/google.js';
+import { router as openrouterRouter } from '../../src/endpoints/openrouter.js';
+import { router as novelaiRouter } from '../../src/endpoints/novelai.js';
+import { router as tokenizersRouter } from '../../src/endpoints/tokenizers.js';
+import { router as searchRouter } from '../../src/endpoints/search.js';
 import { SECRET_KEYS, SecretManager } from '../../src/secrets/manager.js';
 import { TEXTGEN_TYPES } from '../../src/constants.js';
 import { initStorage } from '../../src/storage/index.js';
@@ -77,6 +82,11 @@ describe('Express HTTP route saved-secret URL guard (allowKeysExposure=false)', 
         app.use('/api/backends/kobold', koboldRouter);
         app.use('/api/sd', sdRouter);
         app.use('/api/openai', openaiRouter);
+        app.use('/api/google', googleRouter);
+        app.use('/api/openrouter', openrouterRouter);
+        app.use('/api/novelai', novelaiRouter);
+        app.use('/api/tokenizers', tokenizersRouter);
+        app.use('/api/search', searchRouter);
         return app;
     }
 
@@ -155,8 +165,27 @@ describe('Express HTTP route saved-secret URL guard (allowKeysExposure=false)', 
                 res.end(JSON.stringify([{ id: 0 }]));
                 return;
             }
+            if (req.url?.includes('/tokenize') || req.url?.includes('/tokencount')) {
+                res.end(JSON.stringify({ tokens: [101, 102] }));
+                return;
+            }
+            if (req.url?.includes('/api/extra/websearch')) {
+                res.end(JSON.stringify([{ title: 'Hit', url: 'https://example.com', content: 'ok' }]));
+                return;
+            }
             if (req.url?.includes('/api/models')) {
                 res.end(JSON.stringify({ models: { image: { m1: { model: 'm1', name: 'M1' } } } }));
+                return;
+            }
+            if (req.url?.includes(':predict')) {
+                res.end(JSON.stringify({
+                    predictions: [{ bytesBase64Encoded: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==' }],
+                }));
+                return;
+            }
+            if (req.url?.includes('/ai/generate-image')) {
+                res.setHeader('Content-Type', 'image/png');
+                res.end(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64'));
                 return;
             }
             if (req.url?.includes('/models')) {
@@ -166,7 +195,14 @@ describe('Express HTTP route saved-secret URL guard (allowKeysExposure=false)', 
             if (req.url?.includes('/chat/completions')) {
                 res.end(JSON.stringify({
                     id: 'chatcmpl-1',
-                    choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+                    choices: [{
+                        message: {
+                            role: 'assistant',
+                            content: 'ok',
+                            images: [{ image_url: { url: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==' } }],
+                        },
+                        finish_reason: 'stop',
+                    }],
                 }));
                 return;
             }
@@ -315,12 +351,20 @@ describe('Express HTTP route saved-secret URL guard (allowKeysExposure=false)', 
         manager.writeSecret(SECRET_KEYS.CUSTOM, 'sk-saved-chat-custom', 'Custom');
         manager.writeSecret(SECRET_KEYS.OPENAI_RESPONSES, 'sk-saved-chat-resp', 'Resp');
         manager.writeSecret(SECRET_KEYS.AZURE_OPENAI, 'sk-saved-chat-azure', 'Azure');
+        manager.writeSecret(SECRET_KEYS.POLLINATIONS, 'sk-saved-chat-pollinations', 'Pollinations');
 
         const blockedBodies = [
             { chat_completion_source: 'openai', model: 'gpt-4o', messages: [{ role: 'user', content: 'hi' }], base_url: `${upstreamBaseUrl}/v1` },
             { chat_completion_source: 'custom', model: 'm1', messages: [{ role: 'user', content: 'hi' }], custom_url: `${upstreamBaseUrl}/v1` },
             { chat_completion_source: 'openai_responses', model: 'gpt-4o', messages: [{ role: 'user', content: 'hi' }], responses_url: `${upstreamBaseUrl}/v1` },
             { chat_completion_source: 'azure_openai', model: 'gpt-4o', messages: [{ role: 'user', content: 'hi' }], azure_base_url: upstreamBaseUrl },
+            {
+                chat_completion_source: 'pollinations',
+                pollinations_endpoint: 'anonymous',
+                model: 'openai',
+                messages: [{ role: 'user', content: 'hi' }],
+                base_url: `${upstreamBaseUrl}/v1`,
+            },
         ];
 
         for (const body of blockedBodies) {
@@ -434,5 +478,465 @@ describe('Express HTTP route saved-secret URL guard (allowKeysExposure=false)', 
         expect(keylessRes.status).toBe(200);
         expect(upstreamHits).toHaveLength(1);
         expect(upstreamHits[0].headers.authorization).toBeUndefined();
+
+        // Direct mode without secret_id ignores OPENAI_RESPONSES active secrets while explicit secret_id enforces URL guard on OPENAI_RESPONSES secrets
+        clearSecrets();
+        writeSettings({});
+        upstreamHits = [];
+        const respSecretId = manager.writeSecret(SECRET_KEYS.OPENAI_RESPONSES, 'sk-saved-oai-resp', 'OAI Responses');
+        const blockedRespSecretImage = await request(makeApp())
+            .post('/api/openai/generate-image')
+            .send({
+                api_url: `${upstreamBaseUrl}/v1`,
+                model: 'gpt-image-1',
+                prompt: 'cat',
+                secret_id: respSecretId,
+            });
+        expect(blockedRespSecretImage.status).toBe(403);
+        expect(blockedRespSecretImage.body).toMatchObject({ error: { code: 'secret_url_mismatch' } });
+        expect(upstreamHits).toHaveLength(0);
+
+        const directVideoWithoutOaiKey = await request(makeApp())
+            .post('/api/openai/generate-video')
+            .send({ prompt: 'cat' });
+        expect(directVideoWithoutOaiKey.status).toBe(400);
+        expect(directVideoWithoutOaiKey.body).toEqual({ error: 'No API key configured.' });
+    });
+
+    test('google, openrouter, and novelai image routes block unsaved custom URLs when a saved secret exists and allow keyless custom URLs', async () => {
+        const manager = new SecretManager(dirs);
+        manager.writeSecret(SECRET_KEYS.MAKERSUITE, 'sk-saved-google-img', 'Google');
+        manager.writeSecret(SECRET_KEYS.OPENROUTER, 'sk-saved-openrouter-img', 'OpenRouter');
+        manager.writeSecret(SECRET_KEYS.NOVEL, 'sk-saved-novel-img', 'NovelAI');
+
+        const blocked = [
+            ['/api/google/generate-image', { api: 'makersuite', api_url: upstreamBaseUrl, model: 'imagen-3.0-generate-002', prompt: 'cat' }],
+            ['/api/openrouter/models/image', { api_url: `${upstreamBaseUrl}/v1` }],
+            ['/api/openrouter/image/generate', { api_url: `${upstreamBaseUrl}/v1`, model: 'google/gemini-2.5-flash-image', prompt: 'cat' }],
+            ['/api/novelai/status', { novel_url: upstreamBaseUrl }],
+            ['/api/novelai/generate-image', { novel_url: upstreamBaseUrl, model: 'nai-diffusion-3', prompt: 'cat', width: 512, height: 512 }],
+            ['/api/novelai/generate-image', { api_url: upstreamBaseUrl, model: 'nai-diffusion-3', prompt: 'cat', width: 512, height: 512 }],
+        ];
+
+        for (const [route, body] of blocked) {
+            const res = await request(makeApp()).post(route).send(body);
+            expect(res.status).toBe(403);
+            expect(res.body).toMatchObject({ error: { code: 'secret_url_mismatch' } });
+        }
+        expect(upstreamHits).toHaveLength(0);
+
+        // Keyless custom endpoints (no saved secret) are allowed through all three routers
+        clearSecrets();
+        writeSettings({});
+        upstreamHits = [];
+
+        const googleHit = waitForUpstreamHit(':predict');
+        const googleRes = await request(makeApp())
+            .post('/api/google/generate-image')
+            .send({ api: 'makersuite', api_url: upstreamBaseUrl, model: 'imagen-3.0-generate-002', prompt: 'cat' });
+        expect(googleRes.status).toBe(200);
+        await googleHit;
+
+        const orModelsRes = await request(makeApp())
+            .post('/api/openrouter/models/image')
+            .send({ api_url: `${upstreamBaseUrl}/v1` });
+        expect(orModelsRes.status).toBe(200);
+
+        const orGenHit = waitForUpstreamHit('/chat/completions');
+        const orGenRes = await request(makeApp())
+            .post('/api/openrouter/image/generate')
+            .send({ api_url: `${upstreamBaseUrl}/v1`, model: 'google/gemini-2.5-flash-image', prompt: 'cat' });
+        expect(orGenRes.status).toBe(200);
+        await orGenHit;
+
+        const novelGenHit = waitForUpstreamHit('/ai/generate-image');
+        const novelGenRes = await request(makeApp())
+            .post('/api/novelai/generate-image')
+            .send({ novel_url: upstreamBaseUrl, model: 'nai-diffusion-3', prompt: 'cat', width: 512, height: 512 });
+        expect(novelGenRes.status).toBe(200);
+        await novelGenHit;
+
+        expect(upstreamHits.length).toBeGreaterThanOrEqual(4);
+        expect(upstreamHits.every(h => !h.headers.authorization && !h.headers['x-goog-api-key'])).toBe(true);
+    });
+
+    test('google media routes block blank base_url + untrusted api_url bypass, avoid Vertex cross-bucket MakerSuite leak, and isolate keyless strict_secret_id profiles', async () => {
+        const manager = new SecretManager(dirs);
+        manager.writeSecret(SECRET_KEYS.MAKERSUITE, 'sk-saved-ms-guard', 'MakerSuite');
+
+        // 1. Whitespace base_url / reverse_proxy or dual base_url+api_url cannot bypass /api/google/generate-image or /generate-video
+        const bypassPayloads = [
+            ['/api/google/generate-image', { api: 'makersuite', base_url: '   ', api_url: upstreamBaseUrl, model: 'imagen-3.0-generate-002', prompt: 'cat' }],
+            ['/api/google/generate-image', { api: 'makersuite', reverse_proxy: '   ', base_url: '   ', api_url: upstreamBaseUrl, model: 'imagen-3.0-generate-002', prompt: 'cat' }],
+            ['/api/google/generate-image', { api: 'makersuite', base_url: 'https://generativelanguage.googleapis.com', api_url: upstreamBaseUrl, model: 'imagen-3.0-generate-002', prompt: 'cat' }],
+            ['/api/google/generate-video', { api: 'makersuite', base_url: '   ', api_url: upstreamBaseUrl, model: 'veo-3.1-generate-preview', prompt: 'cat' }],
+        ];
+        for (const [route, body] of bypassPayloads) {
+            const res = await request(makeApp()).post(route).send(body);
+            expect(res.status).toBe(403);
+            expect(res.body).toMatchObject({ error: { code: 'secret_url_mismatch' } });
+        }
+        expect(upstreamHits).toHaveLength(0);
+
+        // 2. Vertex Express mode never steals saved MAKERSUITE key across buckets when VERTEXAI bucket is empty
+        const vertexPredictHit = waitForUpstreamHit(':predict');
+        const vertexNoLeakRes = await request(makeApp())
+            .post('/api/google/generate-image')
+            .send({
+                api: 'vertexai',
+                vertexai_auth_mode: 'express',
+                api_url: upstreamBaseUrl,
+                model: 'imagen-3.0-generate-002',
+                prompt: 'cat',
+            });
+        expect(vertexNoLeakRes.status).toBe(200);
+        const vHit = await vertexPredictHit;
+        expect(vHit.headers['x-goog-api-key']).toBeUndefined();
+        expect(vHit.headers.authorization).toBeUndefined();
+
+        // 3. Once VERTEXAI secret is saved, Vertex Express blocks unsaved api_url with 403 unless keyless strict_secret_id profile is active
+        upstreamHits = [];
+        manager.writeSecret(SECRET_KEYS.VERTEXAI, 'sk-saved-vertex-guard', 'Vertex');
+        manager.writeSecret(SECRET_KEYS.POLLINATIONS, 'sk-saved-poll-guard', 'Pollinations');
+        manager.writeSecret(SECRET_KEYS.CUSTOM, 'sk-saved-custom-guard', 'Custom');
+        manager.writeSecret(SECRET_KEYS.CUSTOM_OPENAI_SD, 'sk-saved-custom-sd-guard', 'Custom SD');
+
+        const blockedVertex = await request(makeApp())
+            .post('/api/google/generate-image')
+            .send({
+                api: 'vertexai',
+                vertexai_auth_mode: 'express',
+                base_url: '   ',
+                api_url: upstreamBaseUrl,
+                model: 'imagen-3.0-generate-002',
+                prompt: 'cat',
+            });
+        expect(blockedVertex.status).toBe(403);
+        expect(upstreamHits).toHaveLength(0);
+
+        // Keyless Connection Profiles (strict_secret_id: true, no secret_id) never fall back to global Direct keys
+        const strictGoogleMsHit = waitForUpstreamHit('/v1beta/models/imagen-3.0-generate-002:predict');
+        const strictGoogleMsRes = await request(makeApp())
+            .post('/api/google/generate-image')
+            .send({
+                api: 'makersuite',
+                api_url: upstreamBaseUrl,
+                strict_secret_id: true,
+                model: 'imagen-3.0-generate-002',
+                prompt: 'cat',
+            });
+        expect(strictGoogleMsRes.status).toBe(200);
+        const msHit = await strictGoogleMsHit;
+        expect(msHit.headers['x-goog-api-key']).toBeUndefined();
+
+        const strictGoogleVxHit = waitForUpstreamHit('/v1/publishers/google/models/imagen-3.0-generate-002:predict');
+        const strictGoogleVxRes = await request(makeApp())
+            .post('/api/google/generate-image')
+            .send({
+                api: 'vertexai',
+                vertexai_auth_mode: 'express',
+                api_url: upstreamBaseUrl,
+                strict_secret_id: true,
+                model: 'imagen-3.0-generate-002',
+                prompt: 'cat',
+            });
+        expect(strictGoogleVxRes.status).toBe(200);
+        const vxHit = await strictGoogleVxHit;
+        expect(vxHit.headers['x-goog-api-key']).toBeUndefined();
+        expect(vxHit.headers.authorization).toBeUndefined();
+
+        const strictChatModelsRes = await request(makeApp())
+            .post('/api/sd/chat-image/models')
+            .send({
+                api_url: `${upstreamBaseUrl}/v1`,
+                strict_secret_id: true,
+            });
+        expect(strictChatModelsRes.status).toBe(200);
+        expect(upstreamHits.at(-1).headers.authorization).toBeUndefined();
+
+        const strictChatGenHit = waitForUpstreamHit('/v1/chat/completions');
+        const strictChatGenRes = await request(makeApp())
+            .post('/api/sd/chat-image/generate')
+            .send({
+                api_url: `${upstreamBaseUrl}/v1`,
+                strict_secret_id: true,
+                model: 'm1',
+                prompt: 'cat',
+            });
+        expect(strictChatGenRes.status).toBe(200);
+        const chatGenHit = await strictChatGenHit;
+        expect(chatGenHit.headers.authorization).toBeUndefined();
+    });
+
+    test('POST /api/openrouter/models/image honors legacy reverse_proxy via resolveSdApiUrl without leaking saved OPENROUTER secret', async () => {
+        const manager = new SecretManager(dirs);
+        manager.writeSecret(SECRET_KEYS.OPENROUTER, 'sk-saved-or-must-not-leak', 'OpenRouter');
+
+        const res = await request(makeApp())
+            .post('/api/openrouter/models/image')
+            .send({
+                reverse_proxy: `${upstreamBaseUrl}/v1`,
+                proxy_password: 'legacy-or-proxy-pw',
+            });
+        expect(res.status).toBe(200);
+        expect(upstreamHits).toHaveLength(1);
+        expect(upstreamHits[0].url).toBe('/v1/models?output_modalities=image');
+        expect(upstreamHits[0].headers.authorization).toBe('Bearer legacy-or-proxy-pw');
+    });
+
+    test('strict_secret_id: true isolates keyless custom profiles across chat-completions, status, caption-image, and vector routes without leaking active saved secrets', async () => {
+        const manager = new SecretManager(dirs);
+        manager.writeSecret(SECRET_KEYS.OPENAI, 'sk-active-oai-must-not-leak', 'Active OAI');
+        manager.writeSecret(SECRET_KEYS.COHERE, 'sk-active-cohere-must-not-leak', 'Active Cohere');
+
+        // Even if a profile with strict-secret-id: true is persisted in settings.json,
+        // collectSavedProfileUrls must NOT whitelist its URL for unrelated saved-secret requests!
+        writeSettings({
+            extension_settings: {
+                connectionManager: {
+                    profiles: [
+                        { id: 'keyless-emb', mode: 'embed', source: 'openai', 'api-url': `${upstreamBaseUrl}/v1`, 'strict-secret-id': true },
+                        { id: 'keyless-cc', mode: 'cc', api: 'openai', 'base-url': `${upstreamBaseUrl}/v1` },
+                    ],
+                },
+            },
+        });
+
+        // Non-strict request trying to send active saved secret to that URL is still blocked (403)
+        const nonStrictVec = await request(makeApp())
+            .post('/api/vector/test')
+            .send({ source: 'openai', model: 'm1', base_url: `${upstreamBaseUrl}/v1` });
+        expect(nonStrictVec.status).toBe(403);
+        expect(upstreamHits).toHaveLength(0);
+
+        // Now even when the URL IS whitelisted by another legitimately keyed profile,
+        // strict_secret_id: true requests omit Authorization across all endpoints!
+        writeSettings({
+            oai_settings: {
+                base_urls_by_source: {
+                    openai: `${upstreamBaseUrl}/v1`,
+                    cohere: `${upstreamBaseUrl}/v2`,
+                },
+            },
+        });
+
+        const strictChatHit = waitForUpstreamHit('/v1/chat/completions');
+        const strictChatRes = await request(makeApp())
+            .post('/api/backends/chat-completions/generate')
+            .send({
+                chat_completion_source: 'openai',
+                model: 'gpt-4o',
+                messages: [{ role: 'user', content: 'hi' }],
+                base_url: `${upstreamBaseUrl}/v1`,
+                strict_secret_id: true,
+            });
+        expect(strictChatRes.status).toBe(200);
+        expect((await strictChatHit).headers.authorization).toBeUndefined();
+
+        upstreamHits = [];
+        const strictStatusRes = await request(makeApp())
+            .post('/api/backends/chat-completions/status')
+            .send({
+                chat_completion_source: 'openai',
+                base_url: `${upstreamBaseUrl}/v1`,
+                strict_secret_id: true,
+            });
+        expect(strictStatusRes.status).toBe(200);
+        expect(upstreamHits[0].headers.authorization).toBeUndefined();
+
+        upstreamHits = [];
+        const strictCaptionRes = await request(makeApp())
+            .post('/api/openai/caption-image')
+            .send({
+                api: 'openai',
+                model: 'gpt-4o',
+                prompt: 'describe',
+                image: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+                base_url: `${upstreamBaseUrl}/v1`,
+                strict_secret_id: true,
+            });
+        expect(strictCaptionRes.status).toBe(200);
+        expect(upstreamHits[0].headers.authorization).toBeUndefined();
+
+        upstreamHits = [];
+        const strictVecRes = await request(makeApp())
+            .post('/api/vector/test')
+            .send({
+                source: 'openai',
+                model: 'm1',
+                base_url: `${upstreamBaseUrl}/v1`,
+                strict_secret_id: true,
+            });
+        expect(strictVecRes.status).toBe(200);
+        expect(upstreamHits[0].headers.authorization).toBeUndefined();
+
+        upstreamHits = [];
+        const strictRerankRes = await request(makeApp())
+            .post('/api/vector/rerank')
+            .send({
+                source: 'cohere',
+                model: 'rerank-v3.5',
+                query: 'q',
+                documents: [{ text: 'doc', index: 0, hash: 1 }],
+                base_url: `${upstreamBaseUrl}/v2`,
+                strict_secret_id: true,
+            });
+        expect(strictRerankRes.status).toBe(200);
+        expect(upstreamHits[0].headers.authorization).toBeUndefined();
+
+        // Additional-headers paths (text-completions, kobold, vllm/llamacpp vectors, tokenizers, search)
+        // must also omit global active saved secrets when strict_secret_id: true is set!
+        manager.writeSecret(SECRET_KEYS.VLLM, 'sk-active-vllm-must-not-leak', 'Active vLLM');
+        manager.writeSecret(SECRET_KEYS.LLAMACPP, 'sk-active-llama-must-not-leak', 'Active LlamaCpp');
+        manager.writeSecret(SECRET_KEYS.KOBOLDCPP, 'sk-active-kobold-must-not-leak', 'Active KoboldCpp');
+
+        upstreamHits = [];
+        const strictTcStatusRes = await request(makeApp())
+            .post('/api/backends/text-completions/status')
+            .send({
+                api_type: TEXTGEN_TYPES.VLLM,
+                api_server: upstreamBaseUrl,
+                strict_secret_id: true,
+            });
+        expect(strictTcStatusRes.status).toBe(200);
+        expect(upstreamHits[0].headers.authorization).toBeUndefined();
+
+        upstreamHits = [];
+        const strictLlamaPropsRes = await request(makeApp())
+            .post('/api/backends/text-completions/llamacpp/props')
+            .send({
+                server_url: upstreamBaseUrl,
+                strict_secret_id: true,
+            });
+        expect(strictLlamaPropsRes.status).toBe(200);
+        expect(upstreamHits[0].headers.authorization).toBeUndefined();
+
+        upstreamHits = [];
+        const strictKoboldEmbedRes = await request(makeApp())
+            .post('/api/backends/kobold/embed')
+            .send({
+                server: upstreamBaseUrl,
+                items: ['hello'],
+                strict_secret_id: true,
+            });
+        expect(strictKoboldEmbedRes.status).toBe(200);
+        expect(upstreamHits[0].headers.authorization).toBeUndefined();
+
+        upstreamHits = [];
+        const strictVllmVecRes = await request(makeApp())
+            .post('/api/vector/test')
+            .send({
+                source: 'vllm',
+                model: 'bge-m3',
+                apiUrl: upstreamBaseUrl,
+                strict_secret_id: true,
+            });
+        expect(strictVllmVecRes.status).toBe(200);
+        expect(upstreamHits[0].headers.authorization).toBeUndefined();
+
+        upstreamHits = [];
+        const strictLlamaVecRes = await request(makeApp())
+            .post('/api/vector/test')
+            .send({
+                source: 'llamacpp',
+                apiUrl: upstreamBaseUrl,
+                strict_secret_id: true,
+            });
+        expect(strictLlamaVecRes.status).toBe(200);
+        expect(upstreamHits[0].headers.authorization).toBeUndefined();
+
+        upstreamHits = [];
+        const strictVllmModelsRes = await request(makeApp())
+            .post('/api/vector/models')
+            .send({
+                source: 'vllm',
+                apiUrl: upstreamBaseUrl,
+                strict_secret_id: true,
+            });
+        expect(strictVllmModelsRes.status).toBe(200);
+        expect(upstreamHits[0].headers.authorization).toBeUndefined();
+
+        upstreamHits = [];
+        const strictTokRes = await request(makeApp())
+            .post('/api/tokenizers/remote/textgenerationwebui/encode')
+            .send({
+                url: upstreamBaseUrl,
+                api_type: TEXTGEN_TYPES.VLLM,
+                model: 'm1',
+                text: 'hello',
+                strict_secret_id: true,
+            });
+        expect(strictTokRes.status).toBe(200);
+        expect(upstreamHits[0].headers.authorization).toBeUndefined();
+
+        upstreamHits = [];
+        const strictSearchKoboldRes = await request(makeApp())
+            .post('/api/search/koboldcpp')
+            .send({
+                url: upstreamBaseUrl,
+                query: 'hello',
+                strict_secret_id: true,
+            });
+        expect(strictSearchKoboldRes.status).toBe(200);
+        expect(upstreamHits[0].headers.authorization).toBeUndefined();
+    });
+
+    test('SD chutes /models, pollinations /models, and workersai /models & /generate honor custom URLs, guard saved secrets, and never leak proxy_password to official hosts', async () => {
+        const manager = new SecretManager(dirs);
+        manager.writeSecret(SECRET_KEYS.CHUTES, 'sk-saved-chutes', 'Chutes');
+        manager.writeSecret(SECRET_KEYS.WORKERS_AI, 'sk-saved-cf', 'CF');
+        manager.writeSecret(SECRET_KEYS.POLLINATIONS, 'sk-saved-poll', 'Poll');
+
+        // 1. Unsaved custom api_url + saved secret -> 403 secret_url_mismatch with 0 upstream hits
+        for (const [route, body] of [
+            ['/api/sd/chutes/models', { api_url: `${upstreamBaseUrl}/v1` }],
+            ['/api/sd/pollinations/models', { api_url: `${upstreamBaseUrl}/v1` }],
+            ['/api/sd/workersai/models', { api_url: `${upstreamBaseUrl}/v1` }],
+            ['/api/sd/workersai/generate', { api_url: `${upstreamBaseUrl}/v1`, model: '@cf/flux', prompt: 'cat' }],
+        ]) {
+            const res = await request(makeApp()).post(route).send(body);
+            expect(res.status).toBe(403);
+            expect(res.body).toMatchObject({ error: { code: 'secret_url_mismatch' } });
+        }
+        expect(upstreamHits).toHaveLength(0);
+
+        // 2. reverse_proxy + proxy_password targets the custom reverse_proxy URL (never official domain)
+        const chutesProxyRes = await request(makeApp())
+            .post('/api/sd/chutes/models')
+            .send({ reverse_proxy: `${upstreamBaseUrl}/v1`, proxy_password: 'chutes-proxy-pw' });
+        expect(chutesProxyRes.status).toBe(200);
+        expect(upstreamHits.at(-1).headers.authorization).toBe('Bearer chutes-proxy-pw');
+
+        const workersModelsProxyRes = await request(makeApp())
+            .post('/api/sd/workersai/models')
+            .send({ reverse_proxy: `${upstreamBaseUrl}/v1`, proxy_password: 'cf-proxy-pw' });
+        expect(workersModelsProxyRes.status).toBe(200);
+        expect(upstreamHits.at(-1).headers.authorization).toBe('Bearer cf-proxy-pw');
+
+        // 3. Keyless custom profile (strict_secret_id: true) succeeds without Authorization header and without account_id
+        upstreamHits = [];
+        const chutesKeylessRes = await request(makeApp())
+            .post('/api/sd/chutes/models')
+            .send({ api_url: `${upstreamBaseUrl}/v1`, strict_secret_id: true });
+        expect(chutesKeylessRes.status).toBe(200);
+        expect(upstreamHits.at(-1).headers.authorization).toBeUndefined();
+
+        const workersKeylessModelsRes = await request(makeApp())
+            .post('/api/sd/workersai/models')
+            .send({ api_url: `${upstreamBaseUrl}/v1`, strict_secret_id: true });
+        expect(workersKeylessModelsRes.status).toBe(200);
+        expect(upstreamHits.at(-1).headers.authorization).toBeUndefined();
+
+        const workersGenHit = waitForUpstreamHit('/ai/run/@cf/flux');
+        const workersKeylessGenRes = await request(makeApp())
+            .post('/api/sd/workersai/generate')
+            .send({
+                api_url: `${upstreamBaseUrl}/ai`,
+                strict_secret_id: true,
+                model: '@cf/flux',
+                prompt: 'cat',
+            });
+        expect(workersKeylessGenRes.status).toBe(200);
+        expect((await workersGenHit).headers.authorization).toBeUndefined();
     });
 });

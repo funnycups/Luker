@@ -75,6 +75,14 @@ jest.unstable_mockModule('../../public/scripts/secrets.js', () => ({
         MISTRALAI: 'api_key_mistralai',
         MOONSHOT: 'api_key_moonshot',
         ZAI: 'api_key_zai',
+        COHERE: 'api_key_cohere',
+        AIMLAPI: 'api_key_aimlapi',
+        NANOGPT: 'api_key_nanogpt',
+        ELECTRONHUB: 'api_key_electronhub',
+        CHUTES: 'api_key_chutes',
+        POLLINATIONS: 'api_key_pollinations',
+        WORKERS_AI: 'api_key_workers_ai',
+        CUSTOM: 'api_key_custom',
     },
     secret_state: secretState,
 }));
@@ -124,6 +132,13 @@ describe('getMultimodalCaption endpoint validation', () => {
         delete secretState.api_key_mistralai;
         delete secretState.api_key_moonshot;
         delete secretState.api_key_zai;
+        delete secretState.api_key_openrouter;
+        delete secretState.api_key_groq;
+        delete secretState.api_key_cohere;
+        delete secretState.api_key_workers_ai;
+        delete secretState.api_key_custom;
+        oaiSettings.custom_url = '';
+        oaiSettings.workers_ai_account_id = '';
 
         fetchMock = jest.fn(async () => ({
             ok: true,
@@ -267,5 +282,42 @@ describe('getMultimodalCaption endpoint validation', () => {
             expect(crossProviderBody).not.toHaveProperty('base_url');
             expect(crossProviderBody).not.toHaveProperty('secret_id');
         }
+    });
+
+    test('supports keyless base_url overrides across newly unified cloud caption providers and custom source with strict_secret_id: true', async () => {
+        for (const api of ['openrouter', 'groq', 'cohere', 'workers_ai']) {
+            settings.caption.multimodal_api = api;
+            oaiSettings.chat_completion_source = api;
+            oaiSettings.base_url = `http://127.0.0.1:8080/${api}`;
+            oaiSettings.reverse_proxy = '';
+            oaiSettings.proxy_password = '';
+            settings.connectionManager.selectedProfile = `keyless-${api}`;
+            settings.connectionManager.profiles = [
+                { id: `keyless-${api}`, mode: 'cc', name: `Keyless ${api}`, api, 'base-url': `http://127.0.0.1:8080/${api}` },
+            ];
+
+            await expect(getMultimodalCaption(SAMPLE_IMAGE, 'Describe')).resolves.toBe('A scenic sunset.');
+            const body = JSON.parse(fetchMock.mock.calls.at(-1)[1].body);
+            expect(body.base_url).toBe(`http://127.0.0.1:8080/${api}`);
+            expect(body.strict_secret_id).toBe(true);
+            expect(body).not.toHaveProperty('secret_id');
+        }
+
+        // Legacy keyless custom profile (using custom_url rather than base_url) must also emit strict_secret_id: true
+        secretState.api_key_custom = true;
+        settings.caption.multimodal_api = 'custom';
+        oaiSettings.chat_completion_source = 'custom';
+        oaiSettings.base_url = '';
+        oaiSettings.custom_url = 'http://127.0.0.1:8080/v1';
+        settings.connectionManager.selectedProfile = 'keyless-custom';
+        settings.connectionManager.profiles = [
+            { id: 'keyless-custom', mode: 'cc', name: 'Keyless Custom', api: 'custom', 'api-url': 'http://127.0.0.1:8080/v1' },
+        ];
+
+        await expect(getMultimodalCaption(SAMPLE_IMAGE, 'Describe')).resolves.toBe('A scenic sunset.');
+        const customBody = JSON.parse(fetchMock.mock.calls.at(-1)[1].body);
+        expect(customBody.server_url).toBe('http://127.0.0.1:8080/v1');
+        expect(customBody.strict_secret_id).toBe(true);
+        expect(customBody).not.toHaveProperty('secret_id');
     });
 });

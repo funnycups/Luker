@@ -9,6 +9,7 @@ import { dispatchLog as console } from '../../logging.js';
 import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { AIMLAPI_HEADERS } from '../../../constants.js';
 import {
+    embedOpenRouterMedia,
     renameAssistantReasoningToReasoningContent,
     serializeOutboundMessagesForSource,
 } from '../../../prompt-converters.js';
@@ -17,7 +18,7 @@ import { createDispatchHttpError } from '../../context.js';
 import { applyAdditionalParameters } from './custom-params.js';
 import { passthroughReasoningEffort } from './reasoning-params.js';
 import { hoistToolMediaToUserMessages } from './tool-media.js';
-import { handleProviderDispatchError, relayUpstreamResponse } from './upstream-relay.js';
+import { handleProviderDispatchError, relayUpstreamResponse, resolveProxyCapableEndpoint } from './upstream-relay.js';
 import { normalizeChatRequest } from '../../../../public/scripts/lib/provider-capabilities.js';
 
 const API_AIMLAPI = 'https://api.aimlapi.com/v1';
@@ -33,17 +34,21 @@ const API_AIMLAPI = 'https://api.aimlapi.com/v1';
 export async function dispatchAimlapi(ctx) {
     const body = ctx.body || {};
     ctx.inspection.start();
-    const apiKey = ctx.secrets.read(SECRET_KEYS.AIMLAPI) || '';
-
-    if (!apiKey) {
-        console.warn('AI/ML API key is missing.');
-        const err = createDispatchHttpError('AI/ML API key is missing', 400);
-        ctx.inspection.fail(err, 400);
-        ctx.emit.error(err);
-        return;
-    }
 
     try {
+        const endpoint = resolveProxyCapableEndpoint('aimlapi', body, API_AIMLAPI, SECRET_KEYS.AIMLAPI, ctx);
+        const apiUrl = endpoint.url;
+        const apiKey = endpoint.apiKey;
+        const isCustomEndpoint = endpoint.mode !== 'official';
+
+        if (!isCustomEndpoint && !apiKey) {
+            console.warn('AI/ML API key is missing.');
+            const err = createDispatchHttpError('AI/ML API key is missing', 400);
+            ctx.inspection.fail(err, 400);
+            ctx.emit.error(err);
+            return;
+        }
+
         const bodyParams = {};
 
         if (body.logprobs > 0) {
@@ -78,10 +83,14 @@ export async function dispatchAimlapi(ctx) {
         }
 
         const hoistedMessages = hoistToolMediaToUserMessages(body.messages);
+        embedOpenRouterMedia(hoistedMessages, { audio: true, video: true });
         renameAssistantReasoningToReasoningContent(hoistedMessages);
 
         const requestBody = {
-            'messages': serializeOutboundMessagesForSource(hoistedMessages, 'aimlapi'),
+            'messages': serializeOutboundMessagesForSource(hoistedMessages, 'aimlapi', {
+                preserveToolCallExtraContent: isCustomEndpoint,
+                preserveReasoningContent: isCustomEndpoint,
+            }),
             'model': body.model,
             'temperature': body.temperature,
             'max_tokens': body.max_tokens,
@@ -89,15 +98,16 @@ export async function dispatchAimlapi(ctx) {
             'presence_penalty': body.presence_penalty,
             'frequency_penalty': body.frequency_penalty,
             'top_p': body.top_p,
+            'logit_bias': body.logit_bias,
             'seed': body.seed,
             'n': body.n,
             ...bodyParams,
         };
 
-        const fetchUrl = API_AIMLAPI + '/chat/completions';
+        const fetchUrl = apiUrl.endsWith('/') ? apiUrl + 'chat/completions' : apiUrl + '/chat/completions';
         const headers = {
             'Content-Type': 'application/json',
-            'Authorization': 'Bearer ' + apiKey,
+            ...(apiKey ? { 'Authorization': 'Bearer ' + apiKey } : {}),
             ...AIMLAPI_HEADERS,
         };
         normalizeChatRequest(requestBody, { source: 'aimlapi', model: body.model, resolvedEffort: bodyParams.reasoning_effort });

@@ -58,7 +58,7 @@ import {
 
 import { forceCharacterEditorTokenize, getCustomStoppingStrings, persona_description_positions, power_user } from './power-user.js';
 import { SECRET_KEYS, secret_state, writeSecret, updateSecretDisplay } from './secrets.js';
-import { CUSTOM_CONNECTION_FIELDS, CUSTOM_CREDENTIAL_KEYS, CUSTOM_PROVIDER_CONTROLS, applyCustomSnapshot, captureCustomConnection, ensureCustomProviderState, getCustomAuth, getCustomProvider, listCustomProviders, normalizeCustomEndpoint, reconcileCustomCredential, settingsForCustomRequest, switchCustomProvider, validateCustomSnapshot } from './custom-providers.js';
+import { CUSTOM_CONNECTION_FIELDS, CUSTOM_CREDENTIAL_KEYS, CUSTOM_PROVIDER_CONTROLS, applyCustomSnapshot, captureCustomConnection, ensureCustomProviderState, getCustomAuth, getCustomProvider, listCustomProviders, normalizeCustomEndpoint, reconcileCustomCredential, resolveLegacyCustomConnection, settingsForCustomRequest, switchCustomProvider, validateCustomSnapshot } from './custom-providers.js';
 import { extension_settings } from './extensions.js';
 import { acquire as acquireRequestSlot } from './extensions/connection-manager/request-throttler.js';
 import { getMaxRequestRetries, resolveProfile } from './extensions/connection-manager/max-retries.js';
@@ -154,7 +154,7 @@ import { ToolManager } from './tool-calling.js';
 import { accountStorage } from './util/AccountStorage.js';
 import { AbortReason } from './util/AbortReason.js';
 import { resolveChatCompletionRequestProfile, resolveChatSourceFromApiAlias } from './extensions/connection-manager/profile-resolver.js';
-import { COMETAPI_IGNORE_PATTERNS, IGNORE_SYMBOL, MEDIA_DISPLAY, MEDIA_TYPE } from './constants.js';
+import { IGNORE_SYMBOL, MEDIA_DISPLAY, MEDIA_TYPE } from './constants.js';
 import { PRESET_LINKED_LOREBOOK_KEY, maybeDeleteLinkedLorebookForPresetDeletion } from './world-info.js';
 import { showUndoToast } from './undo-toast.js';
 import {
@@ -193,7 +193,7 @@ import {
     clearAllCharacterBoundPresets,
 } from './character/presets.js';
 import { getContext } from './st-context.js';
-import { shapeChatMessagePayload } from './chat-message-shape.js';
+import { reconcileHookMutatedMessages, shapeChatMessagePayload, snapshotMessagesForHookReconciliation } from './chat-message-shape.js';
 import {
     applyToolCallReplayFields,
     formatOpenAIChatMessages,
@@ -206,6 +206,7 @@ import {
     applyPresetFieldsToSettingsSnapshot,
     buildScopedOpenAISettings,
     extractConnectionSecretId,
+    isActiveConnectionProfileKeylessCustom,
     normalizeGenerationPresetOverrideOptions,
     resolveActiveConnectionProfileSecretId,
     resolveRequestStoppingStrings,
@@ -714,16 +715,15 @@ export const tool_reasoning_modes = {
 };
 
 // Providers that support interleaved reasoning forwarding in tool-call chains.
-const interleaved_reasoning_providers = [
-    chat_completion_sources.OPENROUTER,
-    chat_completion_sources.CUSTOM,
-];
+const interleaved_reasoning_providers = Object.values(chat_completion_sources)
+    .filter((source) => source !== chat_completion_sources.AI21);
 
 import {
     ZAI_ENDPOINT,
     POLLINATIONS_ENDPOINT,
     SILICONFLOW_ENDPOINT,
     MINIMAX_ENDPOINT,
+    supportsBaseUrlOverride,
 } from './lib/connection-field-registry.js';
 export {
     ZAI_ENDPOINT,
@@ -897,6 +897,66 @@ function getSettingsForRequest({ llmPresetName = '', llmPresetOverride = null, a
     }
 
     applyConnectionFieldsToSettingsSnapshot(settings, apiSettingsOverride);
+
+    const hasExplicitCustomConnection = Object.hasOwn(settings, 'custom_connection');
+    const explicitCustomConnection = settings.custom_connection;
+    const legacyCustomProfile = settings.custom_connection_legacy_profile;
+    delete settings.custom_connection;
+    delete settings.custom_connection_legacy_profile;
+
+    if (settings.chat_completion_source === chat_completion_sources.CUSTOM) {
+        if (hasExplicitCustomConnection && explicitCustomConnection === null) {
+            throw new Error('This profile excludes its Custom connection. Supply a complete custom_connection override.');
+        }
+        const customOverrides = {};
+        if (apiSettingsOverride && typeof apiSettingsOverride === 'object') {
+            for (const field of CUSTOM_CONNECTION_FIELDS) {
+                if (apiSettingsOverride[field] !== undefined) {
+                    customOverrides[field] = apiSettingsOverride[field];
+                }
+            }
+            if (apiSettingsOverride.model !== undefined) {
+                customOverrides.model = apiSettingsOverride.model;
+            }
+            if (apiSettingsOverride.custom_auth !== undefined) {
+                customOverrides.custom_auth = apiSettingsOverride.custom_auth;
+            }
+            if (apiSettingsOverride.chat_completion_source !== undefined) {
+                customOverrides.chat_completion_source = apiSettingsOverride.chat_completion_source;
+            }
+        }
+        if (explicitCustomConnection && typeof explicitCustomConnection === 'object') {
+            return settingsForCustomRequest(settings, explicitCustomConnection, customOverrides);
+        }
+        if (legacyCustomProfile) {
+            const customSecrets = Array.isArray(secret_state[SECRET_KEYS.CUSTOM]) ? secret_state[SECRET_KEYS.CUSTOM] : [];
+            const hasBoundProfileSecret = Boolean(String(legacyCustomProfile['secret-id'] || '').trim());
+            const activeCustomSecretId = hasBoundProfileSecret
+                ? (customSecrets.find(item => item.active)?.id ?? null)
+                : null;
+            const resolvedLegacy = resolveLegacyCustomConnection(oai_settings, legacyCustomProfile, {}, activeCustomSecretId);
+            if (resolvedLegacy) {
+                return settingsForCustomRequest(settings, resolvedLegacy, customOverrides);
+            }
+            delete settings.custom_provider_state;
+        } else if (
+            apiSettingsOverride
+            && typeof apiSettingsOverride === 'object'
+            && !Object.hasOwn(apiSettingsOverride, 'custom_provider_state')
+            && !Object.hasOwn(apiSettingsOverride, 'custom_connection')
+            && (
+                Object.hasOwn(apiSettingsOverride, 'custom_url')
+                || Object.hasOwn(apiSettingsOverride, 'secret_id')
+                || Object.hasOwn(apiSettingsOverride, 'secret-id')
+                || Object.hasOwn(apiSettingsOverride, 'secretId')
+            )
+        ) {
+            delete settings.custom_provider_state;
+        }
+    } else {
+        delete settings.custom_provider_state;
+    }
+
     return settings;
 }
 
@@ -955,7 +1015,6 @@ const default_settings = {
     xai_model: 'grok-3-beta',
     pollinations_model: 'openai',
     pollinations_endpoint: POLLINATIONS_ENDPOINT.AUTHENTICATED,
-    cometapi_model: 'gpt-4o',
     moonshot_model: 'kimi-latest',
     fireworks_model: 'accounts/fireworks/models/kimi-k2-instruct',
     zai_model: 'glm-4.6',
@@ -2370,6 +2429,7 @@ export async function prepareOpenAIMessages({
 
     const chat = chatCompletion.getChat(effectiveSettings.chat_completion_source);
 
+    snapshotMessagesForHookReconciliation(chat);
     const eventData = { chat, dryRun };
     await eventSource.emit(event_types.CHAT_COMPLETION_PROMPT_READY, eventData);
 
@@ -2534,8 +2594,6 @@ export function getChatCompletionModel(settings = null) {
             return settings.xai_model;
         case chat_completion_sources.POLLINATIONS:
             return settings.pollinations_model;
-        case chat_completion_sources.COMETAPI:
-            return settings.cometapi_model;
         case chat_completion_sources.MOONSHOT:
             return settings.moonshot_model;
         case chat_completion_sources.FIREWORKS:
@@ -2751,7 +2809,6 @@ const sourceModelBindings = {
     [chat_completion_sources.OPENAI_RESPONSES]: { settingKey: 'openai_responses_model', selector: '#model_responses_select' },
     [chat_completion_sources.XAI]: { settingKey: 'xai_model', selector: '#xai_model_id', extraSelectors: ['#model_xai_select_fill', '#model_xai_select'] },
     [chat_completion_sources.POLLINATIONS]: { settingKey: 'pollinations_model', selector: '#model_pollinations_select' },
-    [chat_completion_sources.COMETAPI]: { settingKey: 'cometapi_model', selector: '#model_cometapi_select' },
     [chat_completion_sources.MOONSHOT]: { settingKey: 'moonshot_model', selector: '#moonshot_model_id', extraSelectors: ['#model_moonshot_select_fill', '#model_moonshot_select'] },
     [chat_completion_sources.FIREWORKS]: { settingKey: 'fireworks_model', selector: '#model_fireworks_select' },
     [chat_completion_sources.AZURE_OPENAI]: { settingKey: 'azure_openai_model', selector: '#azure_openai_model' },
@@ -3210,8 +3267,12 @@ function saveModelList(data) {
         }
     }
 
+    const hasCustomEndpoint = Boolean(String(oai_settings.reverse_proxy || '').trim() || String(oai_settings.base_url || '').trim());
+
     if (oai_settings.chat_completion_source == chat_completion_sources.AIMLAPI) {
-        model_list = model_list.filter(m => m.type === 'chat-completion');
+        if (!hasCustomEndpoint) {
+            model_list = model_list.filter(m => m.type === 'chat-completion');
+        }
         model_list = sortModelsBy(model_list, oai_settings.sort_models, chat_completion_sources.AIMLAPI);
         $('#model_aimlapi_select').empty();
 
@@ -3236,7 +3297,9 @@ function saveModelList(data) {
     }
 
     if (oai_settings.chat_completion_source == chat_completion_sources.MISTRALAI) {
-        const completionList = model_list.filter(model => model?.capabilities?.completion_chat);
+        const completionList = hasCustomEndpoint
+            ? model_list
+            : model_list.filter(model => model?.capabilities?.completion_chat);
         syncSourceModelInputs({
             selectSelector: '#model_mistralai_select',
             datalistSelector: '#model_mistralai_select_fill',
@@ -3250,7 +3313,9 @@ function saveModelList(data) {
     }
 
     if (oai_settings.chat_completion_source == chat_completion_sources.ELECTRONHUB) {
-        model_list = model_list.filter(model => model?.endpoints?.includes('/v1/chat/completions'));
+        if (!hasCustomEndpoint) {
+            model_list = model_list.filter(model => model?.endpoints?.includes('/v1/chat/completions'));
+        }
         model_list = sortModelsBy(model_list, oai_settings.sort_models, chat_completion_sources.ELECTRONHUB);
         $('#model_electronhub_select').empty();
 
@@ -3461,28 +3526,17 @@ function saveModelList(data) {
         syncLukerSelect(/** @type {HTMLSelectElement | null} */ (document.getElementById('model_workers_ai_select')));
     }
 
-    if (oai_settings.chat_completion_source === chat_completion_sources.COMETAPI) {
-        $('#model_cometapi_select').empty();
-
-        model_list.forEach((model) => {
-            const modelId = model.id.toLowerCase();
-            const isIgnoredModel = COMETAPI_IGNORE_PATTERNS.some(pattern => modelId.includes(pattern));
-
-            if (isIgnoredModel) {
-                return;
-            }
-
-            $('#model_cometapi_select').append(new Option(model.id, model.id));
+    if (oai_settings.chat_completion_source === chat_completion_sources.ZAI) {
+        syncSourceModelInputs({
+            selectSelector: '#model_zai_select',
+            datalistSelector: '#model_zai_select_fill',
+            modelList: model_list,
+            savedModelId: oai_settings.zai_model,
         });
-
-        const reconciledCometApi = reconcileModelSelection('#model_cometapi_select', model_list, oai_settings.cometapi_model);
-        if (reconciledCometApi !== oai_settings.cometapi_model) {
-            oai_settings.cometapi_model = reconciledCometApi;
-            saveSettingsDebounced();
+        if (!oai_settings.zai_model && model_list.length > 0) {
+            oai_settings.zai_model = model_list[0].id;
+            $('#zai_model_id').val(oai_settings.zai_model).trigger('input');
         }
-
-        $('#model_cometapi_select').val(oai_settings.cometapi_model).trigger('change');
-        syncLukerSelect(/** @type {HTMLSelectElement | null} */ (document.getElementById('model_cometapi_select')));
     }
 
     if (oai_settings.chat_completion_source == chat_completion_sources.AZURE_OPENAI) {
@@ -3753,20 +3807,6 @@ export async function createGenerationParameters(settings, model, type, messages
         ? Boolean(plainTextFunctionCalling)
         : Boolean(settings?.function_calling_plain_text);
 
-    // DeepSeek only accepts image blocks in user messages. Media can also be
-    // attached to system and assistant messages by the shared inlining path.
-    const isDeepSeekVisionModel = typeof model === 'string' && /deepseek-(?:flash|v4-flash)/i.test(model);
-    if (isDeepSeekVisionModel) {
-        messages = messages.flatMap((message) => {
-            if (!['system', 'assistant'].includes(message.role) || !Array.isArray(message.content)) {
-                return [message];
-            }
-
-            const content = message.content.filter(block => block?.type !== 'image_url');
-            return content.length > 0 ? [{ ...message, content }] : [];
-        });
-    }
-
     // Sources that support the "seed" parameter
     const seedSupportedSources = [
         chat_completion_sources.OPENAI,
@@ -3784,19 +3824,11 @@ export async function createGenerationParameters(settings, model, type, messages
         chat_completion_sources.VERTEXAI,
         chat_completion_sources.MAKERSUITE,
         chat_completion_sources.CHUTES,
-    ];
-
-    // Sources that support proxying
-    const proxySupportedSources = [
-        chat_completion_sources.CLAUDE,
-        chat_completion_sources.OPENAI,
-        chat_completion_sources.MISTRALAI,
-        chat_completion_sources.MAKERSUITE,
-        chat_completion_sources.VERTEXAI,
         chat_completion_sources.DEEPSEEK,
-        chat_completion_sources.XAI,
-        chat_completion_sources.ZAI,
+        chat_completion_sources.FIREWORKS,
+        chat_completion_sources.SILICONFLOW,
         chat_completion_sources.MOONSHOT,
+        chat_completion_sources.ZAI,
     ];
 
     // Sources that support logprobs
@@ -3817,10 +3849,15 @@ export async function createGenerationParameters(settings, model, type, messages
         chat_completion_sources.OPENAI,
         chat_completion_sources.AZURE_OPENAI,
         chat_completion_sources.OPENROUTER,
+        chat_completion_sources.AIMLAPI,
         chat_completion_sources.ELECTRONHUB,
         chat_completion_sources.CHUTES,
         chat_completion_sources.CUSTOM,
         chat_completion_sources.WORKERS_AI,
+        chat_completion_sources.NANOGPT,
+        chat_completion_sources.FIREWORKS,
+        chat_completion_sources.SILICONFLOW,
+        chat_completion_sources.POLLINATIONS,
     ];
 
     // Sources that support "n" parameter for multi-swipe
@@ -3834,6 +3871,11 @@ export async function createGenerationParameters(settings, model, type, messages
         chat_completion_sources.AI21,
         chat_completion_sources.SILICONFLOW,
         chat_completion_sources.WORKERS_AI,
+        chat_completion_sources.OPENROUTER,
+        chat_completion_sources.FIREWORKS,
+        chat_completion_sources.NANOGPT,
+        chat_completion_sources.POLLINATIONS,
+        chat_completion_sources.GROQ,
     ];
 
     const modelCaps = resolveModelCapabilities(model, { source: settings.chat_completion_source });
@@ -3930,12 +3972,12 @@ export async function createGenerationParameters(settings, model, type, messages
         delete generate_data.stop;
     }
 
-    if (settings.base_url && proxySupportedSources.includes(settings.chat_completion_source)) {
+    if (settings.base_url && supportsBaseUrlOverride(settings.chat_completion_source)) {
         generate_data.base_url = settings.base_url;
     }
 
     const isIsolatedRequest = settings !== oai_settings || requestScope === 'extension_internal';
-    if (settings.reverse_proxy && proxySupportedSources.includes(settings.chat_completion_source)) {
+    if (settings.reverse_proxy && supportsBaseUrlOverride(settings.chat_completion_source)) {
         await validateReverseProxy(settings.reverse_proxy, { updateGlobalStatus: !isIsolatedRequest });
         generate_data.reverse_proxy = settings.reverse_proxy;
         generate_data.proxy_password = settings.proxy_password;
@@ -4006,6 +4048,9 @@ export async function createGenerationParameters(settings, model, type, messages
         generate_data.nanogpt_payg_override = settings.nanogpt_payg_override;
         generate_data.claude_enable_system_prompt_cache = Boolean(settings.claude_enable_system_prompt_cache);
         generate_data.claude_extended_ttl = Boolean(settings.claude_extended_ttl);
+        generate_data.claude_caching_at_depth = Number.isInteger(Number(settings.claude_caching_at_depth))
+            ? Number(settings.claude_caching_at_depth)
+            : -1;
     }
 
     if (settings.chat_completion_source === chat_completion_sources.FIREWORKS && type !== 'quiet') {
@@ -4033,6 +4078,10 @@ export async function createGenerationParameters(settings, model, type, messages
     if (settings.chat_completion_source === chat_completion_sources.CUSTOM) {
         generate_data.custom_url = settings.custom_url;
         generate_data.custom_auth = getCustomAuth(settings);
+        generate_data.top_k = settings.top_k_openai > 0 ? Number(settings.top_k_openai) : undefined;
+        generate_data.min_p = settings.min_p_openai > 0 ? Number(settings.min_p_openai) : undefined;
+        generate_data.repetition_penalty = settings.repetition_penalty_openai > 1 ? Number(settings.repetition_penalty_openai) : undefined;
+        generate_data.top_a = settings.top_a_openai > 0 ? Number(settings.top_a_openai) : undefined;
     } else {
         // Every other source: the user's own request fields, applied last on the server
         const additionalParameters = getAdditionalParameters(settings);
@@ -4057,6 +4106,11 @@ export async function createGenerationParameters(settings, model, type, messages
     // https://docs.electronhub.ai/api-reference/chat/completions
     if (settings.chat_completion_source === chat_completion_sources.ELECTRONHUB) {
         generate_data.top_k = Number(settings.top_k_openai);
+        generate_data.claude_enable_system_prompt_cache = Boolean(settings.claude_enable_system_prompt_cache);
+        generate_data.claude_extended_ttl = Boolean(settings.claude_extended_ttl);
+        generate_data.claude_caching_at_depth = Number.isInteger(Number(settings.claude_caching_at_depth))
+            ? Number(settings.claude_caching_at_depth)
+            : -1;
     }
 
     if (settings.chat_completion_source === chat_completion_sources.CHUTES) {
@@ -4572,6 +4626,11 @@ async function sendOpenAIRequest(type, messages, signal, {
     const usePromptXmlFunctionCalls = resolvedFunctionCallMode === 'prompt_xml';
     const modeOptions = functionCallOptions && typeof functionCallOptions === 'object' ? functionCallOptions : {};
 
+    const shouldRunChatCompletionHooks = requestScope !== 'extension_internal';
+    if (shouldRunChatCompletionHooks) {
+        snapshotMessagesForHookReconciliation(messages);
+    }
+
     const model = getChatCompletionModel(requestSettings);
     const { generate_data, stream, canMultiSwipe, customProviderId } = await createGenerationParameters(requestSettings, model, type, messages, {
         jsonSchema,
@@ -4586,10 +4645,10 @@ async function sendOpenAIRequest(type, messages, signal, {
     });
     const stickyRequestImages = Boolean(generate_data.request_images);
     const stickyWebSearch = Boolean(generate_data.enable_web_search);
-    const shouldRunChatCompletionHooks = requestScope !== 'extension_internal';
     if (shouldRunChatCompletionHooks) {
         // The second argument tells a provider extension whose request this is. The selected provider may have changed since.
         await eventSource.emit(event_types.CHAT_COMPLETION_SETTINGS_READY, generate_data, { customProviderId });
+        reconcileHookMutatedMessages(generate_data.messages);
     }
 
     let requestBody = structuredClone(generate_data);
@@ -4660,6 +4719,16 @@ async function sendOpenAIRequest(type, messages, signal, {
             : '');
     if (requestSecretId && !isReverseProxyRequest) {
         requestBody.secret_id = requestSecretId;
+    } else if (!isReverseProxyRequest && (
+        apiSettingsOverride?.strict_secret_id === true
+        || requestSettings?.strict_secret_id === true
+        || (!hasExplicitConnectionOverride && isActiveConnectionProfileKeylessCustom({
+            connectionManager: extension_settings?.connectionManager,
+            chatCompletionSource: effectiveChatSource,
+            resolveSourceFromAlias: resolveChatSourceFromApiAlias,
+        }))
+    )) {
+        requestBody.strict_secret_id = true;
     }
     const shouldTrackLukerGenerationState = !transientSessionId && main_api === 'openai' && shouldUseLukerServerPersistence(type, requestSettings.chat_completion_source);
     let trackedGenerationToken = 0;
@@ -5804,17 +5873,19 @@ class Message {
      * @returns {Promise<string>} Compressed image as a Data URL.
      */
     async compressImage(image) {
-        const compressImageSources = [
-            chat_completion_sources.OPENROUTER,
-            chat_completion_sources.MAKERSUITE,
-            chat_completion_sources.MISTRALAI,
-            chat_completion_sources.VERTEXAI,
-        ];
-        const sizeThreshold = 2 * 1024 * 1024;
+        // Documented upstream base64 image payload caps:
+        // - Claude Messages API rejects inline base64 images above 5 MB.
+        // - OpenRouter and Mistral enforce ~2 MB payload limits on inline images.
+        const maxBytesBySource = {
+            [chat_completion_sources.CLAUDE]: 5 * 1024 * 1024,
+            [chat_completion_sources.OPENROUTER]: 2 * 1024 * 1024,
+            [chat_completion_sources.MISTRALAI]: 2 * 1024 * 1024,
+        };
+        const sizeThreshold = maxBytesBySource[oai_settings.chat_completion_source];
         const dataSize = image.length * 0.75;
         const safeMimeTypes = ['image/jpeg', 'image/png', 'image/webp'];
         const mimeType = image?.split(';')?.[0]?.split(':')?.[1];
-        if (compressImageSources.includes(oai_settings.chat_completion_source) && dataSize > sizeThreshold) {
+        if (sizeThreshold && dataSize > sizeThreshold) {
             const maxSide = 2048;
             image = await createThumbnail(image, maxSide, maxSide);
         } else if (!safeMimeTypes.includes(mimeType)) {
@@ -7435,11 +7506,13 @@ function syncLiveReasoningEffortFromPreset(presetBody = getActiveOpenAIPresetBod
 
 function syncReasoningEffortUI() {
     const source = String(oai_settings.chat_completion_source || '');
-    const options = getReasoningOptions(source);
+    const isCustomEndpoint = supportsBaseUrlOverride(source)
+        && Boolean(String(oai_settings.reverse_proxy || '').trim() || String(oai_settings.base_url || '').trim());
+    const options = getReasoningOptions(source, { isCustomEndpoint });
     const $effort = $('#openai_reasoning_effort');
     const $thoughts = $('#openai_show_thoughts');
 
-    $('#openai_show_thoughts_block').toggle(supportsReasoningOutput(source));
+    $('#openai_show_thoughts_block').toggle(supportsReasoningOutput(source, { isCustomEndpoint }));
 
     if (options.length > 0) {
         const stored = normalizeReasoningToken(oai_settings.reasoning_effort_by_source?.[source] ?? 'auto');
@@ -7486,13 +7559,16 @@ async function getStatusOpenInner({ preferActiveSecret = false } = {}) {
             return resultCheckStatus();
         }
     }
+    const isProxySupportedSource = supportsBaseUrlOverride(oai_settings.chat_completion_source);
+    const hasCustomEndpoint = isProxySupportedSource && Boolean(
+        String(oai_settings.reverse_proxy || '').trim() || String(oai_settings.base_url || '').trim(),
+    );
     const noValidateSources = [
         chat_completion_sources.AI21,
         chat_completion_sources.PERPLEXITY,
-        chat_completion_sources.ZAI,
         chat_completion_sources.MINIMAX,
     ];
-    if (noValidateSources.includes(oai_settings.chat_completion_source)) {
+    if (!hasCustomEndpoint && noValidateSources.includes(oai_settings.chat_completion_source)) {
         let status = t`Key saved; press \"Test Message\" to verify.`;
         setOnlineStatus(status);
         updateFeatureSupportFlags();
@@ -7517,19 +7593,6 @@ async function getStatusOpenInner({ preferActiveSecret = false } = {}) {
         return resultCheckStatus();
     }
 
-    const validateProxySources = [
-        chat_completion_sources.CLAUDE,
-        chat_completion_sources.OPENAI,
-        chat_completion_sources.MISTRALAI,
-        chat_completion_sources.MAKERSUITE,
-        chat_completion_sources.VERTEXAI,
-        chat_completion_sources.DEEPSEEK,
-        chat_completion_sources.XAI,
-        chat_completion_sources.ZAI,
-        chat_completion_sources.MOONSHOT,
-    ];
-    const isProxySupportedSource = validateProxySources.includes(oai_settings.chat_completion_source);
-
     let data = {
         chat_completion_source: oai_settings.chat_completion_source,
     };
@@ -7542,6 +7605,12 @@ async function getStatusOpenInner({ preferActiveSecret = false } = {}) {
         });
         if (activeProfileSecretId) {
             data.secret_id = activeProfileSecretId;
+        } else if (!oai_settings.reverse_proxy && isActiveConnectionProfileKeylessCustom({
+            connectionManager: extension_settings?.connectionManager,
+            chatCompletionSource: oai_settings.chat_completion_source,
+            resolveSourceFromAlias: resolveChatSourceFromApiAlias,
+        })) {
+            data.strict_secret_id = true;
         }
     }
 
@@ -7593,6 +7662,10 @@ async function getStatusOpenInner({ preferActiveSecret = false } = {}) {
 
     if (oai_settings.chat_completion_source === chat_completion_sources.MINIMAX) {
         data.minimax_endpoint = oai_settings.minimax_endpoint;
+    }
+
+    if (oai_settings.chat_completion_source === chat_completion_sources.ZAI) {
+        data.zai_endpoint = oai_settings.zai_endpoint || ZAI_ENDPOINT.COMMON;
     }
 
     if (oai_settings.chat_completion_source === chat_completion_sources.WORKERS_AI) {
@@ -9147,15 +9220,6 @@ async function onModelChange() {
         oai_settings.fireworks_model = value;
     }
 
-    if ($(this).is('#model_cometapi_select')) {
-        if (!value) {
-            console.debug('Null CometAPI model selected. Ignoring.');
-            return;
-        }
-        console.log('CometAPI model changed to', value);
-        oai_settings.cometapi_model = value;
-    }
-
     if ($(this).is('#azure_openai_model')) {
         if (!value) {
             console.debug('Null Azure OpenAI model selected. Ignoring.');
@@ -9362,13 +9426,6 @@ async function onModelChange() {
         $('#temp_openai').attr('max', workersAiMaxTemp).val(oai_settings.temp_openai).trigger('input');
     }
 
-    if (oai_settings.chat_completion_source === chat_completion_sources.COMETAPI) {
-        $('#openai_max_context').attr('max', oai_settings.max_context_unlocked ? unlocked_max : max_128k);
-        oai_settings.openai_max_context = Math.min(Number($('#openai_max_context').attr('max')), oai_settings.openai_max_context);
-        $('#openai_max_context').val(oai_settings.openai_max_context).trigger('input');
-        $('#temp_openai').attr('max', oai_max_temp).val(oai_settings.temp_openai).trigger('input');
-    }
-
     if (oai_settings.chat_completion_source === chat_completion_sources.XAI) {
         const xaiMaxContext = getCapabilityMaxContext(chat_completion_sources.XAI, oai_settings.xai_model, oai_settings.max_context_unlocked, max_128k);
         $('#openai_max_context').attr('max', xaiMaxContext);
@@ -9499,32 +9556,31 @@ async function onConnectButtonClick(e) {
 
     /** @type {Object.<string, {key: string, selector: string, proxy?: boolean, keyless?: boolean}>} */
     const apiSourceConfig = {
-        [chat_completion_sources.OPENROUTER]: { key: SECRET_KEYS.OPENROUTER, selector: '#api_key_openrouter', proxy: false },
+        [chat_completion_sources.OPENROUTER]: { key: SECRET_KEYS.OPENROUTER, selector: '#api_key_openrouter', proxy: true },
         [chat_completion_sources.MAKERSUITE]: { key: SECRET_KEYS.MAKERSUITE, selector: '#api_key_makersuite', proxy: true },
         [chat_completion_sources.CLAUDE]: { key: SECRET_KEYS.CLAUDE, selector: '#api_key_claude', proxy: true },
         [chat_completion_sources.OPENAI]: { key: SECRET_KEYS.OPENAI, selector: '#api_key_openai', proxy: true },
-        [chat_completion_sources.AI21]: { key: SECRET_KEYS.AI21, selector: '#api_key_ai21', proxy: false },
+        [chat_completion_sources.AI21]: { key: SECRET_KEYS.AI21, selector: '#api_key_ai21', proxy: true },
         [chat_completion_sources.MISTRALAI]: { key: SECRET_KEYS.MISTRALAI, selector: '#api_key_mistralai', proxy: true },
         [chat_completion_sources.CUSTOM]: { key: SECRET_KEYS.CUSTOM, selector: '#api_key_custom', proxy: false, keyless: true },
         [chat_completion_sources.OPENAI_RESPONSES]: { key: SECRET_KEYS.OPENAI_RESPONSES, selector: '#api_key_responses', proxy: true },
-        [chat_completion_sources.COHERE]: { key: SECRET_KEYS.COHERE, selector: '#api_key_cohere', proxy: false },
-        [chat_completion_sources.PERPLEXITY]: { key: SECRET_KEYS.PERPLEXITY, selector: '#api_key_perplexity', proxy: false },
-        [chat_completion_sources.GROQ]: { key: SECRET_KEYS.GROQ, selector: '#api_key_groq', proxy: false },
-        [chat_completion_sources.SILICONFLOW]: { key: SECRET_KEYS.SILICONFLOW, selector: '#api_key_siliconflow', proxy: false },
-        [chat_completion_sources.ELECTRONHUB]: { key: SECRET_KEYS.ELECTRONHUB, selector: '#api_key_electronhub', proxy: false },
-        [chat_completion_sources.NANOGPT]: { key: SECRET_KEYS.NANOGPT, selector: '#api_key_nanogpt', proxy: false },
+        [chat_completion_sources.COHERE]: { key: SECRET_KEYS.COHERE, selector: '#api_key_cohere', proxy: true },
+        [chat_completion_sources.PERPLEXITY]: { key: SECRET_KEYS.PERPLEXITY, selector: '#api_key_perplexity', proxy: true },
+        [chat_completion_sources.GROQ]: { key: SECRET_KEYS.GROQ, selector: '#api_key_groq', proxy: true },
+        [chat_completion_sources.SILICONFLOW]: { key: SECRET_KEYS.SILICONFLOW, selector: '#api_key_siliconflow', proxy: true },
+        [chat_completion_sources.ELECTRONHUB]: { key: SECRET_KEYS.ELECTRONHUB, selector: '#api_key_electronhub', proxy: true },
+        [chat_completion_sources.NANOGPT]: { key: SECRET_KEYS.NANOGPT, selector: '#api_key_nanogpt', proxy: true },
         [chat_completion_sources.DEEPSEEK]: { key: SECRET_KEYS.DEEPSEEK, selector: '#api_key_deepseek', proxy: true },
         [chat_completion_sources.XAI]: { key: SECRET_KEYS.XAI, selector: '#api_key_xai', proxy: true },
-        [chat_completion_sources.AIMLAPI]: { key: SECRET_KEYS.AIMLAPI, selector: '#api_key_aimlapi', proxy: false },
+        [chat_completion_sources.AIMLAPI]: { key: SECRET_KEYS.AIMLAPI, selector: '#api_key_aimlapi', proxy: true },
         [chat_completion_sources.MOONSHOT]: { key: SECRET_KEYS.MOONSHOT, selector: '#api_key_moonshot', proxy: true },
-        [chat_completion_sources.FIREWORKS]: { key: SECRET_KEYS.FIREWORKS, selector: '#api_key_fireworks', proxy: false },
-        [chat_completion_sources.COMETAPI]: { key: SECRET_KEYS.COMETAPI, selector: '#api_key_cometapi', proxy: false },
+        [chat_completion_sources.FIREWORKS]: { key: SECRET_KEYS.FIREWORKS, selector: '#api_key_fireworks', proxy: true },
         [chat_completion_sources.AZURE_OPENAI]: { key: SECRET_KEYS.AZURE_OPENAI, selector: '#api_key_azure_openai', proxy: false },
         [chat_completion_sources.ZAI]: { key: SECRET_KEYS.ZAI, selector: '#api_key_zai', proxy: true },
-        [chat_completion_sources.CHUTES]: { key: SECRET_KEYS.CHUTES, selector: '#api_key_chutes', proxy: false },
-        [chat_completion_sources.POLLINATIONS]: { key: SECRET_KEYS.POLLINATIONS, selector: '#api_key_pollinations', proxy: false, keyless: oai_settings.pollinations_endpoint === POLLINATIONS_ENDPOINT.ANONYMOUS },
-        [chat_completion_sources.WORKERS_AI]: { key: SECRET_KEYS.WORKERS_AI, selector: '#api_key_workers_ai', proxy: false },
-        [chat_completion_sources.MINIMAX]: { key: SECRET_KEYS.MINIMAX, selector: '#api_key_minimax', proxy: false },
+        [chat_completion_sources.CHUTES]: { key: SECRET_KEYS.CHUTES, selector: '#api_key_chutes', proxy: true },
+        [chat_completion_sources.POLLINATIONS]: { key: SECRET_KEYS.POLLINATIONS, selector: '#api_key_pollinations', proxy: true, keyless: oai_settings.pollinations_endpoint === POLLINATIONS_ENDPOINT.ANONYMOUS },
+        [chat_completion_sources.WORKERS_AI]: { key: SECRET_KEYS.WORKERS_AI, selector: '#api_key_workers_ai', proxy: true },
+        [chat_completion_sources.MINIMAX]: { key: SECRET_KEYS.MINIMAX, selector: '#api_key_minimax', proxy: true },
     };
 
     // Vertex AI Express version - use API key
@@ -9532,7 +9588,11 @@ async function onConnectButtonClick(e) {
         apiSourceConfig[chat_completion_sources.VERTEXAI] = { key: SECRET_KEYS.VERTEXAI, selector: '#api_key_vertexai', proxy: true };
     }
 
-    const hasCustomEndpoint = Boolean(String(oai_settings.reverse_proxy || '').trim() || String(oai_settings.base_url || '').trim());
+    const hasCustomEndpoint = Boolean(
+        String(oai_settings.reverse_proxy || '').trim()
+        || String(oai_settings.base_url || '').trim()
+        || (oai_settings.chat_completion_source === chat_completion_sources.OPENAI_RESPONSES && String(oai_settings.responses_url || '').trim()),
+    );
 
     // Vertex AI Full version - use service account
     if (oai_settings.chat_completion_source === chat_completion_sources.VERTEXAI && oai_settings.vertexai_auth_mode === 'full') {
@@ -9629,8 +9689,6 @@ function toggleChatCompletionForms() {
         // input-driven, no trigger.
     } else if (oai_settings.chat_completion_source == chat_completion_sources.FIREWORKS) {
         $('#model_fireworks_select').trigger('change');
-    } else if (oai_settings.chat_completion_source == chat_completion_sources.COMETAPI) {
-        $('#model_cometapi_select').trigger('change');
     } else if (oai_settings.chat_completion_source == chat_completion_sources.AZURE_OPENAI) {
         $('#azure_openai_model').trigger('change');
     } else if (oai_settings.chat_completion_source == chat_completion_sources.ZAI) {
@@ -10244,17 +10302,19 @@ function onVertexAIAuthModeChange() {
 
     $('#vertexai_form [data-mode]').each(function () {
         const mode = $(this).data('mode');
-        $(this).toggle(mode === authMode);
-        $(this).find('option').toggle(mode === authMode);
-        $(this).filter('optgroup').prop('disabled', mode !== authMode);
+        const shouldHide = mode !== authMode;
+        $(this).toggle(!shouldHide);
+        $(this).filter('optgroup, option').prop('hidden', shouldHide);
+        $(this).find('option').prop('hidden', shouldHide).toggle(!shouldHide);
+        $(this).filter('optgroup').prop('disabled', shouldHide);
     });
 
     const modelSelect = $('#model_vertexai_select');
     const selectedMode = modelSelect.find('option:selected').closest('[data-mode]').data('mode');
     if (selectedMode && selectedMode !== authMode) {
         modelSelect.val(default_settings.vertexai_model).trigger('change');
-        syncLukerSelect(/** @type {HTMLSelectElement | null} */ (modelSelect[0]));
     }
+    syncLukerSelect(/** @type {HTMLSelectElement | null} */ (modelSelect[0]));
 
     saveSettingsDebounced();
 }
@@ -11891,7 +11951,6 @@ export function initOpenAI() {
     $('#model_nanogpt_select').on('change', onModelChange);
     $('#model_aimlapi_select').on('change', onModelChange);
     $('#model_pollinations_select').on('change', onModelChange);
-    $('#model_cometapi_select').on('change', onModelChange);
     $('#model_fireworks_select').on('change', onModelChange);
     $('#azure_openai_model').on('change', onModelChange);
     $('#model_workers_ai_select').on('change', onModelChange);

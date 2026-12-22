@@ -534,4 +534,30 @@ describe('buildRequestBodyFromRerankProfile', () => {
     test('blank model is dropped', () => {
         expect(buildRequestBodyFromRerankProfile({ source: 'cohere', model: '' })).toEqual({ source: 'cohere' });
     });
+
+    test('strict-secret-id keyless custom URL profiles emit strict_secret_id: true across embed and rerank', () => {
+        expect(buildRequestBodyFromEmbedProfile({
+            source: 'openai',
+            model: 'local-embed',
+            'api-url': 'http://127.0.0.1:8080/v1',
+            'strict-secret-id': true,
+        })).toEqual({
+            source: 'openai',
+            model: 'local-embed',
+            base_url: 'http://127.0.0.1:8080/v1',
+            strict_secret_id: true,
+        });
+
+        expect(buildRequestBodyFromRerankProfile({
+            source: 'jina',
+            model: 'local-rerank',
+            'api-url': 'http://127.0.0.1:8080/v1',
+            'strict-secret-id': true,
+        })).toEqual({
+            source: 'jina',
+            model: 'local-rerank',
+            base_url: 'http://127.0.0.1:8080/v1',
+            strict_secret_id: true,
+        });
+    });
 });

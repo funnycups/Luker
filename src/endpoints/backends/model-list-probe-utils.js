@@ -586,6 +586,22 @@ function isNormalizedUrlMatch(target, candidate) {
         || isUrlPrefixMatch(target.strippedPath, candidate.strippedPath);
 }
 
+function isKeylessSavedChatProfile(profile) {
+    if (String(profile?.mode || '').trim() !== 'cc') {
+        return false;
+    }
+    if (String(profile?.['secret-id'] || profile?.secret_id || '').trim()) {
+        return false;
+    }
+    if (String(profile?.['proxy-url'] || '').trim() || String(profile?.['proxy-password'] || '').trim()) {
+        return false;
+    }
+    if (String(profile?.['custom-connection']?.credential?.id || '').trim()) {
+        return false;
+    }
+    return true;
+}
+
 function collectSavedProfileUrls(settings) {
     const urls = [];
     const pushUrl = (raw) => {
@@ -607,6 +623,9 @@ function collectSavedProfileUrls(settings) {
         if (!Array.isArray(list)) continue;
         for (const profile of list) {
             if (!profile || typeof profile !== 'object') continue;
+            if (profile['strict-secret-id'] === true || profile['strict-secret-id'] === 'true' || isKeylessSavedChatProfile(profile)) {
+                continue;
+            }
             for (const field of PROFILE_URL_FIELDS) {
                 pushUrl(profile[field]);
             }

@@ -1291,18 +1291,6 @@ describe('dispatchOpenAICompatible', () => {
             });
         });
 
-        test('COMETAPI (temporarily disabled: emits error, no fetch)', async () => {
-            const ctx = fakeCtx({
-                body: { chat_completion_source: CHAT_COMPLETION_SOURCES.COMETAPI },
-                secretMap: { api_key_cometapi: 'ck' },
-            });
-            await dispatchOpenAICompatible(ctx);
-            const errs = ctx._emitted.filter(e => e.kind === 'error');
-            expect(errs.length).toBeGreaterThan(0);
-            expect(errs[0].error.message).toContain('temporarily disabled');
-            expect(ctx.fetch).not.toHaveBeenCalled();
-        });
-
         test('ZAI (adds Accept-Language, chooses common URL by default)', async () => {
             const ctx = fakeCtx({
                 body: { chat_completion_source: CHAT_COMPLETION_SOURCES.ZAI },
@@ -1972,6 +1960,47 @@ describe('dispatchOpenAICompatible', () => {
             const sent = JSON.parse(ctx.fetch.mock.calls[0][1].body);
             expect(sent.messages[1].reasoning_content).toBe('non-tool chain of thought');
             expect(sent.messages[1].reasoning).toBeUndefined();
+        });
+
+        test('official OPENAI rejects native tools on gpt-6-sol and gpt-6-luna when reasoning is active and allows them when reasoning_effort is off', async () => {
+            const sampleTools = [{ type: 'function', function: { name: 'lookup', parameters: { type: 'object' } } }];
+
+            for (const model of ['gpt-6-sol', 'gpt-6-luna']) {
+                for (const activeEffort of [undefined, 'auto', 'low', 'minimal']) {
+                    const blockedCtx = fakeCtx({
+                        body: {
+                            chat_completion_source: CHAT_COMPLETION_SOURCES.OPENAI,
+                            model,
+                            reasoning_effort: activeEffort,
+                            tools: sampleTools,
+                        },
+                        secretMap: { api_key_openai: 'oa-key' },
+                    });
+                    await dispatchOpenAICompatible(blockedCtx);
+                    expect(blockedCtx.fetch).not.toHaveBeenCalled();
+                    expect(blockedCtx._emitted.find((e) => e.kind === 'head')?.data.status).toBe(400);
+                    const payload = JSON.parse(
+                        new TextDecoder().decode(blockedCtx._emitted.find((e) => e.kind === 'chunk').data),
+                    );
+                    expect(payload.error.code).toBe('openai_chat_tools_require_reasoning_off');
+                    expect(payload.error.non_retryable).toBe(true);
+                }
+
+                const allowedCtx = fakeCtx({
+                    body: {
+                        chat_completion_source: CHAT_COMPLETION_SOURCES.OPENAI,
+                        model,
+                        reasoning_effort: 'off',
+                        tools: sampleTools,
+                    },
+                    secretMap: { api_key_openai: 'oa-key' },
+                });
+                await dispatchOpenAICompatible(allowedCtx);
+                expect(allowedCtx.fetch).toHaveBeenCalledTimes(1);
+                const sent = JSON.parse(allowedCtx.fetch.mock.calls[0][1].body);
+                expect(sent.reasoning_effort).toBe('none');
+                expect(sent.tools).toEqual(sampleTools);
+            }
         });
     });
 });

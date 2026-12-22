@@ -189,8 +189,7 @@ export async function dispatchMakerSuite(ctx) {
     const imageSize = typeof body.request_image_resolution === 'string' ? body.request_image_resolution.trim() : '';
     const caps = resolveModelCapabilities(model, { source: useVertexAi ? 'vertexai' : 'makersuite' });
     const normalizedModelId = String(caps.modelId || model).replace(/^.*\//, '');
-    const isGeminiHelium = /^gemini-helium(?:-|$)/i.test(normalizedModelId);
-    const isGemini4 = /^gemini-(?:4|helium)(?:-|$)/i.test(normalizedModelId);
+    const isUpperCaseThinkingLevel = caps.family === 'gemini-4' || caps.family === 'gemini-helium';
 
     const responseMimeType = body.responseMimeType ?? (body.json_schema ? 'application/json' : undefined);
     const responseSchema = body.responseSchema ?? (body.json_schema ? body.json_schema.value : undefined);
@@ -258,7 +257,7 @@ export async function dispatchMakerSuite(ctx) {
             delete generationConfig.stopSequences;
         }
 
-        if (caps.params.temperature === 'unsupported' || isGeminiHelium) {
+        if (caps.params.temperature === 'unsupported') {
             delete generationConfig.temperature;
             delete generationConfig.topP;
             delete generationConfig.topK;
@@ -307,29 +306,16 @@ export async function dispatchMakerSuite(ctx) {
             tools.push({ googleSearch: {} });
         }
 
-        if (caps.reasoning.mode === 'thinking_level' || caps.reasoning.mode === 'thinking_budget' || isGeminiHelium) {
+        if (caps.reasoning.mode === 'thinking_level' || caps.reasoning.mode === 'thinking_budget') {
             const reasoningToken = normalizeReasoningToken(reasoningEffort);
             const thinkingConfig = { includeThoughts: includeReasoning };
 
-            if (isGeminiHelium && caps.reasoning.mode !== 'thinking_level' && caps.reasoning.mode !== 'thinking_budget') {
-                const heliumLevelMap = {
-                    off: 'LOW',
-                    minimal: 'LOW',
-                    low: 'LOW',
-                    medium: 'MEDIUM',
-                    high: 'HIGH',
-                    xhigh: 'XHIGH',
-                    max: 'XHIGH',
-                };
-                if (Object.hasOwn(heliumLevelMap, reasoningToken)) {
-                    thinkingConfig.thinkingLevel = heliumLevelMap[reasoningToken];
-                }
-            } else if (reasoningToken === 'off') {
+            if (reasoningToken === 'off') {
                 if (caps.reasoning.canDisable) {
                     if (caps.reasoning.mode === 'thinking_level') {
                         const offLevel = resolveReasoningEffort('off', caps);
                         if (typeof offLevel === 'string' && offLevel.length > 0) {
-                            thinkingConfig.thinkingLevel = isGemini4 ? offLevel.toUpperCase() : offLevel;
+                            thinkingConfig.thinkingLevel = isUpperCaseThinkingLevel ? offLevel.toUpperCase() : offLevel;
                         }
                     } else if (caps.reasoning.offBehavior === 'budget_zero') {
                         thinkingConfig.thinkingBudget = 0;
@@ -341,7 +327,7 @@ export async function dispatchMakerSuite(ctx) {
                     thinkingConfig.thinkingBudget = thinkingBudget;
                 }
                 if (typeof thinkingBudget === 'string' && thinkingBudget.length > 0) {
-                    thinkingConfig.thinkingLevel = isGemini4 ? thinkingBudget.toUpperCase() : thinkingBudget;
+                    thinkingConfig.thinkingLevel = isUpperCaseThinkingLevel ? thinkingBudget.toUpperCase() : thinkingBudget;
                 }
             }
 

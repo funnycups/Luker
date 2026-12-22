@@ -916,6 +916,7 @@ export function createCompletionServices({
                 || Object.hasOwn(effectiveOverridePayload, 'reverse_proxy')
                 || Object.hasOwn(effectiveOverridePayload, 'proxy_password')
                 || Object.hasOwn(effectiveOverridePayload, 'secret_id')
+                || Object.hasOwn(effectiveOverridePayload, 'strict_secret_id')
                 || Object.hasOwn(effectiveOverridePayload, 'custom_include_headers'),
             );
             const isolateConnectionFields = isCrossSourceOverride || hasIsolatedConnectionOverride;
@@ -981,6 +982,11 @@ export function createCompletionServices({
             const merged = this.createRequestData({ ...payload, ...effectiveOverridePayload });
             if (isolateConnectionFields && !customConnection && !String(effectiveOverridePayload.secret_id ?? '').trim()) {
                 delete merged.secret_id;
+            }
+            if (merged.secret_id || merged.reverse_proxy) {
+                delete merged.strict_secret_id;
+            } else if (effectiveOverridePayload.strict_secret_id === true) {
+                merged.strict_secret_id = true;
             }
             // Ensure caller override templates are macro-substituted and never overwrite
             // the substituted values computed by createGenerationParameters.

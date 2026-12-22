@@ -73,6 +73,7 @@ function buildExportsStub(relPath) {
     return stub;
 }
 
+const eventSourceEmitMock = jest.fn(async () => {});
 jest.unstable_mockModule('../public/script.js', () => ({
     ...buildExportsStub('../public/script.js'),
     CONNECT_API_MAP: {
@@ -92,7 +93,7 @@ jest.unstable_mockModule('../public/script.js', () => ({
         CHAT_CHANGED: 'chat_changed',
         SETTINGS_UPDATED: 'settings_updated',
     },
-    eventSource: { emit: jest.fn(async () => {}), on: jest.fn(), makeFirst: jest.fn() },
+    eventSource: { emit: eventSourceEmitMock, on: jest.fn(), makeFirst: jest.fn() },
     extension_prompt_roles: { SYSTEM: 0, USER: 1, ASSISTANT: 2 },
     extension_prompt_types: { IN_PROMPT: 0, IN_CHAT: 1, BEFORE_PROMPT: 2 },
     getCharacterName: () => 'Alice',
@@ -248,6 +249,9 @@ beforeEach(() => {
     setOnlineStatusMock.mockClear();
     resultCheckStatusMock.mockClear();
     toastrMock.error.mockClear();
+    eventSourceEmitMock.mockReset();
+    eventSourceEmitMock.mockImplementation(async () => {});
+    delete openaiMod.oai_settings.custom_provider_state;
     extensionSettings.connectionManager.selectedProfile = null;
     extensionSettings.connectionManager.profiles = [];
     openaiMod.oai_settings.chat_completion_source = 'openai';
@@ -538,5 +542,180 @@ describe('openai.js main profile secret_id binding and isolated request state is
             transientSessionId: 'ts-isolated-usage',
         });
         expect(lastUsageMod.peekLastUsage()).toEqual(mainUsage);
+    });
+
+    test('extension_internal multi-round tool history preserves native_parts, native_content_blocks, and responses_output_items untouched', async () => {
+        const toolTurnMessages = [
+            { role: 'user', content: 'Run tool' },
+            {
+                role: 'assistant',
+                content: '',
+                tool_calls: [{ id: 'tc1', type: 'function', function: { name: 'lookup', arguments: '{}' } }],
+                native_parts: [{ functionCall: { name: 'lookup', args: {} }, thoughtSignature: 'g-thought-sig' }],
+                native_content_blocks: [{ type: 'thinking', thinking: 'plan', signature: 'c-sig' }, { type: 'tool_use', id: 'tc1', name: 'lookup', input: {} }],
+                responses_output_items: [{ type: 'function_call', call_id: 'tc1', name: 'lookup', arguments: '{}' }],
+            },
+            { role: 'tool', tool_call_id: 'tc1', content: 'done' },
+        ];
+
+        await openaiMod.sendOpenAIRequest('quiet', toolTurnMessages, new AbortController().signal, {
+            requestScope: 'extension_internal',
+            apiSettingsOverride: { chat_completion_source: 'makersuite' },
+        });
+
+        const sent = JSON.parse(fetchMock.mock.calls[0][1].body);
+        expect(sent.messages[1].native_parts).toEqual(toolTurnMessages[1].native_parts);
+        expect(sent.messages[1].native_content_blocks).toEqual(toolTurnMessages[1].native_content_blocks);
+        expect(sent.messages[1].responses_output_items).toEqual(toolTurnMessages[1].responses_output_items);
+        expect(eventSourceEmitMock).not.toHaveBeenCalled();
+    });
+
+    test('frontend hook destructuring away reasoning strips bound signatures and native envelopes before dispatch', async () => {
+        let droppedReasoning = '';
+        eventSourceEmitMock.mockImplementation(async (eventName, payload) => {
+            if (eventName === 'chat_completion_settings_ready' && Array.isArray(payload?.messages)) {
+                const { reasoning, ...rest } = payload.messages[1];
+                droppedReasoning = reasoning;
+                payload.messages[1] = rest;
+            }
+        });
+
+        await openaiMod.sendOpenAIRequest('normal', [
+            { role: 'user', content: 'hi' },
+            {
+                role: 'assistant',
+                content: 'answer',
+                reasoning: 'secret thought',
+                signature: 'sig-1',
+                reasoning_blocks: [{ type: 'thinking', thinking: 'secret thought', signature: 'c-sig' }],
+                reasoning_details: [{ type: 'reasoning.encrypted', id: 'rd-1', data: 'enc' }],
+                native_content_blocks: [{ type: 'thinking', thinking: 'secret thought', signature: 'c-sig' }, { type: 'text', text: 'answer' }],
+                native_parts: [{ thought: true, text: 'secret thought' }, { text: 'answer', thoughtSignature: 'g-sig' }],
+                responses_output_items: [{ type: 'reasoning', id: 'r1', encrypted_content: 'enc' }],
+            },
+        ], new AbortController().signal, {
+            apiSettingsOverride: { chat_completion_source: 'claude' },
+        });
+
+        const sent = JSON.parse(fetchMock.mock.calls[0][1].body);
+        expect(droppedReasoning).toBe('secret thought');
+        expect(sent.messages[1].reasoning).toBeUndefined();
+        expect(sent.messages[1].signature).toBeUndefined();
+        expect(sent.messages[1].reasoning_blocks).toBeUndefined();
+        expect(sent.messages[1].reasoning_details).toBeUndefined();
+        expect(sent.messages[1].native_content_blocks).toBeUndefined();
+        expect(sent.messages[1].native_parts).toBeUndefined();
+        expect(sent.messages[1].responses_output_items).toBeUndefined();
+    });
+
+    test('getSettingsForRequest honors explicit Custom overrides over profile snapshot and clears inherited custom_provider_state on direct secret_id override', async () => {
+        extensionSettings.connectionManager.profiles = [
+            {
+                id: 'p-custom-v1',
+                mode: 'cc',
+                name: 'Managed Custom',
+                api: 'custom',
+                model: 'profile-old-model',
+                'api-url': 'https://custom.example/v1',
+                'custom-connection': {
+                    version: 1,
+                    settings: {
+                        custom_url: 'https://custom.example/v1',
+                        custom_model: 'profile-old-model',
+                        custom_include_headers: '',
+                        custom_include_body: '',
+                        custom_exclude_body: '',
+                        custom_prompt_post_processing: '',
+                    },
+                    provider: null,
+                    models: { mode: 'discover', suggestions: [] },
+                    auth: { mode: 'bearer', required: false },
+                    credential: { mode: 'none' },
+                },
+            },
+        ];
+
+        // 1. Explicit apiSettingsOverride.custom_model must win over profile snapshot's old custom_model
+        await openaiMod.sendOpenAIRequest('quiet', [{ role: 'user', content: 'hi' }], new AbortController().signal, {
+            requestScope: 'extension_internal',
+            apiPresetName: 'Managed Custom',
+            apiSettingsOverride: {
+                custom_model: 'override-new-model',
+            },
+        });
+        const firstSent = JSON.parse(fetchMock.mock.calls[0][1].body);
+        expect(firstSent.model).toBe('override-new-model');
+        expect(firstSent.custom_url).toBe('https://custom.example/v1');
+
+        // 2. Direct apiSettingsOverride with secret_id (and without custom_provider_state) must drop inherited oai_settings.custom_provider_state
+        openaiMod.oai_settings.chat_completion_source = 'custom';
+        openaiMod.oai_settings.custom_url = 'https://main-managed.example/v1';
+        openaiMod.oai_settings.custom_model = 'main-model';
+        openaiMod.oai_settings.custom_provider_state = {
+            version: 1,
+            active: {
+                provider: null,
+                models: { mode: 'discover', suggestions: [] },
+                auth: { mode: 'bearer', required: false },
+                credential: { mode: 'none' },
+            },
+            manual: null,
+            drafts: {},
+        };
+
+        await openaiMod.sendOpenAIRequest('quiet', [{ role: 'user', content: 'hi' }], new AbortController().signal, {
+            requestScope: 'extension_internal',
+            apiSettingsOverride: {
+                chat_completion_source: 'custom',
+                secret_id: 'sec-isolated-custom',
+            },
+        });
+        const secondSent = JSON.parse(fetchMock.mock.calls[1][1].body);
+        expect(secondSent.secret_id).toBe('sec-isolated-custom');
+        expect(secondSent.custom_auth).toBeUndefined();
+    });
+
+    test('keyless custom-endpoint cc profiles emit strict_secret_id: true in both active main and isolated apiPresetName requests', async () => {
+        extensionSettings.connectionManager.profiles = [
+            {
+                id: 'p-keyless-oai',
+                mode: 'cc',
+                name: 'Keyless Local Gateway',
+                api: 'openai',
+                model: 'local-qwen',
+                'base-url': 'http://127.0.0.1:8080/v1',
+            },
+            {
+                id: 'p-keyed-oai',
+                mode: 'cc',
+                name: 'Keyed Gateway',
+                api: 'openai',
+                model: 'gpt-4o',
+                'base-url': 'https://gw.example/v1',
+                'secret-id': 'sec-gw-1',
+            },
+        ];
+
+        // 1. Selected as main profile -> emits strict_secret_id: true without secret_id
+        extensionSettings.connectionManager.selectedProfile = 'p-keyless-oai';
+        openaiMod.oai_settings.chat_completion_source = 'openai';
+        openaiMod.oai_settings.base_url = 'http://127.0.0.1:8080/v1';
+        await openaiMod.sendOpenAIRequest('normal', [{ role: 'user', content: 'hi' }], new AbortController().signal, {
+            transientSessionId: 'ts-keyless-main',
+        });
+        const mainBody = JSON.parse(fetchMock.mock.calls[0][1].body);
+        expect(mainBody.strict_secret_id).toBe(true);
+        expect(mainBody).not.toHaveProperty('secret_id');
+
+        // 2. Main profile is keyed, isolated background request calls keyless profile by name -> emits strict_secret_id: true
+        extensionSettings.connectionManager.selectedProfile = 'p-keyed-oai';
+        await openaiMod.sendOpenAIRequest('quiet', [{ role: 'user', content: 'hi' }], new AbortController().signal, {
+            requestScope: 'extension_internal',
+            apiPresetName: 'Keyless Local Gateway',
+        });
+        const isolatedBody = JSON.parse(fetchMock.mock.calls[1][1].body);
+        expect(isolatedBody.base_url).toBe('http://127.0.0.1:8080/v1');
+        expect(isolatedBody.strict_secret_id).toBe(true);
+        expect(isolatedBody).not.toHaveProperty('secret_id');
     });
 });

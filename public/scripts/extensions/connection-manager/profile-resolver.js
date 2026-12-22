@@ -1,6 +1,7 @@
 import { CONNECT_API_MAP } from '../../../script.js';
 import { extension_settings } from '../../extensions.js';
 import { proxies } from '../../openai.js';
+import { getProfileCustomConnection } from '../../custom-providers.js';
 import {
     CHAT_SOURCE_MODEL_FIELDS,
     resolveApiUrlSettingsOverrides,
@@ -8,6 +9,34 @@ import {
     resolveProviderConnectionSettingsOverrides,
 } from '../../lib/connection-field-registry.js';
 import { resolveChatProfileKnobs, resolveLegacyProxyEntry } from './profile-normalization.js';
+
+function parseProfileAdditionalParameters(profile) {
+    const empty = { include_body: '', exclude_body: '', include_headers: '' };
+    const saved = profile?.['additional-parameters'];
+    if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
+        return {
+            include_body: String(saved.include_body ?? ''),
+            exclude_body: String(saved.exclude_body ?? ''),
+            include_headers: String(saved.include_headers ?? ''),
+        };
+    }
+    if (typeof saved !== 'string' || !saved.trim()) {
+        return empty;
+    }
+    try {
+        const parsed = JSON.parse(saved);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            return {
+                include_body: String(parsed.include_body ?? ''),
+                exclude_body: String(parsed.exclude_body ?? ''),
+                include_headers: String(parsed.include_headers ?? ''),
+            };
+        }
+    } catch {
+        return empty;
+    }
+    return empty;
+}
 
 export function getChatCompletionConnectionProfiles() {
     const profiles = extension_settings?.connectionManager?.profiles;
@@ -116,6 +145,40 @@ function buildApiSettingsOverrideFromProfile(profile, fallbackSource = '') {
     const legacyProxy = resolveLegacyProxyEntry(profile, proxies);
     overrides.reverse_proxy = legacyProxy.url;
     overrides.proxy_password = legacyProxy.password;
+
+    let hasCustomSnapshotSecret = false;
+    let customSnapshotUrl = '';
+    if (resolvedSource === 'custom') {
+        const customConnection = getProfileCustomConnection(profile);
+        if (customConnection === null) {
+            overrides.custom_connection = null;
+        } else if (customConnection) {
+            overrides.custom_connection = customConnection;
+            Object.assign(overrides, customConnection.settings);
+            hasCustomSnapshotSecret = Boolean(String(customConnection.credential?.id || '').trim());
+            customSnapshotUrl = String(customConnection.settings?.custom_url || '').trim();
+        } else {
+            overrides.custom_connection_legacy_profile = structuredClone(profile);
+        }
+    } else {
+        overrides.custom_provider_state = null;
+        if (resolvedSource) {
+            overrides.additional_parameters = {
+                [resolvedSource]: parseProfileAdditionalParameters(profile),
+            };
+        }
+    }
+
+    const hasCustomHttpUrl = Boolean(
+        String(profile['base-url'] || '').trim()
+        || /^https?:\/\//i.test(String(profile['api-url'] || '').trim())
+        || /^https?:\/\//i.test(customSnapshotUrl),
+    );
+    overrides.strict_secret_id = Boolean(
+        profile['strict-secret-id'] === true
+        || profile['strict-secret-id'] === 'true'
+        || (!secretId && !legacyProxy.url && !hasCustomSnapshotSecret && hasCustomHttpUrl),
+    );
 
     return Object.keys(overrides).length > 0 ? overrides : null;
 }

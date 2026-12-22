@@ -386,7 +386,7 @@ function isVideoCaptioningAvailable() {
         return false;
     }
 
-    return ['google', 'vertexai', 'zai'].includes(extension_settings.caption.multimodal_api);
+    return ['google', 'vertexai', 'zai', 'openrouter', 'custom', 'moonshot'].includes(extension_settings.caption.multimodal_api);
 }
 
 export async function init() {
@@ -411,8 +411,7 @@ export async function init() {
                     const altEndpointEnabled = settings.alt_endpoint_enabled;
                     const altEndpointUrl = settings.alt_endpoint_url;
 
-                    // APIs that support reverse proxy
-                    const reverseProxyApis = {
+                    const cloudCaptionApis = {
                         'openai': SECRET_KEYS.OPENAI,
                         'mistral': SECRET_KEYS.MISTRALAI,
                         'google': SECRET_KEYS.MAKERSUITE,
@@ -421,15 +420,6 @@ export async function init() {
                         'xai': SECRET_KEYS.XAI,
                         'zai': SECRET_KEYS.ZAI,
                         'moonshot': SECRET_KEYS.MOONSHOT,
-                    };
-
-                    if (reverseProxyApis[api]) {
-                        if (secret_state[reverseProxyApis[api]] || settings.allow_reverse_proxy) {
-                            return true;
-                        }
-                    }
-
-                    const chatCompletionApis = {
                         'openrouter': SECRET_KEYS.OPENROUTER,
                         'groq': SECRET_KEYS.GROQ,
                         'cohere': SECRET_KEYS.COHERE,
@@ -441,8 +431,12 @@ export async function init() {
                         'workers_ai': SECRET_KEYS.WORKERS_AI,
                     };
 
-                    if (chatCompletionApis[api] && secret_state[chatCompletionApis[api]]) {
-                        return true;
+                    if (cloudCaptionApis[api]) {
+                        const isAnonymousPollinations = api === 'pollinations'
+                            && oai_settings.pollinations_endpoint === POLLINATIONS_ENDPOINT.ANONYMOUS;
+                        if (secret_state[cloudCaptionApis[api]] || settings.allow_reverse_proxy || isAnonymousPollinations) {
+                            return true;
+                        }
                     }
 
                     const textCompletionApis = {

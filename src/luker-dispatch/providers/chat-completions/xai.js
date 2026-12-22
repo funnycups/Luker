@@ -7,7 +7,7 @@ import { dispatchLog as console } from '../../logging.js';
 // head/chunk/end/error events; never touches Express request/response.
 
 import { SECRET_KEYS } from '../../../secrets/manager.js';
-import { convertXAIMessages, getPromptNames, serializeOutboundMessagesForSource } from '../../../prompt-converters.js';
+import { convertXAIMessages, embedOpenRouterMedia, getPromptNames, renameAssistantReasoningToReasoningContent, serializeOutboundMessagesForSource } from '../../../prompt-converters.js';
 import { resolveEffectiveApiKey } from '../../../request-inspector.js';
 import { attachDispatchHttpStatus, createDispatchHttpError } from '../../context.js';
 import { applyAdditionalParameters } from './custom-params.js';
@@ -67,7 +67,8 @@ export async function dispatchXai(ctx) {
     }
 
     try {
-        const xaiCaps = resolveModelCapabilities(body.model, { source: 'xai' });
+        const isCustomEndpoint = endpointMode !== 'official';
+        const xaiCaps = resolveModelCapabilities(body.model, { source: 'xai', isCustomEndpoint });
         const bodyParams = {};
 
         if (body.logprobs > 0) {
@@ -102,9 +103,18 @@ export async function dispatchXai(ctx) {
             };
         }
 
+        const convertedMessages = convertXAIMessages(hoistToolMediaToUserMessages(body.messages), getPromptNames({ body }));
+        embedOpenRouterMedia(convertedMessages, { audio: true, video: true });
+        if (isCustomEndpoint) {
+            renameAssistantReasoningToReasoningContent(convertedMessages);
+        }
         const processedMessages = serializeOutboundMessagesForSource(
-            convertXAIMessages(hoistToolMediaToUserMessages(body.messages), getPromptNames({ body })),
+            convertedMessages,
             'xai',
+            {
+                preserveToolCallExtraContent: isCustomEndpoint,
+                preserveReasoningContent: isCustomEndpoint,
+            },
         );
 
         const requestBody = {
@@ -126,12 +136,13 @@ export async function dispatchXai(ctx) {
             source: 'xai',
             model: body.model,
             resolvedEffort: bodyParams.reasoning_effort,
+            isCustomEndpoint,
         });
 
         const fetchUrl = apiUrl.endsWith('/') ? apiUrl + 'chat/completions' : apiUrl + '/chat/completions';
         const headers = {
             'Content-Type': 'application/json',
-            ...(endpointMode === 'base_url' && !apiKey ? {} : { 'Authorization': 'Bearer ' + apiKey }),
+            ...(apiKey ? { 'Authorization': 'Bearer ' + apiKey } : {}),
         };
         applyAdditionalParameters(requestBody, headers, body);
         ctx.inspection.attach(fetchUrl, resolveEffectiveApiKey(headers, apiKey, ['authorization']), requestBody);

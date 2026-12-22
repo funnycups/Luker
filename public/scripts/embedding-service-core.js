@@ -47,7 +47,11 @@ export function buildRequestBodyFromEmbedProfile(profile) {
             if (proxyPassword) body.proxy_password = proxyPassword;
         }
     }
-    if (secretId) body.secret_id = secretId;
+    if (secretId) {
+        body.secret_id = secretId;
+    } else if (useBaseUrl && apiUrl && (profile['strict-secret-id'] === true || profile['strict-secret-id'] === 'true')) {
+        body.strict_secret_id = true;
+    }
 
     // Local-backend fallback: the legacy `apiUrl` body field is still consulted by
     // the backend when `reverse_proxy` is absent, so propagate it explicitly to
@@ -127,7 +131,11 @@ export function buildRequestBodyFromRerankProfile(profile) {
             if (proxyPassword) body.proxy_password = proxyPassword;
         }
     }
-    if (secretId) body.secret_id = secretId;
+    if (secretId) {
+        body.secret_id = secretId;
+    } else if (useBaseUrl && apiUrl && (profile['strict-secret-id'] === true || profile['strict-secret-id'] === 'true')) {
+        body.strict_secret_id = true;
+    }
 
     // Backward compat with the legacy custom-rerank body fields. The backend
     // prefers the triplet but accepts these as a fallback.
