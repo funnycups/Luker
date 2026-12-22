@@ -22,6 +22,15 @@ import { SECRET_KEYS, SecretManager } from '../../src/secrets/manager.js';
 import { TEXTGEN_TYPES } from '../../src/constants.js';
 import { initStorage } from '../../src/storage/index.js';
 import { reloadConfigCache } from '../../src/util.js';
+import { getGoogleApiConfig } from '../../src/google/api-config.js';
+import { resolveSdSecret } from '../../src/luker-dispatch/providers/sd/sd-auth.js';
+import { getCohereBatchVector } from '../../src/vectors/cohere-vectors.js';
+import { getJinaBatchVector } from '../../src/vectors/jina-vectors.js';
+import { getNomicAIBatchVector } from '../../src/vectors/nomicai-vectors.js';
+import { getOpenAIBatchVector } from '../../src/vectors/openai-vectors.js';
+import { getLlamaCppBatchVector } from '../../src/vectors/llamacpp-vectors.js';
+import { getVllmBatchVector } from '../../src/vectors/vllm-vectors.js';
+import { rerank } from '../../src/vectors/rerank.js';
 import { assertSavedSecretAllowedForUrl } from '../../src/endpoints/backends/model-list-probe-utils.js';
 
 function listen(server) {
@@ -137,8 +146,16 @@ describe('Express HTTP route saved-secret URL guard (allowKeysExposure=false)', 
             });
             res.setHeader('Content-Type', 'application/json');
 
+            if (req.url?.includes('/embedding/text')) {
+                res.end(JSON.stringify({ embeddings: [[0.1, 0.2, 0.3]] }));
+                return;
+            }
             if (req.url?.includes('/embeddings')) {
                 res.end(JSON.stringify({ data: [{ index: 0, embedding: [0.1, 0.2, 0.3] }] }));
+                return;
+            }
+            if (req.url?.endsWith('/embed')) {
+                res.end(JSON.stringify({ embeddings: { float: [[0.1, 0.2, 0.3]] } }));
                 return;
             }
             if (req.url?.includes('/rerank')) {
@@ -1020,5 +1037,65 @@ describe('Express HTTP route saved-secret URL guard (allowKeysExposure=false)', 
             .send({ url: upstreamBaseUrl, query: 'hello' });
         expect(keylessSearch.status).toBe(200);
         expect(upstreamHits.at(-1).headers.authorization).toBeUndefined();
+    });
+
+    test('strict_secret_id string "false" does not trigger strict missing-secret or bypass Google URL guard', async () => {
+        const manager = new SecretManager(dirs);
+        manager.writeSecret(SECRET_KEYS.MAKERSUITE, 'sk-google-saved', 'Google');
+        manager.writeSecret(SECRET_KEYS.OPENAI, 'sk-openai-saved', 'OpenAI');
+        manager.writeSecret(SECRET_KEYS.COHERE, 'sk-cohere-saved', 'Cohere');
+        manager.writeSecret(SECRET_KEYS.JINA, 'sk-jina-saved', 'Jina');
+        manager.writeSecret(SECRET_KEYS.NOMICAI, 'sk-nomic-saved', 'Nomic');
+        manager.writeSecret(SECRET_KEYS.LLAMACPP, 'sk-llama-saved', 'Llama');
+        manager.writeSecret(SECRET_KEYS.VLLM, 'sk-vllm-saved', 'VLLM');
+
+        const googleGuardRes = await request(makeApp())
+            .post('/api/google/generate-image')
+            .send({
+                api: 'makersuite',
+                api_url: upstreamBaseUrl,
+                model: 'imagen-3.0-generate-002',
+                prompt: 'cat',
+                strict_secret_id: 'false',
+            });
+        expect(googleGuardRes.status).toBe(403);
+        expect(googleGuardRes.body).toMatchObject({ error: { code: 'secret_url_mismatch' } });
+        expect(upstreamHits).toHaveLength(0);
+
+        const googleCfg = await getGoogleApiConfig({
+            user: { directories: dirs },
+            body: { api: 'makersuite', strict_secret_id: 'false' },
+        }, 'gemini-2.5-flash');
+        expect(googleCfg.headers['x-goog-api-key']).toBe('sk-google-saved');
+
+        const sdKey = resolveSdSecret({
+            user: { directories: dirs },
+            body: { strict_secret_id: 'false' },
+        }, [SECRET_KEYS.OPENAI]);
+        expect(sdKey).toBe('sk-openai-saved');
+
+        const reqBase = { user: { directories: dirs }, body: { strict_secret_id: 'false' } };
+        const settingsBase = { baseUrl: upstreamBaseUrl, strictSecretId: 'false' };
+
+        await getCohereBatchVector(['a'], false, dirs, 'embed', settingsBase, reqBase);
+        expect(upstreamHits.at(-1).headers.authorization).toBe('Bearer sk-cohere-saved');
+
+        await getJinaBatchVector(['a'], false, dirs, 'embed', {}, settingsBase, reqBase);
+        expect(upstreamHits.at(-1).headers.authorization).toBe('Bearer sk-jina-saved');
+
+        await getNomicAIBatchVector(['a'], 'nomicai', dirs, settingsBase, reqBase);
+        expect(upstreamHits.at(-1).headers.authorization).toBe('Bearer sk-nomic-saved');
+
+        await getOpenAIBatchVector(['a'], 'openai', dirs, 'text-embedding-3-small', settingsBase, reqBase);
+        expect(upstreamHits.at(-1).headers.authorization).toBe('Bearer sk-openai-saved');
+
+        await getLlamaCppBatchVector(['a'], upstreamBaseUrl, dirs, { strictSecretId: 'false' }, reqBase);
+        expect(upstreamHits.at(-1).headers.authorization).toBe('Bearer sk-llama-saved');
+
+        await getVllmBatchVector(['a'], upstreamBaseUrl, 'm1', dirs, { strictSecretId: 'false' }, reqBase);
+        expect(upstreamHits.at(-1).headers.authorization).toBe('Bearer sk-vllm-saved');
+
+        await rerank('cohere', { baseUrl: upstreamBaseUrl, model: 'r1', strictSecretId: 'false' }, 'q', [{ text: 'doc', index: 0, hash: 1 }], 1, dirs, reqBase);
+        expect(upstreamHits.at(-1).headers.authorization).toBe('Bearer sk-cohere-saved');
     });
 });

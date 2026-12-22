@@ -14,7 +14,7 @@ import {
     getGoogleApiConfig,
 } from '../google/api-config.js';
 import { getVertexApiHost } from '../google/vertex-host.js';
-import { SECRET_KEYS, SecretResolutionError, parseRequestedSecretId, resolveRequestSecret } from './secrets.js';
+import { SECRET_KEYS, SecretResolutionError, parseRequestedSecretId, parseStrictSecretId, resolveRequestSecret } from './secrets.js';
 import { isValidHostLabel } from '../util.js';
 import { resolveEndpointMode } from '../util/upstream-endpoint.js';
 
@@ -114,7 +114,7 @@ async function assertGoogleSavedSecretAllowed(request, { mode: guardMode = 'cc' 
         return;
     }
 
-    const strictSecretId = Boolean(request.body.strict_secret_id);
+    const strictSecretId = parseStrictSecretId(request);
     const requestedSecretId = parseRequestedSecretId(request);
     if (strictSecretId && !requestedSecretId) {
         return;

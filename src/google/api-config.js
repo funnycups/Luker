@@ -7,6 +7,7 @@ const fetch = guardAbortedFetch(rawFetch);
 
 import {
     parseRequestedSecretId,
+    parseStrictSecretId,
     resolveRequestSecret,
     SECRET_KEYS,
     SecretResolutionError,
@@ -43,7 +44,7 @@ export async function getVertexAIAuth(request, { signal, fetchFn, readSecret } =
         };
     }
 
-    const strictSecretId = Boolean(request.body.strict_secret_id);
+    const strictSecretId = parseStrictSecretId(request);
     const requestedSecretId = parseRequestedSecretId(request);
     const skipGlobalFallback = strictSecretId && !requestedSecretId;
 
@@ -261,7 +262,7 @@ export async function getGoogleApiConfig(request, model, endpoint = 'generateCon
             body: request.body,
             defaultUrl: API_MAKERSUITE,
             readSecret: () => {
-                const strictSecretId = Boolean(request.body.strict_secret_id);
+                const strictSecretId = parseStrictSecretId(request);
                 const requestedSecretId = parseRequestedSecretId(request);
                 if (strictSecretId && !requestedSecretId) {
                     if (mode === 'official') {

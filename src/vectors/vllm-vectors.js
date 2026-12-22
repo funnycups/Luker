@@ -5,7 +5,7 @@ const fetch = guardAbortedFetch(rawFetch);
 import urlJoin from 'url-join';
 import { setAdditionalHeadersByType } from '../additional-headers.js';
 import { TEXTGEN_TYPES } from '../constants.js';
-import { parseRequestedSecretId } from '../secrets/manager.js';
+import { parseRequestedSecretId, parseStrictSecretId } from '../secrets/manager.js';
 import { trimV1 } from '../util.js';
 import { normalizeProviderBaseUrl } from '../util/base-url.js';
 import { resolveReverseProxyUrl } from '../util/upstream-endpoint.js';
@@ -27,12 +27,9 @@ export async function getVllmBatchVector(texts, apiUrl, model, directories, sour
     const reverseProxy = typeof settings.reverseProxy === 'string' ? settings.reverseProxy.trim() : '';
     const proxyPassword = typeof settings.proxyPassword === 'string' ? settings.proxyPassword : '';
     const secretId = settings.secretId || (request ? parseRequestedSecretId(request) : '');
-    const strictSecretId = Boolean(
-        settings.strictSecretId
-        || settings.strict_secret_id
-        || request?.body?.strict_secret_id === true
-        || request?.body?.strict_secret_id === 'true',
-    );
+    const strictSecretId = parseStrictSecretId(settings.strictSecretId)
+        || parseStrictSecretId(settings.strict_secret_id)
+        || parseStrictSecretId(request);
 
     const baseUrl = reverseProxy
         ? resolveReverseProxyUrl('vllm', reverseProxy)

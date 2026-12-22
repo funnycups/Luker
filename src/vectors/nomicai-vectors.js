@@ -1,6 +1,6 @@
 import rawFetch from 'node-fetch';
 import { guardAbortedFetch } from '../util/node-fetch.js';
-import { SECRET_KEYS, parseRequestedSecretId, resolveRequestSecret, resolveSecretValue } from '../secrets/manager.js';
+import { SECRET_KEYS, parseRequestedSecretId, parseStrictSecretId, resolveRequestSecret, resolveSecretValue } from '../secrets/manager.js';
 import { attachInspectionEndpoint, getInspectionAbortSignal } from '../request-inspector.js';
 import { resolveReverseProxyUrl } from '../util/upstream-endpoint.js';
 import { parseVectorJsonResponse, resolveVectorFetch } from './errors.js';
@@ -48,7 +48,9 @@ export async function getNomicAIBatchVector(texts, source, directories, sourceSe
         key = proxyPassword;
     } else {
         const secretId = settings.secretId || (request ? parseRequestedSecretId(request) : '');
-        const strictSecretId = Boolean(settings.strictSecretId || settings.strict_secret_id || request?.body?.strict_secret_id);
+        const strictSecretId = parseStrictSecretId(settings.strictSecretId)
+            || parseStrictSecretId(settings.strict_secret_id)
+            || parseStrictSecretId(request);
         key = request?.user?.directories
             ? resolveRequestSecret(request, config.secretKey, {
                 ...(secretId ? { secretId } : {}),

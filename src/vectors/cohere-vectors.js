@@ -1,6 +1,6 @@
 import rawFetch from 'node-fetch';
 import { guardAbortedFetch } from '../util/node-fetch.js';
-import { SECRET_KEYS, parseRequestedSecretId, resolveRequestSecret, resolveSecretValue } from '../secrets/manager.js';
+import { SECRET_KEYS, parseRequestedSecretId, parseStrictSecretId, resolveRequestSecret, resolveSecretValue } from '../secrets/manager.js';
 import { attachInspectionEndpoint, getInspectionAbortSignal } from '../request-inspector.js';
 import { normalizeProviderBaseUrl } from '../util/base-url.js';
 import { resolveReverseProxyUrl } from '../util/upstream-endpoint.js';
@@ -37,7 +37,9 @@ export async function getCohereBatchVector(texts, isQuery, directories, model, s
         key = proxyPassword;
     } else {
         const secretId = settings.secretId || (request ? parseRequestedSecretId(request) : '');
-        const strictSecretId = Boolean(settings.strictSecretId || settings.strict_secret_id || request?.body?.strict_secret_id);
+        const strictSecretId = parseStrictSecretId(settings.strictSecretId)
+            || parseStrictSecretId(settings.strict_secret_id)
+            || parseStrictSecretId(request);
         key = request?.user?.directories
             ? resolveRequestSecret(request, SECRET_KEYS.COHERE, {
                 ...(secretId ? { secretId } : {}),

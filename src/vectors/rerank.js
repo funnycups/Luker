@@ -1,6 +1,6 @@
 import rawFetch from 'node-fetch';
 import { guardAbortedFetch } from '../util/node-fetch.js';
-import { SECRET_KEYS, parseRequestedSecretId, resolveRequestSecret, resolveSecretValue } from '../secrets/manager.js';
+import { SECRET_KEYS, parseRequestedSecretId, parseStrictSecretId, resolveRequestSecret, resolveSecretValue } from '../secrets/manager.js';
 import { attachInspectionEndpoint, getInspectionAbortSignal } from '../request-inspector.js';
 import { normalizeProviderBaseUrl } from '../util/base-url.js';
 import { resolveReverseProxyUrl } from '../util/upstream-endpoint.js';
@@ -58,10 +58,10 @@ function resolveTriplet(settings, request = null) {
     const secretId = reverseProxy
         ? ''
         : (settings?.secretId || (request ? parseRequestedSecretId(request) : ''));
-    const strictSecretId = !reverseProxy && Boolean(
-        settings?.strictSecretId
-        || settings?.strict_secret_id
-        || request?.body?.strict_secret_id,
+    const strictSecretId = !reverseProxy && (
+        parseStrictSecretId(settings?.strictSecretId)
+        || parseStrictSecretId(settings?.strict_secret_id)
+        || parseStrictSecretId(request)
     );
     return { reverseProxy, baseUrl, proxyPassword, secretId, strictSecretId };
 }

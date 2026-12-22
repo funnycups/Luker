@@ -10,6 +10,7 @@ import { dispatchLog as console } from '../../logging.js';
 import { fetchGeneratedMediaResponse } from './download-image.js';
 import {
     parseRequestedSecretId,
+    parseStrictSecretId,
     resolveRequestSecret,
     SECRET_KEYS,
     SecretResolutionError,
@@ -89,7 +90,7 @@ export function resolveSdSecret(ctx, primaryKeys, { allowEmpty = false, includeA
     }
 
     const explicitSecretId = parseRequestedSecretId(ctx);
-    if (Boolean(ctx?.body?.strict_secret_id) && !explicitSecretId) {
+    if (parseStrictSecretId(ctx) && !explicitSecretId) {
         if (allowEmpty) {
             return '';
         }
