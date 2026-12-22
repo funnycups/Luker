@@ -51,6 +51,24 @@ final class ViewController: UIViewController {
         let cancel: () -> Void
     }
 
+    private final class DownloadTempCleanupToken {
+        private var fileURL: URL?
+
+        init(fileURL: URL) {
+            self.fileURL = fileURL
+        }
+
+        func cleanupNow() {
+            guard let url = fileURL else { return }
+            fileURL = nil
+            LukerDownloadPolicy.cleanupDownloadDirectory(forFileURL: url)
+        }
+
+        deinit {
+            cleanupNow()
+        }
+    }
+
     private final class JSDialogCompletion<Value> {
         private var handler: ((Value) -> Void)?
         private let cancelValue: Value
@@ -184,6 +202,7 @@ final class ViewController: UIViewController {
     private var httpAuthRetryScheduled = false
     private var httpAuthWaitingOnTransition = false
     private var downloadDestinations: [ObjectIdentifier: URL] = [:]
+    private let handledFailedDownloads = NSHashTable<WKDownload>.weakObjects()
     private var safeModeTripped = false
     private var safeModeBanner: UIView?
     private var pendingCrashShown = false
@@ -253,6 +272,7 @@ final class ViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        LukerDownloadPolicy.sweepStaleDownloadsOnStartup()
         view.backgroundColor = .systemBackground
         bridge.presenter = self
         NotificationCenter.default.addObserver(
@@ -969,17 +989,99 @@ final class ViewController: UIViewController {
         }
     }
 
-    private func presentShareSheet(for url: URL, from presenter: UIViewController? = nil) {
-        let host = presenter ?? self
-        let activity = UIActivityViewController(activityItems: [url], applicationActivities: nil)
-        activity.completionWithItemsHandler = { [weak self] _, _, _, _ in
-            self?.schedulePendingEndpointSettingsIfReady()
+    private func resumeDeferredDialogsAfterModalDismissal() {
+        schedulePendingEndpointSettingsIfReady()
+        showPendingCrashIfNeeded()
+        presentNextHttpAuthDialog()
+    }
+
+    private func presentModalWhenReady(
+        preferredHost: UIViewController? = nil,
+        remainingDeferrals: Int = 2,
+        suppressedDebugMessage: String,
+        onSkipped: (() -> Void)? = nil,
+        buildController: @escaping (UIViewController) -> UIViewController
+    ) {
+        let host = resolveModalPresentationHost(preferred: preferredHost)
+        if canPresentModal(on: host) {
+            let modal = buildController(host)
+            host.present(modal, animated: true)
+            return
         }
-        if let popover = activity.popoverPresentationController {
-            popover.sourceView = host.view
-            popover.sourceRect = CGRect(x: host.view.bounds.midX, y: host.view.bounds.midY, width: 1, height: 1)
+        if remainingDeferrals > 0 {
+            if let presented = host.presentedViewController,
+               presented.isBeingDismissed,
+               let coordinator = presented.transitionCoordinator {
+                coordinator.animate(alongsideTransition: nil) { [weak self, weak preferredHost] _ in
+                    guard let self else {
+                        onSkipped?()
+                        return
+                    }
+                    self.presentModalWhenReady(
+                        preferredHost: preferredHost,
+                        remainingDeferrals: remainingDeferrals - 1,
+                        suppressedDebugMessage: suppressedDebugMessage,
+                        onSkipped: onSkipped,
+                        buildController: buildController
+                    )
+                }
+                return
+            }
+            if let coordinator = host.transitionCoordinator {
+                coordinator.animate(alongsideTransition: nil) { [weak self, weak preferredHost] _ in
+                    guard let self else {
+                        onSkipped?()
+                        return
+                    }
+                    self.presentModalWhenReady(
+                        preferredHost: preferredHost,
+                        remainingDeferrals: remainingDeferrals - 1,
+                        suppressedDebugMessage: suppressedDebugMessage,
+                        onSkipped: onSkipped,
+                        buildController: buildController
+                    )
+                }
+                return
+            }
         }
-        host.present(activity, animated: true)
+        LukerDebugTrail.shared.append(category: "native", text: suppressedDebugMessage)
+        onSkipped?()
+    }
+
+    private func presentShareSheet(
+        for url: URL,
+        from presenter: UIViewController? = nil,
+        cleanupToken: DownloadTempCleanupToken? = nil
+    ) {
+        let token = cleanupToken ?? (
+            LukerDownloadPolicy.managedDownloadRunDirectory(forFileURL: url) != nil
+                ? DownloadTempCleanupToken(fileURL: url)
+                : nil
+        )
+        presentModalWhenReady(
+            preferredHost: presenter,
+            suppressedDebugMessage: "share sheet suppressed: modal presentation unavailable file=\(url.lastPathComponent)",
+            onSkipped: {
+                token?.cleanupNow()
+            },
+            buildController: { [weak self] host in
+                let activity = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+                activity.completionWithItemsHandler = { [weak self] _, _, _, _ in
+                    token?.cleanupNow()
+                    self?.resumeDeferredDialogsAfterModalDismissal()
+                }
+                if let popover = activity.popoverPresentationController {
+                    popover.sourceView = host.view
+                    popover.sourceRect = CGRect(
+                        x: host.view.bounds.midX,
+                        y: host.view.bounds.midY,
+                        width: 1,
+                        height: 1
+                    )
+                }
+                return activity
+            }
+        )
     }
 
     private func showPendingCrashIfNeeded() {
@@ -1845,10 +1947,13 @@ extension ViewController: WKNavigationDelegate {
             presentNavigationFailureAlert(url: url)
             return
         }
-        if navigationResponse.canShowMIMEType {
-            decisionHandler(.allow)
-        } else {
+        if LukerDownloadPolicy.shouldDownloadNavigationResponse(
+            response: navigationResponse.response,
+            canShowMIMEType: navigationResponse.canShowMIMEType
+        ) {
             decisionHandler(.download)
+        } else {
+            decisionHandler(.allow)
         }
     }
 
@@ -1988,30 +2093,74 @@ extension ViewController: WKDownloadDelegate {
         )
     }
 
+    private func markDownloadFailureHandled(_ download: WKDownload) {
+        handledFailedDownloads.add(download)
+    }
+
+    private func consumeDownloadFailureHandled(_ download: WKDownload) -> Bool {
+        guard handledFailedDownloads.contains(download) else { return false }
+        handledFailedDownloads.remove(download)
+        return true
+    }
+
+    private func presentDownloadFailureAlert(preferredHost: UIViewController?) {
+        presentModalWhenReady(
+            preferredHost: preferredHost,
+            suppressedDebugMessage: "download failure alert suppressed: modal presentation unavailable",
+            buildController: { [weak self] _ in
+                let alert = UIAlertController(
+                    title: nil,
+                    message: NSLocalizedString("download_failed", comment: ""),
+                    preferredStyle: .alert
+                )
+                alert.addAction(UIAlertAction(
+                    title: NSLocalizedString("close", comment: ""),
+                    style: .cancel
+                ) { [weak self] _ in
+                    self?.resumeDeferredDialogsAfterModalDismissal()
+                })
+                return alert
+            }
+        )
+    }
+
     func download(
         _ download: WKDownload,
         decideDestinationUsing response: URLResponse,
         suggestedFilename: String,
         completionHandler: @escaping (URL?) -> Void
     ) {
-        let sanitized = URL(fileURLWithPath: suggestedFilename).lastPathComponent
-        let filename = (sanitized.isEmpty || sanitized == "." || sanitized == "..")
-            ? NSLocalizedString("download_saved_fallback_name", comment: "")
-            : sanitized
-        let runDirectory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("luker-downloads", isDirectory: true)
-            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let preferredHost = activePresentationHost
+        if !LukerDownloadPolicy.shouldAcceptDownloadResponse(response) {
+            markDownloadFailureHandled(download)
+            let statusCode = (response as? HTTPURLResponse)?.statusCode ?? -1
+            let urlText = response.url?.absoluteString ?? "<none>"
+            LukerDebugTrail.shared.append(
+                category: "native",
+                text: "download rejected status=\(statusCode) url=\(urlText)"
+            )
+            completionHandler(nil)
+            presentDownloadFailureAlert(preferredHost: preferredHost)
+            return
+        }
+        let filename = LukerDownloadPolicy.sanitizeSuggestedFilename(
+            suggestedFilename,
+            fallback: NSLocalizedString("download_saved_fallback_name", comment: "")
+        )
+        let runDirectory = LukerDownloadPolicy.makeDownloadRunDirectory()
         do {
             try FileManager.default.createDirectory(at: runDirectory, withIntermediateDirectories: true)
         } catch {
+            markDownloadFailureHandled(download)
             LukerDebugTrail.shared.append(
                 category: "native",
                 text: "download destination directory creation failed error=\(error)"
             )
             completionHandler(nil)
+            presentDownloadFailureAlert(preferredHost: preferredHost)
             return
         }
-        let destination = runDirectory.appendingPathComponent(filename)
+        let destination = runDirectory.appendingPathComponent(filename, isDirectory: false)
         downloadDestinations[ObjectIdentifier(download)] = destination
         LukerDebugTrail.shared.append(
             category: "native",
@@ -2022,46 +2171,57 @@ extension ViewController: WKDownloadDelegate {
 
     func downloadDidFinish(_ download: WKDownload) {
         guard let fileURL = downloadDestinations.removeValue(forKey: ObjectIdentifier(download)) else { return }
+        let cleanupToken = DownloadTempCleanupToken(fileURL: fileURL)
         LukerDebugTrail.shared.append(
             category: "native",
             text: "download finished file=\(fileURL.lastPathComponent)"
         )
-        let host = activePresentationHost
-        let alert = UIAlertController(
-            title: nil,
-            message: String(format: NSLocalizedString("download_saved", comment: ""), fileURL.lastPathComponent),
-            preferredStyle: .alert
+        presentModalWhenReady(
+            preferredHost: activePresentationHost,
+            suppressedDebugMessage: "download completion alert suppressed: modal presentation unavailable file=\(fileURL.lastPathComponent)",
+            onSkipped: {
+                cleanupToken.cleanupNow()
+            },
+            buildController: { [weak self] host in
+                let alert = UIAlertController(
+                    title: nil,
+                    message: String(format: NSLocalizedString("download_saved", comment: ""), fileURL.lastPathComponent),
+                    preferredStyle: .alert
+                )
+                alert.addAction(UIAlertAction(
+                    title: NSLocalizedString("download_share", comment: ""),
+                    style: .default
+                ) { [weak self, weak host] _ in
+                    guard let self else {
+                        cleanupToken.cleanupNow()
+                        return
+                    }
+                    self.presentShareSheet(for: fileURL, from: host, cleanupToken: cleanupToken)
+                })
+                alert.addAction(UIAlertAction(
+                    title: NSLocalizedString("close", comment: ""),
+                    style: .cancel
+                ) { [weak self] _ in
+                    cleanupToken.cleanupNow()
+                    self?.resumeDeferredDialogsAfterModalDismissal()
+                })
+                return alert
+            }
         )
-        alert.addAction(UIAlertAction(
-            title: NSLocalizedString("download_share", comment: ""),
-            style: .default
-        ) { [weak self, weak host] _ in
-            self?.presentShareSheet(for: fileURL, from: host)
-        })
-        alert.addAction(UIAlertAction(title: NSLocalizedString("close", comment: ""), style: .cancel) { [weak self] _ in
-            self?.schedulePendingEndpointSettingsIfReady()
-        })
-        host.present(alert, animated: true)
     }
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
         if let fileURL = downloadDestinations.removeValue(forKey: ObjectIdentifier(download)) {
-            try? FileManager.default.removeItem(at: fileURL.deletingLastPathComponent())
+            LukerDownloadPolicy.cleanupDownloadDirectory(forFileURL: fileURL)
         }
         LukerDebugTrail.shared.append(
             category: "native",
             text: "download failed error=\(error)"
         )
-        let host = activePresentationHost
-        let alert = UIAlertController(
-            title: nil,
-            message: NSLocalizedString("download_failed", comment: ""),
-            preferredStyle: .alert
-        )
-        alert.addAction(UIAlertAction(title: NSLocalizedString("close", comment: ""), style: .cancel) { [weak self] _ in
-            self?.schedulePendingEndpointSettingsIfReady()
-        })
-        host.present(alert, animated: true)
+        if consumeDownloadFailureHandled(download) {
+            return
+        }
+        presentDownloadFailureAlert(preferredHost: activePresentationHost)
     }
 }
 

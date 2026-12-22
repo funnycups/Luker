@@ -260,6 +260,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.luker.app.tests
         GENERATE_INFOPLIST_FILE: YES
     sources:
+      - path: Luker/LukerDownloadPolicy.swift
       - path: Luker/LukerExternalLinkPolicy.swift
       - path: Luker/LukerHttpAuthStore.swift
       - path: Luker/LukerOSLogTail.swift

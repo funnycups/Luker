@@ -519,10 +519,13 @@ extension LukerPopupWebViewController: WKNavigationDelegate {
         decidePolicyFor navigationResponse: WKNavigationResponse,
         decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void
     ) {
-        if navigationResponse.canShowMIMEType {
-            decisionHandler(.allow)
-        } else {
+        if LukerDownloadPolicy.shouldDownloadNavigationResponse(
+            response: navigationResponse.response,
+            canShowMIMEType: navigationResponse.canShowMIMEType
+        ) {
             decisionHandler(.download)
+        } else {
+            decisionHandler(.allow)
         }
     }
 
