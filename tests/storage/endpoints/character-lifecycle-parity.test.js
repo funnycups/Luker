@@ -641,16 +641,16 @@ describe.each(ENDPOINT_HARNESSES)('character endpoints coordination, ConflictErr
             .post('/api/characters/import')
             .field('file_type', 'txt')
             .attach('avatar', Buffer.from('plain text'), 'note.txt')
-            .expect(200);
-        expect(unsupportedImportRes.body).toEqual({ error: true });
+            .expect(400);
+        expect(unsupportedImportRes.body).toMatchObject({ error: true });
         expect(fs.readdirSync(uploadsDir)).toEqual([]);
 
         const scalarYamlRes = await request(harness.server)
             .post('/api/characters/import')
             .field('file_type', 'yaml')
             .attach('avatar', Buffer.from('just a scalar'), 'bad.yaml')
-            .expect(200);
-        expect(scalarYamlRes.body).toEqual({ error: true });
+            .expect(400);
+        expect(scalarYamlRes.body).toMatchObject({ error: true });
         expect(fs.readdirSync(uploadsDir)).toEqual([]);
 
         await request(harness.server)

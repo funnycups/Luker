@@ -936,6 +936,9 @@ router.post('/import', async function (request, response, next) {
             console.warn('Failed to import character');
             return response.sendStatus(400);
         }
+        if (err instanceof CharacterValidationError) {
+            return response.status(400).send({ error: true, message: err.message });
+        }
         console.error(err);
         return response.status(500).send({ error: true });
     } finally {
