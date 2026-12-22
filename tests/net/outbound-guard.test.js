@@ -20,7 +20,12 @@ async function startProxyFixture({ connectTargetPort } = {}) {
     const connectRequests = [];
     const sockets = new Set();
     const server = http.createServer((req, res) => {
-        httpRequests.push({ method: req.method, url: req.url, host: req.headers.host });
+        httpRequests.push({
+            method: req.method,
+            url: req.url,
+            host: req.headers.host,
+            ...(req.headers['proxy-authorization'] ? { proxyAuthorization: req.headers['proxy-authorization'] } : {}),
+        });
         res.writeHead(200, { 'content-type': 'text/plain' });
         res.end(`proxied:${req.url}`);
     });
@@ -481,12 +486,17 @@ describe('createGuardedHttpAgents', () => {
         }
     });
 
-    test('routes public DNS targets through the proxy after SSRF validation when allowPrivate is false', async () => {
+    test('pins validated public IP on HTTP proxy requests while preserving Host and Proxy-Authorization', async () => {
         const proxy = await startProxyFixture();
+        const observations = [];
+        const proxyUrl = new URL(proxy.url);
+        proxyUrl.username = 'alice';
+        proxyUrl.password = 'secret';
         const agents = createGuardedHttpAgents({
             allowPrivate: false,
             resolveAll: async () => [{ address: '93.184.216.34', family: 4 }],
-            resolveProxy: async () => proxy.url,
+            resolveProxy: async () => proxyUrl.toString(),
+            onValidatedDial: observation => observations.push(observation),
         });
         try {
             const body = await new Promise((resolve, reject) => {
@@ -496,11 +506,53 @@ describe('createGuardedHttpAgents', () => {
                     res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
                 }).on('error', reject);
             });
-            expect(body).toBe('proxied:http://public.example/object');
-            expect(proxy.httpRequests).toHaveLength(1);
+            expect(body).toBe('proxied:http://93.184.216.34/object');
+            expect(proxy.httpRequests).toEqual([
+                {
+                    method: 'GET',
+                    url: 'http://93.184.216.34/object',
+                    host: 'public.example',
+                    proxyAuthorization: `Basic ${Buffer.from('alice:secret').toString('base64')}`,
+                },
+            ]);
+            expect(observations).toEqual([
+                { hostname: 'public.example', address: '93.184.216.34', family: 4, port: 80 },
+            ]);
         } finally {
             agents.destroy();
             await proxy.close();
+        }
+    });
+
+    test('pins validated public IP on HTTPS CONNECT proxy requests while enforcing original TLS identity', async () => {
+        const tlsFixture = await startTlsFixture({ dnsSans: ['s3.proxy.test'] });
+        const proxy = await startProxyFixture({ connectTargetPort: tlsFixture.port });
+        const observations = [];
+        const agents = createGuardedHttpAgents({
+            allowPrivate: false,
+            ca: tlsFixture.caPem,
+            resolveAll: async () => [{ address: '93.184.216.34', family: 4 }],
+            resolveProxy: async () => proxy.url,
+            onValidatedDial: observation => observations.push(observation),
+        });
+        try {
+            const body = await new Promise((resolve, reject) => {
+                https.get(`https://s3.proxy.test:${tlsFixture.port}/secure-path`, { agent: agents.httpsAgent }, (res) => {
+                    const chunks = [];
+                    res.on('data', chunk => chunks.push(chunk));
+                    res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+                }).on('error', reject);
+            });
+            expect(body).toBe('secure');
+            expect(proxy.connectRequests).toEqual([{ authority: `93.184.216.34:${tlsFixture.port}` }]);
+            expect(tlsFixture.sniNames).toEqual(['s3.proxy.test']);
+            expect(observations).toEqual([
+                { hostname: 's3.proxy.test', address: '93.184.216.34', family: 4, port: tlsFixture.port },
+            ]);
+        } finally {
+            agents.destroy();
+            await proxy.close();
+            await tlsFixture.close();
         }
     });
 

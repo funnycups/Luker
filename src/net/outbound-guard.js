@@ -194,7 +194,7 @@ class GuardedHttpAgent extends Agent {
         return String((await this.resolveProxy(targetUrl)) || '').trim();
     }
 
-    async connectViaProxy(req, proxyUrl, { hostname, literalFamily, port, checkActive, onSocket }) {
+    async connectViaProxy(req, proxyUrl, { hostname, literalFamily, address, family, port, checkActive, onSocket }) {
         const sanitizedProxy = sanitizeUrl(proxyUrl);
         let parsedProxy;
         try {
@@ -214,9 +214,14 @@ class GuardedHttpAgent extends Agent {
         const ProxyAgentCtor = await proxies[proxyProto][this.secure ? 1 : 0]();
         checkActive();
 
+        const isHttpProxyProto = proxyProto === 'http' || proxyProto === 'https';
+        const dialHost = address
+            ? ((this.secure && isHttpProxyProto && family === 6) ? `[${address}]` : address)
+            : hostname;
+
         const proxyAgent = new ProxyAgentCtor(proxyUrl, { keepAlive: false });
         const connectOpts = {
-            host: hostname,
+            host: dialHost,
             port,
             secureEndpoint: this.secure,
             ...(this.secure ? {
@@ -245,6 +250,30 @@ class GuardedHttpAgent extends Agent {
             if (typeof error?.hostname === 'string') wrapped.hostname = error.hostname;
             wrapped.proxyUrl = sanitizedProxy;
             throw wrapped;
+        }
+
+        if (!this.secure && isHttpProxyProto && address && typeof req.path === 'string' && /^https?:\/\//i.test(req.path)) {
+            try {
+                const parsedReqUrl = new URL(req.path);
+                parsedReqUrl.hostname = family === 6 ? `[${address}]` : address;
+                req.path = parsedReqUrl.toString();
+                // HttpProxyAgent already materialized req._header and outputData[0]
+                // with the original Host header; regenerate the request line so the
+                // proxy dials the validated IP while preserving Host and proxy headers.
+                req._header = null;
+                if (typeof req._implicitHeader === 'function') {
+                    req._implicitHeader();
+                    if (Array.isArray(req.outputData) && req.outputData.length > 0) {
+                        const first = req.outputData[0].data;
+                        const headerEnd = typeof first === 'string' ? first.indexOf('\r\n\r\n') : -1;
+                        if (headerEnd !== -1) {
+                            req.outputData[0].data = req._header + first.substring(headerEnd + 4);
+                        }
+                    }
+                }
+            } catch {
+                // Keep original req.path if non-URL form was supplied by caller.
+            }
         }
 
         this.ownedSockets.add(socket);
@@ -304,7 +333,18 @@ class GuardedHttpAgent extends Agent {
                 if (isProhibitedHostname(validated.hostname) || validated.answers.some(answer => isProhibitedAddress(answer.address))) {
                     throw this.createError('PRIVATE_ADDRESS', 'Outbound connection to a prohibited address is not permitted');
                 }
-                return this.connectViaProxy(req, proxyUrl, { hostname: validated.hostname, literalFamily: validated.literalFamily, port, checkActive, onSocket });
+                const { address, family } = validated.answers[0];
+                this.onValidatedDial?.(Object.freeze({ hostname: validated.hostname, address, family, port }));
+                checkActive();
+                return this.connectViaProxy(req, proxyUrl, {
+                    hostname: validated.hostname,
+                    literalFamily: validated.literalFamily,
+                    address,
+                    family,
+                    port,
+                    checkActive,
+                    onSocket,
+                });
             }
         }
 
@@ -333,7 +373,18 @@ class GuardedHttpAgent extends Agent {
                         throw this.createError('PRIVATE_ADDRESS', 'Outbound connection to a prohibited address is not permitted');
                     }
                 }
-                return this.connectViaProxy(req, proxyUrl, { hostname, literalFamily, port, checkActive, onSocket });
+                const { address, family } = answers[0];
+                this.onValidatedDial?.(Object.freeze({ hostname, address, family, port }));
+                checkActive();
+                return this.connectViaProxy(req, proxyUrl, {
+                    hostname,
+                    literalFamily,
+                    address,
+                    family,
+                    port,
+                    checkActive,
+                    onSocket,
+                });
             }
         }
 
