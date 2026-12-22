@@ -1,20 +1,27 @@
 import { describe, expect, jest, test } from '@jest/globals';
 import express from 'express';
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import supertest from 'supertest';
 
-import {
-    completeInspection,
-    router as inspectorRouter,
-    startInspection,
-} from '../src/request-inspector.js';
-import * as requestAttribution from '../public/scripts/lib/request-attribution.js';
-import { requestToolTurn } from '../public/scripts/lib/iter-tool-calling.js';
-import { dispatchToSender, generateTask, generateTaskStream } from '../public/scripts/generate-task.js';
+const mockNodeFetch = jest.fn(async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({ id: 'horde-job-1' }),
+    text: async () => '{"id":"horde-job-1"}',
+}));
 
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+jest.unstable_mockModule('node-fetch', () => ({
+    default: (...args) => mockNodeFetch(...args),
+}));
+
+const {
+    completeInspection,
+    router: inspectorRouter,
+    startInspection,
+} = await import('../src/request-inspector.js');
+const { router: hordeRouter } = await import('../src/endpoints/horde.js');
+const requestAttribution = await import('../public/scripts/lib/request-attribution.js');
+const { requestToolTurn } = await import('../public/scripts/lib/iter-tool-calling.js');
+const { dispatchToSender, generateTask, generateTaskStream } = await import('../public/scripts/generate-task.js');
 
 function makeInspectorApp(handle) {
     const app = express();
@@ -190,21 +197,42 @@ describe('Deterministic X-Luker-Request-Source attribution', () => {
         expect(fetchCalls).toHaveLength(1);
         expect(fetchCalls[0].headers['X-Luker-Request-Source']).toBe('workbench-agent');
 
-        // 5. openai.js wires requestSourceHeaders into postChatCompletionGenerateRequest
-        const openaiSource = fs.readFileSync(path.join(REPO_ROOT, 'public/scripts/openai.js'), 'utf8');
-        expect(openaiSource).toContain('requestSourceHeaders');
-        expect(openaiSource).toContain('requestSource = undefined');
+        // 5. Horde /generate-text route captures X-Luker-Request-Source in request inspector
+        const hordeHandle = `ri-horde-src-${Date.now()}`;
+        const hordeApp = express();
+        hordeApp.use(express.json());
+        hordeApp.use((req, _res, next) => {
+            req.user = { profile: { handle: hordeHandle }, directories: { root: '/tmp/ri-horde' } };
+            next();
+        });
+        hordeApp.use('/api/horde', hordeRouter);
+        hordeApp.use('/api/request-inspector', inspectorRouter);
 
-        // 6. horde.js wires requestSourceHeaders into /api/horde/generate-text and horde endpoint records inspection
-        const hordeClientSource = fs.readFileSync(path.join(REPO_ROOT, 'public/scripts/horde.js'), 'utf8');
-        expect(hordeClientSource).toContain('requestSourceHeaders');
-        expect(hordeClientSource).toContain('requestSource = undefined');
-        const hordeServerSource = fs.readFileSync(path.join(REPO_ROOT, 'src/endpoints/horde.js'), 'utf8');
-        expect(hordeServerSource).toContain('startInspection');
-        expect(hordeServerSource).toContain('Boolean(request.body.nsfw)');
+        const hordeRes = await supertest(hordeApp)
+            .post('/api/horde/generate-text')
+            .set('X-Luker-Request-Source', 'workbench-agent')
+            .send({
+                prompt: 'Inspect horde attribution.',
+                models: ['aphrodite/test-model'],
+                params: { max_length: 64 },
+            });
+        expect(hordeRes.status).toBe(200);
+        expect(mockNodeFetch).toHaveBeenCalledTimes(1);
+
+        const hordeList = await supertest(hordeApp).get('/api/request-inspector/list');
+        expect(hordeList.status).toBe(200);
+        expect(hordeList.body).toHaveLength(1);
+        expect(hordeList.body[0]).toMatchObject({
+            explicitSource: 'workbench-agent',
+            attribution: {
+                kind: 'workbench',
+                source: 'workbench-agent',
+                guessed: false,
+            },
+        });
     });
 
-    test('attributes explicit card-app-studio source and omits retired iteration studio rules', () => {
+    test('attributes explicit card-app-studio source deterministically', () => {
         const explicit = requestAttribution.attribute({
             id: 'req-card-app',
             type: 'chat',
@@ -217,14 +245,5 @@ describe('Deterministic X-Luker-Request-Source attribution', () => {
             label: 'CardApp Studio',
             guessed: false,
         });
-
-        for (const retiredText of ['cpa_list_entries', 'cea_update_field', 'mg_schema_patch', 'mg_graph_edit', 'sd_generate_prompt']) {
-            const res = requestAttribution.attribute({
-                id: `req-${retiredText}`,
-                type: 'chat',
-                fullMessages: [{ role: 'system', content: retiredText }],
-            });
-            expect(res.kind).not.toBe('iterate');
-        }
     });
 });

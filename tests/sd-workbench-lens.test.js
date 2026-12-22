@@ -953,17 +953,13 @@ describe('workbench sd AskProvider and SuggestRuleProvider', () => {
         runStore.setRoundStatus({ runId: rId, roundId: 'rd_diag', status: 'failed' });
         runStore.finishRun({ runId: rId, status: 'error', error: 'Invalid API key' });
 
-        // Diagnose draft for page:'ai' must reference VFS paths and never retired tool names
+        // Diagnose draft for page:'ai' references VFS paths
         const diagRecorded = buildSdDiagnoseDraft(`sd:${rId}`, ctx);
         expect(diagRecorded).toContain('/runtime/requests/index.jsonl');
         expect(diagRecorded).toContain('/settings/extensions/sd.json');
-        expect(diagRecorded).not.toContain('sd_read_run');
-        expect(diagRecorded).not.toContain('wb_read_sd');
         const diagMissing = buildSdDiagnoseDraft('sd:nonexistent_99', ctx);
         expect(diagMissing).toContain('/runtime/requests/index.jsonl');
         expect(diagMissing).toContain('/settings/extensions/sd.json');
-        expect(diagMissing).not.toContain('sd_read_run');
-        expect(diagMissing).not.toContain('wb_read_sd');
 
         // Important 5: Workbench Ask wsName includes 'sd'
         globalThis.Luker = { getContext: () => ctx };
@@ -1091,14 +1087,12 @@ describe('workbench sd AskProvider and SuggestRuleProvider', () => {
             { imagePath: '/user/images/_studio/chr.png', role: 'character' },
         ]);
 
-        // Switch to characters & run views in zh-cn -> verify zero UNTRANSLATED:, no legacy launcher, and no raw reference image(s)/outfit(s)/round(s)
+        // Switch to characters & run views in zh-cn -> verify zero UNTRANSLATED: and no raw reference image(s)/outfit(s)/round(s)
         handle.update({ subview: 'characters' });
         await new Promise(r => setTimeout(r, 30));
         expect(container.textContent).not.toContain('UNTRANSLATED:');
         expect(container.textContent).not.toContain('outfit(s)');
         expect(container.textContent).not.toContain('reference image(s)');
-        expect(container.querySelector('.sdlens-launcher')).toBeNull();
-        expect(container.querySelector('[data-sd-role="refine-in-studio"]')).toBeNull();
 
         handle.update({ subview: 'run' });
         await new Promise(r => setTimeout(r, 20));

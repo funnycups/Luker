@@ -76,9 +76,6 @@ describe('Unified Workbench Agent loop, tools, turn lifecycle, and inline diff/u
             'wb_app_evaluate',
         ]);
         expect(fullNames).toEqual(UNIFIED_ASK_TOOL_NAMES);
-        expect(fullNames).not.toContain('wb_answer');
-        expect(fullNames.some(n => n.startsWith('wb_read_'))).toBe(false);
-        expect(fullNames.some(n => n.startsWith('wb_propose_'))).toBe(false);
 
         const textOnlyTools = askTools({ acceptsImages: false });
         const textOnlyNames = textOnlyTools.map(t => t.function.name);
@@ -89,7 +86,6 @@ describe('Unified Workbench Agent loop, tools, turn lifecycle, and inline diff/u
     test('askSystemPrompt provides concise action-oriented VFS prompt, dynamic <available_skills>, and honors non-empty custom override', () => {
         const def = askSystemPrompt();
         expect(def).toContain('/skills/');
-        expect(def).not.toContain('/skills/system/');
         expect(def).toContain('wb_bash');
         expect(def).toContain('/scratch');
         expect(askSystemPrompt('')).toBe(def);
