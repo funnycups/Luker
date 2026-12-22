@@ -1,14 +1,72 @@
+const fs = require('node:fs');
 const Module = require('node:module');
 const path = require('node:path');
 
-// Resolve `eslint-plugin-luker` from this checkout's `eslint-rules/` directory
-// even when `node_modules` is symlinked to another worktree.
-Module._lukerPluginTarget = path.join(__dirname, 'eslint-rules', 'index.cjs');
+// Resolve `eslint-plugin-luker` (and `eslint-plugin-luker/*` subpaths such as
+// `package.json` under `DEBUG=eslint:*`) from the active checkout's
+// `eslint-rules/` directory even when `node_modules` is symlinked elsewhere or
+// multiple worktrees are linted in the same Node process.
+const checkoutRoot = path.resolve(__dirname);
+const checkoutPluginDir = path.join(checkoutRoot, 'eslint-rules');
+if (!Module._lukerPluginRoots) {
+    Module._lukerPluginRoots = new Map();
+}
+Module._lukerPluginRoots.set(checkoutRoot, checkoutPluginDir);
+try {
+    const realRoot = fs.realpathSync(checkoutRoot);
+    if (realRoot !== checkoutRoot) {
+        Module._lukerPluginRoots.set(realRoot, path.join(realRoot, 'eslint-rules'));
+    }
+} catch {
+    // Keep path.resolve(__dirname) registered when realpath cannot be resolved.
+}
+Module._lukerPluginDefaultDir = checkoutPluginDir;
+
 if (!Module._lukerPluginResolverInstalled) {
     const origResolveFilename = Module._resolveFilename;
+    const pickLukerPluginDir = (parent, options) => {
+        const origins = [
+            ...(Array.isArray(options?.paths) ? options.paths : []),
+            parent?.path,
+            parent?.filename ? path.dirname(parent.filename) : null,
+        ];
+        let bestRootLen = -1;
+        let matchedDir = null;
+        for (const origin of origins) {
+            if (typeof origin !== 'string' || !origin) {
+                continue;
+            }
+            const resolvedOrigin = path.resolve(origin);
+            for (const [root, pluginDir] of Module._lukerPluginRoots.entries()) {
+                const rel = path.relative(root, resolvedOrigin);
+                if (
+                    (!rel || (!rel.startsWith('..') && !path.isAbsolute(rel)))
+                    && root.length > bestRootLen
+                ) {
+                    bestRootLen = root.length;
+                    matchedDir = pluginDir;
+                }
+            }
+            if (matchedDir) {
+                return matchedDir;
+            }
+        }
+        return Module._lukerPluginDefaultDir;
+    };
     Module._resolveFilename = function (request, parent, isMain, options) {
-        if (request === 'eslint-plugin-luker') {
-            return Module._lukerPluginTarget;
+        if (
+            request === 'eslint-plugin-luker'
+            || (typeof request === 'string' && request.startsWith('eslint-plugin-luker/'))
+        ) {
+            const pluginDir = pickLukerPluginDir(parent, options);
+            const subPath = request === 'eslint-plugin-luker'
+                ? 'index.cjs'
+                : request.slice('eslint-plugin-luker/'.length);
+            const candidate = path.resolve(pluginDir, subPath);
+            const relSub = path.relative(pluginDir, candidate);
+            if (!relSub || (!relSub.startsWith('..') && !path.isAbsolute(relSub))) {
+                return origResolveFilename.call(this, candidate, parent, isMain, options);
+            }
         }
         return origResolveFilename.call(this, request, parent, isMain, options);
     };
