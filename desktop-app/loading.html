@@ -374,7 +374,12 @@
                     portInput.value = String(info.port);
                     portRow.hidden = false;
                 }
-            }).catch(() => {});
+            }).catch((error) => {
+                const errPre = document.createElement('pre');
+                errPre.className = 'detail boot-log';
+                errPre.textContent = String(error?.message || error);
+                bootLogContainer.appendChild(errPre);
+            });
         }
     } else if (mode === 'move') {
         const status = document.createElement('div');

@@ -298,8 +298,11 @@ function isExistingDataDirectory(directory) {
     try {
         return fs.statSync(path.join(directory, 'config.yaml')).isFile()
             && fs.statSync(path.join(directory, 'data')).isDirectory();
-    } catch {
-        return false;
+    } catch (error) {
+        if (error.code === 'ENOENT' || error.code === 'ENOTDIR') {
+            return false;
+        }
+        throw error;
     }
 }
 
@@ -307,8 +310,11 @@ function isEmptyOrPointerOnly(directory, defaultDirectory) {
     let entries;
     try {
         entries = fs.readdirSync(directory);
-    } catch {
-        return false;
+    } catch (error) {
+        if (error.code === 'ENOENT' || error.code === 'ENOTDIR') {
+            return false;
+        }
+        throw error;
     }
     if (entries.length === 0) {
         return true;
@@ -485,13 +491,9 @@ export function checkFreeSpace(source, target) {
             }
         }
     }
-    try {
-        const stats = fs.statfsSync(target);
-        const available = Number(stats.bavail) * Number(stats.bsize);
-        return { enough: available >= required, required, available };
-    } catch {
-        return { enough: true, required, available: null };
-    }
+    const stats = fs.statfsSync(target);
+    const available = Number(stats.bavail) * Number(stats.bsize);
+    return { enough: available >= required, required, available };
 }
 
 function realpathIfPresent(entryPath) {
@@ -745,16 +747,21 @@ export async function cleanupSourceDirectory({ source, defaultUserData }) {
         }
         throw error;
     }
-    if (samePath(source, defaultUserData)) {
-        for (const name of await fs.promises.readdir(source)) {
-            if (name === POINTER_FILE) {
-                continue;
-            }
-            await fs.promises.rm(path.join(source, name), { recursive: true, force: true });
-        }
-        return;
+    for (const entry of DATA_ENTRIES) {
+        await fs.promises.rm(path.join(source, entry), { recursive: true, force: true });
     }
-    await fs.promises.rm(source, { recursive: true, force: true });
+    if (!samePath(source, defaultUserData)) {
+        try {
+            const remaining = await fs.promises.readdir(source);
+            if (remaining.length === 0) {
+                await fs.promises.rmdir(source);
+            }
+        } catch (error) {
+            if (error.code !== 'ENOENT' && error.code !== 'ENOTEMPTY') {
+                throw error;
+            }
+        }
+    }
 }
 
 export async function finishPendingCleanup({ pointerPath, state, defaultUserData }) {

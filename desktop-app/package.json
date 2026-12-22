@@ -77,7 +77,8 @@
       "icon": "build/icon.png",
       "identity": "-",
       "extendInfo": {
-        "NSCameraUsageDescription": "Luker uses the camera to scan pairing QR codes and capture images."
+        "NSCameraUsageDescription": "Luker uses the camera to scan pairing QR codes and capture images.",
+        "NSMicrophoneUsageDescription": "Luker requests microphone access only when you explicitly enable voice input."
       }
     },
     "win": {

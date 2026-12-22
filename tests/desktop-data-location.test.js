@@ -295,14 +295,14 @@ test('a failed migration leaves the source intact and removes target partials', 
     expect(readFileSync(path.join(source, 'data', 'chat.jsonl'), 'utf8')).toBe('hello');
 });
 
-test('cleanup keeps the pointer in the default directory and removes everything else', async () => {
+test('cleanup keeps the pointer and unmigrated entries in the default directory while removing migrated entries', async () => {
     const source = path.join(dir, 'default');
     mkdirSync(path.join(source, 'data'), { recursive: true });
     mkdirSync(path.join(source, 'Cache'), { recursive: true });
     writeFileSync(path.join(source, 'data', 'chat.jsonl'), 'x');
     writeLocationState(path.join(source, POINTER_FILE), { version: 1, userData: path.join(dir, 'target') });
     await cleanupSourceDirectory({ source, defaultUserData: source });
-    expect(readdirSync(source)).toEqual([POINTER_FILE]);
+    expect(readdirSync(source).sort()).toEqual(['Cache', POINTER_FILE]);
 });
 
 test('cleanup removes a non-default source directory', async () => {
@@ -338,10 +338,11 @@ test('a failed cleanup leaves the pointer pending', async () => {
     const defaultDir = path.join(dir, 'default');
     const parent = path.join(dir, 'parent');
     const oldDir = path.join(parent, 'old');
-    mkdirSync(oldDir, { recursive: true });
+    mkdirSync(path.join(oldDir, 'data'), { recursive: true });
     mkdirSync(defaultDir, { recursive: true });
-    writeFileSync(path.join(oldDir, 'file'), 'x');
+    writeFileSync(path.join(oldDir, 'data', 'file'), 'x');
     chmodSync(parent, 0o500);
+    chmodSync(oldDir, 0o500);
     const pointer = path.join(defaultDir, POINTER_FILE);
     const state = { version: 1, userData: path.join(dir, 'target'), pendingDeleteFrom: oldDir };
     writeLocationState(pointer, state);
@@ -349,6 +350,7 @@ test('a failed cleanup leaves the pointer pending', async () => {
         await expect(finishPendingCleanup({ pointerPath: pointer, state, defaultUserData: defaultDir })).rejects.toThrow();
         expect(JSON.parse(readFileSync(pointer, 'utf8')).pendingDeleteFrom).toBe(oldDir);
     } finally {
+        chmodSync(oldDir, 0o700);
         chmodSync(parent, 0o700);
     }
 });

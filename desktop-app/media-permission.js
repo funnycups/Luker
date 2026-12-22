@@ -38,8 +38,14 @@ const SAME_ORIGIN_APP_PERMISSIONS = new Set([
  * @param {string | null | undefined} activeLocalOrigin
  * @returns {boolean}
  */
-export function isAllowedDesktopMediaPermission(permission, originUrl, activeLocalOrigin) {
+export function isAllowedDesktopMediaPermission(permission, originUrl, activeLocalOrigin, details = null) {
     if (permission !== 'media') {
+        return false;
+    }
+    if (Array.isArray(details?.mediaTypes) && (details.mediaTypes.length === 0 || !details.mediaTypes.every(t => t === 'video'))) {
+        return false;
+    }
+    if (typeof details?.mediaType === 'string' && details.mediaType.length > 0 && details.mediaType !== 'video') {
         return false;
     }
     const activeOrigin = normalizeHttpOrigin(activeLocalOrigin);
@@ -53,13 +59,16 @@ export function isAllowedDesktopMediaPermission(permission, originUrl, activeLoc
  * Resolves the requesting URL or origin from Electron permission handler
  * details, preserving opaque `'null'` origins and falling back to
  * `webContents.getURL()` only when `details` is absent.
- * @param {{ securityOrigin?: string, requestingUrl?: string } | null | undefined} details
+ * @param {{ securityOrigin?: string, frame?: { origin?: string }, requestingUrl?: string } | null | undefined} details
  * @param {{ getURL?: () => string } | null | undefined} webContents
  * @returns {string}
  */
 export function resolvePermissionRequestUrl(details, webContents) {
     if (typeof details?.securityOrigin === 'string' && details.securityOrigin.length > 0) {
         return details.securityOrigin;
+    }
+    if (typeof details?.frame?.origin === 'string' && details.frame.origin.length > 0) {
+        return details.frame.origin;
     }
     if (typeof details?.requestingUrl === 'string' && details.requestingUrl.length > 0) {
         return details.requestingUrl;
@@ -77,9 +86,10 @@ export function resolvePermissionRequestUrl(details, webContents) {
  * @param {string | null | undefined} originUrl
  * @param {string | null | undefined} activeLocalOrigin
  * @param {string | null | undefined} embeddingOrigin
+ * @param {{ mediaTypes?: string[], mediaType?: string } | null | undefined} [details]
  * @returns {boolean}
  */
-export function isAllowedSessionPermission(permission, originUrl, activeLocalOrigin, embeddingOrigin) {
+export function isAllowedSessionPermission(permission, originUrl, activeLocalOrigin, embeddingOrigin, details = null) {
     const activeOrigin = normalizeHttpOrigin(activeLocalOrigin);
     if (!activeOrigin) {
         return false;
@@ -89,7 +99,7 @@ export function isAllowedSessionPermission(permission, originUrl, activeLocalOri
         return false;
     }
     if (permission === 'media') {
-        return isAllowedDesktopMediaPermission(permission, originUrl, activeOrigin);
+        return isAllowedDesktopMediaPermission(permission, originUrl, activeOrigin, details);
     }
     if (SAME_ORIGIN_APP_PERMISSIONS.has(permission)) {
         return normalizeHttpOrigin(originUrl) === activeOrigin;

@@ -156,7 +156,11 @@ const backendRoot = process.env.LUKER_BACKEND_ROOT
 if (!process.env.LUKER_PREBUILT_BUNDLES_DIR) {
     const prebuiltBundles = path.join(backendRoot, '_prebuilt-bundles');
     if (fs.existsSync(prebuiltBundles)) {
-        process.env.LUKER_PREBUILT_BUNDLES_DIR = prebuiltBundles;
+        const prebuiltModuleUrl = new URL('../src/frontend-bundles/prebuilt.js', import.meta.url);
+        const { validateBundleOutputDir } = await import(prebuiltModuleUrl.href);
+        if (validateBundleOutputDir(prebuiltBundles).valid) {
+            process.env.LUKER_PREBUILT_BUNDLES_DIR = prebuiltBundles;
+        }
     }
 }
 
@@ -600,13 +604,14 @@ function popupWindowOptions(win, features) {
 function installSessionPermissionHandlers() {
     session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
         const originUrl = resolvePermissionRequestUrl(details, webContents);
-        callback(isAllowedSessionPermission(permission, originUrl, backendOrigin, details?.embeddingOrigin));
+        const embeddingOrigin = details?.embeddingOrigin ?? details?.frame?.top?.origin ?? webContents?.getURL?.();
+        callback(isAllowedSessionPermission(permission, originUrl, backendOrigin, embeddingOrigin, details));
     });
     session.defaultSession.setPermissionCheckHandler((webContents, permission, requestingOrigin, details) => {
         const originUrl = typeof requestingOrigin === 'string' && requestingOrigin.length > 0
             ? requestingOrigin
             : resolvePermissionRequestUrl(details, webContents);
-        return isAllowedSessionPermission(permission, originUrl, backendOrigin, details?.embeddingOrigin);
+        return isAllowedSessionPermission(permission, originUrl, backendOrigin, details?.embeddingOrigin, details);
     });
 }
 
@@ -1208,23 +1213,29 @@ async function showMoveFailure(current, strings, source, target, error) {
             continue;
         }
         if (classified.mode === 'adopt') {
-            writeLocationState(current.pointerPath, { version: POINTER_VERSION, userData: selected });
+            try {
+                validateWritableDirectory(selected);
+                writeLocationState(current.pointerPath, { version: POINTER_VERSION, userData: selected });
+            } catch (adoptError) {
+                await showDialogMessage(null, strings, strings.dataDirectoryNotWritable, adoptError.message);
+                continue;
+            }
             relaunchApp();
             return;
         }
         try {
             fs.mkdirSync(selected, { recursive: true });
             validateWritableDirectory(selected);
+            writeLocationState(current.pointerPath, {
+                version: POINTER_VERSION,
+                userData: source,
+                pendingMoveTo: selected,
+                pendingMoveToIdentity: directoryIdentity(selected),
+            });
         } catch (selectionError) {
             await showDialogMessage(null, strings, strings.dataDirectoryNotWritable, selectionError.message);
             continue;
         }
-        writeLocationState(current.pointerPath, {
-            version: POINTER_VERSION,
-            userData: source,
-            pendingMoveTo: selected,
-            pendingMoveToIdentity: directoryIdentity(selected),
-        });
         relaunchApp();
         return;
     }
