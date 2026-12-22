@@ -972,7 +972,13 @@ export function createManagedLanListener(deps = {}) {
 
             const holdId = Symbol('acceptHold');
             acceptHolds.set(holdId, { address: routed.address });
-            const status = await reconcileInternal();
+            let status;
+            try {
+                status = await reconcileInternal();
+            } catch (err) {
+                acceptHolds.delete(holdId);
+                throw err;
+            }
 
             let released = false;
             const release = async () => {

@@ -1088,6 +1088,35 @@ describe('createManagedLanListener demand lifecycle and guards', () => {
         expect(servers[3].close).toHaveBeenCalledTimes(1);
     });
 
+    test('acquireAcceptHold rolls back acceptHolds entry when reconcileInternal throws', async () => {
+        let ifaceCalls = 0;
+        const { createHttpServer, servers } = makeFakeServerFactory();
+        const listener = createManagedLanListener({
+            app: express(),
+            createHttpServer,
+            getCliArgs: () => ({ listen: false, port: 8000, listenAddressIPv4: '0.0.0.0' }),
+            getInterfaces: () => {
+                ifaceCalls += 1;
+                if (ifaceCalls === 2) {
+                    throw new Error('transient interface read failure');
+                }
+                return {
+                    en0: [{ address: '192.168.1.10', family: 'IPv4', internal: false, cidr: '192.168.1.10/24' }],
+                };
+            },
+            resolveRoute: async () => ({ address: '192.168.1.10' }),
+            lookupHost: async () => '192.168.1.50',
+        });
+
+        await expect(listener.acquireAcceptHold({ peerBaseUrl: 'http://192.168.1.50:8000' }))
+            .rejects.toThrow('transient interface read failure');
+
+        const status = await listener.reconcile();
+        expect(status.active).toBe(false);
+        expect(listener.getBoundUrls()).toEqual([]);
+        expect(servers).toHaveLength(0);
+    });
+
     test('exported createOfferFailureRateLimiter throttles failures per socket IP and resets on 200', async () => {
         let nextStatus = 401;
         const app = express();
