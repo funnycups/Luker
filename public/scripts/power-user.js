@@ -1269,8 +1269,20 @@ function sampleCompositeBarColor(selectors, fallbackCssColor) {
             ? `rgb(${Math.round(parsed.r)}, ${Math.round(parsed.g)}, ${Math.round(parsed.b)})`
             : (resolved || null);
     }
-    let acc = { r: layers[0].r, g: layers[0].g, b: layers[0].b };
-    for (let i = 1; i < layers.length; i++) {
+    let acc = null;
+    let startIndex = 0;
+    if (layers[0].a < 1 && fallbackCssColor) {
+        const resolvedFallback = resolveCssColorForNative(fallbackCssColor);
+        const parsedFallback = parseRgbaCssColor(resolvedFallback);
+        if (parsedFallback) {
+            acc = { r: parsedFallback.r, g: parsedFallback.g, b: parsedFallback.b };
+        }
+    }
+    if (!acc) {
+        acc = { r: layers[0].r, g: layers[0].g, b: layers[0].b };
+        startIndex = 1;
+    }
+    for (let i = startIndex; i < layers.length; i++) {
         const layer = layers[i];
         const a = Math.min(1, Math.max(0, layer.a));
         acc = {
