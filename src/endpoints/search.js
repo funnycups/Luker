@@ -5,11 +5,12 @@ import ipRegex from 'ip-regex';
 
 import { decode } from 'html-entities';
 import { parseRequestedSecretId, resolveRequestSecret, SECRET_KEYS, SecretResolutionError } from './secrets.js';
-import { ProbeError, assertSavedSecretAllowedForUrl, resolveAlternateTargetUrl } from './backends/model-list-probe-utils.js';
-import { trimV1 } from '../util.js';
+import { ProbeError, assertNoUrlCredentials, assertSavedSecretAllowedForUrl, resolveAlternateTargetUrl } from './backends/model-list-probe-utils.js';
+import { getConfigValue, trimV1 } from '../util.js';
 import { redactError, redactText } from '../util/redact.js';
 import { setAdditionalHeadersByType } from '../additional-headers.js';
 import { TEXTGEN_TYPES } from '../constants.js';
+import { createGuardedHttpAgents } from '../net/outbound-guard.js';
 import { getUntrustedRequestAgent } from '../private-request-filter.js';
 
 export const router = express.Router();
@@ -36,6 +37,20 @@ class HttpError extends Error {
         super(message);
         this.status = status;
     }
+}
+
+function requireCustomSearchUrl(request, rawUrl, { allowPrivateForTrustedLocal = false } = {}) {
+    assertNoUrlCredentials(rawUrl);
+    const parsed = new URL(String(rawUrl).trim());
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        throw new HttpError(400, 'Only HTTP and HTTPS URLs are supported.');
+    }
+    const nonAdminMultiUser = getConfigValue('enableUserAccounts', false, 'boolean') && !request?.user?.profile?.admin;
+    if (nonAdminMultiUser) {
+        const guarded = createGuardedHttpAgents({ allowPrivate: false });
+        return { parsed, agent: parsed.protocol === 'https:' ? guarded.httpsAgent : guarded.httpAgent, destroy: guarded.destroy };
+    }
+    return { parsed, agent: allowPrivateForTrustedLocal ? undefined : getUntrustedRequestAgent(), destroy: null };
 }
 
 async function fetchProviderJson(url, init, label) {
@@ -588,7 +603,7 @@ async function fetchBraveResults({ query, maxResults, safeSearch, timeRange, api
     return normalizeBraveApiResults(raw?.web?.results, maxResults);
 }
 
-async function fetchSearxngResults({ query, maxResults, safeSearch, timeRange, options = {} }) {
+async function fetchSearxngResults({ request, query, maxResults, safeSearch, timeRange, options = {} }) {
     const baseUrl = normalizeWhitespace(options.baseUrl || '');
     if (!baseUrl) {
         throw new HttpError(400, 'SearXNG instance URL is required.');
@@ -596,8 +611,10 @@ async function fetchSearxngResults({ query, maxResults, safeSearch, timeRange, o
     const safeSearchMap = { off: '0', moderate: '1', strict: '2' };
     const timeRangeMap = { day: 'day', week: 'week', month: 'month', year: 'year' };
     let normalizedBaseUrl = '';
+    let guard;
     try {
-        normalizedBaseUrl = new URL(baseUrl).toString();
+        guard = requireCustomSearchUrl(request, baseUrl);
+        normalizedBaseUrl = guard.parsed.toString();
     } catch {
         throw new HttpError(400, 'Invalid SearXNG instance URL.');
     }
@@ -615,16 +632,20 @@ async function fetchSearxngResults({ query, maxResults, safeSearch, timeRange, o
         }
         return url;
     };
-    const jsonResult = await fetch(buildUrl({ json: true }), { headers: { ...visitHeaders, 'Accept': 'application/json' } });
-    if (jsonResult.ok && String(jsonResult.headers.get('content-type') || '').includes('application/json')) {
-        return normalizeSearxngApiResults((await jsonResult.json())?.results, maxResults);
+    try {
+        const jsonResult = await fetch(buildUrl({ json: true }), { headers: { ...visitHeaders, 'Accept': 'application/json' }, agent: guard.agent });
+        if (jsonResult.ok && String(jsonResult.headers.get('content-type') || '').includes('application/json')) {
+            return normalizeSearxngApiResults((await jsonResult.json())?.results, maxResults);
+        }
+        const searchResult = await fetch(buildUrl(), { headers: visitHeaders, agent: guard.agent });
+        if (!searchResult.ok) {
+            const text = await searchResult.text().catch(() => '');
+            throw new HttpError(502, `SearXNG request failed: ${searchResult.statusText} ${text}`.trim());
+        }
+        return parseSearxngHtml(await searchResult.text(), normalizedBaseUrl, maxResults);
+    } finally {
+        guard.destroy?.();
     }
-    const searchResult = await fetch(buildUrl(), { headers: visitHeaders });
-    if (!searchResult.ok) {
-        const text = await searchResult.text().catch(() => '');
-        throw new HttpError(502, `SearXNG request failed: ${searchResult.statusText} ${text}`.trim());
-    }
-    return parseSearxngHtml(await searchResult.text(), normalizedBaseUrl, maxResults);
 }
 
 const SEARCH_ADAPTERS = {
@@ -1028,44 +1049,54 @@ router.post('/searxng', async (request, response) => {
 
         console.debug('SearXNG query', baseUrl, query);
 
-        const mainPageUrl = new URL(baseUrl);
-        const mainPageRequest = await fetch(mainPageUrl, { headers: visitHeaders });
+        const guard = requireCustomSearchUrl(request, baseUrl);
+        try {
+            const mainPageUrl = guard.parsed;
+            const mainPageRequest = await fetch(mainPageUrl, { headers: visitHeaders, agent: guard.agent });
 
-        if (!mainPageRequest.ok) {
-            console.error('SearXNG request failed', mainPageRequest.statusText);
-            return response.sendStatus(500);
+            if (!mainPageRequest.ok) {
+                console.error('SearXNG request failed', mainPageRequest.statusText);
+                return response.sendStatus(500);
+            }
+
+            const mainPageText = await mainPageRequest.text();
+            const clientHref = mainPageText.match(/href="(\/client.+\.css)"/)?.[1];
+
+            if (clientHref) {
+                const clientUrl = new URL(clientHref, mainPageUrl);
+                if (clientUrl.origin === mainPageUrl.origin) {
+                    await fetch(clientUrl, { headers: visitHeaders, agent: guard.agent });
+                }
+            }
+
+            const searchUrl = new URL('/search', mainPageUrl);
+            const searchParams = new URLSearchParams();
+            searchParams.append('q', query);
+            if (preferences) {
+                searchParams.append('preferences', preferences);
+            }
+            if (categories) {
+                searchParams.append('categories', categories);
+            }
+            searchUrl.search = searchParams.toString();
+
+            const searchResult = await fetch(searchUrl, { headers: visitHeaders, agent: guard.agent });
+
+            if (!searchResult.ok) {
+                const text = await searchResult.text();
+                console.error('SearXNG request failed', searchResult.statusText, text);
+                return response.sendStatus(500);
+            }
+
+            const data = await searchResult.text();
+            return response.send(data);
+        } finally {
+            guard.destroy?.();
         }
-
-        const mainPageText = await mainPageRequest.text();
-        const clientHref = mainPageText.match(/href="(\/client.+\.css)"/)?.[1];
-
-        if (clientHref) {
-            const clientUrl = new URL(clientHref, baseUrl);
-            await fetch(clientUrl, { headers: visitHeaders });
-        }
-
-        const searchUrl = new URL('/search', baseUrl);
-        const searchParams = new URLSearchParams();
-        searchParams.append('q', query);
-        if (preferences) {
-            searchParams.append('preferences', preferences);
-        }
-        if (categories) {
-            searchParams.append('categories', categories);
-        }
-        searchUrl.search = searchParams.toString();
-
-        const searchResult = await fetch(searchUrl, { headers: visitHeaders });
-
-        if (!searchResult.ok) {
-            const text = await searchResult.text();
-            console.error('SearXNG request failed', searchResult.statusText, text);
-            return response.sendStatus(500);
-        }
-
-        const data = await searchResult.text();
-        return response.send(data);
     } catch (error) {
+        if (error instanceof HttpError || error instanceof ProbeError) {
+            return response.status(error.status).json({ error: error.message });
+        }
         console.error('SearXNG request failed', error);
         return response.sendStatus(500);
     }
@@ -1100,37 +1131,46 @@ router.post('/koboldcpp', async (request, response) => {
 
         const rawUrl = String(url).trim();
         const baseUrl = trimV1(rawUrl);
-        const secret = resolveRequestSecret(request, SECRET_KEYS.KOBOLDCPP);
-        if (rawUrl && secret) {
-            await assertSavedSecretAllowedForUrl(request, {
-                targetUrl: rawUrl,
-                alternateTargetUrl: resolveAlternateTargetUrl(rawUrl, baseUrl),
-                officialOrigin: '',
-                mode: 'cc',
-            });
+        const guard = requireCustomSearchUrl(request, baseUrl, { allowPrivateForTrustedLocal: true });
+        try {
+            // This route only serves KoboldCpp, so only its key may be attached.
+            const strictSecretId = request.body?.strict_secret_id === true || request.body?.strict_secret_id === 'true';
+            const secret = resolveRequestSecret(request, SECRET_KEYS.KOBOLDCPP, { strictSecretId });
+            if (rawUrl && secret) {
+                await assertSavedSecretAllowedForUrl(request, {
+                    targetUrl: rawUrl,
+                    alternateTargetUrl: resolveAlternateTargetUrl(rawUrl, baseUrl),
+                    officialOrigin: '',
+                    mode: 'cc',
+                });
+            }
+
+            const args = {
+                method: 'POST',
+                headers: {},
+                body: JSON.stringify({ q: query }),
+                agent: guard.agent,
+            };
+
+            setAdditionalHeadersByType(args.headers, TEXTGEN_TYPES.KOBOLDCPP, baseUrl, request.user.directories, parseRequestedSecretId(request), strictSecretId);
+            const result = await fetch(`${baseUrl}/api/extra/websearch`, args);
+
+            if (!result.ok) {
+                const text = await result.text();
+                console.error('KoboldCpp request failed', result.statusText, text);
+                return response.status(500).send(text);
+            }
+
+            const data = await result.json();
+            console.debug('KoboldCpp search response', data);
+            return response.json(data);
+        } finally {
+            guard.destroy?.();
         }
-
-        const args = {
-            method: 'POST',
-            headers: {},
-            body: JSON.stringify({ q: query }),
-        };
-
-        // This route only serves KoboldCpp, so only its key may be attached.
-        const strictSecretId = request.body?.strict_secret_id === true || request.body?.strict_secret_id === 'true';
-        setAdditionalHeadersByType(args.headers, TEXTGEN_TYPES.KOBOLDCPP, baseUrl, request.user.directories, parseRequestedSecretId(request), strictSecretId);
-        const result = await fetch(`${baseUrl}/api/extra/websearch`, args);
-
-        if (!result.ok) {
-            const text = await result.text();
-            console.error('KoboldCpp request failed', result.statusText, text);
-            return response.status(500).send(text);
-        }
-
-        const data = await result.json();
-        console.debug('KoboldCpp search response', data);
-        return response.json(data);
     } catch (error) {
+        if (error instanceof HttpError) {
+            return response.status(error.status).json({ error: error.message });
+        }
         if (error instanceof ProbeError) {
             return response.status(error.status).json({ error: { code: error.code, message: error.message } });
         }
@@ -1383,14 +1423,16 @@ async function fetchBraveImageResults({ query, maxResults, safeSearch, apiKey })
     }, maxResults, 'brave');
 }
 
-async function fetchSearxngImageResults({ query, maxResults, safeSearch, options = {} }) {
+async function fetchSearxngImageResults({ request, query, maxResults, safeSearch, options = {} }) {
     const baseUrl = normalizeWhitespace(options.baseUrl || '');
     if (!baseUrl) {
         throw new HttpError(400, 'SearXNG instance URL is required.');
     }
     let normalizedBaseUrl = '';
+    let guard;
     try {
-        normalizedBaseUrl = new URL(baseUrl).toString();
+        guard = requireCustomSearchUrl(request, baseUrl);
+        normalizedBaseUrl = guard.parsed.toString();
     } catch {
         throw new HttpError(400, 'Invalid SearXNG instance URL.');
     }
@@ -1402,9 +1444,15 @@ async function fetchSearxngImageResults({ query, maxResults, safeSearch, options
     if (safeSearchMap[safeSearch]) {
         url.searchParams.set('safesearch', safeSearchMap[safeSearch]);
     }
-    const raw = await fetchProviderJson(url, {
-        headers: { ...visitHeaders, 'Accept': 'application/json' },
-    }, 'SearXNG Images');
+    let raw;
+    try {
+        raw = await fetchProviderJson(url, {
+            headers: { ...visitHeaders, 'Accept': 'application/json' },
+            agent: guard.agent,
+        }, 'SearXNG Images');
+    } finally {
+        guard.destroy?.();
+    }
 
     return normalizeImageSearchRows(raw?.results, {
         title: 'title',
