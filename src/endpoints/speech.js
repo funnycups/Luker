@@ -406,17 +406,17 @@ elevenlabs.post('/recognize', async (req, res) => {
             return res.sendStatus(500);
         }
 
-        fs.unlinkSync(req.file.path);
         const responseJson = await response.json();
         console.debug('ElevenLabs speech recognition response:', responseJson);
         return res.json(responseJson);
     } catch (error) {
         if (error instanceof SecretResolutionError) {
-            unlinkIfExists(req.file?.path);
             return res.status(error.status).json({ error: error.message });
         }
         console.error(error);
         return res.sendStatus(500);
+    } finally {
+        unlinkIfExists(req.file?.path);
     }
 });
 

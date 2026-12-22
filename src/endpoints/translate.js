@@ -191,6 +191,7 @@ router.post('/lingva', async (request, response) => {
         if (!result.ok) {
             const error = await result.text();
             console.warn('Lingva error: ', result.statusText, error);
+            return response.sendStatus(500);
         }
 
         /** @type {any} */

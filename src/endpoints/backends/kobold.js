@@ -176,7 +176,6 @@ router.post('/transcribe-audio', async function (request, response) {
         setAdditionalHeadersByType(headers, TEXTGEN_TYPES.KOBOLDCPP, server, request.user.directories, parseRequestedSecretId(request), strictSecretId);
 
         const fileBase64 = fs.readFileSync(request.file.path).toString('base64');
-        fs.unlinkSync(request.file.path);
 
         const url = new URL(server);
         url.pathname = '/api/extra/transcribe';
@@ -203,15 +202,15 @@ router.post('/transcribe-audio', async function (request, response) {
         return response.json(data);
     } catch (error) {
         if (error instanceof ProbeError) {
-            unlinkIfExists(request.file?.path);
             return response.status(error.status).json({ error: { code: error.code, message: error.message } });
         }
         if (error instanceof SecretResolutionError) {
-            unlinkIfExists(request.file?.path);
             return response.status(error.status).json({ error: error.message });
         }
         console.error('KoboldCpp transcription failed', error);
         response.status(500).send('Internal server error');
+    } finally {
+        unlinkIfExists(request.file?.path);
     }
 });
 

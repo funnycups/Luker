@@ -984,17 +984,17 @@ function createTranscribeHandler({ secretKey, apiUrl, providerName }) {
                 return response.status(500).send(text);
             }
 
-            fs.unlinkSync(request.file.path);
             const data = await result.json();
             console.debug(`${providerName} transcription response`, data);
             return response.json(data);
         } catch (error) {
             if (error instanceof SecretResolutionError) {
-                cleanupUploadedFile(request.file);
                 return response.status(error.status).json({ error: error.message });
             }
             console.error(`${providerName} transcription failed`, error);
             response.status(500).send('Internal server error');
+        } finally {
+            cleanupUploadedFile(request.file);
         }
     };
 }
@@ -1034,7 +1034,6 @@ router.post('/chutes/transcribe-audio', async (request, response) => {
 
         if (!isValidHostLabel(request.body?.model)) {
             console.warn('Chutes transcription model is not valid');
-            cleanupUploadedFile(request.file);
             return response.sendStatus(400);
         }
 
@@ -1066,7 +1065,6 @@ router.post('/chutes/transcribe-audio', async (request, response) => {
             return response.status(500).send(text);
         }
 
-        fs.unlinkSync(request.file.path);
         const data = await result.json();
         console.debug('Chutes transcription response', data);
 
@@ -1079,10 +1077,11 @@ router.post('/chutes/transcribe-audio', async (request, response) => {
         return response.json({ text: fullText });
     } catch (error) {
         if (error instanceof SecretResolutionError || error?.status === 400) {
-            cleanupUploadedFile(request.file);
             return response.status(error.status).json({ error: error.message });
         }
         console.error('Chutes transcription failed', error);
         response.status(500).send('Internal server error');
+    } finally {
+        cleanupUploadedFile(request.file);
     }
 });
