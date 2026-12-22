@@ -306,17 +306,35 @@ describe('Search, SD auxiliary, additional-headers, text-completions, and vector
         expect(togetherMissing.status).toBe(400);
         expect(togetherMissing.body).toHaveProperty('error');
 
-        const runpodOk = await request(makeApp())
-            .post('/api/sd/comfyrunpod/ping')
-            .send({ url: upstreamBaseUrl, secret_id: rpB });
-        expect(runpodOk.status).toBe(200);
-        expect(upstreamHits.at(-1).headers.authorization).toBe('Bearer rp-b');
+        const settingsPath = path.join(userRoot, 'settings.json');
+        const hadSettings = fs.existsSync(settingsPath);
+        const prevSettings = hadSettings ? fs.readFileSync(settingsPath, 'utf8') : null;
+        fs.writeFileSync(settingsPath, JSON.stringify({
+            extension_settings: {
+                sd: {
+                    comfy_runpod_url: upstreamBaseUrl,
+                },
+            },
+        }), 'utf8');
+        try {
+            const runpodOk = await request(makeApp())
+                .post('/api/sd/comfyrunpod/ping')
+                .send({ url: upstreamBaseUrl, secret_id: rpB });
+            expect(runpodOk.status).toBe(200);
+            expect(upstreamHits.at(-1).headers.authorization).toBe('Bearer rp-b');
 
-        const runpodMissing = await request(makeApp())
-            .post('/api/sd/comfyrunpod/ping')
-            .send({ url: upstreamBaseUrl, secret_id: 'missing-rp' });
-        expect(runpodMissing.status).toBe(400);
-        expect(runpodMissing.body).toHaveProperty('error');
+            const runpodMissing = await request(makeApp())
+                .post('/api/sd/comfyrunpod/ping')
+                .send({ url: upstreamBaseUrl, secret_id: 'missing-rp' });
+            expect(runpodMissing.status).toBe(400);
+            expect(runpodMissing.body).toHaveProperty('error');
+        } finally {
+            if (hadSettings) {
+                fs.writeFileSync(settingsPath, prevSettings, 'utf8');
+            } else {
+                fs.rmSync(settingsPath, { force: true });
+            }
+        }
 
         expect(upstreamHits).toHaveLength(3);
     });
