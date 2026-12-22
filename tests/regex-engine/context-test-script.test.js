@@ -3,12 +3,9 @@
  */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import fs from 'node:fs';
-import path from 'node:path';
 import vm from 'node:vm';
 import { createRequire } from 'node:module';
 import { TextDecoder, TextEncoder } from 'node:util';
-import { fileURLToPath } from 'node:url';
 import { describe, test, expect, jest, beforeEach } from '@jest/globals';
 import { SCRIPT_EXPORT_NAMES } from '../bookmarks/_mocks/script-exports.js';
 
@@ -16,8 +13,6 @@ Object.assign(globalThis, { TextEncoder, TextDecoder });
 globalThis.CSS ??= { supports: () => false, escape: (s) => String(s).replace(/([^\w-])/g, '\\$1') };
 const require = createRequire(import.meta.url);
 jest.unstable_mockModule('fflate', () => require('fflate'));
-
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
 const EXTRA_SCRIPT_EXPORTS = [
     'completeOnboardingPrompt',
