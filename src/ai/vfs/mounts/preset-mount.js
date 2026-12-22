@@ -95,8 +95,11 @@ export async function resolveCurrentPresetSymlinkTarget(ctx) {
 
 export async function readGlobalPresetSnapshot(owner, apiId, name) {
     const env = await getPreset(owner, apiId, name, { includeEnvelope: true });
-    if (!env.exists || !env.valid) {
+    if (!env.exists) {
         return { existed: false, kind: 'json', value: null };
+    }
+    if (!env.valid) {
+        throw vfsError('EIO', `Corrupted preset JSON at /preset/${apiId}/${name}.json: ${env.detail || 'invalid JSON'}`);
     }
     return { existed: true, kind: 'json', value: cloneJson(env.value) };
 }

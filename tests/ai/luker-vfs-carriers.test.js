@@ -1895,4 +1895,26 @@ describe.each(['fs', 'sqlite'])('src/ai/vfs LukerVfs (%s engine)', (storageMode)
         expect(await soloSetup.readdir('/chat/floors')).toEqual(['0.json']);
         expect(JSON.parse(await soloSetup.readFile('/chat/floor-state/tracker.json'))).toEqual({ hp: 100, mana: 50 });
     });
+
+    test('readGlobalPresetSnapshot surfaces corrupted preset JSON as EIO on read and write', async () => {
+        const brokenRaw = '{not valid json';
+        if (storageMode === 'fs') {
+            fs.writeFileSync(path.join(owner.directories.openAI_Settings, 'BrokenPreset.json'), brokenRaw, 'utf8');
+        } else {
+            const db = getStorageEngine()._dbFor(owner.handle);
+            db.prepare('INSERT OR REPLACE INTO presets (handle, dir_key, name, doc, updated_at) VALUES (?, ?, ?, ?, ?)')
+                .run(owner.handle, 'openAI_Settings', 'BrokenPreset', brokenRaw, Date.now());
+        }
+
+        const ledger = createTurnLedgerManager();
+        ledger.beginTurn(owner, { sessionId: 'sess-broken-preset', turnId: 'turn-broken-preset' });
+        const vfs = createVfs({ turnLedger: ledger, turnId: 'turn-broken-preset' });
+
+        await expect(vfs.readFile('/preset/openai/BrokenPreset.json')).rejects.toMatchObject({ code: 'EIO' });
+        await expect(vfs.writeFile('/preset/openai/BrokenPreset.json', '{}')).rejects.toMatchObject({ code: 'EIO' });
+        await expect(vfs.rm('/preset/openai/BrokenPreset.json')).rejects.toMatchObject({ code: 'EIO' });
+
+        const fin = await ledger.finalizeTurn(owner, { sessionId: 'sess-broken-preset', turnId: 'turn-broken-preset' });
+        expect(fin.changes).toEqual([]);
+    });
 });
