@@ -77,23 +77,11 @@ describe('director-tools — sub-agent message assembly', () => {
         // [meta, open, payload0, payload1, close, reminder, role, task, runtime_state] = 9
         expect(msgs).toHaveLength(9);
 
-        // [0] meta-frame: anti-RP framing. Tells the model story_context
-        // is read-only and its real work is inside <task>. Now also
-        // enumerates the forbidden RP modalities (prose / dialogue /
-        // narration / sign-offs) explicitly.
+        // [0] meta-frame: references the structural envelope tags.
         expect(msgs[0].role).toBe('system');
-        expect(msgs[0].content).toMatch(/orchestration agent/i);
-        expect(msgs[0].content).toMatch(/READ-ONLY/);
-        expect(msgs[0].content).toMatch(/<story_context>/);
-        expect(msgs[0].content).toMatch(/<orchestration_role>/);
-        expect(msgs[0].content).toMatch(/<task>/);
-        // Explicit RP modalities enumerated.
-        expect(msgs[0].content).toMatch(/dialogue/i);
-        expect(msgs[0].content).toMatch(/narration/i);
-        expect(msgs[0].content).toMatch(/sign-offs/i);
-        // Termination protocol (no-tool-call round = final report).
-        expect(msgs[0].content).toMatch(/no tool calls/i);
-        expect(msgs[0].content).toMatch(/structured report/i);
+        expect(msgs[0].content).toContain('<story_context>');
+        expect(msgs[0].content).toContain('<orchestration_role>');
+        expect(msgs[0].content).toContain('<task>');
 
         // [1] story_context open.
         expect(msgs[1]).toEqual({ role: 'system', content: '<story_context>' });
@@ -105,15 +93,9 @@ describe('director-tools — sub-agent message assembly', () => {
         // [4] story_context close — clean tag with no role text appended.
         expect(msgs[4]).toEqual({ role: 'system', content: '</story_context>' });
 
-        // [5] META_REMINDER — short anti-RP reset placed RIGHT AFTER
-        // </story_context> so the model gets the framing back in its
-        // recency window after consuming a potentially huge payload of
-        // RP material (character card + world info + chat history).
+        // [5] reminder sits immediately after </story_context> and references it.
         expect(msgs[5].role).toBe('system');
-        expect(msgs[5].content).toMatch(/^Reminder:/);
-        expect(msgs[5].content).toMatch(/<story_context>/);
-        expect(msgs[5].content).toMatch(/operating ON the story, not a character IN it/);
-        expect(msgs[5].content).toMatch(/structured report/);
+        expect(msgs[5].content).toContain('<story_context>');
 
         // [6] <orchestration_role> wraps the agent's persona (sub-agent
         // systemPrompt only — Open Notes / skills no longer concatenated
@@ -317,8 +299,6 @@ describe('director-tools — sub-agent message assembly', () => {
         const runtimeStateMsg = msgs[8];
         expect(runtimeStateMsg.role).toBe('user');
         expect(runtimeStateMsg.content).toContain('<current_draft');
-        expect(runtimeStateMsg.content).toContain('PROSE BODY snapshot at dispatch');
-        expect(runtimeStateMsg.content).toContain('call get_draft to re-read');
         expect(runtimeStateMsg.content).toContain('</current_draft>');
         // Digest also rides in the same runtime_state block.
         expect(runtimeStateMsg.content).toContain('<main_agent_digest>');

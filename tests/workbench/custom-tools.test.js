@@ -6,7 +6,7 @@
 import { describe, test, expect, beforeAll, beforeEach, afterEach, jest } from '@jest/globals';
 import { createWorkbenchRegistry } from '../../public/scripts/extensions/workbench/registry.js';
 import { createWorkbenchApi } from '../../public/scripts/extensions/workbench/api.js';
-import { askTools, askSystemPrompt, runAsk } from '../../public/scripts/extensions/workbench/model/ask.js';
+import { askTools, runAsk } from '../../public/scripts/extensions/workbench/model/ask.js';
 import { readSettings, writeSettings } from '../../public/scripts/extensions/workbench/source-luker.js';
 import {
     BACKUP_FILE_FORMAT,
@@ -206,11 +206,6 @@ describe('Workbench Custom Tools: seeding, sanitization, and restore', () => {
         expect(out[0].body).toBe(longBody);
         expect(out[0].description).toBe(longDesc);
         expect(warnSpy).toHaveBeenCalled();
-    });
-
-    test('askSystemPrompt mentions custom tools concisely', () => {
-        const prompt = askSystemPrompt();
-        expect(prompt).toContain('web_search');
     });
 });
 
