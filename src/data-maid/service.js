@@ -19,6 +19,8 @@ import {
     isStorageInitialized,
 } from '../storage/index.js';
 import { assertWritable } from '../storage/read-only-mode.js';
+import { UnreadableResourceError } from '../storage/errors.js';
+import { readPresetInventory } from '../storage/preset-inventory.js';
 import { PRESET_FOLDER_BY_API_ID } from '../storage/repositories/preset-repo.js';
 import { SIDECAR_EXT, SIDECAR_INFIX, parseSidecarFilename } from '../storage/engines/sidecar-naming.js';
 import { TRANSIENT_MEDIA_DIRECTORY } from '../transient-sessions.js';
@@ -237,6 +239,14 @@ export class DataMaidService {
      */
     static TOKENS = new Map();
 
+    static clearTokensForHandle(handle) {
+        for (const [token, entry] of this.TOKENS.entries()) {
+            if (entry.handle === handle) {
+                this.TOKENS.delete(token);
+            }
+        }
+    }
+
     /**
      * @param {string} handle
      * @param {import('../users.js').UserDirectoryList} directories
@@ -439,9 +449,11 @@ export class DataMaidService {
                 const stateRecords = await presetRepo.listStateRecords(this.handle, apiId);
                 for (const record of Array.isArray(stateRecords) ? stateRecords : []) {
                     if (!record?.name || !record?.namespace) continue;
-                    const stateDoc = await presetRepo.getState(this.handle, apiId, record.name, record.namespace);
-                    if (stateDoc) {
-                        collectFromText(JSON.stringify(stateDoc));
+                    try {
+                        const stateDoc = await presetRepo.getState(this.handle, apiId, record.name, record.namespace);
+                        if (stateDoc) collectFromText(JSON.stringify(stateDoc));
+                    } catch (err) {
+                        if (!(err instanceof UnreadableResourceError)) throw err;
                     }
                 }
             }
@@ -453,7 +465,13 @@ export class DataMaidService {
                 if (!key?.name) continue;
                 const isGroup = Boolean(key.isGroup);
                 const opts = { isGroup, groupId: key.groupId };
-                const chat = await chatRepo.get(this.handle, key.charDir, key.name, opts);
+                let chat = null;
+                try {
+                    chat = await chatRepo.get(this.handle, key.charDir, key.name, opts);
+                } catch (err) {
+                    if (!(err instanceof UnreadableResourceError)) throw err;
+                    continue;
+                }
                 if (!chat) continue;
 
                 const rawJsonl = serializeChatToJsonl(chat);
@@ -463,9 +481,11 @@ export class DataMaidService {
 
                 const namespaces = await chatRepo.listStateNamespaces(this.handle, key.charDir, key.name, opts);
                 for (const ns of Array.isArray(namespaces) ? namespaces : []) {
-                    const stateDoc = await chatRepo.getState(this.handle, key.charDir, key.name, ns, opts);
-                    if (stateDoc) {
-                        collectFromText(JSON.stringify(stateDoc));
+                    try {
+                        const stateDoc = await chatRepo.getState(this.handle, key.charDir, key.name, ns, opts);
+                        if (stateDoc) collectFromText(JSON.stringify(stateDoc));
+                    } catch (err) {
+                        if (!(err instanceof UnreadableResourceError)) throw err;
                     }
                 }
 
@@ -547,11 +567,20 @@ export class DataMaidService {
                 const presetDir = this.directories[dirKey];
                 if (!presetDir || scannedPresetDirs.has(presetDir)) continue;
                 scannedPresetDirs.add(presetDir);
+                const scannedPaths = new Set();
                 const presetEntries = await readdirIfExists(presetDir);
                 for (const entry of presetEntries) {
                     if (!entry.isFile() || !isStateSidecarFile(entry.name)) continue;
-                    const raw = await readFileIfExists(path.join(presetDir, entry.name));
-                    collectFromText(raw);
+                    const entryPath = path.join(presetDir, entry.name);
+                    scannedPaths.add(entryPath);
+                    collectFromText(await readFileIfExists(entryPath));
+                }
+                const inventory = readPresetInventory({ folder: presetDir, dirKey, boundary: this.directories.root });
+                for (const item of inventory.entries.values()) {
+                    if (item.record.kind !== 'preset-state') continue;
+                    if (scannedPaths.has(item.absolutePath)) continue;
+                    scannedPaths.add(item.absolutePath);
+                    collectFromText(await readFileIfExists(item.absolutePath));
                 }
             }
 

@@ -72,6 +72,7 @@ import { STAGING_PREFIX, isStagingEntryName } from '../sync/staging.js';
 import { runWholesaleWrite } from '../sync/in-progress-gate.js';
 import { syncService } from '../sync/sync-service.js';
 import { clearIdempotencyStoreForHandle } from '../middleware/idempotency.js';
+import { DataMaidService } from '../data-maid/service.js';
 import { defaultAiService } from '../ai/service.js';
 import { purgeUserTrash } from '../trash/service.js';
 
@@ -2515,6 +2516,7 @@ router.post('/reset-step2', async (request, response, next) => {
             defaultAiService.evictUser(handle);
             await purgeUserTrash(request.user, handle);
             clearIdempotencyStoreForHandle(handle);
+            DataMaidService.clearTokensForHandle(handle);
 
             await ensurePublicDirectoriesExist();
             await checkForNewContent([request.user.directories]);

@@ -128,6 +128,7 @@ import {
 } from '../storage/migration/state.js';
 
 import { clearIdempotencyStoreForHandle } from '../middleware/idempotency.js';
+import { DataMaidService } from '../data-maid/service.js';
 import { defaultAiService } from '../ai/service.js';
 import { purgeUserTrash } from '../trash/service.js';
 
@@ -1338,6 +1339,7 @@ router.post('/delete', requireAdminMiddleware, async (request, response, next) =
             const trashTarget = globalThis.DATA_ROOT || directories;
             await purgeUserTrash(trashTarget, targetHandle);
             clearIdempotencyStoreForHandle(targetHandle);
+            DataMaidService.clearTokensForHandle(targetHandle);
 
             await storage.removeItem(toAvatarKey(targetHandle));
             await storage.removeItem(userKey);

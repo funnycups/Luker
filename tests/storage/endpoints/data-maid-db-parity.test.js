@@ -559,4 +559,19 @@ describe('Data Maid SQLite orphan group chat hash parity', () => {
         expect(remaining).not.toBeNull();
         expect(remaining.body[0].mes).toBe('message from chat B');
     });
+
+    test('skips corrupt preset state and chat rows throwing UnreadableResourceError during generateReport', async () => {
+        const { UnreadableResourceError } = await import('../../../src/storage/errors.js');
+        jest.spyOn(getPresetRepo(), 'listStateRecords').mockResolvedValueOnce([
+            { name: 'Default', namespace: 'corrupt-ns' },
+        ]);
+        jest.spyOn(getPresetRepo(), 'getState').mockRejectedValueOnce(new UnreadableResourceError('preset_state', 'corrupt'));
+        jest.spyOn(getChatRepo(), 'listAll').mockResolvedValueOnce([
+            { key: { charDir: 'Alice', name: 'bad-chat', isGroup: false } },
+        ]);
+        jest.spyOn(getChatRepo(), 'get').mockRejectedValueOnce(new UnreadableResourceError('chat', 'corrupt'));
+
+        const report = await new DataMaidService(handle, harness.dirs).generateReport();
+        expect(Array.isArray(report.images)).toBe(true);
+    });
 });
