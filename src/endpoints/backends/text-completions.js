@@ -233,7 +233,9 @@ router.post('/props', async function (request, response) {
         if (apiType === TEXTGEN_TYPES.LLAMACPP && props.chat_template && props.chat_template.endsWith('\u0000')) {
             props.chat_template = props.chat_template.slice(0, -1) + '\n';
         }
-        props.chat_template_hash = createHash('sha256').update(props.chat_template).digest('hex');
+        if (typeof props.chat_template === 'string') {
+            props.chat_template_hash = createHash('sha256').update(props.chat_template).digest('hex');
+        }
         console.debug(`Model properties: ${JSON.stringify(props)}`);
         return response.send(props);
     } catch (error) {

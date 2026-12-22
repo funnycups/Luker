@@ -116,19 +116,19 @@ router.post('/status', async function (request, response) {
         // We catch errors both from the response not having a successful HTTP status and from JSON parsing failing
 
         // Kobold United API version
-        fetch(`${api_server}/v1/info/version`).then(response => {
+        fetch(`${api_server}/v1/info/version`, { headers: args.headers }).then(response => {
             if (!response.ok) throw new Error(`Kobold API error: ${response.status, response.statusText}`);
             return response.json();
         }).catch(() => ({ result: '0.0.0' })),
 
         // KoboldCpp version
-        fetch(`${api_server}/extra/version`).then(response => {
+        fetch(`${api_server}/extra/version`, { headers: args.headers }).then(response => {
             if (!response.ok) throw new Error(`Kobold API error: ${response.status, response.statusText}`);
             return response.json();
         }).catch(() => ({ version: '0.0' })),
 
         // Current model
-        fetch(`${api_server}/v1/model`).then(response => {
+        fetch(`${api_server}/v1/model`, { headers: args.headers }).then(response => {
             if (!response.ok) throw new Error(`Kobold API error: ${response.status, response.statusText}`);
             return response.json();
         }).catch(() => null),
