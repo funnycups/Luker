@@ -34,12 +34,24 @@ const REVERSE_PROXY_APIS = new Set([
     'xai',
     'zai',
     'moonshot',
+    'openrouter',
+    'groq',
+    'cohere',
+    'aimlapi',
+    'nanogpt',
+    'electronhub',
+    'chutes',
+    'pollinations',
+    'workers_ai',
 ]);
 
 const VIDEO_CAPTION_APIS = new Set([
     'google',
     'vertexai',
     'zai',
+    'openrouter',
+    'custom',
+    'moonshot',
 ]);
 
 const API_LABELS = Object.freeze({

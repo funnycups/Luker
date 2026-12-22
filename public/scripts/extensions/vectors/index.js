@@ -445,7 +445,8 @@ async function processFiles(chat) {
                 continue;
             }
 
-            message.mes = message.mes.substring(message.extra.fileLength);
+            const rawMessage = message.mes;
+            const trimmedMessage = rawMessage.substring(message.extra.fileLength);
 
             const allFileChunks = [];
             const queryText = await getQueryText(chat, 'file');
@@ -470,10 +471,16 @@ async function processFiles(chat) {
                 }
             }
 
-            message.mes = `${allFileChunks.join('\n\n')}\n\n${message.mes}`;
+            if (allFileChunks.length > 0) {
+                message.mes = `${allFileChunks.join('\n\n')}\n\n${trimmedMessage}`;
+            }
         }
     } catch (error) {
+        if (error?.name === 'AbortError') {
+            throw error;
+        }
         console.error('Vectors: Failed to retrieve files', error);
+        toastr.error(t`Failed to retrieve attached file vectors. Original attachment text was kept.`, 'Vector Storage');
     }
 }
 
@@ -568,7 +575,7 @@ async function retrieveFileChunks(queryText, collectionId) {
 }
 
 
-async function rearrangeChat(chat, _contextSize, _abort, type) {
+async function rearrangeChat(chat, _contextSize, abort, type) {
     try {
         if (type === 'quiet') {
             console.debug('Vectors: Skipping quiet prompt');
@@ -648,6 +655,10 @@ async function rearrangeChat(chat, _contextSize, _abort, type) {
         const insertedText = getPromptText(queriedMessages);
         setExtensionPrompt(EXTENSION_PROMPT_TAG, insertedText, settings.position, settings.depth, settings.include_wi);
     } catch (error) {
+        if (error?.name === 'AbortError') {
+            abort?.(true);
+            throw error;
+        }
         toastr.error(t`Generation interceptor aborted. Check browser console for more details.`, 'Vector Storage');
         console.error('Vectors: Failed to rearrange chat', error);
     }
@@ -884,6 +895,9 @@ async function rerankResults(queryText, metadata, topK) {
         console.log(`Vectors: Reranked ${metadata.length} candidates to ${reranked.length} results`);
         return reranked;
     } catch (error) {
+        if (error?.name === 'AbortError') {
+            throw error;
+        }
         console.error('Vectors: Rerank error, falling back to original order:', error);
         return metadata.slice(0, topK);
     }

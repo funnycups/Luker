@@ -91,7 +91,7 @@ export function createVectorsSyncController({
                     try {
                         await insertVectorItems(chatId, chunkedBatch);
                     } catch (insertError) {
-                        if (fatalCauses.has(insertError?.cause)) {
+                        if (insertError?.name === 'AbortError' || fatalCauses.has(insertError?.cause)) {
                             throw insertError;
                         }
                         console.warn('Vectors: insert failed for batch — marking for skip', insertError);
@@ -116,6 +116,9 @@ export function createVectorsSyncController({
                 }, runSync)
                 : await runSync();
         } catch (error) {
+            if (error?.name === 'AbortError') {
+                throw error;
+            }
             function getErrorMessage(cause) {
                 switch (cause) {
                     case 'profile_missing':

@@ -101,6 +101,9 @@ export function createCaptionController({
 
         await withCaptionActivity(async () => {
             const imageData = await fetchImpl(mediaAttachment.url);
+            if (!imageData.ok) {
+                throw new Error(`Failed to fetch media (${imageData.status}): ${mediaAttachment.url}`);
+            }
             const blob = await imageData.blob();
             const fileName = mediaAttachment.url.split('/').pop().split('?')[0] || 'image.jpg';
             const file = new File([blob], fileName, { type: blob.type });
@@ -152,6 +155,9 @@ export function createCaptionController({
                 return await withCaptionActivity(async () => {
                     try {
                         const fetchResult = await fetchImpl(mediaAttachment.url);
+                        if (!fetchResult.ok) {
+                            throw new Error(`Failed to fetch media (${fetchResult.status}): ${mediaAttachment.url}`);
+                        }
                         const blob = await fetchResult.blob();
                         const fileName = mediaAttachment.url.split('/').pop().split('?')[0] || 'image.jpg';
                         const file = new File([blob], fileName, { type: blob.type });

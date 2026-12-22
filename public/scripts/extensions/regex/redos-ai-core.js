@@ -521,17 +521,6 @@ export function extractErrorMessage(error) {
 }
 
 /**
- * Escapes `{{` macro openers before passing text to `generateRaw` so
- * `createRawPrompt -> substituteParams` does not expand macros inside regex
- * sources or samples, while the sink-stage `unescapeMacroBraces` restores them.
- * @param {string} text Raw text
- * @returns {string}
- */
-export function escapeMacrosForGenerateRaw(text) {
-    return String(text ?? '').replace(/\{(?=\{)/g, '\\{');
-}
-
-/**
  * Sends a regex diagnosis request via either the explicitly selected Connection
  * Profile or the auxiliary task AI resolved through `context.resolveTaskAi({ role: 'auxiliary' })`
  * and `context.generateTask`, propagating `AbortSignal` end-to-end.

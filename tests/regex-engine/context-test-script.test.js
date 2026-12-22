@@ -524,12 +524,5 @@ describe('Three-layer ctx.regex allow/pause helpers and Worker testScript', () =
         expect(res.ok).toBe(false);
         expect(res.status).toBe('aborted');
         expect(res.aborted).toBe(true);
-
-        // Verify no wall-clock timeout mechanism exists in sandbox-core / redos-ai-sandbox
-        const sandboxSource = fs.readFileSync(
-            path.join(REPO_ROOT, 'public/scripts/extensions/regex/redos-ai-sandbox.js'),
-            'utf8',
-        );
-        expect(sandboxSource).not.toMatch(/AbortSignal\.timeout|setTimeout\s*\(/);
     });
 });

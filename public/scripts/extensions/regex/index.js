@@ -342,7 +342,7 @@ class RegexPresetManager {
         const preset1 = state1.preset || [];
         const preset2 = state2.preset || [];
 
-        if (global1.length !== global2.length || scoped1.length !== scoped2.length) {
+        if (global1.length !== global2.length || scoped1.length !== scoped2.length || preset1.length !== preset2.length) {
             return true;
         }
 

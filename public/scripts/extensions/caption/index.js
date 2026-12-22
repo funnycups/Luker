@@ -359,7 +359,7 @@ async function captionMultimodal(base64Img, externalPrompt) {
     let prompt = externalPrompt || extension_settings.caption.prompt;
 
     if (!externalPrompt && extension_settings.caption.prompt_ask) {
-        const customPrompt = await callGenericPopup('Enter a comment or question:', POPUP_TYPE.INPUT, prompt, { rows: 4 });
+        const customPrompt = await callGenericPopup(t`Enter a comment or question:`, POPUP_TYPE.INPUT, prompt, { rows: 4 });
         if (!customPrompt) {
             throw new Error('User aborted the caption sending.');
         }
@@ -491,7 +491,8 @@ export async function init() {
         if (!extension_settings.caption.multimodal_model) {
             const dropdown = $('#caption_multimodal_model');
             const options = dropdown.find(`option[data-type="${extension_settings.caption.multimodal_api}"]`);
-            extension_settings.caption.multimodal_model = String(options.first().val());
+            const firstVal = options.first().val();
+            extension_settings.caption.multimodal_model = firstVal ? String(firstVal) : '';
         }
         $('#caption_multimodal_block').toggle(isMultimodal);
         $('#caption_prompt_block').toggle(isMultimodal);
@@ -571,6 +572,7 @@ export async function init() {
             } : {}),
             ...(useBaseUrl ? { base_url: baseUrl } : {}),
             ...(activeSecretId ? { secret_id: activeSecretId } : {}),
+            ...(useBaseUrl && !activeSecretId ? { strict_secret_id: true } : {}),
         };
     }
 
@@ -607,16 +609,19 @@ export async function init() {
             }
         }
 
-        await processEndpoint('openrouter', '/api/openrouter/models/multimodal');
-        await processEndpoint('aimlapi', '/api/backends/chat-completions/multimodal-models/aimlapi');
-        await processEndpoint('pollinations', '/api/backends/chat-completions/multimodal-models/pollinations');
-        await processEndpoint('nanogpt', '/api/backends/chat-completions/multimodal-models/nanogpt');
-        await processEndpoint('chutes', '/api/backends/chat-completions/multimodal-models/chutes');
-        await processEndpoint('electronhub', '/api/backends/chat-completions/multimodal-models/electronhub');
+        await processEndpoint('openrouter', '/api/openrouter/models/multimodal', buildMultimodalEndpointParams('openrouter'));
+        await processEndpoint('aimlapi', '/api/backends/chat-completions/multimodal-models/aimlapi', buildMultimodalEndpointParams('aimlapi'));
+        await processEndpoint('pollinations', '/api/backends/chat-completions/multimodal-models/pollinations', buildMultimodalEndpointParams('pollinations'));
+        await processEndpoint('nanogpt', '/api/backends/chat-completions/multimodal-models/nanogpt', buildMultimodalEndpointParams('nanogpt'));
+        await processEndpoint('chutes', '/api/backends/chat-completions/multimodal-models/chutes', buildMultimodalEndpointParams('chutes'));
+        await processEndpoint('electronhub', '/api/backends/chat-completions/multimodal-models/electronhub', buildMultimodalEndpointParams('electronhub'));
         await processEndpoint('mistral', '/api/backends/chat-completions/multimodal-models/mistral', buildMultimodalEndpointParams('mistral'));
         await processEndpoint('xai', '/api/backends/chat-completions/multimodal-models/xai', buildMultimodalEndpointParams('xai'));
         await processEndpoint('moonshot', '/api/backends/chat-completions/multimodal-models/moonshot', buildMultimodalEndpointParams('moonshot'));
-        await processEndpoint('workers_ai', '/api/backends/chat-completions/multimodal-models/workers_ai', { workers_ai_account_id: oai_settings.workers_ai_account_id });
+        await processEndpoint('workers_ai', '/api/backends/chat-completions/multimodal-models/workers_ai', {
+            ...buildMultimodalEndpointParams('workers_ai'),
+            workers_ai_account_id: oai_settings.workers_ai_account_id,
+        });
     }
 
     await addSettings();

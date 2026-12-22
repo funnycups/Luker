@@ -38,7 +38,6 @@ import {
     buildRetryFeedback,
     getAvailableConnectionProfiles,
     extractErrorMessage,
-    escapeMacrosForGenerateRaw,
     requestAiDiagnosis,
     locateRegexScriptById,
     applyRegexScriptPatch,
@@ -62,7 +61,6 @@ export {
     buildRetryFeedback,
     getAvailableConnectionProfiles,
     extractErrorMessage,
-    escapeMacrosForGenerateRaw,
     requestAiDiagnosis,
     locateRegexScriptById,
     applyRegexScriptPatch,
@@ -196,7 +194,7 @@ function populateProfileSelect(selectEl, { preferCurrentValue = false } = {}) {
 
     const defaultOpt = document.createElement('option');
     defaultOpt.value = '';
-    defaultOpt.textContent = t`Current Main API`;
+    defaultOpt.textContent = t`Follow Background Helper API`;
     selectEl.appendChild(defaultOpt);
 
     const { profiles, error: loadError } = getAvailableConnectionProfiles();
@@ -976,7 +974,7 @@ export function mountRegexAiFixPanel(options) {
         if (profileRefresh.fellBackToMainApi) {
             saveAiFixProfileId('');
             if (typeof toastr !== 'undefined') {
-                toastr.info(t`Selected connection profile was removed. Switched to Current Main API.`);
+                toastr.info(t`Selected connection profile was removed. Switched to Background Helper API.`);
             }
         }
 
