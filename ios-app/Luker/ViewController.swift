@@ -45,10 +45,59 @@ final class ViewController: UIViewController {
     private var isUnconfiguredLite: Bool {
         LukerBuildFlavor.isLite && !LukerEndpointConfig.shared.selection.hasConfiguredRemoteEndpoint
     }
+    private struct ActiveJSDialogSession {
+        weak var host: UIViewController?
+        let cancel: () -> Void
+    }
+
+    private final class JSDialogCompletion<Value> {
+        private var handler: ((Value) -> Void)?
+        private let cancelValue: Value
+        private var onFinish: (() -> Void)?
+
+        init(
+            cancelValue: Value,
+            handler: @escaping (Value) -> Void,
+            onFinish: @escaping () -> Void
+        ) {
+            self.cancelValue = cancelValue
+            self.handler = handler
+            self.onFinish = onFinish
+        }
+
+        func complete(_ value: Value) {
+            guard let handler = self.handler else { return }
+            self.handler = nil
+            let finish = self.onFinish
+            self.onFinish = nil
+            handler(value)
+            finish?()
+        }
+
+        func cancel() {
+            complete(cancelValue)
+        }
+
+        deinit {
+            guard let handler = self.handler else { return }
+            self.handler = nil
+            let finish = self.onFinish
+            self.onFinish = nil
+            handler(cancelValue)
+            if let finish {
+                if Thread.isMainThread {
+                    finish()
+                } else {
+                    DispatchQueue.main.async(execute: finish)
+                }
+            }
+        }
+    }
+
     private var bootGeneration = 0
     private var navigationFailureAlertShown = false
-    private var downloadShareViewController: UIViewController?
     private var popupViewController: LukerPopupWebViewController?
+    private var activeMainJSDialogs: [UUID: ActiveJSDialogSession] = [:]
 
     // MARK: - HTTP authentication state
 
@@ -737,6 +786,7 @@ final class ViewController: UIViewController {
 
     private func clearWebViewForEndpointSetup() {
         dismissPopupWindow(animated: false)
+        cancelMainJSDialogs()
         needsReloadAfterBackgroundTermination = false
         guard let webView else { return }
         webView.stopLoading()
@@ -1107,20 +1157,42 @@ final class ViewController: UIViewController {
         return self
     }
 
+    private func canPresentModal(on host: UIViewController) -> Bool {
+        host.viewIfLoaded?.window != nil
+            && !host.isBeingPresented
+            && !host.isBeingDismissed
+            && host.transitionCoordinator == nil
+            && host.presentedViewController == nil
+            && (host === self || host.presentingViewController != nil)
+    }
+
+    private func cancelMainJSDialogs(hostedBy host: UIViewController? = nil) {
+        let entries = activeMainJSDialogs
+        for (id, session) in entries {
+            if let host {
+                guard session.host === host else { continue }
+            }
+            activeMainJSDialogs.removeValue(forKey: id)
+            session.cancel()
+        }
+    }
+
     private func presentPopupWebView(_ popupWebView: WKWebView, initialURL: URL?) -> Bool {
         if let existing = popupViewController,
            presentedViewController === existing,
            !existing.isBeingDismissed {
+            cancelMainJSDialogs(hostedBy: existing)
             existing.replaceWebView(popupWebView, initialURL: initialURL)
             return true
         }
 
+        weak var createdController: LukerPopupWebViewController?
         let controller = LukerPopupWebViewController(
             webView: popupWebView,
             initialURL: initialURL,
             onHttpAuthChallenge: { [weak self] challenge, presenter, completionHandler in
                 guard let self else {
-                    completionHandler(.performDefaultHandling, nil)
+                    completionHandler(.cancelAuthenticationChallenge, nil)
                     return
                 }
                 self.handleHttpAuthChallenge(challenge, presenter: presenter, completionHandler: completionHandler)
@@ -1130,21 +1202,42 @@ final class ViewController: UIViewController {
             },
             onClosed: { [weak self] in
                 guard let self else { return }
-                self.popupViewController = nil
+                if let createdController {
+                    self.cancelMainJSDialogs(hostedBy: createdController)
+                    if self.popupViewController === createdController {
+                        self.popupViewController = nil
+                    }
+                }
+                guard self.popupViewController == nil, self.presentedViewController == nil else {
+                    return
+                }
                 self.schedulePendingEndpointSettingsIfReady()
                 self.showPendingCrashIfNeeded()
                 self.presentNextHttpAuthDialog()
             }
         )
+        createdController = controller
         controller.loadViewIfNeeded()
 
         if let presented = presentedViewController {
             if presented.isBeingDismissed, let coordinator = presented.transitionCoordinator {
+                if let previousPending = popupViewController, previousPending !== presented {
+                    popupViewController = nil
+                    previousPending.closePopup(animated: false)
+                }
                 popupViewController = controller
                 coordinator.animate(alongsideTransition: nil) { [weak self] _ in
-                    guard let self,
-                          self.popupViewController === controller,
-                          self.presentedViewController == nil else {
+                    guard let self else {
+                        controller.closePopup(animated: false)
+                        return
+                    }
+                    guard self.popupViewController === controller else {
+                        controller.closePopup(animated: false)
+                        return
+                    }
+                    guard self.presentedViewController == nil, self.canPresentModal(on: self) else {
+                        self.popupViewController = nil
+                        controller.closePopup(animated: false)
                         return
                     }
                     self.present(controller, animated: true)
@@ -1159,6 +1252,35 @@ final class ViewController: UIViewController {
             return false
         }
 
+        if !canPresentModal(on: self) {
+            if let coordinator = transitionCoordinator {
+                popupViewController = controller
+                coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+                    guard let self else {
+                        controller.closePopup(animated: false)
+                        return
+                    }
+                    guard self.popupViewController === controller else {
+                        controller.closePopup(animated: false)
+                        return
+                    }
+                    guard self.presentedViewController == nil, self.canPresentModal(on: self) else {
+                        self.popupViewController = nil
+                        controller.closePopup(animated: false)
+                        return
+                    }
+                    self.present(controller, animated: true)
+                }
+                return true
+            }
+            LukerDebugTrail.shared.append(
+                category: "native",
+                text: "popup presentation skipped: host cannot present modal"
+            )
+            controller.closePopup(animated: false)
+            return false
+        }
+
         popupViewController = controller
         present(controller, animated: true)
         return true
@@ -1167,6 +1289,7 @@ final class ViewController: UIViewController {
     private func dismissPopupWindow(animated: Bool) {
         guard let popup = popupViewController else { return }
         popupViewController = nil
+        cancelMainJSDialogs(hostedBy: popup)
         popup.closePopup(animated: animated)
     }
 
@@ -1539,6 +1662,7 @@ extension ViewController: WKNavigationDelegate {
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         dismissPopupWindow(animated: false)
+        cancelMainJSDialogs()
         LukerKeepAliveManager.shared.forceResetForProcessTermination()
         if case .needsEndpointSetup = currentBootState {
             clearWebViewForEndpointSetup()
@@ -1826,18 +1950,102 @@ extension ViewController: WKUIDelegate {
 
     /// JS alert()/confirm()/prompt() land here; show them natively so the web
     /// UI can use the same dialogs it uses on Android.
+    private func presentMainJavaScriptDialog<Value>(
+        cancelValue: Value,
+        buildAlert: @escaping (JSDialogCompletion<Value>) -> UIAlertController,
+        completionHandler: @escaping (Value) -> Void
+    ) {
+        let dialogID = UUID()
+        let completion = JSDialogCompletion(
+            cancelValue: cancelValue,
+            handler: completionHandler,
+            onFinish: { [weak self] in
+                guard let self else { return }
+                self.activeMainJSDialogs.removeValue(forKey: dialogID)
+                self.schedulePendingEndpointSettingsIfReady()
+                self.presentNextHttpAuthDialog()
+            }
+        )
+
+        func attemptPresentation(allowTransitionDeferral: Bool) {
+            let host = self.activePresentationHost
+            if self.canPresentModal(on: host) {
+                self.activeMainJSDialogs[dialogID] = ActiveJSDialogSession(
+                    host: host,
+                    cancel: { [weak completion] in
+                        completion?.cancel()
+                    }
+                )
+                let alert = buildAlert(completion)
+                host.present(alert, animated: true)
+                return
+            }
+            if allowTransitionDeferral {
+                if let presented = host.presentedViewController,
+                   presented.isBeingDismissed,
+                   let coordinator = presented.transitionCoordinator {
+                    self.activeMainJSDialogs[dialogID] = ActiveJSDialogSession(
+                        host: presented,
+                        cancel: { [weak completion] in
+                            completion?.cancel()
+                        }
+                    )
+                    coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+                        guard let self else {
+                            completion.cancel()
+                            return
+                        }
+                        self.activeMainJSDialogs.removeValue(forKey: dialogID)
+                        attemptPresentation(allowTransitionDeferral: false)
+                    }
+                    return
+                }
+                if (host.isBeingPresented || host.isBeingDismissed),
+                   let coordinator = host.transitionCoordinator {
+                    self.activeMainJSDialogs[dialogID] = ActiveJSDialogSession(
+                        host: host,
+                        cancel: { [weak completion] in
+                            completion?.cancel()
+                        }
+                    )
+                    coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+                        guard let self else {
+                            completion.cancel()
+                            return
+                        }
+                        self.activeMainJSDialogs.removeValue(forKey: dialogID)
+                        attemptPresentation(allowTransitionDeferral: false)
+                    }
+                    return
+                }
+            }
+            LukerDebugTrail.shared.append(
+                category: "native",
+                text: "js dialog suppressed: modal presentation unavailable"
+            )
+            completion.cancel()
+        }
+
+        attemptPresentation(allowTransitionDeferral: true)
+    }
+
     func webView(
         _ webView: WKWebView,
         runJavaScriptAlertPanelWithMessage message: String,
         initiatedByFrame frame: WKFrameInfo,
         completionHandler: @escaping () -> Void
     ) {
-        let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: NSLocalizedString("close", comment: ""), style: .default) { [weak self] _ in
-            completionHandler()
-            self?.schedulePendingEndpointSettingsIfReady()
-        })
-        present(alert, animated: true)
+        presentMainJavaScriptDialog(
+            cancelValue: (),
+            buildAlert: { completion in
+                let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+                alert.addAction(UIAlertAction(title: NSLocalizedString("close", comment: ""), style: .default) { _ in
+                    completion.complete(())
+                })
+                return alert
+            },
+            completionHandler: completionHandler
+        )
     }
 
     func webView(
@@ -1846,16 +2054,20 @@ extension ViewController: WKUIDelegate {
         initiatedByFrame frame: WKFrameInfo,
         completionHandler: @escaping (Bool) -> Void
     ) {
-        let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: NSLocalizedString("ok", comment: ""), style: .default) { [weak self] _ in
-            completionHandler(true)
-            self?.schedulePendingEndpointSettingsIfReady()
-        })
-        alert.addAction(UIAlertAction(title: NSLocalizedString("cancel", comment: ""), style: .cancel) { [weak self] _ in
-            completionHandler(false)
-            self?.schedulePendingEndpointSettingsIfReady()
-        })
-        present(alert, animated: true)
+        presentMainJavaScriptDialog(
+            cancelValue: false,
+            buildAlert: { completion in
+                let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+                alert.addAction(UIAlertAction(title: NSLocalizedString("ok", comment: ""), style: .default) { _ in
+                    completion.complete(true)
+                })
+                alert.addAction(UIAlertAction(title: NSLocalizedString("cancel", comment: ""), style: .cancel) { _ in
+                    completion.complete(false)
+                })
+                return alert
+            },
+            completionHandler: completionHandler
+        )
     }
 
     func webView(
@@ -1865,18 +2077,22 @@ extension ViewController: WKUIDelegate {
         initiatedByFrame frame: WKFrameInfo,
         completionHandler: @escaping (String?) -> Void
     ) {
-        let alert = UIAlertController(title: nil, message: prompt, preferredStyle: .alert)
-        alert.addTextField { textField in
-            textField.text = defaultText
-        }
-        alert.addAction(UIAlertAction(title: NSLocalizedString("ok", comment: ""), style: .default) { [weak self] _ in
-            completionHandler(alert.textFields?.first?.text)
-            self?.schedulePendingEndpointSettingsIfReady()
-        })
-        alert.addAction(UIAlertAction(title: NSLocalizedString("cancel", comment: ""), style: .cancel) { [weak self] _ in
-            completionHandler(nil)
-            self?.schedulePendingEndpointSettingsIfReady()
-        })
-        present(alert, animated: true)
+        presentMainJavaScriptDialog(
+            cancelValue: nil,
+            buildAlert: { completion in
+                let alert = UIAlertController(title: nil, message: prompt, preferredStyle: .alert)
+                alert.addTextField { textField in
+                    textField.text = defaultText
+                }
+                alert.addAction(UIAlertAction(title: NSLocalizedString("ok", comment: ""), style: .default) { [weak alert] _ in
+                    completion.complete(alert?.textFields?.first?.text)
+                })
+                alert.addAction(UIAlertAction(title: NSLocalizedString("cancel", comment: ""), style: .cancel) { _ in
+                    completion.complete(nil)
+                })
+                return alert
+            },
+            completionHandler: completionHandler
+        )
     }
 }

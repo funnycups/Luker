@@ -267,14 +267,43 @@ final class LukerExternalLinkPolicyTests: XCTestCase {
     }
 
     func testRealWebKitWindowFeaturesAndIframeOAuthPopupFlow() {
+        final class OfflinePopupNavigationDelegate: NSObject, WKNavigationDelegate {
+            func webView(
+                _ webView: WKWebView,
+                decidePolicyFor navigationAction: WKNavigationAction,
+                decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+            ) {
+                let scheme = navigationAction.request.url?.scheme?.lowercased() ?? ""
+                decisionHandler(scheme == "about" ? .allow : .cancel)
+            }
+
+            func webView(
+                _ webView: WKWebView,
+                decidePolicyFor navigationResponse: WKNavigationResponse,
+                decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void
+            ) {
+                let scheme = navigationResponse.response.url?.scheme?.lowercased() ?? ""
+                decisionHandler(scheme == "about" ? .allow : .cancel)
+            }
+
+            func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+                let scheme = webView.url?.scheme?.lowercased() ?? ""
+                if !scheme.isEmpty && scheme != "about" {
+                    webView.stopLoading()
+                }
+            }
+        }
+
         final class HostDelegate: NSObject, WKUIDelegate, WKNavigationDelegate, WKScriptMessageHandler {
             let appOrigin: String
+            let popupNavigationDelegate = OfflinePopupNavigationDelegate()
             var openExternally: Bool
             var observedRoutes: [(String, LukerLinkRoute)] = []
             var openedExternally: [String] = []
             var popups: [WKWebView] = []
             var didClosePopup = false
             var receivedMessage: String?
+            var onReady: (() -> Void)?
             var onMessage: (() -> Void)?
             var onClose: (() -> Void)?
             var onSystemBrowser: (() -> Void)?
@@ -286,6 +315,10 @@ final class LukerExternalLinkPolicyTests: XCTestCase {
             }
 
             func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+                if let body = message.body as? String, body == "ready" {
+                    onReady?()
+                    return
+                }
                 receivedMessage = message.body as? String
                 onMessage?()
             }
@@ -346,6 +379,7 @@ final class LukerExternalLinkPolicyTests: XCTestCase {
                 configuration.userContentController = WKUserContentController()
                 let popup = WKWebView(frame: NSRect(x: 0, y: 0, width: 320, height: 320), configuration: configuration)
                 popup.uiDelegate = self
+                popup.navigationDelegate = popupNavigationDelegate
                 popups.append(popup)
                 onPopupCreated?()
                 return popup
@@ -402,13 +436,19 @@ final class LukerExternalLinkPolicyTests: XCTestCase {
         window.addEventListener('message', (e) => {
           window.webkit.messageHandlers.testBridge.postMessage(e.data);
         });
+        window.addEventListener('load', () => {
+          window.webkit.messageHandlers.testBridge.postMessage('ready');
+        });
         </script>
         </body></html>
         """
 
         let loadExp = expectation(description: "main page loaded")
+        delegate.onReady = {
+            delegate.onReady = nil
+            loadExp.fulfill()
+        }
         mainWebView.loadHTMLString(mainHtml, baseURL: URL(string: "\(appOrigin)/"))
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { loadExp.fulfill() }
         wait(for: [loadExp], timeout: 5.0)
 
         // 1. Toggle OFF: iframe window.open(url, "_blank") opens in popup without replacing main WebView,
