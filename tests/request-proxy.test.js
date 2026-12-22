@@ -770,4 +770,41 @@ describe('initRequestProxy system proxy integration', () => {
             await new Promise((resolve) => target.close(resolve));
         }
     });
+
+    test('redacts AggregateError sub-errors, RFC 3986 parenthesized userinfo, and IPv6 zone URLs', () => {
+        const usr = ['agg', 'admin'].join('-');
+        const pwd = ['p(a)ss', 'secret'].join('-');
+        const unbalPwd = ['p)ss', 'secret'].join('-');
+        const tok = ['zone', 'tok', '999'].join('-');
+        const at = String.fromCharCode(64);
+        const httpProto = ['http', '://'].join('');
+        const socksProto = ['socks5', '://'].join('');
+
+        const subErr = new Error(`connect ECONNREFUSED ${socksProto}${usr}:${pwd}${at}[::1]:1080`);
+        const agg = new AggregateError([subErr], '');
+        Object.defineProperty(agg, 'code', { value: 'ECONNREFUSED', enumerable: false, configurable: true });
+
+        const safeAgg = redactError(agg);
+        expect(safeAgg).toBeInstanceOf(AggregateError);
+        expect(safeAgg.code).toBe('ECONNREFUSED');
+        expect(safeAgg.errors).toHaveLength(1);
+        expect(safeAgg.errors[0].message).not.toContain(usr);
+        expect(safeAgg.errors[0].message).not.toContain(pwd);
+
+        const parenText = `Upstream failed (${httpProto}${usr}:${unbalPwd}${at}127.0.0.1:7890/a(b)c?x=1) and ${httpProto}${usr}:${pwd}${at}127.0.0.1:7890.`;
+        const redactedParen = redactText(parenText);
+        expect(redactedParen).not.toContain(usr);
+        expect(redactedParen).not.toContain(pwd);
+        expect(redactedParen).not.toContain(unbalPwd);
+        expect(redactedParen).toContain('/a(b)c?x=1)');
+        expect(redactedParen.endsWith('.')).toBe(true);
+
+        const zoneText = `Zone proxy ${socksProto}${usr}:${pwd}${at}[fe80::1%25en0]:1080/status?token=${tok}`;
+        const redactedZone = redactText(zoneText);
+        expect(redactedZone).not.toContain(usr);
+        expect(redactedZone).not.toContain(pwd);
+        expect(redactedZone).not.toContain(tok);
+        expect(redactedZone).toContain('[fe80::1%25en0]:1080/status?token=***');
+    });
+
 });

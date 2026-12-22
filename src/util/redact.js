@@ -13,10 +13,20 @@ const SENSITIVE_URL_QUERY_KEYS = new Set([
     'auth',
 ]);
 
-const URL_IN_TEXT_RE = /\b(?:(?:pac\+)?(?:https?|ftp)|wss?|socks(?:4a?|5h?)?):\/\/(?:[^\s"'<>`()[\]{}]|\[[0-9a-f:.%]+\])+/gi;
+const URL_IN_TEXT_RE = /\b(?:(?:pac\+)?(?:https?|ftp)|wss?|socks(?:4a?|5h?)?):\/\/(?:[^\s"'<>`[\]{}]|\[[0-9a-z:.%_-]+\])+/gi;
 const TRAILING_URL_PUNCTUATION_RE = /[.,;:!?]+$/;
 const QUERY_CREDENTIAL_RE = /([?&])(key|api[_-]?key|apikey|access_token|token|secret|password|passwd|auth)=([^&\s"'<>`()[\]{}]+)/gi;
 const FALLBACK_URL_USERINFO_RE = /^(\s*[a-z][a-z0-9+.-]*:\/\/)([^/?#\s]+)@/i;
+const NON_ENUMERABLE_ERROR_META_KEYS = [
+    'code',
+    'status',
+    'statusCode',
+    'syscall',
+    'errno',
+    'address',
+    'port',
+    'hostname',
+];
 
 const TEXT_SECRET_PATTERNS = [
     { pattern: /\bBearer\s+[A-Za-z0-9._~+/=-]{12,}/gi, replacement: 'Bearer ***' },
@@ -76,6 +86,36 @@ export function sanitizeUrl(input) {
     }
 }
 
+function countChar(str, target) {
+    let count = 0;
+    for (let i = 0; i < str.length; i += 1) {
+        if (str[i] === target) {
+            count += 1;
+        }
+    }
+    return count;
+}
+
+function splitTrailingUrlPunctuation(match) {
+    let candidate = match;
+    let trailing = '';
+    while (candidate) {
+        const punctMatch = candidate.match(TRAILING_URL_PUNCTUATION_RE);
+        if (punctMatch) {
+            trailing = `${punctMatch[0]}${trailing}`;
+            candidate = candidate.slice(0, -punctMatch[0].length);
+            continue;
+        }
+        if (candidate.endsWith(')') && countChar(candidate, ')') > countChar(candidate, '(')) {
+            trailing = `)${trailing}`;
+            candidate = candidate.slice(0, -1);
+            continue;
+        }
+        break;
+    }
+    return { candidate, trailing };
+}
+
 /**
  * Redacts credentials from error messages, URLs, and log strings.
  *
@@ -92,9 +132,7 @@ export function redactText(input) {
     }
 
     out = out.replace(URL_IN_TEXT_RE, (match) => {
-        const trailingMatch = match.match(TRAILING_URL_PUNCTUATION_RE);
-        const trailing = trailingMatch ? trailingMatch[0] : '';
-        const candidate = trailing ? match.slice(0, -trailing.length) : match;
+        const { candidate, trailing } = splitTrailingUrlPunctuation(match);
         return `${sanitizeUrl(candidate)}${trailing}`;
     });
 
@@ -133,15 +171,26 @@ export function redactError(err, seen = new WeakSet()) {
     const redactedStack = typeof err.stack === 'string' ? redactText(err.stack) : err.stack;
     const hasCause = Object.prototype.hasOwnProperty.call(err, 'cause') && err.cause !== undefined;
     const redactedCause = hasCause ? redactError(err.cause, seen) : undefined;
+    const hasOwnErrors = Object.prototype.hasOwnProperty.call(err, 'errors') && Array.isArray(err.errors);
 
     let changed = redactedMessage !== err.message
         || redactedStack !== err.stack
         || (hasCause && redactedCause !== err.cause);
 
+    /** @type {unknown[] | undefined} */
+    let redactedErrors;
+    if (hasOwnErrors) {
+        redactedErrors = err.errors.map((item) => {
+            const safeItem = typeof item === 'string' ? redactText(item) : redactError(item, seen);
+            if (safeItem !== item) changed = true;
+            return safeItem;
+        });
+    }
+
     /** @type {[string, unknown][]} */
     const copiedProps = [];
     for (const [key, value] of Object.entries(err)) {
-        if (key === 'cause') continue;
+        if (key === 'cause' || key === 'errors') continue;
         if (typeof value === 'string') {
             const safeVal = redactText(value);
             if (safeVal !== value) changed = true;
@@ -150,8 +199,33 @@ export function redactError(err, seen = new WeakSet()) {
             const safeVal = redactError(value, seen);
             if (safeVal !== value) changed = true;
             copiedProps.push([key, safeVal]);
+        } else if (Array.isArray(value)) {
+            const safeArr = value.map((item) => {
+                if (typeof item === 'string') return redactText(item);
+                if (item instanceof Error) return redactError(item, seen);
+                return item;
+            });
+            if (safeArr.some((item, idx) => item !== value[idx])) {
+                changed = true;
+                copiedProps.push([key, safeArr]);
+            } else {
+                copiedProps.push([key, value]);
+            }
         } else {
             copiedProps.push([key, value]);
+        }
+    }
+
+    const nonEnumerableMeta = [];
+    for (const metaKey of NON_ENUMERABLE_ERROR_META_KEYS) {
+        if (
+            Object.prototype.hasOwnProperty.call(err, metaKey)
+            && !Object.prototype.propertyIsEnumerable.call(err, metaKey)
+        ) {
+            const rawMeta = err[metaKey];
+            const safeMeta = typeof rawMeta === 'string' ? redactText(rawMeta) : rawMeta;
+            if (safeMeta !== rawMeta) changed = true;
+            nonEnumerableMeta.push([metaKey, safeMeta]);
         }
     }
 
@@ -159,15 +233,31 @@ export function redactError(err, seen = new WeakSet()) {
         return err;
     }
 
-    const clone = hasCause
-        ? new Error(redactedMessage, { cause: redactedCause })
-        : new Error(redactedMessage);
+    const isAggregate = err instanceof globalThis.AggregateError;
+    const clone = isAggregate
+        ? (hasCause
+            ? new globalThis.AggregateError(redactedErrors ?? [], redactedMessage, { cause: redactedCause })
+            : new globalThis.AggregateError(redactedErrors ?? [], redactedMessage))
+        : (hasCause
+            ? new Error(redactedMessage, { cause: redactedCause })
+            : new Error(redactedMessage));
     clone.name = err.name;
     if (typeof redactedStack === 'string') {
         clone.stack = redactedStack;
     }
+    if (hasOwnErrors && !isAggregate) {
+        clone.errors = redactedErrors;
+    }
     for (const [key, value] of copiedProps) {
         clone[key] = value;
+    }
+    for (const [metaKey, safeMeta] of nonEnumerableMeta) {
+        Object.defineProperty(clone, metaKey, {
+            value: safeMeta,
+            writable: true,
+            enumerable: false,
+            configurable: true,
+        });
     }
     return clone;
 }
