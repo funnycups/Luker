@@ -717,4 +717,77 @@ describe('backup and chat export download tickets', () => {
         }
     });
 
+    test('distinguishes 400 validation errors from 500 corrupt chat storage errors across chat export routes', async () => {
+        await request(app)
+            .post('/api/chats/export')
+            .send({ is_group: true, file: '..', format: 'jsonl' })
+            .expect(400);
+
+        await request(app)
+            .post('/api/chats/export/ticket')
+            .send({ is_group: true, file: '..', format: 'jsonl' })
+            .expect(400);
+
+        const aliceDirs = getUserDirectories('alice');
+        const charChatDir = path.join(aliceDirs.chats, 'Heroine');
+        fs.mkdirSync(charChatDir, { recursive: true });
+        fs.writeFileSync(path.join(charChatDir, 'corrupt.jsonl'), '{broken-json-header\n');
+
+        const directCorrupt = await request(app)
+            .post('/api/chats/export')
+            .send({
+                is_group: false,
+                avatar_url: 'Heroine.png',
+                file: 'corrupt.jsonl',
+                format: 'jsonl',
+            })
+            .expect(500);
+        expect(typeof directCorrupt.body.error).toBe('string');
+
+        const ticketCorrupt = await request(app)
+            .post('/api/chats/export/ticket')
+            .send({
+                is_group: false,
+                avatar_url: 'Heroine.png',
+                file: 'corrupt.jsonl',
+                format: 'jsonl',
+            })
+            .expect(500);
+        expect(typeof ticketCorrupt.body.error).toBe('string');
+
+        await storageIndex.getChatRepo().save(
+            'alice',
+            'Heroine',
+            'corrupt-after-mint',
+            { user_name: 'User', character_name: 'Heroine' },
+            [{ name: 'Heroine', is_user: false, mes: 'Initially valid.' }],
+            null,
+        );
+
+        const minted = await request(app)
+            .post('/api/chats/export/ticket')
+            .send({
+                is_group: false,
+                avatar_url: 'Heroine.png',
+                file: 'corrupt-after-mint.jsonl',
+                format: 'jsonl',
+            })
+            .expect(200);
+
+        fs.writeFileSync(path.join(charChatDir, 'corrupt-after-mint.jsonl'), '{corrupted-after-ticket\n');
+
+        await request(app)
+            .head(minted.body.downloadUrl)
+            .expect(500);
+
+        const dlCorrupt = await request(app)
+            .get(minted.body.downloadUrl)
+            .expect(500);
+        expect(dlCorrupt.headers['content-disposition']).toBeUndefined();
+
+        const statusRes = await request(app)
+            .get(minted.body.statusUrl)
+            .expect(200);
+        expect(statusRes.body.status).toBe('error');
+    });
 });

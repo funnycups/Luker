@@ -929,6 +929,25 @@ function buildMissingChatExportError(parsed) {
     return `Could not find chat to export. Source chat: ${targetLabel}/${stripJsonlExt(parsed.file)}.`;
 }
 
+function classifyChatExportError(error) {
+    if (error instanceof ChatValidationError) {
+        return {
+            status: Number.isInteger(error.status) ? error.status : 400,
+            error: error.code || error.message || 'invalid_target',
+        };
+    }
+    if (error instanceof InvalidArgumentError) {
+        return {
+            status: 400,
+            error: error.message || 'invalid_argument',
+        };
+    }
+    return {
+        status: 500,
+        error: String(error?.message || 'Chat export failed.'),
+    };
+}
+
 router.post('/export', validateAvatarUrlMiddleware, async function (request, response) {
     const parsed = parseChatExportRequest(request, response);
     if (!parsed) {
@@ -948,8 +967,9 @@ router.post('/export', validateAvatarUrlMiddleware, async function (request, res
         response.setHeader('Content-Disposition', `attachment; filename="${encodeURI(parsed.exportfilename)}"`);
         return response.status(200).send(exported.content);
     } catch (error) {
+        const classified = classifyChatExportError(error);
         console.error('chat export failed.', error);
-        return response.sendStatus(400);
+        return response.status(classified.status).json({ error: classified.error });
     }
 });
 
@@ -981,8 +1001,9 @@ router.post('/export/ticket', validateAvatarUrlMiddleware, async function (reque
             fileName: parsed.exportfilename,
         });
     } catch (error) {
+        const classified = classifyChatExportError(error);
         console.error('chat export ticket creation failed.', error);
-        return response.sendStatus(400);
+        return response.status(classified.status).json({ error: classified.error });
     }
 });
 
@@ -1017,8 +1038,9 @@ router.head('/export/download/:ticket', async function (request, response) {
         response.setHeader('X-Content-Type-Options', 'nosniff');
         return response.status(200).end();
     } catch (error) {
+        const classified = classifyChatExportError(error);
         console.error('chat export HEAD probe failed.', error);
-        return response.sendStatus(400);
+        return response.status(classified.status).end();
     }
 });
 
@@ -1091,12 +1113,13 @@ router.get('/export/download/:ticket', async function (request, response) {
         chatExportTickets.updateProgress(entry.ticket, payloadBuffer.byteLength);
         return response.status(200).send(payloadBuffer);
     } catch (error) {
+        const classified = classifyChatExportError(error);
         console.error('chat export download failed.', error);
-        chatExportTickets.markError(entry.ticket, error?.message || 'Chat export failed');
+        chatExportTickets.markError(entry.ticket, classified.error);
         if (!response.headersSent) {
             response.removeHeader?.('Content-Disposition');
             response.removeHeader?.('Content-Type');
-            return response.sendStatus(400);
+            return response.status(classified.status).json({ error: classified.error });
         }
         if (!response.destroyed && !response.writableEnded) {
             if (typeof response.listenerCount === 'function' && response.listenerCount('error') === 0) {
