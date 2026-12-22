@@ -8,6 +8,7 @@ import {
     canonicalizeForDiff,
     computeThreeWayRevert,
 } from './diff-revert.js';
+import { withOwnerVfsWriteLock } from './vfs/path-utils.js';
 
 export const RESERVED_LEDGER_PREFIX = '__luker_ai_turn_';
 
@@ -412,36 +413,38 @@ export function createTurnLedgerManager({
             records: persistedRecords,
         };
 
-        await runGatedWrite(
-            { userRoot: owner.directories.root, handle: owner.handle },
-            async () => {
-                const repo = getNamedDocRepo();
-                await repo.save(owner.handle, GLOBAL_STATE_BUCKET, turnDocName(canonicalTurnId), turnDoc);
+        await withOwnerVfsWriteLock(owner, async () => {
+            await runGatedWrite(
+                { userRoot: owner.directories.root, handle: owner.handle },
+                async () => {
+                    const repo = getNamedDocRepo();
+                    await repo.save(owner.handle, GLOBAL_STATE_BUCKET, turnDocName(canonicalTurnId), turnDoc);
 
-                const existingIndex = await repo.get(owner.handle, GLOBAL_STATE_BUCKET, TURN_INDEX_DOC_NAME);
-                const turns = Array.isArray(existingIndex?.turns)
-                    ? existingIndex.turns.filter(entry => entry && entry.turnId !== canonicalTurnId)
-                    : [];
+                    const existingIndex = await repo.get(owner.handle, GLOBAL_STATE_BUCKET, TURN_INDEX_DOC_NAME);
+                    const turns = Array.isArray(existingIndex?.turns)
+                        ? existingIndex.turns.filter(entry => entry && entry.turnId !== canonicalTurnId)
+                        : [];
 
-                turns.push({
-                    turnId: canonicalTurnId,
-                    sessionId: activeTurn.sessionId,
-                    finalizedAt,
-                });
+                    turns.push({
+                        turnId: canonicalTurnId,
+                        sessionId: activeTurn.sessionId,
+                        finalizedAt,
+                    });
 
-                while (turns.length > maxStoredTurns) {
-                    const evicted = turns.shift();
-                    if (evicted?.turnId) {
-                        await repo.delete(owner.handle, GLOBAL_STATE_BUCKET, turnDocName(evicted.turnId));
+                    while (turns.length > maxStoredTurns) {
+                        const evicted = turns.shift();
+                        if (evicted?.turnId) {
+                            await repo.delete(owner.handle, GLOBAL_STATE_BUCKET, turnDocName(evicted.turnId));
+                        }
                     }
-                }
 
-                await repo.save(owner.handle, GLOBAL_STATE_BUCKET, TURN_INDEX_DOC_NAME, {
-                    version: 1,
-                    turns,
-                });
-            },
-        );
+                    await repo.save(owner.handle, GLOBAL_STATE_BUCKET, TURN_INDEX_DOC_NAME, {
+                        version: 1,
+                        turns,
+                    });
+                },
+            );
+        });
 
         return { turnId: canonicalTurnId, changes };
     }
@@ -504,103 +507,105 @@ export function createTurnLedgerManager({
         const skippedNoop = [];
         const conflicts = [];
 
-        await runGatedWrite(
-            { userRoot: owner.directories.root, handle: owner.handle },
-            async () => {
-                // Preflight pass 1 (read-only): compute every three-way revert decision and
-                // populate the complete `plannedDeletes` set before any parent/child
-                // survival check runs, so same-turn writes in arbitrary parent/child
-                // order never report false surviving-child conflicts.
-                const candidateApplies = [];
-                const plannedDeletes = new Set();
+        await withOwnerVfsWriteLock(owner, async () => {
+            await runGatedWrite(
+                { userRoot: owner.directories.root, handle: owner.handle },
+                async () => {
+                    // Preflight pass 1 (read-only): compute every three-way revert decision and
+                    // populate the complete `plannedDeletes` set before any parent/child
+                    // survival check runs, so same-turn writes in arbitrary parent/child
+                    // order never report false surviving-child conflicts.
+                    const candidateApplies = [];
+                    const plannedDeletes = new Set();
 
-                for (const record of targetRecords) {
-                    const rawCurrent = await readResourceState(record);
-                    const currentSnapshot = cloneSnapshot(record.kind, rawCurrent);
-                    const outcome = computeThreeWayRevert({
-                        currentSnapshot,
-                        turnBeforeSnapshot: record.beforeSnapshot,
-                        turnAfterSnapshot: record.afterSnapshot,
-                    });
+                    for (const record of targetRecords) {
+                        const rawCurrent = await readResourceState(record);
+                        const currentSnapshot = cloneSnapshot(record.kind, rawCurrent);
+                        const outcome = computeThreeWayRevert({
+                            currentSnapshot,
+                            turnBeforeSnapshot: record.beforeSnapshot,
+                            turnAfterSnapshot: record.afterSnapshot,
+                        });
 
-                    if (outcome.status === 'noop') {
-                        skippedNoop.push(record.resourceId);
-                        continue;
-                    }
+                        if (outcome.status === 'noop') {
+                            skippedNoop.push(record.resourceId);
+                            continue;
+                        }
 
-                    if (outcome.status === 'conflict') {
-                        const conflictEntry = {
+                        if (outcome.status === 'conflict') {
+                            const conflictEntry = {
+                                resourceId: record.resourceId,
+                                path: record.path,
+                                label: record.label,
+                                reason: outcome.reason || 'Conflict reverting resource.',
+                            };
+                            if (Array.isArray(outcome.conflicts) && outcome.conflicts.length > 0) {
+                                conflictEntry.conflicts = outcome.conflicts;
+                            }
+                            conflicts.push(conflictEntry);
+                            continue;
+                        }
+
+                        if (outcome.status === 'delete') {
+                            plannedDeletes.add(record.resourceId);
+                        }
+                        candidateApplies.push({
                             resourceId: record.resourceId,
                             path: record.path,
                             label: record.label,
-                            reason: outcome.reason || 'Conflict reverting resource.',
-                        };
-                        if (Array.isArray(outcome.conflicts) && outcome.conflicts.length > 0) {
-                            conflictEntry.conflicts = outcome.conflicts;
-                        }
-                        conflicts.push(conflictEntry);
-                        continue;
-                    }
-
-                    if (outcome.status === 'delete') {
-                        plannedDeletes.add(record.resourceId);
-                    }
-                    candidateApplies.push({
-                        resourceId: record.resourceId,
-                        path: record.path,
-                        label: record.label,
-                        kind: record.kind,
-                        action: outcome.status,
-                        nextValue: outcome.nextValue,
-                        record,
-                    });
-                }
-
-                // Preflight pass 2 (read-only): run parent/child survival preflight checks
-                // against the complete `plannedDeletes` set.
-                const plannedApplies = [];
-                for (const candidate of candidateApplies) {
-                    if (typeof preflightResourceState === 'function') {
-                        const preflightRes = await preflightResourceState({
-                            ...candidate,
-                            plannedDeletes,
+                            kind: record.kind,
+                            action: outcome.status,
+                            nextValue: outcome.nextValue,
+                            record,
                         });
-                        if (preflightRes && preflightRes.status === 'conflict') {
+                    }
+
+                    // Preflight pass 2 (read-only): run parent/child survival preflight checks
+                    // against the complete `plannedDeletes` set.
+                    const plannedApplies = [];
+                    for (const candidate of candidateApplies) {
+                        if (typeof preflightResourceState === 'function') {
+                            const preflightRes = await preflightResourceState({
+                                ...candidate,
+                                plannedDeletes,
+                            });
+                            if (preflightRes && preflightRes.status === 'conflict') {
+                                conflicts.push({
+                                    resourceId: candidate.resourceId,
+                                    path: candidate.path,
+                                    label: candidate.label,
+                                    reason: preflightRes.reason || 'Conflict reverting resource.',
+                                });
+                                continue;
+                            }
+                        }
+                        plannedApplies.push(candidate);
+                    }
+
+                    // Atomic abort: if ANY record conflicted during preflight, perform zero disk writes.
+                    if (conflicts.length > 0) {
+                        return;
+                    }
+
+                    // Apply pass: execute validated mutations in dependency-safe topological order
+                    // (child deletions before parent container deletions; parent restores before children).
+                    const orderedApplies = sortPlannedRevertApplies(plannedApplies);
+                    for (const payload of orderedApplies) {
+                        const applyResult = await applyResourceState(payload);
+                        if (applyResult && applyResult.status === 'conflict') {
                             conflicts.push({
-                                resourceId: candidate.resourceId,
-                                path: candidate.path,
-                                label: candidate.label,
-                                reason: preflightRes.reason || 'Conflict reverting resource.',
+                                resourceId: payload.resourceId,
+                                path: payload.path,
+                                label: payload.label,
+                                reason: applyResult.reason || 'Conflict reverting resource.',
                             });
                             continue;
                         }
+                        reverted.push(payload.resourceId);
                     }
-                    plannedApplies.push(candidate);
-                }
-
-                // Atomic abort: if ANY record conflicted during preflight, perform zero disk writes.
-                if (conflicts.length > 0) {
-                    return;
-                }
-
-                // Apply pass: execute validated mutations in dependency-safe topological order
-                // (child deletions before parent container deletions; parent restores before children).
-                const orderedApplies = sortPlannedRevertApplies(plannedApplies);
-                for (const payload of orderedApplies) {
-                    const applyResult = await applyResourceState(payload);
-                    if (applyResult && applyResult.status === 'conflict') {
-                        conflicts.push({
-                            resourceId: payload.resourceId,
-                            path: payload.path,
-                            label: payload.label,
-                            reason: applyResult.reason || 'Conflict reverting resource.',
-                        });
-                        continue;
-                    }
-                    reverted.push(payload.resourceId);
-                }
-            },
-        );
+                },
+            );
+        });
 
         return {
             ok: conflicts.length === 0,

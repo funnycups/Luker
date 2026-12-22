@@ -1,9 +1,12 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { Buffer } from 'node:buffer';
 
 import { assertWritable } from '../../storage/read-only-mode.js';
 import { runGatedWrite } from '../../sync/in-progress-gate.js';
 
 const DEFAULT_EPOCH = new Date(0);
+const ownerWriteQueues = new Map();
+const heldOwnerWriteLocks = new AsyncLocalStorage();
 
 /**
  * Create a POSIX-style Error recognizable by just-bash commands.
@@ -270,9 +273,50 @@ export function makeDirent(name, kind) {
 }
 
 /**
+ * Re-entrant per-user FIFO async mutex serializing persistent VFS read-modify-write
+ * transactions for the same `owner.handle` while allowing independent users and
+ * nested helper calls on the same async execution chain to proceed without deadlock.
+ *
+ * @template T
+ * @param {{ handle?: string } | null | undefined} owner
+ * @param {() => Promise<T>} fn
+ * @returns {Promise<T>}
+ */
+export async function withOwnerVfsWriteLock(owner, fn) {
+    const handle = typeof owner?.handle === 'string' ? owner.handle.trim() : '';
+    if (!handle) {
+        return await fn();
+    }
+    const held = heldOwnerWriteLocks.getStore();
+    if (held && held.has(handle)) {
+        return await fn();
+    }
+
+    const prevTail = ownerWriteQueues.get(handle) || Promise.resolve();
+    let releaseCurrent;
+    const currentGate = new Promise((resolve) => {
+        releaseCurrent = resolve;
+    });
+    const nextTail = prevTail.then(() => currentGate);
+    ownerWriteQueues.set(handle, nextTail);
+
+    await prevTail;
+    const nextHeld = new Set(held || []);
+    nextHeld.add(handle);
+    try {
+        return await heldOwnerWriteLocks.run(nextHeld, fn);
+    } finally {
+        releaseCurrent();
+        if (ownerWriteQueues.get(handle) === nextTail) {
+            ownerWriteQueues.delete(handle);
+        }
+    }
+}
+
+/**
  * Shared persistence write gate for all non-/scratch [RW] mounts.
- * Enforces read-only mode before entering the sync write gate so LAN Sync
- * is notified strictly on committed persistent mutations.
+ * Enforces read-only mode before entering the per-user write lock and sync write
+ * gate so LAN Sync is notified strictly on committed persistent mutations.
  *
  * @template T
  * @param {{ handle: string, directories?: { root?: string } }} owner
@@ -282,14 +326,16 @@ export function makeDirent(name, kind) {
  */
 export async function withVfsPersistentWrite(owner, fn, { skipGate = false } = {}) {
     assertWritable();
-    if (skipGate) {
-        return await fn();
-    }
-    const userRoot = owner?.directories?.root;
-    if (typeof userRoot !== 'string' || !userRoot) {
-        throw vfsError('EINVAL', 'Persistent VFS write requires owner.directories.root');
-    }
-    return await runGatedWrite({ userRoot, handle: owner.handle }, fn);
+    return await withOwnerVfsWriteLock(owner, async () => {
+        if (skipGate) {
+            return await fn();
+        }
+        const userRoot = owner?.directories?.root;
+        if (typeof userRoot !== 'string' || !userRoot) {
+            throw vfsError('EINVAL', 'Persistent VFS write requires owner.directories.root');
+        }
+        return await runGatedWrite({ userRoot, handle: owner.handle }, fn);
+    });
 }
 
 /**

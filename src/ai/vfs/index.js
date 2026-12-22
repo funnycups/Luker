@@ -109,10 +109,11 @@ import {
     toUint8Array,
     toUtf8String,
     vfsError,
+    withOwnerVfsWriteLock,
     withVfsPersistentWrite,
 } from './path-utils.js';
 
-export { withVfsPersistentWrite };
+export { withOwnerVfsWriteLock, withVfsPersistentWrite };
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO_ROOT = path.resolve(MODULE_DIR, '..', '..', '..');
@@ -832,37 +833,55 @@ export function createLukerVfs({
         },
 
         async writeFile(p, content, options) {
-            const resolved = await resolveSymlinks(p, { followFinal: true, allowMissingFinal: true });
-            const segs = splitVfsPath(resolved);
-            if (segs.length === 0) throw vfsError('EISDIR', 'Cannot write to root directory /');
-            if (segs.length === 1 && segs[0] === 'env.json') {
-                throw vfsError('EROFS', 'Read-only session environment: /env.json');
-            }
-            if (segs[0] === 'scratch') {
-                if (segs.length === 1) throw vfsError('EISDIR', 'Is a directory: /scratch');
-                await scratch.writeFile(toScratchSubPath(segs.slice(1)), content, options);
+            const preResolved = await resolveSymlinks(p, { followFinal: true, allowMissingFinal: true });
+            const preSegs = splitVfsPath(preResolved);
+            if (preSegs[0] === 'scratch') {
+                if (preSegs.length === 1) throw vfsError('EISDIR', 'Is a directory: /scratch');
+                await scratch.writeFile(toScratchSubPath(preSegs.slice(1)), content, options);
                 return;
             }
-            const mount = mounts[segs[0]];
-            if (!mount) throw vfsError('EROFS', `Cannot write outside mounted roots: ${resolved}`);
-            return await mount.writeFile(segs.slice(1), content, options);
+            return await withOwnerVfsWriteLock(owner, async () => {
+                const resolved = await resolveSymlinks(p, { followFinal: true, allowMissingFinal: true });
+                const segs = splitVfsPath(resolved);
+                if (segs.length === 0) throw vfsError('EISDIR', 'Cannot write to root directory /');
+                if (segs.length === 1 && segs[0] === 'env.json') {
+                    throw vfsError('EROFS', 'Read-only session environment: /env.json');
+                }
+                if (segs[0] === 'scratch') {
+                    if (segs.length === 1) throw vfsError('EISDIR', 'Is a directory: /scratch');
+                    await scratch.writeFile(toScratchSubPath(segs.slice(1)), content, options);
+                    return;
+                }
+                const mount = mounts[segs[0]];
+                if (!mount) throw vfsError('EROFS', `Cannot write outside mounted roots: ${resolved}`);
+                return await mount.writeFile(segs.slice(1), content, options);
+            });
         },
 
         async appendFile(p, content, options) {
-            const resolved = await resolveSymlinks(p, { followFinal: true, allowMissingFinal: true });
-            const segs = splitVfsPath(resolved);
-            if (segs[0] === 'scratch') {
-                if (segs.length === 1) throw vfsError('EISDIR', 'Is a directory: /scratch');
-                await scratch.appendFile(toScratchSubPath(segs.slice(1)), content, options);
+            const preResolved = await resolveSymlinks(p, { followFinal: true, allowMissingFinal: true });
+            const preSegs = splitVfsPath(preResolved);
+            if (preSegs[0] === 'scratch') {
+                if (preSegs.length === 1) throw vfsError('EISDIR', 'Is a directory: /scratch');
+                await scratch.appendFile(toScratchSubPath(preSegs.slice(1)), content, options);
                 return;
             }
-            let existing = '';
-            try {
-                existing = await vfs.readFile(resolved, 'utf8');
-            } catch (err) {
-                if (!isEnoentError(err)) throw err;
-            }
-            await vfs.writeFile(resolved, `${existing}${toUtf8String(content, options)}`, options);
+            await withOwnerVfsWriteLock(owner, async () => {
+                const resolved = await resolveSymlinks(p, { followFinal: true, allowMissingFinal: true });
+                const segs = splitVfsPath(resolved);
+                if (segs[0] === 'scratch') {
+                    if (segs.length === 1) throw vfsError('EISDIR', 'Is a directory: /scratch');
+                    await scratch.appendFile(toScratchSubPath(segs.slice(1)), content, options);
+                    return;
+                }
+                let existing = '';
+                try {
+                    existing = await vfs.readFile(resolved, 'utf8');
+                } catch (err) {
+                    if (!isEnoentError(err)) throw err;
+                }
+                await vfs.writeFile(resolved, `${existing}${toUtf8String(content, options)}`, options);
+            });
         },
 
         async mkdir(p, options = {}) {
@@ -926,31 +945,40 @@ export function createLukerVfs({
         },
 
         async rm(p, options = {}) {
-            const resolved = await resolveSymlinks(p, { followFinal: false, allowMissingFinal: Boolean(options.force) });
-            const segs = splitVfsPath(resolved);
-            if (segs.length === 0) throw vfsError('EROFS', 'Cannot remove root /');
-            if (segs.length === 1 && segs[0] === 'env.json') {
-                throw vfsError('EROFS', 'Cannot remove virtual read-only /env.json');
-            }
-            if (segs.length === 1 && segs[0] === 'tmp') {
-                throw vfsError('EROFS', 'Cannot remove root symlink /tmp');
-            }
-            if (segs[0] === 'scratch') {
-                if (segs.length === 1) throw vfsError('EROFS', 'Cannot remove /scratch mount root');
-                await scratch.rm(toScratchSubPath(segs.slice(1)), options);
+            const preResolved = await resolveSymlinks(p, { followFinal: false, allowMissingFinal: Boolean(options.force) });
+            const preSegs = splitVfsPath(preResolved);
+            if (preSegs[0] === 'scratch') {
+                if (preSegs.length === 1) throw vfsError('EROFS', 'Cannot remove /scratch mount root');
+                await scratch.rm(toScratchSubPath(preSegs.slice(1)), options);
                 return;
             }
-            const mount = mounts[segs[0]];
-            if (!mount) {
-                if (options.force) return;
-                throw vfsError('ENOENT', `No such file or directory: ${resolved}`);
-            }
-            try {
-                await mount.rm(segs.slice(1), options);
-            } catch (err) {
-                if (options.force && isEnoentError(err)) return;
-                throw err;
-            }
+            await withOwnerVfsWriteLock(owner, async () => {
+                const resolved = await resolveSymlinks(p, { followFinal: false, allowMissingFinal: Boolean(options.force) });
+                const segs = splitVfsPath(resolved);
+                if (segs.length === 0) throw vfsError('EROFS', 'Cannot remove root /');
+                if (segs.length === 1 && segs[0] === 'env.json') {
+                    throw vfsError('EROFS', 'Cannot remove virtual read-only /env.json');
+                }
+                if (segs.length === 1 && segs[0] === 'tmp') {
+                    throw vfsError('EROFS', 'Cannot remove root symlink /tmp');
+                }
+                if (segs[0] === 'scratch') {
+                    if (segs.length === 1) throw vfsError('EROFS', 'Cannot remove /scratch mount root');
+                    await scratch.rm(toScratchSubPath(segs.slice(1)), options);
+                    return;
+                }
+                const mount = mounts[segs[0]];
+                if (!mount) {
+                    if (options.force) return;
+                    throw vfsError('ENOENT', `No such file or directory: ${resolved}`);
+                }
+                try {
+                    await mount.rm(segs.slice(1), options);
+                } catch (err) {
+                    if (options.force && isEnoentError(err)) return;
+                    throw err;
+                }
+            });
         },
 
         async cp(src, dest, options = {}) {
@@ -979,52 +1007,65 @@ export function createLukerVfs({
         },
 
         async mv(src, dest) {
-            const resolvedSrc = await resolveSymlinks(src, { followFinal: false });
-            const resolvedDest = await resolveSymlinks(dest, { followFinal: true, allowMissingFinal: true });
-            const srcStat = await lstatNoFollow(resolvedSrc);
-            if (resolvedSrc === resolvedDest) {
+            const preSrc = await resolveSymlinks(src, { followFinal: false });
+            const preDest = await resolveSymlinks(dest, { followFinal: true, allowMissingFinal: true });
+            const preSrcSegs = splitVfsPath(preSrc);
+            const preDstSegs = splitVfsPath(preDest);
+            if (preSrcSegs[0] === 'scratch' && preDstSegs[0] === 'scratch' && preSrcSegs.length > 1 && preDstSegs.length > 1) {
+                await lstatNoFollow(preSrc);
+                if (preSrc === preDest) return;
+                await scratch.mv(toScratchSubPath(preSrcSegs.slice(1)), toScratchSubPath(preDstSegs.slice(1)));
                 return;
             }
 
-            const srcSegs = splitVfsPath(resolvedSrc);
-            const dstSegs = splitVfsPath(resolvedDest);
-
-            if (srcSegs[0] === 'scratch' && dstSegs[0] === 'scratch' && srcSegs.length > 1 && dstSegs.length > 1) {
-                await scratch.mv(toScratchSubPath(srcSegs.slice(1)), toScratchSubPath(dstSegs.slice(1)));
-                return;
-            }
-
-            if (srcStat.isSymbolicLink && srcSegs[0] !== 'scratch') {
-                throw vfsError('EROFS', `Cannot move virtual symlink: ${src}`);
-            }
-
-            if (srcSegs.length >= 1 && srcSegs[0] === dstSegs[0]) {
-                const mount = mounts[srcSegs[0]];
-                if (mount && typeof mount.mv === 'function') {
-                    const handled = await mount.mv(srcSegs.slice(1), dstSegs.slice(1));
-                    if (handled) return;
+            await withOwnerVfsWriteLock(owner, async () => {
+                const resolvedSrc = await resolveSymlinks(src, { followFinal: false });
+                const resolvedDest = await resolveSymlinks(dest, { followFinal: true, allowMissingFinal: true });
+                const srcStat = await lstatNoFollow(resolvedSrc);
+                if (resolvedSrc === resolvedDest) {
+                    return;
                 }
-            }
 
-            if (srcStat.isDirectory) {
-                throw vfsError('EISDIR', `Cannot move directory across VFS mounts: ${src}`);
-            }
-            if (srcSegs[0] !== 'scratch') {
-                if (srcSegs.length === 1 && (srcSegs[0] === 'env.json' || srcSegs[0] === 'tmp')) {
-                    throw vfsError('EROFS', `Cannot move read-only root entry: ${src}`);
-                }
-                const srcMount = mounts[srcSegs[0]];
-                if (!srcMount || typeof srcMount.assertCanRemoveFile !== 'function') {
-                    throw vfsError('EROFS', `Cannot move read-only VFS resource: ${src}`);
-                }
-                await srcMount.assertCanRemoveFile(srcSegs.slice(1));
-            } else if (srcSegs.length <= 1) {
-                throw vfsError('EROFS', 'Cannot move /scratch mount root');
-            }
+                const srcSegs = splitVfsPath(resolvedSrc);
+                const dstSegs = splitVfsPath(resolvedDest);
 
-            const buf = await vfs.readFileBuffer(resolvedSrc);
-            await vfs.writeFile(resolvedDest, buf);
-            await vfs.rm(resolvedSrc);
+                if (srcSegs[0] === 'scratch' && dstSegs[0] === 'scratch' && srcSegs.length > 1 && dstSegs.length > 1) {
+                    await scratch.mv(toScratchSubPath(srcSegs.slice(1)), toScratchSubPath(dstSegs.slice(1)));
+                    return;
+                }
+
+                if (srcStat.isSymbolicLink && srcSegs[0] !== 'scratch') {
+                    throw vfsError('EROFS', `Cannot move virtual symlink: ${src}`);
+                }
+
+                if (srcSegs.length >= 1 && srcSegs[0] === dstSegs[0]) {
+                    const mount = mounts[srcSegs[0]];
+                    if (mount && typeof mount.mv === 'function') {
+                        const handled = await mount.mv(srcSegs.slice(1), dstSegs.slice(1));
+                        if (handled) return;
+                    }
+                }
+
+                if (srcStat.isDirectory) {
+                    throw vfsError('EISDIR', `Cannot move directory across VFS mounts: ${src}`);
+                }
+                if (srcSegs[0] !== 'scratch') {
+                    if (srcSegs.length === 1 && (srcSegs[0] === 'env.json' || srcSegs[0] === 'tmp')) {
+                        throw vfsError('EROFS', `Cannot move read-only root entry: ${src}`);
+                    }
+                    const srcMount = mounts[srcSegs[0]];
+                    if (!srcMount || typeof srcMount.assertCanRemoveFile !== 'function') {
+                        throw vfsError('EROFS', `Cannot move read-only VFS resource: ${src}`);
+                    }
+                    await srcMount.assertCanRemoveFile(srcSegs.slice(1));
+                } else if (srcSegs.length <= 1) {
+                    throw vfsError('EROFS', 'Cannot move /scratch mount root');
+                }
+
+                const buf = await vfs.readFileBuffer(resolvedSrc);
+                await vfs.writeFile(resolvedDest, buf);
+                await vfs.rm(resolvedSrc);
+            });
         },
 
         async chmod(p, mode) {
@@ -1069,7 +1110,16 @@ export function createLukerVfs({
             await lstatNoFollow(resolved);
         },
 
-        // ────────────────────────── TurnLedger Helpers ──────────────────────────
+        // ────────────────────────── TurnLedger & Concurrency Helpers ──────────────────────────
+
+        async withPersistentWriteLock(rawPath, fn) {
+            const preResolved = await resolveSymlinks(rawPath, { followFinal: true, allowMissingFinal: true });
+            const preSegs = splitVfsPath(preResolved);
+            if (preSegs[0] === 'scratch') {
+                return await fn();
+            }
+            return await withOwnerVfsWriteLock(owner, fn);
+        },
 
         readResourceState,
         preflightResourceState,

@@ -6,7 +6,7 @@ import path from 'node:path';
 import { Bash, InMemoryFs } from 'just-bash';
 
 import { createLukerVfs } from '../../src/ai/vfs/index.js';
-import { writeVfsFile } from '../../src/ai/file-ops.js';
+import { editVfsFile, writeVfsFile } from '../../src/ai/file-ops.js';
 import {
     RESERVED_LEDGER_PREFIX,
     createTurnLedgerManager,
@@ -1683,5 +1683,76 @@ describe.each(['fs', 'sqlite'])('src/ai/vfs LukerVfs (%s engine)', (storageMode)
         await setupVfs.writeFile('/scratch/cdir/a.txt', 'hello');
         await expect(setupVfs.cp('/scratch/cdir', '/scratch/cdir/sub', { recursive: true })).rejects.toThrow(/EINVAL/);
         await expect(setupVfs.cp('/scratch/cdir/a.txt', '/scratch/cdir/a.txt')).rejects.toThrow(/EINVAL/);
+    });
+
+    test('serializes concurrent per-user persistent VFS writes across worldbook new.json, settings slices, aux_worlds, memory-graph nodes, and editVfsFile without lost updates', async () => {
+        const secondChar = await createCharacter(owner, {
+            body: { ch_name: 'Bob', description: 'Second character' },
+        });
+        const bobAvatar = secondChar.avatarName;
+
+        const ledger = createTurnLedgerManager();
+        ledger.beginTurn(owner, { sessionId: 'sess-conc', turnId: 'turn-conc' });
+        const vfs = createVfs({ turnLedger: ledger, turnId: 'turn-conc' });
+
+        await vfs.writeFile('/settings/global_variables.json', JSON.stringify({
+            alpha: 'init_a',
+            beta: 'init_b',
+        }));
+
+        // 1. Concurrent entries/new.json allocations must yield distinct UIDs [0, 1, 2, 3] with zero lost entries
+        const newEntryResults = await Promise.all([
+            writeVfsFile(vfs, { path: '/worldbooks/all/ConcurrentLore/entries/new.json', content: JSON.stringify({ key: ['k0'], content: 'Entry 0' }) }),
+            writeVfsFile(vfs, { path: '/worldbooks/all/ConcurrentLore/entries/new.json', content: JSON.stringify({ key: ['k1'], content: 'Entry 1' }) }),
+            writeVfsFile(vfs, { path: '/worldbooks/all/ConcurrentLore/entries/new.json', content: JSON.stringify({ key: ['k2'], content: 'Entry 2' }) }),
+            writeVfsFile(vfs, { path: '/worldbooks/all/ConcurrentLore/entries/new.json', content: JSON.stringify({ key: ['k3'], content: 'Entry 3' }) }),
+        ]);
+        const allocatedUids = newEntryResults.map(r => r.uid).sort((a, b) => a - b);
+        expect(allocatedUids).toEqual([0, 1, 2, 3]);
+        const savedLore = await getWorldInfo(owner, 'ConcurrentLore');
+        expect(Object.keys(savedLore.entries).sort()).toEqual(['0', '1', '2', '3']);
+
+        // 2. Concurrent settings slices + two characters' aux_worlds.json must preserve all 4 updates
+        await Promise.all([
+            vfs.writeFile('/settings/extensions/conc_ext_a.json', JSON.stringify({ enabled: true, mode: 'a' })),
+            vfs.writeFile('/settings/extensions/conc_ext_b.json', JSON.stringify({ enabled: true, mode: 'b' })),
+            vfs.writeFile(`/character/by-avatar/${avatarName}/aux_worlds.json`, JSON.stringify({ extraBooks: ['AliceAux'] })),
+            vfs.writeFile(`/character/by-avatar/${bobAvatar}/aux_worlds.json`, JSON.stringify({ extraBooks: ['BobAux'] })),
+        ]);
+        expect(JSON.parse(await vfs.readFile('/settings/extensions/conc_ext_a.json'))).toEqual({ enabled: true, mode: 'a' });
+        expect(JSON.parse(await vfs.readFile('/settings/extensions/conc_ext_b.json'))).toEqual({ enabled: true, mode: 'b' });
+        expect(JSON.parse(await vfs.readFile(`/character/by-avatar/${avatarName}/aux_worlds.json`))).toEqual({ extraBooks: ['AliceAux'] });
+        expect(JSON.parse(await vfs.readFile(`/character/by-avatar/${bobAvatar}/aux_worlds.json`))).toEqual({ extraBooks: ['BobAux'] });
+
+        // 3. Concurrent memory-graph node writes must preserve every node in floor-state log replay
+        await Promise.all([
+            vfs.writeFile('/memory-graph/nodes/c_1.json', JSON.stringify({ id: 'c_1', type: 'fact', title: 'Fact 1', seqTo: 1, fields: {} })),
+            vfs.writeFile('/memory-graph/nodes/c_2.json', JSON.stringify({ id: 'c_2', type: 'fact', title: 'Fact 2', seqTo: 2, fields: {} })),
+            vfs.writeFile('/memory-graph/nodes/c_3.json', JSON.stringify({ id: 'c_3', type: 'fact', title: 'Fact 3', seqTo: 3, fields: {} })),
+        ]);
+        expect((await vfs.readdir('/memory-graph/nodes')).sort()).toEqual(['c_1.json', 'c_2.json', 'c_3.json']);
+
+        // 4. Concurrent editVfsFile calls on distinct anchors of the same persistent JSON file must preserve both edits
+        const [editA, editB] = await Promise.all([
+            editVfsFile(vfs, {
+                path: '/settings/global_variables.json',
+                old_string: '"alpha": "init_a"',
+                new_string: '"alpha": "done_a"',
+            }),
+            editVfsFile(vfs, {
+                path: '/settings/global_variables.json',
+                old_string: '"beta": "init_b"',
+                new_string: '"beta": "done_b"',
+            }),
+        ]);
+        expect(editA.ok).toBe(true);
+        expect(editB.ok).toBe(true);
+        expect(JSON.parse(await vfs.readFile('/settings/global_variables.json'))).toEqual({
+            alpha: 'done_a',
+            beta: 'done_b',
+        });
+
+        const fin = await ledger.finalizeTurn(owner, { sessionId: 'sess-conc', turnId: 'turn-conc' });
+        expect(fin.changes.length).toBeGreaterThanOrEqual(11);
     });
 });

@@ -247,64 +247,70 @@ export async function editVfsFile(vfs, {
         }
     }
 
-    const original = await vfs.readFile(normalizedPath, 'utf8');
-    let working = original;
-    let totalReplacements = 0;
+    const runEdit = async () => {
+        const original = await vfs.readFile(normalizedPath, 'utf8');
+        let working = original;
+        let totalReplacements = 0;
 
-    for (let i = 0; i < ops.length; i++) {
-        const { old_string: oldStr, new_string: newStr, replace_all: replaceAll = false } = ops[i];
-        const offsets = findMatchOffsets(working, oldStr);
+        for (let i = 0; i < ops.length; i++) {
+            const { old_string: oldStr, new_string: newStr, replace_all: replaceAll = false } = ops[i];
+            const offsets = findMatchOffsets(working, oldStr);
 
-        if (offsets.length === 0) {
-            return {
-                ok: false,
-                path: normalizedPath,
-                error: `not_found: edit[${i}] old_string did not match target file`,
-                diagnosis: diagnoseAnchorMiss(working, oldStr),
-            };
+            if (offsets.length === 0) {
+                return {
+                    ok: false,
+                    path: normalizedPath,
+                    error: `not_found: edit[${i}] old_string did not match target file`,
+                    diagnosis: diagnoseAnchorMiss(working, oldStr),
+                };
+            }
+
+            if (offsets.length > 1 && !replaceAll) {
+                const lines = offsets.map((off) => offsetToLineNumber(working, off));
+                return {
+                    ok: false,
+                    path: normalizedPath,
+                    error: `multiple_matches: edit[${i}] old_string matched ${offsets.length} times (lines ${lines.join(', ')}); provide more surrounding context or set replace_all: true`,
+                    diagnosis: {
+                        kind: 'multiple_matches',
+                        count: offsets.length,
+                        lines,
+                    },
+                };
+            }
+
+            if (replaceAll) {
+                working = replaceAllOccurrences(working, oldStr, newStr);
+                totalReplacements += offsets.length;
+            } else {
+                const idx = offsets[0];
+                working = `${working.slice(0, idx)}${newStr}${working.slice(idx + oldStr.length)}`;
+                totalReplacements += 1;
+            }
         }
 
-        if (offsets.length > 1 && !replaceAll) {
-            const lines = offsets.map((off) => offsetToLineNumber(working, off));
-            return {
-                ok: false,
-                path: normalizedPath,
-                error: `multiple_matches: edit[${i}] old_string matched ${offsets.length} times (lines ${lines.join(', ')}); provide more surrounding context or set replace_all: true`,
-                diagnosis: {
-                    kind: 'multiple_matches',
-                    count: offsets.length,
-                    lines,
-                },
-            };
-        }
+        await vfs.writeFile(normalizedPath, working, 'utf8');
+        const snippetDiff = Diff.createTwoFilesPatch(
+            normalizedPath,
+            normalizedPath,
+            original,
+            working,
+            '',
+            '',
+            { context: 3 },
+        );
 
-        if (replaceAll) {
-            working = replaceAllOccurrences(working, oldStr, newStr);
-            totalReplacements += offsets.length;
-        } else {
-            const idx = offsets[0];
-            working = `${working.slice(0, idx)}${newStr}${working.slice(idx + oldStr.length)}`;
-            totalReplacements += 1;
-        }
-    }
-
-    await vfs.writeFile(normalizedPath, working, 'utf8');
-    const snippetDiff = Diff.createTwoFilesPatch(
-        normalizedPath,
-        normalizedPath,
-        original,
-        working,
-        '',
-        '',
-        { context: 3 },
-    );
-
-    return {
-        ok: true,
-        path: normalizedPath,
-        replacements: totalReplacements,
-        snippetDiff,
+        return {
+            ok: true,
+            path: normalizedPath,
+            replacements: totalReplacements,
+            snippetDiff,
+        };
     };
+
+    return typeof vfs.withPersistentWriteLock === 'function'
+        ? await vfs.withPersistentWriteLock(normalizedPath, runEdit)
+        : await runEdit();
 }
 
 /**
