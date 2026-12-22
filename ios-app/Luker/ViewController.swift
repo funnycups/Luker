@@ -833,7 +833,7 @@ final class ViewController: UIViewController {
     }
 
     private func clearWebViewForEndpointSetup() {
-        dismissPopupWindow(animated: false, preserveHostDialogs: false)
+        dismissPopupWindow(animated: false, preserveHostDialogs: false, preserveHostHttpAuth: false)
         cancelMainJSDialogs()
         cancelAllHttpAuthSessions()
         needsReloadAfterBackgroundTermination = false
@@ -1623,7 +1623,11 @@ final class ViewController: UIViewController {
         }
     }
 
-    private func dismissPopupWindow(animated: Bool, preserveHostDialogs: Bool = true) {
+    private func dismissPopupWindow(
+        animated: Bool,
+        preserveHostDialogs: Bool = true,
+        preserveHostHttpAuth: Bool = true
+    ) {
         guard let popup = popupViewController else { return }
         popupViewController = nil
         if !preserveHostDialogs {
@@ -1641,11 +1645,15 @@ final class ViewController: UIViewController {
                 preserveHostDialogs: true
             )
         }
-        cancelHttpAuthChallenges(forPopup: popup, isPopupClosing: true)
+        cancelHttpAuthChallenges(
+            forPopup: popup,
+            isPopupClosing: true,
+            preserveHostChallenges: preserveHostHttpAuth
+        )
     }
 
     func applyEndpointChange() {
-        dismissPopupWindow(animated: false, preserveHostDialogs: false)
+        dismissPopupWindow(animated: false, preserveHostDialogs: false, preserveHostHttpAuth: false)
         cancelMainJSDialogs()
         cancelAllHttpAuthSessions()
         refreshEndpointShortcutSubtitle()
@@ -1952,17 +1960,10 @@ final class ViewController: UIViewController {
         }
     }
 
-    private func cancelPendingHttpAuthChallenges() {
-        let pending = pendingHttpAuthChallenges
-        pendingHttpAuthChallenges.removeAll()
-        for item in pending {
-            item.resolve(.cancelAuthenticationChallenge)
-        }
-    }
-
     private func cancelHttpAuthChallenges(
         forPopup popup: LukerPopupWebViewController,
-        isPopupClosing: Bool = true
+        isPopupClosing: Bool = true,
+        preserveHostChallenges: Bool = true
     ) {
         var needsNextDialogPresentation = false
         var activeToCancel: HttpAuthChallengeSession?
@@ -1971,7 +1972,8 @@ final class ViewController: UIViewController {
                 belongsToPopup: active.belongsToPopup,
                 isOwnedByClosingPopup: active.popupOwner === popup,
                 isHostedOnClosingPopup: active.presentedHost === popup,
-                isPopupClosing: isPopupClosing
+                isPopupClosing: isPopupClosing,
+                preserveHostChallenges: preserveHostChallenges
             )
             switch disposition {
             case .keepActive:
@@ -2024,7 +2026,7 @@ final class ViewController: UIViewController {
         for item in pendingToCancel {
             item.resolve(.cancelAuthenticationChallenge)
         }
-        if needsNextDialogPresentation, !pendingHttpAuthChallenges.isEmpty {
+        if preserveHostChallenges, needsNextDialogPresentation, !pendingHttpAuthChallenges.isEmpty {
             presentNextHttpAuthDialog()
         }
     }
@@ -2040,10 +2042,14 @@ final class ViewController: UIViewController {
         activeHttpAuthSession = nil
         activeHttpAuthSessionID = nil
         httpAuthDialogVisible = false
+        let pending = pendingHttpAuthChallenges
+        pendingHttpAuthChallenges.removeAll()
 
         dismissOrphanedAlert(alert, on: host)
         active?.resolve(.cancelAuthenticationChallenge)
-        cancelPendingHttpAuthChallenges()
+        for item in pending {
+            item.resolve(.cancelAuthenticationChallenge)
+        }
     }
 
     // MARK: - Navigation failure
@@ -2207,7 +2213,7 @@ extension ViewController: WKNavigationDelegate {
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        dismissPopupWindow(animated: false, preserveHostDialogs: false)
+        dismissPopupWindow(animated: false, preserveHostDialogs: false, preserveHostHttpAuth: false)
         cancelMainJSDialogs()
         cancelAllHttpAuthSessions()
         LukerKeepAliveManager.shared.forceResetForProcessTermination()

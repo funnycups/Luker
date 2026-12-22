@@ -214,13 +214,14 @@ enum LukerModalTransitionPolicy {
         belongsToPopup: Bool,
         isOwnedByClosingPopup: Bool,
         isHostedOnClosingPopup: Bool,
-        isPopupClosing: Bool = true
+        isPopupClosing: Bool = true,
+        preserveHostChallenges: Bool = true
     ) -> LukerPopupCloseAuthDisposition {
         if belongsToPopup && isOwnedByClosingPopup {
             return .cancelChallenge
         }
         if isPopupClosing && !belongsToPopup && isHostedOnClosingPopup {
-            return .requeueOnNextHost
+            return preserveHostChallenges ? .requeueOnNextHost : .cancelChallenge
         }
         return .keepActive
     }

@@ -196,7 +196,8 @@ final class LukerModalTransitionPolicyTests: XCTestCase {
         )
 
         // A main-WebView or WKDownload challenge whose alert happened to be presented
-        // on the popup must be re-queued onto ViewController instead of cancelled.
+        // on the popup must be re-queued onto ViewController on normal popup close,
+        // and cancelled directly without requeuing during full reset teardown.
         XCTAssertEqual(
             LukerModalTransitionPolicy.activeAuthDispositionOnPopupTeardown(
                 belongsToPopup: false,
@@ -204,6 +205,16 @@ final class LukerModalTransitionPolicyTests: XCTestCase {
                 isHostedOnClosingPopup: true
             ),
             .requeueOnNextHost
+        )
+        XCTAssertEqual(
+            LukerModalTransitionPolicy.activeAuthDispositionOnPopupTeardown(
+                belongsToPopup: false,
+                isOwnedByClosingPopup: false,
+                isHostedOnClosingPopup: true,
+                isPopupClosing: true,
+                preserveHostChallenges: false
+            ),
+            .cancelChallenge
         )
 
         // Challenges neither owned by nor hosted on the closing popup stay untouched.
