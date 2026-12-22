@@ -104,6 +104,16 @@ jest.unstable_mockModule('../../public/scripts/extensions/connection-manager/req
     acquire: async () => {},
 }));
 
+function getJqHandlerSet(el, evt) {
+    if (!el.__jqHandlers) {
+        el.__jqHandlers = new Map();
+    }
+    if (!el.__jqHandlers.has(evt)) {
+        el.__jqHandlers.set(evt, new Set());
+    }
+    return el.__jqHandlers.get(evt);
+}
+
 function makeJqueryWrapper(selector) {
     const el = typeof selector === 'string' ? document.querySelector(selector) : selector;
     if (!el) return { length: 0 };
@@ -124,17 +134,39 @@ function makeJqueryWrapper(selector) {
             return this;
         },
         on(evt, fn) {
-            el.addEventListener(evt, fn);
+            const handlers = getJqHandlerSet(el, evt);
+            handlers.add(fn);
+            if (!el.__jqBridged) {
+                el.__jqBridged = new Set();
+            }
+            if (!el.__jqBridged.has(evt)) {
+                el.__jqBridged.add(evt);
+                el.addEventListener(evt, (event) => {
+                    for (const handler of [...getJqHandlerSet(el, evt)]) {
+                        handler.call(el, event);
+                    }
+                });
+            }
             return this;
         },
-        off(evt) {
-            if (evt === 'change' && el.__lukerDropdownChange) {
-                el.removeEventListener('change', el.__lukerDropdownChange);
+        off(evt, fn) {
+            const handlers = el.__jqHandlers?.get(evt);
+            if (!handlers) return this;
+            if (typeof fn === 'function') {
+                handlers.delete(fn);
+            } else {
+                handlers.clear();
             }
             return this;
         },
         trigger(evt) {
-            el.dispatchEvent(new Event(evt));
+            const handlers = el.__jqHandlers?.get(evt);
+            if (handlers) {
+                const event = { type: evt, target: el, currentTarget: el };
+                for (const handler of [...handlers]) {
+                    handler.call(el, event);
+                }
+            }
             return this;
         },
     };
@@ -277,5 +309,47 @@ describe('ConnectionManagerRequestService isolation, errors, and dropdown lifecy
         const unsupported = { id: 'p-tc', name: 'Horde Unsupported', api: 'unsupported_api' };
         await eventSourceMock.emit(eventTypes.CONNECTION_PROFILE_UPDATED, movedProfile, unsupported);
         expect(selectEl.querySelector('option[value="p-tc"]')).toBeNull();
+    });
+
+    test('handleDropdown notifies native onChange and jQuery change listeners on active profile update, downgrade, and deletion', async () => {
+        document.body.innerHTML = '<select id="cm-select"></select>';
+        const initialProfile = { id: 'p-cc', name: 'OpenAI A', mode: 'cc', api: 'openai', model: 'gpt-5' };
+        const secondaryProfile = { id: 'p-cc2', name: 'Claude B', mode: 'cc', api: 'claude', model: 'claude-sonnet-4-5' };
+        settings.connectionManager.profiles = [initialProfile, secondaryProfile];
+
+        const onChange = jest.fn();
+        const jqChange = jest.fn();
+        ConnectionManagerRequestService.handleDropdown('#cm-select', 'p-cc', onChange);
+        globalThis.$('#cm-select').on('change', jqChange);
+
+        const selectEl = document.getElementById('cm-select');
+        expect(selectEl.value).toBe('p-cc');
+
+        // 1. Selected profile updated to another supported profile
+        const updatedProfile = { id: 'p-cc', name: 'OpenAI A Renamed', mode: 'cc', api: 'openai', model: 'gpt-5.1' };
+        settings.connectionManager.profiles = [updatedProfile, secondaryProfile];
+        await eventSourceMock.emit(eventTypes.CONNECTION_PROFILE_UPDATED, initialProfile, updatedProfile);
+        expect(selectEl.value).toBe('p-cc');
+        expect(onChange).toHaveBeenCalledTimes(1);
+        expect(onChange).toHaveBeenLastCalledWith(updatedProfile);
+        expect(jqChange).toHaveBeenCalledTimes(1);
+
+        // 2. Selected profile updated to an unsupported API clears selection and notifies undefined
+        const unsupportedProfile = { id: 'p-cc', name: 'Horde Now', api: 'unsupported_api' };
+        settings.connectionManager.profiles = [unsupportedProfile, secondaryProfile];
+        await eventSourceMock.emit(eventTypes.CONNECTION_PROFILE_UPDATED, updatedProfile, unsupportedProfile);
+        expect(selectEl.value).toBe('');
+        expect(onChange).toHaveBeenCalledTimes(2);
+        expect(onChange).toHaveBeenLastCalledWith(undefined);
+        expect(jqChange).toHaveBeenCalledTimes(2);
+
+        // 3. Re-select supported profile p-cc2 and delete it -> clears selection and notifies undefined
+        selectEl.value = 'p-cc2';
+        settings.connectionManager.profiles = [unsupportedProfile];
+        await eventSourceMock.emit(eventTypes.CONNECTION_PROFILE_DELETED, secondaryProfile);
+        expect(selectEl.value).toBe('');
+        expect(onChange).toHaveBeenCalledTimes(3);
+        expect(onChange).toHaveBeenLastCalledWith(undefined);
+        expect(jqChange).toHaveBeenCalledTimes(3);
     });
 });

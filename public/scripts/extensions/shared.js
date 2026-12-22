@@ -1062,6 +1062,14 @@ export class ConnectionManagerRequestService {
             await onCreate(profile);
         };
 
+        const notifySelectChanged = () => {
+            if (typeof selectEl?.dispatchEvent === 'function' && typeof Event === 'function') {
+                selectEl.dispatchEvent(new Event('change', { bubbles: true }));
+            } else {
+                dropdown.trigger('change');
+            }
+        };
+
         const handleUpdated = async (oldProfile, newProfile) => {
             const currentSelected = dropdown.val();
             const isSelectedProfile = currentSelected === oldProfile.id;
@@ -1072,7 +1080,7 @@ export class ConnectionManagerRequestService {
             if (!this.isProfileSupported(newProfile)) {
                 if (isSelectedProfile) {
                     dropdown.val('');
-                    dropdown.trigger('change');
+                    notifySelectChanged();
                 }
                 return;
             }
@@ -1082,7 +1090,7 @@ export class ConnectionManagerRequestService {
 
             if (isSelectedProfile) {
                 dropdown.val(newProfile.id);
-                dropdown.trigger('change');
+                notifySelectChanged();
             }
         };
 
@@ -1097,7 +1105,7 @@ export class ConnectionManagerRequestService {
 
             if (isSelectedProfile) {
                 dropdown.val('');
-                dropdown.trigger('change');
+                notifySelectChanged();
             }
 
             await onDelete(profile);
