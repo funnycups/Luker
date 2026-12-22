@@ -480,7 +480,7 @@ export function createSearchToolsSettingsUi(deps) {
         } else if (path === 'defaultMaxResults') {
             settings.defaultMaxResults = clampInteger(raw, 1, 20, DEFAULT_SETTINGS.defaultMaxResults);
         } else if (path === 'defaultVisitMaxChars') {
-            settings.defaultVisitMaxChars = clampInteger(raw, 0, 50000, DEFAULT_SETTINGS.defaultVisitMaxChars);
+            settings.defaultVisitMaxChars = clampInteger(raw, 0, Number.MAX_SAFE_INTEGER, DEFAULT_SETTINGS.defaultVisitMaxChars);
         } else if (path === 'agentApiPresetName' || path === 'agentPresetName') {
             settings[path] = normalizeWhitespace(raw);
         } else if (path === 'toolCallRetryMax') {
@@ -766,7 +766,7 @@ export function createSearchToolsSettingsUi(deps) {
                     collapsed: true,
                     fields: [
                         { key: 'defaultMaxResults', type: 'number', label: T('Default max results'), min: 1, max: 20 },
-                        { key: 'defaultVisitMaxChars', type: 'number', label: T('Max characters read per page'), min: 0, max: 50000 },
+                        { key: 'defaultVisitMaxChars', type: 'number', label: T('Max characters read per page'), min: 0 },
                         ...providerFields(),
                     ],
                 },

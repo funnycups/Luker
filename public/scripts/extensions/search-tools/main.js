@@ -191,7 +191,7 @@ function ensureSettings() {
     settings.defaultVisitMaxChars = clampInteger(
         settings.defaultVisitMaxChars ?? DEFAULT_SETTINGS.defaultVisitMaxChars,
         0,
-        50000,
+        Number.MAX_SAFE_INTEGER,
         DEFAULT_SETTINGS.defaultVisitMaxChars,
     );
     settings.safeSearch = getProviderSettings(settings, 'ddg').safeSearch;
@@ -351,8 +351,9 @@ async function loadSearchToolsChatState(context, { force = false } = {}) {
         return;
     }
 
+    const loadedEntries = fromEntriesMap(await loadManagedEntries(context));
     loadedChatStateKey = chatKey;
-    latestManagedEntries = fromEntriesMap(await loadManagedEntries(context));
+    latestManagedEntries = loadedEntries;
     // Reuse of the previous run is decided in memory, so a reload always
     // starts with nothing to reuse.
     latestSearchAgentSnapshot = null;
@@ -508,9 +509,7 @@ async function visitWebPage(args = {}, { abortSignal = null } = {}) {
     const normalizedMaxChars = Number.isFinite(Number(rawMaxChars))
         ? Math.floor(Number(rawMaxChars))
         : settings.defaultVisitMaxChars;
-    const maxChars = normalizedMaxChars > 0
-        ? clampInteger(normalizedMaxChars, 1, 50000, settings.defaultVisitMaxChars)
-        : 0;
+    const maxChars = normalizedMaxChars > 0 ? normalizedMaxChars : 0;
 
     const response = await fetch('/api/search/visit', {
         method: 'POST',
@@ -696,7 +695,7 @@ function getSharedSearchToolSpecs() {
                         type: 'object',
                         properties: {
                             url: { type: 'string', description: 'HTTP/HTTPS page URL.' },
-                            max_chars: { type: 'integer', description: 'Maximum output characters (0-50000). 0 means no truncation.' },
+                            max_chars: { type: 'integer', description: 'Maximum output characters (>= 0). 0 means no truncation.' },
                         },
                         required: ['url'],
                         additionalProperties: false,
@@ -2210,8 +2209,10 @@ function registerSearchToolsChatChangedSync(context = getContext()) {
         void loadSearchToolsChatState(liveContext, { force: true })
             .then(() => syncSharedLorebookForCurrentChat(liveContext))
             .catch((error) => {
-                console.warn(`[${MODULE_NAME}] Failed to reload search chat state on chat change`, error);
-                return syncSharedLorebookForCurrentChat(liveContext);
+                const detail = String(error?.message || error);
+                console.error(`[${MODULE_NAME}] Failed to reload search chat state on chat change`, error);
+                toastr?.error?.(i18nFormat('Failed to load search state: ${0}', detail));
+                updateUiStatus(i18nFormat('Failed to load search state: ${0}', detail), { isError: true });
             })
             .finally(() => refreshUiStatusForCurrentChat());
     });

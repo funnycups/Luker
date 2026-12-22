@@ -88,6 +88,9 @@ async function execSearchSearch(args, context) {
     try {
         return await adapter.search(args || {}, buildOpts(context));
     } catch (error) {
+        if (error?.name === 'AbortError' || context?.abortSignal?.aborted) {
+            throw error;
+        }
         // Duck-typed instead of `instanceof ToolError` because the class
         // lives in this module — adapter implementations that throw their
         // own ToolError-shaped errors should propagate unwrapped.
@@ -123,6 +126,9 @@ async function execSearchVisit(args, context) {
     try {
         return await adapter.visit(args || {}, buildOpts(context));
     } catch (error) {
+        if (error?.name === 'AbortError' || context?.abortSignal?.aborted) {
+            throw error;
+        }
         if (error && error.name === 'ToolError' && typeof error.code === 'string') {
             throw error;
         }
@@ -155,6 +161,9 @@ async function execImageSearch(args, context) {
     try {
         return await adapter.searchImages(args || {}, buildOpts(context));
     } catch (error) {
+        if (error?.name === 'AbortError' || context?.abortSignal?.aborted) {
+            throw error;
+        }
         if (error && error.name === 'ToolError' && typeof error.code === 'string') {
             throw error;
         }
@@ -187,6 +196,9 @@ async function execPageImages(args, context) {
     try {
         return await adapter.extractPageImages(args || {}, buildOpts(context));
     } catch (error) {
+        if (error?.name === 'AbortError' || context?.abortSignal?.aborted) {
+            throw error;
+        }
         if (error && error.name === 'ToolError' && typeof error.code === 'string') {
             throw error;
         }
@@ -256,9 +268,8 @@ const SCHEMAS = [
                 },
                 max_chars: {
                     type: 'integer',
-                    description: 'Maximum output characters (0-50000). 0 means no truncation.',
+                    description: 'Maximum output characters (>= 0). 0 means no truncation.',
                     minimum: 0,
-                    maximum: 50000,
                 },
             },
             required: ['url'],

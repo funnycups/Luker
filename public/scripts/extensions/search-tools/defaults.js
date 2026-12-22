@@ -241,7 +241,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
     preRequestEnabled: false,
     provider: 'ddg',
     defaultMaxResults: 8,
-    defaultVisitMaxChars: 4000,
+    defaultVisitMaxChars: 0,
     safeSearch: 'moderate',
     providers: buildDefaultProviderSettings(),
     agentApiPresetName: '',
