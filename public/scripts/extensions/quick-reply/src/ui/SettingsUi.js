@@ -541,7 +541,7 @@ export class SettingsUi {
         if (!this.currentQrSet || !this.currentQrSet.name) {
             return;
         }
-        const confirmed = await Popup.show.confirm('Delete Quick Reply Set', `Are you sure you want to delete the Quick Reply Set "${escapeHtml(this.currentQrSet.name)}"?<br>This cannot be undone.`);
+        const confirmed = await Popup.show.confirm(t`Delete Quick Reply Set`, t`Are you sure you want to delete the Quick Reply Set "${escapeHtml(this.currentQrSet.name)}"?`);
         if (confirmed) {
             try {
                 await this.doDeleteQrSet(this.currentQrSet, { undoable: true });
@@ -786,6 +786,7 @@ export class SettingsUi {
                     QuickReplySet.list.splice(idx, 0, qrs);
                     this.rerender();
                     this.currentSet.value = name;
+                    syncLukerSelect(this.currentSet);
                     this.onQrSetChange();
                     this.prepareGlobalSetList();
                     this.prepareChatSetList();
@@ -811,6 +812,7 @@ export class SettingsUi {
                     }
                 }
                 this.currentSet.value = name;
+                syncLukerSelect(this.currentSet);
                 this.onQrSetChange();
                 this.prepareGlobalSetList();
                 this.prepareChatSetList();
@@ -847,6 +849,7 @@ export class SettingsUi {
                         await qrs.save();
                         this.rerender();
                         this.currentSet.value = qrs.name;
+                        syncLukerSelect(this.currentSet);
                         this.onQrSetChange();
                         this.prepareGlobalSetList();
                         this.prepareChatSetList();
@@ -870,6 +873,7 @@ export class SettingsUi {
                         }
                     }
                     this.currentSet.value = qrs.name;
+                    syncLukerSelect(this.currentSet);
                     this.onQrSetChange();
                     this.prepareGlobalSetList();
                     this.prepareChatSetList();
@@ -905,6 +909,7 @@ export class SettingsUi {
             newQrSet.name = newName;
             newQrSet.qrList = this.currentQrSet.qrList.map(qr => QuickReply.from(qr.toJSON()));
             newQrSet.init();
+            await newQrSet.save();
             const idx = QuickReplySet.list.findIndex(it => it.name.toLowerCase().localeCompare(newName.toLowerCase()) == 1);
             if (idx > -1) {
                 QuickReplySet.list.splice(idx, 0, newQrSet);
@@ -921,6 +926,7 @@ export class SettingsUi {
                 }
             }
             this.currentSet.value = newName;
+            syncLukerSelect(this.currentSet);
             this.onQrSetChange();
             this.prepareGlobalSetList();
             this.prepareChatSetList();
@@ -930,6 +936,7 @@ export class SettingsUi {
 
     selectQrSet(qrs) {
         this.currentSet.value = qrs.name;
+        syncLukerSelect(this.currentSet);
         this.onQrSetChange();
     }
 }

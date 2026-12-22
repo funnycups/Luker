@@ -1,5 +1,6 @@
 import { chat, chat_metadata, eventSource, event_types, this_chid, characters } from '../../../script.js';
 import { extension_settings } from '../../extensions.js';
+import { t } from '../../i18n.js';
 import { QuickReplyApi } from './api/QuickReplyApi.js';
 import { AutoExecuteHandler } from './src/AutoExecuteHandler.js';
 import { QuickReply } from './src/QuickReply.js';
@@ -121,7 +122,9 @@ const loadSettings = async () => {
         settings.config.scope = 'global';
         settings.config.onUpdate = () => settings.save();
     } catch (ex) {
-        settings = QuickReplySettings.from(defaultSettings);
+        console.error('[quick-reply] Failed to load settings; keeping stored data intact:', ex);
+        toastr.error(t`Failed to load Quick Reply settings. Check browser console for details.`);
+        throw ex;
     }
 };
 

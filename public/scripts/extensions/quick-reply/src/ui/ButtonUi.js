@@ -85,7 +85,7 @@ export class ButtonUi {
                     }
                 }
                 [...this.settings.config.setList, ...(this.settings.chatConfig?.setList ?? []), ...(this.settings.charConfig?.setList ?? [])]
-                    .filter(link => link.isVisible)
+                    .filter(link => link.isVisible && link.set && !link.set.isDeleted)
                     .forEach(link => buttonHolder.append(link.set.render()))
                 ;
             }
@@ -143,7 +143,7 @@ export class ButtonUi {
                         }
                     }
                     [...this.settings.config.setList, ...(this.settings.chatConfig?.setList ?? []), ...(this.settings.charConfig?.setList ?? [])]
-                        .filter(link => link.isVisible)
+                        .filter(link => link.isVisible && link.set && !link.set.isDeleted)
                         .forEach(link => buttonHolder.append(link.set.render()))
                     ;
                     root.append(body);

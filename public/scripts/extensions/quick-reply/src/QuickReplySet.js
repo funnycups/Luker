@@ -508,8 +508,12 @@ export class QuickReplySet {
         if (response.ok) {
             this.rerender();
         } else {
+            const detail = await response.text().catch(() => '');
             warn(`Failed to save Quick Reply Set: ${this.name}`);
-            console.error('QR could not be saved', response);
+            console.error('QR could not be saved', response, detail);
+            if (typeof toastr !== 'undefined') {
+                toastr.error(t`Failed to save Quick Reply Set "${this.name}".${detail ? ` ${detail}` : ''}`);
+            }
         }
     }
 

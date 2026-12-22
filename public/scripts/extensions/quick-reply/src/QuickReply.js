@@ -84,7 +84,7 @@ export class QuickReply {
 
 
     get hasContext() {
-        return this.contextList && this.contextList.filter(it => it.set).length > 0;
+        return this.contextList && this.contextList.filter(it => it.set && !it.set.isDeleted).length > 0;
     }
 
 
@@ -347,6 +347,7 @@ export class QuickReply {
                                 a.download = `${this.label}.qr.json`;
                                 a.click();
                             }
+                            URL.revokeObjectURL(url);
                         });
                         actions.append(exp);
                     }

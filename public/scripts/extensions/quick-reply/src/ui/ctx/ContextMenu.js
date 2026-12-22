@@ -38,7 +38,7 @@ export class ContextMenu {
             children: [],
         };
         qr.contextList.forEach((cl) => {
-            if (!cl.set) return;
+            if (!cl.set || cl.set.isDeleted) return;
             if (!hierarchy.includes(cl.set)) {
                 const nextHierarchy = [...hierarchy, cl.set];
                 const nextLabelHierarchy = [...labelHierarchy, tree.label];

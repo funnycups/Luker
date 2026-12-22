@@ -46,6 +46,12 @@ export function createTranslateController({
         return $(`#chat .mes[mesid="${messageId}"] .mes_text`).text() === '...';
     }
 
+    async function readResponseError(response) {
+        const detail = await response.text().catch(() => '');
+        const trimmed = String(detail || '').trim();
+        return trimmed ? `HTTP ${response.status}: ${trimmed}` : (response.statusText || `HTTP ${response.status}`);
+    }
+
     async function translateProviderOneRing(text, lang) {
         const settings = getSettings();
         const from_lang = lang == settings.internal_language
@@ -62,7 +68,7 @@ export function createTranslateController({
             return await response.text();
         }
 
-        throw new Error(response.statusText);
+        throw new Error(await readResponseError(response));
     }
 
     async function translateProviderLibre(text, lang) {
@@ -76,7 +82,7 @@ export function createTranslateController({
             return await response.text();
         }
 
-        throw new Error(response.statusText);
+        throw new Error(await readResponseError(response));
     }
 
     async function translateProviderGoogle(text, lang) {
@@ -90,7 +96,7 @@ export function createTranslateController({
             return await response.text();
         }
 
-        throw new Error(response.statusText);
+        throw new Error(await readResponseError(response));
     }
 
     async function translateProviderLingva(text, lang) {
@@ -104,7 +110,7 @@ export function createTranslateController({
             return await response.text();
         }
 
-        throw new Error(response.statusText);
+        throw new Error(await readResponseError(response));
     }
 
     async function translateProviderDeepl(text, lang) {
@@ -123,7 +129,7 @@ export function createTranslateController({
             return await response.text();
         }
 
-        throw new Error(response.statusText);
+        throw new Error(await readResponseError(response));
     }
 
     async function translateProviderDeepLX(text, lang) {
@@ -137,7 +143,7 @@ export function createTranslateController({
             return await response.text();
         }
 
-        throw new Error(response.statusText);
+        throw new Error(await readResponseError(response));
     }
 
     async function translateProviderBing(text, lang) {
@@ -151,7 +157,7 @@ export function createTranslateController({
             return await response.text();
         }
 
-        throw new Error(response.statusText);
+        throw new Error(await readResponseError(response));
     }
 
     async function translateProviderYandex(text, lang) {
@@ -172,7 +178,7 @@ export function createTranslateController({
             return await response.text();
         }
 
-        throw new Error(response.statusText);
+        throw new Error(await readResponseError(response));
     }
 
     async function chunkedTranslate(text, lang, translateFn, chunkSize = 5000) {
@@ -247,6 +253,7 @@ export function createTranslateController({
         } catch (error) {
             console.log(error);
             getToastr()?.error(String(error), 'Failed to translate message');
+            return null;
         }
     }
 
@@ -256,7 +263,9 @@ export function createTranslateController({
             const sendTextArea = $('#send_textarea');
             const text = sendTextArea.val().toString();
             const translatedText = await translate(text, getSettings().target_language);
-            sendTextArea.val(translatedText);
+            if (typeof translatedText === 'string') {
+                sendTextArea.val(translatedText);
+            }
         });
     }
 
@@ -278,6 +287,9 @@ export function createTranslateController({
 
         const textToTranslate = substituteParams(message.mes, { name2Override: message.name });
         const translation = await translate(textToTranslate, getSettings().target_language);
+        if (typeof translation !== 'string') {
+            return;
+        }
         message.extra.display_text = translation;
 
         updateMessageBlock(Number(messageId), message);
@@ -305,6 +317,9 @@ export function createTranslateController({
 
         const textToTranslate = substituteParams(message.extra.reasoning, { name2Override: message.name });
         const translation = await translate(textToTranslate, getSettings().target_language);
+        if (typeof translation !== 'string') {
+            return false;
+        }
         message.extra.reasoning_display_text = translation;
 
         updateReasoningUI(Number(messageId));
@@ -325,8 +340,12 @@ export function createTranslateController({
             }
 
             const originalText = message.mes;
+            const translatedText = await translate(originalText, getSettings().internal_language);
+            if (typeof translatedText !== 'string') {
+                return;
+            }
             message.extra.display_text = originalText;
-            message.mes = await translate(originalText, getSettings().internal_language);
+            message.mes = translatedText;
             updateMessageBlock(messageId, message);
 
             console.log('translateOutgoingMessage', messageId);

@@ -125,9 +125,22 @@ async function updateDataBankAttachment(args, value) {
         return '';
     }
 
-    await deleteAttachment(attachment, source, () => { }, false);
     const file = new File([value], attachment.name, { type: 'text/plain' });
     const url = await uploadFileAttachmentToServer(file, source);
+    if (!url) {
+        throw new Error(`Failed to upload replacement for attachment "${attachment.name}".`);
+    }
+    const disabledList = Array.isArray(extension_settings.disabled_attachments)
+        ? extension_settings.disabled_attachments
+        : null;
+    if (disabledList) {
+        const disabledIndex = disabledList.indexOf(attachment.url);
+        if (disabledIndex !== -1) {
+            disabledList[disabledIndex] = url;
+            saveSettingsDebounced();
+        }
+    }
+    await deleteAttachment(attachment, source, () => { }, false);
     return url;
 }
 
@@ -166,11 +179,15 @@ async function disableDataBankAttachment(args, value) {
         return '';
     }
 
+    if (!Array.isArray(extension_settings.disabled_attachments)) {
+        extension_settings.disabled_attachments = [];
+    }
     if (extension_settings.disabled_attachments.includes(attachment.url)) {
         return '';
     }
 
     extension_settings.disabled_attachments.push(attachment.url);
+    saveSettingsDebounced();
     return '';
 }
 
@@ -189,12 +206,16 @@ async function enableDataBankAttachment(args, value) {
         return '';
     }
 
+    if (!Array.isArray(extension_settings.disabled_attachments)) {
+        return '';
+    }
     const index = extension_settings.disabled_attachments.indexOf(attachment.url);
     if (index === -1) {
         return '';
     }
 
     extension_settings.disabled_attachments.splice(index, 1);
+    saveSettingsDebounced();
     return '';
 }
 
@@ -224,7 +245,12 @@ function cleanUpAttachments() {
 function cleanUpCharacterAttachments(data) {
     const avatar = data?.character?.avatar;
     if (!avatar) return;
-    if (Array.isArray(extension_settings?.character_attachments?.[avatar])) {
+    const removed = extension_settings?.character_attachments?.[avatar];
+    if (Array.isArray(removed)) {
+        if (Array.isArray(extension_settings.disabled_attachments)) {
+            const removedUrls = new Set(removed.map(a => a?.url).filter(Boolean));
+            extension_settings.disabled_attachments = extension_settings.disabled_attachments.filter(url => !removedUrls.has(url));
+        }
         delete extension_settings.character_attachments[avatar];
         saveSettingsDebounced();
     }

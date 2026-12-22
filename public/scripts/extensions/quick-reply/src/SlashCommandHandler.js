@@ -741,7 +741,7 @@ export class SlashCommandHandler {
                         }
                     }
                 } else {
-                    throw new Error(`No Quick Reply found for "${name}".`);
+                    throw new Error(`No Quick Reply found for "${args.from}".`);
                 }
                 return '';
             },

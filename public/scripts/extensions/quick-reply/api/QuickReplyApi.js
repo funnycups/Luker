@@ -439,11 +439,15 @@ export class QuickReplyApi {
      * @param {string} name name of the existing quick reply set
      */
     async deleteSet(name) {
-        const set  = this.getSetByName(name);
+        const set = this.getSetByName(name);
         if (!set) {
             throw new Error(`No quick reply set with name "${name}" found.`);
         }
-        await set.delete();
+        if (typeof this.settingsUi?.doDeleteQrSet === 'function') {
+            await this.settingsUi.doDeleteQrSet(set, { undoable: false });
+        } else {
+            await set.delete();
+        }
         this.settingsUi.rerender();
     }
 
@@ -482,7 +486,7 @@ export class QuickReplyApi {
     listQuickReplies(setName) {
         const set = this.getSetByName(setName);
         if (!set) {
-            throw new Error(`No quick reply set with name "${name}" found.`);
+            throw new Error(`No quick reply set with name "${setName}" found.`);
         }
         return set.qrList.map(it => it.label);
     }

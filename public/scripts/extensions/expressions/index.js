@@ -1010,6 +1010,9 @@ async function uploadSpriteCommand({ name, label, folder = null, spriteName = nu
 
     try {
         const response = await fetch(imageUrl);
+        if (!response.ok) {
+            throw new Error(`Failed to fetch image (${response.status}): ${imageUrl}`);
+        }
         const blob = await response.blob();
         const file = new File([blob], 'image.png', { type: 'image/png' });
 
@@ -1136,10 +1139,10 @@ function getJsonSchema(emotions) {
     };
 }
 
-function onTextGenSettingsReady(args) {
+function onTextGenSettingsReady(args, expressionsList = null) {
     // Only call if inside an API call
     if (inApiCall && extension_settings.expressions.api === EXPRESSION_API.llm && isJsonSchemaSupported()) {
-        const emotions = DEFAULT_EXPRESSIONS;
+        const emotions = Array.isArray(expressionsList) && expressionsList.length > 0 ? expressionsList : DEFAULT_EXPRESSIONS;
         Object.assign(args, {
             top_k: 1,
             stop: [],
@@ -1166,7 +1169,10 @@ export async function getExpressionLabel(text, expressionsApi = extension_settin
     }
 
     if (extension_settings.expressions.translate && typeof globalThis.translate === 'function') {
-        text = await globalThis.translate(text, 'en');
+        const translated = await globalThis.translate(text, 'en');
+        if (typeof translated === 'string' && translated.length > 0) {
+            text = translated;
+        }
     }
 
     text = sampleClassifyText(text);
@@ -1209,7 +1215,7 @@ export async function getExpressionLabel(text, expressionsApi = extension_settin
                 const prompt = substituteParamsExtended(customPrompt, { labels: expressionsList }) || await getLlmPrompt(expressionsList);
                 const applySettings = args => {
                     eventSource.removeListener(event_types.TEXT_COMPLETION_SETTINGS_READY, applySettings);
-                    onTextGenSettingsReady(args);
+                    onTextGenSettingsReady(args, expressionsList);
                 };
                 eventSource.on(event_types.TEXT_COMPLETION_SETTINGS_READY, applySettings);
 
@@ -2207,12 +2213,17 @@ async function onClickExpressionDelete(event) {
     const name = $('#image_list').data('name');
 
     try {
-        await fetch('/api/sprites/delete', {
+        const response = await fetch('/api/sprites/delete', {
             method: 'POST',
             headers: getRequestHeaders(),
             body: JSON.stringify({ name, label: expression, spriteName: fileName }),
         });
+        if (!response.ok) {
+            const detail = await response.text().catch(() => '');
+            throw new Error(detail ? `HTTP ${response.status}: ${detail}` : `HTTP ${response.status}`);
+        }
     } catch (error) {
+        console.error(`[${MODULE_NAME}] Failed to delete sprite:`, error);
         toastr.error(t`Failed to delete image. Try again later.`);
     }
 
@@ -2236,7 +2247,11 @@ function setExpressionOverrideHtml(forceClear = false) {
     if (expressionOverride && expressionOverride.path) {
         $('#expression_override').val(expressionOverride.path);
     } else if (expressionOverride) {
-        delete extension_settings.expressionOverrides[expressionOverride.name];
+        const overrideIdx = extension_settings.expressionOverrides.indexOf(expressionOverride);
+        if (overrideIdx !== -1) {
+            extension_settings.expressionOverrides.splice(overrideIdx, 1);
+            saveSettingsDebounced();
+        }
     }
 
     if (forceClear && !expressionOverride) {
@@ -2426,6 +2441,27 @@ export async function init() {
     });
     eventSource.on(event_types.MOVABLE_PANELS_RESET, updateVisualNovelModeDebounced);
     eventSource.on(event_types.GROUP_UPDATED, updateVisualNovelModeDebounced);
+    if (event_types.CHARACTER_RENAMED) {
+        eventSource.on(event_types.CHARACTER_RENAMED, (oldAvatar, newAvatar) => {
+            if (!oldAvatar || !newAvatar || !Array.isArray(extension_settings.expressionOverrides)) return;
+            const entry = extension_settings.expressionOverrides.find(e => e?.name === oldAvatar);
+            if (entry) {
+                entry.name = newAvatar;
+                saveSettingsDebounced();
+            }
+        });
+    }
+    if (event_types.CHARACTER_DELETED) {
+        eventSource.on(event_types.CHARACTER_DELETED, (data) => {
+            const avatar = data?.character?.avatar;
+            if (!avatar || !Array.isArray(extension_settings.expressionOverrides)) return;
+            const prevLen = extension_settings.expressionOverrides.length;
+            extension_settings.expressionOverrides = extension_settings.expressionOverrides.filter(e => e?.name !== avatar);
+            if (extension_settings.expressionOverrides.length !== prevLen) {
+                saveSettingsDebounced();
+            }
+        });
+    }
 
     const localEnumProviders = {
         expressions: () => {
