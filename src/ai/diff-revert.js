@@ -134,7 +134,7 @@ function mergeTextThreeWay(currentText, expectedText, targetText) {
     return { ok: true, text: mergedLines.join('\n') };
 }
 
-const ARRAY_PRIMARY_KEYS = Object.freeze(['id', 'identifier', 'uid', 'name']);
+const ARRAY_PRIMARY_KEYS = Object.freeze(['id', 'identifier', 'uid', 'name', 'character_id']);
 
 function canonicalJsonEqual(a, b) {
     return canonicalizeForDiff('json', a) === canonicalizeForDiff('json', b);

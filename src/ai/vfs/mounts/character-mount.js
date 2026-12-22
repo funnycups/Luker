@@ -85,7 +85,7 @@ function listAvatarFiles(owner) {
         .sort((a, b) => a.localeCompare(b));
 }
 
-function characterExists(owner, avatar) {
+export function characterExists(owner, avatar) {
     try {
         const filePath = resolveCharacterPath(owner, avatar);
         return fs.existsSync(filePath);

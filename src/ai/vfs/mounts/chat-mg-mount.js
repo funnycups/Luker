@@ -206,6 +206,15 @@ export async function readChatFloorSnapshot(owner, target, floorIndex) {
     return { existed: true, kind: 'json', value: cloneJson(body[floorIndex]) };
 }
 
+export function hasActiveChatGeneration(owner, target) {
+    if (!owner?.handle || !target) return false;
+    const persistTarget = target.isGroup
+        ? { kind: 'group', id: target.fileName }
+        : { avatar_url: target.avatarUrl, file_name: target.fileName };
+    const activeTasks = getActivePersistedTasks({ user: { profile: { handle: owner.handle } } }, persistTarget);
+    return Array.isArray(activeTasks) && activeTasks.length > 0;
+}
+
 function assertNoActiveChatGeneration(owner, target, vfsPath) {
     if (!owner?.handle || !target) return;
     const persistTarget = target.isGroup
@@ -359,6 +368,42 @@ async function replayFloorState(owner, target, namespace, chatBody) {
     return { existed: true, log, state: cloneJson(state) };
 }
 
+function resolvePreTurnChatBody(ctx, chatKey, liveBody) {
+    const baseBody = Array.isArray(liveBody) ? liveBody : [];
+    if (!ctx?.turnLedger || !ctx?.turnId || typeof ctx.turnLedger.listActiveTurnMutationsByPrefix !== 'function') {
+        return baseBody;
+    }
+    const prefix = `chat_floor:${encodeResourceSeg(chatKey)}#`;
+    const floorMutations = ctx.turnLedger.listActiveTurnMutationsByPrefix(ctx.owner, {
+        turnId: ctx.turnId,
+        prefix,
+    });
+    if (!Array.isArray(floorMutations) || floorMutations.length === 0) {
+        return baseBody;
+    }
+    const byIndex = new Map();
+    for (let i = 0; i < baseBody.length; i += 1) {
+        byIndex.set(i, baseBody[i]);
+    }
+    for (const item of floorMutations) {
+        const idx = Number(String(item.resourceId).slice(prefix.length));
+        if (!Number.isInteger(idx) || idx < 0) continue;
+        if (item.beforeSnapshot?.existed) {
+            byIndex.set(idx, item.beforeSnapshot.value);
+        } else {
+            byIndex.delete(idx);
+        }
+    }
+    const maxIdx = byIndex.size === 0 ? -1 : Math.max(...byIndex.keys());
+    const reconstructed = [];
+    for (let i = 0; i <= maxIdx; i += 1) {
+        if (byIndex.has(i)) {
+            reconstructed.push(byIndex.get(i));
+        }
+    }
+    return reconstructed;
+}
+
 export async function readFloorStateSnapshotForVfs(owner, target, namespace) {
     const chat = await getChat(owner, target);
     const replayed = await replayFloorState(owner, target, namespace, chat?.body || []);
@@ -434,7 +479,9 @@ export async function writeFloorStateDirect(ctx, target, chatKey, namespace, nex
         throw vfsError('EINVAL', `Floor state must be a JSON object: /chat/floor-state/${namespace}.json`);
     }
     const chat = await loadChatDoc(ctx.owner, target, `/chat/floor-state/${namespace}.json`);
-    const { beforeExisted, beforeValue, afterValue } = await appendFloorStateCommit(
+    const preTurnBody = resolvePreTurnChatBody(ctx, chatKey, chat.body || []);
+    const preTurnReplayed = await replayFloorState(ctx.owner, target, namespace, preTurnBody);
+    const { beforeExisted, afterValue } = await appendFloorStateCommit(
         ctx.owner,
         target,
         namespace,
@@ -447,8 +494,8 @@ export async function writeFloorStateDirect(ctx, target, chatKey, namespace, nex
         path: `/chat/floor-state/${namespace}.json`,
         label: `Floor State ${chatKey}#${namespace}`,
         kind: 'json',
-        beforeSnapshot: beforeExisted
-            ? { existed: true, kind: 'json', value: beforeValue }
+        beforeSnapshot: preTurnReplayed.existed
+            ? { existed: true, kind: 'json', value: preTurnReplayed.state }
             : { existed: false, kind: 'json', value: null },
         afterSnapshot: { existed: true, kind: 'json', value: cloneJson(afterValue) },
         event: { domain: 'floor_state', target: { chatKey, namespace }, action: beforeExisted ? 'write' : 'create' },
@@ -457,10 +504,13 @@ export async function writeFloorStateDirect(ctx, target, chatKey, namespace, nex
 }
 
 export async function deleteFloorStateDirect(ctx, target, chatKey, namespace, { skipLedger = false, skipGate = false } = {}) {
-    const beforeSnapshot = await readFloorStateSnapshotForVfs(ctx.owner, target, namespace);
-    if (!beforeSnapshot.existed) {
+    const chat = await getChat(ctx.owner, target);
+    const preTurnBody = resolvePreTurnChatBody(ctx, chatKey, chat?.body || []);
+    const preTurnReplayed = await replayFloorState(ctx.owner, target, namespace, preTurnBody);
+    if (!preTurnReplayed.existed) {
         throw vfsError('ENOENT', `Floor state not found: /chat/floor-state/${namespace}.json`);
     }
+    const beforeSnapshot = { existed: true, kind: 'json', value: preTurnReplayed.state };
     await withVfsPersistentWrite(ctx.owner, async () => {
         await deleteChatState(ctx.owner, target, `${namespace}${FLOOR_LOG_SUFFIX}`, { syncGate: false });
     }, { skipGate });
@@ -544,10 +594,13 @@ export async function writeMgNodeDirect(ctx, target, chatKey, nodeId, rawNode, {
         throw vfsError('EINVAL', `Memory graph node id "${rawNode.id}" does not match filename "${nodeId}"`);
     }
     const chat = await loadChatDoc(ctx.owner, target, `/memory-graph/nodes/${nodeId}.json`);
+    const preTurnBody = resolvePreTurnChatBody(ctx, chatKey, chat.body || []);
+    const { payload: t0Payload } = await readMgStore(ctx.owner, target, preTurnBody);
     const { payload: prevPayload } = await readMgStore(ctx.owner, target, chat.body || []);
+    const t0Node = t0Payload.nodes[nodeId];
     const prevNode = prevPayload.nodes[nodeId];
-    const beforeSnapshot = prevNode
-        ? { existed: true, kind: 'json', value: cloneJson(prevNode) }
+    const beforeSnapshot = t0Node
+        ? { existed: true, kind: 'json', value: cloneJson(t0Node) }
         : { existed: false, kind: 'json', value: null };
 
     const nextNode = {
@@ -575,7 +628,7 @@ export async function writeMgNodeDirect(ctx, target, chatKey, nodeId, rawNode, {
         event: {
             domain: 'memory_graph',
             target: { chatKey },
-            action: beforeSnapshot.existed ? 'write' : 'create',
+            action: prevNode ? 'write' : 'create',
             meta: { upsertedNodeIds: [nodeId], deletedNodeIds: [] },
         },
         skipLedger,
@@ -584,12 +637,17 @@ export async function writeMgNodeDirect(ctx, target, chatKey, nodeId, rawNode, {
 
 export async function deleteMgNodeDirect(ctx, target, chatKey, nodeId, { skipLedger = false, skipGate = false } = {}) {
     const chat = await loadChatDoc(ctx.owner, target, `/memory-graph/nodes/${nodeId}.json`);
+    const preTurnBody = resolvePreTurnChatBody(ctx, chatKey, chat.body || []);
+    const { existed: t0Existed, payload: t0Payload } = await readMgStore(ctx.owner, target, preTurnBody);
     const { payload: prevPayload } = await readMgStore(ctx.owner, target, chat.body || []);
     const prevNode = prevPayload.nodes[nodeId];
     if (!prevNode) {
         throw vfsError('ENOENT', `Memory graph node not found: /memory-graph/nodes/${nodeId}.json`);
     }
-    const beforeSnapshot = { existed: true, kind: 'json', value: cloneJson(prevNode) };
+    const t0Node = t0Payload.nodes[nodeId];
+    const beforeSnapshot = t0Node
+        ? { existed: true, kind: 'json', value: cloneJson(t0Node) }
+        : { existed: false, kind: 'json', value: null };
     const beforeEdges = cloneJson(prevPayload.edges);
 
     const nextNodes = { ...prevPayload.nodes };
@@ -612,7 +670,9 @@ export async function deleteMgNodeDirect(ctx, target, chatKey, nodeId, { skipLed
             path: '/memory-graph/edges.json',
             label: `Memory Graph Edges (${chatKey})`,
             kind: 'json',
-            beforeSnapshot: { existed: true, kind: 'json', value: beforeEdges },
+            beforeSnapshot: t0Existed
+                ? { existed: true, kind: 'json', value: cloneJson(t0Payload.edges) }
+                : { existed: false, kind: 'json', value: null },
             afterSnapshot: { existed: true, kind: 'json', value: cloneJson(nextEdges) },
             skipLedger,
         });
@@ -650,9 +710,11 @@ export async function writeMgEdgesDirect(ctx, target, chatKey, rawEdges, { skipL
         }
     }
     const chat = await loadChatDoc(ctx.owner, target, '/memory-graph/edges.json');
-    const { existed, payload: prevPayload } = await readMgStore(ctx.owner, target, chat.body || []);
-    const beforeSnapshot = existed
-        ? { existed: true, kind: 'json', value: cloneJson(prevPayload.edges) }
+    const preTurnBody = resolvePreTurnChatBody(ctx, chatKey, chat.body || []);
+    const { existed: t0Existed, payload: t0Payload } = await readMgStore(ctx.owner, target, preTurnBody);
+    const { payload: prevPayload } = await readMgStore(ctx.owner, target, chat.body || []);
+    const beforeSnapshot = t0Existed
+        ? { existed: true, kind: 'json', value: cloneJson(t0Payload.edges) }
         : { existed: false, kind: 'json', value: null };
 
     const nextPayload = normalizeMgPayload({

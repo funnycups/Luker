@@ -1755,4 +1755,121 @@ describe.each(['fs', 'sqlite'])('src/ai/vfs LukerVfs (%s engine)', (storageMode)
         const fin = await ledger.finalizeTurn(owner, { sessionId: 'sess-conc', turnId: 'turn-conc' });
         expect(fin.changes.length).toBeGreaterThanOrEqual(11);
     });
+
+    test('preflights revert write targets atomically without partial rollback and orders chat_floor writes/deletes cleanly with floor_state', async () => {
+        const ledger = createTurnLedgerManager();
+        const doomedChar = await createCharacter(owner, {
+            body: { ch_name: 'DoomedChar', description: 'Temporary character' },
+        });
+        const doomedAvatar = doomedChar.avatarName;
+
+        const seedVfs = createVfs();
+        await seedVfs.writeFile('/settings/global_variables.json', JSON.stringify({ atomic_probe: 'initial' }));
+        await seedVfs.writeFile(`/character/by-avatar/${doomedAvatar}/bound-presets/DoomedBound.json`, JSON.stringify({ temperature: 0.65 }));
+        await seedVfs.writeFile(`/character/by-avatar/${doomedAvatar}/bound-preset-state/DoomedBound/st.json`, JSON.stringify({ count: 1 }));
+        await seedVfs.writeFile('/skills/global/doomed-skill/SKILL.md', '---\nname: doomed-skill\ndescription: Doomed\n---\nBody\n');
+        await seedVfs.writeFile('/skills/global/doomed-skill/refs/note.md', 'Aux note\n');
+        await seedVfs.writeFile('/worldbooks/all/DoomedBook/book.json', JSON.stringify({
+            entries: {
+                0: { uid: 0, key: ['a'], content: 'Entry A', disable: false },
+                1: { uid: 1, key: ['b'], content: 'Entry B', disable: false },
+            },
+        }));
+        await seedVfs.writeFile('/chat/floors/2.json', JSON.stringify({ name: 'User', is_user: true, is_system: false, mes: 'Floor 2', extra: {} }));
+        await seedVfs.writeFile('/chat/floors/3.json', JSON.stringify({ name: 'Alice', is_user: false, is_system: false, mes: 'Floor 3', extra: {} }));
+
+        // 1. Turn modifies global_variables AND deletes child resources whose parents/predecessors will later disappear
+        ledger.beginTurn(owner, { sessionId: 'sess-preflight-w', turnId: 'turn-preflight-w' });
+        const turnVfs = createVfs({ turnLedger: ledger, turnId: 'turn-preflight-w' });
+        await turnVfs.writeFile('/settings/global_variables.json', JSON.stringify({ atomic_probe: 'mutated' }));
+        await turnVfs.rm(`/character/by-avatar/${doomedAvatar}/bound-presets/DoomedBound.json`);
+        await turnVfs.rm('/skills/global/doomed-skill/refs/note.md');
+        await turnVfs.rm('/worldbooks/all/DoomedBook/entries/1.json');
+        await turnVfs.rm('/chat/floors/3.json');
+        await ledger.finalizeTurn(owner, { sessionId: 'sess-preflight-w', turnId: 'turn-preflight-w' });
+
+        // Post-turn deletions remove parent containers and floor #2
+        fs.unlinkSync(path.join(owner.directories.characters, doomedAvatar));
+        await seedVfs.rm('/skills/global/doomed-skill/SKILL.md');
+        await seedVfs.rm('/worldbooks/all/DoomedBook', { recursive: true });
+        await seedVfs.rm('/chat/floors/2.json');
+
+        const failedRevert = await ledger.revertTurn(owner, {
+            turnId: 'turn-preflight-w',
+            readResourceState: (r) => seedVfs.readResourceState(r),
+            preflightResourceState: (p) => seedVfs.preflightResourceState(p),
+            applyResourceState: (p) => seedVfs.applyResourceState(p),
+        });
+        expect(failedRevert.ok).toBe(false);
+        expect(failedRevert.reverted).toEqual([]);
+        const failedIds = failedRevert.conflicts.map(c => c.resourceId);
+        expect(failedIds).toContain(`bound_preset:${encodeURIComponent(doomedAvatar)}#DoomedBound`);
+        expect(failedIds).toContain(`bound_preset_state:${encodeURIComponent(doomedAvatar)}#DoomedBound#st`);
+        expect(failedIds).toContain('skill:global:doomed-skill/refs%2Fnote.md');
+        expect(failedIds).toContain('wb_entry:DoomedBook#1');
+        expect(failedIds.some(id => id.startsWith('chat_floor:') && id.endsWith('#3'))).toBe(true);
+        // Zero partial rollback: global_variables.json must remain untouched
+        expect(JSON.parse(await seedVfs.readFile('/settings/global_variables.json'))).toEqual({ atomic_probe: 'mutated' });
+
+        // 2. Single-floor chat: deleting floor #0 FIRST and floor-state SECOND reverts cleanly by restoring floor #0 before floor-state
+        await saveChat(owner, { isGroup: false, avatarUrl: avatarName, fileName: 'solo-floor-chat' }, {
+            chatData: [
+                { user_name: 'User', character_name: 'Alice', chat_metadata: {} },
+                { name: 'Alice', is_user: false, is_system: false, mes: 'Greeting floor 0', extra: {} },
+            ],
+            force: true,
+            checkIntegrity: false,
+            syncGate: false,
+        });
+        const makeSoloVfs = (extra = {}) => createVfs({
+            activeTabContext: {
+                tabId: 'tab-solo',
+                characterAvatar: avatarName,
+                groupId: null,
+                isGroup: false,
+                chatId: 'solo-floor-chat',
+                presetRef: null,
+            },
+            ...extra,
+        });
+        const soloSetup = makeSoloVfs();
+        await soloSetup.writeFile('/chat/floor-state/tracker.json', JSON.stringify({ hp: 100 }));
+
+        ledger.beginTurn(owner, { sessionId: 'sess-solo', turnId: 'turn-zero-floor' });
+        const soloTurn1 = makeSoloVfs({ turnLedger: ledger, turnId: 'turn-zero-floor' });
+        await soloTurn1.rm('/chat/floors/0.json');
+        await soloTurn1.rm('/chat/floor-state/tracker.json');
+        await ledger.finalizeTurn(owner, { sessionId: 'sess-solo', turnId: 'turn-zero-floor' });
+
+        const revZeroFloor = await ledger.revertTurn(owner, {
+            turnId: 'turn-zero-floor',
+            readResourceState: (r) => soloSetup.readResourceState(r),
+            preflightResourceState: (p) => soloSetup.preflightResourceState(p),
+            applyResourceState: (p) => soloSetup.applyResourceState(p),
+        });
+        expect(revZeroFloor.ok).toBe(true);
+        expect(revZeroFloor.conflicts).toEqual([]);
+        expect(JSON.parse(await soloSetup.readFile('/chat/floors/0.json')).mes).toBe('Greeting floor 0');
+        expect(JSON.parse(await soloSetup.readFile('/chat/floor-state/tracker.json'))).toEqual({ hp: 100 });
+
+        // 3. Turn appends floor #1 and edits floor-state; post-turn edit adds sibling key; revert deletes floor #1 BEFORE committing merged floor-state onto surviving floor #0
+        ledger.beginTurn(owner, { sessionId: 'sess-solo', turnId: 'turn-floor-merge' });
+        const soloTurn2 = makeSoloVfs({ turnLedger: ledger, turnId: 'turn-floor-merge' });
+        await soloTurn2.writeFile('/chat/floors/1.json', JSON.stringify({ name: 'User', is_user: true, is_system: false, mes: 'Floor 1', extra: {} }));
+        await soloTurn2.writeFile('/chat/floor-state/tracker.json', JSON.stringify({ hp: 80 }));
+        await ledger.finalizeTurn(owner, { sessionId: 'sess-solo', turnId: 'turn-floor-merge' });
+
+        await soloSetup.writeFile('/chat/floor-state/tracker.json', JSON.stringify({ hp: 80, mana: 50 }));
+
+        const revFloorMerge = await ledger.revertTurn(owner, {
+            turnId: 'turn-floor-merge',
+            readResourceState: (r) => soloSetup.readResourceState(r),
+            preflightResourceState: (p) => soloSetup.preflightResourceState(p),
+            applyResourceState: (p) => soloSetup.applyResourceState(p),
+        });
+        expect(revFloorMerge.ok).toBe(true);
+        expect(revFloorMerge.conflicts).toEqual([]);
+        expect(await soloSetup.readdir('/chat/floors')).toEqual(['0.json']);
+        expect(JSON.parse(await soloSetup.readFile('/chat/floor-state/tracker.json'))).toEqual({ hp: 100, mana: 50 });
+    });
 });

@@ -134,6 +134,22 @@ function revertApplyPriority(item) {
         || id.startsWith('card:')
         || id.startsWith('group:');
 
+    if (id.startsWith('chat_floor:')) {
+        return isDelete ? 24 : 22;
+    }
+    if (id.startsWith('floor_state:')) {
+        return isDelete ? 25 : 28;
+    }
+    if (id.startsWith('state:chat:')) {
+        return 26;
+    }
+    if (id.startsWith('mg_node:')) {
+        return isDelete ? 28 : 27;
+    }
+    if (id.startsWith('mg_edges:')) {
+        return isDelete ? 27 : 28;
+    }
+
     if (isDelete) {
         if (isLeafChild) return 10;
         if (isSkillRoot) return 20;
@@ -233,6 +249,29 @@ export function createTurnLedgerManager({
         if (entry) {
             entry.inFlightOps += 1;
         }
+    }
+
+    function listActiveTurnMutationsByPrefix(owner, { turnId, prefix } = {}) {
+        if (!owner || typeof owner.handle !== 'string' || !owner.handle.trim()) return [];
+        if (typeof turnId !== 'string' || !turnId.trim() || typeof prefix !== 'string') return [];
+        let canonicalTurnId;
+        try {
+            canonicalTurnId = validateTurnId(turnId);
+        } catch {
+            return [];
+        }
+        const activeTurn = activeTurns.get(activeTurnKey(owner.handle, canonicalTurnId));
+        if (!activeTurn) return [];
+        const out = [];
+        for (const [resourceId, mutation] of activeTurn.mutations.entries()) {
+            if (resourceId.startsWith(prefix)) {
+                out.push({
+                    resourceId,
+                    beforeSnapshot: cloneSnapshot(mutation.kind, mutation.beforeSnapshot),
+                });
+            }
+        }
+        return out;
     }
 
     function endTurnOperation(handle, turnId, { isTabConnected } = {}) {
@@ -517,6 +556,7 @@ export function createTurnLedgerManager({
                     // order never report false surviving-child conflicts.
                     const candidateApplies = [];
                     const plannedDeletes = new Set();
+                    const plannedWrites = new Set();
 
                     for (const record of targetRecords) {
                         const rawCurrent = await readResourceState(record);
@@ -548,6 +588,8 @@ export function createTurnLedgerManager({
 
                         if (outcome.status === 'delete') {
                             plannedDeletes.add(record.resourceId);
+                        } else if (outcome.status === 'write') {
+                            plannedWrites.add(record.resourceId);
                         }
                         candidateApplies.push({
                             resourceId: record.resourceId,
@@ -560,14 +602,15 @@ export function createTurnLedgerManager({
                         });
                     }
 
-                    // Preflight pass 2 (read-only): run parent/child survival preflight checks
-                    // against the complete `plannedDeletes` set.
+                    // Preflight pass 2 (read-only): run parent/child survival and write-target
+                    // preflight checks against the complete `plannedDeletes` and `plannedWrites` sets.
                     const plannedApplies = [];
                     for (const candidate of candidateApplies) {
                         if (typeof preflightResourceState === 'function') {
                             const preflightRes = await preflightResourceState({
                                 ...candidate,
                                 plannedDeletes,
+                                plannedWrites,
                             });
                             if (preflightRes && preflightRes.status === 'conflict') {
                                 conflicts.push({
@@ -626,6 +669,7 @@ export function createTurnLedgerManager({
         evictSessionActiveTurns,
         beginTurnOperation,
         endTurnOperation,
+        listActiveTurnMutationsByPrefix,
         getActiveTurnCount: () => activeTurns.size,
     };
 }

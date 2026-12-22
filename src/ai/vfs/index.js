@@ -5,10 +5,11 @@ import { fileURLToPath } from 'node:url';
 import { InMemoryFs } from 'just-bash';
 
 import { encodeScopePath } from '../../skills/scope.js';
-import { getChat } from '../../chats/service.js';
+import { getChat, getChatState } from '../../chats/service.js';
 import { getSettings } from '../../settings/service.js';
 import { getStorageEngine } from '../../storage/index.js';
 import {
+    characterExists,
     createCharacterMount,
     deleteBoundPresetDirect,
     deleteBoundPresetStateDirect,
@@ -32,6 +33,7 @@ import {
     deleteFloorStateDirect,
     deleteMgNodeDirect,
     deletePlainChatStateDirect,
+    hasActiveChatGeneration,
     parseChatKey,
     readChatFloorSnapshot,
     readChatMetadataSnapshot,
@@ -480,8 +482,167 @@ export function createLukerVfs({
         throw vfsError('EINVAL', `Unsupported resourceId for readResourceState: ${resourceId}`);
     }
 
-    async function preflightResourceState({ resourceId, action, plannedDeletes = new Set() } = {}) {
+    function computeResultingChatFloorCount(liveLen, encodedChatKey, plannedDeletes, plannedWrites) {
+        let count = 0;
+        for (let i = 0; i < liveLen; i += 1) {
+            if (!plannedDeletes.has(`chat_floor:${encodedChatKey}#${i}`)) {
+                count += 1;
+            }
+        }
+        const prefix = `chat_floor:${encodedChatKey}#`;
+        for (const writeId of plannedWrites) {
+            if (!writeId.startsWith(prefix)) continue;
+            const idx = Number(writeId.slice(prefix.length));
+            if (Number.isInteger(idx) && idx >= liveLen) {
+                count += 1;
+            }
+        }
+        return count;
+    }
+
+    async function preflightResourceState({
+        resourceId,
+        action,
+        plannedDeletes = new Set(),
+        plannedWrites = new Set(),
+    } = {}) {
         const id = String(resourceId || '');
+
+        if (action === 'write') {
+            if (id.startsWith('card:')) {
+                const avatar = decodeResourceSeg(id.slice('card:'.length));
+                if (!characterExists(owner, avatar)) {
+                    return { status: 'conflict', reason: `Cannot revert character card because character "${avatar}" no longer exists` };
+                }
+                return;
+            }
+            if (id.startsWith('group:')) {
+                const groupId = decodeResourceSeg(id.slice('group:'.length));
+                if (!(await readGroupMetadataSnapshot(owner, groupId)).existed) {
+                    return { status: 'conflict', reason: `Cannot revert group metadata because group "${groupId}" no longer exists` };
+                }
+                return;
+            }
+            if (id.startsWith('bound_preset:')) {
+                const [avatar] = splitTwoEncoded(id.slice('bound_preset:'.length), '#', id);
+                if (!characterExists(owner, avatar)) {
+                    return { status: 'conflict', reason: `Cannot revert bound preset because character "${avatar}" no longer exists` };
+                }
+                return;
+            }
+            if (id.startsWith('bound_preset_state:')) {
+                const [avatar, presetName] = splitThreeEncoded(id.slice('bound_preset_state:'.length), '#', id);
+                if (!characterExists(owner, avatar)) {
+                    return { status: 'conflict', reason: `Cannot revert bound preset state because character "${avatar}" no longer exists` };
+                }
+                const parentId = `bound_preset:${encodeResourceSeg(avatar)}#${encodeResourceSeg(presetName)}`;
+                if (!(await readBoundPresetSnapshot(owner, avatar, presetName)).existed && !plannedWrites.has(parentId)) {
+                    return { status: 'conflict', reason: `Cannot revert bound preset state because bound preset "${presetName}" no longer exists on ${avatar}` };
+                }
+                return;
+            }
+            if (id.startsWith('state:character:')) {
+                const [avatar] = splitTwoEncoded(id.slice('state:character:'.length), '#', id);
+                if (!characterExists(owner, avatar)) {
+                    return { status: 'conflict', reason: `Cannot revert character state because character "${avatar}" no longer exists` };
+                }
+                return;
+            }
+            if (id.startsWith('state:preset:')) {
+                const rest = id.slice('state:preset:'.length);
+                const colonIdx = rest.indexOf(':');
+                if (colonIdx <= 0) throw vfsError('EINVAL', `Malformed composite ResourceId: ${id}`);
+                const apiId = decodeResourceSeg(rest.slice(0, colonIdx));
+                const [name] = splitTwoEncoded(rest.slice(colonIdx + 1), '#', id);
+                const parentId = `preset:${encodeResourceSeg(apiId)}:${encodeResourceSeg(name)}`;
+                if (!(await readGlobalPresetSnapshot(owner, apiId, name)).existed && !plannedWrites.has(parentId)) {
+                    return { status: 'conflict', reason: `Cannot revert preset state because preset "${apiId}/${name}" no longer exists` };
+                }
+                return;
+            }
+            if (id.startsWith('wb_entry:')) {
+                const [bookName] = splitTwoEncoded(id.slice('wb_entry:'.length), '#', id);
+                const parentId = `wb_meta:${encodeResourceSeg(bookName)}`;
+                if (!(await readWorldBookMetaSnapshot(owner, bookName)).existed && !plannedWrites.has(parentId)) {
+                    return { status: 'conflict', reason: `Cannot revert worldbook entry because worldbook "${bookName}" no longer exists` };
+                }
+                return;
+            }
+            if (id.startsWith('chat_meta:')) {
+                const chatKey = decodeResourceSeg(id.slice('chat_meta:'.length));
+                if (!(await getChat(owner, parseChatKey(chatKey)))) {
+                    return { status: 'conflict', reason: `Cannot revert chat metadata because chat "${chatKey}" no longer exists` };
+                }
+                return;
+            }
+            if (id.startsWith('chat_floor:')) {
+                const [chatKey, idxStr] = splitTwoEncoded(id.slice('chat_floor:'.length), '#', id);
+                const idx = Number(idxStr);
+                const target = parseChatKey(chatKey);
+                if (hasActiveChatGeneration(owner, target)) {
+                    return { status: 'conflict', reason: `Cannot revert chat floor #${idx} while a main-chat generation is active` };
+                }
+                const liveChat = await getChat(owner, target);
+                if (!liveChat || !Array.isArray(liveChat.body)) {
+                    return { status: 'conflict', reason: `Cannot revert chat floor #${idx} because chat "${chatKey}" no longer exists` };
+                }
+                if (!Number.isInteger(idx) || idx < 0) {
+                    return { status: 'conflict', reason: `Invalid chat floor index #${idx}` };
+                }
+                const liveLen = liveChat.body.length;
+                const encodedChatKey = encodeResourceSeg(chatKey);
+                for (let prev = 0; prev < idx; prev += 1) {
+                    const prevId = `chat_floor:${encodedChatKey}#${prev}`;
+                    if (plannedDeletes.has(prevId) || (prev >= liveLen && !plannedWrites.has(prevId))) {
+                        return {
+                            status: 'conflict',
+                            reason: `Refusing to revert-restore non-contiguous chat floor #${idx} because floor #${prev} is missing (chat length ${liveLen})`,
+                        };
+                    }
+                }
+                return;
+            }
+            if (id.startsWith('state:chat:')) {
+                const [chatKey, ns] = splitTwoEncoded(id.slice('state:chat:'.length), '#', id);
+                const target = parseChatKey(chatKey);
+                if (!(await getChat(owner, target))) {
+                    return { status: 'conflict', reason: `Cannot revert chat state because chat "${chatKey}" no longer exists` };
+                }
+                const floorLog = await getChatState(owner, target, `${ns}__floor_log`);
+                if (floorLog != null && !plannedDeletes.has(`floor_state:${encodeResourceSeg(chatKey)}#${encodeResourceSeg(ns)}`)) {
+                    return { status: 'conflict', reason: `Namespace "${ns}" is managed by floor-state; refusing to overwrite plain chat state` };
+                }
+                return;
+            }
+            if (id.startsWith('floor_state:') || id.startsWith('mg_node:') || id.startsWith('mg_edges:')) {
+                const chatKey = id.startsWith('mg_edges:')
+                    ? decodeResourceSeg(id.slice('mg_edges:'.length))
+                    : splitTwoEncoded(id.slice(id.indexOf(':') + 1), '#', id)[0];
+                const target = parseChatKey(chatKey);
+                const liveChat = await getChat(owner, target);
+                if (!liveChat || !Array.isArray(liveChat.body)) {
+                    return { status: 'conflict', reason: `Cannot revert floor-bound state because chat "${chatKey}" no longer exists` };
+                }
+                const encodedChatKey = encodeResourceSeg(chatKey);
+                if (computeResultingChatFloorCount(liveChat.body.length, encodedChatKey, plannedDeletes, plannedWrites) < 1) {
+                    return { status: 'conflict', reason: `Cannot revert floor-bound state on "${chatKey}" without at least one chat floor` };
+                }
+                return;
+            }
+            if (id.startsWith('skill:')) {
+                const { scope, skillName, relPath } = parseSkillResourceId(id);
+                if (relPath !== 'SKILL.md') {
+                    const scopeEncoded = encodeScopePath(scope);
+                    const rootId = `skill:${encodeResourceSeg(scopeEncoded)}:${encodeResourceSeg(skillName)}/${encodeResourceSeg('SKILL.md')}`;
+                    if (!(await readUserSkillFileSnapshot(owner, scope, skillName, 'SKILL.md')).existed && !plannedWrites.has(rootId)) {
+                        return { status: 'conflict', reason: `Cannot revert skill file "${relPath}" because skill "${skillName}" no longer exists` };
+                    }
+                }
+                return;
+            }
+            return;
+        }
+
         if (action !== 'delete') return;
 
         if (id.startsWith('card:')) {
@@ -492,6 +653,9 @@ export function createLukerVfs({
         }
         if (id.startsWith('bound_preset:')) {
             const [avatar, presetName] = splitTwoEncoded(id.slice('bound_preset:'.length), '#', id);
+            if (!characterExists(owner, avatar)) {
+                return { status: 'conflict', reason: `Cannot revert-delete bound preset because character "${avatar}" no longer exists` };
+            }
             const allStates = await listBoundPresetStateNamespacesForAvatar(owner, avatar, presetName);
             const survivingStates = allStates.filter(ns =>
                 !plannedDeletes.has(`bound_preset_state:${encodeResourceSeg(avatar)}#${encodeResourceSeg(presetName)}#${encodeResourceSeg(ns)}`),
@@ -540,6 +704,9 @@ export function createLukerVfs({
             const [chatKey, idxStr] = splitTwoEncoded(id.slice('chat_floor:'.length), '#', id);
             const idx = Number(idxStr);
             const target = parseChatKey(chatKey);
+            if (hasActiveChatGeneration(owner, target)) {
+                return { status: 'conflict', reason: `Cannot revert-delete chat floor #${idx} while a main-chat generation is active` };
+            }
             const liveChat = await getChat(owner, target);
             const liveLen = Array.isArray(liveChat?.body) ? liveChat.body.length : 0;
             if (!Number.isInteger(idx) || idx < 0 || idx >= liveLen) {
@@ -556,6 +723,30 @@ export function createLukerVfs({
                         reason: `Refusing to revert-delete non-tail chat floor #${idx} because later floors exist (chat length ${liveLen})`,
                     };
                 }
+            }
+            return;
+        }
+        if (id.startsWith('state:chat:')) {
+            const [chatKey, ns] = splitTwoEncoded(id.slice('state:chat:'.length), '#', id);
+            const target = parseChatKey(chatKey);
+            const floorLog = await getChatState(owner, target, `${ns}__floor_log`);
+            if (floorLog != null && !plannedDeletes.has(`floor_state:${encodeResourceSeg(chatKey)}#${encodeResourceSeg(ns)}`)) {
+                return { status: 'conflict', reason: `Namespace "${ns}" is managed by floor-state; refusing to delete plain chat state` };
+            }
+            return;
+        }
+        if (id.startsWith('mg_node:') || id.startsWith('mg_edges:')) {
+            const chatKey = id.startsWith('mg_edges:')
+                ? decodeResourceSeg(id.slice('mg_edges:'.length))
+                : splitTwoEncoded(id.slice('mg_node:'.length), '#', id)[0];
+            const target = parseChatKey(chatKey);
+            const liveChat = await getChat(owner, target);
+            if (!liveChat || !Array.isArray(liveChat.body)) {
+                return { status: 'conflict', reason: `Cannot revert memory-graph resource because chat "${chatKey}" no longer exists` };
+            }
+            const encodedChatKey = encodeResourceSeg(chatKey);
+            if (computeResultingChatFloorCount(liveChat.body.length, encodedChatKey, plannedDeletes, plannedWrites) < 1) {
+                return { status: 'conflict', reason: `Cannot revert memory-graph resource on "${chatKey}" without at least one chat floor` };
             }
             return;
         }

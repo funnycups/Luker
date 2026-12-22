@@ -476,5 +476,84 @@ describe('src/ai/diff-revert', () => {
             expect(reorderConflict.status).toBe('conflict');
             expect(reorderConflict.reason).toMatch(/ordering conflict/i);
         });
+
+        test('merges concurrent OpenAI preset prompts and prompt_order updates keyed by character_id and identifier', () => {
+            const t0 = {
+                temperature: 0.7,
+                prompts: [
+                    { identifier: 'main', name: 'Main', content: 'Base system', enabled: true },
+                ],
+                prompt_order: [
+                    {
+                        character_id: 100001,
+                        order: [
+                            { identifier: 'main', enabled: true },
+                        ],
+                    },
+                ],
+            };
+
+            const t1 = {
+                temperature: 0.7,
+                prompts: [
+                    { identifier: 'main', name: 'Main', content: 'Base system', enabled: true },
+                    { identifier: 'turn_1_rule', name: 'Turn 1 Rule', content: 'Added by Turn 1', enabled: true },
+                ],
+                prompt_order: [
+                    {
+                        character_id: 100001,
+                        order: [
+                            { identifier: 'main', enabled: true },
+                            { identifier: 'turn_1_rule', enabled: true },
+                        ],
+                    },
+                ],
+            };
+
+            const tNow = {
+                temperature: 0.7,
+                prompts: [
+                    { identifier: 'main', name: 'Main', content: 'Base system', enabled: false },
+                    { identifier: 'turn_1_rule', name: 'Turn 1 Rule', content: 'Added by Turn 1', enabled: true },
+                    { identifier: 'later_rule', name: 'Later Rule', content: 'Added after Turn 1', enabled: true },
+                ],
+                prompt_order: [
+                    {
+                        character_id: 100001,
+                        order: [
+                            { identifier: 'main', enabled: false },
+                            { identifier: 'turn_1_rule', enabled: true },
+                            { identifier: 'later_rule', enabled: true },
+                        ],
+                    },
+                ],
+            };
+
+            const reverted = computeThreeWayRevert({
+                currentSnapshot: { existed: true, kind: 'json', value: tNow },
+                turnBeforeSnapshot: { existed: true, kind: 'json', value: t0 },
+                turnAfterSnapshot: { existed: true, kind: 'json', value: t1 },
+            });
+
+            expect(reverted).toEqual({
+                status: 'write',
+                nextValue: {
+                    temperature: 0.7,
+                    prompts: [
+                        { identifier: 'main', name: 'Main', content: 'Base system', enabled: false },
+                        { identifier: 'later_rule', name: 'Later Rule', content: 'Added after Turn 1', enabled: true },
+                    ],
+                    prompt_order: [
+                        {
+                            character_id: 100001,
+                            order: [
+                                { identifier: 'main', enabled: false },
+                                { identifier: 'later_rule', enabled: true },
+                            ],
+                        },
+                    ],
+                },
+            });
+        });
     });
 });
