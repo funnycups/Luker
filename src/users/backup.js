@@ -274,6 +274,15 @@ export async function createBackupArchive(handle, response, selectionInput = und
                 dumpToDestroy.destroy();
             }
         }
+        const activeEntrySource = archive._task?.source;
+        archive.abort();
+        if (
+            activeEntrySource
+            && typeof activeEntrySource.destroy === 'function'
+            && !activeEntrySource.destroyed
+        ) {
+            activeEntrySource.destroy();
+        }
         if (!archive.destroyed) {
             archive.destroy();
         }
@@ -426,6 +435,10 @@ export async function createBackupArchive(handle, response, selectionInput = und
                 appendExtensionDirectoryToArchive(archive, directoryPath, archivePath);
             } else {
                 archive.directory(directoryPath, archivePath, (entry) => {
+                    if (settled) {
+                        entry.callback = undefined;
+                        return entry;
+                    }
                     const segments = String(entry.name || '').split(/[\\/]+/);
                     return (hasGitMetadataSegment(entry.name) || segments.some(isStagingEntryName)) ? false : entry;
                 });
@@ -443,7 +456,17 @@ export async function createBackupArchive(handle, response, selectionInput = und
             }
         }
 
-        archive.finalize();
+        if (settled || response.destroyed || response.closed || response.writableEnded) {
+            detachResponseListeners();
+            teardownStreams();
+            if (!settled) {
+                settled = true;
+                options?.onAbort?.(bytesWritten);
+            }
+            return;
+        }
+
+        void archive.finalize().catch(onStreamError);
     } catch (error) {
         const normalizedError = error instanceof Error ? error : new Error(String(error));
         detachResponseListeners();

@@ -614,4 +614,107 @@ describe('backup and chat export download tickets', () => {
             await new Promise((resolve) => server.close(() => resolve()));
         }
     });
+
+    test('aborts queued archive file reads on mid-stream client disconnect and reports mid-archive file read errors cleanly', async () => {
+        const aliceDirs = getUserDirectories('alice');
+        fs.mkdirSync(aliceDirs.assets, { recursive: true });
+        for (let i = 0; i < 30; i++) {
+            const subDir = path.join(aliceDirs.assets, `sub-${String(i).padStart(2, '0')}`);
+            fs.mkdirSync(subDir, { recursive: true });
+            fs.writeFileSync(
+                path.join(subDir, 'asset.txt'),
+                `asset-payload-${i}-`.repeat(120),
+            );
+        }
+
+        let serverResponseClosed = false;
+        const trackedApp = express();
+        trackedApp.use((_req, res, next) => {
+            res.on('close', () => {
+                serverResponseClosed = true;
+            });
+            next();
+        });
+        trackedApp.use(app);
+
+        const server = http.createServer(trackedApp);
+        await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+        const addr = /** @type {import('node:net').AddressInfo} */ (server.address());
+        const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+        const origReaddir = fs.readdir.bind(fs);
+        const subAssetPrefix = path.join(aliceDirs.assets, 'sub-');
+        const poisonDir = path.join(aliceDirs.assets, 'sub-99-poison');
+        let assetWalksAfterClose = 0;
+        const readdirSpy = jest.spyOn(fs, 'readdir').mockImplementation((...args) => {
+            if (String(args[0]) === poisonDir) {
+                const cb = args.at(-1);
+                if (typeof cb === 'function') {
+                    process.nextTick(() => cb(Object.assign(new Error('EIO: simulated disk read failure'), { code: 'EIO' })));
+                    return undefined;
+                }
+            }
+            if (serverResponseClosed && String(args[0]).startsWith(subAssetPrefix)) {
+                assetWalksAfterClose += 1;
+            }
+            return origReaddir(...args);
+        });
+
+        /** @type {unknown[]} */
+        const unhandledRejections = [];
+        const onUnhandledRejection = (reason) => {
+            unhandledRejections.push(reason);
+        };
+        process.on('unhandledRejection', onUnhandledRejection);
+
+        try {
+            const ticketRes = await request(trackedApp)
+                .post('/api/users/backup/ticket')
+                .send({ handle: 'alice', selection: { settings: true, assets: true } })
+                .expect(200);
+
+            await new Promise((resolve) => {
+                const req = http.get(`${baseUrl}${ticketRes.body.downloadUrl}`, (res) => {
+                    res.once('data', () => {
+                        req.destroy();
+                    });
+                });
+                req.on('error', () => {});
+                setTimeout(resolve, 150);
+            });
+
+            expect(serverResponseClosed).toBe(true);
+            expect(assetWalksAfterClose).toBe(0);
+
+            fs.mkdirSync(poisonDir, { recursive: true });
+
+            const errTicket = await request(trackedApp)
+                .post('/api/users/backup/ticket')
+                .send({ handle: 'alice', selection: { settings: true, assets: true } })
+                .expect(200);
+
+            await new Promise((resolve) => {
+                const req = http.get(`${baseUrl}${errTicket.body.downloadUrl}`, (res) => {
+                    res.resume();
+                    res.on('close', resolve);
+                    res.on('error', () => resolve());
+                });
+                req.on('error', () => resolve());
+            });
+            await new Promise((resolve) => setTimeout(resolve, 40));
+
+            expect(unhandledRejections).toEqual([]);
+            const errStatus = await request(trackedApp)
+                .get(errTicket.body.statusUrl)
+                .expect(200);
+            expect(errStatus.body.status).toBe('error');
+            expect(errStatus.body.error).toContain('EIO: simulated disk read failure');
+        } finally {
+            process.off('unhandledRejection', onUnhandledRejection);
+            readdirSpy.mockRestore();
+            server.closeAllConnections?.();
+            await new Promise((resolve) => server.close(() => resolve()));
+        }
+    });
+
 });
