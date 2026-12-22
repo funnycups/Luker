@@ -554,7 +554,8 @@ export function createApiSettingsPage(app) {
 
     async function handleDeleteProfile(profile, mode) {
         if (deletingId) return;
-        const confirmed = await confirmDialog({
+        const host = app?.layer || el.closest?.('.wbench') || document.body;
+        const confirmed = await confirmDialog(host, {
             title: i18n('Delete connection'),
             message: i18nFormat('Delete "${0}"? Any background slots referencing it will fall back to global defaults.', profile.name || profile.id),
             okLabel: i18n('Delete'),

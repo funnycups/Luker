@@ -1854,4 +1854,41 @@ describe('workbench API settings page & quick-add', () => {
 
         page.destroy();
     });
+
+    test('mounts profile deletion confirmation dialog inside workbench layer and dismisses it on collapse', async () => {
+        const { app } = makeHarness();
+        const wb = mountWorkbench({
+            registry: createWorkbenchRegistry(),
+            source: {
+                readSettings: () => app.settings(),
+                writeSettings: (next) => app.saveSettings(next),
+                loadSnapshot: async () => null,
+                subscribe: () => () => {},
+                runRules: () => [],
+                createSessions: () => null,
+                readApiState: app.readApiState,
+                getQuickProviderCatalog: app.getQuickProviderCatalog,
+                selectMainApiProfile: app.selectMainApiProfile,
+                setAuxiliaryApiConfig: app.setAuxiliaryApiConfig,
+                deleteApiProfile: app.deleteApiProfile,
+                listOpenAIPresetNames: app.listOpenAIPresetNames,
+                listAiSlots: app.listAiSlots,
+                writeAiSlot: app.writeAiSlot,
+            },
+            startCollapsed: false,
+        });
+
+        await wb.open({ page: 'api' });
+        const deleteBtn = document.querySelector('.wb-api-page [data-api-delete="chat-2"]');
+        expect(deleteBtn).not.toBeNull();
+        deleteBtn.click();
+        await flush();
+
+        expect(document.querySelector('.wbench .lw-dialog-backdrop')).not.toBeNull();
+        wb.collapse();
+        await flush();
+        expect(document.querySelector('.lw-dialog-backdrop')).toBeNull();
+
+        wb.close();
+    });
 });
