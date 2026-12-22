@@ -12,15 +12,43 @@ function makeListError(reason, hint) {
     return { ...makeStateError(reason, hint), namespaces: [] };
 }
 
+function normalizeJsonHeaders(rawHeaders) {
+    /** @type {Record<string, string>} */
+    const headers = {};
+    let hasContentType = false;
+
+    if (typeof Headers !== 'undefined' && rawHeaders instanceof Headers) {
+        rawHeaders.forEach((value, name) => {
+            if (name.toLowerCase() === 'content-type') {
+                hasContentType = true;
+            }
+            headers[name] = value;
+        });
+    } else if (rawHeaders && typeof rawHeaders === 'object') {
+        for (const [name, value] of Object.entries(rawHeaders)) {
+            if (value === undefined) {
+                continue;
+            }
+            if (name.toLowerCase() === 'content-type') {
+                hasContentType = true;
+            }
+            headers[name] = String(value);
+        }
+    }
+
+    if (!hasContentType) {
+        headers['Content-Type'] = 'application/json';
+    }
+    return headers;
+}
+
 async function postListNamespaces(url, body, { getHeaders, fetchImpl = globalThis.fetch } = {}) {
     if (typeof fetchImpl !== 'function') {
         return makeListError(STATE_ERROR_REASONS.TRANSPORT_ERROR, formatTransportErrorHint('fetch is unavailable'));
     }
 
     const baseHeaders = typeof getHeaders === 'function' ? getHeaders() : null;
-    const headers = baseHeaders && typeof baseHeaders === 'object'
-        ? { ...baseHeaders }
-        : { 'Content-Type': 'application/json' };
+    const headers = normalizeJsonHeaders(baseHeaders);
 
     let response;
     try {

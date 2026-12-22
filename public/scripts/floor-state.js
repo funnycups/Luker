@@ -269,7 +269,7 @@ export async function readFloorStateSnapshot(options, depsOverride = null) {
             ok: false,
             state: null,
             reason: STATE_ERROR_REASONS.TRANSPORT_ERROR,
-            hint: String(error?.message || error).slice(0, 120),
+            hint: String(error?.message || error),
         };
     }
     if (logResult && logResult.ok === false) {
@@ -296,7 +296,7 @@ export async function readFloorStateSnapshot(options, depsOverride = null) {
             ok: false,
             state: null,
             reason: STATE_ERROR_REASONS.REPLAY_BROKEN,
-            hint: String(error?.message || error).slice(0, 120),
+            hint: String(error?.message || error),
         };
     }
 }
@@ -394,16 +394,35 @@ export function createFloorStateWithDeps(options, deps) {
      * Read and normalize the private commit log.
      *
      * `runtime.getChatState` returns an envelope `{ok, state, reason, hint}`;
-     * feeding the envelope into `normalizeLog` would lose every commit (no
-     * `commits` array on the envelope itself), so unwrap to the raw payload.
-     * A failed read collapses to "no log on disk yet" — same as a fresh
-     * namespace — so replay falls through to `state:null` and write paths
-     * proceed normally without touching disk.
+     * a failed read (`ok === false` or thrown transport exception) surfaces as
+     * `{ ok: false, log: null, reason, hint }` so callers never mistake an I/O
+     * failure for an empty log or poison `cachedReplay` with `null`.
      */
-    async function readLog() {
-        const result = await runtime.getChatState(logNamespace);
-        const raw = result?.ok ? result.state : null;
-        return normalizeLog(raw);
+    async function readLog(readOptions = undefined) {
+        let result;
+        try {
+            result = readOptions !== undefined
+                ? await runtime.getChatState(logNamespace, readOptions)
+                : await runtime.getChatState(logNamespace);
+        } catch (error) {
+            return {
+                ok: false,
+                log: null,
+                reason: STATE_ERROR_REASONS.TRANSPORT_ERROR,
+                hint: String(error?.message || error),
+                rawError: error,
+            };
+        }
+        if (result && result.ok === false) {
+            return {
+                ok: false,
+                log: null,
+                reason: result.reason || STATE_ERROR_REASONS.HTTP_ERROR,
+                ...(result.hint ? { hint: String(result.hint) } : {}),
+            };
+        }
+        const raw = result?.ok ? result.state : result;
+        return { ok: true, log: normalizeLog(raw) };
     }
 
     /**
@@ -489,7 +508,12 @@ export function createFloorStateWithDeps(options, deps) {
             if (destroyed) return;
             beginPending();
             try {
-                const log = await readLog();
+                const logRes = await readLog();
+                if (!logRes.ok) {
+                    console.warn(`[floor-state:${namespace}] truncate failed`, logRes.rawError || logRes);
+                    return;
+                }
+                const log = logRes.log;
                 const survivors = truncateCommits(log.commits, Number(fromFloor));
                 if (survivors.length !== log.commits.length) {
                     const writeResult = await writeLog({ version: LOG_VERSION, commits: survivors });
@@ -524,7 +548,12 @@ export function createFloorStateWithDeps(options, deps) {
             if (destroyed) return;
             beginPending();
             try {
-                const log = await readLog();
+                const logRes = await readLog();
+                if (!logRes.ok) {
+                    console.warn(`[floor-state:${namespace}] swipe-delete failed`, logRes.rawError || logRes);
+                    return;
+                }
+                const log = logRes.log;
                 const next = removeSwipeFromCommits(log.commits, messageId, swipeId, { truncateAfter });
                 if (next.length !== log.commits.length || next.some((c, i) => c !== log.commits[i])) {
                     const writeResult = await writeLog({ version: LOG_VERSION, commits: next });
@@ -565,9 +594,12 @@ export function createFloorStateWithDeps(options, deps) {
         return enqueueWrite(async () => {
             if (destroyed) return;
             try {
-                const sourceResult = await runtime.getChatState(logNamespace, { target: sourceTarget });
-                const raw = sourceResult?.ok ? sourceResult.state : null;
-                const sourceLog = normalizeLog(raw);
+                const sourceRes = await readLog({ target: sourceTarget });
+                if (!sourceRes.ok) {
+                    console.warn(`[floor-state:${namespace}] branch inheritance read failed (${sourceRes.reason}): ${sourceRes.hint || 'log read failed'}`);
+                    return;
+                }
+                const sourceLog = sourceRes.log;
                 const survivors = truncateCommits(sourceLog.commits, mesId + 1);
                 if (survivors.length === 0) return;
                 const result = await runtime.updateChatState(
@@ -689,7 +721,11 @@ export function createFloorStateWithDeps(options, deps) {
         // letting `appendCommit` prune unreachable commits (inactive swipes or
         // out-of-range floors) strictly above `target.floor`.
         if (hasOverride) {
-            const log = await readLog();
+            const logRes = await readLog();
+            if (!logRes.ok) {
+                return makeStateError(logRes.reason, logRes.hint || 'failed to read commit log');
+            }
+            const log = logRes.log;
             const swipeMap = buildSwipeMapFromChat(chat);
             const activeTailFloor = getActiveLogTailFloor(log.commits, swipeMap);
             if (activeTailFloor > target.floor) {
@@ -856,7 +892,16 @@ export function createFloorStateWithDeps(options, deps) {
         if (cachedReplay !== CACHE_UNSET) {
             return { ok: true, state: cachedReplay === null ? null : structuredClone(cachedReplay) };
         }
-        const log = await readLog();
+        const logRes = await readLog();
+        if (!logRes.ok) {
+            return {
+                ok: false,
+                state: null,
+                reason: logRes.reason,
+                ...(logRes.hint ? { hint: logRes.hint } : {}),
+            };
+        }
+        const log = logRes.log;
         if (log.commits.length === 0) {
             cachedReplay = null;
             return { ok: true, state: null };
@@ -912,7 +957,7 @@ export function createFloorStateWithDeps(options, deps) {
         if (brokenIndex < 0) {
             return { ok: false, state: null,
                 reason: STATE_ERROR_REASONS.REPLAY_BROKEN,
-                hint: `replay failed but no broken commit found: ${String(replayError?.message || replayError).slice(0, 60)}` };
+                hint: `replay failed but no broken commit found: ${String(replayError?.message || replayError)}` };
         }
         const brokenFloor = log.commits[brokenIndex].floor;
         if (typeof runtime.updateChatState === 'function') {
@@ -936,7 +981,7 @@ export function createFloorStateWithDeps(options, deps) {
         if (!writeResult.ok) {
             return { ok: false, state: null,
                 reason: STATE_ERROR_REASONS.REPLAY_BROKEN,
-                hint: `replay failed at commit #${brokenIndex} (floor=${brokenFloor}); recovery write also failed: ${writeResult.hint}`.slice(0, 120) };
+                hint: `replay failed at commit #${brokenIndex} (floor=${brokenFloor}); recovery write also failed: ${writeResult.hint}` };
         }
         if (survivors.length === 0) return null;
         return computeTargetState(survivors, buildSwipeMapFromChat(runtime.getChat()));
@@ -982,7 +1027,17 @@ export function createFloorStateWithDeps(options, deps) {
                     migrationDone = true;
                     return;
                 }
-                const log = await readLog();
+                const logRes = await readLog();
+                if (!logRes.ok) {
+                    if (isTransientReason(logRes.reason)) {
+                        console.warn(`[floor-state:${namespace}] migration log read failed transiently (${logRes.reason}): ${logRes.hint}; will retry on next get()`);
+                        return;
+                    }
+                    console.warn(`[floor-state:${namespace}] migration log read failed terminally (${logRes.reason}): ${logRes.hint}; abandoning migration`);
+                    migrationDone = true;
+                    return;
+                }
+                const log = logRes.log;
                 let replay = {};
                 if (log.commits.length > 0) {
                     try { replay = computeTargetState(log.commits, buildSwipeMapFromChat(runtime.getChat())); } catch (_) { /* leave replay as {} */ }
@@ -1094,12 +1149,8 @@ export function createFloorStateWithDeps(options, deps) {
      */
     async function getLogSize() {
         if (destroyed) return 0;
-        try {
-            const log = await readLog();
-            return Array.isArray(log?.commits) ? log.commits.length : 0;
-        } catch {
-            return 0;
-        }
+        const logRes = await readLog();
+        return logRes.ok && Array.isArray(logRes.log?.commits) ? logRes.log.commits.length : 0;
     }
 
     const instance = Object.freeze({

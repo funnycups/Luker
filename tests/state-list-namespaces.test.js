@@ -20,6 +20,10 @@ import * as stateEndpoint from '../src/endpoints/state.js';
 import { createHostDescriptor, createPluginContext } from '../src/plugin-context.js';
 import * as presetService from '../src/presets/service.js';
 import { getNamedDocRepo, getStorageEngine, initStorage, setReadOnly } from '../src/storage/index.js';
+import {
+    listCharacterStateNamespaces,
+    listGlobalStateNamespaces,
+} from '../public/scripts/lib/state-list-client.js';
 import * as floorState from '../public/scripts/floor-state.js';
 import { STATE_ERROR_REASONS } from '../public/scripts/lib/state-errors.js';
 
@@ -352,5 +356,37 @@ describe('invalidateFloorStateCache', () => {
             await instA.destroy();
             await instB.destroy();
         }
+    });
+
+    test('state-list-client normalizes Headers instances and defaults Content-Type to application/json', async () => {
+        const calls = [];
+        const fetchImpl = jest.fn(async (url, init) => {
+            calls.push({ url, headers: init.headers });
+            return {
+                ok: true,
+                status: 200,
+                json: async () => ({ namespaces: ['alpha'] }),
+            };
+        });
+
+        const resFromHeaders = await listGlobalStateNamespaces({
+            getHeaders: () => new Headers({ 'X-CSRF-Token': 'tok-123' }),
+            fetchImpl,
+        });
+        expect(resFromHeaders).toEqual({ ok: true, namespaces: ['alpha'] });
+        expect(calls[0].headers).toMatchObject({
+            'x-csrf-token': 'tok-123',
+            'Content-Type': 'application/json',
+        });
+
+        const resFromAuthOnlyObject = await listCharacterStateNamespaces('Alice.png', {
+            getHeaders: () => ({ Authorization: 'Bearer abc' }),
+            fetchImpl,
+        });
+        expect(resFromAuthOnlyObject).toEqual({ ok: true, namespaces: ['alpha'] });
+        expect(calls[1].headers).toEqual({
+            Authorization: 'Bearer abc',
+            'Content-Type': 'application/json',
+        });
     });
 });

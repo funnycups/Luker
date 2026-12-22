@@ -2002,4 +2002,50 @@ describe('inactive tail pruning and active-timeline monotonicity', () => {
         // Remote active floor-4 commit stays intact and floor-2 commit did not land.
         expect(base.store._raw.get('foo__floor_log').commits.map((c) => c.floor)).toEqual([0, 4]);
     });
+
+    test('surfaces getChatState error envelopes from get() and update() without poisoning cachedReplay or appending empty-base patches', async () => {
+        const chatRef = { value: [msg(0), msg(0)] };
+        const base = makeDeps(chatRef);
+        await base.store.updateChatState('foo__floor_log', () => ({
+            version: 1,
+            commits: [{ floor: 0, swipeId: 0, patches: [{ op: 'add', path: '/hp', value: 100 }] }],
+        }));
+
+        let failLogReads = true;
+        const longHint = 'HTTP 503 Service Unavailable: ' + 'upstream storage gateway temporarily unreachable '.repeat(4);
+        const deps = {
+            ...base.deps,
+            getChatState: async (ns, opts) => {
+                if (failLogReads && ns === 'foo__floor_log') {
+                    return {
+                        ok: false,
+                        state: null,
+                        reason: 'HTTP_ERROR',
+                        hint: longHint,
+                    };
+                }
+                return base.deps.getChatState(ns, opts);
+            },
+        };
+
+        const fs = createFloorStateWithDeps({ namespace: 'foo' }, deps);
+
+        const failedGet = await fs.get();
+        expect(failedGet).toEqual({
+            ok: false,
+            state: null,
+            reason: 'HTTP_ERROR',
+            hint: longHint,
+        });
+
+        const failedUpdate = await fs.update((cur) => ({ ...cur, mp: 50 }));
+        expect(failedUpdate.ok).toBe(false);
+        expect(failedUpdate.reason).toBe('HTTP_ERROR');
+        expect(base.store._raw.get('foo__floor_log').commits).toHaveLength(1);
+
+        // Once storage recovers, get() must replay the intact persisted log instead of serving a poisoned null cache.
+        failLogReads = false;
+        const recoveredGet = await fs.get();
+        expect(recoveredGet).toEqual({ ok: true, state: { hp: 100 } });
+    });
 });
