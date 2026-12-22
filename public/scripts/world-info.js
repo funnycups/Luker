@@ -1224,6 +1224,9 @@ export async function getWorldInfoPrompt(chat, maxContext, isDryRun, globalScanD
     };
 }
 
+let isHydratingWorldInfoSettings = false;
+let worldInfoSettingsListenersRegistered = false;
+
 export function setWorldInfoSettings(settings, data) {
     if (settings.world_info_depth !== undefined)
         world_info_depth = Number(settings.world_info_depth);
@@ -1264,12 +1267,15 @@ export function setWorldInfoSettings(settings, data) {
     // Reset selected world from old string and delete old keys
     // TODO: Remove next release
     const existingWorldInfo = settings.world_info;
+    let migratedFromLegacy = false;
     if (typeof existingWorldInfo === 'string') {
         delete settings.world_info;
         selected_world_info = [existingWorldInfo];
+        migratedFromLegacy = true;
     } else if (Array.isArray(existingWorldInfo)) {
         delete settings.world_info;
         selected_world_info = existingWorldInfo;
+        migratedFromLegacy = true;
     }
 
     world_info = structuredClone(settings.world_info ?? {});
@@ -1304,7 +1310,9 @@ export function setWorldInfoSettings(settings, data) {
 
     world_names = data.world_names?.length ? data.world_names : [];
 
-    // Add to existing selected WI if it exists
+    if (!migratedFromLegacy) {
+        selected_world_info = [];
+    }
     selected_world_info = selected_world_info.concat(
         settings.world_info?.globalSelect
             ?.map((name) => resolveWorldInfoName(name))
@@ -1316,10 +1324,10 @@ export function setWorldInfoSettings(settings, data) {
         .filter(Boolean)
         .filter(onlyUnique);
 
+    const editorSelectEl = /** @type {HTMLSelectElement | undefined} */ ($('#world_editor_select')[0]);
     withSuppressedLegacySelectSync(() => {
-        if (world_names.length > 0) {
-            $('#world_info').empty();
-        }
+        $('#world_info').empty();
+        $('#world_editor_select').find('option[value!=""]').remove();
 
         world_names.forEach((item, i) => {
             const selected = selected_world_info.includes(item);
@@ -1327,6 +1335,7 @@ export function setWorldInfoSettings(settings, data) {
             $('#world_editor_select').append(new Option(item, String(i)));
         });
     });
+    syncLukerSelect(editorSelectEl);
 
     setWorldInfoManagerPageSize(getWorldInfoManagerPageSize());
     $('#world_info_manager_page_size').val(String(worldInfoManagerState.pageSize));
@@ -1338,7 +1347,12 @@ export function setWorldInfoSettings(settings, data) {
     $('#world_info_search_mode').val(getStoredWorldInfoSearchMode());
     setWorldInfoSearchAdvancedSyntaxEnabled(getStoredWorldInfoSearchAdvancedSyntaxEnabled());
     updateWorldInfoSearchInputState();
-    $('#world_info').trigger('change');
+    isHydratingWorldInfoSettings = !migratedFromLegacy;
+    try {
+        $('#world_info').trigger('change');
+    } finally {
+        isHydratingWorldInfoSettings = false;
+    }
     $('#world_editor_select').val('');
     $('#world_editor_select').trigger('change');
     if (Array.isArray(data?.world_info_items)) {
@@ -1349,61 +1363,65 @@ export function setWorldInfoSettings(settings, data) {
         void refreshWorldInfoManagerMetadata();
     }
 
-    eventSource.on(event_types.CHAT_CHANGED, () => {
-        const hasWorldInfo = hasChatWorldInfoSelection();
-        $('.chat_lorebook_button').toggleClass('world_set', hasWorldInfo);
-        // Pre-cache active world info in the background so subsequent CHAT_CHANGED listeners are not blocked.
-        void preloadActiveWorldInfo().catch((error) => {
-            console.error('[WI] Failed to preload active world info', error);
+    if (!worldInfoSettingsListenersRegistered) {
+        worldInfoSettingsListenersRegistered = true;
+
+        eventSource.on(event_types.CHAT_CHANGED, () => {
+            const hasWorldInfo = hasChatWorldInfoSelection();
+            $('.chat_lorebook_button').toggleClass('world_set', hasWorldInfo);
+            // Pre-cache active world info in the background so subsequent CHAT_CHANGED listeners are not blocked.
+            void preloadActiveWorldInfo().catch((error) => {
+                console.error('[WI] Failed to preload active world info', error);
+            });
         });
-    });
 
-    eventSource.on(event_types.WORLDINFO_UPDATED, async (name, payload) => {
-        const updatedName = resolveWorldInfoName(name) || String(name || '').trim();
-        if (!updatedName) {
-            return;
-        }
-
-        if (isPlainObject(payload?.extensions)) {
-            setWorldInfoManagerMetadata(updatedName, payload.extensions);
-            renderWorldInfoManager();
-        }
-
-        if (!hasWorldInfoName(updatedName)) {
-            await updateWorldInfoList();
-        }
-    });
-
-    eventSource.on(event_types.WORLDINFO_FORCE_ACTIVATE, (entries) => {
-        for (const entry of entries) {
-            if (!Object.hasOwn(entry, 'world') || !Object.hasOwn(entry, 'uid')) {
-                console.error('[WI] WORLDINFO_FORCE_ACTIVATE requires all entries to have both world and uid fields, entry IGNORED', entry);
-            } else {
-                WorldInfoBuffer.externalActivations.set(`${entry.world}.${entry.uid}`, entry);
-                console.log('[WI] WORLDINFO_FORCE_ACTIVATE added entry', entry);
+        eventSource.on(event_types.WORLDINFO_UPDATED, async (name, payload) => {
+            const updatedName = resolveWorldInfoName(name) || String(name || '').trim();
+            if (!updatedName) {
+                return;
             }
-        }
-    });
 
-    eventSource.on(event_types.PRESET_CHANGED, async ({ apiId, name } = {}) => {
-        await checkPresetLinkedLorebookOnPresetChange({ apiId, name });
-    });
+            if (isPlainObject(payload?.extensions)) {
+                setWorldInfoManagerMetadata(updatedName, payload.extensions);
+                renderWorldInfoManager();
+            }
 
-    eventSource.on(event_types.MAIN_API_CHANGED, async ({ apiId } = {}) => {
-        const manager = await getPresetManagerForApi(apiId);
-        if (!manager) {
-            return;
-        }
-        const name = manager.getSelectedPresetName();
-        await checkPresetLinkedLorebookOnPresetChange({ apiId, name });
-    });
+            if (!hasWorldInfoName(updatedName)) {
+                await updateWorldInfoList();
+            }
+        });
 
-    eventSource.on(event_types.PRESET_DELETED, ({ apiId, name } = {}) => {
-        clearPresetLinkedLorebookPromptState({ apiId, name });
-    });
+        eventSource.on(event_types.WORLDINFO_FORCE_ACTIVATE, (entries) => {
+            for (const entry of entries) {
+                if (!Object.hasOwn(entry, 'world') || !Object.hasOwn(entry, 'uid')) {
+                    console.error('[WI] WORLDINFO_FORCE_ACTIVATE requires all entries to have both world and uid fields, entry IGNORED', entry);
+                } else {
+                    WorldInfoBuffer.externalActivations.set(`${entry.world}.${entry.uid}`, entry);
+                    console.log('[WI] WORLDINFO_FORCE_ACTIVATE added entry', entry);
+                }
+            }
+        });
 
-    // Add slash commands
-    registerWorldInfoSlashCommands();
+        eventSource.on(event_types.PRESET_CHANGED, async ({ apiId, name } = {}) => {
+            await checkPresetLinkedLorebookOnPresetChange({ apiId, name });
+        });
+
+        eventSource.on(event_types.MAIN_API_CHANGED, async ({ apiId } = {}) => {
+            const manager = await getPresetManagerForApi(apiId);
+            if (!manager) {
+                return;
+            }
+            const name = manager.getSelectedPresetName();
+            await checkPresetLinkedLorebookOnPresetChange({ apiId, name });
+        });
+
+        eventSource.on(event_types.PRESET_DELETED, ({ apiId, name } = {}) => {
+            clearPresetLinkedLorebookPromptState({ apiId, name });
+        });
+
+        // Add slash commands
+        registerWorldInfoSlashCommands();
+    }
 }
 
 /**
@@ -10918,7 +10936,9 @@ export function onWorldInfoChange(args, text) {
         }
     });
 
-    saveSettingsDebounced();
+    if (!isHydratingWorldInfoSettings) {
+        saveSettingsDebounced();
+    }
     eventSource.emit(event_types.WORLDINFO_SETTINGS_UPDATED);
     return '';
 }

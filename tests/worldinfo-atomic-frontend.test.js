@@ -204,18 +204,33 @@ jest.unstable_mockModule('../public/scripts/extensions/regex/engine.js', () => (
 }));
 jest.unstable_mockModule('../public/scripts/slash-commands/SlashCommandParser.js', () => ({ SlashCommandParser: { addCommandObject: jest.fn() } }));
 jest.unstable_mockModule('../public/scripts/slash-commands/SlashCommand.js', () => ({ SlashCommand: { fromProps: () => ({}) } }));
-jest.unstable_mockModule('../public/scripts/slash-commands/SlashCommandArgument.js', () => ({
-    ARGUMENT_TYPE: {},
-    SlashCommandArgument: { fromProps: () => ({}) },
-    SlashCommandNamedArgument: { fromProps: () => ({}) },
-}));
+jest.unstable_mockModule('../public/scripts/slash-commands/SlashCommandArgument.js', () => {
+    class MockSlashCommandArgument {
+        static fromProps() { return {}; }
+    }
+    class MockSlashCommandNamedArgument {
+        static fromProps() { return {}; }
+    }
+    return {
+        ARGUMENT_TYPE: {},
+        SlashCommandArgument: MockSlashCommandArgument,
+        SlashCommandNamedArgument: MockSlashCommandNamedArgument,
+    };
+});
 jest.unstable_mockModule('../public/scripts/slash-commands/SlashCommandEnumValue.js', () => ({
     SlashCommandEnumValue: class {},
     enumTypes: {},
 }));
 jest.unstable_mockModule('../public/scripts/slash-commands/SlashCommandCommonEnumsProvider.js', () => ({
-    commonEnumProviders: {},
-    enumIcons: {},
+    commonEnumProviders: {
+        boolean: () => () => [],
+        worlds: () => [],
+        numbers: () => [],
+        characters: () => () => [],
+    },
+    enumIcons: {
+        getDataTypeIcon: () => '',
+    },
 }));
 jest.unstable_mockModule('../public/scripts/slash-commands/SlashCommandClosure.js', () => ({ SlashCommandClosure: class {} }));
 jest.unstable_mockModule('../public/scripts/templates.js', () => ({ renderTemplateAsync: jest.fn(async () => '') }));
@@ -496,5 +511,43 @@ describe('WorldInfo atomic delete-batch and server trash undo frontend flow', ()
         expect(worldInfoMod.worldInfoCache.has('BookA')).toBe(false);
         const refreshed = await worldInfoMod.loadWorldInfo('BookA');
         expect(refreshed?.entries?.[0]?.content).toBe('A-synced-from-remote');
+    });
+
+    test('setWorldInfoSettings is idempotent across sync rehydrations without reviving deactivated global books or duplicating options/listeners', () => {
+        document.body.innerHTML = `
+            <select id="world_info" multiple></select>
+            <select id="world_editor_select"><option value="">--- Pick to Edit ---</option></select>
+            <div id="world_info_manager_list"></div>
+        `;
+        $('#world_info').off('change').on('change', () => worldInfoMod.onWorldInfoChange('__notSlashCommand__'));
+        mockEventSource.on.mockClear();
+
+        worldInfoMod.setWorldInfoSettings(
+            { world_info: { globalSelect: ['BookA', 'KeepBook'] } },
+            { world_names: ['BookA', 'KeepBook'], world_info_items: [] },
+        );
+        const firstListenerCount = mockEventSource.on.mock.calls.length;
+        expect(firstListenerCount).toBeGreaterThan(0);
+        expect(worldInfoMod.selected_world_info).toEqual(['BookA', 'KeepBook']);
+        expect($('#world_editor_select option').length).toBe(3);
+
+        // Second hydration after remote sync deactivated BookA: must NOT revive BookA or double options/listeners
+        mockEventSource.on.mockClear();
+        worldInfoMod.setWorldInfoSettings(
+            { world_info: { globalSelect: ['KeepBook'] } },
+            { world_names: ['BookA', 'KeepBook'], world_info_items: [] },
+        );
+        expect(worldInfoMod.selected_world_info).toEqual(['KeepBook']);
+        expect($('#world_editor_select option').length).toBe(3);
+        expect(mockEventSource.on).not.toHaveBeenCalled();
+
+        // Sync deleted all worldbooks: #world_info must also empty cleanly
+        worldInfoMod.setWorldInfoSettings(
+            { world_info: { globalSelect: [] } },
+            { world_names: [], world_info_items: [] },
+        );
+        expect(worldInfoMod.selected_world_info).toEqual([]);
+        expect($('#world_info option').length).toBe(0);
+        expect($('#world_editor_select option').length).toBe(1);
     });
 });
