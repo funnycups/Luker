@@ -20,7 +20,8 @@ import path from 'node:path';
 
 import { ENDPOINT_HARNESSES, makeEndpointHarness } from '../harness/endpoint-harness.js';
 import { seedContentForUser } from '../../../src/endpoints/content-manager.js';
-import { getWorldInfoRepo, getNamedDocRepo, getPresetRepo, getSettingsRepo } from '../../../src/storage/index.js';
+import { getWorldInfoRepo, getNamedDocRepo, getPresetRepo, getSettingsRepo, setReadOnly } from '../../../src/storage/index.js';
+import { StorageReadOnlyError } from '../../../src/storage/errors.js';
 
 // Tiny content index — three items spanning World / Theme / Preset.
 function makeContentIndex(srcDir) {
@@ -126,6 +127,30 @@ describe.each(ENDPOINT_HARNESSES)('content-manager seedContentForUser on $name',
             expect(stored).toEqual({ firstRun: false, source: 'existing-file' });
         } else {
             expect(stored).toBeNull();
+        }
+    });
+
+    test('skips corrupt existing theme without throwing and fails fast under read-only mode', async () => {
+        if (mode === 'fs') {
+            fs.mkdirSync(harness.dirs.themes, { recursive: true });
+            fs.writeFileSync(path.join(harness.dirs.themes, 'seed-theme.json'), '{not-valid-json');
+            await expect(seedContentForUser(makeContentIndex(srcDir), harness.dirs, ['theme'])).resolves.toBeDefined();
+            expect(fs.readFileSync(path.join(harness.dirs.themes, 'seed-theme.json'), 'utf8')).toBe('{not-valid-json');
+        }
+
+        const contentLogPath = path.join(harness.dirs.root, 'content.log');
+        const beforeExists = fs.existsSync(contentLogPath);
+        const beforeLog = beforeExists ? fs.readFileSync(contentLogPath, 'utf8') : null;
+        setReadOnly(true);
+        try {
+            await expect(seedContentForUser(makeContentIndex(srcDir), harness.dirs, ['world']))
+                .rejects.toBeInstanceOf(StorageReadOnlyError);
+        } finally {
+            setReadOnly(false);
+        }
+        expect(fs.existsSync(contentLogPath)).toBe(beforeExists);
+        if (beforeExists) {
+            expect(fs.readFileSync(contentLogPath, 'utf8')).toBe(beforeLog);
         }
     });
 });

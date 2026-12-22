@@ -4,7 +4,9 @@ import path from 'node:path';
 import { sync as writeFileAtomicSync } from 'write-file-atomic';
 
 import { serverDirectory } from '../server-directory.js';
+import { StorageReadOnlyError } from '../storage/errors.js';
 import { getNamedDocRepo, getPresetRepo, getSettingsRepo, getWorldInfoRepo } from '../storage/index.js';
+import { assertWritable } from '../storage/read-only-mode.js';
 import { color, getConfigValue, setPermissionsSync } from '../util.js';
 
 const contentDirectory = path.join(serverDirectory, 'default/content');
@@ -145,7 +147,7 @@ function resolveContentSink(type, basename, directories, handle) {
             return {
                 kind: 'repo',
                 label: 'SettingsRepo',
-                exists: async () => (await getSettingsRepo().get(handle)) != null
+                exists: async () => (await getSettingsRepo().read(handle)).exists
                     || Boolean(directories?.root && fs.existsSync(path.join(directories.root, 'settings.json'))),
                 save: async (json) => getSettingsRepo().save(handle, json),
             };
@@ -153,28 +155,28 @@ function resolveContentSink(type, basename, directories, handle) {
             return {
                 kind: 'repo',
                 label: 'WorldInfoRepo',
-                exists: async () => (await getWorldInfoRepo().get(handle, basename)) != null,
+                exists: async () => (await getWorldInfoRepo().read(handle, basename)).exists,
                 save: async (json, name) => getWorldInfoRepo().save(handle, name, json),
             };
         case CONTENT_TYPES.THEME:
             return {
                 kind: 'repo',
                 label: 'NamedDocRepo[themes]',
-                exists: async () => (await getNamedDocRepo().get(handle, 'themes', basename)) != null,
+                exists: async () => (await getNamedDocRepo().read(handle, 'themes', basename)).exists,
                 save: async (json, name) => getNamedDocRepo().save(handle, 'themes', name, json),
             };
         case CONTENT_TYPES.MOVING_UI:
             return {
                 kind: 'repo',
                 label: 'NamedDocRepo[movingUI]',
-                exists: async () => (await getNamedDocRepo().get(handle, 'movingUI', basename)) != null,
+                exists: async () => (await getNamedDocRepo().read(handle, 'movingUI', basename)).exists,
                 save: async (json, name) => getNamedDocRepo().save(handle, 'movingUI', name, json),
             };
         case CONTENT_TYPES.QUICK_REPLIES:
             return {
                 kind: 'repo',
                 label: 'NamedDocRepo[quickReplies]',
-                exists: async () => (await getNamedDocRepo().get(handle, 'quickReplies', basename)) != null,
+                exists: async () => (await getNamedDocRepo().read(handle, 'quickReplies', basename)).exists,
                 save: async (json, name) => getNamedDocRepo().save(handle, 'quickReplies', name, json),
             };
         case CONTENT_TYPES.KOBOLD_PRESET:
@@ -250,6 +252,7 @@ function resolveContentSink(type, basename, directories, handle) {
  * @returns {Promise<boolean>} Whether any content was added
  */
 async function seedContent(contentIndex, contentLogPath, resolveSink, forceCategories) {
+    assertWritable();
     let anyContentAdded = false;
     const contentLog = getContentLog(contentLogPath);
 
@@ -297,6 +300,7 @@ async function seedContent(contentIndex, contentLogPath, resolveSink, forceCateg
             try {
                 await sink.save(json, basename);
             } catch (saveErr) {
+                if (saveErr instanceof StorageReadOnlyError) throw saveErr;
                 console.warn(`Failed to seed ${contentItem.filename} via ${sink.label}`, saveErr);
                 continue;
             }
