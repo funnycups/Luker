@@ -172,8 +172,11 @@ test('select-all covers rendered selectable rows when a group is collapsed', asy
     await presetRow(panel, 'reef-notes').locator('.luker-select-option__group').click();
     const createMenu = page.locator('.luker-select-ctx-menu').last();
     await createMenu.waitFor({ state: 'visible', timeout: 5_000 });
-    page.once('dialog', (dialog) => dialog.accept('reef charts'));
     await createMenu.locator('.luker-select-ctx-menu__item.is-new').click();
+    const createGroupDialog = page.locator('dialog.popup[open]').last();
+    await createGroupDialog.locator('.popup-input').fill('reef charts');
+    await createGroupDialog.locator('.popup-button-ok').click();
+    await createGroupDialog.waitFor({ state: 'detached', timeout: 5_000 });
     await expect(panel.locator('.luker-select-group', { hasText: 'reef charts' })).toBeVisible({ timeout: 10_000 });
 
     await presetRow(panel, 'reef-draft').locator('.luker-select-option__group').click();
@@ -201,8 +204,10 @@ test('select-all covers rendered selectable rows when a group is collapsed', asy
     await reopened.locator('.luker-select-bulk-toolbar__clear').click();
     const groupHeader = reopened.locator('.luker-select-group', { hasText: 'reef charts' }).first();
     await groupHeader.hover();
-    page.once('dialog', (dialog) => dialog.accept());
     await groupHeader.locator('.luker-select-group__action[data-action="delete"]').click();
+    const deleteGroupDialog = page.locator('dialog.popup[open]').last();
+    await deleteGroupDialog.locator('.popup-button-ok').click();
+    await deleteGroupDialog.waitFor({ state: 'detached', timeout: 5_000 });
     await expect(reopened.locator('.luker-select-group', { hasText: 'reef charts' })).toHaveCount(0);
     await expect(presetRow(reopened, 'reef-notes')).toBeVisible();
 });
