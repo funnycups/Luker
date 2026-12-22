@@ -431,8 +431,10 @@ describe('src/characters/state.js', () => {
         expect(normalizeCharacterStateNamespace('   ')).toBe('');
         expect(normalizeCharacterStateNamespace(null)).toBe('');
 
+        const maxNs = 'A'.repeat(96);
+        expect(normalizeCharacterStateNamespace(maxNs)).toBe('a'.repeat(96));
         const longNs = 'A'.repeat(120);
-        expect(normalizeCharacterStateNamespace(longNs)).toBe('a'.repeat(96));
+        expect(() => normalizeCharacterStateNamespace(longNs)).toThrow(CharacterValidationError);
 
         expect(getCharacterStateSidecarPath(charPath, 'My-Plugin.v1')).toBe(
             path.join(path.dirname(charPath), 'Keeper.state.my-plugin.v1.json'),
