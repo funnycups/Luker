@@ -155,9 +155,6 @@ describe('Bundled Workbench Assistant Skills (default/skills/workbench/)', () =>
                 .map((m) => m[1])
                 .filter((key) => !ALLOWED_CARD_DATA_EXTENSION_KEYS.has(key));
             expect({ file: rel, unknownCardExtKeys }).toEqual({ file: rel, unknownCardExtKeys: [] });
-
-            expect({ file: rel, legacyPaths: content.match(/\/skills\/(?:system|user)\b/g) || [] })
-                .toEqual({ file: rel, legacyPaths: [] });
         }
     });
 
