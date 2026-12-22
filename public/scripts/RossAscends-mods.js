@@ -1214,8 +1214,8 @@ export async function initRossMods() {
                 $('#shadow_select_chat_popup').css('display') === 'none'
             ) {
                 const lastMes = document.querySelector('.last_mes');
-                const editMes = lastMes.querySelector('.mes_block .mes_edit');
-                if (editMes !== null) {
+                const editMes = lastMes?.querySelector('.mes_block .mes_edit');
+                if (editMes) {
                     $(editMes).trigger('click');
                     return;
                 }

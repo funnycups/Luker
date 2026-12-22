@@ -182,7 +182,7 @@ function renderTopLogprobs() {
 
     let sum = 0;
     const nodes = [];
-    const candidates = topLogprobs
+    const candidates = [...topLogprobs]
         .sort(([, logA], [, logB]) => logB - logA)
         .map(([text, log]) => {
             if (log <= 0) {
@@ -507,8 +507,8 @@ function withVirtualWhitespace(text, span) {
  * @param {string | null} continueFrom  - for 'continue' generations, the prompt
  */
 export function saveLogprobsForActiveMessage(logprobs, continueFrom) {
-    if (!logprobs) {
-        // non-streaming APIs could return null data
+    if (!logprobs || chat.length === 0 || !chat[chat.length - 1]) {
+        // non-streaming APIs or detached background responses may have no active message
         return;
     }
 
