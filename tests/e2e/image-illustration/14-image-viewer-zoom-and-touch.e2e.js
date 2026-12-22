@@ -6,6 +6,8 @@
 // 3. Touch tapping and desktop hovering linked images never applying
 //    `filter: brightness(1.25)` overexposure.
 
+import { readFileSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { deflateSync } from 'node:zlib';
 import { test, expect } from '../../harness/playwright.js';
 import { startServer } from '../../harness/server.js';
@@ -80,6 +82,32 @@ test.beforeAll(async ({ workerResources }, testInfo) => {
     markOnboarded({ dataRoot: server.dataRoot });
     bootstrapCustomBackend({ dataRoot: server.dataRoot, baseURL: mock.baseURL });
     appendConnectionProfile({ dataRoot: server.dataRoot, baseURL: mock.baseURL });
+    const settingsPath = resolve(server.dataRoot, 'default-user', 'settings.json');
+    const settings = JSON.parse(readFileSync(settingsPath, 'utf8'));
+    settings.extension_settings = settings.extension_settings || {};
+    settings.extension_settings.sd = {
+        ...(settings.extension_settings.sd || {}),
+        source: 'auto',
+        auto_url: sdMock.baseURL,
+        auto_auth: '',
+        steps: 20,
+        scale: 7,
+        width: 64,
+        height: 64,
+        sampler: 'DDIM',
+        scheduler: 'normal',
+        seed: -1,
+        model: 'mock-model',
+        vae: '',
+        command_visible: true,
+        free_extend: false,
+        restore_faces: false,
+        enable_hr: false,
+        adetailer_face: false,
+        prompt_prefix: '',
+        negative_prompt: '',
+    };
+    writeFileSync(settingsPath, JSON.stringify(settings, null, 4));
 });
 
 test.afterAll(async () => {
@@ -121,35 +149,7 @@ test('mobile touch: run panel opens fitted zoomable lightbox without hover brigh
         await awaitMainUI(page, server.baseURL);
         await selectCharacterByName(page, 'Seraphina');
 
-        await page.evaluate(() => document.querySelector('#api_button_openai').click());
         await page.locator('#send_but:not(.displayNone)').waitFor({ state: 'visible', timeout: 30_000 });
-
-        await page.evaluate((sdBaseURL) => {
-            const ctx = window.Luker.getContext();
-            ctx.extensionSettings.sd = ctx.extensionSettings.sd || {};
-            Object.assign(ctx.extensionSettings.sd, {
-                source: 'auto',
-                auto_url: sdBaseURL,
-                auto_auth: '',
-                steps: 20,
-                scale: 7,
-                width: 64,
-                height: 64,
-                sampler: 'DDIM',
-                scheduler: 'normal',
-                seed: -1,
-                model: 'mock-model',
-                vae: '',
-                command_visible: true,
-                free_extend: false,
-                restore_faces: false,
-                enable_hr: false,
-                adetailer_face: false,
-                prompt_prefix: '',
-                negative_prompt: '',
-            });
-            ctx.saveSettingsDebounced();
-        }, sdMock.baseURL);
 
         const chatLenBefore = await page.evaluate(() => window.Luker.getContext().chat.length);
 
@@ -254,23 +254,34 @@ test('mobile touch: run panel opens fitted zoomable lightbox without hover brigh
 
 test('desktop hover: linked images do not brighten on hover while plain text links keep hover feedback', async ({ page }) => {
     await awaitMainUI(page, server.baseURL);
+    await selectCharacterByName(page, 'Seraphina');
+    await page.locator('#send_but:not(.displayNone)').waitFor({ state: 'visible', timeout: 30_000 });
 
-    await page.evaluate(() => {
-        const box = document.createElement('div');
-        box.id = 'hover-probe-box';
-        box.style.cssText = 'position:fixed;top:120px;left:40px;z-index:99999;display:flex;gap:16px;background:#222;padding:12px;';
-        box.innerHTML = `
-            <a id="probe-img-link" href="#img"><img style="width:80px;height:80px;display:block;" src="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='80' height='80'><rect width='80' height='80' fill='%234477aa'/></svg>"></a>
-            <a id="probe-text-link" href="#txt">Plain link</a>
-        `;
-        document.body.appendChild(box);
-    });
+    const chatLenBefore = await page.evaluate(() => window.Luker.getContext().chat.length);
+    await page.locator('#send_textarea').fill('/imagine quiet=false you');
+    await page.locator('#send_but').click();
+    await page.waitForFunction((targetLen) => window.Luker.getContext().chat.length > targetLen, chatLenBefore, { timeout: 60_000 });
 
-    await page.locator('#probe-img-link').hover();
-    const imgLinkFilter = await page.locator('#probe-img-link').evaluate((el) => getComputedStyle(el).filter);
+    await page.locator('#send_textarea').fill('/sendas name="Ash" Harbor note: [Chart link](https://example.com)');
+    await page.locator('#send_but').click();
+    const textLink = page.locator('.mes .mes_text a[href="https://example.com"]').last();
+    await expect(textLink).toBeVisible({ timeout: 10_000 });
+
+    await page.locator('#extensionsMenuButton').click();
+    await page.locator('#sd_activity_panel').click();
+    const panel = page.locator('#luker-sd-run-panel');
+    await expect(panel).toHaveAttribute('data-state', 'open');
+    const imgLink = panel.locator('a.section-image-link').first();
+    await expect(imgLink).toBeVisible({ timeout: 15_000 });
+
+    await imgLink.hover();
+    const imgLinkFilter = await imgLink.evaluate((el) => getComputedStyle(el).filter);
     expect(imgLinkFilter).toBe('none');
 
-    await page.locator('#probe-text-link').hover();
-    const textLinkFilter = await page.locator('#probe-text-link').evaluate((el) => getComputedStyle(el).filter);
+    await panel.locator('[data-action="close"]').click();
+
+    await textLink.scrollIntoViewIfNeeded();
+    await textLink.hover();
+    const textLinkFilter = await textLink.evaluate((el) => getComputedStyle(el).filter);
     expect(textLinkFilter).toContain('brightness(1.25)');
 });
