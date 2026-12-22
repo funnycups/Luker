@@ -430,4 +430,34 @@ describe('private request filter auto mode', () => {
         expect(http.globalAgent).toBe(originalHttpGlobalAgent);
         expect(getUntrustedRequestAgent()).toBeDefined();
     });
+
+    test('restores previous global agents when disabled after being enabled', () => {
+        const enabled = initPrivateRequestFilter({
+            listen: false,
+            userAccounts: false,
+            mode: true,
+            privateAddressWhitelist: [],
+            logBlocked: false,
+            logAllowed: false,
+            allowUnresolvedHosts: false,
+            enableKeepAlive: false,
+        });
+        expect(enabled).toBe(true);
+        expect(http.globalAgent).not.toBe(originalHttpGlobalAgent);
+        expect(https.globalAgent).not.toBe(originalHttpsGlobalAgent);
+
+        const disabled = initPrivateRequestFilter({
+            listen: false,
+            userAccounts: false,
+            mode: false,
+            privateAddressWhitelist: [],
+            logBlocked: false,
+            logAllowed: false,
+            allowUnresolvedHosts: false,
+            enableKeepAlive: false,
+        });
+        expect(disabled).toBe(false);
+        expect(http.globalAgent).toBe(originalHttpGlobalAgent);
+        expect(https.globalAgent).toBe(originalHttpsGlobalAgent);
+    });
 });

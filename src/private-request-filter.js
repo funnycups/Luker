@@ -271,6 +271,12 @@ let strictAgent = null;
 /** @type {PrivateRequestAgent|null} */
 let filterAgent = null;
 
+/** @type {http.Agent|null} */
+let previousHttpGlobalAgent = null;
+
+/** @type {https.Agent|null} */
+let previousHttpsGlobalAgent = null;
+
 /**
  * Whether the private request filter is enabled.
  * @returns {boolean}
@@ -405,6 +411,14 @@ export default function initPrivateRequestFilter({ listen, userAccounts, mode, p
     filterAgent = null;
 
     if (!enabled) {
+        if (http.globalAgent instanceof PrivateRequestAgent && previousHttpGlobalAgent) {
+            http.globalAgent = previousHttpGlobalAgent;
+        }
+        if (https.globalAgent instanceof PrivateRequestAgent && previousHttpsGlobalAgent) {
+            https.globalAgent = previousHttpsGlobalAgent;
+        }
+        previousHttpGlobalAgent = null;
+        previousHttpsGlobalAgent = null;
         if (listen) {
             console.warn();
             console.warn(color.yellow('Warning: listen is enabled but private request filter is disabled. Server-side requests can reach any address in your network.'));
@@ -417,6 +431,12 @@ export default function initPrivateRequestFilter({ listen, userAccounts, mode, p
     const automaticRanges = autoReasons.length > 0 ? dockerRanges : [];
     const agent = new PrivateRequestAgent({ ...agentOptions, privateAddressWhitelist: [privateAddressWhitelist ?? [], automaticRanges].flat() });
 
+    if (!(http.globalAgent instanceof PrivateRequestAgent)) {
+        previousHttpGlobalAgent = http.globalAgent;
+    }
+    if (!(https.globalAgent instanceof PrivateRequestAgent)) {
+        previousHttpsGlobalAgent = https.globalAgent;
+    }
     http.globalAgent = agent;
     https.globalAgent = agent;
     filterAgent = agent;
