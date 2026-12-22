@@ -1076,6 +1076,14 @@ export const ZH_CN = {
     'Skill manager is unavailable.': '技能管理器暂不可用。',
     'All workbench-scoped skills': '全部工作台作用域技能',
     'Wildcard "*" loads all workbench-scoped skills by default. Add global skills explicitly or click a chip to deny it.': '通配符「*」默认加载全部工作台作用域技能。可手动添加全局技能，或点击标签屏蔽单个技能。',
+    'No character card selected': '未选择角色卡',
+    '[Image]': '[图片]',
+    'Small window': '小窗',
+    'Large window': '大窗',
+    'Run panel': '运行面板',
+    'Open automatically on run': '运行时自动打开',
+    'Run panel default size': '运行面板默认大小',
+    'Preset name cannot be empty.': '预设名称不能为空。',
 };
 
 export const ZH_TW = {
@@ -2148,6 +2156,14 @@ export const ZH_TW = {
     'Skill manager is unavailable.': '技能管理器暫不可用。',
     'All workbench-scoped skills': '全部工作臺作用域技能',
     'Wildcard "*" loads all workbench-scoped skills by default. Add global skills explicitly or click a chip to deny it.': '萬用字元「*」預設載入全部工作臺作用域技能。可手動新增全域技能，或點擊標籤停用單一技能。',
+    'No character card selected': '未選擇角色卡',
+    '[Image]': '[圖片]',
+    'Small window': '小視窗',
+    'Large window': '大視窗',
+    'Run panel': '執行面板',
+    'Open automatically on run': '執行時自動開啟',
+    'Run panel default size': '執行面板預設大小',
+    'Preset name cannot be empty.': '預設名稱不能為空。',
 };
 
 const PLUGIN_I18N = createPluginI18n({ 'zh-cn': ZH_CN, 'zh-tw': ZH_TW });
