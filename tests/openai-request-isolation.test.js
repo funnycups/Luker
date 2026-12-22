@@ -718,4 +718,29 @@ describe('openai.js main profile secret_id binding and isolated request state is
         expect(isolatedBody.strict_secret_id).toBe(true);
         expect(isolatedBody).not.toHaveProperty('secret_id');
     });
+
+    test('sendOpenAIRequest throws on missing or non-cc apiPresetName instead of falling back to main connection', async () => {
+        extensionSettings.connectionManager.profiles = [
+            { id: 'p-tc', mode: 'tc', name: 'OnlyTC', api: 'textgenerationwebui', model: 'llama' },
+        ];
+        await expect(
+            openaiMod.sendOpenAIRequest('quiet', [{ role: 'user', content: 'hi' }], new AbortController().signal, {
+                requestScope: 'extension_internal',
+                apiPresetName: 'DoesNotExist',
+            }),
+        ).rejects.toThrow(/not found/i);
+
+        await expect(
+            openaiMod.sendOpenAIRequest('quiet', [{ role: 'user', content: 'hi' }], new AbortController().signal, {
+                requestScope: 'extension_internal',
+                apiPresetName: 'OnlyTC',
+            }),
+        ).rejects.toThrow(/unsupported mode/i);
+        expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    test('isImageInliningSupported ignores global non-openai main_api when given an isolated settings snapshot', () => {
+        const isolated = { ...openaiMod.oai_settings, chat_completion_source: 'openai', openai_model: 'gpt-4o' };
+        expect(openaiMod.isImageInliningSupported(isolated)).toBe(true);
+    });
 });

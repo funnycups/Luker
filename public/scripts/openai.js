@@ -723,6 +723,7 @@ import {
     POLLINATIONS_ENDPOINT,
     SILICONFLOW_ENDPOINT,
     MINIMAX_ENDPOINT,
+    hasCustomChatEndpoint,
     supportsBaseUrlOverride,
 } from './lib/connection-field-registry.js';
 export {
@@ -889,10 +890,17 @@ function getSettingsForRequest({ llmPresetName = '', llmPresetOverride = null, a
     delete settings.secret_id;
 
     if (apiPresetName) {
+        const trimmedProfileName = String(apiPresetName).trim();
         const resolved = resolveChatCompletionRequestProfile({
-            profileName: apiPresetName,
+            profileName: trimmedProfileName,
             defaultSource: settings.chat_completion_source,
         });
+        if (resolved?.notFoundReason || !resolved?.profile) {
+            if (resolved?.notFoundReason === 'unsupported_mode') {
+                throw new Error(`Connection profile "${trimmedProfileName}" uses unsupported mode "${resolved.matchedMode || 'unknown'}" for chat completions.`);
+            }
+            throw new Error(`Connection profile "${trimmedProfileName}" not found.`);
+        }
         applyConnectionFieldsToSettingsSnapshot(settings, resolved?.apiSettingsOverride);
     }
 
@@ -1521,7 +1529,7 @@ async function populateChatHistory(messages, prompts, chatCompletion, type = nul
     const imageInlining = isImageInliningSupported(settings);
     const videoInlining = isVideoInliningSupported(settings);
     const audioInlining = isAudioInliningSupported(settings);
-    const canUseTools = ToolManager.isToolCallingSupported();
+    const canUseTools = ToolManager.isToolCallingSupported(settings, getChatCompletionModel(settings));
     const includeSignature = isReasoningSignatureSupported(settings);
     const isToolReasoningProvider = interleaved_reasoning_providers.includes(settings.chat_completion_source);
     const toolReasoningMode = isToolReasoningProvider
@@ -1624,7 +1632,7 @@ async function populateChatHistory(messages, prompts, chatCompletion, type = nul
             let attached = false;
             if (media.type === MEDIA_TYPE.IMAGE) {
                 if (imageInlining) {
-                    attached = await chatMessage.addImage(media.url, { dryRun, inlineImageQuality: settings.inline_image_quality });
+                    attached = await chatMessage.addImage(media.url, { dryRun, inlineImageQuality: settings.inline_image_quality, chatCompletionSource: settings.chat_completion_source });
                 } else if (isLatestUserMessage) {
                     skippedLatestUserMedia = true;
                 }
@@ -1946,7 +1954,7 @@ async function populateChatCompletion(prompts, chatCompletion, { bias, quietProm
     const quietPromptMessage = quietPromptEntry ? await Message.fromPromptAsync(quietPromptEntry) : null;
     if (quietPromptMessage && quietPromptMessage.content) {
         if (isImageInliningSupported(settings) && quietImage) {
-            await quietPromptMessage.addImage(quietImage, { dryRun, inlineImageQuality: settings.inline_image_quality });
+            await quietPromptMessage.addImage(quietImage, { dryRun, inlineImageQuality: settings.inline_image_quality, chatCompletionSource: settings.chat_completion_source });
         }
 
         controlPrompts.add(quietPromptMessage);
@@ -2015,7 +2023,7 @@ async function populateChatCompletion(prompts, chatCompletion, { bias, quietProm
     }
 
     // Pre-allocation of tokens for tool data
-    if (ToolManager.canPerformToolCalls(type)) {
+    if (ToolManager.canPerformToolCalls(type, settings, getChatCompletionModel(settings))) {
         const toolData = {};
         await ToolManager.registerFunctionToolsOpenAI(toolData);
         const toolMessage = [{ role: 'user', content: JSON.stringify(toolData) }];
@@ -3878,7 +3886,8 @@ export async function createGenerationParameters(settings, model, type, messages
         chat_completion_sources.GROQ,
     ];
 
-    const modelCaps = resolveModelCapabilities(model, { source: settings.chat_completion_source });
+    const isCustomEndpoint = hasCustomChatEndpoint(settings);
+    const modelCaps = resolveModelCapabilities(model, { source: settings.chat_completion_source, isCustomEndpoint });
     const streamingDisabledByModel = modelCaps.streaming === false
         && settings.chat_completion_source !== chat_completion_sources.OPENAI_RESPONSES;
     const isWorkersAIJsonMode = settings.chat_completion_source === chat_completion_sources.WORKERS_AI && jsonSchema;
@@ -3887,7 +3896,7 @@ export async function createGenerationParameters(settings, model, type, messages
         : (settings.stream_openai && type !== 'quiet' && !streamingDisabledByModel && !isWorkersAIJsonMode);
 
     const noMultiSwipeTypes = ['quiet', 'impersonate', 'continue'];
-    const enforceNRestriction = DIRECT_SOURCES.has(settings.chat_completion_source) || modelCaps.crossSourceModelRestrictions;
+    const enforceNRestriction = !isCustomEndpoint && (DIRECT_SOURCES.has(settings.chat_completion_source) || modelCaps.crossSourceModelRestrictions);
     const canMultiSwipe = settings.n > 1
         && !noMultiSwipeTypes.includes(type)
         && multiswipeSources.includes(settings.chat_completion_source)
@@ -3898,8 +3907,17 @@ export async function createGenerationParameters(settings, model, type, messages
         && logitBiasSources.includes(settings.chat_completion_source)
         && Array.isArray(settings.bias_presets[settings.bias_preset_selected])
         && settings.bias_presets[settings.bias_preset_selected].length) {
-        logit_bias = biasCache || await calculateLogitBias();
-        biasCache = logit_bias;
+        if (settings === oai_settings) {
+            const cacheKey = getLogitBiasCacheKey(settings, model);
+            if (biasCache && biasCache.key === cacheKey) {
+                logit_bias = biasCache.value;
+            } else {
+                logit_bias = await calculateLogitBias(settings, model);
+                biasCache = { key: cacheKey, value: logit_bias };
+            }
+        } else {
+            logit_bias = await calculateLogitBias(settings, model);
+        }
     }
 
     if (Object.keys(logit_bias).length === 0) {
@@ -4730,7 +4748,12 @@ async function sendOpenAIRequest(type, messages, signal, {
     )) {
         requestBody.strict_secret_id = true;
     }
-    const shouldTrackLukerGenerationState = !transientSessionId && main_api === 'openai' && shouldUseLukerServerPersistence(type, requestSettings.chat_completion_source);
+    const shouldTrackLukerGenerationState = !transientSessionId
+        && requestScope !== 'extension_internal'
+        && !hasExplicitConnectionOverride
+        && !normalizedPreset.hasOverride
+        && main_api === 'openai'
+        && shouldUseLukerServerPersistence(type, requestSettings.chat_completion_source);
     let trackedGenerationToken = 0;
     let trackedGenerationId = '';
     if (shouldTrackLukerGenerationState) {
@@ -5226,7 +5249,7 @@ async function sendOpenAIRequest(type, messages, signal, {
                 }
             }
 
-            if (type !== 'quiet') {
+            if (shouldUpdateMainChatLastUsage) {
                 const logprobs = parseChatCompletionLogprobs(data);
                 // Delay is required to allow the active message to be updated to
                 // the one we are generating (happens right after sendOpenAIRequest)
@@ -5353,9 +5376,15 @@ function parseOpenAITextLogprobs(logprobs) {
     });
 }
 
-async function calculateLogitBias() {
+function getLogitBiasCacheKey(settings = oai_settings, model = getChatCompletionModel(settings)) {
+    const entries = settings?.bias_presets?.[settings?.bias_preset_selected] ?? [];
+    const tokenizerModel = getLogitBiasTokenizerModel(settings, model) || '';
+    return `${tokenizerModel}::${settings?.bias_preset_selected ?? ''}::${JSON.stringify(entries)}`;
+}
+
+async function calculateLogitBias(settings = oai_settings, model = getChatCompletionModel(settings)) {
     try {
-        const tokenizerModel = getLogitBiasTokenizerModel();
+        const tokenizerModel = getLogitBiasTokenizerModel(settings, model);
         if (!tokenizerModel) {
             return {};
         }
@@ -5363,7 +5392,7 @@ async function calculateLogitBias() {
         const reply = await fetch(`/api/backends/chat-completions/bias?model=${encodeURIComponent(tokenizerModel)}`, {
             method: 'POST',
             headers: getRequestHeaders(),
-            body: JSON.stringify(oai_settings.bias_presets[oai_settings.bias_preset_selected]),
+            body: JSON.stringify(settings.bias_presets[settings.bias_preset_selected]),
         });
         if (!reply.ok) {
             console.warn('Failed to calculate logit bias:', reply.status, reply.statusText);
@@ -5378,15 +5407,19 @@ async function calculateLogitBias() {
 
 /**
  * Gets the tokenizer model used to encode Chat Completion logit bias entries.
+ * @param {object} [settings=oai_settings]
+ * @param {string} [model]
  * @returns {string|null} Tokenizer model, or null when encoding is unavailable.
  */
-function getLogitBiasTokenizerModel() {
+function getLogitBiasTokenizerModel(settings = oai_settings, model = undefined) {
     const tokenizerType = getEncodingTokenizerType();
     if ([tokenizers.NONE, tokenizers.API_CURRENT].includes(tokenizerType)) {
         return null;
     }
 
-    const tokenizerModel = getTokenizerModel({ tokenizerType });
+    const tokenizerModel = settings === oai_settings && model === undefined
+        ? getTokenizerModel({ tokenizerType })
+        : (String(model || getChatCompletionModel(settings) || '').trim() || getTokenizerModel({ tokenizerType }));
     return tokenizerModel === 'claude' ? null : tokenizerModel;
 }
 
@@ -5725,7 +5758,7 @@ class Message {
      * @param {boolean} [options.dryRun=false] Suppress error toasts during dry-run token counting.
      * @returns {Promise<boolean>} True if the image was attached to the message.
      */
-    async addImage(image, { dryRun = false, inlineImageQuality = null } = {}) {
+    async addImage(image, { dryRun = false, inlineImageQuality = null, chatCompletionSource = oai_settings.chat_completion_source } = {}) {
         const isDataUrl = isDataURL(image);
         const rawImageUrl = isDataUrl ? '' : String(image || '');
         if (!isDataUrl) {
@@ -5751,14 +5784,14 @@ class Message {
         // already present in `this.native_parts` when targeting Gemini so
         // `convertGooglePrompt` can replay verbatim per-Part `thoughtSignature`s
         // without canvas re-encoding mismatch (e.g. 2K/4K PNG outputs > 2 MiB).
-        const isGeminiSource = oai_settings.chat_completion_source === chat_completion_sources.MAKERSUITE
-            || oai_settings.chat_completion_source === chat_completion_sources.VERTEXAI;
+        const isGeminiSource = chatCompletionSource === chat_completion_sources.MAKERSUITE
+            || chatCompletionSource === chat_completion_sources.VERTEXAI;
         const matchesNativeGeminiImage = isGeminiSource
             && this.role === 'assistant'
             && matchesNativePartsImageRef(this.native_parts, { url: rawImageUrl, dataUrl: image });
 
         if (!matchesNativeGeminiImage) {
-            image = await this.compressImage(image);
+            image = await this.compressImage(image, { chatCompletionSource });
         }
 
         this.content = this.ensureContentIsArray();
@@ -5872,7 +5905,7 @@ class Message {
      * @param {string} image Data URL of the image.
      * @returns {Promise<string>} Compressed image as a Data URL.
      */
-    async compressImage(image) {
+    async compressImage(image, { chatCompletionSource = oai_settings.chat_completion_source } = {}) {
         // Documented upstream base64 image payload caps:
         // - Claude Messages API rejects inline base64 images above 5 MB.
         // - OpenRouter and Mistral enforce ~2 MB payload limits on inline images.
@@ -5881,7 +5914,7 @@ class Message {
             [chat_completion_sources.OPENROUTER]: 2 * 1024 * 1024,
             [chat_completion_sources.MISTRALAI]: 2 * 1024 * 1024,
         };
-        const sizeThreshold = maxBytesBySource[oai_settings.chat_completion_source];
+        const sizeThreshold = maxBytesBySource[chatCompletionSource];
         const dataSize = image.length * 0.75;
         const safeMimeTypes = ['image/jpeg', 'image/png', 'image/webp'];
         const mimeType = image?.split(';')?.[0]?.split(':')?.[1];
@@ -6084,7 +6117,7 @@ export class ChatCompletion {
             if (shouldSquash(message)) {
                 if (lastMessage && shouldSquash(lastMessage)) {
                     lastMessage.content = mergeMultimodalContent(lastMessage.content, message.content, '\n');
-                    lastMessage.tokens = await tokenHandler.countAsync({ role: lastMessage.role, content: lastMessage.content });
+                    lastMessage.tokens = (await tokenHandler.countAsync(lastMessage.toTokenCountPayload())) + lastMessage.countInlineImageTokens();
                 } else {
                     squashedMessages.push(message);
                     lastMessage = message;
@@ -7515,8 +7548,7 @@ function syncLiveReasoningEffortFromPreset(presetBody = getActiveOpenAIPresetBod
 
 function syncReasoningEffortUI() {
     const source = String(oai_settings.chat_completion_source || '');
-    const isCustomEndpoint = supportsBaseUrlOverride(source)
-        && Boolean(String(oai_settings.reverse_proxy || '').trim() || String(oai_settings.base_url || '').trim());
+    const isCustomEndpoint = hasCustomChatEndpoint(oai_settings);
     const options = getReasoningOptions(source, { isCustomEndpoint });
     const $effort = $('#openai_reasoning_effort');
     const $thoughts = $('#openai_show_thoughts');
@@ -9918,7 +9950,7 @@ async function onCustomizeParametersClick() {
  */
 export function isImageInliningSupported(settings = oai_settings) {
     return isImageInliningAllowed({
-        mainApi: main_api,
+        mainApi: settings !== oai_settings ? 'openai' : main_api,
         settings,
     });
 }
@@ -9930,7 +9962,7 @@ export function isImageInliningSupported(settings = oai_settings) {
  */
 export function isVideoInliningSupported(settings = oai_settings) {
     return isVideoInliningAllowed({
-        mainApi: main_api,
+        mainApi: settings !== oai_settings ? 'openai' : main_api,
         settings,
     });
 }
@@ -9942,7 +9974,7 @@ export function isVideoInliningSupported(settings = oai_settings) {
  */
 export function isAudioInliningSupported(settings = oai_settings) {
     return isAudioInliningAllowed({
-        mainApi: main_api,
+        mainApi: settings !== oai_settings ? 'openai' : main_api,
         settings,
     });
 }

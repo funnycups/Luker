@@ -99,6 +99,27 @@ export function supportsBaseUrlOverride(source) {
 }
 
 /**
+ * Returns whether the given Chat Completion settings target a custom endpoint
+ * rather than the provider's official default endpoint.
+ * @param {Record<string, any> | null | undefined} settings
+ * @returns {boolean}
+ */
+export function hasCustomChatEndpoint(settings) {
+    const source = String(settings?.chat_completion_source || '').trim();
+    if (!source) {
+        return false;
+    }
+    if (source === chat_completion_sources.CUSTOM) {
+        return true;
+    }
+    if (source === chat_completion_sources.OPENAI_RESPONSES) {
+        return Boolean(String(settings?.responses_url || '').trim());
+    }
+    return supportsBaseUrlOverride(source)
+        && Boolean(String(settings?.reverse_proxy || '').trim() || String(settings?.base_url || '').trim());
+}
+
+/**
  * Authoritative mapping from `/api` command aliases to `chat_completion_sources`.
  * @type {Readonly<Record<string, string>>}
  */
