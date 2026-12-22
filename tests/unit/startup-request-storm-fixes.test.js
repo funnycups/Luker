@@ -613,12 +613,6 @@ jest.unstable_mockModule('../../public/scripts/extensions/orchestrator/register-
 jest.unstable_mockModule('../../public/scripts/extensions/orchestrator/skill-orchestration-tools.js', () => ({
     registerSkillOrchestrationTools: () => {},
 }));
-jest.unstable_mockModule('../../public/scripts/iteration-library/tools/skill-iter-studio.js', () => ({
-    SKILL_ITER_STUDIO_TOOL_DEFS: [],
-    isSkillIterStudioTool: () => false,
-    runSkillIterStudioTool: async () => null,
-    commitApprovedSkillProposal: async () => null,
-}));
 jest.unstable_mockModule('../../public/scripts/extensions/orchestrator/custom-tool-editor.js', () => ({
     openCustomToolEditor: async () => null,
 }));

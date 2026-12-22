@@ -81,8 +81,7 @@ const EXPECTED_EXT_CORE_KEYS = [
 const HEAVY_BUILTIN_EXTENSION_KEYS = [
     'memory_graph',
     'orchestrator',
-    'character_editor_assistant',
-    'completion_preset_assistant',
+    'card_app',
     'regex',
     'regex_presets',
     'character_allowed_regex',

@@ -16,7 +16,7 @@ function makeEngine() {
     return e;
 }
 
-describe('CPA IDE-mode — external drift handling', () => {
+describe('edits engine — external drift handling', () => {
     test('drift on unrelated path: apply succeeds, untouched fields preserved', () => {
         const engine = makeEngine();
         // External code modifies `external` between AI propose and user apply

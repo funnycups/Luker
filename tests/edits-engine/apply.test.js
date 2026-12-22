@@ -16,7 +16,7 @@ function makeEngine() {
     return e;
 }
 
-describe('CPA IDE-mode apply — happy path (no conflict)', () => {
+describe('edits engine apply — happy path (no conflict)', () => {
     test('clean apply: live updated, appliedEdits stashed on source message', () => {
         const engine = makeEngine();
         const live = { name: 'old', prompts: [{ content: 'hello world' }] };
@@ -28,7 +28,7 @@ describe('CPA IDE-mode apply — happy path (no conflict)', () => {
         };
         const sourceMessage = { id: 'm1', role: 'assistant', text: 'changes proposed' };
 
-        // Simulate the CPA handleApplyDraft logic
+        // Simulate draft apply logic
         const result = engine.applyEdits(draft.edits, live);
         expect(result.conflicts).toEqual([]);
         sourceMessage.appliedEdits = result.clean;

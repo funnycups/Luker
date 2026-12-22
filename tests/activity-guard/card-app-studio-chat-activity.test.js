@@ -113,7 +113,7 @@ afterEach(() => {
 });
 
 describe('CardApp Studio ai-chat activity guard leases', () => {
-    test('holds a single cea:studio-chat global lease across multi-round tool calls and gaps', async () => {
+    test('holds a single card-app:studio-chat global lease across multi-round tool calls and gaps', async () => {
         const round1Started = deferred();
         const round1Gate = deferred();
         const toolStarted = deferred();
@@ -182,7 +182,7 @@ describe('CardApp Studio ai-chat activity guard leases', () => {
         expect(registry.getActiveActivities()).toEqual([]);
     });
 
-    test('releases cea:studio-chat lease on generateTask rejection and tolerates null activityGuard', async () => {
+    test('releases card-app:studio-chat lease on generateTask rejection and tolerates null activityGuard', async () => {
         generateTaskImpl = jest.fn(async () => {
             expect(registry.getActiveActivities()).toHaveLength(1);
             throw new Error('upstream failure');
@@ -204,7 +204,7 @@ describe('CardApp Studio ai-chat activity guard leases', () => {
         const responses = [
             {
                 assistantText: 'Checking',
-                signature: 'sig-cea',
+                signature: 'sig-card-app',
                 toolCalls: [
                     { id: 'c_ok', name: TOOL_NAMES.READ_FILE, args: { path: 'index.js' } },
                     { id: 'c_bad', name: TOOL_NAMES.READ_FILE, args: { path: null } },
@@ -227,7 +227,7 @@ describe('CardApp Studio ai-chat activity guard leases', () => {
         expect(captured).toHaveLength(2);
         const r2 = captured[1];
         const assistantMsg = r2.find(m => m.role === 'assistant' && Array.isArray(m.tool_calls));
-        expect(assistantMsg.signature).toBe('sig-cea');
+        expect(assistantMsg.signature).toBe('sig-card-app');
         expect(assistantMsg.tool_calls.map(c => c.id)).toEqual(['c_ok', 'c_bad', 'c_unk']);
         const badMsg = r2.find(m => m.role === 'tool' && m.tool_call_id === 'c_bad');
         const unkMsg = r2.find(m => m.role === 'tool' && m.tool_call_id === 'c_unk');

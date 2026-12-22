@@ -20,7 +20,7 @@ function makeEngine() {
     return e;
 }
 
-describe('CPA IDE-mode rollback — surgical inverse via appliedEdits', () => {
+describe('edits engine rollback — surgical inverse via appliedEdits', () => {
     test('two messages applied; rollback to first restores live to between-state', () => {
         const engine = makeEngine();
         const initial = { name: 'v0', items: ['A'] };

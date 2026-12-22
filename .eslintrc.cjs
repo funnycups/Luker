@@ -99,11 +99,13 @@ module.exports = {
             // Request-handling layers must use strict secret resolution helpers
             // instead of raw readSecret. See eslint-rules/no-raw-secret-read.cjs.
             files: [
-                'src/endpoints/**/*.js',
-                'src/google/**/*.js',
-                'src/luker-dispatch/**/*.js',
-                'src/vectors/**/*.js',
-                'src/additional-headers.js',
+                'src/**/*.js',
+            ],
+            excludedFiles: [
+                'src/custom-auth.js',
+                'src/plugin-context.js',
+                'src/users/crypto.js',
+                'src/util/upstream-endpoint.js',
             ],
             rules: {
                 'luker/no-raw-secret-read': 'error',

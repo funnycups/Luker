@@ -196,15 +196,14 @@ let workbenchOpenCalls = [];
 let openAiPresets = ['CustomPreset', 'AnotherPreset'];
 let presetGroups = [{ id: 'g1', name: 'Roleplay', parentId: null, presets: ['CustomPreset'] }];
 let registeredDefs = new Map();
-let cpaReadyCallbacks = [];
+let jqReadyCallbacks = [];
 
 function createMockContext(overrides = {}) {
     const extSettings = {
         orchestrator: {},
         memory_graph: {},
         search_tools: {},
-        character_editor_assistant: {},
-        completion_preset_assistant: {},
+        card_app: {},
         sd: {},
     };
     const wbApi = {
@@ -320,7 +319,7 @@ function createMockContext(overrides = {}) {
     return attachWorkbench(base);
 }
 
-installTestJQuery(cpaReadyCallbacks);
+installTestJQuery(jqReadyCallbacks);
 activeCtx = createMockContext();
 globalThis.Luker = { getContext: () => activeCtx };
 globalThis.toastr = {

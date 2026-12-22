@@ -238,7 +238,9 @@ export function bootstrapCustomBackend({ dataRoot, handle = 'default-user', base
     // provider URL. The mirrored values live under extension_settings
     // (snake_case) — the SPA reads from there at load.
     const ext = (s.extension_settings = s.extension_settings || {});
-    for (const slot of ['orchestrator', 'completion_preset_assistant', 'memory_graph', 'character_editor_assistant']) {
+    delete ext.completion_preset_assistant;
+    delete ext.character_editor_assistant;
+    for (const slot of ['orchestrator', 'memory_graph']) {
         const m = (ext[slot] = ext[slot] || {});
         for (const key of [
             'llmNodeApiPresetName', 'llmNodePresetName',
@@ -342,7 +344,9 @@ export function bootstrapResponsesBackend({ dataRoot, handle = 'default-user', b
     // provider URL. The mirrored values live under extension_settings
     // (snake_case) — the SPA reads from there at load.
     const ext = (s.extension_settings = s.extension_settings || {});
-    for (const slot of ['orchestrator', 'completion_preset_assistant', 'memory_graph', 'character_editor_assistant']) {
+    delete ext.completion_preset_assistant;
+    delete ext.character_editor_assistant;
+    for (const slot of ['orchestrator', 'memory_graph']) {
         const m = (ext[slot] = ext[slot] || {});
         for (const key of [
             'llmNodeApiPresetName', 'llmNodePresetName',
@@ -448,7 +452,9 @@ function bootstrapMockChatBackend({ dataRoot, handle = 'default-user', baseURL, 
     s.oai_settings.pres_pen_openai = 0.4;
     // Same neutralize / clear-profile logic as the other bootstraps.
     const ext = (s.extension_settings = s.extension_settings || {});
-    for (const slot of ['orchestrator', 'completion_preset_assistant', 'memory_graph', 'character_editor_assistant']) {
+    delete ext.completion_preset_assistant;
+    delete ext.character_editor_assistant;
+    for (const slot of ['orchestrator', 'memory_graph']) {
         const m = (ext[slot] = ext[slot] || {});
         for (const key of [
             'llmNodeApiPresetName', 'llmNodePresetName',
