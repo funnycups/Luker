@@ -16,6 +16,7 @@ import initRequestProxy, {
     captureRequestProxyState,
     restoreRequestProxyState,
 } from '../../src/request-proxy.js';
+import { redactError } from '../../src/util/redact.js';
 import { startTlsFixture } from '../sync/_lib/network-fixtures.js';
 
 const execFileAsync = promisify(execFile);
@@ -874,6 +875,38 @@ describe('createGuardedHttpAgents', () => {
             await proxy.close();
             for (const s of wsSockets) s.destroy();
             await new Promise((resolve) => wsServer.close(resolve));
+        }
+    });
+
+    test('redacts non-enumerable SOCKS proxy credentials attached to failed connection errors', async () => {
+        const closed = net.createServer();
+        await new Promise((resolve) => closed.listen(0, '127.0.0.1', resolve));
+        const { port } = closed.address();
+        await new Promise((resolve) => closed.close(resolve));
+
+        const usr = ['socks', 'guard', 'user'].join('-');
+        const pwd = ['socks', 'guard', 'secret'].join('-');
+        const at = String.fromCharCode(64);
+        const socksProto = ['socks5h', '://'].join('');
+
+        const agents = createGuardedHttpAgents({
+            allowPrivate: true,
+            resolveProxy: async () => `${socksProto}${usr}:${pwd}${at}127.0.0.1:${port}`,
+        });
+
+        try {
+            const error = await new Promise((resolve, reject) => {
+                http.get('http://s3.example/test', { agent: agents.httpAgent }, () => reject(new Error('expected failure')))
+                    .on('error', resolve);
+            });
+            expect(error.proxyUrl).toBe(`${socksProto}***:***@127.0.0.1:${port}`);
+            expect(error.options?.proxy?.userId).toBe('***');
+            expect(error.options?.proxy?.password).toBe('***');
+            expect(Object.prototype.propertyIsEnumerable.call(error.options?.proxy ?? {}, 'userId')).toBe(false);
+            expect(Object.prototype.propertyIsEnumerable.call(error.options?.proxy ?? {}, 'password')).toBe(false);
+            expect(redactError(error)).toBe(error);
+        } finally {
+            agents.destroy();
         }
     });
 });

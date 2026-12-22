@@ -13,10 +13,12 @@ const SENSITIVE_URL_QUERY_KEYS = new Set([
     'auth',
 ]);
 
-const URL_IN_TEXT_RE = /\b(?:(?:pac\+)?(?:https?|ftp)|wss?|socks(?:4a?|5h?)?):\/\/(?:[^\s"'<>`[\]{}]|\[[0-9a-z:.%_-]+\])+/gi;
+const AUTHORITY_URL_SCHEME_PREFIX_RE = /^\s*(?:(?:pac\+)?(?:https?|ftp)|wss?|socks(?:4a?|5h?)?):/i;
+const URL_IN_TEXT_RE = /\b(?:(?:pac\+)?(?:https?|ftp)|wss?|socks(?:4a?|5h?)?):(?:[\\/]+|(?=[^/?#\\\s"'<>`[\]{}@]+@))(?:[^\s"'<>`[\]{}]|\[[0-9a-z:.%_-]+\])+/gi;
 const TRAILING_URL_PUNCTUATION_RE = /[.,;:!?]+$/;
 const QUERY_CREDENTIAL_RE = /([?&])(key|api[_-]?key|apikey|access_token|token|secret|password|passwd|auth)=([^#&\s"'<>`[\]{}]+)/gi;
-const FALLBACK_URL_USERINFO_RE = /^(\s*[a-z][a-z0-9+.-]*:\/\/)([^/?#\s]+)@/i;
+const FALLBACK_URL_USERINFO_RE = /^(\s*[a-z][a-z0-9+.-]*:[\\/]+)([^/?#\\\s]+)@/i;
+const AUTHORITY_SCHEME_USERINFO_RE = /^(\s*(?:(?:pac\+)?(?:https?|ftp)|wss?|socks(?:4a?|5h?)?):[\\/]*)([^/?#\\\s]+)@/i;
 const NON_ENUMERABLE_ERROR_META_KEYS = [
     'code',
     'status',
@@ -26,7 +28,33 @@ const NON_ENUMERABLE_ERROR_META_KEYS = [
     'address',
     'port',
     'hostname',
+    'input',
+    'options',
 ];
+
+const UNCONDITIONAL_SENSITIVE_PROP_KEYS = new Set([
+    'password',
+    'passwd',
+    'secret',
+    'token',
+    'access_token',
+    'accesstoken',
+    'refresh_token',
+    'refreshtoken',
+    'api_key',
+    'api-key',
+    'apikey',
+    'auth',
+    'authorization',
+    'proxy-authorization',
+    'proxyauthorization',
+    'x-api-key',
+]);
+
+const CREDENTIAL_IDENTITY_PROP_KEYS = new Set([
+    'userid',
+    'username',
+]);
 
 const TEXT_SECRET_PATTERNS = [
     { pattern: /\bBearer\s+[A-Za-z0-9._~+/=-]{12,}/gi, replacement: 'Bearer ***' },
@@ -37,6 +65,17 @@ const TEXT_SECRET_PATTERNS = [
     { pattern: /\bgsk_[A-Za-z0-9]{20,}\b/g, replacement: 'gsk_***' },
     { pattern: /\bhf_[A-Za-z0-9]{20,}\b/g, replacement: 'hf_***' },
 ];
+
+function sanitizeFallbackUrl(raw) {
+    const userinfoRe = AUTHORITY_URL_SCHEME_PREFIX_RE.test(raw)
+        ? AUTHORITY_SCHEME_USERINFO_RE
+        : FALLBACK_URL_USERINFO_RE;
+    return raw
+        .replace(userinfoRe, (_match, prefix, userinfo) => (
+            `${prefix}${userinfo.includes(':') ? '***:***' : '***'}@`
+        ))
+        .replace(QUERY_CREDENTIAL_RE, '$1$2=***');
+}
 
 /**
  * Redacts credentials (userinfo and sensitive query parameters) from a URL
@@ -76,13 +115,16 @@ export function sanitizeUrl(input) {
             changed = true;
         }
 
+        if (!url.hostname && !url.username && !url.password && AUTHORITY_URL_SCHEME_PREFIX_RE.test(raw)) {
+            const fallback = sanitizeFallbackUrl(raw);
+            if (fallback !== raw) {
+                return fallback;
+            }
+        }
+
         return changed ? url.toString() : raw;
     } catch {
-        return raw
-            .replace(FALLBACK_URL_USERINFO_RE, (_match, prefix, userinfo) => (
-                `${prefix}${userinfo.includes(':') ? '***:***' : '***'}@`
-            ))
-            .replace(QUERY_CREDENTIAL_RE, '$1$2=***');
+        return sanitizeFallbackUrl(raw);
     }
 }
 
@@ -148,9 +190,31 @@ export function redactText(input) {
     return out;
 }
 
+function isPlainObject(value) {
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+        return false;
+    }
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+}
+
+function isSensitivePlainObjectProperty(key, desc, lowerKeys) {
+    const lower = key.toLowerCase();
+    if (UNCONDITIONAL_SENSITIVE_PROP_KEYS.has(lower)) {
+        return true;
+    }
+    if (CREDENTIAL_IDENTITY_PROP_KEYS.has(lower)) {
+        return !desc.enumerable
+            || lowerKeys.has('password')
+            || lowerKeys.has('passwd')
+            || ((lowerKeys.has('host') || lowerKeys.has('hostname')) && lowerKeys.has('port'));
+    }
+    return false;
+}
+
 /**
  * Returns a redacted native Error clone when the error (message, stack,
- * enumerable string properties, sub-errors, or cause graph) contains credentials.
+ * enumerable or metadata properties, sub-errors, or cause graph) contains credentials.
  * Returns the original value untouched when nothing needed redaction.
  *
  * @template T
@@ -165,26 +229,121 @@ export function redactError(err) {
         return err;
     }
 
-    /** @type {Map<Error, any>} */
+    /** @type {Map<object, any>} */
     const nodes = new Map();
 
-    const visit = (current) => {
+    const inspectValue = (value, ownerRecord) => {
+        if (typeof value === 'string') {
+            const safeVal = redactText(value);
+            if (safeVal !== value) {
+                ownerRecord.selfChanged = true;
+            }
+            return { kind: 'primitive', value: safeVal };
+        }
+        if (value instanceof Error || Array.isArray(value) || isPlainObject(value)) {
+            ownerRecord.children.push(value);
+            visit(value);
+            return { kind: 'ref', target: value };
+        }
+        return { kind: 'primitive', value };
+    };
+
+    function visit(current) {
         if (nodes.has(current)) {
             return;
         }
+
+        if (Array.isArray(current)) {
+            const record = {
+                nodeKind: 'array',
+                source: current,
+                entries: [],
+                children: [],
+                selfChanged: false,
+                needsClone: false,
+                clone: current,
+            };
+            nodes.set(current, record);
+            record.entries = current.map(item => inspectValue(item, record));
+            return;
+        }
+
+        if (isPlainObject(current)) {
+            const record = {
+                nodeKind: 'object',
+                source: current,
+                nullProto: Object.getPrototypeOf(current) === null,
+                props: [],
+                children: [],
+                selfChanged: false,
+                needsClone: false,
+                clone: current,
+            };
+            nodes.set(current, record);
+
+            const ownKeys = Reflect.ownKeys(current);
+            const lowerKeys = new Set(
+                ownKeys
+                    .filter(k => typeof k === 'string')
+                    .map(k => /** @type {string} */ (k).toLowerCase()),
+            );
+
+            for (const key of ownKeys) {
+                const desc = Object.getOwnPropertyDescriptor(current, key);
+                if (!desc) continue;
+                if (!Object.prototype.hasOwnProperty.call(desc, 'value')) {
+                    record.props.push({ key, accessor: true, desc });
+                    continue;
+                }
+                if (
+                    typeof key === 'string'
+                    && typeof desc.value === 'string'
+                    && isSensitivePlainObjectProperty(key, desc, lowerKeys)
+                ) {
+                    if (desc.value.length > 0 && desc.value !== '***') {
+                        record.selfChanged = true;
+                        record.props.push({
+                            key,
+                            accessor: false,
+                            desc,
+                            forceMutable: true,
+                            entry: { kind: 'primitive', value: '***' },
+                        });
+                    } else {
+                        record.props.push({
+                            key,
+                            accessor: false,
+                            desc,
+                            forceMutable: false,
+                            entry: { kind: 'primitive', value: desc.value },
+                        });
+                    }
+                    continue;
+                }
+                record.props.push({
+                    key,
+                    accessor: false,
+                    desc,
+                    forceMutable: false,
+                    entry: inspectValue(desc.value, record),
+                });
+            }
+            return;
+        }
+
         const record = {
-            err: current,
+            nodeKind: 'error',
+            source: current,
             isAggregate: current instanceof globalThis.AggregateError,
             redactedMessage: redactText(current.message),
             redactedStack: typeof current.stack === 'string' ? redactText(current.stack) : current.stack,
             hasCause: Object.prototype.hasOwnProperty.call(current, 'cause') && current.cause !== undefined,
-            rawCause: undefined,
-            redactedStringCause: undefined,
+            causeEntry: undefined,
             hasOwnErrors: Object.prototype.hasOwnProperty.call(current, 'errors') && Array.isArray(current.errors),
-            rawErrors: undefined,
+            errorEntries: undefined,
             copiedProps: [],
             nonEnumerableMeta: [],
-            childErrors: [],
+            children: [],
             selfChanged: false,
             needsClone: false,
             clone: current,
@@ -196,75 +355,16 @@ export function redactError(err) {
         }
 
         if (record.hasCause) {
-            record.rawCause = current.cause;
-            if (typeof current.cause === 'string') {
-                record.redactedStringCause = redactText(current.cause);
-                if (record.redactedStringCause !== current.cause) {
-                    record.selfChanged = true;
-                }
-            } else if (current.cause instanceof Error) {
-                record.childErrors.push(current.cause);
-                visit(current.cause);
-            }
+            record.causeEntry = inspectValue(current.cause, record);
         }
 
         if (record.hasOwnErrors) {
-            record.rawErrors = current.errors.map((item) => {
-                if (typeof item === 'string') {
-                    const safeItem = redactText(item);
-                    if (safeItem !== item) record.selfChanged = true;
-                    return { kind: 'value', value: safeItem };
-                }
-                if (item instanceof Error) {
-                    record.childErrors.push(item);
-                    visit(item);
-                    return { kind: 'error', error: item };
-                }
-                return { kind: 'value', value: item };
-            });
+            record.errorEntries = current.errors.map(item => inspectValue(item, record));
         }
 
         for (const [key, value] of Object.entries(current)) {
             if (key === 'cause' || key === 'errors') continue;
-            if (typeof value === 'string') {
-                const safeVal = redactText(value);
-                if (safeVal !== value) record.selfChanged = true;
-                record.copiedProps.push({ key, kind: 'value', value: safeVal });
-            } else if (value instanceof Error) {
-                record.childErrors.push(value);
-                visit(value);
-                record.copiedProps.push({ key, kind: 'error', error: value });
-            } else if (Array.isArray(value)) {
-                let arrayStringChanged = false;
-                let hasErrorItems = false;
-                const entries = value.map((item) => {
-                    if (typeof item === 'string') {
-                        const safeItem = redactText(item);
-                        if (safeItem !== item) {
-                            arrayStringChanged = true;
-                            record.selfChanged = true;
-                        }
-                        return { kind: 'value', value: safeItem };
-                    }
-                    if (item instanceof Error) {
-                        hasErrorItems = true;
-                        record.childErrors.push(item);
-                        visit(item);
-                        return { kind: 'error', error: item };
-                    }
-                    return { kind: 'value', value: item };
-                });
-                record.copiedProps.push({
-                    key,
-                    kind: 'array',
-                    rawArray: value,
-                    arrayStringChanged,
-                    hasErrorItems,
-                    entries,
-                });
-            } else {
-                record.copiedProps.push({ key, kind: 'value', value });
-            }
+            record.copiedProps.push({ key, entry: inspectValue(value, record) });
         }
 
         for (const metaKey of NON_ENUMERABLE_ERROR_META_KEYS) {
@@ -272,13 +372,13 @@ export function redactError(err) {
                 Object.prototype.hasOwnProperty.call(current, metaKey)
                 && !Object.prototype.propertyIsEnumerable.call(current, metaKey)
             ) {
-                const rawMeta = current[metaKey];
-                const safeMeta = typeof rawMeta === 'string' ? redactText(rawMeta) : rawMeta;
-                if (safeMeta !== rawMeta) record.selfChanged = true;
-                record.nonEnumerableMeta.push([metaKey, safeMeta]);
+                record.nonEnumerableMeta.push({
+                    key: metaKey,
+                    entry: inspectValue(current[metaKey], record),
+                });
             }
         }
-    };
+    }
 
     visit(err);
 
@@ -298,42 +398,69 @@ export function redactError(err) {
         propagated = false;
         for (const record of nodes.values()) {
             if (record.needsClone) continue;
-            if (record.childErrors.some(child => nodes.get(child)?.needsClone)) {
+            if (record.children.some(child => nodes.get(child)?.needsClone)) {
                 record.needsClone = true;
                 propagated = true;
             }
         }
     }
 
+    const resolveEntry = entry => (
+        entry.kind === 'ref' ? nodes.get(entry.target).clone : entry.value
+    );
+
     for (const record of nodes.values()) {
         if (!record.needsClone) continue;
-        record.clone = record.isAggregate
-            ? new globalThis.AggregateError([], record.redactedMessage)
-            : new Error(record.redactedMessage);
+        if (record.nodeKind === 'array') {
+            record.clone = new Array(record.source.length);
+        } else if (record.nodeKind === 'object') {
+            record.clone = record.nullProto ? Object.create(null) : {};
+        } else {
+            record.clone = record.isAggregate
+                ? new globalThis.AggregateError([], record.redactedMessage)
+                : new Error(record.redactedMessage);
+        }
     }
 
     for (const record of nodes.values()) {
         if (!record.needsClone) continue;
-        const { clone, err: source } = record;
+        if (record.nodeKind === 'array') {
+            for (let i = 0; i < record.entries.length; i += 1) {
+                record.clone[i] = resolveEntry(record.entries[i]);
+            }
+            continue;
+        }
+        if (record.nodeKind === 'object') {
+            for (const prop of record.props) {
+                if (prop.accessor) {
+                    Object.defineProperty(record.clone, prop.key, prop.desc);
+                } else {
+                    Object.defineProperty(record.clone, prop.key, {
+                        value: resolveEntry(prop.entry),
+                        enumerable: prop.desc.enumerable,
+                        writable: prop.forceMutable ? true : prop.desc.writable,
+                        configurable: prop.forceMutable ? true : prop.desc.configurable,
+                    });
+                }
+            }
+            continue;
+        }
+
+        const { clone, source } = record;
         clone.name = source.name;
         if (typeof record.redactedStack === 'string') {
             clone.stack = record.redactedStack;
         }
         if (record.hasCause) {
-            const resolvedCause = typeof record.rawCause === 'string'
-                ? record.redactedStringCause
-                : (record.rawCause instanceof Error ? nodes.get(record.rawCause).clone : record.rawCause);
             Object.defineProperty(clone, 'cause', {
-                value: resolvedCause,
+                value: resolveEntry(record.causeEntry),
                 writable: true,
                 enumerable: Object.prototype.propertyIsEnumerable.call(source, 'cause'),
                 configurable: true,
             });
         }
         if (record.hasOwnErrors) {
-            const resolvedErrors = record.rawErrors.map(entry => (
-                entry.kind === 'error' ? nodes.get(entry.error).clone : entry.value
-            ));
+            const resolvedErrors = record.errorEntries.map(resolveEntry);
             if (record.isAggregate || !Object.prototype.propertyIsEnumerable.call(source, 'errors')) {
                 Object.defineProperty(clone, 'errors', {
                     value: resolvedErrors,
@@ -346,21 +473,11 @@ export function redactError(err) {
             }
         }
         for (const prop of record.copiedProps) {
-            if (prop.kind === 'error') {
-                clone[prop.key] = nodes.get(prop.error).clone;
-            } else if (prop.kind === 'array') {
-                const childChanged = prop.hasErrorItems
-                    && prop.entries.some(e => e.kind === 'error' && nodes.get(e.error).needsClone);
-                clone[prop.key] = (prop.arrayStringChanged || childChanged)
-                    ? prop.entries.map(e => (e.kind === 'error' ? nodes.get(e.error).clone : e.value))
-                    : prop.rawArray;
-            } else {
-                clone[prop.key] = prop.value;
-            }
+            clone[prop.key] = resolveEntry(prop.entry);
         }
-        for (const [metaKey, safeMeta] of record.nonEnumerableMeta) {
-            Object.defineProperty(clone, metaKey, {
-                value: safeMeta,
+        for (const meta of record.nonEnumerableMeta) {
+            Object.defineProperty(clone, meta.key, {
+                value: resolveEntry(meta.entry),
                 writable: true,
                 enumerable: false,
                 configurable: true,

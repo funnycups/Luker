@@ -1048,4 +1048,42 @@ describe('initRequestProxy system proxy integration', () => {
             await new Promise((resolve) => proxyServer.close(resolve));
         }
     });
+
+    test('redacts authority-less, empty-host, and backslash malformed proxy URLs without leaking credentials', () => {
+        const usr = ['ka', 'user'].join('-');
+        const pwd = ['ka', 'secret'].join('-');
+        const tok = ['ka', 'token'].join('-');
+        const at = String.fromCharCode(64);
+
+        const malformedCases = [
+            `socks5:${usr}:${pwd}${at}127.0.0.1:1080`,
+            `socks5:///${usr}:${pwd}${at}127.0.0.1:1080`,
+            `pac+http:${usr}:${pwd}${at}127.0.0.1:8080/proxy.pac?token=${tok}`,
+            `http:\\\\${usr}:${pwd}${at}127.0.0.1:99999/test`,
+        ];
+        for (const rawCase of malformedCases) {
+            const sanitized = sanitizeUrl(rawCase);
+            expect(sanitized).not.toContain(usr);
+            expect(sanitized).not.toContain(pwd);
+            expect(sanitized).not.toContain(tok);
+
+            const redactedProse = redactText(`Proxy rejected (${rawCase}).`);
+            expect(redactedProse).not.toContain(usr);
+            expect(redactedProse).not.toContain(pwd);
+            expect(redactedProse).not.toContain(tok);
+        }
+
+        expect(sanitizeUrl('file:///Users/alice@corp/proxy.pac')).toBe('file:///Users/alice@corp/proxy.pac');
+
+        let caughtAuthorityLess;
+        try {
+            createRequestProxyAgent(`socks5:${usr}:${pwd}${at}127.0.0.1:1080`);
+        } catch (err) {
+            caughtAuthorityLess = err;
+        }
+        expect(caughtAuthorityLess).toBeInstanceOf(Error);
+        expect(caughtAuthorityLess.message).not.toContain(usr);
+        expect(caughtAuthorityLess.message).not.toContain(pwd);
+    });
+
 });
