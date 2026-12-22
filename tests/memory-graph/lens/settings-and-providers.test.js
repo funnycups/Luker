@@ -489,13 +489,27 @@ describe('settings-view UX reorganization & bug fixes', () => {
         expect([...rrSelect.options].some(o => o.value === 'deleted-rerank-id' && o.textContent.includes('deleted-rerank-id'))).toBe(true);
     });
 
-    test('shows view built-in and derive actions beside preset fields', () => {
+    test('shows view built-in and derive actions beside preset fields and hides Workbench AI controls when unavailable', () => {
         const { view } = mountSettingsView({ snap: { options: { presets: ['plugin-only', 'DefaultPreset'] } } });
         const actions = view.el.querySelectorAll('.ml-preset-actions');
         expect(actions.length).toBe(1);
         expect(view.el.textContent).toContain('查看内置 plugin-only');
         expect(view.el.textContent).toContain('从现有预设派生');
-        expect(view.el.textContent).toContain('修改这些配置所用的 AI 在工作台 → 设置中选择。');
+        expect(view.el.textContent).not.toContain('修改这些配置所用的 AI 在工作台 → 设置中选择。');
+        expect(view.el.textContent).not.toContain('AI 编辑记忆图配置');
+
+        const origGetContext = globalThis.Luker.getContext;
+        try {
+            globalThis.Luker.getContext = () => ({
+                ...origGetContext(),
+                getExtensionApi: (name) => (name === 'workbench' ? { apiVersion: 1, open: () => {} } : null),
+            });
+            const wbView = mountSettingsView({ snap: { options: { presets: ['plugin-only', 'DefaultPreset'] } } }).view;
+            expect(wbView.el.textContent).toContain('修改这些配置所用的 AI 在工作台 → 设置中选择。');
+            expect(wbView.el.textContent).toContain('AI 编辑记忆图配置');
+        } finally {
+            globalThis.Luker.getContext = origGetContext;
+        }
     });
 
     test('surfaces async run errors and rawJson rejections via toast and persistent error banner without paint() wiping them', async () => {

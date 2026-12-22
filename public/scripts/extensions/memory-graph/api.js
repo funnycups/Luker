@@ -169,16 +169,9 @@ export async function setManagedByOrchestration(managed, { silent: _silent = fal
 
 export async function openSession(context) {
     if (!context || typeof context !== 'object') return null;
-    let chatKey;
-    let store;
-    try {
-        chatKey = resolveChatKeyForSession(context);
-        if (!chatKey) return null;
-        store = await ensureMemoryStoreLoaded(context);
-    } catch (err) {
-        console.warn('[memory-graph] openSession: failed to resolve runtime store', err);
-        return null;
-    }
+    const chatKey = resolveChatKeyForSession(context);
+    if (!chatKey) return null;
+    const store = await ensureMemoryStoreLoaded(context);
     if (!store) return null;
     const read = getMemoryGraphReadApi(store, context);
     let beforeStore = structuredClone(store);
@@ -228,13 +221,9 @@ export async function openSession(context) {
 
 async function withReadApi(context) {
     if (!context || typeof context !== 'object') return null;
-    let store;
-    try {
-        store = await ensureMemoryStoreLoaded(context);
-    } catch (err) {
-        console.warn('[memory-graph] lookup: failed to load runtime store', err);
-        return null;
-    }
+    const chatKey = resolveChatKeyForSession(context);
+    if (!chatKey) return null;
+    const store = await ensureMemoryStoreLoaded(context);
     if (!store) return null;
     return getMemoryGraphReadApi(store, context);
 }
@@ -382,13 +371,9 @@ registerExtensionApi('memory-graph', {
      */
     getLastRecallProjection: async (context) => {
         if (!context || typeof context !== 'object') return null;
-        let store;
-        try {
-            store = await ensureMemoryStoreLoaded(context);
-        } catch (err) {
-            console.warn('[memory-graph] getLastRecallProjection: failed to load runtime store', err);
-            return null;
-        }
+        const chatKey = resolveChatKeyForSession(context);
+        if (!chatKey) return null;
+        const store = await ensureMemoryStoreLoaded(context);
         if (!store || !store.lastRecallProjection) return null;
         const { at, blocks } = store.lastRecallProjection;
         return Object.freeze({

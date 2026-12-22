@@ -40,6 +40,7 @@ import { BUILTIN_PRESET_IDS, BUILTIN_PRESET_REFS } from '../../../../lib/builtin
 import { buildPluginGroupedPresetModel } from '../../../../lens-shared/preset-selectors.js';
 import { createGroupedPresetSelect } from '../../../../lens-shared/grouped-preset-select.js';
 import { destroyLukerSelectsIn, isLukerSelectActive } from '../../../../lens-shared/select.js';
+import { getWorkbenchApi } from '../../../../lens-shared/workbench-api.js';
 import { openBuiltinPresetViewer, openPresetDerivation } from '../../../../lens-shared/preset-examples.js';
 
 const REPAINT_KEYS = new Set(['recallMethod', 'ragUseRerank', 'ragUseQueryRewrite', 'recallInjectPosition']);
@@ -1009,9 +1010,12 @@ export function createSettingsView(app, source, { onDirtyChange = null } = {}) {
                 }),
                 action(i18n('Edit graph JSON'), askRawEdit),
                 action(i18n('Reset Chat'), () => confirmText(app, { title: i18n('Reset Chat'), lines: [i18n('Reset current chat memory graph? This cannot be undone.')], okLabel: i18n('Reset'), danger: true, onOk: () => { void run(ops.reset); } }), { className: 'ml-btn-danger' })),
-            actions(
-                button(i18n('AI Edit Memory Graph Config'), () => openStudio(ops.openConfigStudio), { iconName: 'sparkle', disabled: busy }),
-                button(i18n('AI Edit Memory Graph Content'), () => openStudio(ops.openGraphStudio), { iconName: 'sparkle', disabled: busy })));
+            typeof getWorkbenchApi()?.open === 'function'
+                ? actions(
+                    button(i18n('AI Edit Memory Graph Config'), () => openStudio(ops.openConfigStudio), { iconName: 'sparkle', disabled: busy }),
+                    button(i18n('AI Edit Memory Graph Content'), () => openStudio(ops.openGraphStudio), { iconName: 'sparkle', disabled: busy }),
+                )
+                : null);
     }
 
     // ---- Section 5: Technical Tuning & Custom Prompts (collapsed) --------
@@ -1187,7 +1191,9 @@ export function createSettingsView(app, source, { onDirtyChange = null } = {}) {
             statusEl,
             errorEl,
             busy ? button(i18n('Stop'), () => source.ops.stop(), { iconName: 'x', className: 'ml-btn-danger' }) : null,
-            h('p', { class: 'ml-settings-note', text: i18n('The AI Workbench uses to edit these settings is selected in Workbench → Settings.') }),
+            typeof getWorkbenchApi()?.open === 'function'
+                ? h('p', { class: 'ml-settings-note', text: i18n('The AI Workbench uses to edit these settings is selected in Workbench → Settings.') })
+                : null,
         );
         const sec1 = extractionSection();
         const sec2 = extractionModeSection();

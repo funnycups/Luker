@@ -1630,6 +1630,13 @@ export async function commitSessionMutation(context, chatKey, beforeStore, after
         console.warn('[memory-graph] commitSessionMutation: lorebook projection sync failed, persisting graph only', err);
         await persistMemoryStoreByChatKey(context, key, store, { syncPersistentProjection: false });
     }
+    if (beforeStore?.nodes !== store.nodes || JSON.stringify(beforeStore?.nodes || {}) !== JSON.stringify(store.nodes || {})) {
+        try {
+            await syncGraphVectorsAfterMutation(context, key, store);
+        } catch (err) {
+            console.error('[memory-graph] commitSessionMutation: vector sync failed', err);
+        }
+    }
     try { refreshUiStats(); } catch (_) { /* UI optional in headless / test env */ }
     emitStoreCommit(key);
 }
@@ -11066,17 +11073,26 @@ jQuery(async () => {
     // early on every chat switch; (b) run an explicit migration for the
     // initial chat before mounting the singleton.
     context.eventSource.on(context.eventTypes.CHAT_CHANGED, async () => {
+        const recallRunToken = Number(activeRecallRunToken || 0);
+        if (recallRunToken > 0) {
+            activeRecallRunToken += 1;
+        }
+        if (activeRecallAbortController && !activeRecallAbortController.signal.aborted) {
+            activeRecallAbortController.abort();
+        }
         if (activeExtractionAbortController && !activeExtractionAbortController.signal.aborted) {
             activeExtractionAbortController.abort();
         }
         if (activeVectorAbortController && !activeVectorAbortController.signal.aborted) {
             activeVectorAbortController.abort();
         }
+        if (recallRunToken > 0) {
+            await abortActiveRecallRequests(recallRunToken);
+        }
         await initializeCharacterPromptDefaults(getContext());
         latestRecallSnapshot = null;
         // 切换聊天时先同步一次隐藏窗口（避免上一聊天的覆盖状态残留到新聊天）
         syncGenerationVisibleHistoryRuntimeRegexScripts();
-        void ensureMemoryStoreLoaded(getContext()).catch(() => {});
         const runtimeContext = getContext();
         const newTarget = buildMemoryTargetFromContext(runtimeContext);
         const newChatKey = getChatKey(runtimeContext);
@@ -11090,10 +11106,49 @@ jQuery(async () => {
                     applyMemoryLogEntryToStore,
                 );
             } catch (error) {
-                console.warn(`[${MODULE_NAME}] Schema migration failed on CHAT_CHANGED`, { target: newTarget, error });
+                console.error(`[${MODULE_NAME}] Schema migration failed on CHAT_CHANGED`, { target: newTarget, error });
             }
         }
+        void ensureMemoryStoreLoaded(runtimeContext).catch((error) => {
+            console.error(`[${MODULE_NAME}] Failed to load memory store on CHAT_CHANGED`, error);
+        });
     });
+
+    if (context.eventTypes.CHAT_DELETED) {
+        context.eventSource.on(context.eventTypes.CHAT_DELETED, (fileName) => {
+            const targetFile = String(fileName || '').trim();
+            if (!targetFile) return;
+            for (const [key, target] of memoryStoreTargets.entries()) {
+                if (!target?.is_group && String(target?.file_name || '') === targetFile) {
+                    memoryStoreTargets.delete(key);
+                    memoryStoreCache.delete(key);
+                    rollbackHistoryCache.delete(key);
+                    memoryLoadTasks.delete(key);
+                    clearCachedMeta(key);
+                }
+            }
+            for (const key of [...memoryStoreCache.keys()]) {
+                if (key.startsWith('char:') && key.endsWith(`:${targetFile}`)) {
+                    memoryStoreCache.delete(key);
+                    rollbackHistoryCache.delete(key);
+                    memoryLoadTasks.delete(key);
+                    clearCachedMeta(key);
+                }
+            }
+        });
+    }
+    if (context.eventTypes.GROUP_CHAT_DELETED) {
+        context.eventSource.on(context.eventTypes.GROUP_CHAT_DELETED, (chatId) => {
+            const targetId = String(chatId || '').trim();
+            if (!targetId) return;
+            const key = `group:${targetId}`;
+            memoryStoreTargets.delete(key);
+            memoryStoreCache.delete(key);
+            rollbackHistoryCache.delete(key);
+            memoryLoadTasks.delete(key);
+            clearCachedMeta(key);
+        });
+    }
 
     // Mount the floor-state singleton AFTER subscribing the migration
     // handler. The initial migration writes the log for the current chat,

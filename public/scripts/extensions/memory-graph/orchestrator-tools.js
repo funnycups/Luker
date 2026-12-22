@@ -91,9 +91,17 @@ async function getOrCreateOrchestrationSession(context) {
             }
         }
     } catch (err) {
-        console.warn('[memory-graph] failed to open orchestration session:', err);
+        const detail = String(err?.message || err);
+        console.error('[memory-graph] failed to open orchestration session:', err);
+        throw new ToolError(
+            `memory-graph: failed to load runtime store: ${detail}`,
+            'MEMORY_LOAD_FAILED',
+            `Memory-graph store failed to load (${detail}). Resolve the underlying storage error before retrying.`,
+        );
     }
-    SESSION_CACHE.set(context, session);
+    if (session) {
+        SESSION_CACHE.set(context, session);
+    }
     return session;
 }
 

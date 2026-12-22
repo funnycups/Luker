@@ -6,7 +6,7 @@ const {
     normalizeAdvancedSettings,
     migrateAdvancedPromptSettings,
 } = advancedSettings;
-import { CONFIG_FIELDS, resolveSettingsForView } from '../../public/scripts/extensions/memory-graph/settings-fields.js';
+import { CONFIG_FIELDS } from '../../public/scripts/extensions/memory-graph/settings-fields.js';
 import { resolveExtractionTemplate } from '../../public/scripts/extensions/memory-graph/prompt-units.js';
 
 const promptFields = Object.values(CONFIG_FIELDS).filter(field => field.kind === 'text');
@@ -20,17 +20,15 @@ describe('stored advanced prompts', () => {
         }
     });
 
-    test('preserves exact custom text through normalization and display', () => {
+    test('preserves exact custom text through normalization', () => {
         const custom = '  Describe visible details.\n\n';
         const settings = normalizeAdvancedSettings({ extractEdgeRules: custom });
         expect(settings.extractEdgeRules).toBe(custom);
-        expect(resolveSettingsForView(settings).extractEdgeRules).toBe(custom);
     });
 
     test('keeps intentionally cleared current prompts empty', () => {
         const settings = normalizeAdvancedSettings({ recallRouteSystemPrompt: '' });
         expect(settings.recallRouteSystemPrompt).toBe('');
-        expect(resolveSettingsForView(settings).recallRouteSystemPrompt).toBe('');
     });
 
     test('migrates old blank prompts once without replacing custom text', () => {

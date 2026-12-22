@@ -266,7 +266,7 @@ export function openFilterDialog({ access, aiAccess, confirmModal, showToast }) 
     put(root,
         h('p', { class: 'ml-filter-intro', text: i18n('Before the memory graph reads an AI reply, it runs these rules first to remove what should not be remembered, such as thinking blocks and status bars. What is shown in the chat is not affected.') }),
         toggle,
-        h('p', { class: 'ml-filter-scope', text: i18n('Note: the orchestrator, preset assistant and character editor assistant read chat history through the same lane and get filtered too. Only AI replies are filtered, never your own messages.') }),
+        h('p', { class: 'ml-filter-scope', text: i18n('Note: the orchestrator and Workbench AI assistant read chat history through the same lane and get filtered too. Only AI replies are filtered, never your own messages.') }),
         presetBox,
         listsBox,
         aiBox,

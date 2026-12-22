@@ -8,9 +8,6 @@ import { i18n, i18nFormat } from '../i18n.js';
 
 import { inspectText, parseTagList, formatTagList, planWarnings } from './tag-filter.js';
 
-const HEAD = 2500;
-const TAIL = 2500;
-
 export const SUBMIT_FILTER = {
     type: 'function',
     function: {
@@ -57,13 +54,6 @@ export function diagnoseSystemPrompt() {
     ].join('\n');
 }
 
-/** Long replies: head + tail, with a note of what was cut. */
-export function clipSample(text) {
-    const value = String(text ?? '');
-    if (value.length <= HEAD + TAIL + 200) return value;
-    return `${value.slice(0, HEAD)}\n\n${i18nFormat('…(${0} characters omitted)…', value.length - HEAD - TAIL)}\n\n${value.slice(-TAIL)}`;
-}
-
 export function diagnoseUserPrompt(sample) {
     const info = inspectText(sample);
     const tags = info.tags.length
@@ -76,7 +66,7 @@ export function diagnoseUserPrompt(sample) {
         '',
         i18n('Latest AI reply (exactly as the memory graph reads it: line breaks collapsed to spaces, the user\'s own regexes already applied):'),
         '<reply>',
-        clipSample(sample),
+        String(sample ?? ''),
         '</reply>',
     ].join('\n');
 }

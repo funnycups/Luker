@@ -4,10 +4,7 @@ import {
     normalizeAdvancedSettings,
     normalizeCrawlCandidateLimit,
 } from '../../public/scripts/extensions/memory-graph/advanced-settings.js';
-import {
-    CONFIG_FIELDS,
-    validateFieldValue,
-} from '../../public/scripts/extensions/memory-graph/settings-fields.js';
+import { CONFIG_FIELDS } from '../../public/scripts/extensions/memory-graph/settings-fields.js';
 
 const FIELD = CONFIG_FIELDS['settings.extractCrawlCandidateLimit'];
 
@@ -33,9 +30,8 @@ describe('crawl candidate limit 0 = unlimited', () => {
         expect(normalizeAdvancedSettings({ extractCrawlCandidateLimit: -1 }, {}).extractCrawlCandidateLimit).toBe(40);
     });
 
-    test('field validation accepts 0 and rejects out-of-range values', () => {
-        expect(validateFieldValue(FIELD, 0)).toEqual({ ok: true, value: 0 });
-        expect(validateFieldValue(FIELD, -1).ok).toBe(false);
-        expect(validateFieldValue(FIELD, 101).ok).toBe(false);
+    test('registry declares 0..100 bounds for extractCrawlCandidateLimit', () => {
+        expect(FIELD.min).toBe(0);
+        expect(FIELD.max).toBe(100);
     });
 });

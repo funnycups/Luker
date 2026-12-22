@@ -52,7 +52,6 @@ import {
     collectRootCandidates,
     expandRouteCandidates,
     selectVisibleNodesForType,
-    getLatestSeqIndex,
     collectSemanticRootsByDepth,
 } from './main.js';
 import { compareNodesByTimeline } from './graph-ops.js';
@@ -360,14 +359,12 @@ export function getMemoryGraphReadApi(store, context = null) {
         if (!store) return new Set();
         const settings = resolveSettings();
         try {
-            const latestSeqIndex = getLatestSeqIndex(store);
             const candidates = collectRootCandidates(
                 store,
                 settings,
                 { fullText: '' },
                 [],
                 context,
-                { latestSeqIndex, excludeMessages: 0 },
             ) || [];
             const ids = candidates
                 .map(node => String(node?.id || ''))
