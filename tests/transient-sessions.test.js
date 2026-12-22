@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
 import * as fs from 'node:fs/promises';
-import { request as httpRequest } from 'node:http';
+import { createServer as createHttpServer, request as httpRequest } from 'node:http';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
 import { request } from '@playwright/test';
@@ -25,8 +25,9 @@ import { startServer } from './harness/server.js';
 
 const SESSION_HEADER = 'X-Luker-Transient-Session';
 const NAMESPACE = 'sd_character_profiles';
-const SOURCE_IMAGE_URL = 'https://raw.githubusercontent.com/SillyTavern/SillyTavern/release/public/img/ai4.png';
+const SOURCE_IMAGE_URL = 'http://fixture.invalid/ai4.png';
 let server;
+let fixtureProxy;
 let admin;
 let otherUser;
 let imageBytes;
@@ -225,13 +226,29 @@ async function waitForRemoval(directory, action) {
 beforeAll(async () => {
     const run = await ensureRun();
     const scope = trackScope(await run.scope({ kind: 'scenario', label: 'transient-sessions' }));
+    imageBytes = Buffer.from(await new Jimp({ width: 128, height: 192, color: 0x4488ccff }).getBuffer(JimpMime.png));
+    fixtureProxy = createHttpServer((req, res) => {
+        if (req.url === SOURCE_IMAGE_URL) {
+            res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': imageBytes.length });
+            res.end(imageBytes);
+            return;
+        }
+        res.writeHead(404);
+        res.end();
+    });
+    await new Promise(resolve => fixtureProxy.listen(0, '127.0.0.1', resolve));
+    const proxyPort = fixtureProxy.address().port;
     server = await startServer({
         scope,
         batchKey: 'image-illustration',
         scenarioId: 'transient-media',
-        extraConfig: { enableUserAccounts: true, disableCsrfProtection: false },
+        extraConfig: {
+            enableUserAccounts: true,
+            disableCsrfProtection: false,
+            privateAddressWhitelist: { mode: false },
+            requestProxy: { enabled: true, url: `http://127.0.0.1:${proxyPort}` },
+        },
     });
-    imageBytes = Buffer.from(await new Jimp({ width: 128, height: 192, color: 0x4488ccff }).getBuffer(JimpMime.png));
     admin = await createApi('default-user');
     const created = await admin.post('/api/users/create', { handle: 'media-other', name: 'Other media user' }, {}, { timeout: 90_000 });
     if (!created.ok()) throw new Error(`Cannot create fixture user (${created.status()}): ${await created.text()}`);
@@ -264,6 +281,9 @@ afterAll(async () => {
     await admin?.client.dispose();
     await otherUser?.client.dispose();
     await server?.stop();
+    if (fixtureProxy) {
+        await new Promise(resolve => fixtureProxy.close(resolve));
+    }
 }, 30_000);
 
 describe('owned transient media sessions', () => {

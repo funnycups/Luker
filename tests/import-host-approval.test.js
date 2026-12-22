@@ -5,6 +5,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { ensureRun, trackScope } from './harness/jest-run.js';
 import { reloadConfigCache, setConfigFilePath } from '../src/util.js';
+import initPrivateRequestFilter from '../src/private-request-filter.js';
 import { router as contentManagerRouter } from '../src/endpoints/content-manager.js';
 import { router as usersAdminRouter } from '../src/endpoints/users-admin.js';
 import {
@@ -322,6 +323,12 @@ whitelistImportDomains:
         await fsPromises.writeFile(configPath, BASE_CONFIG, 'utf8');
         setConfigFilePath(configPath);
         reloadConfigCache();
+        initPrivateRequestFilter({
+            mode: false,
+            listen: false,
+            privateAddressWhitelist: [],
+            requestProxyEnabled: true,
+        });
 
         upstreamServer = http.createServer((req, res) => {
             if (req.url === '/jump') {
@@ -354,6 +361,12 @@ whitelistImportDomains:
     });
 
     afterAll(async () => {
+        initPrivateRequestFilter({
+            mode: false,
+            listen: false,
+            privateAddressWhitelist: [],
+            requestProxyEnabled: false,
+        });
         await new Promise((resolve) => upstreamServer?.close(() => resolve()));
         await new Promise((resolve) => appServer?.close(() => resolve()));
     });

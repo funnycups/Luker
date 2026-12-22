@@ -12,6 +12,7 @@ import http from 'node:http';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
 import express from 'express';
 import request from 'supertest';
+import initPrivateRequestFilter from '../../src/private-request-filter.js';
 
 process.env.SILLYTAVERN_WHITELISTIMPORTDOMAINS = JSON.stringify(['127.0.0.1']);
 
@@ -31,6 +32,12 @@ describe('assets staging', () => {
     let dirtyCalls;
 
     beforeAll(async () => {
+        initPrivateRequestFilter({
+            mode: false,
+            listen: false,
+            privateAddressWhitelist: [],
+            requestProxyEnabled: true,
+        });
         ({ router } = await import('../../src/endpoints/assets.js'));
         gate = await import('../../src/sync/in-progress-gate.js');
         source = http.createServer((req, res) => {
@@ -46,7 +53,15 @@ describe('assets staging', () => {
         sourceUrl = `http://127.0.0.1:${source.address().port}`;
     });
 
-    afterAll(() => new Promise(resolve => source.close(resolve)));
+    afterAll(() => {
+        initPrivateRequestFilter({
+            mode: false,
+            listen: false,
+            privateAddressWhitelist: [],
+            requestProxyEnabled: false,
+        });
+        return new Promise(resolve => source.close(resolve));
+    });
 
     beforeEach(() => {
         userRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-assets-staging-'));
