@@ -290,10 +290,18 @@ export function setThisEditMesId(messageId) {
  * Resets all chat session bindings back to their initial boot defaults.
  */
 export function resetChatSessionStore() {
+    if (chatSaveTimeout !== undefined) {
+        clearTimeout(chatSaveTimeout);
+        chatSaveTimeout = undefined;
+    }
     default_user_name = DEFAULT_USER_NAME;
     name1 = default_user_name;
     name2 = systemUserName;
-    chat = [];
+    if (Array.isArray(chat) && !Object.isFrozen(chat)) {
+        chat.length = 0;
+    } else {
+        chat = [];
+    }
     chat_metadata = {};
     swipeState = SWIPE_STATE.NONE;
     isChatSaving = false;
@@ -305,7 +313,6 @@ export function resetChatSessionStore() {
     recentSwipes = 0;
     active_character = '';
     active_group = '';
-    chatSaveTimeout = undefined;
     activeChatSaveContext = null;
     is_delete_mode = false;
     scrollLock = false;

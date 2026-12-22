@@ -145,7 +145,11 @@ export function setIsCharacterDeletionInProgress(inProgress) {
  * Resets all character catalog bindings back to their initial boot defaults.
  */
 export function resetCharacterCatalogStore() {
-    characters = [];
+    if (Array.isArray(characters) && !Object.isFrozen(characters)) {
+        characters.length = 0;
+    } else {
+        characters = [];
+    }
     this_chid = undefined;
     create_save = createDefaultCharacterSaveDraft();
     fav_ch_checked = false;

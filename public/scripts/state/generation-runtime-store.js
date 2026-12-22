@@ -330,6 +330,7 @@ export function resetGenerationRuntimeStore() {
     const wasSettled = isGenerationRuntimeSettled();
     deliveryClient = null;
     streamingProcessor = null;
+    abortStatusCheck?.abort?.();
     abortStatusCheck = new AbortController();
     online_status = 'no_connection';
     is_send_press = false;
@@ -342,7 +343,9 @@ export function resetGenerationRuntimeStore() {
     isSendTextareaComposing = false;
     pendingUserInputText = null;
     activeWorldInfoPromptSnapshot = createEmptyWorldInfoPromptSnapshot();
+    abortController?.abort?.();
     abortController = new AbortController();
+    quietAbortController?.abort?.();
     quietAbortController = null;
     kobold_horde_model = '';
     activeGenerationTypeForStopButton = '';

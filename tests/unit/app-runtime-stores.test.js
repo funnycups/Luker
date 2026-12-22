@@ -432,4 +432,44 @@ describe('application runtime stores', () => {
             expect(reexportedFromState.has(expectedName)).toBe(true);
         }
     });
+
+    test('resetAllRuntimeStores clears pending chatSaveTimeout, aborts active controllers, and empties live arrays in place', () => {
+        const heldChatRef = runtimeStores.chat;
+        const heldCharactersRef = runtimeStores.characters;
+        runtimeStores.replaceChat([{ mes: 'cached' }]);
+        runtimeStores.replaceCharacters([{ name: 'Alice', avatar: 'alice.png' }]);
+
+        let saveTimerFired = false;
+        const timerId = setTimeout(() => {
+            saveTimerFired = true;
+        }, 50);
+        runtimeStores.setChatSaveTimeout(timerId);
+
+        const activeStatusCheck = runtimeStores.abortStatusCheck;
+        const activeGenAbort = runtimeStores.abortController;
+        const activeQuietAbort = new AbortController();
+        runtimeStores.setQuietAbortController(activeQuietAbort);
+
+        runtimeStores.resetAllRuntimeStores();
+
+        expect(activeStatusCheck.signal.aborted).toBe(true);
+        expect(activeGenAbort.signal.aborted).toBe(true);
+        expect(activeQuietAbort.signal.aborted).toBe(true);
+        expect(runtimeStores.abortStatusCheck.signal.aborted).toBe(false);
+        expect(runtimeStores.abortController.signal.aborted).toBe(false);
+        expect(runtimeStores.quietAbortController).toBeNull();
+
+        expect(runtimeStores.chat).toBe(heldChatRef);
+        expect(heldChatRef).toEqual([]);
+        expect(runtimeStores.characters).toBe(heldCharactersRef);
+        expect(heldCharactersRef).toEqual([]);
+        expect(runtimeStores.chatSaveTimeout).toBeUndefined();
+
+        return new Promise((resolve) => {
+            setTimeout(() => {
+                expect(saveTimerFired).toBe(false);
+                resolve();
+            }, 80);
+        });
+    });
 });
