@@ -316,4 +316,40 @@ describe('applyAttachedPromptsToMessages', () => {
         // p1 appends FIRST → 'ORIG\n\nFIRST', p2 prepends SECOND → 'SECOND\n\nORIG\n\nFIRST'
         expect(messages[0].content).toBe('SECOND\n\nORIG\n\nFIRST');
     });
+
+    test('strips stale native CoT replay envelopes and signatures when mutating an assistant message', () => {
+        const messages = [
+            {
+                role: 'assistant',
+                content: 'Original reply',
+                reasoning: 'Original thought',
+                signature: 'sig-top',
+                reasoning_blocks: [{ type: 'thinking', thinking: 'Original thought', signature: 'sig-1' }],
+                reasoning_details: [{ type: 'reasoning.text', text: 'Original thought' }],
+                native_content_blocks: [{ type: 'text', text: 'Original reply' }],
+                native_parts: [{ text: 'Original reply', thoughtSignature: 'sig-g' }],
+                responses_output_items: [{ type: 'message', content: [{ type: 'output_text', text: 'Original reply' }] }],
+                tool_calls: [{ id: 'tc-1', signature: 'sig-tc', extra_content: { google: {} } }],
+                invocations: [{ id: 'inv-1', signature: 'sig-inv', extra_content: { google: {} } }],
+            },
+        ];
+
+        const applied = applyAttachedPromptsToMessages(
+            [{ identifier: 'status_tail', content: '[HUD]', attach_role: 'assistant', attach_index: -1, attach_side: 'end' }],
+            messages,
+        );
+
+        expect(applied).toBe(1);
+        expect(messages[0].content).toBe('Original reply\n\n[HUD]');
+        expect(messages[0].native_content_blocks).toBeUndefined();
+        expect(messages[0].native_parts).toBeUndefined();
+        expect(messages[0].responses_output_items).toBeUndefined();
+        expect(messages[0].reasoning_blocks).toBeUndefined();
+        expect(messages[0].reasoning_details).toBeUndefined();
+        expect(messages[0].signature).toBeUndefined();
+        expect(messages[0].tool_calls[0].signature).toBeUndefined();
+        expect(messages[0].tool_calls[0].extra_content).toBeUndefined();
+        expect(messages[0].invocations[0].signature).toBeUndefined();
+        expect(messages[0].invocations[0].extra_content).toBeUndefined();
+    });
 });

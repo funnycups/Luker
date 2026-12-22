@@ -144,13 +144,40 @@ export function applyAttachedPromptsToMessages(attachedPrompts, messages, { warn
             warn?.(`[PromptManager] Attach prompt "${describePrompt(attachPrompt)}" has an invalid attach side: ${attachSide || '(empty)'}. Using end.`);
         }
 
-        targetMessage.content = side === 'start'
+        const nextContent = side === 'start'
             ? [attachContent, currentContent].filter(Boolean).join('\n\n')
             : [currentContent, attachContent].filter(Boolean).join('\n\n');
+        if (nextContent !== currentContent && targetMessage.role === 'assistant') {
+            stripAttachedMessageReplayEnvelopes(targetMessage);
+        }
+        targetMessage.content = nextContent;
         applied += 1;
     }
 
     return applied;
+}
+
+function stripAttachedMessageReplayEnvelopes(message) {
+    if (!message || typeof message !== 'object') {
+        return;
+    }
+    delete message.native_content_blocks;
+    delete message.native_parts;
+    delete message.responses_output_items;
+    delete message.reasoning_blocks;
+    delete message.reasoning_details;
+    delete message.signature;
+    for (const list of [message.tool_calls, message.invocations]) {
+        if (!Array.isArray(list)) {
+            continue;
+        }
+        for (const entry of list) {
+            if (entry && typeof entry === 'object') {
+                delete entry.signature;
+                delete entry.extra_content;
+            }
+        }
+    }
 }
 
 function describePrompt(prompt) {
