@@ -105,6 +105,7 @@ import {
     makeDirent,
     makeFileStat,
     makeSymlinkStat,
+    normalizeVfsOwner,
     normalizeVfsPath,
     resolveVfsPath,
     splitVfsPath,
@@ -242,7 +243,7 @@ async function buildEnvDoc(ctx) {
  * }} options
  */
 export function createLukerVfs({
-    owner,
+    owner: rawOwner,
     sessionId = '',
     turnId = null,
     activeTabContext = null,
@@ -257,6 +258,7 @@ export function createLukerVfs({
     thirdPartyExtensionsDir = path.join(repoRoot, 'public', 'scripts', 'extensions', 'third-party'),
     enableUserAccounts,
 } = {}) {
+    const owner = normalizeVfsOwner(rawOwner);
     if (!owner || typeof owner.handle !== 'string' || !owner.handle.trim()) {
         throw vfsError('EINVAL', 'createLukerVfs requires owner with a non-empty handle');
     }

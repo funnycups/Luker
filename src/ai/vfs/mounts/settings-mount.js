@@ -25,6 +25,7 @@ import {
     makeDirStat,
     makeDirent,
     makeFileStat,
+    normalizeVfsOwner,
     parseJsonWrite,
     recordVfsMutation,
     stripJsonSuffix,
@@ -535,7 +536,7 @@ function isSafeComfyWorkflowStem(stem) {
 }
 
 function resolveComfyWorkflowFilePath(owner, stem) {
-    const dir = owner?.directories?.comfyWorkflows;
+    const dir = normalizeVfsOwner(owner)?.directories?.comfyWorkflows;
     if (typeof dir !== 'string' || !dir.trim()) {
         return null;
     }
@@ -576,7 +577,7 @@ export async function writeComfyWorkflowDirect(ctx, name, nextValue, { skipLedge
     if (!isPlainObject(nextValue)) {
         throw vfsError('EINVAL', `ComfyUI workflow must be a JSON object: /settings/comfy-workflows/${name}.json`);
     }
-    const dir = ctx.owner?.directories?.comfyWorkflows;
+    const dir = normalizeVfsOwner(ctx.owner)?.directories?.comfyWorkflows;
     if (typeof dir !== 'string' || !dir.trim()) {
         throw vfsError('EINVAL', 'ComfyUI workflows directory is unavailable');
     }
@@ -640,7 +641,7 @@ export async function deleteComfyWorkflowDirect(ctx, name, { skipLedger = false,
 }
 
 async function listComfyWorkflowStems(owner) {
-    const dir = owner?.directories?.comfyWorkflows;
+    const dir = normalizeVfsOwner(owner)?.directories?.comfyWorkflows;
     if (typeof dir !== 'string' || !dir.trim()) {
         return [];
     }

@@ -18,6 +18,7 @@ import {
     makeDirent,
     makeFileStat,
     makeSymlinkStat,
+    normalizeVfsOwner,
     recordVfsMutation,
     toUtf8String,
     vfsError,
@@ -255,7 +256,7 @@ export function parseSkillResourceId(resourceId) {
 }
 
 export async function readUserSkillFileSnapshot(owner, scope, skillName, relPath) {
-    const userRoot = owner?.directories?.root;
+    const userRoot = normalizeVfsOwner(owner)?.directories?.root;
     if (!userRoot) return { existed: false, kind: 'text', value: null };
     const abs = resolveSafeHostPath(path.join(userRoot, 'skills', encodeScopePath(scope), skillName), relPath.split('/'));
     if (!abs) return { existed: false, kind: 'text', value: null };
@@ -274,7 +275,7 @@ export async function readUserSkillFileSnapshot(owner, scope, skillName, relPath
 
 export async function writeUserSkillFileDirect(ctx, scope, skillName, relPath, content, { skipLedger = false, skipGate = false } = {}) {
     assertValidSkillSegments(scope, skillName, relPath);
-    const userRoot = ctx.owner?.directories?.root;
+    const userRoot = normalizeVfsOwner(ctx.owner)?.directories?.root;
     if (!userRoot) throw vfsError('EINVAL', 'User root directory is unavailable for skills write');
     const text = toUtf8String(content);
     const vfsPath = `/skills/${encodeScopePath(scope)}/${skillName}/${relPath}`;
@@ -331,7 +332,7 @@ export async function writeUserSkillFileDirect(ctx, scope, skillName, relPath, c
 }
 
 export async function listUserSkillAuxFiles(owner, scope, skillName) {
-    const userRoot = owner?.directories?.root;
+    const userRoot = normalizeVfsOwner(owner)?.directories?.root;
     if (!userRoot) return [];
     const skillDir = resolveSafeHostPath(path.join(userRoot, 'skills', encodeScopePath(scope)), [skillName]);
     if (!skillDir) return [];
@@ -351,7 +352,7 @@ export async function listUserSkillAuxFiles(owner, scope, skillName) {
 
 export async function deleteUserSkillFileDirect(ctx, scope, skillName, relPath, { skipLedger = false, skipGate = false } = {}) {
     assertValidSkillSegments(scope, skillName, relPath);
-    const userRoot = ctx.owner?.directories?.root;
+    const userRoot = normalizeVfsOwner(ctx.owner)?.directories?.root;
     if (!userRoot) throw vfsError('EINVAL', 'User root directory is unavailable for skills delete');
     const scopeEncoded = encodeScopePath(scope);
     const vfsPath = `/skills/${scopeEncoded}/${skillName}/${relPath}`;
@@ -422,12 +423,13 @@ export async function deleteUserSkillFileDirect(ctx, scope, skillName, relPath, 
 
 export function createSkillsMount(ctx) {
     function getUserSkillsRoot() {
-        return ctx.owner?.directories?.root ? path.join(ctx.owner.directories.root, 'skills') : '';
+        const userRoot = normalizeVfsOwner(ctx.owner)?.directories?.root;
+        return userRoot ? path.join(userRoot, 'skills') : '';
     }
 
     async function ensurePopulated() {
         const handle = ctx.owner?.handle;
-        const userRoot = ctx.owner?.directories?.root;
+        const userRoot = normalizeVfsOwner(ctx.owner)?.directories?.root;
         if (!handle || !userRoot) return;
         await tryEnsureBundledSkillsPopulated({
             handle,
@@ -619,7 +621,7 @@ function formatServerLog() {
 export function createRuntimeMount(ctx) {
     const docsDir = ctx.docsDir;
     const scriptsDir = ctx.scriptsDir;
-    const userExtensionsDir = ctx.owner?.directories?.extensions || '';
+    const userExtensionsDir = normalizeVfsOwner(ctx.owner)?.directories?.extensions || '';
     const thirdPartyExtensionsDir = ctx.thirdPartyExtensionsDir || '';
 
     function resolveUserExtensionHostPath(subSegs) {

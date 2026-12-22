@@ -42,6 +42,7 @@ import {
     makeDirent,
     makeFileStat,
     makeSymlinkStat,
+    normalizeVfsOwner,
     parseJsonWrite,
     recordVfsMutation,
     stripJsonSuffix,
@@ -76,7 +77,7 @@ function setDotPath(obj, dotPath, value) {
 }
 
 function listAvatarFiles(owner) {
-    const dir = owner?.directories?.characters;
+    const dir = normalizeVfsOwner(owner)?.directories?.characters;
     if (typeof dir !== 'string' || !dir || !fs.existsSync(dir)) {
         return [];
     }

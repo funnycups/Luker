@@ -11,7 +11,7 @@ import { editVfsFile, readVfsLines, writeVfsFile } from './file-ops.js';
 import { defaultAiPageBridgeHub } from './page-bridge.js';
 import { createTurnLedgerManager } from './turn-ledger.js';
 import { createLukerVfs } from './vfs/index.js';
-import { cloneJson } from './vfs/path-utils.js';
+import { cloneJson, normalizeVfsOwner } from './vfs/path-utils.js';
 
 function assertOwner(owner) {
     if (!owner || typeof owner.handle !== 'string' || !owner.handle.trim()) {
@@ -375,8 +375,9 @@ export function createAiService({
             ? createNormalizedPageRpc(owner, { tabId: activeTabContext.tabId, signal })
             : null;
 
+        const resolvedOwner = normalizeVfsOwner(owner);
         const vfs = createLukerVfs({
-            owner,
+            owner: resolvedOwner,
             sessionId,
             turnId,
             activeTabContext,
@@ -430,13 +431,14 @@ export function createAiService({
 
     async function finalizeTurn(owner, { sessionId, turnId } = {}) {
         assertOwner(owner);
-        return await turnLedger.finalizeTurn(owner, { sessionId, turnId });
+        return await turnLedger.finalizeTurn(normalizeVfsOwner(owner), { sessionId, turnId });
     }
 
     async function revertTurn(owner, { turnId, resourceIds, tabId = null } = {}) {
         assertOwner(owner);
-        return await withVfsSession(owner, { tabId }, async (vfs) => {
-            return await turnLedger.revertTurn(owner, {
+        const resolvedOwner = normalizeVfsOwner(owner);
+        return await withVfsSession(resolvedOwner, { tabId }, async (vfs) => {
+            return await turnLedger.revertTurn(resolvedOwner, {
                 turnId,
                 resourceIds,
                 readResourceState: (rec) => vfs.readResourceState(rec),

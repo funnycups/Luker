@@ -1700,7 +1700,7 @@ describe.each([
                     { name: 'HandleHero', is_user: false, mes: 'Hi.' },
                 ],
             }));
-        await assertGatedAndDirty('characters', () =>
+        const createdChar = await assertGatedAndDirty('characters', () =>
             context.characters.createCharacter(handleOnlyOwner, {
                 body: { ch_name: 'HandleHero', description: 'handle-only character' },
             }));
@@ -1715,6 +1715,38 @@ describe.each([
         await assertGatedAndDirty('trash.restoreTrashEntry', () =>
             context.trash.restoreTrashEntry(handleOnlyOwner, staged.tokenId));
         expect(fs.existsSync(stageFile)).toBe(true);
+
+        // context.ai handle-only owner: persistent write gate + directory reads + turn revert
+        await assertGatedAndDirty('ai.writeFile', () =>
+            context.ai.writeFile(handleOnlyOwner, {
+                sessionId: 'handle-ai-sess',
+                path: '/settings/global_variables.json',
+                content: JSON.stringify({ handle_ai_k: 'v' }),
+            }));
+        const handleLs = await context.ai.execBash(handleOnlyOwner, {
+            sessionId: 'handle-ai-sess',
+            command: 'ls /character/by-avatar',
+        });
+        expect(handleLs.exitCode).toBe(0);
+        expect(handleLs.stdout.trim()).toBe(createdChar.avatarName);
+
+        context.ai.beginTurn(handleOnlyOwner, { sessionId: 'handle-ai-sess', turnId: 'handle-ai-turn' });
+        await context.ai.writeFile(handleOnlyOwner, {
+            sessionId: 'handle-ai-sess',
+            turnId: 'handle-ai-turn',
+            path: '/settings/global_variables.json',
+            content: JSON.stringify({ handle_ai_k: 'v2' }),
+        });
+        await assertGatedAndDirty('ai.finalizeTurn', () =>
+            context.ai.finalizeTurn(handleOnlyOwner, {
+                sessionId: 'handle-ai-sess',
+                turnId: 'handle-ai-turn',
+            }));
+        const handleRev = await assertGatedAndDirty('ai.revertTurn', () =>
+            context.ai.revertTurn(handleOnlyOwner, { turnId: 'handle-ai-turn' }));
+        expect(handleRev.ok).toBe(true);
+        const afterRevSettings = await context.settings.getSettings(owner);
+        expect(afterRevSettings.variables.global.handle_ai_k).toBe('v');
     });
 
     test('ai namespace is frozen and exposes turn, VFS, and page-bridge operations', async () => {

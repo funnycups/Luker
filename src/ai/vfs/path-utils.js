@@ -3,6 +3,21 @@ import { Buffer } from 'node:buffer';
 
 import { assertWritable } from '../../storage/read-only-mode.js';
 import { runGatedWrite } from '../../sync/in-progress-gate.js';
+import { resolveOwnerDirectories, resolveOwnerUserRoot } from '../../trash/service.js';
+
+/**
+ * Hydrate omitted `owner.directories` from storage/user directory resolution while
+ * leaving explicitly provided values (including invalid ones) untouched.
+ * @template T
+ * @param {T} owner
+ * @returns {T}
+ */
+export function normalizeVfsOwner(owner) {
+    if (!owner || typeof owner !== 'object') return owner;
+    if (owner.directories !== undefined) return owner;
+    const directories = resolveOwnerDirectories(owner);
+    return directories ? { ...owner, directories } : owner;
+}
 
 const DEFAULT_EPOCH = new Date(0);
 const ownerWriteQueues = new Map();
@@ -330,7 +345,7 @@ export async function withVfsPersistentWrite(owner, fn, { skipGate = false } = {
         if (skipGate) {
             return await fn();
         }
-        const userRoot = owner?.directories?.root;
+        const userRoot = owner?.directories !== undefined ? owner.directories?.root : resolveOwnerUserRoot(owner);
         if (typeof userRoot !== 'string' || !userRoot) {
             throw vfsError('EINVAL', 'Persistent VFS write requires owner.directories.root');
         }

@@ -25,6 +25,7 @@ import {
     makeDirent,
     makeFileStat,
     makeSymlinkStat,
+    normalizeVfsOwner,
     parseJsonWrite,
     recordVfsMutation,
     stripJsonSuffix,
@@ -129,7 +130,7 @@ export async function writeGlobalPresetDirect(ctx, apiId, name, nextPreset, { sk
 }
 
 async function capturePresetScopeSkills(owner, presetName) {
-    const userRoot = owner?.directories?.root;
+    const userRoot = normalizeVfsOwner(owner)?.directories?.root;
     if (typeof userRoot !== 'string' || !userRoot) return [];
     const repo = createSkillRepository(userRoot);
     const scope = { kind: 'preset', name: presetName };
