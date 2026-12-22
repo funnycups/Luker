@@ -6,12 +6,6 @@ const RUNTIME_TREE_VERSION_FILE = '.runtime-tree-version';
 const PACKAGED_RUNTIME_TREE_VERSION_FILE = 'runtime-tree-version.txt';
 const RUNTIME_TREE_MARKER_FILE = '.bundle-tree-version';
 const SERVER_PLUGINS_ALIAS = '_server-plugins';
-const REQUIRED_PREBUILT_BUNDLES = [
-    'asset-manifest.json',
-    'lib.core.bundle.js',
-    'lib.optional.bundle.js',
-    'codemirror.bundle.js',
-];
 
 function isSymbolicLink(targetPath) {
     try {
@@ -122,13 +116,15 @@ function readRuntimeTreeVersion(sourceRoot) {
  * @param {string} options.dataRoot
  * @param {string} [options.port='8000']
  * @param {Function} [options.log]
+ * @param {Function} [options.validateBundleOutputDir]
  */
-export function prepareHarmonyRuntime({
+export async function prepareHarmonyRuntime({
     sourceRoot,
     runtimeRoot,
     dataRoot,
     port = '8000',
     log = () => {},
+    validateBundleOutputDir = null,
 }) {
     const resolvedSource = path.resolve(sourceRoot);
     const resolvedRuntime = path.resolve(runtimeRoot);
@@ -173,6 +169,9 @@ export function prepareHarmonyRuntime({
             if (entry.name === 'whitelist.txt' && pathExistsOrSymlink(targetEntry)) {
                 continue;
             }
+            if (entry.name === '_prebuilt-bundles' && pathExistsOrSymlink(targetEntry)) {
+                fs.rmSync(targetEntry, { recursive: true, force: true });
+            }
             fs.cpSync(sourceEntry, targetEntry, {
                 recursive: true,
                 force: true,
@@ -205,17 +204,18 @@ export function prepareHarmonyRuntime({
     }
 
     const prebuiltCandidate = path.join(resolvedRuntime, '_prebuilt-bundles');
-    const prebuiltExists = fs.existsSync(prebuiltCandidate);
-    const missingPrebuilt = prebuiltExists
-        ? REQUIRED_PREBUILT_BUNDLES.filter((name) => {
-            const filePath = path.join(prebuiltCandidate, name);
-            return !fs.existsSync(filePath) || !fs.statSync(filePath).isFile();
-        })
-        : REQUIRED_PREBUILT_BUNDLES;
-    if (prebuiltExists && missingPrebuilt.length > 0) {
-        log('WARN', `ignoring incomplete _prebuilt-bundles directory; missing: ${missingPrebuilt.join(', ')}`);
+    let prebuiltBundlesDir = null;
+    if (fs.existsSync(prebuiltCandidate)) {
+        const validator = validateBundleOutputDir || (
+            await import(pathToFileURL(path.join(resolvedRuntime, 'src', 'frontend-bundles', 'prebuilt.js')).href)
+        ).validateBundleOutputDir;
+        const validation = validator(prebuiltCandidate);
+        if (validation.valid) {
+            prebuiltBundlesDir = prebuiltCandidate;
+        } else {
+            log('WARN', `ignoring incomplete _prebuilt-bundles directory: ${validation.error}`);
+        }
     }
-    const prebuiltBundlesDir = missingPrebuilt.length === 0 ? prebuiltCandidate : null;
 
     const cliArgs = [
         '--port', String(port),
@@ -265,7 +265,7 @@ async function runMain() {
     process.on('unhandledRejection', reason => appendLog('UNHANDLED_REJECTION', reason));
 
     const startedAt = Date.now();
-    const prepared = prepareHarmonyRuntime({
+    const prepared = await prepareHarmonyRuntime({
         sourceRoot,
         runtimeRoot,
         dataRoot,

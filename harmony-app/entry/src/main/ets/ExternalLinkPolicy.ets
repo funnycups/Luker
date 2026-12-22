@@ -69,7 +69,7 @@ export function originOf(raw: string): string {
   let authorityEnd: number = -1;
   for (let i = 0; i < rest.length; i++) {
     const ch: string = rest.charAt(i);
-    if (ch === '/' || ch === '?' || ch === '#') {
+    if (ch === '/' || ch === '\\' || ch === '?' || ch === '#') {
       authorityEnd = i;
       break;
     }

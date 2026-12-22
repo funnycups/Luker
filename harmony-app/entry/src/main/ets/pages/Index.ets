@@ -604,6 +604,7 @@ struct Index {
       request.getOrigin(),
       this.serverUrl,
       request.getAccessibleResource(),
+      this.controller.getUrl(),
     );
     if (allowed.length === 0) {
       request.deny();

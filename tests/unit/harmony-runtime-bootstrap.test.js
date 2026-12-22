@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { prepareHarmonyRuntime } from '../../harmony-app/resfile-src/bootstrap.js';
+import { validateBundleOutputDir } from '../../src/frontend-bundles/prebuilt.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const NODE_CTL_C = path.join(REPO_ROOT, 'harmony-app', 'entry', 'src', 'main', 'cpp', 'node_ctl.c');
@@ -19,6 +20,39 @@ function writeFile(filePath, content) {
     fs.writeFileSync(filePath, content);
 }
 
+function writeValidPrebuiltBundles(dir) {
+    const hashedFiles = [
+        'app.core.0123456789ab.js',
+        'app.init.0123456789ab.js',
+        'favicon-theme.0123456789ab.js',
+    ];
+    writeFile(path.join(dir, 'lib.core.bundle.js'), '// core\n');
+    writeFile(path.join(dir, 'lib.optional.bundle.js'), '// optional\n');
+    writeFile(path.join(dir, 'codemirror.bundle.js'), '// codemirror\n');
+    for (const fileName of hashedFiles) {
+        writeFile(path.join(dir, fileName), `// ${fileName}\n`);
+    }
+    writeFile(path.join(dir, 'asset-manifest.json'), JSON.stringify({
+        schemaVersion: 1,
+        staticTreeHash: '0123456789ab',
+        bundles: {
+            libCore: '/_assets/lib.core.bundle.js',
+            libOptional: '/_assets/lib.optional.bundle.js',
+            codemirror: '/_assets/codemirror.bundle.js',
+            appInit: '/_assets/app.init.0123456789ab.js',
+            appCore: '/_assets/app.core.0123456789ab.js',
+            faviconTheme: '/_assets/favicon-theme.0123456789ab.js',
+        },
+        facades: {},
+        files: [
+            'lib.core.bundle.js',
+            'lib.optional.bundle.js',
+            'codemirror.bundle.js',
+            ...hashedFiles,
+        ],
+    }));
+}
+
 describe('HarmonyOS copy-based runtime bootstrap', () => {
     const tempDirs = [];
 
@@ -28,7 +62,7 @@ describe('HarmonyOS copy-based runtime bootstrap', () => {
         }
     });
 
-    test('copies top-level bundle entries into a real runtime and points plugin and extension paths at it', () => {
+    test('copies top-level bundle entries into a real runtime and points plugin and extension paths at it', async () => {
         const root = makeTempDir('luker-harmony-boot-');
         tempDirs.push(root);
 
@@ -49,16 +83,14 @@ describe('HarmonyOS copy-based runtime bootstrap', () => {
         writeFile(path.join(sourceRoot, 'whitelist.txt'), '127.0.0.1\n');
         writeFile(path.join(sourceRoot, 'plugins', 'builtin-plugin.js'), 'module.exports = 1;\n');
         writeFile(path.join(sourceRoot, 'runtime-tree-version.txt'), 'sha256-123456\n');
-        writeFile(path.join(sourceRoot, '_prebuilt-bundles', 'asset-manifest.json'), '{}\n');
-        writeFile(path.join(sourceRoot, '_prebuilt-bundles', 'lib.core.bundle.js'), '// core\n');
-        writeFile(path.join(sourceRoot, '_prebuilt-bundles', 'lib.optional.bundle.js'), '// optional\n');
-        writeFile(path.join(sourceRoot, '_prebuilt-bundles', 'codemirror.bundle.js'), '// codemirror\n');
+        writeValidPrebuiltBundles(path.join(sourceRoot, '_prebuilt-bundles'));
 
-        const result = prepareHarmonyRuntime({
+        const result = await prepareHarmonyRuntime({
             sourceRoot,
             runtimeRoot,
             dataRoot,
             port: '8000',
+            validateBundleOutputDir,
         });
 
         expect(fs.lstatSync(path.join(runtimeRoot, 'server.js')).isSymbolicLink()).toBe(false);
@@ -74,8 +106,8 @@ describe('HarmonyOS copy-based runtime bootstrap', () => {
         );
         expect(fs.readFileSync(path.join(runtimeRoot, 'whitelist.txt'), 'utf8')).toBe('127.0.0.1\n');
         expect(
-            fs.readFileSync(path.join(runtimeRoot, '_prebuilt-bundles', 'asset-manifest.json'), 'utf8'),
-        ).toBe('{}\n');
+            fs.existsSync(path.join(runtimeRoot, '_prebuilt-bundles', 'asset-manifest.json')),
+        ).toBe(true);
         expect(
             fs.readFileSync(path.join(runtimeRoot, '_prebuilt-bundles', 'lib.core.bundle.js'), 'utf8'),
         ).toBe('// core\n');
@@ -98,7 +130,7 @@ describe('HarmonyOS copy-based runtime bootstrap', () => {
         expect(result.prebuiltBundlesDir).toBe(path.join(runtimeRoot, '_prebuilt-bundles'));
     });
 
-    test('merges a new bundle without deleting user plugins, extensions, whitelist, or migrated config', () => {
+    test('merges a new bundle without deleting user plugins, extensions, whitelist, or migrated config', async () => {
         const root = makeTempDir('luker-harmony-update-');
         tempDirs.push(root);
 
@@ -138,12 +170,15 @@ describe('HarmonyOS copy-based runtime bootstrap', () => {
             path.join(dataRoot, 'extensions', 'third-party', 'data-ext', 'manifest.json'),
             '{"display_name":"Data Ext"}',
         );
+        writeFile(path.join(runtimeRoot, '_prebuilt-bundles', 'app.core.staleoldhash.js'), '// stale\n');
+        writeValidPrebuiltBundles(path.join(sourceRoot, '_prebuilt-bundles'));
 
-        const result = prepareHarmonyRuntime({
+        const result = await prepareHarmonyRuntime({
             sourceRoot,
             runtimeRoot,
             dataRoot,
             port: '8000',
+            validateBundleOutputDir,
         });
 
         expect(fs.readFileSync(path.join(dataRoot, 'config.yaml'), 'utf8')).toContain('8123');
@@ -176,6 +211,8 @@ describe('HarmonyOS copy-based runtime bootstrap', () => {
             ),
         ).toContain('Builtin Ext');
         expect(fs.readFileSync(path.join(runtimeRoot, 'whitelist.txt'), 'utf8')).toContain('192.168.1.5');
+        expect(fs.existsSync(path.join(runtimeRoot, '_prebuilt-bundles', 'app.core.staleoldhash.js'))).toBe(false);
+        expect(fs.existsSync(path.join(runtimeRoot, '_prebuilt-bundles', 'app.core.0123456789ab.js'))).toBe(true);
         expect(fs.existsSync(path.join(runtimeRoot, '_server-plugins'))).toBe(false);
         expect(fs.readFileSync(path.join(runtimeRoot, '.bundle-tree-version'), 'utf8').trim()).toBe('sha256-two');
         expect(result.cliArgs).toContain(path.join(runtimeRoot, 'plugins'));
@@ -183,11 +220,12 @@ describe('HarmonyOS copy-based runtime bootstrap', () => {
         // A second launch with the same bundle version does not touch the runtime tree.
         writeFile(path.join(sourceRoot, 'server.js'), '// newer bundle without a version bump\n');
         writeFile(path.join(runtimeRoot, 'plugins', 'after-first.js'), 'module.exports = 3;\n');
-        prepareHarmonyRuntime({
+        await prepareHarmonyRuntime({
             sourceRoot,
             runtimeRoot,
             dataRoot,
             port: '8000',
+            validateBundleOutputDir,
         });
         expect(fs.readFileSync(path.join(runtimeRoot, 'server.js'), 'utf8')).toBe('// new bundle\n');
         expect(fs.readFileSync(path.join(runtimeRoot, 'plugins', 'after-first.js'), 'utf8')).toBe(
@@ -195,7 +233,7 @@ describe('HarmonyOS copy-based runtime bootstrap', () => {
         );
     });
 
-    test('detaches a partially created zero-copy runtime instead of writing through its symlinks', () => {
+    test('detaches a partially created zero-copy runtime instead of writing through its symlinks', async () => {
         const root = makeTempDir('luker-harmony-detach-');
         tempDirs.push(root);
 
@@ -217,11 +255,12 @@ describe('HarmonyOS copy-based runtime bootstrap', () => {
         fs.mkdirSync(path.join(dataRoot, 'plugins'), { recursive: true });
         writeFile(path.join(dataRoot, 'plugins', 'migrated.js'), 'module.exports = 4;\n');
 
-        prepareHarmonyRuntime({
+        await prepareHarmonyRuntime({
             sourceRoot,
             runtimeRoot,
             dataRoot,
             port: '8000',
+            validateBundleOutputDir,
         });
 
         expect(fs.lstatSync(path.join(runtimeRoot, 'server.js')).isSymbolicLink()).toBe(false);
@@ -236,7 +275,7 @@ describe('HarmonyOS copy-based runtime bootstrap', () => {
         expect(fs.readFileSync(path.join(sourceRoot, 'server.js'), 'utf8')).toBe('// source server\n');
     });
 
-    test('rejects an incomplete _prebuilt-bundles directory missing manifest or legacy wrappers', () => {
+    test('rejects an incomplete _prebuilt-bundles directory missing manifest or hashed chunks', async () => {
         const root = makeTempDir('luker-harmony-incomplete-');
         tempDirs.push(root);
 
@@ -247,19 +286,19 @@ describe('HarmonyOS copy-based runtime bootstrap', () => {
 
         writeFile(path.join(sourceRoot, 'server.js'), 'export default {};\n');
         writeFile(path.join(sourceRoot, 'runtime-tree-version.txt'), 'sha256-incomplete\n');
-        writeFile(path.join(sourceRoot, '_prebuilt-bundles', 'lib.core.bundle.js'), '// core\n');
-        writeFile(path.join(sourceRoot, '_prebuilt-bundles', 'lib.optional.bundle.js'), '// optional\n');
-        writeFile(path.join(sourceRoot, '_prebuilt-bundles', 'codemirror.bundle.js'), '// codemirror\n');
+        writeValidPrebuiltBundles(path.join(sourceRoot, '_prebuilt-bundles'));
+        fs.unlinkSync(path.join(sourceRoot, '_prebuilt-bundles', 'app.core.0123456789ab.js'));
 
-        const result = prepareHarmonyRuntime({
+        const result = await prepareHarmonyRuntime({
             sourceRoot,
             runtimeRoot,
             dataRoot,
             log: (level, message) => logs.push({ level, message }),
+            validateBundleOutputDir,
         });
 
         expect(result.prebuiltBundlesDir).toBeNull();
-        expect(logs.some(entry => entry.level === 'WARN' && entry.message.includes('asset-manifest.json'))).toBe(true);
+        expect(logs.some(entry => entry.level === 'WARN' && entry.message.includes('app.core.0123456789ab.js'))).toBe(true);
     });
 
     test('node_ctl.c keeps preserve-symlinks flags and Index.ets keeps retry and export on startup failure', () => {

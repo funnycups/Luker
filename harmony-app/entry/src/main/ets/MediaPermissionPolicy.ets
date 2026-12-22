@@ -27,8 +27,12 @@ export function filterAllowedCameraResources(
   requestOrigin: string,
   activeEndpointUrl: string,
   requestedResources: Array<string>,
+  topLevelUrl?: string,
 ): Array<string> {
   if (!isAllowedCameraOrigin(requestOrigin, activeEndpointUrl)) {
+    return [];
+  }
+  if (topLevelUrl !== undefined && !isAllowedCameraOrigin(topLevelUrl, activeEndpointUrl)) {
     return [];
   }
   const allowed: Array<string> = [];
