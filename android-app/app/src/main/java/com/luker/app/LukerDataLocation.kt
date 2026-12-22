@@ -601,19 +601,12 @@ object LukerDataLocation {
             0L
         }
         val available = findNearestExistingDirectory(target)?.usableSpace
-        return if (available != null) {
-            SpaceCheckResult(
-                enough = available >= required,
-                requiredBytes = required,
-                availableBytes = available,
-            )
-        } else {
-            SpaceCheckResult(
-                enough = true,
-                requiredBytes = required,
-                availableBytes = null,
-            )
-        }
+            ?: throw IOException("Unable to inspect free space for ${target.absolutePath}.")
+        return SpaceCheckResult(
+            enough = available >= required,
+            requiredBytes = required,
+            availableBytes = available,
+        )
     }
 
     fun ensureNoMediaFile(directory: File, defaultDataRoot: File) {
@@ -757,6 +750,10 @@ object LukerDataLocation {
         defaultDataRoot: File,
     ): PointerState {
         val pendingSource = state.pendingDeleteFrom ?: return state
+        val activeTarget = File(state.dataRoot)
+        if (!isExistingLukerDataDirectory(activeTarget)) {
+            throw IOException("Refusing to delete old data folder $pendingSource: active target ${activeTarget.absolutePath} does not contain valid Luker data.")
+        }
         val sourceDir = File(pendingSource)
         if (Files.exists(sourceDir.toPath(), LinkOption.NOFOLLOW_LINKS)) {
             if (samePath(sourceDir, defaultDataRoot)) {
@@ -1126,10 +1123,19 @@ object LukerDataLocation {
             if (isTransientEntry(name, isTopLevel)) {
                 continue
             }
+            val targetChild = File(targetDir, name)
             if (Files.isSymbolicLink(childPath)) {
+                val linkTarget = Files.readSymbolicLink(childPath)
+                try {
+                    Files.createSymbolicLink(targetChild.toPath(), linkTarget)
+                } catch (t: Throwable) {
+                    throw IOException(
+                        "Cannot migrate symbolic link $childPath -> $linkTarget to ${targetChild.absolutePath}.",
+                        t,
+                    )
+                }
                 continue
             }
-            val targetChild = File(targetDir, name)
             if (Files.isDirectory(childPath, LinkOption.NOFOLLOW_LINKS)) {
                 copyDirectoryTree(
                     sourceDir = childPath.toFile(),

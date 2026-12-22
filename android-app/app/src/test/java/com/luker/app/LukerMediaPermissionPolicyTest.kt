@@ -45,7 +45,7 @@ class LukerMediaPermissionPolicyTest {
     }
 
     @Test
-    fun filters_to_video_and_audio_capture_on_matching_origin_only() {
+    fun filters_to_video_capture_on_matching_origin_and_top_level_url_only() {
         val requested = arrayOf(
             PermissionRequest.RESOURCE_VIDEO_CAPTURE,
             PermissionRequest.RESOURCE_AUDIO_CAPTURE,
@@ -54,12 +54,21 @@ class LukerMediaPermissionPolicyTest {
         assertEquals(
             listOf(
                 PermissionRequest.RESOURCE_VIDEO_CAPTURE,
-                PermissionRequest.RESOURCE_AUDIO_CAPTURE,
             ),
             LukerMediaPermissionPolicy.filterAllowedMediaResources(
                 requestOrigin = "http://127.0.0.1:8000",
                 activeEndpointOrigin = "http://127.0.0.1:8000",
                 requestedResources = requested,
+                topLevelUrl = "http://127.0.0.1:8000/",
+            ),
+        )
+        assertEquals(
+            emptyList<String>(),
+            LukerMediaPermissionPolicy.filterAllowedMediaResources(
+                requestOrigin = "http://127.0.0.1:8000",
+                activeEndpointOrigin = "http://127.0.0.1:8000",
+                requestedResources = requested,
+                topLevelUrl = "https://evil.example/",
             ),
         )
         assertEquals(
@@ -68,6 +77,16 @@ class LukerMediaPermissionPolicyTest {
                 requestOrigin = "https://evil.example",
                 activeEndpointOrigin = "http://127.0.0.1:8000",
                 requestedResources = requested,
+                topLevelUrl = "http://127.0.0.1:8000/",
+            ),
+        )
+        assertEquals(
+            emptyList<String>(),
+            LukerMediaPermissionPolicy.filterAllowedMediaResources(
+                requestOrigin = "http://127.0.0.1:8000",
+                activeEndpointOrigin = "http://127.0.0.1:8000",
+                requestedResources = arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE),
+                topLevelUrl = "http://127.0.0.1:8000/",
             ),
         )
         assertEquals(
@@ -76,6 +95,17 @@ class LukerMediaPermissionPolicyTest {
                 requestOrigin = "http://127.0.0.1:8000",
                 activeEndpointOrigin = "http://127.0.0.1:8000",
                 requestedResources = arrayOf("android.webkit.resource.MIDI_SYSEX"),
+                topLevelUrl = "http://127.0.0.1:8000/",
+            ),
+        )
+    }
+
+    @Test
+    fun rejects_backslash_authority_spoofing_in_origin_parser() {
+        assertFalse(
+            LukerMediaPermissionPolicy.isAllowedMediaOrigin(
+                requestOrigin = "https://attacker.com\\@127.0.0.1:8000/",
+                activeEndpointOrigin = "https://127.0.0.1:8000",
             ),
         )
     }

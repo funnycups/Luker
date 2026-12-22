@@ -66,6 +66,9 @@ internal sealed class BootAction {
  */
 internal object LukerDataLocationBootGate {
     private val pendingCleanupLock = Any()
+    internal val migrationLock = Any()
+    @Volatile
+    internal var inFlightMigrationKey: String? = null
 
     /**
      * Evaluates Steps 1-6 of the Android local boot gate before watchdog arming

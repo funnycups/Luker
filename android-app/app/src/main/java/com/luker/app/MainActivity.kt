@@ -486,6 +486,7 @@ class MainActivity : AppCompatActivity() {
                     requestOrigin = request.origin?.toString(),
                     activeEndpointOrigin = resolveAppOrigin(),
                     requestedResources = requestedResources,
+                    topLevelUrl = webView.url ?: "",
                 )
                 if (allowedResources.isEmpty()) {
                     request.deny()
@@ -583,6 +584,12 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                val previousOrigin = LukerExternalLinkPolicy.originOf(currentWebViewUrl)
+                val nextOrigin = LukerExternalLinkPolicy.originOf(url)
+                if (previousOrigin.isNotEmpty() && previousOrigin != nextOrigin) {
+                    closePopupWindow()
+                    pendingPopupWebView?.let { discardPopupWebView(it) }
+                }
                 currentWebViewUrl = url
                 if (!LukerEndpointConfig.load(applicationContext).needsEndpointSetup) {
                     LukerCdpCollector.updateAllowedOrigin(resolveCurrentCaptureOrigin())
@@ -1899,14 +1906,7 @@ class MainActivity : AppCompatActivity() {
                         }
                       }
                     } else if (m.type === 'attributes' && m.target && m.target.tagName === 'IFRAME') {
-                      const iframe = m.target;
-                      try {
-                        const childWin = iframe.contentWindow;
-                        if (childWin) {
-                          try { delete childWin.__lukerAndroidDownloadBridgeApplied; } catch (_) {}
-                        }
-                      } catch (_) {}
-                      tryApplyToIframe(iframe);
+                      tryApplyToIframe(m.target);
                     }
                   }
                 });
@@ -2708,10 +2708,10 @@ class MainActivity : AppCompatActivity() {
         popup.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
-            allowFileAccess = true
-            allowContentAccess = true
+            allowFileAccess = false
+            allowContentAccess = false
             mediaPlaybackRequiresUserGesture = false
-            setSupportMultipleWindows(true)
+            setSupportMultipleWindows(false)
             useWideViewPort = true
             loadWithOverviewMode = true
             setSupportZoom(true)
@@ -2949,6 +2949,8 @@ class MainActivity : AppCompatActivity() {
         if (isFinishing || isDestroyed) {
             return
         }
+        closePopupWindow()
+        pendingPopupWebView?.let { discardPopupWebView(it) }
         endpointFailureDialog?.dismiss()
         endpointFailureDialog = null
         endpointFailureDialogUrl = null

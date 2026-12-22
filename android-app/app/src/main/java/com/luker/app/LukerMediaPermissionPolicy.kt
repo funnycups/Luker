@@ -8,7 +8,6 @@ import android.webkit.PermissionRequest
 object LukerMediaPermissionPolicy {
     private val ALLOWED_RESOURCES = setOf(
         PermissionRequest.RESOURCE_VIDEO_CAPTURE,
-        PermissionRequest.RESOURCE_AUDIO_CAPTURE,
     )
 
     private fun httpOriginOf(raw: String?): String {
@@ -26,8 +25,12 @@ object LukerMediaPermissionPolicy {
         requestOrigin: String?,
         activeEndpointOrigin: String,
         requestedResources: Array<String>,
+        topLevelUrl: String? = null,
     ): List<String> {
         if (!isAllowedMediaOrigin(requestOrigin, activeEndpointOrigin)) {
+            return emptyList()
+        }
+        if (topLevelUrl != null && !isAllowedMediaOrigin(topLevelUrl, activeEndpointOrigin)) {
             return emptyList()
         }
         return requestedResources.filter { it in ALLOWED_RESOURCES }

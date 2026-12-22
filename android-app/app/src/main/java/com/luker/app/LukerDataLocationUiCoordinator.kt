@@ -433,48 +433,81 @@ internal class LukerDataLocationUiCoordinator(
         val defaultRoot = LukerDataLocation.defaultDataRoot(context)
         val pointerFile = LukerDataLocation.pointerFile(context)
 
+        val migrationKey = "${source.absolutePath}->${target.absolutePath}"
+        if (LukerDataLocationBootGate.inFlightMigrationKey == migrationKey) {
+            return
+        }
+
         Thread({
-            try {
-                var lastPercent = -1
-                LukerDataLocation.migrateDataDirectory(
-                    source = source,
-                    target = target,
-                    targetIdentity = targetIdentity,
-                    defaultDataRoot = defaultRoot,
-                    onProgress = { progress ->
-                        val percent = when {
-                            progress.totalBytes > 0L ->
-                                ((progress.copiedBytes * 100L) / progress.totalBytes).toInt().coerceIn(0, 100)
-                            progress.totalFiles > 0 ->
-                                ((progress.copiedFiles * 100) / progress.totalFiles).toInt().coerceIn(0, 100)
-                            else -> 100
+            synchronized(LukerDataLocationBootGate.migrationLock) {
+                val currentState = LukerDataLocation.readLocationState(pointerFile).first
+                if (currentState == null ||
+                    currentState.pendingMoveTo != target.absolutePath ||
+                    currentState.dataRoot != source.absolutePath
+                ) {
+                    activity.runOnUiThread {
+                        if (isBootstrapCurrent(bootstrapToken) && !tearingDown && !activity.isFinishing && !activity.isDestroyed) {
+                            onRebootGate()
                         }
-                        if (percent == lastPercent) return@migrateDataDirectory
-                        lastPercent = percent
-                        activity.runOnUiThread {
-                            if (isBootstrapCurrent(bootstrapToken) && !tearingDown && !activity.isFinishing && !activity.isDestroyed) {
-                                loadingText.text = activity.getString(R.string.data_location_moving_progress, percent)
-                            }
-                        }
-                    },
-                )
-                LukerDataLocation.writeLocationState(
-                    pointerFile,
-                    LukerDataLocation.PointerState(
-                        dataRoot = target.absolutePath,
-                        pendingDeleteFrom = source.absolutePath,
-                    ),
-                )
-                activity.runOnUiThread {
-                    if (isBootstrapCurrent(bootstrapToken) && !tearingDown && !activity.isFinishing && !activity.isDestroyed) {
-                        onRebootGate()
                     }
+                    return@synchronized
                 }
-            } catch (t: Throwable) {
-                Log.e(TAG, "Pending data migration failed", t)
-                activity.runOnUiThread {
-                    if (isBootstrapCurrent(bootstrapToken) && !tearingDown && !activity.isFinishing && !activity.isDestroyed) {
-                        showMoveFailureRecovery(source, target, t)
+                LukerDataLocationBootGate.inFlightMigrationKey = migrationKey
+                try {
+                    var lastPercent = -1
+                    LukerDataLocation.migrateDataDirectory(
+                        source = source,
+                        target = target,
+                        targetIdentity = targetIdentity,
+                        defaultDataRoot = defaultRoot,
+                        onProgress = { progress ->
+                            val percent = when {
+                                progress.totalBytes > 0L ->
+                                    ((progress.copiedBytes * 100L) / progress.totalBytes).toInt().coerceIn(0, 100)
+                                progress.totalFiles > 0 ->
+                                    ((progress.copiedFiles * 100) / progress.totalFiles).toInt().coerceIn(0, 100)
+                                else -> 100
+                            }
+                            if (percent == lastPercent) return@migrateDataDirectory
+                            lastPercent = percent
+                            activity.runOnUiThread {
+                                if (isBootstrapCurrent(bootstrapToken) && !tearingDown && !activity.isFinishing && !activity.isDestroyed) {
+                                    loadingText.text = activity.getString(R.string.data_location_moving_progress, percent)
+                                }
+                            }
+                        },
+                    )
+                    if (!LukerDataLocation.isExistingLukerDataDirectory(target)) {
+                        throw java.io.IOException("Migrated target directory is missing expected Luker data: ${target.absolutePath}")
+                    }
+                    val latestState = LukerDataLocation.readLocationState(pointerFile).first
+                    if (latestState != null &&
+                        latestState.pendingMoveTo == target.absolutePath &&
+                        latestState.dataRoot == source.absolutePath
+                    ) {
+                        LukerDataLocation.writeLocationState(
+                            pointerFile,
+                            LukerDataLocation.PointerState(
+                                dataRoot = target.absolutePath,
+                                pendingDeleteFrom = source.absolutePath,
+                            ),
+                        )
+                    }
+                    activity.runOnUiThread {
+                        if (isBootstrapCurrent(bootstrapToken) && !tearingDown && !activity.isFinishing && !activity.isDestroyed) {
+                            onRebootGate()
+                        }
+                    }
+                } catch (t: Throwable) {
+                    Log.e(TAG, "Pending data migration failed", t)
+                    activity.runOnUiThread {
+                        if (isBootstrapCurrent(bootstrapToken) && !tearingDown && !activity.isFinishing && !activity.isDestroyed) {
+                            showMoveFailureRecovery(source, target, t)
+                        }
+                    }
+                } finally {
+                    if (LukerDataLocationBootGate.inFlightMigrationKey == migrationKey) {
+                        LukerDataLocationBootGate.inFlightMigrationKey = null
                     }
                 }
             }

@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { validateBundleOutputDir } from './src/frontend-bundles/prebuilt.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -65,26 +66,17 @@ if (!fs.existsSync(dataRoot)) {
   fs.mkdirSync(dataRoot, { recursive: true });
 }
 
-// The APK packager releases prebuilt frontend bundles into runtime root under
-// _prebuilt-bundles/. Only set LUKER_PREBUILT_BUNDLES_DIR when
-// asset-manifest.json and all three legacy compatibility wrappers are present.
-const REQUIRED_PREBUILT_BUNDLES = [
-  'asset-manifest.json',
-  'lib.core.bundle.js',
-  'lib.optional.bundle.js',
-  'codemirror.bundle.js',
-];
+// The packager releases prebuilt frontend bundles into runtime root under
+// _prebuilt-bundles/. Only set LUKER_PREBUILT_BUNDLES_DIR when the directory
+// passes the exact same manifest and file-list validation as the server.
 if (!process.env.LUKER_PREBUILT_BUNDLES_DIR) {
   const candidate = path.join(runtimeRoot, '_prebuilt-bundles');
   if (fs.existsSync(candidate)) {
-    const missing = REQUIRED_PREBUILT_BUNDLES.filter((name) => {
-      const filePath = path.join(candidate, name);
-      return !fs.existsSync(filePath) || !fs.statSync(filePath).isFile();
-    });
-    if (missing.length === 0) {
+    const validation = validateBundleOutputDir(candidate);
+    if (validation.valid) {
       process.env.LUKER_PREBUILT_BUNDLES_DIR = candidate;
     } else {
-      console.warn(`Ignoring incomplete _prebuilt-bundles directory; missing: ${missing.join(', ')}`);
+      console.warn(`Ignoring incomplete _prebuilt-bundles directory: ${validation.error}`);
     }
   }
 }

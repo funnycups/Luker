@@ -2,6 +2,7 @@
 #include <android/log.h>
 #include <atomic>
 #include <exception>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -15,6 +16,7 @@ int ares_library_android_initialized(void);
 }
 
 static std::atomic<bool> g_node_running(false);
+static std::mutex g_ares_mutex;
 static constexpr const char* LOG_TAG = "LukerNative";
 static constexpr int kAresSuccess = 0;
 
@@ -32,14 +34,20 @@ Java_com_luker_app_LukerRuntimeManager_initNativeDns(JNIEnv *env, jobject /* thi
         __android_log_print(ANDROID_LOG_WARN, LOG_TAG, "Skipping c-ares Android DNS init: ConnectivityManager is null.");
         return -1;
     }
+    std::lock_guard<std::mutex> lock(g_ares_mutex);
     if (ares_library_android_initialized() == kAresSuccess) {
         return kAresSuccess;
     }
-    JavaVM *vm = nullptr;
-    if (env->GetJavaVM(&vm) == JNI_OK && vm != nullptr) {
-        ares_library_init_jvm(vm);
+    if (g_node_running.load()) {
+        __android_log_print(ANDROID_LOG_WARN, LOG_TAG, "Skipping c-ares Android DNS init after Node runtime started.");
+        return -1;
     }
     int rc = ares_library_init_android(connectivity_manager);
+    if (env->ExceptionCheck()) {
+        env->ExceptionDescribe();
+        env->ExceptionClear();
+        rc = -1;
+    }
     __android_log_print(
         rc == kAresSuccess ? ANDROID_LOG_INFO : ANDROID_LOG_WARN,
         LOG_TAG,
@@ -53,17 +61,51 @@ Java_com_luker_app_LukerRuntimeManager_initNativeDns(JNIEnv *env, jobject /* thi
 extern "C"
 JNIEXPORT jint JNICALL
 Java_com_luker_app_LukerRuntimeManager_startNodeWithArguments(JNIEnv *env, jobject /* this */, jobjectArray arguments) {
+    if (arguments == nullptr) {
+        __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, "Refusing to start Node runtime: arguments array is null.");
+        return -1;
+    }
     if (g_node_running.exchange(true)) {
         __android_log_print(ANDROID_LOG_INFO, LOG_TAG, "Node runtime already running, skip duplicate start.");
         return 0;
     }
 
     int argc = env->GetArrayLength(arguments);
+    if (argc < 0 || env->ExceptionCheck()) {
+        if (env->ExceptionCheck()) {
+            env->ExceptionDescribe();
+            env->ExceptionClear();
+        }
+        g_node_running.store(false);
+        return -1;
+    }
     std::vector<std::string> args(argc);
 
     for (int i = 0; i < argc; i++) {
         jstring arg = (jstring) env->GetObjectArrayElement(arguments, i);
+        if (arg == nullptr || env->ExceptionCheck()) {
+            if (env->ExceptionCheck()) {
+                env->ExceptionDescribe();
+                env->ExceptionClear();
+            }
+            if (arg != nullptr) {
+                env->DeleteLocalRef(arg);
+            }
+            __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, "Refusing to start Node runtime: argument[%d] is null or invalid.", i);
+            g_node_running.store(false);
+            return -1;
+        }
         const char *arg_str = env->GetStringUTFChars(arg, nullptr);
+        if (arg_str == nullptr || env->ExceptionCheck()) {
+            if (env->ExceptionCheck()) {
+                env->ExceptionDescribe();
+                env->ExceptionClear();
+            }
+            env->DeleteLocalRef(arg);
+            __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, "Refusing to start Node runtime: GetStringUTFChars failed for argument[%d].", i);
+            g_node_running.store(false);
+            return -1;
+        }
         args[i] = arg_str;
         env->ReleaseStringUTFChars(arg, arg_str);
         env->DeleteLocalRef(arg);

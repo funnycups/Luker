@@ -9,11 +9,13 @@ import androidx.annotation.VisibleForTesting
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.lang.Exception
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.URL
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
 object LukerRuntimeManager {
@@ -39,8 +41,8 @@ object LukerRuntimeManager {
     private const val PREBUILT_BUNDLES_ASSET_PATH = "_prebuilt-bundles"
     private const val PREBUILT_BUNDLES_RUNTIME_DIR_NAME = "_prebuilt-bundles"
     // Must match ASSET_MANIFEST_FILENAME and LEGACY_VENDOR_FILES in
-    // src/frontend-bundles/prebuilt.js. If any required file is missing, the
-    // server-side resolver rejects the directory and recompiles in-process.
+    // src/frontend-bundles/prebuilt.js. If any required file is missing or
+    // manifest validation fails, the server-side resolver throws and startup fails.
     private val REQUIRED_PREBUILT_BUNDLES = setOf(
         "asset-manifest.json",
         "lib.core.bundle.js",
@@ -404,51 +406,47 @@ object LukerRuntimeManager {
             return
         }
 
-        runCatching {
-            target.parentFile?.mkdirs()
-            if (target.exists()) {
-                target.deleteRecursively()
+        val parent = target.parentFile
+            ?: throw IOException("Target directory has no parent for $label: ${target.absolutePath}")
+        parent.mkdirs()
+        val stagingPrefix = "${target.name}.luker-mig-"
+        parent.listFiles()?.forEach { sibling ->
+            if (sibling.name.startsWith(stagingPrefix) && sibling.name.endsWith(".tmp")) {
+                sibling.deleteRecursively()
             }
-            if (source.renameTo(target)) {
-                Log.i(TAG, "Migrated $label to ${target.absolutePath}")
-                return
-            }
-
-            source.copyRecursively(target, overwrite = false)
-            source.deleteRecursively()
-            Log.i(TAG, "Copied $label to ${target.absolutePath}")
-        }.onFailure { t ->
-            Log.e(TAG, "Failed to migrate $label", t)
         }
+        if (target.exists()) {
+            target.deleteRecursively()
+        }
+        if (source.renameTo(target)) {
+            Log.i(TAG, "Migrated $label to ${target.absolutePath}")
+            return
+        }
+
+        val staging = File(parent, "$stagingPrefix${UUID.randomUUID()}.tmp")
+        try {
+            source.copyRecursively(staging, overwrite = false)
+            if (!staging.renameTo(target)) {
+                throw IOException("Failed to move staged $label from ${staging.absolutePath} to ${target.absolutePath}")
+            }
+        } catch (t: Throwable) {
+            staging.deleteRecursively()
+            Log.e(TAG, "Failed to migrate $label", t)
+            throw t
+        }
+        source.deleteRecursively()
+        Log.i(TAG, "Copied $label to ${target.absolutePath}")
     }
 
     private fun migrateInternalDataRootToPreferred(internalDataRoot: File, preferredDataRoot: File) {
         if (LukerDataLocation.samePath(internalDataRoot, preferredDataRoot)) {
             return
         }
-        if (!internalDataRoot.exists()) {
-            return
-        }
-        if (preferredDataRoot.exists()) {
-            val existing = preferredDataRoot.listFiles()
-            if (existing != null && existing.isNotEmpty()) {
-                return
-            }
-        }
-
-        runCatching {
-            preferredDataRoot.parentFile?.mkdirs()
-            if (internalDataRoot.renameTo(preferredDataRoot)) {
-                Log.i(TAG, "Migrated user data root to external app directory: ${preferredDataRoot.absolutePath}")
-                return
-            }
-
-            internalDataRoot.copyRecursively(preferredDataRoot, overwrite = false)
-            internalDataRoot.deleteRecursively()
-            Log.i(TAG, "Copied user data root to external app directory: ${preferredDataRoot.absolutePath}")
-        }.onFailure { t ->
-            Log.e(TAG, "Failed to migrate internal data root to preferred directory", t)
-        }
+        migrateDirectoryIfNeeded(
+            internalDataRoot,
+            preferredDataRoot,
+            "internal user data root",
+        )
     }
 
     private fun persistRuntimeArtifacts(runtimeRoot: File, persistRoot: File) {
@@ -660,11 +658,7 @@ object LukerRuntimeManager {
         target.mkdirs()
         for (entry in entries) {
             val assetPath = "$PREBUILT_BUNDLES_ASSET_PATH/$entry"
-            try {
-                copyAssetDirectory(assetManager, assetPath, File(target, entry))
-            } catch (t: Throwable) {
-                Log.e(TAG, "Failed to release prebuilt bundle $entry", t)
-            }
+            copyAssetDirectory(assetManager, assetPath, File(target, entry))
         }
         Log.i(TAG, "Released ${entries.size} prebuilt frontend bundle entry(ies) to ${target.absolutePath}")
     }

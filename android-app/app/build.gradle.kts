@@ -102,12 +102,18 @@ val prepareNodeProject by tasks.registering(Exec::class) {
     )
 
     inputs.file(File(projectRootDir, "scripts/stage-mobile-runtime.mjs"))
+    inputs.file(File(projectRootDir, "scripts/build-meta.mjs"))
     inputs.file(File(projectRootDir, "server.js"))
     inputs.file(File(projectRootDir, "webpack.config.js"))
     inputs.file(File(projectRootDir, "package.json"))
     inputs.file(File(projectRootDir, "package-lock.json"))
     inputs.file(File(projectRootDir, "plugins.js"))
+    inputs.file(File(projectRootDir, "plugins/package.json"))
     inputs.file(bootstrapFile)
+    inputs.dir(File(projectRootDir, "default"))
+    inputs.files(fileTree(File(projectRootDir, "docs")) {
+        include("**/*.md")
+    })
     inputs.dir(File(projectRootDir, "src"))
     inputs.dir(File(projectRootDir, "src/frontend-bundles"))
     inputs.files(fileTree(File(projectRootDir, "public")) {

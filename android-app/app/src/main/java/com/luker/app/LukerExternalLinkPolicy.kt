@@ -57,7 +57,7 @@ object LukerExternalLinkPolicy {
         if (schemeEnd < 0) return ""
         val scheme = lower.substring(0, schemeEnd)
         val rest = lower.substring(schemeEnd + SCHEME_SEPARATOR.length)
-        val authorityEnd = rest.indexOfFirst { it == '/' || it == '?' || it == '#' }
+        val authorityEnd = rest.indexOfFirst { it == '/' || it == '\\' || it == '?' || it == '#' }
         val authority = (if (authorityEnd < 0) rest else rest.substring(0, authorityEnd))
             .substringAfterLast('@')
         if (authority.isEmpty()) return ""
