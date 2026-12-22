@@ -13,7 +13,8 @@ import { SentencePieceProcessor } from '@agnai/sentencepiece-js';
 
 import { TEXTGEN_TYPES } from '../constants.js';
 import { setAdditionalHeaders } from '../additional-headers.js';
-import { SecretResolutionError } from './secrets.js';
+import { SECRET_KEYS, SecretResolutionError, resolveRequestSecret } from './secrets.js';
+import { ProbeError, assertSavedSecretAllowedForUrl, resolveAlternateTargetUrl } from './backends/model-list-probe-utils.js';
 import { getConfigValue, isValidUrl, trimV1 } from '../util.js';
 import { createTiktokenTokenizerForEncoding, getTiktokenEncodingName } from '../tiktoken-adapter.js';
 
@@ -1090,8 +1091,21 @@ router.post('/remote/kobold/count', async function (request, response) {
     }
 });
 
+const REMOTE_TOKENIZER_SECRET_KEYS = Object.freeze({
+    [TEXTGEN_TYPES.TABBY]: SECRET_KEYS.TABBY,
+    [TEXTGEN_TYPES.KOBOLDCPP]: SECRET_KEYS.KOBOLDCPP,
+    [TEXTGEN_TYPES.LLAMACPP]: SECRET_KEYS.LLAMACPP,
+    [TEXTGEN_TYPES.VLLM]: SECRET_KEYS.VLLM,
+    [TEXTGEN_TYPES.APHRODITE]: SECRET_KEYS.APHRODITE,
+    [TEXTGEN_TYPES.OOBA]: SECRET_KEYS.OOBA,
+});
+
 router.post('/remote/textgenerationwebui/encode', async function (request, response) {
     if (!request.body) {
+        return response.sendStatus(400);
+    }
+    const apiType = request.body.api_type;
+    if (!apiType || !Object.hasOwn(REMOTE_TOKENIZER_SECRET_KEYS, apiType)) {
         return response.sendStatus(400);
     }
     const text = String(request.body.text) || '';
@@ -1099,6 +1113,18 @@ router.post('/remote/textgenerationwebui/encode', async function (request, respo
     const model = String(request.body.model) || '';
 
     try {
+        const trimmedUrl = baseUrl.trim();
+        const normalizedBaseUrl = trimV1(trimmedUrl);
+        const secret = resolveRequestSecret(request, REMOTE_TOKENIZER_SECRET_KEYS[apiType]);
+        if (trimmedUrl && secret) {
+            await assertSavedSecretAllowedForUrl(request, {
+                targetUrl: trimmedUrl,
+                alternateTargetUrl: resolveAlternateTargetUrl(trimmedUrl, normalizedBaseUrl),
+                officialOrigin: '',
+                mode: 'cc',
+            });
+        }
+
         const args = {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -1109,7 +1135,7 @@ router.post('/remote/textgenerationwebui/encode', async function (request, respo
         // Convert to string + remove trailing slash + /v1 suffix
         let url = trimV1(baseUrl);
 
-        switch (request.body.api_type) {
+        switch (apiType) {
             case TEXTGEN_TYPES.TABBY:
                 url += '/v1/token/encode';
                 args.body = JSON.stringify({ 'text': text, 'add_bos_token': false, 'encode_special_tokens': false });
@@ -1152,6 +1178,9 @@ router.post('/remote/textgenerationwebui/encode', async function (request, respo
 
         return response.send({ count, ids });
     } catch (error) {
+        if (error instanceof ProbeError) {
+            return response.status(error.status).json({ error: { code: error.code, message: error.message } });
+        }
         if (error instanceof SecretResolutionError) {
             return response.status(error.status).json({ error: error.message });
         }

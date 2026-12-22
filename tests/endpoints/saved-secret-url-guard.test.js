@@ -173,6 +173,10 @@ describe('Express HTTP route saved-secret URL guard (allowKeysExposure=false)', 
                 res.end(JSON.stringify([{ title: 'Hit', url: 'https://example.com', content: 'ok' }]));
                 return;
             }
+            if (req.url?.includes('/health')) {
+                res.end(JSON.stringify({ workers: { ready: 1 } }));
+                return;
+            }
             if (req.url?.includes('/api/models')) {
                 res.end(JSON.stringify({ models: { image: { m1: { model: 'm1', name: 'M1' } } } }));
                 return;
@@ -938,5 +942,83 @@ describe('Express HTTP route saved-secret URL guard (allowKeysExposure=false)', 
             });
         expect(workersKeylessGenRes.status).toBe(200);
         expect((await workersGenHit).headers.authorization).toBeUndefined();
+    });
+
+    test('remote textgenerationwebui tokenizer, KoboldCpp websearch, and ComfyUI RunPod routes block unsaved URLs when saved secrets exist and allow saved or keyless URLs', async () => {
+        const manager = new SecretManager(dirs);
+        manager.writeSecret(SECRET_KEYS.VLLM, 'sk-saved-tok-vllm', 'Tok vLLM');
+        manager.writeSecret(SECRET_KEYS.KOBOLDCPP, 'sk-saved-search-kcpp', 'Search KoboldCpp');
+        manager.writeSecret(SECRET_KEYS.COMFY_RUNPOD, 'sk-saved-runpod', 'RunPod');
+
+        for (const [route, body] of [
+            ['/api/tokenizers/remote/textgenerationwebui/encode', { url: upstreamBaseUrl, api_type: TEXTGEN_TYPES.VLLM, model: 'm1', text: 'hello' }],
+            ['/api/search/koboldcpp', { url: upstreamBaseUrl, query: 'hello' }],
+            ['/api/sd/comfyrunpod/ping', { url: upstreamBaseUrl }],
+            ['/api/sd/comfyrunpod/generate', { url: upstreamBaseUrl, prompt: JSON.stringify({ prompt: {} }) }],
+        ]) {
+            const res = await request(makeApp()).post(route).send(body);
+            expect(res.status).toBe(403);
+            expect(res.body).toMatchObject({ error: { code: 'secret_url_mismatch' } });
+        }
+        expect(upstreamHits).toHaveLength(0);
+
+        // Unsupported api_type on remote tokenizer returns 400 cleanly
+        const invalidTypeRes = await request(makeApp())
+            .post('/api/tokenizers/remote/textgenerationwebui/encode')
+            .send({ url: upstreamBaseUrl, api_type: 'unknown_type', text: 'hello' });
+        expect(invalidTypeRes.status).toBe(400);
+        expect(upstreamHits).toHaveLength(0);
+
+        // Persisting the URLs in settings.json authorizes all three routes
+        writeSettings({
+            textgenerationwebui_settings: {
+                server_urls: {
+                    vllm: upstreamBaseUrl,
+                },
+            },
+            kai_settings: {
+                api_server: upstreamBaseUrl,
+            },
+            extension_settings: {
+                sd: {
+                    comfy_runpod_url: upstreamBaseUrl,
+                },
+            },
+        });
+
+        const tokAllowed = await request(makeApp())
+            .post('/api/tokenizers/remote/textgenerationwebui/encode')
+            .send({ url: upstreamBaseUrl, api_type: TEXTGEN_TYPES.VLLM, model: 'm1', text: 'hello' });
+        expect(tokAllowed.status).toBe(200);
+        expect(upstreamHits.at(-1).headers.authorization).toBe('Bearer sk-saved-tok-vllm');
+
+        const searchAllowed = await request(makeApp())
+            .post('/api/search/koboldcpp')
+            .send({ url: upstreamBaseUrl, query: 'hello' });
+        expect(searchAllowed.status).toBe(200);
+        expect(upstreamHits.at(-1).headers.authorization).toBe('Bearer sk-saved-search-kcpp');
+
+        const runpodPingAllowed = await request(makeApp())
+            .post('/api/sd/comfyrunpod/ping')
+            .send({ url: upstreamBaseUrl });
+        expect(runpodPingAllowed.status).toBe(200);
+        expect(upstreamHits.at(-1).headers.authorization).toBe('Bearer sk-saved-runpod');
+
+        // Keyless remote tokenizer & KoboldCpp search succeed without saved URLs
+        clearSecrets();
+        writeSettings({});
+        upstreamHits = [];
+
+        const keylessTok = await request(makeApp())
+            .post('/api/tokenizers/remote/textgenerationwebui/encode')
+            .send({ url: upstreamBaseUrl, api_type: TEXTGEN_TYPES.VLLM, model: 'm1', text: 'hello' });
+        expect(keylessTok.status).toBe(200);
+        expect(upstreamHits.at(-1).headers.authorization).toBeUndefined();
+
+        const keylessSearch = await request(makeApp())
+            .post('/api/search/koboldcpp')
+            .send({ url: upstreamBaseUrl, query: 'hello' });
+        expect(keylessSearch.status).toBe(200);
+        expect(upstreamHits.at(-1).headers.authorization).toBeUndefined();
     });
 });

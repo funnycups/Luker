@@ -730,8 +730,14 @@ const comfyRunPod = express.Router();
 comfyRunPod.post('/ping', requireRequestSecret(SECRET_KEYS.COMFY_RUNPOD), async (request, response) => {
     try {
         const key = request.resolvedSecret;
+        const rawUrl = String(request.body?.url || '').trim();
+        await assertSavedSecretAllowedForUrl(request, {
+            targetUrl: rawUrl,
+            officialOrigin: 'https://api.runpod.ai',
+            mode: 'media',
+        });
 
-        const url = new URL(urlJoin(request.body.url, '/health'));
+        const url = new URL(urlJoin(rawUrl, '/health'));
 
         const result = await fetch(url, {
             method: 'GET',
@@ -748,15 +754,37 @@ comfyRunPod.post('/ping', requireRequestSecret(SECRET_KEYS.COMFY_RUNPOD), async 
 
         return response.sendStatus(200);
     } catch (error) {
+        if (error instanceof ProbeError || error instanceof SecretResolutionError) {
+            return response.status(error.status).json({ error: { code: error.code, message: error.message } });
+        }
         console.error(error);
         return response.sendStatus(500);
     }
 });
 
-comfyRunPod.post('/generate', (req, res) => runLukerDispatch(req, res, {
-    endpoint: 'sd/comfyrunpod',
-    select: () => dispatchSdComfyRunPod,
-}));
+comfyRunPod.post('/generate', async (req, res) => {
+    try {
+        const rawUrl = String(req.body?.url || '').trim();
+        const key = resolveSdSecret({ body: req.body, user: req.user }, SECRET_KEYS.COMFY_RUNPOD, { allowEmpty: true });
+        if (rawUrl && key) {
+            await assertSavedSecretAllowedForUrl(req, {
+                targetUrl: rawUrl,
+                officialOrigin: 'https://api.runpod.ai',
+                mode: 'media',
+            });
+        }
+    } catch (error) {
+        if (error instanceof ProbeError || error instanceof SecretResolutionError) {
+            return res.status(error.status).json({ error: { code: error.code, message: error.message } });
+        }
+        console.error(error);
+        return res.sendStatus(500);
+    }
+    return runLukerDispatch(req, res, {
+        endpoint: 'sd/comfyrunpod',
+        select: () => dispatchSdComfyRunPod,
+    });
+});
 
 const together = express.Router();
 

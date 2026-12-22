@@ -5,6 +5,7 @@ import ipRegex from 'ip-regex';
 
 import { decode } from 'html-entities';
 import { parseRequestedSecretId, resolveRequestSecret, SECRET_KEYS, SecretResolutionError } from './secrets.js';
+import { ProbeError, assertSavedSecretAllowedForUrl, resolveAlternateTargetUrl } from './backends/model-list-probe-utils.js';
 import { trimV1 } from '../util.js';
 import { redactError, redactText } from '../util/redact.js';
 import { setAdditionalHeadersByType } from '../additional-headers.js';
@@ -1097,7 +1098,18 @@ router.post('/koboldcpp', async (request, response) => {
 
         console.debug('KoboldCpp search query', query);
 
-        const baseUrl = trimV1(url);
+        const rawUrl = String(url).trim();
+        const baseUrl = trimV1(rawUrl);
+        const secret = resolveRequestSecret(request, SECRET_KEYS.KOBOLDCPP);
+        if (rawUrl && secret) {
+            await assertSavedSecretAllowedForUrl(request, {
+                targetUrl: rawUrl,
+                alternateTargetUrl: resolveAlternateTargetUrl(rawUrl, baseUrl),
+                officialOrigin: '',
+                mode: 'cc',
+            });
+        }
+
         const args = {
             method: 'POST',
             headers: {},
@@ -1119,6 +1131,9 @@ router.post('/koboldcpp', async (request, response) => {
         console.debug('KoboldCpp search response', data);
         return response.json(data);
     } catch (error) {
+        if (error instanceof ProbeError) {
+            return response.status(error.status).json({ error: { code: error.code, message: error.message } });
+        }
         if (error instanceof SecretResolutionError) {
             return response.status(error.status).json({ error: error.message });
         }
