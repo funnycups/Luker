@@ -131,6 +131,36 @@ describe('npc-attribution', () => {
         ]);
     });
 
+    test('alignAttribution distinguishes sequential duplicate quotes by speaker', () => {
+        const toolSegments = [
+            { quote_text: 'Yes.', speaker: 'Alice' },
+            { quote_text: 'Yes.', speaker: 'Bob' },
+        ];
+        const quoteWindow = [
+            { qIndex: 0, content: 'Yes.' },
+            { qIndex: 1, content: 'Yes.' },
+        ];
+        expect(alignAttribution(toolSegments, quoteWindow)).toEqual([
+            { qIndex: 0, speaker: 'Alice' },
+            { qIndex: 1, speaker: 'Bob' },
+        ]);
+    });
+
+    test('alignAttribution wraps around to unconsumed earlier tool segments for fuzzy substring fallback', () => {
+        const toolSegments = [
+            { quote_text: 'Hello there', speaker: 'Guard' },
+            { quote_text: 'Wait!', speaker: 'Merchant' },
+        ];
+        const quoteWindow = [
+            { qIndex: 0, content: 'Wait!' },
+            { qIndex: 1, content: 'Hello there, traveler!' },
+        ];
+        expect(alignAttribution(toolSegments, quoteWindow)).toEqual([
+            { qIndex: 0, speaker: 'Merchant' },
+            { qIndex: 1, speaker: 'Guard' },
+        ]);
+    });
+
     test('buildRoster merges chat participants and cached NPC names', () => {
         const context = makeContext({ chat: [] });
         const map = { 3: { mesHash: 'x', segments: [{ qIndex: 0, speaker: 'Marta' }, { qIndex: 1, speaker: null }] } };

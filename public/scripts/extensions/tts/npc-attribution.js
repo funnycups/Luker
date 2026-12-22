@@ -162,6 +162,16 @@ export function alignAttribution(toolSegments, quoteWindow) {
                 }
             }
         }
+        if (hit === -1) {
+            for (let i = 0; i < Math.min(cursor, tools.length); i++) {
+                if (consumed.has(i)) continue;
+                const quoteText = String(tools[i]?.quote_text ?? '');
+                if (quoteText.length > 0 && (quoteText.includes(quote.content) || quote.content.includes(quoteText))) {
+                    hit = i;
+                    break;
+                }
+            }
+        }
         if (hit !== -1) {
             consumed.add(hit);
             if (hit >= cursor) cursor = hit + 1;
