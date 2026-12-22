@@ -78,6 +78,8 @@ const doNewChatSpy = jest.fn(async () => {});
 const getPastCharacterChatsSpy = jest.fn(async () => []);
 const deleteCharacterChatByNameSpy = jest.fn(async () => {});
 const saveSettingsDebouncedSpy = jest.fn();
+const saveChatConditionalSpy = jest.fn(async () => {});
+const eventEmitSpy = jest.fn(async () => {});
 const flushPendingSettingsSaveSpy = jest.fn(async () => {});
 const reconcileServerSettingsDeltaSpy = jest.fn();
 
@@ -102,7 +104,7 @@ jest.unstable_mockModule('../public/script.js', () => ({
     eventSource: {
         on: () => {},
         off: () => {},
-        emit: async () => {},
+        emit: eventEmitSpy,
         once: () => {},
         makeFirst: () => {},
         emitAndWait: () => Promise.resolve(),
@@ -114,6 +116,7 @@ jest.unstable_mockModule('../public/script.js', () => ({
     getRequestHeaders: () => ({ 'Content-Type': 'application/json', 'X-CSRF-Token': 'test-csrf' }),
     flushPendingSettingsSave: flushPendingSettingsSaveSpy,
     reconcileServerSettingsDelta: reconcileServerSettingsDeltaSpy,
+    saveChatConditional: saveChatConditionalSpy,
     saveSettingsDebounced: saveSettingsDebouncedSpy,
     renameCharacter: renameCharacterSpy,
     deleteCharacter: deleteCharacterSpy,
@@ -346,13 +349,43 @@ describe('three-layer frontend lifecycle and UI API parity', () => {
         expect(updateDataSpy).toHaveBeenCalledWith(0, {
             description: 'Updated bio',
             tags: ['fantasy', 'mage'],
-        });
+        }, { immediate: true });
         expect(writeExtSpy).toHaveBeenCalledWith(0, 'talkativeness', 0.75);
         expect(writeExtSpy).toHaveBeenCalledWith(0, 'depth_prompt', {
             prompt: 'new prompt',
             depth: 4,
             role: 'system',
             extra: 'keep',
+        });
+
+        // Shallow character card: must unshallow before reading prevExt so sibling depth_prompt keys survive
+        const shallowCard = {
+            avatar: 'Shallow.png',
+            name: 'Shallow',
+            shallow: true,
+            data: { extensions: {} },
+        };
+        const shallowList = [shallowCard];
+        const unshallowSpy = jest.fn(async (idx) => {
+            shallowList[idx].shallow = false;
+            shallowList[idx].data.extensions = {
+                depth_prompt: { prompt: 'hydrated prompt', depth: 4, role: 'user' },
+            };
+        });
+        const shallowWriteExt = jest.fn(async () => true);
+        await ctx.character.updateFields('Shallow.png', {
+            depth_prompt_depth: 2,
+        }, {
+            characters: shallowList,
+            unshallowCharacter: unshallowSpy,
+            updateCharacterData: jest.fn(async () => {}),
+            writeExtensionField: shallowWriteExt,
+        });
+        expect(unshallowSpy).toHaveBeenCalledWith(0);
+        expect(shallowWriteExt).toHaveBeenCalledWith(0, 'depth_prompt', {
+            prompt: 'hydrated prompt',
+            depth: 2,
+            role: 'user',
         });
     });
 
@@ -529,47 +562,84 @@ describe('three-layer frontend lifecycle and UI API parity', () => {
         }
     });
 
-    test('ctx.chats.merge and ctx.chats.split delegate to chat-merge-split endpoints', async () => {
+    test('ctx.chats.merge and ctx.chats.split delegate to chat-merge-split endpoints, sync in-memory group.chats, flush active source chat, and emit events', async () => {
         const fetchCalls = [];
         globalThis.fetch = jest.fn(async (url, init = {}) => {
             fetchCalls.push({ url, body: init.body ? JSON.parse(init.body) : null });
             if (url === '/api/chats/merge') {
-                return { ok: true, status: 200, json: async () => ({ ok: true, new_chat: 'MergedChat' }) };
+                return { ok: true, status: 200, json: async () => ({ ok: true, new_chat: { file_name: 'MergedChat', message_count: 4 } }) };
             }
             if (url === '/api/chats/group/split') {
-                return { ok: true, status: 200, json: async () => ({ ok: true, new_chats: ['Part 1', 'Part 2'] }) };
+                return {
+                    ok: true,
+                    status: 200,
+                    json: async () => ({
+                        ok: true,
+                        new_chats: [
+                            { file_name: 'Part 1', message_count: 2 },
+                            { file_name: 'Part 2', message_count: 3 },
+                        ],
+                    }),
+                };
             }
             throw new Error(`Unexpected fetch: ${url}`);
         });
 
-        const ctx = getContext();
-        const merged = await ctx.chats.merge({
-            isGroup: false,
-            avatarUrl: 'Alice.png',
-            segments: [{ file_name: 'a.jsonl', from: 0, to: 3 }],
-            targetName: 'MergedChat',
-        });
-        expect(merged).toBe('MergedChat');
+        const grp = { id: 'grp-1', chats: ['full'] };
+        groupChatsMod.groups.splice(0, groupChatsMod.groups.length, grp);
 
-        const split = await globalThis.lukerContext.chats.split({
-            isGroup: true,
-            groupId: 'grp-1',
-            sourceFileName: 'full.jsonl',
-            splitPoints: [2],
-            targetNames: ['Part 1', 'Part 2'],
-        });
-        expect(split).toEqual(['Part 1', 'Part 2']);
+        const { eventSource: realEventSource, event_types: realEventTypes } = await import('../public/scripts/events.js');
+        const receivedEvents = [];
+        const onMerged = (payload) => receivedEvents.push({ type: 'chat_merged', payload });
+        const onSplit = (payload) => receivedEvents.push({ type: 'chat_split', payload });
+        realEventSource.on(realEventTypes.CHAT_MERGED, onMerged);
+        realEventSource.on(realEventTypes.CHAT_SPLIT, onSplit);
 
-        expect(fetchCalls).toEqual([
-            {
-                url: '/api/chats/merge',
-                body: { avatar_url: 'Alice.png', segments: [{ file_name: 'a.jsonl', from: 0, to: 3 }], target_name: 'MergedChat' },
-            },
-            {
-                url: '/api/chats/group/split',
-                body: { id: 'grp-1', source_file_name: 'full.jsonl', split_points: [2], target_names: ['Part 1', 'Part 2'] },
-            },
-        ]);
+        try {
+            const ctx = getContext();
+            const merged = await ctx.chats.merge({
+                isGroup: false,
+                avatarUrl: 'Alice.png',
+                segments: [{ source: 'chat-1', from: 0, to: 3 }],
+                targetName: 'MergedChat',
+            });
+            expect(merged).toEqual({ file_name: 'MergedChat', message_count: 4 });
+            expect(saveChatConditionalSpy).toHaveBeenCalledTimes(1);
+            expect(receivedEvents).toContainEqual({
+                type: 'chat_merged',
+                payload: expect.objectContaining({
+                    isGroup: false,
+                    avatarUrl: 'Alice.png',
+                    sources: ['chat-1'],
+                    target: 'MergedChat',
+                }),
+            });
+
+            const split = await globalThis.lukerContext.chats.split({
+                isGroup: true,
+                groupId: 'grp-1',
+                sourceFileName: 'full.jsonl',
+                splitPoints: [2],
+                targetNames: ['Part 1', 'Part 2'],
+            });
+            expect(split).toEqual([
+                { file_name: 'Part 1', message_count: 2 },
+                { file_name: 'Part 2', message_count: 3 },
+            ]);
+            expect(grp.chats).toEqual(['full', 'Part 1', 'Part 2']);
+            expect(receivedEvents).toContainEqual({
+                type: 'chat_split',
+                payload: expect.objectContaining({
+                    isGroup: true,
+                    groupId: 'grp-1',
+                    source: 'full.jsonl',
+                    targets: ['Part 1', 'Part 2'],
+                }),
+            });
+        } finally {
+            realEventSource.removeListener(realEventTypes.CHAT_MERGED, onMerged);
+            realEventSource.removeListener(realEventTypes.CHAT_SPLIT, onSplit);
+        }
     });
 
     test('ctx.replaceWorldBookEntries wipes existing entries, assigns fresh uids, and saves immediately', async () => {

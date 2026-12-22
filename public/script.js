@@ -1513,7 +1513,8 @@ export function setAnimationDuration(ms = null) {
  * @param {object|number|string} [entityOrKey] - An entity with id property (character, group, tag), or directly an id or tag key. If not provided, the active character is reset to `null`.
  */
 export function setActiveCharacter(entityOrKey) {
-    setActiveCharacterValue(entityOrKey ? getTagKeyForEntity(entityOrKey) : null);
+    const hasKey = entityOrKey !== null && entityOrKey !== undefined && entityOrKey !== '';
+    setActiveCharacterValue(hasKey ? getTagKeyForEntity(entityOrKey) : null);
     if (active_character) setActiveGroupValue(null);
 }
 
@@ -1522,7 +1523,8 @@ export function setActiveCharacter(entityOrKey) {
  * @param {object|number|string} [entityOrKey] - An entity with id property (character, group, tag), or directly an id or tag key. If not provided, the active group is reset to `null`.
  */
 export function setActiveGroup(entityOrKey) {
-    setActiveGroupValue(entityOrKey ? getTagKeyForEntity(entityOrKey) : null);
+    const hasKey = entityOrKey !== null && entityOrKey !== undefined && entityOrKey !== '';
+    setActiveGroupValue(hasKey ? getTagKeyForEntity(entityOrKey) : null);
     if (active_group) setActiveCharacterValue(null);
 }
 
@@ -1643,6 +1645,12 @@ const characterCatalog = createCharacterCatalogController({
     syncAfterBatchLorebooksMutated: (...args) => syncAfterBatchLorebooksMutated(...args),
     maybeApplyCharacterBoundPreset,
     printMessages: (...args) => printMessages(...args),
+    refreshActiveGroupMembers: (groupId) => {
+        if (menu_type === 'group_edit') {
+            select_group_chats(groupId, true);
+        }
+    },
+    selectGroupMenu: (groupId) => select_group_chats(groupId, false),
     getCurrentChatId: (...args) => getCurrentChatId(...args),
     read_avatar_load: (...args) => read_avatar_load(...args),
 });
@@ -7142,6 +7150,7 @@ const characterDomBindings = createCharacterDomBindings({
     renderTemplateAsync,
     deleteCharacter,
     saveCharacterDebounced: (...args) => saveCharacterDebounced(...args),
+    cancelSaveCharacterDebounced: () => cancelDebounce(saveCharacterDebounced),
     formatCreatorNotes,
     updateFavButtonState: (...args) => characterCatalog.updateFavButtonState(...args),
     importCharacter: (...args) => characterCatalog.importCharacter(...args),

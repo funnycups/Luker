@@ -1364,4 +1364,34 @@ describe('createCharacterCatalogController', () => {
         expect(inProgress).toBe(false);
         expect(appRuntimeState.chatSession.isChatLoading).toBe(false);
     });
+
+    test('selectCharacterById updates active_character and persists settings only after switch guard succeeds', async () => {
+        const setActiveCharacter = jest.fn();
+        const saveSettingsDebounced = jest.fn();
+        let allowSwitch = false;
+        const { host } = makeBaseCatalogHost({
+            characters: [
+                { name: 'Alice', avatar: 'alice.png', chat: 'c1' },
+                { name: 'Bob', avatar: 'bob.png', chat: 'c2' },
+            ],
+            this_chid: 0,
+            host: {
+                setActiveCharacter,
+                saveSettingsDebounced,
+                confirmChatSwitchGuard: jest.fn(async () => allowSwitch),
+            },
+        });
+        const controller = createCharacterCatalogController(host);
+
+        // Cancelled switch guard must NOT mutate active_character or save settings
+        expect(await controller.selectCharacterById(1)).toBe(false);
+        expect(setActiveCharacter).not.toHaveBeenCalled();
+        expect(saveSettingsDebounced).not.toHaveBeenCalled();
+
+        // Confirmed switch updates active_character to target avatar and triggers saveSettingsDebounced
+        allowSwitch = true;
+        expect(await controller.selectCharacterById(1)).toBe(true);
+        expect(setActiveCharacter).toHaveBeenCalledWith('bob.png');
+        expect(saveSettingsDebounced).toHaveBeenCalledTimes(1);
+    });
 });

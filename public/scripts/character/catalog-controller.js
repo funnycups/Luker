@@ -30,6 +30,8 @@ import {
     this_chid,
 } from '../state/character-catalog-store.js';
 import {
+    active_character,
+    active_group,
     chat,
     chat_metadata,
     name1,
@@ -175,6 +177,14 @@ export function createCharacterCatalogController(host) {
                 if (isOpenOutdated?.() || host.isChatLoadFailed?.()) {
                     return false;
                 }
+                const switchedAvatar = String(characters[this_chid]?.avatar || characters[id]?.avatar || '').trim();
+                if (switchedAvatar) {
+                    const wasAlreadyActive = !active_group && active_character === switchedAvatar;
+                    host.setActiveCharacter?.(switchedAvatar);
+                    if (!wasAlreadyActive) {
+                        host.saveSettingsDebounced?.();
+                    }
+                }
                 return true;
             } else {
                 if (activeTransitionEpoch !== null && activeTransitionEpoch !== undefined) {
@@ -192,6 +202,10 @@ export function createCharacterCatalogController(host) {
                 }
                 switchMenu && setSelectedButton('character_edit');
                 select_selected_character(currentChid, { switchMenu });
+                if (targetAvatar && (active_group || active_character !== targetAvatar)) {
+                    host.setActiveCharacter?.(targetAvatar);
+                    host.saveSettingsDebounced?.();
+                }
                 return true;
             }
         } finally {
@@ -924,17 +938,16 @@ export function createCharacterCatalogController(host) {
                 const perPage = Number(accountStorage.getItem('Characters_PerPage')) || per_page_default;
                 const page = Math.floor(charIndex / perPage) + 1;
                 $('#rm_print_characters_pagination').pagination('go', page);
-                const selector = `#rm_print_characters_block [grid="${charId}"]`;
-                try {
-                    host.waitUntilCondition(() => document.querySelector(selector) !== null).then(() => {
-                        const element = $(selector);
-                        const scrollOffset = element.offset().top - element.parent().offset().top;
-                        element.parent().scrollTop(scrollOffset);
-                        host.flashHighlight(element, 5000);
-                    });
-                } catch (e) {
+                const escapedId = globalThis.CSS?.escape ? globalThis.CSS.escape(String(charId)) : String(charId).replace(/"/g, '\\"');
+                const selector = `#rm_print_characters_block [data-grid="${escapedId}"]`;
+                host.waitUntilCondition(() => document.querySelector(selector) !== null).then(() => {
+                    const element = $(selector);
+                    const scrollOffset = element.offset().top - element.parent().offset().top;
+                    element.parent().scrollTop(scrollOffset);
+                    host.flashHighlight(element, 5000);
+                }).catch((e) => {
                     console.error(e);
-                }
+                });
             }
         }, 250);
 
@@ -1365,6 +1378,8 @@ export function createCharacterCatalogController(host) {
             setActiveCharacter: host.setActiveCharacter,
             resetSelectedGroup: host.resetSelectedGroup,
             getSelectedGroup: host.getSelectedGroup,
+            refreshActiveGroupMembers: host.refreshActiveGroupMembers,
+            selectGroupMenu: host.selectGroupMenu,
             getName2: () => name2,
             getNeutralCharacterName: () => neutralCharacterName,
             confirmChatSwitchGuard: host.confirmChatSwitchGuard,

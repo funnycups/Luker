@@ -68,6 +68,8 @@ export function createGroupGenerationController({
     updateChatMetadata,
     getGroupChat,
     editGroup,
+    setActiveGroup = undefined,
+    saveSettingsDebounced = undefined,
     deleteGroup,
     captureGroupChatEntryOwnership,
     confirmDialog,
@@ -360,6 +362,8 @@ export function createGroupGenerationController({
                 if (loaded === false || isChatLoadFailed?.() || isOpenOutdated?.()) {
                     return false;
                 }
+                setActiveGroup?.(groupId);
+                saveSettingsDebounced?.();
                 return true;
             }
 
@@ -367,6 +371,7 @@ export function createGroupGenerationController({
                 releaseChatTransition(activeTransitionEpoch);
                 activeTransitionEpoch = null;
             }
+            setActiveGroup?.(groupId);
             return true;
         } finally {
             if (!enteredGetGroupChat && activeTransitionEpoch !== null && activeTransitionEpoch !== undefined) {

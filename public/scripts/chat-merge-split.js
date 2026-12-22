@@ -1,9 +1,17 @@
-import { confirmChatSwitchGuard, getRequestHeaders, openCharacterChat } from '../script.js';
+import {
+    characters,
+    confirmChatSwitchGuard,
+    getCurrentChatId,
+    getRequestHeaders,
+    openCharacterChat,
+    saveChatConditional,
+    this_chid,
+} from '../script.js';
 import { eventSource, event_types } from './events.js';
 import { t } from './i18n.js';
 import { callGenericPopup, Popup, POPUP_TYPE, POPUP_RESULT } from './popup.js';
 import { getContext } from './st-context.js';
-import { openGroupChat } from './group-chats.js';
+import { groups, openGroupChat, selected_group } from './group-chats.js';
 import { fetchGroupChatList } from './chats/lifecycle-flows.js';
 
 async function postJson(url, payload) {
@@ -24,21 +32,102 @@ async function postJson(url, payload) {
     return body;
 }
 
-export async function postMergeChats({ isGroup, avatarUrl, groupId, segments, targetName }) {
+function stripJsonlExt(fileName) {
+    return String(fileName || '').trim().replace(/\.jsonl$/i, '');
+}
+
+function isTargetActiveChatContext(isGroup, avatarUrl, groupId) {
+    if (isGroup) {
+        return Boolean(selected_group) && String(selected_group) === String(groupId || '');
+    }
+    return !selected_group && String(characters?.[this_chid]?.avatar || '') === String(avatarUrl || '');
+}
+
+function appendGroupChatsInMemory(groupId, fileNames) {
+    if (!groupId || !Array.isArray(groups) || !Array.isArray(fileNames) || fileNames.length === 0) {
+        return;
+    }
+    const group = groups.find(g => String(g?.id) === String(groupId));
+    if (!group) {
+        return;
+    }
+    if (!Array.isArray(group.chats)) {
+        group.chats = [];
+    }
+    for (const rawName of fileNames) {
+        const cleanName = stripJsonlExt(rawName);
+        if (cleanName && !group.chats.includes(cleanName)) {
+            group.chats.push(cleanName);
+        }
+    }
+}
+
+export async function postMergeChats({ isGroup, avatarUrl, groupId, segments, targetName, emitEvent = false }) {
+    const activeChatBase = stripJsonlExt(getCurrentChatId?.());
+    if (
+        activeChatBase
+        && isTargetActiveChatContext(isGroup, avatarUrl, groupId)
+        && Array.isArray(segments)
+        && segments.some(seg => stripJsonlExt(seg?.source ?? seg?.file_name) === activeChatBase)
+        && typeof saveChatConditional === 'function'
+    ) {
+        await saveChatConditional();
+    }
+
     const url = isGroup ? '/api/chats/group/merge' : '/api/chats/merge';
     const payload = isGroup
         ? { id: groupId, segments, target_name: targetName }
         : { avatar_url: avatarUrl, segments, target_name: targetName };
     const body = await postJson(url, payload);
-    return body.new_chat;
+    const created = body.new_chat;
+    const createdName = typeof created === 'string' ? created : created?.file_name;
+    if (isGroup && createdName) {
+        appendGroupChatsInMemory(groupId, [createdName]);
+    }
+    if (emitEvent && createdName) {
+        await emitChatMerged({
+            isGroup: Boolean(isGroup),
+            avatarUrl,
+            groupId,
+            sources: Array.isArray(segments) ? segments.map(seg => seg?.source ?? seg?.file_name).filter(Boolean) : [],
+            target: createdName,
+        });
+    }
+    return created;
 }
 
-export async function postSplitChat({ isGroup, avatarUrl, groupId, sourceFileName, splitPoints, targetNames }) {
+export async function postSplitChat({ isGroup, avatarUrl, groupId, sourceFileName, splitPoints, targetNames, emitEvent = false }) {
+    const activeChatBase = stripJsonlExt(getCurrentChatId?.());
+    if (
+        activeChatBase
+        && isTargetActiveChatContext(isGroup, avatarUrl, groupId)
+        && stripJsonlExt(sourceFileName) === activeChatBase
+        && typeof saveChatConditional === 'function'
+    ) {
+        await saveChatConditional();
+    }
+
     const url = isGroup ? '/api/chats/group/split' : '/api/chats/split';
     const payload = isGroup
         ? { id: groupId, source_file_name: sourceFileName, split_points: splitPoints, target_names: targetNames }
         : { avatar_url: avatarUrl, source_file_name: sourceFileName, split_points: splitPoints, target_names: targetNames };
     const body = await postJson(url, payload);
+    const createdList = Array.isArray(body.new_chats) ? body.new_chats : [];
+    const createdNames = createdList
+        .map(item => (typeof item === 'string' ? item : item?.file_name))
+        .filter(Boolean);
+    if (isGroup && createdNames.length > 0) {
+        appendGroupChatsInMemory(groupId, createdNames);
+    }
+    if (emitEvent && createdNames.length > 0) {
+        await emitChatSplit({
+            isGroup: Boolean(isGroup),
+            avatarUrl,
+            groupId,
+            source: sourceFileName,
+            targets: createdNames,
+        });
+    }
     return body.new_chats;
 }
 

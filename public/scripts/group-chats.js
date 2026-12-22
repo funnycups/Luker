@@ -120,6 +120,7 @@ import {
     watchChatOpens,
     reloadAfterChatLoadError,
     chatLoadFailed,
+    saveSettingsDebounced,
 } from '../script.js';
 import { createGroupGenerationController } from './lib/group-generation-controller.js';
 import { settleChatChanged } from './floor-state.js';
@@ -136,7 +137,7 @@ import { fetchMediaDeletionCandidates, promptMediaDeletion } from './media-delet
 import { buildBoundLorebooksPromptHtml } from './character/delete-character-flow.js';
 import { executeDeleteGroupChatFlow, executeDeleteGroupFlow, fetchGroupChatList } from './chats/lifecycle-flows.js';
 import { executeGroupChatSaveAttempt } from './chats/persistence.js';
-import { setChatLoading } from './state/chat-session-store.js';
+import { setActiveCharacterValue, setActiveGroupValue, setChatLoading } from './state/chat-session-store.js';
 import { is_group_generating, setIsGroupGenerating } from './state/generation-runtime-store.js';
 
 export {
@@ -1238,6 +1239,15 @@ const {
     updateChatMetadata: (...args) => updateChatMetadata(...args),
     getGroupChat: (...args) => getGroupChat(...args),
     editGroup: (...args) => editGroup(...args),
+    setActiveGroup: (groupId) => {
+        const hasKey = groupId !== null && groupId !== undefined && groupId !== '';
+        const nextGroupKey = hasKey ? String(groupId) : null;
+        setActiveGroupValue(nextGroupKey);
+        if (nextGroupKey) {
+            setActiveCharacterValue(null);
+        }
+    },
+    saveSettingsDebounced: (...args) => saveSettingsDebounced(...args),
     deleteGroup: (...args) => deleteGroup(...args),
     captureGroupChatEntryOwnership: (...args) => captureGroupChatEntryOwnership(...args),
     confirmDialog: (...args) => Popup.show.confirm(...args),

@@ -946,9 +946,9 @@ export async function initRossMods() {
         } else { accountStorage.setItem('LNavOpened', 'false'); }
     });
 
-    //save state of Left nav being open or closed
-    $('#WorldInfo').on('click', function () {
-        if (!$('#WorldInfo').hasClass('openIcon')) {
+    //save state of World Info drawer being open or closed
+    $('#WIDrawerIcon').on('click', function () {
+        if (!$('#WIDrawerIcon').hasClass('openIcon')) {
             accountStorage.setItem('WINavOpened', 'true');
         } else { accountStorage.setItem('WINavOpened', 'false'); }
     });
@@ -968,23 +968,6 @@ export async function initRossMods() {
 
     $(SelectedCharacterTab).on('click', function () { accountStorage.setItem('SelectedNavTab', 'rm_button_selected_ch'); });
     $('#rm_button_characters').on('click', function () { accountStorage.setItem('SelectedNavTab', 'rm_button_characters'); });
-
-    // when a char is selected from the list, save them as the auto-load character for next page load
-
-    // when a char is selected from the list, save their name as the auto-load character for next page load
-    $(document).on('click', '.character_select', function () {
-        const characterId = $(this).attr('data-chid');
-        setActiveCharacter(characterId);
-        setActiveGroup(null);
-        saveSettingsDebounced();
-    });
-
-    $(document).on('click', '.group_select', function () {
-        const groupId = $(this).attr('data-chid') || $(this).attr('data-grid');
-        setActiveCharacter(null);
-        setActiveGroup(groupId);
-        saveSettingsDebounced();
-    });
 
     if (sendTextareaCssAutofit) {
         let lastHeight = chatBlock.offsetHeight;
@@ -1212,7 +1195,7 @@ export async function initRossMods() {
             ) {
                 const isUserMesList = document.querySelectorAll('div[is_user="true"]');
                 const lastIsUserMes = isUserMesList[isUserMesList.length - 1];
-                const editMes = lastIsUserMes.querySelector('.mes_block .mes_edit');
+                const editMes = lastIsUserMes?.querySelector('.mes_block .mes_edit') ?? null;
                 if (editMes !== null) {
                     $(editMes).trigger('click');
                     return;

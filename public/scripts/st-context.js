@@ -2860,11 +2860,11 @@ export function getContext() {
             },
             merge: async (params) => {
                 const mod = await import('./chat-merge-split.js');
-                return await mod.postMergeChats(params);
+                return await mod.postMergeChats({ ...params, emitEvent: true });
             },
             split: async (params) => {
                 const mod = await import('./chat-merge-split.js');
-                return await mod.postSplitChat(params);
+                return await mod.postSplitChat({ ...params, emitEvent: true });
             },
         },
         saveMetadata,
