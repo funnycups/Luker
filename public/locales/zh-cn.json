@@ -7951,7 +7951,7 @@
     "Replace skill": "替换",
     "Visible to this agent. Click to deny, or x to remove.": "此 Agent 可见。点击切换为屏蔽；x 移除。",
     "Loading skills...": "正在加载 Skills……",
-    "Skills": "Skills",
+    "Skills": "技能",
     "\"${0}\": [${1}] → [${2}]": "「${0}」：[${1}] → [${2}]",
     "(no orchestrator presets)": "（没有可选的编排预设）",
     "[${0}] → [${1}]": "[${0}] → [${1}]",

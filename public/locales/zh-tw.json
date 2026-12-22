@@ -7944,7 +7944,7 @@
     "Replace skill": "取代",
     "Visible to this agent. Click to deny, or x to remove.": "此 Agent 可見。點擊切換為封鎖；x 移除。",
     "Loading skills...": "正在載入 Skills……",
-    "Skills": "Skills",
+    "Skills": "技能",
     "\"${0}\": [${1}] → [${2}]": "「${0}」：[${1}] → [${2}]",
     "(no orchestrator presets)": "（沒有可選的編排預設）",
     "[${0}] → [${1}]": "[${0}] → [${1}]",

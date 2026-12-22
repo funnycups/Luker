@@ -1204,7 +1204,7 @@ export const ZH_TW = {
     'Plot planner': '劇情規劃',
     'Memory filter': '記憶篩選',
     'Reviewer': '審稿',
-    'Summarizer': '匯總',
+    'Summarizer': '彙總',
     'Single assistant': '單助手',
     'Dispatcher': '調度員',
     'Researcher': '研究員',
