@@ -1556,11 +1556,22 @@ final class ViewController: UIViewController {
         let key = LukerHttpAuthStore.storageKey(host: host, port: space.port, realm: realm)
         let stored = LukerHttpAuthStore.shared.load(host: host, port: space.port, realm: realm)
         let lastAttempted = recentHttpAuthAttempts[key]
+        let failedCredentials: LukerHttpAuthCredentials?
+        if challenge.previousFailureCount > 0,
+           let proposed = challenge.proposedCredential,
+           proposed.hasPassword,
+           let user = proposed.user,
+           let password = proposed.password {
+            failedCredentials = LukerHttpAuthCredentials(username: user, password: password)
+        } else {
+            failedCredentials = nil
+        }
 
         switch LukerHttpAuthPolicy.decide(
             previousFailureCount: challenge.previousFailureCount,
             stored: stored,
-            lastAttempted: lastAttempted
+            lastAttempted: lastAttempted,
+            failedCredentials: failedCredentials
         ) {
         case .useStoredCredentials(let credentials):
             recentHttpAuthAttempts[key] = credentials

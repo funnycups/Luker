@@ -19,21 +19,31 @@ enum LukerHttpAuthPolicy {
     /// An initial challenge (`previousFailureCount == 0`) reuses stored
     /// credentials silently so subsequent SPA downloads, subresource
     /// connections, and popup windows on the same protected origin do not
-    /// invalidate saved credentials. A follow-up challenge
-    /// (`previousFailureCount > 0`) means the server rejected the supplied
-    /// credentials; any stored entry is cleared and the dialog prefills
-    /// `lastAttempted ?? stored` for correction.
+    /// invalidate saved credentials. When a follow-up challenge
+    /// (`previousFailureCount > 0`) reports `failedCredentials` from an
+    /// in-flight request that differ from newer `stored` credentials saved on a
+    /// concurrent connection, the updated `stored` entry is reused instead of
+    /// clearing the store. Otherwise any rejected stored entry is cleared and
+    /// the dialog prefills `lastAttempted ?? failedCredentials ?? stored` for
+    /// correction.
     static func decide(
         previousFailureCount: Int,
         stored: LukerHttpAuthCredentials?,
-        lastAttempted: LukerHttpAuthCredentials?
+        lastAttempted: LukerHttpAuthCredentials?,
+        failedCredentials: LukerHttpAuthCredentials? = nil
     ) -> LukerHttpAuthAction {
         if previousFailureCount == 0, let stored {
             return .useStoredCredentials(stored)
         }
+        if previousFailureCount > 0,
+           let stored,
+           let failedCredentials,
+           stored != failedCredentials {
+            return .useStoredCredentials(stored)
+        }
         let shouldClearStored = previousFailureCount > 0 && stored != nil
         return .promptUser(
-            prefill: lastAttempted ?? stored,
+            prefill: lastAttempted ?? failedCredentials ?? stored,
             clearStoredCredentials: shouldClearStored
         )
     }
