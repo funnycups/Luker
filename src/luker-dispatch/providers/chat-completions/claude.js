@@ -122,7 +122,7 @@ export async function dispatchClaude(ctx) {
             useTools,
             getPromptNames({ body }),
         );
-        const enableAdaptiveThinking = getConfigValue('claude.enableAdaptiveThinking', true, 'boolean');
+        const enableAdaptiveThinking = getConfigValue('claude.enableAdaptiveThinking', false, 'boolean');
         const caps = resolveModelCapabilities(body.model, { source: 'claude', enableAdaptiveThinking });
         const useThinking = caps.reasoning.mode !== 'none';
         const useWebSearch = caps.tools.webSearch !== 'unsupported' && Boolean(body.enable_web_search);

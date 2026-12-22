@@ -181,12 +181,18 @@ export function isUpdateCheckDisabled() {
  * @returns {object} Config object
  */
 export function reloadConfigCache() {
-    CACHED_CONFIG = null;
-    const config = getConfig();
+    if (CONFIG_PATH === null || !fs.existsSync(CONFIG_PATH)) {
+        throw new Error('Config file path is not initialized or does not exist.');
+    }
+    const parsed = yaml.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('config.yaml root must be a YAML mapping object.');
+    }
+    CACHED_CONFIG = parsed;
     if (logLevelInstalled) {
         setupLogLevel();
     }
-    return config;
+    return CACHED_CONFIG;
 }
 
 /**

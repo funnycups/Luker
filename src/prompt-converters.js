@@ -10,7 +10,7 @@ import {
 } from '../public/scripts/lib/tool-turn-replay.js';
 
 function getPromptPlaceholder() {
-    return getConfigValue('promptPlaceholder', 'Let\'s get started.');
+    return getConfigValue('promptPlaceholder', '[Start a new chat]');
 }
 
 const REASONING_EFFORT = {

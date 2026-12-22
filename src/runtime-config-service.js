@@ -83,7 +83,7 @@ function findActiveEnvKey(key) {
 function coerceEnvValue(field, rawEnvValue) {
     if (Array.isArray(field.defaultValue)) {
         const parsed = tryParse(rawEnvValue);
-        return parsed ?? cloneValue(field.defaultValue);
+        return Array.isArray(parsed) ? parsed : cloneValue(field.defaultValue);
     }
 
     switch (field.type) {
@@ -179,6 +179,18 @@ export function createRuntimeConfigService() {
     /** @type {RuntimeConfigBootSnapshot | null} */
     let bootSnapshot = null;
 
+    function collectUnmanagedEntries(obj, prefix = [], out = {}) {
+        if (!isPlainObject(obj)) return out;
+        for (const [k, v] of Object.entries(obj)) {
+            const nextPath = [...prefix, k];
+            const dotKey = nextPath.join('.');
+            if (RUNTIME_CONFIG_FIELD_MAP.has(dotKey)) continue;
+            if (isPlainObject(v)) collectUnmanagedEntries(v, nextPath, out);
+            else out[dotKey] = JSON.stringify(v);
+        }
+        return out;
+    }
+
     function captureBootSnapshotFromParsed(resolvedConfigPath, parsed) {
         const diskValues = readDiskValuesFromParsed(parsed);
         /** @type {Record<string, unknown>} */
@@ -194,6 +206,7 @@ export function createRuntimeConfigService() {
         bootSnapshot = {
             configPath: resolvedConfigPath,
             bootFileValues,
+            bootUnmanagedValues: collectUnmanagedEntries(parsed),
         };
     }
 
@@ -252,6 +265,17 @@ export function createRuntimeConfigService() {
                             },
                     );
                 }
+            }
+        }
+
+        const currentUnmanaged = collectUnmanagedEntries(parsed);
+        const allUnmanagedKeys = new Set([
+            ...Object.keys(bootSnapshot.bootUnmanagedValues ?? {}),
+            ...Object.keys(currentUnmanaged),
+        ]);
+        for (const key of allUnmanagedKeys) {
+            if (bootSnapshot.bootUnmanagedValues?.[key] !== currentUnmanaged[key]) {
+                pendingRestart.push({ key, redacted: true });
             }
         }
 

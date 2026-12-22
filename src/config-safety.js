@@ -23,7 +23,12 @@ function readYamlBool(rawValue, defaultValue) {
  *   frontend i18n layer, plus English fallback messages for non-UI clients.
  */
 export function validateConfigSafety(parsed) {
-    if (!parsed || typeof parsed !== 'object') return { codes: [], errors: [] };
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return {
+            codes: ['CONFIG_UNSAFE_INVALID_ROOT'],
+            errors: ['Refusing to save: config.yaml root must be a YAML mapping object.'],
+        };
+    }
     const codes = [];
     const errors = [];
 

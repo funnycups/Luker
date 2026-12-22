@@ -584,4 +584,36 @@ describe('runtime config service state, safety, overrides, and boot snapshot', (
         expect(savedNumeric.state.values['performance.memoryCacheCapacity']).toBe('0');
         expect(savedNumeric.state.pendingRestart).toEqual([]);
     });
+
+    test('rejects non-object YAML roots, preserves cache on bad reload, validates array env JSON, and tracks unmanaged restart diffs', async () => {
+        const { validateConfigSafety } = await import('../src/config-safety.js');
+        expect(validateConfigSafety([]).codes).toEqual(['CONFIG_UNSAFE_INVALID_ROOT']);
+        expect(validateConfigSafety(null).codes).toEqual(['CONFIG_UNSAFE_INVALID_ROOT']);
+        expect(validateConfigSafety('scalar').codes).toEqual(['CONFIG_UNSAFE_INVALID_ROOT']);
+
+        await fsPromises.writeFile(configPath, 'listen: false\npromptPlaceholder: "live-ok"\n', 'utf8');
+        reloadConfigCache();
+        expect(getConfigValue('promptPlaceholder', '')).toBe('live-ok');
+
+        await fsPromises.writeFile(configPath, '- not-a-mapping\n', 'utf8');
+        expect(() => reloadConfigCache()).toThrow(/mapping object/i);
+        expect(getConfigValue('promptPlaceholder', '')).toBe('live-ok');
+
+        await fsPromises.writeFile(configPath, 'listen: false\ncustomFlag: alpha\n', 'utf8');
+        reloadConfigCache();
+        captureRuntimeConfigBootSnapshot(configPath);
+        await fsPromises.writeFile(configPath, 'listen: false\ncustomFlag: beta\n', 'utf8');
+        const state = await readStructuredConfigState(configPath);
+        expect(state.pendingRestart).toContainEqual({ key: 'customFlag', redacted: true });
+
+        const savedEnv = process.env.LUKER_WHITELISTIMPORTDOMAINS;
+        process.env.LUKER_WHITELISTIMPORTDOMAINS = '123';
+        try {
+            const envState = await readStructuredConfigState(configPath);
+            expect(Array.isArray(envState.effectiveValues.whitelistImportDomains)).toBe(true);
+        } finally {
+            if (savedEnv === undefined) delete process.env.LUKER_WHITELISTIMPORTDOMAINS;
+            else process.env.LUKER_WHITELISTIMPORTDOMAINS = savedEnv;
+        }
+    });
 });
