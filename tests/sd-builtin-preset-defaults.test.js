@@ -86,11 +86,26 @@ const { captureIllustrationInput } = await import('../public/scripts/extensions/
 const { runExplorationAgent } = await import('../public/scripts/extensions/stable-diffusion/exploration/agent.js');
 const { runCharacterBuilderTurn } = await import('../public/scripts/extensions/stable-diffusion/exploration/dialog-agent.js');
 const { createCharacterDraft } = await import('../public/scripts/extensions/stable-diffusion/exploration/dialog-draft.js');
-const { createSandboxProfileStore } = await import('./util/sd-sandbox-store.js');
+const { createCharacterProfileStore } = await import('../public/scripts/extensions/stable-diffusion/character-archive/store.js');
 const { initSettingsUi } = await import('../public/scripts/extensions/stable-diffusion/illustration/settings-ui.js');
 const { initIllustration } = await import('../public/scripts/extensions/stable-diffusion/illustration/index.js');
 const { resolveIllustrationLlmPreset } = await import('../public/scripts/extensions/stable-diffusion/preset-ref.js');
 const { resolveExplorationLlm } = await import('../public/scripts/extensions/stable-diffusion/exploration/agent.js');
+
+function makeMemoryProfileStore() {
+    const state = new Map();
+    return createCharacterProfileStore({
+        async getGlobalState(ns) {
+            return { ok: true, state: state.has(ns) ? structuredClone(state.get(ns)) : {} };
+        },
+        async updateGlobalState(ns, updater) {
+            const prev = state.has(ns) ? structuredClone(state.get(ns)) : {};
+            const next = await updater(prev);
+            if (next !== null && next !== undefined) state.set(ns, structuredClone(next));
+            return { ok: true, state: state.has(ns) ? structuredClone(state.get(ns)) : {} };
+        },
+    });
+}
 
 function installMinimalJQuery() {
     function wrap(elements) {
@@ -419,7 +434,7 @@ describe('SD built-in plugin-only preset defaults', () => {
 
         await runExplorationAgent({
             context,
-            profileStore: createSandboxProfileStore(),
+            profileStore: makeMemoryProfileStore(),
             targets: [{ name: 'Iris' }],
             sourcePolicy: { kind: 'none' },
             preset: {
@@ -439,7 +454,7 @@ describe('SD built-in plugin-only preset defaults', () => {
             messages: [{ role: 'user', content: 'Hello' }],
             draft: createCharacterDraft(),
             sourcePolicy: { kind: 'none' },
-            profileStore: createSandboxProfileStore(),
+            profileStore: makeMemoryProfileStore(),
             media: {
                 sessionId: 'sess_1',
                 getCapabilities: async () => ({ availableLoras: { names: [], includeWeight: false } }),

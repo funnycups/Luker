@@ -8,8 +8,26 @@ import {
 import {
     runCharacterBuilderTurn,
 } from '../public/scripts/extensions/stable-diffusion/exploration/dialog-agent.js';
-import { CHARACTER_PROFILES_NAMESPACE, profileVersion } from '../public/scripts/extensions/stable-diffusion/character-archive/store.js';
-import { createSandboxProfileStore } from './util/sd-sandbox-store.js';
+import {
+    CHARACTER_PROFILES_NAMESPACE,
+    createCharacterProfileStore,
+    profileVersion,
+} from '../public/scripts/extensions/stable-diffusion/character-archive/store.js';
+
+function makeMemoryProfileStore() {
+    const state = new Map();
+    return createCharacterProfileStore({
+        async getGlobalState(ns) {
+            return { ok: true, state: state.has(ns) ? structuredClone(state.get(ns)) : {} };
+        },
+        async updateGlobalState(ns, updater) {
+            const prev = state.has(ns) ? structuredClone(state.get(ns)) : {};
+            const next = await updater(prev);
+            if (next !== null && next !== undefined) state.set(ns, structuredClone(next));
+            return { ok: true, state: state.has(ns) ? structuredClone(state.get(ns)) : {} };
+        },
+    });
+}
 
 function makeInitialProfile(overrides = {}) {
     return {
@@ -187,7 +205,7 @@ describe('dialog-draft', () => {
         // User removes discarded temp image before confirming.
         draft.edit('referenceImages', [{ path: retainedTemp, label: 'Red Scarf' }]);
 
-        const store = createSandboxProfileStore([]);
+        const store = makeMemoryProfileStore();
         const upsertSpy = jest.spyOn(store, 'upsertProfile');
         const tracker = {
             sessionId: 'sess-2',
@@ -288,7 +306,7 @@ describe('runCharacterBuilderTurn', () => {
     test('uses stage_character_profile without formal upsert and respects sourcePolicy and visualInspection', async () => {
         const draft = createCharacterDraft(null);
         draft.edit('name', 'Manual Seed Name');
-        const store = createSandboxProfileStore([]);
+        const store = makeMemoryProfileStore();
         const upsertSpy = jest.spyOn(store, 'upsertProfile');
 
         const recordedCalls = [];
@@ -411,7 +429,7 @@ describe('runCharacterBuilderTurn', () => {
             messages: [{ role: 'user', content: 'Design a character' }],
             draft: createCharacterDraft(null),
             sourcePolicy: { kind: 'none' },
-            profileStore: createSandboxProfileStore([]),
+            profileStore: makeMemoryProfileStore(),
             media: { generate: jest.fn(), fetchReferenceImage: jest.fn(), preview: jest.fn() },
         })).rejects.toThrow();
         expect(generateTask).not.toHaveBeenCalled();

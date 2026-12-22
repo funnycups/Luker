@@ -165,9 +165,20 @@ describe('character visual exploration agent', () => {
 
     test('routes media, promptContext, transientSessionId, and onTrace while preserving savedProfiles/finalText contract', async () => {
         const { runExplorationAgent } = await import('../public/scripts/extensions/stable-diffusion/exploration/agent.js');
-        const { createSandboxProfileStore } = await import('./util/sd-sandbox-store.js');
+        const { createCharacterProfileStore } = await import('../public/scripts/extensions/stable-diffusion/character-archive/store.js');
 
-        const sandbox = createSandboxProfileStore();
+        const state = new Map();
+        const profileStore = createCharacterProfileStore({
+            async getGlobalState(ns) {
+                return { ok: true, state: state.has(ns) ? structuredClone(state.get(ns)) : {} };
+            },
+            async updateGlobalState(ns, updater) {
+                const prev = state.has(ns) ? structuredClone(state.get(ns)) : {};
+                const next = await updater(prev);
+                if (next !== null && next !== undefined) state.set(ns, structuredClone(next));
+                return { ok: true, state: state.has(ns) ? structuredClone(state.get(ns)) : {} };
+            },
+        });
         const mediaFetchCalls = [];
         const previewCalls = [];
         const traceEvents = [];
@@ -206,7 +217,7 @@ describe('character visual exploration agent', () => {
                                 name: 'Iris',
                                 description: 'Danbooru character tag: iris\nSilver-haired archivist wearing a navy coat.',
                                 reference_images: [{
-                                    path: '/user/images/_sandbox_tmp/sess_exp_1/iris.png',
+                                    path: '/user/images/_references/iris.png',
                                     label: 'Default',
                                 }],
                             },
@@ -220,7 +231,7 @@ describe('character visual exploration agent', () => {
 
         const result = await runExplorationAgent({
             context,
-            profileStore: sandbox,
+            profileStore,
             targets: [{ name: 'Iris' }],
             sourcePolicy: { kind: 'none' },
             preset: {
@@ -231,7 +242,7 @@ describe('character visual exploration agent', () => {
             media: {
                 async fetchReferenceImage(args) {
                     mediaFetchCalls.push(args);
-                    return { imagePath: '/user/images/_sandbox_tmp/sess_exp_1/iris.png' };
+                    return { imagePath: '/user/images/_references/iris.png' };
                 },
                 async preview(imagePath) {
                     previewCalls.push(imagePath);
@@ -250,10 +261,10 @@ describe('character visual exploration agent', () => {
             id: 'char_iris',
             name: 'Iris',
             description: 'Danbooru character tag: iris\nSilver-haired archivist wearing a navy coat.',
-            referenceImages: [{ path: '/user/images/_sandbox_tmp/sess_exp_1/iris.png', label: 'Default' }],
+            referenceImages: [{ path: '/user/images/_references/iris.png', label: 'Default' }],
         });
         expect(mediaFetchCalls).toHaveLength(1);
-        expect(previewCalls).toEqual(['/user/images/_sandbox_tmp/sess_exp_1/iris.png']);
+        expect(previewCalls).toEqual(['/user/images/_references/iris.png']);
         expect(traceEvents.some(e => e.type === 'prepared_request')).toBe(true);
         expect(traceEvents.some(e => e.type === 'tool_result' && e.name === 'save_character_profile')).toBe(true);
         expect(traceEvents.some(e => e.type === 'visual_preview')).toBe(true);
@@ -261,11 +272,11 @@ describe('character visual exploration agent', () => {
 
     test('rejects empty explorationPrompt without hidden default fallback', async () => {
         const { runExplorationAgent } = await import('../public/scripts/extensions/stable-diffusion/exploration/agent.js');
-        const { createSandboxProfileStore } = await import('./util/sd-sandbox-store.js');
+        const { createCharacterProfileStore } = await import('../public/scripts/extensions/stable-diffusion/character-archive/store.js');
 
         await expect(runExplorationAgent({
             context: {},
-            profileStore: createSandboxProfileStore(),
+            profileStore: createCharacterProfileStore({}),
             targets: [{ name: 'Iris' }],
             sourcePolicy: { kind: 'none' },
             preset: { explorationPrompt: '   ' },
@@ -274,7 +285,20 @@ describe('character visual exploration agent', () => {
 
     test('preserves provider-native replay fields and call signatures across exploration tool rounds', async () => {
         const { runExplorationAgent } = await import('../public/scripts/extensions/stable-diffusion/exploration/agent.js');
-        const { createSandboxProfileStore } = await import('./util/sd-sandbox-store.js');
+        const { createCharacterProfileStore } = await import('../public/scripts/extensions/stable-diffusion/character-archive/store.js');
+
+        const state = new Map();
+        const profileStore = createCharacterProfileStore({
+            async getGlobalState(ns) {
+                return { ok: true, state: state.has(ns) ? structuredClone(state.get(ns)) : {} };
+            },
+            async updateGlobalState(ns, updater) {
+                const prev = state.has(ns) ? structuredClone(state.get(ns)) : {};
+                const next = await updater(prev);
+                if (next !== null && next !== undefined) state.set(ns, structuredClone(next));
+                return { ok: true, state: state.has(ns) ? structuredClone(state.get(ns)) : {} };
+            },
+        });
 
         const capturedRounds = [];
         const nativeParts = [{ functionCall: { name: 'list_character_profiles', args: {} }, thoughtSignature: 'sig-exp-g' }];
@@ -306,7 +330,7 @@ describe('character visual exploration agent', () => {
 
         await runExplorationAgent({
             context,
-            profileStore: createSandboxProfileStore(),
+            profileStore,
             targets: [{ name: 'Iris' }],
             sourcePolicy: { kind: 'none' },
             preset: { explorationPrompt: 'Inspect profiles.' },
@@ -329,7 +353,20 @@ describe('character visual exploration agent', () => {
 
     test('validates tool calls per-call: runs valid sibling and returns schema error for malformed call without aborting', async () => {
         const { runExplorationAgent } = await import('../public/scripts/extensions/stable-diffusion/exploration/agent.js');
-        const { createSandboxProfileStore } = await import('./util/sd-sandbox-store.js');
+        const { createCharacterProfileStore } = await import('../public/scripts/extensions/stable-diffusion/character-archive/store.js');
+
+        const state = new Map();
+        const profileStore = createCharacterProfileStore({
+            async getGlobalState(ns) {
+                return { ok: true, state: state.has(ns) ? structuredClone(state.get(ns)) : {} };
+            },
+            async updateGlobalState(ns, updater) {
+                const prev = state.has(ns) ? structuredClone(state.get(ns)) : {};
+                const next = await updater(prev);
+                if (next !== null && next !== undefined) state.set(ns, structuredClone(next));
+                return { ok: true, state: state.has(ns) ? structuredClone(state.get(ns)) : {} };
+            },
+        });
 
         const capturedRounds = [];
         const context = {
@@ -350,7 +387,7 @@ describe('character visual exploration agent', () => {
 
         const out = await runExplorationAgent({
             context,
-            profileStore: createSandboxProfileStore(),
+            profileStore,
             targets: [{ name: 'Iris' }],
             sourcePolicy: { kind: 'none' },
             preset: { explorationPrompt: 'Inspect profiles.' },
@@ -403,9 +440,20 @@ describe('character visual exploration agent', () => {
     test('runCharacterBuilderTurn injects <backend_capabilities> and resolves character_refs for generate_image', async () => {
         const { runCharacterBuilderTurn } = await import('../public/scripts/extensions/stable-diffusion/exploration/dialog-agent.js');
         const { createCharacterDraft } = await import('../public/scripts/extensions/stable-diffusion/exploration/dialog-draft.js');
-        const { createSandboxProfileStore } = await import('./util/sd-sandbox-store.js');
+        const { createCharacterProfileStore } = await import('../public/scripts/extensions/stable-diffusion/character-archive/store.js');
 
-        const profileStore = createSandboxProfileStore();
+        const state = new Map();
+        const profileStore = createCharacterProfileStore({
+            async getGlobalState(ns) {
+                return { ok: true, state: state.has(ns) ? structuredClone(state.get(ns)) : {} };
+            },
+            async updateGlobalState(ns, updater) {
+                const prev = state.has(ns) ? structuredClone(state.get(ns)) : {};
+                const next = await updater(prev);
+                if (next !== null && next !== undefined) state.set(ns, structuredClone(next));
+                return { ok: true, state: state.has(ns) ? structuredClone(state.get(ns)) : {} };
+            },
+        });
         const saved = await profileStore.upsertProfile({
             name: 'Aria',
             description: 'Silver hair, emerald cloak.',

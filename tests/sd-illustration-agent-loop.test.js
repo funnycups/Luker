@@ -11,7 +11,6 @@ import {
 import { migrateIllustrationPromptSettings, normalizeIllustrationSettings } from '../public/scripts/extensions/stable-diffusion/illustration/settings.js';
 import { createIllustrationPipeline } from '../public/scripts/extensions/stable-diffusion/illustration/pipeline.js';
 import { runIllustrationAgent } from '../public/scripts/extensions/stable-diffusion/illustration/agent.js';
-import { createSandboxProfileStore } from './util/sd-sandbox-store.js';
 import { attachImageActivityDock } from '../public/scripts/extensions/stable-diffusion/activity.js';
 import { attachWorkbench } from './_wb-ctx.js';
 
@@ -590,7 +589,17 @@ describe('dual-agent illustration loop and deterministic reference binding', () 
             description: 'Silver braid, navy naval coat.',
             referenceImages: [{ path: '/user/images/_references/lyra_coat.png', label: 'Naval Coat' }],
         }];
-        const sandboxStore = createSandboxProfileStore(seedProfiles);
+        const profileStore = createCharacterProfileStore(createMemoryGlobalStateContext());
+        for (const seed of seedProfiles) {
+            await profileStore.upsertProfile(seed);
+        }
+        const recordedProfileIds = [];
+        const origUpsert = profileStore.upsertProfile.bind(profileStore);
+        profileStore.upsertProfile = async (...args) => {
+            const saved = await origUpsert(...args);
+            recordedProfileIds.push(saved.id);
+            return saved;
+        };
         const generatedCalls = [];
         const fetchedRefs = [];
         const observedEvents = [];
@@ -634,7 +643,7 @@ describe('dual-agent illustration loop and deterministic reference binding', () 
                                     name: 'Vesper',
                                     description: 'Dark cloak.',
                                     reference_images: [
-                                        { path: '/user/images/_sandbox_tmp/sess_sandbox_1/vesper.png', label: 'Cloak' },
+                                        { path: '/user/images/_references/vesper.png', label: 'Cloak' },
                                     ],
                                 },
                             }],
@@ -735,7 +744,7 @@ describe('dual-agent illustration loop and deterministic reference binding', () 
                 promptContext,
                 explorationPromptContext,
             },
-            profileStore: sandboxStore,
+            profileStore,
             media: {
                 async generate(prompt, opts) {
                     generatedCalls.push({ prompt, opts });
@@ -746,7 +755,7 @@ describe('dual-agent illustration loop and deterministic reference binding', () 
                 },
                 async fetchReferenceImage(args) {
                     fetchedRefs.push(args);
-                    return { imagePath: '/user/images/_sandbox_tmp/sess_sandbox_1/vesper.png' };
+                    return { imagePath: '/user/images/_references/vesper.png' };
                 },
             },
             observe: event => observedEvents.push(event),
@@ -758,7 +767,7 @@ describe('dual-agent illustration loop and deterministic reference binding', () 
         expect(illPromptContexts).toEqual([promptContext, promptContext]);
         expect(fetchedRefs).toHaveLength(1);
         expect(output.savedProfiles.map(p => p.id)).toEqual(['char_vesper']);
-        expect(sandboxStore.getRecordedChanges().map(p => p.id)).toEqual(['char_vesper']);
+        expect(recordedProfileIds).toEqual(['char_vesper']);
         expect(output.acceptedPrompts).toHaveLength(2);
         expect(generatedCalls).toHaveLength(2);
         expect(output.results).toEqual([
@@ -1043,7 +1052,7 @@ describe('illustration agent and studio store native replay preservation', () =>
         const nativeParts = [{ functionCall: { name: 'read_character_profiles', args: { ids: ['char_lyra'] } }, thoughtSignature: 'sig-ill-g' }];
         const nativeContentBlocks = [{ type: 'tool_use', id: 'call_read_native', name: 'read_character_profiles', input: { ids: ['char_lyra'] } }];
         const responsesOutputItems = [{ type: 'function_call', call_id: 'call_read_native', name: 'read_character_profiles', arguments: '{"ids":["char_lyra"]}' }];
-        const profileStore = createSandboxProfileStore();
+        const profileStore = createCharacterProfileStore(createMemoryGlobalStateContext());
         await profileStore.upsertProfile({ id: 'char_lyra', name: 'Lyra', description: 'Silver braid' });
 
         const context = {
