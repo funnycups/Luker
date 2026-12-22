@@ -35,10 +35,11 @@ export function resolveExplorationLlm(preset = {}, context = null) {
     );
 }
 
-export async function defaultLoadVisualPreviewDataUrl(imagePath, context) {
+export async function defaultLoadVisualPreviewDataUrl(imagePath, context, { abortSignal } = {}) {
     const res = await fetch(imagePath, {
         method: 'GET',
         headers: context?.getRequestHeaders?.() || {},
+        ...(abortSignal ? { signal: abortSignal } : {}),
     });
     if (!res.ok) {
         throw new Error(`Failed to load preview image ${imagePath} (${res.status}).`);

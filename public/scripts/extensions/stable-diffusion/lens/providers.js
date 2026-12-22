@@ -156,12 +156,15 @@ export async function buildSdSnapshot(ctx) {
     const ill = sdSettings.illustration || {};
     const activeIllPreset = getPresetById(ill, ill.currentPresetId) || ill.presets?.[0] || null;
     let characterCount = 0;
+    let characterArchiveError = null;
     if (typeof ctx?.getGlobalState === 'function') {
         try {
             const profiles = await createCharacterProfileStore(ctx).listProfiles();
             characterCount = profiles.length;
-        } catch {
-            characterCount = 0;
+        } catch (err) {
+            console.error('[sd/lens] Failed to read character profile archive:', err);
+            characterCount = null;
+            characterArchiveError = String(err?.message || err);
         }
     }
 
@@ -176,6 +179,7 @@ export async function buildSdSnapshot(ctx) {
         installed: true,
         source: String(sdSettings.source || ''),
         model: String(sdSettings.model || ''),
+        ...(characterArchiveError ? { characterArchiveError } : {}),
         comfyWorkflow: sdSettings.source === 'comfy' ? String(sdSettings.comfy_workflow || '') : '',
         sizingSummary: sizingBadge.sizingLabel,
         sizingBadge: sizingBadge.text,

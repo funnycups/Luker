@@ -162,7 +162,7 @@ export function createCharactersView(app) {
         if (!guardDirtySwitch()) return;
         const created = normalizeCharacterProfile({
             id: makeIllustrationId('char'),
-            name: 'New Character',
+            name: i18n('New Character'),
             aliases: [],
             sourceWork: '',
             description: '',

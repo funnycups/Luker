@@ -396,7 +396,7 @@ describe('runCharacterBuilderTurn', () => {
         expect(recordedCalls[0].taskMessages[0].content).toContain('Manual Seed Name');
 
         // Visual preview injected after generate_image when visualInspection is true.
-        expect(media.preview).toHaveBeenCalledWith('/user/images/_sandbox_tmp/sess-a/gen_1.png');
+        expect(media.preview).toHaveBeenCalledWith('/user/images/_sandbox_tmp/sess-a/gen_1.png', { signal: null });
         const hasPreviewPart = recordedCalls[1].taskMessages.some(
             msg => msg.role === 'user' && Array.isArray(msg.content) && msg.content.some(p => p.type === 'image_url' && p.image_url.url === 'data:image/png;base64,AAAA'),
         );

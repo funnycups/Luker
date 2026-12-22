@@ -207,15 +207,15 @@ export async function runCharacterBuilderTurn({
         ? transientSessionId
         : media?.sessionId;
     const previewLoader = typeof media?.preview === 'function'
-        ? imagePath => media.preview(imagePath)
-        : imagePath => loadVisualPreviewDataUrl(imagePath, context);
+        ? imagePath => media.preview(imagePath, { signal: abortSignal })
+        : imagePath => loadVisualPreviewDataUrl(imagePath, context, { abortSignal });
     const losslessImageCache = new Map();
     const losslessLoader = (imagePath) => {
         if (typeof loadOriginalImageDataUrl === 'function') {
             return loadOriginalImageDataUrl(imagePath, context);
         }
         if (typeof media?.preview === 'function' && isStagedTempImagePath(imagePath)) {
-            return media.preview(imagePath);
+            return media.preview(imagePath, { signal: abortSignal });
         }
         return loadManagedImageDataUrl(imagePath, {
             context,

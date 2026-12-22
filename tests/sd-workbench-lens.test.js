@@ -953,12 +953,16 @@ describe('workbench sd AskProvider and SuggestRuleProvider', () => {
         runStore.setRoundStatus({ runId: rId, roundId: 'rd_diag', status: 'failed' });
         runStore.finishRun({ runId: rId, status: 'error', error: 'Invalid API key' });
 
-        // Critical 3: Diagnose draft for page:'ai' must reference sd_read_run and never wb_read_sd
+        // Diagnose draft for page:'ai' must reference VFS paths and never retired tool names
         const diagRecorded = buildSdDiagnoseDraft(`sd:${rId}`, ctx);
-        expect(diagRecorded).toContain('sd_read_run');
+        expect(diagRecorded).toContain('/runtime/requests/index.jsonl');
+        expect(diagRecorded).toContain('/settings/extensions/sd.json');
+        expect(diagRecorded).not.toContain('sd_read_run');
         expect(diagRecorded).not.toContain('wb_read_sd');
         const diagMissing = buildSdDiagnoseDraft('sd:nonexistent_99', ctx);
-        expect(diagMissing).toContain('sd_read_run');
+        expect(diagMissing).toContain('/runtime/requests/index.jsonl');
+        expect(diagMissing).toContain('/settings/extensions/sd.json');
+        expect(diagMissing).not.toContain('sd_read_run');
         expect(diagMissing).not.toContain('wb_read_sd');
 
         // Important 5: Workbench Ask wsName includes 'sd'

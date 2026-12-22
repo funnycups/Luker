@@ -79,7 +79,7 @@ export async function initIllustration(bridge) {
         },
     });
     sdSettings.illustration = migratedSettings;
-    if (changed && true) {
+    if (changed) {
         try {
             await saveSettingsChecked(context);
         } catch (error) {
@@ -179,12 +179,6 @@ export async function initIllustration(bridge) {
         getContext: () => context,
         imageService,
         getRunStore: () => getImageActivityStore(),
-        comfyBridge: bridge?.comfyBridge || null,
-        onPresetsCommitted: () => {
-            settingsUi?.refreshPresetOptions?.();
-            settingsUi?.refreshConnectionOptions?.();
-            settingsUi?.refreshLlmPresetOptions?.();
-        },
     });
     let actions = null;
     const beginActivityJob = typeof bridge.beginActivityJob === 'function'

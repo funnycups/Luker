@@ -1651,16 +1651,6 @@ export function mountSdSizingAndPrefixSummaries(containerEl = document.getElemen
 export function createIllustrationBridge() {
     return {
         beginActivityJob: options => beginImageActivityJob(options),
-        comfyBridge: {
-            async onComfyWorkflowsCommitted() {
-                await loadComfyWorkflows();
-                await refreshLoraCatalog({ force: true });
-            },
-            async savePreviewBase64(data, format = 'png') {
-                const filename = `_studio_${humanizedDateTime()}`;
-                return await saveBase64AsFile(data, '_studio', filename, format || 'png', null);
-            },
-        },
         async getAvailableLoras() {
             const state = await loraCatalog.refresh({ force: true });
             registerFunctionTool();
@@ -2540,6 +2530,7 @@ async function onViewAnlasClick() {
 function onNovelAnlasGuardInput() {
     extension_settings.sd.novel_anlas_guard = !!$('#sd_novel_anlas_guard').prop('checked');
     saveSettingsDebounced();
+    syncDimensionsToActiveStandardSizing({ preserveFocused: true });
     applyCapabilityVisibility({ preserveFocused: true });
     notifySdUiSettingsUpdated();
 }

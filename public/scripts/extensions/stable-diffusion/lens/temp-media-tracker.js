@@ -54,12 +54,12 @@ export function createTempMediaTracker(context) {
         return signal ? AbortSignal.any([controller.signal, signal]) : controller.signal;
     }
 
-    async function post(owner, url, data) {
+    async function post(owner, url, data, signal) {
         const response = await fetch(url, {
             method: 'POST',
             headers: { ...context.getRequestHeaders(), ...owner.requestHeaders() },
             body: JSON.stringify(data),
-            signal: controller.signal,
+            signal: signalFor(signal),
         });
         if (!response.ok) throw new Error(`${url}: HTTP ${response.status} — ${await response.text()}`);
         return response.json();
@@ -99,7 +99,7 @@ export function createTempMediaTracker(context) {
                 return result.imagePath;
             });
         },
-        upload(file) {
+        upload(file, options = {}) {
             return run(async owner => {
                 const encoded = await readDataUrl(file);
                 const image = /^data:image\/([^;,]+);base64,(.*)$/s.exec(encoded);
@@ -107,15 +107,15 @@ export function createTempMediaTracker(context) {
                 const result = await post(owner, '/api/images/upload', {
                     format: image[1],
                     image: image[2],
-                });
+                }, options.signal);
                 return result.path;
             });
         },
-        preview(imagePath) {
+        preview(imagePath, options = {}) {
             return run(async owner => {
                 const response = await fetch(imagePath, {
                     headers: { ...context.getRequestHeaders(), ...owner.requestHeaders() },
-                    signal: controller.signal,
+                    signal: signalFor(options.signal),
                 });
                 if (!response.ok) throw new Error(`${imagePath}: HTTP ${response.status} — ${await response.text()}`);
                 return readDataUrl(await response.blob());
