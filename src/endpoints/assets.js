@@ -196,6 +196,7 @@ router.post('/get', async (request, response) => {
         }
     } catch (err) {
         console.error(err);
+        return response.status(500).send({ error: 'Failed to read assets.' });
     }
     return response.send(output);
 });
@@ -261,7 +262,6 @@ router.post('/download', async (request, response) => {
         }
 
         // Validate filename
-        ensureFoldersExist(request.user.directories);
         const validation = validateAssetFileName(request.body.filename);
         if (validation.error)
             return response.status(400).send(validation.message);
@@ -294,6 +294,7 @@ router.post('/download', async (request, response) => {
         console.info('Download finished, moving file from', tempPath, 'to', file_path);
         const syncOwner = { handle: request.user.profile.handle, userRoot: request.user.directories.root };
         await runGatedWrite(syncOwner, async () => {
+            ensureFoldersExist(request.user.directories);
             fs.renameSync(tempPath, file_path);
         });
         await removeStaging();
@@ -386,6 +387,10 @@ router.post('/character', async (request, response) => {
 
     // For backwards compatibility, don't reject invalid character names, just sanitize them
     const name = sanitize(request.query.name.toString());
+    if (!name) {
+        console.error('Bad request: invalid character name.');
+        return response.sendStatus(400);
+    }
     const inputCategory = request.query.category;
 
     // Check category

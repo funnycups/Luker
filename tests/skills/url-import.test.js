@@ -57,7 +57,7 @@ describe('url-import (body validation via fetch stub)', () => {
     });
 
     test('rejects non-frontmatter body', async () => {
-        global.fetch = async () => ({
+        const fetchImpl = async () => ({
             ok: true, status: 200,
             text: async () => '<html>not a skill</html>',
         });
@@ -65,12 +65,13 @@ describe('url-import (body validation via fetch stub)', () => {
             url: 'https://example.com/x.md',
             targetScope: { kind: 'global' },
             repository: repo,
+            fetchImpl,
         })).rejects.toThrow(/frontmatter/i);
     });
 
     test('rejects oversized body', async () => {
         const huge = '---\nname: x\ndescription: y\n---\n' + 'x'.repeat(600 * 1024);
-        global.fetch = async () => ({
+        const fetchImpl = async () => ({
             ok: true, status: 200,
             text: async () => huge,
         });
@@ -78,11 +79,25 @@ describe('url-import (body validation via fetch stub)', () => {
             url: 'https://example.com/x.md',
             targetScope: { kind: 'global' },
             repository: repo,
+            fetchImpl,
         })).rejects.toThrow(/exceeds/);
     });
 
+    test('rejects redirect to non-https URL', async () => {
+        const fetchImpl = async () => ({
+            ok: false, status: 302,
+            headers: new Map([['location', 'http://169.254.169.254/latest/meta-data/']]),
+        });
+        await expect(importFromUrl({
+            url: 'https://example.com/skill.md',
+            targetScope: { kind: 'global' },
+            repository: repo,
+            fetchImpl,
+        })).rejects.toThrow(/https/i);
+    });
+
     test('propagates non-2xx HTTP status', async () => {
-        global.fetch = async () => ({
+        const fetchImpl = async () => ({
             ok: false, status: 404,
             text: async () => 'not found',
         });
@@ -90,11 +105,12 @@ describe('url-import (body validation via fetch stub)', () => {
             url: 'https://example.com/missing.md',
             targetScope: { kind: 'global' },
             repository: repo,
+            fetchImpl,
         })).rejects.toThrow(/HTTP 404/);
     });
 
     test('installs valid SKILL.md', async () => {
-        global.fetch = async () => ({
+        const fetchImpl = async () => ({
             ok: true, status: 200,
             text: async () => '---\nname: from-url\ndescription: imported\n---\nbody\n',
         });
@@ -102,6 +118,7 @@ describe('url-import (body validation via fetch stub)', () => {
             url: 'https://example.com/skill.md',
             targetScope: { kind: 'global' },
             repository: repo,
+            fetchImpl,
         });
         expect(result.name).toBe('from-url');
         expect(result.conflict).toBe('new');

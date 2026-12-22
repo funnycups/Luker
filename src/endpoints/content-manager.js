@@ -47,6 +47,12 @@ export {
 
 const USER_AGENT = 'Luker';
 
+function matchesDomain(host, domain) {
+    const h = String(host || '').toLowerCase();
+    const d = String(domain || '').toLowerCase();
+    return h === d || h.endsWith(`.${d}`);
+}
+
 async function downloadChubLorebook(id) {
     const [lorebooks, creatorName, projectName] = id.split('/');
     const result = await fetch(`https://api.chub.ai/api/${lorebooks}/${creatorName}/${projectName}`, {
@@ -135,7 +141,7 @@ async function downloadChubCharacter(id) {
     const imageUrl = metadata.node?.max_res_url;
 
     if (imageUrl) {
-        const downloadResult = await fetch(imageUrl);
+        const downloadResult = await fetchCardAvatar(imageUrl, { 'User-Agent': USER_AGENT });
         if (downloadResult.ok) {
             imageBuffer = Buffer.from(await downloadResult.arrayBuffer());
         }
@@ -205,7 +211,8 @@ async function downloadPygmalionCharacter(id) {
  * @returns { { id: string, type: "character" | "lorebook" } | null }
  */
 function parseChubUrl(str) {
-    const splitStr = str.split('/');
+    const cleanStr = String(str || '').split(/[?#]/)[0];
+    const splitStr = cleanStr.split('/');
 
     let domainIndex = -1;
 
@@ -258,7 +265,7 @@ async function downloadJannyCharacter(uuid) {
         /** @type {any} */
         const downloadResult = await result.json();
         if (downloadResult.status === 'ok') {
-            const imageResult = await fetch(downloadResult.downloadUrl);
+            const imageResult = await fetchCardAvatar(downloadResult.downloadUrl, { 'User-Agent': USER_AGENT });
             const buffer = Buffer.from(await imageResult.arrayBuffer());
             const fileName = `${sanitize(uuid)}.png`;
             const fileType = imageResult.headers.get('content-type');
@@ -425,7 +432,8 @@ function isPerchanceUUID(uuid) {
 function parsePerchanceSlug(url) {
     // Example: https://perchance.org/ai-character-chat?data=Personality_Advisor~6903e991c90fd1dba52c036d917e99c6.gz
     // or: Personality_Advisor~6903e991c90fd1dba52c036d917e99c6.gz
-    return url?.split('~')[1] || '';
+    const raw = String(url || '').split('~')[1] || '';
+    return raw.split(/[&#]/)[0];
 }
 
 /**
@@ -644,12 +652,12 @@ router.post('/importURL', async (request, response) => {
         let result;
         let type;
 
-        const isChub = host.includes('chub.ai') || host.includes('characterhub.org');
-        const isJannnyContent = host.includes('janitorai');
-        const isPygmalionContent = host.includes('pygmalion.chat');
-        const isAICharacterCardsContent = host.includes('aicharactercards.com');
-        const isRisu = host.includes('realm.risuai.net');
-        const isPerchance = host.includes('perchance.org');
+        const isChub = matchesDomain(host, 'chub.ai') || matchesDomain(host, 'characterhub.org');
+        const isJannnyContent = matchesDomain(host, 'janitorai.com') || matchesDomain(host, 'janitorai.me');
+        const isPygmalionContent = matchesDomain(host, 'pygmalion.chat');
+        const isAICharacterCardsContent = matchesDomain(host, 'aicharactercards.com');
+        const isRisu = matchesDomain(host, 'realm.risuai.net');
+        const isPerchance = matchesDomain(host, 'perchance.org');
         const isGeneric = isHostWhitelisted(host, approvedHosts);
 
         if (isPygmalionContent) {

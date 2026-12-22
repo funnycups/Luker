@@ -217,8 +217,18 @@ router.post('/rename', async function (request, response, next) {
         assertWritable();
         if (!request.body) return response.sendStatus(400);
 
-        const oldFileName = path.join(request.user.directories.backgrounds, sanitize(request.body.old_bg));
-        const newFileName = path.join(request.user.directories.backgrounds, sanitize(request.body.new_bg));
+        const rawOldBg = request.body.old_bg;
+        const rawNewBg = request.body.new_bg;
+        if (typeof rawOldBg !== 'string' || typeof rawNewBg !== 'string') {
+            return response.status(400).send('Invalid background filename.');
+        }
+        const safeOldBg = sanitize(rawOldBg);
+        const safeNewBg = sanitize(rawNewBg);
+        if (!safeOldBg || !safeNewBg || rawOldBg !== safeOldBg || rawNewBg !== safeNewBg) {
+            return response.status(400).send('Invalid background filename.');
+        }
+        const oldFileName = path.join(request.user.directories.backgrounds, safeOldBg);
+        const newFileName = path.join(request.user.directories.backgrounds, safeNewBg);
 
         if (!fs.existsSync(oldFileName)) {
             console.error('BG file not found');
@@ -231,11 +241,11 @@ router.post('/rename', async function (request, response, next) {
         }
 
         fs.renameSync(oldFileName, newFileName);
-        invalidateThumbnail(request.user.directories, 'bg', request.body.old_bg);
+        invalidateThumbnail(request.user.directories, 'bg', safeOldBg);
 
         // Update metadata for renamed image
-        const oldRelativePath = path.join('backgrounds', request.body.old_bg);
-        const newRelativePath = path.join('backgrounds', request.body.new_bg);
+        const oldRelativePath = path.join('backgrounds', safeOldBg);
+        const newRelativePath = path.join('backgrounds', safeNewBg);
         await renameMetadata(request.user.directories.root, oldRelativePath, newRelativePath).catch(err => {
             console.warn('[Backgrounds] Failed to rename metadata:', err.message);
         });
@@ -258,7 +268,15 @@ router.post('/upload', async function (request, response, next) {
         assertWritable();
         if (!request.body || !request.file) return response.sendStatus(400);
 
-        const filename = sanitize(request.file.originalname);
+        const rawOriginalName = String(request.file.originalname ?? '');
+        const filename = sanitize(rawOriginalName);
+        if (!filename || filename !== rawOriginalName) {
+            return response.status(400).send('Invalid background filename.');
+        }
+        const mimeType = String(mime.lookup(filename) || '');
+        if (!mimeType.startsWith('image/') || mimeType === 'image/svg+xml') {
+            return response.status(400).send('Only raster image files are allowed.');
+        }
         const destPath = path.join(request.user.directories.backgrounds, filename);
         writeFileAtomicSync(destPath, fs.readFileSync(img_path));
         invalidateThumbnail(request.user.directories, 'bg', filename);

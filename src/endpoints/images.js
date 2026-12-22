@@ -9,7 +9,7 @@ import writeFileAtomic from 'write-file-atomic';
 
 import { clientRelativePath, clientRelativeUrl, removeFileExtension, getImages, isPathUnderParent } from '../util.js';
 import { MEDIA_EXTENSIONS, MEDIA_REQUEST_TYPE } from '../constants.js';
-import { assertWritable, isReadOnly } from '../storage/read-only-mode.js';
+import { assertWritable } from '../storage/read-only-mode.js';
 import { StorageReadOnlyError } from '../storage/errors.js';
 import { appendMediaAttribution } from './media-attribution.js';
 import {
@@ -171,10 +171,7 @@ router.post('/list/:folder?', (request, response) => {
         const order = request.body.sortOrder || 'asc';
 
         if (!fs.existsSync(directoryPath)) {
-            if (isReadOnly()) {
-                return response.send([]);
-            }
-            fs.mkdirSync(directoryPath, { recursive: true });
+            return response.send([]);
         }
 
         const images = getImages(directoryPath, sort, type);
@@ -192,10 +189,7 @@ router.post('/folders', (request, response) => {
     try {
         const directoryPath = request.user.directories.userImages;
         if (!fs.existsSync(directoryPath)) {
-            if (isReadOnly()) {
-                return response.send([]);
-            }
-            fs.mkdirSync(directoryPath, { recursive: true });
+            return response.send([]);
         }
 
         const folders = fs.readdirSync(directoryPath, { withFileTypes: true })
@@ -356,7 +350,8 @@ router.post('/copy', async (request, response) => {
                 const safeExt = MEDIA_EXTENSIONS.includes(ext) ? ext : 'png';
                 const destPath = path.join(targetDir, `${randomUUID()}.${safeExt}`);
                 createdDestPaths.push(destPath);
-                await fs.promises.copyFile(realSource, destPath);
+                const sourceBytes = await fs.promises.readFile(realSource);
+                await writeFileAtomic(destPath, sourceBytes);
                 copies[rawPath] = clientRelativePath(userRoot, destPath);
             }
         } catch (innerError) {

@@ -175,30 +175,41 @@ function isRfc6902TestOperation(value) {
         && (value.path === undefined || value.path === null || typeof value.path === 'string');
 }
 
-function collectLukerGenerationIds(value, generationIds = new Set(), depth = 0) {
-    if (depth > 8 || value === null || value === undefined || isRfc6902TestOperation(value)) {
-        return generationIds;
-    }
-
-    const generationId = String(value?.extra?.luker_generation_id || '').trim();
-    if (generationId) {
-        generationIds.add(generationId);
-    }
-
-    if (Array.isArray(value)) {
-        for (const item of value) {
-            collectLukerGenerationIds(item, generationIds, depth + 1);
+function collectLukerGenerationIds(rootValue, generationIds = new Set()) {
+    const seen = new WeakSet();
+    const stack = [rootValue];
+    while (stack.length > 0) {
+        const value = stack.pop();
+        if (value === null || value === undefined || typeof value !== 'object' || isRfc6902TestOperation(value)) {
+            continue;
         }
-        return generationIds;
-    }
+        if (seen.has(value)) {
+            continue;
+        }
+        seen.add(value);
 
-    if (!_.isObjectLike(value) || isChatMessageLike(value)) {
-        return generationIds;
-    }
+        const generationId = String(value?.extra?.luker_generation_id || '').trim();
+        if (generationId) {
+            generationIds.add(generationId);
+        }
 
-    for (const nestedValue of Object.values(value)) {
-        if (nestedValue && typeof nestedValue === 'object') {
-            collectLukerGenerationIds(nestedValue, generationIds, depth + 1);
+        if (Array.isArray(value)) {
+            for (const item of value) {
+                if (item && typeof item === 'object') {
+                    stack.push(item);
+                }
+            }
+            continue;
+        }
+
+        if (!_.isObjectLike(value) || isChatMessageLike(value)) {
+            continue;
+        }
+
+        for (const nestedValue of Object.values(value)) {
+            if (nestedValue && typeof nestedValue === 'object') {
+                stack.push(nestedValue);
+            }
         }
     }
 
@@ -926,7 +937,7 @@ router.post('/group/import', async function (request, response) {
             return response.status(503).send({ error: 'storage_read_only', message: error.message });
         }
         console.error(error);
-        return response.send({ error: true });
+        return response.status(500).send({ error: true });
     }
 });
 
@@ -953,8 +964,14 @@ router.post('/import', validateAvatarUrlMiddleware, async function (request, res
         });
         return response.send({ res: true, fileNames });
     } catch (error) {
+        if (error instanceof StorageReadOnlyError) {
+            return response.status(503).send({ error: 'storage_read_only', message: error.message });
+        }
+        if (error instanceof ChatValidationError) {
+            return response.status(error.status).send({ error: error.code });
+        }
         console.error(error);
-        return response.send({ error: true });
+        return response.status(500).send({ error: true });
     }
 });
 

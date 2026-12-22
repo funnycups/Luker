@@ -40,16 +40,8 @@ import { makeStagingPath, swapDirectoryInto, fingerprintDirectory, isStagingEntr
 
 const getConfiguredGitBackend = () => getConfigValue('git.backend', 'auto');
 
-/**
- * @type {Partial<import('simple-git').SimpleGitOptions>}
- */
-const OPTIONS = Object.freeze({ timeout: { block: 5 * 60 * 1000 } });
-
-/**
- * @param {string} baseDir
- */
 function createExtensionGit(baseDir) {
-    return simpleGit(createHardenedSimpleGitOptions({ baseDir, ...OPTIONS, config: getGitRemoteConfig() }));
+    return simpleGit(createHardenedSimpleGitOptions({ baseDir, config: getGitRemoteConfig() }));
 }
 
 /**
@@ -1347,7 +1339,14 @@ router.post('/move', async (request, response, next) => {
             return response.status(409).send('Source and destination directories are the same.');
         }
 
-        fs.cpSync(sourcePath, destinationPath, { recursive: true, force: true });
+        const stagingDir = await makeStagingPath(destinationPath, 'extension-move');
+        try {
+            await fs.promises.cp(sourcePath, stagingDir, { recursive: true, force: true });
+            await swapDirectoryInto(stagingDir, destinationPath);
+        } catch (copyErr) {
+            await fs.promises.rm(stagingDir, { recursive: true, force: true });
+            throw copyErr;
+        }
         fs.rmSync(sourcePath, { recursive: true, force: true });
         console.info(`Extension has been moved from ${sourcePath} to ${destinationPath}`);
 
@@ -1445,7 +1444,8 @@ router.post('/version', async (request, response) => {
                     isGitRepo: true,
                     currentBranchName,
                     currentCommitHash,
-                    isUpToDate: true,
+                    isUpToDate: false,
+                    remoteError: String(redactError(remoteError)),
                     remoteUrl: displayRemoteUrl,
                     remoteCommitHash: '',
                 });

@@ -907,7 +907,7 @@ router.post('/chats', validateAvatarUrlMiddleware, async function (request, resp
             return response.sendStatus(400);
         }
         console.error(error);
-        return response.send({ error: true });
+        return response.status(500).send({ error: true });
     }
 });
 
@@ -937,7 +937,7 @@ router.post('/import', async function (request, response, next) {
             return response.sendStatus(400);
         }
         console.error(err);
-        return response.send({ error: true });
+        return response.status(500).send({ error: true });
     } finally {
         removeUploadedFile(uploadPath);
     }
@@ -973,7 +973,7 @@ router.post('/duplicate', validateAvatarUrlMiddleware, async function (request, 
             return response.sendStatus(400);
         }
         console.error(error);
-        return response.send({ error: true });
+        return response.status(500).send({ error: true });
     }
 });
 

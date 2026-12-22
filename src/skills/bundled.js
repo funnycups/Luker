@@ -165,7 +165,15 @@ function normalizeBundledNameFilter(name) {
 
 async function listBundledSkillDirs(defaultRoot, scopeKind) {
     const scopeDir = join(defaultRoot, 'skills', scopeKind);
-    const items = (await fs.readdir(scopeDir).catch(() => [])).sort();
+    let items;
+    try {
+        items = (await fs.readdir(scopeDir)).sort();
+    } catch (err) {
+        if (err?.code === 'ENOENT') {
+            return [];
+        }
+        throw err;
+    }
     const out = [];
     for (const name of items) {
         const skillDir = join(scopeDir, name);
