@@ -167,11 +167,12 @@ test.describe('#27 — import-embedded persists the binding', () => {
             expect(afterReload.buttonGreen).toBe(true);
 
             // ── Now REPLACE Card A with Card B (which has its own embedded book).
-            await page.evaluate(() => {
-                const sel = document.querySelector('#char-management-dropdown');
-                sel.querySelector('#replace_update').selected = true;
-                window.jQuery(sel).trigger('change');
-            });
+            const charMgmtDropdown = page.locator('#char-management-dropdown');
+            await expect(charMgmtDropdown).toBeVisible();
+            const replaceIndex = await charMgmtDropdown.locator('option')
+                .evaluateAll(options => options.findIndex(opt => opt.id === 'replace_update'));
+            expect(replaceIndex).toBeGreaterThanOrEqual(0);
+            await charMgmtDropdown.selectOption({ index: replaceIndex });
             const replacePopup = page.locator('dialog.popup[open]').last();
             await replacePopup.waitFor({ state: 'visible', timeout: 5000 });
             await replacePopup.locator('.popup-button-custom', { hasText: /Replace with File/i }).first().click();

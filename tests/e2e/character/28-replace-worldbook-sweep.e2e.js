@@ -204,17 +204,13 @@ function writeCardPng(name, description, firstMes, bookName, outPath) {
 }
 
 async function openReplaceWithFile(page, pngPath) {
-    // Copy of #25's helper — the More dropdown → Replace with File →
-    // hidden file input gesture is exactly the same.
-    await page.evaluate(() => {
-        const sel = document.querySelector('#char-management-dropdown');
-        if (!sel) throw new Error('#char-management-dropdown not found');
-        const opt = sel.querySelector('#replace_update');
-        if (!opt) throw new Error('#replace_update option not found');
-        opt.selected = true;
-        if (window.jQuery) window.jQuery(sel).trigger('change');
-        else sel.dispatchEvent(new Event('change', { bubbles: true }));
-    });
+    // Open More dropdown -> Replace with File -> hidden file input.
+    const charMgmtDropdown = page.locator('#char-management-dropdown');
+    await expect(charMgmtDropdown).toBeVisible();
+    const replaceIndex = await charMgmtDropdown.locator('option')
+        .evaluateAll(options => options.findIndex(opt => opt.id === 'replace_update'));
+    expect(replaceIndex).toBeGreaterThanOrEqual(0);
+    await charMgmtDropdown.selectOption({ index: replaceIndex });
     const firstPopup = page.locator('dialog.popup[open]').last();
     await firstPopup.waitFor({ state: 'visible', timeout: 5000 });
     const fileBtn = firstPopup.locator('.popup-button-custom', { hasText: /Replace with File/i }).first();
