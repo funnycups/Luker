@@ -305,6 +305,16 @@ describe('buildSearchToolsMainSummary (2x2 matrix + warnings)', () => {
         expect(rendered.rowTexts[2].text).not.toBe(renderModel(truncated).rowTexts[2].text);
     });
 
+    test('defaults visit max chars to untruncated (off) and preserves limits above 50000', () => {
+        const defaultModel = buildSearchToolsMainSummary({});
+        const defaultTokens = defaultModel.rows.find(r => r.tokens?.defaultVisitMaxChars)?.tokens;
+        expect(defaultTokens.defaultVisitMaxChars.tone).toBe('off');
+
+        const largeModel = buildSearchToolsMainSummary({ defaultVisitMaxChars: 120000 });
+        const largeTokens = largeModel.rows.find(r => r.tokens?.defaultVisitMaxChars)?.tokens;
+        expect(largeTokens.defaultVisitMaxChars.text).toBe('120000');
+    });
+
     test('quadrant 3 (preRequestEnabled only): main model off, pre-request agent active, no dormant fields', () => {
         const withWi = buildSearchToolsMainSummary(makeState({
             enabled: false,

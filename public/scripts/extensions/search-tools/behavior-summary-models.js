@@ -91,7 +91,7 @@ export function buildSearchToolsMainSummary(state = {}) {
     const providerDef = getSearchProviderDefinition(state.provider);
     const providerText = String(state.providerLabel || '').trim() || i18n(providerDef.label);
     const maxResults = clampInt(state.defaultMaxResults, 1, 20, 8);
-    const visitMaxChars = clampInt(state.defaultVisitMaxChars, 0, 50000, 4000);
+    const visitMaxChars = clampInt(state.defaultVisitMaxChars, 0, Number.MAX_SAFE_INTEGER, 0);
 
     const apiPresetName = String(state.agentApiPresetName || '').trim();
     const presetName = String(state.agentPresetName || '').trim();
