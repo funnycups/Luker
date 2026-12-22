@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import request from 'supertest';
 
+import { flushChatBackups } from '../../src/chats/backups.js';
 import { router } from '../../src/endpoints/chats.js';
 import { getChatRepo, initStorage, setReadOnly } from '../../src/storage/index.js';
 
@@ -65,10 +66,14 @@ beforeEach(async () => {
 
 afterEach(() => {
     setReadOnly(false);
+    if (dirs?.backups) {
+        flushChatBackups(dirs.backups);
+    }
     if (tmpDir) {
         fs.rmSync(tmpDir, { recursive: true, force: true });
         tmpDir = null;
     }
+    dirs = null;
 });
 
 describe('POST /api/chats/split', () => {
