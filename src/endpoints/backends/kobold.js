@@ -143,6 +143,10 @@ router.post('/status', async function (request, response) {
     response.send(result);
 });
 
+function readUploadedAudioBase64(filePath) {
+    return fs.readFileSync(filePath).toString('base64');
+}
+
 function unlinkIfExists(filePath) {
     if (!filePath) return;
     try {
@@ -175,7 +179,7 @@ router.post('/transcribe-audio', async function (request, response) {
         const strictSecretId = request.body?.strict_secret_id === true || request.body?.strict_secret_id === 'true';
         setAdditionalHeadersByType(headers, TEXTGEN_TYPES.KOBOLDCPP, server, request.user.directories, parseRequestedSecretId(request), strictSecretId);
 
-        const fileBase64 = fs.readFileSync(request.file.path).toString('base64');
+        const fileBase64 = readUploadedAudioBase64(request.file.path);
 
         const url = new URL(server);
         url.pathname = '/api/extra/transcribe';

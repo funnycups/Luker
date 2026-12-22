@@ -13,8 +13,10 @@
         "src/endpoints/image-metadata.js",
         "src/endpoints/images.js",
         "src/endpoints/settings.js",
+        "src/endpoints/sprites.js",
         "src/endpoints/stable-diffusion.js",
         "src/endpoints/stats.js",
+        "src/endpoints/thumbnails.js",
         "src/endpoints/users-private.js",
         "src/endpoints/vectors.js"
     ],
