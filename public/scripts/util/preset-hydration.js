@@ -342,14 +342,18 @@ export function hydrateIndexedPresetEntries({
     }
 
     const currentNameSet = new Set();
+    const currentOrderedNames = [];
     const existingByName = new Map();
     if (preserveExisting && currentNames && typeof currentNames === 'object' && Array.isArray(currentBodies)) {
-        for (const [name, index] of Object.entries(currentNames)) {
-            const trimmedName = String(name ?? '').trim();
-            if (!trimmedName) {
-                continue;
+        const currentSorted = Object.entries(currentNames)
+            .map(([rawName, rawIdx]) => [String(rawName ?? '').trim(), Number(rawIdx)])
+            .filter(([trimmedName, idx]) => Boolean(trimmedName) && Number.isInteger(idx) && idx >= 0)
+            .sort((a, b) => a[1] - b[1]);
+        for (const [trimmedName, index] of currentSorted) {
+            if (!currentNameSet.has(trimmedName)) {
+                currentNameSet.add(trimmedName);
+                currentOrderedNames.push(trimmedName);
             }
-            currentNameSet.add(trimmedName);
             const existing = peekPresetSlot(currentBodies, index);
             if (existing && typeof existing === 'object') {
                 existingByName.set(trimmedName, existing);
@@ -363,7 +367,10 @@ export function hydrateIndexedPresetEntries({
 
     const rawNamesMap = normalizePresetNameIndexMap(nextNamesInput ?? currentNames);
     const hasBodiesInput = Array.isArray(nextBodiesInput);
-    const shouldPopulateBodies = hasBodiesInput || (preserveExisting && existingByName.size > 0);
+    const hasPreservedMissingNames = preserveExisting && currentOrderedNames.some(
+        (name) => !deletedSet.has(name) && !Object.prototype.hasOwnProperty.call(rawNamesMap, name),
+    );
+    const shouldPopulateBodies = hasBodiesInput || (preserveExisting && (existingByName.size > 0 || (hasPreservedMissingNames && Array.isArray(currentBodies) && currentBodies.length > 0)));
     const names = {};
     const nameAtIndex = new Map();
     const bodies = [];
@@ -412,14 +419,18 @@ export function hydrateIndexedPresetEntries({
     }
 
     if (preserveExisting) {
-        for (const [name, existingBody] of existingByName.entries()) {
-            if (deletedSet.has(name)) {
+        for (const name of currentOrderedNames) {
+            if (deletedSet.has(name) || name in names) {
                 continue;
             }
-            if (!(name in names)) {
-                bodies.push(existingBody);
+            if (shouldPopulateBodies) {
+                bodies.push(existingByName.has(name) ? existingByName.get(name) : null);
                 names[name] = bodies.length - 1;
                 nameAtIndex.set(bodies.length - 1, name);
+            } else {
+                const nextIndex = Object.keys(names).length;
+                names[name] = nextIndex;
+                nameAtIndex.set(nextIndex, name);
             }
         }
     }
@@ -466,6 +477,7 @@ export function hydrateOrderedPresetEntries({
     }
 
     const currentNameSet = new Set();
+    const currentOrderedNames = [];
     const existingByName = new Map();
     if (preserveExisting && Array.isArray(currentNames) && Array.isArray(currentBodies)) {
         for (let index = 0; index < currentNames.length; index += 1) {
@@ -474,7 +486,10 @@ export function hydrateOrderedPresetEntries({
             if (!trimmedName) {
                 continue;
             }
-            currentNameSet.add(trimmedName);
+            if (!currentNameSet.has(trimmedName)) {
+                currentNameSet.add(trimmedName);
+                currentOrderedNames.push(name);
+            }
             const existing = peekPresetSlot(currentBodies, index);
             if (existing && typeof existing === 'object') {
                 existingByName.set(name, existing);
@@ -487,8 +502,12 @@ export function hydrateOrderedPresetEntries({
         : new Set();
 
     const rawNames = Array.isArray(nextNamesInput) ? nextNamesInput : [];
+    const rawNameSet = new Set(rawNames);
     const hasBodiesInput = Array.isArray(nextBodiesInput);
-    const shouldPopulateBodies = hasBodiesInput || (preserveExisting && existingByName.size > 0);
+    const hasPreservedMissingNames = preserveExisting && currentOrderedNames.some(
+        (name) => !deletedSet.has(name.trim()) && !rawNameSet.has(name),
+    );
+    const shouldPopulateBodies = hasBodiesInput || (preserveExisting && (existingByName.size > 0 || (hasPreservedMissingNames && Array.isArray(currentBodies) && currentBodies.length > 0)));
     const names = [];
     const bodies = [];
 
@@ -512,15 +531,15 @@ export function hydrateOrderedPresetEntries({
 
     if (preserveExisting) {
         const presentNames = new Set(names);
-        for (const [name, existingBody] of existingByName.entries()) {
-            if (deletedSet.has(name.trim())) {
+        for (const name of currentOrderedNames) {
+            if (deletedSet.has(name.trim()) || presentNames.has(name)) {
                 continue;
             }
-            if (!presentNames.has(name)) {
-                names.push(name);
-                bodies.push(existingBody);
-                presentNames.add(name);
+            names.push(name);
+            if (shouldPopulateBodies) {
+                bodies.push(existingByName.has(name) ? existingByName.get(name) : null);
             }
+            presentNames.add(name);
         }
     }
 

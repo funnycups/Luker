@@ -1,6 +1,10 @@
 import { describe, expect, jest, test } from '@jest/globals';
 
 import {
+    getLazyPresetSlotName,
+    renameLazyPresetSlot,
+} from '../../public/scripts/util/lazy-preset-slots.js';
+import {
     clearDeletedPresetTombstones,
     clearPresetDeleted,
     getTrackedPresetApplicationPromise,
@@ -417,5 +421,65 @@ describe('preset hydration helpers', () => {
 
         expect(ordered.names).toEqual(['First', 'Selected', 'CreatedOrdered']);
         expect(ordered.bodies).toEqual([null, orderedDefault, orderedCreated]);
+    });
+
+    test('preserves unhydrated lazy presets renamed in memory while background preload was in flight', () => {
+        clearDeletedPresetTombstones('openai');
+        clearDeletedPresetTombstones('textgenerationwebui');
+
+        const loadSync = jest.fn((_apiId, name) => ({ hydratedName: name }));
+        const bootIndexed = hydrateIndexedPresetEntries({
+            nextNamesInput: ['Default', 'Alpha'],
+            nextBodiesInput: [JSON.stringify({ temperature: 0.7 }), null],
+            lazy: { apiId: 'openai', loadSync },
+        });
+
+        // Simulate user renaming unhydrated 'Alpha' -> 'AlphaRenamed' while T0 preload was in flight
+        markPresetDeleted('openai', 'Alpha');
+        const alphaIdx = bootIndexed.names.Alpha;
+        delete bootIndexed.names.Alpha;
+        bootIndexed.names.AlphaRenamed = alphaIdx;
+        expect(renameLazyPresetSlot(bootIndexed.bodies, alphaIdx, 'AlphaRenamed')).toBe(true);
+
+        const completedIndexed = hydrateIndexedPresetEntries({
+            currentNames: bootIndexed.names,
+            currentBodies: bootIndexed.bodies,
+            nextNamesInput: ['Default', 'Alpha'],
+            nextBodiesInput: [
+                JSON.stringify({ temperature: 0.7 }),
+                JSON.stringify({ temperature: 0.3 }),
+            ],
+            preserveExisting: true,
+            lazy: { apiId: 'openai', loadSync },
+        });
+
+        expect(completedIndexed.names).toEqual({ Default: 0, AlphaRenamed: 1 });
+        expect(getLazyPresetSlotName(completedIndexed.bodies, 1)).toBe('AlphaRenamed');
+        expect(completedIndexed.bodies[1]).toEqual({ hydratedName: 'AlphaRenamed' });
+        expect(loadSync).toHaveBeenCalledWith('openai', 'AlphaRenamed');
+
+        // Same contract for ordered presets (textgenerationwebui)
+        const loadOrderedSync = jest.fn((_apiId, name) => ({ hydratedName: name }));
+        const bootOrdered = hydrateOrderedPresetEntries({
+            nextNamesInput: ['DefaultTG', 'ColdTG'],
+            nextBodiesInput: [JSON.stringify({ temp: 0.5 }), null],
+            lazy: { apiId: 'textgenerationwebui', loadSync: loadOrderedSync },
+        });
+        markPresetDeleted('textgenerationwebui', 'ColdTG');
+        bootOrdered.names[1] = 'ColdTGRenamed';
+        expect(renameLazyPresetSlot(bootOrdered.bodies, 1, 'ColdTGRenamed')).toBe(true);
+
+        const completedOrdered = hydrateOrderedPresetEntries({
+            currentNames: bootOrdered.names,
+            currentBodies: bootOrdered.bodies,
+            nextNamesInput: ['DefaultTG', 'ColdTG'],
+            nextBodiesInput: [JSON.stringify({ temp: 0.5 }), JSON.stringify({ temp: 0.2 })],
+            preserveExisting: true,
+            lazy: { apiId: 'textgenerationwebui', loadSync: loadOrderedSync },
+        });
+
+        expect(completedOrdered.names).toEqual(['DefaultTG', 'ColdTGRenamed']);
+        expect(getLazyPresetSlotName(completedOrdered.bodies, 1)).toBe('ColdTGRenamed');
+        expect(completedOrdered.bodies[1]).toEqual({ hydratedName: 'ColdTGRenamed' });
     });
 });
