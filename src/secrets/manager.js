@@ -80,7 +80,22 @@ export const SECRET_KEYS = {
     VOLCENGINE_APP_ID: 'volcengine_app_id',
     VOLCENGINE_ACCESS_KEY: 'volcengine_access_key',
     WORKERS_AI: 'api_key_workers_ai',
+    VOXSHERPA: 'api_key_voxsherpa',
 };
+
+const ALLOWED_SECRET_KEY_SET = new Set(Object.values(SECRET_KEYS).filter(k => k !== SECRET_KEYS._MIGRATED));
+
+export function isAllowedSecretKey(key) {
+    return typeof key === 'string' && (
+        ALLOWED_SECRET_KEY_SET.has(key)
+        || (key.startsWith(HOST_SECRET_PREFIX) && key.length > HOST_SECRET_PREFIX.length)
+    );
+}
+
+export function parseStrictSecretId(source) {
+    const raw = source?.body ? source.body.strict_secret_id : source;
+    return raw === true || raw === 'true';
+}
 
 /**
  * @typedef {object} SecretValue
@@ -666,7 +681,7 @@ export function resolveRequestSecret(request, key, options = {}) {
         : parseRequestedSecretId(request);
     const strictSecretId = Object.hasOwn(options, 'strictSecretId')
         ? Boolean(options.strictSecretId)
-        : (request?.body?.strict_secret_id === true || request?.body?.strict_secret_id === 'true');
+        : parseStrictSecretId(request);
 
     return resolveSecretValue({ directories, key, secretId, fallbackKeys, required, strictSecretId });
 }

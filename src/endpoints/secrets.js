@@ -11,9 +11,11 @@ import {
     deleteSecret,
     getAllSecrets,
     getHostSecretKey,
+    isAllowedSecretKey,
     isKeysExposureAllowed,
     migrateFlatSecrets,
     parseRequestedSecretId,
+    parseStrictSecretId,
     readSecret,
     readSecretState,
     requireRequestSecret,
@@ -34,9 +36,11 @@ export {
     deleteSecret,
     getAllSecrets,
     getHostSecretKey,
+    isAllowedSecretKey,
     isKeysExposureAllowed,
     migrateFlatSecrets,
     parseRequestedSecretId,
+    parseStrictSecretId,
     readSecret,
     readSecretState,
     requireRequestSecret,
@@ -49,9 +53,10 @@ export const router = express.Router();
 
 router.post('/write', (request, response) => {
     try {
-        const { key, value, label, activate = true } = request.body;
+        const { key, value, label, activate = true } = request.body || {};
 
-        if (!key || typeof value !== 'string' || typeof activate !== 'boolean') {
+        if (!isAllowedSecretKey(key) || typeof value !== 'string' || typeof activate !== 'boolean'
+            || (label !== undefined && typeof label !== 'string')) {
             return response.status(400).send('Invalid key or value');
         }
 
@@ -101,9 +106,9 @@ router.post('/view', (request, response) => {
 
 router.post('/find', (request, response) => {
     try {
-        const { key, id } = request.body;
+        const { key, id } = request.body || {};
 
-        if (!key) {
+        if (!isAllowedSecretKey(key) || (id !== undefined && id !== null && typeof id !== 'string')) {
             return response.status(400).send('Key is required');
         }
 
@@ -129,9 +134,9 @@ router.post('/find', (request, response) => {
 
 router.post('/delete', (request, response) => {
     try {
-        const { key, id } = request.body;
+        const { key, id } = request.body || {};
 
-        if (!key) {
+        if (!isAllowedSecretKey(key) || (id !== undefined && id !== null && typeof id !== 'string')) {
             return response.status(400).send('Key and ID are required');
         }
 
@@ -150,9 +155,9 @@ router.post('/delete', (request, response) => {
 
 router.post('/rotate', (request, response) => {
     try {
-        const { key, id } = request.body;
+        const { key, id } = request.body || {};
 
-        if (!key || !id) {
+        if (!isAllowedSecretKey(key) || typeof id !== 'string' || !id.trim()) {
             return response.status(400).send('Key and ID are required');
         }
 
@@ -171,9 +176,9 @@ router.post('/rotate', (request, response) => {
 
 router.post('/rename', (request, response) => {
     try {
-        const { key, id, label } = request.body;
+        const { key, id, label } = request.body || {};
 
-        if (!key || !id || !label) {
+        if (!isAllowedSecretKey(key) || typeof id !== 'string' || !id.trim() || typeof label !== 'string' || !label.trim()) {
             return response.status(400).send('Key, ID, and label are required');
         }
 
