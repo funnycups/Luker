@@ -7,6 +7,7 @@ import { getAllUserHandles, getUserDirectories } from '../users.js';
 import { runGatedWrite } from '../sync/in-progress-gate.js';
 import { registerSyncHooks } from '../sync/pipeline/sync-hooks.js';
 import { mergeStatsDocuments } from '../sync/pipeline/stats-merge.js';
+import { UnreadableResourceError } from '../storage/errors.js';
 import { getStatsRepo, getChatRepo } from '../storage/index.js';
 import { assertWritable } from '../storage/read-only-mode.js';
 import { normalizeChatTimestampMs } from '../chats/transforms.js';
@@ -373,22 +374,19 @@ const calculateStats = async (handle, item) => {
     };
     const uniqueGenStartTimes = new Set();
 
-    let entries;
-    try {
-        entries = await getChatRepo().listForCharacter(handle, charDir);
-    } catch (err) {
-        console.warn(`calculateStats: failed to list chats for ${charDir}`, err?.message || err);
-        if (stats.date_first_chat > Date.now()) stats.date_first_chat = 0;
-        return { [sanitize(charDir)]: stats };
-    }
+    const entries = await getChatRepo().listForCharacter(handle, charDir);
 
     for (const entry of entries) {
         const chatName = entry.key.name;
         let chat;
         try {
             chat = await getChatRepo().get(handle, charDir, chatName);
-        } catch {
-            continue;
+        } catch (err) {
+            if (err instanceof UnreadableResourceError) {
+                console.warn(`calculateStats: skipping unreadable chat ${charDir}/${chatName}`, err?.message || err);
+                continue;
+            }
+            throw err;
         }
         if (chat == null || !Array.isArray(chat.body)) continue;
         stats.chat_size += calculateChatByteSize(chat);

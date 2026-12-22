@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { promises as fsPromises } from 'node:fs';
 import path from 'node:path';
@@ -634,7 +635,23 @@ export async function duplicateCharacter(owner, { avatarUrl, syncGate = true } =
                         const rawBuffer = await fsPromises.readFile(filename);
                         const parsed = JSON.parse(read(rawBuffer));
                         await assertReferences([parsed.data?.extensions?.world]);
-                        fs.copyFileSync(filename, newFilename, fs.constants.COPYFILE_EXCL);
+                        if (fs.existsSync(newFilename)) {
+                            return { retry: true };
+                        }
+                        const tempFilename = path.join(owner.directories.characters, `.dup-${process.pid}-${crypto.randomBytes(6).toString('hex')}.tmp`);
+                        try {
+                            await fsPromises.writeFile(tempFilename, rawBuffer);
+                            try {
+                                fs.linkSync(tempFilename, newFilename);
+                            } catch (linkErr) {
+                                if (linkErr?.code === 'EEXIST') {
+                                    return { retry: true };
+                                }
+                                throw linkErr;
+                            }
+                        } finally {
+                            fs.rmSync(tempFilename, { force: true });
+                        }
                         const duplicateAvatar = path.parse(newFilename).base;
                         invalidateAllCharacterCaches(handle, {
                             filePaths: [newFilename],
@@ -779,32 +796,10 @@ export async function importCharacter(owner, { filePath, format, preservedName, 
 
     const finalizeImportedCharacter = async (charFilePath, charId) => {
         if (typeof owner.directories?.cardApps === 'string' && owner.directories.cardApps) {
-            try {
-                const rawData = await readCharacterData(charFilePath);
-                if (rawData) {
-                    const charData = JSON.parse(rawData);
-                    if (extractCardAppFiles(charData, charId, owner.directories.cardApps)) {
-                        await writeCharacterCard(owner, {
-                            inputFile: charFilePath,
-                            data: JSON.stringify(charData),
-                            outputFile: charId,
-                            requireExistingOutput: true,
-                            syncGate: false,
-                        });
-                    }
-                }
-            } catch (cardAppErr) {
-                if (cardAppErr instanceof ConflictError) throw cardAppErr;
-                console.warn('[card-app] Failed to extract CardApp files during import:', cardAppErr);
-            }
-        }
-
-        if (preservedFileName && safePreservedChat) {
-            try {
-                const rawData = await readCharacterData(charFilePath);
-                if (rawData) {
-                    const charData = JSON.parse(rawData);
-                    charData.chat = safePreservedChat;
+            const rawData = await readCharacterData(charFilePath);
+            if (rawData) {
+                const charData = JSON.parse(rawData);
+                if (extractCardAppFiles(charData, charId, owner.directories.cardApps)) {
                     await writeCharacterCard(owner, {
                         inputFile: charFilePath,
                         data: JSON.stringify(charData),
@@ -813,9 +808,21 @@ export async function importCharacter(owner, { filePath, format, preservedName, 
                         syncGate: false,
                     });
                 }
-            } catch (preservedChatError) {
-                if (preservedChatError instanceof ConflictError) throw preservedChatError;
-                console.warn('Failed to preserve the chat pointer during import:', preservedChatError);
+            }
+        }
+
+        if (preservedFileName && safePreservedChat) {
+            const rawData = await readCharacterData(charFilePath);
+            if (rawData) {
+                const charData = JSON.parse(rawData);
+                charData.chat = safePreservedChat;
+                await writeCharacterCard(owner, {
+                    inputFile: charFilePath,
+                    data: JSON.stringify(charData),
+                    outputFile: charId,
+                    requireExistingOutput: true,
+                    syncGate: false,
+                });
             }
         }
     };

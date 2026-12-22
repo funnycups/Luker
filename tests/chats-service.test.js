@@ -621,19 +621,17 @@ describe.each([
             ],
         });
 
-        // Exhaust all 99 slots for the second split segment so segment 1 writes and segment 2 fails.
+        // Occupy a slot right at the 238-byte filename budget so segment 1 writes and segment 2 fails with target_name_exhausted.
         const chatRepo = getChatRepo();
-        for (let attempt = 1; attempt <= 99; attempt++) {
-            const name = attempt === 1 ? 'taken-slot' : `taken-slot (${attempt})`;
-            await chatRepo.save(handle, '', name, { chat_metadata: {} }, [], null, { isGroup: true, groupId: name });
-        }
+        const nearLimitName = 't'.repeat(235);
+        await chatRepo.save(handle, '', nearLimitName, { chat_metadata: {} }, [], null, { isGroup: true, groupId: nearLimitName });
 
         const err = await captureError(() => splitChat(owner, {
             isGroup: true,
             parentGroupId,
             sourceName: 'src-partial',
             splitPoints: [1],
-            targetNames: ['written-slice', 'taken-slot'],
+            targetNames: ['written-slice', nearLimitName],
         }));
         expect(err).toBeInstanceOf(ConflictError);
         expect(err.code).toBe('target_name_exhausted');

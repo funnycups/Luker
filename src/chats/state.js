@@ -1,4 +1,5 @@
 import { getChatRepo } from '../storage/index.js';
+import { assertWritable } from '../storage/read-only-mode.js';
 import { scheduleChatBackup } from './backups.js';
 import { normalizeOperations, resolveChatTarget, withOptionalSyncGate } from './common.js';
 import { ChatValidationError, classifyChatPatchError } from './errors.js';
@@ -104,6 +105,7 @@ export async function patchChatState(
     target,
     { namespace, operations, syncGate = true } = {},
 ) {
+    assertWritable();
     const resolved = resolveChatTarget(owner, target);
     const safeNamespace = normalizeChatStateNamespace(namespace);
     if (!safeNamespace) {
@@ -157,6 +159,7 @@ export async function setChatState(
     target,
     { namespace, data, syncGate = true } = {},
 ) {
+    assertWritable();
     const resolved = resolveChatTarget(owner, target);
     const safeNamespace = normalizeChatStateNamespace(namespace);
     if (!safeNamespace) {
@@ -191,6 +194,7 @@ export async function setChatState(
  * @returns {Promise<{ deleted: true }>}
  */
 export async function deleteChatState(owner, target, namespace, { syncGate = true } = {}) {
+    assertWritable();
     const resolved = resolveChatTarget(owner, target);
     const safeNamespace = normalizeChatStateNamespace(namespace);
     if (!safeNamespace) {

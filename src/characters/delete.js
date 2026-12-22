@@ -11,6 +11,7 @@ import { invalidateThumbnail } from '../media/thumbnails.js';
 import { forbiddenRegExp } from '../middleware/validateFileName.js';
 import { invalidateSkillMemoryIndex } from '../skills/index-invalidation.js';
 import { collectCharacterBoundPresetStates } from '../presets/bound-state-lifecycle.js';
+import { UnreadableResourceError } from '../storage/errors.js';
 import { getChatRepo, getGroupRepo, getPresetRepo, getSettingsRepo, getStorageEngine, getWorldInfoRepo } from '../storage/index.js';
 import { cloneJsonRecord, encodeJsonPointerSegment, isPlainRecord } from '../storage/json-utils.js';
 import { resolveConfinedMediaPath } from '../storage/media-path-guard.js';
@@ -34,6 +35,7 @@ import {
 } from './common.js';
 import {
     CharacterForbiddenError,
+    CharacterInvalidResourceError,
     CharacterNotFoundError,
     CharacterValidationError,
 } from './errors.js';
@@ -602,7 +604,20 @@ export async function deleteCharactersBatch(
                                 if (!chatName) {
                                     continue;
                                 }
-                                const record = await chatRepo.get(handle, target.dirName, chatName, { isGroup: false });
+                                let record;
+                                try {
+                                    record = await chatRepo.get(handle, target.dirName, chatName, { isGroup: false });
+                                } catch (err) {
+                                    if (err instanceof UnreadableResourceError) {
+                                        if (undoable === false) {
+                                            console.warn(`[characters] force-deleting unreadable chat "${chatName}" for ${target.avatar}`);
+                                            chatNames.push(chatName);
+                                            continue;
+                                        }
+                                        throw new CharacterInvalidResourceError(`Chat "${chatName}" is unreadable; retry with undoable: false to permanently delete it.`);
+                                    }
+                                    throw err;
+                                }
                                 if (!record) {
                                     continue;
                                 }

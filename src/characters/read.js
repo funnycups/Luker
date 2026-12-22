@@ -144,7 +144,14 @@ export async function getCharacter(owner, avatarUrl) {
     if (!fs.existsSync(filePath)) {
         throw new CharacterNotFoundError('Character not found.');
     }
-    return await processCharacter(avatarUrl, owner, { shallow: false });
+    try {
+        return await processCharacter(avatarUrl, owner, { shallow: false, throwOnError: true });
+    } catch (error) {
+        if (error?.code === 'ENOENT') {
+            throw new CharacterNotFoundError('Character not found.');
+        }
+        throw new CharacterInvalidResourceError(error?.message || 'Character card is unreadable.');
+    }
 }
 
 /**

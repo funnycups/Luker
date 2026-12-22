@@ -135,9 +135,12 @@ describe('src/chats/transforms.js', () => {
             const calls = [];
             const occupied = new Set(['My Group Chat', 'My Group Chat (2)']);
             const fakeRepo = {
-                async get(handle, charDir, candidate, options) {
+                async exists(handle, charDir, candidate, options) {
                     calls.push({ handle, charDir, candidate, options });
-                    return occupied.has(candidate) ? { header: {}, body: [] } : null;
+                    return occupied.has(candidate);
+                },
+                async listStateNamespaces() {
+                    return [];
                 },
             };
 
@@ -175,9 +178,12 @@ describe('src/chats/transforms.js', () => {
         test('probes character chats with empty options when isGroup is false', async () => {
             const calls = [];
             const fakeRepo = {
-                async get(handle, charDir, candidate, options) {
+                async exists(handle, charDir, candidate, options) {
                     calls.push({ handle, charDir, candidate, options });
-                    return candidate === 'base' ? { header: {}, body: [] } : null;
+                    return candidate === 'base';
+                },
+                async listStateNamespaces() {
+                    return [];
                 },
             };
 
@@ -189,21 +195,35 @@ describe('src/chats/transforms.js', () => {
             ]);
         });
 
-        test('throws ConflictError("target_name_exhausted") when 99 slots are occupied', async () => {
-            const fakeRepo = {
-                async get() {
-                    return { header: {}, body: [] };
+        test('throws ConflictError("target_name_exhausted") when candidates exceed the byte budget and does not cap at 99', async () => {
+            const occupied100 = new Set(Array.from({ length: 100 }, (_, i) => (i === 0 ? 'many' : `many (${i + 1})`)));
+            const fakeManyRepo = {
+                async exists(_h, _c, candidate) {
+                    return occupied100.has(candidate);
+                },
+                async listStateNamespaces() {
+                    return [];
                 },
             };
+            expect(await resolveAvailableTargetName(fakeManyRepo, 'u1', '', 'many', { isGroup: true })).toBe('many (101)');
 
+            const fakeFullRepo = {
+                async exists() {
+                    return true;
+                },
+                async listStateNamespaces() {
+                    return [];
+                },
+            };
+            const nearLimitBase = 'x'.repeat(235);
             await expect(
-                resolveAvailableTargetName(fakeRepo, 'u1', '', 'taken', { isGroup: true }),
+                resolveAvailableTargetName(fakeFullRepo, 'u1', '', nearLimitBase, { isGroup: true }),
             ).rejects.toMatchObject({
                 name: 'ConflictError',
                 code: 'target_name_exhausted',
             });
             await expect(
-                resolveAvailableTargetName(fakeRepo, 'u1', '', 'taken', { isGroup: true }),
+                resolveAvailableTargetName(fakeFullRepo, 'u1', '', nearLimitBase, { isGroup: true }),
             ).rejects.toBeInstanceOf(ConflictError);
         });
     });

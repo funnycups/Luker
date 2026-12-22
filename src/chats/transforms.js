@@ -431,7 +431,12 @@ export function normalizeChatStateNamespace(namespace) {
     if (!raw) {
         return '';
     }
-    return raw.replace(/[^a-z0-9._-]/g, '_').slice(0, 96);
+    const normalized = raw.replace(/[^a-z0-9._-]/g, '_');
+    // downstream-limit(storage): SQL chat_states.namespace VARCHAR(128) column and POSIX 255-byte filename budget
+    if (normalized.length > 96) {
+        throw new ChatValidationError('invalid_namespace_length', 400);
+    }
+    return normalized;
 }
 
 /**
@@ -563,11 +568,16 @@ export function buildSplitSegments(source, splitPoints, targetNames, nowIso, sou
     return out;
 }
 
+// downstream-limit(storage): POSIX NAME_MAX (255 bytes) minus `.jsonl` suffix (6 bytes) and atomic temp suffix (11 bytes)
+const MAX_CHAT_NAME_BYTES = 238;
+
 /**
  * Finds the first available chat name by probing `desiredName`, then
- * `desiredName (2)` .. `desiredName (99)`. In group mode, binds `{ isGroup: true, groupId: candidate }`
- * per candidate probe so each lookup inspects the candidate's storage key.
- * @param {object} repo ChatRepo instance with `.get()`.
+ * `desiredName (2)`, `desiredName (3)`, ... until an unused slot is found or
+ * the candidate exceeds the filesystem filename byte budget. In group mode,
+ * binds `{ isGroup: true, groupId: candidate }` per candidate probe so each
+ * lookup inspects the candidate's storage key.
+ * @param {object} repo ChatRepo instance with `.exists()` and `.listStateNamespaces()`.
  * @param {string} handle User handle.
  * @param {string} charDir Character directory (empty string for group chats).
  * @param {string} desiredName Base name without `.jsonl`.
@@ -577,15 +587,23 @@ export function buildSplitSegments(source, splitPoints, targetNames, nowIso, sou
 export async function resolveAvailableTargetName(repo, handle, charDir, desiredName, options = {}) {
     const isGroup = Boolean(options?.isGroup);
     const base = String(desiredName);
-    for (let attempt = 1; attempt <= 99; attempt++) {
+    for (let attempt = 1; ; attempt++) {
         const candidate = attempt === 1 ? base : `${base} (${attempt})`;
+        if (Buffer.byteLength(candidate, 'utf8') > MAX_CHAT_NAME_BYTES) {
+            throw new ConflictError('target_name_exhausted');
+        }
         const repoOptions = isGroup ? { isGroup: true, groupId: candidate } : {};
-        const existing = await repo.get(handle, charDir, candidate, repoOptions);
-        if (!existing) {
+        const exists = await repo.exists(handle, charDir, candidate, repoOptions);
+        if (exists) {
+            continue;
+        }
+        const stateNamespaces = typeof repo.listStateNamespaces === 'function'
+            ? await repo.listStateNamespaces(handle, charDir, candidate, repoOptions)
+            : [];
+        if (!Array.isArray(stateNamespaces) || stateNamespaces.length === 0) {
             return candidate;
         }
     }
-    throw new ConflictError('target_name_exhausted');
 }
 
 /**

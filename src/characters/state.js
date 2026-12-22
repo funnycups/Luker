@@ -38,7 +38,12 @@ export function normalizeCharacterStateNamespace(namespace) {
     if (!raw) {
         return '';
     }
-    return raw.replace(/[^a-z0-9._-]/g, '_').slice(0, 96);
+    const normalized = raw.replace(/[^a-z0-9._-]/g, '_');
+    // downstream-limit(storage): POSIX 255-byte filename budget for `<character>.state.<namespace>.json`
+    if (normalized.length > 96) {
+        throw new CharacterValidationError(`Character state namespace exceeds maximum length of 96 characters (got ${normalized.length}).`);
+    }
+    return normalized;
 }
 
 /**

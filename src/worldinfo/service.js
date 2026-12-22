@@ -3,6 +3,7 @@ import path from 'node:path';
 import sanitize from 'sanitize-filename';
 
 import { assertWorldNotBound } from '../character-world-ownership.js';
+import { invalidateRecentChatIndex } from '../chats/recent-index.js';
 import { getCharacterMetadataIndex } from '../characters/cache.js';
 import { withCharacterFileLocks } from '../characters/locks.js';
 import { mergeCharacterAttributes } from '../characters/service.js';
@@ -370,7 +371,7 @@ async function readNormalizedWorldInfoEnvelope(owner, requested, { syncGate = tr
     if (!cacheEntry?.derived?.get('normalized:clean')) {
         const { file: normalized, changed } = normalizeWorldInfoFile(file);
         file = normalized;
-        if (changed) {
+        if (changed && isPlainRecord(normalized.entries)) {
             useCacheEntry = null;
             try {
                 await withOptionalSyncGate(owner, syncGate, () => repo.save(handle, canonical, normalized));
@@ -379,7 +380,7 @@ async function readNormalizedWorldInfoEnvelope(owner, requested, { syncGate = tr
                     console.warn(`World info ${canonical}: normalize-on-read save failed`, err);
                 }
             }
-        } else {
+        } else if (!changed) {
             cacheEntry?.derived?.set('normalized:clean', true);
         }
     }
@@ -414,7 +415,7 @@ export async function getWorldInfo(owner, name, { allowDummy = false, syncGate =
         return allowDummy ? { entries: {} } : null;
     }
     if (!envelope.valid) {
-        return null;
+        throw new WorldInfoValidationError('World Info document is unreadable.', { code: 'invalid_resource', status: 422 });
     }
     return envelope.value;
 }
@@ -710,6 +711,7 @@ export async function renameWorldInfo(owner, {
                         const rollbacks = [];
                         const updatedAvatars = [];
                         let updatedActiveChat = false;
+                        let activeChatIntegrity = null;
                         let settingsOps = [];
 
                         try {
@@ -789,7 +791,7 @@ export async function renameWorldInfo(owner, {
                                                 world_info: nextChatWorld,
                                             },
                                         };
-                                        await chatRepo.save(
+                                        const savedChat = await chatRepo.save(
                                             handle,
                                             activeChatRef.charDir,
                                             activeChatRef.chatName,
@@ -798,6 +800,7 @@ export async function renameWorldInfo(owner, {
                                             existingChat.integrity ?? null,
                                             activeChatRef.repoOptions,
                                         );
+                                        activeChatIntegrity = savedChat?.integrity ?? null;
                                         rollbacks.push(() => chatRepo.saveRaw(
                                             handle,
                                             activeChatRef.charDir,
@@ -825,6 +828,10 @@ export async function renameWorldInfo(owner, {
                             throw err;
                         }
 
+                        if (updatedActiveChat) {
+                            await invalidateRecentChatIndex(owner);
+                        }
+
                         return {
                             done: {
                                 ok: true,
@@ -832,6 +839,7 @@ export async function renameWorldInfo(owner, {
                                 newName: safeNewName,
                                 updatedAvatars,
                                 updatedActiveChat,
+                                ...(activeChatIntegrity ? { activeChatIntegrity } : {}),
                                 settingsDelta: { operations: settingsOps },
                             },
                         };

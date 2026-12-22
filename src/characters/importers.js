@@ -159,13 +159,9 @@ export async function importFromCharX(owner, inputPath, { preservedFileName, wri
     const characterFolder = processedCardName;
 
     if (auxiliaryAssets.length > 0) {
-        try {
-            const summary = persistCharXAssets(auxiliaryAssets, extractedBuffers, owner.directories, characterFolder);
-            if (summary.sprites || summary.backgrounds || summary.misc) {
-                console.log(`CharX: Imported ${summary.sprites} sprite(s), ${summary.backgrounds} background(s), ${summary.misc} misc asset(s) for ${characterFolder}`);
-            }
-        } catch (error) {
-            console.warn(`CharX: Failed to persist auxiliary assets for ${characterFolder}`, error);
+        const summary = persistCharXAssets(auxiliaryAssets, extractedBuffers, owner.directories, characterFolder);
+        if (summary.sprites || summary.backgrounds || summary.misc) {
+            console.log(`CharX: Imported ${summary.sprites} sprite(s), ${summary.backgrounds} background(s), ${summary.misc} misc asset(s) for ${characterFolder}`);
         }
     }
 

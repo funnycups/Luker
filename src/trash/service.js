@@ -27,7 +27,7 @@ import {
     isPlainRecord as isPlainObject,
 } from '../storage/json-utils.js';
 import { stripJsonlExt } from '../storage/name-validation.js';
-import { assertWritable } from '../storage/read-only-mode.js';
+import { assertWritable, isReadOnly } from '../storage/read-only-mode.js';
 import { applyJsonPatch } from '../storage/repositories/json-patch.js';
 import { BUCKET_TO_DIR } from '../storage/repositories/named-doc-repo.js';
 import { PRESET_FOLDER_BY_API_ID } from '../storage/repositories/preset-repo.js';
@@ -100,13 +100,12 @@ export function resolveOwnerDirectories(owner) {
         return null;
     }
     if (isStorageInitialized()) {
-        try {
-            const engineDirs = getStorageEngine()?._directoriesByHandle?.(handle);
+        const engine = getStorageEngine();
+        if (typeof engine?._directoriesByHandle === 'function') {
+            const engineDirs = engine._directoriesByHandle(handle);
             if (engineDirs && typeof engineDirs === 'object') {
                 return engineDirs;
             }
-        } catch {
-            // Fall through to DATA_ROOT directory lookup.
         }
     }
     if (typeof globalThis.DATA_ROOT === 'string' && globalThis.DATA_ROOT.trim().length > 0) {
@@ -1049,7 +1048,8 @@ async function collectRestoreCollisions(handle, filesDir, manifest) {
 }
 
 function collectCharacterPngPaths(owner, manifest) {
-    const charactersDir = owner?.directories?.characters;
+    const resolvedDirs = resolveOwnerDirectories(owner);
+    const charactersDir = resolvedDirs?.characters;
     const resolvedCharsDir = typeof charactersDir === 'string' && charactersDir
         ? path.resolve(charactersDir)
         : null;
@@ -1062,13 +1062,10 @@ function collectCharacterPngPaths(owner, manifest) {
         }
     }
     if (resolvedCharsDir) {
+        const lockOwner = owner?.directories ? owner : { ...owner, directories: resolvedDirs };
         for (const entry of manifest.characterPointerRollback || []) {
             if (typeof entry?.avatarUrl === 'string' && entry.avatarUrl) {
-                try {
-                    pngPaths.push(resolveCharacterCardPath(owner, entry.avatarUrl));
-                } catch {
-                    // Ignore malformed path here; validation catches invalid entries cleanly.
-                }
+                pngPaths.push(resolveCharacterCardPath(lockOwner, entry.avatarUrl));
             }
         }
     }
@@ -1076,6 +1073,7 @@ function collectCharacterPngPaths(owner, manifest) {
 }
 
 async function invalidateCachesAfterRestore(owner, handle, manifest) {
+    const resolvedDirs = resolveOwnerDirectories(owner);
     const characterPngPaths = collectCharacterPngPaths(owner, manifest);
     if (characterPngPaths.length > 0) {
         invalidateAllCharacterCaches(handle, {
@@ -1090,11 +1088,11 @@ async function invalidateCachesAfterRestore(owner, handle, manifest) {
         || manifest.kind === 'group'
         || manifest.kind === 'character'
         || repoRecords.some((rec) => rec.kind === 'chat' || rec.kind === 'group_chat' || rec.kind === 'group');
-    if (touchesChats) {
-        await invalidateRecentChatIndex({ handle, directories: owner.directories });
+    if (touchesChats && resolvedDirs) {
+        await invalidateRecentChatIndex({ handle, directories: resolvedDirs });
     }
 
-    const skillsRoot = owner?.directories?.root ? path.join(owner.directories.root, 'skills') : '';
+    const skillsRoot = resolvedDirs?.root ? path.join(resolvedDirs.root, 'skills') : '';
     const touchesSkills = manifest.kind === 'character'
         || manifest.kind === 'preset'
         || (manifest.fsMoves || []).some((move) => Boolean(move.skillScope)
@@ -1698,6 +1696,9 @@ export async function purgeUserTrash(ownerOrRoot, handle) {
  * @returns {Promise<{ scanned: number, removed: number }>}
  */
 export async function sweepExpiredTrashEntries(dataRoot, { now = () => Date.now() } = {}) {
+    if (isReadOnly()) {
+        return { scanned: 0, removed: 0 };
+    }
     if (typeof dataRoot !== 'string' || !dataRoot.trim() || dataRoot.includes('\0')) {
         return { scanned: 0, removed: 0 };
     }
@@ -1762,25 +1763,9 @@ export async function sweepExpiredTrashEntries(dataRoot, { now = () => Date.now(
                 const manifestPath = path.join(entryDir, MANIFEST_FILENAME);
                 const currentTime = now();
                 let shouldRemove = false;
+                let raw;
                 try {
-                    const raw = await fs.promises.readFile(manifestPath, 'utf8');
-                    const manifest = JSON.parse(raw);
-                    if (!isPlainObject(manifest) || manifest.state !== 'active') {
-                        shouldRemove = true;
-                    } else if (typeof manifest.expiresAt === 'number' && Number.isFinite(manifest.expiresAt)) {
-                        if (currentTime >= manifest.expiresAt) {
-                            shouldRemove = true;
-                        }
-                    } else {
-                        try {
-                            const st = await fs.promises.lstat(entryDir);
-                            if (st.mtimeMs + TRASH_TTL_MS <= currentTime) {
-                                shouldRemove = true;
-                            }
-                        } catch {
-                            shouldRemove = false;
-                        }
-                    }
+                    raw = await fs.promises.readFile(manifestPath, 'utf8');
                 } catch (err) {
                     if (err?.code === 'ENOENT') {
                         try {
@@ -1792,8 +1777,36 @@ export async function sweepExpiredTrashEntries(dataRoot, { now = () => Date.now(
                             shouldRemove = false;
                         }
                     } else {
+                        // Transient filesystem errors must not delete active trash entries.
+                        console.warn(`[trash] skipping sweep of ${entryDir} due to read error:`, err?.message || err);
+                        return false;
+                    }
+                }
+                if (raw !== undefined) {
+                    let manifest;
+                    try {
+                        manifest = JSON.parse(raw);
+                    } catch {
                         // Corrupt JSON manifest
                         shouldRemove = true;
+                    }
+                    if (!shouldRemove) {
+                        if (!isPlainObject(manifest) || manifest.state !== 'active') {
+                            shouldRemove = true;
+                        } else if (typeof manifest.expiresAt === 'number' && Number.isFinite(manifest.expiresAt)) {
+                            if (currentTime >= manifest.expiresAt) {
+                                shouldRemove = true;
+                            }
+                        } else {
+                            try {
+                                const st = await fs.promises.lstat(entryDir);
+                                if (st.mtimeMs + TRASH_TTL_MS <= currentTime) {
+                                    shouldRemove = true;
+                                }
+                            } catch {
+                                shouldRemove = false;
+                            }
+                        }
                     }
                 }
 

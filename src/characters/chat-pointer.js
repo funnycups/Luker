@@ -5,6 +5,7 @@ import path from 'node:path';
 import { sync as writeFileAtomicSync } from 'write-file-atomic';
 
 import { writeWithMetadata } from '../character-card-parser.js';
+import { assertWritable } from '../storage/read-only-mode.js';
 import {
     invalidateAllCharacterCaches,
     invalidateCharacterCardMemoryCache,
@@ -70,6 +71,7 @@ export async function readCharacterChatPointer(owner, avatarUrl) {
  * @returns {Promise<boolean>} True when the card existed and was updated
  */
 export async function writeCharacterChatPointer(owner, avatarUrl, nextChat) {
+    assertWritable();
     const handle = String(owner?.handle || '').trim();
     const avatarPath = resolveCharacterCardPath(owner, avatarUrl);
     return withCharacterFileLocks([avatarPath], async () => {

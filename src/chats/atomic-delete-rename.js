@@ -7,7 +7,7 @@ import sanitize from 'sanitize-filename';
 import { readCharacterChatPointer, resolveCharacterCardPath, writeCharacterChatPointer } from '../characters/chat-pointer.js';
 import { CharacterValidationError } from '../characters/errors.js';
 import { withCharacterFileLocks } from '../characters/locks.js';
-import { ConflictError } from '../storage/errors.js';
+import { ConflictError, UnreadableResourceError } from '../storage/errors.js';
 import { getChatRepo, getGroupRepo, getSettingsRepo, getStorageEngine, getWorldInfoRepo } from '../storage/index.js';
 import { cloneJsonRecord, encodeJsonPointerSegment, isPlainRecord } from '../storage/json-utils.js';
 import { resolveConfinedMediaPath } from '../storage/media-path-guard.js';
@@ -125,8 +125,20 @@ async function normalizeValidatedChatMediaPaths(owner, mediaPaths) {
     return validated;
 }
 
-async function captureChatAndStates(chatRepo, handle, charDir, chatName, repoOptions) {
-    const record = await chatRepo.get(handle, charDir, chatName, repoOptions);
+async function captureChatAndStates(chatRepo, handle, charDir, chatName, repoOptions, { allowUnreadable = false } = {}) {
+    let record;
+    try {
+        record = await chatRepo.get(handle, charDir, chatName, repoOptions);
+    } catch (err) {
+        if (err instanceof UnreadableResourceError) {
+            if (allowUnreadable) {
+                console.warn(`[chats] force-deleting unreadable chat "${chatName}"`);
+                return { unreadable: true, record: null, states: {} };
+            }
+            throw new ChatValidationError('invalid_resource', 422);
+        }
+        throw err;
+    }
     if (!record) {
         return null;
     }
@@ -292,6 +304,7 @@ export async function deleteChatAtomic(
                         resolved.charDir,
                         resolved.name,
                         resolved.repoOptions,
+                        { allowUnreadable: undoable === false },
                     );
 
                     if (!captured && !inGroupChats) {
@@ -557,8 +570,8 @@ export async function deleteGroupAtomic(
                     const captured = await captureChatAndStates(chatRepo, handle, '', chatId, {
                         isGroup: true,
                         groupId: chatId,
-                    });
-                    if (!captured) {
+                    }, { allowUnreadable: undoable === false });
+                    if (!captured || captured.unreadable) {
                         continue;
                     }
                     capturedChats.push({ chatId, ...captured });

@@ -779,11 +779,11 @@ export async function importGroupChat(owner, { rawData, groupId = null, syncGate
             throw new ChatValidationError('group_not_found', 404);
         }
 
-        const chatName = humanizedDateTime();
+        const chatName = await resolveAvailableTargetName(repo, handle, '', humanizedDateTime(), { isGroup: true });
         const targetMeta = resolveChatTarget(owner, {
             isGroup: true,
             groupId: chatName,
-            parentGroupId: chatName,
+            parentGroupId: normalizedGroupId || '',
         });
         await repo.save(handle, '', chatName, header, body, null, targetMeta.repoOptions);
 

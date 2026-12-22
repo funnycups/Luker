@@ -119,23 +119,19 @@ export async function calculateChatSize(handle, charDir) {
     if (!handle || !isStorageInitialized()) {
         return { chatSize, dateLastChat };
     }
-    try {
-        const entries = await getChatRepo().listForCharacter(handle, charDir, { orderBy: 'updatedAt' });
-        for (const entry of entries) {
-            const updatedAtMs = typeof entry.updatedAt === 'number' && Number.isFinite(entry.updatedAt)
-                ? normalizeChatTimestampMs(entry.updatedAt)
-                : 0;
-            if (updatedAtMs > dateLastChat) {
-                dateLastChat = updatedAtMs;
-            }
+    const entries = await getChatRepo().listForCharacter(handle, charDir, { orderBy: 'updatedAt' });
+    for (const entry of entries) {
+        const updatedAtMs = typeof entry.updatedAt === 'number' && Number.isFinite(entry.updatedAt)
+            ? normalizeChatTimestampMs(entry.updatedAt)
+            : 0;
+        if (updatedAtMs > dateLastChat) {
+            dateLastChat = updatedAtMs;
         }
-    } catch (err) {
-        console.warn(`calculateChatSize: ChatRepo failed for ${charDir}`, err?.message || err);
     }
     return { chatSize, dateLastChat };
 }
 
-export async function processCharacter(item, owner, { shallow }) {
+export async function processCharacter(item, owner, { shallow, throwOnError = false }) {
     try {
         const imgFile = path.join(requireCharactersDirectory(owner), item);
         const imgData = await readCharacterData(imgFile);
@@ -168,6 +164,9 @@ export async function processCharacter(item, owner, { shallow }) {
         } else {
             console.error('An unexpected error occurred: ', err);
         }
+        if (throwOnError) {
+            throw err;
+        }
 
         return {
             date_added: 0,
@@ -180,15 +179,11 @@ export async function processCharacter(item, owner, { shallow }) {
 export async function healCharacterWorldBinding(char, handle) {
     const bound = String(_.get(char, 'data.extensions.world', '') || '').trim();
     if (!bound) return;
-    try {
-        const canonicalName = await getWorldInfoRepo().resolveName(handle, bound);
-        if (!canonicalName) return;
-        if (canonicalName !== bound) {
-            console.info(`Healing extensions.world: "${bound}" -> "${canonicalName}"`);
-            _.set(char, 'data.extensions.world', canonicalName);
-        }
-    } catch (err) {
-        console.warn('healCharacterWorldBinding failed', err);
+    const canonicalName = await getWorldInfoRepo().resolveName(handle, bound);
+    if (!canonicalName) return;
+    if (canonicalName !== bound) {
+        console.info(`Healing extensions.world: "${bound}" -> "${canonicalName}"`);
+        _.set(char, 'data.extensions.world', canonicalName);
     }
 }
 

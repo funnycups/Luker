@@ -1653,8 +1653,8 @@ describe('HTTP /api/trash router and user lifecycle cleanup integration', () => 
         expect(getCachedCharacterResourceView(restoreHandle, 'Alice.png')).toBeUndefined();
         expect(JSON.parse(await readCharacterData(aliceCardPath)).data.description).toBe('backup-v1');
 
-        // 2. Old trash was purged on overwrite mode
-        expect(fs.existsSync(path.join(resolveUserTrashRoot(carolOwner), stagedBeforeRestore.tokenId))).toBe(false);
+        // 2. Selective overwrite (characters + settings only) preserves unrelated trash entries
+        expect(fs.existsSync(path.join(resolveUserTrashRoot(carolOwner), stagedBeforeRestore.tokenId))).toBe(true);
 
         // 3. Idempotency cache was cleared for handle
         let counterCalls = 0;

@@ -221,7 +221,7 @@ export async function saveGroupChatAndRegister(owner, {
 
             const { integrity } = await saveChat(
                 resolvedOwner,
-                { isGroup: true, id: targetMeta.name },
+                { isGroup: true, id: targetMeta.name, parentGroupId: safeGroupId },
                 {
                     chatData,
                     force,
