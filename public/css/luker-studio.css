@@ -1,10 +1,7 @@
 /**
  * Luker Studio — Shared popup design system
  *
- * Used by: Character Editor Assistant,
-Orchestrator,
-Completion Preset
- * Assistant,
+ * Used by: Workbench, Orchestrator, CardApp Studio,
 conflict-ui — any popup that opens a chat/workspace surface.
  *
  * Class convention: .luker-studio-*
@@ -76,7 +73,7 @@ var(--SmartTheme...) X%,
     color: var(--SmartThemeBodyColor);
 }
 /* Killing the popup's default centered alignment for every descendant
-   text node — every CEA / orchestrator subcomponent assumes left flow. */
+   text node — every studio / orchestrator subcomponent assumes left flow. */
 .luker-studio,
 .luker-studio :is(p,
 ul,
