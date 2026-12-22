@@ -95,4 +95,76 @@ describe('#77 — Snapshot cache: hits and invalidates', () => {
         expect(sc.canReuseLatestOrchestrationSnapshot(chatKey, { chatIndex: 0, hash: 'h0' })).toBe(true);
         expect(sc.canReuseLatestOrchestrationSnapshot(chatKey, { chatIndex: 1, hash: 'h0' })).toBe(false);
     });
+
+    test('preserves existing in-memory anchor cache and notifies user via toastr when floor-state read fails', async () => {
+        const origToastr = globalThis.toastr;
+        const toastrErrorCalls = [];
+        globalThis.toastr = { error: (msg) => toastrErrorCalls.push(msg) };
+        const errSpy = [];
+        const origConsoleError = console.error;
+        console.error = (...args) => errSpy.push(args);
+
+        try {
+            const chat = [{ is_user: true, mes: 'Hello world', swipe_id: 0 }];
+            const anchor = sc.getChatKey({
+                characterId: 0,
+                characters: [{ avatar: 'ash.png' }],
+                chatId: 'preserve-cache',
+            });
+
+            let failRead = false;
+            const context = {
+                characterId: 0,
+                characters: [{ avatar: 'ash.png' }],
+                chatId: 'preserve-cache',
+                chat,
+                async getChatState() {
+                    return { ok: true, state: { version: 2 } };
+                },
+                async createFloorState() {
+                    return {
+                        async ready() {},
+                        async patch() {
+                            return { ok: true };
+                        },
+                        async get() {
+                            if (failRead) {
+                                return { ok: false, reason: 'REPLAY_BROKEN', hint: 'corrupted commit[1]' };
+                            }
+                            return {
+                                ok: true,
+                                state: {
+                                    0: { anchorHash: 'seed-hash', capsuleText: 'kept-capsule', stageOutputs: [] },
+                                },
+                            };
+                        },
+                    };
+                },
+            };
+
+            await sc.storeCompletedOrchestrationSnapshot(
+                context,
+                { chatIndex: 0, hash: 'seed-hash', swipeId: 0 },
+                'kept-capsule',
+                [],
+            );
+            expect(sc.getActiveSnapshot()?.capsuleText).toBe('kept-capsule');
+            expect(sc.canReuseLatestOrchestrationSnapshot(anchor, { chatIndex: 0, hash: 'seed-hash' })).toBe(true);
+
+            failRead = true;
+            await sc.loadOrchestratorChatState(context);
+            expect(sc.getActiveSnapshot()?.capsuleText).toBe('kept-capsule');
+            expect(sc.getLoadedAnchorMap(context)[0]?.capsuleText).toBe('kept-capsule');
+            expect(toastrErrorCalls.length).toBe(1);
+            expect(String(toastrErrorCalls[0])).toMatch(/corrupted commit\[1\]|REPLAY_BROKEN/);
+
+            const diff = await sc.refreshOrchestratorStateAfterStructuralEvent(context);
+            expect(diff).toEqual({ activeChanged: false, mapChanged: false });
+            expect(sc.getActiveSnapshot()?.capsuleText).toBe('kept-capsule');
+            expect(toastrErrorCalls.length).toBe(2);
+        } finally {
+            globalThis.toastr = origToastr;
+            console.error = origConsoleError;
+        }
+    });
 });

@@ -686,8 +686,7 @@ async function readSchemaVersion(context) {
     if (typeof context?.getChatState !== 'function') return 0;
     const result = await context.getChatState(SCHEMA_NAMESPACE, {});
     if (!result.ok) {
-        console.warn(`[orchestrator] readSchemaVersion failed (reason=${result.reason}, hint=${result.hint})`);
-        return 0;
+        throw new Error(`[orchestrator] readSchemaVersion failed (${result.reason}): ${result.hint || result.reason}`);
     }
     const raw = result.state;
     return Math.max(0, Math.floor(Number(raw?.version || 0)));
@@ -700,7 +699,7 @@ async function writeSchemaVersion(context, version) {
         maxRetries: 1,
     });
     if (!result.ok) {
-        console.warn(`[orchestrator] writeSchemaVersion failed (reason=${result.reason}, hint=${result.hint})`);
+        throw new Error(`[orchestrator] writeSchemaVersion failed (${result.reason}): ${result.hint || result.reason}`);
     }
 }
 
@@ -817,8 +816,7 @@ async function replayLegacyAnchorsAsCommits(context, fs, legacy) {
         if (result.reason === STATE_ERROR_REASONS.REPLAY_BROKEN
             || result.reason === STATE_ERROR_REASONS.INSTANCE_DESTROYED
             || result.reason === STATE_ERROR_REASONS.LOG_WRITE_FAILED) {
-            console.warn(`[orchestrator] migration aborted at anchor F${playableFloor} (reason=${result.reason}, hint=${result.hint})`);
-            return { committed, skipped: legacy.anchors.length - committed };
+            throw new Error(`[orchestrator] migration aborted at anchor F${playableFloor} (${result.reason}): ${result.hint || result.reason}`);
         }
         skipped += 1;
         console.warn(`[orchestrator] migration: anchor F${playableFloor} dropped (reason=${result.reason}, hint=${result.hint})`);
@@ -924,8 +922,7 @@ export async function loadAnchorMap(context) {
     await fs.ready();
     const result = await fs.get();
     if (!result.ok) {
-        console.warn(`[orchestrator] loadAnchorMap failed (reason=${result.reason}, hint=${result.hint})`);
-        return {};
+        throw new Error(`[orchestrator] loadAnchorMap failed (${result.reason}): ${result.hint || result.reason}`);
     }
     const data = result.state;
     return data && typeof data === 'object' && !Array.isArray(data) ? data : {};

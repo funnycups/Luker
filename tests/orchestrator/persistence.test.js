@@ -607,4 +607,67 @@ describe('migrateLegacyAnchorsIfNeeded', () => {
         const map = await loadAnchorMap(context);
         expect(map[0]).toMatchObject({ capsuleText: 'pre-anchor-list' });
     });
+
+    test('throws on floor-log write failure during v0 migration without deleting legacy anchors or stamping schema version', async () => {
+        const chatRef = { value: [userMsg('u1'), asstMsg('a1')] };
+        const { store, context } = makeContext(chatRef);
+        const a1 = buildAnchorAt(chatRef.value, 0);
+        store._raw.set(bindingConstants.LEGACY_INDEX_NAMESPACE, {
+            version: 2,
+            anchors: [1],
+        });
+        store._raw.set(`${bindingConstants.LEGACY_ANCHOR_NAMESPACE_PREFIX}1`, {
+            anchorHash: a1.hash,
+            capsuleText: 'precious legacy cap',
+            stageOutputs: [],
+        });
+
+        // Simulate floor-log write failure during fs.patch
+        const origCreateFloorState = context.createFloorState.bind(context);
+        context.createFloorState = async (opts) => {
+            const inst = await origCreateFloorState(opts);
+            return {
+                ...inst,
+                ready: () => inst.ready(),
+                patch: async () => ({ ok: false, reason: 'LOG_WRITE_FAILED', hint: 'disk full' }),
+                get: () => inst.get(),
+                destroy: () => inst.destroy(),
+            };
+        };
+
+        await expect(migrateLegacyAnchorsIfNeeded(context)).rejects.toThrow(/LOG_WRITE_FAILED|disk full/);
+        expect(store._raw.has(bindingConstants.LEGACY_INDEX_NAMESPACE)).toBe(true);
+        expect(store._raw.has(`${bindingConstants.LEGACY_ANCHOR_NAMESPACE_PREFIX}1`)).toBe(true);
+        expect(store._raw.has(bindingConstants.SCHEMA_NAMESPACE)).toBe(false);
+    });
+
+    test('throws when schema version read fails instead of falling back to version 0', async () => {
+        const chatRef = { value: [userMsg('u1')] };
+        const { context } = makeContext(chatRef);
+        context.getChatState = async (ns) => {
+            if (ns === bindingConstants.SCHEMA_NAMESPACE) {
+                return { ok: false, reason: 'HTTP_ERROR', hint: '503 Service Unavailable' };
+            }
+            return { ok: true, state: null };
+        };
+
+        await expect(migrateLegacyAnchorsIfNeeded(context)).rejects.toThrow(/503 Service Unavailable|HTTP_ERROR/);
+    });
+
+    test('loadAnchorMap throws when floor-state get returns non-ok instead of returning an empty object', async () => {
+        const failingContext = {
+            chat: [userMsg('u1')],
+            async createFloorState() {
+                return {
+                    async ready() {},
+                    async get() {
+                        return { ok: false, reason: 'REPLAY_BROKEN', hint: 'log corrupted at commit[0]' };
+                    },
+                    async destroy() {},
+                };
+            },
+        };
+
+        await expect(loadAnchorMap(failingContext)).rejects.toThrow(/REPLAY_BROKEN|log corrupted at commit\[0\]/);
+    });
 });

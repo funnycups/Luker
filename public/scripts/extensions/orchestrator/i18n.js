@@ -816,6 +816,7 @@ const ZH_CN = {
     'Single assistant system prompt': '单助手系统提示词',
     'Single assistant user prompt template': '单助手用户提示词模板',
     'Assistant system prompt': '配置助手系统提示词',
+    'Failed to load orchestration state: ${0}': '加载编排状态失败：${0}',
 };
 
 const ZH_TW = {
@@ -1631,6 +1632,7 @@ const ZH_TW = {
     'Single assistant system prompt': '單助手系統提示詞',
     'Single assistant user prompt template': '單助手使用者提示詞範本',
     'Assistant system prompt': '設定助手系統提示詞',
+    'Failed to load orchestration state: ${0}': '載入編排狀態失敗：${0}',
 };
 
 const PLUGIN_I18N = createPluginI18n({ 'zh-cn': ZH_CN, 'zh-tw': ZH_TW });

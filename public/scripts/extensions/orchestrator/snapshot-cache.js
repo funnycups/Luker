@@ -44,6 +44,7 @@ import {
     migrateLegacyAnchorsIfNeeded,
     pickLatestValidSnapshot,
 } from './persistence.js';
+import { i18nFormat } from './i18n.js';
 import { STATE_ERROR_REASONS, makeStateError } from '../../lib/state-errors.js';
 
 const MODULE_NAME = 'orchestrator';
@@ -161,19 +162,13 @@ export async function loadOrchestratorChatState(context) {
 
     try {
         await migrateLegacyAnchorsIfNeeded(context);
+        const map = await loadAnchorMap(context);
+        setLatestAnchorMap(chatKey, map);
+        refreshActiveSnapshotFromCache(context);
     } catch (error) {
-        console.warn(`[${MODULE_NAME}] legacy anchor migration failed`, error);
+        console.error(`[${MODULE_NAME}] Failed to load orchestration state`, error);
+        globalThis.toastr?.error?.(i18nFormat('Failed to load orchestration state: ${0}', String(error?.message || error)));
     }
-
-    let map = {};
-    try {
-        map = await loadAnchorMap(context);
-    } catch (error) {
-        console.warn(`[${MODULE_NAME}] loadAnchorMap failed`, error);
-    }
-
-    setLatestAnchorMap(chatKey, map);
-    refreshActiveSnapshotFromCache(context);
 }
 
 export function getLatestOrchestrationEntry(context) {
@@ -293,11 +288,13 @@ export async function refreshOrchestratorStateAfterStructuralEvent(context) {
     const previousActive = latestOrchestrationSnapshot;
     const previousMap = getLoadedAnchorMap(context);
 
-    let map = {};
+    let map;
     try {
         map = await loadAnchorMap(context);
     } catch (error) {
-        console.warn(`[${MODULE_NAME}] loadAnchorMap (structural) failed`, error);
+        console.error(`[${MODULE_NAME}] Failed to refresh orchestration state`, error);
+        globalThis.toastr?.error?.(i18nFormat('Failed to load orchestration state: ${0}', String(error?.message || error)));
+        return { activeChanged: false, mapChanged: false };
     }
     setLatestAnchorMap(chatKey, map);
     refreshActiveSnapshotFromCache(context);
