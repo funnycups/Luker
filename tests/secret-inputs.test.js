@@ -216,4 +216,116 @@ describe('secret inputs runtime behavior', () => {
             warnSpy.mockRestore();
         }
     });
+
+    test('masks raw single-line keys, hides JSON payloads across placeholders/datalists/enum providers, and resolves host-scoped IDs', async () => {
+        document.body.innerHTML += `
+            <input id="api_key_openai" type="text" class="text_pole" />
+        `;
+        const hostKey = secretsMod.getHostSecretKey('https://api.example.com/v1');
+        secretsMod.primeSecretStateSnapshot({
+            [secretsMod.SECRET_KEYS.OPENAI]: [
+                { id: 'oai-raw', label: '', value: 'sk-live-plaintext-999', active: true },
+                { id: 'oai-json', label: 'SA Key', value: '{\n  "private_key": "SECRET"\n}', active: false },
+            ],
+            [hostKey]: [
+                { id: 'host-1', label: 'Gateway Key', value: 'sk-host-secret-321', active: true },
+            ],
+        });
+        await secretsMod.readSecretState();
+
+        // Host-scoped secret ID lookup works and masks value
+        expect(secretsMod.getSecretLabelById('host-1')).toBe('Gateway Key (*******321)');
+
+        // Active secret placeholder never leaks raw key when label is empty
+        const openaiInput = document.getElementById('api_key_openai');
+        expect(openaiInput.getAttribute('placeholder')).toContain('*******999');
+        expect(openaiInput.getAttribute('placeholder')).not.toContain('sk-live-plaintext-999');
+
+        // Datalist options never expose raw key or JSON payload
+        const datalistOptions = Array.from(document.querySelectorAll(`#${secretsMod.SECRET_KEYS.OPENAI}_datalist option`)).map(o => o.textContent);
+        expect(datalistOptions).toEqual(['*******999', 'SA Key']);
+        expect(datalistOptions.join(' ')).not.toContain('sk-live-plaintext-999');
+        expect(datalistOptions.join(' ')).not.toContain('private_key');
+    });
+
+    test('/secret-write allows writing the first secret for an empty key and /secret-delete deletes instead of binding custom credentials', async () => {
+        const mockCtx = {
+            mainApi: 'openai',
+            chatCompletionSettings: oai_settings,
+            textCompletionSettings: { type: 'oobabooga' },
+        };
+        globalThis.SillyTavern = { getContext: () => mockCtx };
+        globalThis.Luker = { getContext: () => mockCtx };
+        oai_settings.chat_completion_source = 'custom';
+        oai_settings.custom_provider_state = {
+            active: {
+                credential: { mode: 'direct', id: 'cust-1' },
+            },
+        };
+
+        const fetchCalls = [];
+        const origFetch = globalThis.fetch;
+        globalThis.fetch = jest.fn(async (url, init = {}) => {
+            const route = String(url);
+            const body = init.body ? JSON.parse(init.body) : null;
+            fetchCalls.push({ route, body });
+            if (route === '/api/secrets/write') {
+                return {
+                    ok: true,
+                    status: 200,
+                    json: async () => ({ id: 'written-first-id' }),
+                };
+            }
+            if (route === '/api/secrets/delete') {
+                return {
+                    ok: true,
+                    status: 200,
+                    json: async () => ({ ok: true }),
+                };
+            }
+            if (route === '/api/secrets/read') {
+                return {
+                    ok: true,
+                    status: 200,
+                    json: async () => ({
+                        [secretsMod.SECRET_KEYS.CUSTOM]: [
+                            { id: 'cust-1', label: 'Primary Custom', value: '*******111', active: true },
+                        ],
+                    }),
+                };
+            }
+            throw new Error(`Unexpected fetch: ${route}`);
+        });
+
+        try {
+            await secretsMod.initSecrets();
+            secretsMod.primeSecretStateSnapshot({});
+            await secretsMod.readSecretState();
+
+            // 1. /secret-write on an empty provider bucket succeeds instead of rejecting empty secret_state[key]
+            const writeCmd = SlashCommandParser.commands['secret-write'];
+            const createdId = await writeCmd.callback({ key: secretsMod.SECRET_KEYS.OPENAI, label: 'First Key', quiet: 'true' }, 'sk-first-123456');
+            expect(createdId).toBe('written-first-id');
+            expect(fetchCalls.some(c => c.route === '/api/secrets/write' && c.body?.key === secretsMod.SECRET_KEYS.OPENAI)).toBe(true);
+
+            // 2. Seed custom secret and run /secret-delete: must call /api/secrets/delete (not bindCustomCredential) and reject unknown explicit ID
+            secretsMod.primeSecretStateSnapshot({
+                [secretsMod.SECRET_KEYS.CUSTOM]: [
+                    { id: 'cust-1', label: 'Primary Custom', value: '*******111', active: true },
+                ],
+            });
+            await secretsMod.readSecretState();
+
+            const deleteCmd = SlashCommandParser.commands['secret-delete'];
+            const missingDelete = await deleteCmd.callback({ quiet: 'true' }, 'nonexistent-id');
+            expect(missingDelete).toBe('');
+            expect(fetchCalls.some(c => c.route === '/api/secrets/delete')).toBe(false);
+
+            const deletedId = await deleteCmd.callback({ quiet: 'true' }, 'cust-1');
+            expect(deletedId).toBe('cust-1');
+            expect(fetchCalls.some(c => c.route === '/api/secrets/delete' && c.body?.id === 'cust-1')).toBe(true);
+        } finally {
+            globalThis.fetch = origFetch;
+        }
+    });
 });

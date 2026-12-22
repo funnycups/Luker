@@ -278,25 +278,33 @@ export function formatSecretValueForLabel(value) {
     return `${'*'.repeat(threshold - exposedChars)}${raw.slice(-exposedChars)}`;
 }
 
+function formatSecretSummaryLabel(secret) {
+    if (!secret || typeof secret !== 'object') {
+        return '';
+    }
+    const label = String(secret.label || '').trim();
+    const masked = formatSecretValueForLabel(secret.value);
+    if (label && masked) {
+        return `${label} (${masked})`;
+    }
+    return label || masked || t`[No label]`;
+}
+
 /**
  * Gets the display label of a secret by its ID.
  * @param {string} id The ID of the secret to find.
  * @returns {string} The display label of the secret with the given ID, or an empty string if not found.
  */
 export function getSecretLabelById(id) {
-    for (const key of Object.values(SECRET_KEYS)) {
+    const keys = new Set([...Object.values(SECRET_KEYS), ...Object.keys(secret_state || {})]);
+    for (const key of keys) {
         const secrets = secret_state[key];
         if (!Array.isArray(secrets)) {
             continue;
         }
         const secret = secrets.find(s => s.id === id);
         if (secret) {
-            const label = String(secret.label || '').trim();
-            const masked = formatSecretValueForLabel(secret.value);
-            if (label && masked) {
-                return `${label} (${masked})`;
-            }
-            return label || masked || t`[No label]`;
+            return formatSecretSummaryLabel(secret);
         }
     }
     return '';
@@ -331,7 +339,7 @@ function getActiveSecretLabel(key) {
         if (!activeSecret) {
             return '';
         }
-        return activeSecret.label || activeSecret.value || t`[No label]`;
+        return formatSecretSummaryLabel(activeSecret);
     }
     return '';
 }
@@ -775,7 +783,7 @@ function updateInputDataLists() {
         for (const secret of secrets) {
             const option = document.createElement('option');
             option.value = secret.id;
-            option.textContent = `${secret.label} (${secret.value})`;
+            option.textContent = formatSecretSummaryLabel(secret);
             dataList.appendChild(option);
         }
 
@@ -894,7 +902,7 @@ function registerSecretSlashCommands() {
         }
 
         return secret_state[key].map(secret => {
-            return new SlashCommandEnumValue(secret.id, `${secret.label} (${secret.value})`, enumTypes.name, enumIcons.key);
+            return new SlashCommandEnumValue(secret.id, formatSecretSummaryLabel(secret), enumTypes.name, enumIcons.key);
         });
     };
 
@@ -1015,17 +1023,18 @@ function registerSecretSlashCommands() {
         ],
         callback: async (args, value) => {
             const quiet = isTrueBoolean(args?.quiet?.toString());
-            const id = value?.toString()?.trim();
-            const key = args?.key?.toString()?.trim() || resolveSecretKey();
+            let id = value?.toString()?.trim();
+            let key = args?.key?.toString()?.trim() || resolveSecretKey();
 
             const context = SillyTavern.getContext();
-            const binding = !args?.key && context.mainApi === 'openai' && oai_settings.chat_completion_source === 'custom' ? oai_settings.custom_provider_state?.active?.credential : null;
+            const binding = !args?.key && context.mainApi === 'openai' && oai_settings.chat_completion_source === 'custom'
+                ? oai_settings.custom_provider_state?.active?.credential
+                : null;
             if (binding) {
-                if (!id) return binding.id ?? '';
-                const entry = Array.isArray(secret_state[key]) ? secret_state[key].find(item => item.id === id || item.label === id) : null;
-                if (!entry) throw new Error('No eligible stored key matches this ID or label.');
-                await bindCustomCredential(key, entry.id);
-                return entry.id;
+                key = binding.mode === 'reference' && binding.key ? binding.key : (key || SECRET_KEYS.CUSTOM);
+                if (!id && binding.id) {
+                    id = binding.id;
+                }
             }
 
             if (!key) {
@@ -1043,10 +1052,14 @@ function registerSecretSlashCommands() {
                 return '';
             }
 
-            const savedSecret = secrets.find(s => s.id === id) ?? secrets.find(s => s.label === id) ?? secrets.find(s => s.active);
+            const savedSecret = id
+                ? (secrets.find(s => s.id === id) ?? secrets.find(s => s.label === id))
+                : secrets.find(s => s.active);
             if (!savedSecret) {
                 if (!quiet) {
-                    toastr.error(t`No secret found with ID: ${id} for the key: ${key}`);
+                    toastr.error(id
+                        ? t`No secret found with ID: ${id} for the key: ${key}`
+                        : t`No active secret found for the key: ${key}`);
                 }
                 return '';
             }
@@ -1054,7 +1067,7 @@ function registerSecretSlashCommands() {
             // Delete the secret
             await deleteSecret(key, savedSecret.id);
             if (!quiet) {
-                toastr.success(t`Secret with ID: ${id} has been deleted for the key: ${key}`);
+                toastr.success(t`Secret with ID: ${savedSecret.id} has been deleted for the key: ${key}`);
             }
 
             return savedSecret.id;
@@ -1113,15 +1126,14 @@ function registerSecretSlashCommands() {
                 return '';
             }
 
-            const secrets = secret_state[key];
-            if (!Array.isArray(secrets) || secrets.length === 0) {
+            if (!Object.values(SECRET_KEYS).includes(key) && !isHostSecretKey(key)) {
                 if (!quiet) {
-                    toastr.error(t`No saved secrets found for the key: ${key}`);
+                    toastr.error(t`Invalid secret key: ${key}`);
                 }
                 return '';
             }
 
-            const valueStr = value?.toString()?.trim();
+            const valueStr = value?.toString()?.trim() ?? '';
             if (!valueStr && !allowEmpty) {
                 if (!quiet) {
                     toastr.error(t`No value provided for the secret key: ${key}`);
@@ -1131,12 +1143,18 @@ function registerSecretSlashCommands() {
 
             const label = args?.label?.toString()?.trim() || getLabel();
             const id = await writeSecret(key, valueStr, label, { allowEmpty });
+            if (!id) {
+                if (!quiet) {
+                    toastr.error(t`Failed to write secret for the key: ${key}`);
+                }
+                return '';
+            }
 
             if (!quiet) {
                 toastr.success(t`Secret has been written for the key: ${key}`);
             }
 
-            return id || '';
+            return id;
         },
     }));
 
@@ -1200,10 +1218,14 @@ function registerSecretSlashCommands() {
                 return '';
             }
 
-            const savedSecret = secrets.find(s => s.id === id) ?? secrets.find(s => s.label === id) ?? secrets.find(s => s.active);
+            const savedSecret = id
+                ? (secrets.find(s => s.id === id) ?? secrets.find(s => s.label === id))
+                : secrets.find(s => s.active);
             if (!savedSecret) {
                 if (!quiet) {
-                    toastr.error(t`No secret found with ID: ${id} for the key: ${key}`);
+                    toastr.error(id
+                        ? t`No secret found with ID: ${id} for the key: ${key}`
+                        : t`No active secret found for the key: ${key}`);
                 }
                 return '';
             }
@@ -1211,7 +1233,7 @@ function registerSecretSlashCommands() {
             // Rename the secret
             await renameSecret(key, savedSecret.id, newLabel);
             if (!quiet) {
-                toastr.success(t`Secret with ID: ${id} has been renamed to "${newLabel}" for the key: ${key}`);
+                toastr.success(t`Secret with ID: ${savedSecret.id} has been renamed to "${newLabel}" for the key: ${key}`);
             }
 
             return savedSecret.id;
@@ -1267,10 +1289,14 @@ function registerSecretSlashCommands() {
                 return '';
             }
 
-            const savedSecret = secrets.find(s => s.id === id) ?? secrets.find(s => s.label === id) ?? secrets.find(s => s.active);
+            const savedSecret = id
+                ? (secrets.find(s => s.id === id) ?? secrets.find(s => s.label === id))
+                : secrets.find(s => s.active);
             if (!savedSecret) {
                 if (!quiet) {
-                    toastr.error(t`No secret found with ID: ${id} for the key: ${key}`);
+                    toastr.error(id
+                        ? t`No secret found with ID: ${id} for the key: ${key}`
+                        : t`No active secret found for the key: ${key}`);
                 }
                 return '';
             }
