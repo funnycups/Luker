@@ -142,7 +142,7 @@ jest.unstable_mockModule('../public/scripts/utils.js', () => ({
     findCanonicalNameInList: (list, name) => (list.includes(name) ? name : ''),
     initScrollHeight: jest.fn(),
     resetScrollHeight: jest.fn(),
-    parseJsonFile: jest.fn(),
+    parseJsonFile: jest.fn(async (file) => JSON.parse(await file.text())),
     extractDataFromPng: jest.fn(),
     getFileBuffer: jest.fn(),
     getCharaFilename: jest.fn(),
@@ -156,7 +156,7 @@ jest.unstable_mockModule('../public/scripts/utils.js', () => ({
     highlightRegex: jest.fn(),
     isFalseBoolean: () => false,
     getSanitizedFilename: (s) => s,
-    checkOverwriteExistingData: jest.fn(),
+    checkOverwriteExistingData: jest.fn(async () => true),
     getStringHash: () => 0,
     parseStringArray: () => [],
     cancelDebounce: jest.fn(),
@@ -511,6 +511,91 @@ describe('WorldInfo atomic delete-batch and server trash undo frontend flow', ()
         expect(worldInfoMod.worldInfoCache.has('BookA')).toBe(false);
         const refreshed = await worldInfoMod.loadWorldInfo('BookA');
         expect(refreshed?.entries?.[0]?.content).toBe('A-synced-from-remote');
+    });
+
+    test('evicts worldInfoSnapshotCache on updateWorldInfoList({ evictCache: true }), delete undo restore, and importWorldInfo', async () => {
+        const requests = [];
+        globalThis.fetch = jest.fn(async (url, init = {}) => {
+            requests.push({ url, body: typeof init?.body === 'string' ? JSON.parse(init.body) : null });
+            if (url === '/api/worldinfo/list') {
+                return {
+                    ok: true,
+                    status: 200,
+                    json: async () => [...mockServerWorlds.keys()].map((name) => ({ file_id: name })),
+                };
+            }
+            if (url === '/api/worldinfo/edit') {
+                return { ok: true, status: 200 };
+            }
+            if (url === '/api/worldinfo/patch') {
+                return { ok: true, status: 200 };
+            }
+            if (url === '/api/worldinfo/delete-batch') {
+                mockServerWorlds.delete('BookA');
+                return {
+                    ok: true,
+                    status: 200,
+                    json: async () => ({
+                        ok: true,
+                        undoToken: 'trash-wi-evict',
+                        deleted: ['BookA'],
+                        failed: [],
+                        settingsDelta: { operations: [] },
+                    }),
+                };
+            }
+            if (url === '/api/trash/restore') {
+                mockServerWorlds.set('BookA', { entries: { 0: { uid: 0, content: 'A-restored-from-trash' } } });
+                return {
+                    ok: true,
+                    status: 200,
+                    json: async () => ({ ok: true, settingsDelta: { operations: [] } }),
+                };
+            }
+            if (url === '/api/worldinfo/import') {
+                mockServerWorlds.set('ImportedBook', { entries: { 0: { uid: 0, content: 'Imported-content' } } });
+                return {
+                    ok: true,
+                    status: 200,
+                    json: async () => ({ name: 'ImportedBook' }),
+                };
+            }
+            throw new Error(`Unexpected fetch: ${url}`);
+        });
+
+        // 1. updateWorldInfoList({ evictCache: true }) must clear worldInfoSnapshotCache so identical save issues /edit
+        await updateWorldInfoList({ evictCache: true });
+        const loadedA = await worldInfoMod.loadWorldInfo('BookA');
+        expect(loadedA?.entries?.[0]?.content).toBe('A');
+        await updateWorldInfoList({ evictCache: true });
+        requests.length = 0;
+        await worldInfoMod.saveWorldInfo('BookA', loadedA, true);
+        expect(requests.map((r) => r.url)).toContain('/api/worldinfo/edit');
+
+        // 2. deleteWorldInfoWithUndo onUndo must evict any stale { entries: {} } cache before re-read
+        mockServerWorlds.delete('BookA');
+        await deleteWorldInfoWithUndo(['BookA']);
+        const undoOptions = showUndoToastMock.mock.calls.at(-1)[0];
+        mockServerWorlds.set('BookA', { entries: {} });
+        const emptyWhileDeleted = await worldInfoMod.loadWorldInfo('BookA');
+        expect(emptyWhileDeleted).toEqual({ entries: {} });
+        await undoOptions.onUndo();
+        const reloadedAfterUndo = await worldInfoMod.loadWorldInfo('BookA');
+        expect(reloadedAfterUndo?.entries?.[0]?.content).toBe('A-restored-from-trash');
+
+        // 3. importWorldInfo must evict any stale { entries: {} } cache for the imported book name
+        mockServerWorlds.set('ImportedBook', { entries: {} });
+        const emptyBeforeImport = await worldInfoMod.loadWorldInfo('ImportedBook');
+        expect(emptyBeforeImport).toEqual({ entries: {} });
+        mockServerWorlds.delete('ImportedBook');
+        const file = {
+            name: 'ImportedBook.json',
+            text: async () => JSON.stringify({ entries: { 0: { uid: 0, content: 'Imported-content' } } }),
+        };
+        await worldInfoMod.importWorldInfo(file);
+        expect(toastrMock.error).not.toHaveBeenCalled();
+        const reloadedAfterImport = await worldInfoMod.loadWorldInfo('ImportedBook');
+        expect(reloadedAfterImport?.entries?.[0]?.content).toBe('Imported-content');
     });
 
     test('setWorldInfoSettings is idempotent across sync rehydrations without reviving deactivated global books or duplicating options/listeners', () => {

@@ -2499,9 +2499,8 @@ export async function loadWorldInfo(name) {
 
 export async function updateWorldInfoList({ evictCache = false } = {}) {
     if (evictCache) {
-        const cachedNames = [...worldInfoCache.keys(), ...(Array.isArray(world_names) ? world_names : [])];
-        worldInfoPersistence.invalidateWorldInfoRequestCache(cachedNames);
-        worldInfoCache.clear();
+        worldInfoPersistence.invalidateWorldInfoRequestCache(Array.isArray(world_names) ? world_names : []);
+        worldInfoPersistence.evictWorldInfoCache();
         invalidateResourceReadsByPrefix('/api/worldinfo/');
     }
 
@@ -8891,6 +8890,9 @@ export async function deleteWorldInfoWithUndo(worldInfoName) {
                 await flushPendingSettingsSave();
                 const restoreResult = await restoreTrashToken(undoToken, { getRequestHeaders });
                 reconcileServerSettingsDelta(restoreResult.settingsDelta?.operations || []);
+                for (const restoredName of deletedNames) {
+                    worldInfoPersistence.evictWorldInfoCache(restoredName);
+                }
                 invalidateResourceReadsByPrefix('/api/worldinfo/');
                 await updateWorldInfoList();
 
@@ -11020,6 +11022,7 @@ export async function importWorldInfo(file) {
         const data = await result.json();
 
         if (data.name) {
+            worldInfoPersistence.evictWorldInfoCache(data.name);
             invalidateResourceReadsByPrefix('/api/worldinfo/');
             await updateWorldInfoList();
 
