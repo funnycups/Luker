@@ -68,24 +68,18 @@ const eventTypes = Object.freeze({
 
 let currentEventSource = new EventEmitter();
 
-jest.unstable_mockModule('../../public/script.js', () => ({
-    saveSettingsDebounced: saveSettingsDebouncedMock,
-}));
-
-jest.unstable_mockModule('../../public/scripts/extensions.js', () => ({
-    extension_settings: extensionSettings,
-    getContext: () => ({
-        eventSource: currentEventSource,
-        eventTypes,
-        registerExtensionApi: extensionRegistry.registerExtensionApi,
-        getExtensionApi: extensionRegistry.getExtensionApi,
-    }),
-}));
-
-jest.unstable_mockModule('../../public/scripts/i18n.js', () => ({
-    addLocaleData: () => {},
-    translate: (text) => String(text ?? ''),
-}));
+function installLukerContext() {
+    globalThis.Luker = {
+        getContext: () => ({
+            eventSource: currentEventSource,
+            eventTypes,
+            extensionSettings,
+            saveSettingsDebounced: saveSettingsDebouncedMock,
+            registerExtensionApi: extensionRegistry.registerExtensionApi,
+            getExtensionApi: extensionRegistry.getExtensionApi,
+        }),
+    };
+}
 
 let hookOrderBootFn;
 
@@ -124,6 +118,7 @@ function registerTrackedListener(emitter, eventName, pluginId, calls) {
 }
 
 beforeAll(async () => {
+    installLukerContext();
     const beforeCount = readyCallbacks.length;
     await import('../../public/scripts/extensions/hook-order/index.js');
     hookOrderBootFn = readyCallbacks[beforeCount];
@@ -131,6 +126,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
     currentEventSource = new EventEmitter();
+    installLukerContext();
     globalThis.__stEventListenerOrderConfig = {};
     saveSettingsDebouncedMock.mockClear();
     for (const key of Object.keys(extensionSettings)) {
@@ -145,6 +141,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    delete globalThis.Luker;
     document.head.innerHTML = '';
     document.body.innerHTML = '';
 });
