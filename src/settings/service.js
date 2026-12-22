@@ -401,6 +401,9 @@ export async function loadOrInitializeSettingsReadEntry(owner, { syncGate = true
     await ensureLegacyThemesMigrated(handle, directories?.root);
     const existing = await getSettingsRepo().read(handle);
     if (existing.exists) {
+        if (existing.valid === false) {
+            throw new SyntaxError(existing.detail || 'Settings document is not valid JSON.');
+        }
         return { document: existing.value, cacheEntry: existing.cacheEntry ?? null };
     }
     const document = await loadOrInitializeSettings(resolvedOwner, { syncGate });
