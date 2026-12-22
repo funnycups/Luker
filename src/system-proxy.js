@@ -123,8 +123,8 @@ function buildHostPortEndpoint(rawHost, rawPort, defaultProtocol = 'http', auth 
     const username = String(auth?.username ?? '');
     const password = String(auth?.password ?? '');
     if (username || password) {
-        parsedCandidate.username = username;
-        parsedCandidate.password = password;
+        parsedCandidate.username = encodeURIComponent(username);
+        parsedCandidate.password = encodeURIComponent(password);
     }
 
     const serialized = parsedCandidate.toString();

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import http from 'node:http';
 import { describe, test, expect, jest } from '@jest/globals';
+import { createRequestProxyAgent } from '../src/request-proxy.js';
 import {
     createOsSystemProxyResolver,
     hasConfiguredOsProxy,
@@ -532,5 +534,46 @@ describe('createOsSystemProxyResolver', () => {
         });
         expect(await wildcardBypassResolver('https://github.com/org/repo')).toBe('');
         expect(await wildcardBypassResolver.hasActiveProxy()).toBe(false);
+    });
+
+    test('percent-encodes literal % in GNOME proxy credentials so proxy agents do not throw URIError', async () => {
+        const rawUser = ['corp', 'user%name'].join('-');
+        const rawPass = ['100%safe', 'p%40ss'].join('!');
+        let receivedProxyAuth = '';
+        const proxyServer = http.createServer((req, res) => {
+            receivedProxyAuth = String(req.headers['proxy-authorization'] || '');
+            res.writeHead(200, { 'content-type': 'text/plain' });
+            res.end('authed-ok');
+        });
+        await new Promise((resolve) => proxyServer.listen(0, '127.0.0.1', resolve));
+        const proxyPort = proxyServer.address().port;
+
+        try {
+            const gnomeOutput = [
+                'org.gnome.system.proxy mode \'manual\'',
+                'org.gnome.system.proxy.http host \'127.0.0.1\'',
+                `org.gnome.system.proxy.http port ${proxyPort}`,
+                'org.gnome.system.proxy.http use-authentication true',
+                `org.gnome.system.proxy.http authentication-user '${rawUser}'`,
+                `org.gnome.system.proxy.http authentication-password '${rawPass}'`,
+            ].join('\n');
+
+            const parsed = parseGnomeGsettingsProxy(gnomeOutput);
+            expect(parsed.http).not.toBe('');
+
+            const agent = createRequestProxyAgent(parsed.http);
+            const body = await new Promise((resolve, reject) => {
+                http.get('http://api.example.invalid/v1/models', { agent }, (res) => {
+                    const chunks = [];
+                    res.on('data', (c) => chunks.push(c));
+                    res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+                }).on('error', reject);
+            });
+            expect(body).toBe('authed-ok');
+            const expectedBasic = `Basic ${Buffer.from(`${rawUser}:${rawPass}`).toString('base64')}`;
+            expect(receivedProxyAuth).toBe(expectedBasic);
+        } finally {
+            await new Promise((resolve) => proxyServer.close(resolve));
+        }
     });
 });
