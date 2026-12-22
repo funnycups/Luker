@@ -590,6 +590,18 @@ describe('ai-bridge targeted live cache rehydration', () => {
         expect(refreshRegexPanel).toHaveBeenCalledTimes(1);
     });
 
+    test('always delegates worldbook eviction through deps.evictWorldInfoCache when provided', async () => {
+        const evictWorldInfoCache = jest.fn(async () => {});
+        const deps = makeDeps({ evictWorldInfoCache });
+        await rehydrateMutations([
+            { domain: 'worldbook', target: { name: 'LoreBookA' }, action: 'write' },
+        ], deps);
+
+        expect(evictWorldInfoCache).toHaveBeenCalledTimes(1);
+        expect(evictWorldInfoCache).toHaveBeenCalledWith('LoreBookA');
+        expect(deps.worldInfoCache.has('LoreBookA')).toBe(true);
+    });
+
     test('rehydrates memory_graph store reload and incremental vector sync', async () => {
         const deps = makeDeps();
 

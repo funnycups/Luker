@@ -642,3 +642,76 @@ describe('normalizeEmbeddedWorldBookName', () => {
         expect(normalizedLong.length).toBeGreaterThan(0);
     });
 });
+
+describe('world-info-cache-coordinator evictWorldInfoCache', () => {
+    let origFetch;
+
+    beforeEach(() => {
+        origFetch = globalThis.fetch;
+    });
+
+    afterEach(() => {
+        globalThis.fetch = origFetch;
+    });
+
+    test('evicts cache and snapshot so a subsequent save sends full /api/worldinfo/edit instead of diffing stale snapshot', async () => {
+        const worldInfoCache = new StructuredCloneMap({ cloneOnGet: true, cloneOnSet: true });
+        const buildPatch = jest.fn(async () => []);
+        const onInvalidateSearch = jest.fn();
+        const coordinator = createWorldInfoPersistenceCoordinator({
+            worldInfoCache,
+            getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
+            buildObjectPatchOperationsAsync: buildPatch,
+            readWorldInfoDocument: async () => null,
+            onInvalidateSearch,
+            debounce: (fn) => {
+                const wrapped = (...args) => fn(...args);
+                wrapped.cancel = () => {};
+                return wrapped;
+            },
+            cancelDebounce: () => {},
+            debounceTimeoutMs: 10,
+        });
+
+        const v1 = { entries: { 0: { uid: 0, content: 'v1' } } };
+        coordinator.cacheWorldInfoData('LoreMain', v1);
+        expect(coordinator.getWorldInfoSnapshot('LoreMain')).toEqual(v1);
+
+        const prevGen = coordinator.getWorldInfoRequestGeneration('LoreMain');
+        coordinator.evictWorldInfoCache('LoreMain');
+
+        expect(worldInfoCache.has('LoreMain')).toBe(false);
+        expect(coordinator.getWorldInfoSnapshot('LoreMain')).toBeNull();
+        expect(coordinator.getWorldInfoRequestGeneration('LoreMain')).toBeGreaterThan(prevGen);
+        expect(onInvalidateSearch).toHaveBeenCalledTimes(1);
+
+        globalThis.fetch = jest.fn(async () => ({ ok: true, status: 200 }));
+        await coordinator.saveWorldInfo('LoreMain', v1, true);
+
+        expect(buildPatch).not.toHaveBeenCalled();
+        expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+        expect(String(globalThis.fetch.mock.calls[0][0])).toContain('/api/worldinfo/edit');
+    });
+
+    test('evicting with empty name clears snapshots and bumps request generation for all books', () => {
+        const worldInfoCache = new StructuredCloneMap({ cloneOnGet: true, cloneOnSet: true });
+        const coordinator = createWorldInfoPersistenceCoordinator({
+            worldInfoCache,
+            getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
+            debounce: (fn) => fn,
+        });
+
+        coordinator.cacheWorldInfoData('BookOne', { entries: { 0: { uid: 0, content: 'a' } } });
+        coordinator.cacheWorldInfoData('BookTwo', { entries: { 0: { uid: 0, content: 'b' } } });
+        const genOne = coordinator.getWorldInfoRequestGeneration('BookOne');
+        const genTwo = coordinator.getWorldInfoRequestGeneration('BookTwo');
+
+        coordinator.evictWorldInfoCache('');
+
+        expect(worldInfoCache.size).toBe(0);
+        expect(coordinator.getWorldInfoSnapshot('BookOne')).toBeNull();
+        expect(coordinator.getWorldInfoSnapshot('BookTwo')).toBeNull();
+        expect(coordinator.getWorldInfoRequestGeneration('BookOne')).toBeGreaterThan(genOne);
+        expect(coordinator.getWorldInfoRequestGeneration('BookTwo')).toBeGreaterThan(genTwo);
+    });
+});

@@ -1180,6 +1180,8 @@ const worldInfoPersistence = createWorldInfoPersistenceCoordinator({
     },
 });
 
+export const evictWorldInfoCache = worldInfoPersistence.evictWorldInfoCache;
+
 /**
  * Gets the world info based on chat messages.
  * @param {string[]} chat - The chat messages to scan, in reverse order.

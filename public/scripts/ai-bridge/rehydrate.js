@@ -599,7 +599,20 @@ async function resolveRuntimeDeps(overrides = {}) {
         getActiveChatKey: overrides.getActiveChatKey || (() => buildActiveChatKey(ctx)),
         worldInfoCache: overrides.worldInfoCache || null,
         evictWorldInfoCache: overrides.evictWorldInfoCache || (async (bookName) => {
-            const cache = overrides.worldInfoCache || (await ensureWorldInfoMod()).worldInfoCache;
+            if (overrides.worldInfoCache) {
+                if (bookName) {
+                    overrides.worldInfoCache.delete(bookName);
+                } else {
+                    overrides.worldInfoCache.clear();
+                }
+                return;
+            }
+            const mod = await ensureWorldInfoMod();
+            if (typeof mod?.evictWorldInfoCache === 'function') {
+                mod.evictWorldInfoCache(bookName);
+                return;
+            }
+            const cache = mod?.worldInfoCache;
             if (!cache) return;
             if (bookName) {
                 cache.delete(bookName);
@@ -824,15 +837,7 @@ export async function rehydrateMutations(mutations, depsOverride = {}) {
                     const bookName = normalizeTargetBookName(target);
                     deps.invalidateResourceReadsByPrefix('/api/worldinfo/');
                     applyEmbeddedSettingsDelta(mutation);
-                    if (deps.worldInfoCache) {
-                        if (bookName) {
-                            deps.worldInfoCache.delete(bookName);
-                        } else {
-                            deps.worldInfoCache.clear();
-                        }
-                    } else {
-                        await deps.evictWorldInfoCache(bookName);
-                    }
+                    await deps.evictWorldInfoCache(bookName);
                     sawWorldbookMutation = true;
                     if (bookName) {
                         worldbooksToRefresh.add(bookName);

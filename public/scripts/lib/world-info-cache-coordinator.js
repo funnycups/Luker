@@ -291,6 +291,54 @@ export function createWorldInfoPersistenceCoordinator({
         }
     }
 
+    function evictSingleWorldInfoKey(rawKey) {
+        const key = String(rawKey || '').trim();
+        if (!key) {
+            return;
+        }
+        invalidateWorldInfoRequestCache([key]);
+        worldInfoCache.delete(key);
+        worldInfoSnapshotCache.delete(key);
+        if (!pendingWorldInfoSaves.has(key)) {
+            worldInfoCacheWriteTokens.delete(key);
+        }
+        if (worldInfoCacheRollbackBaselines.has(key)) {
+            worldInfoCacheRollbackBaselines.set(key, {
+                hadCached: false,
+                previousCached: undefined,
+                hadSnapshot: false,
+                previousSnapshot: undefined,
+            });
+        }
+    }
+
+    function evictWorldInfoCache(bookName = '') {
+        const rawName = String(bookName || '').trim();
+        if (rawName) {
+            const resolvedName = String(resolveWorldInfoName(rawName) || rawName).trim();
+            evictSingleWorldInfoKey(rawName);
+            if (resolvedName && resolvedName !== rawName) {
+                evictSingleWorldInfoKey(resolvedName);
+            }
+            onInvalidateSearch();
+            return;
+        }
+        const allKeys = new Set([
+            ...worldInfoCache.keys(),
+            ...worldInfoSnapshotCache.keys(),
+            ...worldInfoRequestCache.keys(),
+            ...worldInfoRequestGeneration.keys(),
+            ...worldInfoCacheWriteTokens.keys(),
+            ...worldInfoCacheRollbackBaselines.keys(),
+        ]);
+        for (const key of allKeys) {
+            evictSingleWorldInfoKey(key);
+        }
+        worldInfoCache.clear();
+        worldInfoSnapshotCache.clear();
+        onInvalidateSearch();
+    }
+
     function cacheWorldInfoData(name, data, { invalidateSearch = false, alreadyOwned = false } = {}) {
         const key = String(name || '').trim();
         if (!key) {
@@ -731,6 +779,7 @@ export function createWorldInfoPersistenceCoordinator({
         getWorldInfoSnapshot,
         getWorldInfoRequestGeneration,
         invalidateWorldInfoRequestCache,
+        evictWorldInfoCache,
         recordWorldInfoDeleted,
         deleteWorldInfoRecord,
         saveWorldDebounced,
