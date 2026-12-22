@@ -377,6 +377,9 @@ final class LukerDownloadPolicyTests: XCTestCase {
             let handledFailedDownloads = NSHashTable<WKDownload>.weakObjects()
             var lastRejectedDownload: WKDownload?
             var failureAlertCount = 0
+            var provisionalStartCount = 0
+            var committedNavigationCount = 0
+            var popupDismissalCount = 0
             var finishedFiles: [URL] = []
             var onPageLoaded: (() -> Void)?
             var onProvisionalDownloadHandoff: (() -> Void)?
@@ -420,7 +423,24 @@ final class LukerDownloadPolicyTests: XCTestCase {
             }
 
             func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+                if LukerModalTransitionPolicy.shouldDismissPopup(onMainFrameEvent: .didBecomeDownload) {
+                    popupDismissalCount += 1
+                }
                 download.delegate = self
+            }
+
+            func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+                provisionalStartCount += 1
+                if LukerModalTransitionPolicy.shouldDismissPopup(onMainFrameEvent: .didStartProvisional) {
+                    popupDismissalCount += 1
+                }
+            }
+
+            func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+                committedNavigationCount += 1
+                if LukerModalTransitionPolicy.shouldDismissPopup(onMainFrameEvent: .didCommitDocument) {
+                    popupDismissalCount += 1
+                }
             }
 
             func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -495,8 +515,12 @@ final class LukerDownloadPolicyTests: XCTestCase {
         }
         webView.load(URLRequest(url: baseURL))
         wait(for: [loadExp], timeout: 5.0)
+        harness.provisionalStartCount = 0
+        harness.committedNavigationCount = 0
+        harness.popupDismissalCount = 0
 
-        // 1. 200 Content-Disposition: attachment JSON response downloads without replacing main WebView.
+        // 1. 200 Content-Disposition: attachment JSON response downloads without replacing main WebView
+        // or dismissing an active popup during the provisional-to-download handoff.
         let attachExp = expectation(description: "attachment response downloaded")
         let handoffExp = expectation(description: "provisional navigation interrupted for download handoff")
         harness.onDownloadFinished = {
@@ -511,6 +535,9 @@ final class LukerDownloadPolicyTests: XCTestCase {
         wait(for: [attachExp, handoffExp], timeout: 5.0)
 
         XCTAssertEqual(webView.url, baseURL)
+        XCTAssertEqual(harness.provisionalStartCount, 1)
+        XCTAssertEqual(harness.committedNavigationCount, 0)
+        XCTAssertEqual(harness.popupDismissalCount, 0)
         let markerExp = expectation(description: "committed page state survived download")
         webView.evaluateJavaScript("window.__pageMarker") { value, error in
             XCTAssertNil(error)

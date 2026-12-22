@@ -35,6 +35,19 @@ enum LukerModalTransitionStep: Equatable {
     case abort
 }
 
+enum LukerPopupCloseAuthDisposition: Equatable {
+    case keepActive
+    case cancelChallenge
+    case requeueOnNextHost
+}
+
+enum LukerMainFrameNavigationPopupEvent: Equatable {
+    case didStartProvisional
+    case didBecomeDownload
+    case didCommitDocument
+    case enteredNonReadyBootState
+}
+
 enum LukerModalTransitionPolicy {
     /// Bounds retries to the 4 discrete UIKit transition steps in the worst-case
     /// modal handoff chain: a closing popup finishes its in-flight presentation,
@@ -44,6 +57,29 @@ enum LukerModalTransitionPolicy {
 
     static func isPopupUsableHost(isBeingDismissed: Bool, isClosing: Bool) -> Bool {
         !isBeingDismissed && !isClosing
+    }
+
+    static func activeAuthDispositionOnPopupTeardown(
+        belongsToPopup: Bool,
+        isOwnedByClosingPopup: Bool,
+        isHostedOnClosingPopup: Bool
+    ) -> LukerPopupCloseAuthDisposition {
+        if belongsToPopup && isOwnedByClosingPopup {
+            return .cancelChallenge
+        }
+        if !belongsToPopup && isHostedOnClosingPopup {
+            return .requeueOnNextHost
+        }
+        return .keepActive
+    }
+
+    static func shouldDismissPopup(onMainFrameEvent event: LukerMainFrameNavigationPopupEvent) -> Bool {
+        switch event {
+        case .didStartProvisional, .didBecomeDownload:
+            return false
+        case .didCommitDocument, .enteredNonReadyBootState:
+            return true
+        }
     }
 
     static func decideModalPresentationStep(

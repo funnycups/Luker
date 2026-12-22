@@ -175,4 +175,60 @@ final class LukerModalTransitionPolicyTests: XCTestCase {
             .abort
         )
     }
+
+    func testPopupTeardownRequeuesHostOwnedHttpAuthChallengeAndCancelsPopupOwnedChallenge() {
+        // Popup's own auth challenge must be cancelled when that popup closes.
+        XCTAssertEqual(
+            LukerModalTransitionPolicy.activeAuthDispositionOnPopupTeardown(
+                belongsToPopup: true,
+                isOwnedByClosingPopup: true,
+                isHostedOnClosingPopup: true
+            ),
+            .cancelChallenge
+        )
+        XCTAssertEqual(
+            LukerModalTransitionPolicy.activeAuthDispositionOnPopupTeardown(
+                belongsToPopup: true,
+                isOwnedByClosingPopup: true,
+                isHostedOnClosingPopup: false
+            ),
+            .cancelChallenge
+        )
+
+        // A main-WebView or WKDownload challenge whose alert happened to be presented
+        // on the popup must be re-queued onto ViewController instead of cancelled.
+        XCTAssertEqual(
+            LukerModalTransitionPolicy.activeAuthDispositionOnPopupTeardown(
+                belongsToPopup: false,
+                isOwnedByClosingPopup: false,
+                isHostedOnClosingPopup: true
+            ),
+            .requeueOnNextHost
+        )
+
+        // Challenges neither owned by nor hosted on the closing popup stay untouched.
+        XCTAssertEqual(
+            LukerModalTransitionPolicy.activeAuthDispositionOnPopupTeardown(
+                belongsToPopup: false,
+                isOwnedByClosingPopup: false,
+                isHostedOnClosingPopup: false
+            ),
+            .keepActive
+        )
+        XCTAssertEqual(
+            LukerModalTransitionPolicy.activeAuthDispositionOnPopupTeardown(
+                belongsToPopup: true,
+                isOwnedByClosingPopup: false,
+                isHostedOnClosingPopup: false
+            ),
+            .keepActive
+        )
+    }
+
+    func testMainFrameProvisionalDownloadKeepsActivePopupUntilDocumentCommitsOrLeavesReadyState() {
+        XCTAssertFalse(LukerModalTransitionPolicy.shouldDismissPopup(onMainFrameEvent: .didStartProvisional))
+        XCTAssertFalse(LukerModalTransitionPolicy.shouldDismissPopup(onMainFrameEvent: .didBecomeDownload))
+        XCTAssertTrue(LukerModalTransitionPolicy.shouldDismissPopup(onMainFrameEvent: .didCommitDocument))
+        XCTAssertTrue(LukerModalTransitionPolicy.shouldDismissPopup(onMainFrameEvent: .enteredNonReadyBootState))
+    }
 }
