@@ -28,7 +28,7 @@ const interactableSelectors = [
     '.select_chat_block .renameChatButton', // The button to rename a past chat in the past chats menu
 ];
 
-if (CSS.supports('selector(:has(*))')) {
+if (typeof globalThis.CSS?.supports === 'function' && globalThis.CSS.supports('selector(:has(*))')) {
     // Option entries in the extension menu popup that are coming from extensions
     interactableSelectors.push('#extensionsMenu div:has(.extensionsMenuExtensionButton)');
 }
