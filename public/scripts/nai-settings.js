@@ -979,11 +979,23 @@ export function initNovelAISettings() {
         await getStatusNovel();
     });
 
+    function restoreNovelPresetSelect(presetName) {
+        const mappedIndex = novelai_setting_names?.[presetName];
+        if (mappedIndex === undefined) {
+            return;
+        }
+        const rollbackValue = String(mappedIndex);
+        $('#settings_preset_novel').val(rollbackValue);
+        $('#settings_preset_novel option').prop('selected', false);
+        $(`#settings_preset_novel option[value="${rollbackValue}"]`).prop('selected', true);
+        syncLukerSelect(/** @type {HTMLSelectElement | null} */ (document.getElementById('settings_preset_novel')));
+    }
+
     $('#settings_preset_novel').on('change', function () {
         const selectionToken = ++novelPresetSelectionToken;
+        const previousPresetName = nai_settings.preset_settings_novel;
         return trackPresetApplication('novel', (async () => {
             const selectedName = $('#settings_preset_novel').find(':selected').text();
-            nai_settings.preset_settings_novel = selectedName;
             let preset = peekPresetSlot(novelai_settings, novelai_setting_names[selectedName]);
             if (!preset) {
                 try {
@@ -991,6 +1003,10 @@ export function initNovelAISettings() {
                 } catch (error) {
                     console.error(`Failed to load NovelAI preset "${selectedName}"`, error);
                     toastr.error(t`Failed to load preset.`);
+                    if (selectionToken === novelPresetSelectionToken) {
+                        nai_settings.preset_settings_novel = previousPresetName;
+                        restoreNovelPresetSelect(previousPresetName);
+                    }
                     return;
                 }
                 if (selectionToken !== novelPresetSelectionToken || $('#settings_preset_novel').find(':selected').text() !== selectedName) {
@@ -998,8 +1014,13 @@ export function initNovelAISettings() {
                 }
             }
             if (!preset) {
+                if (selectionToken === novelPresetSelectionToken) {
+                    nai_settings.preset_settings_novel = previousPresetName;
+                    restoreNovelPresetSelect(previousPresetName);
+                }
                 return;
             }
+            nai_settings.preset_settings_novel = selectedName;
             loadNovelPreset(preset);
             saveSettingsDebounced();
             await eventSource.emit(event_types.PRESET_CHANGED, { apiId: 'novel', name: selectedName });

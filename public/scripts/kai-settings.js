@@ -17,6 +17,7 @@ import {
 import { t } from './i18n.js';
 import { autoSelectInstructPreset } from './instruct-mode.js';
 import { withProfileRetry } from './extensions/connection-manager/profile-retry.js';
+import { syncLukerSelect } from './lens-shared/select.js';
 import { readPresetDocument } from './named-resource-read.js';
 
 import {
@@ -638,12 +639,21 @@ export function initKoboldSettings() {
         saveSettingsDebounced();
     });
 
+    function restoreKoboldPresetSelect(presetName) {
+        const mappedIndex = presetName !== 'gui' ? koboldai_setting_names?.[presetName] : undefined;
+        const rollbackValue = mappedIndex !== undefined ? String(mappedIndex) : 'gui';
+        $('#settings_preset').val(rollbackValue);
+        $('#settings_preset option').prop('selected', false);
+        $(`#settings_preset option[value="${rollbackValue}"]`).prop('selected', true);
+        syncLukerSelect(/** @type {HTMLSelectElement | null} */ (document.getElementById('settings_preset')));
+    }
+
     $('#settings_preset').on('change', function () {
         const selectionToken = ++koboldPresetSelectionToken;
+        const previousPresetName = kai_settings.preset_settings;
         return trackPresetApplication('kobold', (async () => {
             if ($('#settings_preset').find(':selected').val() != 'gui') {
                 const selectedName = $('#settings_preset').find(':selected').text();
-                kai_settings.preset_settings = selectedName;
                 let preset = peekPresetSlot(koboldai_settings, koboldai_setting_names[selectedName]);
                 if (!preset) {
                     try {
@@ -651,6 +661,10 @@ export function initKoboldSettings() {
                     } catch (error) {
                         console.error(`Failed to load Kobold preset "${selectedName}"`, error);
                         toastr.error(t`Failed to load preset.`);
+                        if (selectionToken === koboldPresetSelectionToken) {
+                            kai_settings.preset_settings = previousPresetName;
+                            restoreKoboldPresetSelect(previousPresetName);
+                        }
                         return;
                     }
                     if (selectionToken !== koboldPresetSelectionToken || $('#settings_preset').find(':selected').text() !== selectedName) {
@@ -658,8 +672,13 @@ export function initKoboldSettings() {
                     }
                 }
                 if (!preset) {
+                    if (selectionToken === koboldPresetSelectionToken) {
+                        kai_settings.preset_settings = previousPresetName;
+                        restoreKoboldPresetSelect(previousPresetName);
+                    }
                     return;
                 }
+                kai_settings.preset_settings = selectedName;
                 loadKoboldSettingsFromPreset(preset);
                 setGenerationParamsFromPreset(preset);
                 $('#kobold_api-settings').find('input').prop('disabled', false);
