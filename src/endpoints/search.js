@@ -48,7 +48,8 @@ function requireCustomSearchUrl(request, rawUrl, { allowPrivateForTrustedLocal =
     const nonAdminMultiUser = getConfigValue('enableUserAccounts', false, 'boolean') && !request?.user?.profile?.admin;
     if (nonAdminMultiUser) {
         const guarded = createGuardedHttpAgents({ allowPrivate: false });
-        return { parsed, agent: parsed.protocol === 'https:' ? guarded.httpsAgent : guarded.httpAgent, destroy: guarded.destroy };
+        const selectAgent = (targetUrl) => (targetUrl?.protocol === 'https:' ? guarded.httpsAgent : guarded.httpAgent);
+        return { parsed, agent: selectAgent, destroy: guarded.destroy };
     }
     return { parsed, agent: allowPrivateForTrustedLocal ? undefined : getUntrustedRequestAgent(), destroy: null };
 }
