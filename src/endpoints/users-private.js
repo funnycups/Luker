@@ -2493,6 +2493,7 @@ router.post('/reset-step2', async (request, response, next) => {
             return response.status(400).json({ error: 'Incorrect code' });
         }
 
+        assertWritable();
         const handle = request.user.profile.handle;
         console.info('Resetting account data:', handle);
         await syncService.unregisterOwner(request.user.directories.root, { handle });

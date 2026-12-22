@@ -295,4 +295,68 @@ describe('sessions', () => {
             setReadOnly(false);
         }
     });
+
+    test('blocks reset-step2 with 503 before unregistering sync owner when read-only flips mid-request', async () => {
+        const { setReadOnly } = await import('../src/storage/read-only-mode.js');
+        const { syncService } = await import('../src/sync/sync-service.js');
+        const { RateLimiterMemory } = await import('rate-limiter-flexible');
+
+        const admin = new Device();
+        expect((await admin.request('/api/users/login', {
+            method: 'POST',
+            body: { handle: 'rootadmin', password: PASSWORD },
+        })).status).toBe(200);
+        expect((await admin.request('/api/users/create', {
+            method: 'POST',
+            body: { handle: 'ro-reset', name: 'RO Reset', password: PASSWORD },
+        })).status).toBe(200);
+
+        const user = new Device();
+        expect((await user.request('/api/users/login', {
+            method: 'POST',
+            body: { handle: 'ro-reset', password: PASSWORD },
+        })).status).toBe(200);
+
+        let capturedCode = '';
+        const logSpy = jest.spyOn(console, 'log').mockImplementation((...args) => {
+            const joined = args.join(' ');
+            const match = joined.match(/(\d{6})/);
+            if (match) capturedCode = match[1];
+        });
+        expect((await user.request('/api/users/reset-step1', { method: 'POST' })).status).toBe(204);
+        logSpy.mockRestore();
+        expect(capturedCode).toMatch(/^\d{6}$/);
+
+        const unregisterSpy = jest.spyOn(syncService, 'unregisterOwner').mockResolvedValue(undefined);
+        const limiterSpy = jest.spyOn(RateLimiterMemory.prototype, 'get').mockImplementationOnce(async () => {
+            setReadOnly(true, 'migration');
+            return null;
+        });
+
+        try {
+            const blockedRes = await user.request('/api/users/reset-step2', {
+                method: 'POST',
+                body: { code: capturedCode, password: PASSWORD },
+            });
+            expect(blockedRes.status).toBe(503);
+            expect(unregisterSpy).not.toHaveBeenCalled();
+
+            setReadOnly(false);
+
+            const retryRes = await user.request('/api/users/reset-step2', {
+                method: 'POST',
+                body: { code: capturedCode, password: PASSWORD },
+            });
+            expect(retryRes.status).toBe(204);
+            expect(unregisterSpy).toHaveBeenCalledTimes(1);
+        } finally {
+            limiterSpy.mockRestore();
+            unregisterSpy.mockRestore();
+            setReadOnly(false);
+            await admin.request('/api/users/delete', {
+                method: 'POST',
+                body: { handle: 'ro-reset', purge: true },
+            });
+        }
+    });
 });
