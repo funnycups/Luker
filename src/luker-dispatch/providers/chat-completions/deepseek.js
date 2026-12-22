@@ -90,7 +90,7 @@ export async function dispatchDeepSeek(ctx) {
         }
 
         if (Array.isArray(body.tools) && body.tools.length > 0) {
-            bodyParams.tools = body.tools;
+            bodyParams.tools = structuredClone(body.tools);
             bodyParams.tool_choice = body.tool_choice;
 
             // DeepSeek doesn't permit empty required arrays.
@@ -102,32 +102,40 @@ export async function dispatchDeepSeek(ctx) {
             });
         }
 
+        const inputMessages = Array.isArray(body.messages) ? [...body.messages] : [];
+
         // Hack to support JSON schema — mirror legacy sendDeepSeekRequest behavior:
         // DeepSeek has no dedicated schema field, so we append a user message
         // carrying the schema and switch response_format to json_object.
         if (body.json_schema) {
             bodyParams.response_format = { type: 'json_object' };
-            const message = {
+            inputMessages.push({
                 role: 'user',
                 content: `JSON schema for the response:\n${JSON.stringify(body.json_schema.value, null, 4)}`,
-            };
-            body.messages.push(message);
+            });
         }
 
-        // DeepSeek only accepts image blocks in user messages.
-        const filteredMessages = Array.isArray(body.messages)
-            ? body.messages.flatMap((message) => {
-                if (!message || typeof message !== 'object' || message.role === 'user' || !Array.isArray(message.content)) {
-                    return [message];
-                }
-                const content = message.content.filter(block => block?.type !== 'image_url');
-                return content.length > 0 ? [{ ...message, content }] : [];
-            })
-            : body.messages;
+        // Hoist tool-result images into synthetic user turns BEFORE stripping
+        // non-user image blocks, and preserve tool / tool_calls messages when
+        // image removal leaves an empty content array.
+        const hoistedMessages = hoistToolMediaToUserMessages(stripNonChatReplayFields(inputMessages));
+        const filteredMessages = hoistedMessages.flatMap((message) => {
+            if (!message || typeof message !== 'object' || message.role === 'user' || !Array.isArray(message.content)) {
+                return [message];
+            }
+            const content = message.content.filter(block => block?.type !== 'image_url' && block?.type !== 'image');
+            if (content.length > 0) {
+                return [{ ...message, content }];
+            }
+            if (message.role === 'tool' || (Array.isArray(message.tool_calls) && message.tool_calls.length > 0)) {
+                return [{ ...message, content: '' }];
+            }
+            return [];
+        });
 
         const processedMessages = addAssistantPrefix(
             postProcessPrompt(
-                hoistToolMediaToUserMessages(stripNonChatReplayFields(filteredMessages)),
+                filteredMessages,
                 PROMPT_PROCESSING_TYPE.SEMI,
                 getPromptNames({ body }),
             ),

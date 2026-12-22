@@ -349,4 +349,49 @@ describe('dispatchDeepSeek', () => {
             reasoning_content: ' ',
         });
     });
+
+    test('hoists image_url tool results before stripping non-user images, preserves assistant tool_calls and tool messages, and avoids mutating body.messages on json_schema', async () => {
+        const originalMessages = [
+            { role: 'user', content: 'inspect image tool' },
+            {
+                role: 'assistant',
+                content: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } }],
+                tool_calls: [{ id: 'call_img', type: 'function', function: { name: 'snap', arguments: '{}' } }],
+            },
+            {
+                role: 'tool',
+                tool_call_id: 'call_img',
+                content: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,BBBB' } }],
+            },
+        ];
+        const ctx = fakeCtx({
+            body: {
+                tools: [{ type: 'function', function: { name: 'snap', parameters: { type: 'object', required: [] } } }],
+                json_schema: { value: { type: 'object', properties: { ok: { type: 'boolean' } } } },
+                messages: originalMessages,
+            },
+        });
+
+        await dispatchDeepSeek(ctx);
+
+        expect(originalMessages).toHaveLength(3);
+        const wireBody = JSON.parse(ctx.fetch.mock.calls[0][1].body);
+        expect(wireBody.messages.map(m => m.role)).toEqual(['user', 'assistant', 'tool', 'user']);
+        expect(wireBody.messages[1]).toMatchObject({
+            role: 'assistant',
+            content: '',
+            reasoning_content: ' ',
+            tool_calls: [{ id: 'call_img', type: 'function', function: { name: 'snap', arguments: '{}' } }],
+        });
+        expect(wireBody.messages[2]).toEqual({
+            role: 'tool',
+            tool_call_id: 'call_img',
+            content: '',
+        });
+        expect(wireBody.messages[3].role).toBe('user');
+        expect(wireBody.messages[3].content).toEqual([
+            { type: 'image_url', image_url: { url: 'data:image/png;base64,BBBB' } },
+            expect.objectContaining({ type: 'text', text: expect.stringContaining('JSON schema for the response:') }),
+        ]);
+    });
 });
