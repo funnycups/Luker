@@ -261,6 +261,7 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
     sources:
       - path: Luker/LukerExternalLinkPolicy.swift
+      - path: Luker/LukerHttpAuthStore.swift
       - path: Luker/LukerOSLogTail.swift
       - path: Luker/LukerForegroundRecovery.swift
       - path: Luker/LukerSafeAreaLayout.swift

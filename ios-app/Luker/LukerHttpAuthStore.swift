@@ -8,6 +8,37 @@ struct LukerHttpAuthCredentials: Equatable {
     let password: String
 }
 
+enum LukerHttpAuthAction: Equatable {
+    case useStoredCredentials(LukerHttpAuthCredentials)
+    case promptUser(prefill: LukerHttpAuthCredentials?, clearStoredCredentials: Bool)
+}
+
+enum LukerHttpAuthPolicy {
+    /// Decides how to answer an HTTP Basic or Digest authentication challenge.
+    ///
+    /// An initial challenge (`previousFailureCount == 0`) reuses stored
+    /// credentials silently so subsequent SPA downloads, subresource
+    /// connections, and popup windows on the same protected origin do not
+    /// invalidate saved credentials. A follow-up challenge
+    /// (`previousFailureCount > 0`) means the server rejected the supplied
+    /// credentials; any stored entry is cleared and the dialog prefills
+    /// `lastAttempted ?? stored` for correction.
+    static func decide(
+        previousFailureCount: Int,
+        stored: LukerHttpAuthCredentials?,
+        lastAttempted: LukerHttpAuthCredentials?
+    ) -> LukerHttpAuthAction {
+        if previousFailureCount == 0, let stored {
+            return .useStoredCredentials(stored)
+        }
+        let shouldClearStored = previousFailureCount > 0 && stored != nil
+        return .promptUser(
+            prefill: lastAttempted ?? stored,
+            clearStoredCredentials: shouldClearStored
+        )
+    }
+}
+
 /// Persists HTTP authentication credentials per endpoint and realm, mirroring
 /// `LukerHttpAuthStore` in the Android shell. The store is what lets a second
 /// launch load the endpoint without asking again; a rejected credential is
@@ -24,7 +55,9 @@ final class LukerHttpAuthStore {
     }
 
     static func storageKey(host: String, port: Int, realm: String) -> String {
-        let raw = "\(host.trimmingCharacters(in: .whitespaces).lowercased())\n\(port)\n\(realm.trimmingCharacters(in: .whitespaces))"
+        let normalizedHost = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let normalizedRealm = realm.trimmingCharacters(in: .whitespacesAndNewlines)
+        let raw = "\(normalizedHost)\n\(port)\n\(normalizedRealm)"
         let encoded = Data(raw.utf8).base64EncodedString()
         return "\(keyPrefix).\(encoded)"
     }

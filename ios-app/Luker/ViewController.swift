@@ -101,14 +101,69 @@ final class ViewController: UIViewController {
 
     // MARK: - HTTP authentication state
 
-    private struct PendingHttpAuthChallenge {
+    private final class HttpAuthChallengeSession {
+        let id = UUID()
         let key: String
         let host: String
         let port: Int
         let realm: String
         let prefill: LukerHttpAuthCredentials?
         weak var presenter: UIViewController?
-        let completionHandler: (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+        weak var popupOwner: LukerPopupWebViewController?
+        weak var presentedHost: UIViewController?
+        private var completionHandler: ((URLSession.AuthChallengeDisposition, URLCredential?) -> Void)?
+        var onImplicitCancel: (() -> Void)?
+
+        var isResolved: Bool {
+            completionHandler == nil
+        }
+
+        init(
+            key: String,
+            host: String,
+            port: Int,
+            realm: String,
+            prefill: LukerHttpAuthCredentials?,
+            presenter: UIViewController?,
+            popupOwner: LukerPopupWebViewController?,
+            completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+        ) {
+            self.key = key
+            self.host = host
+            self.port = port
+            self.realm = realm
+            self.prefill = prefill
+            self.presenter = presenter
+            self.popupOwner = popupOwner
+            self.completionHandler = completionHandler
+        }
+
+        @discardableResult
+        func resolve(
+            _ disposition: URLSession.AuthChallengeDisposition,
+            credential: URLCredential? = nil
+        ) -> Bool {
+            guard let handler = completionHandler else { return false }
+            completionHandler = nil
+            onImplicitCancel = nil
+            handler(disposition, credential)
+            return true
+        }
+
+        deinit {
+            guard let handler = completionHandler else { return }
+            completionHandler = nil
+            let notify = onImplicitCancel
+            onImplicitCancel = nil
+            handler(.cancelAuthenticationChallenge, nil)
+            if let notify {
+                if Thread.isMainThread {
+                    notify()
+                } else {
+                    DispatchQueue.main.async(execute: notify)
+                }
+            }
+        }
     }
 
     private static let httpAuthMethods: Set<String> = [
@@ -119,9 +174,13 @@ final class ViewController: UIViewController {
     private static let httpAuthDialogRetryLimit = 20
 
     private var recentHttpAuthAttempts: [String: LukerHttpAuthCredentials] = [:]
-    private var pendingHttpAuthChallenges: [PendingHttpAuthChallenge] = []
+    private var pendingHttpAuthChallenges: [HttpAuthChallengeSession] = []
+    private weak var activeHttpAuthSession: HttpAuthChallengeSession?
+    private var activeHttpAuthSessionID: UUID?
     private var httpAuthDialogVisible = false
     private var httpAuthDialogRetries = 0
+    private var httpAuthRetryScheduled = false
+    private var httpAuthWaitingOnTransition = false
     private var downloadDestinations: [ObjectIdentifier: URL] = [:]
     private var safeModeTripped = false
     private var safeModeBanner: UIView?
@@ -787,6 +846,7 @@ final class ViewController: UIViewController {
     private func clearWebViewForEndpointSetup() {
         dismissPopupWindow(animated: false)
         cancelMainJSDialogs()
+        cancelAllHttpAuthSessions()
         needsReloadAfterBackgroundTermination = false
         guard let webView else { return }
         webView.stopLoading()
@@ -1166,6 +1226,17 @@ final class ViewController: UIViewController {
             && (host === self || host.presentingViewController != nil)
     }
 
+    private func resolveModalPresentationHost(preferred presenter: UIViewController? = nil) -> UIViewController {
+        if let presenter,
+           presenter !== self,
+           presenter.viewIfLoaded?.window != nil,
+           presenter.presentingViewController != nil,
+           !presenter.isBeingDismissed {
+            return presenter
+        }
+        return activePresentationHost
+    }
+
     private func cancelMainJSDialogs(hostedBy host: UIViewController? = nil) {
         let entries = activeMainJSDialogs
         for (id, session) in entries {
@@ -1182,6 +1253,7 @@ final class ViewController: UIViewController {
            presentedViewController === existing,
            !existing.isBeingDismissed {
             cancelMainJSDialogs(hostedBy: existing)
+            cancelHttpAuthChallenges(forPopup: existing)
             existing.replaceWebView(popupWebView, initialURL: initialURL)
             return true
         }
@@ -1195,7 +1267,12 @@ final class ViewController: UIViewController {
                     completionHandler(.cancelAuthenticationChallenge, nil)
                     return
                 }
-                self.handleHttpAuthChallenge(challenge, presenter: presenter, completionHandler: completionHandler)
+                self.handleHttpAuthChallenge(
+                    challenge,
+                    presenter: presenter,
+                    popupOwner: presenter as? LukerPopupWebViewController,
+                    completionHandler: completionHandler
+                )
             },
             onDownload: { [weak self] download in
                 download.delegate = self
@@ -1204,6 +1281,7 @@ final class ViewController: UIViewController {
                 guard let self else { return }
                 if let createdController {
                     self.cancelMainJSDialogs(hostedBy: createdController)
+                    self.cancelHttpAuthChallenges(forPopup: createdController)
                     if self.popupViewController === createdController {
                         self.popupViewController = nil
                     }
@@ -1290,11 +1368,13 @@ final class ViewController: UIViewController {
         guard let popup = popupViewController else { return }
         popupViewController = nil
         cancelMainJSDialogs(hostedBy: popup)
+        cancelHttpAuthChallenges(forPopup: popup)
         popup.closePopup(animated: animated)
     }
 
     func applyEndpointChange() {
         dismissPopupWindow(animated: false)
+        cancelAllHttpAuthSessions()
         refreshEndpointShortcutSubtitle()
         LukerKeepAliveManager.shared.forceResetForProcessTermination()
         if isUnconfiguredLite {
@@ -1337,12 +1417,14 @@ final class ViewController: UIViewController {
 
     // MARK: - HTTP authentication
 
-    /// Answers an HTTP authentication challenge. Stored credentials are reused
-    /// until the server rejects them; after a rejection the store is cleared
-    /// and the dialog prefills the rejected pair, so the user can correct it.
+    /// Answers an HTTP authentication challenge. Initial challenges
+    /// (`previousFailureCount == 0`) reuse stored credentials silently;
+    /// server rejections (`previousFailureCount > 0`) clear the store and
+    /// prompt with the last attempted or stored pair prefilled.
     private func handleHttpAuthChallenge(
         _ challenge: URLAuthenticationChallenge,
         presenter: UIViewController? = nil,
+        popupOwner: LukerPopupWebViewController? = nil,
         completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
     ) {
         let space = challenge.protectionSpace
@@ -1360,42 +1442,76 @@ final class ViewController: UIViewController {
         let stored = LukerHttpAuthStore.shared.load(host: host, port: space.port, realm: realm)
         let lastAttempted = recentHttpAuthAttempts[key]
 
-        if let stored, stored != lastAttempted {
-            recentHttpAuthAttempts[key] = stored
+        switch LukerHttpAuthPolicy.decide(
+            previousFailureCount: challenge.previousFailureCount,
+            stored: stored,
+            lastAttempted: lastAttempted
+        ) {
+        case .useStoredCredentials(let credentials):
+            recentHttpAuthAttempts[key] = credentials
             LukerDebugTrail.shared.append(
                 category: "native",
                 text: "http auth using stored credentials host=\(host) port=\(space.port) realm=\(realm)"
             )
             completionHandler(
                 .useCredential,
-                URLCredential(user: stored.username, password: stored.password, persistence: .none)
+                URLCredential(user: credentials.username, password: credentials.password, persistence: .none)
             )
             return
+
+        case .promptUser(let prefill, let clearStoredCredentials):
+            if clearStoredCredentials {
+                LukerHttpAuthStore.shared.clear(host: host, port: space.port, realm: realm)
+                LukerDebugTrail.shared.append(
+                    category: "native",
+                    text: "http auth stored credentials rejected host=\(host) port=\(space.port) realm=\(realm)"
+                )
+            }
+            pendingHttpAuthChallenges.append(HttpAuthChallengeSession(
+                key: key,
+                host: host,
+                port: space.port,
+                realm: realm,
+                prefill: prefill,
+                presenter: presenter,
+                popupOwner: popupOwner,
+                completionHandler: completionHandler
+            ))
+            presentNextHttpAuthDialog()
         }
-        if let stored, stored == lastAttempted {
-            LukerHttpAuthStore.shared.clear(host: host, port: space.port, realm: realm)
-            LukerDebugTrail.shared.append(
-                category: "native",
-                text: "http auth stored credentials rejected host=\(host) port=\(space.port) realm=\(realm)"
-            )
-        }
-        pendingHttpAuthChallenges.append(PendingHttpAuthChallenge(
-            key: key,
-            host: host,
-            port: space.port,
-            realm: realm,
-            prefill: lastAttempted ?? stored,
-            presenter: presenter,
-            completionHandler: completionHandler
-        ))
-        presentNextHttpAuthDialog()
     }
 
     private func presentNextHttpAuthDialog() {
-        guard !httpAuthDialogVisible, !pendingHttpAuthChallenges.isEmpty else { return }
-        let hostPresenter = pendingHttpAuthChallenges[0].presenter ?? self
-        guard hostPresenter.view.window != nil, hostPresenter.presentedViewController == nil else {
+        pendingHttpAuthChallenges.removeAll(where: \.isResolved)
+        guard !httpAuthDialogVisible, let next = pendingHttpAuthChallenges.first else { return }
+        let hostPresenter = resolveModalPresentationHost(preferred: next.presenter)
+        guard canPresentModal(on: hostPresenter) else {
+            if let presented = hostPresenter.presentedViewController,
+               presented.isBeingDismissed,
+               let coordinator = presented.transitionCoordinator {
+                guard !httpAuthWaitingOnTransition else { return }
+                httpAuthWaitingOnTransition = true
+                coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+                    guard let self else { return }
+                    self.httpAuthWaitingOnTransition = false
+                    self.presentNextHttpAuthDialog()
+                }
+                return
+            }
+            if (hostPresenter.isBeingPresented || hostPresenter.isBeingDismissed),
+               let coordinator = hostPresenter.transitionCoordinator {
+                guard !httpAuthWaitingOnTransition else { return }
+                httpAuthWaitingOnTransition = true
+                coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+                    guard let self else { return }
+                    self.httpAuthWaitingOnTransition = false
+                    self.presentNextHttpAuthDialog()
+                }
+                return
+            }
+            guard !httpAuthRetryScheduled else { return }
             guard httpAuthDialogRetries < Self.httpAuthDialogRetryLimit else {
+                httpAuthDialogRetries = 0
                 LukerDebugTrail.shared.append(
                     category: "native",
                     text: "http auth dialog skipped: another dialog stayed open"
@@ -1404,14 +1520,30 @@ final class ViewController: UIViewController {
                 return
             }
             httpAuthDialogRetries += 1
+            httpAuthRetryScheduled = true
             DispatchQueue.main.asyncAfter(deadline: .now() + Self.httpAuthDialogRetryInterval) { [weak self] in
-                self?.presentNextHttpAuthDialog()
+                guard let self else { return }
+                self.httpAuthRetryScheduled = false
+                self.presentNextHttpAuthDialog()
             }
             return
         }
+
         httpAuthDialogRetries = 0
-        httpAuthDialogVisible = true
         let pending = pendingHttpAuthChallenges.removeFirst()
+        let sessionID = pending.id
+        pending.presentedHost = hostPresenter
+        activeHttpAuthSession = pending
+        activeHttpAuthSessionID = sessionID
+        httpAuthDialogVisible = true
+        pending.onImplicitCancel = { [weak self] in
+            guard let self, self.activeHttpAuthSessionID == sessionID else { return }
+            self.activeHttpAuthSession = nil
+            self.activeHttpAuthSessionID = nil
+            self.httpAuthDialogVisible = false
+            self.presentNextHttpAuthDialog()
+            self.schedulePendingEndpointSettingsIfReady()
+        }
 
         var lines = [NSLocalizedString("http_auth_dialog_message", comment: "")]
         lines.append(String(
@@ -1445,12 +1577,22 @@ final class ViewController: UIViewController {
             title: NSLocalizedString("http_auth_dialog_login", comment: ""),
             style: .default
         ) { [weak self, weak alert] _ in
-            guard let self else { return }
-            self.httpAuthDialogVisible = false
             let credentials = LukerHttpAuthCredentials(
                 username: alert?.textFields?.first?.text ?? "",
                 password: alert?.textFields?.last?.text ?? ""
             )
+            let credential = URLCredential(
+                user: credentials.username,
+                password: credentials.password,
+                persistence: .none
+            )
+            guard pending.resolve(.useCredential, credential: credential) else { return }
+            guard let self else { return }
+            if self.activeHttpAuthSessionID == sessionID {
+                self.activeHttpAuthSession = nil
+                self.activeHttpAuthSessionID = nil
+                self.httpAuthDialogVisible = false
+            }
             LukerHttpAuthStore.shared.save(
                 host: pending.host,
                 port: pending.port,
@@ -1462,10 +1604,6 @@ final class ViewController: UIViewController {
                 category: "native",
                 text: "http auth credentials submitted host=\(pending.host) port=\(pending.port) realm=\(pending.realm)"
             )
-            pending.completionHandler(
-                .useCredential,
-                URLCredential(user: credentials.username, password: credentials.password, persistence: .none)
-            )
             self.resolveQueuedHttpAuthChallenges(key: pending.key, credentials: credentials)
             self.presentNextHttpAuthDialog()
             self.schedulePendingEndpointSettingsIfReady()
@@ -1474,9 +1612,13 @@ final class ViewController: UIViewController {
             title: NSLocalizedString("cancel", comment: ""),
             style: .cancel
         ) { [weak self] _ in
+            guard pending.resolve(.cancelAuthenticationChallenge) else { return }
             guard let self else { return }
-            self.httpAuthDialogVisible = false
-            pending.completionHandler(.cancelAuthenticationChallenge, nil)
+            if self.activeHttpAuthSessionID == sessionID {
+                self.activeHttpAuthSession = nil
+                self.activeHttpAuthSessionID = nil
+                self.httpAuthDialogVisible = false
+            }
             self.cancelPendingHttpAuthChallenges()
             LukerDebugTrail.shared.append(
                 category: "native",
@@ -1488,14 +1630,16 @@ final class ViewController: UIViewController {
     }
 
     private func resolveQueuedHttpAuthChallenges(key: String, credentials: LukerHttpAuthCredentials) {
-        var remaining: [PendingHttpAuthChallenge] = []
+        let credential = URLCredential(
+            user: credentials.username,
+            password: credentials.password,
+            persistence: .none
+        )
+        var remaining: [HttpAuthChallengeSession] = []
         for item in pendingHttpAuthChallenges {
             if item.key == key {
-                item.completionHandler(
-                    .useCredential,
-                    URLCredential(user: credentials.username, password: credentials.password, persistence: .none)
-                )
-            } else {
+                item.resolve(.useCredential, credential: credential)
+            } else if !item.isResolved {
                 remaining.append(item)
             }
         }
@@ -1506,8 +1650,41 @@ final class ViewController: UIViewController {
         let pending = pendingHttpAuthChallenges
         pendingHttpAuthChallenges.removeAll()
         for item in pending {
-            item.completionHandler(.cancelAuthenticationChallenge, nil)
+            item.resolve(.cancelAuthenticationChallenge)
         }
+    }
+
+    private func cancelHttpAuthChallenges(forPopup popup: LukerPopupWebViewController) {
+        if let active = activeHttpAuthSession,
+           active.presentedHost === popup || active.popupOwner === popup {
+            activeHttpAuthSession = nil
+            activeHttpAuthSessionID = nil
+            httpAuthDialogVisible = false
+            active.resolve(.cancelAuthenticationChallenge)
+        }
+        var remaining: [HttpAuthChallengeSession] = []
+        for item in pendingHttpAuthChallenges {
+            if item.popupOwner === popup {
+                item.resolve(.cancelAuthenticationChallenge)
+            } else if !item.isResolved {
+                remaining.append(item)
+            }
+        }
+        pendingHttpAuthChallenges = remaining
+    }
+
+    private func cancelAllHttpAuthSessions() {
+        if let active = activeHttpAuthSession {
+            activeHttpAuthSession = nil
+            activeHttpAuthSessionID = nil
+            httpAuthDialogVisible = false
+            active.resolve(.cancelAuthenticationChallenge)
+        } else {
+            activeHttpAuthSessionID = nil
+            httpAuthDialogVisible = false
+        }
+        httpAuthDialogRetries = 0
+        cancelPendingHttpAuthChallenges()
     }
 
     // MARK: - Navigation failure
@@ -1734,9 +1911,6 @@ extension ViewController: WKNavigationDelegate {
             return
         }
         navigationFailureAlertShown = false
-        // A finished page proves the accepted credentials work; the next
-        // navigation may reuse them without treating them as a failed attempt.
-        recentHttpAuthAttempts.removeAll()
         LukerDebugTrail.shared.append(category: "native", text: "navigation finished url=\(webView.url?.absoluteString ?? "<none>")")
         if case .navigationFailed = currentBootState {
             statusStack.isHidden = true
