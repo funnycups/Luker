@@ -128,7 +128,7 @@ Once the layer set is decided, move on to the actual card content (description, 
 - ctx.getCharacterState(namespace) async — Read character-bound state (avatar auto-resolved). Survives across every chat with this character — for plugin/CardApp config, not per-run state. Returns \`{ ok: true, state }\` on hit/empty-miss or \`{ ok: false, state: null, reason, hint }\` on failure.
 - ctx.updateCharacterState(namespace, updater, options?) async — Reducer-style write of character-bound state. Returns \`{ ok: true, state, updated, created? }\` on success or \`{ ok: false, reason, hint }\` on failure.
 - ctx.setCharacterState(namespace, data) async — Whole-object write of character-bound state. Pass null to delete. Prefer updateCharacterState for non-trivial payloads. Returns \`{ ok: true, state }\` on success or \`{ ok: false, reason, hint }\` on failure.
-- ctx.deleteCharacterState(namespace) async — Delete a character-bound sidecar namespace. Returns \`{ ok, reason?, hint? }\`.
+- ctx.deleteCharacterState(namespace) async — Delete a character-bound state namespace. Returns \`{ ok, reason?, hint? }\`.
 
 ### Chat Management
 - ctx.getChatList() — List all chats for this character

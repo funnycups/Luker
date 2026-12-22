@@ -7,7 +7,7 @@ All persistent state namespaces are enumerable and mounted in `LukerVfs` without
 | Kind | Scope | VFS Path | Backing Storage |
 |---|---|---|---|
 | **Global State** | User-wide across all characters & chats | `/settings/global-state/<namespace>.json` | `NamedDocRepo` (`globalStates`) |
-| **Character State** | Per character avatar across all chats | `/character/by-avatar/<avatar>/state/<namespace>.json` | Character state sidecar |
+| **Character State** | Per character avatar across all chats | `/character/by-avatar/<avatar>/state/<namespace>.json` | `CharacterRepo` state |
 | **Preset State (Global)** | Per global preset `(apiId, name)` | `/preset/state/<apiId>/<name>/<namespace>.json` | `PresetRepo` state |
 | **Preset State (Character-bound)** | Per character-bound preset `(avatar, name)` | `/character/by-avatar/<avatar>/bound-preset-state/<name>/<namespace>.json` | `PresetRepo` (`__lc__.*` key) |
 | **Plain Chat State** | Per chat file, not tied to swipes/floors | `/chat/state/<namespace>.json` | `ChatRepo` state |

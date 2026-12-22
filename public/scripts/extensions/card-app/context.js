@@ -548,7 +548,7 @@ export function buildContext(container, charId, config) {
         },
 
         /**
-         * Read chat-bound sidecar state for a namespace. Same data the rest
+         * Read chat-bound state for a namespace. Same data the rest
          * of Luker reads via `getContext().getChatState` — chat-state is
          * persisted server-side under `/api/chats/state/`, NOT in
          * `chat_metadata`. Use `updateChatState` / `patchChatState` to write.
@@ -575,7 +575,7 @@ export function buildContext(container, charId, config) {
         },
 
         /**
-         * Update chat-bound sidecar state via reducer. The reducer receives
+         * Update chat-bound state via reducer. The reducer receives
          * the current namespace value and returns the next one; the diff is
          * computed and patched server-side.
          *
@@ -599,8 +599,8 @@ export function buildContext(container, charId, config) {
         },
 
         /**
-         * Apply incremental JSON patch operations to chat-bound sidecar
-         * state. Use `updateChatState` for the common read-modify-write
+         * Apply incremental JSON patch operations to chat-bound state.
+         * Use `updateChatState` for the common read-modify-write
          * case — `patchChatState` is here for when you've already computed
          * patch ops yourself.
          *
@@ -621,7 +621,7 @@ export function buildContext(container, charId, config) {
         },
 
         /**
-         * Delete the entire chat-bound sidecar namespace. Idempotent at the
+         * Delete the entire chat-bound state namespace. Idempotent at the
          * envelope level — succeeds even when the namespace was empty.
          *
          * Returns an envelope: `{ok: true}` on success;
@@ -652,7 +652,7 @@ export function buildContext(container, charId, config) {
         },
 
         /**
-         * Read character-bound sidecar state for the active character.
+         * Read character-bound state for the active character.
          * Avatar is resolved automatically from the active character; CardApp code
          * never has to pass it. Same storage as `getContext().getCharacterState(avatar, ns)`.
          *
@@ -676,7 +676,7 @@ export function buildContext(container, charId, config) {
         },
 
         /**
-         * Write character-bound sidecar state for the active character.
+         * Write character-bound state for the active character.
          * Pass `null` as `data` to delete the namespace. Whole-object write —
          * prefer `updateCharacterState` for non-trivial payloads so only the
          * changed slice crosses the wire.
@@ -697,7 +697,7 @@ export function buildContext(container, charId, config) {
         },
 
         /**
-         * Reducer-style write of character-bound sidecar state. The `updater`
+         * Reducer-style write of character-bound state. The `updater`
          * receives the current state (`{}` when none exists) and returns the
          * next state; the diff is computed and shipped, so only changed
          * fields cross the wire. Recommended for any non-trivial payload.
@@ -705,7 +705,7 @@ export function buildContext(container, charId, config) {
          * Returns an envelope: `{ok: true, state, updated, created?}` on
          * success (`updated` is `false` when the reducer returns
          * `null`/`undefined` or produces no net change; `created` is `true`
-         * the first time the sidecar is written); `{ok: false, reason, hint}`
+         * the first time the state is written); `{ok: false, reason, hint}`
          * on validation/transport/HTTP/conflict failure. The wrapper never
          * throws for state failures — only when no character is active.
          *
@@ -721,8 +721,8 @@ export function buildContext(container, charId, config) {
         },
 
         /**
-         * Remove the character-state sidecar for this namespace. Idempotent
-         * at the envelope level — succeeds when the sidecar does not exist.
+         * Remove the character state for this namespace. Idempotent
+         * at the envelope level — succeeds when the state does not exist.
          *
          * Returns an envelope: `{ok: true}` on success;
          * `{ok: false, reason, hint}` on validation/transport/HTTP failure.
