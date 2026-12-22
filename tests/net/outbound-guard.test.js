@@ -11,6 +11,10 @@ import {
     isProhibitedAddress,
     resolveAndValidatePublicHost,
 } from '../../src/net/outbound-guard.js';
+import initRequestProxy, {
+    captureRequestProxyState,
+    restoreRequestProxyState,
+} from '../../src/request-proxy.js';
 import { startTlsFixture } from '../sync/_lib/network-fixtures.js';
 
 const execFileAsync = promisify(execFile);
@@ -576,6 +580,76 @@ describe('createGuardedHttpAgents', () => {
             expect(JSON.stringify(error)).not.toContain('super-secret');
         } finally {
             agents.destroy();
+        }
+    });
+
+    test('evaluates active PAC scripts with original hostname and preserves direct IP pinning on PAC DIRECT', async () => {
+        const proxy = await startProxyFixture();
+        const directServer = http.createServer((_req, res) => {
+            res.writeHead(200);
+            res.end('direct-pinned-ok');
+        });
+        await new Promise((resolve) => directServer.listen(0, '127.0.0.1', resolve));
+        const directPort = directServer.address().port;
+
+        const pacCode = `function FindProxyForURL(url, host) {
+            if (dnsDomainIs(host, '.proxied.example')) return 'PROXY 127.0.0.1:${new URL(proxy.url).port}';
+            return 'DIRECT';
+        }`;
+        const snapshot = captureRequestProxyState();
+        initRequestProxy({
+            enabled: true,
+            url: `pac+data:application/x-ns-proxy-autoconfig,${encodeURIComponent(pacCode)}`,
+            bypass: [],
+            enableKeepAlive: false,
+            privateRequestFilterEnabled: false,
+            quiet: true,
+        });
+
+        const publicObservations = [];
+        const publicAgents = createGuardedHttpAgents({
+            allowPrivate: false,
+            resolveAll: async () => [{ address: '93.184.216.34', family: 4 }],
+            onValidatedDial: (obs) => publicObservations.push(obs),
+        });
+
+        const privateAllowedObservations = [];
+        const privateAllowedAgents = createGuardedHttpAgents({
+            allowPrivate: true,
+            resolveAll: async () => [{ address: '127.0.0.1', family: 4 }],
+            onValidatedDial: (obs) => privateAllowedObservations.push(obs),
+        });
+
+        try {
+            const proxiedBody = await new Promise((resolve, reject) => {
+                http.get('http://api.proxied.example/items', { agent: publicAgents.httpAgent }, (res) => {
+                    const chunks = [];
+                    res.on('data', (c) => chunks.push(c));
+                    res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+                }).on('error', reject);
+            });
+            expect(proxiedBody).toBe('proxied:http://93.184.216.34/items');
+            expect(publicObservations).toEqual([
+                { hostname: 'api.proxied.example', address: '93.184.216.34', family: 4, port: 80 },
+            ]);
+
+            const directBody = await new Promise((resolve, reject) => {
+                http.get(`http://direct.local:${directPort}/ping`, { agent: privateAllowedAgents.httpAgent }, (res) => {
+                    const chunks = [];
+                    res.on('data', (c) => chunks.push(c));
+                    res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+                }).on('error', reject);
+            });
+            expect(directBody).toBe('direct-pinned-ok');
+            expect(privateAllowedObservations).toEqual([
+                { hostname: 'direct.local', address: '127.0.0.1', family: 4, port: directPort },
+            ]);
+        } finally {
+            publicAgents.destroy();
+            privateAllowedAgents.destroy();
+            restoreRequestProxyState(snapshot);
+            await proxy.close();
+            await new Promise((resolve) => directServer.close(resolve));
         }
     });
 });

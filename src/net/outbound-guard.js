@@ -4,7 +4,7 @@ import tls from 'node:tls';
 import { Agent } from 'agent-base';
 import { proxies } from 'proxy-agent';
 import ipaddr from 'ipaddr.js';
-import { resolveProxyForUrl } from '../request-proxy.js';
+import { evaluateProxyUrlForTarget, resolveProxyForUrl } from '../request-proxy.js';
 import { sanitizeUrl } from '../util/redact.js';
 
 const PROHIBITED_CIDRS = [
@@ -191,7 +191,18 @@ class GuardedHttpAgent extends Agent {
         if (typeof this.resolveProxy !== 'function') {
             return '';
         }
-        return String((await this.resolveProxy(targetUrl)) || '').trim();
+        const rawProxyUrl = String((await this.resolveProxy(targetUrl)) || '').trim();
+        if (!rawProxyUrl) {
+            return '';
+        }
+        try {
+            return await evaluateProxyUrlForTarget(rawProxyUrl, targetUrl);
+        } catch (error) {
+            const sanitizedProxy = sanitizeUrl(rawProxyUrl);
+            const wrapped = this.createError('PROXY_ERROR', error?.message || `Failed to resolve proxy: ${sanitizedProxy}`);
+            wrapped.proxyUrl = sanitizedProxy;
+            throw wrapped;
+        }
     }
 
     async connectViaProxy(req, proxyUrl, { hostname, literalFamily, address, family, port, checkActive, onSocket }) {
