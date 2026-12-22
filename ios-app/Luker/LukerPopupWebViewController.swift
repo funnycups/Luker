@@ -97,6 +97,7 @@ final class LukerPopupWebViewController: UIViewController {
         @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
     ) -> Void
     private let onDownload: (WKDownload) -> Void
+    private let onModalDismissed: () -> Void
     private let onClosed: () -> Void
 
     private var hairlineWidth: CGFloat {
@@ -197,12 +198,14 @@ final class LukerPopupWebViewController: UIViewController {
             @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
         ) -> Void,
         onDownload: @escaping (WKDownload) -> Void,
+        onModalDismissed: @escaping () -> Void = {},
         onClosed: @escaping () -> Void
     ) {
         self.popupWebView = webView
         self.initialURL = initialURL
         self.onHttpAuthChallenge = onHttpAuthChallenge
         self.onDownload = onDownload
+        self.onModalDismissed = onModalDismissed
         self.onClosed = onClosed
         super.init(nibName: nil, bundle: nil)
         modalPresentationStyle = .overFullScreen
@@ -270,6 +273,18 @@ final class LukerPopupWebViewController: UIViewController {
         let centerY = cardView.centerYAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerYAnchor)
         centerY.priority = .defaultLow
 
+        let trailingBound = cardView.trailingAnchor.constraint(
+            lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor,
+            constant: -12
+        )
+        trailingBound.priority = UILayoutPriority(999)
+
+        let bottomKeyboardBound = cardView.bottomAnchor.constraint(
+            lessThanOrEqualTo: view.keyboardLayoutGuide.topAnchor,
+            constant: -12
+        )
+        bottomKeyboardBound.priority = UILayoutPriority(999)
+
         cardView.layer.borderWidth = hairlineWidth
         let separatorHeight = headerSeparator.heightAnchor.constraint(equalToConstant: hairlineWidth)
         headerSeparatorHeightConstraint = separatorHeight
@@ -278,9 +293,9 @@ final class LukerPopupWebViewController: UIViewController {
             cardView.centerXAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerXAnchor),
             centerY,
             cardView.leadingAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
-            cardView.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
+            trailingBound,
             cardView.topAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.topAnchor, constant: 12),
-            cardView.bottomAnchor.constraint(lessThanOrEqualTo: view.keyboardLayoutGuide.topAnchor, constant: -12),
+            bottomKeyboardBound,
             preferredWidth,
             preferredHeight,
             cardView.widthAnchor.constraint(lessThanOrEqualToConstant: 720),
@@ -319,7 +334,7 @@ final class LukerPopupWebViewController: UIViewController {
 
         if let popupWebView {
             mountWebView(popupWebView)
-            updateDisplayedURL(popupWebView.url ?? initialURL)
+            updateDisplayedURL(effectiveDisplayURL(for: popupWebView))
             updateNavigationControls(for: popupWebView)
             updateProgress(for: popupWebView)
         }
@@ -330,18 +345,22 @@ final class LukerPopupWebViewController: UIViewController {
         let hairline = hairlineWidth
         cardView.layer.borderWidth = hairline
         headerSeparatorHeightConstraint?.constant = hairline
+        reanchorPresentedPopover(for: view.bounds.size)
     }
 
     override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
         super.viewWillTransition(to: size, with: coordinator)
         coordinator.animate(alongsideTransition: { [weak self] _ in
-            guard let self,
-                  let popover = self.presentedViewController?.popoverPresentationController,
-                  popover.sourceView === self.view else {
-                return
-            }
-            popover.sourceRect = CGRect(x: size.width * 0.5, y: size.height * 0.5, width: 1, height: 1)
+            self?.reanchorPresentedPopover(for: size)
         })
+    }
+
+    private func reanchorPresentedPopover(for targetSize: CGSize) {
+        guard let popover = presentedViewController?.popoverPresentationController,
+              popover.sourceView === view else {
+            return
+        }
+        popover.sourceRect = CGRect(x: targetSize.width * 0.5, y: targetSize.height * 0.5, width: 1, height: 1)
     }
 
     override func viewDidDisappear(_ animated: Bool) {
@@ -352,19 +371,33 @@ final class LukerPopupWebViewController: UIViewController {
         }
     }
 
-    func replaceWebView(_ newWebView: WKWebView, initialURL: URL?) {
-        tearDownWebView()
-        if let presented = presentedViewController,
-           !presented.isBeingDismissed,
-           !isBeingDismissed {
+    private func dismissOrphanedPresentedModalIfNeeded() {
+        guard let presented = presentedViewController, !isBeingDismissed else { return }
+        if presented.isBeingPresented, let coordinator = presented.transitionCoordinator {
+            coordinator.animate(alongsideTransition: nil) { [weak self, weak presented] _ in
+                guard let self,
+                      let presented,
+                      self.presentedViewController === presented,
+                      !presented.isBeingDismissed,
+                      !self.isBeingDismissed else {
+                    return
+                }
+                presented.dismiss(animated: false)
+            }
+        } else if !presented.isBeingDismissed {
             presented.dismiss(animated: false)
         }
+    }
+
+    func replaceWebView(_ newWebView: WKWebView, initialURL: URL?) {
+        tearDownWebView()
+        dismissOrphanedPresentedModalIfNeeded()
         self.popupWebView = newWebView
         self.initialURL = initialURL
         attachDelegatesAndObservers(to: newWebView)
         if isViewLoaded {
             mountWebView(newWebView)
-            updateDisplayedURL(newWebView.url ?? initialURL)
+            updateDisplayedURL(effectiveDisplayURL(for: newWebView))
             updateNavigationControls(for: newWebView)
             updateProgress(for: newWebView)
         }
@@ -379,24 +412,50 @@ final class LukerPopupWebViewController: UIViewController {
                     self?.notifyClosedIfNeeded()
                 }
             } else {
-                notifyClosedIfNeeded()
+                DispatchQueue.main.async { [weak self] in
+                    self?.notifyClosedIfNeeded()
+                }
             }
             return
         }
-        if isBeingPresented, let coordinator = transitionCoordinator {
-            coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+        if isBeingPresented {
+            if let coordinator = transitionCoordinator {
+                coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+                    self?.closePopup(animated: animated)
+                }
+            } else {
+                DispatchQueue.main.async { [weak self] in
+                    self?.closePopup(animated: animated)
+                }
+            }
+            return
+        }
+        if let activeCoordinator = presentedViewController?.transitionCoordinator
+            ?? transitionCoordinator
+            ?? presentingViewController?.transitionCoordinator {
+            activeCoordinator.animate(alongsideTransition: nil) { [weak self] _ in
                 self?.closePopup(animated: animated)
             }
             return
         }
+        if let child = presentedViewController, (child.isBeingPresented || child.isBeingDismissed) {
+            DispatchQueue.main.async { [weak self] in
+                self?.closePopup(animated: animated)
+            }
+            return
+        }
+        let completion: () -> Void = { [weak self] in
+            guard let self else { return }
+            if self.presentingViewController != nil && !self.isBeingDismissed {
+                self.closePopup(animated: false)
+            } else {
+                self.notifyClosedIfNeeded()
+            }
+        }
         if let presenting = presentingViewController, presenting.presentedViewController === self {
-            presenting.dismiss(animated: animated) { [weak self] in
-                self?.notifyClosedIfNeeded()
-            }
+            presenting.dismiss(animated: animated, completion: completion)
         } else if presentingViewController != nil {
-            dismiss(animated: animated) { [weak self] in
-                self?.notifyClosedIfNeeded()
-            }
+            dismiss(animated: animated, completion: completion)
         } else {
             notifyClosedIfNeeded()
         }
@@ -407,23 +466,27 @@ final class LukerPopupWebViewController: UIViewController {
         webView.uiDelegate = self
         observations = [
             webView.observe(\.url, options: [.new]) { [weak self] view, _ in
-                DispatchQueue.main.async {
-                    self?.updateDisplayedURL(view.url)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.popupWebView === view else { return }
+                    self.updateDisplayedURL(self.effectiveDisplayURL(for: view))
                 }
             },
             webView.observe(\.canGoBack, options: [.new]) { [weak self] view, _ in
-                DispatchQueue.main.async {
-                    self?.updateNavigationControls(for: view)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.popupWebView === view else { return }
+                    self.updateNavigationControls(for: view)
                 }
             },
             webView.observe(\.estimatedProgress, options: [.new]) { [weak self] view, _ in
-                DispatchQueue.main.async {
-                    self?.updateProgress(for: view)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.popupWebView === view else { return }
+                    self.updateProgress(for: view)
                 }
             },
             webView.observe(\.isLoading, options: [.new]) { [weak self] view, _ in
-                DispatchQueue.main.async {
-                    self?.updateProgress(for: view)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.popupWebView === view else { return }
+                    self.updateProgress(for: view)
                 }
             },
         ]
@@ -468,6 +531,13 @@ final class LukerPopupWebViewController: UIViewController {
         guard !didNotifyClosed else { return }
         didNotifyClosed = true
         onClosed()
+    }
+
+    private func effectiveDisplayURL(for webView: WKWebView) -> URL? {
+        if let current = webView.url, current.absoluteString != "about:blank" {
+            return current
+        }
+        return initialURL ?? webView.url
     }
 
     private func updateDisplayedURL(_ url: URL?) {
@@ -538,23 +608,26 @@ extension LukerPopupWebViewController: WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-        updateDisplayedURL(webView.url)
+        updateDisplayedURL(effectiveDisplayURL(for: webView))
         updateProgress(for: webView)
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
-        updateDisplayedURL(webView.url)
+        if let committed = webView.url, committed.absoluteString != "about:blank" {
+            initialURL = nil
+        }
+        updateDisplayedURL(effectiveDisplayURL(for: webView))
         updateNavigationControls(for: webView)
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        updateDisplayedURL(webView.url)
+        updateDisplayedURL(effectiveDisplayURL(for: webView))
         updateNavigationControls(for: webView)
         updateProgress(for: webView)
     }
 
     func webView(_ webView: WKWebView, didReceiveServerRedirectForProvisionalNavigation navigation: WKNavigation!) {
-        updateDisplayedURL(webView.url)
+        updateDisplayedURL(effectiveDisplayURL(for: webView))
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
@@ -566,7 +639,7 @@ extension LukerPopupWebViewController: WKNavigationDelegate {
     }
 
     private func handlePopupNavigationFailure(_ error: Error, in webView: WKWebView, stage: String) {
-        updateDisplayedURL(webView.url ?? initialURL)
+        updateDisplayedURL(effectiveDisplayURL(for: webView))
         updateNavigationControls(for: webView)
         updateProgress(for: webView)
 
@@ -602,22 +675,37 @@ extension LukerPopupWebViewController: WKNavigationDelegate {
         guard popupWebView != nil else { return }
         if canPresentModal() {
             let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
-            alert.addAction(UIAlertAction(title: NSLocalizedString("close", comment: ""), style: .default))
+            alert.addAction(UIAlertAction(title: NSLocalizedString("close", comment: ""), style: .default) { [weak self] _ in
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.popupWebView != nil else { return }
+                    self.onModalDismissed()
+                }
+            })
             present(alert, animated: true)
             return
         }
         if allowTransitionDeferral {
-            if isBeingPresented, let coordinator = transitionCoordinator {
-                coordinator.animate(alongsideTransition: nil) { [weak self] _ in
-                    self?.presentNavigationFailureAlert(message: message, allowTransitionDeferral: false)
+            if isBeingPresented {
+                if let coordinator = transitionCoordinator {
+                    coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+                        self?.presentNavigationFailureAlert(message: message, allowTransitionDeferral: false)
+                    }
+                } else {
+                    DispatchQueue.main.async { [weak self] in
+                        self?.presentNavigationFailureAlert(message: message, allowTransitionDeferral: false)
+                    }
                 }
                 return
             }
-            if let presented = presentedViewController,
-               presented.isBeingDismissed,
-               let coordinator = presented.transitionCoordinator {
-                coordinator.animate(alongsideTransition: nil) { [weak self] _ in
-                    self?.presentNavigationFailureAlert(message: message, allowTransitionDeferral: false)
+            if let presented = presentedViewController, presented.isBeingDismissed {
+                if let coordinator = presented.transitionCoordinator {
+                    coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+                        self?.presentNavigationFailureAlert(message: message, allowTransitionDeferral: false)
+                    }
+                } else {
+                    DispatchQueue.main.async { [weak self] in
+                        self?.presentNavigationFailureAlert(message: message, allowTransitionDeferral: false)
+                    }
                 }
                 return
             }
@@ -686,9 +774,15 @@ extension LukerPopupWebViewController: WKUIDelegate {
             cancelValue: cancelValue,
             handler: completionHandler,
             onFinish: { [weak self] in
-                guard let self, self.pendingJSDialogID == dialogID else { return }
-                self.pendingJSDialogCancel = nil
-                self.pendingJSDialogID = nil
+                guard let self else { return }
+                if self.pendingJSDialogID == dialogID {
+                    self.pendingJSDialogCancel = nil
+                    self.pendingJSDialogID = nil
+                }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.popupWebView != nil else { return }
+                    self.onModalDismissed()
+                }
             }
         )
 
@@ -712,33 +806,51 @@ extension LukerPopupWebViewController: WKUIDelegate {
                 return
             }
             if allowTransitionDeferral {
-                if self.isBeingPresented, let coordinator = self.transitionCoordinator {
+                if self.isBeingPresented {
                     self.pendingJSDialogID = dialogID
                     self.pendingJSDialogCancel = { [weak completion] in
                         completion?.cancel()
                     }
-                    coordinator.animate(alongsideTransition: nil) { [weak self] _ in
-                        guard self != nil else {
-                            completion.cancel()
-                            return
+                    if let coordinator = self.transitionCoordinator {
+                        coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+                            guard self != nil else {
+                                completion.cancel()
+                                return
+                            }
+                            attemptPresentation(allowTransitionDeferral: false)
                         }
-                        attemptPresentation(allowTransitionDeferral: false)
+                    } else {
+                        DispatchQueue.main.async { [weak self] in
+                            guard self != nil else {
+                                completion.cancel()
+                                return
+                            }
+                            attemptPresentation(allowTransitionDeferral: false)
+                        }
                     }
                     return
                 }
-                if let presented = self.presentedViewController,
-                   presented.isBeingDismissed,
-                   let coordinator = presented.transitionCoordinator {
+                if let presented = self.presentedViewController, presented.isBeingDismissed {
                     self.pendingJSDialogID = dialogID
                     self.pendingJSDialogCancel = { [weak completion] in
                         completion?.cancel()
                     }
-                    coordinator.animate(alongsideTransition: nil) { [weak self] _ in
-                        guard self != nil else {
-                            completion.cancel()
-                            return
+                    if let coordinator = presented.transitionCoordinator {
+                        coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+                            guard self != nil else {
+                                completion.cancel()
+                                return
+                            }
+                            attemptPresentation(allowTransitionDeferral: false)
                         }
-                        attemptPresentation(allowTransitionDeferral: false)
+                    } else {
+                        DispatchQueue.main.async { [weak self] in
+                            guard self != nil else {
+                                completion.cancel()
+                                return
+                            }
+                            attemptPresentation(allowTransitionDeferral: false)
+                        }
                     }
                     return
                 }
