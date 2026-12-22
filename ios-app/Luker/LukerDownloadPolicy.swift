@@ -64,18 +64,19 @@ enum LukerDownloadPolicy {
     /// Sanitizes a WebKit-supplied `suggestedFilename` into a single safe path
     /// component without touching the filesystem.
     static func sanitizeSuggestedFilename(_ rawFilename: String, fallback: String = "file") -> String {
-        let trimmedFallback = fallback
-            .replacingOccurrences(of: "\0", with: "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let safeFallback = trimmedFallback.isEmpty ? "file" : trimmedFallback
+        sanitizeSingleFilenameComponent(rawFilename)
+            ?? sanitizeSingleFilenameComponent(fallback)
+            ?? "file"
+    }
 
-        let normalized = rawFilename
-            .replacingOccurrences(of: "\0", with: "")
+    private static func sanitizeSingleFilenameComponent(_ rawValue: String) -> String? {
+        let strippedScalars = rawValue.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }
+        let normalized = String(String.UnicodeScalarView(strippedScalars))
             .replacingOccurrences(of: "\\", with: "/")
         let trimSet = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "/"))
         let trimmed = normalized.trimmingCharacters(in: trimSet)
         guard !trimmed.isEmpty else {
-            return safeFallback
+            return nil
         }
 
         let rawComponent: String
@@ -87,7 +88,7 @@ enum LukerDownloadPolicy {
 
         let component = rawComponent.trimmingCharacters(in: trimSet)
         if component.isEmpty || component == "/" || component == "." || component == ".." {
-            return safeFallback
+            return nil
         }
         return component
     }
@@ -110,6 +111,9 @@ enum LukerDownloadPolicy {
     /// a file directly inside a managed download run directory; returns `nil`
     /// for all other paths so unrelated files are never removed.
     static func managedDownloadRunDirectory(forFileURL fileURL: URL) -> URL? {
+        guard fileURL.isFileURL else {
+            return nil
+        }
         let standardized = fileURL.standardizedFileURL
         let runDirectory = standardized.deletingLastPathComponent()
         let parentDirectory = runDirectory.deletingLastPathComponent()
@@ -149,8 +153,10 @@ enum LukerDownloadPolicy {
         for entry in entries {
             if let cutoffDate {
                 let values = try? entry.resourceValues(forKeys: [.creationDateKey, .contentModificationDateKey])
-                let timestamp = values?.creationDate ?? values?.contentModificationDate
-                if let timestamp, timestamp > cutoffDate {
+                let latestTimestamp = [values?.creationDate, values?.contentModificationDate]
+                    .compactMap { $0 }
+                    .max()
+                if let latestTimestamp, latestTimestamp > cutoffDate {
                     continue
                 }
             }

@@ -49,6 +49,10 @@ final class LukerDownloadPolicyTests: XCTestCase {
             LukerDownloadPolicy.sanitizeSuggestedFilename("folder/  card\0name.png  "),
             "cardname.png"
         )
+        XCTAssertEqual(
+            LukerDownloadPolicy.sanitizeSuggestedFilename("exports/chat\r\n\texport.jsonl"),
+            "chatexport.jsonl"
+        )
     }
 
     func testSanitizeSuggestedFilenameFallsBackOnEmptyRootDotAndDotDot() {
@@ -79,6 +83,14 @@ final class LukerDownloadPolicyTests: XCTestCase {
         XCTAssertEqual(
             LukerDownloadPolicy.sanitizeSuggestedFilename("..", fallback: "   "),
             "file"
+        )
+        XCTAssertEqual(
+            LukerDownloadPolicy.sanitizeSuggestedFilename("..", fallback: "../.."),
+            "file"
+        )
+        XCTAssertEqual(
+            LukerDownloadPolicy.sanitizeSuggestedFilename("..", fallback: "/tmp/fallback\nname.json"),
+            "fallbackname.json"
         )
     }
 
@@ -201,13 +213,26 @@ final class LukerDownloadPolicyTests: XCTestCase {
         LukerDownloadPolicy.cleanupDownloadDirectory(forFileURL: externalFile, fileManager: fm)
         XCTAssertTrue(fm.fileExists(atPath: externalFile.path))
 
-        // Startup sweep removes directories older than cutoff while keeping newer ones.
+        // Non-file URLs matching the path pattern must never resolve to a local directory.
+        let remoteURL = URL(string: "https://example.com/\(LukerDownloadPolicy.downloadsDirectoryName)/\(UUID().uuidString)/export.jsonl")!
+        XCTAssertNil(LukerDownloadPolicy.managedDownloadRunDirectory(forFileURL: remoteURL))
+
+        // Startup sweep removes directories older than cutoff while keeping newer ones,
+        // including directories created before cutoff whose contents were modified after cutoff.
         let staleRun = LukerDownloadPolicy.makeDownloadRunDirectory(in: tempRoot)
         try fm.createDirectory(at: staleRun, withIntermediateDirectories: true)
         let staleDate = Date(timeIntervalSinceNow: -120)
         try fm.setAttributes([.creationDate: staleDate, .modificationDate: staleDate], ofItemAtPath: staleRun.path)
 
         let cutoff = Date(timeIntervalSinceNow: -30)
+
+        let modifiedAfterCutoffRun = LukerDownloadPolicy.makeDownloadRunDirectory(in: tempRoot)
+        try fm.createDirectory(at: modifiedAfterCutoffRun, withIntermediateDirectories: true)
+        let recentModification = Date()
+        try fm.setAttributes(
+            [.creationDate: staleDate, .modificationDate: recentModification],
+            ofItemAtPath: modifiedAfterCutoffRun.path
+        )
 
         let activeRun = LukerDownloadPolicy.makeDownloadRunDirectory(in: tempRoot)
         try fm.createDirectory(at: activeRun, withIntermediateDirectories: true)
@@ -216,6 +241,7 @@ final class LukerDownloadPolicyTests: XCTestCase {
 
         LukerDownloadPolicy.sweepStaleDownloadDirectories(in: tempRoot, olderThan: cutoff, fileManager: fm)
         XCTAssertFalse(fm.fileExists(atPath: staleRun.path))
+        XCTAssertTrue(fm.fileExists(atPath: modifiedAfterCutoffRun.path))
         XCTAssertTrue(fm.fileExists(atPath: activeRun.path))
     }
 
