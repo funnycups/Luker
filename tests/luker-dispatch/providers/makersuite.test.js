@@ -1397,5 +1397,40 @@ describe('dispatchMakerSuite', () => {
             expect(ctx.inspection.fail).not.toHaveBeenCalled();
             expect(ctx._emitted.some(e => e.kind === 'error')).toBe(true);
         });
+
+        test('encodes apiKey query strings and vertexai_express_project_id path segments in upstream URLs', async () => {
+            const geminiCtx = fakeCtx({
+                source: 'makersuite',
+                secretsReadImpl: (key) => (key === SECRET_KEYS.MAKERSUITE ? 'key+with&special=chars#1' : ''),
+                body: {
+                    chat_completion_source: 'makersuite',
+                    model: 'gemini-2.5-flash',
+                    messages: [{ role: 'user', content: 'hi' }],
+                },
+            });
+            await dispatchMakerSuite(geminiCtx);
+            expect(String(geminiCtx.fetch.mock.calls[0][0])).toContain('?key=key%2Bwith%26special%3Dchars%231');
+
+            const directories = makeSecretsDir([
+                [SECRET_KEYS.VERTEXAI, 'vx+key&1=2#3', 'VX'],
+            ]);
+            const vertexCtx = fakeCtx({
+                source: 'vertexai',
+                directories,
+                secretsReadImpl: (key) => (key === SECRET_KEYS.VERTEXAI ? 'vx+key&1=2#3' : ''),
+                body: {
+                    chat_completion_source: 'vertexai',
+                    model: 'gemini-2.5-flash',
+                    vertexai_auth_mode: 'express',
+                    vertexai_region: 'us-central1',
+                    vertexai_express_project_id: 'proj/with space?x=1',
+                    messages: [{ role: 'user', content: 'hi' }],
+                },
+            });
+            await dispatchMakerSuite(vertexCtx);
+            const vertexUrl = String(vertexCtx.fetch.mock.calls[0][0]);
+            expect(vertexUrl).toContain('/projects/proj%2Fwith%20space%3Fx%3D1/locations/us-central1/');
+            expect(vertexUrl).toContain('?key=vx%2Bkey%261%3D2%233');
+        });
     });
 });

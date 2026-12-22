@@ -535,14 +535,10 @@ async function listMakerSuite(request, fetchImpl, probeContext) {
     }
 
     const modelsUrlObj = new URL(`${apiUrl}/${apiVersion}/models`);
-    if (apiKey || ep.mode === 'official') {
+    if (apiKey || ep.mode === 'official' || (ep.mode === 'reverse_proxy' && !probeContext.isDraftProbe)) {
         modelsUrlObj.searchParams.set('key', apiKey);
     }
-    const modelsUrl = probeContext.isDraftProbe
-        ? modelsUrlObj.toString()
-        : (ep.mode === 'base_url' && !apiKey
-            ? `${apiUrl}/${apiVersion}/models`
-            : `${apiUrl}/${apiVersion}/models?key=${apiKey}`);
+    const modelsUrl = modelsUrlObj.toString();
 
     const models = await fetchGoogleModels(modelsUrl, fetchImpl, {
         supportedMethods: ['embedContent', 'batchEmbedContents'],

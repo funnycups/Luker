@@ -411,7 +411,7 @@ export async function dispatchMakerSuite(ctx) {
 
         if (useVertexAi) {
             const projectPrefix = body.vertexai_express_project_id
-                ? `/projects/${body.vertexai_express_project_id}/locations/${vertexRegion}`
+                ? `/projects/${encodeURIComponent(String(body.vertexai_express_project_id).trim())}/locations/${vertexRegion}`
                 : '';
 
             if (authType === 'proxy') {
@@ -426,7 +426,7 @@ export async function dispatchMakerSuite(ctx) {
                     url = `${apiUrl}/v1${projectPrefix}/publishers/google/models/${model}:${responseType}${stream ? '?alt=sse' : ''}`;
                     headers['x-goog-api-key'] = keyParam;
                 } else {
-                    url = `${apiUrl}/v1${projectPrefix}/publishers/google/models/${model}:${responseType}?key=${keyParam}${stream ? '&alt=sse' : ''}`;
+                    url = `${apiUrl}/v1${projectPrefix}/publishers/google/models/${model}:${responseType}?key=${encodeURIComponent(keyParam)}${stream ? '&alt=sse' : ''}`;
                 }
             } else if (authType === 'full') {
                 // For Full mode (service account authentication), use project-specific URL
@@ -452,13 +452,13 @@ export async function dispatchMakerSuite(ctx) {
                         return;
                     }
                 }
-                url = `${apiUrl}/v1/projects/${projectId}/locations/${vertexRegion}/publishers/google/models/${model}:${responseType}${stream ? '?alt=sse' : ''}`;
+                url = `${apiUrl}/v1/projects/${encodeURIComponent(String(projectId).trim())}/locations/${vertexRegion}/publishers/google/models/${model}:${responseType}${stream ? '?alt=sse' : ''}`;
                 headers['Authorization'] = authHeader;
             }
         } else {
             url = endpointMode === 'base_url' && !apiKey
                 ? `${apiUrl}/${apiVersion}/models/${model}:${responseType}${stream ? '?alt=sse' : ''}`
-                : `${apiUrl}/${apiVersion}/models/${model}:${responseType}?key=${apiKey}${stream ? '&alt=sse' : ''}`;
+                : `${apiUrl}/${apiVersion}/models/${model}:${responseType}?key=${encodeURIComponent(apiKey)}${stream ? '&alt=sse' : ''}`;
         }
 
         applyAdditionalParameters(requestBody, headers, body, { nestedBodyKey: 'generationConfig' });

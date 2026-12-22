@@ -1037,7 +1037,7 @@ router.post('/status', async function (request, statusResponse) {
 
             const modelsUrl = ep.mode === 'base_url' && !apiKey
                 ? `${apiUrl}/${apiVersion}/models`
-                : `${apiUrl}/${apiVersion}/models?key=${apiKey}`;
+                : `${apiUrl}/${apiVersion}/models?key=${encodeURIComponent(apiKey)}`;
 
             try {
                 const models = await fetchGoogleModels(modelsUrl, fetchImpl);

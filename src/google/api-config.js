@@ -223,14 +223,14 @@ export async function getGoogleApiConfig(request, model, endpoint = 'generateCon
         } else if (authType === 'keyless') {
             const projectId = request.body.vertexai_express_project_id;
             url = projectId
-                ? `${baseUrl}/projects/${projectId}/locations/${region}/publishers/google/models/${model}:${endpoint}`
+                ? `${baseUrl}/projects/${encodeURIComponent(String(projectId).trim())}/locations/${region}/publishers/google/models/${model}:${endpoint}`
                 : `${baseUrl}/publishers/google/models/${model}:${endpoint}`;
         } else if (authType === 'express') {
             // Express mode: use API key header
             const keyParam = apiKey || authHeader.replace('Bearer ', '');
             const projectId = request.body.vertexai_express_project_id;
             url = projectId
-                ? `${baseUrl}/projects/${projectId}/locations/${region}/publishers/google/models/${model}:${endpoint}`
+                ? `${baseUrl}/projects/${encodeURIComponent(String(projectId).trim())}/locations/${region}/publishers/google/models/${model}:${endpoint}`
                 : `${baseUrl}/publishers/google/models/${model}:${endpoint}`;
             headers['x-goog-api-key'] = keyParam;
         } else if (authType === 'full') {

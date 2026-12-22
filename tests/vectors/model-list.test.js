@@ -896,4 +896,15 @@ describe('listModels — error handling', () => {
         })).rejects.toMatchObject({ status: 400, code: 'invalid_url' });
         expect(calls).toHaveLength(0);
     });
+
+    test('encodes palm API key in non-draft models URL query string', async () => {
+        globalThis.__testSecrets.set('api_key_makersuite', 'palm+key&a=b#frag');
+        const { fetchImpl, calls } = makeFetch(() => jsonResponse({ models: [] }));
+        await mod.listModels({
+            source: 'palm',
+            request: makeRequest({}),
+            fetchImpl,
+        });
+        expect(calls[0].url).toContain('?key=palm%2Bkey%26a%3Db%23frag');
+    });
 });
