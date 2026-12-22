@@ -312,6 +312,38 @@ final class LukerModalTransitionPolicyTests: XCTestCase {
             ),
             .skip
         )
+
+        // If the root host is rotating / resizing or detached from a window when popup teardown
+        // finishes, deferred dialogs wait for the host transition or skip instead of presenting
+        // mid-transition.
+        var rotatingRoot = readyHostSnapshot()
+        rotatingRoot.hasTransitionCoordinator = true
+        XCTAssertEqual(
+            LukerModalTransitionPolicy.decideDeferredDialogResumeStep(
+                hasActiveManagedPopup: false,
+                root: rotatingRoot
+            ),
+            .waitForHostTransition(useCoordinator: true)
+        )
+
+        var unwindowedRoot = readyHostSnapshot()
+        unwindowedRoot.hasWindow = false
+        XCTAssertEqual(
+            LukerModalTransitionPolicy.decideDeferredDialogResumeStep(
+                hasActiveManagedPopup: false,
+                root: unwindowedRoot
+            ),
+            .skip
+        )
+
+        XCTAssertEqual(
+            LukerModalTransitionPolicy.decideDeferredDialogResumeStep(
+                hasActiveManagedPopup: false,
+                root: rotatingRoot,
+                remainingDeferrals: 0
+            ),
+            .skip
+        )
     }
 
     func testReusingManagedPopupPreservesHostModalsAndReusesPendingAttachmentPopup() {

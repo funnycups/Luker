@@ -39,6 +39,7 @@ enum LukerModalTransitionStep: Equatable {
 enum LukerDeferredDialogResumeStep: Equatable {
     case resumeNow
     case waitForPresentedDismissal(useCoordinator: Bool, hopMainQueueAfterCoordinator: Bool)
+    case waitForHostTransition(useCoordinator: Bool)
     case skip
 }
 
@@ -169,21 +170,34 @@ enum LukerModalTransitionPolicy {
 
     static func decideDeferredDialogResumeStep(
         hasActiveManagedPopup: Bool,
-        root: LukerModalHostSnapshot
+        root: LukerModalHostSnapshot,
+        remainingDeferrals: Int = maxTransitionDeferrals
     ) -> LukerDeferredDialogResumeStep {
-        guard !hasActiveManagedPopup else {
+        guard !hasActiveManagedPopup,
+              root.hasWindow,
+              !root.isBeingDismissed,
+              root.isAttachedToPresenter else {
             return .skip
         }
-        if !root.hasPresentedModal {
+        if root.canPresentImmediately {
             return .resumeNow
         }
-        if root.presentedModalIsBeingDismissed
-            || root.presentedModalIsClosingPopup
-            || root.presentedModalIsPendingDismissal {
-            return .waitForPresentedDismissal(
-                useCoordinator: root.presentedModalHasCoordinator,
-                hopMainQueueAfterCoordinator: true
-            )
+        guard remainingDeferrals > 0 else {
+            return .skip
+        }
+        if root.hasPresentedModal {
+            if root.presentedModalIsBeingDismissed
+                || root.presentedModalIsClosingPopup
+                || root.presentedModalIsPendingDismissal {
+                return .waitForPresentedDismissal(
+                    useCoordinator: root.presentedModalHasCoordinator,
+                    hopMainQueueAfterCoordinator: true
+                )
+            }
+            return .skip
+        }
+        if root.isBeingPresented || root.hasTransitionCoordinator {
+            return .waitForHostTransition(useCoordinator: root.hasTransitionCoordinator)
         }
         return .skip
     }

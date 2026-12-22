@@ -340,7 +340,7 @@ final class ViewController: UIViewController {
             presentEndpointSettings()
         }
         #endif
-        presentPendingEndpointSettingsIfReady()
+        schedulePendingEndpointSettingsIfReady()
         if case .needsEndpointSetup = currentBootState,
            !didAutoPresentInitialLiteSetup,
            presentedViewController == nil {
@@ -1015,17 +1015,25 @@ final class ViewController: UIViewController {
     ) {
         let step = LukerModalTransitionPolicy.decideDeferredDialogResumeStep(
             hasActiveManagedPopup: popupViewController != nil,
-            root: modalHostSnapshot(for: self)
+            root: modalHostSnapshot(for: self),
+            remainingDeferrals: remainingDeferrals
         )
         switch step {
         case .resumeNow:
             resumeDeferredDialogsAfterModalDismissal()
         case .waitForPresentedDismissal(let useCoordinator, let hopMainQueue):
-            guard remainingDeferrals > 0 else { return }
             let coordinator = useCoordinator ? presentedViewController?.lukerActiveModalTransitionCoordinator : nil
             Self.lukerRunAfterTransition(
                 on: coordinator,
                 hopMainQueueAfterCoordinator: hopMainQueue
+            ) { [weak self] in
+                self?.resumeDeferredDialogsWhenRootSettles(remainingDeferrals: remainingDeferrals - 1)
+            }
+        case .waitForHostTransition(let useCoordinator):
+            let coordinator = useCoordinator ? transitionCoordinator : nil
+            Self.lukerRunAfterTransition(
+                on: coordinator,
+                hopMainQueueAfterCoordinator: coordinator != nil
             ) { [weak self] in
                 self?.resumeDeferredDialogsWhenRootSettles(remainingDeferrals: remainingDeferrals - 1)
             }
@@ -1150,15 +1158,19 @@ final class ViewController: UIViewController {
     }
 
     private func showAlert(title: String?, message: String?) {
-        guard presentedViewController == nil else {
-            LukerDebugTrail.shared.append(category: "native", text: "alert suppressed title=\(title ?? "") message=\(message ?? "")")
-            return
-        }
-        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: NSLocalizedString("close", comment: ""), style: .default) { [weak self] _ in
-            self?.resumeDeferredDialogsAfterModalDismissal()
-        })
-        present(alert, animated: true)
+        presentModalWhenReady(
+            suppressedDebugMessage: "alert suppressed title=\(title ?? "") message=\(message ?? "")",
+            onSkipped: { [weak self] in
+                self?.resumeDeferredDialogsWhenRootSettles()
+            },
+            buildController: { [weak self] _ in
+                let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+                alert.addAction(UIAlertAction(title: NSLocalizedString("close", comment: ""), style: .default) { [weak self] _ in
+                    self?.resumeDeferredDialogsAfterModalDismissal()
+                })
+                return alert
+            }
+        )
     }
 
     private func showSafeModeBanner() {
@@ -1207,13 +1219,12 @@ final class ViewController: UIViewController {
     // MARK: - Endpoint settings
 
     @objc private func handleOpenEndpointSettingsNotification() {
-        presentPendingEndpointSettingsIfReady()
+        schedulePendingEndpointSettingsIfReady()
     }
 
     private func presentPendingEndpointSettingsIfReady() {
         guard isViewAppeared,
-              viewIfLoaded?.window != nil,
-              presentedViewController == nil,
+              canPresentModal(on: self),
               popupViewController == nil else {
             return
         }
@@ -1223,20 +1234,43 @@ final class ViewController: UIViewController {
         presentEndpointSettings()
     }
 
-    private func schedulePendingEndpointSettingsIfReady() {
+    private func schedulePendingEndpointSettingsIfReady(
+        remainingDeferrals: Int = LukerModalTransitionPolicy.maxTransitionDeferrals
+    ) {
         guard LukerDeepLinkRouter.shared.pendingEndpointSettings else { return }
         DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            if let coordinator = self.presentedViewController?.transitionCoordinator {
-                Self.lukerRunAfterTransition(
-                    on: coordinator,
-                    hopMainQueueAfterCoordinator: true
-                ) { [weak self] in
-                    self?.presentPendingEndpointSettingsIfReady()
-                }
+            guard let self,
+                  LukerDeepLinkRouter.shared.pendingEndpointSettings,
+                  self.isViewAppeared else {
                 return
             }
-            self.presentPendingEndpointSettingsIfReady()
+            let step = LukerModalTransitionPolicy.decideDeferredDialogResumeStep(
+                hasActiveManagedPopup: self.popupViewController != nil,
+                root: self.modalHostSnapshot(for: self),
+                remainingDeferrals: remainingDeferrals
+            )
+            switch step {
+            case .resumeNow:
+                self.presentPendingEndpointSettingsIfReady()
+            case .waitForPresentedDismissal(let useCoordinator, let hopMainQueue):
+                let coordinator = useCoordinator ? self.presentedViewController?.lukerActiveModalTransitionCoordinator : nil
+                Self.lukerRunAfterTransition(
+                    on: coordinator,
+                    hopMainQueueAfterCoordinator: hopMainQueue
+                ) { [weak self] in
+                    self?.schedulePendingEndpointSettingsIfReady(remainingDeferrals: remainingDeferrals - 1)
+                }
+            case .waitForHostTransition(let useCoordinator):
+                let coordinator = useCoordinator ? self.transitionCoordinator : nil
+                Self.lukerRunAfterTransition(
+                    on: coordinator,
+                    hopMainQueueAfterCoordinator: coordinator != nil
+                ) { [weak self] in
+                    self?.schedulePendingEndpointSettingsIfReady(remainingDeferrals: remainingDeferrals - 1)
+                }
+            case .skip:
+                break
+            }
         }
     }
 
@@ -1251,21 +1285,9 @@ final class ViewController: UIViewController {
             LukerDeepLinkRouter.shared.markPendingEndpointSettings()
             return
         }
-        if let presented = presentedViewController {
+        guard canPresentModal(on: self), popupViewController == nil else {
             LukerDeepLinkRouter.shared.markPendingEndpointSettings()
-            if presented.isBeingDismissed,
-               popupViewController == nil {
-                Self.lukerRunAfterTransition(
-                    on: presented.transitionCoordinator,
-                    hopMainQueueAfterCoordinator: true
-                ) { [weak self] in
-                    self?.presentPendingEndpointSettingsIfReady()
-                }
-            }
-            return
-        }
-        if popupViewController != nil {
-            LukerDeepLinkRouter.shared.markPendingEndpointSettings()
+            schedulePendingEndpointSettingsIfReady()
             return
         }
         _ = LukerDeepLinkRouter.shared.consumePendingEndpointSettings()
@@ -2255,38 +2277,44 @@ extension ViewController: WKNavigationDelegate {
             needsReloadAfterBackgroundTermination = true
             return
         }
-        guard presentedViewController == nil else {
-            loadCurrentEndpoint()
-            return
-        }
 
         let message = """
         \(NSLocalizedString("webview_crash_dialog_intro", comment: ""))
 
         \(String(crash.report.prefix(2000)))
         """
-        let alert = UIAlertController(
-            title: NSLocalizedString("webview_crash_dialog_title", comment: ""),
-            message: message,
-            preferredStyle: .alert
+        presentModalWhenReady(
+            preferredHost: self,
+            suppressedDebugMessage: "webview crash alert suppressed: modal presentation unavailable",
+            onSkipped: { [weak self] in
+                self?.loadCurrentEndpoint()
+                self?.resumeDeferredDialogsWhenRootSettles()
+            },
+            buildController: { [weak self] _ in
+                let alert = UIAlertController(
+                    title: NSLocalizedString("webview_crash_dialog_title", comment: ""),
+                    message: message,
+                    preferredStyle: .alert
+                )
+                alert.addAction(UIAlertAction(
+                    title: NSLocalizedString("diagnostics_export_bundle", comment: ""),
+                    style: .default
+                ) { [weak self] _ in
+                    guard let self else { return }
+                    self.loadCurrentEndpoint()
+                    self.exportDiagnosticsBundle()
+                })
+                alert.addAction(UIAlertAction(
+                    title: NSLocalizedString("crash_dialog_close", comment: ""),
+                    style: .cancel
+                ) { [weak self] _ in
+                    self?.loadCurrentEndpoint()
+                    self?.resumeDeferredDialogsAfterModalDismissal()
+                })
+                alert.preferredAction = alert.actions.first
+                return alert
+            }
         )
-        alert.addAction(UIAlertAction(
-            title: NSLocalizedString("diagnostics_export_bundle", comment: ""),
-            style: .default
-        ) { [weak self] _ in
-            guard let self else { return }
-            self.loadCurrentEndpoint()
-            self.exportDiagnosticsBundle()
-        })
-        alert.addAction(UIAlertAction(
-            title: NSLocalizedString("crash_dialog_close", comment: ""),
-            style: .cancel
-        ) { [weak self] _ in
-            self?.loadCurrentEndpoint()
-            self?.schedulePendingEndpointSettingsIfReady()
-        })
-        alert.preferredAction = alert.actions.first
-        present(alert, animated: true)
     }
 
     func webView(
