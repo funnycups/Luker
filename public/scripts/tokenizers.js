@@ -806,7 +806,7 @@ export function getTokenizerModel({ tokenizerType = tokenizers.BEST_MATCH } = {}
 
     // OpenAI models always provide their own tokenizer
     if (oai_settings.chat_completion_source == chat_completion_sources.OPENAI) {
-        return oai_settings.openai_model;
+        return oai_settings.openai_model || 'gpt-3.5-turbo';
     }
 
     const turboTokenizer = 'gpt-3.5-turbo';
@@ -989,7 +989,7 @@ export function getTokenizerModel({ tokenizerType = tokenizers.BEST_MATCH } = {}
     }
 
     if (oai_settings.chat_completion_source == chat_completion_sources.CUSTOM) {
-        return oai_settings.custom_model;
+        return oai_settings.custom_model || turboTokenizer;
     }
 
     if (oai_settings.chat_completion_source === chat_completion_sources.PERPLEXITY) {
@@ -1342,6 +1342,10 @@ function countTokensFromServer(endpoint, str, resolve) {
 
             isAsync && resolve(tokenCount);
         },
+        error: function () {
+            tokenCount = apiFailureTokenCount(str);
+            isAsync && resolve(tokenCount);
+        },
     });
 
     return tokenCount;
@@ -1374,6 +1378,10 @@ function countTokensFromKoboldAPI(str, resolve) {
                 tokenCount = apiFailureTokenCount(str);
             }
 
+            isAsync && resolve(tokenCount);
+        },
+        error: function () {
+            tokenCount = apiFailureTokenCount(str);
             isAsync && resolve(tokenCount);
         },
     });
@@ -1414,6 +1422,10 @@ function countTokensFromTextgenAPI(str, resolve) {
                 tokenCount = apiFailureTokenCount(str);
             }
 
+            isAsync && resolve(tokenCount);
+        },
+        error: function () {
+            tokenCount = apiFailureTokenCount(str);
             isAsync && resolve(tokenCount);
         },
     });
@@ -1469,6 +1481,10 @@ function getTextTokensFromServer(endpoint, str, resolve) {
 
             isAsync && resolve(ids);
         },
+        error: function (jqXHR) {
+            console.error('Failed to encode tokens via server API:', endpoint, jqXHR?.status);
+            isAsync && resolve(ids);
+        },
     });
     return ids;
 }
@@ -1491,6 +1507,10 @@ function getTextTokensFromTextgenAPI(str, resolve) {
         contentType: 'application/json',
         success: function (data) {
             ids = data.ids;
+            isAsync && resolve(ids);
+        },
+        error: function (jqXHR) {
+            console.error('Failed to encode tokens via textgen API:', jqXHR?.status);
             isAsync && resolve(ids);
         },
     });
@@ -1521,6 +1541,10 @@ function getTextTokensFromKoboldAPI(str, resolve) {
             ids = data.ids;
             isAsync && resolve(ids);
         },
+        error: function (jqXHR) {
+            console.error('Failed to encode tokens via Kobold API:', jqXHR?.status);
+            isAsync && resolve(ids);
+        },
     });
 
     return ids;
@@ -1547,6 +1571,10 @@ function decodeTextTokensFromServer(endpoint, ids, resolve) {
         success: function (data) {
             text = data.text;
             chunks = data.chunks;
+            isAsync && resolve({ text, chunks });
+        },
+        error: function (jqXHR) {
+            console.error('Failed to decode tokens via server API:', endpoint, jqXHR?.status);
             isAsync && resolve({ text, chunks });
         },
     });
@@ -1641,14 +1669,11 @@ export async function initTokenizers() {
     eventSource.on(event_types.CHAT_CHANGED, (newChatId) => {
         if (!tokenCache || typeof tokenCache !== 'object') return;
         const keepKey = newChatId != null ? String(newChatId) : null;
-        let evicted = false;
         for (const key of Object.keys(tokenCache)) {
             if (key !== keepKey) {
                 delete tokenCache[key];
-                evicted = true;
             }
         }
-        if (evicted) saveTokenCacheDebounced();
     });
     await loadTokenCache();
     registerDebugFunction('resetTokenCache', 'Reset token cache', 'Purges the calculated token counts. Use this if you want to force a full re-tokenization of all chats or suspect the token counts are wrong.', resetTokenCache);
