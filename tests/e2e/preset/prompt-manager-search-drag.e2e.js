@@ -73,6 +73,60 @@ async function dragRowOntoTarget(page, sourceId, targetId, position = 'top') {
     await page.waitForTimeout(200);
 }
 
+async function waitForSettingsPersist(page) {
+    return page.waitForResponse((response) => {
+        const pathname = new URL(response.url()).pathname;
+        return (pathname === '/api/settings/save' || pathname === '/api/settings/patch')
+            && response.request().method() === 'POST';
+    }, { timeout: 15_000 });
+}
+
+async function dissolveAllPromptGroupsViaUI(page) {
+    while (await page.locator('#completion_prompt_manager_list .prompt-manager-group .prompt-manager-group-ungroup').count() > 0) {
+        const persist = waitForSettingsPersist(page);
+        await page.locator('#completion_prompt_manager_list .prompt-manager-group .prompt-manager-group-ungroup').first().click();
+        expect((await persist).ok()).toBe(true);
+    }
+}
+
+async function createPromptGroupViaUI(page, name, identifiers, { expanded = false } = {}) {
+    const groupBtn = page.locator('#completion_prompt_manager_group_btn');
+    await groupBtn.click();
+    const toolbar = page.locator('.prompt-manager-group-edit-toolbar');
+    await expect(toolbar).toBeVisible({ timeout: 5_000 });
+
+    for (const id of identifiers) {
+        await page.locator(`#completion_prompt_manager_list li.prompt-manager-group-editing[data-pm-identifier="${id}"]`).first().click();
+    }
+
+    await toolbar.locator('.prompt-manager-group-create-btn').click();
+    const dialog = page.locator('dialog.popup[open]').last();
+    await expect(dialog.locator('.popup-input')).toBeVisible({ timeout: 5_000 });
+    await dialog.locator('.popup-input').fill(name);
+    const persist = waitForSettingsPersist(page);
+    await dialog.locator('.popup-button-ok').click();
+    await dialog.waitFor({ state: 'detached', timeout: 5_000 });
+    expect((await persist).ok()).toBe(true);
+    await expect(toolbar).toHaveCount(0, { timeout: 5_000 });
+
+    const groupHeader = page.locator('#completion_prompt_manager_list li.prompt-manager-group').filter({
+        has: page.locator('.prompt-manager-group-name', { hasText: name }),
+    }).first();
+    await expect(groupHeader).toBeVisible({ timeout: 5_000 });
+    await expect(groupHeader).toHaveAttribute('data-pm-group-id', /.+/);
+    const groupId = await groupHeader.getAttribute('data-pm-group-id');
+
+    if (expanded) {
+        const isExpanded = await groupHeader.evaluate(el => el.classList.contains('expanded'));
+        if (!isExpanded) {
+            await groupHeader.locator('.prompt-manager-group-name').click();
+            await expect(groupHeader).toHaveClass(/\bexpanded\b/);
+        }
+    }
+
+    return groupId;
+}
+
 test('dragging a filtered prompt in search mode preserves unmatched entries, enabled states, and collapsed groups', async ({ page }) => {
     await awaitMainUI(page, server.baseURL);
     await ensureOaiDrawerOpen(page);
@@ -89,29 +143,17 @@ test('dragging a filtered prompt in search mode preserves unmatched entries, ena
         await Promise.all(panel.getAnimations({ subtree: false }).map(animation => animation.finished.catch(() => {})));
     });
 
-    // Seed a collapsed group whose members will not match the search query,
-    // and capture the full initial prompt_order snapshot.
-    const initialState = await page.evaluate(async () => {
+    await dissolveAllPromptGroupsViaUI(page);
+    const initialOrder = await page.evaluate(() => {
         const pm = window.SillyTavern?.getContext?.().openai?.promptManager;
         if (!pm) throw new Error('promptManager unavailable');
-
-        pm.ensurePromptGroups().length = 0;
-        const hiddenGroup = pm.createPromptGroup('Character Details', ['charDescription', 'charPersonality']);
-        if (!hiddenGroup) throw new Error('failed to create hidden prompt group');
-        hiddenGroup.collapsed = true;
-        pm.saveServiceSettings();
-        await pm.renderPromptManagerListItems();
-        pm.makeDraggable();
-
-        const order = pm.getPromptOrderForCharacter(pm.activeCharacter).map(entry => ({
+        return pm.getPromptOrderForCharacter(pm.activeCharacter).map(entry => ({
             identifier: entry.identifier,
             enabled: Boolean(entry.enabled),
         }));
-        return {
-            order,
-            hiddenGroupId: hiddenGroup.id,
-        };
     });
+    const hiddenGroupId = await createPromptGroupViaUI(page, 'Character Details', ['charDescription', 'charPersonality'], { expanded: false });
+    const initialState = { order: initialOrder, hiddenGroupId };
 
     expect(initialState.order.length).toBeGreaterThanOrEqual(10);
     const beforeIdx = initialState.order.findIndex(e => e.identifier === 'worldInfoBefore');
@@ -128,8 +170,10 @@ test('dragging a filtered prompt in search mode preserves unmatched entries, ena
             .map(el => el.getAttribute('data-pm-identifier')),
     ), { timeout: 5_000 }).toEqual(['worldInfoBefore', 'worldInfoAfter']);
 
-    // Drag `worldInfoAfter` upward above `worldInfoBefore`.
+    // Drag `worldInfoAfter` upward above `worldInfoBefore` and wait for the real settings write triggered by drop.
+    const dragPersist = waitForSettingsPersist(page);
     await dragRowOntoTarget(page, 'worldInfoAfter', 'worldInfoBefore', 'top');
+    expect((await dragPersist).ok()).toBe(true);
 
     // Filtered list shows the reordered pair.
     await expect.poll(() => page.evaluate(() =>
@@ -173,15 +217,6 @@ test('dragging a filtered prompt in search mode preserves unmatched entries, ena
             .map(el => el.getAttribute('data-pm-identifier')),
     ), { timeout: 5_000 }).toEqual(expectedOrder.map(e => e.identifier));
 
-    // Flush settings and verify everything persists across a full page reload.
-    await page.evaluate(() => new Promise((resolve, reject) => {
-        const ctx = window.SillyTavern?.getContext?.();
-        if (!ctx) return reject(new Error('missing context'));
-        const timer = setTimeout(() => reject(new Error('SETTINGS_UPDATED timeout')), 10_000);
-        ctx.eventSource.once(ctx.eventTypes.SETTINGS_UPDATED, () => { clearTimeout(timer); resolve(); });
-        ctx.saveSettings();
-    }));
-
     await reloadAndAwait(page, server.baseURL);
     await ensureOaiDrawerOpen(page);
 
@@ -219,33 +254,28 @@ test('dragging downward in search mode across a grouped prompt preserves unrelat
         await Promise.all(panel.getAnimations({ subtree: false }).map(animation => animation.finished.catch(() => {})));
     });
 
-    const seeded = await page.evaluate(async () => {
+    await dissolveAllPromptGroupsViaUI(page);
+    const initialOrder = await page.evaluate(() => {
         const pm = window.SillyTavern?.getContext?.().openai?.promptManager;
         if (!pm) throw new Error('promptManager unavailable');
-
-        pm.ensurePromptGroups().length = 0;
         const order = pm.getPromptOrderForCharacter(pm.activeCharacter);
         const nsfwIdx = order.findIndex(e => e.identifier === 'nsfw');
         if (nsfwIdx === -1 || nsfwIdx + 1 >= order.length) {
             throw new Error('unexpected nsfw prompt position');
         }
-        const siblingAfterNsfw = order[nsfwIdx + 1].identifier;
-        const targetGroup = pm.createPromptGroup('Auxiliary Group', ['nsfw', siblingAfterNsfw]);
-        const untouchedGroup = pm.createPromptGroup('Character Group', ['charDescription', 'charPersonality']);
-        if (!targetGroup || !untouchedGroup) throw new Error('failed to seed prompt groups');
-        targetGroup.collapsed = false;
-        untouchedGroup.collapsed = true;
-        pm.saveServiceSettings();
-        await pm.renderPromptManagerListItems();
-        pm.makeDraggable();
-
         return {
             order: order.map(entry => ({ identifier: entry.identifier, enabled: Boolean(entry.enabled) })),
-            siblingAfterNsfw,
-            targetGroupId: targetGroup.id,
-            untouchedGroupId: untouchedGroup.id,
+            siblingAfterNsfw: order[nsfwIdx + 1].identifier,
         };
     });
+    const targetGroupId = await createPromptGroupViaUI(page, 'Auxiliary Group', ['nsfw', initialOrder.siblingAfterNsfw], { expanded: true });
+    const untouchedGroupId = await createPromptGroupViaUI(page, 'Character Group', ['charDescription', 'charPersonality'], { expanded: false });
+    const seeded = {
+        order: initialOrder.order,
+        siblingAfterNsfw: initialOrder.siblingAfterNsfw,
+        targetGroupId,
+        untouchedGroupId,
+    };
 
     const searchInput = page.locator('#completion_prompt_manager_search');
     await searchInput.fill('Prompt');
