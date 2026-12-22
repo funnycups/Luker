@@ -13,9 +13,10 @@ const SENSITIVE_URL_QUERY_KEYS = new Set([
     'auth',
 ]);
 
-const URL_IN_TEXT_RE = /\b(?:(?:pac\+)?(?:https?|ftp)|wss?|socks(?:4a?|5h?)?):\/\/[^\s"'<>`()[\]{}]+/gi;
+const URL_IN_TEXT_RE = /\b(?:(?:pac\+)?(?:https?|ftp)|wss?|socks(?:4a?|5h?)?):\/\/(?:[^\s"'<>`()[\]{}]|\[[0-9a-f:.%]+\])+/gi;
 const TRAILING_URL_PUNCTUATION_RE = /[.,;:!?]+$/;
 const QUERY_CREDENTIAL_RE = /([?&])(key|api[_-]?key|apikey|access_token|token|secret|password|passwd|auth)=([^&\s"'<>`()[\]{}]+)/gi;
+const FALLBACK_URL_USERINFO_RE = /^(\s*[a-z][a-z0-9+.-]*:\/\/)([^/?#\s]+)@/i;
 
 const TEXT_SECRET_PATTERNS = [
     { pattern: /\bBearer\s+[A-Za-z0-9._~+/=-]{12,}/gi, replacement: 'Bearer ***' },
@@ -67,7 +68,11 @@ export function sanitizeUrl(input) {
 
         return changed ? url.toString() : raw;
     } catch {
-        return raw.replace(QUERY_CREDENTIAL_RE, '$1$2=***');
+        return raw
+            .replace(FALLBACK_URL_USERINFO_RE, (_match, prefix, userinfo) => (
+                `${prefix}${userinfo.includes(':') ? '***:***' : '***'}@`
+            ))
+            .replace(QUERY_CREDENTIAL_RE, '$1$2=***');
     }
 }
 

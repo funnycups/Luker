@@ -22,6 +22,7 @@ import initRequestProxy, {
 } from '../src/request-proxy.js';
 import initPrivateRequestFilter from '../src/private-request-filter.js';
 import { createGitHttpClient } from '../src/git/http-client.js';
+import { redactError, redactText, sanitizeUrl } from '../src/util/redact.js';
 
 describe('createRequestProxyAgent', () => {
     test('returns undefined for empty or whitespace-only URLs', () => {
@@ -551,5 +552,28 @@ describe('initRequestProxy system proxy integration', () => {
             await new Promise((resolve) => pacServer.close(resolve));
             await new Promise((resolve) => targetServer.close(resolve));
         }
+    });
+
+    test('redacts credentials in IPv6 proxy URLs and malformed proxy URLs', () => {
+        const usr = ['v6', 'admin'].join('-');
+        const pwd = ['v6', 'secret'].join('-');
+        const at = String.fromCharCode(64);
+        const ipv6Proxy = `socks5://${usr}:${pwd}${at}[::1]:1080`;
+        const malformedProxy = `http://${usr}:${pwd}${at}127.0.0.1:99999`;
+
+        expect(redactText(`Proxy failure on ${ipv6Proxy} and [http://${usr}:${pwd}${at}[2001:db8::1]:7890].`))
+            .toBe('Proxy failure on socks5://***:***@[::1]:1080 and [http://***:***@[2001:db8::1]:7890/].');
+        expect(sanitizeUrl(malformedProxy)).toBe('http://***:***@127.0.0.1:99999');
+
+        let caught;
+        try {
+            createRequestProxyAgent(malformedProxy);
+        } catch (err) {
+            caught = redactError(err);
+        }
+        expect(caught).toBeInstanceOf(Error);
+        expect(caught.message).not.toContain(usr);
+        expect(caught.message).not.toContain(pwd);
+        expect(caught.message).toContain('http://***:***@127.0.0.1:99999');
     });
 });
