@@ -113,7 +113,7 @@ Throughout this process you **never read a line of code**, never enabled CardApp
 ## 5. (Advanced) Wire up image generation
 
 ::: warning Prerequisite: SD/ComfyUI backend
-This section requires the SillyTavern [Image Generation extension](https://docs.sillytavern.app/extensions/stable-diffusion/) backend (local Stable Diffusion, ComfyUI, or a remote API). Skip this section without a backend.
+This section requires configuring a backend in [Image Generation & AI Illustration](/features/image-generation) (local WebUI, ComfyUI, or a cloud image API). Skip this section without a backend.
 :::
 
 ```

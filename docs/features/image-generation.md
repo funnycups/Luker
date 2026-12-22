@@ -39,7 +39,7 @@ Explicit reference inputs passed through `/imagine` or the developer API validat
 | **Google AI** Gemini image models | Character references, style references, source image editing, and dynamic aspect ratios |
 | **OpenAI-compatible Chat Multimodal** & **OpenRouter** | Multimodal character, style, and source image inputs |
 | **OpenAI** & **xAI (Grok)** | Multipart image editing with reference images on edit-capable models |
-| **NovelAI Diffusion** | V4.5 character references with fidelity control, V3 and V4 vibe transfer with `.naiv4vibe` import, and V4 multi-character prompt partitions |
+| **NovelAI Diffusion** | V5 multi-image Precise Reference for character, style, and outfit references, V4.5 character references with fidelity control, V3 and V4 vibe transfer with `.naiv4vibe` import, and V4/V5 multi-character prompt partitions |
 | **ComfyUI** | Automatic image upload into `%ref_image%` and numbered `%ref_image_1%` workflow placeholders, with unused reference branches pruned automatically |
 | **Stable Diffusion Web UI** & **SD.Next** | Source image editing through image-to-image |
 

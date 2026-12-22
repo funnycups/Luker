@@ -1,7 +1,7 @@
 # Memory Graph Extension API
 
 > Entry points:
-> - **Recommended:** `getExtensionApi('memory-graph').openSession(context)` from `public/scripts/extensions.js` (session facade)
+> - **Recommended:** `getExtensionApi('memory-graph').openSession(context)` from `public/scripts/extensions.js` (session facade; also exposes `reloadActiveStore` and `syncVectorsForMutation`)
 > - Lower-level: `getMemoryGraphReadApi(store, context)` from `public/scripts/extensions/memory-graph/read-api.js` (read factory)
 > - Lower-level: `getMemoryGraphWriteApi(store, context, options?)` from `public/scripts/extensions/memory-graph/write-api.js` (write factory; `options.onCommit` flushes mutations to floor-state)
 

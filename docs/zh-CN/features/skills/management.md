@@ -1,6 +1,6 @@
 # Skill 管理
 
-在**工作台 → 设置 → 技能**或**工作台 → 编排 → 准备阶段**中点击**管理技能…**，即可打开统一的 Skill 管理弹窗，跨全部五个作用域安装、编辑、迁移与删除 Skill。
+在**工作台 → 设置 → 技能**或**工作台 → 编排 → 准备阶段**中点击**管理技能…**，即可打开统一的 Skill 管理弹窗，跨全部作用域安装、编辑、迁移与删除 Skill。
 
 ::: tip 在哪里找
 在**工作台 → 设置 → 技能**点击**管理技能…**可直接定位到工作台作用域；在**工作台 → 编排 → 准备阶段**点击**管理技能…**可管理全局、预设、编排预设与角色卡作用域的 Skill。
@@ -122,7 +122,7 @@ Skill 与依赖它的预设或角色卡一同分发时最有价值。导出预�
 
 ## 作用域迁移
 
-通过行内操作**移动到……**，可将 Skill 在 `global`、`preset` 与 `character` 之间自由移动。移动为原子文件系统重命名，不产生拷贝或中间状态。
+通过行内操作**移动到……**，可将 Skill 在全局、工作台、聊天补全预设、编排预设与角色作用域之间自由移动。移动为原子文件系统重命名，不产生拷贝或中间状态。
 
 编排配置仅按**名称**引用 Skill，不附带作用域前缀。名为 `voice-rules` 的 Skill 无论位于哪个作用域，均按 character、preset、global 的优先级顺序解析。移动作用域不改变引用，只调整 Skill 的可见范围。
 
@@ -144,6 +144,6 @@ Skill 与依赖它的预设或角色卡一同分发时最有价值。导出预�
 
 - [Skills 概览](/zh-CN/features/skills/) —— 介绍 Skill 的定义与作用域
 - [创作 Skill](/zh-CN/features/skills/authoring) —— 编写自定义 Skill
-- [多智能体编排集成](/zh-CN/features/skills/orchestrator-integration) —— 在编排配置中绑定 Skill
+- [多 agent 编排集成](/zh-CN/features/skills/orchestrator-integration) —— 在编排配置中绑定 Skill
 - [Skill 扩展 API](/zh-CN/development/extension-api/skills) —— 通过扩展编程管理 Skill
 - [工作台](/zh-CN/features/workbench#ai-问问) —— 统一 AI 问问，内置工作台作用域技能与技能抽取能力

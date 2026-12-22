@@ -22,10 +22,11 @@ OBJ -> READ
 OBJ -> LIFE
 ```
 
-## The three kinds
+## State scopes
 
-| Kind | Attached to | Typical use |
+| Scope | Attached to | Typical use |
 | --- | --- | --- |
+| Global state | The user account | Cross-character extension settings or shared data |
 | Character state | A character card | Memory summaries, game progress |
 | Chat state | A chat | Generation acknowledgements, per-chat extension data |
 | Preset state | A preset | Preset-level configuration or runtime data |

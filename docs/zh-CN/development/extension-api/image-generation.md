@@ -42,7 +42,7 @@ imageGeneration.getCapabilities(): Promise<ImageCapabilities>
 | `supportsMultiCharacterPrompts` | `boolean` | 映射 `protocol.supportsMultiCharacterPrompts`：是否支持 `characterPrompts` 多角色分区提示词与坐标 |
 | `supportsDynamicAspectRatio` | `boolean` | 映射 `protocol.supportsDynamicAspectRatio`：是否支持按次覆盖 `aspectRatio` 画幅比例 |
 | `availableLoras` | `{ names: string[], includeWeight: boolean }` | 当前 ComfyUI 工作流暴露的动态 LoRA 列表 |
-| `protocol` | `ProtocolCapabilities` | 独立于用户开关的后端与工作流协议能力，包含 `supportsCharacterReference`、`maxCharacterReferences`、`supportsStyleReference`、`maxStyleReferences`、`supportsSourceImage`、`supportsMultiCharacterPrompts`、`supportsDynamicAspectRatio`、`sharedReferenceSlots`、`maxTotalReferences`、`comfyReferenceSlotCount` 与 `comfyWorkflowError` |
+| `protocol` | `ProtocolCapabilities` | 独立于用户开关的后端与工作流协议能力，包含 `supportsCharacterReference`、`maxCharacterReferences`、`supportsStyleReference`、`maxStyleReferences`、`supportsOutfitReference`、`maxPreciseReferences`、`supportsSourceImage`、`supportsMultiCharacterPrompts`、`supportsDynamicAspectRatio`、`sharedReferenceSlots`、`maxTotalReferences`、`comfyReferenceSlotCount` 与 `comfyWorkflowError` |
 | `warnings` | `Array<{ code: string, message: string, affects: Array<'character_image' \| 'style' \| 'source'> }>` | 已开启的参考开关与当前生图后端 `protocol` 或 ComfyUI `%ref_image%` 节点之间的配置冲突列表 |
 
 顶层 `supportsCharacterReference`、`supportsStyleReference` 与 `supportsSourceImage` 表示当前生图预设中由用户开关决定的能力状态，供 AI agent 与界面按钮门控读取；`protocol.supports*` 则表示当前生图后端、模型与 ComfyUI 工作流在协议层实际支持的输入能力。显式调用 `generate({ references })` 时，传入的 `references` 以及在 `supportsStyleReference` 与 `includePresetStyleReferences` 均开启时合并的预设 `style_references` 直接按 `protocol` 校验而非按用户开关校验，若角色、工作流槽位或上限超出 `protocol` 支持范围会直接报错，不静默丢弃调用方参数。
@@ -68,6 +68,7 @@ imageGeneration.generate(
 | `prompt` | `string` | 必填正向提示词 |
 | `negativePrompt` | `string` | 可选负向提示词 |
 | `aspectRatio` | `'1:1' \| '2:3' \| '3:2' \| '3:4' \| '4:3' \| '9:16' \| '16:9'` | 单次画幅比例覆盖，自动映射至目标后端分辨率或原生比例参数 |
+| `resolutionTier` | `string` | 可选原生清晰度档位覆盖，由目标后端支持情况决定 |
 | `width` / `height` | `number` | 显式像素宽高覆盖 |
 | `seed` | `number` | 随机种子 |
 | `loras` | `Array<{ name: string, weight?: number }>` | 标准 ComfyUI 工作流动态 LoRA 列表 |
@@ -81,7 +82,7 @@ imageGeneration.generate(
 
 ### 参考图输入示例
 
-`references` 仅接受 `/user/images/`、`/characters/` 或 `/User Avatars/` 下的受管相对路径：
+`references` 仅接受 `/user/images/`、`/characters/` 或 `/User Avatars/` 下的受管相对路径，`role` 支持 `'character'`、`'style'`、`'outfit'` 与 `'source'`：
 
 ```js
 const result = await Luker.getContext().imageGeneration.generate({
@@ -140,5 +141,5 @@ if (searchApi) {
 ## 相关页面
 
 - [图像生成与 AI 插图](/zh-CN/features/image-generation) —— 生图后端、全局角色库与工作台画室使用说明
-- [工作台 API](/zh-CN/development/extension-api/workbench) —— 嵌入式工作区与迭代目标注册参考
+- [工作台 API](/zh-CN/development/extension-api/workbench) —— 嵌入式工作区与工作台 agent 工具注册参考
 - [插件集成](/zh-CN/development/extension-api/plugin-integration) —— `registerExtensionApi` 与运行时正则注册参考

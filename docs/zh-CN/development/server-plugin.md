@@ -330,7 +330,7 @@ export async function init(router, context) {
 
 - `stageTrashEntry(owner, spec, options?)`：将用户根目录内的文件移入用户回收站暂存目录，并写入包含仓库记录与设置回滚规则的清单；默认启用 `syncGate: true`，仅在 `spec.fsMoves` 非空时向同步写锁发送脏数据通知。
 - `restoreTrashEntry(owner, tokenId, options?)`：在冲突预检通过后按依赖顺序恢复暂存的文件、仓库记录、聊天状态、群组成员与设置项，并清空已恢复的回收站条目；默认启用 `syncGate: true`。
-- `commitTrashEntry(owner, tokenId)`：彻底删除指定的回收站暂存目录，对重复调用或已清理的令牌保持幂等。
+- `commitTrashEntry(owner, tokenId)`：彻底删除指定的回收站暂存目录，对重复调用或已清理的凭据保持幂等。
 - `purgeUserTrash(ownerOrRoot, handle?)`：清理目标用户的所有已暂存回收站条目。
 - `errors`：暴露 `TrashError`、`TrashNotFoundError`、`TrashValidationError` 与 `TrashConflictError`。
 

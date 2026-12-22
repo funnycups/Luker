@@ -13,11 +13,22 @@ Luker 使用角色卡 `data.extensions` 中的多个命名空间存储扩展数�
   "data": {
     "extensions": {
       "luker": {
-        "memoryGraphSchema": {
+        "chat_completion_preset": "string",
+        "dedicated_personas": [],
+        "embedded_skills_source": {}
+      },
+      "memory_graph": {
+        "schemaOverride": {
           "nodeTypes": [
             { "name": "string", "label": "string", "color": "#hex" }
           ]
-        }
+        },
+        "advancedOverride": {}
+      },
+      "orchestrator": {
+        "presetLibraries": {},
+        "activePresetIds": {},
+        "lockedMode": "string"
       },
       "card_app": {
         "enabled": true,
@@ -30,22 +41,25 @@ Luker 使用角色卡 `data.extensions` 中的多个命名空间存储扩展数�
 
 | 字段路径 | 类型 | 说明 |
 |---------|------|------|
-| `luker.memoryGraphSchema` | object | 记忆图的自定义节点类型 schema |
-| `luker.memoryGraphSchema.nodeTypes` | array | 节点类型定义列表 |
-| `luker.memoryGraphSchema.nodeTypes[].name` | string | 节点类型标识符（英文，用于内部引用） |
-| `luker.memoryGraphSchema.nodeTypes[].label` | string | 节点类型显示名称 |
-| `luker.memoryGraphSchema.nodeTypes[].color` | string | 节点颜色（十六进制色值） |
+| `luker.chat_completion_preset` | string | 绑定到角色卡的推荐聊天补全预设 |
+| `luker.dedicated_personas` | array | 绑定到角色卡的专属用户人设 |
+| `luker.embedded_skills_source` | object | 随角色卡分发的内置技能 |
+| `memory_graph.schemaOverride` | object | 记忆图的自定义节点类型 schema 覆写 |
+| `memory_graph.advancedOverride` | object | 记忆图的角色级高级设置覆写 |
+| `orchestrator.presetLibraries` | object | 角色级编排方案库 |
+| `orchestrator.activePresetIds` | object | 各模式当前启用的编排方案 ID |
+| `orchestrator.lockedMode` | string | 可选的角色卡锁定编排模式 |
 | `card_app.enabled` | boolean | 是否启用 CardApp |
 | `card_app.entry` | string | CardApp 文件夹下的入口模块文件名，默认 `index.js`。入口文件必须导出 `init(ctx)` 函数。同目录下的 `style.css` 会按约定自动加载。 |
 
 > [!NOTE]
-> 绑定预设和人设的数据存储在角色卡的状态文件中，不在 `data.extensions` 内。这样设计是为了避免修改角色卡本身的 JSON 数据。
+> 绑定预设、专属人设、角色级编排方案与随卡附带的技能均写入 `data.extensions`，随 PNG/JSON 角色卡一同导出分发。运行时聊天状态、角色状态与服务端保存的 CardApp 源码版本历史独立存储，不包含在角色卡文件内。
 
 ## 绑定预设和人设
 
 Luker 支持在角色卡中绑定推荐的生成预设和用户人设。当用户加载角色卡时，可以一键应用创作者推荐的配置，确保最佳的角色扮演体验。
 
-绑定信息存储在角色卡的状态文件中：
+绑定信息直接保存在 `data.extensions.luker` 中：
 
 - **推荐预设**：指定最适合该角色的生成预设（温度、采样参数等）
 - **推荐人设**：指定与角色互动时建议使用的用户人设
@@ -64,7 +78,7 @@ Luker 支持在角色卡中绑定推荐的生成预设和用户人设。当用�
 
 ## 自定义记忆图 Schema
 
-[记忆图](/zh-CN/features/memory-graph)支持角色卡级别的节点类型 schema 自定义。通过在角色卡的扩展数据中定义 `luker.memoryGraphSchema`，你可以为角色定制专属的记忆结构。
+[记忆图](/zh-CN/features/memory-graph)支持角色卡级别的节点类型 schema 自定义。通过在角色卡的扩展数据中定义 `data.extensions.memory_graph.schemaOverride`，你可以为角色定制专属的记忆结构。
 
 例如，一个奇幻世界的角色卡可以定义如下 schema：
 
@@ -72,8 +86,8 @@ Luker 支持在角色卡中绑定推荐的生成预设和用户人设。当用�
 {
   "data": {
     "extensions": {
-      "luker": {
-        "memoryGraphSchema": {
+      "memory_graph": {
+        "schemaOverride": {
           "nodeTypes": [
             { "name": "character", "label": "角色", "color": "#4A90D9" },
             { "name": "location", "label": "地点", "color": "#7ED321" },
@@ -103,7 +117,7 @@ Luker 支持在角色卡中绑定推荐的生成预设和用户人设。当用�
 
 ### 应用定义结构
 
-CardApp 定义在角色卡的 `data.extensions.card_app` 字段中。角色卡里只存开关和入口文件名，实际代码以文件形式存放在 CardApp 的角色级目录（由 Studio 管理）:
+CardApp 定义在角色卡的 `data.extensions.card_app` 字段中。角色卡里只存开关和入口文件名，实际代码以文件形式存放在 CardApp 的角色级目录（由 Studio 管理）：
 
 ```json
 {
@@ -276,6 +290,10 @@ CardApp 运行在受限环境中：
 
 [CardApp Studio](/zh-CN/features/cardapp/studio) 是开发 CardApp 的完整环境，提供基于 CodeMirror 6 的代码编辑器、实时预览、AI 辅助和 Git 版本历史。建议通过 Studio 开发 CardApp，而非手动编辑 JSON。
 
+### CardApp 创作约定
+
+角色卡的 `system_prompt`（界面标签「主提示词」）与 `post_history_instructions` 保持留空，避免覆盖用户聊天补全预设的系统提示词。所有面向模型的人设、世界规则、状态格式与脚本约定统一放入通过 `data.extensions.world` 绑定的世界书中；CardApp Studio 与工作台「AI 问问」默认遵循此约定。
+
 ## 世界书最佳实践
 
 世界书（World Info / Lorebook）是角色卡的重要组成部分。以下是在 Luker 中使用世界书的最佳实践：
@@ -292,7 +310,7 @@ Luker 支持将世界书绑定到预设。当用户切换预设时，关联的�
 
 ### 3. 搜索工具与世界书集成
 
-[搜索工具](/zh-CN/features/search-tools)的搜索代理可以将搜索结果自动写入世界书条目，实现实时信息注入。创作者可以利用这一机制为角色提供实时知识更新能力。
+[搜索工具](/zh-CN/features/search-tools)的搜索 agent 可以将搜索结果自动写入世界书条目，实现实时信息注入。创作者可以利用这一机制为角色提供实时知识更新能力。
 
 ### 4. 控制注入深度和顺序
 
@@ -309,9 +327,9 @@ Luker 支持将世界书绑定到预设。当用户切换预设时，关联的�
 
 ### 兼容性
 
-- `data.extensions.luker` 和 `data.extensions.card_app` 中的字段在 SillyTavern 中会被忽略，不影响角色卡的正常使用
-- 绑定预设和人设存储在状态文件中，不包含在角色卡文件内，分发时不会携带
-- 编排工作流需要用户手动导入或通过其他方式分发
+- `data.extensions.luker`、`data.extensions.memory_graph`、`data.extensions.orchestrator` 和 `data.extensions.card_app` 中的字段在 SillyTavern 中会被忽略，不影响角色卡的正常使用
+- 绑定预设、专属人设、角色级编排方案与随卡附带的技能存储在 `data.extensions` 中，会随 PNG/JSON 角色卡一同导出分发
+- 运行时聊天状态、角色状态与服务端保存的 CardApp 源码版本历史独立存储，不包含在导出的角色卡文件内
 
 ### 建议
 

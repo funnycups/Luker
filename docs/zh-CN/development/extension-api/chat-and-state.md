@@ -20,7 +20,7 @@
 
 ## 在插件请求中读取聊天楼层
 
-自行驱动 LLM 请求的插件（多智能体编排、记忆图整理、迭代重建等）需要把聊天历史变成 prompt 消息。不要自行遍历 `context.chat`：
+自行驱动 LLM 请求的插件（多 agent 编排、记忆图整理、迭代重建等）需要把聊天历史变成 prompt 消息。不要自行遍历 `context.chat`：
 
 - **深度计算很容易出错。** 带 `minDepth` / `maxDepth` 的正则脚本期望的深度是从可用聊天的末尾起算（跳过系统楼层）。自行编写的遍历通常用数组位置当深度——那是另一个数字。
 - **裸 `.mes` 会漏掉正则。** 主聊天在文本进入模型前会把每个楼层均过一遍用户的正则脚本。自行编写的遍历会把原始文本提供给 agent，而界面上看到的是改写后的文本。
@@ -91,7 +91,7 @@ const result = await ctx.generateTask({ taskMessages });
 
 ### tool 载荷豁免
 
-派发层的正则 pass 只处理 `role: 'user'` 或 `'assistant'` 且 content 为字符串的消息。工具流量（`tool_result` 等）一律不动。因此嵌入 tool JSON 的楼层文本保持 `readPluginFloors` 读取时完成正则处理后的样子——不会被二次套用，历史经工具重放时也不会有重复处理的风险。
+派发层的正则 pass 只处理 `role: 'user'` 或 `'assistant'` 且 content 为字符串的消息。工具流量（`tool_result` 等）一律不动。因此嵌入 tool JSON 的楼层文本保持 `readPluginFloors` 读取时完成正则处理后的样子——不会被二次套用，历史经工具回放时也不会有重复处理的风险。
 
 响应方向同样无需任何操作：插件请求返回的助手正文由核心在 `generateTask` 内完成正则处理后才会 resolve，子代理输出经工具结果重新进入 LLM 上下文时也走同一套处理。插件侧代码永远不需要自行套用正则。
 
@@ -366,7 +366,7 @@ invalidateChatStateCache(
 | `CONFLICT` | 重试后仍是 HTTP 409 | 重新读取当前状态后再试 |
 | `HTTP_ERROR` | 其他非 2xx 响应 | 检查 `hint` 中的状态码，可以面向用户弹 toast |
 | `TRANSPORT_ERROR` | fetch 抛错（网络、CORS、abort） | 重试或向用户展示网络错误 |
-| `REPLAY_BROKEN` | 仅楼层状态：日志重放失败且恢复也失败 | 数据无法恢复，建议用户重置后重建 |
+| `REPLAY_BROKEN` | 仅楼层状态：日志回放失败且恢复也失败 | 数据无法恢复，建议用户重置后重建 |
 | `LOG_WRITE_FAILED` | 仅楼层状态：私有日志写入被拒 | 与 `hint` 中嵌入的底层聊天状态失败原因相同 |
 
 `hint` 字段是英文、不超过 120 字符的可操作诊断信息。它不会被本地化 —— 面向用户的本地化文案请根据 `reason` 切换，而不是翻译 `hint`。
@@ -396,7 +396,7 @@ if (!result.ok) {
 
 ## 楼层状态
 
-楼层状态在聊天状态之上加了一层薄封装：每次写入均会附带聊天尾部的位置（楼层索引 + swipe 编号）记到日志里，聊天结构变化时自动重放幸存提交。需要让状态跟着 swipe、删消息、切换聊天而无需手动对账的插件或 CardApp，应该使用这套 API 而不是直接调用 `updateChatState`。
+楼层状态在聊天状态之上加了一层薄封装：每次写入均会附带聊天尾部的位置（楼层索引 + swipe 编号）记到日志里，聊天结构变化时自动回放幸存提交。需要让状态跟着 swipe、删消息、切换聊天而无需手动对账的插件或 CardApp，应该使用这套 API 而不是直接调用 `updateChatState`。
 
 ### 工作方式
 
@@ -499,7 +499,7 @@ if (!result.ok) {
 await fs.reset([]);
 ```
 
-每条提交均按 `patch` 同样的结构校验（`floor` 与 `swipeId` 是非负整数、`patches` 是非空数组），外加 `floor < chat.length` 的范围检查。任意一条不合规就整批拒绝——日志绝不会落到「半合规」状态。没有独立的 data 命名空间要同步：下一次 `get()` 会按新日志重新重放，进程内 cache 自动失效。
+每条提交均按 `patch` 同样的结构校验（`floor` 与 `swipeId` 是非负整数、`patches` 是非空数组），外加 `floor < chat.length` 的范围检查。任意一条不合规就整批拒绝——日志绝不会落到「半合规」状态。没有独立的 data 命名空间要同步：下一次 `get()` 会按新日志重新回放，进程内 cache 自动失效。
 
 ### 把状态挂到非尾部的楼层
 
@@ -558,10 +558,10 @@ context.buildObjectPatchOperationsAsync(
 - `instance.update(reducer, options?): Promise<{ok: true, updated: boolean} | {ok: false, reason, hint}>`——读—改—写；reducer 收到当前状态、返回下一份状态，差异自动计算并提交。可选的 `options = { floor, swipeId? }` 把提交挂到指定楼层而非聊天尾部。**这是推荐的写入 API。**
 - `instance.patch(operations, options?): Promise<{ok: true, updated: boolean} | {ok: false, reason, hint}>`——进阶：追加一条「已自行计算好 patch」的提交。operations 必须是相对 `await instance.get()` 的增量 RFC 6902 diff（`buildObjectPatchOperationsAsync(prev, next)`），不能是整盘覆写式 snapshot。`options` 与 `update` 相同。
 - `instance.reset(commits): Promise<{ok: true} | {ok: false, reason, hint}>`——原子性整盘替换日志为给定提交列表。用于导入 / 重建 / 重置类工作流。每条提交均会被校验，任意一条结构非法或 `floor` 越界，整批拒绝。
-- `instance.get(): Promise<{ok: true, state} | {ok: false, state: null, reason, hint}>`——读取当前 materialized 状态。按需对日志做重放（以当前 swipe map 为准），不读独立的 data 命名空间。
+- `instance.get(): Promise<{ok: true, state} | {ok: false, state: null, reason, hint}>`——读取当前 materialized 状态。按需对日志做回放（以当前 swipe map 为准），不读独立的 data 命名空间。
 - `instance.ready(): Promise<void>`——所有在飞写入完成时解决。
 - `instance.destroy(options?): Promise<{ok: true} | {ok: false, reason, hint}>`——从注册表移除实例。传 `{ purge: true }` 时同时把该命名空间的状态从磁盘抹除（用于永久重置 / 抹除场景）。不带 `purge` 调用时，同步的注销路径也返回结果对象以保持一致。
-- `invalidateFloorStateCache(namespace?)`——无损清空指定命名空间的内存重放缓存与对应聊天状态读取缓存，省略时清空全部活跃楼层状态实例，下次调用 `instance.get()` 时从服务端重新读取并重放。
+- `invalidateFloorStateCache(namespace?)`——无损清空指定命名空间的内存回放缓存与对应聊天状态读取缓存，省略时清空全部活跃楼层状态实例，下次调用 `instance.get()` 时从服务端重新读取并回放。
 
 ### 错误原因
 
@@ -576,7 +576,7 @@ context.buildObjectPatchOperationsAsync(
 | `CONFLICT` | 重试后仍是 HTTP 409 | 重新读取当前状态后再试 |
 | `HTTP_ERROR` | 其他非 2xx 响应 | 检查 `hint` 中的状态码，可以面向用户弹 toast |
 | `TRANSPORT_ERROR` | fetch 抛错（网络、CORS、abort） | 重试或向用户展示网络错误 |
-| `REPLAY_BROKEN` | 仅楼层状态：日志重放失败且恢复也失败 | 数据无法恢复，建议用户重置后重建 |
+| `REPLAY_BROKEN` | 仅楼层状态：日志回放失败且恢复也失败 | 数据无法恢复，建议用户重置后重建 |
 | `LOG_WRITE_FAILED` | 仅楼层状态：私有日志写入被拒 | 与 `hint` 中嵌入的底层聊天状态失败原因相同 |
 
 `hint` 字段是英文、不超过 120 字符的可操作诊断信息。它不会被本地化 —— 面向用户的本地化文案请根据 `reason` 切换，而不是翻译 `hint`。
@@ -748,7 +748,7 @@ listCharacterStateNamespaces(
 | `CONFLICT` | 重试后仍是 HTTP 409 | 重新读取当前状态后再试 |
 | `HTTP_ERROR` | 其他非 2xx 响应 | 检查 `hint` 中的状态码，可以面向用户弹 toast |
 | `TRANSPORT_ERROR` | fetch 抛错（网络、CORS、abort） | 重试或向用户展示网络错误 |
-| `REPLAY_BROKEN` | 仅楼层状态：日志重放失败且恢复也失败 | 数据无法恢复，建议用户重置后重建 |
+| `REPLAY_BROKEN` | 仅楼层状态：日志回放失败且恢复也失败 | 数据无法恢复，建议用户重置后重建 |
 | `LOG_WRITE_FAILED` | 仅楼层状态：私有日志写入被拒 | 与 `hint` 中嵌入的底层聊天状态失败原因相同 |
 
 `hint` 字段是英文、不超过 120 字符的可操作诊断信息。它不会被本地化 —— 面向用户的本地化文案请根据 `reason` 切换，而不是翻译 `hint`。

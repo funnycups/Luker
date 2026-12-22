@@ -199,7 +199,7 @@ presets.state.get(
 >
 ```
 
-Reads the preset state for a given namespace. On success returns `{ok: true, state}` where `state` is the stored value or `null` if no data exists for that namespace. On failure returns `{ok: false, state: null, reason, hint}` — see [Error reasons](#error-reasons-1) below.
+Reads the preset state for a given namespace. On success returns `{ok: true, state}` where `state` is the stored value or `null` if no data exists for that namespace. On failure returns `{ok: false, state: null, reason, hint}` — see [Error reasons](#error-reasons) below.
 
 #### presets.state.getBatch
 
@@ -228,7 +228,7 @@ presets.state.update(
 >
 ```
 
-**Recommended read-modify-write approach.** The `updater` function receives the current state (`{}` when none exists) and returns the new state. The system computes the minimal incremental patch internally, so only the changed slice is transmitted. Returning `null` / `undefined` is treated as "no change" and resolves with `{ok: true, updated: false}`. 409 conflicts (concurrent edit) are retried automatically; the retry budget is controlled by `options.maxRetries` (default 1). On failure returns `{ok: false, reason, hint}` — see [Error reasons](#error-reasons-1) below. This function never throws; exceptions inside the reducer are caught and surfaced as `reason: 'VALIDATION_ARGS'`.
+**Recommended read-modify-write approach.** The `updater` function receives the current state (`{}` when none exists) and returns the new state. The system computes the minimal incremental patch internally, so only the changed slice is transmitted. Returning `null` / `undefined` is treated as "no change" and resolves with `{ok: true, updated: false}`. 409 conflicts (concurrent edit) are retried automatically; the retry budget is controlled by `options.maxRetries` (default 1). On failure returns `{ok: false, reason, hint}` — see [Error reasons](#error-reasons) below. This function never throws; exceptions inside the reducer are caught and surfaced as `reason: 'VALIDATION_ARGS'`.
 
 ```js
 await context.presets.state.update('my-plugin', (current = {}) => ({
@@ -251,7 +251,7 @@ presets.state.patch(
 >
 ```
 
-Applies RFC 6902 patch operations directly. Prefer `update()` for typical read-modify-write flows; use `patch()` only when the operation list is already available (e.g., re-applying a previously computed diff). On success returns `{ok: true}`; on failure returns `{ok: false, reason, hint}` — see [Error reasons](#error-reasons-1) below.
+Applies RFC 6902 patch operations directly. Prefer `update()` for typical read-modify-write flows; use `patch()` only when the operation list is already available (e.g., re-applying a previously computed diff). On success returns `{ok: true}`; on failure returns `{ok: false, reason, hint}` — see [Error reasons](#error-reasons) below.
 
 #### presets.state.delete
 
@@ -265,7 +265,7 @@ presets.state.delete(
 >
 ```
 
-Deletes the preset state for a given namespace. Idempotent — succeeds when no state exists. On success returns `{ok: true}`; on failure returns `{ok: false, reason, hint}` — see [Error reasons](#error-reasons-1) below.
+Deletes the preset state for a given namespace. Idempotent — succeeds when no state exists. On success returns `{ok: true}`; on failure returns `{ok: false, reason, hint}` — see [Error reasons](#error-reasons) below.
 
 #### presets.state.list
 
@@ -287,14 +287,14 @@ presets.state.deleteAll(target?: PresetRef | string | null): Promise<
 >
 ```
 
-Wipes every namespace under the given preset. Use sparingly — typically only when the preset itself is being deleted or reset. On success returns `{ok: true}`; on failure returns `{ok: false, reason, hint}` — see [Error reasons](#error-reasons-1) below.
+Wipes every namespace under the given preset. Use sparingly — typically only when the preset itself is being deleted or reset. On success returns `{ok: true}`; on failure returns `{ok: false, reason, hint}` — see [Error reasons](#error-reasons) below.
 
 #### Best Practices
 
 - Use `presets.state.update()` for read-modify-write instead of manually chaining `get()` + a full overwrite — the helper transmits only the diff and handles the 409 retry.
 - Keep payloads as JSON-serializable plain objects; arrays and primitives at the top level are not supported.
 - One namespace per logical state slice; don't pack unrelated data under a single namespace.
-- Handle `ok: false` return values to keep your plugin UI resilient — switch on `reason` rather than translating `hint` (see [Error reasons](#error-reasons-1)).
+- Handle `ok: false` return values to keep your plugin UI resilient — switch on `reason` rather than translating `hint` (see [Error reasons](#error-reasons)).
 
 #### Error reasons
 

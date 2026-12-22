@@ -126,7 +126,7 @@ const zhCNSidebar = [
   { text: '工作台', link: '/zh-CN/features/workbench' },
   { text: '记忆图', link: '/zh-CN/features/memory-graph' },
   {
-    text: '多Agent编排',
+    text: '多 Agent 编排',
     collapsed: false,
     items: [
       { text: '概览', link: '/zh-CN/features/orchestrator/' },
@@ -189,7 +189,7 @@ const zhCNSidebar = [
   {
   text: '实战指南',
   items: [
-  { text: '多Agent上手：预设、记忆图、网络搜索', link: '/zh-CN/recipes/agent-onboarding' },
+  { text: '多 Agent 上手：预设、记忆图、网络搜索', link: '/zh-CN/recipes/agent-onboarding' },
   { text: '用 skills 调教 RP 输出', link: '/zh-CN/recipes/rp-skills-walkthrough' },
   { text: '给一张角色卡做专属编排', link: '/zh-CN/recipes/card-customization-walkthrough' },
   ],
@@ -216,7 +216,7 @@ const zhCNSidebar = [
               { text: 'UI 与弹窗', link: '/zh-CN/development/extension-api/ui-and-popups' },
               { text: '插件集成', link: '/zh-CN/development/extension-api/plugin-integration' },
               { text: '底层端点', link: '/zh-CN/development/extension-api/low-level-endpoints' },
-              { text: '记忆图只读 API', link: '/zh-CN/development/extension-api/memory-graph' },
+              { text: '记忆图 API', link: '/zh-CN/development/extension-api/memory-graph' },
               { text: 'Edits 库', link: '/zh-CN/development/extension-api/edits-lib' },
               { text: '工作台 API', link: '/zh-CN/development/extension-api/workbench' },
               { text: '预设包协议规范', link: '/zh-CN/development/extension-api/preset-pack-spec' },
@@ -295,7 +295,7 @@ const zhTWSidebar = [
       { text: '工作台', link: '/zh-TW/features/workbench' },
       { text: '記憶圖', link: '/zh-TW/features/memory-graph' },
       {
-        text: '多Agent編排',
+        text: '多 Agent 編排',
         collapsed: false,
         items: [
           { text: '概覽', link: '/zh-TW/features/orchestrator/' },
@@ -358,7 +358,7 @@ const zhTWSidebar = [
   {
     text: '實戰指南',
     items: [
-      { text: '多Agent上手：預設、記憶圖、網路搜尋', link: '/zh-TW/recipes/agent-onboarding' },
+      { text: '多 Agent 上手：預設、記憶圖、網路搜尋', link: '/zh-TW/recipes/agent-onboarding' },
       { text: '用 skills 調教 RP 輸出', link: '/zh-TW/recipes/rp-skills-walkthrough' },
       { text: '給一張角色卡做專屬編排', link: '/zh-TW/recipes/card-customization-walkthrough' },
     ],
@@ -385,7 +385,7 @@ const zhTWSidebar = [
                   { text: 'UI 與彈窗', link: '/zh-TW/development/extension-api/ui-and-popups' },
                   { text: '外掛整合', link: '/zh-TW/development/extension-api/plugin-integration' },
                   { text: '底層端點', link: '/zh-TW/development/extension-api/low-level-endpoints' },
-                  { text: '記憶圖唯讀 API', link: '/zh-TW/development/extension-api/memory-graph' },
+                  { text: '記憶圖 API', link: '/zh-TW/development/extension-api/memory-graph' },
                   { text: 'Edits 函式庫', link: '/zh-TW/development/extension-api/edits-lib' },
                   { text: '工作台 API', link: '/zh-TW/development/extension-api/workbench' },
                   { text: '預設包協定規範', link: '/zh-TW/development/extension-api/preset-pack-spec' },
@@ -554,7 +554,7 @@ const enSidebar = [
                   { text: 'UI & Popups', link: '/development/extension-api/ui-and-popups' },
                   { text: 'Plugin Integration', link: '/development/extension-api/plugin-integration' },
                   { text: 'Low-Level Endpoints', link: '/development/extension-api/low-level-endpoints' },
-                  { text: 'Memory Graph Read-Only API', link: '/development/extension-api/memory-graph' },
+                  { text: 'Memory Graph API', link: '/development/extension-api/memory-graph' },
                   { text: 'Edits Library', link: '/development/extension-api/edits-lib' },
                   { text: 'Workbench API', link: '/development/extension-api/workbench' },
                   { text: 'Preset Pack Spec (v1)', link: '/development/extension-api/preset-pack-spec' },

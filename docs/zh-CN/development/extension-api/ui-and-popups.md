@@ -524,4 +524,4 @@ context.themes.restore(
 ): Promise<object>
 ```
 
-`themes.deleteBatch()` 通过 `POST /api/themes/delete-batch` 在单次原子请求中删除一个或多个用户主题，`undoable` 未设为 `false` 时生成服务端回收站令牌，并在删除激活主题时仅执行一次回退切换。`themes.restore()` 根据 `themes.deleteBatch()` 返回的令牌恢复主题并重新同步客户端缓存与本地覆盖配置。
+`themes.deleteBatch()` 通过 `POST /api/themes/delete-batch` 在单次原子请求中删除一个或多个用户主题，`undoable` 未设为 `false` 时生成服务端回收站恢复凭据，并在删除激活主题时仅执行一次回退切换。`themes.restore()` 根据 `themes.deleteBatch()` 返回的凭据恢复主题并重新同步客户端缓存与本地覆盖配置。

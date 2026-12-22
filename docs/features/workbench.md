@@ -80,9 +80,9 @@ Available in both **Easy** and **Expert** modes, **AI Assistant** is Luker's uni
 - **Full preset & prompt-order editing** — edits sampling parameters, reasoning settings, prompt entries, and prompt ordering across both global presets and character-bound presets.
 - **Comparison, adaptation & skill extraction** — compares presets side by side against a reference preset, adapts full roleplay presets into streamlined background or tool-calling presets, and extracts long rule sections into on-demand skills.
 
-#### Subsystems & Five-Kind Persistent State Tuning
+#### Subsystems & Persistent State Tuning
 
-- **All five persistent state kinds** — inspects and edits global state, character state, chat state, per-floor state, and preset state across built-in and third-party extension namespaces.
+- **Persistent states** — inspects and edits global state, character state, chat state, per-floor state, and preset state across built-in and third-party extension namespaces.
 - **Memory Graph** — tunes memory types, record items, extraction and recall rules, and directly inspects or repairs graph nodes and relationships in the active chat.
 - **Multi-Agent Orchestrator** — edits Spec, Single Agent, Agenda, Loop, and Director flows, agent prompts, model bindings, skills, and custom tools, and diagnoses slow or failing run traces.
 - **Image Generation** — edits illustration presets, exploration prompts, ComfyUI workflows, and Character Archive profiles.
@@ -164,7 +164,7 @@ Configure the AI connection, generation preset, skills, custom tools, window beh
 - **Prompts** — inspect the full assembled system prompt currently active for **AI Assistant**.
 - **AI Assistant** — optionally supply a **Custom system prompt override**, or leave it empty to always use the live built-in system prompt.
 - **Skills** — manage which skills **AI Assistant** loads using interactive skill chips. The wildcard `*` loads all Workbench-scoped skills by default; add global skills explicitly, click a chip to deny a skill, or click **Manage skills...** to open the unified Skill Manager directly on the **Workbench** scope.
-- **Custom tools** — enable, disable, edit, or delete user-defined tools mounted alongside built-in **AI Assistant** tools. Ships preloaded with a built-in **Web Search & Page Reader** tool (`web_search`) powered by Luker's Search Tools extension, plus **Add custom tool** with a syntax-highlighted CodeMirror JavaScript editor and **Restore built-in example tools**. Also lists tools registered programmatically by installed extensions.
+- **Custom tools** — enable, disable, edit, or delete user-defined tools mounted alongside built-in **AI Assistant** tools. Ships preloaded with a built-in **Web Search & Page Reader** tool powered by Luker's Search Tools extension, plus **Add custom tool** with a syntax-highlighted CodeMirror JavaScript editor and **Restore built-in example tools**. Also lists tools registered programmatically by installed extensions.
 - **Window** — choose **Workbench default size** (`Small window` / `Large window`), configure the shared **Run panel** auto-open toggle and **Run panel default size**, set the `Alt+W` shortcut, or reset both windows' desktop and mobile positions immediately.
 - **Suggestions** — enable or disable individual local check rules.
 

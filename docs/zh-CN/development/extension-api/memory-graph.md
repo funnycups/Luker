@@ -1,7 +1,7 @@
 # 记忆图扩展 API
 
 > 入口：
-> - **推荐：** `getExtensionApi('memory-graph').openSession(context)`，来自 `public/scripts/extensions.js`（会话外观）
+> - **推荐：** `getExtensionApi('memory-graph').openSession(context)`，来自 `public/scripts/extensions.js`（会话外观；同时公开 `reloadActiveStore` 与 `syncVectorsForMutation`）
 > - 底层：`getMemoryGraphReadApi(store, context)`，来自 `public/scripts/extensions/memory-graph/read-api.js`（读工厂）
 > - 底层：`getMemoryGraphWriteApi(store, context, options?)`，来自 `public/scripts/extensions/memory-graph/write-api.js`（写工厂；`options.onCommit` 把变更刷到 floor-state）
 
@@ -1077,5 +1077,5 @@ if (groups.length > 0) {
 
 - 原生召回路径：`public/scripts/extensions/memory-graph/main.js`（`chooseRecallRoute`、`collectRootCandidates`、`expandRouteCandidates`）
 - 配套：orchestrator 通过 `getExtensionApi('memory-graph').openSession(context)` 打开一个会话，并把它挂在 `__memoryGraphSession` 上供自身的 `memory_*` loop 工具消费 —— 见 [Director 运行时](/zh-CN/features/orchestrator/director)。
-- 相关扩展 API:[插件集成](/zh-CN/development/extension-api/plugin-integration)，介绍了与其他扩展入口一并发布 `'memory-graph'` 的扩展 API 注册表。
+- 相关扩展 API：[插件集成](/zh-CN/development/extension-api/plugin-integration)，介绍了与其他扩展入口一并发布 `'memory-graph'` 的扩展 API 注册表。
 - 要从你的扩展往编排器注册自定义工具（memory-graph 自己就是这样发布它的读 / 写工具的），参见 [编排器工具 API](./orchestrator-tools.md)。

@@ -122,7 +122,7 @@ The dialog appears once per card or preset.
 
 ## Scope migration
 
-You can move a skill from `global` → `preset` → `character` (or back) at any time via the **Move to...** row action. The migration is an atomic filesystem rename — no copy, no temp state.
+You can move a skill across global, Workbench, chat completion preset, orchestration preset, and character scopes at any time via the **Move to...** row action. The migration is an atomic filesystem rename — no copy, no temp state.
 
 Why this is safe: orchestrator profiles reference skills by **name only**, never by scope. A skill named `voice-rules` resolves through later-wins precedence (character > preset > global) regardless of the scope it currently resides in. Moving the skill doesn't break any reference; it only changes when the skill is visible.
 

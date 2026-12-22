@@ -1,6 +1,6 @@
 # 预设包协议规范（`luker-preset-pack` v1）
 
-`luker-preset-pack` v1 协议定义了可移植的脱敏 JSON 封包格式，用于分享完整的工作台整合配置或单个扩展模块配置，涵盖记忆图、多智能体编排、联网搜索与图像生成，全流程不携带密钥、私有端点、本机连接绑定或可执行自定义工具。
+`luker-preset-pack` v1 协议定义了可移植的脱敏 JSON 封包格式，用于分享完整的工作台整合配置或单个扩展模块配置，涵盖记忆图、多 agent 编排、联网搜索与图像生成，全流程不携带密钥、私有端点、本机连接绑定或可执行自定义工具。
 
 ## 封包结构
 
@@ -68,7 +68,7 @@
 
 涵盖开关状态、提取与召回方式、节奏参数、向量与注入位置配置、经过 `normalizeNodeTypeSchema` 规范化的 `schema` 节点列定义、`tagFilter`、提示词模板及 `presetBindings` 引用槽位，并对 `extractTemplate` 等提示词校验必需占位符如 <span v-pre>`{{nodes}}`</span> 与 <span v-pre>`{{edges}}`</span>。
 
-### 多智能体编排（`kind: "orchestrator"`）
+### 多 agent 编排（`kind: "orchestrator"`）
 
 涵盖全部运行模式、`pauseMemoryAutoTasks` 接管协调标记、`activePresetId`、`presetEntry`、`runtime` 参数与 `presetBindings`。导入的模式配置会写入隔离的 `pack-*` 槽位，不覆盖出厂默认预设与用户既有方案。
 

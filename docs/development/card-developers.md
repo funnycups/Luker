@@ -10,42 +10,56 @@ Luker uses multiple namespaces within `data.extensions` to store extension data.
 
 ```json
 {
- "data": {
- "extensions": {
- "luker": {
- "memoryGraphSchema": {
- "nodeTypes": [
- { "name": "string", "label": "string", "color": "#hex" }
- ]
- }
- },
- "card_app": {
- "enabled": true,
- "entry": "index.js"
- }
- }
- }
+  "data": {
+    "extensions": {
+      "luker": {
+        "chat_completion_preset": "string",
+        "dedicated_personas": [],
+        "embedded_skills_source": {}
+      },
+      "memory_graph": {
+        "schemaOverride": {
+          "nodeTypes": [
+            { "name": "string", "label": "string", "color": "#hex" }
+          ]
+        },
+        "advancedOverride": {}
+      },
+      "orchestrator": {
+        "presetLibraries": {},
+        "activePresetIds": {},
+        "lockedMode": "string"
+      },
+      "card_app": {
+        "enabled": true,
+        "entry": "index.js"
+      }
+    }
+  }
 }
 ```
 
 | Field Path | Type | Description |
 |-----------|------|-------------|
-| `luker.memoryGraphSchema` | object | Custom node type schema for Memory Graph |
-| `luker.memoryGraphSchema.nodeTypes` | array | List of node type definitions |
-| `luker.memoryGraphSchema.nodeTypes[].name` | string | Node type identifier (English, used for internal reference) |
-| `luker.memoryGraphSchema.nodeTypes[].label` | string | Node type display name |
-| `luker.memoryGraphSchema.nodeTypes[].color` | string | Node color (hex color value) |
+| `luker.chat_completion_preset` | string | Recommended chat completion preset bound to the character card |
+| `luker.dedicated_personas` | array | Dedicated user personas bound to the character card |
+| `luker.embedded_skills_source` | object | Skills bundled with the character card for distribution |
+| `memory_graph.schemaOverride` | object | Custom node type schema override for Memory Graph |
+| `memory_graph.advancedOverride` | object | Character-level advanced settings override for Memory Graph |
+| `orchestrator.presetLibraries` | object | Character-level orchestration preset libraries |
+| `orchestrator.activePresetIds` | object | Active orchestration preset IDs per mode |
+| `orchestrator.lockedMode` | string | Optional locked orchestration mode for the card |
 | `card_app.enabled` | boolean | Whether CardApp is enabled |
 | `card_app.entry` | string | Entry module filename relative to the CardApp folder. Defaults to `index.js`. The entry must export an `init(ctx)` function. CSS is auto-loaded by convention from `style.css` in the same folder. |
 
 > [!NOTE]
-> Bound presets and personas are stored in the character card's state file, not within `data.extensions`. This design avoids modifying the character card's own JSON data.
+> Bound presets, dedicated personas, character-level orchestration profiles, and bundled skills are stored under `data.extensions` and travel with exported PNG/JSON character cards. Runtime chat state, character state, and the server-side CardApp source version history are stored separately and are not embedded in the card file.
 
 ## Binding Presets and Personas
 
 Luker supports binding recommended presets and user personas to character cards. When a user loads the card, they can apply the creator's recommended configuration with one click, ensuring the best roleplay experience.
 
-Binding information is stored in the character card's state file:
+Binding information is stored directly in `data.extensions.luker`:
 
 - **Recommended Preset**: Specifies the preset best suited for this character (temperature, sampling parameters, etc.)
 - **Recommended Persona**: Specifies the suggested user persona for interacting with this character
@@ -64,27 +78,27 @@ Orchestration workflows can be bound to character cards and automatically activa
 
 ## Custom Memory Graph Schema
 
-The [Memory Graph](/features/memory-graph) supports character card-level node type schema customization. By defining `luker.memoryGraphSchema` in the card's extension data, you can create a memory structure tailored to your character.
+The [Memory Graph](/features/memory-graph) supports character card-level node type schema customization. By defining `data.extensions.memory_graph.schemaOverride` in the card's extension data, you can create a memory structure tailored to your character.
 
 For example, a fantasy world character card might define the following schema:
 
 ```json
 {
- "data": {
- "extensions": {
- "luker": {
- "memoryGraphSchema": {
- "nodeTypes": [
- { "name": "character", "label": "Character", "color": "#4A90D9" },
- { "name": "location", "label": "Location", "color": "#7ED321" },
- { "name": "quest", "label": "Quest", "color": "#F5A623" },
- { "name": "magic", "label": "Magic", "color": "#BD10E0" },
- { "name": "faction", "label": "Faction", "color": "#D0021B" }
- ]
- }
- }
- }
- }
+  "data": {
+    "extensions": {
+      "memory_graph": {
+        "schemaOverride": {
+          "nodeTypes": [
+            { "name": "character", "label": "Character", "color": "#4A90D9" },
+            { "name": "location", "label": "Location", "color": "#7ED321" },
+            { "name": "quest", "label": "Quest", "color": "#F5A623" },
+            { "name": "magic", "label": "Magic", "color": "#BD10E0" },
+            { "name": "faction", "label": "Faction", "color": "#D0021B" }
+          ]
+        }
+      }
+    }
+  }
 }
 ```
 
@@ -276,6 +290,10 @@ When developing CardApp, follow these best practices:
 
 [CardApp Studio](/features/cardapp/studio) is the full environment for developing CardApps, featuring a CodeMirror 6-based code editor, live preview, AI assistance, and Git version history. It is recommended to use Studio for CardApp development rather than manually editing JSON.
 
+### CardApp Authoring Convention
+
+Keep the character card's `system_prompt` (labeled **Main Prompt** in the UI) and `post_history_instructions` blank so they do not override the user's chat completion preset system prompt. Place all AI-facing instructions, world rules, state formats, and script protocols inside world book entries bound via `data.extensions.world`. Both CardApp Studio and Workbench AI Assistant follow this convention by default.
+
 ## World Info Best Practices
 
 World Info (Lorebook) is an important component of character cards. Here are best practices for using World Info in Luker:
@@ -309,9 +327,9 @@ World Info provides static world settings, while Memory Graph provides dynamic c
 
 ### Compatibility
 
-- Fields in `data.extensions.luker` and `data.extensions.card_app` are ignored by SillyTavern and do not affect normal card usage
-- Bound presets and personas are stored in state files, not included in the card file itself, and are not carried during distribution
-- Orchestration workflows need to be manually imported or distributed through other means
+- Fields in `data.extensions.luker`, `data.extensions.memory_graph`, `data.extensions.orchestrator`, and `data.extensions.card_app` are ignored by SillyTavern and do not affect normal card usage
+- Bound presets, dedicated personas, character-level orchestration profiles, and bundled skills are stored inside `data.extensions` and are carried when exporting PNG/JSON character cards
+- Runtime chat state, character state, and the server-side CardApp source version history are stored separately and are not included in the exported card file
 
 ### Recommendations
 

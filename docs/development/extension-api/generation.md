@@ -79,7 +79,7 @@ If you already have a resolved WI snapshot (e.g., cached across retries), pass `
 
 ### Macro Substitution
 
-When `substituteMacros` is `true` (the default), `generateTask` runs `substituteParams` over each task message's string `content` before assembly. This lets plugin requests resolve the same <span v-pre>`{{...}}`</span> macros the main chat path resolves — Luker built-ins (<span v-pre>`{{user}}`</span>, <span v-pre>`{{char}}`</span>, <span v-pre>`{{persona}}`</span>, <span v-pre>`{{datetime}}`</span>, <span v-pre>`{{random:a,b}}`</span>, ...) and any extension-registered macros that flow through the same engine (e.g. MagVarUpdate's <span v-pre>`{{getvar::}}`</span> family).
+When `substituteMacros` is `true` (the default), `generateTask` runs `substituteParams` over each task message's string `content` before assembly. This lets plugin requests resolve the same <span v-pre>`{{...}}`</span> macros the main chat path resolves — Luker built-ins (<span v-pre>`{{user}}`</span>, <span v-pre>`{{char}}`</span>, <span v-pre>`{{persona}}`</span>, <span v-pre>`{{datetime}}`</span>, <span v-pre>`{{random:a,b}}`</span>, <span v-pre>`{{getvar::}}`</span>, ...) and any extension-registered macros added via `MacroRegistry.registerMacro`.
 
 Side-effect macros (<span v-pre>`{{setvar::}}`</span>, <span v-pre>`{{addvar::}}`</span>, <span v-pre>`{{incvar::}}`</span>, <span v-pre>`{{decvar::}}`</span>, <span v-pre>`{{deletevar::}}`</span>) are stripped via `skipSideEffects: true`. Without this, every plugin request would re-fire those mutations and corrupt `chat_metadata.variables` on each dispatch.
 
@@ -452,9 +452,9 @@ const calls = result.toolCalls.filter(c => allowedNames.has(c.name));
 
 ### Caveats
 
-- `generateTask` always sets `requestScope: 'extension_internal'` internally — you no longer need to pass it.
+- `generateTask` always sets `requestScope: 'extension_internal'` internally, so callers do not pass it.
 - `replaceTools: true` is implied when you pass `tools`. There's no separate flag.
-- The old `apiSettingsOverride` path is gone from the recommended API. If you still need raw override (advanced), use `connectionProfiles.resolve` and the low-level dispatcher (see [Low-Level Reference](#low-level-reference)).
+- Raw overrides require `connectionProfiles.resolve` paired with the low-level dispatcher (see [Low-Level Reference](#low-level-reference)).
 
 ## Tool Registration
 

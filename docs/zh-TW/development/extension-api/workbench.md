@@ -181,8 +181,9 @@ const unregister = wb.registerSuggestRuleProvider({
 
 `actions` 支援的動作形態：
 
+- `{ kind: 'ai', ws?, label, prompt, primary? }` —— 開啟限定到 `ws` 上下文的 **AI 問問**並預填 `prompt`
 - `{ kind: 'ask', label, question, primary? }` —— 開啟 **AI 問問**並預填 `question`
-- `{ kind: 'setHorizon', label, value, primary? }` —— 調整記憶圖常駐注入最大回溯樓層數
+- `{ kind: 'session', label, sessionId, primary? }` —— 開啟 **AI 問問**並切換至指定 `sessionId` 會話
 - `{ label, run: async (app) => { ... }, primary? }` —— 執行接收工作台 `app` 控制代碼的自訂非同步回呼
 
 ## 註冊設定介面
@@ -346,7 +347,7 @@ quickTiers?: {
 };
 ```
 
-`capture` 與 `restore` 必須成對宣告，用於開箱方案、功能快捷開關與問問待確認修改的交易式回滾及跨重新整理持久復原。`actions` 用於向問問修改提議公開帶引數的操作，例如追加忽略標籤。
+`capture` 與 `restore` 必須成對宣告，用於開箱方案與功能快捷開關的交易式回滾及跨重新整理持久復原。`actions` 用於宣告隨 schema 一併驗證的帶引數快捷操作。
 
 ### store 轉接器
 
@@ -413,6 +414,15 @@ cm.createQuickProfile(spec: {
     apiKey?: string;
     model?: string;
     assignAs?: 'none' | 'main' | 'auxiliary';
+}): Promise<{ ok: boolean; profile?: object; error?: string }>
+cm.updateQuickProfile(spec: {
+    mode: 'chat' | 'embed' | 'rerank';
+    id: string;
+    name?: string;
+    source?: string;
+    apiUrl?: string;
+    apiKey?: string;
+    model?: string;
 }): Promise<{ ok: boolean; profile?: object; error?: string }>
 cm.deleteProfile(args: { mode: 'chat' | 'embed' | 'rerank'; id: string }): Promise<{ ok: boolean; deletedId?: string; deletedName?: string; error?: string }>
 cm.listModelsForDraft(

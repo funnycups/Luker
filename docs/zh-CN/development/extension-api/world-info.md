@@ -118,7 +118,7 @@ deleteWorldBook(name: string, options?: {
 deleteWorldBookWithUndo(name: string | string[]): Promise<boolean>
 ```
 
-通过 `POST /api/worldinfo/delete-batch` 原子删除一本或多本世界书，应用服务端设置增量、刷新编辑器列表，并弹出关联服务端回收站令牌的撤销提示条。至少删除一本时返回 `true`。
+通过 `POST /api/worldinfo/delete-batch` 原子删除一本或多本世界书，应用服务端设置增量、刷新编辑器列表，并弹出关联服务端回收站恢复凭据的撤销提示条。至少删除一本时返回 `true`。
 
 ### replaceWorldBookEntries
 

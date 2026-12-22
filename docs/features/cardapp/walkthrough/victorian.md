@@ -69,7 +69,7 @@ It also explains how the nodes connect: clues point to related suspects, and for
 It also explains why victims and deductions are not recorded as separate nodes: both are few in number and change quickly, so they fit better in the case summary and the conversation. Separate nodes would make the memory structure bloated.
 
 ::: tip Default and custom Memory Graph types
-Memory Graph ships with events as its one core type, used for the timeline. A character card can add its own node types and fields for its genre, so the AI files extracted memories into a fixed structure. The "suspect" and "clue" types this detective card needs are such custom types. See [Memory Graph](/features/memory-graph) for details.
+Memory Graph ships with general-purpose types for characters, locations, events, and plot threads. A character card can replace or extend them with genre-specific node types and fields, so the AI files extracted memories into a fixed structure. The "suspect" and "clue" types this detective card needs are such custom types. See [Memory Graph](/features/memory-graph) for details.
 :::
 
 ## 4. Studio proposes multi-agent orchestration

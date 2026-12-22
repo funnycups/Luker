@@ -102,7 +102,7 @@ AI 全部完成後，Studio 中間預覽區自動重新載入，顯示生成的 
 ## 5.（進階）接入影像生成
 
 ::: warning 前置：SD/ComfyUI 後端
-本節需要先設定 SillyTavern 自帶的 [影像生成擴充功能](https://docs.sillytavern.app/extensions/stable-diffusion/) 後端（本地 Stable Diffusion、ComfyUI 或遠端 API 均可）。後端不可用時跳過本節。
+本節需要先在[圖像生成與 AI 插圖](/zh-TW/features/image-generation)中設定圖像生成後端，支援本機 WebUI、ComfyUI 或雲端介面。後端不可用時跳過本節。
 :::
 
 ```

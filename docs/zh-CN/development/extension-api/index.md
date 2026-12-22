@@ -16,7 +16,12 @@
 | [角色卡替换流程](/zh-CN/development/extension-api/character-replace-flow) | 替换角色卡时运行的注册表：卡绑定保护槽位与替换后世界书动作 |
 | [UI 与弹窗](/zh-CN/development/extension-api/ui-and-popups) | 弹窗、加载器、模板、消息格式化、`context.themes.*` |
 | [工作台 API](/zh-CN/development/extension-api/workbench) | 统一工作台平台 —— 设置声明、嵌入式工作区、工作台 agent 工具、总览数据源、本地建议规则 |
-| [迭代工具库](/zh-CN/development/extension-api/iteration-studio) | 共享 `iterationLibrary` 模块 —— runner、存储、差异对比、提案总线与世界书 / 技能 / 预设工具 |
+| [迭代工具库](/zh-CN/development/extension-api/iteration-studio) | 共享 `iterationLibrary` 模块 —— runner、差异对比、冲突处理、提案总线与世界书 / 技能 / 预设工具 |
+| [记忆图 API](/zh-CN/development/extension-api/memory-graph) | 会话门面、读写接口、活跃存储重载与向量同步 |
+| [Edits Library](/zh-CN/development/extension-api/edits-lib) | 结构化无损编辑与逆操作原语 |
+| [消息接管](/zh-CN/development/extension-api/message-takeover) | 自定义消息接管渲染与生命周期 |
+| [预设包规范](/zh-CN/development/extension-api/preset-pack-spec) | 编排预设包格式与导入导出契约 |
+| [编排工具](/zh-CN/development/extension-api/orchestrator-tools) | 供编排 agent 调用的扩展工具注册契约 |
 | [运行面板](/zh-CN/development/extension-api/run-panel) | 多步 LLM 任务的共享内存运行轨迹与悬浮运行面板 —— 轮次、流式分节、停止、导出 |
 | [插件集成](/zh-CN/development/extension-api/plugin-integration) | 正则运行时、搜索工具、扩展 API 注册表、事件系统、i18n、设置存储、调试与抓取器注册、tokenization、工具函数、符号与常量 |
 | [底层端点](/zh-CN/development/extension-api/low-level-endpoints) | 原始 HTTP 路由（仅供高级 / 调试场景使用） |
@@ -41,7 +46,7 @@ const context = Luker.getContext();
 
 | 命名空间 | 内容 |
 |------|------|
-| `context.presets` | `builtins.*`、`list`、`getSelected`、`getLive`、`getStored`、`save`、`resolve`、`readExtensions`、`writeExtensions`、`state.*` |
+| `context.presets` | `builtins.*`、`list`、`getSelected`、`getLive`、`getStored`、`getGroups`、`save`、`rename`、`deleteBatch`、`restoreDefault`、`resolve`、`readExtensions`、`writeExtensions`、`state.*` |
 | `context.connectionProfiles` | `list`、`resolve`（不推荐直接使用） |
 | `context.variables.local` | `get`、`set`、`add`、`inc`、`dec`、`del`、`has` |
 | `context.variables.global` | `get`、`set`、`add`、`inc`、`dec`、`del`、`has` |
@@ -50,10 +55,12 @@ const context = Luker.getContext();
 | `context.constants` | `unset`、`promptRoles`、`promptTypes`、`wiAnchor`、`wiPosition` |
 | `context.macros` | `register`、`registerAlias`、`registry`、`engine`、`category`、`envBuilder` |
 | `context.loader` | `show`、`hide`、`active`、`get`、`isBlocking`、`ToastMode`、`Handle` |
-| `context.themes` | `list`、`getActive`、`delete` |
+| `context.themes` | `list`、`getActive`、`rename`、`delete`、`deleteBatch`、`restore` |
+| `context.regex` | `testScript` 与运行时正则脚本辅助函数 |
+| `context.aiBridge` | 服务端 AI 宿主桥接辅助接口 |
 | `getExtensionApi('workbench')` | `registerWorkspace`、`registerAgentTool`、`unregisterAgentTool`、`listAgentTools`、`registerAskProvider`、`registerSuggestRuleProvider`、`open`、`openPresetPackModal`、`registerSettings`、`getWorkspaces`、`getAskProviders`、`getSuggestRuleProviders`、`subscribe` |
 | `context.runPanel` | `createRunStore`、`createRunPanel`、`attachDock`、`openRunDock`、`toggleRunDock`、`getRunRecorder`、`events`、`withRound`、`withStreamingSection` |
-| `context.iterationLibrary` | `applyEdits`、`inverseEdit`、`registerOp`、`runner`、`storage`、`proposalBus`、`tools`、`render`、`textDiff`、`zoomOverlay`、`ui` |
+| `context.iterationLibrary` | `applyEdits`、`inverseEdit`、`registerOp`、`BUILT_IN_OPS`、`showConflictResolution`、`runner`、`proposalBus`、`tools`、`render`、`textDiff`、`zoomOverlay`、`ui` |
 | `context.skills` | `list`、`get`、`readFile`、`listFiles`、`search`、`writeFile`、`editFile`、`deleteFile`、`install`、`delete`、`rename`、`moveScope`、`importBundled`、`listBundledManifest`、`packForEmbed`、`previewExtractEmbed`、`executeExtractEmbed`、`importFromUrl` |
 | `context.imageGeneration` | `isAvailable`、`generate`、`getCapabilities`、`listPresets`、`getCurrentPreset`、`switchPreset`、`getAvailableLoras` |
 | `context.worldInfoEntry` | `template`、`create`、`delete`、`setButtonClass`、`setGlobalSelection`、`getSorted` |

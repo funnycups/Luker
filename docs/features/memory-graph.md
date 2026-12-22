@@ -20,7 +20,7 @@ Extraction can run built in or be delegated to the memory curator agent in [Mult
 
 1. Open **Workbench** (wand menu → **Workbench**, corner pill, `Alt+W`, or **Extensions → Memory → Open in Workbench**) and switch to the **Memory graph** workspace tab.
 2. Open the **Settings** view inside **Memory graph** and turn on Memory Graph.
-3. Choose the API connection and chat-completion preset used for extraction and recall. Each preset dropdown defaults to **Default (Built-in plugin-only)**, or pick **Follow active main preset** or a user preset. Click **View built-in plugin-only** to inspect parameters and entries in read-only mode or copy an editable version, or click **Derive from an existing preset** to open the preset workspace with **Built-in · plugin-only** selected as the reference. Extraction is structured bookkeeping, so a smaller model handles it well.
+3. Choose the API connection and chat-completion preset used for extraction and recall. Each preset dropdown defaults to **Default (Built-in plugin-only)**, or pick **Follow active main preset** or a user preset. Click **View built-in plugin-only** to inspect parameters and entries in read-only mode or copy an editable version, or click **Derive from an existing preset** to open **Workbench → AI Assistant** with a preset derivation prompt referencing **Built-in · plugin-only**. Extraction is structured bookkeeping, so a smaller model handles it well.
 4. Chat normally, then open **Memory graph** in Workbench to inspect the generated graph.
 
 ## Views in Workbench
@@ -31,7 +31,7 @@ The **Memory graph** workspace inside Workbench provides five views:
 - **Timeline** — chronological story view grouped by summary tiers.
 - **Data table** — tabular view of nodes with inline field editing.
 - **Memory structure** — edit memory types, record items, extraction rules, persistent injection toggles, templates, import/export, and the **Tag filter** (which strips thinking blocks or status bars before extraction and recall read AI replies).
-- **Settings** — extraction cadence and built-in floor hiding presets with live animated preview, LLM or RAG vector recall, compression thresholds, token usage trace, and iteration AI settings.
+- **Settings** — extraction cadence and built-in floor hiding presets with live animated preview, LLM or RAG vector recall, compression thresholds, and token usage trace.
 
 ### Extraction cadence and floor hiding
 

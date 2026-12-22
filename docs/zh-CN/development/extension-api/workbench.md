@@ -57,7 +57,7 @@ const unregister = wb.registerWorkspace({
     title: 'My Workspace',
     icon: 'mark',        // 工作台内置图标名或 DOM 节点
     order: 30,           // 侧栏升序排列权重
-    tone: 'other',       // 强调色令牌
+    tone: 'other',       // 强调色标识
     flush: true,         // 占满主内容区高度（取消外层内边距）
     isEnabled: () => true,
     mount(container, { app, opts }) {
@@ -181,8 +181,9 @@ const unregister = wb.registerSuggestRuleProvider({
 
 `actions` 支持的动作形态：
 
+- `{ kind: 'ai', ws?, label, prompt, primary? }` —— 打开限定到 `ws` 上下文的 **AI 问问**并预填 `prompt`
 - `{ kind: 'ask', label, question, primary? }` —— 打开 **AI 问问**并预填 `question`
-- `{ kind: 'setHorizon', label, value, primary? }` —— 调整记忆图常驻注入最大回溯楼层数
+- `{ kind: 'session', label, sessionId, primary? }` —— 打开 **AI 问问**并切换到指定 `sessionId` 会话
 - `{ label, run: async (app) => { ... }, primary? }` —— 执行接收工作台 `app` 句柄的自定义异步回调
 
 ## 注册设置界面
@@ -346,7 +347,7 @@ quickTiers?: {
 };
 ```
 
-`capture` 与 `restore` 必须成对声明，用于开箱方案、功能快捷开关与问问待确认修改的事务性回滚及跨刷新持久撤销。`actions` 用于向问问修改提议暴露带参数的操作，如追加忽略标签。
+`capture` 与 `restore` 必须成对声明，用于开箱方案与功能快捷开关的事务性回滚及跨刷新持久撤销。`actions` 用于声明随 schema 一并校验的带参数快捷操作。
 
 ### store 适配器
 
@@ -413,6 +414,15 @@ cm.createQuickProfile(spec: {
     apiKey?: string;
     model?: string;
     assignAs?: 'none' | 'main' | 'auxiliary';
+}): Promise<{ ok: boolean; profile?: object; error?: string }>
+cm.updateQuickProfile(spec: {
+    mode: 'chat' | 'embed' | 'rerank';
+    id: string;
+    name?: string;
+    source?: string;
+    apiUrl?: string;
+    apiKey?: string;
+    model?: string;
 }): Promise<{ ok: boolean; profile?: object; error?: string }>
 cm.deleteProfile(args: { mode: 'chat' | 'embed' | 'rerank'; id: string }): Promise<{ ok: boolean; deletedId?: string; deletedName?: string; error?: string }>
 cm.listModelsForDraft(

@@ -27,7 +27,7 @@ Open **Workbench** (wand menu → **Workbench**, corner pill, `Alt+W`, or **Exte
 
 ### Step 2 — Pick a model for the agents {#step-2}
 
-In **Orchestration → Settings**, choose the **Connection profile** and **Generation preset** under **Default API and prompt preset**. **Generation preset** defaults to **Default (Built-in plugin-only)** in Spec, Agenda, and Loop modes, and **Default (Built-in agent-director)** in Director mode; **Follow active main preset** uses the active main preset. Click **View built-in plugin-only** or **View built-in agent-director** to inspect or copy the built-in preset, or click **Derive from an existing preset** to open the preset workspace in **Adapt for orchestrator** mode. Assign a connection and preset per agent inside **Flow** to override the global default.
+In **Orchestration → Settings**, choose the **Connection profile** and **Generation preset** under **Default API and prompt preset**. **Generation preset** defaults to **Default (Built-in plugin-only)** in Spec, Agenda, and Loop modes, and **Default (Built-in agent-director)** in Director mode; **Follow active main preset** uses the active main preset. Click **View built-in plugin-only** or **View built-in agent-director** to inspect or copy the built-in preset, or click **Derive from an existing preset** to open **Workbench → AI Assistant** with a preset derivation prompt tailored to the active orchestration mode. Assign a connection and preset per agent inside **Flow** to override the global default.
 
 ::: tip Cost
 Every node in the orchestrator makes a model call. When the main chat uses a high-cost model, give the orchestrator a smaller one; for higher quality, assign a connection and preset per agent.
@@ -124,7 +124,7 @@ Spec, Agenda, Loop, and Director profiles can be imported and exported as JSON f
 
 ### Common configuration reference
 
-**Orchestration → Settings** covers the default API connection and generation preset, mode-specific runtime limits, cross-mode limits (recent assistant turns, tool-call retries, RPM limit), result injection settings, and the iteration AI settings.
+**Orchestration → Settings** covers the default API connection and generation preset, mode-specific runtime limits, cross-mode limits (recent assistant turns, tool-call retries, RPM limit), and result injection settings.
 
 ## Related
 

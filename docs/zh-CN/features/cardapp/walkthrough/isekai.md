@@ -102,7 +102,7 @@ AI 全部完成后，Studio 中间预览区自动重载，显示生成的 CardAp
 ## 5.（进阶）接入图像生成
 
 ::: warning 前置：SD/ComfyUI 后端
-本节需要先配置 SillyTavern 自带的 [图像生成扩展](https://docs.sillytavern.app/extensions/stable-diffusion/) 后端（本地 Stable Diffusion、ComfyUI 或远程 API 均可）。后端不可用时跳过本节。
+本节需要先在[图像生成与 AI 插图](/zh-CN/features/image-generation)中配置图像生成后端，支持本地 WebUI、ComfyUI 或云端接口。后端不可用时跳过本节。
 :::
 
 ```

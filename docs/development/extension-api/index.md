@@ -16,7 +16,12 @@ This is the complete reference for the Luker Extension API, intended for plugin 
 | [Character Card Replace Flow](/development/extension-api/character-replace-flow) | The registries that run when a character card is replaced: card binding preservation slots and post-replace world book actions |
 | [UI & Popups](/development/extension-api/ui-and-popups) | Popups, loaders, templates, message formatting, `context.themes.*` |
 | [Workbench API](/development/extension-api/workbench) | Unified Workbench platform — settings schema, embedded workspaces, Workbench Agent tools, Overview providers, local suggestion rules |
-| [Iteration Library](/development/extension-api/iteration-studio) | Shared `iterationLibrary` helpers — runner, storage, diffs, proposal bus, and lorebook/skill/preset tools |
+| [Iteration Library](/development/extension-api/iteration-studio) | Shared `iterationLibrary` helpers — runner, diffs, conflict resolution, proposal bus, and lorebook/skill/preset tools |
+| [Memory Graph API](/development/extension-api/memory-graph) | Session facade, read/write APIs, active store reload, and vector sync |
+| [Edits Library](/development/extension-api/edits-lib) | Structured non-destructive edits and inverse operations |
+| [Message Takeover](/development/extension-api/message-takeover) | Custom message takeover rendering and lifecycle |
+| [Preset Pack Spec](/development/extension-api/preset-pack-spec) | Orchestration preset pack format and import/export contract |
+| [Orchestrator Tools](/development/extension-api/orchestrator-tools) | Extension-registered tool contract for orchestration agents |
 | [Run Panel](/development/extension-api/run-panel) | Shared in-memory run trace and floating Run Dock for multi-step LLM tasks — rounds, streaming sections, Stop, export |
 | [Plugin Integration](/development/extension-api/plugin-integration) | Regex runtime, search tools, extension API registry, event system, i18n, settings storage, debug & scraper registration, tokenization, utilities, symbols & constants |
 | [Low-Level Endpoints](/development/extension-api/low-level-endpoints) | Raw HTTP routes (advanced / debugging only) |
@@ -41,7 +46,7 @@ For quickly finding where an API lives, the context object groups related APIs i
 
 | Namespace | Contents |
 |------|------|
-| `context.presets` | `builtins.*`, `list`, `getSelected`, `getLive`, `getStored`, `save`, `resolve`, `readExtensions`, `writeExtensions`, `state.*` |
+| `context.presets` | `builtins.*`, `list`, `getSelected`, `getLive`, `getStored`, `getGroups`, `save`, `rename`, `deleteBatch`, `restoreDefault`, `resolve`, `readExtensions`, `writeExtensions`, `state.*` |
 | `context.connectionProfiles` | `list`, `resolve` (deprecated for direct use) |
 | `context.variables.local` | `get`, `set`, `add`, `inc`, `dec`, `del`, `has` |
 | `context.variables.global` | `get`, `set`, `add`, `inc`, `dec`, `del`, `has` |
@@ -50,10 +55,12 @@ For quickly finding where an API lives, the context object groups related APIs i
 | `context.constants` | `unset`, `promptRoles`, `promptTypes`, `wiAnchor`, `wiPosition` |
 | `context.macros` | `register`, `registerAlias`, `registry`, `engine`, `category`, `envBuilder` |
 | `context.loader` | `show`, `hide`, `active`, `get`, `isBlocking`, `ToastMode`, `Handle` |
-| `context.themes` | `list`, `getActive`, `delete` |
+| `context.themes` | `list`, `getActive`, `rename`, `delete`, `deleteBatch`, `restore` |
+| `context.regex` | `testScript` and runtime regex script helpers |
+| `context.aiBridge` | Host bridge helpers for server-side AI operations |
 | `getExtensionApi('workbench')` | `registerWorkspace`, `registerAgentTool`, `unregisterAgentTool`, `listAgentTools`, `registerAskProvider`, `registerSuggestRuleProvider`, `open`, `openPresetPackModal`, `registerSettings`, `getWorkspaces`, `getAskProviders`, `getSuggestRuleProviders`, `subscribe` |
 | `context.runPanel` | `createRunStore`, `createRunPanel`, `attachDock`, `openRunDock`, `toggleRunDock`, `getRunRecorder`, `events`, `withRound`, `withStreamingSection` |
-| `context.iterationLibrary` | `applyEdits`, `inverseEdit`, `registerOp`, `runner`, `storage`, `proposalBus`, `tools`, `render`, `textDiff`, `zoomOverlay`, `ui` |
+| `context.iterationLibrary` | `applyEdits`, `inverseEdit`, `registerOp`, `BUILT_IN_OPS`, `showConflictResolution`, `runner`, `proposalBus`, `tools`, `render`, `textDiff`, `zoomOverlay`, `ui` |
 | `context.skills` | `list`, `get`, `readFile`, `listFiles`, `search`, `writeFile`, `editFile`, `deleteFile`, `install`, `delete`, `rename`, `moveScope`, `importBundled`, `listBundledManifest`, `packForEmbed`, `previewExtractEmbed`, `executeExtractEmbed`, `importFromUrl` |
 | `context.imageGeneration` | `isAvailable`, `generate`, `getCapabilities`, `listPresets`, `getCurrentPreset`, `switchPreset`, `getAvailableLoras` |
 | `context.worldInfoEntry` | `template`, `create`, `delete`, `setButtonClass`, `setGlobalSelection`, `getSorted` |

@@ -76,17 +76,17 @@ The saved connection appears under **Sync**. Automatic triggers continue afterwa
 | Only virtual or VPN network interfaces were detected | Select the address the other device can reach from the list shown on the pairing screen. |
 | Too many invalid pairing code attempts | Choose **Start a new pairing session** on the sharing device and use the new words or QR code. |
 | Unknown pairing word, checksum mismatch, or incomplete words | Compare each word with **Pairing words** on the sharing device and fix any typo or missing word. |
-| `PEER_CALLBACK_UNREACHABLE`: the other device cannot connect back | Check the host firewall and Wi-Fi or hotspot client isolation on both devices, then submit the same pairing code or link again. |
-| `PEER_FORBIDDEN` or `PEER_CALLBACK_FORBIDDEN` with HTTP 403 | For proxied or non-private access under an IP whitelist, add the peer IP or subnet to the whitelist on the rejecting device, then retry with the same session. |
-| `SELF_LOOPBACK_LINK`: link points to this device's own local address | Connect both devices to the same Wi-Fi or hotspot, start a new pairing session on the other device, and confirm a LAN address is selected. |
-| `PAIR_CODE_EXPIRED`: pairing code expired or was already used | Choose **Start a new pairing session** on the sharing device, then scan or enter the new code. |
-| `LAN_LISTENER_FAILED` or listener startup error banner | Another program is using the server port on that interface. Stop the conflicting process or change the server port in [Configuration](/guide/configuration) and restart. |
+| The other device cannot connect back | Check the host firewall and Wi-Fi or hotspot client isolation on both devices, then submit the same pairing code or link again. |
+| Rejected with HTTP 403 | For proxied or non-private access under an IP whitelist, add the peer IP or subnet to the whitelist on the rejecting device, then retry with the same session. |
+| Link points to this device's own local address | Connect both devices to the same Wi-Fi or hotspot, start a new pairing session on the other device, and confirm a LAN address is selected. |
+| Pairing code expired or was already used | Choose **Start a new pairing session** on the sharing device, then scan or enter the new code. |
+| Listener startup error banner | Another program is using the server port on that interface. Stop the conflicting process or change the server port in [Configuration](/guide/configuration) and restart. |
 | **Paired, but the first sync failed: …** | The connection was saved. Resolve the reported cause and choose **Sync now** on that backend. |
-| `NO_BASE_URL`: this device does not know the other device's address yet | Start a sync from the other device so it supplies its reachable address. |
-| `PEER_PROTOCOL_OUTDATED` | Upgrade the other Luker server, then sync again. |
-| `PEER_FORGOTTEN`, or an invalid old backend ID | Remove the affected local backend and pair again. |
+| This device does not know the other device's address yet | Start a sync from the other device so it supplies its reachable address. |
+| The other Luker server version is outdated | Upgrade the other Luker server, then sync again. |
+| Connection was forgotten or an old backend ID is invalid | Remove the affected local backend and pair again. |
 | Authentication failure | Check **Login account on the other device** and **Password** when pairing. For a saved connection whose credentials changed, remove and pair again. |
 | Account-handle mismatch | Sign in with matching account handles on both installations before pairing. |
-| `SYNC_PRIVATE_ADDRESS`: private-address rejection | Ask an administrator to permit private destinations through the [private-address policy](/guide/configuration#sync-private-addresses). |
-| `SYNC_BACKEND_MAINTENANCE` | The other device is updating sync settings. Allow it to finish, then choose **Sync now**. |
-| `PEER_UNREACHABLE` or other reachability error | Check both servers, the selected address, port, routing, and firewall, then retry with the same pairing session or choose **Sync now**. |
+| Private-address rejection | Ask an administrator to permit private destinations through the [private-address policy](/guide/configuration#sync-private-addresses). |
+| The other device is updating sync settings | Allow it to finish, then choose **Sync now**. |
+| Connection failed or unreachable | Check both servers, the selected address, port, routing, and firewall, then retry with the same pairing session or choose **Sync now**. |

@@ -181,8 +181,9 @@ const unregister = wb.registerSuggestRuleProvider({
 
 Supported action shapes in `actions`:
 
+- `{ kind: 'ai', ws?, label, prompt, primary? }` — opens **AI Assistant** scoped to `ws` with `prompt` pre-filled
 - `{ kind: 'ask', label, question, primary? }` — opens **AI Assistant** with `question` pre-filled
-- `{ kind: 'setHorizon', label, value, primary? }` — updates the memory persistent-injection lookback horizon
+- `{ kind: 'session', label, sessionId, primary? }` — opens **AI Assistant** on an existing `sessionId`
 - `{ label, run: async (app) => { ... }, primary? }` — runs a custom async handler receiving the Workbench `app` handle
 
 ## Registering a settings screen
@@ -346,7 +347,7 @@ quickTiers?: {
 };
 ```
 
-`capture` and `restore` are validated as a pair and power transactional rollback and cross-reload undo for scenario bundles, feature quick tiers, and Q&A approved proposals. `actions` expose parameterized quick actions (such as adding tag-filter exclusions) to Q&A modification proposals.
+`capture` and `restore` are validated as a pair and power transactional rollback and cross-reload undo for scenario bundles and feature quick tiers. `actions` declare parameterized quick-tier operations validated alongside the schema.
 
 ### The store adapter
 
@@ -413,6 +414,15 @@ cm.createQuickProfile(spec: {
     apiKey?: string;
     model?: string;
     assignAs?: 'none' | 'main' | 'auxiliary';
+}): Promise<{ ok: boolean; profile?: object; error?: string }>
+cm.updateQuickProfile(spec: {
+    mode: 'chat' | 'embed' | 'rerank';
+    id: string;
+    name?: string;
+    source?: string;
+    apiUrl?: string;
+    apiKey?: string;
+    model?: string;
 }): Promise<{ ok: boolean; profile?: object; error?: string }>
 cm.deleteProfile(args: { mode: 'chat' | 'embed' | 'rerank'; id: string }): Promise<{ ok: boolean; deletedId?: string; deletedName?: string; error?: string }>
 cm.listModelsForDraft(

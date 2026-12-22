@@ -42,7 +42,7 @@ imageGeneration.getCapabilities(): Promise<ImageCapabilities>
 | `supportsMultiCharacterPrompts` | `boolean` | Mirrors `protocol.supportsMultiCharacterPrompts`: whether `characterPrompts` positional character partitions are accepted |
 | `supportsDynamicAspectRatio` | `boolean` | Mirrors `protocol.supportsDynamicAspectRatio`: whether per-request `aspectRatio` overrides are accepted |
 | `availableLoras` | `{ names: string[], includeWeight: boolean }` | Dynamic LoRA catalog exposed by the active ComfyUI workflow |
-| `protocol` | `ProtocolCapabilities` | Underlying backend and workflow protocol support independent of user preset switches (`supportsCharacterReference`, `maxCharacterReferences`, `supportsStyleReference`, `maxStyleReferences`, `supportsSourceImage`, `supportsMultiCharacterPrompts`, `supportsDynamicAspectRatio`, `sharedReferenceSlots`, `maxTotalReferences`, `comfyReferenceSlotCount`, `comfyWorkflowError`) |
+| `protocol` | `ProtocolCapabilities` | Underlying backend and workflow protocol support independent of user preset switches (`supportsCharacterReference`, `maxCharacterReferences`, `supportsStyleReference`, `maxStyleReferences`, `supportsOutfitReference`, `maxPreciseReferences`, `supportsSourceImage`, `supportsMultiCharacterPrompts`, `supportsDynamicAspectRatio`, `sharedReferenceSlots`, `maxTotalReferences`, `comfyReferenceSlotCount`, `comfyWorkflowError`) |
 | `warnings` | `Array<{ code: string, message: string, affects: Array<'character_image' \| 'style' \| 'source'> }>` | Configuration conflicts where enabled user reference switches contradict backend `protocol` support or ComfyUI workflow `%ref_image%` slots |
 
 Top-level `supportsCharacterReference`, `supportsStyleReference`, and `supportsSourceImage` reflect the active preset's user-controlled switches consumed by AI agents and UI entry points, while `protocol.supports*` reports what the active backend, model, and ComfyUI workflow actually accept. Explicit `generate({ references })` calls validate passed `references` together with any merged preset `style_references` against `protocol` rather than user switches, throwing an actionable error when a role, workflow slot, or `protocol` limit is exceeded instead of silently dropping inputs.
@@ -68,6 +68,7 @@ imageGeneration.generate(
 | `prompt` | `string` | Required positive image prompt |
 | `negativePrompt` | `string` | Optional negative prompt |
 | `aspectRatio` | `'1:1' \| '2:3' \| '3:2' \| '3:4' \| '4:3' \| '9:16' \| '16:9'` | Per-request aspect ratio override mapped to backend dimensions or native aspect parameter |
+| `resolutionTier` | `string` | Optional native resolution tier override supported by the active backend |
 | `width` / `height` | `number` | Explicit pixel dimension overrides |
 | `seed` | `number` | Optional generation seed |
 | `loras` | `Array<{ name: string, weight?: number }>` | Dynamic LoRA selections for standard ComfyUI workflows |
@@ -81,7 +82,7 @@ imageGeneration.generate(
 
 ### Reference Image Entries
 
-Each item in `references` accepts managed server-relative paths under `/user/images/`, `/characters/`, or `/User Avatars/`:
+Each item in `references` accepts managed server-relative paths under `/user/images/`, `/characters/`, or `/User Avatars/` with `role` set to `'character'`, `'style'`, `'outfit'`, or `'source'`:
 
 ```js
 const result = await Luker.getContext().imageGeneration.generate({
@@ -140,5 +141,5 @@ if (searchApi) {
 ## Related Pages
 
 - [Image Generation & AI Illustration](/features/image-generation) — user guide for backends, character archive, and Workbench Studio
-- [Workbench API](/development/extension-api/workbench) — embedded workspace and iteration target registration
+- [Workbench API](/development/extension-api/workbench) — embedded workspace and Workbench Agent tool registration
 - [Plugin Integration](/development/extension-api/plugin-integration) — `registerExtensionApi` and runtime regex providers

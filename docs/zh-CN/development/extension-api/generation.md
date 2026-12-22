@@ -79,7 +79,7 @@ context.generateTask({
 
 ### 宏替换
 
-`substituteMacros` 默认为 `true`，`generateTask` 会在拼装前对每条 task 消息的字符串 `content` 跑一遍 `substituteParams`。这样插件请求里也能解析跟主聊天路径一致的 <span v-pre>`{{...}}`</span> 宏 —— 包括 Luker 内置宏（<span v-pre>`{{user}}`</span>、<span v-pre>`{{char}}`</span>、<span v-pre>`{{persona}}`</span>、<span v-pre>`{{datetime}}`</span>、<span v-pre>`{{random:a,b}}`</span> 等）和经由同一引擎注册的扩展宏（例如 MagVarUpdate 的 <span v-pre>`{{getvar::}}`</span> 系列）。
+`substituteMacros` 默认为 `true`，`generateTask` 会在拼装前对每条 task 消息的字符串 `content` 跑一遍 `substituteParams`。这样插件请求里也能解析跟主聊天路径一致的 <span v-pre>`{{...}}`</span> 宏 —— 包括 Luker 内置宏（<span v-pre>`{{user}}`</span>、<span v-pre>`{{char}}`</span>、<span v-pre>`{{persona}}`</span>、<span v-pre>`{{datetime}}`</span>、<span v-pre>`{{random:a,b}}`</span>、<span v-pre>`{{getvar::}}`</span> 等）以及通过 `MacroRegistry.registerMacro` 注册的扩展宏。
 
 带副作用的宏（<span v-pre>`{{setvar::}}`</span>、<span v-pre>`{{addvar::}}`</span>、<span v-pre>`{{incvar::}}`</span>、<span v-pre>`{{decvar::}}`</span>、<span v-pre>`{{deletevar::}}`</span>）会通过 `skipSideEffects: true` 直接剥除，否则插件每次请求均会重新触发这些写入并污染 `chat_metadata.variables`。
 
@@ -452,9 +452,9 @@ const calls = result.toolCalls.filter(c => allowedNames.has(c.name));
 
 ### 注意事项
 
-- `generateTask` 内部固定使用 `requestScope: 'extension_internal'`，你不再需要传这个字段。
+- `generateTask` 内部固定使用 `requestScope: 'extension_internal'`，调用方无需传入该字段。
 - 传了 `tools` 就隐含 `replaceTools: true`，没有单独的开关。
-- 推荐 API 不再暴露 `apiSettingsOverride` 路径。如果确实需要原始 override（高级用法），可以走 `connectionProfiles.resolve` 加底层 dispatcher，见 [底层参考](#底层参考)。
+- 需要原始覆盖参数时使用 `connectionProfiles.resolve` 配合底层 dispatcher，见 [底层参考](#底层参考)。
 
 ## 工具注册
 
