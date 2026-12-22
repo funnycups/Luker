@@ -201,6 +201,57 @@ describe('2.3 Layer 1 character preset mutations synchronize preset state sideca
             { collection: 'openai', name: 'Beta', origin: { kind: 'character', avatar: 'Aqua.png' } },
         );
     });
+
+    test('rolls back card state when deleteAll returns { ok: false } or rename returns { ok: false }', async () => {
+        const character = {
+            avatar: 'Aqua.png',
+            data: {
+                extensions: {
+                    luker: {
+                        chat_completion_preset: {
+                            presets: [
+                                { name: 'Alpha', preset: { temperature: 0.5 } },
+                                { name: 'Beta', preset: { temperature: 0.7 } },
+                            ],
+                            defaultPresetName: 'Alpha',
+                        },
+                    },
+                },
+            },
+        };
+        const stateRename = jest.fn(async () => ({ ok: false }));
+        const stateDeleteAll = jest.fn(async () => ({ ok: false }));
+        const api = createCharacterPresetsApi({
+            getContext: () => ({
+                characters: [character],
+                writeExtensionField: async (_id, ns, updater) => {
+                    character.data.extensions[ns] = await updater(structuredClone(character.data.extensions[ns]));
+                    return true;
+                },
+                presets: {
+                    state: {
+                        rename: stateRename,
+                        deleteAll: stateDeleteAll,
+                    },
+                },
+            }),
+        });
+
+        await expect(api.removeCharacterBoundPreset(character, 'Alpha')).rejects.toThrow(/delete preset state/i);
+        expect(character.data.extensions.luker.chat_completion_preset.presets.map(p => p.name)).toEqual(['Alpha', 'Beta']);
+        expect(character.data.extensions.luker.chat_completion_preset.defaultPresetName).toBe('Alpha');
+
+        await expect(api.clearAllCharacterBoundPresets(character)).rejects.toThrow(/delete preset state/i);
+        expect(character.data.extensions.luker.chat_completion_preset.presets.map(p => p.name)).toEqual(['Alpha', 'Beta']);
+
+        await expect(api.writeCharacterBoundStateById(0, { presets: [{ name: 'Beta', preset: { temperature: 0.7 } }], defaultPresetName: 'Beta' }))
+            .rejects.toThrow(/delete preset state/i);
+        expect(character.data.extensions.luker.chat_completion_preset.presets.map(p => p.name)).toEqual(['Alpha', 'Beta']);
+
+        await expect(api.renameCharacterBoundPreset(character, 'Alpha', 'AlphaNew')).rejects.toThrow(/rename preset state/i);
+        expect(character.data.extensions.luker.chat_completion_preset.presets.map(p => p.name)).toEqual(['Alpha', 'Beta']);
+        expect(character.data.extensions.luker.chat_completion_preset.defaultPresetName).toBe('Alpha');
+    });
 });
 
 describe.each(['fs', 'sqlite'])('2.3 server-side bound preset state lifecycle (%s engine)', (mode) => {

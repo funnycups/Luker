@@ -187,10 +187,11 @@ describe('migrateLegacyPluginIterationAi', () => {
             hotkey: '',
             ai: {
                 default: { connection: 'LegacyShared', preset: 'LegacySharedPreset' },
-                card: { connection: 'LegacyCardConn', preset: 'LegacyCardPreset' },
                 'card-app-studio': { connection: 'LegacyCardConn', preset: 'LegacyCardPreset' },
             },
         });
+        expect(ext.workbench.ai.card).toBeUndefined();
+        expect(ext.luker_workbench.ai.card).toBeUndefined();
     });
 
     test('does not materialize workbench from luker_workbench when nothing is migrated', () => {

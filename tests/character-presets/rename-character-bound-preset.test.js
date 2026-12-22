@@ -153,6 +153,26 @@ test('writeCharacterBoundStateById normalizes empty defaultPresetName to null', 
     });
 });
 
+test('writeCharacterBoundStateById trims preset names and strips connection fields from preset bodies', async () => {
+    const character = makeCharacter([], null);
+    mockGetContext.mockReturnValue({
+        characters: [character],
+        writeExtensionField: mockWriteExtensionField,
+    });
+
+    await writeCharacterBoundStateById(0, {
+        presets: [
+            { name: '  A  ', preset: { temperature: 0.6, chat_completion_source: 'openai', openai_model: 'gpt-4o' } },
+            { name: '   ', preset: { temperature: 0.1 } },
+        ],
+        defaultPresetName: 'A',
+    });
+    expect(character.data.extensions.luker.chat_completion_preset).toEqual({
+        presets: [{ name: 'A', preset: { temperature: 0.6 } }],
+        defaultPresetName: 'A',
+    });
+});
+
 test('scheduleMigrationFlush skips persisting when already migrated and logs instead of throwing on failure', async () => {
     const character = makeCharacter([{ name: 'X', preset: {} }], 'X');
     let committed = false;

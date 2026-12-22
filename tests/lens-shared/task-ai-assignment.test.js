@@ -279,4 +279,26 @@ describe('platform task AI assignment and native drawer controls without Workben
         expect(savePrefs({ theme: 'dark' })).toBeNull();
         expect(globalThis.localStorage.getItem('workbench.prefs.v1')).toBe('{corrupted-json');
     });
+
+    test('clearing card-app-studio after migrating legacy workbench.ai.card stays empty', () => {
+        const ctx = {
+            extensionSettings: {
+                workbench: {
+                    ai: {
+                        card: { connection: 'LegacyCardConn', preset: 'LegacyCardPreset' },
+                    },
+                },
+            },
+            saveSettingsDebounced: jest.fn(),
+        };
+
+        expect(readTaskAiAssignment('card-app-studio', ctx)).toMatchObject({
+            connection: 'LegacyCardConn',
+            preset: 'LegacyCardPreset',
+        });
+
+        const cleared = writeTaskAiAssignment('card-app-studio', { connection: '', preset: '' }, ctx);
+        expect(cleared).toMatchObject({ connection: '', preset: '' });
+        expect(ctx.extensionSettings.workbench.ai.card).toBeUndefined();
+    });
 });

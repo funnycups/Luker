@@ -141,7 +141,7 @@ export function createCharacterPresetsApi({ getContext }) {
             const ref = buildBoundPresetStateRef(character, name);
             if (!ref) continue;
             const res = await deleteAll(ref);
-            if (res && res.ok === false) {
+            if (res === false || (res && res.ok === false)) {
                 throw new Error(`Failed to delete preset state sidecars for '${name}'`);
             }
         }
@@ -154,10 +154,24 @@ export function createCharacterPresetsApi({ getContext }) {
             throw new Error(`writeCharacterBoundStateById: character not found at index ${characterId}`);
         }
         const rawDefault = typeof state?.defaultPresetName === 'string' ? state.defaultPresetName.trim() : '';
-        const snapshotPresets = Array.isArray(state?.presets) ? structuredClone(state.presets) : [];
-        const nextNameSet = new Set(snapshotPresets.map(p => String(p?.name || '').trim()).filter(Boolean));
+        const snapshotPresets = (Array.isArray(state?.presets) ? state.presets : [])
+            .map(p => {
+                const trimmedName = String(p?.name || '').trim();
+                if (!trimmedName) return null;
+                return {
+                    name: trimmedName,
+                    preset: stripOpenAIConnectionFieldsFromPreset(structuredClone(p?.preset ?? {})),
+                };
+            })
+            .filter(Boolean);
+        const nextNameSet = new Set(snapshotPresets.map(p => p.name));
+        let previousState = null;
         let removedNames = [];
         await mutateCharacterBoundState(character, cur => {
+            previousState = {
+                presets: structuredClone(cur.presets),
+                defaultPresetName: cur.defaultPresetName,
+            };
             removedNames = cur.presets
                 .map(p => String(p?.name || '').trim())
                 .filter(name => name && !nextNameSet.has(name));
@@ -166,7 +180,16 @@ export function createCharacterPresetsApi({ getContext }) {
                 defaultPresetName: rawDefault || null,
             };
         });
-        await deleteBoundPresetStates(character, removedNames);
+        try {
+            await deleteBoundPresetStates(character, removedNames);
+        } catch (error) {
+            if (previousState) {
+                await mutateCharacterBoundState(character, () => previousState).catch((rollbackError) => {
+                    console.error('writeCharacterBoundStateById: failed to roll back card state after sidecar delete failure', rollbackError);
+                });
+            }
+            throw error;
+        }
     }
 
     function listCharacterBoundPresets(character) {
@@ -216,15 +239,29 @@ export function createCharacterPresetsApi({ getContext }) {
 
     async function removeCharacterBoundPreset(character, name) {
         const trimmed = String(name || '').trim();
+        let previousState = null;
         await mutateCharacterBoundState(character, cur => {
             if (!cur.presets.some(p => p.name === trimmed)) {
                 throw new Error(`removeCharacterBoundPreset: not found: ${trimmed}`);
             }
+            previousState = {
+                presets: structuredClone(cur.presets),
+                defaultPresetName: cur.defaultPresetName,
+            };
             const nextPresets = cur.presets.filter(p => p.name !== trimmed);
             const nextDefault = cur.defaultPresetName === trimmed ? null : cur.defaultPresetName;
             return { presets: nextPresets, defaultPresetName: nextDefault };
         });
-        await deleteBoundPresetStates(character, [trimmed]);
+        try {
+            await deleteBoundPresetStates(character, [trimmed]);
+        } catch (error) {
+            if (previousState) {
+                await mutateCharacterBoundState(character, () => previousState).catch((rollbackError) => {
+                    console.error('removeCharacterBoundPreset: failed to roll back card state after sidecar delete failure', rollbackError);
+                });
+            }
+            throw error;
+        }
     }
 
     async function setCharacterBoundDefault(character, name) {
@@ -285,7 +322,8 @@ export function createCharacterPresetsApi({ getContext }) {
                 renameError = error;
                 migrated = false;
             }
-            if (migrated === false) {
+            const renameFailed = migrated === false || (migrated && typeof migrated === 'object' && migrated.ok === false);
+            if (renameFailed) {
                 try {
                     await mutateCharacterBoundState(character, cur => {
                         const idx = cur.presets.findIndex(p => p.name === newTrim);
@@ -309,12 +347,26 @@ export function createCharacterPresetsApi({ getContext }) {
     }
 
     async function clearAllCharacterBoundPresets(character) {
+        let previousState = null;
         let removedNames = [];
         await mutateCharacterBoundState(character, cur => {
+            previousState = {
+                presets: structuredClone(cur.presets),
+                defaultPresetName: cur.defaultPresetName,
+            };
             removedNames = cur.presets.map(p => String(p?.name || '').trim()).filter(Boolean);
             return { presets: [], defaultPresetName: null };
         });
-        await deleteBoundPresetStates(character, removedNames);
+        try {
+            await deleteBoundPresetStates(character, removedNames);
+        } catch (error) {
+            if (previousState) {
+                await mutateCharacterBoundState(character, () => previousState).catch((rollbackError) => {
+                    console.error('clearAllCharacterBoundPresets: failed to roll back card state after sidecar delete failure', rollbackError);
+                });
+            }
+            throw error;
+        }
     }
 
     return {

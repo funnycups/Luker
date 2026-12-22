@@ -203,4 +203,28 @@ describe('Deterministic X-Luker-Request-Source attribution', () => {
         expect(hordeServerSource).toContain('startInspection');
         expect(hordeServerSource).toContain('Boolean(request.body.nsfw)');
     });
+
+    test('attributes explicit card-app-studio source and omits retired iteration studio rules', () => {
+        const explicit = requestAttribution.attribute({
+            id: 'req-card-app',
+            type: 'chat',
+            explicitSource: 'card-app-studio',
+            fullMessages: [{ role: 'user', content: 'hello' }],
+        });
+        expect(explicit).toEqual({
+            kind: 'card-app',
+            source: 'card-app-studio',
+            label: 'CardApp Studio',
+            guessed: false,
+        });
+
+        for (const retiredText of ['cpa_list_entries', 'cea_update_field', 'mg_schema_patch', 'mg_graph_edit', 'sd_generate_prompt']) {
+            const res = requestAttribution.attribute({
+                id: `req-${retiredText}`,
+                type: 'chat',
+                fullMessages: [{ role: 'system', content: retiredText }],
+            });
+            expect(res.kind).not.toBe('iterate');
+        }
+    });
 });

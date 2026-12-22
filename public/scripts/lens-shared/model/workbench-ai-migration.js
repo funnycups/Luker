@@ -133,10 +133,18 @@ export function migrateLegacyPluginIterationAi(extensionSettings) {
     };
 
     // 1. Prefer legacy workbench.ai.card (newer slot) over older character_editor_assistant.request*
+    //    and delete the retired `ai.card` slot in place so clearing `card-app-studio` later stays empty.
     const currentWb = existingWorkbench();
     const legacyWbCard = isPlainObject(currentWb?.ai?.card) ? currentWb.ai.card : null;
     if (legacyWbCard) {
         fillTarget('card-app-studio', trimString(legacyWbCard.connection), trimString(legacyWbCard.preset));
+    }
+    for (const wbKey of ['workbench', 'luker_workbench']) {
+        const wbBucket = extensionSettings[wbKey];
+        if (isPlainObject(wbBucket?.ai) && Object.hasOwn(wbBucket.ai, 'card')) {
+            delete wbBucket.ai.card;
+            mutated = true;
+        }
     }
 
     // 2. Migrate remaining legacy plugin keys and delete retired fields in place
