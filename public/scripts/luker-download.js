@@ -27,6 +27,7 @@ const DEFAULT_POLL_INTERVAL_MS = 250;
  * @property {string} [url]           Direct same-origin GET download URL (used when `ticketUrl` is omitted).
  * @property {string} [fileName]      Suggested filename fallback when the ticket response omits one.
  * @property {string} mimeType        MIME type for the saved file.
+ * @property {string} [method]        HTTP method for direct `url` downloads (must be `'GET'`).
  * @property {Record<string,string>} [headers] Request headers for the ticket POST request.
  * @property {string|null} [body]     Serialized JSON body for the ticket POST request.
  * @property {(progress: { loaded: number, total: number }) => void} [onProgress]
@@ -60,11 +61,12 @@ export function triggerNativeDownload(opts) {
         throw new Error('triggerNativeDownload: url is required');
     }
 
+    const safeFileName = String(fileName ?? '');
     const bridge = (typeof window !== 'undefined') ? window.LukerAndroid : null;
     if (bridge && typeof bridge.saveFileFromUrl === 'function') {
         bridge.saveFileFromUrl(JSON.stringify({
             url,
-            fileName,
+            fileName: safeFileName,
             mimeType,
             method: 'GET',
             headers: {},
@@ -75,9 +77,7 @@ export function triggerNativeDownload(opts) {
 
     const anchor = document.createElement('a');
     anchor.href = url;
-    if (fileName) {
-        anchor.download = fileName;
-    }
+    anchor.setAttribute('download', safeFileName);
     document.body.appendChild(anchor);
     anchor.click();
     document.body.removeChild(anchor);
@@ -221,6 +221,7 @@ export async function downloadFromServer(opts) {
         url = '',
         fileName = '',
         mimeType,
+        method = 'GET',
         headers = {},
         body = null,
         onProgress = null,
@@ -233,8 +234,18 @@ export async function downloadFromServer(opts) {
     }
 
     if (!ticketUrl) {
+        const normalizedMethod = String(method ?? 'GET').trim().toUpperCase() || 'GET';
+        if (normalizedMethod !== 'GET' || body !== null) {
+            throw new Error(
+                `downloadFromServer: direct url downloads only support GET without a request body (got method=${normalizedMethod}); pass ticketUrl to mint a single-use download ticket for POST downloads.`,
+            );
+        }
         const dispatch = triggerNativeDownload({ url, fileName, mimeType });
         return { via: dispatch.via, fileName, size: 0 };
+    }
+
+    if (signal?.aborted) {
+        throw createAbortError();
     }
 
     const ticketResponse = await fetch(ticketUrl, {
@@ -253,6 +264,10 @@ export async function downloadFromServer(opts) {
     const resolvedFileName = String(ticketData?.fileName || fileName || '');
     if (!downloadUrl) {
         throw new Error('Server did not return a download URL.');
+    }
+
+    if (signal?.aborted) {
+        throw createAbortError();
     }
 
     const dispatch = triggerNativeDownload({

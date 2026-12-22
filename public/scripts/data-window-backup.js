@@ -301,14 +301,16 @@ export function createBackupSource(state, emit, options = {}) {
         /**
          * Downloads a backup ZIP of the selected categories.
          * @param {string[]} categories Category ids
-         * @param {(progress: { stage: 'pack'|'download', percent?: number, loaded?: number }) => void} onProgress Progress observer
+         * @param {(progress: { stage: 'pack'|'download', percent?: number, loaded?: number }) => void} [onProgress] Progress observer
+         * @param {{ signal?: AbortSignal | null }} [options] Optional abort signal
          * @returns {Promise<{ fileName: string, size: number }>}
          */
-        async downloadBackup(categories, onProgress = () => {}) {
+        async downloadBackup(categories, onProgress = () => {}, { signal = null } = {}) {
             const selection = toSelection(categories);
             onProgress({ stage: 'pack' });
             try {
                 return await downloadUserBackup(resolveHandle(), selection, {
+                    signal,
                     // The archive is zipped while it streams, so the size is
                     // usually unknown; stay on "packing" and report bytes.
                     onProgress: ({ loaded, total }) => onProgress(total > 0 && loaded > 0
@@ -316,6 +318,9 @@ export function createBackupSource(state, emit, options = {}) {
                         : { stage: 'pack', loaded }),
                 });
             } catch (error) {
+                if (signal?.aborted || error?.name === 'AbortError') {
+                    throw Object.assign(new Error('Backup download cancelled'), { name: 'AbortError', code: 'ABORTED' });
+                }
                 if (error?.status === 403 && /disabled/i.test(String(error.serverMessage || ''))) {
                     state.caps = { ...state.caps, allowFullBackup: false };
                     emit();

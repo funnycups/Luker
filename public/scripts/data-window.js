@@ -153,7 +153,7 @@ const shared = { pending: new Set(), jobsByHandle: new Map(), jobListeners: new 
 function getSharedJobs(key) {
     if (!shared.jobsByHandle.has(key)) {
         shared.jobsByHandle.set(key, {
-            backup: { running: false, stage: null, percent: 0, done: null, error: null },
+            backup: { running: false, stage: null, percent: 0, loaded: 0, done: null, error: null, abort: null },
             restore: { file: null, mode: 'merge', needsDb: null, db: { host: '', port: '', user: '', pass: '', name: '' }, running: false, stage: -1, percent: 0, note: '', done: null, error: null, interrupted: null },
             migrate: { link: null, token: '', addresses: [], details: [], addr: '', confirmedAddr: '', lanListener: null, expiresAt: 0, inLink: '', mode: 'merge', running: false, stage: -1, percent: 0, done: null, error: null, busy: false, linkError: null, linkCats: null, linkSeq: 0, addrSeq: 0 },
         });
@@ -1092,7 +1092,7 @@ export class DataPages extends LukerWindow {
             ${blocked ? `<div class="dw-banner error">${ic('lock')}<span>${t`The server has disabled backup downloads`}</span></div>` : ''}
             ${this.backupCats(t`Content to back up`)}
             ${status}
-            ${this.foot(`<button class="dw-btn primary big${b.running ? ' busy' : ''}" data-act="backup-go" ${this.backupSel.size && !blocked ? this.lockAttr(b.running) : 'disabled'}>${ic('download')}${t`Download backup`}</button>`)}`;
+            ${this.foot(`${b.running ? `<button class="dw-btn big" data-act="backup-cancel">${t`Cancel`}</button>` : ''}<button class="dw-btn primary big${b.running ? ' busy' : ''}" data-act="backup-go" ${this.backupSel.size && !blocked ? this.lockAttr(b.running) : 'disabled'}>${ic('download')}${t`Download backup`}</button>`)}`;
     }
 
     viewRestore() {
@@ -1592,6 +1592,7 @@ export class DataPages extends LukerWindow {
                 this.toast(t`Upload discarded`);
                 return this.rerender();
             case 'backup-go': return this.backupGo();
+            case 'backup-cancel': return this.backupCancel();
             case 'pick': return this.root.querySelector('[data-role="file"]')?.click();
             case 'file-x':
                 if (this.f.restore.uploaded || this.f.restore.interrupted) this.p.cancelUpload();
@@ -2174,21 +2175,46 @@ export class DataPages extends LukerWindow {
         }
     }
 
+    backupCancel() {
+        const b = this.f.backup;
+        if (!b.running) return;
+        const ctrl = b.abort;
+        b.abort = null;
+        b.running = false;
+        b.error = null;
+        ctrl?.abort();
+        notifyJob(this.jobsKey, 'backup', true, {});
+    }
+
     async backupGo() {
         const b = this.f.backup;
-        Object.assign(b, { running: true, done: null, error: null, stage: 'pack', percent: 0 });
+        if (b.running) return;
+        const abort = new AbortController();
+        Object.assign(b, { running: true, done: null, error: null, stage: 'pack', percent: 0, loaded: 0, abort });
         this.rerender();
         let error;
         try {
-            b.done = await this.p.downloadBackup([...this.backupSel], p => {
+            const done = await this.p.downloadBackup([...this.backupSel], p => {
+                if (b.abort !== abort || abort.signal.aborted) return;
                 Object.assign(b, p);
                 notifyJob(this.jobsKey, 'backup');
-            });
+            }, { signal: abort.signal });
+            if (b.abort === abort && !abort.signal.aborted) {
+                b.done = done;
+            }
         } catch (err) {
-            error = b.error = err.message;
+            if (!abort.signal.aborted && err?.code !== 'ABORTED' && err?.name !== 'AbortError') {
+                error = err.message;
+                if (b.abort === abort) {
+                    b.error = error;
+                }
+            }
         } finally {
-            b.running = false;
-            notifyJob(this.jobsKey, 'backup', true, { error });
+            if (b.abort === abort) {
+                b.abort = null;
+                b.running = false;
+                notifyJob(this.jobsKey, 'backup', true, { error });
+            }
         }
     }
 

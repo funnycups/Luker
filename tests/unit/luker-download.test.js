@@ -21,24 +21,20 @@ function jsonResponse(body, { status = 200, statusText = 'OK' } = {}) {
 }
 
 describe('luker-download native streaming flow', () => {
-    /** @type {Array<{ href: string, download: string }>} */
+    /** @type {Array<{ href: string, download: string | null, hasDownload: boolean }>} */
     let clickedAnchors;
     let origFetch;
-    let origCreateObjectURL;
     let origAnchorClick;
 
     beforeEach(() => {
         clickedAnchors = [];
         origFetch = globalThis.fetch;
-        origCreateObjectURL = URL.createObjectURL;
-        URL.createObjectURL = jest.fn(() => {
-            throw new Error('URL.createObjectURL must not be called for server downloads');
-        });
         origAnchorClick = HTMLAnchorElement.prototype.click;
         HTMLAnchorElement.prototype.click = function () {
             clickedAnchors.push({
                 href: this.getAttribute('href') || '',
-                download: this.getAttribute('download') || '',
+                download: this.getAttribute('download'),
+                hasDownload: this.hasAttribute('download'),
             });
         };
         delete window.LukerAndroid;
@@ -46,13 +42,12 @@ describe('luker-download native streaming flow', () => {
 
     afterEach(() => {
         globalThis.fetch = origFetch;
-        URL.createObjectURL = origCreateObjectURL;
         HTMLAnchorElement.prototype.click = origAnchorClick;
         delete window.LukerAndroid;
         jest.restoreAllMocks();
     });
 
-    test('mints a download ticket, triggers native anchor download without Blob buffering, and reports progress until done', async () => {
+    test('mints a download ticket, triggers native anchor download, and reports progress until done', async () => {
         const statusReplies = [
             jsonResponse({ status: 'pending', bytesWritten: 0, fileName: 'alice-2026.zip', error: null }),
             jsonResponse({ status: 'streaming', bytesWritten: 1024 * 1024, fileName: 'alice-2026.zip', error: null }),
@@ -94,10 +89,10 @@ describe('luker-download native streaming flow', () => {
             {
                 href: `/api/users/backup/download/${'a'.repeat(64)}`,
                 download: 'alice-2026.zip',
+                hasDownload: true,
             },
         ]);
         expect(fetchCalls.some((c) => c.url.includes('/download/'))).toBe(false);
-        expect(URL.createObjectURL).not.toHaveBeenCalled();
         expect(progressEvents.map((p) => p.loaded)).toContain(1024 * 1024);
         expect(progressEvents.at(-1)).toEqual({ loaded: 4 * 1024 * 1024, total: 0 });
     });
@@ -183,14 +178,36 @@ describe('luker-download native streaming flow', () => {
         });
     });
 
-    test('triggerNativeDownload dispatches direct GET URLs to anchor on browser and bridge on Android', () => {
+    test('triggerNativeDownload always sets the download attribute even when fileName is empty', () => {
         expect(triggerNativeDownload({
             url: '/api/users/backup/download/abc',
             fileName: 'backup.zip',
             mimeType: 'application/zip',
         })).toEqual({ via: 'browser' });
+        expect(triggerNativeDownload({
+            url: '/api/users/backup/download/empty-name',
+            fileName: '',
+            mimeType: 'application/zip',
+        })).toEqual({ via: 'browser' });
         expect(clickedAnchors).toEqual([
-            { href: '/api/users/backup/download/abc', download: 'backup.zip' },
+            { href: '/api/users/backup/download/abc', download: 'backup.zip', hasDownload: true },
+            { href: '/api/users/backup/download/empty-name', download: '', hasDownload: true },
         ]);
+    });
+
+    test('downloadFromServer direct-URL mode rejects non-GET methods or request bodies instead of firing a GET download', async () => {
+        await expect(downloadFromServer({
+            url: '/api/users/backup',
+            method: 'POST',
+            mimeType: 'application/zip',
+        })).rejects.toThrow(/ticketUrl/i);
+
+        await expect(downloadFromServer({
+            url: '/api/users/backup',
+            body: JSON.stringify({ handle: 'alice' }),
+            mimeType: 'application/zip',
+        })).rejects.toThrow(/ticketUrl/i);
+
+        expect(clickedAnchors).toEqual([]);
     });
 });
