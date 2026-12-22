@@ -313,18 +313,28 @@ export function registerSettingsHandler(tx) {
     const client = tx._client;
     tx._handlers.set('settings', {
         async get(key) {
-            const r = await client.query('SELECT doc FROM settings WHERE handle=$1', [key.handle]);
+            const r = await client.query('SELECT doc::text AS doc FROM settings WHERE handle=$1', [key.handle]);
             if (!r.rows.length) return null;
-            return coerceJson(r.rows[0].doc);
+            const raw = r.rows[0].doc;
+            return typeof raw === 'string' ? JSON.parse(raw) : raw;
         },
         async read(key) {
-            const r = await client.query('SELECT doc FROM settings WHERE handle=$1', [key.handle]);
+            const r = await client.query('SELECT doc::text AS doc FROM settings WHERE handle=$1', [key.handle]);
             if (!r.rows.length) return { exists: false };
-            return { exists: true, valid: true, value: coerceJson(r.rows[0].doc) };
+            const raw = r.rows[0].doc;
+            const value = typeof raw === 'string' ? JSON.parse(raw) : raw;
+            return { exists: true, valid: true, value };
         },
         async getResourceField(key, segments) {
             const r = await client.query(
-                'SELECT jsonb_typeof(doc #> $2::text[]) AS type, doc #> $2::text[] AS value FROM settings WHERE handle=$1',
+                `SELECT CASE
+                    WHEN coalesce(array_length($2::text[], 1), 0) = 0
+                      OR (SELECT bool_and(jsonb_typeof(doc #> ($2::text[])[1:i]) = 'object')
+                          FROM generate_series(0, array_length($2::text[], 1) - 1) AS i)
+                    THEN jsonb_typeof(doc #> $2::text[])
+                 END AS type,
+                 doc #> $2::text[] AS value
+                 FROM settings WHERE handle=$1`,
                 [key.handle, segments],
             );
             if (!r.rows.length || r.rows[0].type == null) return { exists: false };
@@ -336,7 +346,13 @@ export function registerSettingsHandler(tx) {
         },
         async getResourceFieldType(key, segments) {
             const r = await client.query(
-                'SELECT jsonb_typeof(doc #> $2::text[]) AS type FROM settings WHERE handle=$1',
+                `SELECT CASE
+                    WHEN coalesce(array_length($2::text[], 1), 0) = 0
+                      OR (SELECT bool_and(jsonb_typeof(doc #> ($2::text[])[1:i]) = 'object')
+                          FROM generate_series(0, array_length($2::text[], 1) - 1) AS i)
+                    THEN jsonb_typeof(doc #> $2::text[])
+                 END AS type
+                 FROM settings WHERE handle=$1`,
                 [key.handle, segments],
             );
             if (!r.rows.length || r.rows[0].type == null) return { exists: false };
@@ -768,8 +784,13 @@ export function registerGroupHandler(tx) {
             let chat_size = 0;
             let date_last_chat = 0;
             if (Array.isArray(group.chats)) {
-                for (const chatId of group.chats) {
-                    const matches = chatByGroupId.get(String(chatId));
+                const memberChats = new Set(
+                    group.chats
+                        .map((id) => String(id ?? '').trim().replace(/\.jsonl$/i, ''))
+                        .filter(Boolean),
+                );
+                for (const chatId of memberChats) {
+                    const matches = chatByGroupId.get(chatId);
                     if (!matches) continue;
                     for (const c of matches) {
                         chat_size += Number(c.doc_len) || 0;

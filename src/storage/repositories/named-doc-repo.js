@@ -1,4 +1,4 @@
-import { InvalidArgumentError, NotFoundError } from '../errors.js';
+import { InvalidArgumentError, NotFoundError, UnreadableResourceError } from '../errors.js';
 import { assertSafeRepoNameShape } from '../name-validation.js';
 import { assertWritable } from '../read-only-mode.js';
 import { applyJsonPatch } from './json-patch.js';
@@ -52,8 +52,9 @@ export class NamedDocRepo {
         // _key validates bucket — call it for the side effect to fail fast on
         // unknown buckets, then drop the per-name field for the filter.
         this._key(handle, bucket, '__list__');
-        return this._engine.withTransaction(handle, (tx) =>
+        const entries = await this._engine.withTransaction(handle, (tx) =>
             tx.listResources({ kind: 'named-doc', handle, bucket }));
+        return entries.sort((a, b) => (a.key.name < b.key.name ? -1 : (a.key.name > b.key.name ? 1 : 0)));
     }
 
     // Like list(), but also fetches each doc's body in the same transaction.
@@ -100,13 +101,21 @@ export class NamedDocRepo {
         const canonicalName = assertSafeRepoNameShape(name, { field: 'named-doc.name' });
         const key = this._key(handle, bucket, canonicalName);
         return this._engine.withTransaction(handle, async (tx) => {
-            const existing = await tx.getResource(key);
+            const envelope = await tx.readResource(key);
+            if (envelope.exists && !envelope.valid) {
+                throw new UnreadableResourceError(
+                    'named-doc',
+                    `Cannot patch unreadable named document "${bucket}/${canonicalName}" for handle "${handle}"`,
+                    { handle, bucket, name: canonicalName },
+                );
+            }
+            const existing = envelope.exists ? envelope.value : null;
             const seed = (existing && typeof existing === 'object' && !Array.isArray(existing)) ? existing : {};
             const next = applyJsonPatch(seed, operations);
             await tx.putResource(key, { doc: next });
             return {
                 applied: operations.length,
-                created: existing == null,
+                created: !envelope.exists,
                 state: next,
             };
         });

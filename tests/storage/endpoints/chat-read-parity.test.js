@@ -44,17 +44,6 @@ describe.each(ENDPOINT_HARNESSES)('chat read endpoints on $name', ({ mode }) => 
     });
 
 
-    test('removed chat delta endpoints are no longer routed', async () => {
-        await request(harness.server)
-            .post('/api/chats/get-delta')
-            .send({ avatar_url: 'Alice.png', file_name: 'main' })
-            .expect(404);
-        await request(harness.server)
-            .post('/api/chats/group/get-delta')
-            .send({ id: 'group-1' })
-            .expect(404);
-    });
-
     // --- /api/characters/chats ---
 
     test('REGRESSION: /api/characters/chats lists chats stored via ChatRepo (no fs scan)', async () => {

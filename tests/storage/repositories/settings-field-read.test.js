@@ -42,19 +42,23 @@ describe.each(ENDPOINT_HARNESSES)('SettingsRepo.getField on $name', ({ mode }) =
             .toEqual({ exists: false });
     });
 
-    test('preserves primitive and container JSON types', async () => {
+    test('preserves primitive and container JSON types and rejects array index traversal', async () => {
         expect(await repo.getField(harness.handle, '/extension_settings/example/enabled'))
-            .toMatchObject({ exists: true, value: true });
+            .toMatchObject({ exists: true, value: true, type: 'boolean' });
         expect(await repo.getField(harness.handle, '/extension_settings/example/disabled'))
-            .toMatchObject({ exists: true, value: false });
+            .toMatchObject({ exists: true, value: false, type: 'boolean' });
         expect(await repo.getField(harness.handle, '/extension_settings/example/count'))
-            .toMatchObject({ exists: true, value: 3 });
+            .toMatchObject({ exists: true, value: 3, type: 'number' });
         expect(await repo.getField(harness.handle, '/extension_settings/example/list'))
-            .toMatchObject({ exists: true, value: [1, 'two'] });
+            .toMatchObject({ exists: true, value: [1, 'two'], type: 'array' });
         expect(await repo.getField(harness.handle, '/extension_settings/example/nested'))
-            .toMatchObject({ exists: true, value: { a: 1 } });
+            .toMatchObject({ exists: true, value: { a: 1 }, type: 'object' });
         expect(await repo.getField(harness.handle, '/extension_settings/example/empty'))
-            .toMatchObject({ exists: true, value: {} });
+            .toMatchObject({ exists: true, value: {}, type: 'object' });
+        expect(await repo.getField(harness.handle, '/extension_settings/array-namespace/0'))
+            .toEqual({ exists: false });
+        expect(await repo.getFieldType(harness.handle, '/extension_settings/array-namespace/0'))
+            .toEqual({ exists: false });
     });
 
     test.each([

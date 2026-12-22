@@ -99,12 +99,12 @@ describe('FsEngine group handler', () => {
         expect(groups[0].date_last_chat).toBe(0);
     });
 
-    test('listGroupsWithChatStats creates groups dir lazily when missing', async () => {
+    test('listGroupsWithChatStats does not create groups dir on read when missing', async () => {
         fs.rmSync(h.dirs.groups, { recursive: true, force: true });
         const groups = await h.engine.withTransaction(h.handle, (tx) =>
             tx.listGroupsWithChatStats({ kind: 'group', handle: h.handle }));
         expect(groups).toEqual([]);
-        expect(fs.existsSync(h.dirs.groups)).toBe(true);
+        expect(fs.existsSync(h.dirs.groups)).toBe(false);
     });
 
     test('listGroupsWithChatStats tolerates missing groupChats dir', async () => {

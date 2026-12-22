@@ -1,5 +1,6 @@
 import _ from 'lodash';
 
+import { UnreadableResourceError } from '../errors.js';
 import { assertWritable } from '../read-only-mode.js';
 import { applyJsonPatch } from './json-patch.js';
 import { createWorldIdentityResolver, isCompositeWorldMutationActive, withWorldDeletion } from '../world-reference-coordination.js';
@@ -53,7 +54,15 @@ export class WorldInfoRepo {
         assertWritable();
         return this._engine.withTransaction(handle, async (tx) => {
             const key = this._key(handle, name);
-            const existing = await tx.getResource(key);
+            const envelope = await tx.readResource(key);
+            if (envelope.exists && !envelope.valid) {
+                throw new UnreadableResourceError(
+                    'world',
+                    `Cannot patch unreadable world info "${name}" for handle "${handle}"`,
+                    { handle, name },
+                );
+            }
+            const existing = envelope.exists ? envelope.value : null;
             const seed = (_.isObjectLike(existing) && !Array.isArray(existing)) ? existing : { entries: {} };
             const next = applyJsonPatch(seed, ops, { mutate: true });
             if (!_.isObjectLike(next) || Array.isArray(next)) {

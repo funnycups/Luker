@@ -56,9 +56,8 @@ export class PresetRepo {
     async exists(handle, apiId, name) {
         const key = this._key(handle, apiId, name);
         return this._engine.withTransaction(handle, async (tx) => {
-            const entries = await tx.listResources({ ...key, apiId });
-            if (!entries.some(entry => entry.key.name === name)) return false;
-            return (await tx.getResource(key)) != null;
+            const envelope = await tx.readResource(key);
+            return envelope.exists === true;
         });
     }
 

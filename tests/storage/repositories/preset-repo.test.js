@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { PresetRepo } from '../../../src/storage/repositories/preset-repo.js';
 import { ConflictError, NotFoundError } from '../../../src/storage/errors.js';
 import { CONTRACT_HARNESSES } from '../harness/contract-harness.js';
@@ -31,6 +33,21 @@ describe.each(CONTRACT_HARNESSES)('PresetRepo on $name — basic CRUD', ({ make 
         expect(await repo.exists(h.handle, 'openai', 'x')).toBe(false);
         await repo.save(h.handle, 'openai', 'x', { a: 1 });
         expect(await repo.exists(h.handle, 'openai', 'x')).toBe(true);
+    });
+
+    test('exists returns true and delete succeeds when stored preset JSON is corrupt', async () => {
+        if (h.engine.kind === 'fs') {
+            fs.mkdirSync(h.dirs.openAI_Settings, { recursive: true });
+            fs.writeFileSync(path.join(h.dirs.openAI_Settings, 'corrupt.json'), '{not valid json', 'utf8');
+        } else if (h.engine.kind === 'sqlite') {
+            h.engine._dbFor(h.handle);
+            const db = h.engine._dbs.get(h.handle);
+            db.prepare('INSERT INTO presets (handle, dir_key, name, doc, updated_at) VALUES (?, ?, ?, ?, ?)')
+                .run(h.handle, 'openAI_Settings', 'corrupt', '{not valid json', Date.now());
+        }
+        expect(await repo.exists(h.handle, 'openai', 'corrupt')).toBe(true);
+        expect(await repo.delete(h.handle, 'openai', 'corrupt')).toBe(true);
+        expect(await repo.exists(h.handle, 'openai', 'corrupt')).toBe(false);
     });
 
     test('delete returns true when present and cascades sidecars', async () => {

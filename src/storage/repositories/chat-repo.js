@@ -197,7 +197,7 @@ export class ChatRepo {
         });
     }
 
-    async listRecent(handle, { limit = 50 } = {}) {
+    async listRecent(handle, { limit } = {}) {
         return this._engine.withTransaction(handle, async (tx) => {
             return tx.listResources({ kind: 'chat', handle, orderBy: 'updatedAt', limit });
         });
@@ -379,7 +379,7 @@ export class ChatRepo {
     // text of `mes`. Lightweight: walks bodies in-memory rather than asking
     // each engine for full-text search (sqlite has FTS but mysql/pg would
     // need separate tablespaces).
-    async searchByContent(handle, query, { charDir, groupId, isGroup, maxResults = 200 } = {}) {
+    async searchByContent(handle, query, { charDir, groupId, isGroup, maxResults } = {}) {
         const needle = String(query ?? '').toLowerCase();
         if (!needle) return [];
         return this._engine.withTransaction(handle, async (tx) => {
@@ -392,7 +392,7 @@ export class ChatRepo {
 
             const out = [];
             for (const e of entries) {
-                if (out.length >= maxResults) break;
+                if (typeof maxResults === 'number' && out.length >= maxResults) break;
                 const full = await tx.getResource(e.key);
                 if (!full || !Array.isArray(full.body)) continue;
                 const hits = [];

@@ -1,6 +1,6 @@
 import { CONTRACT_HARNESSES, makeTempFsEngineHarness } from '../harness/contract-harness.js';
 import { NamedDocRepo } from '../../../src/storage/repositories/named-doc-repo.js';
-import { NotFoundError, InvalidArgumentError } from '../../../src/storage/errors.js';
+import { NotFoundError, InvalidArgumentError, UnreadableResourceError } from '../../../src/storage/errors.js';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -63,6 +63,25 @@ describe.each(CONTRACT_HARNESSES)('NamedDocRepo on $name', ({ make }) => {
         await expect(repo.get(h.handle, 'themes', badName)).rejects.toBeInstanceOf(InvalidArgumentError);
         await expect(repo.delete(h.handle, 'themes', badName)).rejects.toBeInstanceOf(InvalidArgumentError);
         expect(await repo.get(h.handle, 'themes', 'foobar')).toEqual({ bg: '#111' });
+    });
+
+    test('patch refuses to overwrite an existing corrupt named document with an empty seed', async () => {
+        const rawCorrupt = '{not valid json, preserve me';
+        if (h.engine.kind === 'fs') {
+            fs.writeFileSync(path.join(h.dirs.themes, 'BrokenTheme.json'), rawCorrupt, 'utf8');
+        } else if (h.engine.kind === 'sqlite') {
+            h.engine._dbFor(h.handle);
+            const db = h.engine._dbs.get(h.handle);
+            db.prepare('INSERT INTO named_docs (handle, bucket, name, doc, updated_at) VALUES (?, ?, ?, ?, ?)')
+                .run(h.handle, 'themes', 'BrokenTheme', rawCorrupt, Date.now());
+        }
+        await expect(repo.patch(h.handle, 'themes', 'BrokenTheme', [
+            { op: 'add', path: '/bg', value: '#000' },
+        ])).rejects.toBeInstanceOf(UnreadableResourceError);
+        const persisted = h.engine.kind === 'fs'
+            ? fs.readFileSync(path.join(h.dirs.themes, 'BrokenTheme.json'), 'utf8')
+            : h.engine._dbs.get(h.handle).prepare('SELECT doc FROM named_docs WHERE handle=? AND bucket=? AND name=?').get(h.handle, 'themes', 'BrokenTheme').doc;
+        expect(persisted).toBe(rawCorrupt);
     });
 });
 

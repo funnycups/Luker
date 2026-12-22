@@ -143,6 +143,38 @@ describe.each(CONTRACT_HARNESSES)('GroupRepo on $name', ({ make }) => {
         expect(typeof g.create_date).toBe('string');
     });
 
+    test('delete and listWithChatStats normalize .jsonl suffixes and deduplicate group.chats entries', async () => {
+        await chatRepo.save(h.handle, null, 'chat-a', { user_name: 'U' }, [{ mes: 'hello' }], null, { isGroup: true, groupId: 'chat-a' });
+        await repo.save(h.handle, 'grp-norm', { id: 'grp-norm', name: 'Norm', chats: ['chat-a.jsonl', ' chat-a ', 'chat-a'] });
+
+        await repo.save(h.handle, 'grp-baseline', { id: 'grp-baseline', name: 'Base', chats: ['chat-a'] });
+        const stats = await repo.listWithChatStats(h.handle);
+        const normStats = stats.find((g) => g.id === 'grp-norm');
+        const baseStats = stats.find((g) => g.id === 'grp-baseline');
+        expect(normStats.chat_size).toBeGreaterThan(0);
+        expect(normStats.chat_size).toBe(baseStats.chat_size);
+
+        const delResult = await repo.delete(h.handle, 'grp-norm');
+        expect(delResult).toEqual({ deleted: true, chatsDeleted: 1 });
+        expect(await chatRepo.get(h.handle, null, 'chat-a', { isGroup: true, groupId: 'chat-a' })).toBeNull();
+    });
+
+    test('delete removes a corrupt group document instead of leaving it undeletable', async () => {
+        if (h.engine.kind === 'fs') {
+            fs.writeFileSync(path.join(h.dirs.groups, 'corrupt-grp.json'), '{not valid json', 'utf8');
+        } else if (h.engine.kind === 'sqlite') {
+            h.engine._dbFor(h.handle);
+            const db = h.engine._dbs.get(h.handle);
+            const now = Date.now();
+            db.prepare('INSERT INTO groups_table (handle, id, doc, updated_at, created_at) VALUES (?, ?, ?, ?, ?)')
+                .run(h.handle, 'corrupt-grp', '{not valid json', now, now);
+        }
+        expect((await repo.list(h.handle)).map((e) => e.key.id)).toContain('corrupt-grp');
+        const delResult = await repo.delete(h.handle, 'corrupt-grp');
+        expect(delResult).toEqual({ deleted: true, chatsDeleted: 0 });
+        expect((await repo.list(h.handle)).map((e) => e.key.id)).not.toContain('corrupt-grp');
+    });
+
     test.each(['', '.', '..', 'foo/bar', 'foo\\bar', 'foo\0bar'])('rejects unsafe group id %j consistently without aliasing', async (badId) => {
         const { InvalidArgumentError } = await import('../../../src/storage/errors.js');
         await repo.save(h.handle, 'foobar', { id: 'foobar', name: 'Safe' });

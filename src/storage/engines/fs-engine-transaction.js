@@ -371,6 +371,7 @@ function registerChatHandler(tx) {
                     ? [filter.charDir]
                     : fs.readdirSync(dirs.chats);
                 for (const charDir of charDirs) {
+                    if (!charDir) continue;
                     const charDirPath = path.join(dirs.chats, charDir);
                     let st;
                     try { st = fs.statSync(charDirPath); } catch { continue; }
@@ -434,23 +435,33 @@ function registerChatHandler(tx) {
             //   groupId given       → only group chats matching that id
             //   charDir given       → only that character (forced isGroup=false)
             if (typeof filter.groupId === 'string') {
-                walkGroupChats();
-                for (let i = out.length - 1; i >= 0; i--) {
-                    if (out[i].key.groupId !== filter.groupId) out.splice(i, 1);
+                if (filter.isGroup !== false && !(typeof filter.charDir === 'string' && filter.charDir !== '')) {
+                    walkGroupChats();
+                    for (let i = out.length - 1; i >= 0; i--) {
+                        if (out[i].key.groupId !== filter.groupId) out.splice(i, 1);
+                    }
                 }
             } else if (filter.isGroup === true) {
-                walkGroupChats();
-            } else if (filter.isGroup === false || typeof filter.charDir === 'string') {
+                if (!(typeof filter.charDir === 'string' && filter.charDir !== '')) {
+                    walkGroupChats();
+                }
+            } else if (filter.isGroup === false) {
                 walkCharacterChats();
+            } else if (typeof filter.charDir === 'string') {
+                if (filter.charDir === '') {
+                    walkGroupChats();
+                } else {
+                    walkCharacterChats();
+                }
             } else {
                 walkCharacterChats();
                 walkGroupChats();
             }
 
-            if (filter.orderBy === 'updatedAt') {
+            if (filter.orderBy === 'name') {
+                out.sort((a, b) => (a.key.name < b.key.name ? -1 : (a.key.name > b.key.name ? 1 : 0)));
+            } else {
                 out.sort((a, b) => b.updatedAt - a.updatedAt);
-            } else if (filter.orderBy === 'name') {
-                out.sort((a, b) => (a.key.name < b.key.name ? -1 : 1));
             }
             if (typeof filter.limit === 'number') out.length = Math.min(out.length, filter.limit);
             return out;
@@ -971,7 +982,7 @@ function registerNamedDocHandler(tx) {
                     },
                 });
             }
-            return out.sort((a, b) => (a.key.name < b.key.name ? -1 : 1));
+            return out.sort((a, b) => (a.key.name < b.key.name ? -1 : (a.key.name > b.key.name ? 1 : 0)));
         },
     });
 }
@@ -1021,7 +1032,7 @@ function registerGroupHandler(tx) {
                 const id = entry.slice(0, -'.json'.length);
                 out.push({ key: { kind: 'group', handle: filter.handle, id } });
             }
-            return out.sort((a, b) => (a.key.id < b.key.id ? -1 : 1));
+            return out.sort((a, b) => (a.key.id < b.key.id ? -1 : (a.key.id > b.key.id ? 1 : 0)));
         },
     });
 
@@ -1030,7 +1041,7 @@ function registerGroupHandler(tx) {
     tx.listGroupsWithChatStats = async (filter) => {
         const dirs = tx._directoriesByHandle(filter.handle);
         if (!fs.existsSync(dirs.groups)) {
-            fs.mkdirSync(dirs.groups, { recursive: true });
+            return [];
         }
         const groupFiles = fs.readdirSync(dirs.groups).filter((x) => path.extname(x) === '.json');
         const chatFiles = fs.existsSync(dirs.groupChats)
@@ -1055,8 +1066,13 @@ function registerGroupHandler(tx) {
                 let chat_size = 0;
                 let date_last_chat = 0;
                 if (Array.isArray(group.chats)) {
+                    const memberChats = new Set(
+                        group.chats
+                            .map((id) => String(id ?? '').trim().replace(/\.jsonl$/i, ''))
+                            .filter(Boolean),
+                    );
                     for (const chat of chatFiles) {
-                        if (group.chats.includes(path.parse(chat).name)) {
+                        if (memberChats.has(path.parse(chat).name)) {
                             const chatStat = fs.statSync(path.join(dirs.groupChats, chat));
                             chat_size += chatStat.size;
                             date_last_chat = Math.max(date_last_chat, normalizeChatTimestampMs(chatStat.mtimeMs));

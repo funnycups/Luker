@@ -311,14 +311,17 @@ export function registerSettingsHandler(tx) {
     const conn = tx._conn;
     tx._handlers.set('settings', {
         async get(key) {
-            const [rows] = await conn.execute('SELECT doc FROM settings WHERE handle=?', [key.handle]);
+            const [rows] = await conn.execute('SELECT CAST(doc AS CHAR) AS doc FROM settings WHERE handle=?', [key.handle]);
             if (!rows.length) return null;
-            return coerceJson(rows[0].doc);
+            const raw = rows[0].doc;
+            return typeof raw === 'string' ? JSON.parse(raw) : raw;
         },
         async read(key) {
-            const [rows] = await conn.execute('SELECT doc FROM settings WHERE handle=?', [key.handle]);
+            const [rows] = await conn.execute('SELECT CAST(doc AS CHAR) AS doc FROM settings WHERE handle=?', [key.handle]);
             if (!rows.length) return { exists: false };
-            return { exists: true, valid: true, value: coerceJson(rows[0].doc) };
+            const raw = rows[0].doc;
+            const value = typeof raw === 'string' ? JSON.parse(raw) : raw;
+            return { exists: true, valid: true, value };
         },
         async getResourceField(key, segments) {
             const path = toSqlJsonPath(segments);
@@ -327,15 +330,18 @@ export function registerSettingsHandler(tx) {
                 [path, path, key.handle],
             );
             if (!rows.length || rows[0].type == null) return { exists: false };
-            const type = String(rows[0].type).toLowerCase();
+            const rawType = String(rows[0].type).toLowerCase();
             let value = rows[0].value;
-            if (type === 'null') value = null;
-            else if (type === 'boolean') value = value === true || value === 1 || value === '1' || value === 'true';
-            else if (type === 'object' || type === 'array') {
+            if (rawType === 'null') value = null;
+            else if (rawType === 'boolean') value = value === true || value === 1 || value === '1' || value === 'true';
+            else if (rawType === 'object' || rawType === 'array') {
                 value = typeof value === 'string' ? JSON.parse(value) : value;
-            } else if (type === 'integer' || type === 'double' || type === 'decimal') {
+            } else if (rawType === 'integer' || rawType === 'double' || rawType === 'decimal') {
                 value = Number(value);
             }
+            const type = rawType === 'boolean' ? 'boolean'
+                : (rawType === 'integer' || rawType === 'double' || rawType === 'decimal' ? 'number'
+                    : (rawType === 'string' ? 'string' : rawType));
             return { exists: true, value, type };
         },
         async getResourceFieldType(key, segments) {
@@ -774,8 +780,13 @@ export function registerGroupHandler(tx) {
             let chat_size = 0;
             let date_last_chat = 0;
             if (Array.isArray(group.chats)) {
-                for (const chatId of group.chats) {
-                    const matches = chatByGroupId.get(String(chatId));
+                const memberChats = new Set(
+                    group.chats
+                        .map((id) => String(id ?? '').trim().replace(/\.jsonl$/i, ''))
+                        .filter(Boolean),
+                );
+                for (const chatId of memberChats) {
+                    const matches = chatByGroupId.get(chatId);
                     if (!matches) continue;
                     for (const c of matches) {
                         chat_size += Number(c.doc_len) || 0;

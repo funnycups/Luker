@@ -10,6 +10,16 @@ function assertSafeGroupId(id) {
     return normalized;
 }
 
+function normalizeGroupChatIds(chats) {
+    if (!Array.isArray(chats)) return [];
+    const seen = new Set();
+    for (const rawId of chats) {
+        const trimmed = String(rawId ?? '').trim().replace(/\.jsonl$/i, '');
+        if (trimmed) seen.add(trimmed);
+    }
+    return [...seen];
+}
+
 export class GroupRepo {
     constructor({ engine }) {
         this._engine = engine;
@@ -50,10 +60,9 @@ export class GroupRepo {
         const key = this._key(handle, id);
         return this._engine.withTransaction(handle, async (tx) => {
             const group = await tx.getResource(key);
-            if (group == null) return { deleted: false, chatsDeleted: 0 };
             let chatsDeleted = 0;
-            if (deleteChats && Array.isArray(group.chats)) {
-                for (const chatId of group.chats) {
+            if (deleteChats && group && Array.isArray(group.chats)) {
+                for (const chatId of normalizeGroupChatIds(group.chats)) {
                     const removed = await tx.deleteResource({
                         kind: 'chat',
                         handle,
@@ -69,8 +78,9 @@ export class GroupRepo {
     }
 
     async list(handle) {
-        return this._engine.withTransaction(handle, (tx) =>
+        const entries = await this._engine.withTransaction(handle, (tx) =>
             tx.listResources({ kind: 'group', handle }));
+        return entries.sort((a, b) => (a.key.id < b.key.id ? -1 : (a.key.id > b.key.id ? 1 : 0)));
     }
 
     async listWithChatStats(handle) {

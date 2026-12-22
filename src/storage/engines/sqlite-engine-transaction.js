@@ -742,8 +742,13 @@ export function registerGroupHandler(tx) {
             let chat_size = 0;
             let date_last_chat = 0;
             if (Array.isArray(group.chats)) {
-                for (const chatId of group.chats) {
-                    const matches = chatByGroupId.get(String(chatId));
+                const memberChats = new Set(
+                    group.chats
+                        .map((id) => String(id ?? '').trim().replace(/\.jsonl$/i, ''))
+                        .filter(Boolean),
+                );
+                for (const chatId of memberChats) {
+                    const matches = chatByGroupId.get(chatId);
                     if (!matches) continue;
                     for (const c of matches) {
                         chat_size += c.doc_len;

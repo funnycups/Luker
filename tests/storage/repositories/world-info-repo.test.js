@@ -3,7 +3,7 @@ import path from 'node:path';
 
 import { CONTRACT_HARNESSES, makeTempFsEngineHarness } from '../harness/contract-harness.js';
 import { WorldInfoRepo } from '../../../src/storage/repositories/world-info-repo.js';
-import { ConflictError, PatchTestFailedError } from '../../../src/storage/errors.js';
+import { ConflictError, PatchTestFailedError, UnreadableResourceError } from '../../../src/storage/errors.js';
 import { normalizeWorldInfoFile } from '../../../src/endpoints/worldinfo.js';
 
 describe.each(CONTRACT_HARNESSES)('WorldInfoRepo on $name — basic CRUD', ({ make }) => {
@@ -132,6 +132,25 @@ describe.each(CONTRACT_HARNESSES)('WorldInfoRepo on $name — patch', ({ make })
         await expect(repo.patch(h.handle, 'X', [
             { op: 'test', path: '/entries/0/content', value: 'WRONG' },
         ])).rejects.toBeInstanceOf(PatchTestFailedError);
+    });
+
+    test('patch refuses to overwrite an existing corrupt world document with an empty seed', async () => {
+        const rawCorrupt = '{not valid json, preserve me';
+        if (h.engine.kind === 'fs') {
+            fs.writeFileSync(path.join(h.dirs.worlds, 'Broken.json'), rawCorrupt, 'utf8');
+        } else if (h.engine.kind === 'sqlite') {
+            h.engine._dbFor(h.handle);
+            const db = h.engine._dbs.get(h.handle);
+            db.prepare('INSERT INTO worlds (handle, name, doc, updated_at, revision) VALUES (?, ?, ?, ?, ?)')
+                .run(h.handle, 'Broken', rawCorrupt, Date.now(), 'rev-1');
+        }
+        await expect(repo.patch(h.handle, 'Broken', [
+            { op: 'add', path: '/entries/0', value: { content: 'clobber' } },
+        ])).rejects.toBeInstanceOf(UnreadableResourceError);
+        const persisted = h.engine.kind === 'fs'
+            ? fs.readFileSync(path.join(h.dirs.worlds, 'Broken.json'), 'utf8')
+            : h.engine._dbs.get(h.handle).prepare('SELECT doc FROM worlds WHERE handle=? AND name=?').get(h.handle, 'Broken').doc;
+        expect(persisted).toBe(rawCorrupt);
     });
 });
 
