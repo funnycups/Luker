@@ -131,6 +131,274 @@ final class LukerJSDialogCompletion<Value> {
     }
 }
 
+final class LukerHttpAuthChallengeSession<Host: AnyObject, Popup: AnyObject, Alert: AnyObject> {
+    let id = UUID()
+    let key: String
+    let host: String
+    let port: Int
+    let realm: String
+    let prefill: LukerHttpAuthCredentials?
+    let belongsToPopup: Bool
+    weak var presenter: Host?
+    weak var popupOwner: Popup?
+    weak var presentedHost: Host?
+    weak var presentedAlert: Alert?
+    var presentationID: UUID?
+    private var completionHandler: ((URLSession.AuthChallengeDisposition, URLCredential?) -> Void)?
+
+    var isResolved: Bool {
+        completionHandler == nil
+    }
+
+    init(
+        key: String,
+        host: String,
+        port: Int,
+        realm: String,
+        prefill: LukerHttpAuthCredentials?,
+        presenter: Host?,
+        popupOwner: Popup?,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        self.key = key
+        self.host = host
+        self.port = port
+        self.realm = realm
+        self.prefill = prefill
+        self.belongsToPopup = (popupOwner != nil)
+        self.presenter = presenter
+        self.popupOwner = popupOwner
+        self.completionHandler = completionHandler
+    }
+
+    func clearPresentation() {
+        presentationID = nil
+        presentedAlert = nil
+        presentedHost = nil
+    }
+
+    @discardableResult
+    func resolve(
+        _ disposition: URLSession.AuthChallengeDisposition,
+        credential: URLCredential? = nil
+    ) -> Bool {
+        guard let handler = completionHandler else { return false }
+        completionHandler = nil
+        clearPresentation()
+        handler(disposition, credential)
+        return true
+    }
+
+    deinit {
+        guard let handler = completionHandler else { return }
+        completionHandler = nil
+        handler(.cancelAuthenticationChallenge, nil)
+    }
+}
+
+struct LukerHttpAuthPopupTeardownPlan<Host: AnyObject, Popup: AnyObject, Alert: AnyObject> {
+    var orphanedAlert: Alert?
+    var orphanedHost: Host?
+    var shouldDismissOrphanedAlert: Bool
+    var sessionsToCancel: [LukerHttpAuthChallengeSession<Host, Popup, Alert>]
+    var shouldPresentNext: Bool
+}
+
+struct LukerHttpAuthDrainPlan<Host: AnyObject, Popup: AnyObject, Alert: AnyObject> {
+    var orphanedAlert: Alert?
+    var orphanedHost: Host?
+    var sessionsToCancel: [LukerHttpAuthChallengeSession<Host, Popup, Alert>]
+}
+
+final class LukerHttpAuthChallengeQueue<Host: AnyObject, Popup: AnyObject, Alert: AnyObject> {
+    typealias Session = LukerHttpAuthChallengeSession<Host, Popup, Alert>
+
+    private var pending: [Session] = []
+    private var activeSession: Session?
+
+    var hasActiveSession: Bool {
+        if let active = activeSession, !active.isResolved {
+            return true
+        }
+        activeSession = nil
+        return false
+    }
+
+    func enqueue(_ session: Session) {
+        pending.append(session)
+    }
+
+    func pruneStalePopupChallenges(isUsablePopup: (Popup) -> Bool) {
+        var validPending: [Session] = []
+        var stalePopupChallenges: [Session] = []
+        for item in pending where !item.isResolved {
+            if item.belongsToPopup {
+                guard let owner = item.popupOwner, isUsablePopup(owner) else {
+                    stalePopupChallenges.append(item)
+                    continue
+                }
+            }
+            validPending.append(item)
+        }
+        pending = validPending
+        for stale in stalePopupChallenges {
+            stale.resolve(.cancelAuthenticationChallenge)
+        }
+    }
+
+    func peekNext() -> Session? {
+        pending.first(where: { !$0.isResolved })
+    }
+
+    func activateNext(on host: Host) -> (session: Session, presentationID: UUID)? {
+        guard !hasActiveSession else { return nil }
+        while let first = pending.first, first.isResolved {
+            pending.removeFirst()
+        }
+        guard !pending.isEmpty else { return nil }
+        let next = pending.removeFirst()
+        let presentationID = UUID()
+        next.presentationID = presentationID
+        next.presentedHost = host
+        activeSession = next
+        return (next, presentationID)
+    }
+
+    func clearActive(id: UUID) {
+        guard activeSession?.id == id else { return }
+        activeSession = nil
+    }
+
+    func resolveQueued(key: String, credential: URLCredential) {
+        var remaining: [Session] = []
+        var matching: [Session] = []
+        for item in pending where !item.isResolved {
+            if item.key == key {
+                matching.append(item)
+            } else {
+                remaining.append(item)
+            }
+        }
+        pending = remaining
+        for item in matching {
+            item.resolve(.useCredential, credential: credential)
+        }
+    }
+
+    func cancelQueued(key: String) {
+        var remaining: [Session] = []
+        var matching: [Session] = []
+        for item in pending where !item.isResolved {
+            if item.key == key {
+                matching.append(item)
+            } else {
+                remaining.append(item)
+            }
+        }
+        pending = remaining
+        for item in matching {
+            item.resolve(.cancelAuthenticationChallenge)
+        }
+    }
+
+    func preparePopupTeardown(
+        forPopup popup: Popup,
+        isPopupClosing: Bool = true,
+        preserveHostChallenges: Bool = true
+    ) -> LukerHttpAuthPopupTeardownPlan<Host, Popup, Alert> {
+        var needsNextDialogPresentation = false
+        var orphanedAlert: Alert?
+        var orphanedHost: Host?
+        var shouldDismissOrphanedAlert = false
+        var sessionsToCancel: [Session] = []
+
+        if let active = activeSession, !active.isResolved {
+            let disposition = LukerModalTransitionPolicy.activeAuthDispositionOnPopupTeardown(
+                belongsToPopup: active.belongsToPopup,
+                isOwnedByClosingPopup: active.popupOwner.map { $0 as AnyObject === popup as AnyObject } ?? false,
+                isHostedOnClosingPopup: active.presentedHost.map { $0 as AnyObject === popup as AnyObject } ?? false,
+                isPopupClosing: isPopupClosing,
+                preserveHostChallenges: preserveHostChallenges
+            )
+            switch disposition {
+            case .keepActive:
+                break
+            case .cancelChallenge:
+                orphanedAlert = active.presentedAlert
+                orphanedHost = active.presentedHost
+                shouldDismissOrphanedAlert = true
+                active.clearPresentation()
+                activeSession = nil
+                needsNextDialogPresentation = true
+                sessionsToCancel.append(active)
+            case .requeueOnNextHost:
+                orphanedAlert = active.presentedAlert
+                orphanedHost = active.presentedHost
+                shouldDismissOrphanedAlert = true
+                active.clearPresentation()
+                if let presenter = active.presenter, presenter as AnyObject === popup as AnyObject {
+                    active.presenter = nil
+                }
+                activeSession = nil
+                needsNextDialogPresentation = true
+                pending.insert(active, at: 0)
+            }
+        } else if activeSession?.isResolved == true {
+            activeSession = nil
+        }
+
+        var remaining: [Session] = []
+        for item in pending where !item.isResolved {
+            let isOwnedByPopup = item.belongsToPopup
+                && (item.popupOwner.map { $0 as AnyObject === popup as AnyObject } ?? false)
+            if isOwnedByPopup {
+                sessionsToCancel.append(item)
+            } else {
+                if isPopupClosing,
+                   let presenter = item.presenter,
+                   presenter as AnyObject === popup as AnyObject {
+                    item.presenter = nil
+                }
+                remaining.append(item)
+            }
+        }
+        pending = remaining
+
+        let shouldPresentNext = preserveHostChallenges
+            && needsNextDialogPresentation
+            && !pending.isEmpty
+        return LukerHttpAuthPopupTeardownPlan(
+            orphanedAlert: orphanedAlert,
+            orphanedHost: orphanedHost,
+            shouldDismissOrphanedAlert: shouldDismissOrphanedAlert,
+            sessionsToCancel: sessionsToCancel,
+            shouldPresentNext: shouldPresentNext
+        )
+    }
+
+    func drainAll() -> LukerHttpAuthDrainPlan<Host, Popup, Alert> {
+        let active = activeSession
+        let alert = active?.presentedAlert
+        let host = active?.presentedHost
+        active?.clearPresentation()
+        activeSession = nil
+
+        let queued = pending.filter { !$0.isResolved }
+        pending.removeAll()
+
+        var sessionsToCancel: [Session] = []
+        if let active, !active.isResolved {
+            sessionsToCancel.append(active)
+        }
+        sessionsToCancel.append(contentsOf: queued)
+        return LukerHttpAuthDrainPlan(
+            orphanedAlert: alert,
+            orphanedHost: host,
+            sessionsToCancel: sessionsToCancel
+        )
+    }
+}
+
 enum LukerModalTransitionPolicy {
     /// Bounds retries to the 4 discrete UIKit transition steps in the worst-case
     /// modal handoff chain: a closing popup finishes its in-flight presentation,

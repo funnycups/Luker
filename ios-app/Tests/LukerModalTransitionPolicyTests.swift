@@ -690,4 +690,85 @@ final class LukerModalTransitionPolicyTests: XCTestCase {
         }
         XCTAssertEqual(deinitEvents, ["handler:false", "cleanup"])
     }
+
+    func testActiveHostHttpAuthSessionSurvivesAlertDeallocationDuringPopupDismissal() {
+        class TestHost {}
+        final class TestPopup: TestHost {}
+        final class TestAlert {
+            var actions: [() -> Void] = []
+        }
+
+        let rootHost = TestHost()
+        let popupHost = TestPopup()
+        let queue = LukerHttpAuthChallengeQueue<TestHost, TestPopup, TestAlert>()
+
+        var outcomes: [URLSession.AuthChallengeDisposition] = []
+        queue.enqueue(LukerHttpAuthChallengeSession(
+            key: "example.com:443:main",
+            host: "example.com",
+            port: 443,
+            realm: "main",
+            prefill: nil,
+            presenter: popupHost,
+            popupOwner: nil
+        ) { disposition, _ in
+            outcomes.append(disposition)
+        })
+
+        // Present the host-owned challenge on the active popup; only the alert's action
+        // closures hold external references to the session while presented.
+        do {
+            guard let (activated, presentationID) = queue.activateNext(on: popupHost) else {
+                return XCTFail("Expected queued host HTTP auth challenge to activate on popup")
+            }
+            let alert = TestAlert()
+            alert.actions.append {
+                guard activated.presentationID == presentationID else { return }
+                _ = activated.resolve(.cancelAuthenticationChallenge)
+            }
+            activated.presentedAlert = alert
+        }
+        // `alert` has now deallocated, mirroring UIKit tearing down the popup's presented
+        // UIAlertController during animated popup dismissal before `onClosed` runs.
+        XCTAssertTrue(outcomes.isEmpty, "Popup alert teardown must not cancel a host-owned auth challenge")
+
+        let plan = queue.preparePopupTeardown(
+            forPopup: popupHost,
+            isPopupClosing: true,
+            preserveHostChallenges: true
+        )
+        XCTAssertTrue(plan.sessionsToCancel.isEmpty)
+        XCTAssertTrue(plan.shouldPresentNext)
+
+        // Re-activate on the root host and submit credentials cleanly.
+        guard let (rehosted, rehostedPresentationID) = queue.activateNext(on: rootHost) else {
+            return XCTFail("Expected host HTTP auth challenge to be requeued for root host")
+        }
+        XCTAssertNil(rehosted.presenter)
+        XCTAssertTrue(rehosted.presentedHost === rootHost)
+        XCTAssertEqual(rehosted.presentationID, rehostedPresentationID)
+        XCTAssertTrue(rehosted.resolve(.useCredential))
+        queue.clearActive(id: rehosted.id)
+        XCTAssertFalse(queue.hasActiveSession)
+        XCTAssertEqual(outcomes, [.useCredential])
+
+        // Dropping an unresolved queue on controller teardown still cancels WebKit's handler.
+        var teardownOutcomes: [URLSession.AuthChallengeDisposition] = []
+        do {
+            let transientQueue = LukerHttpAuthChallengeQueue<TestHost, TestPopup, TestAlert>()
+            transientQueue.enqueue(LukerHttpAuthChallengeSession(
+                key: "example.com:443:teardown",
+                host: "example.com",
+                port: 443,
+                realm: "teardown",
+                prefill: nil,
+                presenter: rootHost,
+                popupOwner: nil
+            ) { disposition, _ in
+                teardownOutcomes.append(disposition)
+            })
+            _ = transientQueue.activateNext(on: rootHost)
+        }
+        XCTAssertEqual(teardownOutcomes, [.cancelAuthenticationChallenge])
+    }
 }

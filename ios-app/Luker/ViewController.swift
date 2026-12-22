@@ -78,75 +78,6 @@ final class ViewController: UIViewController {
 
     // MARK: - HTTP authentication state
 
-    private final class HttpAuthChallengeSession {
-        let id = UUID()
-        let key: String
-        let host: String
-        let port: Int
-        let realm: String
-        let prefill: LukerHttpAuthCredentials?
-        let belongsToPopup: Bool
-        weak var presenter: UIViewController?
-        weak var popupOwner: LukerPopupWebViewController?
-        weak var presentedHost: UIViewController?
-        weak var presentedAlert: UIAlertController?
-        var presentationID: UUID?
-        private var completionHandler: ((URLSession.AuthChallengeDisposition, URLCredential?) -> Void)?
-        var onImplicitCancel: (() -> Void)?
-
-        var isResolved: Bool {
-            completionHandler == nil
-        }
-
-        init(
-            key: String,
-            host: String,
-            port: Int,
-            realm: String,
-            prefill: LukerHttpAuthCredentials?,
-            presenter: UIViewController?,
-            popupOwner: LukerPopupWebViewController?,
-            completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
-        ) {
-            self.key = key
-            self.host = host
-            self.port = port
-            self.realm = realm
-            self.prefill = prefill
-            self.belongsToPopup = (popupOwner != nil)
-            self.presenter = presenter
-            self.popupOwner = popupOwner
-            self.completionHandler = completionHandler
-        }
-
-        @discardableResult
-        func resolve(
-            _ disposition: URLSession.AuthChallengeDisposition,
-            credential: URLCredential? = nil
-        ) -> Bool {
-            guard let handler = completionHandler else { return false }
-            completionHandler = nil
-            onImplicitCancel = nil
-            handler(disposition, credential)
-            return true
-        }
-
-        deinit {
-            guard let handler = completionHandler else { return }
-            completionHandler = nil
-            let notify = onImplicitCancel
-            onImplicitCancel = nil
-            handler(.cancelAuthenticationChallenge, nil)
-            if let notify {
-                if Thread.isMainThread {
-                    notify()
-                } else {
-                    DispatchQueue.main.async(execute: notify)
-                }
-            }
-        }
-    }
-
     private static let httpAuthMethods: Set<String> = [
         NSURLAuthenticationMethodHTTPBasic,
         NSURLAuthenticationMethodHTTPDigest,
@@ -154,10 +85,11 @@ final class ViewController: UIViewController {
     private static let httpAuthDialogRetryInterval: TimeInterval = 0.5
 
     private var recentHttpAuthAttempts: [String: LukerHttpAuthCredentials] = [:]
-    private var pendingHttpAuthChallenges: [HttpAuthChallengeSession] = []
-    private weak var activeHttpAuthSession: HttpAuthChallengeSession?
-    private var activeHttpAuthSessionID: UUID?
-    private var httpAuthDialogVisible = false
+    private let httpAuthChallenges = LukerHttpAuthChallengeQueue<
+        UIViewController,
+        LukerPopupWebViewController,
+        UIAlertController
+    >()
     private var httpAuthRetryScheduled = false
     private var httpAuthWaitingOnTransition = false
     private var downloadDestinations: [ObjectIdentifier: URL] = [:]
@@ -1759,7 +1691,7 @@ final class ViewController: UIViewController {
                     text: "http auth stored credentials rejected host=\(host) port=\(space.port) realm=\(realm)"
                 )
             }
-            pendingHttpAuthChallenges.append(HttpAuthChallengeSession(
+            httpAuthChallenges.enqueue(LukerHttpAuthChallengeSession(
                 key: key,
                 host: host,
                 port: space.port,
@@ -1776,28 +1708,15 @@ final class ViewController: UIViewController {
     private func presentNextHttpAuthDialog(
         remainingDeferrals: Int = LukerModalTransitionPolicy.maxTransitionDeferrals
     ) {
-        var validPending: [HttpAuthChallengeSession] = []
-        var stalePopupChallenges: [HttpAuthChallengeSession] = []
-        for item in pendingHttpAuthChallenges where !item.isResolved {
-            if item.belongsToPopup {
-                guard let owner = item.popupOwner,
-                      owner === popupViewController,
-                      LukerModalTransitionPolicy.isPopupUsableHost(
-                          isBeingDismissed: owner.isBeingDismissed,
-                          isClosing: owner.isClosing
-                      ) else {
-                    stalePopupChallenges.append(item)
-                    continue
-                }
-            }
-            validPending.append(item)
-        }
-        pendingHttpAuthChallenges = validPending
-        for stale in stalePopupChallenges {
-            stale.resolve(.cancelAuthenticationChallenge)
+        httpAuthChallenges.pruneStalePopupChallenges { [weak self] owner in
+            owner === self?.popupViewController
+                && LukerModalTransitionPolicy.isPopupUsableHost(
+                    isBeingDismissed: owner.isBeingDismissed,
+                    isClosing: owner.isClosing
+                )
         }
 
-        guard !httpAuthDialogVisible, let next = pendingHttpAuthChallenges.first else { return }
+        guard !httpAuthChallenges.hasActiveSession, let next = httpAuthChallenges.peekNext() else { return }
         let hostPresenter = resolveModalPresentationHost(preferred: next.presenter)
         let step = modalPresentationStep(for: hostPresenter, remainingDeferrals: remainingDeferrals)
         switch step {
@@ -1823,21 +1742,8 @@ final class ViewController: UIViewController {
             return
         }
 
-        let pending = pendingHttpAuthChallenges.removeFirst()
+        guard let (pending, presentationID) = httpAuthChallenges.activateNext(on: hostPresenter) else { return }
         let sessionID = pending.id
-        let presentationID = UUID()
-        pending.presentationID = presentationID
-        pending.presentedHost = hostPresenter
-        activeHttpAuthSession = pending
-        activeHttpAuthSessionID = sessionID
-        httpAuthDialogVisible = true
-        pending.onImplicitCancel = { [weak self] in
-            guard let self, self.activeHttpAuthSessionID == sessionID else { return }
-            self.activeHttpAuthSession = nil
-            self.activeHttpAuthSessionID = nil
-            self.httpAuthDialogVisible = false
-            self.resumeDeferredDialogsAfterModalDismissal()
-        }
 
         var lines = [NSLocalizedString("http_auth_dialog_message", comment: "")]
         lines.append(String(
@@ -1883,11 +1789,7 @@ final class ViewController: UIViewController {
             )
             guard pending.resolve(.useCredential, credential: credential) else { return }
             guard let self else { return }
-            if self.activeHttpAuthSessionID == sessionID {
-                self.activeHttpAuthSession = nil
-                self.activeHttpAuthSessionID = nil
-                self.httpAuthDialogVisible = false
-            }
+            self.httpAuthChallenges.clearActive(id: sessionID)
             LukerHttpAuthStore.shared.save(
                 host: pending.host,
                 port: pending.port,
@@ -1909,11 +1811,7 @@ final class ViewController: UIViewController {
             guard pending.presentationID == presentationID else { return }
             guard pending.resolve(.cancelAuthenticationChallenge) else { return }
             guard let self else { return }
-            if self.activeHttpAuthSessionID == sessionID {
-                self.activeHttpAuthSession = nil
-                self.activeHttpAuthSessionID = nil
-                self.httpAuthDialogVisible = false
-            }
+            self.httpAuthChallenges.clearActive(id: sessionID)
             self.cancelQueuedHttpAuthChallenges(key: pending.key)
             LukerDebugTrail.shared.append(
                 category: "native",
@@ -1931,35 +1829,11 @@ final class ViewController: UIViewController {
             password: credentials.password,
             persistence: .none
         )
-        var remaining: [HttpAuthChallengeSession] = []
-        var matching: [HttpAuthChallengeSession] = []
-        for item in pendingHttpAuthChallenges where !item.isResolved {
-            if item.key == key {
-                matching.append(item)
-            } else {
-                remaining.append(item)
-            }
-        }
-        pendingHttpAuthChallenges = remaining
-        for item in matching {
-            item.resolve(.useCredential, credential: credential)
-        }
+        httpAuthChallenges.resolveQueued(key: key, credential: credential)
     }
 
     private func cancelQueuedHttpAuthChallenges(key: String) {
-        var remaining: [HttpAuthChallengeSession] = []
-        var matching: [HttpAuthChallengeSession] = []
-        for item in pendingHttpAuthChallenges where !item.isResolved {
-            if item.key == key {
-                matching.append(item)
-            } else {
-                remaining.append(item)
-            }
-        }
-        pendingHttpAuthChallenges = remaining
-        for item in matching {
-            item.resolve(.cancelAuthenticationChallenge)
-        }
+        httpAuthChallenges.cancelQueued(key: key)
     }
 
     private func cancelHttpAuthChallenges(
@@ -1967,89 +1841,26 @@ final class ViewController: UIViewController {
         isPopupClosing: Bool = true,
         preserveHostChallenges: Bool = true
     ) {
-        var needsNextDialogPresentation = false
-        var activeToCancel: HttpAuthChallengeSession?
-        if let active = activeHttpAuthSession, !active.isResolved {
-            let disposition = LukerModalTransitionPolicy.activeAuthDispositionOnPopupTeardown(
-                belongsToPopup: active.belongsToPopup,
-                isOwnedByClosingPopup: active.popupOwner === popup,
-                isHostedOnClosingPopup: active.presentedHost === popup,
-                isPopupClosing: isPopupClosing,
-                preserveHostChallenges: preserveHostChallenges
-            )
-            switch disposition {
-            case .keepActive:
-                break
-            case .cancelChallenge:
-                let alert = active.presentedAlert
-                let host = active.presentedHost
-                active.onImplicitCancel = nil
-                active.presentationID = nil
-                active.presentedAlert = nil
-                active.presentedHost = nil
-                activeHttpAuthSession = nil
-                activeHttpAuthSessionID = nil
-                httpAuthDialogVisible = false
-                needsNextDialogPresentation = true
-                activeToCancel = active
-                dismissOrphanedAlert(alert, on: host, isHostClosing: isPopupClosing)
-            case .requeueOnNextHost:
-                let alert = active.presentedAlert
-                let host = active.presentedHost
-                active.onImplicitCancel = nil
-                active.presentationID = nil
-                active.presentedAlert = nil
-                active.presentedHost = nil
-                if active.presenter === popup {
-                    active.presenter = nil
-                }
-                activeHttpAuthSession = nil
-                activeHttpAuthSessionID = nil
-                httpAuthDialogVisible = false
-                needsNextDialogPresentation = true
-                pendingHttpAuthChallenges.insert(active, at: 0)
-                dismissOrphanedAlert(alert, on: host, isHostClosing: isPopupClosing)
-            }
+        let plan = httpAuthChallenges.preparePopupTeardown(
+            forPopup: popup,
+            isPopupClosing: isPopupClosing,
+            preserveHostChallenges: preserveHostChallenges
+        )
+        if plan.shouldDismissOrphanedAlert {
+            dismissOrphanedAlert(plan.orphanedAlert, on: plan.orphanedHost, isHostClosing: isPopupClosing)
         }
-        var remaining: [HttpAuthChallengeSession] = []
-        var pendingToCancel: [HttpAuthChallengeSession] = []
-        for item in pendingHttpAuthChallenges where !item.isResolved {
-            if item.belongsToPopup && item.popupOwner === popup {
-                pendingToCancel.append(item)
-            } else {
-                if isPopupClosing, item.presenter === popup {
-                    item.presenter = nil
-                }
-                remaining.append(item)
-            }
-        }
-        pendingHttpAuthChallenges = remaining
-        activeToCancel?.resolve(.cancelAuthenticationChallenge)
-        for item in pendingToCancel {
+        for item in plan.sessionsToCancel {
             item.resolve(.cancelAuthenticationChallenge)
         }
-        if preserveHostChallenges, needsNextDialogPresentation, !pendingHttpAuthChallenges.isEmpty {
+        if plan.shouldPresentNext {
             presentNextHttpAuthDialog()
         }
     }
 
     private func cancelAllHttpAuthSessions() {
-        let active = activeHttpAuthSession
-        let alert = active?.presentedAlert
-        let host = active?.presentedHost
-        active?.onImplicitCancel = nil
-        active?.presentationID = nil
-        active?.presentedAlert = nil
-        active?.presentedHost = nil
-        activeHttpAuthSession = nil
-        activeHttpAuthSessionID = nil
-        httpAuthDialogVisible = false
-        let pending = pendingHttpAuthChallenges
-        pendingHttpAuthChallenges.removeAll()
-
-        dismissOrphanedAlert(alert, on: host)
-        active?.resolve(.cancelAuthenticationChallenge)
-        for item in pending {
+        let plan = httpAuthChallenges.drainAll()
+        dismissOrphanedAlert(plan.orphanedAlert, on: plan.orphanedHost)
+        for item in plan.sessionsToCancel {
             item.resolve(.cancelAuthenticationChallenge)
         }
     }
