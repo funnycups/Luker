@@ -1,16 +1,18 @@
-import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import express from 'express';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import storage from 'node-persist';
 import request from 'supertest';
 import yauzl from 'yauzl';
 
 import { router as chatsRouter } from '../../src/endpoints/chats.js';
 import { router as usersPrivateRouter } from '../../src/endpoints/users-private.js';
-import { getChatRepo, initStorage } from '../../src/storage/index.js';
-import { getUserDirectories, toKey } from '../../src/users.js';
+import * as storageIndex from '../../src/storage/index.js';
+import { evictUserDirectoriesCache, getUserDirectories, toKey } from '../../src/users.js';
 
 function binaryGet(app, url, headers = {}) {
     return new Promise((resolve, reject) => {
@@ -75,8 +77,10 @@ describe('backup and chat export download tickets', () => {
 
         prevDataRoot = globalThis.DATA_ROOT;
         globalThis.DATA_ROOT = dataRoot;
+        evictUserDirectoriesCache('alice');
+        evictUserDirectoriesCache('bob');
 
-        await initStorage({ mode: 'fs', directoriesByHandle: getUserDirectories });
+        await storageIndex.initStorage({ mode: 'fs', directoriesByHandle: getUserDirectories });
         await storage.init({
             dir: path.join(dataRoot, '_storage'),
             ttl: false,
@@ -112,6 +116,9 @@ describe('backup and chat export download tickets', () => {
     });
 
     afterEach(() => {
+        jest.restoreAllMocks();
+        evictUserDirectoriesCache('alice');
+        evictUserDirectoriesCache('bob');
         globalThis.DATA_ROOT = prevDataRoot;
         fs.rmSync(tmpRoot, { recursive: true, force: true });
     });
@@ -181,7 +188,7 @@ describe('backup and chat export download tickets', () => {
     });
 
     test('streams chat exports via one-shot ticket with attachment headers and rejects missing chats upfront', async () => {
-        await getChatRepo().save(
+        await storageIndex.getChatRepo().save(
             'alice',
             'Heroine',
             'session-1',
@@ -220,6 +227,7 @@ describe('backup and chat export download tickets', () => {
         const dlRes = await binaryGet(app, ticketRes.body.downloadUrl);
         expect(dlRes.status).toBe(200);
         expect(dlRes.headers['cache-control']).toBe('no-store');
+        expect(dlRes.headers['content-type']).toContain('application/x-ndjson');
         expect(dlRes.headers['content-disposition']).toContain('attachment');
         expect(dlRes.headers['content-disposition']).toContain('session-1.jsonl');
         expect(dlRes.body.toString('utf8')).toContain('Welcome back.');
@@ -236,5 +244,209 @@ describe('backup and chat export download tickets', () => {
 
         const replayRes = await binaryGet(app, ticketRes.body.downloadUrl);
         expect(replayRes.status).toBe(410);
+    });
+
+    test('HEAD probes on backup and chat download tickets return 200 without consuming the ticket', async () => {
+        const backupTicket = await request(app)
+            .post('/api/users/backup/ticket')
+            .send({ handle: 'alice', selection: { settings: true } })
+            .expect(200);
+
+        await request(app)
+            .head(backupTicket.body.downloadUrl)
+            .set('x-test-user', 'bob')
+            .expect(403);
+
+        const backupHead = await request(app)
+            .head(backupTicket.body.downloadUrl)
+            .expect(200);
+        expect(backupHead.headers['cache-control']).toBe('no-store');
+        expect(backupHead.headers['x-content-type-options']).toBe('nosniff');
+        expect(backupHead.headers['content-disposition']).toContain('attachment');
+        expect(backupHead.headers['content-disposition']).toContain(backupTicket.body.fileName);
+
+        const backupGet = await binaryGet(app, backupTicket.body.downloadUrl);
+        expect(backupGet.status).toBe(200);
+        const entries = await readZipEntries(backupGet.body);
+        expect(Object.keys(entries)).toContain('settings.json');
+
+        await request(app)
+            .head(backupTicket.body.downloadUrl)
+            .expect(410);
+
+        await storageIndex.getChatRepo().save(
+            'alice',
+            'Heroine',
+            'head-probe',
+            { user_name: 'User', character_name: 'Heroine' },
+            [{ name: 'Heroine', is_user: false, mes: 'Probe safe.' }],
+            null,
+        );
+
+        const chatTicket = await request(app)
+            .post('/api/chats/export/ticket')
+            .send({
+                is_group: false,
+                avatar_url: 'Heroine.png',
+                file: 'head-probe.jsonl',
+                exportfilename: 'head-probe.jsonl',
+                format: 'jsonl',
+            })
+            .expect(200);
+
+        const chatHead = await request(app)
+            .head(chatTicket.body.downloadUrl)
+            .expect(200);
+        expect(chatHead.headers['cache-control']).toBe('no-store');
+        expect(chatHead.headers['x-content-type-options']).toBe('nosniff');
+        expect(chatHead.headers['content-type']).toContain('application/x-ndjson');
+        expect(chatHead.headers['content-disposition']).toContain('attachment');
+        expect(chatHead.headers['content-disposition']).toContain('head-probe.jsonl');
+
+        const chatGet = await binaryGet(app, chatTicket.body.downloadUrl);
+        expect(chatGet.status).toBe(200);
+        expect(chatGet.headers['content-type']).toContain('application/x-ndjson');
+        expect(chatGet.body.toString('utf8')).toContain('Probe safe.');
+    });
+
+    test('validates chat export file parameter and sanitizes degenerate exportfilename values', async () => {
+        await storageIndex.getChatRepo().save(
+            'alice',
+            'Heroine',
+            'valid-chat',
+            { user_name: 'User', character_name: 'Heroine' },
+            [{ name: 'Heroine', is_user: false, mes: 'Hello.' }],
+            null,
+        );
+
+        for (const badFile of [123, ['valid-chat.jsonl'], {}, '   ']) {
+            await request(app)
+                .post('/api/chats/export/ticket')
+                .send({
+                    is_group: false,
+                    avatar_url: 'Heroine.png',
+                    file: badFile,
+                    format: 'jsonl',
+                })
+                .expect(400);
+        }
+
+        for (const degenerateName of ['/', '..', '.']) {
+            const ticketRes = await request(app)
+                .post('/api/chats/export/ticket')
+                .send({
+                    is_group: false,
+                    avatar_url: 'Heroine.png',
+                    file: 'valid-chat.jsonl',
+                    exportfilename: degenerateName,
+                    format: 'jsonl',
+                })
+                .expect(200);
+            expect(ticketRes.body.fileName).toBe('valid-chat.jsonl');
+        }
+    });
+
+    test('terminates chunked HTTP response and tears down dump stream when post-header dumpUser fails', async () => {
+        const realEngine = storageIndex.getStorageEngine();
+        const prevKind = realEngine.kind;
+        const leakedDumpStream = new PassThrough();
+
+        const server = http.createServer(app);
+        await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+        const addr = /** @type {import('node:net').AddressInfo} */ (server.address());
+        const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+        try {
+            realEngine.kind = 'sqlite';
+            // Case 1: dumpUser rejects after manifest.json has already flushed HTTP response headers.
+            jest.spyOn(realEngine, 'dumpUser').mockImplementation(async () => {
+                await new Promise((resolve) => setTimeout(resolve, 25));
+                throw new Error('sqlite dump query failed');
+            });
+
+            const ticketRes = await request(app)
+                .post('/api/users/backup/ticket')
+                .send({ handle: 'alice', selection: { settings: true } })
+                .expect(200);
+
+            const outcome = await new Promise((resolve, reject) => {
+                const hangTimer = setTimeout(() => {
+                    reject(new Error('HTTP response hung after post-header dumpUser failure'));
+                }, 800);
+                const req = http.get(`${baseUrl}${ticketRes.body.downloadUrl}`, (res) => {
+                    res.resume();
+                    res.on('aborted', () => {
+                        clearTimeout(hangTimer);
+                        resolve('aborted');
+                    });
+                    res.on('error', () => {
+                        clearTimeout(hangTimer);
+                        resolve('stream-error');
+                    });
+                    res.on('close', () => {
+                        if (!res.complete) {
+                            clearTimeout(hangTimer);
+                            resolve('closed-incomplete');
+                        }
+                    });
+                });
+                req.on('error', () => {
+                    clearTimeout(hangTimer);
+                    resolve('request-error');
+                });
+            });
+
+            expect(['aborted', 'stream-error', 'closed-incomplete', 'request-error']).toContain(outcome);
+
+            const statusRes = await request(app)
+                .get(ticketRes.body.statusUrl)
+                .expect(200);
+            expect(statusRes.body.status).toBe('error');
+            expect(statusRes.body.error).toContain('sqlite dump query failed');
+
+            // Case 2: activeDumpStream emits an asynchronous error mid-archive and is destroyed during teardown.
+            jest.spyOn(realEngine, 'dumpUser').mockImplementation(async () => {
+                setTimeout(() => {
+                    leakedDumpStream.emit('error', new Error('corrupt dump row'));
+                }, 25);
+                return leakedDumpStream;
+            });
+
+            const ticketRes2 = await request(app)
+                .post('/api/users/backup/ticket')
+                .send({ handle: 'alice', selection: { settings: true } })
+                .expect(200);
+
+            await new Promise((resolve, reject) => {
+                const hangTimer = setTimeout(() => {
+                    reject(new Error('HTTP response hung after dumpStream error'));
+                }, 800);
+                const req = http.get(`${baseUrl}${ticketRes2.body.downloadUrl}`, (res) => {
+                    res.resume();
+                    const done = () => {
+                        clearTimeout(hangTimer);
+                        resolve();
+                    };
+                    res.on('aborted', done);
+                    res.on('error', done);
+                    res.on('close', done);
+                });
+                req.on('error', () => {
+                    clearTimeout(hangTimer);
+                    resolve();
+                });
+            });
+
+            expect(leakedDumpStream.destroyed).toBe(true);
+            const statusRes2 = await request(app)
+                .get(ticketRes2.body.statusUrl)
+                .expect(200);
+            expect(statusRes2.body.status).toBe('error');
+            expect(statusRes2.body.error).toContain('corrupt dump row');
+        } finally {
+            realEngine.kind = prevKind;
+            server.closeAllConnections?.();
+            await new Promise((resolve) => server.close(() => resolve()));
+        }
     });
 });

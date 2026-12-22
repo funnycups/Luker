@@ -242,6 +242,8 @@ export async function createBackupArchive(handle, response, selectionInput = und
     const archive = archiver('zip');
     let bytesWritten = 0;
     let settled = false;
+    /** @type {import('node:stream').Readable | null} */
+    let activeDumpStream = null;
 
     const byteCounter = new Transform({
         transform(chunk, _encoding, callback) {
@@ -257,6 +259,31 @@ export async function createBackupArchive(handle, response, selectionInput = und
         response.off?.('error', onStreamError);
     };
 
+    const teardownStreams = () => {
+        archive.unpipe(byteCounter);
+        byteCounter.unpipe(response);
+        if (activeDumpStream) {
+            const dumpToDestroy = activeDumpStream;
+            activeDumpStream = null;
+            if (!dumpToDestroy.destroyed) {
+                dumpToDestroy.destroy();
+            }
+        }
+        if (!archive.destroyed) {
+            archive.destroy();
+        }
+        if (!byteCounter.destroyed) {
+            byteCounter.destroy();
+        }
+    };
+
+    const destroyResponse = (err) => {
+        if (typeof response.listenerCount === 'function' && response.listenerCount('error') === 0) {
+            response.once?.('error', () => {});
+        }
+        response.destroy(err);
+    };
+
     const onResponseFinish = () => {
         detachResponseListeners();
         if (!settled) {
@@ -268,10 +295,7 @@ export async function createBackupArchive(handle, response, selectionInput = und
     const onResponseClose = () => {
         detachResponseListeners();
         if (!response.writableFinished) {
-            archive.unpipe(byteCounter);
-            byteCounter.unpipe(response);
-            archive.destroy();
-            byteCounter.destroy();
+            teardownStreams();
             if (!settled) {
                 settled = true;
                 options?.onAbort?.(bytesWritten);
@@ -280,15 +304,23 @@ export async function createBackupArchive(handle, response, selectionInput = und
     };
 
     const onStreamError = (err) => {
+        const error = err instanceof Error ? err : new Error(String(err));
         detachResponseListeners();
+        const wasSettled = settled;
         if (!settled) {
             settled = true;
-            options?.onError?.(err);
+            options?.onError?.(error);
+        }
+        teardownStreams();
+        if (wasSettled) {
+            return;
         }
         if (!response.headersSent) {
-            response.status(500).send({ error: err.message });
+            if (!response.destroyed && !response.writableEnded) {
+                response.status(500).send({ error: error.message });
+            }
         } else if (!response.destroyed && !response.writableEnded) {
-            response.destroy(err);
+            destroyResponse(error);
         }
     };
 
@@ -336,6 +368,12 @@ export async function createBackupArchive(handle, response, selectionInput = und
             if (hasAnyEngineCategory(engineCategories)) {
                 const dumpStream = await engine.dumpUser(handle, { categories: engineCategories });
                 if (dumpStream != null) {
+                    activeDumpStream = dumpStream;
+                    dumpStream.on?.('error', onStreamError);
+                    if (settled || response.destroyed || response.writableEnded) {
+                        teardownStreams();
+                        return;
+                    }
                     const engineMeta = {
                         engineKind: engine.kind,
                         schemaVersion: 1,
@@ -395,14 +433,15 @@ export async function createBackupArchive(handle, response, selectionInput = und
 
         archive.finalize();
     } catch (error) {
+        const normalizedError = error instanceof Error ? error : new Error(String(error));
         detachResponseListeners();
-        archive.unpipe(byteCounter);
-        byteCounter.unpipe(response);
-        archive.destroy();
-        byteCounter.destroy();
+        teardownStreams();
         if (!settled) {
             settled = true;
-            options?.onError?.(error);
+            options?.onError?.(normalizedError);
+        }
+        if (response.headersSent && !response.destroyed && !response.writableEnded) {
+            destroyResponse(normalizedError);
         }
         throw error;
     }

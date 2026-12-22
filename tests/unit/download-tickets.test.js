@@ -85,9 +85,15 @@ describe('createDownloadTicketStore', () => {
         });
 
         expect(store.getStatus(ticket, 'bob')).toMatchObject({ ok: false, status: 403 });
+        expect(store.peek(ticket, 'bob')).toMatchObject({ ok: false, status: 403 });
         expect(store.claim(ticket, 'bob')).toMatchObject({ ok: false, status: 403 });
 
+        const peeked = store.peek(ticket, 'alice');
+        expect(peeked.ok).toBe(true);
+        expect(peeked.entry.status).toBe('pending');
+
         expect(store.claim(ticket, 'alice').ok).toBe(true);
+        expect(store.peek(ticket, 'alice')).toMatchObject({ ok: false, status: 410 });
         expect(store.claim(ticket, 'alice')).toMatchObject({ ok: false, status: 410 });
         expect(store.claim('not-a-valid-ticket', 'alice')).toMatchObject({ ok: false, status: 404 });
     });

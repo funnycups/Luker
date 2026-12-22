@@ -79,12 +79,16 @@ export function createDownloadTicketStore({
      * @param {{ ownerHandle: string, fileName: string, payload: T }} params
      */
     function create({ ownerHandle, fileName, payload }) {
+        const normalizedOwner = String(ownerHandle ?? '').trim();
+        if (!normalizedOwner) {
+            throw new Error('Download ticket requires a non-empty ownerHandle.');
+        }
         const ticket = crypto.randomBytes(32).toString('hex');
         const createdAt = now();
         const normalizedFileName = String(fileName || '').trim();
         entries.set(ticket, {
             ticket,
-            ownerHandle: String(ownerHandle || ''),
+            ownerHandle: normalizedOwner,
             fileName: normalizedFileName,
             payload,
             status: 'pending',
@@ -102,32 +106,38 @@ export function createDownloadTicketStore({
     }
 
     /**
+     * Verifies owner and non-expired `'pending'` state without consuming the ticket.
+     * @param {string} rawTicket
+     * @param {string} ownerHandle
+     */
+    function peek(rawTicket, ownerHandle) {
+        const statusLookup = getStatus(rawTicket, ownerHandle);
+        if (!statusLookup.ok) {
+            return statusLookup;
+        }
+        if (statusLookup.status.status !== 'pending') {
+            return { ok: false, status: 410, error: 'Download ticket has already been used.' };
+        }
+        const entry = entries.get(normalizeTicket(rawTicket));
+        if (!entry) {
+            return { ok: false, status: 404, error: 'Download ticket not found.' };
+        }
+        return { ok: true, entry };
+    }
+
+    /**
      * Atomically verifies owner + pending state and marks the ticket streaming.
      * @param {string} rawTicket
      * @param {string} ownerHandle
      */
     function claim(rawTicket, ownerHandle) {
-        const ticket = normalizeTicket(rawTicket);
-        if (!ticket) {
-            return { ok: false, status: 404, error: 'Download ticket not found.' };
+        const peeked = peek(rawTicket, ownerHandle);
+        if (!peeked.ok) {
+            return peeked;
         }
-        const entry = entries.get(ticket);
-        if (!entry) {
-            return { ok: false, status: 404, error: 'Download ticket not found.' };
-        }
-        if (entry.ownerHandle !== String(ownerHandle || '')) {
-            return { ok: false, status: 403, error: 'Unauthorized' };
-        }
-        if (entry.status !== 'pending') {
-            return { ok: false, status: 410, error: 'Download ticket has already been used.' };
-        }
-        if (now() - entry.createdAt > pendingTtlMs) {
-            entries.delete(ticket);
-            return { ok: false, status: 410, error: 'Download ticket has expired.' };
-        }
-        entry.status = 'streaming';
-        entry.updatedAt = now();
-        return { ok: true, entry };
+        peeked.entry.status = 'streaming';
+        peeked.entry.updatedAt = now();
+        return peeked;
     }
 
     /**
@@ -144,7 +154,8 @@ export function createDownloadTicketStore({
         if (!entry) {
             return { ok: false, status: 404, error: 'Download ticket not found.' };
         }
-        if (entry.ownerHandle !== String(ownerHandle || '')) {
+        const callerHandle = String(ownerHandle ?? '').trim();
+        if (!callerHandle || entry.ownerHandle !== callerHandle) {
             return { ok: false, status: 403, error: 'Unauthorized' };
         }
         if (entry.status === 'pending' && now() - entry.createdAt > pendingTtlMs) {
@@ -238,6 +249,7 @@ export function createDownloadTicketStore({
 
     return {
         create,
+        peek,
         claim,
         getStatus,
         updateProgress,

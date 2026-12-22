@@ -11,12 +11,12 @@ import { router as usersPrivateRouter } from '../../src/endpoints/users-private.
 import { getUserDirectories, toKey } from '../../src/users.js';
 import { getStorageEngine, initStorage } from '../../src/storage/index.js';
 
-function buildApp(adminHandle = 'admin-handle') {
+function buildApp(adminHandle = 'admin-handle', authState = { admin: true }) {
     const app = express();
     app.use(express.json());
     app.use((req, _res, next) => {
         req.user = {
-            profile: { handle: adminHandle, admin: true, enabled: true, name: 'Admin' },
+            profile: { handle: adminHandle, admin: authState.admin, enabled: true, name: 'Admin' },
             directories: getUserDirectories(adminHandle),
         };
         next();
@@ -32,6 +32,8 @@ describe('admin user handle and target validation', () => {
     let outsideDir;
     let prevDataRoot;
     let app;
+    let adminHandle;
+    let authState;
     let handleCounter = 0;
 
     function nextHandle(prefix) {
@@ -58,7 +60,9 @@ describe('admin user handle and target validation', () => {
             expiredInterval: 0,
         });
 
-        app = buildApp(nextHandle('admin'));
+        adminHandle = nextHandle('admin');
+        authState = { admin: true };
+        app = buildApp(adminHandle, authState);
     });
 
     afterEach(() => {
@@ -147,6 +151,7 @@ describe('admin user handle and target validation', () => {
 
     test.each([
         ['/api/users/backup', { selection: { settings: true } }],
+        ['/api/users/backup/ticket', { selection: { settings: true } }],
         ['/api/users/lan-migration/offer', { selection: { settings: true } }],
         ['/api/users/restore-backup/uploads', { fileName: 'b.zip', size: 16 }],
         ['/api/users/restore-backup', { uploadId: '0'.repeat(32), selection: { settings: true } }],
@@ -186,5 +191,56 @@ describe('admin user handle and target validation', () => {
             .send({ handle: target, fileName: 'backup.zip', size: 16 });
         expect(uploadRes.status).toBe(200);
         expect(uploadRes.body.uploadId).toMatch(/^[0-9a-f]{32}$/);
+    });
+
+    test('GET /backup/download/:ticket re-validates admin privilege and target existence at redemption time', async () => {
+        const target = nextHandle('target');
+        const targetDirs = getUserDirectories(target);
+        fs.mkdirSync(targetDirs.root, { recursive: true });
+        fs.writeFileSync(path.join(targetDirs.root, 'settings.json'), JSON.stringify({ ok: true }));
+        await storage.setItem(toKey(target), {
+            handle: target,
+            name: 'Target',
+            created: 0,
+            password: '',
+            salt: '',
+            admin: false,
+            enabled: true,
+        });
+
+        // 1. Admin mints cross-user ticket, then loses admin role before redeeming.
+        const demotedTicket = await request(app)
+            .post('/api/users/backup/ticket')
+            .send({ handle: target, selection: { settings: true } })
+            .expect(200);
+
+        authState.admin = false;
+        const demotedDownload = await request(app)
+            .get(demotedTicket.body.downloadUrl)
+            .expect(403);
+        expect(demotedDownload.body.error).toBe('Unauthorized');
+
+        const demotedStatus = await request(app)
+            .get(demotedTicket.body.statusUrl)
+            .expect(200);
+        expect(demotedStatus.body.status).toBe('error');
+
+        // 2. Admin mints cross-user ticket, then target user is deleted before redeeming.
+        authState.admin = true;
+        const deletedTicket = await request(app)
+            .post('/api/users/backup/ticket')
+            .send({ handle: target, selection: { settings: true } })
+            .expect(200);
+
+        await storage.removeItem(toKey(target));
+        const deletedDownload = await request(app)
+            .get(deletedTicket.body.downloadUrl)
+            .expect(404);
+        expect(deletedDownload.body.error).toBe('User not found');
+
+        const deletedStatus = await request(app)
+            .get(deletedTicket.body.statusUrl)
+            .expect(200);
+        expect(deletedStatus.body.status).toBe('error');
     });
 });
