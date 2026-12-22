@@ -4,8 +4,10 @@ import express from 'express';
 
 import {
     assembleResourceFields,
+    getCachedResourceAccount,
     getResourceResetEpoch,
     invalidateResourceReads,
+    loadResourceBootstrap,
     readResourceJson,
     readResourceText,
     resetResourceReads,
@@ -488,5 +490,51 @@ test('resetResourceReads increments resetEpoch and rejects late responses even a
         await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
     } finally {
         globalThis.fetch = origFetch;
+    }
+});
+
+test('resetResourceReads aborts in-flight loadResourceBootstrap and fences stale account responses', async () => {
+    const origFetch = globalThis.fetch;
+    resetResourceReads();
+
+    const signals = [];
+    const resolvers = [];
+    globalThis.fetch = (_url, init = {}) => {
+        signals.push(init.signal);
+        return new Promise((resolve, reject) => {
+            resolvers.push({ resolve, reject });
+        });
+    };
+
+    try {
+        const staleBootstrap = loadResourceBootstrap();
+        expect(signals).toHaveLength(1);
+        expect(signals[0]?.aborted).toBe(false);
+
+        resetResourceReads();
+        expect(signals[0]?.aborted).toBe(true);
+
+        const freshBootstrap = loadResourceBootstrap();
+        expect(signals).toHaveLength(2);
+
+        // Even if the stale fetch ignores abort and resolves with the old account, it must not poison cachedResourceAccount.
+        resolvers[0].resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({ account: 'stale-account' }),
+        });
+        await expect(staleBootstrap).rejects.toMatchObject({ name: 'AbortError' });
+        expect(getCachedResourceAccount()).toBeNull();
+
+        resolvers[1].resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({ account: 'fresh-account' }),
+        });
+        await expect(freshBootstrap).resolves.toEqual({ account: 'fresh-account' });
+        expect(getCachedResourceAccount()).toBe('fresh-account');
+    } finally {
+        globalThis.fetch = origFetch;
+        resetResourceReads();
     }
 });

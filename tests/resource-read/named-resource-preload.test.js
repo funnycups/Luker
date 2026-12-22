@@ -10,11 +10,13 @@ import {
 } from '../../public/scripts/util/lookup-name.js';
 import {
     isSummaryResourceEntry,
+    listNamedDocuments,
     listPresetDocuments,
     listWorldInfoNames,
     loadLazyNamedDocumentEntries,
     loadLazyPresetDocumentEntries,
     loadPresetResources,
+    primeNamedDocumentNames,
     readWorldInfoDocument,
     resolveBootstrapSelectedNames,
 } from '../../public/scripts/named-resource-read.js';
@@ -560,5 +562,36 @@ describe('lazy advanced formatting and movingUI bootstrap hydration', () => {
         } finally {
             resetResourceReads();
         }
+    });
+
+    test('discards primedNamedDocumentNames across resetResourceReads epochs', async () => {
+        resetResourceReads();
+        primeNamedDocumentNames('quickReplies', ['OldAccountQR']);
+        resetResourceReads();
+
+        globalThis.fetch = jest.fn(async (url) => {
+            const route = String(url);
+            if (route === '/api/bootstrap/metadata') {
+                return {
+                    ok: true,
+                    status: 200,
+                    headers: new Headers({ 'content-type': 'application/json' }),
+                    json: async () => ({ account: 'new-account' }),
+                    text: async () => JSON.stringify({ account: 'new-account' }),
+                };
+            }
+            if (route === '/api/quick-replies/list?account=new-account') {
+                return {
+                    ok: true,
+                    status: 200,
+                    headers: new Headers({ 'content-type': 'application/json', etag: 'W/"qr-list"' }),
+                    json: async () => ({ names: ['NewAccountQR'] }),
+                    text: async () => JSON.stringify({ names: ['NewAccountQR'] }),
+                };
+            }
+            throw new Error(`Unexpected fetch: ${route}`);
+        });
+
+        await expect(listNamedDocuments('quickReplies')).resolves.toEqual(['NewAccountQR']);
     });
 });

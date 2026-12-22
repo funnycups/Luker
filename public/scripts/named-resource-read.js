@@ -1,4 +1,4 @@
-import { invalidateResourceReadsByPrefix, readResourceJson, readResourceText, resourceQuery } from './resource-read.js';
+import { getResourceResetEpoch, invalidateResourceReadsByPrefix, readResourceJson, readResourceText, resourceQuery } from './resource-read.js';
 import { BULK_RESOURCE_READ_CONCURRENCY, mapWithConcurrency } from './util/concurrent-map.js';
 import { findCanonicalNameInList } from './util/lookup-name.js';
 import { t } from './i18n.js';
@@ -67,16 +67,22 @@ export function primeNamedDocumentNames(bucket, names) {
     if (!Array.isArray(names)) {
         throw new TypeError(`primeNamedDocumentNames: expected an array or null for ${bucket}`);
     }
-    primedNamedDocumentNames.set(bucket, [...names]);
+    primedNamedDocumentNames.set(bucket, {
+        epoch: getResourceResetEpoch(),
+        names: [...names],
+    });
 }
 
 function consumePrimedNamedDocumentNames(bucket) {
     if (!primedNamedDocumentNames.has(bucket)) {
         return null;
     }
-    const names = primedNamedDocumentNames.get(bucket);
+    const entry = primedNamedDocumentNames.get(bucket);
     primedNamedDocumentNames.delete(bucket);
-    return names;
+    if (!entry || entry.epoch !== getResourceResetEpoch() || !Array.isArray(entry.names)) {
+        return null;
+    }
+    return entry.names;
 }
 
 export async function listNamedDocuments(bucket, { signal, usePrimed = true } = {}) {

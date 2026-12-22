@@ -12,6 +12,7 @@ const inFlight = new Map();
 const generations = new Map();
 const FIELD_READ_CONCURRENCY = BULK_RESOURCE_READ_CONCURRENCY;
 let bootstrapPromise = null;
+let bootstrapController = null;
 let cachedResourceAccount = null;
 let resetEpoch = 0;
 
@@ -275,42 +276,71 @@ export async function loadResourceBootstrap({ signal, url = '/api/bootstrap/meta
         throw abortError();
     }
     if (!bootstrapPromise) {
-        bootstrapPromise = fetch(url, {
+        const epoch = resetEpoch;
+        const controller = new AbortController();
+        bootstrapController = controller;
+        let currentPromise = null;
+        currentPromise = fetch(url, {
             credentials: 'same-origin',
             cache: 'no-store',
             headers: { Accept: 'application/json' },
+            signal: controller.signal,
         }).then(async (response) => {
+            if (resetEpoch !== epoch) {
+                throw abortError();
+            }
             if (!response.ok) {
                 throw resourceError('http_error', url, `Bootstrap metadata failed with ${response.status}.`, {
                     status: response.status,
                 });
             }
             const value = await response.json();
+            if (resetEpoch !== epoch) {
+                throw abortError();
+            }
             if (!value || typeof value.account !== 'string' || !value.account) {
                 throw resourceError('invalid_resource', url, 'Bootstrap metadata has no account.');
             }
             cachedResourceAccount = value.account;
             return value;
         }).catch((error) => {
-            bootstrapPromise = null;
+            if (bootstrapPromise === currentPromise) {
+                bootstrapPromise = null;
+            }
+            if (bootstrapController === controller) {
+                bootstrapController = null;
+            }
             throw error;
         });
+        bootstrapPromise = currentPromise;
         bootstrapPromise.catch(() => {});
     }
+    const activePromise = bootstrapPromise;
+    const callerEpoch = resetEpoch;
+    const guardEpoch = (value) => {
+        if (resetEpoch !== callerEpoch) {
+            throw abortError();
+        }
+        return value;
+    };
     if (!signal) {
-        return bootstrapPromise;
+        return activePromise.then(guardEpoch);
     }
     return new Promise((resolve, reject) => {
         const onAbort = () => reject(abortError());
         signal.addEventListener('abort', onAbort, { once: true });
-        bootstrapPromise.then(
+        activePromise.then(
             (value) => {
                 signal.removeEventListener('abort', onAbort);
-                resolve(value);
+                try {
+                    resolve(guardEpoch(value));
+                } catch (err) {
+                    reject(err);
+                }
             },
             (error) => {
                 signal.removeEventListener('abort', onAbort);
-                reject(error);
+                reject(resetEpoch !== callerEpoch ? abortError() : error);
             },
         );
     });
@@ -375,6 +405,10 @@ export function getResourceResetEpoch() {
 
 export function resetResourceReads() {
     resetEpoch += 1;
+    if (bootstrapController) {
+        bootstrapController.abort();
+        bootstrapController = null;
+    }
     for (const entry of inFlight.values()) {
         entry.controller.abort();
     }
