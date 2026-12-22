@@ -567,7 +567,7 @@ For state that both the UI and the LLM care about (HP, gold, floor, flags, relat
 
 Skip step 1 → AI emits inconsistent macros. Skip step 2 → user sees stale numbers. Skip step 3 → LLM emits nothing and the loop is open.
 
-### The five recognized macros
+### The seven recognized macros
 
 These — and only these — are scanned out of every assistant message before it's rendered or fed back to the LLM:
 
@@ -577,6 +577,8 @@ These — and only these — are scanned out of every assistant message before i
 {{incvar::name}}            +1
 {{decvar::name}}            -1
 {{deletevar::name}}         remove the key
+{{pushvar::name::value}}    append element to JSON array
+{{popvar::name}}            remove last element from JSON array
 \`\`\`
 
 \`{{addvar::aw_hp::-15}}\` reads as: subtract 15 from \`aw_hp\` (\`addvar\` does numeric arithmetic when both sides parse as numbers; if the current value is a JSON-stringified array, the value is pushed onto it and re-stringified; otherwise it falls through to string concat). Other ST macros (\`{{user}}\`, \`{{getvar::name}}\`, \`{{time}}\`, …) work normally inside the value field — evaluated at scan time, so \`{{setvar::last_event::{{time}}}}\` records a timestamp.
@@ -625,7 +627,7 @@ Always \`worldinfo_get_entries\` first and merge into existing entries when poss
 
 **\`constant: false\`** — the entry is included only when one of its \`key\` strings appears in the recent chat scan window. Default scan window is ~3 most-recent messages, case-insensitive substring match. **Empty \`key\` + \`constant: false\` = orphan, never activates** — this is the most common mistake. If you can't think of trigger keywords, the content probably wants to be constant or doesn't belong in WI at all.
 
-Keys are OR'd by default: any one match activates the entry. For AND logic across two key lists, fill \`keysecondary\` and set \`selective: true\` (\`selectiveLogic\` defaults to AND_ANY=0 — primary match + at least one secondary match. Other values: AND_ALL=1, NOT_ALL=2, NOT_ANY=3). 99% of CardApp use cases don't need this; ignore \`selective\` and \`keysecondary\` unless the user asks for compound logic.
+Keys are OR'd by default: any one match activates the entry. For AND logic across two key lists, fill \`keysecondary\` and set \`selective: true\` (\`selectiveLogic\` defaults to AND_ANY=0 — primary match + at least one secondary match. Other values: NOT_ALL=1, NOT_ANY=2, AND_ALL=3). 99% of CardApp use cases don't need this; ignore \`selective\` and \`keysecondary\` unless the user asks for compound logic.
 
 Other fields you almost never need to set: \`probability\` (100 by default — always fires on match), \`matchWholeWords\` (substring by default), \`scanDepth\` (uses global default), \`vectorized\`, \`sticky\`, \`cooldown\`, \`delay\`. Leave them at defaults unless you have a specific reason.
 
@@ -654,10 +656,10 @@ Values persist; if you don't emit a macro, the value doesn't change.
 **Rule of thumb when writing world book entries containing macro teaching:**
 
 - **Read-side macros** (\`{{getvar::name}}\`, \`{{user}}\`, \`{{time}}\`, …) — write them bare. They're idempotent reads, evaluating them at injection time is the whole point.
-- **Side-effect macros taught as examples** (\`setvar\` / \`addvar\` / \`incvar\` / \`decvar\` / \`deletevar\`) — **always escape with leading \`\\\`** when the entry is meant to teach the model the syntax. Bare side-effect macros in entry content will fire on every prompt build.
+- **Side-effect macros taught as examples** (\`setvar\` / \`addvar\` / \`incvar\` / \`decvar\` / \`deletevar\` / \`pushvar\` / \`popvar\`) — **always escape with leading \`\\\`** when the entry is meant to teach the model the syntax. Bare side-effect macros in entry content will fire on every prompt build.
 - **Side-effect macros emitted by the AI in actual replies** — write bare. The op-log scanner extracts them out of message text (not entry text) on the way in, so they don't double-fire.
 
-\`{{getvar::name}}\` is a read — interpolated at prompt assembly. Don't list it among emit-these macros. Only the five side-effect macros above are scanned and stripped. \`{{getvar}}\` works in any world book entry and in slash commands.
+\`{{getvar::name}}\` is a read — interpolated at prompt assembly. Don't list it among emit-these macros. Only the seven side-effect macros above are scanned and stripped. \`{{getvar}}\` works in any world book entry and in slash commands.
 
 ### Narrative-header progression cards
 
