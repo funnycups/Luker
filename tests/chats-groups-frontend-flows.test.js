@@ -72,9 +72,13 @@ const mockIdentity = (strings, ...vals) => (
 // Minimal boundary mocks solely so chat-merge-split.js can be imported without loading
 // the monolithic public/script.js entry bundle into jsdom.
 jest.unstable_mockModule('../public/script.js', () => ({
+    characters: [],
     confirmChatSwitchGuard: jest.fn(async () => true),
+    getCurrentChatId: jest.fn(() => ''),
     getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
     openCharacterChat: jest.fn(async () => {}),
+    saveChatConditional: jest.fn(async () => {}),
+    this_chid: undefined,
 }));
 jest.unstable_mockModule('../public/scripts/events.js', () => ({
     eventSource: { emit: jest.fn(async () => {}) },
@@ -93,7 +97,9 @@ jest.unstable_mockModule('../public/scripts/st-context.js', () => ({
     getContext: () => ({ groups: [] }),
 }));
 jest.unstable_mockModule('../public/scripts/group-chats.js', () => ({
+    groups: [],
     openGroupChat: jest.fn(async () => {}),
+    selected_group: null,
 }));
 
 let fetchChatListForContext;

@@ -198,6 +198,7 @@ jest.unstable_mockModule('../../public/script.js', () => ({
     watchChatOpens,
     reloadAfterChatLoadError,
     chatLoadFailed: false,
+    saveSettingsDebounced: jest.fn(),
 }));
 
 jest.unstable_mockModule('../../public/scripts/utils.js', () => ({
