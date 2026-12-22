@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, test, expect } from '@jest/globals';
-import { runRules, listRules, similarity, baseRules } from '../../public/scripts/extensions/workbench/model/suggest.js';
+import { runRules, listRules, baseRules } from '../../public/scripts/extensions/workbench/model/suggest.js';
 
 const ids = (list) => list.map(s => s.id);
 
@@ -14,22 +14,32 @@ describe('workbench suggest rules & SuggestRuleProvider registry integration', (
         })).toEqual([]);
     });
 
-    test('core preset.dup is off by default and fires when enabled', () => {
-        const text = 'Write vivid prose focusing on sensory details and avoid modern slang.';
-        const snap = {
+    test('core preset.dup is off by default and matches only exact whitespace-normalized duplicates', () => {
+        const shortText = 'Stay concise';
+        const exactSnap = {
             preset: {
                 name: 'p',
                 prompts: [
-                    { id: 1, name: 'Style', text, enabled: true },
-                    { id: 2, name: 'Style 2', text: `${text} Keep it brief.`, enabled: true },
+                    { id: 1, name: 'Style', text: shortText, enabled: true },
+                    { id: 2, name: 'Style 2', text: '  Stay   concise\n', enabled: true },
                 ],
             },
         };
 
-        expect(ids(runRules(snap))).toEqual([]);
-        expect(ids(runRules(snap, { enabled: { 'preset.dup': true } }))).toEqual(['preset.dup']);
-        expect(similarity(text, text)).toBeGreaterThan(0.99);
-        expect(similarity(text, 'A completely unrelated sentence about astrophysics and telescopes.')).toBeLessThan(0.3);
+        expect(ids(runRules(exactSnap))).toEqual([]);
+        expect(ids(runRules(exactSnap, { enabled: { 'preset.dup': true } }))).toEqual(['preset.dup']);
+
+        const nearText = 'Write vivid prose focusing on sensory details and avoid modern slang.';
+        const nearSnap = {
+            preset: {
+                name: 'p',
+                prompts: [
+                    { id: 1, name: 'Style', text: nearText, enabled: true },
+                    { id: 2, name: 'Style 2', text: `${nearText} Keep it brief.`, enabled: true },
+                ],
+            },
+        };
+        expect(ids(runRules(nearSnap, { enabled: { 'preset.dup': true } }))).toEqual([]);
         expect(baseRules().map(r => r.id)).toEqual(['preset.dup']);
     });
 

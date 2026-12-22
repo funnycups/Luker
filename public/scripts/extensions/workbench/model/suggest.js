@@ -7,23 +7,29 @@ import { i18n, i18nFormat } from '../i18n.js';
 
 export function baseRules() {
     return [
-        { id: 'preset.dup', tone: 'preset', name: i18n('Duplicate preset entries'), when: i18n('Two enabled entries are over 80% the same'), defaultOn: false },
+        { id: 'preset.dup', tone: 'preset', name: i18n('Duplicate preset entries'), when: i18n('Two enabled entries have the exact same text'), defaultOn: false },
     ];
+}
+
+function normalizePromptText(text) {
+    return String(text || '').replace(/\s+/g, ' ').trim();
 }
 
 const CHECKS = {
     'preset.dup'(snap) {
-        const prompts = (snap.preset?.prompts || []).filter(p => p.enabled && String(p.text || '').trim().length >= 20);
+        const prompts = (snap.preset?.prompts || [])
+            .filter(p => p.enabled)
+            .map(p => ({ ...p, normalized: normalizePromptText(p.text) }))
+            .filter(p => p.normalized.length > 0);
         for (let i = 0; i < prompts.length; i++) {
             for (let j = i + 1; j < prompts.length; j++) {
-                const sim = similarity(prompts[i].text, prompts[j].text);
-                if (sim >= 0.8) {
+                if (prompts[i].normalized === prompts[j].normalized) {
                     return {
-                        text: i18nFormat('Preset entries "${0}" and "${1}" are nearly the same', prompts[i].name, prompts[j].name),
-                        why: i18nFormat('Both are on and ${0}% the same, so the model reads it twice.', Math.round(sim * 100)),
+                        text: i18nFormat('Preset entries "${0}" and "${1}" have identical text', prompts[i].name, prompts[j].name),
+                        why: i18n('Both are on with identical normalized text, so the model reads it twice.'),
                         source: i18nFormat('Based on preset "${0}"', snap.preset.name),
                         sig: `${prompts[i].id}|${prompts[j].id}`,
-                        actions: [{ kind: 'ask', label: i18n('Have the AI look'), question: i18nFormat('Preset entries "${0}" and "${1}" are nearly the same. Merge them or remove the duplicate parts.', prompts[i].name, prompts[j].name) }],
+                        actions: [{ kind: 'ask', label: i18n('Have the AI look'), question: i18nFormat('Preset entries "${0}" and "${1}" have identical text. Merge them or remove the duplicate entry.', prompts[i].name, prompts[j].name) }],
                     };
                 }
             }
@@ -31,27 +37,6 @@ const CHECKS = {
         return null;
     },
 };
-
-/** Character-bigram Dice similarity (0..1); good enough for CJK and Latin. */
-export function similarity(a, b) {
-    const grams = (text) => {
-        const s = String(text || '').replace(/\s+/g, '');
-        const m = new Map();
-        for (let i = 0; i < s.length - 1; i++) {
-            const g = s.slice(i, i + 2);
-            m.set(g, (m.get(g) || 0) + 1);
-        }
-        return m;
-    };
-    const ga = grams(a);
-    const gb = grams(b);
-    let total = 0;
-    let shared = 0;
-    for (const n of ga.values()) total += n;
-    for (const n of gb.values()) total += n;
-    for (const [g, n] of ga) shared += Math.min(n, gb.get(g) || 0);
-    return total ? (2 * shared) / total : 0;
-}
 
 /**
  * Returns core rules merged with rules registered by SuggestRuleProviders.
