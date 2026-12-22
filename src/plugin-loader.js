@@ -19,6 +19,22 @@ import { getConfigValue, color } from './util.js';
 
 const getConfiguredGitBackend = () => getConfigValue('git.backend', 'auto');
 
+function createPluginGit(baseDir) {
+    return git(createHardenedSimpleGitOptions({
+        ...(baseDir ? { baseDir } : {}),
+        config: getGitRemoteConfig(),
+    }));
+}
+
+async function preparePluginRemoteGit(pluginRepo, rawRemoteUrl) {
+    const preparedUrl = await prepareGitRemoteUrl(rawRemoteUrl);
+    if (preparedUrl !== rawRemoteUrl) {
+        await pluginRepo.remote(['set-url', 'origin', preparedUrl]);
+    }
+    const proxyEnv = await buildProxyEnvForUrl(preparedUrl);
+    return { remoteGit: proxyEnv ? pluginRepo.env(proxyEnv) : pluginRepo, preparedUrl };
+}
+
 const enableServerPlugins = !!getConfigValue('enableServerPlugins', false, 'boolean');
 const enableServerPluginsAutoUpdate = !!getConfigValue('enableServerPluginsAutoUpdate', true, 'boolean');
 
@@ -186,9 +202,10 @@ async function getPluginUpdateStatusWithIsomorphic(pluginPath) {
         };
     }
 
+    const preparedRemoteUrl = await prepareGitRemoteUrl(remoteUrl);
     const targetRef = `refs/heads/${currentBranchName}`;
     const { refs, resolvedUrl } = await listServerRefsWithCandidates({
-        remoteUrl,
+        remoteUrl: preparedRemoteUrl,
         prefix: targetRef,
     });
     const match = refs.find(ref => ref.ref === targetRef);
@@ -198,8 +215,8 @@ async function getPluginUpdateStatusWithIsomorphic(pluginPath) {
         isUpToDate: !remoteCommitHash || currentCommitHash === remoteCommitHash,
         currentBranchName,
         currentCommitHash,
-        remoteUrl,
-        resolvedRemoteUrl: resolvedUrl || remoteUrl,
+        remoteUrl: preparedRemoteUrl,
+        resolvedRemoteUrl: resolvedUrl || preparedRemoteUrl,
     };
 }
 
@@ -227,7 +244,7 @@ async function updateServerPluginWithIsomorphic(pluginPath) {
     const author = await getIsomorphicGitAuthor(pluginPath);
     const pullUrl = status.resolvedRemoteUrl || status.remoteUrl;
     await isomorphicGit.pull({
-        fs,
+        fs: noSymlinkFs,
         http,
         dir: pluginPath,
         remote: 'origin',
@@ -261,7 +278,7 @@ async function getPluginRemoteUrl(pluginPath) {
         const configuredBackend = getConfiguredGitBackend();
         if (shouldUseSystemGit(configuredBackend)) {
             try {
-                const pluginRepo = git(pluginPath);
+                const pluginRepo = createPluginGit(pluginPath);
                 const isRepo = await pluginRepo.checkIsRepo(CheckRepoActions.IS_REPO_ROOT);
 
                 if (isRepo) {
@@ -448,7 +465,7 @@ export async function updateServerPlugin(pluginsPath, directory) {
         await runIsomorphicPluginUpdate();
     } else {
         try {
-            const pluginRepo = git(targetPath);
+            const pluginRepo = createPluginGit(targetPath);
             const isRepo = await pluginRepo.checkIsRepo(CheckRepoActions.IS_REPO_ROOT);
             if (!isRepo) {
                 const error = new Error(`Directory is not a Git repository at ${folderName}`);
@@ -465,7 +482,9 @@ export async function updateServerPlugin(pluginsPath, directory) {
                 throw error;
             }
 
-            await pluginRepo.fetch();
+            const { remoteGit, preparedUrl } = await preparePluginRemoteGit(pluginRepo, remoteUrl);
+            remoteUrl = preparedUrl;
+            await remoteGit.fetch();
             const previousCommitHash = await pluginRepo.revparse(['HEAD']);
 
             let trackingBranch = '';
@@ -486,7 +505,7 @@ export async function updateServerPlugin(pluginsPath, directory) {
             isUpToDate = log.total === 0;
             if (!isUpToDate) {
                 const currentBranch = await pluginRepo.branch();
-                await pluginRepo.pull('origin', currentBranch.current);
+                await remoteGit.pull('origin', currentBranch.current);
             }
 
             currentCommitHash = await pluginRepo.revparse(['HEAD']);
@@ -931,13 +950,16 @@ async function updatePlugins(pluginsPath) {
             }
 
             try {
-                const pluginRepo = git(pluginPath);
+                const pluginRepo = createPluginGit(pluginPath);
                 const isRepo = await pluginRepo.checkIsRepo(CheckRepoActions.IS_REPO_ROOT);
                 if (!isRepo) {
                     continue;
                 }
 
-                await pluginRepo.fetch();
+                const rawRemoteUrl = await getPluginRemoteUrl(pluginPath);
+                if (!rawRemoteUrl) continue;
+                const { remoteGit } = await preparePluginRemoteGit(pluginRepo, rawRemoteUrl);
+                await remoteGit.fetch();
                 const commitHash = await pluginRepo.revparse(['HEAD']);
                 const trackingBranch = await pluginRepo.revparse(['--abbrev-ref', '@{u}']);
                 const log = await pluginRepo.log({
@@ -950,7 +972,7 @@ async function updatePlugins(pluginsPath) {
                 }
 
                 pluginsToUpdate++;
-                await pluginRepo.pull();
+                await remoteGit.pull();
                 const latestCommit = await pluginRepo.revparse(['HEAD']);
                 console.log(`Plugin ${color.green(directory)} updated to commit ${color.cyan(latestCommit)}`);
             } catch (error) {

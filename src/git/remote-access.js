@@ -20,6 +20,7 @@ export class GitRemoteNotAllowedError extends Error {
         super('The git remote is not allowed by the private request filter. Check the server logs for more details.');
         this.name = 'GitRemoteNotAllowedError';
         this.reason = reason;
+        this.statusCode = 403;
     }
 }
 
