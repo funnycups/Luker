@@ -242,12 +242,12 @@ describe('LanBackend against a real peer router', () => {
         await new Promise(resolve => closed.close(resolve));
         await expect(lanFor({ peerBaseUrl: `http://127.0.0.1:${port}` }).readHead()).rejects.toMatchObject({ code: 'PEER_UNREACHABLE', message: 'ECONNREFUSED' });
         await removeBackendCompletely({ userRoot: A.userRoot, backendId: PEER });
-        await expect(lanFor().readHead()).rejects.toMatchObject({ code: 'PEER_FORGOTTEN' });
+        await expect(lanFor().readHead()).rejects.toMatchObject({ code: 'PEER_AUTH_FAILED' });
     });
 
-    test('a handle the peer does not have maps to HANDLE_MISMATCH', async () => {
+    test('a handle the peer does not have maps to PEER_AUTH_FAILED', async () => {
         const other = new LanBackend({ id: 'bob@0a1b2c3d', owner, userRoot: bRoot, entry: { ...entry(), lan: { ...entry().lan, peerId: 'bob@0a1b2c3d' } }, deviceLabel: 'B', callback: null });
-        await expect(other.readHead()).rejects.toMatchObject({ code: 'HANDLE_MISMATCH' });
+        await expect(other.readHead()).rejects.toMatchObject({ code: 'PEER_AUTH_FAILED' });
     });
 
     test('a full cycle pushes into the incoming ref and the notified peer merges it', async () => {

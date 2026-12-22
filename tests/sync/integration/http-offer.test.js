@@ -62,12 +62,12 @@ describe('authenticated /session/offer', () => {
         expect(await readRegistry({ userRoot: A.userRoot })).toEqual(before);
     });
 
-    test('an offer for a peer this user does not have gets 404 PEER_FORGOTTEN', async () => {
-        expect(await A.offer(body({ peerId: 'u@ffffffff' }), { secret: SECRET })).toMatchObject({ status: 404, body: { code: 'PEER_FORGOTTEN' } });
+    test('an offer for a peer this user does not have gets 401 PEER_AUTH_FAILED', async () => {
+        expect(await A.offer(body({ peerId: 'u@ffffffff' }), { secret: SECRET })).toMatchObject({ status: 401, body: { code: 'PEER_AUTH_FAILED' } });
     });
 
-    test('an unknown peer gets 404 PEER_FORGOTTEN before any secret check', async () => {
-        expect(await A.offer(body({ peerId: 'u@ffffffff' }), { secret: 'b'.repeat(64) })).toMatchObject({ status: 404, body: { code: 'PEER_FORGOTTEN' } });
+    test('an unknown peer gets 401 PEER_AUTH_FAILED without disclosing registration', async () => {
+        expect(await A.offer(body({ peerId: 'u@ffffffff' }), { secret: 'b'.repeat(64) })).toMatchObject({ status: 401, body: { code: 'PEER_AUTH_FAILED' } });
     });
 
     test('a pair code for an unknown peer gets 404 PEER_FORGOTTEN and stays usable', async () => {
@@ -80,8 +80,8 @@ describe('authenticated /session/offer', () => {
         expect(paired.body.syncSecret).toMatch(/^[a-f0-9]{64}$/);
     });
 
-    test('an offer for another handle gets 412 HANDLE_MISMATCH', async () => {
-        expect(await A.offer(body({ peerId: 'bob@0a1b2c3d' }), { secret: SECRET })).toMatchObject({ status: 412, body: { code: 'HANDLE_MISMATCH', gotHandle: 'bob', expectedHandle: 'u' } });
+    test('an unauthenticated offer for another handle gets 401 PEER_AUTH_FAILED', async () => {
+        expect(await A.offer(body({ peerId: 'bob@0a1b2c3d' }), { secret: SECRET })).toMatchObject({ status: 401, body: { code: 'PEER_AUTH_FAILED' } });
     });
 
     test('a pair code is traded once for a durable secret', async () => {
@@ -227,8 +227,8 @@ describe('authenticated /session/offer', () => {
         const code = createPairingCode({ handle: 'u', peerId: PEER });
         expect((await A.call('DELETE', `/backends/${PEER}`)).status).toBe(204);
         expect(await A.offer(body(), { pairCode: code })).toMatchObject({
-            status: 404,
-            body: { code: 'PEER_FORGOTTEN' },
+            status: 401,
+            body: { code: 'PAIR_CODE_EXPIRED' },
         });
         expect(consumePairingCode(code, { handle: 'u', peerId: PEER })).toBeNull();
     });

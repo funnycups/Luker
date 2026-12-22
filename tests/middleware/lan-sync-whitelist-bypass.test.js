@@ -199,7 +199,7 @@ describe('isPrivateLanSyncProtocolRequest and whitelist/hostWhitelist bypass', (
             { method: 'POST', requestPath: '/api/sync/v1/session/offer', headers: { 'X-Sync-Pair-Short-Token': '12345678' } },
             { method: 'POST', requestPath: '/api/sync/v1/session/offer', headers: { 'X-Sync-Peer-Secret': 'd'.repeat(64) } },
             { method: 'GET', requestPath: '/api/sync/v1/session/manifest', headers: { Authorization: VALID_BEARER } },
-            { method: 'POST', requestPath: '/api/sync/v1/session/manifest', headers: { Authorization: VALID_BEARER } },
+            { method: 'POST', requestPath: '/api/sync/v1/session/ref', headers: { Authorization: VALID_BEARER } },
         ];
 
         for (const spec of allowedRequests) {
@@ -280,6 +280,7 @@ describe('isPrivateLanSyncProtocolRequest and whitelist/hostWhitelist bypass', (
             { method: 'GET', requestPath: '/api/sync/v1/session/offer', headers: { Authorization: VALID_BEARER } },
             { method: 'GET', requestPath: '/api/sync/v1/session/manifest', headers: {} },
             { method: 'GET', requestPath: '/api/sync/v1/session/manifest', headers: { Authorization: 'Bearer not-hex' } },
+            { method: 'POST', requestPath: '/api/sync/v1/session/manifest', headers: { Authorization: VALID_BEARER } },
             { method: 'GET', requestPath: '/api/sync/v1/session/../backends', headers: { Authorization: VALID_BEARER } },
             { method: 'DELETE', requestPath: '/api/sync/v1/session/manifest', headers: { Authorization: VALID_BEARER } },
         ];
