@@ -77,12 +77,24 @@ describe('enumerateChatsCharacter · L3', () => {
 });
 
 describe('enumerateGroupChats · L3', () => {
-    test('lists each group chat file', async () => {
+    test('lists each group chat file and aggregates group chat sidecars', async () => {
         const { userRoot, cleanup } = await makeFixtureUser({ chatsRich: true });
         try {
+            const groupDir = path.join(userRoot, 'group chats');
+            const chatFile = path.join(groupDir, 'group_abc.jsonl');
+            const sidecarFile = path.join(groupDir, 'group_abc.luker-state.memory_graph__floor_log.json');
+            const sidecarBody = JSON.stringify({ state: 'group-sidecar-payload' });
+            await fsPromises.writeFile(sidecarFile, sidecarBody, 'utf8');
+
+            const chatStat = await fsPromises.stat(chatFile);
+            const sidecarStat = await fsPromises.stat(sidecarFile);
+
             const res = await enumerateGroupChats(userRoot);
             expect(res.path).toEqual(['chats', '__group_chats__']);
-            expect(res.entries.some(e => e.label === 'group_abc.jsonl')).toBe(true);
+            const row = res.entries.find(e => e.label === 'group_abc.jsonl');
+            expect(row).toBeDefined();
+            expect(row.sizeBytes).toBe(chatStat.size + sidecarStat.size);
+            expect(row.childCount).toBe(2);
         } finally {
             await cleanup();
         }
@@ -97,6 +109,19 @@ describe('readFirstLineByteLen', () => {
             const firstLine = (await fsPromises.readFile(chatPath, 'utf-8')).split('\n')[0];
             const len = await readFirstLineByteLen(chatPath);
             expect(len).toBe(Buffer.byteLength(firstLine, 'utf-8'));
+        } finally {
+            await cleanup();
+        }
+    });
+
+    test('measures metadata lines exceeding 1 MiB without artificial truncation', async () => {
+        const { userRoot, cleanup } = await makeFixtureUser({});
+        try {
+            const bigChatPath = path.join(userRoot, 'big-header.jsonl');
+            const bigHeader = JSON.stringify({ chat_metadata: { blob: 'x'.repeat(1200 * 1024) } });
+            await fsPromises.writeFile(bigChatPath, `${bigHeader}\n{"mes":"hi"}\n`, 'utf8');
+            const len = await readFirstLineByteLen(bigChatPath);
+            expect(len).toBe(Buffer.byteLength(bigHeader, 'utf8'));
         } finally {
             await cleanup();
         }

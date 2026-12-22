@@ -2644,6 +2644,12 @@ router.post('/whats-new/ack', async (request, response) => {
  * Response 500: { error: { code: 'E_INTERNAL', message } }
  */
 router.post('/storage/inspect', async (request, response) => {
+    const abortController = new AbortController();
+    response.once('close', () => {
+        if (!response.writableEnded) {
+            abortController.abort();
+        }
+    });
     try {
         const user = request.user?.profile;
         if (!user) {
@@ -2657,11 +2663,15 @@ router.post('/storage/inspect', async (request, response) => {
             target: { type: 'self', handle: user.handle },
             user,
             adminSettings,
+            signal: abortController.signal,
         });
         // pure lib 默认 target.handle:null · 这里补齐当前用户 handle
         result.target = { type: 'self', handle: user.handle };
         return response.json(result);
     } catch (err) {
+        if (err?.name === 'AbortError' && (response.destroyed || response.writableEnded)) {
+            return;
+        }
         if (err instanceof StorageInspectorError) {
             return response.status(400).json({ error: { code: err.code, message: err.message } });
         }

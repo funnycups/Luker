@@ -1822,6 +1822,12 @@ router.post('/storage/migrate/reset', requireAdminMiddleware, async (request, re
  * (403 由 requireAdminMiddleware 触发 · 不在本 handler 内处理)
  */
 router.post('/storage/inspect-any', requireAdminMiddleware, async (request, response) => {
+    const abortController = new AbortController();
+    response.once('close', () => {
+        if (!response.writableEnded) {
+            abortController.abort();
+        }
+    });
     try {
         const { target, path: rawPath } = request.body ?? {};
         if (typeof target !== 'string' || target.length === 0) {
@@ -1845,10 +1851,10 @@ router.post('/storage/inspect-any', requireAdminMiddleware, async (request, resp
                 return { handle: h, root: dirs.root };
             });
             if (pathArr.length === 0) {
-                return response.json(await enumerateAggregateRoot(users, adminSettings));
+                return response.json(await enumerateAggregateRoot(users, adminSettings, { signal: abortController.signal }));
             }
             // L1 aggregate(单类别下的用户 top 排列)
-            return response.json(await enumerateAggregateCategory(users, pathArr[0]));
+            return response.json(await enumerateAggregateCategory(users, pathArr[0], { signal: abortController.signal }));
         }
 
         // Specific user 模式
@@ -1869,11 +1875,15 @@ router.post('/storage/inspect-any', requireAdminMiddleware, async (request, resp
             target: { type: 'user', handle: target },
             user: pseudoUser,
             adminSettings,
+            signal: abortController.signal,
         });
         // pure lib 默认 target.handle:null · 这里补齐当前 admin 指定的目标
         result.target = { type: 'user', handle: target };
         return response.json(result);
     } catch (err) {
+        if (err?.name === 'AbortError' && (response.destroyed || response.writableEnded)) {
+            return;
+        }
         if (err instanceof StorageInspectorError) {
             const status = err.code === 'E_TARGET_NOT_FOUND' ? 404 : 400;
             return response.status(status).json({ error: { code: err.code, message: err.message } });

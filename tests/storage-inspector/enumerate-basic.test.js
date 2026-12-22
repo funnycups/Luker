@@ -11,8 +11,6 @@ import {
     enumerateRoot,
     enumerateCategory,
     enumerateSubDir,
-    computeCategorySizeWithTimeout,
-    CATEGORY_WALK_SOFT_TIMEOUT_MS,
 } from '../../src/storage/inspector.js';
 
 // 用 fake user + adminSettings 让 quota 计算不炸
@@ -276,18 +274,14 @@ describe('enumerateCategory — unknown category', () => {
     });
 });
 
-describe('computeCategorySizeWithTimeout — 30s soft timeout', () => {
-    test('default constant is 30 seconds', () => {
-        expect(CATEGORY_WALK_SOFT_TIMEOUT_MS).toBe(30_000);
-    });
-
-    test('returns walk result normally when walk finishes in time', async () => {
+describe('enumerateRoot — explicit AbortSignal cancellation', () => {
+    test('aborts cleanly when caller passes an aborted AbortSignal', async () => {
         const { userRoot, cleanup } = await makeFixtureUser({ worlds: true });
         try {
-            const worldsCat = { key: 'worlds', includes: [{ kind: 'dir', rel: 'worlds' }] };
-            const r = await computeCategorySizeWithTimeout(userRoot, worldsCat);
-            expect(r.sizeBytes).toBeGreaterThan(0);
-            expect(r.error).toBeUndefined();
+            const controller = new AbortController();
+            controller.abort();
+            await expect(enumerateRoot(userRoot, FAKE_USER, FAKE_ADMIN_SETTINGS, { signal: controller.signal }))
+                .rejects.toMatchObject({ name: 'AbortError' });
         } finally {
             await cleanup();
         }

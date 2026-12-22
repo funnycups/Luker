@@ -265,14 +265,25 @@ const GROUPED_L2 = Object.freeze({
  * @param {string} absPath
  * @returns {Promise<{sizeBytes:number, childCount:number, error?:string}>}
  */
-export async function walkDirSize(absPath) {
+function throwIfAborted(signal) {
+    if (signal?.aborted) {
+        const err = new Error('Storage inspection aborted');
+        err.name = 'AbortError';
+        throw err;
+    }
+}
+
+export async function walkDirSize(absPath, { signal = null } = {}) {
+    throwIfAborted(signal);
     try {
         const [sizeBytes, entries] = await Promise.all([
             getDirectorySizeBytes(absPath),
             fsPromises.readdir(absPath).catch(() => []),
         ]);
+        throwIfAborted(signal);
         return { sizeBytes, childCount: entries.length };
     } catch (err) {
+        if (err?.name === 'AbortError') throw err;
         return { sizeBytes: 0, childCount: 0, error: err?.message };
     }
 }
@@ -295,7 +306,8 @@ async function statFileSize(absPath) {
  * taxonomy 只需要 `prefix*` / `prefix*suffix` / `*` 这三类形态，
  * 不引入 minimatch 或其它 glob 语法。
  */
-async function walkGlob(parentAbs, pattern, { excludeNames = null } = {}) {
+async function walkGlob(parentAbs, pattern, { excludeNames = null, signal = null } = {}) {
+    throwIfAborted(signal);
     const starIndex = pattern.indexOf('*');
     if (starIndex < 0 || starIndex !== pattern.lastIndexOf('*') || pattern.includes('/') || pattern.includes('\\')) {
         throw new StorageInspectorError('E_INVALID_PATH', `unsupported glob: ${pattern}`);
@@ -315,6 +327,7 @@ async function walkGlob(parentAbs, pattern, { excludeNames = null } = {}) {
     let sizeBytes = 0;
     const files = [];
     for (const e of matched) {
+        throwIfAborted(signal);
         const abs = path.join(parentAbs, e.name);
         if (e.isDirectory()) {
             sizeBytes += await getDirectorySizeBytes(abs);
@@ -332,7 +345,8 @@ async function walkGlob(parentAbs, pattern, { excludeNames = null } = {}) {
 /**
  * 计算 category 顶层总量 (遍历所有 includes 求和)。
  */
-async function computeCategorySize(userRoot, category, { dbUsage = null, excludeSqliteDbFiles = false } = {}) {
+async function computeCategorySize(userRoot, category, { dbUsage = null, excludeSqliteDbFiles = false, signal = null } = {}) {
+    throwIfAborted(signal);
     if (dbUsage) {
         if (category.key === 'chats') {
             return {
@@ -356,7 +370,7 @@ async function computeCategorySize(userRoot, category, { dbUsage = null, exclude
                 + dbUsage.presets.uiElements.count
                 + (dbUsage.presets.mainSettings.exists ? 1 : 0);
             for (const pat of MAIN_SETTINGS_BACKUP_GLOBS) {
-                const r = await walkGlob(userRoot, pat);
+                const r = await walkGlob(userRoot, pat, { signal });
                 sizeBytes += r.sizeBytes;
                 childCount += r.matched.length;
             }
@@ -370,10 +384,11 @@ async function computeCategorySize(userRoot, category, { dbUsage = null, exclude
                 + dbUsage.other.globalStates.count
                 + (dbUsage.other.stats.exists ? 1 : 0);
             for (const inc of category.includes) {
+                throwIfAborted(signal);
                 if (DB_OWNED_OTHER_RELS.has(inc.rel)) continue;
                 const abs = path.join(userRoot, inc.rel);
                 if (inc.kind === 'dir') {
-                    const r = await walkDirSize(abs);
+                    const r = await walkDirSize(abs, { signal });
                     sizeBytes += r.sizeBytes;
                     childCount += r.childCount;
                 } else if (inc.kind === 'file') {
@@ -385,6 +400,7 @@ async function computeCategorySize(userRoot, category, { dbUsage = null, exclude
                     const pat = path.basename(abs);
                     const r = await walkGlob(parent, pat, {
                         excludeNames: excludeSqliteDbFiles ? SQLITE_ROOT_DB_FILES : null,
+                        signal,
                     });
                     sizeBytes += r.sizeBytes;
                     childCount += r.matched.length;
@@ -397,9 +413,10 @@ async function computeCategorySize(userRoot, category, { dbUsage = null, exclude
     let sizeBytes = 0;
     let childCount = 0;
     for (const inc of category.includes) {
+        throwIfAborted(signal);
         const abs = path.join(userRoot, inc.rel);
         if (inc.kind === 'dir') {
-            const r = await walkDirSize(abs);
+            const r = await walkDirSize(abs, { signal });
             sizeBytes += r.sizeBytes;
             childCount += r.childCount;
         } else if (inc.kind === 'file') {
@@ -409,7 +426,7 @@ async function computeCategorySize(userRoot, category, { dbUsage = null, exclude
         } else if (inc.kind === 'glob') {
             const parent = path.dirname(abs);
             const pat = path.basename(abs);
-            const r = await walkGlob(parent, pat);
+            const r = await walkGlob(parent, pat, { signal });
             sizeBytes += r.sizeBytes;
             childCount += r.matched.length;
         }
@@ -418,53 +435,19 @@ async function computeCategorySize(userRoot, category, { dbUsage = null, exclude
 }
 
 /**
- * 单类别 walk 的软超时上限 (毫秒)。
- *
- * 30 s = HTTP 客户端等待上限 · 触发时返回 null size 让前端标 ?
- *        并显示 tooltip · 不 abort walker (允许 background 完成)。
- */
-export const CATEGORY_WALK_SOFT_TIMEOUT_MS = 30_000;
-
-/**
- * computeCategorySize 的软超时包装。
- * 超时时返回 { sizeBytes: null, childCount: 0, error: 'timeout' } ·
- * walker 本身 (computeCategorySize) 继续在后台跑,不 hard-abort。
- */
-export async function computeCategorySizeWithTimeout(userRoot, category, { softTimeoutMs = CATEGORY_WALK_SOFT_TIMEOUT_MS, dbUsage = null, excludeSqliteDbFiles = false } = {}) {
-    const walkP = computeCategorySize(userRoot, category, { dbUsage, excludeSqliteDbFiles });
-    let timer;
-    const timerP = new Promise((resolve) => {
-        timer = setTimeout(
-            () => resolve({ __timeout: true }),
-            softTimeoutMs,
-        );
-    });
-    const winner = await Promise.race([walkP, timerP]);
-    if (winner && winner.__timeout) {
-        // walker 未完成 · 让它继续跑到底 (不 detach warning)
-        walkP.catch(() => { /* swallow · walker 结果被丢弃 */ });
-        console.warn(
-            `storage-inspector: category ${category.key} walk exceeded ${softTimeoutMs}ms, returning null size`,
-        );
-        return { sizeBytes: null, childCount: 0, error: 'timeout' };
-    }
-    clearTimeout(timer);
-    return winner;
-}
-
-/**
  * L0 (打开 Inspector 时的第一层) · 返回全 10 类 total + quota。
- * 并行 walk 每类 · 各类间独立超时不影响其它类。
+ * 并行 walk 每类，仅响应调用方显式触发的 AbortSignal 中断。
  */
-export async function enumerateRoot(userRoot, user, adminSettings, { softTimeoutMs = CATEGORY_WALK_SOFT_TIMEOUT_MS, engine, handle } = {}) {
+export async function enumerateRoot(userRoot, user, adminSettings, { signal = null, engine, handle } = {}) {
+    throwIfAborted(signal);
     const dbContext = resolveActiveDbContext({ engine, handle, user });
     const dbUsage = dbContext ? await dbContext.engine.getUserStorageUsage(dbContext.handle) : null;
     const excludeSqliteDbFiles = dbContext?.engine?.kind === 'sqlite';
     const catResults = await Promise.all(CATEGORIES.map(async (cat) => {
-        const { sizeBytes, childCount, error } = await computeCategorySizeWithTimeout(userRoot, cat, {
-            softTimeoutMs,
+        const { sizeBytes, childCount } = await computeCategorySize(userRoot, cat, {
             dbUsage,
             excludeSqliteDbFiles,
+            signal,
         });
         return {
             key: cat.key,
@@ -474,14 +457,12 @@ export async function enumerateRoot(userRoot, user, adminSettings, { softTimeout
             sizeBytes,
             mtimeMs: null,
             childCount,
-            // timeout 时不让钻 (size 未知 · 也可能 sub walk 同样爆);正常情况允许
-            canDrill: sizeBytes !== null,
-            note: error === 'timeout' ? 'Walk exceeded time limit; refresh to retry.' : null,
+            canDrill: true,
+            note: null,
         };
     }));
 
-    // usedBytes 汇总:null size 视为 0 (否则汇总里含 null)
-    const usedBytes = catResults.reduce((s, e) => s + (e.sizeBytes ?? 0), 0);
+    const usedBytes = catResults.reduce((s, e) => s + e.sizeBytes, 0);
     const quotaRaw = getEffectiveUserQuotaBytes(user, adminSettings);
     const quotaBytes = quotaRaw >= 0 ? quotaRaw : null;
     const over = quotaBytes !== null && usedBytes > quotaBytes;
@@ -945,14 +926,41 @@ export async function enumerateChatsCharacter(userRoot, charKey) {
 }
 
 /**
- * L3 · 群组聊天虚拟条目下的每个 group chat.
+ * L3 · 群组聊天虚拟条目下的每个 group chat(含同目录 sidecar 大小与数量).
  */
 export async function enumerateGroupChats(userRoot) {
     const dirAbs = path.join(userRoot, 'group chats');
-    const rows = await enumerateDirEntries(dirAbs);
-    // 只保留 .jsonl(group chats 无 sidecar,但可能有别的杂文件)
-    const entries = rows.filter(r => r.label.endsWith('.jsonl'))
-        .map(r => ({ ...r, icon: 'comments', kind: 'chat-file', canDrill: true, childCount: 1 }));
+    let raw = [];
+    try {
+        raw = await fsPromises.readdir(dirAbs, { withFileTypes: true });
+    } catch {
+        raw = [];
+    }
+    const chatFiles = raw.filter(e => e.isFile() && e.name.endsWith('.jsonl'));
+    const entries = await Promise.all(chatFiles.map(async (e) => {
+        const abs = path.join(dirAbs, e.name);
+        const baseName = e.name.slice(0, -'.jsonl'.length);
+        const st = await fsPromises.stat(abs);
+        const sidecarPrefix = `${baseName}${CHAT_SIDECAR_INFIX}`;
+        const sidecars = raw.filter(x => x.isFile() && x.name.startsWith(sidecarPrefix) && x.name.endsWith('.json'));
+        let sidecarTotal = 0;
+        for (const s of sidecars) {
+            const sst = await fsPromises.stat(path.join(dirAbs, s.name)).catch(() => null);
+            if (sst) sidecarTotal += sst.size;
+        }
+        return {
+            key: e.name,
+            label: e.name,
+            icon: 'comments',
+            kind: 'chat-file',
+            sizeBytes: st.size + sidecarTotal,
+            mtimeMs: st.mtimeMs,
+            childCount: 1 + sidecars.length,
+            canDrill: true,
+            note: null,
+        };
+    }));
+    entries.sort((a, b) => b.sizeBytes - a.sizeBytes);
 
     return {
         target: { type: 'self', handle: null },
@@ -970,38 +978,23 @@ export async function enumerateGroupChats(userRoot) {
 
 /**
  * 读 .jsonl 首行 byte 长度(不含 trailing \n)· 用于 chat metadata size 精确切分.
- * 用 stream 读一行即 break · 不整个文件读入.
- *
- * 保护:1 MB 上限 · chat_metadata 实际极少超过几 KB;1 MB 是 100 倍安全垫;
- * 触发上限意味着输入畸形 · 我们 log 并返回 -1 让 caller fallback 到
- * 整文件视为 metadata(避免单个畸形 chat 吃光内存).
+ * 用 stream 逐 chunk 累加字节计数 · 读到首行换行符即关闭流(O(1) 内存).
  */
 export async function readFirstLineByteLen(absPath) {
-    const MAX_METADATA_LINE = 1024 * 1024;  // 1 MB · 保护单一畸形文件不吃光内存
     return new Promise((resolve, reject) => {
-        // 用 Buffer chunk(不指定 encoding)确保 \n 检测按字节走,不被 utf-8 边界截断.
         const stream = createReadStream(absPath);
-        const chunks = [];
         let totalLen = 0;
         stream.on('data', (chunk) => {
             const nl = chunk.indexOf(0x0a);  // '\n' byte
             if (nl >= 0) {
-                chunks.push(chunk.slice(0, nl));
                 totalLen += nl;
                 stream.destroy();
                 resolve(totalLen);
                 return;
             }
-            chunks.push(chunk);
             totalLen += chunk.length;
-            if (totalLen > MAX_METADATA_LINE) {
-                stream.destroy();
-                console.warn(`storage-inspector: chat metadata line > ${MAX_METADATA_LINE} bytes at ${absPath}, truncating`);
-                resolve(-1);
-            }
         });
         stream.on('end', () => {
-            // 文件无 \n · 视整个文件为 metadata
             resolve(totalLen);
         });
         stream.on('error', reject);
@@ -1367,11 +1360,14 @@ export async function resolvePath(userRoot, pathArr, opts) {
         }
     }
 
+    const signal = opts?.signal ?? null;
+    throwIfAborted(signal);
     const dbContext = resolveActiveDbContext(opts);
 
     // Dispatch
     if (pathArr.length === 0) {
         return enumerateRoot(userRoot, opts.user, opts.adminSettings, {
+            signal,
             engine: opts?.engine,
             handle: opts?.handle ?? opts?.user?.handle ?? opts?.target?.handle ?? null,
         });
@@ -1471,9 +1467,9 @@ export async function resolvePath(userRoot, pathArr, opts) {
  * @returns {Promise<object>} InspectorResponse
  */
 export async function enumerateAggregateRoot(users, adminSettings, opts = {}) {
-    // CONCURRENCY 上限 20 · 是 fd/内存开销与并行收益的折中;
-    // 典型多用户 server(10-100 用户)满并行会撞 ENFILE(默认 fd 上限 1024),
-    // 20 * 10 类 = 200 并发 walk 是安全的(留足给其它 fs / db 使用者)。
+    const signal = opts?.signal ?? null;
+    throwIfAborted(signal);
+    // downstream-limit(os-fd): bounds concurrent directory walks to 20 * 10 = 200 to stay well under default POSIX ulimit -n 1024
     const CONCURRENCY = 20;
     const tasks = [];
     for (const u of users) {
@@ -1482,11 +1478,12 @@ export async function enumerateAggregateRoot(users, adminSettings, opts = {}) {
         const excludeSqliteDbFiles = dbContext?.engine?.kind === 'sqlite';
         for (const cat of CATEGORIES) {
             tasks.push(async () => {
-                const { sizeBytes } = await computeCategorySizeWithTimeout(u.root, cat, {
+                const { sizeBytes } = await computeCategorySize(u.root, cat, {
                     dbUsage,
                     excludeSqliteDbFiles,
+                    signal,
                 });
-                return { handle: u.handle, catKey: cat.key, sizeBytes: sizeBytes ?? 0 };
+                return { handle: u.handle, catKey: cat.key, sizeBytes };
             });
         }
     }
@@ -1530,6 +1527,8 @@ export async function enumerateAggregateRoot(users, adminSettings, opts = {}) {
  * @returns {Promise<object>} InspectorResponse
  */
 export async function enumerateAggregateCategory(users, categoryKey, opts = {}) {
+    const signal = opts?.signal ?? null;
+    throwIfAborted(signal);
     const cat = CATEGORY_MAP[categoryKey];
     if (!cat) {
         throw new StorageInspectorError('E_INVALID_PATH', `unknown category: ${categoryKey}`);
@@ -1538,11 +1537,12 @@ export async function enumerateAggregateCategory(users, categoryKey, opts = {}) 
         const dbContext = resolveActiveDbContext({ engine: opts?.engine, handle: u.handle });
         const dbUsage = dbContext ? await dbContext.engine.getUserStorageUsage(dbContext.handle) : null;
         const excludeSqliteDbFiles = dbContext?.engine?.kind === 'sqlite';
-        const { sizeBytes } = await computeCategorySizeWithTimeout(u.root, cat, {
+        const { sizeBytes } = await computeCategorySize(u.root, cat, {
             dbUsage,
             excludeSqliteDbFiles,
+            signal,
         });
-        return { handle: u.handle, sizeBytes: sizeBytes ?? 0 };
+        return { handle: u.handle, sizeBytes };
     }));
     const entries = userSizes
         .filter(x => x.sizeBytes > 0)
