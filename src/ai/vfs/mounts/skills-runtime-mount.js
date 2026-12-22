@@ -509,6 +509,13 @@ export function createSkillsMount(ctx) {
             if (!route) throw vfsError('EINVAL', `Invalid skill directory: ${fullPath}`);
         },
 
+        assertCanRemoveFile(segs) {
+            const fullPath = `/skills/${segs.join('/')}`;
+            const route = parseSkillRoute(segs);
+            if (route?.kind === 'skill_file') return;
+            throw vfsError('EROFS', `Cannot remove ${fullPath}`);
+        },
+
         async rm(segs, options = {}) {
             const fullPath = `/skills/${segs.join('/')}`;
             const route = parseSkillRoute(segs);

@@ -909,6 +909,31 @@ export function createChatMount(ctx) {
             throw vfsError('EROFS', `Cannot write to ${fullPath}`);
         },
 
+        async assertCanRemoveFile(segs) {
+            const fullPath = `/chat/${segs.join('/')}`;
+            const binding = requireActiveChatBinding(ctx, fullPath);
+            if (segs.length === 2 && segs[0] === 'floors') {
+                const stem = stripJsonSuffix(segs[1]);
+                const idx = Number(stem);
+                if (!stem || !Number.isInteger(idx) || idx < 0 || String(idx) !== stem) {
+                    throw vfsError('ENOENT', `Not found: ${fullPath}`);
+                }
+                const liveChat = await getChat(ctx.owner, binding.target);
+                const liveLen = Array.isArray(liveChat?.body) ? liveChat.body.length : 0;
+                if (idx >= liveLen) {
+                    throw vfsError('ENOENT', `Chat floor #${idx} not found`);
+                }
+                if (idx !== liveLen - 1) {
+                    throw vfsError('EINVAL', `Only the tail floor can be deleted (requested floor #${idx}, tail is #${liveLen - 1})`);
+                }
+                return;
+            }
+            if (segs.length === 2 && (segs[0] === 'state' || segs[0] === 'floor-state') && stripJsonSuffix(segs[1])) {
+                return;
+            }
+            throw vfsError('EROFS', `Cannot remove ${fullPath}`);
+        },
+
         async rm(segs) {
             const fullPath = `/chat/${segs.join('/')}`;
             const binding = requireActiveChatBinding(ctx, fullPath);
@@ -1028,6 +1053,15 @@ export function createMemoryGraphMount(ctx) {
                 return;
             }
             throw vfsError('EROFS', `Cannot write to ${fullPath}`);
+        },
+
+        assertCanRemoveFile(segs) {
+            const fullPath = `/memory-graph/${segs.join('/')}`;
+            requireActiveChatBinding(ctx, fullPath);
+            if (segs.length === 2 && segs[0] === 'nodes' && stripJsonSuffix(segs[1])) {
+                return;
+            }
+            throw vfsError('EROFS', `Cannot remove ${fullPath}`);
         },
 
         async rm(segs) {

@@ -1559,4 +1559,129 @@ describe.each(['fs', 'sqlite'])('src/ai/vfs LukerVfs (%s engine)', (storageMode)
         expect(await getChatState(owner, { isGroup: true, id: 'branch-chat-2', parentGroupId: group.id }, 'quest')).toBeNull();
         expect((await getChat(owner, { isGroup: true, id: group.id, parentGroupId: group.id })).body[0].mes).toBe('Initial group message');
     });
+
+    test('mv guards self-move and non-removable sources, cascades global preset renames reversibly, blocks cp dir-into-self, and enforces EROFS on /env.json and /tmp rm', async () => {
+        const ledger = createTurnLedgerManager();
+        const setupVfs = createVfs({
+            activeTabContext: {
+                tabId: 'tab-mv',
+                characterAvatar: avatarName,
+                groupId: null,
+                isGroup: false,
+                chatId: 'chat-1',
+                presetRef: { apiId: 'openai', name: 'SelfMove', origin: { kind: 'global' } },
+            },
+        });
+
+        await setupVfs.writeFile('/preset/openai/SelfMove.json', JSON.stringify({ temperature: 0.72 }));
+        await setupVfs.writeFile('/preset/state/openai/SelfMove/tracker.json', JSON.stringify({ step: 3 }));
+        await setupVfs.writeFile('/skills/preset/SelfMove/self-skill/SKILL.md', '---\nname: self-skill\ndescription: Keep on self move\n---\nBody\n');
+
+        // 1. Direct self-move and symlink-to-self move must be strict no-ops without deleting preset, states, or skills
+        const selfEvents = [];
+        ledger.beginTurn(owner, { sessionId: 'sess-mv', turnId: 'turn-self-preset' });
+        const selfVfs = createVfs({
+            turnLedger: ledger,
+            turnId: 'turn-self-preset',
+            onMutated: (ev) => selfEvents.push(ev),
+            activeTabContext: {
+                tabId: 'tab-mv',
+                characterAvatar: avatarName,
+                groupId: null,
+                isGroup: false,
+                chatId: 'chat-1',
+                presetRef: { apiId: 'openai', name: 'SelfMove', origin: { kind: 'global' } },
+            },
+        });
+
+        await selfVfs.mv('/preset/openai/SelfMove.json', '/preset/openai/SelfMove.json');
+        await selfVfs.mv('/preset/openai/SelfMove.json', '/preset/current.json');
+        await expect(selfVfs.mv('/preset/openai/MissingSelf.json', '/preset/openai/MissingSelf.json')).rejects.toThrow(/ENOENT/);
+
+        const selfFin = await ledger.finalizeTurn(owner, { sessionId: 'sess-mv', turnId: 'turn-self-preset' });
+        expect(selfEvents).toEqual([]);
+        expect(selfFin.changes).toEqual([]);
+        expect(JSON.parse(await selfVfs.readFile('/preset/openai/SelfMove.json')).temperature).toBe(0.72);
+        expect(JSON.parse(await selfVfs.readFile('/preset/state/openai/SelfMove/tracker.json'))).toEqual({ step: 3 });
+        expect(await selfVfs.readFile('/skills/preset/SelfMove/self-skill/SKILL.md')).toContain('Keep on self move');
+
+        // 2. Moving virtual symlinks, read-only files, non-removable files, or non-tail floors fails BEFORE writing dest
+        ledger.beginTurn(owner, { sessionId: 'sess-mv', turnId: 'turn-ro-mv' });
+        const roMvVfs = createVfs({
+            turnLedger: ledger,
+            turnId: 'turn-ro-mv',
+            activeTabContext: {
+                tabId: 'tab-mv',
+                characterAvatar: avatarName,
+                groupId: null,
+                isGroup: false,
+                chatId: 'chat-1',
+                presetRef: { apiId: 'openai', name: 'SelfMove', origin: { kind: 'global' } },
+            },
+        });
+
+        await expect(roMvVfs.mv('/env.json', '/preset/openai/LeakedEnv.json')).rejects.toThrow(/EROFS/);
+        await expect(roMvVfs.mv('/preset/current.json', '/preset/openai/SelfMove.json')).rejects.toThrow(/EROFS/);
+        await expect(roMvVfs.mv('/character/current/card.json', '/scratch/leaked-card.json')).rejects.toThrow(/EROFS/);
+        await expect(roMvVfs.mv('/chat/floors/0.json', '/scratch/leaked-floor0.json')).rejects.toThrow(/EINVAL/);
+
+        expect(await roMvVfs.exists('/preset/openai/LeakedEnv.json')).toBe(false);
+        expect(await roMvVfs.exists('/scratch/leaked-card.json')).toBe(false);
+        expect(await roMvVfs.exists('/scratch/leaked-floor0.json')).toBe(false);
+        const roMvFin = await ledger.finalizeTurn(owner, { sessionId: 'sess-mv', turnId: 'turn-ro-mv' });
+        expect(roMvFin.changes).toEqual([]);
+
+        // 3. Global preset mv cascades preset states, exclusive preset-scoped skills, and settings references with full 3-way Undo
+        await setupVfs.writeFile('/preset/openai/TargetExisting.json', JSON.stringify({ temperature: 0.33 }));
+        await setupVfs.writeFile('/preset/state/openai/TargetExisting/tracker.json', JSON.stringify({ step: 99 }));
+        await setupVfs.writeFile('/preset/state/openai/TargetExisting/extra.json', JSON.stringify({ targetOnly: true }));
+        await setupVfs.writeFile('/skills/preset/TargetExisting/target-skill/SKILL.md', '---\nname: target-skill\ndescription: Target skill\n---\nTarget body\n');
+        const settingsBeforeRename = await getSettings(owner);
+        settingsBeforeRename.oai_settings = { ...(settingsBeforeRename.oai_settings || {}), preset_settings_openai: 'SelfMove' };
+        await saveSettings(owner, settingsBeforeRename);
+
+        ledger.beginTurn(owner, { sessionId: 'sess-mv', turnId: 'turn-global-preset-mv' });
+        const presetMvVfs = createVfs({ turnLedger: ledger, turnId: 'turn-global-preset-mv' });
+        await presetMvVfs.mv('/preset/openai/SelfMove.json', '/preset/openai/TargetExisting.json');
+
+        expect(await presetMvVfs.exists('/preset/openai/SelfMove.json')).toBe(false);
+        expect(await presetMvVfs.exists('/preset/state/openai/SelfMove/tracker.json')).toBe(false);
+        expect(await presetMvVfs.exists('/skills/preset/SelfMove/self-skill/SKILL.md')).toBe(false);
+        expect(JSON.parse(await presetMvVfs.readFile('/preset/openai/TargetExisting.json')).temperature).toBe(0.72);
+        expect(JSON.parse(await presetMvVfs.readFile('/preset/state/openai/TargetExisting/tracker.json'))).toEqual({ step: 3 });
+        expect(await presetMvVfs.exists('/preset/state/openai/TargetExisting/extra.json')).toBe(false);
+        expect(await presetMvVfs.readFile('/skills/preset/TargetExisting/self-skill/SKILL.md')).toContain('Keep on self move');
+        expect(await presetMvVfs.exists('/skills/preset/TargetExisting/target-skill/SKILL.md')).toBe(false);
+        expect((await getSettings(owner)).oai_settings.preset_settings_openai).toBe('TargetExisting');
+
+        await ledger.finalizeTurn(owner, { sessionId: 'sess-mv', turnId: 'turn-global-preset-mv' });
+
+        const presetMvRev = await ledger.revertTurn(owner, {
+            turnId: 'turn-global-preset-mv',
+            readResourceState: (r) => presetMvVfs.readResourceState(r),
+            preflightResourceState: (p) => presetMvVfs.preflightResourceState(p),
+            applyResourceState: (p) => presetMvVfs.applyResourceState(p),
+        });
+        expect(presetMvRev.ok).toBe(true);
+        expect(presetMvRev.conflicts).toEqual([]);
+        expect(JSON.parse(await presetMvVfs.readFile('/preset/openai/SelfMove.json')).temperature).toBe(0.72);
+        expect(JSON.parse(await presetMvVfs.readFile('/preset/state/openai/SelfMove/tracker.json'))).toEqual({ step: 3 });
+        expect(await presetMvVfs.readFile('/skills/preset/SelfMove/self-skill/SKILL.md')).toContain('Keep on self move');
+        expect(JSON.parse(await presetMvVfs.readFile('/preset/openai/TargetExisting.json')).temperature).toBe(0.33);
+        expect(JSON.parse(await presetMvVfs.readFile('/preset/state/openai/TargetExisting/tracker.json'))).toEqual({ step: 99 });
+        expect(JSON.parse(await presetMvVfs.readFile('/preset/state/openai/TargetExisting/extra.json'))).toEqual({ targetOnly: true });
+        expect(await presetMvVfs.readFile('/skills/preset/TargetExisting/target-skill/SKILL.md')).toContain('Target skill');
+        expect((await getSettings(owner)).oai_settings.preset_settings_openai).toBe('SelfMove');
+
+        // 4. rm on /env.json and /tmp rejects with EROFS even when force: true, and cp rejects copying directory into itself
+        await expect(setupVfs.rm('/env.json')).rejects.toThrow(/EROFS/);
+        await expect(setupVfs.rm('/env.json', { force: true })).rejects.toThrow(/EROFS/);
+        await expect(setupVfs.rm('/tmp')).rejects.toThrow(/EROFS/);
+        await expect(setupVfs.rm('/tmp', { force: true })).rejects.toThrow(/EROFS/);
+
+        await setupVfs.mkdir('/scratch/cdir', { recursive: true });
+        await setupVfs.writeFile('/scratch/cdir/a.txt', 'hello');
+        await expect(setupVfs.cp('/scratch/cdir', '/scratch/cdir/sub', { recursive: true })).rejects.toThrow(/EINVAL/);
+        await expect(setupVfs.cp('/scratch/cdir/a.txt', '/scratch/cdir/a.txt')).rejects.toThrow(/EINVAL/);
+    });
 });

@@ -993,6 +993,16 @@ export function createCharacterMount(ctx) {
             throw vfsError('EROFS', `Cannot write to ${fullPath}`);
         },
 
+        assertCanRemoveFile(segs) {
+            const fullPath = `/character/${segs.join('/')}`;
+            if (segs[0] === 'by-avatar' && segs.length >= 4) {
+                if (segs.length === 4 && segs[2] === 'bound-presets' && stripJsonSuffix(segs[3])) return;
+                if (segs.length === 5 && segs[2] === 'bound-preset-state' && stripJsonSuffix(segs[4])) return;
+                if (segs.length === 4 && segs[2] === 'state' && stripJsonSuffix(segs[3])) return;
+            }
+            throw vfsError('EROFS', `Cannot remove ${fullPath}`);
+        },
+
         async rm(segs) {
             const fullPath = `/character/${segs.join('/')}`;
             if (segs[0] === 'by-avatar' && segs.length >= 4) {

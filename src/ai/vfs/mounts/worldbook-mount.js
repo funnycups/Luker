@@ -707,6 +707,16 @@ export function createWorldbookMount(ctx) {
             throw vfsError('EROFS', `Cannot write to ${fullPath}`);
         },
 
+        assertCanRemoveFile(segs) {
+            const fullPath = `/worldbooks/${segs.join('/')}`;
+            if (segs[0] === 'all' && segs.length === 4 && segs[2] === 'entries') {
+                const stem = stripJsonSuffix(segs[3]);
+                const uid = Number(stem);
+                if (stem && Number.isInteger(uid) && uid >= 0) return;
+            }
+            throw vfsError('EROFS', `Cannot remove ${fullPath}`);
+        },
+
         async rm(segs, options = {}) {
             const fullPath = `/worldbooks/${segs.join('/')}`;
             if (segs[0] === 'all' && segs.length === 4 && segs[2] === 'entries') {

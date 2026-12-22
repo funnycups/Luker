@@ -1115,6 +1115,22 @@ export function createSettingsMount(ctx) {
             throw vfsError('EROFS', `Cannot write to ${fullPath}`);
         },
 
+        assertCanRemoveFile(segs) {
+            const fullPath = `/settings/${segs.join('/')}`;
+            if (segs.length === 2
+                && ['comfy-workflows', 'quick_replies', 'extensions', 'global-state'].includes(segs[0])
+                && stripJsonSuffix(segs[1])) {
+                return;
+            }
+            if (segs.length === 3
+                && segs[0] === 'regex'
+                && ['global', 'character', 'preset'].includes(segs[1])
+                && stripJsonSuffix(segs[2])) {
+                return;
+            }
+            throw vfsError('EROFS', `Cannot remove ${fullPath}`);
+        },
+
         async rm(segs) {
             const fullPath = `/settings/${segs.join('/')}`;
             if (segs[0] === 'comfy-workflows' && segs.length === 2) {

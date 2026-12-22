@@ -8,6 +8,7 @@ import {
     getPresetState,
     listPresets,
     listPresetStateNamespaces,
+    renamePreset,
     savePreset,
     setPresetState,
 } from '../../../presets/service.js';
@@ -287,6 +288,194 @@ export async function deleteGlobalPresetDirect(ctx, apiId, name, { skipLedger = 
     });
 }
 
+export async function renameGlobalPresetDirect(ctx, apiId, oldName, newName, { skipLedger = false, skipGate = false } = {}) {
+    assertValidApiId(apiId);
+    assertNotBoundKey(oldName, `/preset/${apiId}/${oldName}.json`);
+    assertNotBoundKey(newName, `/preset/${apiId}/${newName}.json`);
+    const beforeOld = await readGlobalPresetSnapshot(ctx.owner, apiId, oldName);
+    if (!beforeOld.existed) {
+        throw vfsError('ENOENT', `Preset not found: /preset/${apiId}/${oldName}.json`);
+    }
+    if (oldName === newName) {
+        return;
+    }
+
+    const beforeNew = await readGlobalPresetSnapshot(ctx.owner, apiId, newName);
+    if (beforeNew.existed) {
+        await deleteGlobalPresetDirect(ctx, apiId, newName, { skipLedger, skipGate });
+    }
+
+    const stateNamespaces = await listPresetStateNamespaces(ctx.owner, apiId, oldName);
+    const capturedStates = [];
+    for (const ns of stateNamespaces) {
+        const value = await getPresetState(ctx.owner, apiId, oldName, ns);
+        if (value != null) {
+            capturedStates.push({ ns, value: cloneJson(value) });
+        }
+    }
+    const capturedSkills = await capturePresetScopeSkills(ctx.owner, oldName);
+
+    const prevSettings = (await getSettings(ctx.owner)) || {};
+    const prevOaiSettings = isPlainObject(prevSettings.oai_settings) ? cloneJson(prevSettings.oai_settings) : {};
+    const prevPowerUser = isPlainObject(prevSettings.power_user) ? cloneJson(prevSettings.power_user) : {};
+
+    let result;
+    await withVfsPersistentWrite(ctx.owner, async () => {
+        result = await renamePreset(ctx.owner, {
+            apiId,
+            oldName,
+            newName,
+            syncGate: false,
+        });
+    }, { skipGate });
+
+    const afterNew = await readGlobalPresetSnapshot(ctx.owner, apiId, newName);
+    const settingsChanged = Array.isArray(result?.settingsDelta?.operations)
+        && result.settingsDelta.operations.length > 0;
+    const movedSkills = Boolean(result?.movedSkills) && capturedSkills.length > 0;
+
+    if (settingsChanged) {
+        const nextSettings = (await getSettings(ctx.owner)) || {};
+        const nextOaiSettings = isPlainObject(nextSettings.oai_settings) ? cloneJson(nextSettings.oai_settings) : {};
+        const nextPowerUser = isPlainObject(nextSettings.power_user) ? cloneJson(nextSettings.power_user) : {};
+        if (JSON.stringify(prevOaiSettings) !== JSON.stringify(nextOaiSettings)) {
+            await recordVfsMutation(ctx, {
+                resourceId: 'settings:chat_completion',
+                path: '/settings/chat_completion.json',
+                label: 'Chat Completion Settings',
+                kind: 'json',
+                beforeSnapshot: { existed: true, kind: 'json', value: prevOaiSettings },
+                afterSnapshot: { existed: true, kind: 'json', value: nextOaiSettings },
+                skipLedger,
+            });
+        }
+        if (JSON.stringify(prevPowerUser) !== JSON.stringify(nextPowerUser)) {
+            await recordVfsMutation(ctx, {
+                resourceId: 'settings:power_user',
+                path: '/settings/power_user.json',
+                label: 'Power User Settings',
+                kind: 'json',
+                beforeSnapshot: { existed: true, kind: 'json', value: prevPowerUser },
+                afterSnapshot: { existed: true, kind: 'json', value: nextPowerUser },
+                skipLedger,
+            });
+        }
+    }
+
+    if (movedSkills) {
+        const oldScopeEncoded = encodeScopePath({ kind: 'preset', name: oldName });
+        for (const skill of capturedSkills) {
+            for (const aux of skill.auxFiles) {
+                await recordVfsMutation(ctx, {
+                    resourceId: `skill:${encodeResourceSeg(oldScopeEncoded)}:${encodeResourceSeg(skill.skillName)}/${encodeResourceSeg(aux.relPath)}`,
+                    path: `/skills/${oldScopeEncoded}/${skill.skillName}/${aux.relPath}`,
+                    label: `Skill ${skill.skillName}/${aux.relPath}`,
+                    kind: 'text',
+                    beforeSnapshot: { existed: true, kind: 'text', value: aux.content },
+                    afterSnapshot: { existed: false, kind: 'text', value: null },
+                    event: { domain: 'skill', target: `${oldScopeEncoded}/${skill.skillName}/${aux.relPath}`, action: 'delete' },
+                    skipLedger,
+                });
+            }
+            if (skill.skillMd !== null) {
+                await recordVfsMutation(ctx, {
+                    resourceId: `skill:${encodeResourceSeg(oldScopeEncoded)}:${encodeResourceSeg(skill.skillName)}/${encodeResourceSeg('SKILL.md')}`,
+                    path: `/skills/${oldScopeEncoded}/${skill.skillName}/SKILL.md`,
+                    label: `Skill ${skill.skillName}/SKILL.md`,
+                    kind: 'text',
+                    beforeSnapshot: { existed: true, kind: 'text', value: skill.skillMd },
+                    afterSnapshot: { existed: false, kind: 'text', value: null },
+                    event: { domain: 'skill', target: `${oldScopeEncoded}/${skill.skillName}/SKILL.md`, action: 'delete' },
+                    skipLedger,
+                });
+            }
+        }
+    }
+
+    for (const { ns, value } of capturedStates) {
+        await recordVfsMutation(ctx, {
+            resourceId: `state:preset:${encodeResourceSeg(apiId)}:${encodeResourceSeg(oldName)}#${encodeResourceSeg(ns)}`,
+            path: `/preset/state/${apiId}/${oldName}/${ns}.json`,
+            label: `Preset State ${apiId}/${oldName}#${ns}`,
+            kind: 'json',
+            beforeSnapshot: { existed: true, kind: 'json', value },
+            afterSnapshot: { existed: false, kind: 'json', value: null },
+            event: { domain: 'preset_state', target: `${apiId}:${oldName}#${ns}`, action: 'delete' },
+            skipLedger,
+        });
+    }
+
+    await recordVfsMutation(ctx, {
+        resourceId: `preset:${encodeResourceSeg(apiId)}:${encodeResourceSeg(oldName)}`,
+        path: `/preset/${apiId}/${oldName}.json`,
+        label: `Preset ${apiId}/${oldName}`,
+        kind: 'json',
+        beforeSnapshot: beforeOld,
+        afterSnapshot: { existed: false, kind: 'json', value: null },
+        event: { domain: 'preset', target: `${apiId}:${oldName}`, action: 'delete' },
+        skipLedger,
+    });
+
+    await recordVfsMutation(ctx, {
+        resourceId: `preset:${encodeResourceSeg(apiId)}:${encodeResourceSeg(newName)}`,
+        path: `/preset/${apiId}/${newName}.json`,
+        label: `Preset ${apiId}/${newName}`,
+        kind: 'json',
+        beforeSnapshot: { existed: false, kind: 'json', value: null },
+        afterSnapshot: afterNew,
+        event: {
+            domain: 'preset',
+            target: `${apiId}:${newName}`,
+            action: beforeNew.existed ? 'write' : 'create',
+            ...(settingsChanged ? { settingsChanged: true } : {}),
+        },
+        skipLedger,
+    });
+
+    for (const { ns, value } of capturedStates) {
+        await recordVfsMutation(ctx, {
+            resourceId: `state:preset:${encodeResourceSeg(apiId)}:${encodeResourceSeg(newName)}#${encodeResourceSeg(ns)}`,
+            path: `/preset/state/${apiId}/${newName}/${ns}.json`,
+            label: `Preset State ${apiId}/${newName}#${ns}`,
+            kind: 'json',
+            beforeSnapshot: { existed: false, kind: 'json', value: null },
+            afterSnapshot: { existed: true, kind: 'json', value },
+            event: { domain: 'preset_state', target: `${apiId}:${newName}#${ns}`, action: 'create' },
+            skipLedger,
+        });
+    }
+
+    if (movedSkills) {
+        const newScopeEncoded = encodeScopePath({ kind: 'preset', name: newName });
+        for (const skill of capturedSkills) {
+            if (skill.skillMd !== null) {
+                await recordVfsMutation(ctx, {
+                    resourceId: `skill:${encodeResourceSeg(newScopeEncoded)}:${encodeResourceSeg(skill.skillName)}/${encodeResourceSeg('SKILL.md')}`,
+                    path: `/skills/${newScopeEncoded}/${skill.skillName}/SKILL.md`,
+                    label: `Skill ${skill.skillName}/SKILL.md`,
+                    kind: 'text',
+                    beforeSnapshot: { existed: false, kind: 'text', value: null },
+                    afterSnapshot: { existed: true, kind: 'text', value: skill.skillMd },
+                    event: { domain: 'skill', target: `${newScopeEncoded}/${skill.skillName}/SKILL.md`, action: 'create' },
+                    skipLedger,
+                });
+            }
+            for (const aux of skill.auxFiles) {
+                await recordVfsMutation(ctx, {
+                    resourceId: `skill:${encodeResourceSeg(newScopeEncoded)}:${encodeResourceSeg(skill.skillName)}/${encodeResourceSeg(aux.relPath)}`,
+                    path: `/skills/${newScopeEncoded}/${skill.skillName}/${aux.relPath}`,
+                    label: `Skill ${skill.skillName}/${aux.relPath}`,
+                    kind: 'text',
+                    beforeSnapshot: { existed: false, kind: 'text', value: null },
+                    afterSnapshot: { existed: true, kind: 'text', value: aux.content },
+                    event: { domain: 'skill', target: `${newScopeEncoded}/${skill.skillName}/${aux.relPath}`, action: 'create' },
+                    skipLedger,
+                });
+            }
+        }
+    }
+}
+
 export async function readGlobalPresetStateSnapshot(owner, apiId, name, namespace) {
     const value = await getPresetState(owner, apiId, name, namespace);
     if (value == null) {
@@ -490,6 +679,19 @@ export function createPresetMount(ctx) {
             throw vfsError('EROFS', `Cannot write to ${fullPath}`);
         },
 
+        assertCanRemoveFile(segs) {
+            const fullPath = `/preset/${segs.join('/')}`;
+            if (segs[0] === 'state' && segs.length === 4 && API_ID_SET.has(segs[1]) && stripJsonSuffix(segs[3])) {
+                assertNotBoundKey(segs[2], fullPath);
+                return;
+            }
+            if (segs.length === 2 && API_ID_SET.has(segs[0]) && stripJsonSuffix(segs[1])) {
+                assertNotBoundKey(stripJsonSuffix(segs[1]), fullPath);
+                return;
+            }
+            throw vfsError('EROFS', `Cannot remove ${fullPath}`);
+        },
+
         async rm(segs) {
             const fullPath = `/preset/${segs.join('/')}`;
             if (segs[0] === 'state' && segs.length === 4) {
@@ -509,6 +711,20 @@ export function createPresetMount(ctx) {
                 return;
             }
             throw vfsError('EROFS', `Cannot remove ${fullPath}`);
+        },
+
+        async mv(srcSegs, dstSegs) {
+            if (srcSegs.length === 2 && dstSegs.length === 2
+                && API_ID_SET.has(srcSegs[0]) && srcSegs[0] === dstSegs[0]) {
+                const oldName = stripJsonSuffix(srcSegs[1]);
+                const newName = stripJsonSuffix(dstSegs[1]);
+                if (!oldName || !newName) {
+                    throw vfsError('EINVAL', 'Preset filenames must end in .json');
+                }
+                await renameGlobalPresetDirect(ctx, srcSegs[0], oldName, newName);
+                return true;
+            }
+            return false;
         },
     };
 }

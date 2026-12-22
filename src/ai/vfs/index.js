@@ -929,6 +929,12 @@ export function createLukerVfs({
             const resolved = await resolveSymlinks(p, { followFinal: false, allowMissingFinal: Boolean(options.force) });
             const segs = splitVfsPath(resolved);
             if (segs.length === 0) throw vfsError('EROFS', 'Cannot remove root /');
+            if (segs.length === 1 && segs[0] === 'env.json') {
+                throw vfsError('EROFS', 'Cannot remove virtual read-only /env.json');
+            }
+            if (segs.length === 1 && segs[0] === 'tmp') {
+                throw vfsError('EROFS', 'Cannot remove root symlink /tmp');
+            }
             if (segs[0] === 'scratch') {
                 if (segs.length === 1) throw vfsError('EROFS', 'Cannot remove /scratch mount root');
                 await scratch.rm(toScratchSubPath(segs.slice(1)), options);
@@ -951,9 +957,15 @@ export function createLukerVfs({
             const resolvedSrc = await resolveSymlinks(src, { followFinal: true });
             const resolvedDest = await resolveSymlinks(dest, { followFinal: true, allowMissingFinal: true });
             const st = await lstatNoFollow(resolvedSrc);
+            if (resolvedDest === resolvedSrc) {
+                throw vfsError('EINVAL', `Cannot copy '${src}' to itself`);
+            }
             if (st.isDirectory) {
                 if (!options.recursive) {
                     throw vfsError('EISDIR', `Cannot copy directory without recursive flag: ${src}`);
+                }
+                if (resolvedDest.startsWith(`${resolvedSrc}/`)) {
+                    throw vfsError('EINVAL', `Cannot copy directory '${src}' into itself '${dest}'`);
                 }
                 await vfs.mkdir(resolvedDest, { recursive: true });
                 const children = await vfs.readdir(resolvedSrc);
@@ -969,6 +981,11 @@ export function createLukerVfs({
         async mv(src, dest) {
             const resolvedSrc = await resolveSymlinks(src, { followFinal: false });
             const resolvedDest = await resolveSymlinks(dest, { followFinal: true, allowMissingFinal: true });
+            const srcStat = await lstatNoFollow(resolvedSrc);
+            if (resolvedSrc === resolvedDest) {
+                return;
+            }
+
             const srcSegs = splitVfsPath(resolvedSrc);
             const dstSegs = splitVfsPath(resolvedDest);
 
@@ -977,12 +994,32 @@ export function createLukerVfs({
                 return;
             }
 
+            if (srcStat.isSymbolicLink && srcSegs[0] !== 'scratch') {
+                throw vfsError('EROFS', `Cannot move virtual symlink: ${src}`);
+            }
+
             if (srcSegs.length >= 1 && srcSegs[0] === dstSegs[0]) {
                 const mount = mounts[srcSegs[0]];
                 if (mount && typeof mount.mv === 'function') {
                     const handled = await mount.mv(srcSegs.slice(1), dstSegs.slice(1));
                     if (handled) return;
                 }
+            }
+
+            if (srcStat.isDirectory) {
+                throw vfsError('EISDIR', `Cannot move directory across VFS mounts: ${src}`);
+            }
+            if (srcSegs[0] !== 'scratch') {
+                if (srcSegs.length === 1 && (srcSegs[0] === 'env.json' || srcSegs[0] === 'tmp')) {
+                    throw vfsError('EROFS', `Cannot move read-only root entry: ${src}`);
+                }
+                const srcMount = mounts[srcSegs[0]];
+                if (!srcMount || typeof srcMount.assertCanRemoveFile !== 'function') {
+                    throw vfsError('EROFS', `Cannot move read-only VFS resource: ${src}`);
+                }
+                await srcMount.assertCanRemoveFile(srcSegs.slice(1));
+            } else if (srcSegs.length <= 1) {
+                throw vfsError('EROFS', 'Cannot move /scratch mount root');
             }
 
             const buf = await vfs.readFileBuffer(resolvedSrc);
