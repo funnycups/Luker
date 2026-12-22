@@ -214,6 +214,7 @@ export function enhanceLukerTagInput(selectEl, options = {}) {
     let suggestionRows = [];
     let activeIndex = -1;
     let suppressNativeChange = false;
+    let inInternalMutation = false;
     let destroyed = false;
 
     const dedupeTokens = (list) => {
@@ -240,8 +241,13 @@ export function enhanceLukerTagInput(selectEl, options = {}) {
             opt.selected = true;
             frag.appendChild(opt);
         }
-        selectEl.textContent = '';
-        selectEl.appendChild(frag);
+        inInternalMutation = true;
+        try {
+            selectEl.textContent = '';
+            selectEl.appendChild(frag);
+        } finally {
+            inInternalMutation = false;
+        }
     };
 
     const dispatchNativeChange = () => {
@@ -671,6 +677,12 @@ export function enhanceLukerTagInput(selectEl, options = {}) {
         closeSuggestions();
         destroyed = true;
         persistentAbort.abort();
+        if (hostJQuery) {
+            const jqSelect = hostJQuery(selectEl);
+            if (typeof jqSelect?.off === 'function') {
+                jqSelect.off('change.lukerTagInput', onJQueryChange);
+            }
+        }
         observer.disconnect();
         CONTROLLERS.delete(selectEl);
 
@@ -710,8 +722,13 @@ export function enhanceLukerTagInput(selectEl, options = {}) {
         updateSuggestions();
     }, { signal: persistentAbort.signal });
 
-    inputEl.addEventListener('blur', () => {
+    inputEl.addEventListener('blur', (event) => {
         wrapper.classList.remove('is-focused');
+        const next = event.relatedTarget;
+        if (next instanceof Node && (wrapper.contains(next) || panel?.contains(next))) {
+            return;
+        }
+        closeSuggestions();
     }, { signal: persistentAbort.signal });
 
     let isComposing = false;
@@ -831,12 +848,30 @@ export function enhanceLukerTagInput(selectEl, options = {}) {
         sync();
     }, { signal: persistentAbort.signal });
 
-    const observer = new MutationObserver(() => {
-        if (!destroyed) {
+    const hostJQuery = typeof doc.defaultView?.jQuery === 'function' ? doc.defaultView.jQuery : (typeof globalThis.jQuery === 'function' ? globalThis.jQuery : null);
+    const onJQueryChange = (event) => {
+        if (destroyed || suppressNativeChange || event?.originalEvent) return;
+        sync();
+    };
+    if (hostJQuery) {
+        const jqSelect = hostJQuery(selectEl);
+        if (typeof jqSelect?.on === 'function') {
+            jqSelect.on('change.lukerTagInput', onJQueryChange);
+        }
+    }
+
+    const observer = new MutationObserver((mutations) => {
+        if (destroyed || inInternalMutation) return;
+        const hasChildListChange = mutations.some((m) => m.type === 'childList');
+        if (hasChildListChange) {
+            sync();
+        } else {
             syncStateClassesAndAttrs();
         }
     });
     observer.observe(selectEl, {
+        childList: true,
+        subtree: true,
         attributes: true,
         attributeFilter: [
             'disabled',

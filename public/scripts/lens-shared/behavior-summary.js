@@ -7,7 +7,7 @@
 import { h, clear, put, prefersReducedMotion, findLocalScrollContainer, scrollChildIntoView } from './util.js';
 
 const PLACEHOLDER_RE = /\$\{([^{}]+)\}/g;
-const FOCUSABLE_SELECTOR = 'input:not([type="hidden"]):not(:disabled), select:not(:disabled):not(.luker-gpselect-native), textarea:not(:disabled), button:not(:disabled), [tabindex]:not([tabindex="-1"])';
+const FOCUSABLE_SELECTOR = 'input:not([type="hidden"]):not(:disabled), select:not(:disabled):not(.luker-gpselect-native):not(.luker-select-native):not(.luker-tag-input-native), textarea:not(:disabled), button:not(:disabled), [tabindex]:not([tabindex="-1"])';
 
 // Matches @keyframes luker-bsum-pulse (1.2s) in public/css/luker-studio.css.
 const PULSE_DURATION_MS = 1200;
@@ -211,6 +211,18 @@ function resolveFocusable(targetEl) {
         const trigger = targetEl.closest('.luker-gpselect')?.querySelector(':scope > .luker-gpselect-trigger');
         if (trigger instanceof Element && trigger.matches(FOCUSABLE_SELECTOR) && isElementVisibleForFocus(trigger)) {
             return trigger;
+        }
+    }
+    if (targetEl.classList?.contains('luker-select-native')) {
+        const trigger = targetEl.closest('.luker-select')?.querySelector(':scope > .luker-select-trigger');
+        if (trigger instanceof Element && trigger.matches(FOCUSABLE_SELECTOR) && isElementVisibleForFocus(trigger)) {
+            return trigger;
+        }
+    }
+    if (targetEl.classList?.contains('luker-tag-input-native')) {
+        const input = targetEl.closest('.luker-tag-input')?.querySelector('.luker-tag-input__input');
+        if (input instanceof Element && input.matches(FOCUSABLE_SELECTOR) && isElementVisibleForFocus(input)) {
+            return input;
         }
     }
     if (targetEl.matches(FOCUSABLE_SELECTOR) && isElementVisibleForFocus(targetEl)) return targetEl;
@@ -440,6 +452,14 @@ export function createBehaviorSummary({
                 if (entry.control.classList?.contains('luker-gpselect-native')) {
                     const gpWrapper = entry.control.closest('.luker-gpselect');
                     if (gpWrapper) group.add(gpWrapper);
+                }
+                if (entry.control.classList?.contains('luker-select-native')) {
+                    const selWrapper = entry.control.closest('.luker-select');
+                    if (selWrapper) group.add(selWrapper);
+                }
+                if (entry.control.classList?.contains('luker-tag-input-native')) {
+                    const tagWrapper = entry.control.closest('.luker-tag-input');
+                    if (tagWrapper) group.add(tagWrapper);
                 }
             }
             hoverGroupsCache.set(key, group);
