@@ -1,3 +1,20 @@
+const Module = require('node:module');
+const path = require('node:path');
+
+// Resolve `eslint-plugin-luker` from this checkout's `eslint-rules/` directory
+// even when `node_modules` is symlinked to another worktree.
+Module._lukerPluginTarget = path.join(__dirname, 'eslint-rules', 'index.cjs');
+if (!Module._lukerPluginResolverInstalled) {
+    const origResolveFilename = Module._resolveFilename;
+    Module._resolveFilename = function (request, parent, isMain, options) {
+        if (request === 'eslint-plugin-luker') {
+            return Module._lukerPluginTarget;
+        }
+        return origResolveFilename.call(this, request, parent, isMain, options);
+    };
+    Module._lukerPluginResolverInstalled = true;
+}
+
 module.exports = {
     root: true,
     extends: [
