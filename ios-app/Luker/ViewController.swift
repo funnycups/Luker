@@ -1656,21 +1656,54 @@ extension ViewController: LukerBridgePresenter {}
 extension ViewController: WKDownloadDelegate {
     func download(
         _ download: WKDownload,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        handleHttpAuthChallenge(
+            challenge,
+            presenter: activePresentationHost,
+            completionHandler: completionHandler
+        )
+    }
+
+    func download(
+        _ download: WKDownload,
         decideDestinationUsing response: URLResponse,
         suggestedFilename: String,
         completionHandler: @escaping (URL?) -> Void
     ) {
-        let filename = suggestedFilename.isEmpty
+        let sanitized = URL(fileURLWithPath: suggestedFilename).lastPathComponent
+        let filename = (sanitized.isEmpty || sanitized == "." || sanitized == "..")
             ? NSLocalizedString("download_saved_fallback_name", comment: "")
-            : suggestedFilename
-        let destination = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
-        try? FileManager.default.removeItem(at: destination)
+            : sanitized
+        let runDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("luker-downloads", isDirectory: true)
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: runDirectory, withIntermediateDirectories: true)
+        } catch {
+            LukerDebugTrail.shared.append(
+                category: "native",
+                text: "download destination directory creation failed error=\(error)"
+            )
+            completionHandler(nil)
+            return
+        }
+        let destination = runDirectory.appendingPathComponent(filename)
         downloadDestinations[ObjectIdentifier(download)] = destination
+        LukerDebugTrail.shared.append(
+            category: "native",
+            text: "download started file=\(filename)"
+        )
         completionHandler(destination)
     }
 
     func downloadDidFinish(_ download: WKDownload) {
         guard let fileURL = downloadDestinations.removeValue(forKey: ObjectIdentifier(download)) else { return }
+        LukerDebugTrail.shared.append(
+            category: "native",
+            text: "download finished file=\(fileURL.lastPathComponent)"
+        )
         let host = activePresentationHost
         let alert = UIAlertController(
             title: nil,
@@ -1690,7 +1723,13 @@ extension ViewController: WKDownloadDelegate {
     }
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
-        downloadDestinations.removeValue(forKey: ObjectIdentifier(download))
+        if let fileURL = downloadDestinations.removeValue(forKey: ObjectIdentifier(download)) {
+            try? FileManager.default.removeItem(at: fileURL.deletingLastPathComponent())
+        }
+        LukerDebugTrail.shared.append(
+            category: "native",
+            text: "download failed error=\(error)"
+        )
         let host = activePresentationHost
         let alert = UIAlertController(
             title: nil,
