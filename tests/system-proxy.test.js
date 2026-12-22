@@ -6,8 +6,11 @@ import {
     normalizePacProxyUrl,
     normalizeProxyEndpoint,
     parseEnvProxyConfig,
+    parseGnomeGsettingsProxy,
+    parseKdeKioslavercProxy,
     parseMacScutilProxy,
     parseWindowsInternetSettings,
+    queryNativeOsProxyConfig,
     selectProxyFromOsConfig,
 } from '../src/system-proxy.js';
 
@@ -131,6 +134,133 @@ describe('system proxy parsers', () => {
         expect(selectProxyFromOsConfig(cfg, 'https://box.lan/api')).toBe('');
         expect(selectProxyFromOsConfig(cfg, 'http://localhost:8000/')).toBe('');
     });
+
+    test('enforces lowercase env precedence, HTTP-only vs HTTPS protocol separation, and non-HTTP scheme exclusion', () => {
+        const precedenceCfg = parseEnvProxyConfig({
+            http_proxy: 'http://127.0.0.1:8001',
+            HTTP_PROXY: 'http://127.0.0.1:9001',
+            https_proxy: 'http://127.0.0.1:8002',
+            HTTPS_PROXY: 'http://127.0.0.1:9002',
+            no_proxy: 'lower.internal',
+            NO_PROXY: 'upper.internal',
+        });
+        expect(selectProxyFromOsConfig(precedenceCfg, 'http://example.com/')).toBe('http://127.0.0.1:8001');
+        expect(selectProxyFromOsConfig(precedenceCfg, 'https://example.com/')).toBe('http://127.0.0.1:8002');
+        expect(selectProxyFromOsConfig(precedenceCfg, 'https://lower.internal/')).toBe('');
+        expect(selectProxyFromOsConfig(precedenceCfg, 'https://upper.internal/')).toBe('http://127.0.0.1:8002');
+
+        const httpOnlyWithSocksAll = parseEnvProxyConfig({
+            HTTP_PROXY: 'http://127.0.0.1:8080',
+            ALL_PROXY: 'socks5://127.0.0.1:1080',
+        });
+        expect(selectProxyFromOsConfig(httpOnlyWithSocksAll, 'http://example.com/')).toBe('http://127.0.0.1:8080');
+        expect(selectProxyFromOsConfig(httpOnlyWithSocksAll, 'https://example.com/')).toBe('socks5://127.0.0.1:1080');
+        expect(selectProxyFromOsConfig(httpOnlyWithSocksAll, 'file:///tmp/proxy.pac')).toBe('');
+        expect(selectProxyFromOsConfig(httpOnlyWithSocksAll, 'ssh://git@github.com/org/repo.git')).toBe('');
+    });
+
+    test('handles macOS scutil port 0, missing port, explicit scheme hosts, and ExcludeSimpleHostnames', () => {
+        const edgeScutil = `<dictionary> {
+  ExcludeSimpleHostnames : 1
+  HTTPEnable : 1
+  HTTPPort : 0
+  HTTPProxy : 127.0.0.1
+  HTTPSEnable : 1
+  HTTPSPort : 8443
+  HTTPSProxy : https://proxy.corp.example
+  SOCKSEnable : 1
+  SOCKSProxy : 127.0.0.1
+}`;
+        const cfg = parseMacScutilProxy(edgeScutil);
+        expect(cfg.http).toBe('');
+        expect(cfg.https).toBe('https://proxy.corp.example:8443');
+        expect(cfg.socks).toBe('');
+        expect(cfg.bypass).toContain('<local>');
+        expect(selectProxyFromOsConfig(cfg, 'https://intranet/dashboard')).toBe('');
+        expect(selectProxyFromOsConfig(cfg, 'https://github.com/org/repo')).toBe('https://proxy.corp.example:8443');
+    });
+
+    test('parses whitespace-separated Windows per-protocol ProxyServer and localized registry lines', () => {
+        const output = [
+            'HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings',
+            '    User Agent    REG_SZ    Mozilla/4.0 (compatible; MSIE 8.0; Windows NT 10.0; 中文环境)',
+            '    ProxyEnable    REG_DWORD    0x00000001',
+            '    ProxyServer    REG_SZ    http=127.0.0.1:7890 socks=127.0.0.1:1080',
+        ].join('\r\n');
+        const cfg = parseWindowsInternetSettings(output);
+        expect(cfg.http).toBe('http://127.0.0.1:7890');
+        expect(cfg.https).toBe('');
+        expect(cfg.socks).toBe('socks5://127.0.0.1:1080');
+        expect(selectProxyFromOsConfig(cfg, 'http://example.com/')).toBe('http://127.0.0.1:7890');
+        expect(selectProxyFromOsConfig(cfg, 'https://example.com/')).toBe('socks5://127.0.0.1:1080');
+    });
+
+    test('parses Linux GNOME gsettings and KDE kioslaverc proxy configurations', () => {
+        const gnomeManual = [
+            'org.gnome.system.proxy mode \'manual\'',
+            'org.gnome.system.proxy use-same-proxy false',
+            'org.gnome.system.proxy ignore-hosts [\'localhost\', \'127.0.0.0/8\', \'::1\', \'*.corp\']',
+            'org.gnome.system.proxy.http host \'127.0.0.1\'',
+            'org.gnome.system.proxy.http port 7890',
+            'org.gnome.system.proxy.http use-authentication true',
+            'org.gnome.system.proxy.http authentication-user \'alice\'',
+            'org.gnome.system.proxy.http authentication-password \'p@ss\'',
+            'org.gnome.system.proxy.https host \'127.0.0.1\'',
+            'org.gnome.system.proxy.https port 7891',
+            'org.gnome.system.proxy.socks host \'::1\'',
+            'org.gnome.system.proxy.socks port 1080',
+        ].join('\n');
+        const gnomeCfg = parseGnomeGsettingsProxy(gnomeManual);
+        expect(gnomeCfg).toEqual({
+            http: 'http://alice:p%40ss@127.0.0.1:7890',
+            https: 'http://127.0.0.1:7891',
+            socks: 'socks5://[::1]:1080',
+            all: '',
+            pac: '',
+            bypass: ['localhost', '127.0.0.0/8', '::1', '*.corp'],
+        });
+
+        const gnomeAuto = [
+            'org.gnome.system.proxy mode \'auto\'',
+            'org.gnome.system.proxy autoconfig-url \'http://127.0.0.1:7890/proxy.pac\'',
+            'org.gnome.system.proxy ignore-hosts @as []',
+        ].join('\n');
+        expect(parseGnomeGsettingsProxy(gnomeAuto).pac).toBe('pac+http://127.0.0.1:7890/proxy.pac');
+
+        const kdeManual = [
+            '[Proxy Settings]',
+            'ProxyType=1',
+            'httpProxy=http://127.0.0.1 7890',
+            'httpsProxy=127.0.0.1:7891',
+            'socksProxy=socks://127.0.0.1:1080',
+            'NoProxyFor=localhost,.internal',
+            'ReversedException=false',
+        ].join('\n');
+        expect(parseKdeKioslavercProxy(kdeManual)).toEqual({
+            http: 'http://127.0.0.1:7890',
+            https: 'http://127.0.0.1:7891',
+            socks: 'socks://127.0.0.1:1080',
+            all: '',
+            pac: '',
+            bypass: ['localhost', '.internal'],
+        });
+
+        const kdeReversed = [
+            '[Proxy Settings]',
+            'ProxyType=2',
+            'Proxy Config Script=http://127.0.0.1:7890/rules.pac',
+            'NoProxyFor=only-this.internal',
+            'ReversedException=true',
+        ].join('\n');
+        expect(parseKdeKioslavercProxy(kdeReversed)).toEqual({
+            http: '',
+            https: '',
+            socks: '',
+            all: '',
+            pac: 'pac+http://127.0.0.1:7890/rules.pac',
+            bypass: [],
+        });
+    });
 });
 
 describe('createOsSystemProxyResolver', () => {
@@ -182,5 +312,139 @@ describe('createOsSystemProxyResolver', () => {
         expect(await resolver('https://github.com/c')).toBe('');
         expect(await resolver.hasActiveProxy()).toBe(false);
         expect(execFileImpl).toHaveBeenCalledTimes(2);
+    });
+
+    test('invokes /usr/sbin/scutil on macOS, returns null for expected absence, and propagates unexpected query errors', async () => {
+        const calls = [];
+        const darwinCfg = await queryNativeOsProxyConfig({
+            platform: 'darwin',
+            execFileImpl: async (file, args) => {
+                calls.push([file, args]);
+                return { stdout: '<dictionary> {\n  HTTPEnable : 1\n  HTTPPort : 7890\n  HTTPProxy : 127.0.0.1\n}\n' };
+            },
+        });
+        expect(calls).toEqual([['/usr/sbin/scutil', ['--proxy']]]);
+        expect(darwinCfg?.http).toBe('http://127.0.0.1:7890');
+
+        await expect(queryNativeOsProxyConfig({
+            platform: 'darwin',
+            execFileImpl: async () => {
+                throw Object.assign(new Error('not found'), { code: 'ENOENT' });
+            },
+        })).resolves.toBeNull();
+
+        await expect(queryNativeOsProxyConfig({
+            platform: 'darwin',
+            execFileImpl: async () => {
+                throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+            },
+        })).rejects.toThrow(/permission denied/);
+    });
+
+    test('invalidates in-flight OS queries on clearCache and preserves prior cache on transient OS query failures', async () => {
+        let clock = 1000;
+        let releaseFirst;
+        const firstGate = new Promise((resolve) => { releaseFirst = resolve; });
+        let callCount = 0;
+
+        const execFileImpl = jest.fn(async () => {
+            callCount += 1;
+            if (callCount === 1) {
+                await firstGate;
+                return { stdout: 'ProxyEnable REG_DWORD 0x1\r\nProxyServer REG_SZ 127.0.0.1:7001\r\n' };
+            }
+            if (callCount === 2) {
+                return { stdout: 'ProxyEnable REG_DWORD 0x1\r\nProxyServer REG_SZ 127.0.0.1:7002\r\n' };
+            }
+            throw Object.assign(new Error('registry busy'), { code: 'EBUSY' });
+        });
+
+        const resolver = createOsSystemProxyResolver({
+            platform: 'win32',
+            env: {},
+            execFileImpl,
+            cacheTtlMs: 2000,
+            now: () => clock,
+        });
+
+        const firstPromise = resolver('https://github.com/one');
+        resolver.clearCache();
+        const secondPromise = resolver('https://github.com/two');
+        expect(await secondPromise).toBe('http://127.0.0.1:7002');
+
+        releaseFirst();
+        await firstPromise;
+        // Stale first query must not overwrite the post-clearCache second result.
+        expect(await resolver('https://github.com/three')).toBe('http://127.0.0.1:7002');
+
+        // Advance past TTL and trigger transient failure -> logs console.error and preserves 7002 cache.
+        clock += 5000;
+        const errSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+            expect(await resolver('https://github.com/four')).toBe('http://127.0.0.1:7002');
+            expect(errSpy).toHaveBeenCalled();
+        } finally {
+            errSpy.mockRestore();
+        }
+    });
+
+    test('queries GNOME gsettings and KDE kioslaverc on Linux according to desktop session and propagates unexpected errors', async () => {
+        const gnomeCfg = await queryNativeOsProxyConfig({
+            platform: 'linux',
+            env: { XDG_CURRENT_DESKTOP: 'GNOME' },
+            execFileImpl: async (file, args) => {
+                expect(file).toBe('gsettings');
+                expect(args).toEqual(['list-recursively', 'org.gnome.system.proxy']);
+                return {
+                    stdout: [
+                        'org.gnome.system.proxy mode \'manual\'',
+                        'org.gnome.system.proxy use-same-proxy true',
+                        'org.gnome.system.proxy.http host \'127.0.0.1\'',
+                        'org.gnome.system.proxy.http port 7890',
+                    ].join('\n'),
+                };
+            },
+            fsImpl: {
+                promises: {
+                    readFile: async () => {
+                        throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+                    },
+                },
+            },
+        });
+        expect(gnomeCfg?.http).toBe('http://127.0.0.1:7890');
+        expect(gnomeCfg?.https).toBe('http://127.0.0.1:7890');
+
+        const kdeCfg = await queryNativeOsProxyConfig({
+            platform: 'linux',
+            env: { XDG_CURRENT_DESKTOP: 'KDE', XDG_CONFIG_HOME: '/tmp/kde-config' },
+            execFileImpl: async () => {
+                throw Object.assign(new Error('not found'), { code: 'ENOENT' });
+            },
+            fsImpl: {
+                promises: {
+                    readFile: async (filePath) => {
+                        expect(filePath).toContain('kioslaverc');
+                        return '[Proxy Settings]\nProxyType=1\nhttpsProxy=127.0.0.1 7891\n';
+                    },
+                },
+            },
+        });
+        expect(kdeCfg?.https).toBe('http://127.0.0.1:7891');
+
+        await expect(queryNativeOsProxyConfig({
+            platform: 'linux',
+            env: { XDG_CURRENT_DESKTOP: 'KDE', XDG_CONFIG_HOME: '/tmp/kde-config' },
+            execFileImpl: async () => {
+                throw Object.assign(new Error('not found'), { code: 'ENOENT' });
+            },
+            fsImpl: {
+                promises: {
+                    readFile: async () => {
+                        throw Object.assign(new Error('kioslaverc unreadable'), { code: 'EACCES' });
+                    },
+                },
+            },
+        })).rejects.toThrow(/kioslaverc unreadable/);
     });
 });

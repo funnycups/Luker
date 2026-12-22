@@ -2,17 +2,24 @@
 // Copyright (C) 2026 FunnyCups (https://github.com/funnycups)
 
 import { execFile } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import process from 'node:process';
 import { promisify } from 'node:util';
 import {
     parseProxyBypassList,
+    parseUrlAllowingIpv6Zone,
     shouldBypassProxy,
     validateSupportedProxyUrl,
 } from './request-proxy.js';
+import { redactError } from './util/redact.js';
 
 const execFileAsync = promisify(execFile);
 
 const WINDOWS_INTERNET_SETTINGS_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings';
+const MACOS_SCUTIL_PATH = '/usr/sbin/scutil';
+const GNOME_PROXY_SCHEMA = 'org.gnome.system.proxy';
 // Short coalescing window (ms) so bursts of concurrent outbound requests share one OS query
 // while still reflecting manual OS proxy toggles promptly.
 const DEFAULT_OS_PROXY_CACHE_TTL_MS = 2000;
@@ -27,21 +34,104 @@ const DEFAULT_OS_PROXY_CACHE_TTL_MS = 2000;
  * @property {string[]} bypass
  */
 
+function createEmptyOsProxyConfig() {
+    return {
+        http: '',
+        https: '',
+        socks: '',
+        all: '',
+        pac: '',
+        bypass: [],
+    };
+}
+
+function parsePositivePort(rawPort) {
+    const trimmed = String(rawPort ?? '').trim();
+    if (!trimmed || !/^\d+$/.test(trimmed)) {
+        return null;
+    }
+    const portNum = Number(trimmed);
+    return Number.isInteger(portNum) && portNum >= 1 && portNum <= 65535 ? portNum : null;
+}
+
 /**
- * Formats a host and optional port into a URL authority, bracketing raw IPv6 literals.
+ * Builds and validates a proxy URL from separate OS host and port fields
+ * (macOS `scutil`, Linux GNOME `gsettings`, or KDE `kioslaverc` space-separated
+ * host/port pairs), handling explicit scheme prefixes, raw IPv6 literals,
+ * missing/zero ports, and optional credentials.
  * @param {string} rawHost
  * @param {string | number | undefined} rawPort
+ * @param {string} [defaultProtocol='http']
+ * @param {{ username?: string, password?: string }} [auth]
  * @returns {string}
  */
-function formatHostPort(rawHost, rawPort) {
+function buildHostPortEndpoint(rawHost, rawPort, defaultProtocol = 'http', auth = {}) {
     const host = String(rawHost ?? '').trim();
     if (!host) {
         return '';
     }
-    const port = String(rawPort ?? '').trim();
-    const isBareIpv6 = host.includes(':') && !host.startsWith('[') && !host.endsWith(']');
-    const formattedHost = isBareIpv6 ? `[${host}]` : host;
-    return port ? `${formattedHost}:${port}` : formattedHost;
+    const portStr = String(rawPort ?? '').trim();
+    const parsedPort = portStr !== '' ? parsePositivePort(portStr) : null;
+    if (portStr !== '' && parsedPort === null) {
+        return '';
+    }
+
+    let candidateUrl = '';
+    let hadExplicitTrailingSlash = false;
+
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(host)) {
+        hadExplicitTrailingSlash = host.endsWith('/');
+        let parsed;
+        try {
+            parsed = new URL(host);
+        } catch {
+            return '';
+        }
+        if (parsedPort !== null && !parsed.port) {
+            parsed.port = String(parsedPort);
+        }
+        candidateUrl = parsed.toString();
+    } else {
+        const bracketedWithPort = /^\[([^\]]+)\]:(\d+)$/.exec(host);
+        const hostWithPort = /^([^:]+):(\d+)$/.exec(host);
+        let bareHost = host;
+        let effectivePort = parsedPort;
+
+        if (bracketedWithPort) {
+            bareHost = `[${bracketedWithPort[1]}]`;
+            effectivePort = effectivePort ?? parsePositivePort(bracketedWithPort[2]);
+        } else if (hostWithPort) {
+            bareHost = hostWithPort[1];
+            effectivePort = effectivePort ?? parsePositivePort(hostWithPort[2]);
+        }
+
+        if (effectivePort === null) {
+            return '';
+        }
+        const isBareIpv6 = bareHost.includes(':') && !bareHost.startsWith('[') && !bareHost.endsWith(']');
+        const formattedHost = isBareIpv6 ? `[${bareHost}]` : bareHost;
+        candidateUrl = `${defaultProtocol}://${formattedHost}:${effectivePort}`;
+    }
+
+    let parsedCandidate;
+    try {
+        parsedCandidate = new URL(candidateUrl);
+    } catch {
+        return '';
+    }
+
+    const username = String(auth?.username ?? '');
+    const password = String(auth?.password ?? '');
+    if (username || password) {
+        parsedCandidate.username = username;
+        parsedCandidate.password = password;
+    }
+
+    const serialized = parsedCandidate.toString();
+    const normalized = (!hadExplicitTrailingSlash && parsedCandidate.pathname === '/' && !parsedCandidate.search && !parsedCandidate.hash)
+        ? serialized.replace(/\/$/, '')
+        : serialized;
+    return validateSupportedProxyUrl(normalized);
 }
 
 /**
@@ -56,7 +146,7 @@ export function normalizeProxyEndpoint(rawValue, defaultProtocol = 'http') {
     if (!trimmed) {
         return '';
     }
-    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) {
+    if (/^pac\+/i.test(trimmed) || /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) {
         return validateSupportedProxyUrl(trimmed);
     }
     return validateSupportedProxyUrl(`${defaultProtocol}://${trimmed}`);
@@ -101,24 +191,16 @@ export function hasConfiguredOsProxy(config) {
  * @returns {OsProxyConfig}
  */
 export function parseWindowsInternetSettings(output) {
-    /** @type {OsProxyConfig} */
-    const config = {
-        http: '',
-        https: '',
-        socks: '',
-        all: '',
-        pac: '',
-        bypass: [],
-    };
+    const config = createEmptyOsProxyConfig();
 
     /** @type {Map<string, string>} */
     const values = new Map();
     for (const rawLine of String(output ?? '').split(/\r?\n/)) {
-        const match = /^\s*(\S+)\s+REG_[A-Z0-9_]+\s*(.*)$/i.exec(rawLine);
+        const match = /^\s*(.+?)\s+REG_[A-Z0-9_]+\s*(.*)$/i.exec(rawLine);
         if (!match) {
             continue;
         }
-        values.set(match[1].toLowerCase(), match[2].trim());
+        values.set(match[1].trim().toLowerCase(), match[2].trim());
     }
 
     const proxyEnableRaw = values.get('proxyenable') ?? '';
@@ -132,7 +214,7 @@ export function parseWindowsInternetSettings(output) {
     }
 
     if (proxyEnabled && proxyServer) {
-        const segments = proxyServer.split(';').map(item => item.trim()).filter(Boolean);
+        const segments = proxyServer.split(/[;\s]+/).map(item => item.trim()).filter(Boolean);
         const hasProtocolAssignments = segments.some(segment => /^[a-z0-9]+=/i.test(segment));
 
         if (hasProtocolAssignments) {
@@ -175,15 +257,7 @@ export function parseWindowsInternetSettings(output) {
  * @returns {OsProxyConfig}
  */
 export function parseMacScutilProxy(output) {
-    /** @type {OsProxyConfig} */
-    const config = {
-        http: '',
-        https: '',
-        socks: '',
-        all: '',
-        pac: '',
-        bypass: [],
-    };
+    const config = createEmptyOsProxyConfig();
 
     /** @type {Map<string, string>} */
     const entries = new Map();
@@ -217,12 +291,15 @@ export function parseMacScutilProxy(output) {
     if (exceptions.length > 0) {
         config.bypass = parseProxyBypassList(exceptions);
     }
+    if (entries.get('ExcludeSimpleHostnames') === '1' && !config.bypass.includes('<local>')) {
+        config.bypass.push('<local>');
+    }
 
     if (entries.get('HTTPEnable') === '1') {
         const host = entries.get('HTTPProxy') ?? '';
         const port = entries.get('HTTPPort') ?? '';
         if (host) {
-            config.http = normalizeProxyEndpoint(formatHostPort(host, port), 'http');
+            config.http = buildHostPortEndpoint(host, port, 'http');
         }
     }
 
@@ -231,7 +308,7 @@ export function parseMacScutilProxy(output) {
         const port = entries.get('HTTPSPort') ?? '';
         if (host) {
             // macOS HTTPSProxy points to an HTTP CONNECT proxy unless an explicit scheme is present.
-            config.https = normalizeProxyEndpoint(formatHostPort(host, port), 'http');
+            config.https = buildHostPortEndpoint(host, port, 'http');
         }
     }
 
@@ -239,7 +316,7 @@ export function parseMacScutilProxy(output) {
         const host = entries.get('SOCKSProxy') ?? '';
         const port = entries.get('SOCKSPort') ?? '';
         if (host) {
-            config.socks = normalizeProxyEndpoint(formatHostPort(host, port), 'socks5');
+            config.socks = buildHostPortEndpoint(host, port, 'socks5');
         }
     }
 
@@ -253,17 +330,194 @@ export function parseMacScutilProxy(output) {
     return config;
 }
 
+function unquoteGVariantString(raw) {
+    const trimmed = String(raw ?? '').trim();
+    if (
+        (trimmed.startsWith('\'') && trimmed.endsWith('\''))
+        || (trimmed.startsWith('"') && trimmed.endsWith('"'))
+    ) {
+        const quote = trimmed[0];
+        const inner = trimmed.slice(1, -1);
+        return inner
+            .replace(new RegExp(`\\\\${quote}`, 'g'), quote)
+            .replace(/\\\\/g, '\\');
+    }
+    return trimmed;
+}
+
+function parseGVariantStringArray(raw) {
+    const trimmed = String(raw ?? '').trim().replace(/^@as\s+/, '').trim();
+    if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) {
+        return [];
+    }
+    const inner = trimmed.slice(1, -1).trim();
+    if (!inner) {
+        return [];
+    }
+    const items = [];
+    const tokenRe = /'(?:\\'|[^'])*'|"(?:\\"|[^"])*"|[^,\s]+/g;
+    let match;
+    while ((match = tokenRe.exec(inner)) !== null) {
+        const val = unquoteGVariantString(match[0]).trim();
+        if (val) {
+            items.push(val);
+        }
+    }
+    return parseProxyBypassList(items);
+}
+
 /**
- * Parses standard proxy environment variables (`HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY`).
+ * Parses `gsettings list-recursively org.gnome.system.proxy` output on Linux GNOME.
+ * @param {string} output
+ * @returns {OsProxyConfig}
+ */
+export function parseGnomeGsettingsProxy(output) {
+    const config = createEmptyOsProxyConfig();
+    /** @type {Map<string, string>} */
+    const entries = new Map();
+
+    for (const rawLine of String(output ?? '').split(/\r?\n/)) {
+        const match = /^\s*(org\.gnome\.system\.proxy(?:\.[a-z0-9_-]+)?)\s+([a-z0-9_-]+)\s+(.+?)\s*$/i.exec(rawLine);
+        if (!match) {
+            continue;
+        }
+        entries.set(`${match[1].toLowerCase()} ${match[2].toLowerCase()}`, match[3]);
+    }
+
+    const mode = unquoteGVariantString(entries.get('org.gnome.system.proxy mode') ?? '').toLowerCase();
+    const rawIgnoreHosts = entries.get('org.gnome.system.proxy ignore-hosts') ?? '';
+    if (rawIgnoreHosts) {
+        config.bypass = parseGVariantStringArray(rawIgnoreHosts);
+    }
+
+    if (mode === 'auto') {
+        const pacUrl = unquoteGVariantString(entries.get('org.gnome.system.proxy autoconfig-url') ?? '');
+        if (pacUrl) {
+            config.pac = normalizePacProxyUrl(pacUrl);
+        }
+        return config;
+    }
+
+    if (mode !== 'manual') {
+        config.bypass = [];
+        return config;
+    }
+
+    const httpEnabledRaw = unquoteGVariantString(entries.get('org.gnome.system.proxy.http enabled') ?? '').toLowerCase();
+    if (httpEnabledRaw !== 'false') {
+        const httpHost = unquoteGVariantString(entries.get('org.gnome.system.proxy.http host') ?? '');
+        const httpPort = unquoteGVariantString(entries.get('org.gnome.system.proxy.http port') ?? '');
+        const useAuth = unquoteGVariantString(entries.get('org.gnome.system.proxy.http use-authentication') ?? '').toLowerCase() === 'true';
+        const authUser = useAuth ? unquoteGVariantString(entries.get('org.gnome.system.proxy.http authentication-user') ?? '') : '';
+        const authPassword = useAuth ? unquoteGVariantString(entries.get('org.gnome.system.proxy.http authentication-password') ?? '') : '';
+        config.http = buildHostPortEndpoint(httpHost, httpPort, 'http', {
+            username: authUser,
+            password: authPassword,
+        });
+    }
+
+    const useSameProxy = unquoteGVariantString(entries.get('org.gnome.system.proxy use-same-proxy') ?? '').toLowerCase() === 'true';
+    if (useSameProxy && config.http) {
+        config.https = config.http;
+    } else {
+        const httpsHost = unquoteGVariantString(entries.get('org.gnome.system.proxy.https host') ?? '');
+        const httpsPort = unquoteGVariantString(entries.get('org.gnome.system.proxy.https port') ?? '');
+        config.https = buildHostPortEndpoint(httpsHost, httpsPort, 'http');
+    }
+
+    const socksHost = unquoteGVariantString(entries.get('org.gnome.system.proxy.socks host') ?? '');
+    const socksPort = unquoteGVariantString(entries.get('org.gnome.system.proxy.socks port') ?? '');
+    config.socks = buildHostPortEndpoint(socksHost, socksPort, 'socks5');
+
+    return config;
+}
+
+function normalizeKdeProxyEndpoint(rawValue, defaultProtocol) {
+    const trimmed = String(rawValue ?? '').trim();
+    if (!trimmed) {
+        return '';
+    }
+    const spacePortMatch = /^(\S+)\s+(\d+)$/.exec(trimmed);
+    if (spacePortMatch) {
+        return buildHostPortEndpoint(spacePortMatch[1], spacePortMatch[2], defaultProtocol);
+    }
+    return normalizeProxyEndpoint(trimmed, defaultProtocol);
+}
+
+/**
+ * Parses KDE `kioslaverc` `[Proxy Settings]` INI configuration on Linux.
+ * @param {string} output
+ * @returns {OsProxyConfig}
+ */
+export function parseKdeKioslavercProxy(output) {
+    const config = createEmptyOsProxyConfig();
+    /** @type {Map<string, string>} */
+    const entries = new Map();
+    let inProxySection = false;
+    let sawSectionHeader = false;
+
+    for (const rawLine of String(output ?? '').split(/\r?\n/)) {
+        const trimmed = rawLine.trim();
+        if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith(';')) {
+            continue;
+        }
+        const sectionMatch = /^\[(.+)\]$/.exec(trimmed);
+        if (sectionMatch) {
+            sawSectionHeader = true;
+            inProxySection = sectionMatch[1].trim().toLowerCase() === 'proxy settings';
+            continue;
+        }
+        if (sawSectionHeader && !inProxySection) {
+            continue;
+        }
+        const eqIndex = trimmed.indexOf('=');
+        if (eqIndex <= 0) {
+            continue;
+        }
+        const key = trimmed.slice(0, eqIndex).trim().toLowerCase();
+        const value = trimmed.slice(eqIndex + 1).trim();
+        entries.set(key, value);
+    }
+
+    const proxyType = Number.parseInt(entries.get('proxytype') ?? '0', 10);
+    if (!Number.isInteger(proxyType) || proxyType <= 0) {
+        return config;
+    }
+
+    const reversedRaw = (entries.get('reversedexception') ?? '').toLowerCase();
+    const reversedException = reversedRaw === 'true' || reversedRaw === '1';
+    const noProxyFor = entries.get('noproxyfor') ?? '';
+    if (noProxyFor && !reversedException) {
+        config.bypass = parseProxyBypassList(noProxyFor);
+    }
+
+    if (proxyType === 1) {
+        config.http = normalizeKdeProxyEndpoint(entries.get('httpproxy') ?? '', 'http');
+        config.https = normalizeKdeProxyEndpoint(entries.get('httpsproxy') ?? '', 'http');
+        config.socks = normalizeKdeProxyEndpoint(entries.get('socksproxy') ?? '', 'socks5');
+    } else if (proxyType === 2) {
+        const pacScript = entries.get('proxy config script') ?? '';
+        if (pacScript) {
+            config.pac = normalizePacProxyUrl(pacScript);
+        }
+    }
+
+    return config;
+}
+
+/**
+ * Parses standard proxy environment variables (`http_proxy`/`HTTP_PROXY`,
+ * `https_proxy`/`HTTPS_PROXY`, `all_proxy`/`ALL_PROXY`, `no_proxy`/`NO_PROXY`),
+ * honoring lowercase variables over uppercase per standard POSIX/curl convention.
  * @param {NodeJS.ProcessEnv | Record<string, string | undefined>} [env=process.env]
  * @returns {OsProxyConfig}
  */
 export function parseEnvProxyConfig(env = process.env) {
     const source = env ?? {};
-    const rawHttp = source.HTTP_PROXY || source.http_proxy || '';
-    const rawHttps = source.HTTPS_PROXY || source.https_proxy || '';
-    const rawAll = source.ALL_PROXY || source.all_proxy || '';
-    const rawBypass = source.NO_PROXY || source.no_proxy || '';
+    const rawHttp = source.http_proxy || source.HTTP_PROXY || '';
+    const rawHttps = source.https_proxy || source.HTTPS_PROXY || '';
+    const rawAll = source.all_proxy || source.ALL_PROXY || '';
+    const rawBypass = source.no_proxy || source.NO_PROXY || '';
 
     return {
         http: normalizeProxyEndpoint(rawHttp, 'http'),
@@ -277,7 +531,7 @@ export function parseEnvProxyConfig(env = process.env) {
 
 /**
  * Selects the effective proxy URL for `targetUrl` from a parsed `OsProxyConfig`,
- * respecting bypass rules and always bypassing loopback targets.
+ * respecting protocol separation, bypass rules, and loopback protection.
  * @param {OsProxyConfig | null | undefined} config
  * @param {string} targetUrl
  * @returns {string}
@@ -287,19 +541,22 @@ export function selectProxyFromOsConfig(config, targetUrl) {
         return '';
     }
 
+    const parsedTarget = parseUrlAllowingIpv6Zone(targetUrl);
+    if (!parsedTarget) {
+        return '';
+    }
+    const protocol = parsedTarget.parsed.protocol.toLowerCase();
+
+    if (protocol !== 'http:' && protocol !== 'https:' && protocol !== 'ws:' && protocol !== 'wss:') {
+        return '';
+    }
+
     if (shouldBypassProxy(targetUrl, config.bypass, { bypassLoopback: true })) {
         return '';
     }
 
-    let protocol = 'https:';
-    try {
-        protocol = new URL(targetUrl).protocol.toLowerCase();
-    } catch {
-        return '';
-    }
-
     const candidates = (protocol === 'https:' || protocol === 'wss:')
-        ? [config.https, config.http, config.socks, config.all, config.pac]
+        ? [config.https, config.socks, config.all, config.pac]
         : [config.http, config.socks, config.all, config.pac];
 
     for (const candidate of candidates) {
@@ -311,18 +568,52 @@ export function selectProxyFromOsConfig(config, targetUrl) {
     return '';
 }
 
+async function queryLinuxGnomeProxy(execFileImpl) {
+    try {
+        const { stdout } = await execFileImpl('gsettings', ['list-recursively', GNOME_PROXY_SCHEMA], {
+            encoding: 'utf8',
+        });
+        return parseGnomeGsettingsProxy(stdout);
+    } catch (error) {
+        const detail = `${error?.stderr || ''} ${error?.message || ''}`;
+        if (error?.code === 'ENOENT' || /no such schema/i.test(detail)) {
+            return null;
+        }
+        throw error;
+    }
+}
+
+async function queryLinuxKdeProxy(env, fsImpl) {
+    const configHome = String(env?.XDG_CONFIG_HOME || '').trim() || path.join(os.homedir(), '.config');
+    const kioslavercPath = path.join(configHome, 'kioslaverc');
+    try {
+        const content = await fsImpl.promises.readFile(kioslavercPath, 'utf8');
+        return parseKdeKioslavercProxy(content);
+    } catch (error) {
+        if (error?.code === 'ENOENT') {
+            return null;
+        }
+        throw error;
+    }
+}
+
 /**
- * Queries the host OS proxy configuration on Windows or macOS.
- * Returns `null` on unsupported platforms or when the OS has no proxy settings key.
+ * Queries the host OS proxy configuration on Windows, macOS, or Linux.
+ * Returns `null` on unsupported platforms or when the expected OS tool/key is absent,
+ * and propagates unexpected OS query failures to the caller.
  * @param {{
  *   platform?: NodeJS.Platform,
+ *   env?: NodeJS.ProcessEnv | Record<string, string | undefined>,
  *   execFileImpl?: (file: string, args: string[], options?: object) => Promise<{ stdout: string, stderr?: string }>,
+ *   fsImpl?: Pick<typeof fs, 'promises'>,
  * }} [options]
  * @returns {Promise<OsProxyConfig | null>}
  */
 export async function queryNativeOsProxyConfig({
     platform = process.platform,
+    env = process.env,
     execFileImpl = execFileAsync,
+    fsImpl = fs,
 } = {}) {
     if (platform === 'win32') {
         try {
@@ -333,17 +624,17 @@ export async function queryNativeOsProxyConfig({
             return parseWindowsInternetSettings(stdout);
         } catch (error) {
             // `reg query` exits with code 1 when the registry key does not exist.
-            if (error?.code === 'ENOENT' || error?.code === 1) {
+            const detail = `${error?.stderr || ''} ${error?.message || ''}`;
+            if (error?.code === 'ENOENT' || (error?.code === 1 && !/access is denied/i.test(detail))) {
                 return null;
             }
-            console.warn('[System Proxy] Failed to query Windows Internet Settings:', error?.message || error);
-            return null;
+            throw error;
         }
     }
 
     if (platform === 'darwin') {
         try {
-            const { stdout } = await execFileImpl('scutil', ['--proxy'], {
+            const { stdout } = await execFileImpl(MACOS_SCUTIL_PATH, ['--proxy'], {
                 encoding: 'utf8',
             });
             return parseMacScutilProxy(stdout);
@@ -351,9 +642,26 @@ export async function queryNativeOsProxyConfig({
             if (error?.code === 'ENOENT') {
                 return null;
             }
-            console.warn('[System Proxy] Failed to query macOS system proxy:', error?.message || error);
-            return null;
+            throw error;
         }
+    }
+
+    if (platform === 'linux') {
+        const desktop = `${env?.XDG_CURRENT_DESKTOP || ''} ${env?.DESKTOP_SESSION || ''}`;
+        const preferKde = /\bkde\b/i.test(desktop) || Boolean(env?.KDE_FULL_SESSION);
+        if (preferKde) {
+            const kdeCfg = await queryLinuxKdeProxy(env, fsImpl);
+            if (hasConfiguredOsProxy(kdeCfg)) {
+                return kdeCfg;
+            }
+            return (await queryLinuxGnomeProxy(execFileImpl)) ?? kdeCfg;
+        }
+
+        const gnomeCfg = await queryLinuxGnomeProxy(execFileImpl);
+        if (hasConfiguredOsProxy(gnomeCfg)) {
+            return gnomeCfg;
+        }
+        return (await queryLinuxKdeProxy(env, fsImpl)) ?? gnomeCfg;
     }
 
     return null;
@@ -362,13 +670,14 @@ export async function queryNativeOsProxyConfig({
 /**
  * Creates a dynamic resolver function compatible with `setSystemProxyResolver()`.
  * Precedence:
- * 1. Explicit proxy environment variables (`HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY`)
- * 2. Native OS proxy settings (Windows Internet Settings registry / macOS `scutil --proxy`)
+ * 1. Explicit proxy environment variables (`http_proxy`/`HTTPS_PROXY`/`ALL_PROXY`)
+ * 2. Native OS proxy settings (Windows Internet Settings / macOS `scutil` / Linux GNOME & KDE)
  *
  * @param {{
  *   platform?: NodeJS.Platform,
  *   env?: NodeJS.ProcessEnv | Record<string, string | undefined>,
  *   execFileImpl?: (file: string, args: string[], options?: object) => Promise<{ stdout: string, stderr?: string }>,
+ *   fsImpl?: Pick<typeof fs, 'promises'>,
  *   cacheTtlMs?: number,
  *   now?: () => number,
  * }} [options]
@@ -378,12 +687,14 @@ export function createOsSystemProxyResolver({
     platform = process.platform,
     env = undefined,
     execFileImpl = execFileAsync,
+    fsImpl = fs,
     cacheTtlMs = DEFAULT_OS_PROXY_CACHE_TTL_MS,
     now = Date.now,
 } = {}) {
+    let cacheEpoch = 0;
     /** @type {{ config: OsProxyConfig | null, expiresAt: number } | null} */
     let cachedOsConfig = null;
-    /** @type {Promise<OsProxyConfig | null> | null} */
+    /** @type {{ epoch: number, promise: Promise<OsProxyConfig | null> } | null} */
     let inFlightQuery = null;
 
     async function getOsConfig() {
@@ -391,20 +702,38 @@ export function createOsSystemProxyResolver({
         if (cachedOsConfig && currentTime < cachedOsConfig.expiresAt) {
             return cachedOsConfig.config;
         }
-        if (!inFlightQuery) {
-            inFlightQuery = queryNativeOsProxyConfig({ platform, execFileImpl })
+        if (!inFlightQuery || inFlightQuery.epoch !== cacheEpoch) {
+            const queryEpoch = cacheEpoch;
+            const promise = queryNativeOsProxyConfig({
+                platform,
+                env: env ?? process.env,
+                execFileImpl,
+                fsImpl,
+            })
                 .then((config) => {
-                    cachedOsConfig = {
-                        config,
-                        expiresAt: now() + cacheTtlMs,
-                    };
+                    if (queryEpoch === cacheEpoch) {
+                        cachedOsConfig = {
+                            config,
+                            expiresAt: now() + cacheTtlMs,
+                        };
+                    }
                     return config;
                 })
+                .catch((error) => {
+                    console.error('[System Proxy] Failed to query OS proxy settings:', redactError(error));
+                    if (queryEpoch === cacheEpoch && cachedOsConfig) {
+                        return cachedOsConfig.config;
+                    }
+                    return null;
+                })
                 .finally(() => {
-                    inFlightQuery = null;
+                    if (inFlightQuery?.promise === promise) {
+                        inFlightQuery = null;
+                    }
                 });
+            inFlightQuery = { epoch: queryEpoch, promise };
         }
-        return inFlightQuery;
+        return inFlightQuery.promise;
     }
 
     /**
@@ -431,7 +760,9 @@ export function createOsSystemProxyResolver({
     };
 
     resolver.clearCache = () => {
+        cacheEpoch += 1;
         cachedOsConfig = null;
+        inFlightQuery = null;
     };
 
     return resolver;

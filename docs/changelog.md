@@ -43,7 +43,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 ### Platform
 
 - Now tracks SillyTavern 1.20.1.
-- Unified outbound proxy resolution across standalone Node.js, the updater, Git, and npm so update checks, self-updates, and startup network requests automatically honor configured request proxies, proxy environment variables, and OS system proxy or PAC settings.
+- Unified outbound proxy routing across the server, update checks, and Git and npm self-updates, honoring configured request proxies, proxy environment variables, and Windows, macOS, and Linux system proxy and PAC settings.
 - Restored automatic word wrapping for standard message code blocks and added a per-block word-wrap toggle alongside the copy button while keeping oversized single-line blocks horizontally scrollable.
 - Replaced the raw YAML config page under Account → User management → Server → Config with a categorized visual server config center featuring cross-section search, URL-extracting import domain whitelist management, live reload for common runtime settings, pending-restart tracking, external override indicators, and a Raw YAML editor view.
 - Unified dropdown selectors and World Info keyword tag inputs onto self-developed controls across Workbench, Preset Manager, Connection Profile, World Info, Memory Graph filters, and high-frequency settings panels.
