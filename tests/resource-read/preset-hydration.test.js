@@ -386,4 +386,36 @@ describe('preset hydration helpers', () => {
         expect(selectEl.value).toBe('1');
         expect(optDefault.selected).toBe(true);
     });
+
+    test('keeps names and bodies indices aligned when preserveExisting runs without nextBodiesInput', () => {
+        const editedDefault = { temperature: 0.8 };
+        const createdLocal = { temperature: 0.4 };
+        const indexed = hydrateIndexedPresetEntries({
+            currentNames: { Default: 0, CreatedLocal: 1 },
+            currentBodies: [editedDefault, createdLocal],
+            nextNamesInput: ['Alpha', 'Default'],
+            nextBodiesInput: undefined,
+            preserveExisting: true,
+        });
+
+        expect(indexed.names).toEqual({
+            Alpha: 0,
+            Default: 1,
+            CreatedLocal: 2,
+        });
+        expect(indexed.bodies).toEqual([null, editedDefault, createdLocal]);
+
+        const orderedDefault = { temp: 0.7 };
+        const orderedCreated = { temp: 0.3 };
+        const ordered = hydrateOrderedPresetEntries({
+            currentNames: ['Selected', 'CreatedOrdered'],
+            currentBodies: [orderedDefault, orderedCreated],
+            nextNamesInput: ['First', 'Selected'],
+            nextBodiesInput: undefined,
+            preserveExisting: true,
+        });
+
+        expect(ordered.names).toEqual(['First', 'Selected', 'CreatedOrdered']);
+        expect(ordered.bodies).toEqual([null, orderedDefault, orderedCreated]);
+    });
 });

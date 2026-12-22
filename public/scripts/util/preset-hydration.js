@@ -363,16 +363,17 @@ export function hydrateIndexedPresetEntries({
 
     const rawNamesMap = normalizePresetNameIndexMap(nextNamesInput ?? currentNames);
     const hasBodiesInput = Array.isArray(nextBodiesInput);
+    const shouldPopulateBodies = hasBodiesInput || (preserveExisting && existingByName.size > 0);
     const names = {};
     const nameAtIndex = new Map();
     const bodies = [];
 
-    if (deletedSet.size === 0 && !hasBodiesInput) {
+    if (deletedSet.size === 0 && !shouldPopulateBodies) {
         Object.assign(names, rawNamesMap);
         for (const [name, index] of Object.entries(names)) {
             nameAtIndex.set(index, name);
         }
-    } else if (deletedSet.size === 0) {
+    } else if (deletedSet.size === 0 && hasBodiesInput) {
         Object.assign(names, rawNamesMap);
         for (const [name, index] of Object.entries(names)) {
             nameAtIndex.set(index, name);
@@ -395,14 +396,16 @@ export function hydrateIndexedPresetEntries({
             if (deletedSet.has(name)) {
                 continue;
             }
-            const nextIndex = hasBodiesInput ? bodies.length : Object.keys(names).length;
+            const nextIndex = shouldPopulateBodies ? bodies.length : Object.keys(names).length;
             names[name] = nextIndex;
             nameAtIndex.set(nextIndex, name);
-            if (hasBodiesInput) {
+            if (shouldPopulateBodies) {
                 if (preserveExisting && existingByName.has(name)) {
                     bodies.push(existingByName.get(name));
-                } else {
+                } else if (hasBodiesInput) {
                     bodies.push(parsePresetBodyItem(nextBodiesInput[rawIndex]));
+                } else {
+                    bodies.push(null);
                 }
             }
         }
@@ -485,6 +488,7 @@ export function hydrateOrderedPresetEntries({
 
     const rawNames = Array.isArray(nextNamesInput) ? nextNamesInput : [];
     const hasBodiesInput = Array.isArray(nextBodiesInput);
+    const shouldPopulateBodies = hasBodiesInput || (preserveExisting && existingByName.size > 0);
     const names = [];
     const bodies = [];
 
@@ -495,11 +499,13 @@ export function hydrateOrderedPresetEntries({
             continue;
         }
         names.push(name);
-        if (hasBodiesInput) {
+        if (shouldPopulateBodies) {
             if (preserveExisting && typeof name === 'string' && name && existingByName.has(name)) {
                 bodies.push(existingByName.get(name));
-            } else {
+            } else if (hasBodiesInput) {
                 bodies.push(parsePresetBodyItem(nextBodiesInput[index]));
+            } else {
+                bodies.push(null);
             }
         }
     }

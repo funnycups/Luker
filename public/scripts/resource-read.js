@@ -271,6 +271,9 @@ export async function assembleGroupedResourceFields({ directoryUrl, groupUrl, fi
 }
 
 export async function loadResourceBootstrap({ signal, url = '/api/bootstrap/metadata' } = {}) {
+    if (signal?.aborted) {
+        throw abortError();
+    }
     if (!bootstrapPromise) {
         bootstrapPromise = fetch(url, {
             credentials: 'same-origin',
@@ -292,12 +295,10 @@ export async function loadResourceBootstrap({ signal, url = '/api/bootstrap/meta
             bootstrapPromise = null;
             throw error;
         });
+        bootstrapPromise.catch(() => {});
     }
     if (!signal) {
         return bootstrapPromise;
-    }
-    if (signal.aborted) {
-        throw abortError();
     }
     return new Promise((resolve, reject) => {
         const onAbort = () => reject(abortError());

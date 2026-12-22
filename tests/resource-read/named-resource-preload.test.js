@@ -10,9 +10,12 @@ import {
 } from '../../public/scripts/util/lookup-name.js';
 import {
     isSummaryResourceEntry,
+    listPresetDocuments,
+    listWorldInfoNames,
     loadLazyNamedDocumentEntries,
     loadLazyPresetDocumentEntries,
     loadPresetResources,
+    readWorldInfoDocument,
     resolveBootstrapSelectedNames,
 } from '../../public/scripts/named-resource-read.js';
 import {
@@ -519,5 +522,43 @@ describe('lazy advanced formatting and movingUI bootstrap hydration', () => {
             { name: 'ChatML', _summary: true },
             { name: 'Alpaca', _summary: true },
         ]);
+    });
+
+    test('propagates AbortSignal through bootstrap wait in listPresetDocuments, listWorldInfoNames, and readWorldInfoDocument', async () => {
+        resetResourceReads();
+        let resolveBootstrap;
+        globalThis.fetch = jest.fn(() => new Promise((resolve) => {
+            resolveBootstrap = resolve;
+        }));
+
+        const preAborted = new AbortController();
+        preAborted.abort();
+
+        try {
+            await expect(listPresetDocuments('openai', { signal: preAborted.signal }))
+                .rejects.toMatchObject({ name: 'AbortError' });
+            await expect(listWorldInfoNames({ signal: preAborted.signal }))
+                .rejects.toMatchObject({ name: 'AbortError' });
+            await expect(readWorldInfoDocument('LoreA', { signal: preAborted.signal }))
+                .rejects.toMatchObject({ name: 'AbortError' });
+            expect(globalThis.fetch).not.toHaveBeenCalled();
+
+            // Mid-flight abort during bootstrap wait rejects immediately without unhandled rejection when bootstrap later fails
+            const midFlight = new AbortController();
+            const pendingRead = listPresetDocuments('openai', { signal: midFlight.signal });
+            expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+            midFlight.abort();
+            await expect(pendingRead).rejects.toMatchObject({ name: 'AbortError' });
+
+            resolveBootstrap?.({
+                ok: false,
+                status: 503,
+                statusText: 'Service Unavailable',
+            });
+            await Promise.resolve();
+            await Promise.resolve();
+        } finally {
+            resetResourceReads();
+        }
     });
 });

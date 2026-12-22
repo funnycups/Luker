@@ -139,7 +139,7 @@ function namedRoute(bucket) {
 }
 
 export async function listPresetDocuments(apiId, { signal } = {}) {
-    const query = await resourceQuery({ apiId });
+    const query = await resourceQuery({ apiId }, { signal });
     const { value } = await readResourceJson(`/api/presets/list?${query}`, { signal });
     return Array.isArray(value?.names) ? value.names : [];
 }
@@ -514,13 +514,13 @@ export function invalidateThemeResourceReads() {
 }
 
 export async function listWorldInfoNames({ signal } = {}) {
-    const query = await resourceQuery();
+    const query = await resourceQuery({}, { signal });
     const { value } = await readResourceJson(`/api/worldinfo/list?${query}`, { signal });
     return Array.isArray(value?.names) ? value.names : [];
 }
 
 export async function readWorldInfoDocument(name, { signal } = {}) {
-    const query = await resourceQuery({ name });
+    const query = await resourceQuery({ name }, { signal });
     const { value } = await readResourceJson(`/api/worldinfo/get?${query}`, { signal });
     return value;
 }
