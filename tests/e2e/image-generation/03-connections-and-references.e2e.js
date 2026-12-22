@@ -307,7 +307,7 @@ function seedConnectionAndReferenceFixtures({ dataRoot, mockBaseURL, geminiBaseU
                 mode: 'cc',
                 name: 'e2e-gemini-profile',
                 api: 'makersuite',
-                'api-url': geminiBaseURL,
+                'base-url': geminiBaseURL,
                 'secret-id': 'sec-gemini-profile',
                 model: 'gemini-2.5-flash-image',
             },
@@ -316,7 +316,7 @@ function seedConnectionAndReferenceFixtures({ dataRoot, mockBaseURL, geminiBaseU
                 mode: 'cc',
                 name: 'e2e-deletable-profile',
                 api: 'makersuite',
-                'api-url': geminiBaseURL,
+                'base-url': geminiBaseURL,
                 'secret-id': 'sec-deletable',
                 model: 'gemini-2.5-flash-image',
             },
@@ -642,11 +642,18 @@ test.describe('connection binding, reference protocols, and illustration version
         await expect(img2imgEnabled).not.toBeChecked();
         await expect(styleEnabled).not.toBeChecked();
 
-        // Reset Default switches off cleanly before the next test.
+        // Reset Default switches off cleanly before the next test and wait for persistence.
         await presetSelect.selectOption({ label: 'Default' });
+        await expect(charEnabled).toBeChecked();
         await charEnabled.uncheck();
         await img2imgEnabled.uncheck();
+        const resetSaved = page.waitForResponse((response) => {
+            const pathname = new URL(response.url()).pathname;
+            return (pathname === '/api/settings/save' || pathname === '/api/settings/patch')
+                && response.request().method() === 'POST';
+        }, { timeout: 15_000 });
         await styleEnabled.uncheck();
+        expect((await resetSaved).ok()).toBe(true);
         await closeAnyOpenTopSettingsDrawer(page);
     });
 
@@ -687,6 +694,8 @@ test.describe('connection binding, reference protocols, and illustration version
             const recs = window.Luker.getContext().chat.at(-1).extra.illustrations;
             return Boolean(recs.find(r => r.id === id)?.locked);
         }, lockedCandidate.id)).toBe(true);
+        await page.keyboard.press('Escape');
+        await expect(page.locator('#sd_illustration_actions')).toHaveCount(0);
 
         // 2. Re-run message-level illustration generation: locked illustration stays intact, unlocked is replaced.
         const message = page.locator('.mes:not([is_user="true"]):not([is_system="true"])').last();
