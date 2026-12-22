@@ -538,7 +538,7 @@ final class LukerModalTransitionPolicyTests: XCTestCase {
             ),
             .abort
         )
-        // A modal not attached as host.presentedViewController aborts even if mid-presentation elsewhere.
+        // A modal not attached as host.presentedViewController on initial check aborts even if mid-presentation elsewhere.
         XCTAssertEqual(
             LukerModalTransitionPolicy.decideOrphanedModalDismissalStep(
                 isHostBeingDismissed: false,
@@ -549,6 +549,52 @@ final class LukerModalTransitionPolicyTests: XCTestCase {
                 modalHasTransitionCoordinator: true,
                 hostHasTransitionCoordinator: false,
                 remainingDeferrals: 4
+            ),
+            .abort
+        )
+
+        // Once attachment on the host was observed, a modal that finishes dismissing and
+        // detaches (or deallocates under ARC) during the transition hop must still complete
+        // post-dismissal resumption unless the host itself is closing or dismissing.
+        XCTAssertEqual(
+            LukerModalTransitionPolicy.decideOrphanedModalDismissalStep(
+                isHostBeingDismissed: false,
+                isHostClosing: false,
+                isModalPresentedOnHost: false,
+                isModalBeingPresented: false,
+                isModalBeingDismissed: false,
+                modalHasTransitionCoordinator: false,
+                hostHasTransitionCoordinator: false,
+                remainingDeferrals: 3,
+                hasObservedAttachmentOnHost: true
+            ),
+            .completeAlreadyDismissed
+        )
+        XCTAssertEqual(
+            LukerModalTransitionPolicy.decideOrphanedModalDismissalStep(
+                isHostBeingDismissed: false,
+                isHostClosing: true,
+                isModalPresentedOnHost: false,
+                isModalBeingPresented: false,
+                isModalBeingDismissed: false,
+                modalHasTransitionCoordinator: false,
+                hostHasTransitionCoordinator: false,
+                remainingDeferrals: 3,
+                hasObservedAttachmentOnHost: true
+            ),
+            .abort
+        )
+        XCTAssertEqual(
+            LukerModalTransitionPolicy.decideOrphanedModalDismissalStep(
+                isHostBeingDismissed: true,
+                isHostClosing: false,
+                isModalPresentedOnHost: false,
+                isModalBeingPresented: false,
+                isModalBeingDismissed: false,
+                modalHasTransitionCoordinator: false,
+                hostHasTransitionCoordinator: false,
+                remainingDeferrals: 3,
+                hasObservedAttachmentOnHost: true
             ),
             .abort
         )

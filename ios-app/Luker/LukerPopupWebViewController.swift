@@ -464,7 +464,7 @@ final class LukerPopupWebViewController: UIViewController {
             }
             return
         }
-        if let activeCoordinator = presentedViewController?.transitionCoordinator
+        if let activeCoordinator = presentedViewController?.lukerActiveModalTransitionCoordinator
             ?? transitionCoordinator
             ?? presentingViewController?.transitionCoordinator {
             Self.lukerRunAfterTransition(
