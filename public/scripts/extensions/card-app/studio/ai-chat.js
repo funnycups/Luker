@@ -481,7 +481,7 @@ function buildTools() {
             type: 'function',
             function: {
                 name: TOOL_NAMES.ORCHESTRATOR_GET_OVERRIDE,
-                description: 'Read the orchestrator preset state for the active character card. Always character-scoped — never reads global orchestrator settings. Returns `{ mode, enabled, activePresetId }` for the saved execution mode (or null when the card has no per-character preset library for that mode). `enabled` is true when the card\'s active slot points at a real preset (the card library runs); false means the global active preset runs. The full per-mode preset payload is stored in `presetLibraries.<mode>` on the card and is managed through the orchestrator iteration studio rather than this tool.',
+                description: 'Read the orchestrator preset state for the active character card. Always character-scoped — never reads global orchestrator settings. Returns `{ mode, enabled, activePresetId }` for the saved execution mode (or null when the card has no per-character preset library for that mode). `enabled` is true when the card\'s active slot points at a real preset (the card library runs); false means the global active preset runs. The full per-mode preset payload is stored in `presetLibraries.<mode>` on the card and is managed through the Orchestrator preset editor or Workbench AI Assistant rather than this tool.',
                 parameters: { type: 'object', properties: {}, additionalProperties: false },
             },
         },
@@ -489,7 +489,7 @@ function buildTools() {
             type: 'function',
             function: {
                 name: TOOL_NAMES.ORCHESTRATOR_SET_OVERRIDE,
-                description: 'Switch which preset the active character card runs for its saved execution mode. Always character-scoped — global orchestrator settings are never touched. The card must already have a preset library for the saved mode (otherwise there is nothing to switch); populate it through the orchestrator iteration studio first.',
+                description: 'Switch which preset the active character card runs for its saved execution mode. Always character-scoped — global orchestrator settings are never touched. The card must already have a preset library for the saved mode (otherwise there is nothing to switch); populate it through the Orchestrator preset editor or Workbench AI Assistant first.',
                 parameters: {
                     type: 'object',
                     properties: {
@@ -1614,7 +1614,7 @@ export async function executeTool(charId, toolName, args, options = {}) {
                 }
                 switch (result.reason) {
                     case 'no_saved_mode':
-                        return { ok: false, error: 'Character has no orchestrator preset library to switch. Populate one through the orchestrator iteration studio first.' };
+                        return { ok: false, error: 'Character has no orchestrator preset library to switch. Create or save a character-scoped preset in the Orchestrator editor first.' };
                     case 'preset_not_found':
                         return { ok: false, error: `Preset id "${args.presetId}" not found in the card's ${result.mode} library` };
                     case 'character_not_found':

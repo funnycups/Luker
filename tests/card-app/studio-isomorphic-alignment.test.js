@@ -772,4 +772,18 @@ describe('CardApp Studio isomorphic alignment', () => {
         expect(dupRes.error).toBe('multiple_matches');
         expect(ensureCharFiles('alice').get('dup.js')).toBe(dupFile);
     });
+
+    test('9. character_update_orchestrator returns ok:false when card has no saved orchestrator mode', async () => {
+        extensionApis.set('orchestrator', {
+            getSettings: () => ({ executionMode: 'loop' }),
+            setCharacterActivePresetForSavedMode: jest.fn(async () => ({ ok: false, reason: 'no_saved_mode' })),
+        });
+
+        const res = await executeTool('alice', TOOL_NAMES.ORCHESTRATOR_SET_OVERRIDE, {
+            presetId: 'p1',
+        });
+        expect(res.ok).toBe(false);
+        expect(typeof res.error).toBe('string');
+        expect(res.error.length).toBeGreaterThan(0);
+    });
 });
