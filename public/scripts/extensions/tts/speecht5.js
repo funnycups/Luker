@@ -71,13 +71,11 @@ class SpeechT5TtsProvider {
         }
 
         // Only accept keys defined in defaultSettings
-        this.settings = this.defaultSettings;
+        this.settings = structuredClone(this.defaultSettings);
 
         for (const key in settings) {
             if (key in this.settings) {
                 this.settings[key] = settings[key];
-            } else {
-                throw `Invalid setting passed to TTS Provider: ${key}`;
             }
         }
 
@@ -94,7 +92,8 @@ class SpeechT5TtsProvider {
             $('#speecht5_tts_speaker_upload').trigger('click');
         });
         $('#speecht5_tts_speaker_upload').on('change', async (event) => {
-            const file = event.target.files[0];
+            const file = event.target.files?.[0];
+            if (!file) return;
             if (file.size != 2048) {
                 toastr.error(t`Invalid speaker file size, expected 2048 bytes`);
                 return;
@@ -135,6 +134,9 @@ class SpeechT5TtsProvider {
 
             if (this.settings.speakers.length == 0) {
                 console.log('No speakers left');
+                this.settings.speaker = '';
+                $('#speecht5_tts_speaker').val('');
+                this.onSettingsChange();
                 return;
             }
 
@@ -152,7 +154,11 @@ class SpeechT5TtsProvider {
     }
 
     async getVoice(voiceName) {
-        return this.settings.speakers.find(s => s.voice_id === voiceName);
+        const found = this.settings.speakers.find(s => s.voice_id === voiceName);
+        if (!found) {
+            throw new Error(`SpeechT5 voice "${voiceName}" not found.`);
+        }
+        return found;
     }
 
     async generateTts(text, voiceId) {

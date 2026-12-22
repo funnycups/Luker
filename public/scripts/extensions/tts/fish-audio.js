@@ -174,7 +174,7 @@ export class FishAudioTtsProvider {
         await request.promise;
         // A response from the previous key must never repopulate the current voice list.
         if (this.discovery !== request || this.activeKey() !== key) return this.fetchTtsVoiceObjects();
-        if (request.error?.status < 500) throw request.error;
+        if (request.error) throw request.error;
         return this.voiceObjects(request.voices);
     }
 

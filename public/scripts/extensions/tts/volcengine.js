@@ -81,8 +81,15 @@ class VolcengineTtsProvider {
     async previewTtsVoice(voice) {
         const text = 'Hello! Nice to meet you!';
         const audio = await this.generateTts(text, voice);
-        const audioElement = new Audio(URL.createObjectURL(await audio.blob()));
-        audioElement.play().catch(e => console.error('Error playing audio:', e));
+        const url = URL.createObjectURL(await audio.blob());
+        const audioElement = new Audio(url);
+        const revoke = () => URL.revokeObjectURL(url);
+        audioElement.addEventListener('ended', revoke, { once: true });
+        audioElement.addEventListener('error', revoke, { once: true });
+        audioElement.play().catch(e => {
+            revoke();
+            console.error('Error playing audio:', e);
+        });
     }
 
     async fetchTtsVoiceObjects() {
@@ -192,13 +199,11 @@ class VolcengineTtsProvider {
         }
 
         // Only accept keys defined in defaultSettings
-        this.settings = { ...this.defaultSettings };
+        this.settings = structuredClone(this.defaultSettings);
 
         for (const key in settings) {
             if (key in this.settings) {
                 this.settings[key] = settings[key];
-            } else {
-                throw `Invalid setting passed to TTS Provider: ${key}`;
             }
         }
 

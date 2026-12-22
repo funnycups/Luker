@@ -390,6 +390,9 @@ class VITSTtsProvider {
             }
             const audio = await response.blob();
             const url = URL.createObjectURL(audio);
+            const revoke = () => URL.revokeObjectURL(url);
+            this.audioElement.addEventListener('ended', revoke, { once: true });
+            this.audioElement.addEventListener('error', revoke, { once: true });
             this.audioElement.src = url;
             this.audioElement.play();
         }

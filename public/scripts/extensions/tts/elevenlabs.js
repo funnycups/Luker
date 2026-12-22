@@ -82,7 +82,11 @@ class ElevenLabsTtsProvider {
         this.handler = async function (/** @type {string} */ key) {
             if (key !== SECRET_KEYS.ELEVENLABS) return;
             $('#elevenlabs_tts_key').toggleClass('success', !!secret_state[SECRET_KEYS.ELEVENLABS]);
-            await this.fetchTtsVoiceObjects();
+            try {
+                await this.fetchTtsVoiceObjects();
+            } catch (err) {
+                console.error('[tts/elevenlabs] Failed to refresh voices after secret change:', err);
+            }
         }.bind(this);
     }
 
@@ -126,7 +130,7 @@ class ElevenLabsTtsProvider {
         }
 
         // Only accept keys defined in defaultSettings
-        this.settings = this.defaultSettings;
+        this.settings = structuredClone(this.defaultSettings);
 
         // Migrate old settings
         if (settings.multilingual !== undefined) {
@@ -149,8 +153,6 @@ class ElevenLabsTtsProvider {
         for (const key in settings) {
             if (key in this.settings) {
                 this.settings[key] = settings[key];
-            } else {
-                throw `Invalid setting passed to TTS Provider: ${key}`;
             }
         }
 

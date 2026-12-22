@@ -130,6 +130,9 @@ export class GoogleNativeTtsProvider {
 
         $('#google-tts-api-type').val(this.settings.apiType);
         this.renderConnectionProfileSelect();
+        if (!this.settings.model) {
+            this.settings.model = resolveGoogleTtsModel('', this.settings.apiType, this.reverseProxy);
+        }
         this.updateModelControls();
 
         $('#google-tts-api-type').on('change', () => this.onSettingsChange({ resetVoices: true, updateModel: false }));

@@ -55,7 +55,7 @@ function buildUserPrompt(context, attributionMap, message) {
 }
 
 const floorStateByFactory = new WeakMap();
-const inFlightParses = new Set();
+const inFlightParses = new Map();
 const warnedMessages = new Set();
 
 export async function getFloorStateInstance(context) {
@@ -129,28 +129,43 @@ export async function commitAttribution(context, messageId, mesHash, segments) {
 
 export function alignAttribution(toolSegments, quoteWindow) {
     const tools = Array.isArray(toolSegments) ? toolSegments : [];
+    const consumed = new Set();
+    let cursor = 0;
     return (Array.isArray(quoteWindow) ? quoteWindow : []).map((quote) => {
         let speaker = null;
-        let matched = false;
-        for (const tool of tools) {
-            const quoteText = String(tool?.quote_text ?? '');
-            if (quoteText.length === 0) continue;
-            if (quoteText === quote.content) {
-                speaker = tool.speaker ?? null;
-                matched = true;
+        let hit = -1;
+        for (let i = cursor; i < tools.length; i++) {
+            if (consumed.has(i)) continue;
+            const quoteText = String(tools[i]?.quote_text ?? '');
+            if (quoteText.length > 0 && quoteText === quote.content) {
+                hit = i;
                 break;
             }
         }
-        if (!matched) {
-            for (const tool of tools) {
-                const quoteText = String(tool?.quote_text ?? '');
-                if (quoteText.length === 0) continue;
-                if (quoteText.includes(quote.content) || quote.content.includes(quoteText)) {
-                    speaker = tool.speaker ?? null;
-                    matched = true;
+        if (hit === -1) {
+            for (let i = 0; i < tools.length; i++) {
+                if (consumed.has(i)) continue;
+                const quoteText = String(tools[i]?.quote_text ?? '');
+                if (quoteText.length > 0 && quoteText === quote.content) {
+                    hit = i;
                     break;
                 }
             }
+        }
+        if (hit === -1) {
+            for (let i = cursor; i < tools.length; i++) {
+                if (consumed.has(i)) continue;
+                const quoteText = String(tools[i]?.quote_text ?? '');
+                if (quoteText.length > 0 && (quoteText.includes(quote.content) || quote.content.includes(quoteText))) {
+                    hit = i;
+                    break;
+                }
+            }
+        }
+        if (hit !== -1) {
+            consumed.add(hit);
+            if (hit >= cursor) cursor = hit + 1;
+            speaker = tools[hit]?.speaker ?? null;
         }
         return { qIndex: quote.qIndex, speaker: typeof speaker === 'string' && speaker.length > 0 ? speaker : null };
     });
@@ -260,111 +275,132 @@ export async function parseAndCacheAttribution(context, messageId, { force = fal
     if (cached && !force) {
         return { segments: cached.segments, addedVoices: [] };
     }
-    if (inFlightParses.has(messageId)) return null;
-    inFlightParses.add(messageId);
-    try {
-        const mesHash = getStringHash(message.mes);
-        const taskMessages = [
-            { role: 'system', content: ATTRIBUTION_SYSTEM_PROMPT },
-            { role: 'user', content: buildUserPrompt(context, attributionMap, message) },
-        ];
-        const attributionTools = [{
-            type: 'function',
-            function: {
-                name: ATTRIBUTION_TOOL_NAME,
-                description: 'Report the speaker for each quoted line of dialogue in the message.',
-                parameters: ATTRIBUTION_TOOL_PARAMETERS,
-            },
-        }];
-        const { apiPresetName, llmPresetName } = resolveTtsTaskAi(
-            context,
-            settings.npcAttributionApiPresetName,
-            settings.npcAttributionPresetName,
-        );
-        const maxRetries = normalizeToolCallRetryMax(settings.npcAttributionRetryMax, 0);
-        const activeMessages = [...taskMessages];
-        const usedToolCallIds = new Set();
-        const emptyMsg = `Model response did not contain a '${ATTRIBUTION_TOOL_NAME}' tool call.`;
-        let args = null;
-        for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
-            let turn;
-            try {
-                turn = await requestToolTurn(context, {
-                    toolCallRetryMax: settings.npcAttributionRetryMax,
-                    rpmLimit: 0,
-                }, {
-                    taskMessages: activeMessages,
-                    apiPresetName,
-                    llmPresetName,
-                    tools: attributionTools,
-                    toolChoice: { type: 'function', function: { name: ATTRIBUTION_TOOL_NAME } },
-                    requiredFunctionName: ATTRIBUTION_TOOL_NAME,
-                    retriesOverride: 0,
-                    reservedToolCallIds: usedToolCallIds,
-                    logLabel: `${MODULE_NAME}:${ATTRIBUTION_TOOL_NAME}`,
-                });
-            } catch (err) {
-                const nonRetryable = err?.name === 'AbortError'
+    const existing = inFlightParses.get(messageId);
+    if (existing) {
+        return await existing;
+    }
+    const runParse = (async () => {
+        try {
+            const mesHash = getStringHash(message.mes);
+            const taskMessages = [
+                { role: 'system', content: ATTRIBUTION_SYSTEM_PROMPT },
+                { role: 'user', content: buildUserPrompt(context, attributionMap, message) },
+            ];
+            const attributionTools = [{
+                type: 'function',
+                function: {
+                    name: ATTRIBUTION_TOOL_NAME,
+                    description: 'Report the speaker for each quoted line of dialogue in the message.',
+                    parameters: ATTRIBUTION_TOOL_PARAMETERS,
+                },
+            }];
+            const { apiPresetName, llmPresetName } = resolveTtsTaskAi(
+                context,
+                settings.npcAttributionApiPresetName,
+                settings.npcAttributionPresetName,
+            );
+            const maxRetries = normalizeToolCallRetryMax(settings.npcAttributionRetryMax, 0);
+            const activeMessages = [...taskMessages];
+            const usedToolCallIds = new Set();
+            const emptyMsg = `Model response did not contain a '${ATTRIBUTION_TOOL_NAME}' tool call.`;
+            let args = null;
+            for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+                let turn;
+                try {
+                    turn = await requestToolTurn(context, {
+                        toolCallRetryMax: settings.npcAttributionRetryMax,
+                        rpmLimit: 0,
+                    }, {
+                        taskMessages: activeMessages,
+                        apiPresetName,
+                        llmPresetName,
+                        tools: attributionTools,
+                        toolChoice: { type: 'function', function: { name: ATTRIBUTION_TOOL_NAME } },
+                        requiredFunctionName: ATTRIBUTION_TOOL_NAME,
+                        retriesOverride: 0,
+                        reservedToolCallIds: usedToolCallIds,
+                        logLabel: `${MODULE_NAME}:${ATTRIBUTION_TOOL_NAME}`,
+                    });
+                } catch (err) {
+                    const nonRetryable = err?.name === 'AbortError'
                     || err?.code === 'aborted'
                     || err?.nonRetryable === true
                     || err?.code === 'capability_conflict'
                     || err?.cause?.nonRetryable === true
                     || err?.cause?.code === 'capability_conflict';
-                if (nonRetryable || attempt >= maxRetries) {
-                    throw err;
-                }
-                continue;
-            }
-            const calls = Array.isArray(turn?.toolCalls) ? turn.toolCalls : [];
-            if (calls.length === 0) {
-                if (attempt >= maxRetries) {
-                    throw new Error(emptyMsg);
-                }
-                continue;
-            }
-            const { assistantMessage, toolMessages, outcomes } = await executeToolTurn(turn, {
-                tools: attributionTools,
-                allowedNames: [ATTRIBUTION_TOOL_NAME],
-                execute: (call) => {
-                    if (call.name === ATTRIBUTION_TOOL_NAME && args === null) {
-                        args = call.args;
+                    if (nonRetryable || attempt >= maxRetries) {
+                        throw err;
                     }
-                    return { ok: true };
-                },
-            });
-            if (args !== null) {
-                break;
+                    continue;
+                }
+                const calls = Array.isArray(turn?.toolCalls) ? turn.toolCalls : [];
+                if (calls.length === 0) {
+                    if (attempt >= maxRetries) {
+                        throw new Error(emptyMsg);
+                    }
+                    continue;
+                }
+                const { assistantMessage, toolMessages, outcomes } = await executeToolTurn(turn, {
+                    tools: attributionTools,
+                    allowedNames: [ATTRIBUTION_TOOL_NAME],
+                    execute: (call) => {
+                        if (call.name === ATTRIBUTION_TOOL_NAME && args === null) {
+                            args = call.args;
+                        }
+                        return { ok: true };
+                    },
+                });
+                if (args !== null) {
+                    break;
+                }
+                if (attempt >= maxRetries) {
+                    throw new Error(outcomes.find(o => !o.ok)?.error || emptyMsg);
+                }
+                for (const outcome of outcomes) {
+                    if (outcome.id) usedToolCallIds.add(outcome.id);
+                }
+                activeMessages.push(assistantMessage, ...toolMessages);
             }
-            if (attempt >= maxRetries) {
-                throw new Error(outcomes.find(o => !o.ok)?.error || emptyMsg);
+            if (args === null) {
+                throw new Error(emptyMsg);
             }
-            for (const outcome of outcomes) {
-                if (outcome.id) usedToolCallIds.add(outcome.id);
+            const segments = alignAttribution(Array.isArray(args?.segments) ? args.segments : [], quoteWindow);
+            const commit = await commitAttribution(context, messageId, mesHash, segments);
+            if (commit && commit.ok === false && !warnedMessages.has(messageId)) {
+                warnedMessages.add(messageId);
+                console.warn(`[${MODULE_NAME}] floor-state commit rejected for message ${messageId} (${commit.reason}): ${commit.hint}`);
             }
-            activeMessages.push(assistantMessage, ...toolMessages);
+            const providerName = extension_settings.tts.currentProvider;
+            const addedVoices = await ensureNpcVoiceMapEntries(providerName,
+                segments.map(s => s.speaker).filter(s => typeof s === 'string' && s.length > 0));
+            return { segments, addedVoices };
+        } catch (error) {
+            if (!warnedMessages.has(messageId)) {
+                warnedMessages.add(messageId);
+                console.warn(`[${MODULE_NAME}] parse failed for message ${messageId}`, error);
+            }
+            throw error;
+        } finally {
+            inFlightParses.delete(messageId);
         }
-        if (args === null) {
-            throw new Error(emptyMsg);
-        }
-        const segments = alignAttribution(Array.isArray(args?.segments) ? args.segments : [], quoteWindow);
-        const commit = await commitAttribution(context, messageId, mesHash, segments);
-        if (commit && commit.ok === false && !warnedMessages.has(messageId)) {
-            warnedMessages.add(messageId);
-            console.warn(`[${MODULE_NAME}] floor-state commit rejected for message ${messageId} (${commit.reason}): ${commit.hint}`);
-        }
-        const providerName = extension_settings.tts.currentProvider;
-        const addedVoices = await ensureNpcVoiceMapEntries(providerName,
-            segments.map(s => s.speaker).filter(s => typeof s === 'string' && s.length > 0));
-        return { segments, addedVoices };
-    } catch (error) {
-        if (!warnedMessages.has(messageId)) {
-            warnedMessages.add(messageId);
-            console.warn(`[${MODULE_NAME}] parse failed for message ${messageId}`, error);
-        }
-        throw error;
-    } finally {
-        inFlightParses.delete(messageId);
+    })();
+    inFlightParses.set(messageId, runParse);
+    return await runParse;
+}
+
+export async function ensureAttributionForPlayback(context, messageId) {
+    const settings = extension_settings.tts;
+    if (!settings?.npcAttributionEnabled || !Number.isInteger(messageId)) return null;
+    const inFlight = inFlightParses.get(messageId);
+    if (inFlight) {
+        return await inFlight;
     }
+    const attributionMap = await loadAttributionMap(context);
+    const cached = readAttributionFor(context, attributionMap, messageId);
+    if (cached) {
+        return { segments: cached.segments, addedVoices: [] };
+    }
+    return await parseAndCacheAttribution(context, messageId);
 }
 
 export function getTtsPresetOptions(context, selectedName = '') {

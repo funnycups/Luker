@@ -39,7 +39,7 @@ import { ChutesTtsProvider } from './chutes.js';
 import { VolcengineTtsProvider } from './volcengine.js';
 import { VoxSherpaTtsProvider } from './voxsherpa.js';
 import { applyLocale, t, translate } from '/scripts/i18n.js';
-import { loadAttributionMap, readAttributionFor, parseAndCacheAttribution, decorateMessageWithPlayButtons, ensureNpcVoiceMapEntries } from './npc-attribution.js';
+import { loadAttributionMap, readAttributionFor, parseAndCacheAttribution, ensureAttributionForPlayback, decorateMessageWithPlayButtons, ensureNpcVoiceMapEntries } from './npc-attribution.js';
 import { extractQuoteSegments, attachQuoteIndices } from './quote-segments.js';
 import {
     DEFAULT_VOICE_MARKER,
@@ -332,6 +332,8 @@ function processAndQueueTtsMessage(message, messageId = null, { manual = false }
     }
 
     const lines = clone.mes.split('\n');
+    const fullQuoteWindow = extractQuoteSegments(clone.originalMes);
+    let quoteOffset = 0;
 
     for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
@@ -340,12 +342,31 @@ function processAndQueueTtsMessage(message, messageId = null, { manual = false }
             continue;
         }
 
+        const lineQuoteCount = extractQuoteSegments(line).length;
+        const lineQuotes = fullQuoteWindow.slice(quoteOffset, quoteOffset + lineQuoteCount);
+        quoteOffset += lineQuoteCount;
+
         ttsJobQueue.push(
             Object.assign({}, clone, {
                 mes: line,
+                paragraphQuotes: lineQuotes,
             }),
         );
     }
+}
+
+function redactSensitiveFields(value) {
+    if (!value || typeof value !== 'object') return value;
+    if (Array.isArray(value)) return value.map(redactSensitiveFields);
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+        if (/api[_-]?key|access[_-]?key|token|secret|password/i.test(k) && v) {
+            out[k] = '[REDACTED]';
+        } else {
+            out[k] = redactSensitiveFields(v);
+        }
+    }
+    return out;
 }
 
 function debugTtsPlayback() {
@@ -359,7 +380,7 @@ function debugTtsPlayback() {
             'audioQueueProcessorReady': audioQueueProcessorReady,
             'ttsJobQueue': ttsJobQueue,
             'currentTtsJob': currentTtsJob,
-            'ttsConfig': extension_settings.tts,
+            'ttsConfig': redactSensitiveFields(extension_settings.tts),
         },
     ));
 }
@@ -372,6 +393,13 @@ globalThis.debugTtsPlayback = debugTtsPlayback;
 let audioElement = new Audio();
 audioElement.id = 'tts_audio';
 audioElement.autoplay = true;
+audioElement.addEventListener('ended', completeCurrentAudioJob);
+audioElement.addEventListener('canplay', () => {
+    if (!currentAudioJob) return;
+    console.debug('Starting TTS playback');
+    audioElement.playbackRate = extension_settings.tts.playback_rate;
+    audioElement.play();
+});
 
 /**
  * @type AudioJob[] Audio job queue
@@ -395,27 +423,25 @@ async function playAudioData(audioJob) {
     // Since current audio job can be cancelled, don't playback if it is null
     if (currentAudioJob == null) {
         console.log('Cancelled TTS playback because currentAudioJob was null');
+        return;
     }
+    let srcUrl;
     if (audioBlob instanceof Blob) {
-        const srcUrl = await getBase64Async(audioBlob);
+        srcUrl = await getBase64Async(audioBlob);
+        if (currentAudioJob !== audioJob) return;
 
         // VRM lip sync
         if (extension_settings.vrm?.enabled && typeof globalThis.vrmLipSync === 'function') {
             await globalThis.vrmLipSync(audioBlob, char);
+            if (currentAudioJob !== audioJob) return;
         }
-
-        audioElement.src = srcUrl;
     } else if (typeof audioBlob === 'string') {
-        audioElement.src = audioBlob;
+        srcUrl = audioBlob;
     } else {
         throw `TTS received invalid audio data type ${typeof audioBlob}`;
     }
-    audioElement.addEventListener('ended', completeCurrentAudioJob);
-    audioElement.addEventListener('canplay', () => {
-        console.debug('Starting TTS playback');
-        audioElement.playbackRate = extension_settings.tts.playback_rate;
-        audioElement.play();
-    });
+    if (currentAudioJob !== audioJob) return;
+    audioElement.src = srcUrl;
 }
 
 globalThis.tts_preview = function (id) {
@@ -432,27 +458,43 @@ globalThis.tts_preview = function (id) {
 };
 
 async function onTtsVoicesClick() {
-    let popupText = '';
+    const container = document.createElement('div');
 
     try {
         const voiceIds = await ttsProvider.fetchTtsVoiceObjects();
 
         for (const voice of voiceIds) {
-            popupText += `
-            <div class="voice_preview">
-                <span class="voice_lang">${voice.lang || ''}</span>
-                <b class="voice_name">${voice.name}</b>
-                <i onclick="tts_preview('${voice.voice_id}')" class="fa-solid fa-play"></i>
-            </div>`;
+            const row = document.createElement('div');
+            row.className = 'voice_preview';
+
+            const langEl = document.createElement('span');
+            langEl.className = 'voice_lang';
+            langEl.textContent = String(voice.lang || '');
+
+            const nameEl = document.createElement('b');
+            nameEl.className = 'voice_name';
+            nameEl.textContent = String(voice.name || '');
+
+            const playIcon = document.createElement('i');
+            playIcon.className = 'fa-solid fa-play';
+            playIcon.addEventListener('click', () => globalThis.tts_preview(String(voice.voice_id || '')));
+
+            row.append(langEl, nameEl, playIcon);
+            container.appendChild(row);
+
             if (voice.preview_url) {
-                popupText += `<audio id="${voice.voice_id}" src="${voice.preview_url}" data-disabled="${voice.preview_url == false}"></audio>`;
+                const audio = document.createElement('audio');
+                audio.id = String(voice.voice_id || '');
+                audio.src = String(voice.preview_url);
+                audio.dataset.disabled = String(voice.preview_url == false);
+                container.appendChild(audio);
             }
         }
     } catch {
-        popupText = 'Could not load voices list. Check your API key.';
+        container.textContent = 'Could not load voices list. Check your API key.';
     }
 
-    callGenericPopup(popupText, POPUP_TYPE.TEXT, '', { allowVerticalScrolling: true });
+    callGenericPopup(container, POPUP_TYPE.TEXT, '', { allowVerticalScrolling: true });
 }
 
 function updateUiAudioPlayState() {
@@ -682,13 +724,20 @@ async function processTtsQueue() {
             let voiceMapKey = char;
             let speakerName = null;
 
-            // NPC attribution: consult the per-chat cache for this dialogue segment
+            // NPC attribution: wait for in-flight or missing attribution before speaking
             if (extension_settings.tts.npcAttributionEnabled
                 && segmentType === 'dialogue'
                 && Number.isInteger(currentTtsJob.qIndex)
                 && Number.isInteger(currentTtsJob.id)) {
-                const attributionMap = await loadAttributionMap(getContext());
-                const entry = readAttributionFor(getContext(), attributionMap, currentTtsJob.id);
+                const ctx = getContext();
+                let entry = null;
+                try {
+                    entry = await ensureAttributionForPlayback(ctx, currentTtsJob.id);
+                } catch (err) {
+                    console.error(`[tts] NPC attribution wait failed for message ${currentTtsJob.id}`, err);
+                    const attributionMap = await loadAttributionMap(ctx);
+                    entry = readAttributionFor(ctx, attributionMap, currentTtsJob.id);
+                }
                 const speaker = entry?.segments?.find(s => s.qIndex === currentTtsJob.qIndex)?.speaker;
                 if (typeof speaker === 'string' && speaker.length > 0) {
                     speakerName = speaker;
@@ -812,7 +861,9 @@ async function processTtsQueue() {
         // Attach whole-message quote indices so the queue path can consult
         // the attribution cache; the quote window is computed from the
         // pre-filter message text (filters must not shift quote order).
-        const attributionWindow = extractQuoteSegments(currentTtsJob.originalMes ?? currentTtsJob.mes);
+        const attributionWindow = Array.isArray(currentTtsJob.paragraphQuotes)
+            ? currentTtsJob.paragraphQuotes
+            : extractQuoteSegments(currentTtsJob.originalMes ?? currentTtsJob.mes);
         attachQuoteIndices(segments, attributionWindow);
 
         if (segments.length === 0) {
@@ -982,7 +1033,7 @@ function onRefreshClick() {
         extension_settings.tts[ttsProviderName] = ttsProvider.settings;
         saveSettingsDebounced();
         setTtsStatus('Successfully applied settings', true);
-        console.info(`Saved settings ${ttsProviderName} ${JSON.stringify(ttsProvider.settings)}`);
+        console.info(`Saved settings ${ttsProviderName} ${JSON.stringify(redactSensitiveFields(ttsProvider.settings))}`);
         initVoiceMap();
         updateVoiceMap();
     }).catch(error => {
@@ -1227,7 +1278,7 @@ export function saveTtsProviderSettings() {
     extension_settings.tts[ttsProviderName] = ttsProvider.settings;
     updateVoiceMap();
     saveSettingsDebounced();
-    console.info(`Saved settings ${ttsProviderName} ${JSON.stringify(ttsProvider.settings)}`);
+    console.info(`Saved settings ${ttsProviderName} ${JSON.stringify(redactSensitiveFields(ttsProvider.settings))}`);
 }
 
 
@@ -1621,22 +1672,36 @@ class VoiceMapEntry {
 
     renderRow(voiceIds) {
         const sanitizedName = sanitizeId(this.name);
-        let defaultOption = this.name === DEFAULT_VOICE_MARKER ?
-            `<option>${DISABLED_VOICE_MARKER}</option>` :
-            `<option>${DEFAULT_VOICE_MARKER}</option><option>${DISABLED_VOICE_MARKER}</option>`;
-        const npcTag = isNpcVoiceMapKey(this.name)
-            ? `<span class='tts_voicemap_npc_tag' title="${translate('NPC voice')}">${translate('NPC')}</span>`
-            : '';
-        const template = `
-            <div class='tts_voicemap_block_char'>
-                <span class='tts_voicemap_char_name' id='tts_voicemap_char_${sanitizedName}'>${this.name}</span>
-                ${npcTag}
-                <select id='tts_voicemap_char_${sanitizedName}_voice'>
-                    ${defaultOption}
-                </select>
-            </div>
-        `;
-        const row = $(template);
+        const rowEl = document.createElement('div');
+        rowEl.className = 'tts_voicemap_block_char';
+
+        const nameEl = document.createElement('span');
+        nameEl.className = 'tts_voicemap_char_name';
+        nameEl.id = `tts_voicemap_char_${sanitizedName}`;
+        nameEl.textContent = String(this.name ?? '');
+        rowEl.appendChild(nameEl);
+
+        if (isNpcVoiceMapKey(this.name)) {
+            const npcTag = document.createElement('span');
+            npcTag.className = 'tts_voicemap_npc_tag';
+            npcTag.title = translate('NPC voice');
+            npcTag.textContent = translate('NPC');
+            rowEl.appendChild(npcTag);
+        }
+
+        const selectEl = document.createElement('select');
+        selectEl.id = `tts_voicemap_char_${sanitizedName}_voice`;
+        const baseMarkers = this.name === DEFAULT_VOICE_MARKER
+            ? [DISABLED_VOICE_MARKER]
+            : [DEFAULT_VOICE_MARKER, DISABLED_VOICE_MARKER];
+        for (const marker of baseMarkers) {
+            const opt = document.createElement('option');
+            opt.textContent = marker;
+            opt.value = marker;
+            selectEl.appendChild(opt);
+        }
+        rowEl.appendChild(selectEl);
+        const row = $(rowEl);
 
         // Populate voice ID select list
         for (const voiceId of voiceIds) {
