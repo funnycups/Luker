@@ -4,7 +4,7 @@ import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
 import { describe, test, expect, jest, afterEach, beforeEach } from '@jest/globals';
-import { ProxyAgent } from 'proxy-agent';
+import { ProxyAgent, proxies } from 'proxy-agent';
 import initRequestProxy, {
     buildProxyEnvForUrl,
     buildProxyEnvFromUrl,
@@ -1624,6 +1624,106 @@ describe('initRequestProxy system proxy integration', () => {
             for (const s of wsSockets) s.destroy();
             await new Promise((resolve) => proxyServer.close(resolve));
             await new Promise((resolve) => wsServer.close(resolve));
+        }
+    });
+
+    test('preserves array Host authority when dial host is omitted, across multi-agent rewrites, and ignores obs-fold header spoofing', async () => {
+        const usr1 = ['multi', 'proxy', 'u1'].join('-');
+        const pwd1 = ['multi', 'proxy', 'p1'].join('-');
+        const usr2 = ['multi', 'proxy', 'u2'].join('-');
+        const pwd2 = ['multi', 'proxy', 'p2'].join('-');
+        const at = String.fromCharCode(64);
+        const httpProto = ['http', '://'].join('');
+        const expectedAuth2 = `Basic ${Buffer.from(`${usr2}:${pwd2}`).toString('base64')}`;
+
+        const HttpProxyAgentCtor = await proxies.http[0]();
+        const agent1 = new HttpProxyAgentCtor(`${httpProto}${usr1}:${pwd1}${at}127.0.0.1:8080`);
+        const agent2 = new HttpProxyAgentCtor(`${httpProto}${usr2}:${pwd2}${at}127.0.0.1:8081`);
+        agent1.createSocket = () => {};
+        agent2.createSocket = () => {};
+
+        const makeRawArrayReq = (rawHeader, reqPath = '/v1/check') => ({
+            method: 'GET',
+            path: reqPath,
+            _header: rawHeader,
+            _headerSent: false,
+            outputData: [],
+            outputSize: 0,
+            _headers: new Map(),
+            _implicitHeader() {
+                const lines = [`${this.method} ${this.path} HTTP/1.1`];
+                for (const { name, val } of this._headers.values()) {
+                    lines.push(`${name}: ${val}`);
+                }
+                this._header = `${lines.join('\r\n')}\r\n\r\n`;
+            },
+            getHeaderNames() {
+                return [...this._headers.keys()];
+            },
+            getRawHeaderNames() {
+                return [...this._headers.values()].map(entry => entry.name);
+            },
+            getHeader(name) {
+                return this._headers.get(name.toLowerCase())?.val;
+            },
+            setHeader(name, val) {
+                this._headers.set(name.toLowerCase(), { name, val });
+            },
+        });
+
+        try {
+            const req = makeRawArrayReq([
+                'GET /v1/check HTTP/1.1',
+                'Host: array-origin.public.invalid:9090',
+                'X-Dup: one',
+                'X-Dup: two',
+                'Proxy-Authorization: Basic old-token',
+                '\tfolded-auth-tail',
+                '\r\n',
+            ].join('\r\n'));
+
+            // 1. Omitted opts.host/opts.hostname still resolves authority from array Host header after req._header is cleared
+            agent1.addRequest(req, { port: 80, secureEndpoint: false });
+            expect(req.path).toBe('http://array-origin.public.invalid:9090/v1/check');
+            expect(req._header).toContain('GET http://array-origin.public.invalid:9090/v1/check HTTP/1.1\r\n');
+            expect(req._header).toContain('X-Dup: one\r\nX-Dup: two\r\n');
+            expect(req._header).not.toContain('folded-auth-tail');
+
+            // 2. Second NormalizedHttpProxyAgent rewrite preserves original array headers instead of collapsing to _implicitHeader()
+            agent2.addRequest(req, { port: 80, secureEndpoint: false });
+            expect(req.path).toBe('http://array-origin.public.invalid:9090/v1/check');
+            expect(req._header).toContain('Host: array-origin.public.invalid:9090\r\n');
+            expect(req._header).toContain('X-Dup: one\r\nX-Dup: two\r\n');
+            expect(req._header).toContain(`Proxy-Authorization: ${expectedAuth2}\r\n`);
+
+            // 3. Obs-fold continuation lines containing "Upgrade: websocket" or "Host: ..." do not spoof headers in NormalizedProxyAgent
+            const seenProxyUrls = [];
+            initRequestProxy({
+                enabled: false,
+                url: '',
+                bypass: [],
+                osSystemProxyResolver: (targetUrl) => {
+                    seenProxyUrls.push(targetUrl);
+                    return '';
+                },
+                enableKeepAlive: false,
+                privateRequestFilterEnabled: false,
+                quiet: true,
+            });
+            const foldedReq = makeRawArrayReq([
+                'GET /folded HTTP/1.1',
+                'X-Note: line1',
+                '\tUpgrade: websocket',
+                '\tHost: spoofed.public.invalid:9999',
+                'Host: real-target.public.invalid:8080',
+                '\r\n',
+            ].join('\r\n'), '/folded');
+            await http.globalAgent.connect(foldedReq, { port: 8080, secureEndpoint: false });
+            expect(seenProxyUrls).toEqual(['http://real-target.public.invalid:8080/folded']);
+        } finally {
+            initRequestProxy({ enabled: false, url: '', bypass: [], enableKeepAlive: false, privateRequestFilterEnabled: false, quiet: true });
+            agent1.destroy();
+            agent2.destroy();
         }
     });
 });
