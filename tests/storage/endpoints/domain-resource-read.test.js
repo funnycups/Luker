@@ -232,7 +232,10 @@ describe.each(ENDPOINT_HARNESSES)('domain resource GETs on $name', ({ mode }) =>
             .query({ account: harness.handle, name: '../Sample' }).expect(404);
     });
 
-    test.each(['/api/moving-ui', '/api/quick-replies'])('keeps new %s saves normalized and validated', async (route) => {
+    test.each([
+        ['/api/moving-ui', ' Saved '],
+        ['/api/quick-replies', 'Saved'],
+    ])('keeps new %s saves normalized and validated', async (route, expectedDocName) => {
         await request(harness.server).post(`${route}/save`)
             .send({ name: ' Saved ', value: 1 }).expect(200);
         await request(harness.server).post(`${route}/save`)
@@ -242,7 +245,7 @@ describe.each(ENDPOINT_HARNESSES)('domain resource GETs on $name', ({ mode }) =>
         expect(list.body).toEqual({ names: ['Saved'] });
         const saved = await request(harness.server).get(`${route}/get`)
             .query({ account: harness.handle, name: 'Saved' }).expect(200);
-        expect(saved.body).toEqual({ name: ' Saved ', value: 1 });
+        expect(saved.body).toEqual({ name: expectedDocName, value: 1 });
         await request(harness.server).get(`${route}/get`)
             .query({ account: harness.handle, name: ' Saved ' }).expect(404);
     });
