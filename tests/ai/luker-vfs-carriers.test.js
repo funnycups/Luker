@@ -25,7 +25,7 @@ import {
     initStorage,
     setReadOnly,
 } from '../../src/storage/index.js';
-import { StorageReadOnlyError } from '../../src/storage/errors.js';
+import { StorageReadOnlyError, UnreadableResourceError } from '../../src/storage/errors.js';
 import { setDirtyListener } from '../../src/sync/in-progress-gate.js';
 import { encodeBoundPresetStateKey } from '../../public/scripts/lib/bound-preset-state-key.js';
 import { clearCapturedLogs, installLogCapture } from '../../src/log-capture.js';
@@ -1916,5 +1916,47 @@ describe.each(['fs', 'sqlite'])('src/ai/vfs LukerVfs (%s engine)', (storageMode)
 
         const fin = await ledger.finalizeTurn(owner, { sessionId: 'sess-broken-preset', turnId: 'turn-broken-preset' });
         expect(fin.changes).toEqual([]);
+    });
+
+    test('resolveBoundWorldBooks rethrows storage corruption errors instead of swallowing them', async () => {
+        const brokenRaw = '{not valid json';
+        if (storageMode === 'fs') {
+            fs.writeFileSync(path.join(owner.directories.openAI_Settings, 'BrokenBoundPreset.json'), brokenRaw, 'utf8');
+        } else {
+            const db = getStorageEngine()._dbFor(owner.handle);
+            db.prepare('INSERT OR REPLACE INTO presets (handle, dir_key, name, doc, updated_at) VALUES (?, ?, ?, ?, ?)')
+                .run(owner.handle, 'openAI_Settings', 'BrokenBoundPreset', brokenRaw, Date.now());
+        }
+
+        const presetVfs = createVfs({
+            activeTabContext: {
+                tabId: 'tab-broken-preset',
+                characterAvatar: avatarName,
+                groupId: null,
+                isGroup: false,
+                chatId: null,
+                presetRef: { apiId: 'openai', name: 'BrokenBoundPreset', origin: { kind: 'global' } },
+            },
+        });
+        await expect(presetVfs.readFile('/worldbooks/bound.json')).rejects.toMatchObject({ code: 'EIO' });
+
+        if (storageMode === 'fs') {
+            const charDir = avatarName.replace(/\.png$/i, '');
+            const chatFolder = path.join(owner.directories.chats, charDir);
+            fs.mkdirSync(chatFolder, { recursive: true });
+            fs.writeFileSync(path.join(chatFolder, 'corrupted-chat.jsonl'), '{broken jsonl header\n', 'utf8');
+
+            const chatVfs = createVfs({
+                activeTabContext: {
+                    tabId: 'tab-corrupted-chat',
+                    characterAvatar: avatarName,
+                    groupId: null,
+                    isGroup: false,
+                    chatId: 'corrupted-chat',
+                    presetRef: null,
+                },
+            });
+            await expect(chatVfs.readFile('/worldbooks/bound.json')).rejects.toBeInstanceOf(UnreadableResourceError);
+        }
     });
 });

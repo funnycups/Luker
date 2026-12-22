@@ -1,5 +1,8 @@
+import { CharacterNotFoundError, CharacterValidationError } from '../../../characters/errors.js';
 import { getCharacter } from '../../../characters/service.js';
+import { ChatValidationError } from '../../../chats/errors.js';
 import { getChat } from '../../../chats/service.js';
+import { PresetNotFoundError, PresetValidationError } from '../../../presets/errors.js';
 import { getSettings } from '../../../settings/service.js';
 import {
     deleteWorldInfoBatch,
@@ -151,8 +154,13 @@ async function resolveActivePresetLorebookName(ctx, settings) {
                 if (snap.existed) presetDoc = snap.value;
             }
         }
-    } catch {
-        // Active preset may not exist yet
+    } catch (err) {
+        if (!(err instanceof CharacterNotFoundError
+            || err instanceof CharacterValidationError
+            || err instanceof PresetNotFoundError
+            || err instanceof PresetValidationError)) {
+            throw err;
+        }
     }
     const rawName = presetDoc?.extensions?.preset_lorebook?.name;
     return typeof rawName === 'string' && rawName.trim() ? rawName.trim() : null;
@@ -179,8 +187,10 @@ export async function resolveBoundWorldBooks(ctx) {
             const char = await getCharacter(ctx.owner, avatar);
             const worldName = String(char?.data?.extensions?.world || '').trim();
             if (worldName) primaryCard = worldName;
-        } catch {
-            // Character may not exist yet.
+        } catch (err) {
+            if (!(err instanceof CharacterNotFoundError || err instanceof CharacterValidationError)) {
+                throw err;
+            }
         }
         const stem = avatar.replace(/\.png$/i, '');
         const charLore = Array.isArray(wiSettings.charLore) ? wiSettings.charLore : [];
@@ -204,8 +214,10 @@ export async function resolveBoundWorldBooks(ctx) {
             const chat = await getChat(ctx.owner, target);
             const chatWorld = String(chat?.header?.chat_metadata?.world_info || '').trim();
             if (chatWorld) chatBook = chatWorld;
-        } catch {
-            // Active chat may not exist yet.
+        } catch (err) {
+            if (!(err instanceof ChatValidationError)) {
+                throw err;
+            }
         }
     }
 
