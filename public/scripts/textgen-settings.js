@@ -371,8 +371,8 @@ export function validateTextGenUrl() {
  * @param {string} type If it's set, ignores active type
  * @returns {string} API URL
  */
-export function getTextGenServer(type = null) {
-    const selectedType = type ?? textgenerationwebui_settings.type;
+export function getTextGenServer(type = null, settings = textgenerationwebui_settings) {
+    const selectedType = type ?? settings.type;
     switch (selectedType) {
         case FEATHERLESS:
             return FEATHERLESS_SERVER;
@@ -387,7 +387,7 @@ export function getTextGenServer(type = null) {
         case OPENROUTER:
             return OPENROUTER_SERVER;
         default:
-            return textgenerationwebui_settings.server_urls[selectedType] ?? '';
+            return settings.server_urls?.[selectedType] ?? '';
     }
 }
 
@@ -1168,19 +1168,6 @@ export function initTextGenSettings() {
         saveSettingsDebounced();
     });
 
-    $('#openrouter_quantizations_text').on('change', function () {
-        const selectedQuantizations = $(this).val();
-
-        // Not a multiple select?
-        if (!Array.isArray(selectedQuantizations)) {
-            return;
-        }
-
-        textgenerationwebui_settings.openrouter_quantizations = selectedQuantizations;
-
-        saveSettingsDebounced();
-    });
-
     $('#api_button_textgenerationwebui').on('click', async function (e) {
         const keys = [
             { id: 'api_key_mancer', secret: SECRET_KEYS.MANCER },
@@ -1469,10 +1456,14 @@ export async function generateTextGenWithStreaming(generate_data, signal, { onLu
         const swipes = [];
         const toolCalls = [];
         const state = { reasoning: '', finishReason: null };
+        let completed = false;
         try {
             while (true) {
                 const { done, value } = await reader.read();
-                if (done) return;
+                if (done) {
+                    completed = true;
+                    return;
+                }
                 if (value.data === '[DONE]') continue;
 
                 tryParseStreamingError(response, value.data);
@@ -1503,6 +1494,10 @@ export async function generateTextGenWithStreaming(generate_data, signal, { onLu
                 yield { text, swipes, logprobs, toolCalls, state };
             }
         } finally {
+            if (!completed && reader) {
+                await reader.cancel().catch(() => {});
+            }
+            reader?.releaseLock?.();
             cleanupLukerMeta();
         }
     };
@@ -1847,7 +1842,7 @@ export function createTextGenGenerationData(settings, model, finalPrompt = null,
             banned_tokens,
         'banned_strings': banned_strings,
         'api_type': settings.type,
-        'api_server': getTextGenServer(settings.type),
+        'api_server': getTextGenServer(settings.type, settings),
         'sampler_order': settings.type === textgen_types.KOBOLDCPP ? settings.sampler_order : undefined,
         'xtc_threshold': settings.xtc_threshold,
         'xtc_probability': settings.xtc_probability,
@@ -1994,8 +1989,13 @@ export function createTextGenGenerationData(settings, model, finalPrompt = null,
     }
 
     if (Array.isArray(settings.logit_bias) && settings.logit_bias.length) {
-        const logitBias = BIAS_CACHE.get(BIAS_KEY) || calculateLogitBias(settings);
-        BIAS_CACHE.set(BIAS_KEY, logitBias);
+        let logitBias;
+        if (settings === textgenerationwebui_settings) {
+            logitBias = BIAS_CACHE.get(BIAS_KEY) || calculateLogitBias(settings);
+            BIAS_CACHE.set(BIAS_KEY, logitBias);
+        } else {
+            logitBias = calculateLogitBias(settings);
+        }
         params.logit_bias = logitBias;
     }
 

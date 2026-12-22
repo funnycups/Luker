@@ -1327,32 +1327,22 @@ export async function loadFeatherlessModels(data) {
     }
 
     // Unset previously added listeners
-    $(searchBar).off('input');
-    $(sortOrderSelect).off('change');
-    $(classSelect).off('change');
-    $(categoriesSelect).off('change');
-
-    // Add event listener for input on the search bar
-    searchBar.addEventListener('input', function () {
+    $(searchBar).off('input.featherless').on('input.featherless', () => {
         applyFiltersAndSort();
     });
-
-    // Add event listener for the sort order select
-    sortOrderSelect.addEventListener('change', function () {
+    $(sortOrderSelect).off('change.featherless').on('change.featherless', () => {
         applyFiltersAndSort();
     });
-
-    // Add event listener for the class select
-    classSelect.addEventListener('change', function () {
+    $(classSelect).off('change.featherless').on('change.featherless', () => {
         applyFiltersAndSort();
     });
-
-    categoriesSelect.addEventListener('change', function () {
+    $(categoriesSelect).off('change.featherless').on('change.featherless', () => {
         applyFiltersAndSort();
     });
 
     // Function to populate class selection dropdown
     function populateClassSelection(models) {
+        $(classSelect).find('option:not(:first)').remove();
         const uniqueClasses = [...new Set(models.map(model => model.model_class).filter(Boolean))];  // Get unique class names
         uniqueClasses.sort((a, b) => a.localeCompare(b));
         uniqueClasses.forEach(className => {
@@ -1449,7 +1439,9 @@ function onFeatherlessModelSelect(modelId) {
     textgen_settings.featherless_model = modelId;
     $('#featherless_model').val(modelId);
     $('#api_button_textgenerationwebui').trigger('click');
-    setGenerationParamsFromPreset({ max_length: model.context_length });
+    if (Number.isFinite(model?.context_length)) {
+        setGenerationParamsFromPreset({ max_length: model.context_length });
+    }
 }
 
 let featherlessIsGridView = false;  // Default state set to grid view
@@ -1481,7 +1473,9 @@ function onMancerModelSelect() {
     $('#api_button_textgenerationwebui').trigger('click');
 
     const limits = mancerModels.find(x => x.id === modelId)?.limits;
-    setGenerationParamsFromPreset({ max_length: limits.context });
+    if (Number.isFinite(limits?.context)) {
+        setGenerationParamsFromPreset({ max_length: limits.context });
+    }
 }
 
 function onTogetherModelSelect() {
@@ -1489,7 +1483,9 @@ function onTogetherModelSelect() {
     textgen_settings.togetherai_model = modelName;
     $('#api_button_textgenerationwebui').trigger('click');
     const model = togetherModels.find(x => x.id === modelName);
-    setGenerationParamsFromPreset({ max_length: model.context_length });
+    if (Number.isFinite(model?.context_length)) {
+        setGenerationParamsFromPreset({ max_length: model.context_length });
+    }
 }
 
 function onInfermaticAIModelSelect() {
@@ -1497,7 +1493,9 @@ function onInfermaticAIModelSelect() {
     textgen_settings.infermaticai_model = modelName;
     $('#api_button_textgenerationwebui').trigger('click');
     const model = infermaticAIModels.find(x => x.id === modelName);
-    setGenerationParamsFromPreset({ max_length: model.context_length });
+    if (Number.isFinite(model?.context_length)) {
+        setGenerationParamsFromPreset({ max_length: model.context_length });
+    }
 }
 
 function onDreamGenModelSelect() {
@@ -1538,7 +1536,9 @@ function onOpenRouterModelSelect() {
     $('#api_button_textgenerationwebui').trigger('click');
     const model = openRouterModels.find(x => x.id === modelId);
     syncOpenRouterProvidersForModel(modelId, '#openrouter_providers_text');
-    setGenerationParamsFromPreset({ max_length: model.context_length });
+    if (Number.isFinite(model?.context_length)) {
+        setGenerationParamsFromPreset({ max_length: model.context_length });
+    }
 }
 
 function onVllmModelSelect() {
@@ -1827,9 +1827,10 @@ export function getCurrentOpenRouterModelTokenizer() {
 export function getCurrentDreamGenModelTokenizer() {
     const modelId = textgen_settings.dreamgen_model;
     const model = dreamGenModels.find(x => x.id === modelId);
-    if (model.id.startsWith('lucid-v1-medium') || model.id.startsWith('lucid-v1-base')) {
+    const id = model?.id ?? String(modelId || '');
+    if (id.startsWith('lucid-v1-medium') || id.startsWith('lucid-v1-base')) {
         return tokenizers.MISTRAL;
-    } else if (model.id.startsWith('lucid-v1-extra-large') || model.id.startsWith('lucid-v1-max')) {
+    } else if (id.startsWith('lucid-v1-extra-large') || id.startsWith('lucid-v1-max')) {
         return tokenizers.LLAMA3;
     } else {
         return tokenizers.MISTRAL;
