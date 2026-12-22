@@ -284,6 +284,29 @@ describe('Built-in web_search custom tool execution via search-tools Extension A
         expect(toolResultsSeen[1]).toMatchObject({ ok: true, mode: 'visit', url: 'https://wiki.example.com/lore', sawSignal: true });
     });
 
+    test('omits max_results and max_chars when caller omits them so search-tools settings govern', async () => {
+        const searchMock = jest.fn(async (args) => ({ provider: 'searxng', query: args.query, results: [] }));
+        const visitMock = jest.fn(async (args) => ({ url: args.url, title: 'T', content: 'Full' }));
+        const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+        const fn = new AsyncFunction('args', 'ctx', DEFAULT_WORKBENCH_CUSTOM_TOOLS[0].body);
+
+        const controller = new AbortController();
+        const res = await fn(
+            { query: 'lore', url: 'https://example.com' },
+            {
+                signal: controller.signal,
+                getExtensionApi: (name) => (name === 'search-tools' ? { search: searchMock, visit: visitMock } : null),
+            },
+        );
+
+        expect(res.ok).toBe(true);
+        expect(res.mode).toBe('search_and_visit');
+        expect(searchMock).toHaveBeenCalledWith({ query: 'lore' }, { abortSignal: controller.signal });
+        expect(visitMock).toHaveBeenCalledWith({ url: 'https://example.com' }, { abortSignal: controller.signal });
+        expect(Object.hasOwn(searchMock.mock.calls[0][0], 'max_results')).toBe(false);
+        expect(Object.hasOwn(visitMock.mock.calls[0][0], 'max_chars')).toBe(false);
+    });
+
     test('returns actionable error when search-tools API is unavailable or throws unconfigured error', async () => {
         const ctxMissing = makeFakeContext({
             extensionSettings: {
