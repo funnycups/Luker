@@ -5,7 +5,7 @@ import { guardAbortedFetch } from '../util/node-fetch.js';
 
 const fetch = guardAbortedFetch(rawFetch);
 import { createGuardedHttpAgents, isProhibitedAddress, resolveAndValidatePublicHost } from '../net/outbound-guard.js';
-import { createRequestProxyAgent, resolveProxyForUrl } from '../request-proxy.js';
+import { resolveProxyForUrl } from '../request-proxy.js';
 import { redactError, sanitizeUrl } from '../util/redact.js';
 
 // downstream-limit(transport): caps untrusted remote HTTP download buffer at 2 MiB before Node.js JSON.parse to protect V8 heap
@@ -507,23 +507,18 @@ export async function fetchRemotePresetJson(rawUrl, {
                 throw createAbortError(signal.reason);
             }
 
-            let agent;
-            if (proxyUrl) {
-                agent = createRequestProxyAgent(proxyUrl);
-            } else {
-                agents = createGuardedHttpAgents({
-                    allowPrivate: false,
-                    resolveAll,
-                    resolveProxy: () => '',
-                    ca,
-                });
-                agent = current.parsed.protocol === 'https:' ? agents.httpsAgent : agents.httpAgent;
-                if (signal) {
-                    abortListener = () => agents?.destroy();
-                    signal.addEventListener('abort', abortListener, { once: true });
-                    if (signal.aborted) {
-                        throw createAbortError(signal.reason);
-                    }
+            agents = createGuardedHttpAgents({
+                allowPrivate: false,
+                resolveAll,
+                resolveProxy: () => proxyUrl,
+                ca,
+            });
+            const agent = current.parsed.protocol === 'https:' ? agents.httpsAgent : agents.httpAgent;
+            if (signal) {
+                abortListener = () => agents?.destroy();
+                signal.addEventListener('abort', abortListener, { once: true });
+                if (signal.aborted) {
+                    throw createAbortError(signal.reason);
                 }
             }
 

@@ -526,10 +526,10 @@ describe('POST /api/presets/import-url integration', () => {
         expect(dispatchedRequests).toHaveLength(0);
     });
 
-    test('forwards validated public requests through active proxy', async () => {
+    test('forwards validated public requests through active proxy via guarded agent', async () => {
         activeProxyResolver = () => `http://127.0.0.1:${proxyPort}`;
 
-        const res = await request(createApp({ routeThroughProxy: true }))
+        const res = await request(createApp({ ca: tlsCaPem, routeThroughProxy: true }))
             .post('/api/presets/import-url')
             .send({ url: 'http://presets.example.com/proxied.json' });
 
@@ -539,7 +539,27 @@ describe('POST /api/presets/import-url integration', () => {
             name: 'proxied',
             preset: { temperature: 0.7, prompt_order: [] },
         });
-        expect(proxyHits).toEqual(['http://presets.example.com/proxied.json']);
+        expect(proxyHits).toEqual(['http://93.184.216.34/proxied.json']);
+        expect(dispatchedRequests).toHaveLength(1);
+        expect(dispatchedRequests[0].agent?.ca).toBe(tlsCaPem);
+    });
+
+    test('destroys guarded proxy agent when fetchRemotePresetJson signal aborts', async () => {
+        const controller = new AbortController();
+        let capturedAgent = null;
+        await expect(fetchRemotePresetJson('https://presets.example.com/proxied-abort.json', {
+            signal: controller.signal,
+            ca: tlsCaPem,
+            resolveAll: async () => [{ address: '93.184.216.34', family: 4 }],
+            resolveProxy: async () => `http://127.0.0.1:${proxyPort}`,
+            fetchImpl: async (_url, init) => {
+                capturedAgent = init.agent;
+                controller.abort(new DOMException('Cancelled', 'AbortError'));
+                throw new DOMException('Cancelled', 'AbortError');
+            },
+        })).rejects.toMatchObject({ name: 'AbortError' });
+        expect(capturedAgent?.ca).toBe(tlsCaPem);
+        expect(capturedAgent?.disposed).toBe(true);
     });
 
     test('rejects responses exceeding 2 MiB via Content-Length and chunked streaming with 413 response_too_large', async () => {
