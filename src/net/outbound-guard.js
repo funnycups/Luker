@@ -46,6 +46,11 @@ function isProhibitedHostname(hostname) {
         || lower === 'ip6-loopback';
 }
 
+function isWebSocketUpgradeRequest(req) {
+    const upgradeHeader = typeof req?.getHeader === 'function' ? req.getHeader('upgrade') : undefined;
+    return typeof upgradeHeader === 'string' && upgradeHeader.toLowerCase() === 'websocket';
+}
+
 /**
  * Determine whether an IP address string is invalid or falls into a prohibited range.
  *
@@ -227,8 +232,7 @@ class GuardedHttpAgent extends Agent {
             throw error;
         }
 
-        const upgradeHeader = typeof req.getHeader === 'function' ? req.getHeader('upgrade') : undefined;
-        const isWebSocketUpgrade = typeof upgradeHeader === 'string' && upgradeHeader.toLowerCase() === 'websocket';
+        const isWebSocketUpgrade = isWebSocketUpgradeRequest(req);
         const ProxyAgentCtor = await proxies[proxyProto][this.secure || isWebSocketUpgrade ? 1 : 0]();
         checkActive();
 
@@ -339,7 +343,10 @@ class GuardedHttpAgent extends Agent {
         const formattedHost = literalFamily === 6 ? `[${hostname}]` : hostname;
         const portSuffix = Number.isFinite(port) && port !== this.defaultPort ? `:${port}` : '';
         const reqPath = typeof req.path === 'string' && req.path.startsWith('/') ? req.path : '/';
-        const targetUrl = `${this.protocol}//${formattedHost}${portSuffix}${reqPath}`;
+        const targetProtocol = isWebSocketUpgradeRequest(req)
+            ? (this.secure ? 'wss:' : 'ws:')
+            : this.protocol;
+        const targetUrl = `${targetProtocol}//${formattedHost}${portSuffix}${reqPath}`;
 
         // When private targets are permitted (single-user or admin), honor an
         // active proxy without requiring local DNS so proxy-only networks work.

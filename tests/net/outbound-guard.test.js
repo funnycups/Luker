@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
@@ -790,6 +791,89 @@ describe('createGuardedHttpAgents', () => {
             )).rejects.toMatchObject({ code: 'INVALID_PORT' });
         } finally {
             agents.destroy();
+        }
+    });
+
+    test('tunnels ws:// WebSocket upgrades via HTTP CONNECT to pinned public IP and passes ws: scheme to PAC/proxy resolvers', async () => {
+        const wsSockets = new Set();
+        const wsServer = http.createServer();
+        wsServer.on('upgrade', (req, socket) => {
+            wsSockets.add(socket);
+            socket.once('close', () => wsSockets.delete(socket));
+            const key = req.headers['sec-websocket-key'];
+            const accept = crypto.createHash('sha1')
+                .update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+                .digest('base64');
+            socket.write([
+                'HTTP/1.1 101 Switching Protocols',
+                'Upgrade: websocket',
+                'Connection: Upgrade',
+                `Sec-WebSocket-Accept: ${accept}`,
+                '\r\n',
+            ].join('\r\n'));
+            socket.on('data', (chunk) => socket.write(chunk));
+        });
+        await new Promise((resolve) => wsServer.listen(0, '127.0.0.1', resolve));
+        const wsPort = wsServer.address().port;
+
+        const closedServer = net.createServer();
+        await new Promise((resolve) => closedServer.listen(0, '127.0.0.1', resolve));
+        const closedPort = closedServer.address().port;
+        await new Promise((resolve) => closedServer.close(resolve));
+
+        const proxy = await startProxyFixture({ connectTargetPort: wsPort });
+        const pacCode = `function FindProxyForURL(url, host) {
+            if (url.indexOf('ws://ws.proxied.example:8080/live?room=1') === 0) {
+                return 'PROXY 127.0.0.1:${new URL(proxy.url).port}';
+            }
+            return 'PROXY 127.0.0.1:${closedPort}';
+        }`;
+        const pacDataUrl = `pac+data:application/x-ns-proxy-autoconfig,${encodeURIComponent(pacCode)}`;
+
+        const resolvedTargets = [];
+        const agents = createGuardedHttpAgents({
+            allowPrivate: false,
+            resolveAll: async () => [{ address: '93.184.216.34', family: 4 }],
+            resolveProxy: async (targetUrl) => {
+                resolvedTargets.push(targetUrl);
+                return pacDataUrl;
+            },
+        });
+
+        try {
+            const echoed = await new Promise((resolve, reject) => {
+                const req = http.request({
+                    host: 'ws.proxied.example',
+                    port: 8080,
+                    path: '/live?room=1',
+                    agent: agents.httpAgent,
+                    headers: {
+                        Connection: 'Upgrade',
+                        Upgrade: 'websocket',
+                        'Sec-WebSocket-Key': Buffer.from('0123456789abcdef').toString('base64'),
+                        'Sec-WebSocket-Version': '13',
+                    },
+                });
+                req.on('upgrade', (_res, socket) => {
+                    socket.once('data', (chunk) => {
+                        socket.destroy();
+                        resolve(chunk.toString('utf8'));
+                    });
+                    socket.write('ws-tunnel-ok');
+                });
+                req.on('error', reject);
+                req.end();
+            });
+
+            expect(echoed).toBe('ws-tunnel-ok');
+            expect(resolvedTargets).toEqual(['ws://ws.proxied.example:8080/live?room=1']);
+            expect(proxy.connectRequests).toEqual([{ authority: '93.184.216.34:8080' }]);
+            expect(proxy.httpRequests).toEqual([]);
+        } finally {
+            agents.destroy();
+            await proxy.close();
+            for (const s of wsSockets) s.destroy();
+            await new Promise((resolve) => wsServer.close(resolve));
         }
     });
 });
