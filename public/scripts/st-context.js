@@ -76,6 +76,7 @@ import {
     updatePresetState,
     deleteChatState,
     invalidateChatStateCache,
+    invalidatePresetStateCache,
     deletePresetState,
     deleteAllPresetState,
     renamePresetStateTarget,
@@ -152,6 +153,7 @@ import {
     writeExtensionField,
     writeExtensionFieldBulk,
 } from './extensions.js';
+import * as groupChatsModule from './group-chats.js';
 import {
     groups,
     openGroupChat,
@@ -580,8 +582,10 @@ function getSelectedCardBoundPresetRef(collection = '') {
     if (normalizedCollection !== 'openai') {
         return null;
     }
-    const el = typeof document !== 'undefined' ? document.getElementById('settings_preset_openai') : null;
-    const rawValue = el ? String(el.value || '').trim() : '';
+    const el = typeof document !== 'undefined'
+        ? /** @type {HTMLSelectElement | null} */ (document.getElementById('settings_preset_openai'))
+        : null;
+    const rawValue = el && 'value' in el ? String(el.value || '').trim() : '';
     const decoded = decodeCardBoundOptionValue(rawValue);
     if (!decoded) {
         return null;
@@ -1582,10 +1586,18 @@ function applyPluginRegexToRuntimeWorldInfo(runtimeWorldInfo = null, applyRegex 
     });
 }
 
+function invalidatePresetStateCacheForRef(options = {}) {
+    return invalidatePresetStateCache({
+        ...options,
+        ...(options?.target !== undefined && options?.target !== null
+            ? { target: composeStateTarget(normalizePresetRef(options.target, { collection: options?.collection })) }
+            : {}),
+    });
+}
+
 export function getPluginPromptOrderPreferredCharacterIds({ includeCharacter = true } = {}) {
     const ids = [];
-    const manager = getPresetManager('openai');
-    const activeId = includeCharacter ? manager?.activeCharacter?.id : undefined;
+    const activeId = includeCharacter ? promptManager?.activeCharacter?.id : undefined;
     const normalizedActive = String(activeId ?? '').trim();
     if (normalizedActive) {
         ids.push(normalizedActive);
@@ -2750,6 +2762,7 @@ export function getContext() {
         updateChatState,
         deleteChatState,
         invalidateChatStateCache,
+        invalidatePresetStateCache,
         createFloorState: floorStateModule.createFloorState,
         invalidateFloorStateCache,
         readFloorStateSnapshot: async (opts) => {
@@ -2800,6 +2813,7 @@ export function getContext() {
                     composeStateTarget(normalizePresetRef(sourceTarget)),
                     composeStateTarget(normalizePresetRef(targetTarget)),
                 ),
+                invalidateCache: invalidatePresetStateCacheForRef,
             },
         },
         character: {
@@ -2837,6 +2851,10 @@ export function getContext() {
         get generateTaskSenders() { return buildGenerateTaskSenders(); },
         openCharacterChat,
         openGroupChat,
+        get openGroupById() { return groupChatsModule.openGroupById; },
+        get getGroups() { return groupChatsModule.getGroups; },
+        get deleteGroup() { return groupChatsModule.deleteGroup; },
+        get editGroup() { return groupChatsModule.editGroup; },
         chats: {
             rename: renameChat,
             openCharacter: openCharacterChat,
@@ -3180,7 +3198,7 @@ export function getContext() {
         chatWorldInfo: {
             getNames: getChatWorldInfoNames,
             setSelection: setChatWorldInfoSelection,
-            get globalSelection() { return selected_world_info; },
+            get globalSelection() { return Array.isArray(selected_world_info) ? [...selected_world_info] : []; },
             getActivationTrace: async (scopeKey, opts) => {
                 const mod = await import('./world-info.js');
                 return mod.getActivationTraceSnapshot(scopeKey, opts);

@@ -167,7 +167,7 @@ export function isCurrentPresetSentinel(value) {
  * resolves to `''` (active main preset); literal user names stay verbatim.
  *
  * @param {unknown} rawValue
- * @param {{ defaultBuiltin?: 'plugin-only' | 'agent-director' | string }} [opts]
+ * @param {{ defaultBuiltin?: string }} [opts]
  * @returns {string}
  */
 export function resolvePluginPresetRef(rawValue, opts = {}) {

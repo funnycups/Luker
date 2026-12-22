@@ -58,6 +58,13 @@ function installDomReadyJQuery() {
             is() { return false; },
             toggle() { return wrapper; },
             toggleClass() { return wrapper; },
+            addClass() { return wrapper; },
+            removeClass() { return wrapper; },
+            slideUp() { return wrapper; },
+            slideDown() { return wrapper; },
+            hide() { return wrapper; },
+            show() { return wrapper; },
+            css() { return wrapper; },
             children() { return { filter: () => ({ length: 0 }) }; },
         };
         return wrapper;
@@ -161,7 +168,8 @@ const fieldHelpMod = await import('../public/scripts/lib/field-help.js');
 const selectMod = await import('../public/scripts/lens-shared/select.js');
 const tagInputMod = await import('../public/scripts/lens-shared/tag-input.js');
 const updateFieldsMod = await import('../public/scripts/character/update-fields.js');
-const { getContext } = await import('../public/scripts/st-context.js');
+const { oai_settings, promptManager, setupChatCompletionPromptManager } = await import('../public/scripts/openai.js');
+const { getContext, getPluginPromptOrderPreferredCharacterIds } = await import('../public/scripts/st-context.js');
 globalThis.Luker = { getContext };
 await import('../public/scripts/lukerContext.js');
 
@@ -310,12 +318,87 @@ describe('three-layer frontend lifecycle and UI API parity', () => {
         expect(typeof ctx.listCharacterStateNamespaces).toBe('function');
         expect(typeof ctx.listChatStateNamespaces).toBe('function');
         expect(typeof ctx.presets.state.list).toBe('function');
+        expect(typeof ctx.presets.state.invalidateCache).toBe('function');
+        expect(typeof ctx.invalidatePresetStateCache).toBe('function');
         expect(typeof ctx.invalidateFloorStateCache).toBe('function');
         expect(luker.listGlobalStateNamespaces).toBe(ctx.listGlobalStateNamespaces);
         expect(luker.listCharacterStateNamespaces).toBe(ctx.listCharacterStateNamespaces);
         expect(luker.listChatStateNamespaces).toBe(ctx.listChatStateNamespaces);
         expect(luker.presets.state.list).toBe(ctx.presets.state.list);
+        expect(luker.presets.state.invalidateCache).toBe(ctx.presets.state.invalidateCache);
+        expect(luker.invalidatePresetStateCache).toBe(ctx.invalidatePresetStateCache);
         expect(luker.invalidateFloorStateCache).toBe(ctx.invalidateFloorStateCache);
+
+        // Group lifecycle parity & defensive globalSelection copy
+        expect(ctx.openGroupById).toBe(groupChatsMod.openGroupById);
+        expect(ctx.getGroups).toBe(groupChatsMod.getGroups);
+        expect(ctx.deleteGroup).toBe(groupChatsMod.deleteGroup);
+        expect(ctx.editGroup).toBe(groupChatsMod.editGroup);
+        expect(luker.openGroupById).toBe(groupChatsMod.openGroupById);
+        expect(luker.deleteGroup).toBe(groupChatsMod.deleteGroup);
+
+        const globalSnap = ctx.chatWorldInfo.globalSelection;
+        globalSnap.push('__mutated__');
+        expect(ctx.chatWorldInfo.globalSelection).not.toContain('__mutated__');
+
+        // getPluginPromptOrderPreferredCharacterIds reads promptManager.activeCharacter.id
+        const prevBodyHtml = document.body.innerHTML;
+        if (!promptManager) {
+            const p = 'completion_';
+            const ids = [
+                'main_prompt_quick_edit_textarea',
+                'nsfw_prompt_quick_edit_textarea',
+                'jailbreak_prompt_quick_edit_textarea',
+                'openai_max_context',
+                'openai_max_tokens',
+                `${p}prompt_manager_popup_entry_form_save`,
+                `${p}prompt_manager_popup_entry_form_reset`,
+                `${p}prompt_manager_popup_entry_form_close`,
+                `${p}prompt_manager_popup_close_button`,
+                `${p}prompt_manager_popup`,
+                `${p}prompt_manager_popup_edit`,
+                `${p}prompt_manager_popup_inspect`,
+                `${p}prompt_manager_popup_entry_form_name`,
+                `${p}prompt_manager_popup_entry_form_role`,
+                `${p}prompt_manager_popup_entry_form_prompt`,
+                `${p}prompt_manager_popup_entry_form_injection_position`,
+                `${p}prompt_manager_popup_entry_form_injection_depth`,
+                `${p}prompt_manager_popup_depth_block`,
+                `${p}prompt_manager_popup_order_block`,
+                `${p}prompt_manager_depth_block`,
+                `${p}prompt_manager_order_block`,
+                `${p}prompt_manager_popup_entry_form_injection_order`,
+                `${p}prompt_manager_popup_entry_form_injection_trigger`,
+                `${p}prompt_manager_attach_block`,
+                `${p}prompt_manager_popup_entry_form_attach_role`,
+                `${p}prompt_manager_popup_entry_form_attach_index`,
+                `${p}prompt_manager_popup_entry_form_attach_side`,
+                `${p}prompt_manager_popup_entry_form_forbid_overrides`,
+                `${p}prompt_manager_forbid_overrides_block`,
+                `${p}prompt_manager_popup_entry_form_plugin_extra`,
+                `${p}prompt_manager_popup_entry_source_block`,
+                `${p}prompt_manager_popup_entry_source`,
+                `${p}prompt_manager_popup_entry_form_inspect_list`,
+                `${p}prompt_manager_list`,
+                `${p}prompt_manager_footer`,
+                `${p}prompt_manager`,
+            ];
+            for (const id of ids) {
+                const tag = id.includes('textarea') ? 'textarea' : id === 'openai_max_context' ? 'input' : 'div';
+                const el = document.createElement(tag);
+                el.id = id;
+                document.body.appendChild(el);
+            }
+        }
+        const activePm = promptManager ?? setupChatCompletionPromptManager(oai_settings);
+        const prevActiveChar = activePm.activeCharacter;
+        activePm.activeCharacter = { id: 42 };
+        try {
+            expect(getPluginPromptOrderPreferredCharacterIds({ includeCharacter: true })).toEqual(['42', '100001', '100000']);
+        } finally {
+            activePm.activeCharacter = prevActiveChar;
+            document.body.innerHTML = prevBodyHtml;
+        }
     });
 
     test('ctx.character.rename and ctx.character.delete delegate arguments directly to core lifecycle handlers', async () => {
