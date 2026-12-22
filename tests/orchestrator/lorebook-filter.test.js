@@ -3,7 +3,6 @@ import { describe, test, expect, jest } from '@jest/globals';
 import {
     sanitizeLorebookFilter,
     compileLorebookFilter,
-    applyLorebookFilterPatchArgs,
     applyProfileWorldInfoFilter,
 } from '../../public/scripts/extensions/orchestrator/lorebook-filter.js';
 
@@ -156,48 +155,5 @@ describe('applyProfileWorldInfoFilter', () => {
         expect(p.anBefore).toEqual([]);
         expect(p.anAfter).toEqual([]);
         expect(p.worldInfoExamples).toEqual([]);
-    });
-});
-
-describe('applyLorebookFilterPatchArgs', () => {
-    test('book dimension patches bookPattern', () => {
-        const current = { bookPattern: '', entryPattern: 'e' };
-        const next = applyLorebookFilterPatchArgs(current, { pattern: '^new$' }, { dimension: 'book' });
-        expect(next).toEqual({ bookPattern: '^new$', entryPattern: 'e' });
-    });
-    test('entry dimension patches entryPattern', () => {
-        const current = { bookPattern: 'b', entryPattern: '' };
-        const next = applyLorebookFilterPatchArgs(current, { pattern: '^new$' }, { dimension: 'entry' });
-        expect(next).toEqual({ bookPattern: 'b', entryPattern: '^new$' });
-    });
-    test('empty pattern clears dimension', () => {
-        const current = { bookPattern: 'old', entryPattern: '' };
-        const next = applyLorebookFilterPatchArgs(current, { pattern: '' }, { dimension: 'book' });
-        expect(next.bookPattern).toBe('');
-    });
-    test('missing pattern arg → invalid_args', () => {
-        expect(() =>
-            applyLorebookFilterPatchArgs({ bookPattern: '', entryPattern: '' }, {}, { dimension: 'book' }),
-        ).toThrow(/invalid_args/);
-    });
-    test('non-string pattern → invalid_args', () => {
-        expect(() =>
-            applyLorebookFilterPatchArgs({ bookPattern: '', entryPattern: '' }, { pattern: 42 }, { dimension: 'book' }),
-        ).toThrow(/invalid_args/);
-    });
-    test('invalid regex line → invalid_args with line number', () => {
-        expect(() =>
-            applyLorebookFilterPatchArgs({ bookPattern: '', entryPattern: '' }, { pattern: '^ok$\n[bad(regex' }, { dimension: 'book' }),
-        ).toThrow(/invalid_args.*line 2/);
-    });
-    test('unchanged pattern → noop', () => {
-        expect(() =>
-            applyLorebookFilterPatchArgs({ bookPattern: '^same$', entryPattern: '' }, { pattern: '^same$' }, { dimension: 'book' }),
-        ).toThrow(/noop/);
-    });
-    test('unknown dimension → invalid_args', () => {
-        expect(() =>
-            applyLorebookFilterPatchArgs({ bookPattern: '', entryPattern: '' }, { pattern: 'x' }, { dimension: 'weird' }),
-        ).toThrow(/invalid_args/);
     });
 });

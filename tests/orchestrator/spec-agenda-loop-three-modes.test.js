@@ -146,7 +146,7 @@ describe('#70 — Spec / agenda / loop are three independent executionMode value
         expect(Object.prototype.hasOwnProperty.call(factory, 'system_prompt')).toBe(false);
     });
 
-    test('LOOP mode factory profile → loop-shaped (system_prompt + tools + max_rounds + wall_clock_budget_ms); no spec stages / agenda planner / agenda agents', async () => {
+    test('LOOP mode factory profile → loop-shaped (system_prompt + tools + max_rounds); no spec stages / agenda planner / agenda agents', async () => {
         const factory = createFactoryPresetForMode(ORCH_EXECUTION_MODE_LOOP);
         const profile = sanitizeLoopProfile(factory);
 
@@ -158,7 +158,6 @@ describe('#70 — Spec / agenda / loop are three independent executionMode value
         expect(profile.tools.finalize).toBe(true);
         expect(typeof profile.max_rounds).toBe('number');
         expect(profile.max_rounds).toBeGreaterThanOrEqual(1);
-        expect(typeof profile.wall_clock_budget_ms).toBe('number');
 
         // Negative shape.
         expect(Boolean(factory?.spec?.stages)).toBe(false);

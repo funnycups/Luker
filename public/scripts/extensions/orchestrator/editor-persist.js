@@ -411,7 +411,7 @@ export function createPortableLoopProfileFromEditor(editor) {
  * be flushed by the explicit "Save To Global / Save To Character" button.
  *
  * Shape by mode:
- *   loop     — merge top-level fields (max_rounds, wall_clock_budget_ms)
+ *   loop     — merge top-level fields (max_rounds)
  *   director — merge top-level fields (maxRounds, maxConcurrentSubagents,
  *                                      maxTotalSubagentRuns, discardOnAbort)
  *   agenda   — merge under `.limits` (plannerMaxRounds, maxConcurrentAgents,

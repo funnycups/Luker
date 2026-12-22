@@ -213,18 +213,19 @@ describe('runLoopOrchestration failure-safety budgets (Task 6)', () => {
         expect(result.total_rounds).toBe(3);
     });
 
-    test('breaks at wall_clock deadline before max_rounds', async () => {
+    test('runs through slow rounds up to max_rounds without any wall-clock cutoff unless user aborts', async () => {
         const sendLlm = jest.fn().mockImplementation(async () => {
-            await new Promise(resolve => setTimeout(resolve, 30));
-            return { toolCalls: [{ id: 'x', name: 'unknown', args: {} }], assistantText: '' };
+            await new Promise(resolve => setTimeout(resolve, 15));
+            return { toolCalls: [{ id: 'x', name: 'unknown', args: {} }], assistantText: 'still thinking' };
         });
 
-        const profile = makeProfile({ max_rounds: 100, wall_clock_budget_ms: 50 });
+        const profile = makeProfile({ max_rounds: 3 });
 
         const result = await runLoopOrchestration(makeContext(), makePayload(), profile, { sendLlm });
 
         expect(result.status).toBe('budget_exhausted');
-        expect(result.total_rounds).toBeLessThan(100);
+        expect(result.total_rounds).toBe(3);
+        expect(sendLlm).toHaveBeenCalledTimes(3);
     });
 
     test('streak counter resets when a tool call appears mid-loop', async () => {

@@ -299,7 +299,6 @@ export function ensureLoopEditorIntegrity(editor) {
     editor.system_prompt = normalized.system_prompt;
     editor.tools = normalized.tools;
     editor.max_rounds = normalized.max_rounds;
-    editor.wall_clock_budget_ms = normalized.wall_clock_budget_ms;
     editor.capsule_inject = normalized.capsule_inject;
     editor.customTools = normalized.customTools;
     editor.lorebookFilter = normalized.lorebookFilter;

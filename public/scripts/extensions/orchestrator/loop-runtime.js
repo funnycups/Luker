@@ -20,7 +20,7 @@
  *
  *   - The driver returns `{ status, capsule, total_rounds, runtimeTrace }`.
  *     `status` is one of `completed` (agent called finalize with a
- *     non-empty body) or `budget_exhausted` (max_rounds / wall_clock /
+ *     non-empty body) or `budget_exhausted` (max_rounds /
  *     no_tool_call_streak ran out before finalize).
  *
  *   - Tool error feedback (Task 7): when a tool throws a `ToolError`, the
@@ -37,8 +37,8 @@
  *     has neither — using the spec-aligned types `llm_request` /
  *     `llm_response` / `agent_no_tool_call` / `tool_call` / `tool_result` /
  *     `tool_error` / `budget_exhausted`. `budget_exhausted` carries a
- *     `reason` field (`max_rounds` / `wall_clock` / `no_tool_call_streak`)
- *     so the trace UI can disambiguate the three exhaustion paths from a
+ *     `reason` field (`max_rounds` / `no_tool_call_streak`)
+ *     for the trace UI to disambiguate exhaustion paths from a
  *     single event type. `tool_call` / `tool_error` cover the finalize tool
  *     too (with `name: 'finalize'` and, on error,
  *     `code: 'FINALIZE_EMPTY'`). The trace popup renders this as a flat
@@ -801,7 +801,6 @@ export async function attachToolContext(context, payload) {
  *   - 'completed' when the agent calls finalize with a non-empty capsule_text.
  *   - 'budget_exhausted' when the loop ran out of budget before finalize:
  *       - hit `profile.max_rounds`, OR
- *       - exceeded `profile.wall_clock_budget_ms`, OR
  *       - the agent went silent for `NO_TOOL_CALL_STREAK_LIMIT` rounds in
  *         a row (default 3).
  *     Capsule falls back to the most recent assistant text the model
@@ -858,8 +857,6 @@ export async function runLoopOrchestration(context, payload, profile, deps = {})
     const messages = buildInitialMessages(toolContext, payload, profile);
     const tools = getEnabledToolSchemas(profile, customToolRegistry);
     const maxRounds = Math.max(1, Math.floor(Number(profile?.max_rounds) || 1));
-    const wallClockBudgetMs = Math.max(0, Math.floor(Number(profile?.wall_clock_budget_ms) || 0));
-    const deadline = wallClockBudgetMs > 0 ? Date.now() + wallClockBudgetMs : null;
 
     // Resolve skills visible to the loop agent. Loop is a single-agent
     // mode, so the resolver sees only the mode-level `profile.skills`
@@ -949,15 +946,6 @@ export async function runLoopOrchestration(context, payload, profile, deps = {})
     try {
         for (let round = 1; round <= maxRounds; round += 1) {
             throwIfAborted(abortSignal, 'Orchestration aborted.');
-            if (deadline !== null && Date.now() >= deadline) {
-                exhaustReason = 'wall_clock';
-                recordToTrace(trace, 'budget_exhausted', {
-                    round,
-                    reason: 'wall_clock',
-                    deadline_ms: wallClockBudgetMs,
-                });
-                break;
-            }
             totalRounds = round;
             // Refresh the trailing `<runtime_state>` user message so
             // notes flipped by tool calls in the previous round are

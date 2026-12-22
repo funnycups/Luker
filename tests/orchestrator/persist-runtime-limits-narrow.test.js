@@ -90,7 +90,6 @@ beforeEach(() => {
                     tools: { custom: {} },
                     customTools: [],
                     max_rounds: 10,
-                    wall_clock_budget_ms: 60000,
                 },
             },
             director: {
@@ -129,11 +128,9 @@ describe('persistRuntimeLimitsPatch — global scope', () => {
     test('loop patch merges only top-level limits fields; system_prompt and tools untouched', async () => {
         await persist.persistRuntimeLimitsPatch(null, extensionSettings.orchestrator, 'loop', 'global', {
             max_rounds: 99,
-            wall_clock_budget_ms: 120000,
         });
         const p = extensionSettings.orchestrator.presetLibraries.loop.p1;
         expect(p.max_rounds).toBe(99);
-        expect(p.wall_clock_budget_ms).toBe(120000);
         expect(p.system_prompt).toBe('LOOP-SYS-DRAFT-UNCHANGED');
         expect(p.name).toBe('P1');
         expect(saveSettingsCalls.length).toBe(1);

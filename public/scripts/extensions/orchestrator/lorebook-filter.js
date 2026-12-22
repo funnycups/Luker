@@ -21,12 +21,6 @@
  *    entries whose activatedEntries record matches the compiled filter.
  *    Unknown strings (not present in activatedEntries) are preserved
  *    (default-allow) so that non-world content is never accidentally cut.
- *  - applyLorebookFilterPatchArgs(currentFilter, args, {dimension}) →
- *    returns a new filter with `bookPattern` or `entryPattern` replaced by
- *    `args.pattern`. Throws `invalid_args` for missing/non-string pattern,
- *    unknown dimension, or any regex line that fails to compile (with
- *    1-based line number). Throws `noop` when the patch would not change
- *    the current field.
  */
 
 export function sanitizeLorebookFilter(input) {
@@ -141,58 +135,6 @@ export function applyProfileWorldInfoFilter(payload, filter) {
             }
         }
     }
-}
-
-function validateRegexLines(source, toolName) {
-    if (typeof source !== 'string' || source.length === 0) return;
-    const lines = source.split('\n');
-    for (let i = 0; i < lines.length; i++) {
-        const line = lines[i].trim();
-        if (line.length === 0) continue;
-        try {
-            new RegExp(line);
-        } catch (err) {
-            const e = new Error(`${toolName}: invalid_args — line ${i + 1}: "${line}": ${err?.message || err}`);
-            e.code = 'invalid_args';
-            throw e;
-        }
-    }
-}
-
-export function applyLorebookFilterPatchArgs(currentFilter, args, opts) {
-    const dimension = opts?.dimension;
-    if (dimension !== 'book' && dimension !== 'entry') {
-        const e = new Error(`applyLorebookFilterPatchArgs: invalid_args — dimension must be 'book' or 'entry', got ${JSON.stringify(dimension)}`);
-        e.code = 'invalid_args';
-        throw e;
-    }
-    const toolName = dimension === 'book'
-        ? 'luker_orch_set_lorebook_book_filter'
-        : 'luker_orch_set_lorebook_entry_filter';
-    const patch = args && typeof args === 'object' ? args : {};
-    if (!Object.prototype.hasOwnProperty.call(patch, 'pattern')) {
-        const e = new Error(`${toolName}: invalid_args — missing 'pattern' argument.`);
-        e.code = 'invalid_args';
-        throw e;
-    }
-    if (typeof patch.pattern !== 'string') {
-        const e = new Error(`${toolName}: invalid_args — 'pattern' must be a string, got ${typeof patch.pattern}.`);
-        e.code = 'invalid_args';
-        throw e;
-    }
-    validateRegexLines(patch.pattern, toolName);
-
-    const current = sanitizeLorebookFilter(currentFilter);
-    const field = dimension === 'book' ? 'bookPattern' : 'entryPattern';
-    if (current[field] === patch.pattern) {
-        const e = new Error(`${toolName}: noop — pattern already matches.`);
-        e.code = 'noop';
-        throw e;
-    }
-    return sanitizeLorebookFilter({
-        ...current,
-        [field]: patch.pattern,
-    });
 }
 
 /**

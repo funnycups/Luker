@@ -22,15 +22,6 @@ export function compileCustomToolBody(body) {
     return new AsyncFunction('args', 'ctx', String(body || ''));
 }
 
-const BODY_MAX_BYTES = 65536;
-const DESCRIPTION_MAX_BYTES = 8192;
-const DISPLAY_NAME_MAX_BYTES = 256;
-
-function clampString(value, maxLen) {
-    if (typeof value !== 'string') return '';
-    return value.length > maxLen ? value.slice(0, maxLen) : value;
-}
-
 export function sanitizeCustomTools(input) {
     if (!Array.isArray(input)) return [];
     const out = [];
@@ -42,14 +33,14 @@ export function sanitizeCustomTools(input) {
         const mode = raw.mode === 'read' ? 'read' : 'write';
         const entry = {
             name,
-            displayName: clampString(typeof raw.displayName === 'string' ? raw.displayName : '', DISPLAY_NAME_MAX_BYTES),
-            description: clampString(typeof raw.description === 'string' ? raw.description : '', DESCRIPTION_MAX_BYTES),
+            displayName: typeof raw.displayName === 'string' ? raw.displayName : '',
+            description: typeof raw.description === 'string' ? raw.description : '',
             parameters: raw.parameters && typeof raw.parameters === 'object'
                 ? raw.parameters
                 : { type: 'object' },
             mode,
-            body: clampString(raw.body, BODY_MAX_BYTES),
-            simulateBody: clampString(raw.simulateBody, BODY_MAX_BYTES),
+            body: typeof raw.body === 'string' ? raw.body : '',
+            simulateBody: typeof raw.simulateBody === 'string' ? raw.simulateBody : '',
         };
         if (byName.has(name)) {
             console.warn(`[orchestrator] sanitizeCustomTools: duplicate name '${name}' — later definition wins.`);

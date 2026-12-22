@@ -148,14 +148,13 @@ describe('buildOrchRuntimeLimitsSummary (2B)', () => {
         // loop
         const loop = buildOrchRuntimeLimitsSummary({
             mode: 'loop',
-            profile: { max_rounds: 18, wall_clock_budget_ms: 120000 },
+            profile: { max_rounds: 18 },
             values: BASE_VALUES,
         });
         const loopText = renderModel(loop).fullText;
         expect(loopText).toContain('18');
-        expect(loopText).toContain('120');
         expect(loopText).toContain('3');
-        expect(tokenFieldKeys(loop)).toEqual(new Set(['max_rounds', 'wall_clock_budget_ms']));
+        expect(tokenFieldKeys(loop)).toEqual(new Set(['max_rounds']));
 
         // spec
         const specActive = buildOrchRuntimeLimitsSummary({
@@ -581,14 +580,14 @@ describe('settings-view & setup-view DOM wiring', () => {
         singleView.destroy();
         singleView.el.remove();
 
-        const { app: loopApp } = makeSettingsApp({ mode: 'loop', enabled: true, profile: { max_rounds: 20, wall_clock_budget_ms: 180000 } });
+        const { app: loopApp } = makeSettingsApp({ mode: 'loop', enabled: true, profile: { max_rounds: 20 } });
         const loopView = createSettingsView(loopApp);
         document.body.appendChild(loopView.el);
         loopView.render();
         expect(loopView.el.querySelector('[data-field-key="includeWorldInfoWithPreset"]').classList.contains('luker-bsum-field-dormant')).toBe(true);
         expect(loopView.el.querySelector('[data-field-key="maxRecentMessages"]').classList.contains('luker-bsum-field-dormant')).toBe(true);
         expect(loopView.el.querySelector('[data-field-key="rpmLimit"]').classList.contains('luker-bsum-field-dormant')).toBe(false);
-        expect(loopView.el.querySelector('[data-bsum-id="orch-runtime-limits"]').textContent).toContain('180');
+        expect(loopView.el.querySelector('[data-bsum-id="orch-runtime-limits"]').textContent).toContain('20');
         loopView.destroy();
         loopView.el.remove();
     });

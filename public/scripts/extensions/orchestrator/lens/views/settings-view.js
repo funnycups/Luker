@@ -258,8 +258,7 @@ export function createSettingsView(app) {
                 limit('Max total agent runs', 'maxTotalRuns', profile.limits?.maxTotalRuns, n => ({ maxTotalRuns: n })));
         } else if (snapshot.mode === 'loop') {
             limits.push(
-                limit('Loop max rounds', 'max_rounds', profile.max_rounds, n => ({ max_rounds: n })),
-                limit('Loop wall-clock budget (seconds)', 'wall_clock_budget_ms', Math.round(Number(profile.wall_clock_budget_ms || 300000) / 1000), n => ({ wall_clock_budget_ms: Math.max(10, n) * 1000 })));
+                limit('Loop max rounds', 'max_rounds', profile.max_rounds, n => ({ max_rounds: n })));
         } else {
             limits.push(
                 number('Node tool iteration max rounds', 'nodeIterationMaxRounds', runtimeLimitsSummary),

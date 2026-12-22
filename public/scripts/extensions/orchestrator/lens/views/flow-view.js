@@ -14,7 +14,7 @@ import { emptyState } from '../ui/components.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const GROUP_LABELS = { scout: 'Scouting before the draft', plan: 'Ideas', critic: 'Review after the draft', curator: 'Final tidying', other: 'Other agents' };
-const LIMIT_LABELS = { limitRounds: 'Up to ${0} rounds', limitConcurrent: 'Up to ${0} at once', limitTotal: 'Up to ${0} runs in total', limitTime: 'Up to ${0} seconds' };
+const LIMIT_LABELS = { limitRounds: 'Up to ${0} rounds', limitConcurrent: 'Up to ${0} at once', limitTotal: 'Up to ${0} runs in total' };
 export const TONES = 8;
 
 export function toneOf(id) {

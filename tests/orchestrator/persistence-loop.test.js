@@ -71,7 +71,6 @@ describe('sanitizeLoopProfile defaults', () => {
         expect(out.tools.custom.search_visit).toBe(true);
         expect(out.tools.finalize).toBe(true);
         expect(out.max_rounds).toBe(40);
-        expect(out.wall_clock_budget_ms).toBe(300000);
         expect(out.capsule_inject).toMatchObject({
             position: 'atDepth',
             depth: 0,
@@ -153,24 +152,6 @@ describe('sanitizeLoopProfile max_rounds', () => {
         expect(sanitizeLoopProfile({ max_rounds: 'lots' }).max_rounds).toBe(40);
         expect(sanitizeLoopProfile({ max_rounds: NaN }).max_rounds).toBe(40);
         expect(sanitizeLoopProfile({ max_rounds: null }).max_rounds).toBe(40);
-    });
-});
-
-describe('sanitizeLoopProfile wall_clock_budget_ms floor', () => {
-    test('raises sub-floor input up to 10000ms', () => {
-        expect(sanitizeLoopProfile({ wall_clock_budget_ms: 5000 }).wall_clock_budget_ms).toBe(10000);
-        expect(sanitizeLoopProfile({ wall_clock_budget_ms: 0 }).wall_clock_budget_ms).toBe(10000);
-        expect(sanitizeLoopProfile({ wall_clock_budget_ms: -1 }).wall_clock_budget_ms).toBe(10000);
-    });
-
-    test('passes valid values >= 10000 through unchanged', () => {
-        expect(sanitizeLoopProfile({ wall_clock_budget_ms: 10000 }).wall_clock_budget_ms).toBe(10000);
-        expect(sanitizeLoopProfile({ wall_clock_budget_ms: 600000 }).wall_clock_budget_ms).toBe(600000);
-    });
-
-    test('falls back to default (300000) on non-numeric input', () => {
-        expect(sanitizeLoopProfile({ wall_clock_budget_ms: 'fast' }).wall_clock_budget_ms).toBe(300000);
-        expect(sanitizeLoopProfile({ wall_clock_budget_ms: null }).wall_clock_budget_ms).toBe(300000);
     });
 });
 

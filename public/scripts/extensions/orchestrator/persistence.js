@@ -236,7 +236,6 @@ export const LOOP_PROFILE_DEFAULTS = Object.freeze({
         finalize: true,
     }),
     max_rounds: 40,
-    wall_clock_budget_ms: 300000,
     capsule_inject: Object.freeze({
         position: 'atDepth',
         depth: 0,
@@ -246,7 +245,6 @@ export const LOOP_PROFILE_DEFAULTS = Object.freeze({
 });
 
 const LOOP_MAX_ROUNDS_FLOOR = 1;
-const LOOP_WALL_CLOCK_FLOOR_MS = 10000;
 
 function floorInteger(value, lo, fallback) {
     // Treat null / undefined / NaN / non-numeric strings as "missing" and
@@ -560,7 +558,6 @@ function sanitizeLoopCapsuleInject(input) {
  *     finalize: true,
  *   },
  *   max_rounds: number,
- *   wall_clock_budget_ms: number,
  *   capsule_inject: { position: string, depth: number, role: string, customInstruction: string },
  * }}
  */
@@ -583,17 +580,6 @@ export function sanitizeLoopProfile(input) {
             LOOP_MAX_ROUNDS_FLOOR,
             LOOP_PROFILE_DEFAULTS.max_rounds,
         ),
-        wall_clock_budget_ms: (() => {
-            // null/undefined → default; explicit numbers below the floor
-            // get raised to LOOP_WALL_CLOCK_FLOOR_MS rather than silently
-            // adopting the (much larger) default.
-            if (source.wall_clock_budget_ms === null || source.wall_clock_budget_ms === undefined) {
-                return LOOP_PROFILE_DEFAULTS.wall_clock_budget_ms;
-            }
-            const n = Number(source.wall_clock_budget_ms);
-            if (!Number.isFinite(n)) return LOOP_PROFILE_DEFAULTS.wall_clock_budget_ms;
-            return Math.max(LOOP_WALL_CLOCK_FLOOR_MS, Math.floor(n));
-        })(),
         capsule_inject: sanitizeLoopCapsuleInject(source.capsule_inject),
         lorebookFilter: sanitizeLorebookFilter(source.lorebookFilter),
         ...(() => {

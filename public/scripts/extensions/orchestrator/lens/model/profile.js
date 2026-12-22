@@ -148,7 +148,7 @@ export function buildFlow(profile, meta = {}) {
             columns: [{ id: 'loop', kind: 'loop', final: true, nodes: ['loop_agent'] }],
             agents: { loop_agent: agent },
             output: 'capsule',
-            limits: limitList([['limitRounds', p.max_rounds], ['limitTime', Math.round(Number(p.wall_clock_budget_ms) / 1000)]]),
+            limits: limitList([['limitRounds', p.max_rounds]]),
         };
     }
 

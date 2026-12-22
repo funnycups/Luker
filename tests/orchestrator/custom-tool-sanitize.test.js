@@ -121,24 +121,25 @@ describe('sanitizeCustomTools', () => {
         expect(out.map(e => `${e.name}:${e.mode}`)).toEqual(['a:write', 'b:write', 'c:read']);
     });
 
-    test('truncates body and simulateBody at 64KB', () => {
-        const huge = 'x'.repeat(70_000);
+    test('preserves body, simulateBody, description, and displayName verbatim without silent truncation', () => {
+        const hugeBody = `const payload = "${'x'.repeat(70_000)}"; return payload;`;
+        const longDesc = 'd'.repeat(10_000);
+        const longDisplay = 'n'.repeat(500);
         const out = sanitizeCustomTools([
-            { name: 'big', description: 'd', parameters: {}, mode: 'read', body: huge, simulateBody: huge },
+            {
+                name: 'big',
+                displayName: longDisplay,
+                description: longDesc,
+                parameters: {},
+                mode: 'read',
+                body: hugeBody,
+                simulateBody: hugeBody,
+            },
         ]);
-        expect(out[0].body.length).toBe(65536);
-        expect(out[0].simulateBody.length).toBe(65536);
-    });
-
-    test('truncates description at 8KB and displayName at 256 bytes', () => {
-        const out = sanitizeCustomTools([{
-            name: 'big',
-            parameters: {}, mode: 'read', body: '',
-            description: 'd'.repeat(10000),
-            displayName: 'n'.repeat(500),
-        }]);
-        expect(out[0].description.length).toBe(8192);
-        expect(out[0].displayName.length).toBe(256);
+        expect(out[0].body).toBe(hugeBody);
+        expect(out[0].simulateBody).toBe(hugeBody);
+        expect(out[0].description).toBe(longDesc);
+        expect(out[0].displayName).toBe(longDisplay);
     });
 
     test('non-string body coerces to empty string', () => {

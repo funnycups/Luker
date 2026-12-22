@@ -240,16 +240,14 @@ export function buildOrchRuntimeLimitsSummary({ mode = 'spec', profile = {}, val
 
     if (m === 'loop') {
         const maxRounds = safeInt(profile?.max_rounds, 40, { min: 1 });
-        const budgetSec = Math.max(10, Math.round(safeInt(profile?.wall_clock_budget_ms, 300000, { min: 10000 }) / 1000));
         return {
             tone: 'active',
             rows: [
                 {
                     role: i18n('Limits'),
-                    template: i18n('Research loop runs up to ${max_rounds} rounds or ${wall_clock_budget_ms} seconds, stopping early after 3 consecutive prose-only rounds.'),
+                    template: i18n('Research loop runs up to ${max_rounds} rounds, stopping early after 3 consecutive prose-only rounds.'),
                     tokens: {
                         max_rounds: { field: 'max_rounds', text: String(maxRounds), tone: 'active' },
-                        wall_clock_budget_ms: { field: 'wall_clock_budget_ms', text: String(budgetSec), tone: 'active' },
                     },
                 },
             ],
