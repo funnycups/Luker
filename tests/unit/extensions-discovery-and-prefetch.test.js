@@ -224,7 +224,7 @@ describe('GET /api/extensions/discover includeManifests', () => {
     });
 });
 
-async function loadRealExtensionsRuntime({ virtualModules = {}, locale = 'zh-cn' } = {}) {
+async function loadRealExtensionsRuntime({ virtualModules = {}, locale = 'zh-cn', saveSettings = undefined } = {}) {
     jest.resetModules();
     localStorage.setItem('language', locale);
 
@@ -267,7 +267,7 @@ async function loadRealExtensionsRuntime({ virtualModules = {}, locale = 'zh-cn'
             EXTENSIONS_FIRST_LOAD: 'extensions_first_load',
             EXTENSION_SETTINGS_LOADED: 'extension_settings_loaded',
         },
-        saveSettings: async () => ({ ok: true }),
+        saveSettings: saveSettings ?? (async () => ({ ok: true })),
         saveSettingsDebounced: () => {},
         getRequestHeaders: () => ({}),
         animation_duration: 0,
@@ -862,5 +862,29 @@ describe('extensions.js inline discovery, parallel prefetch, wave order, and bun
             'select2:ready',
             'import:http://localhost/scripts/extensions/third-party/active-plugin/index.js',
         ]);
+    });
+
+    test('disableExtension and enableExtension deduplicate disabledExtensions and roll back on saveSettings failure', async () => {
+        let saveOk = false;
+        instance = await loadRealExtensionsRuntime({
+            saveSettings: async () => ({ ok: saveOk }),
+        });
+
+        instance.namespace.extension_settings.disabledExtensions = [];
+
+        // Failed save rolls back disabledExtensions mutation
+        await instance.namespace.disableExtension('memory-graph', false);
+        expect(instance.namespace.extension_settings.disabledExtensions).toEqual([]);
+
+        // Successful save deduplicates repeated disableExtension calls
+        saveOk = true;
+        await instance.namespace.disableExtension('memory-graph', false);
+        await instance.namespace.disableExtension('memory-graph', false);
+        expect(instance.namespace.extension_settings.disabledExtensions).toEqual(['memory-graph']);
+
+        // Failed enable save rolls back removal from disabledExtensions
+        saveOk = false;
+        await instance.namespace.enableExtension('memory-graph', false);
+        expect(instance.namespace.extension_settings.disabledExtensions).toEqual(['memory-graph']);
     });
 });

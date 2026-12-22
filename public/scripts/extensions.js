@@ -478,23 +478,8 @@ async function callExtensionHook(name, hookName) {
         }
 
         const hookCallResult = module[hookFunctionName]();
-
-        const HOOK_TIMEOUT = 5000;
-        const HOOK_RESULT = {
-            OK: 'ok',
-            TIMEOUT: 'timeout',
-        };
-
-        const result = await Promise.race([
-            (hookCallResult instanceof Promise ? hookCallResult : Promise.resolve(hookCallResult)).then(() => HOOK_RESULT.OK),
-            delay(HOOK_TIMEOUT).then(() => HOOK_RESULT.TIMEOUT),
-        ]);
-
-        if (result === HOOK_RESULT.TIMEOUT) {
-            console.warn(`callExtensionHook: Hook "${hookName}" for extension "${name}" timed out after ${HOOK_TIMEOUT}ms`);
-        } else {
-            console.debug(`callExtensionHook: Hook "${hookName}" completed for extension "${name}"`);
-        }
+        await (hookCallResult instanceof Promise ? hookCallResult : Promise.resolve(hookCallResult));
+        console.debug(`callExtensionHook: Hook "${hookName}" completed for extension "${name}"`);
     } catch (error) {
         console.error(`callExtensionHook: Error calling hook "${hookName}" for extension "${name}":`, error);
     }
@@ -506,10 +491,21 @@ async function callExtensionHook(name, hookName) {
  * @param {boolean} [reload=true] If true, reload the page after enabling the extension
  */
 export async function enableExtension(name, reload = true) {
+    const previousDisabled = Array.isArray(extension_settings.disabledExtensions)
+        ? [...extension_settings.disabledExtensions]
+        : [];
     await callExtensionHook(name, 'enable');
-    extension_settings.disabledExtensions = extension_settings.disabledExtensions.filter(x => x !== name);
+    extension_settings.disabledExtensions = previousDisabled.filter(x => x !== name);
     stateChanged = true;
-    if (!(await saveSettings()).ok) return;
+    if (!(await saveSettings()).ok) {
+        extension_settings.disabledExtensions = previousDisabled;
+        if (previousDisabled.includes(name)) {
+            suspendCustomProviderOwner(name);
+        }
+        stateChanged = false;
+        return;
+    }
+    stateChanged = false;
     if (reload) {
         location.reload();
     } else {
@@ -523,10 +519,23 @@ export async function enableExtension(name, reload = true) {
  * @param {boolean} [reload=true] If true, reload the page after disabling the extension
  */
 export async function disableExtension(name, reload = true) {
+    const previousDisabled = Array.isArray(extension_settings.disabledExtensions)
+        ? [...extension_settings.disabledExtensions]
+        : [];
     await callExtensionHook(name, 'disable');
-    extension_settings.disabledExtensions.push(name);
+    extension_settings.disabledExtensions = previousDisabled.includes(name)
+        ? [...previousDisabled]
+        : [...previousDisabled, name];
     stateChanged = true;
-    if (!(await saveSettings()).ok) return;
+    if (!(await saveSettings()).ok) {
+        extension_settings.disabledExtensions = previousDisabled;
+        if (!previousDisabled.includes(name)) {
+            resumeCustomProviderOwner(name);
+        }
+        stateChanged = false;
+        return;
+    }
+    stateChanged = false;
     if (reload) {
         location.reload();
     } else {
@@ -1536,6 +1545,7 @@ async function showExtensionsDetails() {
                     toastr.clear(toast);
                     waitingForSave = false;
                     if (!outcome.ok) return false;
+                    stateChanged = false;
                     requiresReload = true;
                 }
 
@@ -1644,6 +1654,10 @@ async function updateExtension(extensionName, quiet, timeout = null, force = fal
         }
     } catch (error) {
         console.error('Extension update error:', error);
+        if (!quiet) {
+            toastr.error(String(error?.message || error), t`Extension update failed`, { timeOut: 5000 });
+        }
+        return 'error';
     }
 }
 
@@ -1774,8 +1788,13 @@ async function onMoveClick() {
         return;
     }
 
-    $(this).find('i').addClass('fa-spin');
-    await moveExtension(extensionName, source, destination);
+    const icon = $(this).find('i');
+    icon.addClass('fa-spin');
+    try {
+        await moveExtension(extensionName, source, destination);
+    } finally {
+        icon.removeClass('fa-spin');
+    }
 }
 
 /**
@@ -1808,7 +1827,8 @@ async function moveExtension(extensionName, source, destination) {
         await loadExtensionSettings({}, false, false);
         void showExtensionsDetails();
     } catch (error) {
-        console.error('Error:', error);
+        console.error('Extension move error:', error);
+        toastr.error(String(error?.message || error), t`Extension move failed`, { timeOut: 5000 });
     }
 }
 
@@ -1955,7 +1975,8 @@ async function switchExtensionBranch(extensionName, isGlobal, branch) {
         await loadExtensionSettings({}, false, false);
         void showExtensionsDetails();
     } catch (error) {
-        console.error('Error:', error);
+        console.error('Extension branch switch error:', error);
+        toastr.error(String(error?.message || error), t`Extension branch switch failed`);
     }
 }
 
