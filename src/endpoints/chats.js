@@ -905,7 +905,7 @@ function parseChatExportRequest(request, response) {
         ? { isGroup: true, id: file }
         : { isGroup: false, avatarUrl: request.body.avatar_url, file };
     const format = request.body.format;
-    const fallbackExt = format === 'txt' ? 'txt' : 'jsonl';
+    const fallbackExt = format === 'jsonl' ? 'jsonl' : 'txt';
     const fallbackBase = path.basename(stripJsonlExt(file));
     const fallbackName = `${(!fallbackBase || fallbackBase === '.' || fallbackBase === '..') ? 'chat' : fallbackBase}.${fallbackExt}`;
     const rawName = typeof request.body.exportfilename === 'string' ? request.body.exportfilename.trim() : '';
@@ -1030,10 +1030,18 @@ router.get('/export/download/:ticket', async function (request, response) {
     }
 
     const { entry } = claimed;
+    if (response.destroyed || response.closed || response.writableEnded) {
+        chatExportTickets.markAborted(entry.ticket, 0);
+        return;
+    }
     const parsed = entry.payload;
 
     try {
         const exported = await exportChat(ownerFromRequest(request), parsed.target, parsed.format);
+        if (response.destroyed || response.closed || response.writableEnded) {
+            chatExportTickets.markAborted(entry.ticket, 0);
+            return;
+        }
         if (exported == null) {
             const errorMessage = buildMissingChatExportError(parsed);
             console.error(errorMessage);
@@ -1046,22 +1054,35 @@ router.get('/export/download/:ticket', async function (request, response) {
             : Buffer.from(String(exported.content), 'utf8');
         let settled = false;
 
-        const onFinish = () => {
+        const detach = () => {
+            response.off?.('finish', onFinish);
             response.off?.('close', onClose);
+            response.off?.('error', onError);
+        };
+        const onFinish = () => {
+            detach();
             if (!settled) {
                 settled = true;
                 chatExportTickets.markDone(entry.ticket, payloadBuffer.byteLength);
             }
         };
         const onClose = () => {
-            response.off?.('finish', onFinish);
+            detach();
             if (!response.writableFinished && !settled) {
                 settled = true;
                 chatExportTickets.markAborted(entry.ticket, 0);
             }
         };
+        const onError = (err) => {
+            detach();
+            if (!settled) {
+                settled = true;
+                chatExportTickets.markError(entry.ticket, err?.message || 'Chat export failed');
+            }
+        };
         response.once?.('finish', onFinish);
         response.once?.('close', onClose);
+        response.once?.('error', onError);
 
         console.info(`Chat exported as ${entry.fileName}`);
         response.attachment(entry.fileName);
@@ -1073,9 +1094,14 @@ router.get('/export/download/:ticket', async function (request, response) {
         console.error('chat export download failed.', error);
         chatExportTickets.markError(entry.ticket, error?.message || 'Chat export failed');
         if (!response.headersSent) {
+            response.removeHeader?.('Content-Disposition');
+            response.removeHeader?.('Content-Type');
             return response.sendStatus(400);
         }
         if (!response.destroyed && !response.writableEnded) {
+            if (typeof response.listenerCount === 'function' && response.listenerCount('error') === 0) {
+                response.once?.('error', () => {});
+            }
             response.destroy(error instanceof Error ? error : new Error(String(error)));
         }
     }

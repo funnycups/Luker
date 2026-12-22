@@ -449,4 +449,169 @@ describe('backup and chat export download tickets', () => {
             await new Promise((resolve) => server.close(() => resolve()));
         }
     });
+
+    test('redeems self-backup tickets when active caller has no persisted user record and rejects blank handles', async () => {
+        await storage.removeItem(toKey('alice'));
+
+        await request(app)
+            .post('/api/users/backup/ticket')
+            .set('x-test-admin', '1')
+            .send({ handle: '   ', selection: { settings: true } })
+            .expect(400);
+
+        const ticketRes = await request(app)
+            .post('/api/users/backup/ticket')
+            .send({ handle: 'alice', selection: { settings: true } })
+            .expect(200);
+
+        await request(app)
+            .head(ticketRes.body.downloadUrl)
+            .expect(200);
+
+        const dlRes = await binaryGet(app, ticketRes.body.downloadUrl);
+        expect(dlRes.status).toBe(200);
+        const entries = await readZipEntries(dlRes.body);
+        expect(Object.keys(entries)).toContain('settings.json');
+
+        const statusRes = await request(app)
+            .get(ticketRes.body.statusUrl)
+            .expect(200);
+        expect(statusRes.body.status).toBe('done');
+    });
+
+    test('defaults omitted chat export format fallback filename to .txt matching text/plain content', async () => {
+        await storageIndex.getChatRepo().save(
+            'alice',
+            'Heroine',
+            'plain-default',
+            { user_name: 'User', character_name: 'Heroine' },
+            [{ name: 'Heroine', is_user: false, mes: 'Plain text default.' }],
+            null,
+        );
+
+        const ticketRes = await request(app)
+            .post('/api/chats/export/ticket')
+            .send({
+                is_group: false,
+                avatar_url: 'Heroine.png',
+                file: 'plain-default.jsonl',
+            })
+            .expect(200);
+
+        expect(ticketRes.body.fileName).toBe('plain-default.txt');
+
+        const headRes = await request(app)
+            .head(ticketRes.body.downloadUrl)
+            .expect(200);
+        expect(headRes.headers['content-type']).toContain('text/plain');
+
+        const getRes = await binaryGet(app, ticketRes.body.downloadUrl);
+        expect(getRes.status).toBe(200);
+        expect(getRes.headers['content-type']).toContain('text/plain');
+        expect(getRes.body.toString('utf8')).toContain('Heroine: Plain text default.');
+    });
+
+    test('marks tickets aborted when client disconnects before streaming begins and strips attachment header on pre-header 500', async () => {
+        const bobDirs = getUserDirectories('bob');
+        fs.writeFileSync(path.join(bobDirs.root, 'settings.json'), JSON.stringify({ theme: 'day' }));
+
+        await storageIndex.getChatRepo().save(
+            'alice',
+            'Heroine',
+            'early-abort',
+            { user_name: 'User', character_name: 'Heroine' },
+            [{ name: 'Heroine', is_user: false, mes: 'Abort before send.' }],
+            null,
+        );
+
+        const server = http.createServer(app);
+        await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+        const addr = /** @type {import('node:net').AddressInfo} */ (server.address());
+        const baseUrl = `http://127.0.0.1:${addr.port}`;
+        const realEngine = storageIndex.getStorageEngine();
+        const prevKind = realEngine.kind;
+
+        try {
+            const backupTicket = await request(app)
+                .post('/api/users/backup/ticket')
+                .set('x-test-admin', '1')
+                .send({ handle: 'bob', selection: { settings: true } })
+                .expect(200);
+
+            const origGetItem = storage.getItem.bind(storage);
+            const getItemSpy = jest.spyOn(storage, 'getItem').mockImplementation(async (key) => {
+                await new Promise((resolve) => setTimeout(resolve, 50));
+                return origGetItem(key);
+            });
+
+            await new Promise((resolve) => {
+                const req = http.get(
+                    `${baseUrl}${backupTicket.body.downloadUrl}`,
+                    { headers: { 'x-test-admin': '1' } },
+                );
+                req.on('error', () => {});
+                setTimeout(() => {
+                    req.destroy();
+                }, 10);
+                setTimeout(resolve, 110);
+            });
+            getItemSpy.mockRestore();
+
+            const backupStatus = await request(app)
+                .get(backupTicket.body.statusUrl)
+                .expect(200);
+            expect(backupStatus.body.status).toBe('aborted');
+
+            const chatTicket = await request(app)
+                .post('/api/chats/export/ticket')
+                .send({
+                    is_group: false,
+                    avatar_url: 'Heroine.png',
+                    file: 'early-abort.jsonl',
+                    format: 'jsonl',
+                })
+                .expect(200);
+
+            const chatRepo = storageIndex.getChatRepo();
+            const origChatGet = chatRepo.get.bind(chatRepo);
+            const chatGetSpy = jest.spyOn(chatRepo, 'get').mockImplementation(async (...args) => {
+                await new Promise((resolve) => setTimeout(resolve, 50));
+                return origChatGet(...args);
+            });
+
+            await new Promise((resolve) => {
+                const req = http.get(`${baseUrl}${chatTicket.body.downloadUrl}`);
+                req.on('error', () => {});
+                setTimeout(() => {
+                    req.destroy();
+                }, 10);
+                setTimeout(resolve, 110);
+            });
+            chatGetSpy.mockRestore();
+
+            const chatStatus = await request(app)
+                .get(chatTicket.body.statusUrl)
+                .expect(200);
+            expect(chatStatus.body.status).toBe('aborted');
+
+            realEngine.kind = 'sqlite';
+            jest.spyOn(realEngine, 'dumpUser').mockImplementation(() => {
+                throw new Error('sync pre-header dump failure');
+            });
+
+            const preHeaderTicket = await request(app)
+                .post('/api/users/backup/ticket')
+                .send({ handle: 'alice', selection: { settings: true } })
+                .expect(200);
+
+            const preHeaderRes = await request(app)
+                .get(preHeaderTicket.body.downloadUrl)
+                .expect(500);
+            expect(preHeaderRes.headers['content-disposition']).toBeUndefined();
+        } finally {
+            realEngine.kind = prevKind;
+            server.closeAllConnections?.();
+            await new Promise((resolve) => server.close(() => resolve()));
+        }
+    });
 });

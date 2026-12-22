@@ -238,6 +238,11 @@ export async function createBackupArchive(handle, response, selectionInput = und
         throw new Error('At least one backup category must be selected.');
     }
 
+    if (response.destroyed || response.closed || response.writableEnded) {
+        options?.onAbort?.(0);
+        return;
+    }
+
     console.info('Backup requested for', handle, selection);
     const archive = archiver('zip');
     let bytesWritten = 0;
@@ -317,6 +322,8 @@ export async function createBackupArchive(handle, response, selectionInput = und
         }
         if (!response.headersSent) {
             if (!response.destroyed && !response.writableEnded) {
+                response.removeHeader?.('Content-Disposition');
+                response.removeHeader?.('Content-Type');
                 response.status(500).send({ error: error.message });
             }
         } else if (!response.destroyed && !response.writableEnded) {
@@ -370,8 +377,13 @@ export async function createBackupArchive(handle, response, selectionInput = und
                 if (dumpStream != null) {
                     activeDumpStream = dumpStream;
                     dumpStream.on?.('error', onStreamError);
-                    if (settled || response.destroyed || response.writableEnded) {
+                    if (settled || response.destroyed || response.closed || response.writableEnded) {
+                        detachResponseListeners();
                         teardownStreams();
+                        if (!settled) {
+                            settled = true;
+                            options?.onAbort?.(bytesWritten);
+                        }
                         return;
                     }
                     const engineMeta = {
@@ -440,7 +452,10 @@ export async function createBackupArchive(handle, response, selectionInput = und
             settled = true;
             options?.onError?.(normalizedError);
         }
-        if (response.headersSent && !response.destroyed && !response.writableEnded) {
+        if (!response.headersSent) {
+            response.removeHeader?.('Content-Disposition');
+            response.removeHeader?.('Content-Type');
+        } else if (!response.destroyed && !response.writableEnded) {
             destroyResponse(normalizedError);
         }
         throw error;

@@ -1670,6 +1670,16 @@ router.post('/change-password', async (request, response) => {
 
 const backupDownloadTickets = createDownloadTicketStore();
 
+function destroyResponseSafely(response, error) {
+    if (response.destroyed || response.writableEnded) {
+        return;
+    }
+    if (typeof response.listenerCount === 'function' && response.listenerCount('error') === 0) {
+        response.once?.('error', () => {});
+    }
+    response.destroy(error instanceof Error ? error : new Error(String(error)));
+}
+
 /**
  * Validates and authorizes a user backup request shared by direct streaming
  * (`POST /backup`) and one-shot ticket issuance (`POST /backup/ticket`).
@@ -1687,9 +1697,10 @@ async function resolveAuthorizedBackupRequest(request, response) {
         return null;
     }
 
-    const handle = request.body.handle;
+    const rawHandle = request.body?.handle;
+    const handle = typeof rawHandle === 'string' ? rawHandle.trim() : '';
 
-    if (!handle || typeof handle !== 'string') {
+    if (!handle) {
         console.warn('Backup failed: Missing required fields');
         response.status(400).json({ error: 'Missing required fields' });
         return null;
@@ -1731,11 +1742,11 @@ router.post('/backup', async (request, response) => {
     } catch (error) {
         console.error('Backup failed', error);
         if (!response.headersSent) {
+            response.removeHeader?.('Content-Disposition');
+            response.removeHeader?.('Content-Type');
             return response.sendStatus(500);
         }
-        if (!response.destroyed && !response.writableEnded) {
-            response.destroy(error instanceof Error ? error : new Error(String(error)));
-        }
+        destroyResponseSafely(response, error);
     }
 });
 
@@ -1791,7 +1802,7 @@ async function validateBackupTicketRedemption(request, entry) {
         return { ok: false, status: 403, error: 'Unauthorized' };
     }
 
-    if (!(await storage.getItem(toKey(targetHandle)))) {
+    if (targetHandle !== request.user.profile.handle && !(await storage.getItem(toKey(targetHandle)))) {
         return { ok: false, status: 404, error: 'User not found' };
     }
 
@@ -1837,8 +1848,16 @@ router.get('/backup/download/:ticket', async (request, response) => {
     }
 
     const { entry } = claimed;
+    if (response.destroyed || response.closed || response.writableEnded) {
+        backupDownloadTickets.markAborted(entry.ticket, 0);
+        return;
+    }
     try {
         const auth = await validateBackupTicketRedemption(request, entry);
+        if (response.destroyed || response.closed || response.writableEnded) {
+            backupDownloadTickets.markAborted(entry.ticket, 0);
+            return;
+        }
         if (!auth.ok) {
             backupDownloadTickets.markError(entry.ticket, auth.error);
             return response.status(auth.status).json({ error: auth.error });
@@ -1857,11 +1876,11 @@ router.get('/backup/download/:ticket', async (request, response) => {
         console.error('Backup download failed', error);
         backupDownloadTickets.markError(entry.ticket, error?.message || 'Backup failed');
         if (!response.headersSent) {
+            response.removeHeader?.('Content-Disposition');
+            response.removeHeader?.('Content-Type');
             return response.sendStatus(500);
         }
-        if (!response.destroyed && !response.writableEnded) {
-            response.destroy(error instanceof Error ? error : new Error(String(error)));
-        }
+        destroyResponseSafely(response, error);
     }
 });
 
