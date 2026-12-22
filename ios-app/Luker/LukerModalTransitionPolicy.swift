@@ -54,6 +54,13 @@ enum LukerPopupJSDialogDisposition: Equatable {
     case cancelDialog
 }
 
+enum LukerOrphanedModalDismissalStep: Equatable {
+    case dismissNow
+    case waitForPresentationToFinish(useCoordinator: Bool, hopMainQueueAfterCoordinator: Bool)
+    case waitForExistingDismissal(useCoordinator: Bool, hopMainQueueAfterCoordinator: Bool)
+    case abort
+}
+
 enum LukerMainFrameNavigationPopupEvent: Equatable {
     case didStartProvisional
     case didBecomeDownload
@@ -88,6 +95,41 @@ enum LukerModalTransitionPolicy {
         isPopupOwnedModal: Bool
     ) -> Bool {
         isPopupOwnedModal
+    }
+
+    static func decideOrphanedModalDismissalStep(
+        isHostBeingDismissed: Bool,
+        isHostClosing: Bool,
+        isModalPresentedOnHost: Bool,
+        isModalBeingPresented: Bool,
+        isModalBeingDismissed: Bool,
+        modalHasTransitionCoordinator: Bool,
+        hostHasTransitionCoordinator: Bool,
+        remainingDeferrals: Int
+    ) -> LukerOrphanedModalDismissalStep {
+        if isHostBeingDismissed || isHostClosing || !isModalPresentedOnHost {
+            return .abort
+        }
+        let hasCoordinator = modalHasTransitionCoordinator || hostHasTransitionCoordinator
+        if isModalBeingDismissed {
+            guard remainingDeferrals > 0 else {
+                return .abort
+            }
+            return .waitForExistingDismissal(
+                useCoordinator: hasCoordinator,
+                hopMainQueueAfterCoordinator: hasCoordinator
+            )
+        }
+        if isModalBeingPresented || hasCoordinator {
+            guard remainingDeferrals > 0 else {
+                return .abort
+            }
+            return .waitForPresentationToFinish(
+                useCoordinator: hasCoordinator,
+                hopMainQueueAfterCoordinator: hasCoordinator
+            )
+        }
+        return .dismissNow
     }
 
     static func mainJSDialogDisposition(
@@ -204,6 +246,10 @@ extension UIViewController {
         modalsPendingDismissal.contains(controller)
     }
 
+    var lukerActiveModalTransitionCoordinator: UIViewControllerTransitionCoordinator? {
+        transitionCoordinator ?? presentedViewController?.transitionCoordinator
+    }
+
     func lukerModalHostSnapshot(
         isRootHost: Bool,
         isClosingPopup: (UIViewController) -> Bool
@@ -216,7 +262,7 @@ extension UIViewController {
             hasTransitionCoordinator: transitionCoordinator != nil,
             hasPresentedModal: presented != nil,
             presentedModalIsBeingDismissed: presented?.isBeingDismissed ?? false,
-            presentedModalHasCoordinator: presented?.transitionCoordinator != nil,
+            presentedModalHasCoordinator: presented?.lukerActiveModalTransitionCoordinator != nil,
             presentedModalIsClosingPopup: presented.map(isClosingPopup) ?? false,
             presentedModalIsPendingDismissal: presented.map(Self.isLukerModalPendingDismissal) ?? false,
             isAttachedToPresenter: isRootHost || presentingViewController != nil
@@ -226,43 +272,84 @@ extension UIViewController {
     static func lukerDismissModalWhenReady(
         _ modal: UIViewController?,
         on host: UIViewController?,
-        isHostClosing: Bool = false,
+        isHostClosing: @escaping () -> Bool = { false },
+        remainingDeferrals: Int = LukerModalTransitionPolicy.maxTransitionDeferrals,
         onDismissed: (() -> Void)? = nil
     ) {
-        guard let modal,
-              let host,
-              !host.isBeingDismissed,
-              !isHostClosing else {
+        guard let modal, let host else {
+            if let modal {
+                modalsPendingDismissal.remove(modal)
+            }
             return
         }
-        if modal.isBeingPresented {
+        let step = LukerModalTransitionPolicy.decideOrphanedModalDismissalStep(
+            isHostBeingDismissed: host.isBeingDismissed,
+            isHostClosing: isHostClosing(),
+            isModalPresentedOnHost: host.presentedViewController === modal,
+            isModalBeingPresented: modal.isBeingPresented,
+            isModalBeingDismissed: modal.isBeingDismissed,
+            modalHasTransitionCoordinator: modal.transitionCoordinator != nil,
+            hostHasTransitionCoordinator: host.transitionCoordinator != nil,
+            remainingDeferrals: remainingDeferrals
+        )
+        switch step {
+        case .dismissNow:
             modalsPendingDismissal.add(modal)
-            lukerRunAfterTransition(on: modal.transitionCoordinator) { [weak host, weak modal] in
-                guard let host,
-                      let modal,
-                      host.presentedViewController === modal,
-                      !modal.isBeingDismissed,
-                      !host.isBeingDismissed else {
+            modal.dismiss(animated: false) { [weak host, weak modal] in
+                if let modal {
+                    modalsPendingDismissal.remove(modal)
+                }
+                guard let host, !host.isBeingDismissed, !isHostClosing() else { return }
+                onDismissed?()
+            }
+        case .waitForPresentationToFinish(let useCoordinator, let hopMainQueue):
+            modalsPendingDismissal.add(modal)
+            let coordinator = useCoordinator
+                ? (modal.transitionCoordinator ?? host.transitionCoordinator)
+                : nil
+            lukerRunAfterTransition(
+                on: coordinator,
+                hopMainQueueAfterCoordinator: hopMainQueue
+            ) { [weak host, weak modal] in
+                lukerDismissModalWhenReady(
+                    modal,
+                    on: host,
+                    isHostClosing: isHostClosing,
+                    remainingDeferrals: remainingDeferrals - 1,
+                    onDismissed: onDismissed
+                )
+            }
+        case .waitForExistingDismissal(let useCoordinator, let hopMainQueue):
+            modalsPendingDismissal.add(modal)
+            let coordinator = useCoordinator
+                ? (modal.transitionCoordinator ?? host.transitionCoordinator)
+                : nil
+            lukerRunAfterTransition(
+                on: coordinator,
+                hopMainQueueAfterCoordinator: hopMainQueue
+            ) { [weak host, weak modal] in
+                guard let host, let modal else {
                     if let modal {
                         modalsPendingDismissal.remove(modal)
                     }
                     return
                 }
-                modal.dismiss(animated: false) { [weak modal] in
-                    if let modal {
-                        modalsPendingDismissal.remove(modal)
-                    }
-                    onDismissed?()
+                if host.presentedViewController === modal {
+                    lukerDismissModalWhenReady(
+                        modal,
+                        on: host,
+                        isHostClosing: isHostClosing,
+                        remainingDeferrals: remainingDeferrals - 1,
+                        onDismissed: onDismissed
+                    )
+                    return
                 }
-            }
-        } else if host.presentedViewController === modal, !modal.isBeingDismissed {
-            modalsPendingDismissal.add(modal)
-            modal.dismiss(animated: false) { [weak modal] in
-                if let modal {
-                    modalsPendingDismissal.remove(modal)
-                }
+                modalsPendingDismissal.remove(modal)
+                guard !host.isBeingDismissed, !isHostClosing() else { return }
                 onDismissed?()
             }
+        case .abort:
+            modalsPendingDismissal.remove(modal)
         }
     }
 

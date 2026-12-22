@@ -415,4 +415,110 @@ final class LukerModalTransitionPolicyTests: XCTestCase {
             .cancelDialog
         )
     }
+
+    func testOrphanedModalDismissalWaitsForPresentationAndExistingDismissalAndAbortsOnClosingHost() {
+        // Coordinator-less presentation start hops main queue first, then attaches to coordinator
+        // once presentation animation starts, and dismisses only after transitions clear.
+        XCTAssertEqual(
+            LukerModalTransitionPolicy.decideOrphanedModalDismissalStep(
+                isHostBeingDismissed: false,
+                isHostClosing: false,
+                isModalPresentedOnHost: true,
+                isModalBeingPresented: true,
+                isModalBeingDismissed: false,
+                modalHasTransitionCoordinator: false,
+                hostHasTransitionCoordinator: false,
+                remainingDeferrals: 4
+            ),
+            .waitForPresentationToFinish(useCoordinator: false, hopMainQueueAfterCoordinator: false)
+        )
+        XCTAssertEqual(
+            LukerModalTransitionPolicy.decideOrphanedModalDismissalStep(
+                isHostBeingDismissed: false,
+                isHostClosing: false,
+                isModalPresentedOnHost: true,
+                isModalBeingPresented: true,
+                isModalBeingDismissed: false,
+                modalHasTransitionCoordinator: true,
+                hostHasTransitionCoordinator: true,
+                remainingDeferrals: 3
+            ),
+            .waitForPresentationToFinish(useCoordinator: true, hopMainQueueAfterCoordinator: true)
+        )
+        XCTAssertEqual(
+            LukerModalTransitionPolicy.decideOrphanedModalDismissalStep(
+                isHostBeingDismissed: false,
+                isHostClosing: false,
+                isModalPresentedOnHost: true,
+                isModalBeingPresented: false,
+                isModalBeingDismissed: false,
+                modalHasTransitionCoordinator: false,
+                hostHasTransitionCoordinator: false,
+                remainingDeferrals: 2
+            ),
+            .dismissNow
+        )
+
+        // If the host popup starts closing while waiting for the child alert's presentation
+        // to finish, child dismissal aborts so parent dismissal tears down the stack cleanly.
+        XCTAssertEqual(
+            LukerModalTransitionPolicy.decideOrphanedModalDismissalStep(
+                isHostBeingDismissed: false,
+                isHostClosing: true,
+                isModalPresentedOnHost: true,
+                isModalBeingPresented: false,
+                isModalBeingDismissed: false,
+                modalHasTransitionCoordinator: false,
+                hostHasTransitionCoordinator: false,
+                remainingDeferrals: 2
+            ),
+            .abort
+        )
+
+        // An alert already dismissing when programmatic cancellation fires awaits completion
+        // instead of dropping post-dismissal dialog resumption or double-dismissing.
+        XCTAssertEqual(
+            LukerModalTransitionPolicy.decideOrphanedModalDismissalStep(
+                isHostBeingDismissed: false,
+                isHostClosing: false,
+                isModalPresentedOnHost: true,
+                isModalBeingPresented: false,
+                isModalBeingDismissed: true,
+                modalHasTransitionCoordinator: true,
+                hostHasTransitionCoordinator: false,
+                remainingDeferrals: 4
+            ),
+            .waitForExistingDismissal(useCoordinator: true, hopMainQueueAfterCoordinator: true)
+        )
+
+        // Exhausting deferrals while still mid-presentation aborts cleanly instead of calling
+        // UIKit dismiss during an active presentation transition.
+        XCTAssertEqual(
+            LukerModalTransitionPolicy.decideOrphanedModalDismissalStep(
+                isHostBeingDismissed: false,
+                isHostClosing: false,
+                isModalPresentedOnHost: true,
+                isModalBeingPresented: true,
+                isModalBeingDismissed: false,
+                modalHasTransitionCoordinator: false,
+                hostHasTransitionCoordinator: false,
+                remainingDeferrals: 0
+            ),
+            .abort
+        )
+        // A modal not attached as host.presentedViewController aborts even if mid-presentation elsewhere.
+        XCTAssertEqual(
+            LukerModalTransitionPolicy.decideOrphanedModalDismissalStep(
+                isHostBeingDismissed: false,
+                isHostClosing: false,
+                isModalPresentedOnHost: false,
+                isModalBeingPresented: true,
+                isModalBeingDismissed: false,
+                modalHasTransitionCoordinator: true,
+                hostHasTransitionCoordinator: false,
+                remainingDeferrals: 4
+            ),
+            .abort
+        )
+    }
 }

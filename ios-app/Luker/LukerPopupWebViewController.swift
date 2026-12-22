@@ -93,8 +93,7 @@ final class LukerPopupWebViewController: UIViewController {
     private weak var hostRootController: UIViewController?
     private var observations: [NSKeyValueObservation] = []
     private let popupOwnedAlerts = NSHashTable<UIAlertController>.weakObjects()
-    private var pendingJSDialogCancel: (() -> Void)?
-    private var pendingJSDialogID: UUID?
+    private var activeJSDialogCancels: [UUID: () -> Void] = [:]
     private(set) var isClosing = false
     private var hasRequestedImmediateClose = false
     private var didNotifyClosed = false
@@ -400,7 +399,11 @@ final class LukerPopupWebViewController: UIViewController {
         ) else {
             return
         }
-        Self.lukerDismissModalWhenReady(presented, on: self, isHostClosing: isClosing) { [weak self] in
+        Self.lukerDismissModalWhenReady(
+            presented,
+            on: self,
+            isHostClosing: { [weak self] in self?.isClosing ?? true }
+        ) { [weak self] in
             guard let self, !self.isClosing, self.popupWebView != nil else { return }
             self.onModalDismissed()
         }
@@ -408,8 +411,8 @@ final class LukerPopupWebViewController: UIViewController {
 
     func replaceWebView(_ newWebView: WKWebView, initialURL: URL?) {
         guard !isClosing, !isBeingDismissed else { return }
-        tearDownWebView()
         dismissOrphanedPresentedModalIfNeeded()
+        tearDownWebView()
         self.popupWebView = newWebView
         self.initialURL = initialURL
         attachDelegatesAndObservers(to: newWebView)
@@ -431,9 +434,13 @@ final class LukerPopupWebViewController: UIViewController {
         if isBeingDismissed {
             if let coordinator = transitionCoordinator {
                 let queued = coordinator.animate(alongsideTransition: nil) { [weak self] context in
-                    guard !context.isCancelled else { return }
                     DispatchQueue.main.async { [weak self] in
-                        self?.notifyClosedIfNeeded()
+                        guard let self else { return }
+                        if context.isCancelled {
+                            self.closePopup(animated: false)
+                        } else {
+                            self.notifyClosedIfNeeded()
+                        }
                     }
                 }
                 if !queued {
@@ -449,7 +456,10 @@ final class LukerPopupWebViewController: UIViewController {
             return
         }
         if isBeingPresented {
-            Self.lukerRunAfterTransition(on: transitionCoordinator) { [weak self] in
+            Self.lukerRunAfterTransition(
+                on: transitionCoordinator,
+                hopMainQueueAfterCoordinator: transitionCoordinator != nil
+            ) { [weak self] in
                 self?.closePopup(animated: shouldAnimate)
             }
             return
@@ -457,7 +467,10 @@ final class LukerPopupWebViewController: UIViewController {
         if let activeCoordinator = presentedViewController?.transitionCoordinator
             ?? transitionCoordinator
             ?? presentingViewController?.transitionCoordinator {
-            Self.lukerRunAfterTransition(on: activeCoordinator) { [weak self] in
+            Self.lukerRunAfterTransition(
+                on: activeCoordinator,
+                hopMainQueueAfterCoordinator: true
+            ) { [weak self] in
                 self?.closePopup(animated: shouldAnimate)
             }
             return
@@ -528,10 +541,12 @@ final class LukerPopupWebViewController: UIViewController {
     }
 
     private func tearDownWebView() {
-        if let cancelJSDialog = pendingJSDialogCancel {
-            pendingJSDialogCancel = nil
-            pendingJSDialogID = nil
-            cancelJSDialog()
+        if !activeJSDialogCancels.isEmpty {
+            let cancels = activeJSDialogCancels
+            activeJSDialogCancels.removeAll()
+            for cancel in cancels.values {
+                cancel()
+            }
         }
         observations.removeAll()
         guard let webView = popupWebView else { return }
@@ -568,7 +583,7 @@ final class LukerPopupWebViewController: UIViewController {
     ) {
         switch step {
         case .waitForPresentedDismissal(let useCoordinator, let hopMainQueue):
-            let coordinator = useCoordinator ? presentedViewController?.transitionCoordinator : nil
+            let coordinator = useCoordinator ? presentedViewController?.lukerActiveModalTransitionCoordinator : nil
             Self.lukerRunAfterTransition(
                 on: coordinator,
                 hopMainQueueAfterCoordinator: hopMainQueue,
@@ -576,12 +591,16 @@ final class LukerPopupWebViewController: UIViewController {
             )
         case .waitForHostTransition(let useCoordinator):
             let coordinator = useCoordinator ? transitionCoordinator : nil
-            Self.lukerRunAfterTransition(on: coordinator, retry)
+            Self.lukerRunAfterTransition(
+                on: coordinator,
+                hopMainQueueAfterCoordinator: coordinator != nil,
+                retry
+            )
         case .waitForRootPopupAttachment(let usePresentedCoordinator, let useRootCoordinator):
             let rootController = presentingViewController ?? hostRootController
             let coordinator: UIViewControllerTransitionCoordinator?
             if usePresentedCoordinator {
-                coordinator = rootController?.presentedViewController?.transitionCoordinator
+                coordinator = rootController?.presentedViewController?.lukerActiveModalTransitionCoordinator
             } else if useRootCoordinator {
                 coordinator = rootController?.transitionCoordinator
             } else {
@@ -838,10 +857,7 @@ extension LukerPopupWebViewController: WKUIDelegate {
             handler: completionHandler,
             onFinish: { [weak self] in
                 guard let self else { return }
-                if self.pendingJSDialogID == dialogID {
-                    self.pendingJSDialogCancel = nil
-                    self.pendingJSDialogID = nil
-                }
+                self.activeJSDialogCancels.removeValue(forKey: dialogID)
                 DispatchQueue.main.async { [weak self] in
                     guard let self, !self.isClosing, self.popupWebView != nil else { return }
                     self.onModalDismissed()
@@ -868,7 +884,7 @@ extension LukerPopupWebViewController: WKUIDelegate {
         isDeferredRetry: Bool
     ) {
         guard !completion.isCompleted else { return }
-        if isDeferredRetry, pendingJSDialogID != dialogID {
+        if isDeferredRetry, activeJSDialogCancels[dialogID] == nil {
             completion.cancel()
             return
         }
@@ -880,13 +896,7 @@ extension LukerPopupWebViewController: WKUIDelegate {
         let step = popupModalPresentationStep(remainingDeferrals: remainingDeferrals)
         switch step {
         case .presentNow:
-            if pendingJSDialogID != dialogID, let previousCancel = pendingJSDialogCancel {
-                pendingJSDialogCancel = nil
-                pendingJSDialogID = nil
-                previousCancel()
-            }
-            pendingJSDialogID = dialogID
-            pendingJSDialogCancel = { [weak completion] in
+            activeJSDialogCancels[dialogID] = { [weak completion] in
                 completion?.cancel()
             }
             let alert = buildAlert(completion)
@@ -894,13 +904,7 @@ extension LukerPopupWebViewController: WKUIDelegate {
             present(alert, animated: true)
 
         case .waitForPresentedDismissal, .waitForHostTransition, .waitForRootPopupAttachment:
-            if pendingJSDialogID != dialogID, let previousCancel = pendingJSDialogCancel {
-                pendingJSDialogCancel = nil
-                pendingJSDialogID = nil
-                previousCancel()
-            }
-            pendingJSDialogID = dialogID
-            pendingJSDialogCancel = { [weak completion] in
+            activeJSDialogCancels[dialogID] = { [weak completion] in
                 completion?.cancel()
             }
             scheduleAfterPopupModalTransitionStep(step) { [weak self, weak webView] in
@@ -932,11 +936,9 @@ extension LukerPopupWebViewController: WKUIDelegate {
         presentJavaScriptDialog(
             in: webView,
             cancelValue: (),
-            buildAlert: { [weak self] completion in
+            buildAlert: { completion in
                 let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
                 alert.addAction(UIAlertAction(title: NSLocalizedString("close", comment: ""), style: .default) { _ in
-                    self?.pendingJSDialogCancel = nil
-                    self?.pendingJSDialogID = nil
                     completion.complete(())
                 })
                 return alert
@@ -954,16 +956,12 @@ extension LukerPopupWebViewController: WKUIDelegate {
         presentJavaScriptDialog(
             in: webView,
             cancelValue: false,
-            buildAlert: { [weak self] completion in
+            buildAlert: { completion in
                 let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
                 alert.addAction(UIAlertAction(title: NSLocalizedString("ok", comment: ""), style: .default) { _ in
-                    self?.pendingJSDialogCancel = nil
-                    self?.pendingJSDialogID = nil
                     completion.complete(true)
                 })
                 alert.addAction(UIAlertAction(title: NSLocalizedString("cancel", comment: ""), style: .cancel) { _ in
-                    self?.pendingJSDialogCancel = nil
-                    self?.pendingJSDialogID = nil
                     completion.complete(false)
                 })
                 return alert
@@ -982,19 +980,15 @@ extension LukerPopupWebViewController: WKUIDelegate {
         presentJavaScriptDialog(
             in: webView,
             cancelValue: nil,
-            buildAlert: { [weak self] completion in
+            buildAlert: { completion in
                 let alert = UIAlertController(title: nil, message: prompt, preferredStyle: .alert)
                 alert.addTextField { textField in
                     textField.text = defaultText
                 }
                 alert.addAction(UIAlertAction(title: NSLocalizedString("ok", comment: ""), style: .default) { [weak alert] _ in
-                    self?.pendingJSDialogCancel = nil
-                    self?.pendingJSDialogID = nil
                     completion.complete(alert?.textFields?.first?.text)
                 })
                 alert.addAction(UIAlertAction(title: NSLocalizedString("cancel", comment: ""), style: .cancel) { _ in
-                    self?.pendingJSDialogCancel = nil
-                    self?.pendingJSDialogID = nil
                     completion.complete(nil)
                 })
                 return alert
