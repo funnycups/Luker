@@ -192,4 +192,58 @@ describe('builtin-presets registry', () => {
         expect(zeroDeclined).toEqual({ saved: false, name: 'ZeroIndexPreset' });
         expect(fetchImpl).not.toHaveBeenCalled();
     });
+
+    test('isolates caller AbortSignals on shared in-flight loads and aborts underlying fetch only when all subscribers abort', async () => {
+        const fetchSignals = [];
+        const fetchResolvers = [];
+        const fetchImpl = jest.fn((_url, init = {}) => {
+            fetchSignals.push(init.signal);
+            return new Promise((resolve, reject) => {
+                init.signal?.addEventListener('abort', () => {
+                    const err = new Error('Underlying fetch aborted');
+                    err.name = 'AbortError';
+                    reject(err);
+                }, { once: true });
+                fetchResolvers.push({ resolve, reject });
+            });
+        });
+
+        // Case 1: Caller 1 aborts while Caller 2 is still waiting -> Caller 1 rejects immediately, Caller 2 succeeds
+        const c1 = new AbortController();
+        const c2 = new AbortController();
+        const p1 = ensureBuiltinPresetLoaded(BUILTIN_PRESET_REFS.pluginOnly, { fetchImpl, signal: c1.signal });
+        const p2 = ensureBuiltinPresetLoaded(BUILTIN_PRESET_REFS.pluginOnly, { fetchImpl, signal: c2.signal });
+
+        expect(fetchImpl).toHaveBeenCalledTimes(1);
+        expect(fetchSignals[0]?.aborted).toBe(false);
+
+        c1.abort();
+        await expect(p1).rejects.toMatchObject({ name: 'AbortError' });
+        expect(fetchSignals[0]?.aborted).toBe(false);
+
+        fetchResolvers[0].resolve({
+            ok: true,
+            json: async () => ({ temperature: 0.65, prompts: [] }),
+        });
+        await expect(p2).resolves.toMatchObject({ temperature: 0.65 });
+
+        // Case 2: Single subscriber aborts -> underlying fetch is aborted and a subsequent call starts a fresh fetch
+        clearBuiltinPresetCache();
+        const c3 = new AbortController();
+        const p3 = ensureBuiltinPresetLoaded(BUILTIN_PRESET_REFS.agentDirector, { fetchImpl, signal: c3.signal });
+        expect(fetchImpl).toHaveBeenCalledTimes(2);
+        expect(fetchSignals[1]?.aborted).toBe(false);
+
+        c3.abort();
+        await expect(p3).rejects.toMatchObject({ name: 'AbortError' });
+        expect(fetchSignals[1]?.aborted).toBe(true);
+
+        const p4 = ensureBuiltinPresetLoaded(BUILTIN_PRESET_REFS.agentDirector, { fetchImpl });
+        expect(fetchImpl).toHaveBeenCalledTimes(3);
+        fetchResolvers[2].resolve({
+            ok: true,
+            json: async () => ({ temperature: 0.9, prompts: [] }),
+        });
+        await expect(p4).resolves.toMatchObject({ temperature: 0.9 });
+    });
 });

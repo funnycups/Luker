@@ -77,14 +77,22 @@ function requireBuiltinMeta(refOrId) {
 }
 
 /**
+ * @param {unknown} reason
+ * @returns {Error}
+ */
+function createAbortError(reason) {
+    if (reason instanceof Error) return reason;
+    const err = new Error(typeof reason === 'string' && reason ? reason : 'Built-in preset load aborted.');
+    err.name = 'AbortError';
+    return err;
+}
+
+/**
  * @param {AbortSignal|undefined} signal
  */
 function throwIfAborted(signal) {
     if (!signal?.aborted) return;
-    if (signal.reason instanceof Error) throw signal.reason;
-    const err = new Error(typeof signal.reason === 'string' && signal.reason ? signal.reason : 'Built-in preset load aborted.');
-    err.name = 'AbortError';
-    throw err;
+    throw createAbortError(signal.reason);
 }
 
 /**
@@ -207,21 +215,29 @@ export async function ensureBuiltinPresetLoaded(refOrId, opts = {}) {
         return clonePreset(existing);
     }
 
-    let loadPromise = inFlightLoads.get(meta.id);
-    if (!loadPromise) {
+    let entry = inFlightLoads.get(meta.id);
+    if (!entry) {
         const fetchImpl = opts?.fetchImpl ?? globalThis.fetch;
         if (typeof fetchImpl !== 'function') {
             throw new Error(`Failed to load built-in preset "${meta.id}" (${meta.url}): fetch is unavailable.`);
         }
         const generation = cacheGeneration;
-        const fetchOptions = signal ? { signal } : {};
+        const controller = new AbortController();
+        const nextEntry = {
+            controller,
+            refs: 0,
+            settled: false,
+            promise: null,
+        };
 
-        loadPromise = (async () => {
+        nextEntry.promise = (async () => {
             let response;
             try {
-                response = await fetchImpl(meta.url, fetchOptions);
+                response = await fetchImpl(meta.url, { signal: controller.signal });
             } catch (err) {
-                if (err?.name === 'AbortError') throw err;
+                if (err?.name === 'AbortError' || controller.signal.aborted) {
+                    throw err?.name === 'AbortError' ? err : createAbortError(controller.signal.reason);
+                }
                 const detail = err instanceof Error ? err.message : String(err ?? 'Unknown network error');
                 throw new Error(`Failed to load built-in preset "${meta.id}" (${meta.url}): ${detail}`);
             }
@@ -246,20 +262,69 @@ export async function ensureBuiltinPresetLoaded(refOrId, opts = {}) {
 
             const stripped = stripOpenAIConnectionFieldsFromPreset(parsed);
             const normalized = clonePreset(stripped);
-            if (generation === cacheGeneration) {
+            if (generation === cacheGeneration && !controller.signal.aborted) {
                 cachedPresets.set(meta.id, normalized);
             }
             return normalized;
         })().finally(() => {
-            if (inFlightLoads.get(meta.id) === loadPromise) {
+            nextEntry.settled = true;
+            if (inFlightLoads.get(meta.id) === nextEntry) {
                 inFlightLoads.delete(meta.id);
             }
         });
+        nextEntry.promise.catch(() => {});
 
-        inFlightLoads.set(meta.id, loadPromise);
+        inFlightLoads.set(meta.id, nextEntry);
+        entry = nextEntry;
     }
 
-    const loaded = await loadPromise;
+    entry.refs += 1;
+    let released = false;
+    const releaseSubscriber = (abortedByCaller) => {
+        if (released) return;
+        released = true;
+        entry.refs -= 1;
+        if (abortedByCaller && entry.refs <= 0 && !entry.settled) {
+            if (inFlightLoads.get(meta.id) === entry) {
+                inFlightLoads.delete(meta.id);
+            }
+            entry.controller.abort(signal?.reason);
+        }
+    };
+
+    let loaded;
+    if (!signal) {
+        try {
+            loaded = await entry.promise;
+        } finally {
+            releaseSubscriber(false);
+        }
+    } else {
+        loaded = await new Promise((resolve, reject) => {
+            const onAbort = () => {
+                releaseSubscriber(true);
+                reject(createAbortError(signal.reason));
+            };
+            if (signal.aborted) {
+                onAbort();
+                return;
+            }
+            signal.addEventListener('abort', onAbort, { once: true });
+            entry.promise.then(
+                (value) => {
+                    signal.removeEventListener('abort', onAbort);
+                    releaseSubscriber(false);
+                    resolve(value);
+                },
+                (err) => {
+                    signal.removeEventListener('abort', onAbort);
+                    releaseSubscriber(false);
+                    reject(err);
+                },
+            );
+        });
+    }
+
     throwIfAborted(signal);
     return clonePreset(loaded);
 }
@@ -355,5 +420,8 @@ export async function copyBuiltinPresetToLibrary(refOrId, targetName, opts = {})
 export function clearBuiltinPresetCache() {
     cacheGeneration += 1;
     cachedPresets.clear();
+    for (const entry of inFlightLoads.values()) {
+        entry?.controller?.abort?.();
+    }
     inFlightLoads.clear();
 }
