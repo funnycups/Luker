@@ -7,7 +7,7 @@ import git from 'isomorphic-git';
 
 import { STAGING_PREFIX, isStagingEntryName, sweepStaleStaging, makeStagingPath, swapDirectoryInto, fingerprintDirectory } from '../../src/sync/staging.js';
 import { atomicFs } from '../../src/sync/pipeline/atomic-fs.js';
-import { ensureShadowRepo, snapshotLiveToShadow, reconcileShadowToLive } from '../../src/sync/shadow.js';
+import { ensureShadowRepo, snapshotLiveToShadow } from '../../src/sync/shadow.js';
 import { deviceLabelForCommit } from '../../src/sync/pipeline/commit-provenance.js';
 import { makeUserDirs } from './_lib/user-dirs.js';
 import { commitFiles } from './_lib/commits.js';
@@ -186,7 +186,6 @@ describe('sync staging helpers', () => {
         const result = await snapshotLiveToShadow({ userRoot: root, peerId: 'p', directories: dirs, enabledCategoryIds: ['characters'] });
         const shadow = await ensureShadowRepo({ userRoot: root, peerId: 'p' });
         expect(await git.listFiles({ fs: atomicFs, gitdir: shadow.gitDir, ref: result.oid })).toEqual(['characters/a.png']);
-        await reconcileShadowToLive({ userRoot: root, peerId: 'p', directories: dirs, enabledCategoryIds: ['characters'] });
         expect(fs.readFileSync(path.join(staging, 'partial.png'), 'utf8')).toBe('PART');
     });
 
@@ -207,7 +206,6 @@ describe('sync staging helpers', () => {
         const snapshot = await snapshotLiveToShadow({ userRoot: root, peerId: 'p', directories: dirs, enabledCategoryIds: ['worlds', 'chats'] });
         expect(await git.listFiles({ fs: atomicFs, gitdir: shadow.gitDir, ref: snapshot.oid })).toEqual(neighbors.sort());
         expect(await git.listFiles({ fs: atomicFs, gitdir: shadow.gitDir, ref: old })).toEqual([...artifacts, ...neighbors].sort());
-        await reconcileShadowToLive({ userRoot: root, peerId: 'p', directories: dirs, enabledCategoryIds: ['worlds', 'chats'] });
         for (const rel of [...artifacts, ...neighbors]) expect(fs.readFileSync(path.join(root, rel), 'utf8')).toBe(`retained ${rel}`);
     });
 

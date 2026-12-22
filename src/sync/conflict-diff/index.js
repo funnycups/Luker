@@ -269,10 +269,15 @@ function codedError(code, message) {
 }
 
 /**
- * @param {{ path: string, left: Buffer | null, right: Buffer | null, nodeId: string, offset?: number }} args
+ * @param {{ path: string, left: Buffer | null, right: Buffer | null, nodeId: string, offset?: number, beforeOffset?: number, afterOffset?: number }} args
  */
-export function readConflictValue({ path: relPath, left, right, nodeId, offset = 0 }) {
+export function readConflictValue({ path: relPath, left, right, nodeId, offset = 0, beforeOffset, afterOffset }) {
     if (!Number.isInteger(offset) || offset < 0) throw codedError('INVALID_OFFSET', 'The value offset must be a non-negative integer.');
+    const resolvedBeforeOffset = beforeOffset ?? offset;
+    const resolvedAfterOffset = afterOffset ?? offset;
+    if (!Number.isInteger(resolvedBeforeOffset) || resolvedBeforeOffset < 0 || !Number.isInteger(resolvedAfterOffset) || resolvedAfterOffset < 0) {
+        throw codedError('INVALID_OFFSET', 'The value offset must be a non-negative integer.');
+    }
     const { values } = buildConflictView({ path: relPath, left, right });
     const resolver = values.get(String(nodeId));
     if (!resolver) throw codedError('UNKNOWN_NODE', 'The requested conflict node does not exist.');
@@ -288,14 +293,18 @@ export function readConflictValue({ path: relPath, left, right, nodeId, offset =
             nextOffset: page.nextOffset,
         };
     }
-    const before = cellPage(source.before, offset);
-    const after = cellPage(source.after, offset);
+    const before = cellPage(source.before, resolvedBeforeOffset);
+    const after = cellPage(source.after, resolvedAfterOffset);
     return {
         nodeId: String(nodeId),
         mode: 'cells',
         before,
         after,
         offset,
+        beforeOffset: resolvedBeforeOffset,
+        afterOffset: resolvedAfterOffset,
+        nextBeforeOffset: before.nextOffset,
+        nextAfterOffset: after.nextOffset,
         nextOffset: before.nextOffset ?? after.nextOffset,
     };
 }

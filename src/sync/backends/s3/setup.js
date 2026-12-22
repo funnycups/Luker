@@ -30,7 +30,13 @@ async function readKeyinfo(transport, context) {
     const result = await transport.get('keyinfo.json');
     if (!result) return null;
     let bytes;
-    try { bytes = await result.body.transformToByteArray(); } catch { fail('UNREACHABLE'); }
+    try {
+        bytes = await result.body.transformToByteArray();
+    } catch {
+        fail('UNREACHABLE');
+    } finally {
+        result.body.destroy();
+    }
     let parsed;
     try { parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); } catch { fail('S3_KEYINFO_INVALID'); }
     return validateKeyinfo(parsed, context);

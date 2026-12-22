@@ -157,7 +157,6 @@ const INTERNAL_RUN_GATED_WRITE_ROUTES = new Set([
     'POST /api/extensions/install',
     'POST /api/extensions/update',
     'POST /api/skills/import-from-url',
-    'POST /api/stats/update',
 ]);
 
 // Endpoints that invoke runWholesaleWrite(...) internally around the resolved

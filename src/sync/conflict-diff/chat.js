@@ -45,7 +45,9 @@ function messageLabel(item) {
     const name = typeof message.name === 'string' ? message.name.trim() : '';
     const line = firstLine(message.mes);
     const label = name && line ? `${name}: ${line}` : name || line || `#${item.key}`;
-    return label.length > 60 ? label.slice(0, 60) : label;
+    // downstream-limit(ui-layout): keep conflict tree message labels compact inside the diff sidebar
+    const chars = Array.from(label);
+    return chars.length > 60 ? chars.slice(0, 60).join('') : label;
 }
 
 function messageEntry(item, builder) {

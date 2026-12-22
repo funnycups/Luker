@@ -25,6 +25,7 @@ import {
     closeSyncSession,
     consumeSyncSession,
     createPairingCredentials,
+    peekPairingCode,
     consumePairingCode,
     restorePairingCode,
     peekShortPairingToken,
@@ -37,6 +38,9 @@ import {
     PAIR_CODE_HEADER,
     PAIR_SHORT_TOKEN_HEADER,
 } from '../sync/session.js';
+import { StorageReadOnlyError } from '../storage/errors.js';
+import { assertWritable } from '../storage/read-only-mode.js';
+import { getConfigValue } from '../util.js';
 import { assertSafeBackendId, readRegistry, setLanAutoLabelIfBlank, setLanSecret, setLanPeerBaseUrl, setLanPeerDeviceLabel, resolveDeviceLabel, upsertLanBackend } from '../sync/state.js';
 import { normalizeDeviceLabel } from '../sync/device-label.js';
 import { SYNC_CATEGORIES } from '../sync/categories.js';
@@ -143,8 +147,14 @@ function requireSyncToken(request, response, next) {
  * @returns {Promise<import('../sync/shadow.js').ShadowPaths>}
  */
 async function shadowFor(session) {
-    const { userRoot, peerId } = session;
+    const { userRoot, peerId, owner } = session;
     if (!userRoot) throw new Error('Sync session missing userRoot');
+    if (getConfigValue('enableUserAccounts', false, 'boolean') && typeof owner?.getCurrentProfile === 'function') {
+        const profile = await owner.getCurrentProfile();
+        if (!profile || profile.enabled === false) {
+            throw syncError('PEER_FORGOTTEN', `No active account for sync backend ${peerId}`);
+        }
+    }
     if (syncService.isRemoving(userRoot, peerId)) throw syncError('PEER_FORGOTTEN', `No sync backend ${peerId}`);
     const entry = (await readRegistry({ userRoot })).backends[peerId];
     const paths = getShadowPaths({ userRoot, peerId });
@@ -224,29 +234,47 @@ function secretsMatch(a, b) {
  */
 async function resolveOfferUser({ userStore, peerId, pairCode, presentedSecret }) {
     const prefix = peerId.split('@')[0];
+    if (pairCode) {
+        const peeked = peekPairingCode(pairCode);
+        if (!peeked) {
+            return { status: 401, code: 'PAIR_CODE_EXPIRED' };
+        }
+        const expectedHandle = sanitizeHandleForPeerId(peeked.handle);
+        if (prefix !== expectedHandle) {
+            return { status: 412, code: 'HANDLE_MISMATCH', extra: { gotHandle: prefix, expectedHandle } };
+        }
+        if (peerId !== peeked.peerId) {
+            return { status: 401, code: 'PAIR_CODE_EXPIRED' };
+        }
+        const profile = await userStore.getProfile(peeked.handle);
+        if (!profile || profile.enabled === false) {
+            return { status: 404, code: 'PEER_FORGOTTEN' };
+        }
+        const directories = userStore.getDirectories(peeked.handle);
+        const entry = (await readRegistry({ userRoot: directories.root })).backends[peerId];
+        if (entry?.kind !== 'lan') {
+            return { status: 404, code: 'PEER_FORGOTTEN' };
+        }
+        const consumedCode = consumePairingCode(pairCode, { handle: peeked.handle, peerId });
+        if (!consumedCode) {
+            return { status: 401, code: 'PAIR_CODE_EXPIRED' };
+        }
+        return { status: 200, user: { profile, directories }, consumedCode, issuedSecret: crypto.randomBytes(32).toString('hex') };
+    }
+
     const allHandles = await userStore.listHandles();
     const handles = allHandles.filter(handle => sanitizeHandleForPeerId(handle) === prefix);
-    if (handles.length === 0) {
-        return { status: 412, code: 'HANDLE_MISMATCH', extra: { gotHandle: prefix, expectedHandle: allHandles.length === 1 ? sanitizeHandleForPeerId(allHandles[0]) : null } };
-    }
-    let registered = false;
     for (const handle of handles) {
         const profile = await userStore.getProfile(handle);
         if (!profile || profile.enabled === false) continue;
         const directories = userStore.getDirectories(handle);
         const entry = (await readRegistry({ userRoot: directories.root })).backends[peerId];
         if (entry?.kind !== 'lan') continue;
-        registered = true;
-        if (pairCode) {
-            const consumedCode = consumePairingCode(pairCode, { handle, peerId });
-            if (consumedCode) {
-                return { status: 200, user: { profile, directories }, consumedCode, issuedSecret: crypto.randomBytes(32).toString('hex') };
-            }
-        } else if (entry.lan.syncSecret && secretsMatch(entry.lan.syncSecret, presentedSecret)) {
+        if (entry.lan.syncSecret && secretsMatch(entry.lan.syncSecret, presentedSecret)) {
             return { status: 200, user: { profile, directories } };
         }
     }
-    return registered ? { status: 401, code: pairCode ? 'PAIR_CODE_EXPIRED' : 'PEER_AUTH_FAILED' } : { status: 404, code: 'PEER_FORGOTTEN' };
+    return { status: 401, code: 'PEER_AUTH_FAILED' };
 }
 
 /**
@@ -549,6 +577,7 @@ export function createSyncProtocolRouter({ userStore = defaultUserStore, network
             }
             const { userRoot, peerId } = request.syncSession;
             try {
+                assertWritable();
                 const shadow = await shadowFor(request.syncSession);
                 // A removal queued on the shadow lock deletes the shadow, so
                 // each section that writes into it checks the backend again.
@@ -565,6 +594,7 @@ export function createSyncProtocolRouter({ userStore = defaultUserStore, network
                 });
                 response.json({ oid });
             } catch (e) {
+                if (e instanceof StorageReadOnlyError) return response.status(503).json({ error: 'storage_read_only', code: 'storage_read_only', message: e.message });
                 if (e.code === 'PEER_FORGOTTEN') return sendPeerForgotten(response);
                 console.error('[sync] object write failed', e);
                 response.status(500).json({ error: 'Internal error' });
@@ -593,6 +623,7 @@ export function createSyncProtocolRouter({ userStore = defaultUserStore, network
         const expectedOid = String(request.body?.expectedOid || '').toLowerCase() || ZERO_OID;
         const newOid = String(request.body?.newOid || '').toLowerCase();
         try {
+            assertWritable();
             await shadowFor(request.syncSession);
             if (ref !== incomingRefFor(peerId)) {
                 return response.status(400).json({ error: 'Invalid ref' });
@@ -621,6 +652,7 @@ export function createSyncProtocolRouter({ userStore = defaultUserStore, network
             if (swap) return response.status(swap.status).json(swap.body);
             response.json({ ref, oid: newOid });
         } catch (e) {
+            if (e instanceof StorageReadOnlyError) return response.status(503).json({ error: 'storage_read_only', code: 'storage_read_only', message: e.message });
             if (e.code === 'PEER_FORGOTTEN') return sendPeerForgotten(response);
             console.error('[sync] ref write failed', e);
             response.status(500).json({ error: 'Internal error' });
@@ -635,8 +667,10 @@ export function createSyncProtocolRouter({ userStore = defaultUserStore, network
     router.post('/session/notify', requireSyncToken, async (request, response) => {
         const { owner, peerId } = request.syncSession;
         try {
+            assertWritable();
             await shadowFor(request.syncSession);
         } catch (e) {
+            if (e instanceof StorageReadOnlyError) return response.status(503).json({ error: 'storage_read_only', code: 'storage_read_only', message: e.message });
             if (e.code === 'PEER_FORGOTTEN') return sendPeerForgotten(response);
             console.error('[sync] notify failed', e);
             return response.status(500).json({ error: 'Internal error' });
@@ -689,6 +723,7 @@ export function createSyncProtocolRouter({ userStore = defaultUserStore, network
         let succeeded = false;
         const forgotten = () => sendPeerForgotten(response);
         try {
+            assertWritable();
             const resolved = (pairCode || !shortToken)
                 ? await resolveOfferUser({ userStore, peerId: rawPeerId, pairCode, presentedSecret })
                 : await resolveOfferByShortToken({ userStore, shortToken, peerId: rawPeerId, claimedHandle });
@@ -742,6 +777,7 @@ export function createSyncProtocolRouter({ userStore = defaultUserStore, network
                 });
             });
         } catch (error) {
+            if (error instanceof StorageReadOnlyError) return response.status(503).json({ error: 'storage_read_only', code: 'storage_read_only', message: error.message });
             if (error?.code === 'UNKNOWN_BACKEND' || error?.code === 'PEER_FORGOTTEN') return forgotten();
             if (error?.code === 'SYNC_BACKEND_MAINTENANCE') return response.status(409).json({ error: error.message, code: error.code });
             if (error?.code === 'SYNC_PRIVATE_ADDRESS') return response.status(403).json({ error: error.message, code: error.code });
@@ -773,6 +809,10 @@ export function createSyncProtocolRouter({ userStore = defaultUserStore, network
         const token = extractToken(request);
         closeSyncSession(token);
         response.json({ ok: true });
+    });
+
+    router.use('/session', requireSyncToken, (_request, response) => {
+        response.status(404).json({ error: 'Not found' });
     });
 
     return router;
@@ -865,6 +905,12 @@ export function createSyncAdminRouter({ userStore = defaultUserStore, network, l
      * its accept form with the same selection — pairing implies shared scope.
      */
     router.post('/pair/start', express.json({ limit: '4kb' }), async (request, response) => {
+        try {
+            assertWritable();
+        } catch (error) {
+            if (error instanceof StorageReadOnlyError) return response.status(503).json({ error: 'storage_read_only', code: 'storage_read_only', message: error.message });
+            throw error;
+        }
         const user = request.user;
         if (!user?.profile?.handle || !user?.directories?.root) {
             return response.status(401).json({ error: 'Auth required' });
@@ -1063,6 +1109,12 @@ export function createSyncAdminRouter({ userStore = defaultUserStore, network, l
      * the first sync, plus `backendId` and `label`.
      */
     router.post('/pair/accept', express.json({ limit: '4kb' }), async (request, response) => {
+        try {
+            assertWritable();
+        } catch (error) {
+            if (error instanceof StorageReadOnlyError) return response.status(503).json({ error: 'storage_read_only', code: 'storage_read_only', message: error.message });
+            throw error;
+        }
         const user = request.user;
         if (!user?.profile?.handle || !user?.directories?.root) {
             return response.status(401).json({ error: 'Auth required' });

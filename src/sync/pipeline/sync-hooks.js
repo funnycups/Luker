@@ -1,6 +1,7 @@
 import path from 'node:path';
 
 import { invalidateAllCharacterCaches } from '../../characters/cache.js';
+import { invalidateThumbnail } from '../../media/thumbnails.js';
 import { invalidateSkillMemoryIndex } from '../../skills/index-invalidation.js';
 
 /**
@@ -74,7 +75,7 @@ function classifyReconcileCategories(owner, touched) {
     ];
     const settingsPrefixes = [
         ...SETTINGS_PREFIXES,
-        directoryRelativePrefix(root, dirs.openaiSettings, 'OpenAI Settings/'),
+        directoryRelativePrefix(root, dirs.openAI_Settings, 'OpenAI Settings/'),
         directoryRelativePrefix(root, dirs.novelAI_Settings, 'NovelAI Settings/'),
         directoryRelativePrefix(root, dirs.koboldAI_Settings, 'KoboldAI Settings/'),
         directoryRelativePrefix(root, dirs.textGen_Settings, 'TextGen Settings/'),
@@ -84,9 +85,9 @@ function classifyReconcileCategories(owner, touched) {
         directoryRelativePrefix(root, dirs.reasoning, 'reasoning/'),
         directoryRelativePrefix(root, dirs.themes, 'themes/'),
         directoryRelativePrefix(root, dirs.movingUI, 'movingUI/'),
-        directoryRelativePrefix(root, dirs.quickReplies, 'QuickReplies/'),
+        directoryRelativePrefix(root, dirs.quickreplies, 'QuickReplies/'),
         directoryRelativePrefix(root, dirs.backgrounds, 'backgrounds/'),
-        directoryRelativePrefix(root, dirs.globalStates, 'states/'),
+        directoryRelativePrefix(root, dirs.states, 'states/'),
         directoryRelativePrefix(root, dirs.extensions, 'extensions/'),
     ];
 
@@ -184,10 +185,13 @@ function invalidateDomainCachesAfterReconcile(owner, report) {
     const charactersDir = owner?.directories?.characters
         || (typeof root === 'string' && root ? path.resolve(root, 'characters') : '');
     const charactersPrefix = directoryRelativePrefix(root, owner?.directories?.characters, 'characters/');
+    const avatarsPrefix = directoryRelativePrefix(root, owner?.directories?.avatars, 'User Avatars/');
+    const backgroundsPrefix = directoryRelativePrefix(root, owner?.directories?.backgrounds, 'backgrounds/');
     const skillsPrefix = 'skills/';
 
     const characterFilePaths = new Set();
     const characterAvatars = new Set();
+    const thumbnailInvalidations = [];
     let skillsTouched = false;
 
     for (const relPath of touched) {
@@ -204,10 +208,23 @@ function invalidateDomainCachesAfterReconcile(owner, report) {
                 const avatar = suffix.split('/')[0];
                 if (avatar) {
                     characterAvatars.add(avatar);
+                    if (!suffix.includes('/')) {
+                        thumbnailInvalidations.push(['avatar', avatar]);
+                    }
                 }
                 if (charactersDir) {
                     characterFilePaths.add(path.resolve(charactersDir, ...suffix.split('/')));
                 }
+            }
+        } else if (normalized.startsWith(avatarsPrefix)) {
+            const suffix = normalized.slice(avatarsPrefix.length);
+            if (suffix && !suffix.includes('/')) {
+                thumbnailInvalidations.push(['persona', suffix]);
+            }
+        } else if (normalized.startsWith(backgroundsPrefix)) {
+            const suffix = normalized.slice(backgroundsPrefix.length);
+            if (suffix && !suffix.includes('/')) {
+                thumbnailInvalidations.push(['bg', suffix]);
             }
         }
     }
@@ -217,6 +234,11 @@ function invalidateDomainCachesAfterReconcile(owner, report) {
             filePaths: characterFilePaths,
             avatars: characterAvatars,
         });
+    }
+    if (thumbnailInvalidations.length > 0 && owner?.directories) {
+        for (const [type, file] of thumbnailInvalidations) {
+            invalidateThumbnail(owner.directories, type, file);
+        }
     }
     if (skillsTouched) {
         invalidateSkillMemoryIndex(owner.handle);

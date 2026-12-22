@@ -63,30 +63,47 @@ describe('isBasicAuthExemptRequest', () => {
         })).toBe(false);
     });
 
-    test('matches LAN-sync session routes on both GET and POST', () => {
+    test('matches LAN-sync session routes on both GET and POST only with a valid Bearer token', () => {
+        const headers = { authorization: `Bearer ${'a'.repeat(64)}` };
         // GET — peer fetches manifest / single object.
         expect(isBasicAuthExemptRequest({
             method: 'GET',
             path: '/api/sync/v1/session/manifest',
+            headers,
         })).toBe(true);
         expect(isBasicAuthExemptRequest({
             method: 'GET',
             path: `/api/sync/v1/session/object/${'a'.repeat(40)}`,
+            headers,
         })).toBe(true);
 
         // POST — peer uploads object / ref / close.
         expect(isBasicAuthExemptRequest({
             method: 'POST',
             path: '/api/sync/v1/session/object',
+            headers,
         })).toBe(true);
         expect(isBasicAuthExemptRequest({
             method: 'POST',
             path: '/api/sync/v1/session/ref',
+            headers,
         })).toBe(true);
         expect(isBasicAuthExemptRequest({
             method: 'POST',
             path: '/api/sync/v1/session/close',
+            headers,
         })).toBe(true);
+
+        // Missing Bearer token or unknown /session subpath must NOT bypass basic auth.
+        expect(isBasicAuthExemptRequest({
+            method: 'GET',
+            path: '/api/sync/v1/session/manifest',
+        })).toBe(false);
+        expect(isBasicAuthExemptRequest({
+            method: 'POST',
+            path: '/api/sync/v1/session/unmatched',
+            headers,
+        })).toBe(false);
     });
 
     test('exempts the sync /health probe but not other non-session sync paths', () => {

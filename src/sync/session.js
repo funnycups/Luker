@@ -56,6 +56,14 @@ const LOCKED_SHORT_TOKENS = new Cache(PAIR_CODE_TTL_MS);
 const SESSIONS = new Cache(SYNC_SESSION_TTL_MS);
 const TOKEN_PATTERN = /^[a-f0-9]{64}$/i;
 
+function sweepExpiredEntries(cache, now = Date.now()) {
+    for (const [key, entry] of cache.cache) {
+        if (!entry || entry.expiry <= now) {
+            cache.remove(key);
+        }
+    }
+}
+
 /**
  * Coerce arbitrary input to a canonical 64-hex token, or `''` if it
  * isn't one. Lowercased so a hex string typed in either case still hits
@@ -91,6 +99,7 @@ export function createSyncSession(payload) {
     if (!payload?.handle || !payload?.peerId || !payload?.userRoot) {
         throw new Error('createSyncSession requires handle, peerId, and userRoot');
     }
+    sweepExpiredEntries(SESSIONS);
     const token = crypto.randomBytes(32).toString('hex');
     const expiresAt = Date.now() + SYNC_SESSION_TTL_MS;
     SESSIONS.set(token, { ...payload, userRoot: path.resolve(payload.userRoot), createdAt: Date.now(), expiresAt });
@@ -162,6 +171,10 @@ export function createPairingCredentials(payload, { includeShortToken = true } =
     if (!payload?.handle || !payload?.peerId) {
         throw new Error('createPairingCredentials requires handle and peerId');
     }
+    const now = Date.now();
+    sweepExpiredEntries(PAIRING_CODES, now);
+    sweepExpiredEntries(SHORT_PAIRING_TOKENS, now);
+    sweepExpiredEntries(LOCKED_SHORT_TOKENS, now);
     const pairCode = crypto.randomBytes(32).toString('hex');
     let shortToken = null;
     if (includeShortToken) {
@@ -198,6 +211,25 @@ export function createPairingCredentials(payload, { includeShortToken = true } =
  */
 export function createPairingCode(payload) {
     return createPairingCredentials(payload, { includeShortToken: false }).pairCode;
+}
+
+/**
+ * Look up an active, non-expired 256-bit pairing code without consuming it.
+ *
+ * @param {string} code
+ * @returns {{ handle: string, peerId: string, pairCode: string, shortToken: string | null, createdAt: number } | null}
+ */
+export function peekPairingCode(code) {
+    const normalized = normalizeToken(code);
+    if (!normalized) return null;
+    const payload = PAIRING_CODES.get(normalized);
+    if (!payload) return null;
+    if (Date.now() - payload.createdAt >= PAIR_CODE_TTL_MS) {
+        PAIRING_CODES.remove(normalized);
+        if (payload.shortToken) SHORT_PAIRING_TOKENS.remove(payload.shortToken);
+        return null;
+    }
+    return payload;
 }
 
 /**
@@ -321,6 +353,8 @@ export function restoreShortPairingToken(payload) {
  */
 export function recordFailedShortTokenAttempt() {
     const now = Date.now();
+    sweepExpiredEntries(PAIRING_CODES, now);
+    sweepExpiredEntries(LOCKED_SHORT_TOKENS, now);
     const lockedPeerIds = [];
     const lockedSet = new Set();
     for (const [token, entry] of SHORT_PAIRING_TOKENS.cache) {

@@ -15,8 +15,8 @@ const PROXY_FORWARDING_HEADERS = new Set([
 
 const SYNC_HEALTH_PATH_PATTERN = /^\/api\/sync\/v1\/health\/?$/i;
 const SYNC_OFFER_PATH_PATTERN = /^\/api\/sync\/v1\/session\/offer\/?$/i;
-const SYNC_OFFER_PREFIX_PATTERN = /^\/api\/sync\/v1\/session\/offer(?:\/|$)/i;
-const SYNC_SESSION_PATH_PATTERN = /^\/api\/sync\/v1\/session\/.+$/i;
+const SYNC_SESSION_GET_PATH_PATTERN = /^\/api\/sync\/v1\/session\/(?:manifest\/?|object\/[a-f0-9]{40})$/i;
+const SYNC_SESSION_POST_PATH_PATTERN = /^\/api\/sync\/v1\/session\/(?:object|ref|notify|close)\/?$/i;
 const BEARER_TOKEN_PATTERN = /^Bearer\s+[a-f0-9]{64}$/i;
 const LAN_MIGRATION_TRANSFER_PATH_PATTERN = new RegExp(
     `^${LAN_MIGRATION_PATH_PREFIX.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[a-f0-9]{64}$`,
@@ -123,9 +123,8 @@ export function isPrivateLanSyncProtocolRequest(req) {
         return hasOfferCredentialHeader(headers);
     }
     if (
-        (method === 'GET' || method === 'POST')
-        && SYNC_SESSION_PATH_PATTERN.test(decodedPath)
-        && !SYNC_OFFER_PREFIX_PATTERN.test(decodedPath)
+        (method === 'GET' && SYNC_SESSION_GET_PATH_PATTERN.test(decodedPath))
+        || (method === 'POST' && SYNC_SESSION_POST_PATH_PATTERN.test(decodedPath))
     ) {
         return BEARER_TOKEN_PATTERN.test(getNormalizedHeader(headers, 'authorization').trim());
     }

@@ -56,8 +56,10 @@ export async function readIndexedPacks(paths) {
                 || !Number.isSafeInteger(record.size) || record.size < 41) fail();
         }
         return ledger;
-    } catch {
-        await fs.rename(file, `${file}.unreadable-${random()}`);
+    } catch (error) {
+        const quarantinePath = `${file}.unreadable-${random()}`;
+        console.warn(`[sync] quarantining unreadable S3 pack ledger to ${quarantinePath}`, error);
+        await fs.rename(file, quarantinePath);
         return emptyLedger();
     }
 }
@@ -77,9 +79,10 @@ async function looseObject(paths, oid) {
     return { type, body };
 }
 
-async function quarantine(paths, files) {
+async function quarantine(paths, files, reason) {
     const root = path.join(paths.peerDir, `.s3-invalid-${random()}`);
     safePath(paths, root);
+    console.warn(`[sync] quarantining invalid S3 pack artifacts to ${root}`, { files: files.map(f => path.basename(f)), reason });
     await fs.mkdir(root, { mode: 0o700 });
     // Rename the idx first: after this point ordinary Git cannot enumerate it.
     for (const file of files) {
@@ -102,7 +105,7 @@ async function inspectStore(paths) {
             const [packStat, indexStat] = await Promise.all([fs.lstat(packFile), fs.lstat(indexFile)]);
             if (!packStat.isFile() || !indexStat.isFile()) fail();
             pending.set(name, { indexFile, packFile });
-        } catch { await quarantine(paths, [indexFile, packFile]); }
+        } catch (error) { await quarantine(paths, [indexFile, packFile], error); }
     }
     async function readExternalObject(oid) {
         const location = lookup.get(oid);
@@ -141,7 +144,7 @@ async function inspectStore(paths) {
         }
         if (!progress) break;
     }
-    for (const pair of pending.values()) await quarantine(paths, [pair.indexFile, pair.packFile]);
+    for (const pair of pending.values()) await quarantine(paths, [pair.indexFile, pair.packFile], pair.error);
     const ledger = await readIndexedPacks(paths);
     let changed = false;
     for (const [name, record] of Object.entries(ledger.packs)) {

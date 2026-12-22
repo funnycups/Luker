@@ -12,7 +12,7 @@ import {
     parseSqlRecordBlob,
     writeSqlRecordValue,
 } from '../materialize.js';
-import { withReadOnlyBypass } from '../../storage/read-only-mode.js';
+import { assertWritable } from '../../storage/read-only-mode.js';
 import { readCommitEntries, isRejectedPath, readBlobBytes, blobOidOf, resolveTreePathUnder, SYNC_METADATA_DIR } from './git-tree.js';
 import { isChatPublicationArtifactPath, isStagingEntryName } from '../staging.js';
 import { assertConfinedPath } from '../../storage/path-confinement.js';
@@ -81,6 +81,7 @@ function isExcludedPath(directories, relPath) {
  * @returns {Promise<ReconcileReport>}
  */
 export async function reconcileLiveCas({ gitdir, directories, handle, categories, engine, base, target }) {
+    assertWritable();
     const sides = await Promise.all([
         readCommitEntries({ gitdir, commitOid: base }),
         readCommitEntries({ gitdir, commitOid: target }),
@@ -258,6 +259,7 @@ async function applySqlChanges({ changes, gitdir, directories, handle, engine, r
         const baseValue = change.baseOid ? parseSqlRecordBlob(record, await readBlobBytes({ gitdir, oid: change.baseOid })) : null;
         const targetValue = change.targetOid ? parseSqlRecordBlob(record, await readBlobBytes({ gitdir, oid: change.targetOid })) : null;
         if (targetValue === undefined) {
+            console.error('[sync] skipping unreadable target SQL record blob', { relPath: change.relPath, targetOid: change.targetOid });
             report.skipped.push(change.relPath);
             continue;
         }
@@ -265,7 +267,7 @@ async function applySqlChanges({ changes, gitdir, directories, handle, engine, r
     }
     planned.sort(compareSqlApplyOrder);
 
-    const outcome = await withReadOnlyBypass(() => engine.withTransaction(handle, async (tx) => {
+    const outcome = await engine.withTransaction(handle, async (tx) => {
         // Rebuilt on every attempt: the engine may retry this callback.
         const local = emptyReconcileReport();
         for (const p of planned) {
@@ -317,6 +319,6 @@ async function applySqlChanges({ changes, gitdir, directories, handle, engine, r
             (p.targetValue === null ? local.deleted : local.written).push(p.relPath);
         }
         return local;
-    }));
+    });
     for (const key of Object.keys(outcome)) report[key].push(...outcome[key]);
 }

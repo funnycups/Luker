@@ -42,7 +42,11 @@ function entryLabel(item) {
     const comment = typeof entry.comment === 'string' ? entry.comment.trim() : '';
     if (comment) return comment;
     const content = firstLine(entry.content);
-    if (content) return content.length > 60 ? content.slice(0, 60) : content;
+    // downstream-limit(ui-layout): keep conflict tree entry labels compact inside the diff sidebar
+    if (content) {
+        const chars = Array.from(content);
+        return chars.length > 60 ? chars.slice(0, 60).join('') : content;
+    }
     return `#${entry.uid ?? item.key}`;
 }
 

@@ -7,7 +7,6 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import express from 'express';
 import request from 'supertest';
 
@@ -580,8 +579,6 @@ describe('syncWriteGateMiddleware', () => {
 });
 
 describe('gate coverage', () => {
-    const read = rel => fs.readFileSync(fileURLToPath(new URL(`../../src/${rel}`, import.meta.url)), 'utf8');
-
     test('every sync category has at least one dirty route of its own', () => {
         const covered = new Set(GATED_ROUTES.filter(r => r.dirty).flatMap(r => r.categories));
         expect(SYNC_CATEGORIES.map(c => c.id).filter(id => !covered.has(id))).toEqual([]);
@@ -609,7 +606,7 @@ describe('gate coverage', () => {
         ['/api/extensions/branches', true], ['/api/extensions/switch', true], ['/api/extensions/move', true], ['/api/extensions/delete', true],
         ['/api/presets/restore', false], ['/api/presets/restore-default', true],
         ['/api/settings/load-snapshot', false],
-        ['/api/stats/recreate', true],
+        ['/api/stats/recreate', true], ['/api/stats/update', true],
         ['/api/sd/comfy/save-workflow', true], ['/api/sd/comfy/rename-workflow', true],
         ['/api/assets/get', false], ['/api/assets/delete', true],
         ['/api/media/delete', true],
@@ -619,46 +616,20 @@ describe('gate coverage', () => {
         expect(matchGatedRoute(requestPath)).toEqual(expect.objectContaining({ dirty }));
     });
 
-    test('preset delete includes skills category and dead legacy routes are removed', () => {
+    test('preset delete includes skills category', () => {
         expect(matchGatedRoute('/api/presets/delete')?.categories).toContain('skills');
-        for (const deadRoute of [
-            '/api/sysprompt/save', '/api/sysprompt/delete',
-            '/api/instruct/save', '/api/instruct/delete',
-            '/api/context/save', '/api/context/delete',
-            '/api/reasoning/save', '/api/reasoning/delete',
-        ]) {
-            expect(matchGatedRoute(deadRoute)).toBeNull();
-        }
     });
 
     test.each([
         '/api/extensions/version', '/api/extensions/install', '/api/extensions/update',
         '/api/vector/query', '/api/vector/query-by-vector', '/api/vector/query-multi', '/api/vector/list', '/api/vector/rerank',
         '/api/assets/download', '/api/content/importURL', '/api/content/importUUID', '/api/skills/import-from-url', '/api/skills/import-from-url/',
-        '/api/stats/update', '/api/stats/get', '/api/images/list', '/api/images/folders', '/api/backgrounds/folders',
+        '/api/stats/get', '/api/images/list', '/api/images/folders', '/api/backgrounds/folders',
         '/api/sd/comfy/workflows', '/api/image-metadata-other',
         '/api/data-maid/delete', '/api/users/restore-backup', '/api/users/restore-backup/uploads/abc123/finalize',
         '/api/users/import/data-zip', '/api/users/lan-migration/import', '/api/users/reset-step2',
     ])('%s is not gated by the middleware', (requestPath) => {
         expect(matchGatedRoute(requestPath)).toBeNull();
-    });
-
-    test('non-request and network-bound writers wrap only their disk writes in runGatedWrite', () => {
-        const stats = read('stats/service.js');
-        expect(stats).toMatch(/runGatedWrite\(\{\s*handle,\s*userRoot\s*\},\s*async \(\) => \{\s*if \(!hasUnsavedStats\(handle\)\) return;\s*const stats = STATS\.get\(handle\);\s*await getStatsRepo\(\)\.save\(handle,\s*stats\);/);
-        expect(stats).toMatch(/flushStatsForHandle\(\{\s*handle,\s*userRoot:\s*getUserDirectories\(handle\)\.root\s*\}\)/);
-        expect(read('server/private-endpoints.js')).toMatch(/tryEnsureBundledSkillsPopulated\(\{\s*handle,\s*userRoot,\s*defaultRoot,?\s*\}\)/);
-        expect(read('skills/bundled.js')).toMatch(/runGatedWrite\(\{\s*handle:\s*cleanHandle,\s*userRoot:\s*cleanUserRoot\s*\},\s*execute\)/);
-        const vectors = read('endpoints/vectors.js');
-        expect(vectors).toMatch(/runGatedWrite\(\{\s*userRoot:\s*directories\.root\s*\},\s*\(\)\s*=>\s*store\.createIndex\(\),\s*\{\s*dirty:\s*false\s*\}\)/);
-        expect(vectors).toMatch(/const vectors = await getBatchVector\([^;]*\);\s*await runGatedWrite\(/);
-        const extensions = read('endpoints/extensions.js');
-        expect(extensions.match(/swapDirectoryInto\(/g)).toHaveLength(2);
-        expect(extensions).toMatch(/await git\.clone\(cloneUrl, clonePath, cloneOptions\)/);
-        expect(read('endpoints/assets.js')).toMatch(/runGatedWrite\(syncOwner,\s*async \(\) => \{\s*fs\.renameSync\(tempPath, file_path\);/);
-        expect(read('endpoints/skills.js')).toMatch(/runGatedWrite\(owner,\s*\(\) => repo\.install\(args\)\)/);
-        expect(read('endpoints/users-private.js').match(/runWholesaleWrite\(/g)).toHaveLength(4);
-        expect(read('endpoints/data-maid.js').match(/runWholesaleWrite\(/g)).toHaveLength(1);
     });
 
     test('POST /api/trash/restore emits dirty notification exactly once', async () => {

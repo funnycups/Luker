@@ -158,23 +158,20 @@ describe('handle-mismatch gate', () => {
             expect(r.body.token).toMatch(/^[a-f0-9]{64}$/);
         });
 
-        test('412 HANDLE_MISMATCH when peerId prefix differs', async () => {
+        test('401 PEER_AUTH_FAILED without disclosing handle when peerId prefix differs on durable secret', async () => {
             const d = await deviceWithBackend(HANDLE, `${HANDLE}@deadbeef`);
             const r = await d.offer({ peerId: 'bob@deadbeef', label: 'Phone', protocol: 2 }, { secret: SECRET });
-            expect(r.status).toBe(412);
-            expect(r.body).toMatchObject({ code: 'HANDLE_MISMATCH', expectedHandle: 'alice', gotHandle: 'bob' });
+            expect(r.status).toBe(401);
+            expect(r.body.code).toBe('PEER_AUTH_FAILED');
+            expect(r.body.expectedHandle).toBeUndefined();
         });
 
-        test('412 when peerId is missing an @ suffix entirely', async () => {
-            // `peerId.split('@')[0]` returns the whole string when there
-            // is no `@`. A peerId without a suffix still has to match
-            // the local handle prefix — anything else is a bug or an
-            // attacker probing the route.
+        test('401 PEER_AUTH_FAILED when peerId is missing an @ suffix on durable secret', async () => {
             const d = await deviceWithBackend(HANDLE, `${HANDLE}@deadbeef`);
             const r = await d.offer({ peerId: 'mallory', label: 'X', protocol: 2 }, { secret: SECRET });
-            expect(r.status).toBe(412);
-            expect(r.body.code).toBe('HANDLE_MISMATCH');
-            expect(r.body.gotHandle).toBe('mallory');
+            expect(r.status).toBe(401);
+            expect(r.body.code).toBe('PEER_AUTH_FAILED');
+            expect(r.body.expectedHandle).toBeUndefined();
         });
 
         test('uses the SANITIZED form on both sides of the comparison', async () => {
@@ -188,8 +185,9 @@ describe('handle-mismatch gate', () => {
             expect(ok.status).toBe(200);
             expect(ok.body.token).toMatch(/^[a-f0-9]{64}$/);
             const raw = await d.offer({ peerId: 'Alice@deadbeef', label: 'X', protocol: 2 }, { secret: SECRET });
-            expect(raw.status).toBe(412);
-            expect(raw.body).toMatchObject({ code: 'HANDLE_MISMATCH', expectedHandle: 'Alice_Foo', gotHandle: 'Alice' });
+            expect(raw.status).toBe(401);
+            expect(raw.body.code).toBe('PEER_AUTH_FAILED');
+            expect(raw.body.expectedHandle).toBeUndefined();
         });
     });
 

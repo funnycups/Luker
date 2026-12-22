@@ -113,7 +113,7 @@ export const GATED_ROUTES = Object.freeze([
     route(/^\/api\/secrets\/(write|delete|rotate|rename)$/i, ['secrets']),
     route(/^\/api\/secrets\/(read|view|find|settings)$/i, ['secrets'], { dirty: false }),
     route(/^\/api\/extensions\/(branches|switch|move|delete)$/i, ['extensions']),
-    route(/^\/api\/stats\/recreate$/i, ['stats']),
+    route(/^\/api\/stats\/(recreate|update)$/i, ['stats']),
 ]);
 
 /** @typedef {{ readers: number, writerHeld: boolean, readerWaiters: Array<() => void>, writerWaiters: Array<() => void> }} Gate */

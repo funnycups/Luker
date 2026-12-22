@@ -4,6 +4,8 @@ import { prepareS3Backend, prepareS3Unlock } from '../sync/backends/s3/setup.js'
 import { assertSafeBackendId, readRegistry, createS3BackendEntry, patchS3BackendEntry, sanitizeRegistryForClient, setDeviceLabel, resolveDeviceLabel } from '../sync/state.js';
 import { syncError } from '../sync/errors.js';
 import { defaultUserStore, ownerFromUser, syncService } from '../sync/sync-service.js';
+import { StorageReadOnlyError } from '../storage/errors.js';
+import { assertWritable } from '../storage/read-only-mode.js';
 import { statusForSyncCode } from './sync-backends.js';
 
 const invalid = () => { throw syncError('S3_SETTINGS_INVALID', 'S3_SETTINGS_INVALID'); };
@@ -26,9 +28,14 @@ export function createS3Router({ userStore = defaultUserStore, network } = {}) {
         const owner = ownerFromUser(request.user, userStore); syncService.rememberOwner(owner); return owner;
     }
     function sendError(response, error) {
+        if (error instanceof StorageReadOnlyError) {
+            return response.status(503).json({ ok: false, code: 'storage_read_only', error: 'storage_read_only', message: error.message });
+        }
         const code = typeof error?.code === 'string' ? error.code : 'SYNC_FAILED';
+        const status = statusForSyncCode(code);
+        if (status === 500) console.error('[sync] s3 route failed', error);
         // All public failures use a code, never arbitrary provider/error payloads.
-        response.status(statusForSyncCode(code)).json({ ok: false, code, error: code });
+        response.status(status).json({ ok: false, code, error: code });
     }
     async function previousOf(owner, backendId) {
         assertSafeBackendId(backendId);
@@ -42,11 +49,12 @@ export function createS3Router({ userStore = defaultUserStore, network } = {}) {
         response.status(status).json({ backendId, backend: sanitizeRegistryForClient(registry).backends[backendId] });
     }
     function trigger(owner, id) {
-        syncService.trigger(owner, id, 'manual').catch(() => {});
+        syncService.trigger(owner, id, 'manual').catch(error => console.error('[sync] background s3 trigger failed', error));
     }
     router.post('/backends/s3', express.json(), async (request, response) => {
         const owner = ownerOf(request, response); if (!owner) return;
         try {
+            assertWritable();
             const input = inputOf(request.body, true);
             const prepared = await prepareS3Backend({ owner, input, network });
             const backendId = `s3-${randomBytes(16).toString('hex')}`;
@@ -58,6 +66,7 @@ export function createS3Router({ userStore = defaultUserStore, network } = {}) {
     router.post('/backends/:id/s3', express.json(), async (request, response) => {
         const owner = ownerOf(request, response); if (!owner) return;
         try {
+            assertWritable();
             const input = inputOf(request.body, false);
             const backendId = String(request.params.id);
             const identity = syncService.captureBackendIdentity(owner, backendId);
@@ -75,6 +84,7 @@ export function createS3Router({ userStore = defaultUserStore, network } = {}) {
     router.post('/backends/:id/unlock', express.json(), async (request, response) => {
         const owner = ownerOf(request, response); if (!owner) return;
         try {
+            assertWritable();
             check(request.body, ['passphrase']);
             const backendId = String(request.params.id);
             const identity = syncService.captureBackendIdentity(owner, backendId);
@@ -92,6 +102,7 @@ export function createS3Router({ userStore = defaultUserStore, network } = {}) {
     router.post('/device', express.json(), async (request, response) => {
         const owner = ownerOf(request, response); if (!owner) return;
         try {
+            assertWritable();
             check(request.body, ['label']);
             const label = await setDeviceLabel({ userRoot: owner.userRoot, label: request.body.label });
             response.json({ device: { label, resolvedLabel: resolveDeviceLabel(await readRegistry({ userRoot: owner.userRoot }), owner) } });

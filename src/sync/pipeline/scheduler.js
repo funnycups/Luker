@@ -2,6 +2,7 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { AsyncLocalStorage } from 'node:async_hooks';
 
+import { isReadOnly } from '../../storage/read-only-mode.js';
 import { syncError } from '../errors.js';
 import { setDirtyListener } from '../in-progress-gate.js';
 import { closeSyncSessionsFor, revokePairingCodesFor } from '../session.js';
@@ -521,7 +522,9 @@ export function createScheduler({ makeBackend, makeIncomingBackend, listOwners, 
             pollTimers.delete(root);
             if (stopped || generationOf(root) !== generation) return;
             try {
-                await triggerAll(owner, 'poll', { waitForResult: false });
+                if (!isReadOnly()) {
+                    await triggerAll(owner, 'poll', { waitForResult: false });
+                }
             } catch (error) {
                 console.error('[sync] poll failed', error);
             } finally {
@@ -553,6 +556,7 @@ export function createScheduler({ makeBackend, makeIncomingBackend, listOwners, 
         idleTimers.set(userRoot, timers.setTimeout(() => {
             idleTimers.delete(userRoot);
             if (stopped || generationOf(userRoot) !== generation) return;
+            if (isReadOnly()) return;
             return triggerAll(owner, 'idle').catch(error => console.error('[sync] idle sync failed', error));
         }, delay));
     }
