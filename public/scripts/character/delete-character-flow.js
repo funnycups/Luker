@@ -116,6 +116,7 @@ function clearAccountFlagsForDelete(accountStorage, avatar) {
     accountStorage.removeItem(`AlertWI_${avatar}`);
     accountStorage.removeItem(`AlertRegex_${avatar}`);
     accountStorage.removeItem(`mediaWarningShown:${avatar}`);
+    accountStorage.removeItem(`AlertSkills_${avatar}`);
 }
 
 function restoreAccountFlags(accountStorage, avatar, flags) {
@@ -170,11 +171,15 @@ export async function executeDeleteCharactersFlow(deps, characterKey, { deleteCh
     }
 
     const thisChid = deps.getThisChid();
-    const activeAvatarBeforeDelete = thisChid !== undefined && deps.characters[thisChid]
+    const selectedGroupId = deps.getSelectedGroup();
+    const inspectedAvatarBeforeDelete = thisChid !== undefined && deps.characters[thisChid]
         ? String(deps.characters[thisChid]?.avatar || '')
         : '';
+    const activeAvatarBeforeDelete = !selectedGroupId ? inspectedAvatarBeforeDelete : '';
     const isDeletingActiveCharacter = Boolean(activeAvatarBeforeDelete && uniqueCharacterKeys.includes(activeAvatarBeforeDelete));
-    const selectedGroupId = deps.getSelectedGroup();
+    const isDeletingInspectedCharacterInGroup = Boolean(
+        selectedGroupId && inspectedAvatarBeforeDelete && uniqueCharacterKeys.includes(inspectedAvatarBeforeDelete),
+    );
     const activeGroup = selectedGroupId && Array.isArray(deps.groups)
         ? deps.groups.find((g) => g?.id === selectedGroupId) || null
         : null;
@@ -348,9 +353,15 @@ export async function executeDeleteCharactersFlow(deps, characterKey, { deleteCh
             if (isDeletingActiveCharacter || inTempChat) {
                 await deps.teardownActiveChatUI();
             } else {
-                if (activeAvatarBeforeDelete) {
-                    const shiftedIndex = deps.characters.findIndex((entry) => entry?.avatar === activeAvatarBeforeDelete);
+                if (isDeletingInspectedCharacterInGroup) {
+                    deps.setCharacterId(undefined);
+                    deps.selectGroupMenu?.(selectedGroupId);
+                } else if (inspectedAvatarBeforeDelete) {
+                    const shiftedIndex = deps.characters.findIndex((entry) => entry?.avatar === inspectedAvatarBeforeDelete);
                     deps.setCharacterId(shiftedIndex >= 0 ? shiftedIndex : undefined);
+                }
+                if (selectedGroupId && Array.isArray(result?.updatedGroups) && result.updatedGroups.some((g) => g?.id === selectedGroupId)) {
+                    await deps.refreshActiveGroupMembers?.(selectedGroupId);
                 }
                 await deps.printCharacters(false);
             }

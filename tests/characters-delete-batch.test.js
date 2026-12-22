@@ -1205,6 +1205,7 @@ describe('frontend deleteCharacter delta migration flow', () => {
         expect(fs.existsSync(path.join(harness.dirs.characters, 'Member.png'))).toBe(true);
 
         // When both guard checks pass, waitForChatSwitchAvailability runs and group member deletion proceeds
+        // Even if this_chid was inspecting Member.png (chid 0) while in the group chat, it must NOT tear down the active group chat!
         const allowGuard = jest.fn(async () => true);
         const allowWait = jest.fn(async () => true);
         const allowedMemberFlow = createFlowDeps({
@@ -1214,7 +1215,13 @@ describe('frontend deleteCharacter delta migration flow', () => {
             confirmChatSwitchGuard: allowGuard,
             waitForChatSwitchAvailability: allowWait,
         });
-        allowedMemberFlow.deps.getThisChid = () => undefined;
+        let inspectedChid = 0;
+        const refreshActiveGroupMembers = jest.fn(async () => {});
+        allowedMemberFlow.deps.getThisChid = () => inspectedChid;
+        allowedMemberFlow.deps.setCharacterId = (next) => { inspectedChid = next; };
+        allowedMemberFlow.deps.refreshActiveGroupMembers = refreshActiveGroupMembers;
+        allowedMemberFlow.deps.accountStorage.setItem('AlertSkills_Member.png', 'true');
+
         const allowed = await executeDeleteCharactersFlow(allowedMemberFlow.deps, 'Member.png', {
             deleteChats: false,
             mediaPrompt: false,
@@ -1222,6 +1229,10 @@ describe('frontend deleteCharacter delta migration flow', () => {
         expect(allowed).toBe(true);
         expect(allowGuard).toHaveBeenCalledTimes(1);
         expect(allowWait).toHaveBeenCalledTimes(1);
+        expect(allowedMemberFlow.deps.teardownActiveChatUI).not.toHaveBeenCalled();
+        expect(inspectedChid).toBeUndefined();
+        expect(refreshActiveGroupMembers).toHaveBeenCalledWith('grp-active');
+        expect(allowedMemberFlow.deps.accountStorage.getItem('AlertSkills_Member.png')).toBeNull();
     });
 
     test('onUndo does not hijack focus when user switched to another character or group during Undo window', async () => {

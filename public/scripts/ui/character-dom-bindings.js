@@ -397,6 +397,7 @@ export function createCharacterDomBindings(host) {
                     // The dropdown is reset at the end of this handler, but the file
                     // picker suspends the page on iOS, so reset before the first await.
                     $('#char-management-dropdown').prop('selectedIndex', 0);
+                    host.cancelSaveCharacterDebounced?.();
 
                     let onlineUrl = host.getCharacterSource(this_chid);
 
@@ -673,12 +674,24 @@ export function createCharacterDomBindings(host) {
                                 break;
                             }
                             onlineUrl = inputUrl;
-                            const importedAvatar = await host.importFromExternalUrl(onlineUrl, {
-                                preserveFileName: initialReplaceContext.previousAvatar,
-                                preserveChat: initialReplaceContext.currentChatFile,
-                                replaceMode: true,
-                            });
-                            await finishCharacterReplacement(importedAvatar || '', initialReplaceContext);
+                            try {
+                                const liveCharacter = characters[this_chid];
+                                const replaceContext = (liveCharacter && String(liveCharacter.avatar || '').trim() === initialReplaceContext.previousAvatar)
+                                    ? initialReplaceContext
+                                    : await captureReplaceContext(liveCharacter);
+                                if (!replaceContext?.previousAvatar) {
+                                    throw new Error('Target character is no longer available.');
+                                }
+                                const importedAvatar = await host.importFromExternalUrl(onlineUrl, {
+                                    preserveFileName: replaceContext.previousAvatar,
+                                    preserveChat: replaceContext.currentChatFile,
+                                    replaceMode: true,
+                                });
+                                await finishCharacterReplacement(importedAvatar || '', replaceContext);
+                            } catch (error) {
+                                console.error('Failed to replace the character card from URL', error);
+                                globalThis.toastr.error(t`Failed to replace the character card.`, 'Something went wrong');
+                            }
                             break;
                         }
                     }

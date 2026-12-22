@@ -122,6 +122,7 @@ export async function executeCharacterRename(
             [`AlertWI_${oldAvatar}`, `AlertWI_${newAvatar}`],
             [`AlertRegex_${oldAvatar}`, `AlertRegex_${newAvatar}`],
             [`mediaWarningShown:${oldAvatar}`, `mediaWarningShown:${newAvatar}`],
+            [`AlertSkills_${oldAvatar}`, `AlertSkills_${newAvatar}`],
         ]) {
             const existing = accountStorage.getItem(oldKey);
             if (existing !== null) {

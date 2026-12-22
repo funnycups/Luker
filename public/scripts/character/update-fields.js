@@ -58,7 +58,9 @@ function resolveCharacterTarget(characterIdOrAvatar, list) {
 }
 
 async function resolveDeps(deps = {}) {
-    const needScript = deps.characters === undefined || typeof deps.updateCharacterData !== 'function';
+    const needScript = deps.characters === undefined
+        || typeof deps.updateCharacterData !== 'function'
+        || typeof deps.unshallowCharacter !== 'function';
     const needExt = typeof deps.writeExtensionField !== 'function';
     const [scriptMod, extMod] = await Promise.all([
         needScript ? import('../../script.js') : Promise.resolve(null),
@@ -67,6 +69,7 @@ async function resolveDeps(deps = {}) {
     return {
         characters: deps.characters ?? scriptMod.characters,
         updateCharacterData: deps.updateCharacterData ?? scriptMod.updateCharacterData,
+        unshallowCharacter: deps.unshallowCharacter ?? scriptMod?.unshallowCharacter,
         writeExtensionField: deps.writeExtensionField ?? extMod.writeExtensionField,
     };
 }
@@ -98,6 +101,7 @@ export async function updateCharacterFields(characterIdOrAvatar, fields, deps = 
     const {
         characters: list,
         updateCharacterData: updateCharacterDataFn,
+        unshallowCharacter: unshallowCharacterFn,
         writeExtensionField: writeExtensionFieldFn,
     } = await resolveDeps(deps);
 
@@ -106,7 +110,12 @@ export async function updateCharacterFields(characterIdOrAvatar, fields, deps = 
         throw new Error(`Character "${characterIdOrAvatar}" is not available`);
     }
 
-    const { characterId, character } = target;
+    const { characterId } = target;
+    let character = target.character;
+    if (character?.shallow && typeof unshallowCharacterFn === 'function') {
+        await unshallowCharacterFn(characterId);
+        character = list?.[characterId] ?? character;
+    }
     const prevExt = (character?.data?.extensions && typeof character.data.extensions === 'object')
         ? character.data.extensions
         : {};
@@ -158,7 +167,7 @@ export async function updateCharacterFields(characterIdOrAvatar, fields, deps = 
     }
 
     if (Object.keys(formPatch).length > 0) {
-        await updateCharacterDataFn(characterId, formPatch);
+        await updateCharacterDataFn(characterId, formPatch, { immediate: true });
     }
     for (const [topKey, value] of Object.entries(extPatchesByTopKey)) {
         if (await writeExtensionFieldFn(characterId, topKey, value) === false) {
