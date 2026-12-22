@@ -95,6 +95,7 @@ final class LukerPopupWebViewController: UIViewController {
     private var pendingJSDialogCancel: (() -> Void)?
     private var pendingJSDialogID: UUID?
     private(set) var isClosing = false
+    private var hasRequestedImmediateClose = false
     private var didNotifyClosed = false
 
     private let onHttpAuthChallenge: (
@@ -376,26 +377,22 @@ final class LukerPopupWebViewController: UIViewController {
         if isBeingDismissed || presentingViewController == nil {
             isClosing = true
             tearDownWebView()
-            notifyClosedIfNeeded()
+            if presentingViewController == nil && hostRootController?.presentedViewController !== self {
+                notifyClosedIfNeeded()
+            } else {
+                Self.lukerRunAfterTransition(
+                    on: transitionCoordinator,
+                    hopMainQueueAfterCoordinator: true
+                ) { [weak self] in
+                    guard let self, self.presentingViewController == nil else { return }
+                    self.notifyClosedIfNeeded()
+                }
+            }
         }
     }
 
     private func dismissOrphanedPresentedModalIfNeeded() {
-        guard let presented = presentedViewController, !isBeingDismissed else { return }
-        if presented.isBeingPresented, let coordinator = presented.transitionCoordinator {
-            Self.lukerRunAfterTransition(on: coordinator) { [weak self, weak presented] in
-                guard let self,
-                      let presented,
-                      self.presentedViewController === presented,
-                      !presented.isBeingDismissed,
-                      !self.isBeingDismissed else {
-                    return
-                }
-                presented.dismiss(animated: false)
-            }
-        } else if !presented.isBeingDismissed {
-            presented.dismiss(animated: false)
-        }
+        Self.lukerDismissModalWhenReady(presentedViewController, on: self, isHostClosing: isClosing)
     }
 
     func replaceWebView(_ newWebView: WKWebView, initialURL: URL?) {
@@ -414,13 +411,19 @@ final class LukerPopupWebViewController: UIViewController {
     }
 
     func closePopup(animated: Bool) {
+        if !animated {
+            hasRequestedImmediateClose = true
+        }
+        let shouldAnimate = animated && !hasRequestedImmediateClose
         isClosing = true
         tearDownWebView()
         if isBeingDismissed {
             if let coordinator = transitionCoordinator {
                 let queued = coordinator.animate(alongsideTransition: nil) { [weak self] context in
                     guard !context.isCancelled else { return }
-                    self?.notifyClosedIfNeeded()
+                    DispatchQueue.main.async { [weak self] in
+                        self?.notifyClosedIfNeeded()
+                    }
                 }
                 if !queued {
                     DispatchQueue.main.async { [weak self] in
@@ -436,7 +439,7 @@ final class LukerPopupWebViewController: UIViewController {
         }
         if isBeingPresented {
             Self.lukerRunAfterTransition(on: transitionCoordinator) { [weak self] in
-                self?.closePopup(animated: animated)
+                self?.closePopup(animated: shouldAnimate)
             }
             return
         }
@@ -444,13 +447,13 @@ final class LukerPopupWebViewController: UIViewController {
             ?? transitionCoordinator
             ?? presentingViewController?.transitionCoordinator {
             Self.lukerRunAfterTransition(on: activeCoordinator) { [weak self] in
-                self?.closePopup(animated: animated)
+                self?.closePopup(animated: shouldAnimate)
             }
             return
         }
         if let child = presentedViewController, (child.isBeingPresented || child.isBeingDismissed) {
             DispatchQueue.main.async { [weak self] in
-                self?.closePopup(animated: animated)
+                self?.closePopup(animated: shouldAnimate)
             }
             return
         }
@@ -463,9 +466,9 @@ final class LukerPopupWebViewController: UIViewController {
             }
         }
         if let presenting = presentingViewController, presenting.presentedViewController === self {
-            presenting.dismiss(animated: animated, completion: completion)
+            presenting.dismiss(animated: shouldAnimate, completion: completion)
         } else if presentingViewController != nil {
-            dismiss(animated: animated, completion: completion)
+            dismiss(animated: shouldAnimate, completion: completion)
         } else {
             notifyClosedIfNeeded()
         }

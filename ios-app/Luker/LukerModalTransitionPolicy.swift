@@ -15,6 +15,7 @@ struct LukerModalHostSnapshot: Equatable {
     var presentedModalIsBeingDismissed: Bool
     var presentedModalHasCoordinator: Bool
     var presentedModalIsClosingPopup: Bool
+    var presentedModalIsPendingDismissal: Bool = false
     var isAttachedToPresenter: Bool
 
     var canPresentImmediately: Bool {
@@ -33,6 +34,12 @@ enum LukerModalTransitionStep: Equatable {
     case waitForHostTransition(useCoordinator: Bool)
     case waitForRootPopupAttachment(usePresentedCoordinator: Bool, useRootCoordinator: Bool)
     case abort
+}
+
+enum LukerDeferredDialogResumeStep: Equatable {
+    case resumeNow
+    case waitForPresentedDismissal(useCoordinator: Bool, hopMainQueueAfterCoordinator: Bool)
+    case skip
 }
 
 enum LukerPopupCloseAuthDisposition: Equatable {
@@ -82,6 +89,27 @@ enum LukerModalTransitionPolicy {
         }
     }
 
+    static func decideDeferredDialogResumeStep(
+        hasActiveManagedPopup: Bool,
+        root: LukerModalHostSnapshot
+    ) -> LukerDeferredDialogResumeStep {
+        guard !hasActiveManagedPopup else {
+            return .skip
+        }
+        if !root.hasPresentedModal {
+            return .resumeNow
+        }
+        if root.presentedModalIsBeingDismissed
+            || root.presentedModalIsClosingPopup
+            || root.presentedModalIsPendingDismissal {
+            return .waitForPresentedDismissal(
+                useCoordinator: root.presentedModalHasCoordinator,
+                hopMainQueueAfterCoordinator: true
+            )
+        }
+        return .skip
+    }
+
     static func decideModalPresentationStep(
         target: LukerModalHostSnapshot,
         root: LukerModalHostSnapshot,
@@ -99,7 +127,9 @@ enum LukerModalTransitionPolicy {
             return .abort
         }
         if target.hasPresentedModal {
-            if target.presentedModalIsBeingDismissed || target.presentedModalIsClosingPopup {
+            if target.presentedModalIsBeingDismissed
+                || target.presentedModalIsClosingPopup
+                || target.presentedModalIsPendingDismissal {
                 return .waitForPresentedDismissal(
                     useCoordinator: target.presentedModalHasCoordinator,
                     hopMainQueueAfterCoordinator: !target.presentedModalIsBeingDismissed
@@ -111,11 +141,14 @@ enum LukerModalTransitionPolicy {
             return .waitForHostTransition(useCoordinator: target.hasTransitionCoordinator)
         }
         if !target.isAttachedToPresenter && isPendingManagedPopup {
-            if root.hasPresentedModal && !root.presentedModalIsBeingDismissed && !root.presentedModalIsClosingPopup {
+            let rootModalIsClosing = root.presentedModalIsBeingDismissed
+                || root.presentedModalIsClosingPopup
+                || root.presentedModalIsPendingDismissal
+            if root.hasPresentedModal && !rootModalIsClosing {
                 return .abort
             }
             let usePresented = root.hasPresentedModal
-                && (root.presentedModalIsBeingDismissed || root.presentedModalIsClosingPopup)
+                && rootModalIsClosing
                 && root.presentedModalHasCoordinator
             let useRoot = !usePresented && root.hasTransitionCoordinator
             return .waitForRootPopupAttachment(
@@ -129,6 +162,12 @@ enum LukerModalTransitionPolicy {
 
 #if canImport(UIKit)
 extension UIViewController {
+    private static let modalsPendingDismissal = NSHashTable<UIViewController>.weakObjects()
+
+    static func isLukerModalPendingDismissal(_ controller: UIViewController) -> Bool {
+        modalsPendingDismissal.contains(controller)
+    }
+
     func lukerModalHostSnapshot(
         isRootHost: Bool,
         isClosingPopup: (UIViewController) -> Bool
@@ -143,8 +182,42 @@ extension UIViewController {
             presentedModalIsBeingDismissed: presented?.isBeingDismissed ?? false,
             presentedModalHasCoordinator: presented?.transitionCoordinator != nil,
             presentedModalIsClosingPopup: presented.map(isClosingPopup) ?? false,
+            presentedModalIsPendingDismissal: presented.map(Self.isLukerModalPendingDismissal) ?? false,
             isAttachedToPresenter: isRootHost || presentingViewController != nil
         )
+    }
+
+    static func lukerDismissModalWhenReady(
+        _ modal: UIViewController?,
+        on host: UIViewController?,
+        isHostClosing: Bool = false,
+        onDismissed: (() -> Void)? = nil
+    ) {
+        guard let modal,
+              let host,
+              !host.isBeingDismissed,
+              !isHostClosing else {
+            return
+        }
+        if modal.isBeingPresented, let coordinator = modal.transitionCoordinator {
+            modalsPendingDismissal.add(modal)
+            lukerRunAfterTransition(on: coordinator) { [weak host, weak modal] in
+                if let modal {
+                    modalsPendingDismissal.remove(modal)
+                }
+                guard let host,
+                      let modal,
+                      host.presentedViewController === modal,
+                      !modal.isBeingDismissed,
+                      !host.isBeingDismissed else {
+                    return
+                }
+                modal.dismiss(animated: false, completion: onDismissed)
+            }
+        } else if host.presentedViewController === modal, !modal.isBeingDismissed {
+            modalsPendingDismissal.remove(modal)
+            modal.dismiss(animated: false, completion: onDismissed)
+        }
     }
 
     static func lukerRunAfterTransition(

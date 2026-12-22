@@ -231,4 +231,86 @@ final class LukerModalTransitionPolicyTests: XCTestCase {
         XCTAssertTrue(LukerModalTransitionPolicy.shouldDismissPopup(onMainFrameEvent: .didCommitDocument))
         XCTAssertTrue(LukerModalTransitionPolicy.shouldDismissPopup(onMainFrameEvent: .enteredNonReadyBootState))
     }
+
+    func testPendingDismissalChildModalDefersPresentationInsteadOfAborting() {
+        var hostWithPendingDismissalAlert = readyHostSnapshot()
+        hostWithPendingDismissalAlert.hasPresentedModal = true
+        hostWithPendingDismissalAlert.presentedModalIsBeingDismissed = false
+        hostWithPendingDismissalAlert.presentedModalIsClosingPopup = false
+        hostWithPendingDismissalAlert.presentedModalIsPendingDismissal = true
+        hostWithPendingDismissalAlert.presentedModalHasCoordinator = true
+
+        XCTAssertEqual(
+            LukerModalTransitionPolicy.decideModalPresentationStep(
+                target: hostWithPendingDismissalAlert,
+                root: hostWithPendingDismissalAlert,
+                isPendingManagedPopup: false,
+                isTargetClosing: false,
+                remainingDeferrals: LukerModalTransitionPolicy.maxTransitionDeferrals
+            ),
+            .waitForPresentedDismissal(useCoordinator: true, hopMainQueueAfterCoordinator: true)
+        )
+
+        var pendingPopup = readyHostSnapshot()
+        pendingPopup.hasWindow = false
+        pendingPopup.isAttachedToPresenter = false
+        XCTAssertEqual(
+            LukerModalTransitionPolicy.decideModalPresentationStep(
+                target: pendingPopup,
+                root: hostWithPendingDismissalAlert,
+                isPendingManagedPopup: true,
+                isTargetClosing: false,
+                remainingDeferrals: LukerModalTransitionPolicy.maxTransitionDeferrals
+            ),
+            .waitForRootPopupAttachment(usePresentedCoordinator: true, useRootCoordinator: false)
+        )
+    }
+
+    func testDeferredDialogResumeWaitsForDismissingPopupBeforeResumingOnSettledRoot() {
+        // During viewDidDisappear / coordinator teardown, UIKit can still report the
+        // dismissing popup as root.presentedViewController; deferred dialogs must wait
+        // for detachment rather than dropping the resume trigger.
+        var rootDuringPopupDismissal = readyHostSnapshot()
+        rootDuringPopupDismissal.hasPresentedModal = true
+        rootDuringPopupDismissal.presentedModalIsBeingDismissed = true
+        rootDuringPopupDismissal.presentedModalIsClosingPopup = true
+        rootDuringPopupDismissal.presentedModalHasCoordinator = true
+
+        XCTAssertEqual(
+            LukerModalTransitionPolicy.decideDeferredDialogResumeStep(
+                hasActiveManagedPopup: false,
+                root: rootDuringPopupDismissal
+            ),
+            .waitForPresentedDismissal(useCoordinator: true, hopMainQueueAfterCoordinator: true)
+        )
+
+        // Once root detaches the dismissed popup, deferred dialogs resume immediately.
+        XCTAssertEqual(
+            LukerModalTransitionPolicy.decideDeferredDialogResumeStep(
+                hasActiveManagedPopup: false,
+                root: readyHostSnapshot()
+            ),
+            .resumeNow
+        )
+
+        // If a replacement popup or a newly rehosted active alert owns presentation,
+        // deferred dialogs stay parked until that modal closes.
+        XCTAssertEqual(
+            LukerModalTransitionPolicy.decideDeferredDialogResumeStep(
+                hasActiveManagedPopup: true,
+                root: readyHostSnapshot()
+            ),
+            .skip
+        )
+
+        var rootWithActiveRehostedAlert = readyHostSnapshot()
+        rootWithActiveRehostedAlert.hasPresentedModal = true
+        XCTAssertEqual(
+            LukerModalTransitionPolicy.decideDeferredDialogResumeStep(
+                hasActiveManagedPopup: false,
+                root: rootWithActiveRehostedAlert
+            ),
+            .skip
+        )
+    }
 }
