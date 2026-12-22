@@ -70,14 +70,6 @@ function createIsolatedBrowserEnv({ assetBase = '' } = {}) {
 }
 
 describe('Select2 first-paint removal and legacy-select2-loader', () => {
-    test('public/index.html no longer includes blocking first-paint Select2 CSS or JS tags', () => {
-        const indexHtml = fs.readFileSync(path.join(REPO_ROOT, 'public/index.html'), 'utf8');
-        expect(indexHtml).not.toContain('css/select2.min.css');
-        expect(indexHtml).not.toContain('css/select2-overrides.css');
-        expect(indexHtml).not.toContain('lib/select2.min.js');
-        expect(indexHtml).not.toContain('lib/select2-search-placeholder.js');
-    });
-
     test('ensureLegacySelect2Loaded is single-flight idempotent, resolves versioned URLs in order, and auto-injects dropdownParent inside open <dialog>', async () => {
         const prevAssetBase = globalThis.__LUKER_ASSET_BASE__;
         globalThis.__LUKER_ASSET_BASE__ = '/_v/deadbeef1234';

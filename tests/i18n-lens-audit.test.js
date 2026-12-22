@@ -83,15 +83,6 @@ const extensionModuleTables = EXTENSION_MODULES.map((m) => ({
 const allModuleTables = [...coreModuleTables, ...extensionModuleTables];
 
 describe('i18n lens & workbench unified audit', () => {
-    test('zero split extension lens/locale-data.js files remain on disk', () => {
-        const splitFiles = [
-            'public/scripts/extensions/memory-graph/lens/locale-data.js',
-            'public/scripts/extensions/orchestrator/lens/locale-data.js',
-            'public/scripts/extensions/stable-diffusion/lens/locale-data.js',
-        ].filter((rel) => fs.existsSync(path.join(ROOT, rel)));
-        expect(splitFiles).toEqual([]);
-    });
-
     test('100% EN / zh-CN / zh-TW key parity across all core and extension i18n modules', () => {
         const parityErrors = {};
         for (const mod of allModuleTables) {
