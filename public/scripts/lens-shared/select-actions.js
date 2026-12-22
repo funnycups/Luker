@@ -253,16 +253,16 @@ export function createActionableExtensions(ctx) {
         }
     };
 
-    const promptText = (message, defaultValue = '') => {
+    const promptText = async (message, defaultValue = '') => {
         if (typeof actions.prompt === 'function') {
-            return actions.prompt(message, defaultValue);
+            return await actions.prompt(message, defaultValue);
         }
         return win?.prompt?.(message, defaultValue) ?? null;
     };
 
-    const confirmAction = (message) => {
+    const confirmAction = async (message) => {
         if (typeof actions.confirm === 'function') {
-            return actions.confirm(message);
+            return Boolean(await actions.confirm(message));
         }
         return Boolean(win?.confirm?.(message));
     };
@@ -377,7 +377,7 @@ export function createActionableExtensions(ctx) {
                 event.stopPropagation();
                 const namesToAssign = [...selectedNames];
                 dismissContextMenu();
-                const rawName = promptText(i18n('Preset group name:'));
+                const rawName = await promptText(i18n('Preset group name:'));
                 const name = String(rawName ?? '').trim();
                 if (!name) return;
                 const groupId = await groupCallbacks.createGroup(name, commonGroup?.id || null);
@@ -724,7 +724,7 @@ export function createActionableExtensions(ctx) {
                 onClick: async (event) => {
                     event.preventDefault();
                     event.stopPropagation();
-                    const rawName = promptText(i18n('Sub-group name:'));
+                    const rawName = await promptText(i18n('Sub-group name:'));
                     const name = String(rawName ?? '').trim();
                     if (!name) return;
                     await groupCallbacks.createGroup(name, groupNode.id);
@@ -744,7 +744,7 @@ export function createActionableExtensions(ctx) {
                     const groups = normalizeGroups(groupCallbacks.getGroups?.());
                     const group = groups.find((g) => g.id === groupNode.id);
                     if (!group) return;
-                    const rawName = promptText(i18n('Rename preset group:'), group.name);
+                    const rawName = await promptText(i18n('Rename preset group:'), group.name);
                     const nextName = String(rawName ?? '').trim();
                     if (!nextName || nextName === group.name) return;
                     await groupCallbacks.renameGroup(groupNode.id, nextName);
@@ -761,7 +761,7 @@ export function createActionableExtensions(ctx) {
                 onClick: async (event) => {
                     event.preventDefault();
                     event.stopPropagation();
-                    if (!confirmAction(i18n('Delete this preset group? Presets will become ungrouped.'))) return;
+                    if (!await confirmAction(i18n('Delete this preset group? Presets will become ungrouped.'))) return;
                     onGroupDeleted?.(groupNode.id);
                     await groupCallbacks.deleteGroup(groupNode.id);
                     afterGroupMutation();
@@ -779,7 +779,7 @@ export function createActionableExtensions(ctx) {
                 onClick: async (event) => {
                     event.preventDefault();
                     event.stopPropagation();
-                    const rawName = promptText(i18n('Preset group name:'));
+                    const rawName = await promptText(i18n('Preset group name:'));
                     const name = String(rawName ?? '').trim();
                     if (!name) return;
                     await groupCallbacks.createGroup(name, null);

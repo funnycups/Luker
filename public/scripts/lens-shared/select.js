@@ -1536,6 +1536,10 @@ export function enhanceLukerSelect(selectEl, options = {}) {
                 close({ restoreFocus: false });
                 return;
             }
+            const topDialog = doc.querySelector('dialog[open]:not([closing]):last-of-type');
+            if (topDialog && topDialog !== trigger.closest('dialog[open]') && !panel.contains(topDialog)) {
+                return;
+            }
             if (event.isComposing || event.keyCode === 229) return;
             if (event.key === 'Escape') {
                 event.preventDefault();
