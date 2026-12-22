@@ -5,6 +5,7 @@ import path from 'node:path';
 import { describe, expect, test } from '@jest/globals';
 import {
     acknowledgeDeliveredTask,
+    acknowledgeExternalTaskPersistence,
     appendDeliveryEvent,
     cancelDeliveryTaskForRequest,
     createDeliveryTask,
@@ -12,6 +13,11 @@ import {
     releaseTransientDeliveryTasks,
     subscribeToTask,
 } from '../../src/ws-delivery/task-store.js';
+import {
+    appendMessages,
+    getChat,
+    saveChat,
+} from '../../src/chats/service.js';
 import {
     acknowledgePersistedTasksById,
     attachChatPersistence,
@@ -542,6 +548,179 @@ describe('Layer 2 chat-persistence', () => {
 
             const savedLines = (await fs.readFile(groupFile, 'utf8')).trim().split('\n').map(l => JSON.parse(l));
             expect(savedLines.at(-1).mes).toBe('committed on disk');
+        } finally {
+            flushChatBackups(backupsDir);
+        }
+    });
+
+    test('releases parsedTurn on WS ack_persist completion and reconciles concurrent client save/append races without false persisted or failed status', async () => {
+        const tempRoot = (await currentScopeForResources().directory('cp-save-races')).path;
+        const chatsDir = path.join(tempRoot, 'chats');
+        const groupChatsDir = path.join(tempRoot, 'group_chats');
+        const backupsDir = path.join(tempRoot, 'backups');
+        await fs.mkdir(path.join(chatsDir, 'Luna'), { recursive: true });
+        await fs.mkdir(groupChatsDir, { recursive: true });
+        await fs.mkdir(backupsDir, { recursive: true });
+        await initStorage({
+            mode: 'fs',
+            directoriesByHandle: () => ({ root: tempRoot, chats: chatsDir, groupChats: groupChatsDir, backups: backupsDir }),
+        });
+
+        const owner = {
+            handle: 'cp-race-alice',
+            directories: { root: tempRoot, chats: chatsDir, groupChats: groupChatsDir, backups: backupsDir },
+        };
+        const req = {
+            user: {
+                profile: { handle: owner.handle },
+                directories: owner.directories,
+            },
+            body: { model: 'claude-sonnet', chat_completion_source: 'claude' },
+        };
+
+        try {
+            // 1) WS ack_persist (`acknowledgeExternalTaskPersistence`) releases `state.parsedTurn` while preserving tool-call completion flag.
+            const wsAckTask = createDeliveryTask(req, { taskId: 'cp-ws-ack-parsed-turn', endpoint: 'chat-completions' });
+            attachChatPersistence(wsAckTask, {
+                request: req,
+                persistTarget: { kind: 'character', avatar_url: 'Luna.png', file_name: 'race1.jsonl', char_name: 'Luna' },
+            });
+            await completePersistedTask(wsAckTask, {
+                text: '',
+                toolCallPreview: 'Calling search...',
+                parsedTurn: {
+                    text: '',
+                    toolCalls: [{ id: 'tc_1', type: 'function', function: { name: 'search', arguments: '{}' } }],
+                    nativeContentBlocks: [{ type: 'tool_use', id: 'tc_1', name: 'search', input: {} }],
+                },
+            });
+            expect(getChatPersistenceState(wsAckTask).parsedTurn).not.toBeNull();
+            expect(acknowledgeExternalTaskPersistence(wsAckTask, 1)).toBe(true);
+            expect(wsAckTask.status).toBe('completed');
+            expect(getChatPersistenceState(wsAckTask).parsedTurn).toBeNull();
+            expect(getTaskDisplayText(wsAckTask)).toBe('');
+
+            // 2) Concurrent client append/patch wrote the generation ID first -> persistTaskIfUnacked must NOT falsely set task.persisted = true.
+            await saveChat(
+                owner,
+                { isGroup: false, charDir: 'Luna', avatarUrl: 'Luna.png', name: 'race1' },
+                { chatData: [{ chat_metadata: {} }, { name: 'User', is_user: true, mes: 'Hi' }], force: true },
+            );
+            const initialRead = await getChat(owner, { isGroup: false, charDir: 'Luna', avatarUrl: 'Luna.png', name: 'race1' });
+            const initialIntegrity = initialRead.integrity;
+
+            const dedupTask = createDeliveryTask(req, { taskId: 'cp-race-dedup-1', endpoint: 'chat-completions' });
+            attachChatPersistence(dedupTask, {
+                request: req,
+                persistTarget: {
+                    kind: 'character',
+                    avatar_url: 'Luna.png',
+                    file_name: 'race1.jsonl',
+                    char_name: 'Luna',
+                    integrity: initialIntegrity,
+                },
+            });
+            await completePersistedTask(dedupTask, { text: 'raw server reply', modelName: 'claude-sonnet' });
+
+            // Client append commits first with incomingGenerationId === dedupTask.id.
+            const clientAppend = await appendMessages(
+                owner,
+                { isGroup: false, charDir: 'Luna', avatarUrl: 'Luna.png', name: 'race1' },
+                {
+                    messages: [{ name: 'Luna', is_user: false, mes: 'client macroed reply', extra: {} }],
+                    chatMetadata: {},
+                    integrity: initialIntegrity,
+                    incomingGenerationId: dedupTask.id,
+                },
+            );
+            expect(clientAppend.appended).toBe(1);
+
+            // Server fallback timer fires before acknowledgePersistedTasksById runs.
+            const serverPersisted = await persistTaskIfUnacked(dedupTask);
+            expect(serverPersisted).toBe(false);
+            expect(dedupTask.persisted).toBe(false);
+            expect(dedupTask.acked).toBe(true);
+            expect(dedupTask.status).toBe('completed');
+
+            // 3) Client full saveChat rotates integrity right before persistTaskIfUnacked runs ->
+            // integrity conflict is reconciled to completed/acked when acknowledgePersistedTasksById runs.
+            const preSaveRead = await getChat(owner, { isGroup: false, charDir: 'Luna', avatarUrl: 'Luna.png', name: 'race1' });
+            const staleIntegrity = preSaveRead.integrity;
+
+            const saveRaceTask = createDeliveryTask(req, { taskId: 'cp-race-save-after-fail', endpoint: 'chat-completions' });
+            attachChatPersistence(saveRaceTask, {
+                request: req,
+                persistTarget: {
+                    kind: 'character',
+                    avatar_url: 'Luna.png',
+                    file_name: 'race1.jsonl',
+                    char_name: 'Luna',
+                    integrity: staleIntegrity,
+                },
+            });
+            await completePersistedTask(saveRaceTask, { text: 'reply saved via full save', modelName: 'claude-sonnet' });
+
+            await saveChat(
+                owner,
+                { isGroup: false, charDir: 'Luna', avatarUrl: 'Luna.png', name: 'race1' },
+                {
+                    chatData: [
+                        { chat_metadata: { integrity: staleIntegrity } },
+                        ...preSaveRead.body,
+                        { name: 'Luna', is_user: false, mes: 'reply saved via full save' },
+                    ],
+                },
+            );
+
+            // Fallback runs during saveChat's post-lock window and hits ChatIntegrityConflictError.
+            expect(await persistTaskIfUnacked(saveRaceTask)).toBe(false);
+            expect(saveRaceTask.status).toBe('failed');
+
+            // Route finishes and acknowledges the generation id.
+            expect(acknowledgePersistedTasksById(req, [saveRaceTask.id])).toEqual([saveRaceTask.id]);
+            expect(saveRaceTask.status).toBe('completed');
+            expect(saveRaceTask.error).toBe('');
+            expect(saveRaceTask.persisted).toBe(false);
+            expect(saveRaceTask.acked).toBe(true);
+
+            // 4) Client acknowledgePersistedTasksById arrives WHILE persistTaskIfUnacked is in-flight ->
+            // in-flight integrity conflict converges directly to completed/acked instead of failed.
+            const preInFlightRead = await getChat(owner, { isGroup: false, charDir: 'Luna', avatarUrl: 'Luna.png', name: 'race1' });
+            const staleInFlightIntegrity = preInFlightRead.integrity;
+
+            const inFlightTask = createDeliveryTask(req, { taskId: 'cp-race-inflight-ack', endpoint: 'chat-completions' });
+            attachChatPersistence(inFlightTask, {
+                request: req,
+                persistTarget: {
+                    kind: 'character',
+                    avatar_url: 'Luna.png',
+                    file_name: 'race1.jsonl',
+                    char_name: 'Luna',
+                    integrity: staleInFlightIntegrity,
+                },
+            });
+            await completePersistedTask(inFlightTask, { text: 'inflight reply', modelName: 'claude-sonnet' });
+
+            await saveChat(
+                owner,
+                { isGroup: false, charDir: 'Luna', avatarUrl: 'Luna.png', name: 'race1' },
+                {
+                    chatData: [
+                        { chat_metadata: { integrity: staleInFlightIntegrity } },
+                        ...preInFlightRead.body,
+                        { name: 'Luna', is_user: false, mes: 'inflight reply' },
+                    ],
+                },
+            );
+
+            const inFlightPersist = persistTaskIfUnacked(inFlightTask);
+            expect(inFlightTask.status).toBe('persisting');
+            expect(acknowledgePersistedTasksById(req, [inFlightTask.id])).toEqual([inFlightTask.id]);
+            expect(await inFlightPersist).toBe(false);
+            expect(inFlightTask.status).toBe('completed');
+            expect(inFlightTask.error).toBe('');
+            expect(inFlightTask.persisted).toBe(false);
+            expect(inFlightTask.acked).toBe(true);
         } finally {
             flushChatBackups(backupsDir);
         }

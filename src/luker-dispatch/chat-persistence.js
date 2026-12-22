@@ -76,6 +76,10 @@ function clearPersistenceTimers(state) {
     }
 }
 
+function isIntegrityConflictError(error) {
+    return Boolean(error && (error.name === 'ChatIntegrityConflictError' || error.code === 'integrity_conflict'));
+}
+
 function armPersistenceTimer(task, state) {
     if (!task || !state) {
         return;
@@ -224,6 +228,8 @@ export function attachChatPersistence(task, { request, persistTarget, ackGraceMs
         persistenceTimer: null,
         persistenceInFlight: false,
         persistencePromise: null,
+        pendingExternalAckAt: null,
+        failedOnIntegrityConflict: false,
         deferredSockets: new Set(),
         _textNotifyTimer: null,
         _lastTextNotifyAt: 0,
@@ -249,6 +255,8 @@ export function attachChatPersistence(task, { request, persistTarget, ackGraceMs
                     st.parsedTurn = null;
                     st.persistenceInFlight = false;
                     st.persistencePromise = null;
+                    st.pendingExternalAckAt = null;
+                    st.failedOnIntegrityConflict = false;
                 }
                 persistenceStates.delete(currentTask);
                 if (persistedTasksById.get(currentTask.id) === currentTask) {
@@ -260,11 +268,14 @@ export function attachChatPersistence(task, { request, persistTarget, ackGraceMs
                 if (!st) return;
                 clearPersistenceTimers(st);
                 st.deferredSockets.clear();
+                if (Array.isArray(st.parsedTurn?.toolCalls) && st.parsedTurn.toolCalls.length > 0) {
+                    st.hasCompletedToolCalls = true;
+                }
+                st.parsedTurn = null;
                 if (currentTask.status === 'failed' || currentTask.status === 'cancelled') {
                     if (st.plainTextMaskActive) {
                         st.text = st.plainTextVisibleText || '';
                     }
-                    st.parsedTurn = null;
                     st.plainTextMaskActive = false;
                     st.plainTextVisibleText = '';
                     st.toolCallPreview = '';
@@ -278,6 +289,8 @@ export function attachChatPersistence(task, { request, persistTarget, ackGraceMs
                     st.parsedTurn = null;
                     st.persistenceInFlight = false;
                     st.persistencePromise = null;
+                    st.pendingExternalAckAt = null;
+                    st.failedOnIntegrityConflict = false;
                 }
                 persistenceStates.delete(currentTask);
                 if (persistedTasksById.get(currentTask.id) === currentTask) {
@@ -360,13 +373,13 @@ export function notifyTaskTextProgress(task) {
 async function persistGeneratedReply(task, state, text, generationId = '', modelName = '') {
     const persistTarget = state?.persistTarget;
     if (!persistTarget || typeof persistTarget !== 'object') {
-        return false;
+        return 'skipped';
     }
 
     const turn = state?.parsedTurn || null;
     const finalText = String(text || '') || String(turn?.refusal || '');
     if (!finalText) {
-        return false;
+        return 'skipped';
     }
 
     const messageExtra = {
@@ -434,10 +447,10 @@ async function persistGeneratedReply(task, state, text, generationId = '', model
     if (persistTarget.kind === 'group') {
         const groupId = String(persistTarget.id || '');
         if (!groupId || !groupChatsDirectory) {
-            return false;
+            return 'skipped';
         }
 
-        await appendMessages(
+        const result = await appendMessages(
             owner,
             { isGroup: true, groupId },
             {
@@ -448,18 +461,20 @@ async function persistGeneratedReply(task, state, text, generationId = '', model
                 incomingGenerationId: generationId,
             },
         );
-        return true;
+        return (result?.matched_existing_generation_id === true || result?.appended === 0)
+            ? 'already_persisted'
+            : 'persisted';
     }
 
     if (persistTarget.kind === 'character') {
         const avatar = normalizePersistAvatarDirectory(persistTarget.avatar_url);
         const fileName = normalizePersistJsonlFileName(persistTarget.file_name);
         if (!avatar || !fileName || !chatsDirectory) {
-            return false;
+            return 'skipped';
         }
 
         const baseName = fileName.replace(/\.jsonl$/i, '');
-        await appendMessages(
+        const result = await appendMessages(
             owner,
             { isGroup: false, charDir: avatar, avatarUrl: persistTarget.avatar_url, name: baseName },
             {
@@ -470,10 +485,12 @@ async function persistGeneratedReply(task, state, text, generationId = '', model
                 incomingGenerationId: generationId,
             },
         );
-        return true;
+        return (result?.matched_existing_generation_id === true || result?.appended === 0)
+            ? 'already_persisted'
+            : 'persisted';
     }
 
-    return false;
+    return 'skipped';
 }
 
 export async function completePersistedTask(task, { text, parsedTurn = null, modelName = '', toolCallPreview = '', hasCompletedToolCalls = false } = {}) {
@@ -513,6 +530,8 @@ export async function completePersistedTask(task, { text, parsedTurn = null, mod
         state.modelName = String(modelName);
     }
     state.persistenceInFlight = false;
+    state.pendingExternalAckAt = null;
+    state.failedOnIntegrityConflict = false;
     task.abortController = null;
     setDeliveryTaskStatus(task, 'awaiting_ack');
     armPersistenceTimer(task, state);
@@ -553,14 +572,21 @@ export async function persistTaskIfUnacked(task) {
 
     const run = (async () => {
         try {
-            const persisted = await persistGeneratedReply(task, state, persistableText, task.id, state.modelName);
+            const outcome = await persistGeneratedReply(task, state, persistableText, task.id, state.modelName);
             state.parsedTurn = null;
             if (getChatPersistenceState(task) !== state || task.status === 'cancelled' || task.cancelledByUser) {
                 return false;
             }
-            if (persisted) {
+            if (outcome === 'persisted') {
+                state.pendingExternalAckAt = null;
+                state.failedOnIntegrityConflict = false;
                 markDeliveryTaskPersisted(task);
                 completeDeliveryTask(task);
+            } else if (outcome === 'already_persisted' || state.pendingExternalAckAt !== null) {
+                const ackAt = state.pendingExternalAckAt || Date.now();
+                state.pendingExternalAckAt = null;
+                state.failedOnIntegrityConflict = false;
+                markDeliveryTaskExternallyAcked(task, ackAt);
             } else {
                 failDeliveryTask(task, 'Generation could not be persisted on server.', { allowFromPersisting: true });
             }
@@ -570,6 +596,14 @@ export async function persistTaskIfUnacked(task) {
             if (getChatPersistenceState(task) !== state || task.status === 'cancelled' || task.cancelledByUser) {
                 return false;
             }
+            if (state.pendingExternalAckAt !== null && isIntegrityConflictError(error)) {
+                const ackAt = state.pendingExternalAckAt;
+                state.pendingExternalAckAt = null;
+                state.failedOnIntegrityConflict = false;
+                markDeliveryTaskExternallyAcked(task, ackAt);
+                return false;
+            }
+            state.failedOnIntegrityConflict = isIntegrityConflictError(error);
             failDeliveryTask(task, String(error?.message || 'Generation could not be persisted on server.'), { allowFromPersisting: true });
             return false;
         } finally {
@@ -601,19 +635,25 @@ export function acknowledgePersistedTasksById(request, generationIds = []) {
     for (const id of ids) {
         const task = persistedTasksById.get(id);
         const state = getChatPersistenceState(task);
-        if (!task || !state || task.owner !== handle) {
+        if (!task || !state || task.owner !== handle || task.persisted) {
             continue;
         }
-        if (task.persisted || state.persistenceInFlight) {
+        if (state.persistenceInFlight) {
+            state.pendingExternalAckAt = acknowledgedAt;
+            acknowledged.push(id);
             continue;
         }
-        if (!['awaiting_ack', 'completed'].includes(String(task.status || ''))) {
+        const currentStatus = String(task.status || '');
+        const isIntegrityConflictFailure = currentStatus === 'failed' && state.failedOnIntegrityConflict === true;
+        if (!['awaiting_ack', 'completed'].includes(currentStatus) && !isIntegrityConflictFailure) {
             continue;
         }
 
         clearPersistenceTimers(state);
         state.deferredSockets.clear();
         state.parsedTurn = null;
+        state.pendingExternalAckAt = null;
+        state.failedOnIntegrityConflict = false;
         markDeliveryTaskExternallyAcked(task, acknowledgedAt);
         acknowledged.push(id);
     }
