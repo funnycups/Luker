@@ -234,4 +234,37 @@ describe('embed-rerank source switch secret isolation (1.1)', () => {
         expect(secretSelect.value).toBe('');
         expect(profile['secret-id']).toBeUndefined();
     });
+
+    test('renders proxy-password input as password field and omits semicolons in t`` keys', async () => {
+        const fs = await import('node:fs');
+        const path = await import('node:path');
+        extension_settings.connectionManager.profiles = [{
+            id: 'embed-pw-1',
+            mode: 'embed',
+            name: 'PW Test',
+            source: 'openai',
+            model: 'text-embedding-3-small',
+        }];
+        const container = document.getElementById('editor');
+        mountInlineProfileEditor(container, 'embed', 'embed-pw-1');
+
+        const passwordInput = container.querySelector('[data-field="proxy-password"]');
+        expect(passwordInput.type).toBe('password');
+
+        const embedSource = fs.readFileSync(
+            path.resolve(process.cwd(), '../public/scripts/extensions/connection-manager/embed-rerank.js'),
+            'utf8',
+        );
+        const keyMatches = [...embedSource.matchAll(/t`([^`]*)`/g)].map(m => m[1]);
+        expect(keyMatches.filter(k => k.includes(';'))).toEqual([]);
+        expect(keyMatches).toContain('<None>');
+
+        const hookOrderSource = fs.readFileSync(
+            path.resolve(process.cwd(), '../public/scripts/extensions/hook-order/index.js'),
+            'utf8',
+        );
+        expect(hookOrderSource).not.toContain('addLocaleData');
+        expect(hookOrderSource).not.toMatch(/from\s+['"]\.\.\/\.\.\/\.\.\/script\.js['"]/);
+        expect(hookOrderSource).not.toMatch(/from\s+['"]\.\.\/\.\.\/extensions\.js['"]/);
+    });
 });

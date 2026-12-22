@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 FunnyCups (https://github.com/funnycups)
 
-import { saveSettingsDebounced } from '../../../script.js';
-import { extension_settings, getContext } from '../../extensions.js';
-import { addLocaleData, translate } from '../../i18n.js';
 import { mountBehaviorSummary } from '../../lens-shared/behavior-summary.js';
+import { createPluginI18n } from '../../lib/plugin-i18n.js';
 import { buildHookOrderSummaryModel } from './behavior-summary-model.js';
 
 const HOOK_ORDER_SUMMARY_FIELDS = Object.freeze({
@@ -40,69 +38,82 @@ const defaultSettings = {
     migratedFromAutoDiscover: false,
 };
 
+const ZH_CN = {
+    'Hook Order': 'Hook 顺序',
+    'Generation Context Ready': '生成上下文就绪',
+    'Before World Info Scan': '世界书扫描前',
+    'After World Info Scan': '世界书扫描后',
+    'World Info Finalized': '世界书最终完成',
+    'Before API Request': 'API 请求前',
+    'User Message Rendered': '用户消息渲染后',
+    'Character Message Rendered': '角色消息渲染后',
+    'Message Sent': '消息发送后',
+    'Message Received': '消息接收后',
+    'Message Edited': '消息编辑后',
+    'Message Updated': '消息更新后',
+    'Message Deleted': '消息删除后',
+    'Message Swiped': '消息切换后',
+    'Message Swipe Deleted': '消息切换删除后',
+    'Up': '上移',
+    'Down': '下移',
+    'Reset To Detected Order': '重置为检测到的顺序',
+    'No extension listeners detected for this hook.': '该 Hook 未检测到扩展监听器。',
+    'Hook listener list refreshed.': 'Hook 监听器列表已刷新。',
+    'Refresh Detected List': '刷新检测列表',
+    'Hook Order behavior summary': 'Hook 顺序行为摘要',
+    'Hook order': 'Hook 顺序',
+    '${detectedCount} hooks with detected listeners — custom ordering is inactive.': '${detectedCount} 个 Hook 检测到监听器 —— 自定义执行顺序未启用。',
+    'detected default order': '检测到的默认顺序',
+    '${detectedCount} hooks with detected listeners — all use ${orderMode}.': '${detectedCount} 个 Hook 检测到监听器 —— 均按${orderMode}执行。',
+    '${detectedCount} hooks with detected listeners — ${customCount} custom execution order, ${defaultCount} detected default order.': '${detectedCount} 个 Hook 检测到监听器 —— ${customCount} 个使用自定义执行顺序，${defaultCount} 个按检测到的默认顺序执行。',
+};
+
+const ZH_TW = {
+    'Hook Order': 'Hook 順序',
+    'Generation Context Ready': '生成上下文就緒',
+    'Before World Info Scan': '世界書掃描前',
+    'After World Info Scan': '世界書掃描後',
+    'World Info Finalized': '世界書最終完成',
+    'Before API Request': 'API 請求前',
+    'User Message Rendered': '使用者訊息渲染後',
+    'Character Message Rendered': '角色訊息渲染後',
+    'Message Sent': '訊息送出後',
+    'Message Received': '訊息接收後',
+    'Message Edited': '訊息編輯後',
+    'Message Updated': '訊息更新後',
+    'Message Deleted': '訊息刪除後',
+    'Message Swiped': '訊息切換後',
+    'Message Swipe Deleted': '訊息切換刪除後',
+    'Up': '上移',
+    'Down': '下移',
+    'Reset To Detected Order': '重設為偵測到的順序',
+    'No extension listeners detected for this hook.': '此 Hook 未偵測到擴充監聽器。',
+    'Hook listener list refreshed.': 'Hook 監聽器列表已刷新。',
+    'Refresh Detected List': '刷新偵測列表',
+    'Hook Order behavior summary': 'Hook 順序行為摘要',
+    'Hook order': 'Hook 順序',
+    '${detectedCount} hooks with detected listeners — custom ordering is inactive.': '${detectedCount} 個 Hook 偵測到監聽器 —— 自訂執行順序未啟用。',
+    'detected default order': '偵測到的預設順序',
+    '${detectedCount} hooks with detected listeners — all use ${orderMode}.': '${detectedCount} 個 Hook 偵測到監聽器 —— 均按${orderMode}執行。',
+    '${detectedCount} hooks with detected listeners — ${customCount} custom execution order, ${defaultCount} detected default order.': '${detectedCount} 個 Hook 偵測到監聽器 —— ${customCount} 個使用自訂執行順序，${defaultCount} 個按偵測到的預設順序執行。',
+};
+
+const PLUGIN_I18N = createPluginI18n({ 'zh-cn': ZH_CN, 'zh-tw': ZH_TW });
+
 function i18n(text) {
-    return translate(String(text || ''));
+    return PLUGIN_I18N.translate(String(text || ''));
 }
 
-function registerLocaleData() {
-    addLocaleData('zh-cn', {
-        'Hook Order': 'Hook 顺序',
-        'Generation Context Ready': '生成上下文就绪',
-        'Before World Info Scan': '世界书扫描前',
-        'After World Info Scan': '世界书扫描后',
-        'World Info Finalized': '世界书最终完成',
-        'Before API Request': 'API 请求前',
-        'User Message Rendered': '用户消息渲染后',
-        'Character Message Rendered': '角色消息渲染后',
-        'Message Sent': '消息发送后',
-        'Message Received': '消息接收后',
-        'Message Edited': '消息编辑后',
-        'Message Updated': '消息更新后',
-        'Message Deleted': '消息删除后',
-        'Message Swiped': '消息切换后',
-        'Message Swipe Deleted': '消息切换删除后',
-        'Up': '上移',
-        'Down': '下移',
-        'Reset To Detected Order': '重置为检测到的顺序',
-        'No extension listeners detected for this hook.': '该 Hook 未检测到扩展监听器。',
-        'Hook listener list refreshed.': 'Hook 监听器列表已刷新。',
-        'Refresh Detected List': '刷新检测列表',
-        'Hook Order behavior summary': 'Hook 顺序行为摘要',
-        'Hook order': 'Hook 顺序',
-        '${detectedCount} hooks with detected listeners — custom ordering is inactive.': '${detectedCount} 个 Hook 检测到监听器 —— 自定义执行顺序未启用。',
-        'detected default order': '检测到的默认顺序',
-        '${detectedCount} hooks with detected listeners — all use ${orderMode}.': '${detectedCount} 个 Hook 检测到监听器 —— 均按${orderMode}执行。',
-        '${detectedCount} hooks with detected listeners — ${customCount} custom execution order, ${defaultCount} detected default order.': '${detectedCount} 个 Hook 检测到监听器 —— ${customCount} 个使用自定义执行顺序，${defaultCount} 个按检测到的默认顺序执行。',
-    });
-    addLocaleData('zh-tw', {
-        'Hook Order': 'Hook 順序',
-        'Generation Context Ready': '生成上下文就緒',
-        'Before World Info Scan': '世界書掃描前',
-        'After World Info Scan': '世界書掃描後',
-        'World Info Finalized': '世界書最終完成',
-        'Before API Request': 'API 請求前',
-        'User Message Rendered': '使用者訊息渲染後',
-        'Character Message Rendered': '角色訊息渲染後',
-        'Message Sent': '訊息送出後',
-        'Message Received': '訊息接收後',
-        'Message Edited': '訊息編輯後',
-        'Message Updated': '訊息更新後',
-        'Message Deleted': '訊息刪除後',
-        'Message Swiped': '訊息切換後',
-        'Message Swipe Deleted': '訊息切換刪除後',
-        'Up': '上移',
-        'Down': '下移',
-        'Reset To Detected Order': '重設為偵測到的順序',
-        'No extension listeners detected for this hook.': '此 Hook 未偵測到擴充監聽器。',
-        'Hook listener list refreshed.': 'Hook 監聽器列表已刷新。',
-        'Refresh Detected List': '刷新偵測列表',
-        'Hook Order behavior summary': 'Hook 順序行為摘要',
-        'Hook order': 'Hook 順序',
-        '${detectedCount} hooks with detected listeners — custom ordering is inactive.': '${detectedCount} 個 Hook 偵測到監聽器 —— 自訂執行順序未啟用。',
-        'detected default order': '偵測到的預設順序',
-        '${detectedCount} hooks with detected listeners — all use ${orderMode}.': '${detectedCount} 個 Hook 偵測到監聽器 —— 均按${orderMode}執行。',
-        '${detectedCount} hooks with detected listeners — ${customCount} custom execution order, ${defaultCount} detected default order.': '${detectedCount} 個 Hook 偵測到監聽器 —— ${customCount} 個使用自訂執行順序，${defaultCount} 個按偵測到的預設順序執行。',
-    });
+function getContext() {
+    return globalThis.Luker?.getContext?.() ?? null;
+}
+
+function getExtensionSettingsRoot() {
+    return getContext()?.extensionSettings ?? {};
+}
+
+function saveSettingsDebounced() {
+    getContext()?.saveSettingsDebounced?.();
 }
 
 function notifySuccess(message) {
@@ -138,17 +149,18 @@ function normalizeOrderList(value) {
 }
 
 export function ensureSettings() {
+    const extSettings = getExtensionSettingsRoot();
     let changed = false;
-    if (!extension_settings[MODULE_NAME] || typeof extension_settings[MODULE_NAME] !== 'object') {
-        extension_settings[MODULE_NAME] = structuredClone(defaultSettings);
+    if (!extSettings[MODULE_NAME] || typeof extSettings[MODULE_NAME] !== 'object') {
+        extSettings[MODULE_NAME] = structuredClone(defaultSettings);
         changed = true;
     }
-    if (!extension_settings[MODULE_NAME].orderByEvent || typeof extension_settings[MODULE_NAME].orderByEvent !== 'object') {
-        extension_settings[MODULE_NAME].orderByEvent = {};
+    if (!extSettings[MODULE_NAME].orderByEvent || typeof extSettings[MODULE_NAME].orderByEvent !== 'object') {
+        extSettings[MODULE_NAME].orderByEvent = {};
         changed = true;
     }
-    if (extension_settings[MODULE_NAME].migratedFromAutoDiscover === undefined) {
-        extension_settings[MODULE_NAME].migratedFromAutoDiscover = defaultSettings.migratedFromAutoDiscover;
+    if (extSettings[MODULE_NAME].migratedFromAutoDiscover === undefined) {
+        extSettings[MODULE_NAME].migratedFromAutoDiscover = defaultSettings.migratedFromAutoDiscover;
         changed = true;
     }
     return changed;
@@ -156,7 +168,7 @@ export function ensureSettings() {
 
 function getSettings() {
     ensureSettings();
-    return extension_settings[MODULE_NAME];
+    return getExtensionSettingsRoot()[MODULE_NAME];
 }
 
 function getEventName(context, key) {
@@ -468,16 +480,15 @@ export function migrateAutoDiscoveredOrders() {
 }
 
 /** Read-only public API: the user's per-event extension hook order (copy). */
-getContext().registerExtensionApi?.('hook-order', Object.freeze({
+getContext()?.registerExtensionApi?.('hook-order', Object.freeze({
     getOrderByEvent() {
-        const order = extension_settings[MODULE_NAME]?.orderByEvent;
+        const order = getExtensionSettingsRoot()[MODULE_NAME]?.orderByEvent;
         return order && typeof order === 'object' ? JSON.parse(JSON.stringify(order)) : {};
     },
 }));
 
 jQuery(() => {
     const context = getContext();
-    registerLocaleData();
     const settingsChanged = ensureSettings();
     const migrated = migrateAutoDiscoveredOrders();
     applyOrderConfig(context);

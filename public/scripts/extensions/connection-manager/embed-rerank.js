@@ -177,11 +177,11 @@ function buildFormHtml(mode, initial = {}) {
             <label class="marginTop5" data-row="api-url">
                 <span data-i18n-url-required="${escapeHtml(t`Server URL (required)`)}" data-i18n-url-optional="${escapeHtml(t`URL Override (optional)`)}">${escapeHtml(t`URL Override (optional)`)}</span>
                 <input type="text" class="text_pole" data-field="api-url" value="${escapeHtml(initial['api-url'] || '')}" placeholder="https://" />
-                <small class="marginTop5">${escapeHtml(t`When set, requests are sent to this URL using the API Key below; the saved Secret is ignored.`)}</small>
+                <small class="marginTop5">${escapeHtml(t`When set, requests are sent to this URL using the API Key below — the saved Secret is ignored.`)}</small>
             </label>
             <label class="marginTop5" data-row="proxy-password">
                 <span>${escapeHtml(t`API Key (used with URL Override)`)}</span>
-                <input type="text" class="text_pole" data-field="proxy-password" value="${escapeHtml(initial['proxy-password'] || '')}" autocomplete="off" />
+                <input type="password" class="text_pole" data-field="proxy-password" value="${escapeHtml(initial['proxy-password'] || '')}" autocomplete="off" />
             </label>
             <label class="marginTop5" data-row="secret-id">
                 <span>${escapeHtml(t`Saved Secret`)}</span>
@@ -709,7 +709,7 @@ export function renderProfileSelect(selectEl, mode, selectedId = '') {
     selectEl.innerHTML = '';
     const noneOption = document.createElement('option');
     noneOption.value = '';
-    noneOption.textContent = '<None>';
+    noneOption.textContent = t`<None>`;
     selectEl.appendChild(noneOption);
 
     const list = mode === EMBED_MODE ? listEmbeddingProfiles() : listRerankProfiles();
