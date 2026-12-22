@@ -4,12 +4,17 @@ import https from 'node:https';
 import { describe, test, expect, jest, afterEach, beforeEach } from '@jest/globals';
 import { ProxyAgent } from 'proxy-agent';
 import initRequestProxy, {
+    buildProxyEnvForUrl,
+    buildProxyEnvFromUrl,
+    captureRequestProxyState,
     createRequestProxyAgent,
     createProxyBoundFetch,
     getGlobalProxyInfo,
     parseChromiumProxyDirective,
     parseProxyBypassList,
+    resolveConcreteProxyForUrl,
     resolveProxyForUrl,
+    restoreRequestProxyState,
     setSystemProxyResolver,
     shouldBypassProxy,
 } from '../src/request-proxy.js';
@@ -250,5 +255,135 @@ describe('initRequestProxy system proxy integration', () => {
         } finally {
             await new Promise((resolve) => mockProxy.close(resolve));
         }
+    });
+
+    test('uses osSystemProxyResolver only below explicit requestProxy, host resolver, and systemProxyUrl', async () => {
+        const osResolver = jest.fn(async () => 'http://127.0.0.1:7895');
+
+        initRequestProxy({
+            enabled: false,
+            url: '',
+            bypass: [],
+            osSystemProxyResolver: osResolver,
+            enableKeepAlive: false,
+            privateRequestFilterEnabled: false,
+            quiet: true,
+        });
+        expect(await resolveProxyForUrl('https://github.com/org/repo')).toBe('http://127.0.0.1:7895');
+        expect(await resolveProxyForUrl('http://127.0.0.1:8000/api')).toBe('');
+        expect(osResolver).toHaveBeenCalledTimes(1);
+
+        // Static host systemProxyUrl takes precedence over native osSystemProxyResolver.
+        http.globalAgent = originalHttpAgent;
+        https.globalAgent = originalHttpsAgent;
+        initRequestProxy({
+            enabled: false,
+            url: '',
+            bypass: [],
+            systemProxyUrl: 'http://127.0.0.1:7890',
+            osSystemProxyResolver: osResolver,
+            enableKeepAlive: false,
+            privateRequestFilterEnabled: false,
+            quiet: true,
+        });
+        expect(await resolveProxyForUrl('https://github.com/org/repo')).toBe('http://127.0.0.1:7890');
+        expect(osResolver).toHaveBeenCalledTimes(1);
+    });
+
+    test('evaluates PAC scripts into concrete proxy env for child processes and avoids PAC self-recursion', async () => {
+        const pacServer = http.createServer((_req, res) => {
+            res.writeHead(200, { 'Content-Type': 'application/x-ns-proxy-autoconfig' });
+            res.end(`function FindProxyForURL(url, host) {
+                if (host === 'direct.example') return 'DIRECT';
+                return 'PROXY 127.0.0.1:17890; DIRECT';
+            }`);
+        });
+        await new Promise((resolve) => pacServer.listen(0, '127.0.0.1', resolve));
+        const pacUrl = `http://127.0.0.1:${pacServer.address().port}/proxy.pac`;
+
+        try {
+            initRequestProxy({
+                enabled: false,
+                url: '',
+                bypass: [],
+                osSystemProxyResolver: async () => `pac+${pacUrl}`,
+                enableKeepAlive: false,
+                privateRequestFilterEnabled: false,
+                quiet: true,
+            });
+
+            expect(await resolveProxyForUrl('https://github.com/org/repo')).toBe(`pac+${pacUrl}`);
+            expect(await resolveConcreteProxyForUrl('https://github.com/org/repo')).toBe('http://127.0.0.1:17890');
+            expect(await resolveConcreteProxyForUrl('https://direct.example/ok')).toBe('');
+
+            const envForGitHub = await buildProxyEnvForUrl('https://github.com/org/repo');
+            expect(envForGitHub).toMatchObject({
+                HTTP_PROXY: 'http://127.0.0.1:17890',
+                HTTPS_PROXY: 'http://127.0.0.1:17890',
+                ALL_PROXY: 'http://127.0.0.1:17890',
+            });
+            expect(await buildProxyEnvForUrl('https://direct.example/ok')).toBeNull();
+
+            // Self-request guard for non-loopback PAC URLs in explicit proxy mode.
+            http.globalAgent = originalHttpAgent;
+            https.globalAgent = originalHttpsAgent;
+            initRequestProxy({
+                enabled: true,
+                url: 'pac+http://pac.corp.example/rules.pac',
+                bypass: [],
+                enableKeepAlive: false,
+                privateRequestFilterEnabled: false,
+                quiet: true,
+            });
+            expect(await resolveProxyForUrl('http://pac.corp.example/rules.pac')).toBe('');
+            expect(await resolveProxyForUrl('https://github.com/org/repo')).toBe('pac+http://pac.corp.example/rules.pac');
+        } finally {
+            await new Promise((resolve) => pacServer.close(resolve));
+        }
+    });
+
+    test('captureRequestProxyState and restoreRequestProxyState leave global state untouched', async () => {
+        const snapshot = captureRequestProxyState();
+        initRequestProxy({
+            enabled: true,
+            url: 'http://127.0.0.1:18888',
+            bypass: [],
+            enableKeepAlive: false,
+            privateRequestFilterEnabled: false,
+            quiet: true,
+        });
+        expect(await resolveProxyForUrl('https://github.com/org/repo')).toBe('http://127.0.0.1:18888');
+
+        restoreRequestProxyState(snapshot);
+        expect(http.globalAgent).toBe(snapshot.httpAgent);
+        expect(https.globalAgent).toBe(snapshot.httpsAgent);
+        expect(await resolveProxyForUrl('https://github.com/org/repo')).toBe('');
+    });
+
+    test('buildProxyEnvFromUrl strips ambient guarded git/editor keys so simple-git accepts the proxy env', () => {
+        const env = buildProxyEnvFromUrl('http://127.0.0.1:7890', {
+            PATH: '/usr/bin',
+            GIT_EDITOR: 'true',
+            GIT_SSH_COMMAND: 'ssh -i /tmp/key',
+            EDITOR: 'vim',
+            VISUAL: 'code',
+            PAGER: 'less',
+            SSH_ASKPASS: '/usr/bin/askpass',
+            HOME: '/tmp/home',
+        });
+
+        expect(env).toMatchObject({
+            PATH: '/usr/bin',
+            HOME: '/tmp/home',
+            HTTP_PROXY: 'http://127.0.0.1:7890',
+            HTTPS_PROXY: 'http://127.0.0.1:7890',
+            ALL_PROXY: 'http://127.0.0.1:7890',
+        });
+        expect(env).not.toHaveProperty('GIT_EDITOR');
+        expect(env).not.toHaveProperty('GIT_SSH_COMMAND');
+        expect(env).not.toHaveProperty('EDITOR');
+        expect(env).not.toHaveProperty('VISUAL');
+        expect(env).not.toHaveProperty('PAGER');
+        expect(env).not.toHaveProperty('SSH_ASKPASS');
     });
 });

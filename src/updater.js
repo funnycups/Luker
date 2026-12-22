@@ -5,12 +5,16 @@ import path from 'node:path';
 
 import { sync as commandExistsSync } from 'command-exists';
 import isDocker from 'is-docker';
+import rawFetch from 'node-fetch';
 import { CheckRepoActions, simpleGit } from 'simple-git';
 import { serverDirectory } from './server-directory.js';
 import { compareSemver } from './semver.js';
+import { buildProxyEnvFromUrl, resolveConcreteProxyForUrl } from './request-proxy.js';
 import { getUpdateRing, normalizeUpdateRing } from './update-settings.js';
 import { parseNpmDevVersion } from '../public/scripts/util/version-display.js';
 import { isUpdateCheckDisabled } from './util/config.js';
+import { guardAbortedFetch } from './util/node-fetch.js';
+import { sanitizeUrl } from './util/redact.js';
 import { getVersion } from './util/version.js';
 import {
     NPM_PACKAGE_NAME_RE,
@@ -18,6 +22,7 @@ import {
     githubRepository,
     parseGitHubRepository,
     getGitHubRepository,
+    getRawRemoteUrls,
     detectNpmGlobalPrefix,
     resolveCurrentBranch,
     getBranchRemote,
@@ -26,6 +31,8 @@ import {
     resolveDefaultBranch,
     resolveGitRemoteAndDefaultBranch,
 } from './util/version-detect.js';
+
+const defaultUpdaterFetch = /** @type {typeof fetch} */ (/** @type {unknown} */ (guardAbortedFetch(rawFetch)));
 
 export {
     getGitHubRepository,
@@ -235,14 +242,14 @@ function emitLogLines(onLog, level, message) {
 /**
  * @param {string} command
  * @param {string[]} args
- * @param {{ cwd?: string, onLog?: (entry: { timestamp: number, level: 'info'|'warn'|'error', message: string }) => void }} [options]
+ * @param {{ cwd?: string, env?: NodeJS.ProcessEnv, onLog?: (entry: { timestamp: number, level: 'info'|'warn'|'error', message: string }) => void }} [options]
  * @returns {Promise<void>}
  */
-function runCommandWithLogs(command, args, { cwd = serverDirectory, onLog = undefined } = {}) {
+function runCommandWithLogs(command, args, { cwd = serverDirectory, env = process.env, onLog = undefined } = {}) {
     return new Promise((resolve, reject) => {
         const processHandle = spawn(command, args, {
             cwd,
-            env: process.env,
+            env,
             stdio: ['ignore', 'pipe', 'pipe'],
             shell: process.platform === 'win32',
         });
@@ -394,21 +401,81 @@ async function restoreStashedChanges(repo, expectedStashSha, onLog) {
     }
 }
 
-async function ensureLocalTagRef(repo, remoteName, targetTag, onLog) {
+/**
+ * Resolves the configured fetch URL for `remoteName`, or `''` if unavailable.
+ * @param {import('simple-git').SimpleGit} repo
+ * @param {string} remoteName
+ * @returns {Promise<string>}
+ */
+async function resolveRemoteFetchUrl(repo, remoteName) {
+    try {
+        const url = (await repo.raw(['remote', 'get-url', remoteName])).trim();
+        if (url) {
+            return url;
+        }
+    } catch {
+        // Fall through to raw config inspection.
+    }
+    const rawUrls = await getRawRemoteUrls(repo);
+    return String(rawUrls.get(remoteName) || '').trim();
+}
+
+/**
+ * Resolves a single-invocation proxy environment for a git HTTP(S) remote.
+ * Returns `null` when the remote is not HTTP(S) or no proxy applies.
+ * @param {import('simple-git').SimpleGit} repo
+ * @param {string} remoteName
+ * @param {((entry: { timestamp: number, level: 'info'|'warn'|'error', message: string }) => void) | undefined} onLog
+ * @returns {Promise<Record<string, string | undefined> | null>}
+ */
+async function resolveGitRemoteProxyEnv(repo, remoteName, onLog) {
+    const remoteUrl = await resolveRemoteFetchUrl(repo, remoteName);
+    if (!/^https?:\/\//i.test(remoteUrl)) {
+        return null;
+    }
+    const proxyUrl = await resolveConcreteProxyForUrl(remoteUrl);
+    if (!proxyUrl) {
+        return null;
+    }
+    emitLogLines(onLog, 'info', `Using proxy for git remote: ${sanitizeUrl(proxyUrl)}`);
+    return buildProxyEnvFromUrl(proxyUrl);
+}
+
+/**
+ * Resolves a single-invocation proxy environment for an `npm` command targeting
+ * `registryBase` (defaulting to the configured npm registry).
+ * @param {string | undefined} registryBase
+ * @param {((entry: { timestamp: number, level: 'info'|'warn'|'error', message: string }) => void) | undefined} onLog
+ * @returns {Promise<Record<string, string | undefined> | undefined>}
+ */
+async function resolveNpmProxyEnv(registryBase, onLog) {
+    const targetUrl = String(registryBase || process.env.npm_config_registry || DEFAULT_NPM_REGISTRY_BASE).trim();
+    if (!/^https?:\/\//i.test(targetUrl)) {
+        return undefined;
+    }
+    const proxyUrl = await resolveConcreteProxyForUrl(targetUrl);
+    if (!proxyUrl) {
+        return undefined;
+    }
+    emitLogLines(onLog, 'info', `Using proxy for npm: ${sanitizeUrl(proxyUrl)}`);
+    return buildProxyEnvFromUrl(proxyUrl) ?? undefined;
+}
+
+async function ensureLocalTagRef(repo, remoteRepo, remoteName, targetTag, onLog) {
     const tagRef = `refs/tags/${targetTag}`;
     if (!await gitRefExists(repo, tagRef)) {
         emitLogLines(onLog, 'info', `Fetching tag ${targetTag} from ${remoteName}...`);
-        await repo.raw(['fetch', remoteName, 'tag', targetTag, '--no-tags']);
+        await remoteRepo.raw(['fetch', remoteName, 'tag', targetTag, '--no-tags']);
     }
     return tagRef;
 }
 
-async function ensureRemoteBranchRef(repo, remoteName, defaultBranch, onLog) {
+async function ensureRemoteBranchRef(repo, remoteRepo, remoteName, defaultBranch, onLog) {
     const remoteTrackingRef = `${remoteName}/${defaultBranch}`;
     const remoteRefPath = `refs/remotes/${remoteTrackingRef}`;
     if (!await gitRefExists(repo, remoteRefPath)) {
         emitLogLines(onLog, 'info', `Fetching branch ${defaultBranch} from ${remoteName}...`);
-        await repo.raw(['fetch', remoteName, `+refs/heads/${defaultBranch}:${remoteRefPath}`]);
+        await remoteRepo.raw(['fetch', remoteName, `+refs/heads/${defaultBranch}:${remoteRefPath}`]);
     }
     return remoteTrackingRef;
 }
@@ -515,7 +582,7 @@ async function executeNpmUpdate({
     repoDir = serverDirectory,
     apiBase = undefined,
     npmRegistryBase = undefined,
-    fetchImpl = globalThis.fetch,
+    fetchImpl = defaultUpdaterFetch,
     onLog = undefined,
 }) {
     if (!commandExistsSync(NPM_EXECUTABLE) && !commandExistsSync('npm')) {
@@ -592,7 +659,8 @@ async function executeNpmUpdate({
     emitLogLines(onLog, 'info', `Running: npm ${args.join(' ')}`);
 
     try {
-        await runCommandWithLogs(NPM_EXECUTABLE, args, { cwd: os.tmpdir(), onLog });
+        const npmEnv = await resolveNpmProxyEnv(npmRegistryBase, onLog);
+        await runCommandWithLogs(NPM_EXECUTABLE, args, { cwd: os.tmpdir(), env: npmEnv, onLog });
     } catch (error) {
         emitLogLines(onLog, 'warn', `If this failed due to permissions, run manually: ${manualCommand}`);
         throw error;
@@ -618,7 +686,8 @@ async function executeGitUpdate({
     targetVersion = null,
     repoDir,
     apiBase = undefined,
-    fetchImpl = globalThis.fetch,
+    npmRegistryBase = undefined,
+    fetchImpl = defaultUpdaterFetch,
     skipDependencyInstall = false,
     onLog = undefined,
 }) {
@@ -682,8 +751,13 @@ async function executeGitUpdate({
     let resolvedTargetTag = null;
 
     try {
+        const gitProxyEnv = await resolveGitRemoteProxyEnv(repo, remoteName, onLog);
+        // Use a dedicated simple-git instance for remote fetch calls so the
+        // single-update proxy environment never mutates the base repo handle.
+        const remoteRepo = gitProxyEnv ? simpleGit({ baseDir: repoDir }).env(gitProxyEnv) : repo;
+
         emitLogLines(onLog, 'info', `Fetching remote updates from ${remoteName}...`);
-        await repo.raw(['fetch', remoteName, '--tags', '--prune']);
+        await remoteRepo.raw(['fetch', remoteName, '--tags', '--prune']);
 
         if (ring === 'release' || ring === 'prerelease') {
             if (explicitTargetTag) {
@@ -704,7 +778,7 @@ async function executeGitUpdate({
                 }
             }
 
-            const tagRef = await ensureLocalTagRef(repo, remoteName, resolvedTargetTag, onLog);
+            const tagRef = await ensureLocalTagRef(repo, remoteRepo, remoteName, resolvedTargetTag, onLog);
             const targetCommit = (await repo.revparse([`${tagRef}^{commit}`])).trim();
             emitLogLines(onLog, 'info', `Target tag: ${resolvedTargetTag} (${targetCommit.slice(0, 12)})`);
 
@@ -717,7 +791,7 @@ async function executeGitUpdate({
             }
         } else {
             const defaultBranch = await resolveDefaultBranch(repo, remoteName);
-            const remoteTrackingRef = await ensureRemoteBranchRef(repo, remoteName, defaultBranch, onLog);
+            const remoteTrackingRef = await ensureRemoteBranchRef(repo, remoteRepo, remoteName, defaultBranch, onLog);
 
             if (currentBranch === 'HEAD') {
                 const target = await resolveDevReattachBranch(repo, remoteName, defaultBranch, remoteTrackingRef);
@@ -784,8 +858,10 @@ async function executeGitUpdate({
                 emitLogLines(onLog, 'info', 'Dependency manifest changed; skipping npm install per test option.');
             } else {
                 emitLogLines(onLog, 'info', 'Dependency manifest changed. Running npm install...');
+                const npmEnv = await resolveNpmProxyEnv(npmRegistryBase, onLog);
                 await runCommandWithLogs(NPM_EXECUTABLE, ['install', '--no-audit', '--no-fund', '--omit=dev'], {
                     cwd: repoDir,
+                    env: npmEnv,
                     onLog,
                 });
             }
@@ -830,7 +906,7 @@ export async function executeServerUpdate({
     repoDir = serverDirectory,
     apiBase = undefined,
     npmRegistryBase = undefined,
-    fetchImpl = globalThis.fetch,
+    fetchImpl = defaultUpdaterFetch,
     skipDependencyInstall = false,
     onLog = undefined,
 } = {}) {
@@ -862,6 +938,7 @@ export async function executeServerUpdate({
             targetVersion,
             repoDir: effectiveRepoDir,
             apiBase,
+            npmRegistryBase,
             fetchImpl,
             skipDependencyInstall,
             onLog,
@@ -1050,7 +1127,7 @@ function mapReleasePayload(payload) {
  * @param {{ apiBase?: string, fetchImpl?: typeof fetch, includePrerelease?: boolean }} [options]
  * @returns {Promise<{ tagName: string, name: string, htmlUrl: string, publishedAt: string | null, body: string, assets: Array<{ name: string, url: string, size: number }> } | null>}
  */
-export async function fetchLatestRelease({ apiBase = process.env.LUKER_GITHUB_API_BASE || DEFAULT_GITHUB_API_BASE, fetchImpl = globalThis.fetch, includePrerelease = false } = {}) {
+export async function fetchLatestRelease({ apiBase = process.env.LUKER_GITHUB_API_BASE || DEFAULT_GITHUB_API_BASE, fetchImpl = defaultUpdaterFetch, includePrerelease = false } = {}) {
     const repository = getGitHubRepository();
     if (!repository) {
         throw new Error('GitHub repository metadata is unavailable.');
@@ -1283,7 +1360,7 @@ export async function fetchLatestApkReleaseInfo({ includePrerelease = false, abi
 export async function fetchLatestNpmDevVersion({
     packageName = packageJson?.name,
     registryBase = process.env.LUKER_NPM_REGISTRY_BASE || DEFAULT_NPM_REGISTRY_BASE,
-    fetchImpl = globalThis.fetch,
+    fetchImpl = defaultUpdaterFetch,
 } = {}) {
     const normalizedPkg = String(packageName || '').trim();
     if (!NPM_PACKAGE_NAME_RE.test(normalizedPkg)) {
@@ -1431,7 +1508,7 @@ export async function fetchDevBranchStatus({
     isGitRepo = false,
     repoDir = serverDirectory,
     apiBase = process.env.LUKER_GITHUB_API_BASE || DEFAULT_GITHUB_API_BASE,
-    fetchImpl = globalThis.fetch,
+    fetchImpl = defaultUpdaterFetch,
 } = {}) {
     const repository = getGitHubRepository();
     if (!repository) {
@@ -1875,7 +1952,7 @@ export async function checkForUpdates({
     repoDir = undefined,
     apiBase = undefined,
     npmRegistryBase = undefined,
-    fetchImpl = globalThis.fetch,
+    fetchImpl = defaultUpdaterFetch,
 } = {}) {
     const disabled = updateCheckDisabled !== undefined
         ? Boolean(updateCheckDisabled)

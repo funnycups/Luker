@@ -9,6 +9,12 @@ import storage from 'node-persist';
 import yaml from 'yaml';
 
 import { serverDirectory } from '../src/server-directory.js';
+import initRequestProxy, {
+    captureRequestProxyState,
+    parseProxyBypassList,
+    restoreRequestProxyState,
+} from '../src/request-proxy.js';
+import { createOsSystemProxyResolver } from '../src/system-proxy.js';
 import { DEFAULT_ONBOARDING_RING, getUpdateRing, normalizeUpdateRing } from '../src/update-settings.js';
 import { executeServerUpdate } from '../src/updater.js';
 import { getConfigEnvKeys } from '../src/util.js';
@@ -139,6 +145,95 @@ function defaultLogHandler(entry) {
 }
 
 /**
+ * Reads the first matching environment variable for a Luker config key.
+ * @param {string} configKey
+ * @param {NodeJS.ProcessEnv | Record<string, string | undefined>} env
+ * @returns {string | undefined}
+ */
+function readEnvConfigValue(configKey, env) {
+    for (const envKey of getConfigEnvKeys(configKey)) {
+        const value = env?.[envKey];
+        if (value !== undefined && String(value).trim() !== '') {
+            return String(value).trim();
+        }
+    }
+    return undefined;
+}
+
+/**
+ * Loads raw YAML config object from explicit `configPath`, or `config.yaml`
+ * layered over `default/config.yaml` without creating files.
+ * @param {{ repoDir?: string, configPath?: string | null }} [options]
+ * @returns {Record<string, any>}
+ */
+function loadUpdateCliYamlConfig({ repoDir = serverDirectory, configPath = null } = {}) {
+    if (configPath) {
+        const resolved = path.resolve(repoDir, configPath);
+        if (!fs.existsSync(resolved)) {
+            return {};
+        }
+        return yaml.parse(fs.readFileSync(resolved, 'utf8')) || {};
+    }
+
+    const defaultPath = path.join(repoDir, 'default', 'config.yaml');
+    const localPath = path.join(repoDir, 'config.yaml');
+    const defaultCfg = fs.existsSync(defaultPath)
+        ? (yaml.parse(fs.readFileSync(defaultPath, 'utf8')) || {})
+        : {};
+    const localCfg = fs.existsSync(localPath)
+        ? (yaml.parse(fs.readFileSync(localPath, 'utf8')) || {})
+        : {};
+
+    return {
+        ...defaultCfg,
+        ...localCfg,
+        requestProxy: {
+            ...(defaultCfg?.requestProxy || {}),
+            ...(localCfg?.requestProxy || {}),
+        },
+    };
+}
+
+/**
+ * Resolves proxy settings for the standalone update CLI using the same
+ * configuration keys and precedence as the main Luker server.
+ * @param {{ repoDir?: string, configPath?: string | null, env?: NodeJS.ProcessEnv | Record<string, string | undefined> }} [options]
+ * @returns {{ enabled: boolean, url: string, bypass: string[], systemProxyUrl: string, systemProxyBypass: string[] }}
+ */
+export function resolveUpdateCliProxySettings({
+    repoDir = serverDirectory,
+    configPath = null,
+    env = process.env,
+} = {}) {
+    const cfg = loadUpdateCliYamlConfig({ repoDir, configPath });
+    const proxySection = cfg?.requestProxy || {};
+
+    const envEnabled = readEnvConfigValue('requestProxy.enabled', env);
+    const enabled = envEnabled !== undefined
+        ? /^(?:1|true|yes)$/i.test(envEnabled)
+        : Boolean(proxySection.enabled);
+
+    const envUrl = readEnvConfigValue('requestProxy.url', env);
+    const url = envUrl !== undefined ? envUrl : String(proxySection.url ?? '').trim();
+
+    const envBypass = readEnvConfigValue('requestProxy.bypass', env);
+    const bypass = envBypass !== undefined
+        ? parseProxyBypassList(envBypass)
+        : parseProxyBypassList(proxySection.bypass);
+
+    const systemProxyUrl = String(env?.LUKER_SYSTEM_PROXY_URL ?? '').trim();
+    const systemProxyBypass = parseProxyBypassList(env?.LUKER_SYSTEM_PROXY_BYPASS ?? '');
+
+    return {
+        enabled,
+        url,
+        bypass,
+        systemProxyUrl,
+        systemProxyBypass,
+    };
+}
+
+/**
  * Executes the ring-aware Luker self-update CLI flow.
  * @param {{
  *   argv?: string[],
@@ -151,6 +246,7 @@ function defaultLogHandler(entry) {
  *   npmRegistryBase?: string,
  *   fetchImpl?: typeof fetch,
  *   skipDependencyInstall?: boolean,
+ *   osSystemProxyResolver?: ((url: string) => string | Promise<string>) | null,
  *   onLog?: (entry: { timestamp: number, level: 'info'|'warn'|'error', message: string }) => void,
  * }} [options]
  */
@@ -162,15 +258,17 @@ export async function runUpdateCli(options = {}) {
     }
 
     const repoDir = options.repoDir || serverDirectory;
+    const effectiveConfigPath = options.configPath ?? parsed.configPath;
+    const effectiveEnv = options.env ?? process.env;
     const onLog = options.onLog ?? defaultLogHandler;
 
     let activeRing = parsed.ring;
     if (!activeRing) {
         const resolvedDataRoot = resolveUpdateCliDataRoot({
             repoDir,
-            configPath: options.configPath ?? parsed.configPath,
+            configPath: effectiveConfigPath,
             dataRoot: options.dataRoot ?? parsed.dataRoot,
-            env: options.env ?? process.env,
+            env: effectiveEnv,
         });
         const storageDir = options.storageDir ?? path.join(resolvedDataRoot, '_storage');
         let savedRing = null;
@@ -185,23 +283,45 @@ export async function runUpdateCli(options = {}) {
         activeRing = savedRing ?? DEFAULT_ONBOARDING_RING;
     }
 
-    onLog({
-        timestamp: Date.now(),
-        level: 'info',
-        message: `Updating Luker using '${activeRing}' ring...`,
-    });
-
-    const result = await executeServerUpdate({
-        ring: activeRing,
+    const proxySnapshot = captureRequestProxyState();
+    const proxySettings = resolveUpdateCliProxySettings({
         repoDir,
-        apiBase: options.apiBase,
-        npmRegistryBase: options.npmRegistryBase,
-        fetchImpl: options.fetchImpl,
-        skipDependencyInstall: options.skipDependencyInstall,
-        onLog,
+        configPath: effectiveConfigPath,
+        env: effectiveEnv,
+    });
+    const osSystemProxyResolver = options.osSystemProxyResolver !== undefined
+        ? options.osSystemProxyResolver
+        : createOsSystemProxyResolver({ env: effectiveEnv });
+
+    initRequestProxy({
+        ...proxySettings,
+        osSystemProxyResolver,
+        enableKeepAlive: false,
+        privateRequestFilterEnabled: false,
+        quiet: true,
     });
 
-    return { ring: activeRing, result };
+    try {
+        onLog({
+            timestamp: Date.now(),
+            level: 'info',
+            message: `Updating Luker using '${activeRing}' ring...`,
+        });
+
+        const result = await executeServerUpdate({
+            ring: activeRing,
+            repoDir,
+            apiBase: options.apiBase,
+            npmRegistryBase: options.npmRegistryBase,
+            fetchImpl: options.fetchImpl,
+            skipDependencyInstall: options.skipDependencyInstall,
+            onLog,
+        });
+
+        return { ring: activeRing, result };
+    } finally {
+        restoreRequestProxyState(proxySnapshot);
+    }
 }
 
 function isExecutedDirectly() {

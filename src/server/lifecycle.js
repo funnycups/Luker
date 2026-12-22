@@ -23,6 +23,7 @@ import { maybeFailFast } from '../storage/fail-fast.js';
 import { recoverTransientSessions } from '../transient-sessions.js';
 import { getAccessLogPath, migrateAccessLog } from '../middleware/accessLogWriter.js';
 import initRequestProxy, { hasSystemProxyResolver } from '../request-proxy.js';
+import { createOsSystemProxyResolver } from '../system-proxy.js';
 import initPrivateRequestFilter from '../private-request-filter.js';
 import { getDockerPrivateRanges } from '../docker-networks.js';
 import { storageErrorHandler } from '../middleware/storage-errors.js';
@@ -135,6 +136,7 @@ export function createServerLifecycle({
     const getDockerPrivateRangesFn = deps.getDockerPrivateRanges ?? getDockerPrivateRanges;
     const initRequestProxyFn = deps.initRequestProxy ?? initRequestProxy;
     const hasSystemProxyResolverFn = deps.hasSystemProxyResolver ?? hasSystemProxyResolver;
+    const createOsSystemProxyResolverFn = deps.createOsSystemProxyResolver ?? createOsSystemProxyResolver;
     const getConfigValueFn = deps.getConfigValue ?? getConfigValue;
     const setWindowTitleFn = deps.setWindowTitle ?? setWindowTitle;
     const ServerStartupImpl = deps.ServerStartup ?? ServerStartup;
@@ -206,14 +208,47 @@ export function createServerLifecycle({
             const localDate = date.toLocaleString('en-US', { timeZoneName: 'short' });
             console.log(`Running '${version.gitBranch}' (${version.gitRevision}) - ${localDate}`);
         }
+        console.log();
+        if (!HAS_WASM) {
+            console.log(color.yellow('Runtime: WebAssembly unavailable (JITless). HTTP uses node-fetch; local inference, AVIF/WebP images, and non-OpenAI exact tokenization are degraded.'));
+        }
+
+        // Configure private request filter and outbound proxy before any startup
+        // network traffic (startup update checks, plugin auto-updates, etc.).
+        const hasHostSystemProxy = hasSystemProxyResolverFn();
+        const shouldUseNativeOsProxy = !cliArgs.requestProxyEnabled && !cliArgs.systemProxyUrl && !hasHostSystemProxy;
+        const osSystemProxyResolver = shouldUseNativeOsProxy ? createOsSystemProxyResolverFn() : null;
+        const hasActiveOsProxy = osSystemProxyResolver ? await osSystemProxyResolver.hasActiveProxy() : false;
+
+        const requestFilterOptions = {
+            listen: cliArgs.listen,
+            userAccounts: !!getConfigValueFn('enableUserAccounts', false, 'boolean'),
+            mode: getConfigValueFn('privateAddressWhitelist.mode', 'auto'),
+            privateAddressWhitelist: getConfigValueFn('privateAddressWhitelist.allowedRanges', ['127.0.0.0/8', '::1/128']),
+            dockerRanges: await getDockerPrivateRangesFn(),
+            logBlocked: !!getConfigValueFn('privateAddressWhitelist.log.blockedRequests', true, 'boolean'),
+            logAllowed: !!getConfigValueFn('privateAddressWhitelist.log.allowedRequests', false, 'boolean'),
+            allowUnresolvedHosts: !!getConfigValueFn('privateAddressWhitelist.allowUnresolvedHosts', false, 'boolean'),
+            enableKeepAlive: cliArgs.enableKeepAlive,
+            requestProxyEnabled: Boolean(cliArgs.requestProxyEnabled || cliArgs.systemProxyUrl || hasHostSystemProxy || hasActiveOsProxy),
+        };
+        const privateRequestFilterEnabled = initPrivateRequestFilterFn(requestFilterOptions);
+
+        initRequestProxyFn({
+            enabled: cliArgs.requestProxyEnabled,
+            url: cliArgs.requestProxyUrl,
+            bypass: cliArgs.requestProxyBypass,
+            systemProxyUrl: cliArgs.systemProxyUrl,
+            systemProxyBypass: cliArgs.systemProxyBypass,
+            osSystemProxyResolver,
+            enableKeepAlive: cliArgs.enableKeepAlive,
+            privateRequestFilterEnabled,
+        });
+
         if (version.gitManageable) {
             runStartupUpdateCheckFn(version).catch((err) => {
                 console.warn('Startup update check failed:', err?.message || err);
             });
-        }
-        console.log();
-        if (!HAS_WASM) {
-            console.log(color.yellow('Runtime: WebAssembly unavailable (JITless). HTTP uses node-fetch; local inference, AVIF/WebP images, and non-OpenAI exact tokenization are degraded.'));
         }
 
         const directories = await getUserDirectoriesListFn();
@@ -307,32 +342,6 @@ export function createServerLifecycle({
                 }
                 processRef.stderr.write(lines.join('\n') + '\n');
             } catch { /* ignore */ }
-        });
-
-        // Add private request filter.
-        const requestFilterOptions = {
-            listen: cliArgs.listen,
-            userAccounts: !!getConfigValueFn('enableUserAccounts', false, 'boolean'),
-            mode: getConfigValueFn('privateAddressWhitelist.mode', 'auto'),
-            privateAddressWhitelist: getConfigValueFn('privateAddressWhitelist.allowedRanges', ['127.0.0.0/8', '::1/128']),
-            dockerRanges: await getDockerPrivateRangesFn(),
-            logBlocked: !!getConfigValueFn('privateAddressWhitelist.log.blockedRequests', true, 'boolean'),
-            logAllowed: !!getConfigValueFn('privateAddressWhitelist.log.allowedRequests', false, 'boolean'),
-            allowUnresolvedHosts: !!getConfigValueFn('privateAddressWhitelist.allowUnresolvedHosts', false, 'boolean'),
-            enableKeepAlive: cliArgs.enableKeepAlive,
-            requestProxyEnabled: Boolean(cliArgs.requestProxyEnabled || cliArgs.systemProxyUrl || hasSystemProxyResolverFn()),
-        };
-        const privateRequestFilterEnabled = initPrivateRequestFilterFn(requestFilterOptions);
-
-        // Add request proxy.
-        initRequestProxyFn({
-            enabled: cliArgs.requestProxyEnabled,
-            url: cliArgs.requestProxyUrl,
-            bypass: cliArgs.requestProxyBypass,
-            systemProxyUrl: cliArgs.systemProxyUrl,
-            systemProxyBypass: cliArgs.systemProxyBypass,
-            enableKeepAlive: cliArgs.enableKeepAlive,
-            privateRequestFilterEnabled,
         });
 
         // Wait for frontend libs to compile
