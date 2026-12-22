@@ -9,6 +9,7 @@ import { iconButton } from '../lens-shared/ui.js';
 import { icon } from './dock-icons.js';
 import { i18n, agentName, toolName } from './dock-i18n.js';
 import { parseMaybeJson, toolNameOf, plannerDecision } from './dock-model.js';
+import { isSafeImageUrl } from './helpers.js';
 import { openImageLightbox, isPlainPrimaryClick } from '../lib/image-lightbox.js';
 
 const KIND = {
@@ -25,12 +26,6 @@ const KIND = {
 };
 const LONG = 700;
 
-function isSafeImageUrl(raw) {
-    const url = String(raw || '').trim();
-    if (!url) return false;
-    return /^(?:\/(?!\/)|blob:|data:image\/|https?:\/\/)/i.test(url);
-}
-
 function distinctTitle(kind, rawTitle) {
     const t = String(rawTitle || '').trim();
     if (!t) return '';
@@ -38,16 +33,26 @@ function distinctTitle(kind, rawTitle) {
     return t === i18n(meta.label) || t === meta.label ? '' : t;
 }
 
-function textBlock(text, { app, title = '', mono = false, collapsed = null } = {}) {
+function textBlock(text, { app, title = '', mono = false, collapsed = null, stateKey = '', expandedTextBlocks = null } = {}) {
     const value = String(text ?? '');
     const long = value.length > LONG || value.split('\n').length > 14;
-    const fold = collapsed ?? long;
-    const pre = h('div', { class: `rp-textblock${mono ? ' is-mono' : ''}${fold ? ' is-folded' : ''}`, text: value });
+    const defaultFold = collapsed ?? long;
+    const hasOverride = Boolean(expandedTextBlocks && stateKey);
+    const fold = hasOverride && expandedTextBlocks.has(stateKey) ? false : defaultFold;
+    const pre = h('div', {
+        class: `rp-textblock${mono ? ' is-mono' : ''}${fold ? ' is-folded' : ''}`,
+        dataset: stateKey ? { textKey: stateKey } : null,
+        text: value,
+    });
     const more = long ? h('button', {
         type: 'button',
         class: 'lw-link rp-textblock-more',
         onClick: () => {
             const folded = pre.classList.toggle('is-folded');
+            if (hasOverride) {
+                if (folded) expandedTextBlocks.delete(stateKey);
+                else expandedTextBlocks.add(stateKey);
+            }
             more.textContent = folded ? i18n('Expand all') : i18n('Collapse');
         },
         text: fold ? i18n('Expand all') : i18n('Collapse'),
@@ -117,10 +122,13 @@ function toolCallBody(name, args) {
     return kvList(value);
 }
 
-export function renderSections(sections, { app, mode, agentId } = {}) {
+export function renderSections(sections, { app, mode, agentId, sectionKeyPrefix = '', expandedTextBlocks = null } = {}) {
     const list = h('ol', { class: 'rp-steps' });
+    let sectionIdx = 0;
     for (const section of sections || []) {
         const kind = section.kind;
+        const stateKey = sectionKeyPrefix ? `${sectionKeyPrefix}:${section.id ?? sectionIdx}:${kind}` : '';
+        sectionIdx += 1;
         const body = String(section.body || '');
         let content = null;
         let title = '';
@@ -135,10 +143,10 @@ export function renderSections(sections, { app, mode, agentId } = {}) {
             const ok = section.meta?.ok !== false && section.status !== 'failed';
             title = `${toolName(name)} · ${ok ? i18n('Succeeded') : i18n('Failed')}`;
             const err = section.meta?.err;
-            content = err ? h('div', { class: 'rp-step-err', text: String(err) }) : body ? textBlock(body, { app, mono: true, collapsed: true, title }) : null;
+            content = err ? h('div', { class: 'rp-step-err', text: String(err) }) : body ? textBlock(body, { app, mono: true, collapsed: true, title, stateKey, expandedTextBlocks }) : null;
         } else if (kind === 'note' && section.meta?.output && mode === 'agenda') {
             const decision = plannerDecision(section);
-            content = decision ? plannerBlock(decision) : textBlock(body, { app, mono: true });
+            content = decision ? plannerBlock(decision) : textBlock(body, { app, mono: true, stateKey, expandedTextBlocks });
         } else if (kind === 'image') {
             title = distinctTitle('image', section.title);
             extra = null;
@@ -187,7 +195,7 @@ export function renderSections(sections, { app, mode, agentId } = {}) {
         } else if (kind === 'prompt') {
             if (!body.trim()) continue;
             title = distinctTitle('prompt', section.title);
-            content = textBlock(body, { app, title: String(section.title || i18n('Prompt')) });
+            content = textBlock(body, { app, title: String(section.title || i18n('Prompt')), stateKey, expandedTextBlocks });
         } else if (kind === 'error') {
             const errText = body || String(section.meta?.err || '');
             if (!errText.trim()) continue;
@@ -196,17 +204,17 @@ export function renderSections(sections, { app, mode, agentId } = {}) {
         } else if (kind === 'tool') {
             title = distinctTitle('tool', section.title);
             content = body.trim()
-                ? textBlock(body, { app, mono: true, collapsed: true, title: String(section.title || i18n('Tool')) })
+                ? textBlock(body, { app, mono: true, collapsed: true, title: String(section.title || i18n('Tool')), stateKey, expandedTextBlocks })
                 : (section.status === 'running' ? h('div', { class: 'rp-step-wait', text: i18n('Generating…') }) : null);
             if (!content) continue;
         } else if (kind === 'reasoning') {
             if (!body.trim()) continue;
-            content = textBlock(body, { app, collapsed: true, title: `${agentName(agentId)} · ${i18n('Model thinking')}` });
+            content = textBlock(body, { app, collapsed: true, title: `${agentName(agentId)} · ${i18n('Model thinking')}`, stateKey, expandedTextBlocks });
         } else {
             if (section.meta?.err && !body) {
                 content = h('div', { class: 'rp-step-err', text: String(section.meta.err) });
             } else if (body.trim()) {
-                content = textBlock(body, { app, title: `${agentName(agentId)} · ${i18n('Output')}` });
+                content = textBlock(body, { app, title: `${agentName(agentId)} · ${i18n('Output')}`, stateKey, expandedTextBlocks });
             } else if (section.status === 'running') {
                 content = h('div', { class: 'rp-step-wait', text: i18n('Generating…') });
             } else if (kind === 'note') {

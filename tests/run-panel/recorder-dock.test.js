@@ -1063,4 +1063,64 @@ describe('run-panel locale-data and theme contracts', () => {
         dock.destroy();
         recorder.detach();
     });
+
+    test('preserves expanded text blocks and scrollTop across re-renders, records aborted end timestamps, and handles Escape in large mode', async () => {
+        const store = createRunStore();
+        const recorder = createRecorder({ storage: accountLocalStorage() });
+        recorder.attach(store, 'worker');
+        const runId = store.startRun({ mode: 'custom' });
+        const roundId = store.appendRound({ runId, round: { id: 'r1', label: 'Step 1' } });
+        const longText = Array.from({ length: 24 }, (_, i) => `Line ${i + 1}: ${'x'.repeat(40)}`).join('\n');
+        store.ensureSection({ runId, roundId, section: { id: 's1', kind: 'text', title: 'Output' } });
+        store.appendToSection({ runId, roundId, sectionId: 's1', delta: longText });
+
+        const dock = createDock({ recorder });
+        const docEscBubble = jest.fn();
+        document.addEventListener('keydown', docEscBubble);
+        try {
+            dock.open();
+            dock.setSize('large');
+
+            // Expand the agent row, then expand the long text block
+            document.querySelector('.rp-dock-agent-head').click();
+            const moreBtn = document.querySelector('.rp-textblock-more');
+            expect(moreBtn).not.toBeNull();
+            moreBtn.click();
+            const block = document.querySelector('.rp-textblock');
+            expect(block.classList.contains('is-folded')).toBe(false);
+            block.scrollTop = 120;
+
+            // Refresh rebuilds DOM: expanded state and scrollTop must survive
+            dock.refresh();
+            const rebuiltBlock = document.querySelector('.rp-textblock');
+            expect(rebuiltBlock.classList.contains('is-folded')).toBe(false);
+            expect(rebuiltBlock.scrollTop).toBe(120);
+
+            // Aborted section records end timestamp
+            store.setSectionStatus({ runId, roundId, sectionId: 's1', status: 'aborted' });
+            expect(recorder.current().times[`${roundId}/s1`].end).toBeDefined();
+
+            // Even when focus falls back to document.body while dock is large, Escape shrinks dock and does not leak
+            document.body.focus();
+            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+            expect(dock.getSize()).toBe('small');
+            expect(docEscBubble).not.toHaveBeenCalled();
+
+            // Upper open <dialog> must prevent dock from intercepting Escape
+            dock.setSize('large');
+            const modal = document.createElement('dialog');
+            modal.setAttribute('open', '');
+            document.body.appendChild(modal);
+            try {
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+                expect(dock.getSize()).toBe('large');
+            } finally {
+                modal.remove();
+            }
+        } finally {
+            document.removeEventListener('keydown', docEscBubble);
+            dock.destroy();
+            recorder.detach();
+        }
+    });
 });

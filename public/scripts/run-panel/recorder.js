@@ -13,7 +13,7 @@ import { accountLocalStorage } from '../lens-shared/current-account.js';
 import { i18n } from './dock-i18n.js';
 
 export const HISTORY_KEY = 'orchestraLens.history.v1';
-const TERMINAL = new Set(['done', 'failed']);
+const TERMINAL = new Set(['done', 'failed', 'aborted']);
 const UNINITIALIZED = Symbol('uninitialized');
 
 export function runKeyOf(source, runId) {

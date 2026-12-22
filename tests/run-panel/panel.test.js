@@ -445,4 +445,74 @@ describe('createRunPanel', () => {
             panel.destroy();
         }
     });
+
+    test('clears pending rAF appends on new run, rejects unsafe image URLs, and handles aborted status', async () => {
+        const store = createRunStore();
+        const rafQueue = [];
+        const origRaf = globalThis.requestAnimationFrame;
+        globalThis.requestAnimationFrame = (cb) => { rafQueue.push(cb); return rafQueue.length; };
+        const panel = createRunPanel({
+            store,
+            t,
+            idPrefix: 'safety-panel',
+            autoOpen: true,
+        });
+        try {
+            panel.init();
+            const run1 = store.startRun({ mode: 'chat' });
+            store.appendRound({ runId: run1, round: { id: 'round-1', label: 'Round 1' } });
+            store.ensureSection({ runId: run1, roundId: 'round-1', section: { id: 's1', kind: 'text', title: 'Out' } });
+            store.appendToSection({ runId: run1, roundId: 'round-1', sectionId: 's1', delta: 'STALE-DELTA' });
+            // Clear and start a new run reusing identical round/section ids before rAF flushes
+            store.clearCurrentRun();
+            const run2 = store.startRun({ mode: 'chat' });
+            store.appendRound({ runId: run2, round: { id: 'round-1', label: 'Round 1' } });
+            store.ensureSection({ runId: run2, roundId: 'round-1', section: { id: 's1', kind: 'text', title: 'Out' } });
+            store.appendToSection({ runId: run2, roundId: 'round-1', sectionId: 's1', delta: 'FRESH' });
+            while (rafQueue.length) rafQueue.shift()();
+
+            const pre = document.querySelector('#safety-panel [data-section-id="s1"] pre');
+            expect(pre.textContent).toBe('FRESH');
+
+            // Unsafe javascript: image URL must not render an anchor
+            store.ensureSection({
+                runId: run2,
+                roundId: 'round-1',
+                section: { id: 'img', kind: 'image', title: 'Bad', meta: { imageUrl: 'javascript:alert(1)' } },
+            });
+            expect(document.querySelector('#safety-panel [data-section-id="img"] .section-image-link')).toBeNull();
+
+            // Aborted section auto-collapses like done/failed
+            store.setSectionStatus({ runId: run2, roundId: 'round-1', sectionId: 's1', status: 'aborted' });
+            expect(document.querySelector('#safety-panel [data-section-id="s1"] > details').open).toBe(false);
+        } finally {
+            globalThis.requestAnimationFrame = origRaf;
+            panel.destroy();
+        }
+    });
+
+    test('resolves default stylesheet URL with asset base and escapes translated title attributes', () => {
+        const prevBase = globalThis.__LUKER_ASSET_BASE__;
+        globalThis.__LUKER_ASSET_BASE__ = '/subpath';
+        const store = createRunStore();
+        const panel = createRunPanel({
+            store,
+            t: (s) => (s === 'Stop' ? 'Stop "now" <xss>' : s),
+            idPrefix: 'asset-escape-panel',
+            autoOpen: true,
+        });
+        try {
+            panel.init();
+            panel.open();
+            const link = document.getElementById('asset-escape-panel-css');
+            expect(link.getAttribute('href')).toBe('/subpath/scripts/run-panel/panel.css');
+            const stopBtn = document.querySelector('#asset-escape-panel [data-action="stop"]');
+            expect(stopBtn.getAttribute('title')).toBe('Stop "now" <xss>');
+            expect(stopBtn.parentElement.querySelector('xss')).toBeNull();
+        } finally {
+            panel.destroy();
+            if (prevBase === undefined) delete globalThis.__LUKER_ASSET_BASE__;
+            else globalThis.__LUKER_ASSET_BASE__ = prevBase;
+        }
+    });
 });

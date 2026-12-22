@@ -5,6 +5,7 @@
 // desktop and mobile viewports, with configurable small/large default size.
 
 import { resolvePublicAssetUrl } from '../lib/asset-url.js';
+import { isAnyNativePopupOpen } from '../lib/popup-dialog.js';
 import { h, clear, put, copyText, debounce } from '../lens-shared/util.js';
 import { accountLocalStorage, currentAccountHandle } from '../lens-shared/current-account.js';
 import { loadPrefs as loadSharedPrefs } from '../lens-shared/prefs.js';
@@ -220,6 +221,7 @@ export function createDock({
     const vv = globalThis.visualViewport || null;
     let state = 'closed';
     let expanded = new Set();
+    let expandedTextBlocks = new Set();
     let pinnedBottom = true;
     let shownRunKey = '';
     let shownBlockId = '';
@@ -621,7 +623,18 @@ export function createDock({
     const onOutside = (event) => {
         if (menuOpen && !menu.contains(event.target) && !event.target.closest?.('.rp-dock-more')) setMenu(false);
     };
+    const onDocumentKeydown = (event) => {
+        if (destroyed || event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return;
+        if (state !== 'open' || (!menuOpen && size !== 'large')) return;
+        if (isAnyNativePopupOpen() || document.querySelector('dialog[open]:not([closing]), .lw-att-lightbox, .lw-dialog-backdrop, .lw-ws-popup')) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (menuOpen) setMenu(false);
+        else if (size === 'large' && normalizeDefaultDockSize(prefs.defaultSize) !== 'large') setSize('small');
+        else collapse();
+    };
     document.addEventListener('pointerdown', onOutside, true);
+    document.addEventListener('keydown', onDocumentKeydown, true);
 
     function rawForView(view) {
         if (!view) return null;
@@ -926,6 +939,9 @@ export function createDock({
             orientTimer = 0;
         }
         render();
+        if (state === 'open' && !root.contains(document.activeElement) && !isAnyNativePopupOpen() && !document.querySelector('dialog[open]:not([closing])')) {
+            root.focus?.({ preventScroll: true });
+        }
         if (!pill.hidden) placePill();
     }
 
@@ -1069,7 +1085,7 @@ export function createDock({
             pending ? null : icon(seg.status === 'failed' ? 'alert' : open ? 'chevronUp' : 'chevronDown', { size: 13, className: 'rp-dock-agent-chev' })),
             !open && !pending ? h('ul', { class: 'rp-dock-lines' }, summaryLines(preview.lines, seg).map(line => h('li', { class: `rp-dock-line${line.muted ? ' is-muted' : ''}${line.quote ? ' is-quote' : ''}` },
                 icon(line.icon, { size: 12 }), h('span', { text: line.text })))) : null,
-            open ? h('div', { class: 'rp-dock-detail' }, renderSections(seg.sections, { app: dockApp(view), mode: view.mode, agentId: seg.agentId })) : null);
+            open ? h('div', { class: 'rp-dock-detail' }, renderSections(seg.sections, { app: dockApp(view), mode: view.mode, agentId: seg.agentId, sectionKeyPrefix: seg.key, expandedTextBlocks })) : null);
     }
 
     function blockEl(blk, view) {
@@ -1156,6 +1172,7 @@ export function createDock({
             shownRunKey = key;
             shownBlockId = '';
             expanded = new Set();
+            expandedTextBlocks = new Set();
             pinnedBottom = true;
         }
         if (state === 'pill') {
@@ -1189,6 +1206,24 @@ export function createDock({
         renderHead(view, runCounts(view));
         const blocks = buildBlocks(view, flow);
         const prevScroll = body.scrollTop;
+        const prevTextScrolls = new Map();
+        for (const el of body.querySelectorAll('[data-text-key]')) {
+            if (el.scrollTop > 0) prevTextScrolls.set(el.dataset.textKey, el.scrollTop);
+        }
+        const prevFinalScroll = body.querySelector('.rp-final-text')?.scrollTop || 0;
+        const restoreBodyScrolls = () => {
+            if (prevTextScrolls.size > 0) {
+                for (const el of body.querySelectorAll('[data-text-key]')) {
+                    const saved = prevTextScrolls.get(el.dataset.textKey);
+                    if (saved != null) el.scrollTop = saved;
+                }
+            }
+            if (prevFinalScroll > 0) {
+                const finalTextEl = body.querySelector('.rp-final-text');
+                if (finalTextEl) finalTextEl.scrollTop = prevFinalScroll;
+            }
+            body.scrollTop = pinnedBottom ? body.scrollHeight : prevScroll;
+        };
         const diagnoseFn = resolveDiagnose(view.source);
         const diag = diagnoseFn && view.status !== 'running'
             ? h('div', { class: 'rp-dock-diag' },
@@ -1207,7 +1242,7 @@ export function createDock({
                 cur ? roundEl(cur, view) : h('p', { class: 'rp-dock-empty', text: i18n('Getting ready…') }),
                 view.status !== 'running' ? finalEl(view) : null,
                 diag);
-            body.scrollTop = pinnedBottom ? body.scrollHeight : prevScroll;
+            restoreBodyScrolls();
             return;
         }
         put(clear(body),
@@ -1217,7 +1252,7 @@ export function createDock({
             blocks.length ? h('div', { class: 'rp-dock-blocks' }, blocks.map(blk => blockEl(blk, view))) : h('p', { class: 'rp-dock-empty', text: i18n('Getting ready…') }),
             finalEl(view),
             diag);
-        body.scrollTop = pinnedBottom ? body.scrollHeight : prevScroll;
+        restoreBodyScrolls();
     }
 
     function humanError(text) {
@@ -1329,6 +1364,7 @@ export function createDock({
             cancelResizeFrame();
             renderSoon.cancel?.();
             document.removeEventListener('pointerdown', onOutside, true);
+            document.removeEventListener('keydown', onDocumentKeydown, true);
             if (compactMql?.removeEventListener) {
                 compactMql.removeEventListener('change', onCompact);
             } else {

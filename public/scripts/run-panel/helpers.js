@@ -4,6 +4,12 @@
  * store as their first argument so callers can use any store instance.
  */
 
+export function isSafeImageUrl(raw) {
+    const url = String(raw || '').trim();
+    if (!url) return false;
+    return /^(?:\/(?!\/)|blob:|data:image\/|https?:\/\/)/i.test(url);
+}
+
 export function withRound(store, runId, roundSpec, fn) {
     const roundId = store.appendRound({ runId, round: roundSpec });
     try {

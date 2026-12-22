@@ -12,6 +12,7 @@
  */
 
 import * as EV from './events.js';
+import { isSafeImageUrl } from './helpers.js';
 import { openImageLightbox, isPlainPrimaryClick } from '../lib/image-lightbox.js';
 
 export const DEFAULT_KIND_ICONS = Object.freeze({
@@ -145,6 +146,7 @@ export class PanelRenderer {
         const run = this._run();
         if (!run) return;
         // Whether the panel opens on run start is panel.js's decision.
+        this._pendingAppends.clear();
         this.roundsListEl.innerHTML = '';
         this._manualToggles.clear();
         this._sweepRoundTimers();
@@ -347,7 +349,7 @@ export class PanelRenderer {
         const section = round?.sections.find(s => s.id === sectionId);
         const details = li.querySelector(':scope > details');
         if (section) this._syncSectionImage(details, section);
-        if (status === 'done' || status === 'failed') {
+        if (status === 'done' || status === 'failed' || status === 'aborted') {
             if (!this._manualToggles.has(`section:${roundId}:${sectionId}`) && !this.keepOpenKinds.has(section?.kind)) {
                 this._setDetailsOpen(details, false);
             }
@@ -356,7 +358,9 @@ export class PanelRenderer {
 
     _syncSectionImage(detailsEl, section) {
         if (!detailsEl) return;
-        const url = typeof section?.meta?.imageUrl === 'string' ? section.meta.imageUrl : '';
+        const url = typeof section?.meta?.imageUrl === 'string' && isSafeImageUrl(section.meta.imageUrl)
+            ? section.meta.imageUrl.trim()
+            : '';
         let link = detailsEl.querySelector(':scope > .section-image-link');
         if (!url) {
             if (link) link.remove();
@@ -398,7 +402,7 @@ export class PanelRenderer {
         if (summary) {
             const statusSpan = summary.querySelector('.round-status');
             if (statusSpan) statusSpan.textContent = status;
-            if (status === 'done' || status === 'failed') {
+            if (status === 'done' || status === 'failed' || status === 'aborted') {
                 const run = this._run();
                 const round = run?.rounds.find(r => r.id === roundId);
                 const elapsedSpan = summary.querySelector('.round-elapsed');
@@ -463,6 +467,7 @@ export class PanelRenderer {
     _renderCleared() {
         if (this._elapsedTimer) { clearInterval(this._elapsedTimer); this._elapsedTimer = null; }
         this._sweepRoundTimers();
+        this._pendingAppends.clear();
         this.roundsListEl.innerHTML = '';
         this._manualToggles.clear();
         if (this.finalOutputEl) this.finalOutputEl.hidden = true;
@@ -486,7 +491,8 @@ export class PanelRenderer {
         } catch (_) {
             const ta = document.createElement('textarea');
             ta.value = text;
-            document.body.appendChild(ta);
+            const mountTarget = document.querySelector('dialog[open]:not([closing]):last-of-type') ?? document.body;
+            mountTarget.appendChild(ta);
             ta.select();
             document.execCommand('copy');
             ta.remove();
@@ -502,7 +508,7 @@ export class PanelRenderer {
     exportTrace() {
         const run = this._run();
         if (!run) return;
-        const snapshot = JSON.parse(JSON.stringify(run, (k, v) => (k === 'abortFn' ? undefined : v)));
+        const snapshot = JSON.parse(JSON.stringify(run, (k, v) => (k === 'abortFn' || k === 'stopFn' ? undefined : v)));
         const blob = new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
