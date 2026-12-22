@@ -1,0 +1,551 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 FunnyCups (https://github.com/funnycups)
+
+import UIKit
+import WebKit
+
+/// Hosts a page-initiated new window (`window.open` / `target="_blank"`) in a
+/// dedicated in-app modal dialog so the main Luker WebView, any embedded
+/// iframes, and the `window.opener` communication channel stay alive.
+///
+/// Navigation inside the popup is intentionally not re-routed to the system
+/// browser so multi-step OAuth and SSO redirect chains complete in place.
+final class LukerPopupWebViewController: UIViewController {
+    private static let backdropColor = UIColor.black.withAlphaComponent(0.58)
+    private static let cardBackgroundColor = UIColor(
+        red: 30.0 / 255.0,
+        green: 31.0 / 255.0,
+        blue: 36.0 / 255.0,
+        alpha: 1.0
+    )
+    private static let headerBackgroundColor = UIColor(
+        red: 35.0 / 255.0,
+        green: 40.0 / 255.0,
+        blue: 48.0 / 255.0,
+        alpha: 1.0
+    )
+    private static let urlTextColor = UIColor(
+        red: 199.0 / 255.0,
+        green: 203.0 / 255.0,
+        blue: 214.0 / 255.0,
+        alpha: 1.0
+    )
+    private static let controlTintColor = UIColor(
+        red: 242.0 / 255.0,
+        green: 243.0 / 255.0,
+        blue: 247.0 / 255.0,
+        alpha: 1.0
+    )
+
+    private var popupWebView: WKWebView?
+    private var initialURL: URL?
+    private var observations: [NSKeyValueObservation] = []
+    private var didNotifyClosed = false
+
+    private let onHttpAuthChallenge: (
+        URLAuthenticationChallenge,
+        UIViewController,
+        @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) -> Void
+    private let onDownload: (WKDownload) -> Void
+    private let onClosed: () -> Void
+
+    private var hairlineWidth: CGFloat {
+        1.0 / max(traitCollection.displayScale, 1.0)
+    }
+
+    private var headerSeparatorHeightConstraint: NSLayoutConstraint?
+
+    private let cardView: UIView = {
+        let view = UIView()
+        view.translatesAutoresizingMaskIntoConstraints = false
+        view.backgroundColor = LukerPopupWebViewController.cardBackgroundColor
+        view.layer.cornerRadius = 14
+        view.layer.cornerCurve = .continuous
+        view.layer.borderColor = UIColor.white.withAlphaComponent(0.12).cgColor
+        view.clipsToBounds = true
+        return view
+    }()
+
+    private let headerView: UIView = {
+        let view = UIView()
+        view.translatesAutoresizingMaskIntoConstraints = false
+        view.backgroundColor = LukerPopupWebViewController.headerBackgroundColor
+        return view
+    }()
+
+    private let headerSeparator: UIView = {
+        let view = UIView()
+        view.translatesAutoresizingMaskIntoConstraints = false
+        view.backgroundColor = UIColor.white.withAlphaComponent(0.08)
+        return view
+    }()
+
+    private let progressView: UIProgressView = {
+        let view = UIProgressView(progressViewStyle: .bar)
+        view.translatesAutoresizingMaskIntoConstraints = false
+        view.trackTintColor = .clear
+        view.progressTintColor = .systemBlue
+        view.isHidden = true
+        return view
+    }()
+
+    private let headerStack: UIStackView = {
+        let stack = UIStackView()
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        stack.axis = .horizontal
+        stack.alignment = .center
+        stack.spacing = 6
+        return stack
+    }()
+
+    private let backButton: UIButton = {
+        let button = UIButton(type: .system)
+        button.translatesAutoresizingMaskIntoConstraints = false
+        let config = UIImage.SymbolConfiguration(pointSize: 15, weight: .medium)
+        button.setImage(UIImage(systemName: "chevron.backward", withConfiguration: config), for: .normal)
+        button.tintColor = LukerPopupWebViewController.controlTintColor
+        button.accessibilityLabel = NSLocalizedString("back", comment: "")
+        button.isHidden = true
+        return button
+    }()
+
+    private let urlLabel: UILabel = {
+        let label = UILabel()
+        label.translatesAutoresizingMaskIntoConstraints = false
+        label.font = .systemFont(ofSize: 12, weight: .regular)
+        label.textColor = LukerPopupWebViewController.urlTextColor
+        label.lineBreakMode = .byTruncatingTail
+        label.numberOfLines = 1
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        label.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        return label
+    }()
+
+    private let closeButton: UIButton = {
+        let button = UIButton(type: .system)
+        button.translatesAutoresizingMaskIntoConstraints = false
+        button.setTitle("×", for: .normal)
+        button.titleLabel?.font = .systemFont(ofSize: 22, weight: .regular)
+        button.setTitleColor(LukerPopupWebViewController.controlTintColor, for: .normal)
+        button.accessibilityLabel = NSLocalizedString("close", comment: "")
+        return button
+    }()
+
+    private let webContainer: UIView = {
+        let view = UIView()
+        view.translatesAutoresizingMaskIntoConstraints = false
+        view.backgroundColor = LukerPopupWebViewController.cardBackgroundColor
+        return view
+    }()
+
+    init(
+        webView: WKWebView,
+        initialURL: URL?,
+        onHttpAuthChallenge: @escaping (
+            URLAuthenticationChallenge,
+            UIViewController,
+            @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+        ) -> Void,
+        onDownload: @escaping (WKDownload) -> Void,
+        onClosed: @escaping () -> Void
+    ) {
+        self.popupWebView = webView
+        self.initialURL = initialURL
+        self.onHttpAuthChallenge = onHttpAuthChallenge
+        self.onDownload = onDownload
+        self.onClosed = onClosed
+        super.init(nibName: nil, bundle: nil)
+        modalPresentationStyle = .overFullScreen
+        modalTransitionStyle = .crossDissolve
+        modalPresentationCapturesStatusBarAppearance = false
+        attachDelegatesAndObservers(to: webView)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        tearDownWebView()
+    }
+
+    override var keyCommands: [UIKeyCommand]? {
+        let escape = UIKeyCommand(
+            title: NSLocalizedString("close", comment: ""),
+            action: #selector(handleCloseTap),
+            input: UIKeyCommand.inputEscape,
+            modifierFlags: []
+        )
+        let cmdW = UIKeyCommand(
+            title: NSLocalizedString("close", comment: ""),
+            action: #selector(handleCloseTap),
+            input: "w",
+            modifierFlags: [.command]
+        )
+        return [escape, cmdW]
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = Self.backdropColor
+
+        backButton.addTarget(self, action: #selector(handleBackTap), for: .touchUpInside)
+        closeButton.addTarget(self, action: #selector(handleCloseTap), for: .touchUpInside)
+
+        headerStack.addArrangedSubview(backButton)
+        headerStack.addArrangedSubview(urlLabel)
+        headerStack.addArrangedSubview(closeButton)
+
+        headerView.addSubview(headerStack)
+        headerView.addSubview(headerSeparator)
+        headerView.addSubview(progressView)
+
+        cardView.addSubview(headerView)
+        cardView.addSubview(webContainer)
+        view.addSubview(cardView)
+
+        let preferredWidth = cardView.widthAnchor.constraint(
+            equalTo: view.safeAreaLayoutGuide.widthAnchor,
+            multiplier: 0.92
+        )
+        preferredWidth.priority = .defaultHigh
+
+        let preferredHeight = cardView.heightAnchor.constraint(
+            equalTo: view.safeAreaLayoutGuide.heightAnchor,
+            multiplier: 0.84
+        )
+        preferredHeight.priority = .defaultHigh
+
+        let centerY = cardView.centerYAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerYAnchor)
+        centerY.priority = .defaultLow
+
+        cardView.layer.borderWidth = hairlineWidth
+        let separatorHeight = headerSeparator.heightAnchor.constraint(equalToConstant: hairlineWidth)
+        headerSeparatorHeightConstraint = separatorHeight
+
+        NSLayoutConstraint.activate([
+            cardView.centerXAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerXAnchor),
+            centerY,
+            cardView.leadingAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
+            cardView.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
+            cardView.topAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.topAnchor, constant: 12),
+            cardView.bottomAnchor.constraint(lessThanOrEqualTo: view.keyboardLayoutGuide.topAnchor, constant: -12),
+            preferredWidth,
+            preferredHeight,
+            cardView.widthAnchor.constraint(lessThanOrEqualToConstant: 720),
+            cardView.heightAnchor.constraint(lessThanOrEqualToConstant: 820),
+
+            headerView.leadingAnchor.constraint(equalTo: cardView.leadingAnchor),
+            headerView.trailingAnchor.constraint(equalTo: cardView.trailingAnchor),
+            headerView.topAnchor.constraint(equalTo: cardView.topAnchor),
+            headerView.heightAnchor.constraint(equalToConstant: 44),
+
+            headerStack.leadingAnchor.constraint(equalTo: headerView.leadingAnchor, constant: 12),
+            headerStack.trailingAnchor.constraint(equalTo: headerView.trailingAnchor, constant: 0),
+            headerStack.topAnchor.constraint(equalTo: headerView.topAnchor),
+            headerStack.bottomAnchor.constraint(equalTo: headerView.bottomAnchor),
+
+            backButton.widthAnchor.constraint(equalToConstant: 36),
+            backButton.heightAnchor.constraint(equalToConstant: 44),
+            closeButton.widthAnchor.constraint(equalToConstant: 44),
+            closeButton.heightAnchor.constraint(equalToConstant: 44),
+
+            headerSeparator.leadingAnchor.constraint(equalTo: headerView.leadingAnchor),
+            headerSeparator.trailingAnchor.constraint(equalTo: headerView.trailingAnchor),
+            headerSeparator.bottomAnchor.constraint(equalTo: headerView.bottomAnchor),
+            separatorHeight,
+
+            progressView.leadingAnchor.constraint(equalTo: headerView.leadingAnchor),
+            progressView.trailingAnchor.constraint(equalTo: headerView.trailingAnchor),
+            progressView.bottomAnchor.constraint(equalTo: headerView.bottomAnchor),
+            progressView.heightAnchor.constraint(equalToConstant: 2),
+
+            webContainer.leadingAnchor.constraint(equalTo: cardView.leadingAnchor),
+            webContainer.trailingAnchor.constraint(equalTo: cardView.trailingAnchor),
+            webContainer.topAnchor.constraint(equalTo: headerView.bottomAnchor),
+            webContainer.bottomAnchor.constraint(equalTo: cardView.bottomAnchor),
+        ])
+
+        if let popupWebView {
+            mountWebView(popupWebView)
+            updateDisplayedURL(popupWebView.url ?? initialURL)
+            updateNavigationControls(for: popupWebView)
+        }
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let hairline = hairlineWidth
+        cardView.layer.borderWidth = hairline
+        headerSeparatorHeightConstraint?.constant = hairline
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        if isBeingDismissed || presentingViewController == nil {
+            tearDownWebView()
+            notifyClosedIfNeeded()
+        }
+    }
+
+    func replaceWebView(_ newWebView: WKWebView, initialURL: URL?) {
+        tearDownWebView()
+        self.popupWebView = newWebView
+        self.initialURL = initialURL
+        attachDelegatesAndObservers(to: newWebView)
+        if isViewLoaded {
+            mountWebView(newWebView)
+            updateDisplayedURL(newWebView.url ?? initialURL)
+            updateNavigationControls(for: newWebView)
+        }
+    }
+
+    func closePopup(animated: Bool) {
+        tearDownWebView()
+        if presentingViewController != nil && !isBeingDismissed {
+            dismiss(animated: animated) { [weak self] in
+                self?.notifyClosedIfNeeded()
+            }
+        } else {
+            notifyClosedIfNeeded()
+        }
+    }
+
+    private func attachDelegatesAndObservers(to webView: WKWebView) {
+        webView.navigationDelegate = self
+        webView.uiDelegate = self
+        observations = [
+            webView.observe(\.url, options: [.new]) { [weak self] view, _ in
+                DispatchQueue.main.async {
+                    self?.updateDisplayedURL(view.url)
+                }
+            },
+            webView.observe(\.canGoBack, options: [.new]) { [weak self] view, _ in
+                DispatchQueue.main.async {
+                    self?.updateNavigationControls(for: view)
+                }
+            },
+            webView.observe(\.estimatedProgress, options: [.new]) { [weak self] view, _ in
+                DispatchQueue.main.async {
+                    self?.updateProgress(for: view)
+                }
+            },
+            webView.observe(\.isLoading, options: [.new]) { [weak self] view, _ in
+                DispatchQueue.main.async {
+                    self?.updateProgress(for: view)
+                }
+            },
+        ]
+    }
+
+    private func mountWebView(_ webView: WKWebView) {
+        webView.translatesAutoresizingMaskIntoConstraints = false
+        webContainer.addSubview(webView)
+        NSLayoutConstraint.activate([
+            webView.leadingAnchor.constraint(equalTo: webContainer.leadingAnchor),
+            webView.trailingAnchor.constraint(equalTo: webContainer.trailingAnchor),
+            webView.topAnchor.constraint(equalTo: webContainer.topAnchor),
+            webView.bottomAnchor.constraint(equalTo: webContainer.bottomAnchor),
+        ])
+    }
+
+    private func tearDownWebView() {
+        observations.removeAll()
+        guard let webView = popupWebView else { return }
+        popupWebView = nil
+        webView.navigationDelegate = nil
+        webView.uiDelegate = nil
+        webView.stopLoading()
+        webView.removeFromSuperview()
+    }
+
+    private func notifyClosedIfNeeded() {
+        guard !didNotifyClosed else { return }
+        didNotifyClosed = true
+        onClosed()
+    }
+
+    private func updateDisplayedURL(_ url: URL?) {
+        guard isViewLoaded else { return }
+        let raw = url?.absoluteString ?? ""
+        urlLabel.text = (raw == "about:blank") ? "" : raw
+    }
+
+    private func updateNavigationControls(for webView: WKWebView) {
+        guard isViewLoaded else { return }
+        backButton.isHidden = !webView.canGoBack
+    }
+
+    private func updateProgress(for webView: WKWebView) {
+        guard isViewLoaded else { return }
+        let progress = Float(webView.estimatedProgress)
+        let shouldShow = webView.isLoading && progress < 1.0
+        progressView.isHidden = !shouldShow
+        progressView.setProgress(shouldShow ? max(progress, 0.05) : 0, animated: shouldShow)
+    }
+
+    @objc private func handleBackTap() {
+        popupWebView?.goBack()
+    }
+
+    @objc private func handleCloseTap() {
+        closePopup(animated: true)
+    }
+}
+
+// MARK: - WKNavigationDelegate
+
+extension LukerPopupWebViewController: WKNavigationDelegate {
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        preferences: WKWebpagePreferences,
+        decisionHandler: @escaping (WKNavigationActionPolicy, WKWebpagePreferences) -> Void
+    ) {
+        if navigationAction.shouldPerformDownload {
+            decisionHandler(.download, preferences)
+            return
+        }
+        decisionHandler(.allow, preferences)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationResponse: WKNavigationResponse,
+        decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void
+    ) {
+        if navigationResponse.canShowMIMEType {
+            decisionHandler(.allow)
+        } else {
+            decisionHandler(.download)
+        }
+    }
+
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        onDownload(download)
+    }
+
+    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+        onDownload(download)
+    }
+
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        updateDisplayedURL(webView.url)
+        updateProgress(for: webView)
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        updateDisplayedURL(webView.url)
+        updateNavigationControls(for: webView)
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        updateDisplayedURL(webView.url)
+        updateNavigationControls(for: webView)
+        updateProgress(for: webView)
+    }
+
+    func webView(_ webView: WKWebView, didReceiveServerRedirectForProvisionalNavigation navigation: WKNavigation!) {
+        updateDisplayedURL(webView.url)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        onHttpAuthChallenge(challenge, self, completionHandler)
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        let url = webView.url?.absoluteString ?? "<none>"
+        LukerDebugTrail.shared.append(category: "native", text: "popup web content process terminated url=\(url)")
+        closePopup(animated: true)
+    }
+}
+
+// MARK: - WKUIDelegate
+
+extension LukerPopupWebViewController: WKUIDelegate {
+    func webView(
+        _ webView: WKWebView,
+        createWebViewWith configuration: WKWebViewConfiguration,
+        for navigationAction: WKNavigationAction,
+        windowFeatures: WKWindowFeatures
+    ) -> WKWebView? {
+        // Keep nested new-window requests inside the active popup instead of
+        // stacking modal web views on top of each other.
+        if let scheme = navigationAction.request.url?.scheme?.lowercased(),
+           scheme == "http" || scheme == "https" {
+            webView.load(navigationAction.request)
+        }
+        return nil
+    }
+
+    func webViewDidClose(_ webView: WKWebView) {
+        closePopup(animated: true)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptAlertPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping () -> Void
+    ) {
+        guard !isBeingDismissed, presentedViewController == nil else {
+            completionHandler()
+            return
+        }
+        let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: NSLocalizedString("close", comment: ""), style: .default) { _ in
+            completionHandler()
+        })
+        present(alert, animated: true)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptConfirmPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping (Bool) -> Void
+    ) {
+        guard !isBeingDismissed, presentedViewController == nil else {
+            completionHandler(false)
+            return
+        }
+        let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: NSLocalizedString("ok", comment: ""), style: .default) { _ in
+            completionHandler(true)
+        })
+        alert.addAction(UIAlertAction(title: NSLocalizedString("cancel", comment: ""), style: .cancel) { _ in
+            completionHandler(false)
+        })
+        present(alert, animated: true)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptTextInputPanelWithPrompt prompt: String,
+        defaultText: String?,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping (String?) -> Void
+    ) {
+        guard !isBeingDismissed, presentedViewController == nil else {
+            completionHandler(nil)
+            return
+        }
+        let alert = UIAlertController(title: nil, message: prompt, preferredStyle: .alert)
+        alert.addTextField { textField in
+            textField.text = defaultText
+        }
+        alert.addAction(UIAlertAction(title: NSLocalizedString("ok", comment: ""), style: .default) { _ in
+            completionHandler(alert.textFields?.first?.text)
+        })
+        alert.addAction(UIAlertAction(title: NSLocalizedString("cancel", comment: ""), style: .cancel) { _ in
+            completionHandler(nil)
+        })
+        present(alert, animated: true)
+    }
+}

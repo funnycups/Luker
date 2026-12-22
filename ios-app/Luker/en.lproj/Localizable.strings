@@ -58,6 +58,7 @@
 "endpoint_failure_cancel" = "Cancel";
 
 "retry" = "Retry";
+"back" = "Back";
 "close" = "Close";
 "ok" = "OK";
 "cancel" = "Cancel";

@@ -58,6 +58,7 @@
 "endpoint_failure_cancel" = "取消";
 
 "retry" = "重試";
+"back" = "返回";
 "close" = "關閉";
 "ok" = "好";
 "cancel" = "取消";

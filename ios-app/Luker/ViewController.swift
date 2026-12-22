@@ -48,6 +48,7 @@ final class ViewController: UIViewController {
     private var bootGeneration = 0
     private var navigationFailureAlertShown = false
     private var downloadShareViewController: UIViewController?
+    private var popupViewController: LukerPopupWebViewController?
 
     // MARK: - HTTP authentication state
 
@@ -57,6 +58,7 @@ final class ViewController: UIViewController {
         let port: Int
         let realm: String
         let prefill: LukerHttpAuthCredentials?
+        weak var presenter: UIViewController?
         let completionHandler: (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
     }
 
@@ -704,6 +706,7 @@ final class ViewController: UIViewController {
     // MARK: - Web view
 
     private func loadCurrentEndpoint() {
+        dismissPopupWindow(animated: false)
         guard !isUnconfiguredLite else {
             clearWebViewForEndpointSetup()
             setBootState(.needsEndpointSetup)
@@ -719,6 +722,7 @@ final class ViewController: UIViewController {
     }
 
     func reloadWebView() {
+        dismissPopupWindow(animated: false)
         guard !isUnconfiguredLite else {
             clearWebViewForEndpointSetup()
             setBootState(.needsEndpointSetup)
@@ -732,6 +736,7 @@ final class ViewController: UIViewController {
     }
 
     private func clearWebViewForEndpointSetup() {
+        dismissPopupWindow(animated: false)
         needsReloadAfterBackgroundTermination = false
         guard let webView else { return }
         webView.stopLoading()
@@ -744,6 +749,9 @@ final class ViewController: UIViewController {
         guard webView == nil, !isUnconfiguredLite else { return }
         let configuration = WKWebViewConfiguration()
         configuration.allowsInlineMediaPlayback = true
+        // Keep `javaScriptCanOpenWindowsAutomatically` at its default (`false`)
+        // so user-triggered `window.open` reaches `WKUIDelegate` while scripts
+        // cannot open unsolicited popups, matching Android and HarmonyOS.
         if #available(iOS 17.0, *) {
             configuration.preferences.inactiveSchedulingPolicy = .none
         }
@@ -849,16 +857,17 @@ final class ViewController: UIViewController {
         }
     }
 
-    private func presentShareSheet(for url: URL) {
+    private func presentShareSheet(for url: URL, from presenter: UIViewController? = nil) {
+        let host = presenter ?? self
         let activity = UIActivityViewController(activityItems: [url], applicationActivities: nil)
         activity.completionWithItemsHandler = { [weak self] _, _, _, _ in
             self?.schedulePendingEndpointSettingsIfReady()
         }
         if let popover = activity.popoverPresentationController {
-            popover.sourceView = view
-            popover.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
+            popover.sourceView = host.view
+            popover.sourceRect = CGRect(x: host.view.bounds.midX, y: host.view.bounds.midY, width: 1, height: 1)
         }
-        present(activity, animated: true)
+        host.present(activity, animated: true)
     }
 
     private func showPendingCrashIfNeeded() {
@@ -1087,7 +1096,82 @@ final class ViewController: UIViewController {
         UIApplication.shared.shortcutItems = [endpointShortcut]
     }
 
+    // MARK: - In-app popup window
+
+    private var activePresentationHost: UIViewController {
+        if let popup = popupViewController,
+           presentedViewController === popup,
+           !popup.isBeingDismissed {
+            return popup
+        }
+        return self
+    }
+
+    private func presentPopupWebView(_ popupWebView: WKWebView, initialURL: URL?) -> Bool {
+        if let existing = popupViewController,
+           presentedViewController === existing,
+           !existing.isBeingDismissed {
+            existing.replaceWebView(popupWebView, initialURL: initialURL)
+            return true
+        }
+
+        let controller = LukerPopupWebViewController(
+            webView: popupWebView,
+            initialURL: initialURL,
+            onHttpAuthChallenge: { [weak self] challenge, presenter, completionHandler in
+                guard let self else {
+                    completionHandler(.performDefaultHandling, nil)
+                    return
+                }
+                self.handleHttpAuthChallenge(challenge, presenter: presenter, completionHandler: completionHandler)
+            },
+            onDownload: { [weak self] download in
+                download.delegate = self
+            },
+            onClosed: { [weak self] in
+                guard let self else { return }
+                self.popupViewController = nil
+                self.schedulePendingEndpointSettingsIfReady()
+                self.showPendingCrashIfNeeded()
+                self.presentNextHttpAuthDialog()
+            }
+        )
+        controller.loadViewIfNeeded()
+
+        if let presented = presentedViewController {
+            if presented.isBeingDismissed, let coordinator = presented.transitionCoordinator {
+                popupViewController = controller
+                coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+                    guard let self,
+                          self.popupViewController === controller,
+                          self.presentedViewController == nil else {
+                        return
+                    }
+                    self.present(controller, animated: true)
+                }
+                return true
+            }
+            LukerDebugTrail.shared.append(
+                category: "native",
+                text: "popup presentation skipped: another modal is active"
+            )
+            controller.closePopup(animated: false)
+            return false
+        }
+
+        popupViewController = controller
+        present(controller, animated: true)
+        return true
+    }
+
+    private func dismissPopupWindow(animated: Bool) {
+        guard let popup = popupViewController else { return }
+        popupViewController = nil
+        popup.closePopup(animated: animated)
+    }
+
     func applyEndpointChange() {
+        dismissPopupWindow(animated: false)
         refreshEndpointShortcutSubtitle()
         LukerKeepAliveManager.shared.forceResetForProcessTermination()
         if isUnconfiguredLite {
@@ -1135,6 +1219,7 @@ final class ViewController: UIViewController {
     /// and the dialog prefills the rejected pair, so the user can correct it.
     private func handleHttpAuthChallenge(
         _ challenge: URLAuthenticationChallenge,
+        presenter: UIViewController? = nil,
         completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
     ) {
         let space = challenge.protectionSpace
@@ -1177,6 +1262,7 @@ final class ViewController: UIViewController {
             port: space.port,
             realm: realm,
             prefill: lastAttempted ?? stored,
+            presenter: presenter,
             completionHandler: completionHandler
         ))
         presentNextHttpAuthDialog()
@@ -1184,7 +1270,8 @@ final class ViewController: UIViewController {
 
     private func presentNextHttpAuthDialog() {
         guard !httpAuthDialogVisible, !pendingHttpAuthChallenges.isEmpty else { return }
-        guard view.window != nil, presentedViewController == nil else {
+        let hostPresenter = pendingHttpAuthChallenges[0].presenter ?? self
+        guard hostPresenter.view.window != nil, hostPresenter.presentedViewController == nil else {
             guard httpAuthDialogRetries < Self.httpAuthDialogRetryLimit else {
                 LukerDebugTrail.shared.append(
                     category: "native",
@@ -1274,7 +1361,7 @@ final class ViewController: UIViewController {
             )
             self.schedulePendingEndpointSettingsIfReady()
         })
-        present(alert, animated: true)
+        hostPresenter.present(alert, animated: true)
     }
 
     private func resolveQueuedHttpAuthChallenges(key: String, credentials: LukerHttpAuthCredentials) {
@@ -1387,6 +1474,13 @@ extension ViewController: WKNavigationDelegate {
             return
         }
 
+        // New-window requests (`target="_blank"`, `<form target="_blank">`,
+        // `window.open`) are routed once in `WKUIDelegate.webView(_:createWebViewWith:for:windowFeatures:)`.
+        if navigationAction.targetFrame == nil {
+            decisionHandler(.allow, preferences)
+            return
+        }
+
         // A subframe belongs to the page that hosts it. Inline frames routinely
         // navigate to `about:srcdoc`, `about:blank` and `blob:` URLs, none of
         // which can leave the app.
@@ -1398,23 +1492,13 @@ extension ViewController: WKNavigationDelegate {
         let url = navigationAction.request.url
         let route = LukerExternalLinkPolicy.routeTopLevelNavigation(
             url: url,
-            currentURL: navigationAction.targetFrame == nil ? nil : webView.url,
+            currentURL: webView.url,
             appOrigin: LukerExternalLinkPolicy.origin(of: runtime.serverURL),
             openExternally: LukerExternalLinkSettings.shared.openExternally
         )
 
         switch route {
-        case .inApp:
-            if navigationAction.targetFrame == nil {
-                // Without popup support a new-window request can only continue
-                // in this web view when it carries a page; a blank frame would
-                // replace the app page with nothing.
-                if let scheme = url?.scheme?.lowercased(), scheme == "http" || scheme == "https" {
-                    webView.load(navigationAction.request)
-                }
-                decisionHandler(.cancel, preferences)
-                return
-            }
+        case .inApp, .popup:
             decisionHandler(.allow, preferences)
         case .systemBrowser:
             if let url {
@@ -1454,6 +1538,7 @@ extension ViewController: WKNavigationDelegate {
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        dismissPopupWindow(animated: false)
         LukerKeepAliveManager.shared.forceResetForProcessTermination()
         if case .needsEndpointSetup = currentBootState {
             clearWebViewForEndpointSetup()
@@ -1516,6 +1601,7 @@ extension ViewController: WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        dismissPopupWindow(animated: false)
         navigationFailureAlertShown = false
     }
 
@@ -1585,6 +1671,7 @@ extension ViewController: WKDownloadDelegate {
 
     func downloadDidFinish(_ download: WKDownload) {
         guard let fileURL = downloadDestinations.removeValue(forKey: ObjectIdentifier(download)) else { return }
+        let host = activePresentationHost
         let alert = UIAlertController(
             title: nil,
             message: String(format: NSLocalizedString("download_saved", comment: ""), fileURL.lastPathComponent),
@@ -1593,17 +1680,18 @@ extension ViewController: WKDownloadDelegate {
         alert.addAction(UIAlertAction(
             title: NSLocalizedString("download_share", comment: ""),
             style: .default
-        ) { [weak self] _ in
-            self?.presentShareSheet(for: fileURL)
+        ) { [weak self, weak host] _ in
+            self?.presentShareSheet(for: fileURL, from: host)
         })
         alert.addAction(UIAlertAction(title: NSLocalizedString("close", comment: ""), style: .cancel) { [weak self] _ in
             self?.schedulePendingEndpointSettingsIfReady()
         })
-        present(alert, animated: true)
+        host.present(alert, animated: true)
     }
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
         downloadDestinations.removeValue(forKey: ObjectIdentifier(download))
+        let host = activePresentationHost
         let alert = UIAlertController(
             title: nil,
             message: NSLocalizedString("download_failed", comment: ""),
@@ -1612,13 +1700,61 @@ extension ViewController: WKDownloadDelegate {
         alert.addAction(UIAlertAction(title: NSLocalizedString("close", comment: ""), style: .cancel) { [weak self] _ in
             self?.schedulePendingEndpointSettingsIfReady()
         })
-        present(alert, animated: true)
+        host.present(alert, animated: true)
     }
 }
 
 // MARK: - WKUIDelegate
 
 extension ViewController: WKUIDelegate {
+    /// Routes page-initiated new windows (`window.open`, `target="_blank"`,
+    /// `<form target="_blank">`) identically to Android and HarmonyOS:
+    /// feature-bearing popups and POST requests always open in a dedicated
+    /// in-app dialog; other requests obey the external-link toggle and still
+    /// use an in-app dialog when kept in the app so the main WebView and
+    /// `window.opener` survive intact.
+    func webView(
+        _ webView: WKWebView,
+        createWebViewWith configuration: WKWebViewConfiguration,
+        for navigationAction: WKNavigationAction,
+        windowFeatures: WKWindowFeatures
+    ) -> WKWebView? {
+        let url = navigationAction.request.url
+        let route = LukerExternalLinkPolicy.routeNewWindow(
+            url: url,
+            hasWindowFeatures: LukerExternalLinkPolicy.hasWindowFeatures(windowFeatures),
+            isPostRequest: LukerExternalLinkPolicy.isPostNavigationRequest(navigationAction.request),
+            appOrigin: LukerExternalLinkPolicy.origin(of: runtime.serverURL),
+            openExternally: LukerExternalLinkSettings.shared.openExternally
+        )
+
+        switch route {
+        case .systemBrowser:
+            if let url {
+                UIApplication.shared.open(url)
+            }
+            return nil
+        case .popup, .inApp:
+            // Isolate external popups from the app's native JS bridge while
+            // keeping WebKit's shared process/session configuration so
+            // `window.opener`, `postMessage`, cookies, and `window.close()`
+            // keep working.
+            configuration.userContentController = WKUserContentController()
+            configuration.allowsInlineMediaPlayback = true
+            configuration.ignoresViewportScaleLimits = true
+
+            let popupWebView = WKWebView(frame: .zero, configuration: configuration)
+            if #available(iOS 16.4, *) {
+                popupWebView.isInspectable = true
+            }
+            popupWebView.allowsBackForwardNavigationGestures = true
+            guard presentPopupWebView(popupWebView, initialURL: url) else {
+                return nil
+            }
+            return popupWebView
+        }
+    }
+
     @available(iOS 15.0, *)
     func webView(
         _ webView: WKWebView,
