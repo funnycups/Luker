@@ -5,7 +5,7 @@ import ipaddr from 'ipaddr.js';
 import { ProxyAgent, proxies } from 'proxy-agent';
 import { isValidUrl } from './util/lan-network.js';
 import { color } from './util/terminal.js';
-import { redactError, sanitizeUrl } from './util/redact.js';
+import { redactError, redactText, sanitizeUrl } from './util/redact.js';
 
 const LOG_HEADER = '[Request Proxy]';
 // Guarded environment keys that `simple-git`'s built-in security plugins strip
@@ -17,6 +17,7 @@ const GUARDED_GIT_ENV_KEYS = new Set([
     'prefix',
     'ssh_askpass',
 ]);
+const NPM_PROXY_CONFIG_ENV_RE = /^npm_config_(?:(?:https?_)?proxy|all_proxy|no_?proxy)$/;
 
 // Every cached agent owns a socket pool, so the same proxy URL reuses one
 // agent across requests instead of building a new pool each time.
@@ -30,6 +31,14 @@ let globalProxyUrl = '';
 let systemProxyResolver = null;
 /** @type {((url: string) => string | Promise<string>) | null} */
 let activeGlobalProxyResolver = null;
+/** @type {ProxyAgent | null} */
+let installedGlobalProxyAgent = null;
+/** @type {{ captured: boolean, allProxy: string | undefined, noProxy: string | undefined }} */
+let savedAmbientProxyEnv = {
+    captured: false,
+    allProxy: undefined,
+    noProxy: undefined,
+};
 
 /**
  * Registers a host-provided dynamic system proxy resolver (for example,
@@ -55,6 +64,17 @@ export function hasSystemProxyResolver() {
  */
 export const SUPPORTED_PROXY_PROTOCOLS = Object.freeze(Object.keys(proxies));
 
+function isValidExplicitPort(port) {
+    if (port === '') {
+        return true;
+    }
+    if (!/^\d+$/.test(port)) {
+        return false;
+    }
+    const portNum = Number(port);
+    return Number.isInteger(portNum) && portNum >= 1 && portNum <= 65535;
+}
+
 /**
  * Validates that a string is a supported proxy URL and returns the trimmed URL,
  * or `''` if invalid or unsupported.
@@ -72,8 +92,36 @@ export function validateSupportedProxyUrl(rawUrl) {
     } catch {
         return '';
     }
-    const protocol = parsed.protocol.replace(/:$/, '');
+    const protocol = parsed.protocol.replace(/:$/, '').toLowerCase();
     if (!Object.hasOwn(proxies, protocol)) {
+        return '';
+    }
+
+    if (protocol.startsWith('pac+')) {
+        const innerRaw = trimmed.slice(4);
+        let innerParsed;
+        try {
+            innerParsed = new URL(innerRaw);
+        } catch {
+            return '';
+        }
+        const innerProto = innerParsed.protocol.replace(/:$/, '').toLowerCase();
+        if (innerProto !== protocol.slice(4)) {
+            return '';
+        }
+        if (innerProto === 'data' || innerProto === 'file') {
+            return innerParsed.pathname ? trimmed : '';
+        }
+        if (!innerParsed.hostname || /\s/.test(innerParsed.hostname) || !isValidExplicitPort(innerParsed.port)) {
+            return '';
+        }
+        return trimmed;
+    }
+
+    if (!trimmed.slice(parsed.protocol.length).startsWith('//')) {
+        return '';
+    }
+    if (!parsed.hostname || /\s/.test(parsed.hostname) || !isValidExplicitPort(parsed.port)) {
         return '';
     }
     return trimmed;
@@ -168,10 +216,78 @@ export function parseProxyBypassList(input) {
     if (typeof input !== 'string') {
         return [];
     }
-    return input
+    const trimmed = input.trim();
+    if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+        try {
+            const parsedJson = JSON.parse(trimmed);
+            if (Array.isArray(parsedJson) && parsedJson.every(item => typeof item === 'string')) {
+                return parseProxyBypassList(parsedJson);
+            }
+        } catch {
+            // Bracketed IPv6 literal such as `[::1]`; fall through to delimiter split.
+        }
+    }
+    return trimmed
         .split(/[,;|\s]+/)
         .map(item => item.trim())
         .filter(Boolean);
+}
+
+/**
+ * Strips surrounding brackets, URL `%25` zone encoding, and trailing FQDN dots,
+ * and separates an optional IPv6 zone identifier (`fe80::1%en0`).
+ * @param {string} rawHost
+ * @param {{ fromUrl?: boolean }} [options]
+ * @returns {{ host: string, addrPart: string, zone: string, ip: import('ipaddr.js').IPv4 | import('ipaddr.js').IPv6 | null }}
+ */
+function parseNormalizedHost(rawHost, { fromUrl = false } = {}) {
+    let bare = String(rawHost || '')
+        .trim()
+        .replace(/\.+$/, '')
+        .replace(/^\[|\]$/g, '')
+        .replace(/\.+$/, '');
+    if (!bare) {
+        return { host: '', addrPart: '', zone: '', ip: null };
+    }
+    if (fromUrl && bare.includes('%25')) {
+        try {
+            bare = decodeURIComponent(bare);
+        } catch {
+            bare = bare.replace(/%25/gi, '%');
+        }
+    } else if (bare.includes('%25')) {
+        bare = bare.replace(/%25/gi, '%');
+    }
+
+    const lower = bare.toLowerCase();
+    let addrPart = lower;
+    let zone = '';
+    const pctIndex = lower.indexOf('%');
+    if (pctIndex > 0) {
+        const candidateAddr = lower.slice(0, pctIndex);
+        if (ipaddr.IPv6.isValid(candidateAddr)) {
+            addrPart = candidateAddr;
+            zone = lower.slice(pctIndex + 1);
+        }
+    }
+
+    let ip = null;
+    if (ipaddr.isValid(addrPart)) {
+        try {
+            ip = ipaddr.parse(addrPart);
+        } catch {
+            ip = null;
+        }
+    }
+
+    return { host: lower, addrPart, zone, ip };
+}
+
+function unwrapIpv4Mapped(ip) {
+    if (ip && ip.kind() === 'ipv6' && /** @type {import('ipaddr.js').IPv6} */ (ip).isIPv4MappedAddress()) {
+        return /** @type {import('ipaddr.js').IPv6} */ (ip).toIPv4Address();
+    }
+    return ip;
 }
 
 /**
@@ -180,21 +296,23 @@ export function parseProxyBypassList(input) {
  * @returns {boolean}
  */
 export function isLoopbackHost(hostname) {
-    const bare = String(hostname || '').replace(/^\[|\]$/g, '').toLowerCase();
-    if (!bare) {
+    const { host, ip } = parseNormalizedHost(hostname);
+    if (!host) {
         return false;
     }
-    if (bare === 'localhost' || bare.endsWith('.localhost')) {
+    if (
+        host === 'localhost'
+        || host.endsWith('.localhost')
+        || host === 'ip6-localhost'
+        || host === 'ip6-loopback'
+    ) {
         return true;
     }
-    if (!ipaddr.isValid(bare)) {
+    const effectiveIp = unwrapIpv4Mapped(ip);
+    if (!effectiveIp) {
         return false;
     }
-    try {
-        return ipaddr.parse(bare).range() === 'loopback';
-    } catch {
-        return false;
-    }
+    return effectiveIp.range() === 'loopback';
 }
 
 /**
@@ -207,6 +325,46 @@ function compileWildcardHostRegex(pattern) {
     return new RegExp(`^${escaped}$`, 'i');
 }
 
+const RFC6874_IPV6_ZONE_URL_RE = /^([a-z][a-z0-9+.-]*:\/\/(?:[^/?#@]*@)?\[)([^\]%]+)(?:%25|%)([^\]]+)(\](?:[:/?#].*)?)$/i;
+
+/**
+ * Parses `targetUrl` with WHATWG `URL`, extracting any RFC 6874 IPv6 zone ID
+ * (`http://[fe80::1%25en0]:8080/...`) that WHATWG `new URL()` rejects directly.
+ * @param {string} rawUrl
+ * @returns {{ parsed: URL, zoneOverride: string } | null}
+ */
+export function parseUrlAllowingIpv6Zone(rawUrl) {
+    const str = String(rawUrl || '').trim();
+    if (!str) {
+        return null;
+    }
+    const zoneMatch = RFC6874_IPV6_ZONE_URL_RE.exec(str);
+    if (zoneMatch && ipaddr.IPv6.isValid(zoneMatch[2])) {
+        try {
+            return {
+                parsed: new URL(`${zoneMatch[1]}${zoneMatch[2]}${zoneMatch[4]}`),
+                zoneOverride: zoneMatch[3].toLowerCase(),
+            };
+        } catch {
+            return null;
+        }
+    }
+    try {
+        return { parsed: new URL(str), zoneOverride: '' };
+    } catch {
+        return null;
+    }
+}
+
+function isProxiableTargetUrl(targetUrl) {
+    const result = parseUrlAllowingIpv6Zone(targetUrl);
+    if (!result) {
+        return false;
+    }
+    const protocol = result.parsed.protocol.toLowerCase();
+    return protocol === 'http:' || protocol === 'https:' || protocol === 'ws:' || protocol === 'wss:';
+}
+
 /**
  * Determines whether `targetUrl` should bypass the proxy according to
  * `bypassList` and optional loopback protection.
@@ -216,14 +374,16 @@ function compileWildcardHostRegex(pattern) {
  * @returns {boolean}
  */
 export function shouldBypassProxy(targetUrl, bypassList, { bypassLoopback = false } = {}) {
-    let parsed;
-    try {
-        parsed = new URL(targetUrl);
-    } catch {
+    const urlResult = parseUrlAllowingIpv6Zone(targetUrl);
+    if (!urlResult) {
         return false;
     }
+    const { parsed, zoneOverride } = urlResult;
 
-    const hostname = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+    const normalizedTarget = parseNormalizedHost(parsed.hostname, { fromUrl: true });
+    const hostname = normalizedTarget.host;
+    const targetZone = zoneOverride || normalizedTarget.zone;
+    const parsedTargetIp = normalizedTarget.ip;
     if (!hostname) {
         return false;
     }
@@ -234,15 +394,8 @@ export function shouldBypassProxy(targetUrl, bypassList, { bypassLoopback = fals
 
     const defaultPort = (parsed.protocol === 'https:' || parsed.protocol === 'wss:') ? '443' : '80';
     const targetPort = parsed.port || defaultPort;
-    const isTargetIp = ipaddr.isValid(hostname);
-    let parsedTargetIp = null;
-    if (isTargetIp) {
-        try {
-            parsedTargetIp = ipaddr.parse(hostname);
-        } catch {
-            parsedTargetIp = null;
-        }
-    }
+    const isTargetIp = parsedTargetIp !== null;
+    const effectiveTargetIp = unwrapIpv4Mapped(parsedTargetIp);
 
     const rules = parseProxyBypassList(bypassList);
     for (const rawRule of rules) {
@@ -270,6 +423,9 @@ export function shouldBypassProxy(targetUrl, bypassList, { bypassLoopback = fals
                     if (parsedTargetIp.kind() === cidrAddr.kind() && parsedTargetIp.match([cidrAddr, prefixLen])) {
                         return true;
                     }
+                    if (effectiveTargetIp && effectiveTargetIp.kind() === cidrAddr.kind() && effectiveTargetIp.match([cidrAddr, prefixLen])) {
+                        return true;
+                    }
                 } catch {
                     // Malformed CIDR entry in OS bypass list — skip entry.
                 }
@@ -279,8 +435,8 @@ export function shouldBypassProxy(targetUrl, bypassList, { bypassLoopback = fals
 
         let patternHost = rule;
         let patternPort = '';
-        const bracketedWithPort = /^\[([^\]]+)\]:(\d+)$/.exec(rule);
-        const bracketedOnly = /^\[([^\]]+)\]$/.exec(rule);
+        const bracketedWithPort = /^\[([^\]]+)\]\.*:(\d+)$/.exec(rule);
+        const bracketedOnly = /^\[([^\]]+)\]\.*$/.exec(rule);
         const hostWithPort = /^([^:]+):(\d+)$/.exec(rule);
         if (bracketedWithPort) {
             patternHost = bracketedWithPort[1];
@@ -296,21 +452,45 @@ export function shouldBypassProxy(targetUrl, bypassList, { bypassLoopback = fals
             continue;
         }
 
-        if (patternHost.startsWith('*.')) {
-            const suffix = patternHost.slice(2);
+        const { host: normalizedPatternHost, zone: ruleZone, ip: parsedRuleIp } = parseNormalizedHost(patternHost);
+        if (!normalizedPatternHost) {
+            continue;
+        }
+
+        if (parsedTargetIp && parsedRuleIp) {
+            if (ruleZone && ruleZone !== targetZone) {
+                continue;
+            }
+            const directIpMatch = parsedTargetIp.kind() === parsedRuleIp.kind()
+                && parsedTargetIp.toNormalizedString() === parsedRuleIp.toNormalizedString();
+            const effectiveRuleIp = unwrapIpv4Mapped(parsedRuleIp);
+            const mappedIpMatch = Boolean(
+                effectiveTargetIp
+                && effectiveRuleIp
+                && effectiveTargetIp.kind() === effectiveRuleIp.kind()
+                && effectiveTargetIp.toNormalizedString() === effectiveRuleIp.toNormalizedString(),
+            );
+            if (directIpMatch || mappedIpMatch) {
+                return true;
+            }
+            continue;
+        }
+
+        if (normalizedPatternHost.startsWith('*.')) {
+            const suffix = normalizedPatternHost.slice(2);
             if (suffix && (hostname === suffix || hostname.endsWith(`.${suffix}`))) {
                 return true;
             }
-        } else if (patternHost.startsWith('.')) {
-            const suffix = patternHost.slice(1);
+        } else if (normalizedPatternHost.startsWith('.')) {
+            const suffix = normalizedPatternHost.slice(1);
             if (suffix && (hostname === suffix || hostname.endsWith(`.${suffix}`))) {
                 return true;
             }
-        } else if (patternHost.includes('*')) {
-            if (compileWildcardHostRegex(patternHost).test(hostname)) {
+        } else if (normalizedPatternHost.includes('*')) {
+            if (compileWildcardHostRegex(normalizedPatternHost).test(hostname)) {
                 return true;
             }
-        } else if (hostname === patternHost) {
+        } else if (hostname === normalizedPatternHost) {
             return true;
         }
     }
@@ -355,35 +535,70 @@ function isPacScriptSelfRequest(reqUrl, pacProxyUrl) {
  * @returns {Promise<string>}
  */
 async function resolvePacProxyForUrl(pacProxyUrl, targetUrl) {
-    const parsedPac = new URL(pacProxyUrl);
+    if (!isProxiableTargetUrl(targetUrl)) {
+        return '';
+    }
+    const validatedPacUrl = validateSupportedProxyUrl(pacProxyUrl);
+    if (!validatedPacUrl) {
+        throw new Error(`Invalid PAC proxy URL: ${sanitizeUrl(pacProxyUrl)}`);
+    }
+    const parsedPac = new URL(validatedPacUrl);
     const pacProtocol = parsedPac.protocol.replace(/:$/, '').toLowerCase();
     const proxyEntry = Object.hasOwn(proxies, pacProtocol) ? proxies[pacProtocol] : null;
     if (!proxyEntry) {
         throw new Error(`Unsupported PAC proxy protocol: ${parsedPac.protocol}`);
     }
 
-    let pacAgent = pacProxyAgents.get(pacProxyUrl);
+    let pacAgent = pacProxyAgents.get(validatedPacUrl);
     if (!pacAgent) {
         const PacProxyAgentCtor = await proxyEntry[1]();
-        pacAgent = new PacProxyAgentCtor(pacProxyUrl, { keepAlive: false, agent: false });
-        pacProxyAgents.set(pacProxyUrl, pacAgent);
+        // `agent: false` ensures PAC script fetches (including 3xx redirect hops)
+        // bypass global ProxyAgent so loading the PAC script never self-deadlocks.
+        pacAgent = new PacProxyAgentCtor(validatedPacUrl, { keepAlive: false, agent: false });
+        pacProxyAgents.set(validatedPacUrl, pacAgent);
     }
 
     const findProxyForURL = await pacAgent.getResolver();
-    const targetHostname = new URL(targetUrl).hostname.replace(/^\[|\]$/g, '');
-    const directive = await findProxyForURL(targetUrl, targetHostname);
+    const parsedTarget = parseUrlAllowingIpv6Zone(targetUrl);
+    if (!parsedTarget) {
+        return '';
+    }
+    const targetHostname = parsedTarget.parsed.hostname.replace(/^\[|\]$/g, '');
+    const directive = await findProxyForURL(parsedTarget.parsed.href, targetHostname);
     return parseChromiumProxyDirective(directive);
+}
+
+/**
+ * Evaluates a resolved proxy URL (`http://`, `socks*://`, or `pac+...`) against
+ * `targetUrl`, reducing PAC scripts to a concrete proxy URL or `''` (`DIRECT`).
+ * @param {string} rawProxyUrl
+ * @param {string} targetUrl
+ * @returns {Promise<string>}
+ */
+export async function evaluateProxyUrlForTarget(rawProxyUrl, targetUrl) {
+    const trimmed = String(rawProxyUrl ?? '').trim();
+    if (!trimmed || !isProxiableTargetUrl(targetUrl)) {
+        return '';
+    }
+    if (/^pac\+/i.test(trimmed)) {
+        try {
+            return await resolvePacProxyForUrl(trimmed, targetUrl);
+        } catch (error) {
+            throw new Error(`Failed to resolve PAC proxy ${sanitizeUrl(trimmed)}: ${redactText(error?.message || error)}`);
+        }
+    }
+    return trimmed;
 }
 
 /**
  * Resolves the effective global or system proxy URL for `targetUrl`, or `''`
  * when requests should connect directly. May return a `pac+...` URL when a PAC
- * script is active (which `ProxyAgent` handles directly for Node HTTP requests).
+ * script is active.
  * @param {string} targetUrl
  * @returns {Promise<string>}
  */
 export async function resolveProxyForUrl(targetUrl) {
-    if (!activeGlobalProxyResolver) {
+    if (!activeGlobalProxyResolver || !isProxiableTargetUrl(targetUrl)) {
         return '';
     }
     return String(await activeGlobalProxyResolver(targetUrl) || '');
@@ -392,8 +607,8 @@ export async function resolveProxyForUrl(targetUrl) {
 /**
  * Resolves a concrete proxy URL (`http://`, `https://`, `socks*://`) for
  * `targetUrl`, evaluating PAC scripts when needed so child processes (`git`,
- * `npm`) receive a directly usable proxy endpoint. Returns `''` for direct
- * connections.
+ * `npm`) and guarded transports receive a directly usable proxy endpoint.
+ * Returns `''` for direct connections.
  * @param {string} targetUrl
  * @returns {Promise<string>}
  */
@@ -402,22 +617,15 @@ export async function resolveConcreteProxyForUrl(targetUrl) {
     if (!proxyUrl) {
         return '';
     }
-    if (/^pac\+/i.test(proxyUrl)) {
-        try {
-            return await resolvePacProxyForUrl(proxyUrl, targetUrl);
-        } catch (error) {
-            throw new Error(`Failed to resolve PAC proxy ${sanitizeUrl(proxyUrl)}: ${error?.message || error}`);
-        }
-    }
-    return proxyUrl;
+    return evaluateProxyUrlForTarget(proxyUrl, targetUrl);
 }
 
 /**
  * Builds an environment override for child processes (`git`, `npm`) from a
  * resolved concrete proxy URL. Strips ambient guarded git/editor keys so
  * passing the object to `simple-git`'s `.env()` does not trip its
- * `blockUnsafeOperationsPlugin` / `allowEnvironment` guards when the host
- * shell sets variables such as `GIT_EDITOR` or `EDITOR`.
+ * `blockUnsafeOperationsPlugin` / `allowEnvironment` guards, and strips
+ * `npm_config_*proxy` overrides so `npm` honors the single-invocation proxy.
  * Returns `null` when `proxyUrl` is empty.
  * @param {string} proxyUrl
  * @param {NodeJS.ProcessEnv} [baseEnv=process.env]
@@ -432,7 +640,11 @@ export function buildProxyEnvFromUrl(proxyUrl, baseEnv = process.env) {
     const sanitizedBase = {};
     for (const [key, value] of Object.entries(baseEnv ?? {})) {
         const lower = key.toLowerCase().trim();
-        if (lower.startsWith('git_') || GUARDED_GIT_ENV_KEYS.has(lower)) {
+        if (
+            lower.startsWith('git_')
+            || GUARDED_GIT_ENV_KEYS.has(lower)
+            || NPM_PROXY_CONFIG_ENV_RE.test(lower)
+        ) {
             continue;
         }
         sanitizedBase[key] = value;
@@ -463,6 +675,41 @@ export async function buildProxyEnvForUrl(targetUrl, baseEnv = process.env) {
     return buildProxyEnvFromUrl(proxyUrl, baseEnv);
 }
 
+function applyEnvValue(key, value) {
+    if (value === undefined) {
+        delete process.env[key];
+    } else {
+        process.env[key] = value;
+    }
+}
+
+function unwrapGlobalProxyAgentAndRestoreEnv() {
+    if (installedGlobalProxyAgent) {
+        if (http.globalAgent === installedGlobalProxyAgent) {
+            http.globalAgent = installedGlobalProxyAgent.httpAgent;
+        }
+        if (https.globalAgent === installedGlobalProxyAgent) {
+            https.globalAgent = installedGlobalProxyAgent.httpsAgent;
+        }
+        try {
+            installedGlobalProxyAgent.destroy();
+        } catch {
+            /* ignore */
+        }
+        installedGlobalProxyAgent = null;
+    }
+
+    if (savedAmbientProxyEnv.captured) {
+        applyEnvValue('all_proxy', savedAmbientProxyEnv.allProxy);
+        applyEnvValue('no_proxy', savedAmbientProxyEnv.noProxy);
+        savedAmbientProxyEnv = {
+            captured: false,
+            allProxy: undefined,
+            noProxy: undefined,
+        };
+    }
+}
+
 /**
  * Captures the active global proxy agent and resolver state so short-lived CLI
  * callers can install proxy routing for a single run and restore prior state.
@@ -471,6 +718,8 @@ export async function buildProxyEnvForUrl(targetUrl, baseEnv = process.env) {
  *   httpsAgent: import('node:https').Agent,
  *   globalProxyUrl: string,
  *   activeGlobalProxyResolver: ((url: string) => string | Promise<string>) | null,
+ *   installedGlobalProxyAgent: ProxyAgent | null,
+ *   savedAmbientProxyEnv: { captured: boolean, allProxy: string | undefined, noProxy: string | undefined },
  *   requestProxyKeepAlive: boolean,
  *   allProxyEnv: string | undefined,
  *   noProxyEnv: string | undefined,
@@ -482,6 +731,8 @@ export function captureRequestProxyState() {
         httpsAgent: https.globalAgent,
         globalProxyUrl,
         activeGlobalProxyResolver,
+        installedGlobalProxyAgent,
+        savedAmbientProxyEnv: { ...savedAmbientProxyEnv },
         requestProxyKeepAlive,
         allProxyEnv: process.env.all_proxy,
         noProxyEnv: process.env.no_proxy,
@@ -511,18 +762,14 @@ export function restoreRequestProxyState(snapshot) {
     https.globalAgent = snapshot.httpsAgent;
     globalProxyUrl = snapshot.globalProxyUrl;
     activeGlobalProxyResolver = snapshot.activeGlobalProxyResolver;
+    installedGlobalProxyAgent = snapshot.installedGlobalProxyAgent ?? null;
+    savedAmbientProxyEnv = snapshot.savedAmbientProxyEnv
+        ? { ...snapshot.savedAmbientProxyEnv }
+        : { captured: false, allProxy: undefined, noProxy: undefined };
     requestProxyKeepAlive = snapshot.requestProxyKeepAlive;
 
-    if (snapshot.allProxyEnv === undefined) {
-        delete process.env.all_proxy;
-    } else {
-        process.env.all_proxy = snapshot.allProxyEnv;
-    }
-    if (snapshot.noProxyEnv === undefined) {
-        delete process.env.no_proxy;
-    } else {
-        process.env.no_proxy = snapshot.noProxyEnv;
-    }
+    applyEnvValue('all_proxy', snapshot.allProxyEnv);
+    applyEnvValue('no_proxy', snapshot.noProxyEnv);
 }
 
 /**
@@ -542,24 +789,31 @@ export function createRequestProxyAgent(url) {
     try {
         parsed = new URL(raw);
     } catch {
-        throw new Error(`Invalid proxy URL: ${raw}`);
+        throw new Error(`Invalid proxy URL: ${sanitizeUrl(raw)}`);
     }
 
-    const protocol = parsed.protocol.replace(/:$/, '');
+    const protocol = parsed.protocol.replace(/:$/, '').toLowerCase();
     if (!Object.hasOwn(proxies, protocol)) {
         throw new Error(`Unsupported proxy protocol: ${parsed.protocol}`);
     }
+    if (!validateSupportedProxyUrl(raw)) {
+        throw new Error(`Invalid proxy URL: ${sanitizeUrl(raw)}`);
+    }
 
-    const cached = requestProxyAgents.get(raw);
+    const cacheKey = `${requestProxyKeepAlive ? 'ka' : 'noka'}:${raw}`;
+    const cached = requestProxyAgents.get(cacheKey);
     if (cached) {
         return cached;
     }
 
+    const isPac = /^pac\+/i.test(raw);
     const agent = new ProxyAgent({
-        getProxyForUrl: () => raw,
+        getProxyForUrl: isPac
+            ? (reqUrl) => evaluateProxyUrlForTarget(raw, reqUrl)
+            : () => raw,
         keepAlive: requestProxyKeepAlive,
     });
-    requestProxyAgents.set(raw, agent);
+    requestProxyAgents.set(cacheKey, agent);
     return agent;
 }
 
@@ -578,6 +832,10 @@ export function createProxyBoundFetch(fetchImpl, agent) {
 
 /**
  * Installs a ProxyAgent on Node's global HTTP/HTTPS agents using `getProxyForUrl`.
+ * Evaluates PAC scripts into concrete proxy endpoints (or `''` on `DIRECT`) so
+ * PAC `DIRECT` decisions still pass through the underlying `httpAgent` /
+ * `httpsAgent` (e.g. `PrivateRequestAgent`) instead of bypassing it via raw
+ * `net.connect`.
  * @param {(url: string) => string | Promise<string>} getProxyForUrl
  * @param {boolean} enableKeepAlive
  */
@@ -588,10 +846,20 @@ function installGlobalProxyAgent(getProxyForUrl, enableKeepAlive) {
         httpAgent,
         httpsAgent,
         keepAlive: enableKeepAlive,
-        getProxyForUrl,
+        getProxyForUrl: async (reqUrl) => {
+            if (!isProxiableTargetUrl(reqUrl)) {
+                return '';
+            }
+            const resolved = String((await getProxyForUrl(reqUrl)) || '').trim();
+            if (!resolved) {
+                return '';
+            }
+            return evaluateProxyUrlForTarget(resolved, reqUrl);
+        },
     });
     http.globalAgent = proxyAgent;
     https.globalAgent = proxyAgent;
+    installedGlobalProxyAgent = proxyAgent;
     activeGlobalProxyResolver = getProxyForUrl;
 }
 
@@ -626,6 +894,7 @@ export default function initRequestProxy({
     privateRequestFilterEnabled,
     quiet = false,
 }) {
+    unwrapGlobalProxyAgentAndRestoreEnv();
     requestProxyKeepAlive = Boolean(enableKeepAlive);
     globalProxyUrl = '';
     activeGlobalProxyResolver = null;
@@ -653,14 +922,21 @@ export default function initRequestProxy({
             }
 
             globalProxyUrl = explicitUrl;
-            process.env.all_proxy = explicitUrl;
             const parsedBypass = parseProxyBypassList(bypass);
-            if (parsedBypass.length > 0) {
-                process.env.no_proxy = parsedBypass.join(',');
+            if (!/^pac\+/i.test(explicitUrl)) {
+                savedAmbientProxyEnv = {
+                    captured: true,
+                    allProxy: process.env.all_proxy,
+                    noProxy: process.env.no_proxy,
+                };
+                process.env.all_proxy = explicitUrl;
+                if (parsedBypass.length > 0) {
+                    process.env.no_proxy = parsedBypass.join(',');
+                }
             }
 
             const getProxyForUrl = (reqUrl) => {
-                if (isPacScriptSelfRequest(reqUrl, explicitUrl)) {
+                if (!isProxiableTargetUrl(reqUrl) || isPacScriptSelfRequest(reqUrl, explicitUrl)) {
                     return '';
                 }
                 return shouldBypassProxy(reqUrl, parsedBypass, { bypassLoopback: false }) ? '' : explicitUrl;
@@ -681,7 +957,7 @@ export default function initRequestProxy({
                 console.warn(color.yellow(LOG_HEADER), 'Warning: System proxy resolver is active while private request filter is also enabled. Only URLs that BYPASS the proxy will be checked.');
             }
             const getProxyForUrl = async (reqUrl) => {
-                if (shouldBypassProxy(reqUrl, [], { bypassLoopback: true })) {
+                if (!isProxiableTargetUrl(reqUrl) || shouldBypassProxy(reqUrl, [], { bypassLoopback: true })) {
                     return '';
                 }
                 const resolved = normalizeResolvedProxyValue(await resolver(reqUrl));
@@ -711,7 +987,7 @@ export default function initRequestProxy({
             globalProxyUrl = trimmedSystemUrl;
             const parsedSystemBypass = parseProxyBypassList(systemProxyBypass);
             const getProxyForUrl = (reqUrl) => {
-                if (isPacScriptSelfRequest(reqUrl, trimmedSystemUrl)) {
+                if (!isProxiableTargetUrl(reqUrl) || isPacScriptSelfRequest(reqUrl, trimmedSystemUrl)) {
                     return '';
                 }
                 return shouldBypassProxy(reqUrl, parsedSystemBypass, { bypassLoopback: true }) ? '' : trimmedSystemUrl;
@@ -729,7 +1005,7 @@ export default function initRequestProxy({
         if (typeof osSystemProxyResolver === 'function') {
             const resolver = osSystemProxyResolver;
             const getProxyForUrl = async (reqUrl) => {
-                if (shouldBypassProxy(reqUrl, [], { bypassLoopback: true })) {
+                if (!isProxiableTargetUrl(reqUrl) || shouldBypassProxy(reqUrl, [], { bypassLoopback: true })) {
                     return '';
                 }
                 const resolved = normalizeResolvedProxyValue(await resolver(reqUrl));

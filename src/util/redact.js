@@ -13,7 +13,7 @@ const SENSITIVE_URL_QUERY_KEYS = new Set([
     'auth',
 ]);
 
-const URL_IN_TEXT_RE = /\b(?:https?|wss?|socks(?:4a?|5h?)?):\/\/[^\s"'<>`()[\]{}]+/gi;
+const URL_IN_TEXT_RE = /\b(?:(?:pac\+)?(?:https?|ftp)|wss?|socks(?:4a?|5h?)?):\/\/[^\s"'<>`()[\]{}]+/gi;
 const TRAILING_URL_PUNCTUATION_RE = /[.,;:!?]+$/;
 const QUERY_CREDENTIAL_RE = /([?&])(key|api[_-]?key|apikey|access_token|token|secret|password|passwd|auth)=([^&\s"'<>`()[\]{}]+)/gi;
 

@@ -10,6 +10,7 @@ import initRequestProxy, {
     createRequestProxyAgent,
     createProxyBoundFetch,
     getGlobalProxyInfo,
+    isLoopbackHost,
     parseChromiumProxyDirective,
     parseProxyBypassList,
     resolveConcreteProxyForUrl,
@@ -17,7 +18,9 @@ import initRequestProxy, {
     restoreRequestProxyState,
     setSystemProxyResolver,
     shouldBypassProxy,
+    validateSupportedProxyUrl,
 } from '../src/request-proxy.js';
+import initPrivateRequestFilter from '../src/private-request-filter.js';
 import { createGitHttpClient } from '../src/git/http-client.js';
 
 describe('createRequestProxyAgent', () => {
@@ -111,6 +114,27 @@ describe('parseProxyBypassList & shouldBypassProxy', () => {
         expect(shouldBypassProxy('http://localhost:8000/api', [], { bypassLoopback: true })).toBe(true);
         expect(shouldBypassProxy('http://[::1]:8000/api', [], { bypassLoopback: true })).toBe(true);
         expect(shouldBypassProxy('https://github.com/org/repo', [], { bypassLoopback: true })).toBe(false);
+    });
+
+    test('handles trailing-dot FQDNs, IPv4-mapped IPv6 loopback, IPv6 zone IDs, normalized IPv6, and port-0 proxy validation', () => {
+        expect(validateSupportedProxyUrl('http://127.0.0.1:0')).toBe('');
+        expect(validateSupportedProxyUrl('socks5://127.0.0.1:0')).toBe('');
+        expect(validateSupportedProxyUrl('socks5://')).toBe('');
+        expect(validateSupportedProxyUrl('pac+http://127.0.0.1:0/proxy.pac')).toBe('');
+        expect(validateSupportedProxyUrl('pac+http://')).toBe('');
+
+        expect(isLoopbackHost('localhost.')).toBe(true);
+        expect(isLoopbackHost('sub.localhost.')).toBe(true);
+        expect(isLoopbackHost('ip6-localhost')).toBe(true);
+        expect(isLoopbackHost('[::ffff:127.0.0.1]')).toBe(true);
+        expect(shouldBypassProxy('http://[::ffff:127.0.0.1]:8000/api', [], { bypassLoopback: true })).toBe(true);
+        expect(shouldBypassProxy('https://example.com./a', ['example.com'])).toBe(true);
+
+        expect(shouldBypassProxy('http://[fe80::1%25en0]:8080/status', ['<local>'])).toBe(false);
+        expect(shouldBypassProxy('http://[fe80::1%25en0]:8080/status', ['fe80::/10'])).toBe(true);
+        expect(shouldBypassProxy('http://[fe80::1%25en0]:8080/status', ['fe80::1%en0'])).toBe(true);
+        expect(shouldBypassProxy('http://[fe80::1%25en0]:8080/status', ['fe80::1%en1'])).toBe(false);
+        expect(shouldBypassProxy('http://[2001:db8::1]:8080/api', ['2001:db8:0:0:0:0:0:1'])).toBe(true);
     });
 });
 
@@ -385,5 +409,147 @@ describe('initRequestProxy system proxy integration', () => {
         expect(env).not.toHaveProperty('VISUAL');
         expect(env).not.toHaveProperty('PAGER');
         expect(env).not.toHaveProperty('SSH_ASKPASS');
+    });
+
+    test('skips non-HTTP(S) git remotes without throwing under PAC proxy and strips npm_config_*proxy overrides', async () => {
+        initRequestProxy({
+            enabled: true,
+            url: 'pac+http://pac.corp.example/rules.pac',
+            bypass: [],
+            enableKeepAlive: false,
+            privateRequestFilterEnabled: false,
+            quiet: true,
+        });
+
+        expect(process.env.all_proxy).toBeUndefined();
+        expect(await resolveProxyForUrl('git@github.com:org/repo.git')).toBe('');
+        expect(await resolveConcreteProxyForUrl('git@github.com:org/repo.git')).toBe('');
+        expect(await buildProxyEnvForUrl('git@github.com:org/repo.git')).toBeNull();
+        expect(await buildProxyEnvForUrl('ssh://git@github.com/org/repo.git')).toBeNull();
+        expect(await buildProxyEnvForUrl('file:///tmp/local-repo.git')).toBeNull();
+
+        const npmEnv = buildProxyEnvFromUrl('http://127.0.0.1:7890', {
+            PATH: '/usr/bin',
+            npm_config_proxy: 'http://stale.proxy:8080',
+            NPM_CONFIG_HTTPS_PROXY: 'http://stale.proxy:8443',
+        });
+        expect(npmEnv).not.toHaveProperty('npm_config_proxy');
+        expect(npmEnv).not.toHaveProperty('NPM_CONFIG_HTTPS_PROXY');
+    });
+
+    test('unwraps global ProxyAgent and restores ambient proxy env on disable, avoids PAC redirect deadlocks, and enforces private filter on PAC DIRECT', async () => {
+        const baseHttp = http.globalAgent;
+        initRequestProxy({
+            enabled: true,
+            url: 'http://127.0.0.1:18888',
+            bypass: ['corp.internal'],
+            enableKeepAlive: false,
+            privateRequestFilterEnabled: false,
+            quiet: true,
+        });
+        expect(http.globalAgent).not.toBe(baseHttp);
+        expect(process.env.all_proxy).toBe('http://127.0.0.1:18888');
+        expect(process.env.no_proxy).toBe('corp.internal');
+
+        initRequestProxy({
+            enabled: false,
+            url: '',
+            bypass: [],
+            enableKeepAlive: false,
+            privateRequestFilterEnabled: false,
+            quiet: true,
+        });
+        expect(http.globalAgent).toBe(baseHttp);
+        expect(process.env.all_proxy).toBe(originalAllProxy);
+        expect(process.env.no_proxy).toBe(originalNoProxy);
+
+        // PAC redirect + private request filter enforcement on DIRECT
+        const targetServer = http.createServer((_req, res) => {
+            res.writeHead(200);
+            res.end('private-target-reached');
+        });
+        await new Promise((resolve) => targetServer.listen(0, '127.0.0.1', resolve));
+        const targetPort = targetServer.address().port;
+
+        const pacServer = http.createServer((req, res) => {
+            if (req.url === '/start.pac') {
+                res.writeHead(302, { Location: '/final.pac' });
+                res.end();
+                return;
+            }
+            res.writeHead(200, { 'Content-Type': 'application/x-ns-proxy-autoconfig' });
+            res.end('function FindProxyForURL(url, host) { return "DIRECT"; }');
+        });
+        await new Promise((resolve) => pacServer.listen(0, '127.0.0.1', resolve));
+        const pacPort = pacServer.address().port;
+
+        try {
+            initPrivateRequestFilter({
+                mode: true,
+                listen: false,
+                privateAddressWhitelist: ['127.0.0.1/32'],
+                logBlocked: false,
+                logAllowed: false,
+                allowUnresolvedHosts: false,
+                enableKeepAlive: false,
+                requestProxyEnabled: true,
+            });
+            // Tighten whitelist to block 127.0.0.1 for target while allowing PAC data URI test,
+            // and first verify 302-redirected HTTP PAC script does not deadlock through global ProxyAgent.
+            initRequestProxy({
+                enabled: true,
+                url: `pac+http://127.0.0.1:${pacPort}/start.pac`,
+                bypass: [],
+                enableKeepAlive: false,
+                privateRequestFilterEnabled: true,
+                quiet: true,
+            });
+
+            const allowedBody = await new Promise((resolve, reject) => {
+                http.get(`http://127.0.0.1:${targetPort}/ok`, (res) => {
+                    const chunks = [];
+                    res.on('data', (c) => chunks.push(c));
+                    res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+                }).on('error', reject);
+            });
+            expect(allowedBody).toBe('private-target-reached');
+
+            // Now enable strict private filter (empty whitelist) with an embedded PAC returning DIRECT:
+            // DIRECT requests MUST still be checked and blocked by PrivateRequestAgent!
+            initRequestProxy({ enabled: false, url: '', bypass: [], enableKeepAlive: false, privateRequestFilterEnabled: false, quiet: true });
+            initPrivateRequestFilter({
+                mode: true,
+                listen: false,
+                privateAddressWhitelist: [],
+                logBlocked: false,
+                logAllowed: false,
+                allowUnresolvedHosts: false,
+                enableKeepAlive: false,
+                requestProxyEnabled: true,
+            });
+            const pacDataUri = `pac+data:application/x-ns-proxy-autoconfig,${encodeURIComponent('function FindProxyForURL() { return "DIRECT"; }')}`;
+            initRequestProxy({
+                enabled: true,
+                url: pacDataUri,
+                bypass: [],
+                enableKeepAlive: false,
+                privateRequestFilterEnabled: true,
+                quiet: true,
+            });
+
+            await expect(new Promise((resolve, reject) => {
+                http.get(`http://127.0.0.1:${targetPort}/blocked`, resolve).on('error', reject);
+            })).rejects.toThrow(/Blocked request to private IP address/);
+        } finally {
+            initRequestProxy({ enabled: false, url: '', bypass: [], enableKeepAlive: false, privateRequestFilterEnabled: false, quiet: true });
+            initPrivateRequestFilter({
+                mode: false,
+                listen: false,
+                privateAddressWhitelist: [],
+                requestProxyEnabled: false,
+            });
+            await new Promise((resolve) => pacServer.close(resolve));
+            await new Promise((resolve) => targetServer.close(resolve));
+        }
     });
 });
