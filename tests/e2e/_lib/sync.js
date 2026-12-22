@@ -37,16 +37,16 @@ export { accountWindow, pageHead } from './account-window.js';
  * sync with that copy if either diverges.
  */
 async function dismissFollowUpOnboarding(page) {
-    const followUpModal = page.locator('.lw-dialog.so-dialog, .lw-dialog.lw-onb-dialog').first();
+    const followUpModal = page.locator('dialog.popup.so-dialog, dialog.popup.lw-onb-dialog').first();
     const shown = await followUpModal.waitFor({ state: 'visible', timeout: 5_000 }).then(() => true, () => false);
     if (!shown) return;
     for (let i = 0; i < 4; i += 1) {
-        const coreDialog = page.locator('.lw-dialog.so-dialog').first();
+        const coreDialog = page.locator('dialog.popup.so-dialog').first();
         if (!(await coreDialog.isVisible().catch(() => false))) break;
-        await coreDialog.locator('button.lw-btn.is-ghost').first().click();
+        await coreDialog.locator('button.popup-btn.is-ghost').first().click();
         await coreDialog.waitFor({ state: 'detached', timeout: 10_000 });
     }
-    const quickSetup = page.locator('.lw-dialog.lw-onb-dialog').first();
+    const quickSetup = page.locator('dialog.popup.lw-onb-dialog').first();
     if (await quickSetup.isVisible().catch(() => false)) {
         const onbSaved = page.waitForResponse(
             response => {
@@ -56,8 +56,8 @@ async function dismissFollowUpOnboarding(page) {
             },
             { timeout: 10_000 },
         );
-        await quickSetup.locator('.lw-onb-foot button.lw-btn.is-ghost').click();
-        await expect(page.locator('.lw-onb-backdrop')).toHaveCount(0, { timeout: 10_000 });
+        await quickSetup.locator('.lw-onb-foot button.popup-btn.is-ghost').click();
+        await expect(page.locator('dialog.popup.lw-onb-dialog')).toHaveCount(0, { timeout: 10_000 });
         expect((await onbSaved).ok()).toBe(true);
     }
 }
