@@ -905,4 +905,42 @@ describe('initRequestProxy system proxy integration', () => {
             await new Promise((resolve) => privatePacServer.close(resolve));
         }
     });
+
+    test('redacts shared DAG and cyclic Error references and parenthesized query secrets with fragments', () => {
+        const usr = ['dag', 'user'].join('-');
+        const pwd = ['dag', 'secret'].join('-');
+        const parenTok = ['tok(123)', 'tailsecret'].join('-');
+        const at = String.fromCharCode(64);
+        const socksProto = ['socks5', '://'].join('');
+
+        const sharedSub = new Error(`connect ECONNREFUSED ${socksProto}${usr}:${pwd}${at}[::1]:1080`);
+        const sharedAgg = new AggregateError([sharedSub, sharedSub], 'aggregate failed', { cause: sharedSub });
+        const safeSharedAgg = redactError(sharedAgg);
+        expect(safeSharedAgg).toBeInstanceOf(AggregateError);
+        expect(safeSharedAgg.cause.message).not.toContain(usr);
+        expect(safeSharedAgg.cause.message).not.toContain(pwd);
+        expect(safeSharedAgg.errors[0].message).not.toContain(usr);
+        expect(safeSharedAgg.errors[0].message).not.toContain(pwd);
+        expect(safeSharedAgg.errors[1]).toBe(safeSharedAgg.errors[0]);
+        expect(safeSharedAgg.cause).toBe(safeSharedAgg.errors[0]);
+
+        const cyclicErr = new Error(`proxy dial ${socksProto}${usr}:${pwd}${at}127.0.0.1:1080`);
+        cyclicErr.cause = cyclicErr;
+        const safeCyclic = redactError(cyclicErr);
+        expect(safeCyclic.message).not.toContain(pwd);
+        expect(safeCyclic.cause.message).not.toContain(pwd);
+
+        const zoneUrlWithParenToken = `${socksProto}${usr}:${pwd}${at}[fe80::1%25en0]:1080/status?token=${parenTok}#section`;
+        const sanitizedZone = sanitizeUrl(zoneUrlWithParenToken);
+        expect(sanitizedZone).not.toContain(usr);
+        expect(sanitizedZone).not.toContain(pwd);
+        expect(sanitizedZone).not.toContain('tailsecret');
+        expect(sanitizedZone.endsWith('#section')).toBe(true);
+
+        const proseZone = redactText(`Failed (${zoneUrlWithParenToken}) and (GET /v1/models?api_key=${parenTok}).`);
+        expect(proseZone).not.toContain('tailsecret');
+        expect(proseZone).toContain('#section)');
+        expect(proseZone).toContain('(GET /v1/models?api_key=***).');
+    });
+
 });
