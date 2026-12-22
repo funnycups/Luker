@@ -71,7 +71,7 @@ describe('Caption controller activity guard leases', () => {
             t: (strings, ...values) => strings.reduce((out, str, idx) => out + str + (values[idx] ?? ''), ''),
             getDocument: () => document,
             getToastr: () => ({ error: jest.fn(), warning: jest.fn(), info: jest.fn(), success: jest.fn() }),
-            fetchImpl: async () => ({ blob: async () => new Blob(['img'], { type: 'image/png' }) }),
+            fetchImpl: async () => ({ ok: true, status: 200, blob: async () => new Blob(['img'], { type: 'image/png' }) }),
         });
     });
 
