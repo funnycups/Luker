@@ -48,6 +48,12 @@ enum LukerPopupCloseAuthDisposition: Equatable {
     case requeueOnNextHost
 }
 
+enum LukerPopupJSDialogDisposition: Equatable {
+    case keepOnPopup
+    case rehostOnActiveHost
+    case cancelDialog
+}
+
 enum LukerMainFrameNavigationPopupEvent: Equatable {
     case didStartProvisional
     case didBecomeDownload
@@ -66,15 +72,45 @@ enum LukerModalTransitionPolicy {
         !isBeingDismissed && !isClosing
     }
 
+    static func canReuseManagedPopupHost(
+        isCurrentManagedPopup: Bool,
+        isPresentedOnRoot: Bool,
+        isPendingAttachment: Bool,
+        isBeingDismissed: Bool,
+        isClosing: Bool
+    ) -> Bool {
+        isCurrentManagedPopup
+            && (isPresentedOnRoot || isPendingAttachment)
+            && isPopupUsableHost(isBeingDismissed: isBeingDismissed, isClosing: isClosing)
+    }
+
+    static func shouldDismissPresentedModalOnPopupWebViewReplacement(
+        isPopupOwnedModal: Bool
+    ) -> Bool {
+        isPopupOwnedModal
+    }
+
+    static func mainJSDialogDisposition(
+        isHostedOnPopup: Bool,
+        isPopupClosing: Bool,
+        preserveHostDialogs: Bool
+    ) -> LukerPopupJSDialogDisposition {
+        guard isHostedOnPopup, isPopupClosing else {
+            return .keepOnPopup
+        }
+        return preserveHostDialogs ? .rehostOnActiveHost : .cancelDialog
+    }
+
     static func activeAuthDispositionOnPopupTeardown(
         belongsToPopup: Bool,
         isOwnedByClosingPopup: Bool,
-        isHostedOnClosingPopup: Bool
+        isHostedOnClosingPopup: Bool,
+        isPopupClosing: Bool = true
     ) -> LukerPopupCloseAuthDisposition {
         if belongsToPopup && isOwnedByClosingPopup {
             return .cancelChallenge
         }
-        if !belongsToPopup && isHostedOnClosingPopup {
+        if isPopupClosing && !belongsToPopup && isHostedOnClosingPopup {
             return .requeueOnNextHost
         }
         return .keepActive
@@ -199,24 +235,34 @@ extension UIViewController {
               !isHostClosing else {
             return
         }
-        if modal.isBeingPresented, let coordinator = modal.transitionCoordinator {
+        if modal.isBeingPresented {
             modalsPendingDismissal.add(modal)
-            lukerRunAfterTransition(on: coordinator) { [weak host, weak modal] in
-                if let modal {
-                    modalsPendingDismissal.remove(modal)
-                }
+            lukerRunAfterTransition(on: modal.transitionCoordinator) { [weak host, weak modal] in
                 guard let host,
                       let modal,
                       host.presentedViewController === modal,
                       !modal.isBeingDismissed,
                       !host.isBeingDismissed else {
+                    if let modal {
+                        modalsPendingDismissal.remove(modal)
+                    }
                     return
                 }
-                modal.dismiss(animated: false, completion: onDismissed)
+                modal.dismiss(animated: false) { [weak modal] in
+                    if let modal {
+                        modalsPendingDismissal.remove(modal)
+                    }
+                    onDismissed?()
+                }
             }
         } else if host.presentedViewController === modal, !modal.isBeingDismissed {
-            modalsPendingDismissal.remove(modal)
-            modal.dismiss(animated: false, completion: onDismissed)
+            modalsPendingDismissal.add(modal)
+            modal.dismiss(animated: false) { [weak modal] in
+                if let modal {
+                    modalsPendingDismissal.remove(modal)
+                }
+                onDismissed?()
+            }
         }
     }
 

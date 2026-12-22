@@ -92,6 +92,7 @@ final class LukerPopupWebViewController: UIViewController {
     private var initialURL: URL?
     private weak var hostRootController: UIViewController?
     private var observations: [NSKeyValueObservation] = []
+    private let popupOwnedAlerts = NSHashTable<UIAlertController>.weakObjects()
     private var pendingJSDialogCancel: (() -> Void)?
     private var pendingJSDialogID: UUID?
     private(set) var isClosing = false
@@ -392,7 +393,17 @@ final class LukerPopupWebViewController: UIViewController {
     }
 
     private func dismissOrphanedPresentedModalIfNeeded() {
-        Self.lukerDismissModalWhenReady(presentedViewController, on: self, isHostClosing: isClosing)
+        guard let presented = presentedViewController else { return }
+        let isPopupOwned = (presented as? UIAlertController).map { popupOwnedAlerts.contains($0) } ?? false
+        guard LukerModalTransitionPolicy.shouldDismissPresentedModalOnPopupWebViewReplacement(
+            isPopupOwnedModal: isPopupOwned
+        ) else {
+            return
+        }
+        Self.lukerDismissModalWhenReady(presented, on: self, isHostClosing: isClosing) { [weak self] in
+            guard let self, !self.isClosing, self.popupWebView != nil else { return }
+            self.onModalDismissed()
+        }
     }
 
     func replaceWebView(_ newWebView: WKWebView, initialURL: URL?) {
@@ -748,6 +759,7 @@ extension LukerPopupWebViewController: WKNavigationDelegate {
                     self.onModalDismissed()
                 }
             })
+            popupOwnedAlerts.add(alert)
             present(alert, animated: true)
         case .waitForPresentedDismissal, .waitForHostTransition, .waitForRootPopupAttachment:
             scheduleAfterPopupModalTransitionStep(step) { [weak self, weak webView] in
@@ -878,6 +890,7 @@ extension LukerPopupWebViewController: WKUIDelegate {
                 completion?.cancel()
             }
             let alert = buildAlert(completion)
+            popupOwnedAlerts.add(alert)
             present(alert, animated: true)
 
         case .waitForPresentedDismissal, .waitForHostTransition, .waitForRootPopupAttachment:

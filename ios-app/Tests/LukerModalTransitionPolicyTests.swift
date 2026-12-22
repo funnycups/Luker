@@ -313,4 +313,106 @@ final class LukerModalTransitionPolicyTests: XCTestCase {
             .skip
         )
     }
+
+    func testReusingManagedPopupPreservesHostModalsAndReusesPendingAttachmentPopup() {
+        // Both already-presented and pending-attachment usable popups are reused in place,
+        // while closing or dismissing popups are never reused.
+        XCTAssertTrue(
+            LukerModalTransitionPolicy.canReuseManagedPopupHost(
+                isCurrentManagedPopup: true,
+                isPresentedOnRoot: true,
+                isPendingAttachment: false,
+                isBeingDismissed: false,
+                isClosing: false
+            )
+        )
+        XCTAssertTrue(
+            LukerModalTransitionPolicy.canReuseManagedPopupHost(
+                isCurrentManagedPopup: true,
+                isPresentedOnRoot: false,
+                isPendingAttachment: true,
+                isBeingDismissed: false,
+                isClosing: false
+            )
+        )
+        XCTAssertFalse(
+            LukerModalTransitionPolicy.canReuseManagedPopupHost(
+                isCurrentManagedPopup: true,
+                isPresentedOnRoot: true,
+                isPendingAttachment: false,
+                isBeingDismissed: false,
+                isClosing: true
+            )
+        )
+        XCTAssertFalse(
+            LukerModalTransitionPolicy.canReuseManagedPopupHost(
+                isCurrentManagedPopup: true,
+                isPresentedOnRoot: false,
+                isPendingAttachment: true,
+                isBeingDismissed: true,
+                isClosing: false
+            )
+        )
+
+        // Replacing a popup's WKWebView dismisses popup-owned alerts (popup JS / nav failure)
+        // but keeps host-owned alerts and share sheets presented on the reused popup.
+        XCTAssertTrue(
+            LukerModalTransitionPolicy.shouldDismissPresentedModalOnPopupWebViewReplacement(
+                isPopupOwnedModal: true
+            )
+        )
+        XCTAssertFalse(
+            LukerModalTransitionPolicy.shouldDismissPresentedModalOnPopupWebViewReplacement(
+                isPopupOwnedModal: false
+            )
+        )
+
+        // Replacing a popup's WKWebView cancels popup-owned HTTP auth challenges while keeping
+        // main-WebView or WKDownload HTTP auth dialogs active in place on the reused popup.
+        XCTAssertEqual(
+            LukerModalTransitionPolicy.activeAuthDispositionOnPopupTeardown(
+                belongsToPopup: true,
+                isOwnedByClosingPopup: true,
+                isHostedOnClosingPopup: true,
+                isPopupClosing: false
+            ),
+            .cancelChallenge
+        )
+        XCTAssertEqual(
+            LukerModalTransitionPolicy.activeAuthDispositionOnPopupTeardown(
+                belongsToPopup: false,
+                isOwnedByClosingPopup: false,
+                isHostedOnClosingPopup: true,
+                isPopupClosing: false
+            ),
+            .keepActive
+        )
+
+        // Main-WebView JS dialogs stay on the reused popup during WKWebView replacement,
+        // rehost onto the next active host when the popup closes normally, and cancel on reset.
+        XCTAssertEqual(
+            LukerModalTransitionPolicy.mainJSDialogDisposition(
+                isHostedOnPopup: true,
+                isPopupClosing: false,
+                preserveHostDialogs: true
+            ),
+            .keepOnPopup
+        )
+        XCTAssertEqual(
+            LukerModalTransitionPolicy.mainJSDialogDisposition(
+                isHostedOnPopup: true,
+                isPopupClosing: true,
+                preserveHostDialogs: true
+            ),
+            .rehostOnActiveHost
+        )
+        XCTAssertEqual(
+            LukerModalTransitionPolicy.mainJSDialogDisposition(
+                isHostedOnPopup: true,
+                isPopupClosing: true,
+                preserveHostDialogs: false
+            ),
+            .cancelDialog
+        )
+    }
 }

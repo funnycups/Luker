@@ -138,6 +138,7 @@ final class ViewController: UIViewController {
         weak var popupOwner: LukerPopupWebViewController?
         weak var presentedHost: UIViewController?
         weak var presentedAlert: UIAlertController?
+        var presentationID: UUID?
         private var completionHandler: ((URLSession.AuthChallengeDisposition, URLCredential?) -> Void)?
         var onImplicitCancel: (() -> Void)?
 
@@ -1471,28 +1472,49 @@ final class ViewController: UIViewController {
         }
     }
 
-    private func rehostMainJSDialogs(
-        hostedBy closingHost: UIViewController,
-        isHostClosing: Bool = false
+    private func handleMainJSDialogs(
+        forPopup popup: LukerPopupWebViewController,
+        isPopupClosing: Bool,
+        preserveHostDialogs: Bool
     ) {
         let entries = activeMainJSDialogs
-        for (id, session) in entries where session.host === closingHost {
-            activeMainJSDialogs.removeValue(forKey: id)
-            dismissOrphanedAlert(session.alert, on: session.host, isHostClosing: isHostClosing)
-            session.rehost()
+        for (id, session) in entries {
+            let disposition = LukerModalTransitionPolicy.mainJSDialogDisposition(
+                isHostedOnPopup: session.host === popup,
+                isPopupClosing: isPopupClosing,
+                preserveHostDialogs: preserveHostDialogs
+            )
+            switch disposition {
+            case .keepOnPopup:
+                break
+            case .rehostOnActiveHost:
+                activeMainJSDialogs.removeValue(forKey: id)
+                dismissOrphanedAlert(session.alert, on: session.host, isHostClosing: isPopupClosing)
+                session.rehost()
+            case .cancelDialog:
+                activeMainJSDialogs.removeValue(forKey: id)
+                session.cancel()
+                dismissOrphanedAlert(session.alert, on: session.host, isHostClosing: isPopupClosing)
+            }
         }
     }
 
     private func presentPopupWebView(_ popupWebView: WKWebView, initialURL: URL?) -> Bool {
         if let existing = popupViewController,
-           presentedViewController === existing,
-           LukerModalTransitionPolicy.isPopupUsableHost(
+           LukerModalTransitionPolicy.canReuseManagedPopupHost(
+               isCurrentManagedPopup: true,
+               isPresentedOnRoot: presentedViewController === existing,
+               isPendingAttachment: existing.presentingViewController == nil,
                isBeingDismissed: existing.isBeingDismissed,
                isClosing: existing.isClosing
            ) {
             existing.replaceWebView(popupWebView, initialURL: initialURL)
-            rehostMainJSDialogs(hostedBy: existing)
-            cancelHttpAuthChallenges(forPopup: existing)
+            handleMainJSDialogs(
+                forPopup: existing,
+                isPopupClosing: false,
+                preserveHostDialogs: true
+            )
+            cancelHttpAuthChallenges(forPopup: existing, isPopupClosing: false)
             return true
         }
 
@@ -1525,8 +1547,12 @@ final class ViewController: UIViewController {
                     if self.popupViewController === createdController {
                         self.popupViewController = nil
                     }
-                    self.rehostMainJSDialogs(hostedBy: createdController, isHostClosing: true)
-                    self.cancelHttpAuthChallenges(forPopup: createdController)
+                    self.handleMainJSDialogs(
+                        forPopup: createdController,
+                        isPopupClosing: true,
+                        preserveHostDialogs: true
+                    )
+                    self.cancelHttpAuthChallenges(forPopup: createdController, isPopupClosing: true)
                 }
                 self.resumeDeferredDialogsWhenRootSettles()
             }
@@ -1615,13 +1641,21 @@ final class ViewController: UIViewController {
         guard let popup = popupViewController else { return }
         popupViewController = nil
         if !preserveHostDialogs {
-            cancelMainJSDialogs(hostedBy: popup, isHostClosing: true)
+            handleMainJSDialogs(
+                forPopup: popup,
+                isPopupClosing: true,
+                preserveHostDialogs: false
+            )
         }
         popup.closePopup(animated: animated)
         if preserveHostDialogs {
-            rehostMainJSDialogs(hostedBy: popup, isHostClosing: true)
+            handleMainJSDialogs(
+                forPopup: popup,
+                isPopupClosing: true,
+                preserveHostDialogs: true
+            )
         }
-        cancelHttpAuthChallenges(forPopup: popup)
+        cancelHttpAuthChallenges(forPopup: popup, isPopupClosing: true)
     }
 
     func applyEndpointChange() {
@@ -1791,6 +1825,8 @@ final class ViewController: UIViewController {
 
         let pending = pendingHttpAuthChallenges.removeFirst()
         let sessionID = pending.id
+        let presentationID = UUID()
+        pending.presentationID = presentationID
         pending.presentedHost = hostPresenter
         activeHttpAuthSession = pending
         activeHttpAuthSessionID = sessionID
@@ -1835,10 +1871,10 @@ final class ViewController: UIViewController {
             title: NSLocalizedString("http_auth_dialog_login", comment: ""),
             style: .default
         ) { [weak self, weak alert] _ in
-            guard let alert, pending.presentedAlert === alert else { return }
+            guard pending.presentationID == presentationID else { return }
             let credentials = LukerHttpAuthCredentials(
-                username: alert.textFields?.first?.text ?? "",
-                password: alert.textFields?.last?.text ?? ""
+                username: alert?.textFields?.first?.text ?? "",
+                password: alert?.textFields?.last?.text ?? ""
             )
             let credential = URLCredential(
                 user: credentials.username,
@@ -1869,8 +1905,8 @@ final class ViewController: UIViewController {
         alert.addAction(UIAlertAction(
             title: NSLocalizedString("cancel", comment: ""),
             style: .cancel
-        ) { [weak self, weak alert] _ in
-            guard let alert, pending.presentedAlert === alert else { return }
+        ) { [weak self] _ in
+            guard pending.presentationID == presentationID else { return }
             guard pending.resolve(.cancelAuthenticationChallenge) else { return }
             guard let self else { return }
             if self.activeHttpAuthSessionID == sessionID {
@@ -1926,13 +1962,17 @@ final class ViewController: UIViewController {
         }
     }
 
-    private func cancelHttpAuthChallenges(forPopup popup: LukerPopupWebViewController) {
+    private func cancelHttpAuthChallenges(
+        forPopup popup: LukerPopupWebViewController,
+        isPopupClosing: Bool = true
+    ) {
         var needsNextDialogPresentation = false
         if let active = activeHttpAuthSession, !active.isResolved {
             let disposition = LukerModalTransitionPolicy.activeAuthDispositionOnPopupTeardown(
                 belongsToPopup: active.belongsToPopup,
                 isOwnedByClosingPopup: active.popupOwner === popup,
-                isHostedOnClosingPopup: active.presentedHost === popup
+                isHostedOnClosingPopup: active.presentedHost === popup,
+                isPopupClosing: isPopupClosing
             )
             switch disposition {
             case .keepActive:
@@ -1945,11 +1985,12 @@ final class ViewController: UIViewController {
                 httpAuthDialogVisible = false
                 needsNextDialogPresentation = true
                 active.resolve(.cancelAuthenticationChallenge)
-                dismissOrphanedAlert(alert, on: host)
+                dismissOrphanedAlert(alert, on: host, isHostClosing: isPopupClosing)
             case .requeueOnNextHost:
                 let alert = active.presentedAlert
                 let host = active.presentedHost
                 active.onImplicitCancel = nil
+                active.presentationID = nil
                 active.presentedAlert = nil
                 active.presentedHost = nil
                 if active.presenter === popup {
@@ -1960,7 +2001,7 @@ final class ViewController: UIViewController {
                 httpAuthDialogVisible = false
                 needsNextDialogPresentation = true
                 pendingHttpAuthChallenges.insert(active, at: 0)
-                dismissOrphanedAlert(alert, on: host)
+                dismissOrphanedAlert(alert, on: host, isHostClosing: isPopupClosing)
             }
         }
         var remaining: [HttpAuthChallengeSession] = []
@@ -1968,7 +2009,7 @@ final class ViewController: UIViewController {
             if item.belongsToPopup && item.popupOwner === popup {
                 item.resolve(.cancelAuthenticationChallenge)
             } else {
-                if item.presenter === popup {
+                if isPopupClosing, item.presenter === popup {
                     item.presenter = nil
                 }
                 remaining.append(item)
