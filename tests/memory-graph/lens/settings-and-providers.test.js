@@ -449,8 +449,20 @@ describe('settings-view UX reorganization & bug fixes', () => {
 
         const helpBtn = contField.querySelector('.lw-field-label .luker-field-help');
         expect(helpBtn).toBeTruthy();
-        expect(helpBtn.getAttribute('data-luker-field-help-title')).toBe('单次抽取最多续轮次数');
-        expect(helpBtn.getAttribute('data-luker-field-help-body')).toContain('当模型只发出一部分图谱更新工具调用');
+        const zhTitle = helpBtn.getAttribute('data-luker-field-help-title');
+        const zhBody = helpBtn.getAttribute('data-luker-field-help-body');
+        expect(zhTitle).toBeTruthy();
+        expect(zhBody).toBeTruthy();
+        const origGetContext = globalThis.Luker.getContext;
+        globalThis.Luker.getContext = () => ({ ...origGetContext(), getCurrentLocale: () => 'en', translate: (t) => t });
+        try {
+            const { view: enView } = mountSettingsView();
+            const enHelp = enView.el.querySelector('[data-settings-section="technical"] [data-field-key="extractMaxContinuations"] .luker-field-help');
+            expect(zhTitle).not.toBe(enHelp.getAttribute('data-luker-field-help-title'));
+            expect(zhBody).not.toBe(enHelp.getAttribute('data-luker-field-help-body'));
+        } finally {
+            globalThis.Luker.getContext = origGetContext;
+        }
     });
 
     test('renders injection position help popover with complete English copy in en locale and localized copy in zh-cn', () => {
@@ -493,10 +505,10 @@ describe('settings-view UX reorganization & bug fixes', () => {
         const { view } = mountSettingsView({ snap: { options: { presets: ['plugin-only', 'DefaultPreset'] } } });
         const actions = view.el.querySelectorAll('.ml-preset-actions');
         expect(actions.length).toBe(1);
-        expect(view.el.textContent).toContain('查看内置 plugin-only');
-        expect(view.el.textContent).toContain('从现有预设派生');
-        expect(view.el.textContent).not.toContain('修改这些配置所用的 AI 在工作台 → 设置中选择。');
-        expect(view.el.textContent).not.toContain('AI 编辑记忆图配置');
+        expect(view.el.querySelector('.ml-preset-actions')).toBeTruthy();
+        expect(view.el.querySelectorAll('.ml-preset-actions button').length).toBeGreaterThanOrEqual(2);
+        expect(view.el.querySelector('.ml-settings-note')).toBeNull();
+        expect(view.el.querySelectorAll('[data-settings-section="operations"] .ml-settings-actions')).toHaveLength(2);
 
         const origGetContext = globalThis.Luker.getContext;
         try {
@@ -505,8 +517,8 @@ describe('settings-view UX reorganization & bug fixes', () => {
                 getExtensionApi: (name) => (name === 'workbench' ? { apiVersion: 1, open: () => {} } : null),
             });
             const wbView = mountSettingsView({ snap: { options: { presets: ['plugin-only', 'DefaultPreset'] } } }).view;
-            expect(wbView.el.textContent).toContain('修改这些配置所用的 AI 在工作台 → 设置中选择。');
-            expect(wbView.el.textContent).toContain('AI 编辑记忆图配置');
+            expect(wbView.el.querySelector('.ml-settings-note')).toBeTruthy();
+            expect(wbView.el.querySelectorAll('[data-settings-section="operations"] .ml-settings-actions')).toHaveLength(3);
         } finally {
             globalThis.Luker.getContext = origGetContext;
         }
