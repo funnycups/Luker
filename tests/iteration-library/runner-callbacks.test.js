@@ -1,48 +1,15 @@
 /**
- * `requestToolCallsWithRetry` is the LLM round-trip used by every plugin-
- * owned iteration popup (CPA, MG schema, orch, CEA char + editor). Each
- * popup needs to react incrementally to a completed LLM round so it can
- * render the assistant turn and its emitted tool calls in the history
- * stream *before* applying edits to the live target.
+ * Verifies `requestToolCallsWithRetry` per-round observer callbacks:
+ *   - `onAssistantText(text)` fires once if non-empty text was produced
+ *   - `onToolCall(call)` fires once per non-control tool call, in order
+ *   - `onControlCall(call)` fires when `isControlCall(toolCall)` returns truthy;
+ *     without a predicate every call routes to `onToolCall`.
  *
- * To support that without each popup re-implementing the parsing, the
- * runner accepts these optional hooks invoked once per successful round
- * (after validation, before return):
- *
- *   - `onAssistantText(text)`     fires once if non-empty text was produced
- *   - `onToolCall(call)`          fires once per non-control tool call, in order
- *   - `onControlCall(call)`       fires for any call the caller's
- *                                 `isControlCall(toolCall)` predicate
- *                                 returns truthy for. Without a predicate
- *                                 every call routes to `onToolCall`.
- *
- * Control-call detection lives in the caller, not the runner, because the
- * production control tool names are namespaced per popup (orchestrator
- * uses `luker_orch_continue_iteration` / `_finalize_iteration`,
- * memory-graph schema iteration uses `luker_mg_schema_continue_iteration`
- * / `_finalize_iteration`, CPA and CEA popups have none). Hardcoding a
- * single allowlist in the shared runner would silently misroute calls.
- *
- * Adding these callbacks is purely additive: callers that pass nothing get
- * the existing behavior (return-only). A throwing callback must not crash
- * the runner — the caller's instrumentation should never break the round.
- *
- * The validator and `generateTask` driver are mocked at the module
- * boundary via `jest.unstable_mockModule` per the adapter-executor lift
- * pattern memory, so we test the runner in isolation.
+ * Uses the real `function-call-runtime.js` validator against matching schemas
+ * in `TOOLS`, with only the external `context.generateTask` boundary stubbed.
  */
-import { describe, test, expect, jest, beforeAll } from '@jest/globals';
-
-jest.unstable_mockModule('../../public/scripts/lib/function-call-runtime.js', () => ({
-    TOOL_PROTOCOL_STYLE: { JSON_SCHEMA: 'json_schema' },
-    // Permissive validator: tests focus on callback firing, not schema validation.
-    validateParsedToolCalls: () => null,
-}));
-
-let requestToolCallsWithRetry;
-beforeAll(async () => {
-    ({ requestToolCallsWithRetry } = await import('../../public/scripts/lib/iter-tool-calling.js'));
-});
+import { describe, test, expect, jest } from '@jest/globals';
+import { requestToolCallsWithRetry } from '../../public/scripts/lib/iter-tool-calling.js';
 
 function makeContext(result) {
     return {
@@ -51,14 +18,26 @@ function makeContext(result) {
     };
 }
 
-const TOOLS = [{
-    type: 'function',
-    function: {
-        name: 'whatever',
-        description: 'placeholder',
-        parameters: { type: 'object', additionalProperties: true },
-    },
-}];
+function makeTool(name, parameters = { type: 'object', additionalProperties: true }) {
+    return {
+        type: 'function',
+        function: {
+            name,
+            description: `Fixture tool ${name}`,
+            parameters,
+        },
+    };
+}
+
+const TOOLS = [
+    makeTool('do_a'),
+    makeTool('do_b'),
+    makeTool('do_c'),
+    makeTool('ctrl_continue'),
+    makeTool('ctrl_finalize'),
+    makeTool('continue'),
+    makeTool('finalize_step'),
+];
 
 const SETTINGS = { toolCallRetryMax: 0, rpmLimit: 0 };
 
@@ -71,7 +50,6 @@ describe('requestToolCallsWithRetry — per-round callbacks', () => {
         const result = await requestToolCallsWithRetry(ctx, SETTINGS, {
             tools: TOOLS,
         });
-        // Existing callers (no `includeAssistantText`) get the calls array.
         expect(Array.isArray(result)).toBe(true);
         expect(result).toHaveLength(1);
         expect(result[0].name).toBe('do_a');
@@ -128,24 +106,15 @@ describe('requestToolCallsWithRetry — per-round callbacks', () => {
     test('onControlCall fires when isControlCall predicate returns true; onToolCall does NOT', async () => {
         const onToolCall = jest.fn();
         const onControlCall = jest.fn();
-        // Use stable namespaced names that match the real production tool
-        // names (orchestrator's `luker_orch_*_iteration`, memory-graph's
-        // `luker_mg_schema_*_iteration`). The predicate inspects the full
-        // toolCall, not just the name, so callers can route on args if
-        // they ever need to.
         const isControlCall = (tc) => (
-            tc.name === 'luker_orch_continue_iteration'
-            || tc.name === 'luker_orch_finalize_iteration'
-            || tc.name === 'luker_mg_schema_continue_iteration'
-            || tc.name === 'luker_mg_schema_finalize_iteration'
+            tc.name === 'ctrl_continue'
+            || tc.name === 'ctrl_finalize'
         );
         const ctx = makeContext({
             toolCalls: [
                 { name: 'do_a', args: {} },
-                { name: 'luker_orch_continue_iteration', args: {} },
-                { name: 'luker_orch_finalize_iteration', args: {} },
-                { name: 'luker_mg_schema_continue_iteration', args: {} },
-                { name: 'luker_mg_schema_finalize_iteration', args: {} },
+                { name: 'ctrl_continue', args: {} },
+                { name: 'ctrl_finalize', args: {} },
             ],
             assistantText: '',
         });
@@ -155,37 +124,23 @@ describe('requestToolCallsWithRetry — per-round callbacks', () => {
             onControlCall,
             isControlCall,
         });
-        // Only the single non-control call fires onToolCall.
         expect(onToolCall).toHaveBeenCalledTimes(1);
         expect(onToolCall.mock.calls[0][0].name).toBe('do_a');
-        // All four namespaced control names fire onControlCall, in order.
-        expect(onControlCall).toHaveBeenCalledTimes(4);
-        const controlNames = onControlCall.mock.calls.map(c => c[0].name);
-        expect(controlNames).toEqual([
-            'luker_orch_continue_iteration',
-            'luker_orch_finalize_iteration',
-            'luker_mg_schema_continue_iteration',
-            'luker_mg_schema_finalize_iteration',
+        expect(onControlCall).toHaveBeenCalledTimes(2);
+        expect(onControlCall.mock.calls.map(c => c[0].name)).toEqual([
+            'ctrl_continue',
+            'ctrl_finalize',
         ]);
     });
 
     test('without isControlCall predicate, every call routes to onToolCall', async () => {
-        // Single-turn popups (CPA, CEA char-iter, CEA editor) have no
-        // continue/finalize tools and should not opt into control routing.
-        // The default must be "treat every call as non-control" so the
-        // popup's onToolCall observer fires for every tool, with nothing
-        // silently misrouted to a missing onControlCall handler.
         const onToolCall = jest.fn();
         const onControlCall = jest.fn();
         const ctx = makeContext({
             toolCalls: [
-                { name: 'cea_replace_field', args: {} },
-                // Even names that LOOK like control names (e.g. literal
-                // `continue` from the old hardcoded set) must NOT route
-                // to onControlCall absent a predicate, because the caller
-                // has not opted in.
+                { name: 'do_a', args: {} },
                 { name: 'continue', args: {} },
-                { name: 'finalize_iteration', args: {} },
+                { name: 'finalize_step', args: {} },
             ],
             assistantText: '',
         });
@@ -193,7 +148,6 @@ describe('requestToolCallsWithRetry — per-round callbacks', () => {
             tools: TOOLS,
             onToolCall,
             onControlCall,
-            // isControlCall intentionally omitted.
         });
         expect(onToolCall).toHaveBeenCalledTimes(3);
         expect(onControlCall).not.toHaveBeenCalled();
@@ -206,7 +160,6 @@ describe('requestToolCallsWithRetry — per-round callbacks', () => {
             toolCalls: [{ name: 'do_a', args: { ok: true } }],
             assistantText: 'whatever',
         });
-        // Both throw — but the runner swallows them and returns normally.
         const result = await requestToolCallsWithRetry(ctx, SETTINGS, {
             tools: TOOLS,
             onAssistantText,
@@ -215,23 +168,18 @@ describe('requestToolCallsWithRetry — per-round callbacks', () => {
         expect(Array.isArray(result)).toBe(true);
         expect(result).toHaveLength(1);
         expect(result[0].args).toEqual({ ok: true });
-        // Both callbacks were attempted exactly once.
         expect(onAssistantText).toHaveBeenCalledTimes(1);
         expect(onToolCall).toHaveBeenCalledTimes(1);
     });
 
     test('a throwing onControlCall does not break the runner; onAssistantText still fires', async () => {
-        // Mirror of the onToolCall-throwing test for control routing. If the
-        // popup's onControlCall raises (e.g. state-machine bug), the round
-        // must still return its parsed calls and onAssistantText must still
-        // observe the assistant turn.
         const onAssistantText = jest.fn();
         const onToolCall = jest.fn();
         const onControlCall = jest.fn(() => { throw new Error('boom_ctrl'); });
         const ctx = makeContext({
             toolCalls: [
                 { name: 'do_a', args: { ok: true } },
-                { name: 'orch_ctrl', args: { phase: 'continue' } },
+                { name: 'ctrl_continue', args: { action: 'continue' } },
             ],
             assistantText: 'pondering',
         });
@@ -240,18 +188,15 @@ describe('requestToolCallsWithRetry — per-round callbacks', () => {
             onAssistantText,
             onToolCall,
             onControlCall,
-            isControlCall: (tc) => tc.name === 'orch_ctrl',
+            isControlCall: (tc) => tc.name === 'ctrl_continue',
         });
         expect(Array.isArray(result)).toBe(true);
         expect(result).toHaveLength(2);
-        // onAssistantText fired despite the later throw.
         expect(onAssistantText).toHaveBeenCalledTimes(1);
         expect(onAssistantText).toHaveBeenCalledWith('pondering');
-        // Non-control call observed normally.
         expect(onToolCall).toHaveBeenCalledTimes(1);
         expect(onToolCall.mock.calls[0][0].name).toBe('do_a');
-        // Control call was attempted once, even though it threw.
         expect(onControlCall).toHaveBeenCalledTimes(1);
-        expect(onControlCall.mock.calls[0][0].name).toBe('orch_ctrl');
+        expect(onControlCall.mock.calls[0][0].name).toBe('ctrl_continue');
     });
 });
