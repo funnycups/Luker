@@ -250,8 +250,8 @@ export function createTextDispatchPipeline({
                 const textDelta = runState.parserState.text.slice(runState.lastDetectedTextLen);
                 runState.lastDetectedTextLen = runState.parserState.text.length;
                 const processed = runState.plainTextStreamDetector.processTextDelta(textDelta);
-                if (processed.visibleText) {
-                    runState.plainTextVisibleText += processed.visibleText;
+                if (processed.displayDelta) {
+                    runState.plainTextVisibleText += processed.displayDelta;
                 }
                 if (processed.detected) {
                     runState.plainTextMaskActive = true;
@@ -306,6 +306,36 @@ export function createTextDispatchPipeline({
                 flushInspectionDecoder(runState, false);
             }
             finalizeTextStream(runState.parserState);
+            if (runState.plainTextStreamDetector && runState.isStream) {
+                if (typeof runState.parserState.text === 'string'
+                    && runState.parserState.text.length > runState.lastDetectedTextLen) {
+                    const textDelta = runState.parserState.text.slice(runState.lastDetectedTextLen);
+                    runState.lastDetectedTextLen = runState.parserState.text.length;
+                    const processed = runState.plainTextStreamDetector.processTextDelta(textDelta);
+                    if (processed.displayDelta) {
+                        runState.plainTextVisibleText += processed.displayDelta;
+                    }
+                    if (processed.detected) {
+                        runState.plainTextMaskActive = true;
+                    }
+                }
+                const tail = runState.plainTextStreamDetector.finalize();
+                if (tail.displayDelta) {
+                    runState.plainTextVisibleText += tail.displayDelta;
+                }
+                if (tail.detected) {
+                    runState.plainTextMaskActive = true;
+                }
+                if (runState.hasPersistence) {
+                    syncPersistedTaskPreview(runState.task, {
+                        text: runState.parserState.text,
+                        toolCallPreview: runState.parserState.toolCallPreview,
+                        hasCompletedToolCalls: Boolean(runState.parserState.parsedTurn?.toolCalls?.length),
+                        plainTextMaskActive: runState.plainTextMaskActive,
+                        plainTextVisibleText: runState.plainTextVisibleText,
+                    });
+                }
+            }
         },
 
         onEmitError(runState) {

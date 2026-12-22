@@ -3,6 +3,7 @@
 import { runLukerDispatch } from '../../src/luker-dispatch/runner.js';
 import { createTextDispatchPipeline } from '../../src/luker-dispatch/text-pipeline.js';
 import {
+    cancelDeliveryTaskForRequest,
     failDeliveryTask,
     getTaskByRequestId,
     getTaskFromRequest,
@@ -1267,5 +1268,65 @@ describe('runLukerDispatch', () => {
         expect(errorEvents.length).toBeGreaterThan(0);
         expect(errorEvents.every(e => e.data.data.code === 'aborted')).toBe(true);
         expect(errorEvents.some(e => e.data.data.code === 'ABORT_ERR')).toBe(false);
+    });
+
+    test('streaming plain-text tool calls retain pre-trigger visible prose in task display text and across mid-stream cancellation', async () => {
+        const requestId = 'pt-visible-prose-1';
+        const triggerSignal = '<Function_AB12_Start/>';
+        let releaseUpstream;
+        const upstreamGate = new Promise((resolve) => { releaseUpstream = resolve; });
+
+        const req = fakeRequest({
+            requestId,
+            body: {
+                chat_completion_source: 'openai',
+                model: 'gpt-4o',
+                stream: true,
+                messages: [{ role: 'user', content: 'Check the weather' }],
+                luker_plain_text_tools: {
+                    mode: 'prompt_xml',
+                    triggerSignal,
+                    tools: [{
+                        type: 'function',
+                        function: { name: 'get_weather', parameters: { type: 'object', properties: {} } },
+                    }],
+                },
+                luker_generation: {
+                    job_id: requestId,
+                    persist_target: { kind: 'group', id: 'grp-pt-prose-1', char_name: 'Iris' },
+                },
+            },
+        });
+        const res = fakeResponse();
+
+        await runLukerDispatch(req, res, {
+            endpoint: 'chat-completions',
+            pipeline: chatPipeline(),
+            select: () => async (ctx) => {
+                ctx.emit.head({ status: 200, headers: { 'content-type': 'text/event-stream' } });
+                ctx.emit.chunk(Buffer.from('data: {"choices":[{"index":0,"delta":{"content":"Sure, checking now.\\n<Function_"}}]}\n\n'));
+                ctx.emit.chunk(Buffer.from('data: {"choices":[{"index":0,"delta":{"content":"AB12_Start/>\\n<Function_AB12_Call>\\n{\\"name\\":\\"get_weather\\""}}]}\n\n'));
+                await upstreamGate;
+                if (ctx.signal.aborted) {
+                    const abortErr = Object.assign(new Error('Aborted'), { name: 'AbortError' });
+                    ctx.emit.error(abortErr, { code: 'aborted' });
+                    return;
+                }
+                ctx.emit.end();
+            },
+        });
+
+        await new Promise(r => setTimeout(r, 30));
+        const task = getTaskByRequestId(requestId, 'alice');
+        expect(task).not.toBeNull();
+        expect(getChatPersistenceState(task)?.plainTextMaskActive).toBe(true);
+        expect(getTaskDisplayText(task)).toBe('Sure, checking now.\n');
+
+        // Abort mid-tool-call and confirm pre-trigger prose survives while raw XML stays stripped.
+        expect(await cancelDeliveryTaskForRequest(req, requestId)).toMatchObject({ ok: true, cancelled: true });
+        releaseUpstream();
+        await new Promise(r => setTimeout(r, 30));
+        expect(task.status).toBe('cancelled');
+        expect(getTaskDisplayText(task)).toBe('Sure, checking now.\n');
     });
 });
