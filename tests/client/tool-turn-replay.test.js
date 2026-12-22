@@ -254,6 +254,12 @@ describe('isReasoningSignatureSupportedForSettings (OpenRouter alignment)', () =
         expect(getOpenRouterReasoningSignatureFormat('anthropic/claude-sonnet-4')).toBe('anthropic-claude-v1');
         expect(getOpenRouterReasoningSignatureFormat('openai/o4-mini')).toBe('openai-responses-v1');
         expect(getOpenRouterReasoningSignatureFormat('x-ai/grok-4')).toBe('xai-responses-v1');
+        expect(getOpenRouterReasoningSignatureFormat('gemini-2.5-pro')).toBe('google-gemini-v1');
+        expect(getOpenRouterReasoningSignatureFormat('claude-sonnet-4')).toBe('anthropic-claude-v1');
+        expect(getOpenRouterReasoningSignatureFormat('custom/claude-opus-4')).toBe('anthropic-claude-v1');
+        expect(getOpenRouterReasoningSignatureFormat('gpt-5')).toBe('openai-responses-v1');
+        expect(getOpenRouterReasoningSignatureFormat('o3-mini')).toBe('openai-responses-v1');
+        expect(getOpenRouterReasoningSignatureFormat('grok-4')).toBe('xai-responses-v1');
         expect(getOpenRouterReasoningSignatureFormat('deepseek/deepseek-r1')).toBe('unknown');
 
         expect(isReasoningSignatureSupportedForSettings({
@@ -263,5 +269,13 @@ describe('isReasoningSignatureSupportedForSettings (OpenRouter alignment)', () =
         expect(isReasoningSignatureSupportedForSettings({
             chat_completion_source: SOURCES.OPENAI,
         }, SOURCES)).toBe(false);
+        expect(isReasoningSignatureSupportedForSettings({
+            chat_completion_source: SOURCES.OPENAI,
+            base_url: 'https://proxy.example/v1',
+        }, SOURCES)).toBe(false);
+        expect(isReasoningSignatureSupportedForSettings({
+            chat_completion_source: 'custom',
+            custom_url: 'https://proxy.example/v1',
+        }, { ...SOURCES, CUSTOM: 'custom' })).toBe(false);
     });
 });

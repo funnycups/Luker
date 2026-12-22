@@ -490,16 +490,39 @@ describe('embedOpenRouterMedia', () => {
         });
     });
 
-    test('defaults to mp3 for unknown audio mime types', () => {
-        const messages = [{
+    test('maps all 7 supported audio MIME formats and throws on unknown MIME types', () => {
+        const cases = [
+            ['audio/mpeg', 'mp3'],
+            ['audio/wav', 'wav'],
+            ['audio/ogg', 'ogg'],
+            ['audio/flac', 'flac'],
+            ['audio/aac', 'aac'],
+            ['audio/mp4', 'm4a'],
+            ['audio/aiff', 'aiff'],
+        ];
+        for (const [mime, expectedFormat] of cases) {
+            const messages = [{
+                role: 'user',
+                content: [{
+                    type: 'audio_url',
+                    audio_url: { url: `data:${mime};base64,BBBB` },
+                }],
+            }];
+            mod.embedOpenRouterMedia(messages);
+            expect(messages[0].content[0]).toEqual({
+                type: 'input_audio',
+                input_audio: { format: expectedFormat, data: 'BBBB' },
+            });
+        }
+
+        const unsupported = [{
             role: 'user',
             content: [{
                 type: 'audio_url',
-                audio_url: { url: 'data:audio/ogg;base64,BBBB' },
+                audio_url: { url: 'data:audio/amr;base64,CCCC' },
             }],
         }];
-        mod.embedOpenRouterMedia(messages);
-        expect(messages[0].content[0].input_audio.format).toBe('mp3');
+        expect(() => mod.embedOpenRouterMedia(unsupported)).toThrow(/Unsupported inline audio MIME type: audio\/amr/);
     });
 
     test('skips non-data-URL audio', () => {
@@ -2691,7 +2714,7 @@ describe('multimodal content preservation in prompt converters', () => {
         expect(result[1].name).toBeUndefined();
     });
 
-    test('mergeMessages preserves tool_calls and reasoning on consecutive assistant turns instead of dropping them', () => {
+    test('mergeMessages merges consecutive assistant turns with plain reasoning while preserving tool_calls and encrypted signature boundaries', () => {
         const names = makeNames('Char', 'User');
         const withTools = mod.mergeMessages([
             { role: 'user', content: 'hi' },
@@ -2703,15 +2726,41 @@ describe('multimodal content preservation in prompt converters', () => {
         expect(withTools.some(m => Array.isArray(m.tool_calls) && m.tool_calls[0].id === 'tc1')).toBe(true);
         expect(withTools.filter(m => m.role === 'assistant')).toHaveLength(2);
 
-        const withReasoning = mod.mergeMessages([
+        const withSignature = mod.mergeMessages([
             { role: 'user', content: 'hi' },
-            { role: 'assistant', content: 'Part 1', reasoning: 'thought 1' },
+            { role: 'assistant', content: 'Part 1', reasoning: 'thought 1', signature: 'sig-1' },
             { role: 'assistant', content: 'Part 2', reasoning: 'thought 2' },
         ], names, { tools: true });
 
-        expect(withReasoning).toHaveLength(3);
-        expect(withReasoning[1].reasoning).toBe('thought 1');
-        expect(withReasoning[2].reasoning).toBe('thought 2');
+        expect(withSignature).toHaveLength(3);
+        expect(withSignature[1].signature).toBe('sig-1');
+
+        for (const mode of [mod.PROMPT_PROCESSING_TYPE.STRICT, mod.PROMPT_PROCESSING_TYPE.MERGE]) {
+            const merged = mod.postProcessPrompt(mod.stripNonChatReplayFields([
+                { role: 'user', content: 'hi' },
+                {
+                    role: 'assistant',
+                    content: 'Part 1',
+                    reasoning: 'thought 1',
+                    signature: 'sig-to-strip',
+                    reasoning_details: [{ type: 'reasoning.encrypted', id: 'rd-1', data: 'enc' }],
+                },
+                {
+                    role: 'assistant',
+                    content: 'Part 2',
+                    reasoning: 'thought 2',
+                    reasoning_content: 'rc 2',
+                },
+            ]), mode, names);
+
+            const assistants = merged.filter(m => m.role === 'assistant');
+            expect(assistants).toHaveLength(1);
+            expect(assistants[0].content).toBe('Part 1\n\nPart 2');
+            expect(assistants[0].reasoning).toBe('thought 1\n\nthought 2');
+            expect(assistants[0].reasoning_content).toBe('rc 2');
+            expect(assistants[0].signature).toBeUndefined();
+            expect(assistants[0].reasoning_details).toBeUndefined();
+        }
     });
 
     test('mergeMessages invalidates stale native_* envelopes when non-single mode prepends speaker name prefix', () => {
@@ -3068,5 +3117,105 @@ describe('convertClaudeMessages protocol invariants', () => {
             { type: 'image', source: { type: 'url', url: 'https://example.com/tool.webp' } },
             { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: 'BBBB' } },
         ]);
+    });
+
+    test('embedOpenRouterMedia accepts Express and browser audio MIME variants including audio/x-aac', () => {
+        const cases = [
+            ['audio/x-aac', 'aac'],
+            ['audio/aacp', 'aac'],
+            ['audio/vnd.wave', 'wav'],
+            ['audio/x-pn-wav', 'wav'],
+            ['audio/x-mpeg', 'mp3'],
+            ['audio/x-mp3', 'mp3'],
+            ['audio/mpeg3', 'mp3'],
+            ['audio/x-mpeg-3', 'mp3'],
+        ];
+
+        for (const [mime, expectedFormat] of cases) {
+            const messages = [{
+                role: 'user',
+                content: [{ type: 'audio_url', audio_url: { url: `data:${mime};base64,QUFB` } }],
+            }];
+            mod.embedOpenRouterMedia(messages, { audio: true, video: false });
+            expect(messages[0].content[0]).toEqual({
+                type: 'input_audio',
+                input_audio: { format: expectedFormat, data: 'QUFB' },
+            });
+        }
+    });
+
+    test('stripUnusedReplayFieldsForSource retains only channel-consumed replay sidecars before mergeMessages', () => {
+        const names = makeNames('Char', 'User');
+        const fullTurn = (content, reasoning) => ({
+            role: 'assistant',
+            content,
+            reasoning,
+            reasoning_content: `rc:${reasoning}`,
+            signature: 'sig-hist',
+            reasoning_blocks: [{ type: 'thinking', thinking: reasoning, signature: 'c-sig' }],
+            reasoning_details: [{ type: 'reasoning.encrypted', id: 'rd-1', data: 'enc' }],
+            native_content_blocks: [{ type: 'text', text: content }],
+            native_parts: [{ text: content, thoughtSignature: 'g-sig' }],
+            responses_output_items: [{ type: 'message', id: 'm1', role: 'assistant', content: [{ type: 'output_text', text: content }] }],
+        });
+
+        const [claudeTurn] = mod.stripUnusedReplayFieldsForSource([fullTurn('A', 't1')], 'claude');
+        expect(claudeTurn.native_content_blocks).toBeDefined();
+        expect(claudeTurn.reasoning_blocks).toBeDefined();
+        expect(claudeTurn.signature).toBeUndefined();
+        expect(claudeTurn.reasoning_details).toBeUndefined();
+        expect(claudeTurn.native_parts).toBeUndefined();
+        expect(claudeTurn.responses_output_items).toBeUndefined();
+
+        for (const googleSource of ['makersuite', 'vertexai']) {
+            const [googleTurn] = mod.stripUnusedReplayFieldsForSource([fullTurn('A', 't1')], googleSource);
+            expect(googleTurn.native_parts).toBeDefined();
+            expect(googleTurn.signature).toBe('sig-hist');
+            expect(googleTurn.native_content_blocks).toBeUndefined();
+            expect(googleTurn.reasoning_blocks).toBeUndefined();
+            expect(googleTurn.reasoning_details).toBeUndefined();
+            expect(googleTurn.responses_output_items).toBeUndefined();
+        }
+
+        const [responsesTurn] = mod.stripUnusedReplayFieldsForSource([fullTurn('A', 't1')], 'openai_responses');
+        expect(responsesTurn.responses_output_items).toBeDefined();
+        expect(responsesTurn.signature).toBeUndefined();
+        expect(responsesTurn.native_parts).toBeUndefined();
+        expect(responsesTurn.native_content_blocks).toBeUndefined();
+        expect(responsesTurn.reasoning_blocks).toBeUndefined();
+        expect(responsesTurn.reasoning_details).toBeUndefined();
+
+        const [orSupported] = mod.stripUnusedReplayFieldsForSource([fullTurn('A', 't1')], 'openrouter', {
+            model: 'anthropic/claude-sonnet-4',
+        });
+        expect(orSupported.reasoning_details).toBeDefined();
+        expect(orSupported.signature).toBe('sig-hist');
+        expect(orSupported.native_parts).toBeUndefined();
+        expect(orSupported.native_content_blocks).toBeUndefined();
+        expect(orSupported.reasoning_blocks).toBeUndefined();
+        expect(orSupported.responses_output_items).toBeUndefined();
+
+        const [orUnsupported] = mod.stripUnusedReplayFieldsForSource([fullTurn('A', 't1')], 'openrouter', {
+            model: 'deepseek/deepseek-r1',
+        });
+        expect(orUnsupported.reasoning_details).toBeDefined();
+        expect(orUnsupported.signature).toBeUndefined();
+
+        for (const source of ['openai', 'groq', 'xai', 'azure_openai', 'custom']) {
+            for (const mode of [mod.PROMPT_PROCESSING_TYPE.MERGE, mod.PROMPT_PROCESSING_TYPE.STRICT]) {
+                const stripped = mod.stripUnusedReplayFieldsForSource([
+                    { role: 'user', content: 'Hello' },
+                    fullTurn('First part', 'thought-1'),
+                    fullTurn('Second part', 'thought-2'),
+                ], source);
+                const merged = mod.postProcessPrompt(stripped, mode, names);
+                const assistants = merged.filter((m) => m.role === 'assistant');
+                expect(assistants).toHaveLength(1);
+                expect(assistants[0].content).toBe('First part\n\nSecond part');
+                expect(assistants[0].reasoning).toBe('thought-1\n\nthought-2');
+                expect(assistants[0].reasoning_content).toBe('rc:thought-1\n\nrc:thought-2');
+                expect(assistants[0].signature).toBeUndefined();
+            }
+        }
     });
 });

@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import express from 'express';
+import request from 'supertest';
 import { jest } from '@jest/globals';
-import { selectChatCompletionDispatch } from '../../src/endpoints/backends/chat-completions.js';
+import { router as chatCompletionsRouter, selectChatCompletionDispatch } from '../../src/endpoints/backends/chat-completions.js';
+import { getDeliveryTaskForRequest, subscribeToTask } from '../../src/ws-delivery/task-store.js';
 import { runLukerDispatch } from '../../src/luker-dispatch/runner.js';
 import { dispatchClaude } from '../../src/luker-dispatch/providers/chat-completions/claude.js';
 import { dispatchMakerSuite } from '../../src/luker-dispatch/providers/chat-completions/makersuite.js';
@@ -74,9 +81,9 @@ describe('selectChatCompletionDispatch', () => {
         }
     });
 
-    test('all 13 shared OpenAI-compatible providers route to dispatchOpenAICompatible', () => {
+    test('all 12 shared OpenAI-compatible providers route to dispatchOpenAICompatible', () => {
         const shared = ['openai', 'openrouter', 'custom', 'perplexity', 'groq', 'fireworks',
-            'nanogpt', 'pollinations', 'moonshot', 'cometapi', 'zai', 'siliconflow', 'workers_ai'];
+            'nanogpt', 'pollinations', 'moonshot', 'zai', 'siliconflow', 'workers_ai'];
         for (const source of shared) {
             expect(selectChatCompletionDispatch({ chat_completion_source: source })).toBe(dispatchOpenAICompatible);
         }
@@ -158,5 +165,143 @@ describe('/generate handler integration via runLukerDispatch', () => {
         expect(typeof ctx.emit.end).toBe('function');
         expect(typeof ctx.emit.chunk).toBe('function');
         expect(typeof ctx.emit.error).toBe('function');
+    });
+
+    test('POST /generate merges consecutive assistant messages with historical signatures on openai, custom, and groq under merge and strict while preserving custom tool_calls extra_content', async () => {
+        const capturedBodies = [];
+        let pendingResolve = null;
+        const waitForNextUpstreamBody = () => new Promise((resolve) => {
+            pendingResolve = resolve;
+        });
+
+        const upstream = http.createServer((req, res) => {
+            let raw = '';
+            req.setEncoding('utf8');
+            req.on('data', (chunk) => { raw += chunk; });
+            req.on('end', () => {
+                const parsed = JSON.parse(raw);
+                capturedBodies.push(parsed);
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({
+                    id: 'cmpl-test',
+                    choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+                }));
+                if (pendingResolve) {
+                    const done = pendingResolve;
+                    pendingResolve = null;
+                    done(parsed);
+                }
+            });
+        });
+
+        await new Promise((resolve, reject) => {
+            upstream.once('error', reject);
+            upstream.listen(0, '127.0.0.1', () => {
+                upstream.off('error', reject);
+                resolve();
+            });
+        });
+
+        const port = upstream.address().port;
+        const upstreamBaseUrl = `http://127.0.0.1:${port}/v1`;
+        const tempUserDir = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-cc-merge-test-'));
+
+        const app = express();
+        app.use(express.json());
+        app.use((req, _res, next) => {
+            req.user = { profile: { handle: 'alice' }, directories: { root: tempUserDir } };
+            next();
+        });
+        app.use('/api/backends/chat-completions', chatCompletionsRouter);
+
+        const waitForTaskDone = (taskId) => new Promise((resolve) => {
+            const existing = getDeliveryTaskForRequest({ user: { profile: { handle: 'alice' } } }, taskId);
+            if (existing && ['completed', 'failed', 'cancelled'].includes(existing.status)) {
+                resolve();
+                return;
+            }
+            const unsub = subscribeToTask(taskId, (payload) => {
+                if (payload?.type === 'status' && ['completed', 'failed', 'cancelled'].includes(payload.status)) {
+                    unsub();
+                    resolve();
+                }
+            });
+        });
+
+        try {
+            for (const source of ['openai', 'custom', 'groq']) {
+                for (const postProcessing of ['merge', 'strict']) {
+                    const bodyPromise = waitForNextUpstreamBody();
+                    const res = await request(app)
+                        .post('/api/backends/chat-completions/generate')
+                        .send({
+                            chat_completion_source: source,
+                            model: 'test-model',
+                            stream: false,
+                            custom_prompt_post_processing: postProcessing,
+                            ...(source === 'custom'
+                                ? { custom_url: upstreamBaseUrl }
+                                : { reverse_proxy: upstreamBaseUrl, proxy_password: 'test-proxy-key' }),
+                            messages: [
+                                { role: 'user', content: 'Inspect tool first' },
+                                {
+                                    role: 'assistant',
+                                    content: '',
+                                    signature: 'stale-tool-sig',
+                                    tool_calls: [{
+                                        id: 'tc_1',
+                                        type: 'function',
+                                        function: { name: 'lookup', arguments: '{}' },
+                                        signature: 'stale-tc-sig',
+                                        extra_content: { google: { thought_signature: 'preserved-proxy-sig' } },
+                                    }],
+                                },
+                                { role: 'tool', tool_call_id: 'tc_1', content: 'found' },
+                                {
+                                    role: 'assistant',
+                                    content: 'Turn one',
+                                    reasoning: 'thought one',
+                                    signature: 'stale-turn-1-sig',
+                                    native_parts: [{ text: 'Turn one', thoughtSignature: 'g-sig' }],
+                                    reasoning_details: [{ type: 'reasoning.encrypted', id: 'rd1', data: 'enc' }],
+                                },
+                                {
+                                    role: 'assistant',
+                                    content: 'Turn two',
+                                    reasoning: 'thought two',
+                                    signature: 'stale-turn-2-sig',
+                                },
+                                { role: 'user', content: 'Continue' },
+                            ],
+                        });
+
+                    expect(res.status).toBe(200);
+                    const wireBody = await bodyPromise;
+                    await waitForTaskDone(res.headers['x-luker-generation-id']);
+                    const plainAssistants = wireBody.messages.filter(
+                        (m) => m.role === 'assistant' && !Array.isArray(m.tool_calls),
+                    );
+                    expect(plainAssistants).toHaveLength(1);
+                    expect(plainAssistants[0].content).toBe('Turn one\n\nTurn two');
+                    expect(plainAssistants[0].signature).toBeUndefined();
+
+                    const toolAssistant = wireBody.messages.find(
+                        (m) => m.role === 'assistant' && Array.isArray(m.tool_calls),
+                    );
+                    expect(toolAssistant).toBeDefined();
+                    expect(toolAssistant.tool_calls[0].signature).toBeUndefined();
+                    expect(toolAssistant.tool_calls[0].extra_content).toEqual({
+                        google: { thought_signature: 'preserved-proxy-sig' },
+                    });
+                }
+            }
+            expect(capturedBodies).toHaveLength(6);
+        } finally {
+            await new Promise((resolve) => {
+                upstream.close(() => resolve());
+                upstream.closeAllConnections?.();
+            });
+            fs.rmSync(tempUserDir, { recursive: true, force: true });
+        }
     });
 });

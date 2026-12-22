@@ -103,7 +103,6 @@ jest.unstable_mockModule('../public/scripts/openai.js', () => ({
         AIMLAPI: 'aimlapi',
         POLLINATIONS: 'pollinations',
         MOONSHOT: 'moonshot',
-        COMETAPI: 'cometapi',
         CHUTES: 'chutes',
         ELECTRONHUB: 'electronhub',
         NANOGPT: 'nanogpt',

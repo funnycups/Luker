@@ -225,6 +225,7 @@ import {
     syncNativeSystemBarsColor,
 } from './scripts/power-user.js';
 
+import { snapshotMessagesForHookReconciliation } from './scripts/chat-message-shape.js';
 import {
     setOpenAIMessageExamples,
     setOpenAIMessages,
@@ -3382,6 +3383,7 @@ export async function generateRawData({ prompt = '', api = null, instructOverrid
             }
             // 2. for chat completion
             if (Array.isArray(prompt)) {
+                snapshotMessagesForHookReconciliation(prompt);
                 const eventData = { chat: prompt, dryRun: false };
                 await eventSource.emit(event_types.CHAT_COMPLETION_PROMPT_READY, eventData);
                 prompt = eventData.chat;

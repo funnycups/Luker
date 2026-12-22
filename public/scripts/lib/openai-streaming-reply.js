@@ -7,6 +7,7 @@
  */
 
 import { pushReasoningDetails } from './reasoning-details.js';
+import { resolveWireProtocol, WIRE_PROTOCOLS } from './protocol-parser/protocol.js';
 
 export const chat_completion_sources = {
     OPENAI: 'openai',
@@ -30,7 +31,6 @@ export const chat_completion_sources = {
     POLLINATIONS: 'pollinations',
     MOONSHOT: 'moonshot',
     FIREWORKS: 'fireworks',
-    COMETAPI: 'cometapi',
     AZURE_OPENAI: 'azure_openai',
     ZAI: 'zai',
     SILICONFLOW: 'siliconflow',
@@ -43,22 +43,6 @@ const DATA_URL_REGEX = /^data:([a-z]+\/[a-z0-9-+.]+(;[a-z-]+=[a-z0-9-]+)*;?)?(ba
 function isDataURL(str) {
     return typeof str === 'string' && DATA_URL_REGEX.test(str);
 }
-
-const OPENAI_COMPAT_REASONING_SOURCES = new Set([
-    chat_completion_sources.CUSTOM,
-    chat_completion_sources.POLLINATIONS,
-    chat_completion_sources.AIMLAPI,
-    chat_completion_sources.MOONSHOT,
-    chat_completion_sources.COMETAPI,
-    chat_completion_sources.ELECTRONHUB,
-    chat_completion_sources.NANOGPT,
-    chat_completion_sources.ZAI,
-    chat_completion_sources.SILICONFLOW,
-    chat_completion_sources.CHUTES,
-    chat_completion_sources.WORKERS_AI,
-    chat_completion_sources.FIREWORKS,
-    chat_completion_sources.MINIMAX,
-]);
 
 /**
  * Extract incremental reply text and update streaming state (reasoning, blocks,
@@ -175,7 +159,20 @@ export function extractStreamingReply(data, state = {}, { chatCompletionSource, 
         return data?.choices?.[0]?.delta?.content ?? data?.choices?.[0]?.message?.content ?? data?.choices?.[0]?.text ?? '';
     }
 
-    if (OPENAI_COMPAT_REASONING_SOURCES.has(chatCompletionSource)) {
+    if (chatCompletionSource === chat_completion_sources.MISTRALAI) {
+        if (showThoughts) {
+            targetState.reasoning = (targetState.reasoning || '') + (
+                data?.choices?.filter(x => x?.delta?.content?.[0]?.thinking)?.[0]?.delta?.content?.[0]?.thinking?.[0]?.text
+                ?? data?.choices?.filter(x => x?.delta?.reasoning_content)?.[0]?.delta?.reasoning_content
+                ?? data?.choices?.filter(x => x?.delta?.reasoning)?.[0]?.delta?.reasoning
+                ?? ''
+            );
+        }
+        const content = data?.choices?.[0]?.delta?.content ?? data?.choices?.[0]?.message?.content ?? data?.choices?.[0]?.text ?? '';
+        return Array.isArray(content) ? content.map(x => x.text).filter(x => x).join('') : content;
+    }
+
+    if (resolveWireProtocol(chatCompletionSource) === WIRE_PROTOCOLS.OPENAI_CHAT) {
         if (showThoughts) {
             targetState.reasoning = (targetState.reasoning || '') + (
                 data?.choices?.filter(x => x?.delta?.reasoning_content)?.[0]?.delta?.reasoning_content ??
@@ -184,14 +181,6 @@ export function extractStreamingReply(data, state = {}, { chatCompletionSource, 
             );
         }
         return data?.choices?.[0]?.delta?.content ?? data?.choices?.[0]?.message?.content ?? data?.choices?.[0]?.text ?? '';
-    }
-
-    if (chatCompletionSource === chat_completion_sources.MISTRALAI) {
-        if (showThoughts) {
-            targetState.reasoning = (targetState.reasoning || '') + (data?.choices?.filter(x => x?.delta?.content?.[0]?.thinking)?.[0]?.delta?.content?.[0]?.thinking?.[0]?.text || '');
-        }
-        const content = data?.choices?.[0]?.delta?.content ?? data?.choices?.[0]?.message?.content ?? data?.choices?.[0]?.text ?? '';
-        return Array.isArray(content) ? content.map(x => x.text).filter(x => x).join('') : content;
     }
 
     return data?.choices?.[0]?.delta?.content ?? data?.choices?.[0]?.message?.content ?? data?.choices?.[0]?.text ?? '';

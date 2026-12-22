@@ -4,6 +4,10 @@ import {
     resolveModelCapabilities,
     resolveReasoningEffort,
 } from '../public/scripts/lib/provider-capabilities.js';
+import {
+    getOpenRouterReasoningSignatureFormat,
+    isOpenRouterReasoningSignatureModel,
+} from '../public/scripts/lib/tool-turn-replay.js';
 
 function getPromptPlaceholder() {
     return getConfigValue('promptPlaceholder', 'Let\'s get started.');
@@ -363,6 +367,12 @@ export function convertClaudeMessages(messages, prefillString, useSysPrompt, use
                 return false;
             }
         }
+        const hasPlainThinking = blocks.some(
+            block => block.type === 'thinking' && typeof block.thinking === 'string' && block.thinking.trim().length > 0,
+        );
+        if (hasPlainThinking && message.reasoning === '') {
+            return false;
+        }
         return true;
     };
 
@@ -409,7 +419,7 @@ export function convertClaudeMessages(messages, prefillString, useSysPrompt, use
             return;
         }
 
-        const reasoningBlocks = message.role === 'assistant'
+        const reasoningBlocks = message.role === 'assistant' && message.reasoning !== ''
             ? extractReasoningBlocks(message.reasoning_blocks)
             : [];
 
@@ -749,7 +759,7 @@ const CHANNEL_OUTBOUND_MESSAGE_KEYS = Object.freeze({
     groq: new Set(BASE_OPENAI_CHAT_MESSAGE_KEYS),
     perplexity: new Set(BASE_OPENAI_CHAT_MESSAGE_KEYS),
     fireworks: new Set([...BASE_OPENAI_CHAT_MESSAGE_KEYS, 'reasoning_content']),
-    pollinations: new Set(BASE_OPENAI_CHAT_MESSAGE_KEYS),
+    pollinations: new Set([...BASE_OPENAI_CHAT_MESSAGE_KEYS, 'reasoning_content']),
     chutes: new Set([...BASE_OPENAI_CHAT_MESSAGE_KEYS, 'reasoning_content']),
     electronhub: new Set([...BASE_OPENAI_CHAT_MESSAGE_KEYS, 'reasoning_content', 'cache_control']),
     nanogpt: new Set([...BASE_OPENAI_CHAT_MESSAGE_KEYS, 'reasoning_content']),
@@ -780,6 +790,67 @@ const PROXY_TOOL_CALL_EXTRA_CONTENT_SOURCES = new Set([
     'workers_ai',
 ]);
 
+const ALL_NON_CHAT_REPLAY_KEYS = Object.freeze([
+    'native_parts',
+    'native_content_blocks',
+    'responses_output_items',
+    'reasoning_blocks',
+    'signature',
+    'reasoning_details',
+]);
+
+const CLAUDE_UNUSED_REPLAY_KEYS = Object.freeze([
+    'native_parts',
+    'responses_output_items',
+    'signature',
+    'reasoning_details',
+]);
+
+const GOOGLE_UNUSED_REPLAY_KEYS = Object.freeze([
+    'native_content_blocks',
+    'responses_output_items',
+    'reasoning_blocks',
+    'reasoning_details',
+]);
+
+const RESPONSES_UNUSED_REPLAY_KEYS = Object.freeze([
+    'native_parts',
+    'native_content_blocks',
+    'reasoning_blocks',
+    'signature',
+    'reasoning_details',
+]);
+
+const OPENROUTER_WITH_SIGNATURE_UNUSED_REPLAY_KEYS = Object.freeze([
+    'native_parts',
+    'native_content_blocks',
+    'responses_output_items',
+    'reasoning_blocks',
+]);
+
+const OPENROUTER_NO_SIGNATURE_UNUSED_REPLAY_KEYS = Object.freeze([
+    'native_parts',
+    'native_content_blocks',
+    'responses_output_items',
+    'reasoning_blocks',
+    'signature',
+]);
+
+function stripReplayKeysFromMessages(messages, keysToStrip) {
+    if (!Array.isArray(messages)) return messages;
+    return messages.map((msg) => {
+        if (!msg || typeof msg !== 'object') return msg;
+        if (!keysToStrip.some((key) => key in msg)) {
+            return msg;
+        }
+        const clone = { ...msg };
+        for (const key of keysToStrip) {
+            delete clone[key];
+        }
+        return clone;
+    });
+}
+
 /**
  * Strip provider-specific internal replay envelopes before prompt post-processing
  * (e.g. role merging) so foreign native blocks never block same-role collapsing.
@@ -787,20 +858,41 @@ const PROXY_TOOL_CALL_EXTRA_CONTENT_SOURCES = new Set([
  * @returns {any}
  */
 export function stripNonChatReplayFields(messages) {
+    return stripReplayKeysFromMessages(messages, ALL_NON_CHAT_REPLAY_KEYS);
+}
+
+/**
+ * Strip structured replay sidecars that the target outbound channel does not consume
+ * before running `postProcessPrompt` / `mergeMessages`, so stale or cross-source
+ * signatures and native blocks never block consecutive same-role collapsing while
+ * preserving plaintext `reasoning` / `reasoning_content` and `tool_calls[].extra_content`.
+ *
+ * @param {any} messages
+ * @param {string} source Target chat_completion_source identifier
+ * @param {{ model?: string }} [options]
+ * @returns {any}
+ */
+export function stripUnusedReplayFieldsForSource(messages, source, options = {}) {
     if (!Array.isArray(messages)) return messages;
-    return messages.map((msg) => {
-        if (!msg || typeof msg !== 'object') return msg;
-        if (!('native_parts' in msg) && !('native_content_blocks' in msg)
-            && !('responses_output_items' in msg) && !('reasoning_blocks' in msg)) {
-            return msg;
-        }
-        const clone = { ...msg };
-        delete clone.native_parts;
-        delete clone.native_content_blocks;
-        delete clone.responses_output_items;
-        delete clone.reasoning_blocks;
-        return clone;
-    });
+    const normalizedSource = typeof source === 'string' ? source.trim().toLowerCase() : '';
+    switch (normalizedSource) {
+        case 'claude':
+            return stripReplayKeysFromMessages(messages, CLAUDE_UNUSED_REPLAY_KEYS);
+        case 'makersuite':
+        case 'vertexai':
+            return stripReplayKeysFromMessages(messages, GOOGLE_UNUSED_REPLAY_KEYS);
+        case 'openai_responses':
+            return stripReplayKeysFromMessages(messages, RESPONSES_UNUSED_REPLAY_KEYS);
+        case 'openrouter':
+            return stripReplayKeysFromMessages(
+                messages,
+                isOpenRouterReasoningSignatureModel(options?.model)
+                    ? OPENROUTER_WITH_SIGNATURE_UNUSED_REPLAY_KEYS
+                    : OPENROUTER_NO_SIGNATURE_UNUSED_REPLAY_KEYS,
+            );
+        default:
+            return stripNonChatReplayFields(messages);
+    }
 }
 
 /**
@@ -1058,6 +1150,12 @@ export function convertGooglePrompt(messages, model, useSysPrompt, names) {
             }
             const parts = message.native_parts.filter(part => part && typeof part === 'object');
             if (parts.length === 0) {
+                return false;
+            }
+            const hasPlainThought = parts.some(
+                part => Boolean(part.thought) && typeof part.text === 'string' && part.text.trim().length > 0,
+            );
+            if (hasPlainThought && message.reasoning === '') {
                 return false;
             }
             const toolCalls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
@@ -1421,7 +1519,7 @@ export function convertGooglePrompt(messages, model, useSysPrompt, names) {
         if (geminiCaps.media.thoughtSignature && message.role === 'model') {
             const skipSignatureMagic = 'skip_thought_signature_validator';
             const textSignature = message.signature;
-            const isGemini4Family = geminiCaps.family === 'gemini-4' || /^gemini-helium(?:-|$)/i.test(model);
+            const isGemini4Family = geminiCaps.family === 'gemini-4' || geminiCaps.family === 'gemini-helium';
 
             if (isGemini4Family) {
                 if (isThoughtSignaturesEnabled() && textSignature) {
@@ -1815,15 +1913,19 @@ export function mergeMessages(messages, names, { strict = false, placeholders = 
     const hasStructuredTurnFields = (msg) => Boolean(
         hasNativeReplayBlocks(msg)
         || (Array.isArray(msg?.tool_calls) && msg.tool_calls.length > 0)
-        || (typeof msg?.reasoning === 'string' && msg.reasoning.length > 0)
-        || (typeof msg?.reasoning_content === 'string' && msg.reasoning_content.length > 0)
         || (Array.isArray(msg?.reasoning_blocks) && msg.reasoning_blocks.length > 0)
         || (Array.isArray(msg?.reasoning_details) && msg.reasoning_details.length > 0)
         || (typeof msg?.signature === 'string' && msg.signature.length > 0),
     );
+    const mergeTextField = (target, source, key) => {
+        const nextVal = typeof source?.[key] === 'string' ? source[key] : '';
+        if (!nextVal) return;
+        const prevVal = typeof target?.[key] === 'string' ? target[key] : '';
+        target[key] = prevVal ? `${prevVal}\n\n${nextVal}` : nextVal;
+    };
 
     // Squash consecutive messages with the same role, refusing to merge across
-    // turns carrying tool_calls, reasoning metadata, or native replay envelopes.
+    // turns carrying tool_calls, encrypted reasoning signatures, or native replay envelopes.
     messages.forEach((message) => {
         const prev = mergedMessages.length > 0 ? mergedMessages[mergedMessages.length - 1] : null;
         if (prev
@@ -1833,6 +1935,8 @@ export function mergeMessages(messages, names, { strict = false, placeholders = 
             && !hasStructuredTurnFields(prev)
             && !hasStructuredTurnFields(message)) {
             prev.content += '\n\n' + message.content;
+            mergeTextField(prev, message, 'reasoning');
+            mergeTextField(prev, message, 'reasoning_content');
         } else {
             mergedMessages.push(message);
         }
@@ -2271,15 +2375,43 @@ export function embedOpenRouterMedia(messages, { audio = true, video = true } = 
             if (audio && contentPart?.type === 'audio_url' && contentPart.audio_url?.url?.startsWith('data:')) {
                 const formatMap = {
                     'audio/mpeg': 'mp3',
+                    'audio/mp3': 'mp3',
+                    'audio/x-mpeg': 'mp3',
+                    'audio/x-mp3': 'mp3',
+                    'audio/mpeg3': 'mp3',
+                    'audio/x-mpeg-3': 'mp3',
                     'audio/wav': 'wav',
+                    'audio/wave': 'wav',
+                    'audio/x-wav': 'wav',
+                    'audio/vnd.wave': 'wav',
+                    'audio/x-pn-wav': 'wav',
+                    'audio/ogg': 'ogg',
+                    'audio/flac': 'flac',
+                    'audio/x-flac': 'flac',
+                    'audio/aac': 'aac',
+                    'audio/x-aac': 'aac',
+                    'audio/aacp': 'aac',
+                    'audio/mp4': 'm4a',
+                    'audio/m4a': 'm4a',
+                    'audio/x-m4a': 'm4a',
+                    'audio/aiff': 'aiff',
+                    'audio/x-aiff': 'aiff',
                 };
 
                 const [header, base64Data] = contentPart.audio_url.url.split(',');
-                const mimeType = header.match(/data:([^;]+)/)?.[1] || 'audio/mpeg';
+                const mimeType = header.match(/data:([^;]+)/i)?.[1]?.trim().toLowerCase() || '';
+                const audioFormat = formatMap[mimeType];
+                if (!audioFormat) {
+                    const err = /** @type {Error & { status?: number }} */ (
+                        new Error(`Unsupported inline audio MIME type: ${mimeType || '(missing)'}`)
+                    );
+                    err.status = 400;
+                    throw err;
+                }
 
                 contentPart.type = 'input_audio';
                 contentPart.input_audio = {
-                    format: formatMap[mimeType] || 'mp3',
+                    format: audioFormat,
                     data: base64Data,
                 };
 
@@ -2369,26 +2501,11 @@ export function renameAssistantReasoningToReasoningContent(messages) {
  * @return {void}
  */
 export function addOpenRouterSignatures(messages, model) {
-    const getFormatForModel = () => {
-        const value = String(model ?? '');
-        if (/google\/gemini/i.test(value)) {
-            return 'google-gemini-v1';
-        }
-        if (/anthropic\/claude/i.test(value)) {
-            return 'anthropic-claude-v1';
-        }
-        if (/openai\/(?:gpt|o\d)/i.test(value)) {
-            return 'openai-responses-v1';
-        }
-        if (/x-ai\/grok/i.test(value)) {
-            return 'xai-responses-v1';
-        }
-        return 'unknown';
-    };
-
     if (!Array.isArray(messages)) {
         return;
     }
+
+    const signatureFormat = getOpenRouterReasoningSignatureFormat(model);
 
     for (const message of messages) {
         // OpenRouter's opaque encrypted-signature contract preserves the full multi-block
@@ -2420,7 +2537,7 @@ export function addOpenRouterSignatures(messages, model) {
                 id: id || `signature-${details.length}`,
                 type: 'reasoning.encrypted',
                 data: data,
-                format: getFormatForModel(),
+                format: signatureFormat,
             };
             details.push(detail);
         };

@@ -400,16 +400,16 @@ export function applyToolCallReplayFields(toolCallMessage, chatMessage, { includ
  */
 export function getOpenRouterReasoningSignatureFormat(model) {
     const value = String(model ?? '');
-    if (/google\/gemini/i.test(value)) {
+    if (/(?:^|\/)gemini/i.test(value)) {
         return 'google-gemini-v1';
     }
-    if (/anthropic\/claude/i.test(value)) {
+    if (/(?:^|\/)claude/i.test(value)) {
         return 'anthropic-claude-v1';
     }
-    if (/openai\/(?:gpt|o\d)/i.test(value)) {
+    if (/(?:^|\/)(?:gpt|o\d)/i.test(value)) {
         return 'openai-responses-v1';
     }
-    if (/x-ai\/grok/i.test(value)) {
+    if (/(?:^|\/)grok/i.test(value)) {
         return 'xai-responses-v1';
     }
     return 'unknown';
