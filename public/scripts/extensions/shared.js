@@ -248,7 +248,23 @@ export async function getMultimodalCaption(base64Img, prompt) {
     });
 
     if (!apiResult.ok) {
-        throw new Error('Failed to caption image via Multimodal API.');
+        let detail = '';
+        try {
+            const raw = await apiResult.text();
+            if (raw) {
+                try {
+                    const parsed = JSON.parse(raw);
+                    detail = String(parsed?.error?.message || parsed?.error || parsed?.message || '').trim();
+                } catch {
+                    detail = raw.trim();
+                }
+            }
+        } catch {
+            // Unreadable error body falls back to generic message.
+        }
+        throw new Error(detail
+            ? `Failed to caption image via Multimodal API: ${detail}`
+            : 'Failed to caption image via Multimodal API.');
     }
 
     const { caption } = await apiResult.json();
@@ -489,13 +505,24 @@ function getProfileAdditionalParameters(profile) {
     const saved = profile?.['additional-parameters'];
     if (typeof saved !== 'string') return {};
     if (!saved.trim()) return { additional_parameters: {} };
+    let parsed;
     try {
-        const parsed = JSON.parse(saved);
-        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? { additional_parameters: parsed } : {};
-    } catch {
-        return {};
+        parsed = JSON.parse(saved);
+    } catch (error) {
+        throw new Error(
+            `Invalid JSON in connection profile "${profile?.name || profile?.id || 'unknown'}" additional-parameters: ${error?.message || error}`,
+            { cause: error },
+        );
     }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error(
+            `Invalid JSON in connection profile "${profile?.name || profile?.id || 'unknown'}" additional-parameters: expected a JSON object.`,
+        );
+    }
+    return { additional_parameters: parsed };
 }
+
+const dropdownCleanupMap = new WeakMap();
 
 /**
  * It uses the profiles to send a generate request to the API.
@@ -638,7 +665,13 @@ export class ConnectionManagerRequestService {
                             stream,
                             messages,
                             max_tokens: maxTokens,
+                            chat_completion_source: 'custom',
+                            custom_url: customConnection?.settings?.custom_url,
+                            base_url: String(profile['base-url'] || ''),
+                            reverse_proxy: legacyProxy.url,
+                            proxy_password: legacyProxy.password,
                             network_proxy: getProfileNetworkProxy(profile) || undefined,
+                            ...getProfileAdditionalParameters(profile),
                             ...overrides,
                             ...requestTimeoutFields,
                         };
@@ -766,7 +799,8 @@ export class ConnectionManagerRequestService {
             if (error?.name === 'AbortError' || error?.code === 20) {
                 throw error;
             }
-            throw new Error(Object.hasOwn(profile, 'custom-connection') ? `API request failed: ${error.message}` : 'API request failed', { cause: error });
+            const detail = String(error?.message || '').trim();
+            throw new Error(detail ? `API request failed: ${detail}` : 'API request failed', { cause: error });
         }
     }
 
@@ -932,6 +966,11 @@ export class ConnectionManagerRequestService {
             throw new Error(`Could not find dropdown with selector ${selector}`);
         }
 
+        const selectEl = dropdown[0];
+        if (selectEl && typeof selectEl === 'object') {
+            dropdownCleanupMap.get(selectEl)?.();
+        }
+
         dropdown.empty();
 
         // Create default option using document.createElement
@@ -991,25 +1030,44 @@ export class ConnectionManagerRequestService {
             dropdown.val(selectedProfile.id);
         }
 
-        context.eventSource.on(context.eventTypes.CONNECTION_PROFILE_CREATED, async (profile) => {
-            const isSupported = this.isProfileSupported(profile);
-            if (!isSupported) {
-                return;
+        const removeProfileOptions = (profileId) => {
+            if (!selectEl?.querySelectorAll) return;
+            for (const opt of Array.from(selectEl.querySelectorAll('option'))) {
+                if (opt.value !== profileId || opt === defaultOption) continue;
+                const parent = opt.parentElement;
+                opt.remove();
+                if (parent?.tagName === 'OPTGROUP' && parent.children.length === 0) {
+                    parent.remove();
+                }
             }
+        };
 
-            const group = groups[CONNECT_API_MAP[profile.api].selected];
+        const appendOptionToGroup = (group, profile) => {
+            if (!group) return;
             const option = document.createElement('option');
             option.value = profile.id;
             option.textContent = profile.name;
             group.appendChild(option);
+            if (!group.parentElement) {
+                dropdown.append(group);
+            }
+        };
 
+        const handleCreated = async (profile) => {
+            if (!this.isProfileSupported(profile)) {
+                return;
+            }
+            const group = groups[CONNECT_API_MAP[profile.api].selected];
+            appendOptionToGroup(group, profile);
             await onCreate(profile);
-        });
+        };
 
-        context.eventSource.on(context.eventTypes.CONNECTION_PROFILE_UPDATED, async (oldProfile, newProfile) => {
+        const handleUpdated = async (oldProfile, newProfile) => {
             const currentSelected = dropdown.val();
             const isSelectedProfile = currentSelected === oldProfile.id;
             await unUpdate(oldProfile, newProfile);
+
+            removeProfileOptions(oldProfile.id);
 
             if (!this.isProfileSupported(newProfile)) {
                 if (isSelectedProfile) {
@@ -1020,34 +1078,21 @@ export class ConnectionManagerRequestService {
             }
 
             const group = groups[CONNECT_API_MAP[newProfile.api].selected];
-            const oldOption = group.querySelector(`option[value="${oldProfile.id}"]`);
-            if (oldOption) {
-                oldOption.remove();
-            }
-
-            const option = document.createElement('option');
-            option.value = newProfile.id;
-            option.textContent = newProfile.name;
-            group.appendChild(option);
+            appendOptionToGroup(group, newProfile);
 
             if (isSelectedProfile) {
-                // Ackchyually, we don't need to reselect but what if id changes? It is not possible for now I couldn't stop myself.
                 dropdown.val(newProfile.id);
                 dropdown.trigger('change');
             }
-        });
+        };
 
-        context.eventSource.on(context.eventTypes.CONNECTION_PROFILE_DELETED, async (profile) => {
+        const handleDeleted = async (profile) => {
             const currentSelected = dropdown.val();
             const isSelectedProfile = currentSelected === profile.id;
+            removeProfileOptions(profile.id);
+
             if (!this.isProfileSupported(profile)) {
                 return;
-            }
-
-            const group = groups[CONNECT_API_MAP[profile.api].selected];
-            const optionToRemove = group.querySelector(`option[value="${profile.id}"]`);
-            if (optionToRemove) {
-                optionToRemove.remove();
             }
 
             if (isSelectedProfile) {
@@ -1056,12 +1101,42 @@ export class ConnectionManagerRequestService {
             }
 
             await onDelete(profile);
-        });
+        };
 
-        dropdown.on('change', async () => {
+        const handleSelectChange = async () => {
             const profileId = dropdown.val();
             const profile = context.extensionSettings.connectionManager.profiles.find((p) => p.id === profileId);
             await onChange(profile);
-        });
+        };
+
+        context.eventSource.on(context.eventTypes.CONNECTION_PROFILE_CREATED, handleCreated);
+        context.eventSource.on(context.eventTypes.CONNECTION_PROFILE_UPDATED, handleUpdated);
+        context.eventSource.on(context.eventTypes.CONNECTION_PROFILE_DELETED, handleDeleted);
+
+        if (selectEl?.addEventListener) {
+            selectEl.addEventListener('change', handleSelectChange);
+        } else {
+            dropdown.on('change', handleSelectChange);
+        }
+
+        if (selectEl && typeof selectEl === 'object') {
+            const detachEvent = (evt, fn) => {
+                if (typeof context.eventSource?.removeListener === 'function') {
+                    context.eventSource.removeListener(evt, fn);
+                } else if (typeof context.eventSource?.off === 'function') {
+                    context.eventSource.off(evt, fn);
+                }
+            };
+            dropdownCleanupMap.set(selectEl, () => {
+                detachEvent(context.eventTypes.CONNECTION_PROFILE_CREATED, handleCreated);
+                detachEvent(context.eventTypes.CONNECTION_PROFILE_UPDATED, handleUpdated);
+                detachEvent(context.eventTypes.CONNECTION_PROFILE_DELETED, handleDeleted);
+                if (selectEl?.removeEventListener) {
+                    selectEl.removeEventListener('change', handleSelectChange);
+                } else if (typeof dropdown.off === 'function') {
+                    dropdown.off('change', handleSelectChange);
+                }
+            });
+        }
     }
 }

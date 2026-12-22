@@ -320,4 +320,16 @@ describe('getMultimodalCaption endpoint validation', () => {
         expect(customBody.strict_secret_id).toBe(true);
         expect(customBody).not.toHaveProperty('secret_id');
     });
+
+    test('surfaces upstream error details from non-ok multimodal caption responses', async () => {
+        fetchMock.mockResolvedValueOnce({
+            ok: false,
+            status: 400,
+            statusText: 'Bad Request',
+            text: async () => JSON.stringify({ error: { message: 'Unsupported image resolution for model' } }),
+        });
+
+        await expect(getMultimodalCaption(SAMPLE_IMAGE, 'Describe'))
+            .rejects.toThrow('Unsupported image resolution for model');
+    });
 });
