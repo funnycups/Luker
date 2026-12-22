@@ -279,10 +279,22 @@ describe('fetchFromWhitelistedHost — real HTTP redirect enforcement', () => {
         expect(hits).toHaveLength(0);
     });
 
+    test('blocks private IP targets by default even when host is approved', async () => {
+        await expect(
+            fetchFromWhitelistedHost(`http://127.0.0.1:${port}/direct.png`, {
+                approvedHosts: new Set(['127.0.0.1']),
+            }),
+        ).rejects.toThrow(/Blocked request to private IP address/i);
+        expect(hits).toHaveLength(0);
+    });
+
     test('blocks unwhitelisted redirect target host before fetching it', async () => {
         const err = await fetchFromWhitelistedHost(
             `http://127.0.0.1:${port}/redirect-to-localhost`,
-            { approvedHosts: new Set(['127.0.0.1']) },
+            {
+                approvedHosts: new Set(['127.0.0.1']),
+                fetchOptions: { agent: new http.Agent() },
+            },
         ).catch(e => e);
 
         expect(err).toBeInstanceOf(HostNotWhitelistedError);
@@ -299,7 +311,10 @@ describe('fetchFromWhitelistedHost — real HTTP redirect enforcement', () => {
     test('follows redirects when every hop host is approved and returns finalUrl', async () => {
         const { response, finalUrl } = await fetchFromWhitelistedHost(
             `http://127.0.0.1:${port}/redirect-to-localhost`,
-            { approvedHosts: new Set(['127.0.0.1', 'localhost']) },
+            {
+                approvedHosts: new Set(['127.0.0.1', 'localhost']),
+                fetchOptions: { agent: new http.Agent() },
+            },
         );
 
         expect(response.ok).toBe(true);
@@ -313,6 +328,7 @@ describe('fetchFromWhitelistedHost — real HTTP redirect enforcement', () => {
         await expect(
             fetchFromWhitelistedHost(`http://127.0.0.1:${port}/loop`, {
                 approvedHosts: new Set(['127.0.0.1']),
+                fetchOptions: { agent: new http.Agent() },
                 maxRedirects: 2,
             }),
         ).rejects.toThrow(/redirect/i);

@@ -3,6 +3,7 @@ import fetch from 'node-fetch';
 import writeFileAtomic from 'write-file-atomic';
 import yaml from 'yaml';
 import { withConfigWriteLock } from './config-write-queue.js';
+import { getUntrustedRequestAgent } from './private-request-filter.js';
 import { getConfigEnvKeys, getConfigValue, reloadConfigCache } from './util.js';
 
 export const IMPORT_WHITELIST_CONFIG_KEY = 'whitelistImportDomains';
@@ -280,6 +281,7 @@ export async function fetchFromWhitelistedHost(initialUrl, {
         }
 
         const response = await fetchImpl(parsedUrl.href, {
+            agent: getUntrustedRequestAgent(),
             ...fetchOptions,
             redirect: 'manual',
         });

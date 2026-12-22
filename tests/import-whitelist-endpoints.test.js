@@ -6,6 +6,7 @@ import path from 'node:path';
 import request from 'supertest';
 import { ensureRun, trackScope } from './harness/jest-run.js';
 import { reloadConfigCache, setConfigFilePath } from '../src/util.js';
+import initPrivateRequestFilter from '../src/private-request-filter.js';
 import { router as contentManagerRouter } from '../src/endpoints/content-manager.js';
 import { router as assetsRouter } from '../src/endpoints/assets.js';
 import { router as usersAdminRouter } from '../src/endpoints/users-admin.js';
@@ -81,6 +82,12 @@ describe('import whitelist endpoints (/api/content/importURL, /api/assets/downlo
         await fsPromises.writeFile(configPath, SAMPLE_CONFIG, 'utf8');
         setConfigFilePath(configPath);
         reloadConfigCache();
+        initPrivateRequestFilter({
+            mode: false,
+            listen: false,
+            privateAddressWhitelist: [],
+            requestProxyEnabled: true,
+        });
 
         hits = [];
         const started = await startHttpServer((req, res) => {
@@ -108,6 +115,12 @@ describe('import whitelist endpoints (/api/content/importURL, /api/assets/downlo
     });
 
     afterAll(async () => {
+        initPrivateRequestFilter({
+            mode: false,
+            listen: false,
+            privateAddressWhitelist: [],
+            requestProxyEnabled: false,
+        });
         if (server) await closeHttpServer(server);
     });
 
