@@ -442,6 +442,7 @@ router.post('/save', validateAvatarUrlMiddleware, async function (request, respo
                 isNewChat: Boolean(request.body?.new_chat),
                 checkIntegrity: isChatIntegrityCheckEnabled(),
                 allowHeaderless: false,
+                incomingGenerationId: typeof request.body?.luker_generation_id === 'string' ? request.body.luker_generation_id : '',
                 syncGate: false,
             },
         );
@@ -1071,6 +1072,7 @@ router.post('/group/save', async function (request, response) {
                 isNewChat: Boolean(request.body.new_chat),
                 checkIntegrity: isChatIntegrityCheckEnabled(),
                 allowHeaderless: true,
+                incomingGenerationId: typeof request.body?.luker_generation_id === 'string' ? request.body.luker_generation_id : '',
                 syncGate: false,
             },
         );

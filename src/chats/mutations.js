@@ -42,13 +42,13 @@ import {
  * Saves a full chat payload with integrity checking, backup scheduling, and index refresh.
  * @param {{ handle: string, directories?: object }} owner
  * @param {object} target
- * @param {{ chatData: object[], force?: boolean, isNewChat?: boolean, checkIntegrity?: boolean, allowHeaderless?: boolean, syncGate?: boolean }} options
+ * @param {{ chatData: object[], force?: boolean, isNewChat?: boolean, checkIntegrity?: boolean, allowHeaderless?: boolean, incomingGenerationId?: string, syncGate?: boolean }} options
  * @returns {Promise<{ integrity: string }>}
  */
 export async function saveChat(
     owner,
     target,
-    { chatData, force = false, isNewChat = false, checkIntegrity = true, allowHeaderless = false, syncGate = true } = {},
+    { chatData, force = false, isNewChat = false, checkIntegrity = true, allowHeaderless = false, incomingGenerationId = '', syncGate = true } = {},
 ) {
     const resolved = resolveChatTarget(owner, target);
     assertSafeRepoName(resolved.name, { field: resolved.isGroup ? 'id' : 'file_name', extension: '.jsonl' });
@@ -82,6 +82,9 @@ export async function saveChat(
         ? String(header?.chat_metadata?.integrity ?? '').trim()
         : '';
     const expectedIntegrity = slugFromHeader || null;
+    const fallbackGenId = body.length > 0 ? String(body[body.length - 1]?.extra?.luker_generation_id || '').trim() : '';
+    const incomingId = (typeof incomingGenerationId === 'string' ? incomingGenerationId.trim() : '') || fallbackGenId;
+    const genIdKey = getGenerationIdCacheKey(resolved);
 
     return withOptionalSyncGate(owner, syncGate, async () => {
         const repo = getChatRepo();
@@ -198,6 +201,10 @@ export async function saveChat(
             } else {
                 throwIfIntegrityConflict(err, expectedIntegrity ?? '');
             }
+        }
+
+        if (incomingId) {
+            writeLastChatGenerationId(genIdKey, incomingId);
         }
 
         await afterChatWrite(owner, resolved, {
