@@ -1183,4 +1183,242 @@ describe('initRequestProxy system proxy integration', () => {
             await new Promise((resolve) => proxyServer.close(resolve));
         }
     });
+
+    test('preserves HTTP wire framing across streaming chunked writes, deferred setHeader, 100-continue, and binary Buffer outputData', async () => {
+        const usr = ['stream', 'user'].join('-');
+        const pwd = ['stream', 'secret'].join('-');
+        const at = String.fromCharCode(64);
+        const httpProto = ['http', '://'].join('');
+        const expectedAuth = `Basic ${Buffer.from(`${usr}:${pwd}`).toString('base64')}`;
+        const rawBinaryPayload = Buffer.from([0xff, 0xfe, 0x80, 0x00, 0x42]);
+
+        const activeSockets = new Set();
+        const clientErrors = [];
+        const seenRequests = [];
+        let continueCheckHits = 0;
+
+        const proxyServer = http.createServer((req, res) => {
+            const chunks = [];
+            req.on('data', (c) => chunks.push(c));
+            req.on('end', () => {
+                const bodyBuf = Buffer.concat(chunks);
+                seenRequests.push({
+                    method: req.method,
+                    url: req.url,
+                    proxyAuthorization: req.headers['proxy-authorization'] || '',
+                    lateHeader: req.headers['x-late-header'] || '',
+                    bodyHex: bodyBuf.toString('hex'),
+                    bodyUtf8: bodyBuf.toString('utf8'),
+                });
+                res.writeHead(200, {
+                    'content-type': 'text/plain',
+                    connection: 'keep-alive',
+                    'content-length': '2',
+                });
+                res.end('ok');
+            });
+        });
+        proxyServer.on('checkContinue', (req, res) => {
+            continueCheckHits += 1;
+            res.writeContinue();
+            const chunks = [];
+            req.on('data', (c) => chunks.push(c));
+            req.on('end', () => {
+                seenRequests.push({
+                    method: req.method,
+                    url: req.url,
+                    proxyAuthorization: req.headers['proxy-authorization'] || '',
+                    lateHeader: '',
+                    bodyHex: Buffer.concat(chunks).toString('hex'),
+                    bodyUtf8: Buffer.concat(chunks).toString('utf8'),
+                });
+                res.writeHead(200, {
+                    'content-type': 'text/plain',
+                    connection: 'keep-alive',
+                    'content-length': '2',
+                });
+                res.end('ok');
+            });
+        });
+        proxyServer.on('connection', (socket) => {
+            activeSockets.add(socket);
+            socket.once('close', () => activeSockets.delete(socket));
+        });
+        proxyServer.on('clientError', (err, socket) => {
+            clientErrors.push(err.code || err.message);
+            socket.end('HTTP/1.1 400 Bad Request\r\n\r\n');
+        });
+        await new Promise((resolve) => proxyServer.listen(0, '127.0.0.1', resolve));
+        const proxyPort = proxyServer.address().port;
+
+        try {
+            initRequestProxy({
+                enabled: true,
+                url: `${httpProto}${usr}:${pwd}${at}127.0.0.1:${proxyPort}`,
+                bypass: [],
+                enableKeepAlive: true,
+                privateRequestFilterEnabled: false,
+                quiet: true,
+            });
+
+            // 1. Multi-chunk streaming POST on initial connection
+            const status1 = await new Promise((resolve, reject) => {
+                const req = http.request({
+                    method: 'POST',
+                    host: 'stream.public.invalid',
+                    port: 8080,
+                    path: '/initial-stream',
+                }, (res) => {
+                    res.resume();
+                    res.on('end', () => resolve(res.statusCode));
+                });
+                req.on('error', reject);
+                req.write('part1-');
+                setImmediate(() => {
+                    req.write('part2');
+                    req.end();
+                });
+            });
+            expect(status1).toBe(200);
+
+            // 2. Multi-chunk streaming POST on reused keep-alive socket
+            const status2 = await new Promise((resolve, reject) => {
+                const req = http.request({
+                    method: 'POST',
+                    host: 'stream.public.invalid',
+                    port: 8080,
+                    path: '/reused-stream',
+                }, (res) => {
+                    res.resume();
+                    res.on('end', () => resolve(res.statusCode));
+                });
+                req.on('error', reject);
+                req.write('reuse1-');
+                setImmediate(() => {
+                    req.write('reuse2');
+                    req.end();
+                });
+            });
+            expect(status2).toBe(200);
+
+            // 3. Deferred setHeader + end(body) on a fresh target origin after connect() runs
+            const status3 = await new Promise((resolve, reject) => {
+                const req = http.request({
+                    method: 'POST',
+                    host: 'deferred.public.invalid',
+                    port: 8080,
+                    path: '/deferred',
+                }, (res) => {
+                    res.resume();
+                    res.on('end', () => resolve(res.statusCode));
+                });
+                req.on('error', reject);
+                setTimeout(() => {
+                    try {
+                        req.setHeader('X-Late-Header', 'deferred-ok');
+                        req.end('deferred-body');
+                    } catch (err) {
+                        reject(err);
+                    }
+                }, 15);
+            });
+            expect(status3).toBe(200);
+
+            // 4. Expect: 100-continue transmits exactly one request header block
+            const status4 = await new Promise((resolve, reject) => {
+                const req = http.request({
+                    method: 'POST',
+                    host: 'expect.public.invalid',
+                    port: 8080,
+                    path: '/continue-upload',
+                    headers: {
+                        Expect: '100-continue',
+                        'Content-Length': '9',
+                    },
+                }, (res) => {
+                    res.resume();
+                    res.on('end', () => resolve(res.statusCode));
+                });
+                req.on('continue', () => req.end('cont-data'));
+                req.on('error', reject);
+            });
+            expect(status4).toBe(200);
+            expect(continueCheckHits).toBe(1);
+
+            // 5. Coalesced Buffer outputData[0].data preserves binary bytes without UTF-8 corruption or substring crash
+            const status5 = await new Promise((resolve, reject) => {
+                const req = http.request({
+                    method: 'POST',
+                    host: 'binary.public.invalid',
+                    port: 8080,
+                    path: '/binary-upload',
+                    headers: {
+                        'Content-Length': String(rawBinaryPayload.length),
+                    },
+                }, (res) => {
+                    res.resume();
+                    res.on('end', () => resolve(res.statusCode));
+                });
+                req.on('error', reject);
+                req.end(rawBinaryPayload);
+                // Coalesce serialized header + raw binary body into a single Buffer entry at outputData[0]
+                if (req.outputData.length >= 2 && typeof req.outputData[0].data === 'string' && Buffer.isBuffer(req.outputData[1].data)) {
+                    const combined = Buffer.concat([Buffer.from(req.outputData[0].data, 'latin1'), req.outputData[1].data]);
+                    const prevSize = req.outputSize;
+                    req.outputData = [{ data: combined, encoding: null, callback: req.outputData[1].callback }];
+                    req.outputSize = combined.length;
+                    req._onPendingData(combined.length - prevSize);
+                }
+            });
+            expect(status5).toBe(200);
+
+            expect(clientErrors).toEqual([]);
+            expect(seenRequests).toEqual([
+                {
+                    method: 'POST',
+                    url: 'http://stream.public.invalid:8080/initial-stream',
+                    proxyAuthorization: expectedAuth,
+                    lateHeader: '',
+                    bodyHex: Buffer.from('part1-part2').toString('hex'),
+                    bodyUtf8: 'part1-part2',
+                },
+                {
+                    method: 'POST',
+                    url: 'http://stream.public.invalid:8080/reused-stream',
+                    proxyAuthorization: expectedAuth,
+                    lateHeader: '',
+                    bodyHex: Buffer.from('reuse1-reuse2').toString('hex'),
+                    bodyUtf8: 'reuse1-reuse2',
+                },
+                {
+                    method: 'POST',
+                    url: 'http://deferred.public.invalid:8080/deferred',
+                    proxyAuthorization: expectedAuth,
+                    lateHeader: 'deferred-ok',
+                    bodyHex: Buffer.from('deferred-body').toString('hex'),
+                    bodyUtf8: 'deferred-body',
+                },
+                {
+                    method: 'POST',
+                    url: 'http://expect.public.invalid:8080/continue-upload',
+                    proxyAuthorization: expectedAuth,
+                    lateHeader: '',
+                    bodyHex: Buffer.from('cont-data').toString('hex'),
+                    bodyUtf8: 'cont-data',
+                },
+                {
+                    method: 'POST',
+                    url: 'http://binary.public.invalid:8080/binary-upload',
+                    proxyAuthorization: expectedAuth,
+                    lateHeader: '',
+                    bodyHex: rawBinaryPayload.toString('hex'),
+                    bodyUtf8: rawBinaryPayload.toString('utf8'),
+                },
+            ]);
+        } finally {
+            initRequestProxy({ enabled: false, url: '', bypass: [], enableKeepAlive: false, privateRequestFilterEnabled: false, quiet: true });
+            for (const s of activeSockets) s.destroy();
+            await new Promise((resolve) => proxyServer.close(resolve));
+        }
+    });
 });

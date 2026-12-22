@@ -1,7 +1,9 @@
 import process from 'node:process';
+import { once } from 'node:events';
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
+import tls from 'node:tls';
 import { Agent } from 'agent-base';
 import ipaddr from 'ipaddr.js';
 import { ProxyAgent, proxies } from 'proxy-agent';
@@ -104,6 +106,81 @@ function resolveRequestTargetAuthority(req, opts) {
     return `localhost${fallbackPort}`;
 }
 
+function hasSerializedRequestHeader(req) {
+    return Boolean(
+        req
+        && (
+            typeof req._header === 'string'
+            || req._headerSent
+            || (Array.isArray(req.outputData) && req.outputData.length > 0)
+        ),
+    );
+}
+
+function adjustRequestOutputSize(req, sizeDelta) {
+    if (sizeDelta === 0) {
+        return;
+    }
+    if (typeof req.outputSize === 'number') {
+        req.outputSize += sizeDelta;
+    }
+    if (typeof req._onPendingData === 'function') {
+        req._onPendingData(sizeDelta);
+    }
+}
+
+function refreshSerializedRequestHeader(req) {
+    if (!req || typeof req._implicitHeader !== 'function') {
+        return;
+    }
+    const wasHeaderSent = Boolean(req._headerSent);
+    const hasOutputQueue = Array.isArray(req.outputData);
+    const prevOutputLen = hasOutputQueue ? req.outputData.length : 0;
+    const prevOutputSize = typeof req.outputSize === 'number' ? req.outputSize : 0;
+
+    req._header = null;
+    req._implicitHeader();
+
+    // `_storeHeader()` invokes `this._send('')` when `Expect: 100-continue` is
+    // present; discard the duplicate entry when `outputData[0]` already exists.
+    if (hasOutputQueue && prevOutputLen > 0 && req.outputData.length > prevOutputLen) {
+        req.outputData.length = prevOutputLen;
+        if (typeof req.outputSize === 'number') {
+            const extraSize = req.outputSize - prevOutputSize;
+            req.outputSize = prevOutputSize;
+            if (extraSize !== 0 && typeof req._onPendingData === 'function') {
+                req._onPendingData(-extraSize);
+            }
+        }
+    }
+
+    if (hasOutputQueue && req.outputData.length > 0 && typeof req._header === 'string') {
+        const first = req.outputData[0]?.data;
+        if (typeof first === 'string') {
+            const endOfHeaders = first.indexOf('\r\n\r\n');
+            if (endOfHeaders !== -1) {
+                const updated = req._header + first.slice(endOfHeaders + 4);
+                req.outputData[0].data = updated;
+                adjustRequestOutputSize(req, updated.length - first.length);
+            }
+        } else if (Buffer.isBuffer(first)) {
+            const endOfHeaders = first.indexOf('\r\n\r\n');
+            if (endOfHeaders !== -1) {
+                const updated = Buffer.concat([
+                    Buffer.from(req._header, 'latin1'),
+                    first.subarray(endOfHeaders + 4),
+                ]);
+                req.outputData[0].data = updated;
+                adjustRequestOutputSize(req, updated.length - first.length);
+            }
+        }
+    }
+
+    if (wasHeaderSent) {
+        req._headerSent = true;
+    }
+}
+
 // `http-proxy-agent` resolves `new URL(req.path, base)`, which interprets leading
 // `//host/...` paths as scheme-relative authority overrides, trusts `req.getHeader('host')`
 // over socket dial options, and skips `setRequestProps` on direct `connect()` calls when
@@ -134,15 +211,13 @@ function loadNormalizedHttpProxyAgent() {
                 }
 
                 addRequest(req, opts) {
-                    req._header = null;
+                    const hadSerializedHeader = hasSerializedRequestHeader(req);
+                    if (req) {
+                        req._header = null;
+                    }
                     this.setRequestProps(req, opts);
-                    if (req?.outputData && req.outputData.length > 0 && typeof req.outputData[0].data === 'string') {
-                        req._implicitHeader();
-                        const first = req.outputData[0].data;
-                        const endOfHeaders = first.indexOf('\r\n\r\n');
-                        if (endOfHeaders !== -1) {
-                            req.outputData[0].data = req._header + first.slice(endOfHeaders + 4);
-                        }
+                    if (hadSerializedHeader) {
+                        refreshSerializedRequestHeader(req);
                     }
                     return (/** @type {any} */ (Agent.prototype)).addRequest.call(this, req, opts);
                 }
@@ -175,6 +250,7 @@ function loadNormalizedHttpProxyAgent() {
                 }
 
                 async connect(req, opts) {
+                    const hadSerializedHeader = hasSerializedRequestHeader(req);
                     if (req && typeof req === 'object' && this.preparedRequests.has(req)) {
                         this.preparedRequests.delete(req);
                     } else if (typeof req?.path === 'string') {
@@ -182,7 +258,14 @@ function loadNormalizedHttpProxyAgent() {
                         this.setRequestProps(req, opts);
                         this.preparedRequests.delete(req);
                     }
-                    return super.connect(req, opts);
+                    if (hadSerializedHeader || hasSerializedRequestHeader(req)) {
+                        refreshSerializedRequestHeader(req);
+                    }
+                    const socket = this.proxy?.protocol === 'https:'
+                        ? tls.connect(this.connectOpts)
+                        : net.connect(this.connectOpts);
+                    await once(socket, 'connect');
+                    return socket;
                 }
             }
         ));
