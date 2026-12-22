@@ -30,6 +30,8 @@ import { setDirtyListener } from '../../src/sync/in-progress-gate.js';
 import { encodeBoundPresetStateKey } from '../../public/scripts/lib/bound-preset-state-key.js';
 import { clearCapturedLogs, installLogCapture } from '../../src/log-capture.js';
 import { startInspection, completeInspection, cleanupExpiredEntries } from '../../src/request-inspector.js';
+import { attachChatPersistence } from '../../src/luker-dispatch/chat-persistence.js';
+import { createDeliveryTask, failDeliveryTask } from '../../src/ws-delivery/task-store.js';
 
 function makeOwnerDirs(rootDir, handle) {
     const userRoot = path.join(rootDir, handle);
@@ -1625,9 +1627,28 @@ describe.each(['fs', 'sqlite'])('src/ai/vfs LukerVfs (%s engine)', (storageMode)
         await expect(roMvVfs.mv('/character/current/card.json', '/scratch/leaked-card.json')).rejects.toThrow(/EROFS/);
         await expect(roMvVfs.mv('/chat/floors/0.json', '/scratch/leaked-floor0.json')).rejects.toThrow(/EINVAL/);
 
+        const activeGenReq = {
+            user: { profile: { handle: owner.handle }, directories: owner.directories },
+            body: { model: 'test-model' },
+        };
+        const activeGenTask = createDeliveryTask(activeGenReq, {
+            taskId: `vfs-busy-tail-${storageMode}`,
+            endpoint: 'chat-completions',
+        });
+        attachChatPersistence(activeGenTask, {
+            request: activeGenReq,
+            persistTarget: { kind: 'character', avatar_url: avatarName, file_name: 'chat-1' },
+        });
+        try {
+            await expect(roMvVfs.mv('/chat/floors/1.json', '/scratch/leaked-busy-tail.json')).rejects.toThrow(/EBUSY|active|generation/i);
+        } finally {
+            failDeliveryTask(activeGenTask, 'cleanup');
+        }
+
         expect(await roMvVfs.exists('/preset/openai/LeakedEnv.json')).toBe(false);
         expect(await roMvVfs.exists('/scratch/leaked-card.json')).toBe(false);
         expect(await roMvVfs.exists('/scratch/leaked-floor0.json')).toBe(false);
+        expect(await roMvVfs.exists('/scratch/leaked-busy-tail.json')).toBe(false);
         const roMvFin = await ledger.finalizeTurn(owner, { sessionId: 'sess-mv', turnId: 'turn-ro-mv' });
         expect(roMvFin.changes).toEqual([]);
 

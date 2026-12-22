@@ -988,6 +988,7 @@ export function createChatMount(ctx) {
                 if (idx !== liveLen - 1) {
                     throw vfsError('EINVAL', `Only the tail floor can be deleted (requested floor #${idx}, tail is #${liveLen - 1})`);
                 }
+                assertNoActiveChatGeneration(ctx.owner, binding.target, fullPath);
                 return;
             }
             if (segs.length === 2 && (segs[0] === 'state' || segs[0] === 'floor-state') && stripJsonSuffix(segs[1])) {
