@@ -35,6 +35,9 @@ beforeEach(async () => {
             const v = chatStore.get(`${charDir}||${name}`);
             return v ? structuredClone(v) : null;
         },
+        async exists(handle, charDir, name) {
+            return chatStore.has(`${charDir}||${name}`);
+        },
         async save(handle, charDir, name, header, body) {
             if (typeof saveHook === 'function') {
                 await saveHook({ handle, charDir, name, header, body });
@@ -182,15 +185,13 @@ describe('POST /api/chats/split', () => {
         expect(invalidRes.status).toBe(400);
         expect(invalidRes.body).toEqual({ ok: false, error: 'target_name_invalid' });
 
-        for (let attempt = 1; attempt <= 99; attempt++) {
-            const name = attempt === 1 ? 'full' : `full (${attempt})`;
-            chatStore.set(`Aqua||${name}`, { header: { chat_metadata: {} }, body: [] });
-        }
+        const nearLimitBase = 'f'.repeat(235);
+        chatStore.set(`Aqua||${nearLimitBase}`, { header: { chat_metadata: {} }, body: [] });
         const exhaustedRes = await request(app).post('/api/chats/split').send({
             avatar_url: 'Aqua.png',
             source_file_name: 'chatA',
             split_points: [2],
-            target_names: ['full', 'part2'],
+            target_names: [nearLimitBase, 'part2'],
         });
         expect(exhaustedRes.status).toBe(409);
         expect(exhaustedRes.body).toEqual({ ok: false, error: 'target_name_exhausted' });
@@ -214,7 +215,7 @@ describe('POST /api/chats/split', () => {
             avatar_url: 'Aqua.png',
             source_file_name: 'chatA',
             split_points: [2],
-            target_names: ['written1', 'full'],
+            target_names: ['written1', nearLimitBase],
         });
         expect(partialRes.status).toBe(500);
         expect(partialRes.body).toMatchObject({ ok: false, partial_writes: ['written1'] });

@@ -56,6 +56,16 @@ beforeEach(async () => {
             const v = chatStore.get(`${charDir}||${name}`);
             return v ? structuredClone(v) : null;
         },
+        async exists(handle, charDir, name, opts) {
+            if (opts && opts.isGroup) {
+                if (String(opts.groupId) !== String(name)) {
+                    throw new Error(
+                        `mock invariant: isGroup=true requires opts.groupId === name; got groupId=${JSON.stringify(opts.groupId)}, name=${JSON.stringify(name)}`,
+                    );
+                }
+            }
+            return chatStore.has(`${charDir}||${name}`);
+        },
         async save(handle, charDir, name, header, body, expected, opts) {
             if (opts && opts.isGroup) {
                 if (String(opts.groupId) !== String(name)) {

@@ -31,6 +31,9 @@ beforeEach(async () => {
             const v = chatStore.get(`${charDir}||${name}`);
             return v ? structuredClone(v) : null;
         },
+        async exists(handle, charDir, name) {
+            return chatStore.has(`${charDir}||${name}`);
+        },
         async save(handle, charDir, name, header, body) {
             const key = `${charDir}||${name}`;
             if (chatStore.has(key)) {
