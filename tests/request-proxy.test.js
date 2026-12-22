@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import http from 'node:http';
 import https from 'node:https';
+import net from 'node:net';
 import { describe, test, expect, jest, afterEach, beforeEach } from '@jest/globals';
 import { ProxyAgent } from 'proxy-agent';
 import initRequestProxy, {
@@ -575,5 +576,198 @@ describe('initRequestProxy system proxy integration', () => {
         expect(caught.message).not.toContain(usr);
         expect(caught.message).not.toContain(pwd);
         expect(caught.message).toContain('http://***:***@127.0.0.1:99999');
+    });
+
+    test('survives repeated calls to cached 302-redirected PAC scripts, preserves snapshotted global ProxyAgent, clears stale no_proxy, and enforces PrivateRequestAgent on profile PAC DIRECT', async () => {
+        // 1. Snapshot while a live global ProxyAgent is active, then overwrite via initRequestProxy, then restore
+        const proxyHits1 = [];
+        const proxy1 = http.createServer((req, res) => {
+            proxyHits1.push(req.url);
+            res.writeHead(200);
+            res.end('via-proxy-1');
+        });
+        await new Promise((resolve) => proxy1.listen(0, '127.0.0.1', resolve));
+        const proxy1Url = `http://127.0.0.1:${proxy1.address().port}`;
+
+        const pacServer = http.createServer((req, res) => {
+            if (req.url === '/cached-start.pac') {
+                res.writeHead(302, {
+                    Location: '/cached-final.pac',
+                    'Cache-Control': 'public, max-age=60',
+                });
+                res.end();
+                return;
+            }
+            res.writeHead(200, {
+                'Content-Type': 'application/x-ns-proxy-autoconfig',
+                'Cache-Control': 'public, max-age=60',
+            });
+            res.end(`function FindProxyForURL(url, host) {
+                if (host === 'via-pac.example') return 'PROXY 127.0.0.1:${proxy1.address().port}';
+                return 'DIRECT';
+            }`);
+        });
+        await new Promise((resolve) => pacServer.listen(0, '127.0.0.1', resolve));
+        const pacUrl = `pac+http://127.0.0.1:${pacServer.address().port}/cached-start.pac`;
+
+        const privateTarget = http.createServer((_req, res) => {
+            res.writeHead(200);
+            res.end('should-be-blocked');
+        });
+        await new Promise((resolve) => privateTarget.listen(0, '127.0.0.1', resolve));
+        const privatePort = privateTarget.address().port;
+
+        try {
+            process.env.no_proxy = 'stale.ambient.example';
+            initRequestProxy({
+                enabled: true,
+                url: proxy1Url,
+                bypass: [],
+                enableKeepAlive: false,
+                privateRequestFilterEnabled: false,
+                quiet: true,
+            });
+            expect(process.env.no_proxy).toBeUndefined();
+
+            const activeSnapshot = captureRequestProxyState();
+            initRequestProxy({
+                enabled: true,
+                url: pacUrl,
+                bypass: [],
+                enableKeepAlive: false,
+                privateRequestFilterEnabled: false,
+                quiet: true,
+            });
+
+            // Repeated PAC resolutions against a 302 + Cache-Control: max-age=60 endpoint must not throw
+            expect(await resolveConcreteProxyForUrl('https://via-pac.example/one')).toBe(proxy1Url);
+            expect(await resolveConcreteProxyForUrl('https://via-pac.example/two')).toBe(proxy1Url);
+
+            restoreRequestProxyState(activeSnapshot);
+            const restoredBody = await new Promise((resolve, reject) => {
+                http.get('http://restored.example/check', (res) => {
+                    const chunks = [];
+                    res.on('data', (c) => chunks.push(c));
+                    res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+                }).on('error', reject);
+            });
+            expect(restoredBody).toBe('via-proxy-1');
+
+            // Profile PAC agent returning DIRECT must still honor PrivateRequestAgent
+            initRequestProxy({ enabled: false, url: '', bypass: [], enableKeepAlive: false, privateRequestFilterEnabled: false, quiet: true });
+            initPrivateRequestFilter({
+                mode: true,
+                listen: false,
+                privateAddressWhitelist: [],
+                logBlocked: false,
+                logAllowed: false,
+                allowUnresolvedHosts: false,
+                enableKeepAlive: false,
+                requestProxyEnabled: false,
+            });
+            const profilePacDataUri = `pac+data:application/x-ns-proxy-autoconfig,${encodeURIComponent('function FindProxyForURL() { return "DIRECT"; }')}`;
+            const profilePacAgent = createRequestProxyAgent(profilePacDataUri);
+            await expect(new Promise((resolve, reject) => {
+                http.get(`http://127.0.0.1:${privatePort}/secret`, { agent: profilePacAgent }, resolve).on('error', reject);
+            })).rejects.toThrow(/Blocked request to private IP address/);
+        } finally {
+            initRequestProxy({ enabled: false, url: '', bypass: [], enableKeepAlive: false, privateRequestFilterEnabled: false, quiet: true });
+            initPrivateRequestFilter({
+                mode: false,
+                listen: false,
+                privateAddressWhitelist: [],
+                requestProxyEnabled: false,
+            });
+            await new Promise((resolve) => proxy1.close(resolve));
+            await new Promise((resolve) => pacServer.close(resolve));
+            await new Promise((resolve) => privateTarget.close(resolve));
+        }
+    });
+
+    test('dials IPv6 SOCKS5 proxy endpoints without bracketed hostname lookup errors', async () => {
+        const target = http.createServer((_req, res) => {
+            res.writeHead(200);
+            res.end('ipv6-socks-ok');
+        });
+        await new Promise((resolve) => target.listen(0, '127.0.0.1', resolve));
+        const targetPort = target.address().port;
+
+        // Minimal RFC 1928 SOCKS5 server bound to IPv6 loopback [::1]
+        const socksSockets = new Set();
+        const socksServer = net.createServer((client) => {
+            socksSockets.add(client);
+            client.once('close', () => socksSockets.delete(client));
+            let stage = 0;
+            let buf = Buffer.alloc(0);
+            client.on('data', (chunk) => {
+                buf = Buffer.concat([buf, chunk]);
+                if (stage === 0 && buf.length >= 2) {
+                    const nmethods = buf[1];
+                    if (buf.length < 2 + nmethods) return;
+                    buf = buf.subarray(2 + nmethods);
+                    stage = 1;
+                    client.write(Buffer.from([0x05, 0x00]));
+                }
+                if (stage === 1 && buf.length >= 4) {
+                    const atyp = buf[3];
+                    let offset = 4;
+                    if (atyp === 0x01) {
+                        if (buf.length < offset + 6) return;
+                        offset += 4;
+                    } else if (atyp === 0x03) {
+                        const len = buf[offset];
+                        if (buf.length < offset + 1 + len + 2) return;
+                        offset += 1 + len;
+                    } else {
+                        client.destroy();
+                        return;
+                    }
+                    const port = buf.readUInt16BE(offset);
+                    buf = buf.subarray(offset + 2);
+                    stage = 2;
+                    const upstream = net.connect(port, '127.0.0.1', () => {
+                        client.write(Buffer.from([0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, (port >> 8) & 0xff, port & 0xff]));
+                        if (buf.length > 0) upstream.write(buf);
+                        upstream.pipe(client);
+                        client.pipe(upstream);
+                    });
+                    socksSockets.add(upstream);
+                    upstream.once('close', () => socksSockets.delete(upstream));
+                    upstream.on('error', () => client.destroy());
+                    client.on('error', () => upstream.destroy());
+                }
+            });
+        });
+
+        let ipv6Available = true;
+        try {
+            await new Promise((resolve, reject) => {
+                socksServer.once('error', reject);
+                socksServer.listen(0, '::1', resolve);
+            });
+        } catch {
+            ipv6Available = false;
+        }
+
+        try {
+            if (ipv6Available) {
+                const socksPort = socksServer.address().port;
+                const agent = createRequestProxyAgent(`socks5h://[::1]:${socksPort}`);
+                const body = await new Promise((resolve, reject) => {
+                    http.get(`http://socks-target.example:${targetPort}/hello`, { agent }, (res) => {
+                        const chunks = [];
+                        res.on('data', (c) => chunks.push(c));
+                        res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+                    }).on('error', reject);
+                });
+                expect(body).toBe('ipv6-socks-ok');
+            }
+        } finally {
+            for (const s of socksSockets) s.destroy();
+            if (ipv6Available) {
+                await new Promise((resolve) => socksServer.close(resolve));
+            }
+            await new Promise((resolve) => target.close(resolve));
+        }
     });
 });

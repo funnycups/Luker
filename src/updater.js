@@ -449,7 +449,9 @@ async function resolveGitRemoteProxyEnv(repo, remoteName, onLog) {
  * @returns {Promise<Record<string, string | undefined> | undefined>}
  */
 async function resolveNpmProxyEnv(registryBase, onLog) {
-    const targetUrl = String(registryBase || process.env.npm_config_registry || DEFAULT_NPM_REGISTRY_BASE).trim();
+    const targetUrl = String(
+        registryBase || process.env.npm_config_registry || process.env.NPM_CONFIG_REGISTRY || DEFAULT_NPM_REGISTRY_BASE,
+    ).trim();
     if (!/^https?:\/\//i.test(targetUrl)) {
         return undefined;
     }

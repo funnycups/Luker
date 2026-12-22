@@ -216,14 +216,15 @@ export function createServerLifecycle({
 
         // Configure private request filter and outbound proxy before any startup
         // network traffic (startup update checks, plugin auto-updates, etc.).
+        const trimmedSystemProxyUrl = String(cliArgs.systemProxyUrl || '').trim();
         const hasValidExplicitProxy = Boolean(
             cliArgs.requestProxyEnabled && validateSupportedProxyUrlFn(cliArgs.requestProxyUrl),
         );
         const hasValidStaticSystemProxy = Boolean(
-            !cliArgs.requestProxyEnabled && validateSupportedProxyUrlFn(cliArgs.systemProxyUrl),
+            !cliArgs.requestProxyEnabled && validateSupportedProxyUrlFn(trimmedSystemProxyUrl),
         );
         const hasHostSystemProxy = !cliArgs.requestProxyEnabled && hasSystemProxyResolverFn();
-        const shouldUseNativeOsProxy = !cliArgs.requestProxyEnabled && !cliArgs.systemProxyUrl && !hasHostSystemProxy;
+        const shouldUseNativeOsProxy = !cliArgs.requestProxyEnabled && !trimmedSystemProxyUrl && !hasHostSystemProxy;
         const osSystemProxyResolver = shouldUseNativeOsProxy ? createOsSystemProxyResolverFn() : null;
         const hasActiveOsProxy = osSystemProxyResolver ? await osSystemProxyResolver.hasActiveProxy() : false;
 

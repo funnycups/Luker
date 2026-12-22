@@ -521,5 +521,62 @@ describe('unified proxy integration across updater, CLI, and server lifecycle', 
         expect(initPrivateFilterSpy).toHaveBeenCalledWith(expect.objectContaining({
             requestProxyEnabled: false,
         }));
+
+        // 4. Lifecycle trims whitespace-only systemProxyUrl so native OS proxy resolver still activates
+        const osResolverForWhitespace = Object.assign(async () => 'http://127.0.0.1:7890', {
+            hasActiveProxy: jest.fn(async () => true),
+            clearCache: jest.fn(),
+        });
+        const initProxyWhitespaceSpy = jest.fn();
+        const lifecycleWhitespace = createServerLifecycle({
+            app: { use: () => {}, _router: { stack: [] } },
+            cliArgs: {
+                listen: false,
+                requestProxyEnabled: false,
+                requestProxyUrl: '',
+                requestProxyBypass: [],
+                systemProxyUrl: '   ',
+                systemProxyBypass: [],
+                enableKeepAlive: false,
+            },
+            dataRoot: makeTempDir('luker-lifecycle-ws-proxy-'),
+            webpackMiddleware: { runWebpackCompiler: async () => {}, dispose: () => {} },
+            inFlightRequests: new Map(),
+            apply404Middleware: () => {},
+            deps: {
+                getVersion: async () => ({ lukerVersion: '2.11.0', gitManageable: false }),
+                runStartupUpdateCheck: async () => {},
+                getUserDirectoriesList: async () => [],
+                migrateGroupChatsMetadataFormat: async () => {},
+                checkForNewContent: async () => {},
+                migrateLegacyThemesForAllUsers: async () => {},
+                migrateFlatSecrets: () => {},
+                cleanUploads: () => {},
+                migrateAccessLog: () => {},
+                diskCache: { verify: async () => {}, dispose: () => {} },
+                settingsInit: async () => {},
+                statsInit: async () => {},
+                initializeAllUserMetadata: async () => {},
+                applyPendingSafeMode: async () => {},
+                loadPlugins: async () => async () => {},
+                getDockerPrivateRanges: async () => [],
+                initPrivateRequestFilter: () => false,
+                initRequestProxy: initProxyWhitespaceSpy,
+                hasSystemProxyResolver: () => false,
+                createOsSystemProxyResolver: () => osResolverForWhitespace,
+                getConfigValue: (_key, fallback) => fallback,
+                processRef: { title: 'luker', on: () => {}, stderr: { write: () => {} } },
+            },
+        });
+        const logSpy2 = jest.spyOn(console, 'log').mockImplementation(() => {});
+        try {
+            await lifecycleWhitespace.preSetupTasks();
+        } finally {
+            logSpy2.mockRestore();
+        }
+        expect(osResolverForWhitespace.hasActiveProxy).toHaveBeenCalledTimes(1);
+        expect(initProxyWhitespaceSpy).toHaveBeenCalledWith(expect.objectContaining({
+            osSystemProxyResolver: osResolverForWhitespace,
+        }));
     });
 });

@@ -39,6 +39,37 @@ let savedAmbientProxyEnv = {
     allProxy: undefined,
     noProxy: undefined,
 };
+/** @type {Map<import('node:http').Agent, number>} */
+const retainedSnapshotAgents = new Map();
+/** @type {WeakMap<object, Set<import('node:http').Agent>>} */
+const snapshotAgentSets = new WeakMap();
+
+// `socks-proxy-agent` reads WHATWG `url.hostname` without stripping surrounding
+// `[...]` brackets on IPv6 literals, causing `SocksClient` to fail DNS lookup with
+// `ENOTFOUND [::1]`. Wrap the lazy SOCKS agent loader once so every `ProxyAgent`
+// and `GuardedHttpAgent` consumer unbrackets IPv6 SOCKS proxy hosts cleanly.
+const rawSocksAgentLoader = proxies.socks[0];
+let normalizedSocksProxyAgentPromise = null;
+function loadNormalizedSocksProxyAgent() {
+    if (!normalizedSocksProxyAgentPromise) {
+        normalizedSocksProxyAgentPromise = rawSocksAgentLoader().then((SocksProxyAgent) => (
+            class NormalizedSocksProxyAgent extends SocksProxyAgent {
+                constructor(uri, opts) {
+                    super(uri, opts);
+                    if (typeof this.proxy?.host === 'string') {
+                        this.proxy.host = this.proxy.host.replace(/^\[|\]$/g, '');
+                    }
+                }
+            }
+        ));
+    }
+    return normalizedSocksProxyAgentPromise;
+}
+for (const proto of ['socks', 'socks4', 'socks4a', 'socks5', 'socks5h']) {
+    if (Object.hasOwn(proxies, proto)) {
+        proxies[proto] = [loadNormalizedSocksProxyAgent, loadNormalizedSocksProxyAgent];
+    }
+}
 
 /**
  * Registers a host-provided dynamic system proxy resolver (for example,
@@ -559,6 +590,11 @@ async function resolvePacProxyForUrl(pacProxyUrl, targetUrl) {
     }
 
     const findProxyForURL = await pacAgent.getResolver();
+    // `get-uri` throws an unimplemented error on subsequent calls when a cached
+    // HTTP response carries 3xx `redirects` entries with fresh Cache-Control/Expires.
+    if (pacAgent.cache && typeof pacAgent.cache === 'object' && 'redirects' in pacAgent.cache) {
+        delete pacAgent.cache.redirects;
+    }
     const parsedTarget = parseUrlAllowingIpv6Zone(targetUrl);
     if (!parsedTarget) {
         return '';
@@ -581,6 +617,9 @@ export async function evaluateProxyUrlForTarget(rawProxyUrl, targetUrl) {
         return '';
     }
     if (/^pac\+/i.test(trimmed)) {
+        if (isPacScriptSelfRequest(targetUrl, trimmed)) {
+            return '';
+        }
         try {
             return await resolvePacProxyForUrl(trimmed, targetUrl);
         } catch (error) {
@@ -683,6 +722,29 @@ function applyEnvValue(key, value) {
     }
 }
 
+function isRetainedBySnapshot(agent) {
+    return Boolean(agent && (retainedSnapshotAgents.get(agent) || 0) > 0);
+}
+
+function releaseSnapshotAgents(snapshot) {
+    if (!snapshot || typeof snapshot !== 'object') {
+        return;
+    }
+    const retained = snapshotAgentSets.get(snapshot);
+    if (!retained) {
+        return;
+    }
+    snapshotAgentSets.delete(snapshot);
+    for (const agent of retained) {
+        const remaining = (retainedSnapshotAgents.get(agent) || 0) - 1;
+        if (remaining <= 0) {
+            retainedSnapshotAgents.delete(agent);
+        } else {
+            retainedSnapshotAgents.set(agent, remaining);
+        }
+    }
+}
+
 function unwrapGlobalProxyAgentAndRestoreEnv() {
     if (installedGlobalProxyAgent) {
         if (http.globalAgent === installedGlobalProxyAgent) {
@@ -691,10 +753,12 @@ function unwrapGlobalProxyAgentAndRestoreEnv() {
         if (https.globalAgent === installedGlobalProxyAgent) {
             https.globalAgent = installedGlobalProxyAgent.httpsAgent;
         }
-        try {
-            installedGlobalProxyAgent.destroy();
-        } catch {
-            /* ignore */
+        if (!isRetainedBySnapshot(installedGlobalProxyAgent)) {
+            try {
+                installedGlobalProxyAgent.destroy();
+            } catch {
+                /* ignore */
+            }
         }
         installedGlobalProxyAgent = null;
     }
@@ -726,7 +790,7 @@ function unwrapGlobalProxyAgentAndRestoreEnv() {
  * }}
  */
 export function captureRequestProxyState() {
-    return {
+    const snapshot = {
         httpAgent: http.globalAgent,
         httpsAgent: https.globalAgent,
         globalProxyUrl,
@@ -737,6 +801,12 @@ export function captureRequestProxyState() {
         allProxyEnv: process.env.all_proxy,
         noProxyEnv: process.env.no_proxy,
     };
+    const retained = new Set([http.globalAgent, https.globalAgent, installedGlobalProxyAgent].filter(Boolean));
+    for (const agent of retained) {
+        retainedSnapshotAgents.set(agent, (retainedSnapshotAgents.get(agent) || 0) + 1);
+    }
+    snapshotAgentSets.set(snapshot, retained);
+    return snapshot;
 }
 
 /**
@@ -745,13 +815,23 @@ export function captureRequestProxyState() {
  * @param {ReturnType<typeof captureRequestProxyState>} snapshot
  */
 export function restoreRequestProxyState(snapshot) {
+    releaseSnapshotAgents(snapshot);
     const currentHttp = http.globalAgent;
     const currentHttps = https.globalAgent;
-    if (currentHttp && currentHttp !== snapshot.httpAgent) {
+    if (currentHttp && currentHttp !== snapshot.httpAgent && !isRetainedBySnapshot(currentHttp)) {
         try { currentHttp.destroy?.(); } catch { /* ignore */ }
     }
-    if (currentHttps && currentHttps !== snapshot.httpsAgent && currentHttps !== currentHttp) {
+    if (currentHttps && currentHttps !== snapshot.httpsAgent && currentHttps !== currentHttp && !isRetainedBySnapshot(currentHttps)) {
         try { currentHttps.destroy?.(); } catch { /* ignore */ }
+    }
+    if (
+        installedGlobalProxyAgent
+        && installedGlobalProxyAgent !== snapshot.installedGlobalProxyAgent
+        && installedGlobalProxyAgent !== currentHttp
+        && installedGlobalProxyAgent !== currentHttps
+        && !isRetainedBySnapshot(installedGlobalProxyAgent)
+    ) {
+        try { installedGlobalProxyAgent.destroy?.(); } catch { /* ignore */ }
     }
     for (const agent of pacProxyAgents.values()) {
         try { agent.destroy?.(); } catch { /* ignore */ }
@@ -770,6 +850,14 @@ export function restoreRequestProxyState(snapshot) {
 
     applyEnvValue('all_proxy', snapshot.allProxyEnv);
     applyEnvValue('no_proxy', snapshot.noProxyEnv);
+}
+
+function resolveUnderlyingDirectAgent(secure) {
+    const current = secure ? https.globalAgent : http.globalAgent;
+    if (installedGlobalProxyAgent && current === installedGlobalProxyAgent) {
+        return secure ? installedGlobalProxyAgent.httpsAgent : installedGlobalProxyAgent.httpAgent;
+    }
+    return current;
 }
 
 /**
@@ -808,11 +896,21 @@ export function createRequestProxyAgent(url) {
 
     const isPac = /^pac\+/i.test(raw);
     const agent = new ProxyAgent({
+        ...(isPac ? {
+            httpAgent: resolveUnderlyingDirectAgent(false),
+            httpsAgent: resolveUnderlyingDirectAgent(true),
+        } : {}),
         getProxyForUrl: isPac
             ? (reqUrl) => evaluateProxyUrlForTarget(raw, reqUrl)
             : () => raw,
         keepAlive: requestProxyKeepAlive,
     });
+    if (isPac) {
+        Object.defineProperties(agent, {
+            httpAgent: { get: () => resolveUnderlyingDirectAgent(false), configurable: true },
+            httpsAgent: { get: () => resolveUnderlyingDirectAgent(true), configurable: true },
+        });
+    }
     requestProxyAgents.set(cacheKey, agent);
     return agent;
 }
@@ -932,6 +1030,8 @@ export default function initRequestProxy({
                 process.env.all_proxy = explicitUrl;
                 if (parsedBypass.length > 0) {
                     process.env.no_proxy = parsedBypass.join(',');
+                } else {
+                    delete process.env.no_proxy;
                 }
             }
 
