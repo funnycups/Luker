@@ -1528,6 +1528,10 @@ export function enhanceLukerSelect(selectEl, options = {}) {
             if (!(target instanceof Node)) return;
             if (panel?.contains(target) || trigger.contains(target) || clearSelectionBtn.contains(target)) return;
             if (actionExt?.isInsideContextMenu(target)) return;
+            if (target instanceof Element) {
+                const targetDialog = target.closest('dialog[open]:not([closing])');
+                if (targetDialog && targetDialog !== hostDialog && !panel?.contains(targetDialog)) return;
+            }
             close({ restoreFocus: false });
         }, { capture: true, signal });
 
