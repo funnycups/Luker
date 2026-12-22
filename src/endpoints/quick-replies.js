@@ -127,7 +127,7 @@ function buildQuickReplyRenameSettingsOps(liveSettings, oldName, newName) {
 router.post('/save', async (request, response, next) => {
     try {
         assertWritable();
-        if (!request.body || !request.body.name) return response.sendStatus(400);
+        if (!isPlainRecord(request.body) || !request.body.name) return response.sendStatus(400);
         let safeName;
         try {
             safeName = assertSafeRepoName(request.body.name);
@@ -137,7 +137,11 @@ router.post('/save', async (request, response, next) => {
             }
             throw err;
         }
-        await getNamedDocRepo().save(request.user.profile.handle, 'quickReplies', safeName, request.body);
+        const owner = ownerFromRequest(request);
+        const doc = { ...cloneJsonRecord(request.body), name: safeName };
+        await withOptionalSyncGate(owner, shouldGateRequest(request), () =>
+            withCompositeWorldMutation(getStorageEngine(), owner.handle, [], () =>
+                getNamedDocRepo().save(owner.handle, 'quickReplies', safeName, doc)));
         return response.sendStatus(200);
     } catch (err) {
         if (isForwardedStorageError(err)) {
@@ -211,6 +215,15 @@ router.post('/rename', async (request, response, next) => {
                     };
                 }
 
+                const settingsRead = await settingsRepo.read(handle);
+                if (settingsRead.exists && (!settingsRead.valid || !isPlainRecord(settingsRead.value))) {
+                    return {
+                        status: 422,
+                        payload: { code: 'invalid_resource', error: settingsRead.detail || 'Settings document is invalid.' },
+                    };
+                }
+                const liveSettings = settingsRead.exists ? settingsRead.value : null;
+
                 const nextDoc = cloneJsonRecord(existing.value);
                 nextDoc.name = safeNewName;
                 if (Array.isArray(nextDoc.qrList)) {
@@ -231,7 +244,6 @@ router.post('/rename', async (request, response, next) => {
                     await namedDocRepo.save(handle, 'quickReplies', safeNewName, nextDoc);
                     rollbacks.push(() => namedDocRepo.delete(handle, 'quickReplies', safeNewName));
 
-                    const liveSettings = await settingsRepo.get(handle);
                     settingsOps = buildQuickReplyRenameSettingsOps(liveSettings, canonicalOldName, safeNewName);
                     if (settingsOps.length > 0) {
                         const prevSettings = cloneJsonRecord(liveSettings);
@@ -239,7 +251,7 @@ router.post('/rename', async (request, response, next) => {
                         rollbacks.push(() => settingsRepo.save(handle, prevSettings));
                     }
 
-                    await namedDocRepo.delete(handle, 'quickReplies', canonicalOldName);
+                    await namedDocRepo.delete(handle, 'quickReplies', canonicalOldName, { strict: true });
                 } catch (err) {
                     for (let i = rollbacks.length - 1; i >= 0; i--) {
                         try {
