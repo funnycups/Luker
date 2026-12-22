@@ -19,7 +19,8 @@ jest.unstable_mockModule('../../../public/scripts/extensions/orchestrator/main.j
 }));
 
 const { createLukerSource } = await import('../../../public/scripts/extensions/orchestrator/lens/source-luker.js');
-const { initOrchestraLens } = await import('../../../public/scripts/extensions/orchestrator/lens/index.js');
+const { initOrchestraLens, openRunDock } = await import('../../../public/scripts/extensions/orchestrator/lens/index.js');
+const { buildDiagnoseDraft, buildStatsDiagnoseDraft } = await import('../../../public/scripts/extensions/orchestrator/lens/app.js');
 const { createOrchAskProvider, createOrchSuggestRuleProvider } = await import('../../../public/scripts/extensions/orchestrator/lens/providers.js');
 
 function makeContext({ settings = {}, characters = [], chat = [] } = {}) {
@@ -119,8 +120,9 @@ describe('orchestrator/lens/index.js & source-luker.js', () => {
         }));
     });
 
-    test('initOrchestraLens omits dock onDiagnose and falls back to workspace popup onInspect when Workbench is disabled', () => {
+    test('initOrchestraLens gates dock canDiagnose dynamically and falls back to workspace popup when Workbench is disabled', async () => {
         const harness = makeContext();
+        const origGetExtensionApi = harness.ctx.getExtensionApi;
         harness.ctx.getExtensionApi = () => null;
         globalThis.Luker.getContext = () => harness.ctx;
 
@@ -128,13 +130,43 @@ describe('orchestrator/lens/index.js & source-luker.js', () => {
 
         expect(harness.attachDockMock).toHaveBeenCalledTimes(1);
         const dockOpts = harness.attachDockMock.mock.calls[0][1];
-        expect(dockOpts.onDiagnose).toBeNull();
+        expect(typeof dockOpts.onDiagnose).toBe('function');
         expect(dockOpts.canDiagnose()).toBe(false);
 
         dockOpts.onInspect('orchestrator:run_1');
         const popupEl = document.querySelector('.lw-ws-popup[data-workspace="orch"]');
         expect(popupEl).not.toBeNull();
         popupEl?.querySelector('.lw-ws-popup-close')?.click();
+
+        await openRunDock({ ...harness.ctx, runPanel: null });
+        const fallbackDockPopup = document.querySelector('.lw-ws-popup[data-workspace="orch"]');
+        expect(fallbackDockPopup).not.toBeNull();
+        fallbackDockPopup?.querySelector('.lw-ws-popup-close')?.click();
+
+        // Hot-enabling Workbench makes diagnose available without re-initializing dock
+        harness.ctx.getExtensionApi = origGetExtensionApi;
+        expect(dockOpts.canDiagnose()).toBe(true);
+        dockOpts.onDiagnose('orchestrator:run_fail');
+        expect(harness.openWorkbenchMock).toHaveBeenCalledWith(expect.objectContaining({
+            page: 'ask',
+            ws: 'orch',
+            draft: expect.stringContaining('/runtime/requests/index.jsonl'),
+        }));
+
+        const runDraft = buildDiagnoseDraft({
+            runKey: 'orchestrator:run_fail',
+            runView: { runId: 'run_fail', mode: 'spec', status: 'error', duration: 1200, error: 'boom', timeline: [] },
+        });
+        expect(runDraft).toContain('/settings/extensions/orchestrator.json');
+        expect(runDraft).not.toContain('luker_orch_read_run');
+
+        const statsDraft = buildStatsDiagnoseDraft({
+            stats: { runs: 4, avgDuration: 2500, failedRuns: 1, agents: [{ agentId: 'distiller', avg: 2500, failed: 1 }] },
+            mode: 'spec',
+            focus: 'distiller',
+        });
+        expect(statsDraft).toContain('/runtime/requests/index.jsonl');
+        expect(statsDraft).not.toContain('luker_orch_read_run');
     });
 
     test('source-luker load() invokes getRuntimePresetScope for lazy character card migration', async () => {

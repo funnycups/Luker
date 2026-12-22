@@ -43,7 +43,7 @@ export function buildDiagnoseDraft({ runKey, step = 0, runView = null } = {}) {
     const seg = step > 0 ? runView.segments?.[step - 1] : null;
     if (seg) {
         return i18nFormat(
-            'Diagnose step ${0} (${1}, ${2}) in orchestration run ${3} (${4} · ${5}). Inspect the run details via luker_orch_read_run and fix any prompt or routing issue.',
+            'Diagnose step ${0} (${1}, ${2}) in orchestration run ${3} (${4} · ${5}). Inspect /settings/extensions/orchestrator.json and /runtime/requests/index.jsonl and fix any prompt or routing issue.',
             step,
             agentName(seg.agentId),
             statusLabel(seg.status),
@@ -53,7 +53,7 @@ export function buildDiagnoseDraft({ runKey, step = 0, runView = null } = {}) {
         );
     }
     return i18nFormat(
-        'Diagnose orchestration run ${0} (${1} · ${2} · ${3}${4}). Inspect the run details via luker_orch_read_run and fix what caused the problem.',
+        'Diagnose orchestration run ${0} (${1} · ${2} · ${3}${4}). Inspect /settings/extensions/orchestrator.json and /runtime/requests/index.jsonl and fix what caused the problem.',
         runKey || runView.runId,
         modeInfo(runView.mode).label,
         statusLabel(runView.status),
@@ -67,7 +67,7 @@ export function buildStatsDiagnoseDraft({ stats, mode, focus = '' } = {}) {
     if (focus) {
         const agent = stats.agents?.find(a => a.agentId === focus);
         return i18nFormat(
-            'Diagnose why "${0}" (${1}) is slow or failing across the recent ${2} "${3}" runs (avg ${4}, ${5} errors). Inspect recent run details via luker_orch_read_run and optimize its settings.',
+            'Diagnose why "${0}" (${1}) is slow or failing across the recent ${2} "${3}" runs (avg ${4}, ${5} errors). Inspect /settings/extensions/orchestrator.json and /runtime/requests/index.jsonl and optimize its settings.',
             agentName(focus),
             focus,
             stats.runs,
@@ -77,7 +77,7 @@ export function buildStatsDiagnoseDraft({ stats, mode, focus = '' } = {}) {
         );
     }
     return i18nFormat(
-        'Diagnose the slowest and most error-prone agents across the recent ${0} "${1}" runs (avg ${2}, ${3} failed runs). Inspect recent runs via luker_orch_read_run and optimize the bottlenecks.',
+        'Diagnose the slowest and most error-prone agents across the recent ${0} "${1}" runs (avg ${2}, ${3} failed runs). Inspect /settings/extensions/orchestrator.json and /runtime/requests/index.jsonl and optimize the bottlenecks.',
         stats.runs,
         modeInfo(mode).label,
         formatDuration(stats.avgDuration),
@@ -418,7 +418,7 @@ export function mountOrchestraLens({ source, container = document.body, hostApp 
             h('span', { class: 'ol-sync', dataset: { state: live }, role: 'status' },
                 h('span', { class: 'ol-sync-dot', 'aria-hidden': 'true' }),
                 h('span', { class: 'ol-sync-text', text: live === 'running' ? i18n('Running') : i18n('Live') })),
-            app.canAi() ? button('AI', () => openWorkbenchAi(), { iconName: 'sparkle', small: true, title: i18n('Open AI Iteration Studio') }) : null,
+            app.canAi() ? button('AI', () => openWorkbenchAi(), { iconName: 'sparkle', small: true, title: i18n('Edit in Workbench') }) : null,
             !hostApp ? iconButton(state.theme === 'dark' ? 'sun' : 'moon', i18n('Toggle theme'), () => store.set({ theme: state.theme === 'dark' ? 'light' : 'dark' })) : null,
             iconButton('sidebarRight', i18n('Details panel'), () => toggleInspector(), { className: 'ol-toggle-inspector', pressed: state.inspectorOpen }),
             embedded ? null : iconButton('x', i18n('Close'), () => destroy(), { className: 'ol-close' }));

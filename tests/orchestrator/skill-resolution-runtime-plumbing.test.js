@@ -166,7 +166,6 @@ describe('runtime plumbing — deps.activeOrchPresetName threads to buildSkillRu
             system_prompt: 'You are a research agent.',
             tools: { finalize: true },
             max_rounds: 1,
-            wall_clock_budget_ms: 60000,
             capsule_inject: { position: 'atDepth', depth: 0, role: 'system', customInstruction: '' },
         };
 

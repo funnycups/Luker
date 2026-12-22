@@ -256,7 +256,7 @@ export function createSetupView(app) {
                     }, i18n('Character orchestration override removed.'));
                 }
             }, { className: 'ol-btn-sm ol-btn-ghost' }) : null,
-            app.canAi?.() ? button(i18n('Open AI Iteration Studio'), () => { if (cleanDrafts()) app.openAi?.(); }, { className: 'ol-btn-sm ol-btn-ghost', iconName: 'sparkle' }) : null,
+            app.canAi?.() ? button(i18n('Edit in Workbench'), () => { if (cleanDrafts()) app.openAi?.(); }, { className: 'ol-btn-sm ol-btn-ghost', iconName: 'sparkle' }) : null,
             app.source.openSkillManager ? button(i18n('Manage skills...'), async () => {
                 await app.source.openSkillManager();
                 invalidateInventory();

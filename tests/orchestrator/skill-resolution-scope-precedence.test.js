@@ -261,4 +261,49 @@ describe('buildSkillRuntimeContext — orch-preset carrier', () => {
         expect(buildSkillRuntimeContext(null, null, { name: 'x' }).orchPreset).toBeUndefined();
         expect(buildSkillRuntimeContext(null, null, {}).orchPreset).toBeUndefined();
     });
+
+    test('resolves presetName when agent inherits orchestrator default preset or follows active main preset', () => {
+        const inheritedFromPlugin = buildSkillRuntimeContext(
+            {
+                extensionSettings: { orchestrator: { llmNodePresetName: 'SharedPluginPreset' } },
+            },
+            { promptPresetName: '' },
+            { mode: 'loop', name: 'default' },
+        );
+        expect(inheritedFromPlugin.presetName).toBe('SharedPluginPreset');
+
+        const inheritedFromAux = buildSkillRuntimeContext(
+            {
+                extensionSettings: {
+                    orchestrator: { llmNodePresetName: '' },
+                    connectionManager: { auxiliaryPreset: 'GlobalAuxPreset' },
+                },
+            },
+            { promptPresetName: '' },
+            { mode: 'spec', name: 'default' },
+        );
+        expect(inheritedFromAux.presetName).toBe('GlobalAuxPreset');
+
+        const followingCurrentMain = buildSkillRuntimeContext(
+            {
+                getPresetManager: (apiId) => (apiId === 'openai' ? { getSelectedPresetName: () => 'MainChatPreset' } : null),
+            },
+            { promptPresetName: 'luker:current-preset' },
+            { mode: 'director', name: 'default' },
+        );
+        expect(followingCurrentMain.presetName).toBe('MainChatPreset');
+
+        const directorMainSkipsAux = buildSkillRuntimeContext(
+            {
+                extensionSettings: {
+                    orchestrator: { llmNodePresetName: '' },
+                    connectionManager: { auxiliaryPreset: 'GlobalAuxPreset' },
+                },
+            },
+            { promptPresetName: '' },
+            { mode: 'director', name: 'default' },
+            { role: 'main' },
+        );
+        expect(directorMainSkipsAux.presetName).toBeUndefined();
+    });
 });

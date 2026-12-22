@@ -32,6 +32,7 @@
  */
 
 import { isAnyBuiltinPresetRefSyntax, isCurrentPresetSentinel } from '../../lib/builtin-presets.js';
+import { resolveModeAwarePromptPreset, resolveOrchestratorPromptPreset } from './agent-preset-resolver.js';
 
 const skillsApi = Luker.getContext().skills;
 
@@ -257,7 +258,7 @@ export function invalidateSkillInventory() {
  *   preset scope, if any.
  * @returns {{ presetName?: string, characterFile?: string, orchPreset?: {mode:string, name:string} }}
  */
-export function buildSkillRuntimeContext(sillyTavernContext, agentProfile = null, orchPreset = null) {
+export function buildSkillRuntimeContext(sillyTavernContext, agentProfile = null, orchPreset = null, options = {}) {
     const ctx = {};
     // Character: read avatar filename from the live characters array if available.
     // `characterId` is the index; `characters[characterId].avatar` is the filename
@@ -272,20 +273,49 @@ export function buildSkillRuntimeContext(sillyTavernContext, agentProfile = null
         }
     } catch (_) { /* tolerate sparse context shapes */ }
 
-    // Preset: the agent's per-agent routing override is the source of truth
-    // when set; otherwise the orchestrator's global LLM-node preset names
-    // apply (carried in `sillyTavernContext` indirectly via settings).
-    // Callers handle the fallback chain themselves; here we just lift what
-    // the agent profile explicitly declares.
-    //
-    // The skill-scope `preset` shape is `{kind:'preset', name}` — the
-    // connection profile is intentionally NOT part of the key, so a
-    // preset-scope skill travels with the preset regardless of which
-    // connection profile happens to be routing the request.
+    // Preset: resolve through the same fallback chain used at LLM dispatch time
+    // (explicit agent override -> plugin llmNodePresetName -> Workbench/global
+    // auxiliary preset, or active main preset when CURRENT_PRESET_SENTINEL is
+    // selected), excluding virtual built-in refs.
     if (agentProfile && typeof agentProfile === 'object') {
-        const promptPresetName = String(agentProfile.promptPresetName || '').trim();
-        if (promptPresetName && !isAnyBuiltinPresetRefSyntax(promptPresetName) && !isCurrentPresetSentinel(promptPresetName)) {
-            ctx.presetName = promptPresetName;
+        const hostCtx = sillyTavernContext || (typeof globalThis.Luker?.getContext === 'function' ? globalThis.Luker.getContext() : null);
+        const orchSettings = options?.settings ?? hostCtx?.extensionSettings?.orchestrator;
+        const mode = String(orchPreset?.mode || orchSettings?.executionMode || '').trim();
+        const role = options?.role === 'main' ? 'main' : 'auxiliary';
+        const cid = hostCtx?.characterId;
+        const character = (cid !== undefined && cid !== null && Array.isArray(hostCtx?.characters))
+            ? (hostCtx.characters[cid] ?? null)
+            : null;
+        const resolveByName = hostCtx?.character?.presets?.resolveByName;
+        const explicitName = String(agentProfile.promptPresetName || '').trim();
+        const pluginPreset = String(orchSettings?.llmNodePresetName || '').trim();
+        const resolved = role === 'main'
+            ? resolveModeAwarePromptPreset({
+                explicitName,
+                fallbackName: pluginPreset,
+                mode: mode || 'director',
+                character,
+                resolveByName,
+            })
+            : resolveOrchestratorPromptPreset(hostCtx, {
+                role: 'auxiliary',
+                mode,
+                explicitName,
+                pluginPreset,
+                character,
+                resolveByName,
+            });
+        if (resolved?.origin === 'current') {
+            const activeMainPreset = String(
+                hostCtx?.getPresetManager?.('openai')?.getSelectedPresetName?.()
+                || hostCtx?.chatCompletionSettings?.preset_settings_openai
+                || '',
+            ).trim();
+            if (activeMainPreset && !isAnyBuiltinPresetRefSyntax(activeMainPreset) && !isCurrentPresetSentinel(activeMainPreset)) {
+                ctx.presetName = activeMainPreset;
+            }
+        } else if (resolved?.name && !isAnyBuiltinPresetRefSyntax(resolved.name) && !isCurrentPresetSentinel(resolved.name)) {
+            ctx.presetName = resolved.name;
         }
     }
 

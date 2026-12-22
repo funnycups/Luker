@@ -64,8 +64,8 @@ function buildHtml(available, bridged, t) {
                 <span class="luker_orch_st_picker_name">${esc(item.displayName)}</span>
             </label>
             <div class="luker_orch_st_picker_mode">
-                <label class="checkbox_label"><input type="radio" name="orch_st_mode_${esc(item.name)}" value="read" ${item.mode === 'read' ? 'checked' : ''}> read</label>
-                <label class="checkbox_label"><input type="radio" name="orch_st_mode_${esc(item.name)}" value="write" ${item.mode !== 'read' ? 'checked' : ''}> write</label>
+                <label class="checkbox_label"><input type="radio" name="orch_st_mode_${esc(item.name)}" value="read" ${item.mode === 'read' ? 'checked' : ''}> ${esc(t('read'))}</label>
+                <label class="checkbox_label"><input type="radio" name="orch_st_mode_${esc(item.name)}" value="write" ${item.mode !== 'read' ? 'checked' : ''}> ${esc(t('write'))}</label>
             </div>
             ${item.description ? `<div class="luker_orch_st_picker_desc">${esc(item.description)}</div>` : ''}
         </div>

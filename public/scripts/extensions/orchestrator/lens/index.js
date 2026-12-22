@@ -25,9 +25,17 @@ let unregisters = [];
 export async function openRunDock(ctx = getContext()) {
     if (typeof ctx?.runPanel?.openRunDock === 'function') {
         await ctx.runPanel.openRunDock();
-    } else {
-        await getWorkbenchApi(ctx)?.open?.({ ws: 'orch', subview: 'run' });
+        return;
     }
+    const wb = getWorkbenchApi(ctx);
+    if (typeof wb?.open === 'function') {
+        await wb.open({ ws: 'orch', subview: 'run' });
+        return;
+    }
+    openWorkspaceInPopup(createOrchWorkspace({ isEnabled: () => true, advancedOnly: false }), {
+        opts: { subview: 'run' },
+        title: i18n('Orchestration'),
+    });
 }
 
 /**
@@ -171,9 +179,7 @@ export function initOrchestraLens() {
                 });
             },
             canDiagnose: () => Boolean(getWorkbenchApi(getContext())?.open),
-            onDiagnose: getWorkbenchApi(getContext())?.open
-                ? (runKey) => openDiagnose(runKey)
-                : null,
+            onDiagnose: (runKey) => openDiagnose(runKey),
         });
     }
 }

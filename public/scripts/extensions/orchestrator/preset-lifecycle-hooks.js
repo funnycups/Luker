@@ -276,3 +276,53 @@ export function purgePromptPresetNameInLibrary(presetLibraries, deletedName) {
     if (isAnyBuiltinPresetRefSyntax(targetName) || isCurrentPresetSentinel(targetName)) return false;
     return syncLibraryFieldReference(presetLibraries, 'promptPresetName', targetName, '');
 }
+
+/**
+ * Sync connection/preset references inside `settings.chatOverrides[*].agenda`.
+ *
+ * @param {object|undefined} chatOverrides
+ * @param {'promptPresetName'|'apiPresetName'} field
+ * @param {string | string[] | Set<string>} matcher
+ * @param {string} nextValue
+ * @returns {boolean}
+ */
+export function syncChatOverridesFieldReference(chatOverrides, field, matcher, nextValue) {
+    if (!chatOverrides || typeof chatOverrides !== 'object' || !field) return false;
+    let mutated = false;
+    for (const chatEntry of Object.values(chatOverrides)) {
+        const agenda = chatEntry?.agenda;
+        if (!agenda || typeof agenda !== 'object') continue;
+        if (syncNamedBinding(agenda.planner, field, matcher, nextValue)) {
+            mutated = true;
+        }
+        if (agenda.agents && typeof agenda.agents === 'object') {
+            for (const agent of Object.values(agenda.agents)) {
+                if (syncNamedBinding(agent, field, matcher, nextValue)) {
+                    mutated = true;
+                }
+            }
+        }
+    }
+    return mutated;
+}
+
+/**
+ * Sync connection/preset references inside an unmigrated character card's
+ * legacy `ext.override.{loop,agenda,director,spec}` slots.
+ *
+ * @param {object|undefined} legacyOverride
+ * @param {'promptPresetName'|'apiPresetName'} field
+ * @param {string | string[] | Set<string>} matcher
+ * @param {string} nextValue
+ * @returns {boolean}
+ */
+export function syncLegacyOverrideFieldReference(legacyOverride, field, matcher, nextValue) {
+    if (!legacyOverride || typeof legacyOverride !== 'object' || !field) return false;
+    const syntheticLibraries = {};
+    for (const mode of ['loop', 'agenda', 'director', 'spec']) {
+        if (legacyOverride[mode] && typeof legacyOverride[mode] === 'object') {
+            syntheticLibraries[mode] = { legacy: legacyOverride[mode] };
+        }
+    }
+    return syncLibraryFieldReference(syntheticLibraries, field, matcher, nextValue);
+}

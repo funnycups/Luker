@@ -147,6 +147,8 @@ import {
 } from './preset-library.js';
 import {
     computeActiveOrchPresetScope,
+    syncChatOverridesFieldReference,
+    syncLegacyOverrideFieldReference,
     syncLibraryFieldReference,
 } from './preset-lifecycle-hooks.js';
 import { subscribeBindingLifecycle, syncNamedBindings } from '../../lib/binding-lifecycle.js';
@@ -218,7 +220,14 @@ registerExtensionApi(MODULE_NAME, {
     collectResolvedSkillsForOrchPreset,
     ensureFactoryPreset,
     // Used by Orchestra Lens (the workspace UI).
-    openIterationStudio: () => getWorkbenchApi(getContext())?.open?.({ page: 'ask', ws: 'orch' }),
+    openIterationStudio: () => {
+        const wb = getWorkbenchApi(getContext());
+        if (typeof wb?.open !== 'function') {
+            notifyError(i18n('Workbench is unavailable.'));
+            return Promise.resolve(null);
+        }
+        return wb.open({ page: 'ask', ws: 'orch' });
+    },
     openSkillManager: () => openOrchestratorSkillManager(),
     loadSkillInventory: ({ force = false } = {}) => loadChipsInventory(force),
     editLastResult: () => editLastOrchestrationResult(getContext()),
@@ -1332,6 +1341,9 @@ jQuery(() => {
                 if (syncLibraryFieldReference(settings.presetLibraries, libraryField, matcher, nextValue)) {
                     mutatedSettings = true;
                 }
+                if (syncChatOverridesFieldReference(settings.chatOverrides, libraryField, matcher, nextValue)) {
+                    mutatedSettings = true;
+                }
             }
             if (mutatedSettings) saveSettingsDebounced();
 
@@ -1341,7 +1353,9 @@ jQuery(() => {
             for (let i = 0; i < characters.length; i++) {
                 const ext = characters[i]?.data?.extensions?.[MODULE_NAME];
                 if (!ext || typeof ext !== 'object') continue;
-                if (syncLibraryFieldReference(ext.presetLibraries, libraryField, matcher, nextValue)) {
+                const libChanged = syncLibraryFieldReference(ext.presetLibraries, libraryField, matcher, nextValue);
+                const legacyChanged = syncLegacyOverrideFieldReference(ext.override, libraryField, matcher, nextValue);
+                if (libChanged || legacyChanged) {
                     mutatedCard = true;
                     await persistOrchestratorCharacterExtension(liveCtx, i, { ...ext });
                 }

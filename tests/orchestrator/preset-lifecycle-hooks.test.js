@@ -403,4 +403,46 @@ describe('purgePromptPresetNameInLibrary', () => {
         expect(libs.loop.l3.promptPresetName).toBe('');
         expect(libs.loop.l1.promptPresetName).toBe('luker:builtin:plugin-only');
     });
+
+    test('syncChatOverridesFieldReference and syncLegacyOverrideFieldReference rename and clear unmigrated bindings', () => {
+        const chatOverrides = {
+            'char:alice.png:chat-1': {
+                agenda: {
+                    enabled: true,
+                    planner: { apiPresetName: 'OldConn', promptPresetName: 'OldPreset' },
+                    agents: {
+                        w1: { apiPresetName: 'OldConn', promptPresetName: 'KeepPreset' },
+                    },
+                },
+            },
+        };
+        expect(hooks.syncChatOverridesFieldReference(chatOverrides, 'apiPresetName', 'OldConn', 'NewConn')).toBe(true);
+        expect(chatOverrides['char:alice.png:chat-1'].agenda.planner.apiPresetName).toBe('NewConn');
+        expect(chatOverrides['char:alice.png:chat-1'].agenda.agents.w1.apiPresetName).toBe('NewConn');
+        expect(hooks.syncChatOverridesFieldReference(chatOverrides, 'promptPresetName', 'OldPreset', '')).toBe(true);
+        expect(chatOverrides['char:alice.png:chat-1'].agenda.planner.promptPresetName).toBe('');
+        expect(chatOverrides['char:alice.png:chat-1'].agenda.agents.w1.promptPresetName).toBe('KeepPreset');
+
+        const legacyOverride = {
+            loop: { apiPresetName: 'OldConn', promptPresetName: 'OldPreset' },
+            agenda: {
+                planner: { apiPresetName: 'OldConn', promptPresetName: 'OldPreset' },
+                agents: { a1: { apiPresetName: 'OldConn', promptPresetName: 'OldPreset' } },
+            },
+            director: {
+                mainAgent: { apiPresetName: 'OldConn', promptPresetName: 'OldPreset' },
+                subAgents: [{ id: 's1', apiPresetName: 'OldConn', promptPresetName: 'OldPreset' }],
+            },
+            spec: {
+                presets: { n1: { apiPresetName: 'OldConn', promptPresetName: 'OldPreset' } },
+            },
+        };
+        expect(hooks.syncLegacyOverrideFieldReference(legacyOverride, 'apiPresetName', 'OldConn', 'NewConn')).toBe(true);
+        expect(legacyOverride.loop.apiPresetName).toBe('NewConn');
+        expect(legacyOverride.agenda.planner.apiPresetName).toBe('NewConn');
+        expect(legacyOverride.agenda.agents.a1.apiPresetName).toBe('NewConn');
+        expect(legacyOverride.director.mainAgent.apiPresetName).toBe('NewConn');
+        expect(legacyOverride.director.subAgents[0].apiPresetName).toBe('NewConn');
+        expect(legacyOverride.spec.presets.n1.apiPresetName).toBe('NewConn');
+    });
 });

@@ -516,6 +516,7 @@ export async function runMainAgentLoop({ handle, profile, eventData, deps }) {
                 deps?.contextForNotes || null,
                 director.mainAgent || null,
                 { mode: 'director', name: String(director?.name || '').trim() },
+                { role: 'main', settings: deps?.settings },
             ),
         });
         availableSkillsBlock = skillRes.buildAvailableSkillsBlock(visibleSkillsForMain) || '';
