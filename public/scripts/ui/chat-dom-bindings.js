@@ -388,7 +388,8 @@ export function createChatDomBindings(host) {
             return menu.is(':hover, :focus-within') || button.is(':hover, :focus');
         }
 
-        button.on('click', function () {
+        button.on('click', function (event) {
+            event.stopPropagation();
             if (isOptionsMenuVisible) {
                 hideMenu();
             } else {

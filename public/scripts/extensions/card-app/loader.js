@@ -246,7 +246,8 @@ export function createContainer() {
     menuBtn.id = 'card-app-menu-btn';
     menuBtn.innerHTML = '☰';
     menuBtn.title = i18n('Menu');
-    menuBtn.addEventListener('click', () => {
+    menuBtn.addEventListener('click', (event) => {
+        event.stopPropagation();
         ensureCardAppWorkbenchOption();
         const optionsBtn = document.getElementById('options_button');
         if (optionsBtn) optionsBtn.click();
