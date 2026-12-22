@@ -14,7 +14,7 @@ import { getUpdateRing, normalizeUpdateRing } from './update-settings.js';
 import { parseNpmDevVersion } from '../public/scripts/util/version-display.js';
 import { isUpdateCheckDisabled } from './util/config.js';
 import { guardAbortedFetch } from './util/node-fetch.js';
-import { sanitizeUrl } from './util/redact.js';
+import { redactError, redactText, sanitizeUrl } from './util/redact.js';
 import { getVersion } from './util/version.js';
 import {
     NPM_PACKAGE_NAME_RE,
@@ -92,7 +92,7 @@ function resetGitUpdateStateForRun() {
  * @param {string} message
  */
 function appendGitUpdateLog(level, message) {
-    const lines = String(message ?? '')
+    const lines = redactText(message)
         .replace(/\r/g, '\n')
         .split('\n')
         .map(line => line.trimEnd());
@@ -144,7 +144,7 @@ function finishGitUpdateWithError(error) {
     gitUpdateState.running = false;
     gitUpdateState.status = 'failed';
     gitUpdateState.finishedAt = Date.now();
-    gitUpdateState.lastError = String(error?.message || error || 'Unknown update error');
+    gitUpdateState.lastError = redactText(error?.message || error || 'Unknown update error');
     appendGitUpdateLog('error', gitUpdateState.lastError);
 }
 
@@ -222,7 +222,7 @@ function emitLogLines(onLog, level, message) {
         return;
     }
 
-    const lines = String(message ?? '')
+    const lines = redactText(message)
         .replace(/\r/g, '\n')
         .split('\n')
         .map(line => line.trimEnd());
@@ -261,7 +261,7 @@ function runCommandWithLogs(command, args, { cwd = serverDirectory, env = proces
             emitLogLines(onLog, 'warn', String(data));
         });
 
-        processHandle.on('error', error => reject(error));
+        processHandle.on('error', error => reject(redactError(error)));
         processHandle.on('close', code => {
             if (code === 0) {
                 resolve();
@@ -931,18 +931,22 @@ export async function executeServerUpdate({
     }
 
     if (isRepoRoot && repo) {
-        return await executeGitUpdate({
-            repo,
-            ring: activeRing,
-            targetTag,
-            targetVersion,
-            repoDir: effectiveRepoDir,
-            apiBase,
-            npmRegistryBase,
-            fetchImpl,
-            skipDependencyInstall,
-            onLog,
-        });
+        try {
+            return await executeGitUpdate({
+                repo,
+                ring: activeRing,
+                targetTag,
+                targetVersion,
+                repoDir: effectiveRepoDir,
+                apiBase,
+                npmRegistryBase,
+                fetchImpl,
+                skipDependencyInstall,
+                onLog,
+            });
+        } catch (error) {
+            throw redactError(error);
+        }
     }
 
     const manifest = readPackageManifest(effectiveRepoDir);
@@ -951,16 +955,20 @@ export async function executeServerUpdate({
         && (Boolean(detectNpmGlobalPrefix(effectiveRepoDir, packageName)) || globalThis.FORCE_GLOBAL_MODE === true);
 
     if (isNpmInstall) {
-        return await executeNpmUpdate({
-            ring: activeRing,
-            targetTag,
-            targetVersion,
-            repoDir: effectiveRepoDir,
-            apiBase,
-            npmRegistryBase,
-            fetchImpl,
-            onLog,
-        });
+        try {
+            return await executeNpmUpdate({
+                ring: activeRing,
+                targetTag,
+                targetVersion,
+                repoDir: effectiveRepoDir,
+                apiBase,
+                npmRegistryBase,
+                fetchImpl,
+                onLog,
+            });
+        } catch (error) {
+            throw redactError(error);
+        }
     }
 
     if (!commandExistsSync('git')) {
@@ -2056,7 +2064,7 @@ export async function checkForUpdates({
             action,
         };
     } catch (error) {
-        const message = String(error?.message || error || 'Unknown update check error');
+        const message = redactText(error?.message || error || 'Unknown update check error');
         if (!manual) {
             console.warn('Update check failed:', message);
         }

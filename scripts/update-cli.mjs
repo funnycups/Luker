@@ -18,6 +18,7 @@ import { createOsSystemProxyResolver } from '../src/system-proxy.js';
 import { DEFAULT_ONBOARDING_RING, getUpdateRing, normalizeUpdateRing } from '../src/update-settings.js';
 import { executeServerUpdate } from '../src/updater.js';
 import { getConfigEnvKeys } from '../src/util.js';
+import { redactText } from '../src/util/redact.js';
 
 /**
  * Parses CLI arguments for the Luker self-update CLI.
@@ -135,13 +136,25 @@ export function resolveUpdateCliDataRoot({
 }
 
 function defaultLogHandler(entry) {
+    const safeMessage = redactText(entry.message);
     if (entry.level === 'error') {
-        console.error(entry.message);
+        console.error(safeMessage);
     } else if (entry.level === 'warn') {
-        console.warn(entry.message);
+        console.warn(safeMessage);
     } else {
-        console.log(entry.message);
+        console.log(safeMessage);
     }
+}
+
+function parseCliBooleanEnv(rawValue, fallback) {
+    const normalized = String(rawValue ?? '').trim().toLowerCase();
+    if (normalized === '1' || normalized === 'true' || normalized === 'yes' || normalized === 'on') {
+        return true;
+    }
+    if (normalized === '0' || normalized === 'false' || normalized === 'no' || normalized === 'off') {
+        return false;
+    }
+    return fallback;
 }
 
 /**
@@ -210,7 +223,7 @@ export function resolveUpdateCliProxySettings({
 
     const envEnabled = readEnvConfigValue('requestProxy.enabled', env);
     const enabled = envEnabled !== undefined
-        ? /^(?:1|true|yes)$/i.test(envEnabled)
+        ? parseCliBooleanEnv(envEnabled, Boolean(proxySection.enabled))
         : Boolean(proxySection.enabled);
 
     const envUrl = readEnvConfigValue('requestProxy.url', env);
@@ -338,7 +351,7 @@ function isExecutedDirectly() {
 
 if (isExecutedDirectly()) {
     runUpdateCli().catch((error) => {
-        console.error(error?.message || error);
+        console.error(redactText(error?.message || error));
         process.exitCode = 1;
     });
 }

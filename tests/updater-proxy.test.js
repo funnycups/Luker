@@ -413,4 +413,113 @@ describe('unified proxy integration across updater, CLI, and server lifecycle', 
             osSystemProxyResolver: osResolver,
         }));
     });
+
+    test('redacts proxy credentials from failed subprocess logs/errors, parses JSON array bypass env in CLI, and ignores invalid explicit proxy URL in lifecycle', async () => {
+        // 1. CLI JSON array bypass & boolean env parsing
+        const cfgDir = makeTempDir('luker-cli-json-env-');
+        expect(resolveUpdateCliProxySettings({
+            repoDir: cfgDir,
+            env: {
+                LUKER_REQUEST_PROXY_ENABLED: 'false',
+                LUKER_REQUEST_PROXY_URL: 'http://127.0.0.1:7890',
+                LUKER_REQUEST_PROXY_BYPASS: '["localhost","*.corp.internal"]',
+            },
+        })).toEqual({
+            enabled: false,
+            url: 'http://127.0.0.1:7890',
+            bypass: ['localhost', '*.corp.internal'],
+            systemProxyUrl: '',
+            systemProxyBypass: [],
+        });
+
+        // 2. Redaction of proxy credentials in npm subprocess stderr and error output
+        const pkgDir = makeTempDir('luker-npm-redact-');
+        const binDir = makeTempDir('luker-npm-redact-bin-');
+        fs.writeFileSync(path.join(pkgDir, 'package.json'), JSON.stringify({
+            name: '@funnycups/luker',
+            version: '2.9.0',
+        }));
+
+        const fakeNpmPath = path.join(binDir, process.platform === 'win32' ? 'npm.cmd' : 'npm');
+        if (process.platform === 'win32') {
+            fs.writeFileSync(fakeNpmPath, '@echo off\r\necho npm ERR! network proxy http://user:ultra-secret-pw@127.0.0.1:17999 failed 1>&2\r\nexit /b 1\r\n');
+        } else {
+            fs.writeFileSync(fakeNpmPath, '#!/bin/sh\necho "npm ERR! network proxy http://user:ultra-secret-pw@127.0.0.1:17999 failed" >&2\nexit 1\n');
+            fs.chmodSync(fakeNpmPath, 0o755);
+        }
+
+        process.env.PATH = `${binDir}${path.delimiter}${originalPath}`;
+        const prevForceGlobal = globalThis.FORCE_GLOBAL_MODE;
+        globalThis.FORCE_GLOBAL_MODE = true;
+        const capturedLogs = [];
+        try {
+            await expect(executeServerUpdate({
+                ring: 'release',
+                targetVersion: '2.10.0',
+                repoDir: pkgDir,
+                npmRegistryBase: 'https://registry.npmjs.org',
+                onLog: (entry) => capturedLogs.push(entry.message),
+            })).rejects.toThrow();
+        } finally {
+            globalThis.FORCE_GLOBAL_MODE = prevForceGlobal;
+        }
+        expect(capturedLogs.join('\n')).not.toContain('ultra-secret-pw');
+        expect(capturedLogs.join('\n')).toContain('http://***:***@127.0.0.1:17999');
+
+        // 3. Lifecycle does not delegate untrusted SSRF filtering when explicit requestProxy has an invalid/empty URL
+        const initPrivateFilterSpy = jest.fn(() => false);
+        const lifecycle = createServerLifecycle({
+            app: { use: () => {}, _router: { stack: [] } },
+            cliArgs: {
+                listen: false,
+                requestProxyEnabled: true,
+                requestProxyUrl: '',
+                requestProxyBypass: [],
+                systemProxyUrl: '',
+                systemProxyBypass: [],
+                enableKeepAlive: false,
+            },
+            dataRoot: makeTempDir('luker-lifecycle-invalid-proxy-'),
+            webpackMiddleware: { runWebpackCompiler: async () => {}, dispose: () => {} },
+            inFlightRequests: new Map(),
+            apply404Middleware: () => {},
+            deps: {
+                getVersion: async () => ({ lukerVersion: '2.11.0', gitManageable: false }),
+                runStartupUpdateCheck: async () => {},
+                getUserDirectoriesList: async () => [],
+                migrateGroupChatsMetadataFormat: async () => {},
+                checkForNewContent: async () => {},
+                migrateLegacyThemesForAllUsers: async () => {},
+                migrateFlatSecrets: () => {},
+                cleanUploads: () => {},
+                migrateAccessLog: () => {},
+                diskCache: { verify: async () => {}, dispose: () => {} },
+                settingsInit: async () => {},
+                statsInit: async () => {},
+                initializeAllUserMetadata: async () => {},
+                applyPendingSafeMode: async () => {},
+                loadPlugins: async () => async () => {},
+                getDockerPrivateRanges: async () => [],
+                initPrivateRequestFilter: initPrivateFilterSpy,
+                initRequestProxy: () => {},
+                hasSystemProxyResolver: () => false,
+                createOsSystemProxyResolver: () => Object.assign(async () => '', {
+                    hasActiveProxy: async () => false,
+                    clearCache: () => {},
+                }),
+                getConfigValue: (_key, fallback) => fallback,
+                processRef: { title: 'luker', on: () => {}, stderr: { write: () => {} } },
+            },
+        });
+
+        const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
+        try {
+            await lifecycle.preSetupTasks();
+        } finally {
+            logSpy.mockRestore();
+        }
+        expect(initPrivateFilterSpy).toHaveBeenCalledWith(expect.objectContaining({
+            requestProxyEnabled: false,
+        }));
+    });
 });

@@ -22,7 +22,7 @@ import { initStorage, getStorageEngine } from '../storage/index.js';
 import { maybeFailFast } from '../storage/fail-fast.js';
 import { recoverTransientSessions } from '../transient-sessions.js';
 import { getAccessLogPath, migrateAccessLog } from '../middleware/accessLogWriter.js';
-import initRequestProxy, { hasSystemProxyResolver } from '../request-proxy.js';
+import initRequestProxy, { hasSystemProxyResolver, validateSupportedProxyUrl } from '../request-proxy.js';
 import { createOsSystemProxyResolver } from '../system-proxy.js';
 import initPrivateRequestFilter from '../private-request-filter.js';
 import { getDockerPrivateRanges } from '../docker-networks.js';
@@ -136,6 +136,7 @@ export function createServerLifecycle({
     const getDockerPrivateRangesFn = deps.getDockerPrivateRanges ?? getDockerPrivateRanges;
     const initRequestProxyFn = deps.initRequestProxy ?? initRequestProxy;
     const hasSystemProxyResolverFn = deps.hasSystemProxyResolver ?? hasSystemProxyResolver;
+    const validateSupportedProxyUrlFn = deps.validateSupportedProxyUrl ?? validateSupportedProxyUrl;
     const createOsSystemProxyResolverFn = deps.createOsSystemProxyResolver ?? createOsSystemProxyResolver;
     const getConfigValueFn = deps.getConfigValue ?? getConfigValue;
     const setWindowTitleFn = deps.setWindowTitle ?? setWindowTitle;
@@ -215,7 +216,13 @@ export function createServerLifecycle({
 
         // Configure private request filter and outbound proxy before any startup
         // network traffic (startup update checks, plugin auto-updates, etc.).
-        const hasHostSystemProxy = hasSystemProxyResolverFn();
+        const hasValidExplicitProxy = Boolean(
+            cliArgs.requestProxyEnabled && validateSupportedProxyUrlFn(cliArgs.requestProxyUrl),
+        );
+        const hasValidStaticSystemProxy = Boolean(
+            !cliArgs.requestProxyEnabled && validateSupportedProxyUrlFn(cliArgs.systemProxyUrl),
+        );
+        const hasHostSystemProxy = !cliArgs.requestProxyEnabled && hasSystemProxyResolverFn();
         const shouldUseNativeOsProxy = !cliArgs.requestProxyEnabled && !cliArgs.systemProxyUrl && !hasHostSystemProxy;
         const osSystemProxyResolver = shouldUseNativeOsProxy ? createOsSystemProxyResolverFn() : null;
         const hasActiveOsProxy = osSystemProxyResolver ? await osSystemProxyResolver.hasActiveProxy() : false;
@@ -230,7 +237,9 @@ export function createServerLifecycle({
             logAllowed: !!getConfigValueFn('privateAddressWhitelist.log.allowedRequests', false, 'boolean'),
             allowUnresolvedHosts: !!getConfigValueFn('privateAddressWhitelist.allowUnresolvedHosts', false, 'boolean'),
             enableKeepAlive: cliArgs.enableKeepAlive,
-            requestProxyEnabled: Boolean(cliArgs.requestProxyEnabled || cliArgs.systemProxyUrl || hasHostSystemProxy || hasActiveOsProxy),
+            requestProxyEnabled: Boolean(
+                hasValidExplicitProxy || hasHostSystemProxy || hasValidStaticSystemProxy || hasActiveOsProxy,
+            ),
         };
         const privateRequestFilterEnabled = initPrivateRequestFilterFn(requestFilterOptions);
 
