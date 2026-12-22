@@ -1824,6 +1824,7 @@ describe('dispatchOpenAICompatible', () => {
                 body: {
                     chat_completion_source: CHAT_COMPLETION_SOURCES.OPENROUTER,
                     model: 'google/gemini-abort-probe-test',
+                    gemini_enable_history_cache: true,
                 },
             });
 
@@ -2001,6 +2002,59 @@ describe('dispatchOpenAICompatible', () => {
                 expect(sent.reasoning_effort).toBe('none');
                 expect(sent.tools).toEqual(sampleTools);
             }
+        });
+
+        test('OPENROUTER skips /models cache probe when Gemini caching is disabled and uses configured apiUrl when enabled', async () => {
+            const disabledCtx = fakeCtx({
+                body: {
+                    chat_completion_source: CHAT_COMPLETION_SOURCES.OPENROUTER,
+                    model: 'google/gemini-2.5-cache-disabled-test',
+                    gemini_enable_system_prompt_cache: false,
+                    gemini_enable_history_cache: false,
+                    messages: [{ role: 'user', content: 'hi' }],
+                },
+                secretMap: { api_key_openrouter: 'or-key' },
+            });
+            await dispatchOpenAICompatible(disabledCtx);
+            expect(disabledCtx.fetch).toHaveBeenCalledTimes(1);
+            expect(String(disabledCtx.fetch.mock.calls[0][0])).toBe('https://openrouter.ai/api/v1/chat/completions');
+
+            const customGatewayCtx = fakeCtx({
+                body: {
+                    chat_completion_source: CHAT_COMPLETION_SOURCES.OPENROUTER,
+                    model: 'google/gemini-2.5-cache-custom-gw-test',
+                    base_url: 'https://or-gw.example/api/v1',
+                    gemini_enable_system_prompt_cache: true,
+                    gemini_enable_history_cache: false,
+                    messages: [
+                        { role: 'system', content: 'sys' },
+                        { role: 'user', content: 'hi' },
+                    ],
+                },
+                secretMap: { api_key_openrouter: 'or-key' },
+            });
+            customGatewayCtx.fetch.mockImplementation(async (url) => {
+                if (String(url).endsWith('/models')) {
+                    return {
+                        ok: true,
+                        status: 200,
+                        headers: { get: () => 'application/json' },
+                        json: async () => ({
+                            data: [{ id: 'google/gemini-2.5-cache-custom-gw-test', pricing: { input_cache_write: '0.0001' } }],
+                        }),
+                    };
+                }
+                return {
+                    ok: true,
+                    status: 200,
+                    headers: { get: () => 'application/json' },
+                    text: async () => JSON.stringify({ choices: [{ message: { content: 'ok' } }] }),
+                    json: async () => ({ choices: [{ message: { content: 'ok' } }] }),
+                };
+            });
+            await dispatchOpenAICompatible(customGatewayCtx);
+            expect(String(customGatewayCtx.fetch.mock.calls[0][0])).toBe('https://or-gw.example/api/v1/models');
+            expect(String(customGatewayCtx.fetch.mock.calls[1][0])).toBe('https://or-gw.example/api/v1/chat/completions');
         });
     });
 });

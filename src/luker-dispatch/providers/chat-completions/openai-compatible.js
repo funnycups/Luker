@@ -150,13 +150,15 @@ function getOpenRouterPlugins(body) {
  *   API, null when verification could not be performed (network failure,
  *   non-ok response, unexpected payload).
  */
-async function isOpenRouterModelCacheable(ctx, modelId) {
-    if (openRouterCacheableModels.includes(modelId)) return true;
+async function isOpenRouterModelCacheable(ctx, modelId, apiUrl = 'https://openrouter.ai/api/v1') {
+    const modelsUrl = `${apiUrl.replace(/\/+$/, '')}/models`;
+    const cacheKey = `${modelsUrl}#${modelId}`;
+    if (openRouterCacheableModels.includes(cacheKey)) return true;
     if (ctx.signal?.aborted) {
         throw createFetchAbortError(ctx.signal.reason);
     }
     try {
-        const response = await ctx.fetch('https://openrouter.ai/api/v1/models', {
+        const response = await ctx.fetch(modelsUrl, {
             method: 'GET',
             headers: { 'Accept': 'application/json' },
             signal: ctx.signal,
@@ -174,7 +176,7 @@ async function isOpenRouterModelCacheable(ctx, modelId) {
         const model = data.data.find(m => m.id === modelId);
         if (!model) return false;
         const supportsCache = model?.pricing?.input_cache_write != null;
-        if (supportsCache) openRouterCacheableModels.push(modelId);
+        if (supportsCache) openRouterCacheableModels.push(cacheKey);
         return supportsCache;
     } catch (error) {
         if (ctx.signal?.aborted) {
@@ -287,11 +289,13 @@ async function resolveOpenRouter(ctx) {
     }
     const isClaude = /^~?anthropic\/claude/.test(body.model); // "~" marks the "latest" aliases
     const isGemini = /google\/gemini/.test(body.model);
-    const modelCacheSupport = isGemini ? await isOpenRouterModelCacheable(ctx, body.model) : false;
     const enableGeminiSystemPromptCache = resolveGeminiSystemPromptCache(body);
     const enableGeminiHistoryCache = typeof body.gemini_enable_history_cache === 'boolean'
         ? body.gemini_enable_history_cache
         : getConfigValue('gemini.enableHistoryCache', false, 'boolean');
+    const modelCacheSupport = (isGemini && (enableGeminiSystemPromptCache || enableGeminiHistoryCache))
+        ? await isOpenRouterModelCacheable(ctx, body.model, apiUrl)
+        : false;
     // The models API is only advisory for cache eligibility. When it cannot be
     // reached, fall back to sending the request without markers instead of
     // failing the whole generation; the provider ignores stray cache markers.
