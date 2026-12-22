@@ -4,6 +4,8 @@ import { readFileSync, writeFileSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 import { awaitMainUI, reloadAndAwait, selectCharacterByName } from '../_lib/page.js';
+import { bootstrapCustomBackend, markOnboarded } from '../_lib/fixtures.js';
+import { startMockLLM } from '../_lib/mockLLM.js';
 import { editSelectedCharacterFields, importCharacterFile } from '../_lib/ui-character.js';
 import { write as writePngCard, read as readPngCard } from '../../../src/character-card-parser.js';
 
@@ -13,17 +15,21 @@ const SENTINEL = 'cache-sensitive-extension-value';
 
 let fileScope;
 let server;
+let mock;
 let tmpDir;
 let pngPath;
 
 test.beforeAll(async ({ workerResources }, testInfo) => {
     fileScope = await workerResources.scenario(testInfo.file);
+    mock = await startMockLLM({ scriptedReplies: ['Acknowledged.'] });
     server = await startServer({
         scope: fileScope,
         batchKey: 'server',
         scenarioId: 'resource-character',
         extraConfig: { storage: { mode: 'fs' } },
     });
+    markOnboarded({ dataRoot: server.dataRoot });
+    bootstrapCustomBackend({ dataRoot: server.dataRoot, baseURL: mock.baseURL });
 
     tmpDir = (await fileScope.directory('resource-character')).path;
     const seed = readFileSync(resolve(REPO_ROOT, 'default/content/default_Seraphina.png'));
@@ -53,6 +59,10 @@ test.beforeAll(async ({ workerResources }, testInfo) => {
     };
     pngPath = join(tmpDir, 'resource-reader.png');
     writeFileSync(pngPath, writePngCard(seed, JSON.stringify(payload)));
+});
+
+test.afterAll(async () => {
+    await mock?.stop();
 });
 
 test('loads a complete character from source fields and runtime meta', async ({ page }) => {
@@ -177,6 +187,7 @@ test('loads a complete character from source fields and runtime meta', async ({ 
             && response.request().method() === 'POST';
     });
     await page.locator('#send_textarea').fill('/sendas name="Visitor" Checking cache stability after chat save.');
+    await page.locator('#send_but:not(.displayNone)').waitFor({ state: 'visible', timeout: 30_000 });
     await page.locator('#send_but').click();
     expect((await chatWriteResponse).ok()).toBe(true);
 
@@ -274,6 +285,7 @@ test('preserves raw data.name with HTML/ampersands, reads V2-first, writes V2-on
     expect(firstMessageField).toBe('Fresh V2 greeting.');
 
     await page.locator('#send_textarea').fill('/char-get return=pipe | /setvar key=v2_char_probe');
+    await page.locator('#send_but:not(.displayNone)').waitFor({ state: 'visible', timeout: 30_000 });
     await page.locator('#send_but').click();
     await page.waitForFunction(() => {
         const raw = window.Luker.getContext().chatMetadata?.variables?.v2_char_probe;
