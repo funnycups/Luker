@@ -737,21 +737,31 @@ export function createLukerDelivery({
             if (closed || !ws || ws.readyState !== WebSocket.OPEN) break;
             const fromSeq = entry.lastSeq > 0 ? entry.lastSeq + 1 : 1;
             console.info(`[ws-delivery] resume request_id=${requestId} from_seq=${fromSeq}`);
-            ws.send(JSON.stringify({
-                type: 'resume',
-                request_id: requestId,
-                from_seq: fromSeq,
-                ...(entry.attempt ? { attempt: entry.attempt } : {}),
-                ...(entry.transientSessionId ? { transient_session_id: entry.transientSessionId } : {}),
-            }));
+            try {
+                ws.send(JSON.stringify({
+                    type: 'resume',
+                    request_id: requestId,
+                    from_seq: fromSeq,
+                    ...(entry.attempt ? { attempt: entry.attempt } : {}),
+                    ...(entry.transientSessionId ? { transient_session_id: entry.transientSessionId } : {}),
+                }));
+            } catch (err) {
+                console.warn(`[ws-delivery] resume send failed request_id=${requestId}:`, err?.message || err);
+                return;
+            }
         }
         for (const [requestId, deferEntry] of deferredPersists.entries()) {
             if (closed || !ws || ws.readyState !== WebSocket.OPEN) break;
-            ws.send(JSON.stringify({
-                type: 'defer_persist',
-                request_id: requestId,
-                ...(deferEntry.attempt ? { attempt: deferEntry.attempt } : {}),
-            }));
+            try {
+                ws.send(JSON.stringify({
+                    type: 'defer_persist',
+                    request_id: requestId,
+                    ...(deferEntry.attempt ? { attempt: deferEntry.attempt } : {}),
+                }));
+            } catch (err) {
+                console.warn(`[ws-delivery] defer_persist send failed request_id=${requestId}:`, err?.message || err);
+                return;
+            }
         }
         flushPendingPersistAcks();
     }
@@ -878,20 +888,24 @@ export function createLukerDelivery({
             previousEntry.onSettle?.();
         }
         if (ws && ws.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify(fromSeq > 0
-                ? {
-                    type: 'resume',
-                    request_id: requestId,
-                    from_seq: fromSeq,
-                    ...(attempt ? { attempt } : {}),
-                    ...(transientSessionId ? { transient_session_id: transientSessionId } : {}),
-                }
-                : {
-                    type: 'subscribe',
-                    request_id: requestId,
-                    ...(attempt ? { attempt } : {}),
-                    ...(transientSessionId ? { transient_session_id: transientSessionId } : {}),
-                }));
+            try {
+                ws.send(JSON.stringify(fromSeq > 0
+                    ? {
+                        type: 'resume',
+                        request_id: requestId,
+                        from_seq: fromSeq,
+                        ...(attempt ? { attempt } : {}),
+                        ...(transientSessionId ? { transient_session_id: transientSessionId } : {}),
+                    }
+                    : {
+                        type: 'subscribe',
+                        request_id: requestId,
+                        ...(attempt ? { attempt } : {}),
+                        ...(transientSessionId ? { transient_session_id: transientSessionId } : {}),
+                    }));
+            } catch (err) {
+                console.warn(`[ws-delivery] subscribe send failed request_id=${requestId}:`, err?.message || err);
+            }
         } else {
             // Queued: pending is populated so reconnect's resume loop will
             // pick this up. Log so a hung request in this state is diagnosable.
