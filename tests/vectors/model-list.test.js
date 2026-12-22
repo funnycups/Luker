@@ -6,143 +6,37 @@
  * source, plus the reverse-proxy credential precedence.
  */
 
-import { describe, test, expect, jest, beforeAll, beforeEach } from '@jest/globals';
+import { describe, test, expect, jest, beforeAll, beforeEach, afterAll } from '@jest/globals';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
-globalThis.__testSecrets = new Map();
-globalThis.__testSettings = {};
+let fetchMockHandler = async () => {
+    throw new Error('Unexpected node-fetch call');
+};
 
-class MockSecretResolutionError extends Error {
-    constructor(status = 400, code = 'invalid_secret_id', message = 'Failed to resolve secret.') {
-        super(message);
-        this.name = 'SecretResolutionError';
-        this.status = status;
-        this.code = code;
-    }
-}
-
-function mockResolveSecretValue({ key, secretId = '', required = false, strictSecretId = false }) {
-    if (secretId === undefined || secretId === null || secretId === '') {
-        if (strictSecretId) {
-            if (required) {
-                throw new MockSecretResolutionError(400, 'secret_missing', `No API key bound to profile for ${key}.`);
-            }
-            return '';
-        }
-        const value = globalThis.__testSecrets.get(key) || '';
-        if (!value && required) {
-            throw new MockSecretResolutionError(400, 'secret_missing', `No API key configured for ${key}.`);
-        }
-        return value;
-    }
-    if (typeof secretId !== 'string' || !secretId.trim()) {
-        throw new MockSecretResolutionError(400, 'invalid_secret_id', 'Invalid secret_id.');
-    }
-    const trimmed = secretId.trim();
-    const value = globalThis.__testSecrets.get(trimmed) || '';
-    if (!value) {
-        throw new MockSecretResolutionError(400, 'secret_not_found', `Secret "${trimmed}" was not found for ${key}.`);
-    }
-    return value;
-}
-
-function mockParseRequestedSecretId(request) {
-    const body = request?.body;
-    if (!body || typeof body !== 'object') {
-        return '';
-    }
-    const raw = Object.hasOwn(body, 'secret_id') && body.secret_id !== undefined
-        ? body.secret_id
-        : body.secretId;
-    if (raw === undefined || raw === null || raw === '') {
-        return '';
-    }
-    if (typeof raw !== 'string' || !raw.trim()) {
-        throw new MockSecretResolutionError(400, 'invalid_secret_id', 'Invalid secret_id.');
-    }
-    return raw.trim();
-}
-
-jest.unstable_mockModule('../../src/secrets/manager.js', () => ({
-    SECRET_KEYS: {
-        OPENAI: 'api_key_openai',
-        COHERE: 'api_key_cohere',
-        JINA: 'api_key_jina',
-        MISTRALAI: 'api_key_mistralai',
-        TOGETHERAI: 'api_key_togetherai',
-        OPENROUTER: 'api_key_openrouter',
-        ELECTRONHUB: 'api_key_electronhub',
-        CHUTES: 'api_key_chutes',
-        NANOGPT: 'api_key_nanogpt',
-        SILICONFLOW: 'api_key_siliconflow',
-        WORKERS_AI: 'api_key_workers_ai',
-        MAKERSUITE: 'api_key_makersuite',
-        VERTEXAI: 'api_key_vertexai',
-        VLLM: 'api_key_vllm',
-        LLAMACPP: 'api_key_llamacpp',
-    },
-    SecretResolutionError: MockSecretResolutionError,
-    parseRequestedSecretId: mockParseRequestedSecretId,
-    parseStrictSecretId: (source) => {
-        const raw = source?.body ? source.body.strict_secret_id : source;
-        return raw === true || raw === 'true';
-    },
-    resolveSecretValue: mockResolveSecretValue,
-    resolveRequestSecret: (request, key, options = {}) => {
-        const secretId = Object.hasOwn(options, 'secretId')
-            ? options.secretId
-            : mockParseRequestedSecretId(request);
-        const strictSecretId = Object.hasOwn(options, 'strictSecretId')
-            ? Boolean(options.strictSecretId)
-            : (request?.body?.strict_secret_id === true || request?.body?.strict_secret_id === 'true');
-        return mockResolveSecretValue({ key, secretId, required: options.required, strictSecretId });
-    },
-}));
-
-jest.unstable_mockModule('../../src/endpoints/google.js', () => ({
-    getVertexAIAuth: async (request) => {
-        if (request.body.reverse_proxy) {
-            return {
-                authHeader: `Bearer ${typeof request.body.proxy_password === 'string' ? request.body.proxy_password : ''}`,
-                authType: 'proxy',
-            };
-        }
-        if (request.body.vertexai_auth_mode === 'full') {
-            return { authHeader: 'Bearer full-token', projectId: 'test-project', authType: 'full' };
-        }
-        const key = globalThis.__testSecrets.get('api_key_vertexai') || '';
-        if (key) {
-            return { authHeader: `Bearer ${key}`, apiKey: key, authType: 'express' };
-        }
-        if (request.body.base_url) {
-            return { authHeader: '', apiKey: '', authType: 'keyless' };
-        }
-        throw new Error('API key is required for Vertex AI Express mode');
-    },
-}));
-
-jest.unstable_mockModule('../../src/storage/index.js', () => ({
-    getSettingsRepo: () => ({
-        get: async () => globalThis.__testSettings,
-    }),
-}));
-
-jest.unstable_mockModule('../../src/util.js', () => ({
-    color: { yellow: (s) => s, red: (s) => s, green: (s) => s, blue: (s) => s },
-    getConfigValue: (_key, defaultValue) => defaultValue,
-    trimTrailingSlash: (value) => String(value ?? '').replace(/\/$/, ''),
-    trimV1: (value) => String(value ?? '').replace(/\/$/, '').replace(/\/v1$/, ''),
+jest.unstable_mockModule('node-fetch', () => ({
+    default: async (url, options) => fetchMockHandler(String(url), options),
 }));
 
 /** @type {typeof import('../../src/vectors/model-list.js')} */
 let mod;
+/** @type {typeof import('../../src/secrets/manager.js').SecretManager} */
+let SecretManager;
+/** @type {typeof import('../../src/secrets/manager.js').SECRET_KEYS} */
+let SECRET_KEYS;
+/** @type {typeof import('../../src/storage/index.js').getSettingsRepo} */
+let getSettingsRepo;
+/** @type {typeof import('../../src/storage/index.js').initStorage} */
+let initStorage;
 
-beforeAll(async () => {
-    mod = await import('../../src/vectors/model-list.js');
-});
+const HANDLE = 'test-user';
+let tmpDir;
+let dirs;
 
-beforeEach(() => {
-    globalThis.__testSecrets.clear();
-    globalThis.__testSettings = {
+function defaultSettings() {
+    return {
         extension_settings: {
             connectionManager: {
                 profiles: [
@@ -154,6 +48,58 @@ beforeEach(() => {
             },
         },
     };
+}
+
+function writeSecret(key, value, options) {
+    return new SecretManager(dirs).writeSecret(key, value, 'test', options);
+}
+
+async function writeSettings(doc) {
+    await getSettingsRepo().save(HANDLE, doc);
+}
+
+beforeAll(async () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-vector-model-list-'));
+    dirs = {
+        root: tmpDir,
+        backups: path.join(tmpDir, 'backups'),
+    };
+    fs.mkdirSync(dirs.backups, { recursive: true });
+
+    const storage = await import('../../src/storage/index.js');
+    initStorage = storage.initStorage;
+    getSettingsRepo = storage.getSettingsRepo;
+    await initStorage({
+        mode: 'fs',
+        directoriesByHandle: (h) => {
+            if (h !== HANDLE) throw new Error(`unexpected handle: ${h}`);
+            return dirs;
+        },
+    });
+
+    const secretsMod = await import('../../src/secrets/manager.js');
+    SecretManager = secretsMod.SecretManager;
+    SECRET_KEYS = secretsMod.SECRET_KEYS;
+
+    mod = await import('../../src/vectors/model-list.js');
+});
+
+beforeEach(async () => {
+    fetchMockHandler = async () => {
+        throw new Error('Unexpected node-fetch call');
+    };
+    const secretsPath = path.join(dirs.root, 'secrets.json');
+    if (fs.existsSync(secretsPath)) {
+        fs.unlinkSync(secretsPath);
+    }
+    await writeSettings(defaultSettings());
+});
+
+afterAll(() => {
+    if (tmpDir) {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+        tmpDir = null;
+    }
 });
 
 function jsonResponse(body, { ok = true, status = 200, statusText = 'OK' } = {}) {
@@ -176,12 +122,12 @@ function makeFetch(handler) {
 }
 
 function makeRequest(body) {
-    return { body, user: { profile: { handle: 'test-user' }, directories: {} } };
+    return { body, user: { profile: { handle: HANDLE }, directories: dirs } };
 }
 
 describe('listModels — OpenAI', () => {
     test('filters embedding models and sends the bearer key', async () => {
-        globalThis.__testSecrets.set('api_key_openai', 'sk-test');
+        writeSecret(SECRET_KEYS.OPENAI, 'sk-test');
         const { fetchImpl, calls } = makeFetch(() => jsonResponse({
             data: [{ id: 'gpt-4o' }, { id: 'text-embedding-3-small' }, { id: 'text-embedding-3-large' }],
         }));
@@ -201,7 +147,7 @@ describe('listModels — OpenAI', () => {
     });
 
     test('reverse proxy URL and password take precedence over the saved secret', async () => {
-        globalThis.__testSecrets.set('api_key_openai', 'sk-saved');
+        writeSecret(SECRET_KEYS.OPENAI, 'sk-saved');
         const { fetchImpl, calls } = makeFetch(() => jsonResponse({ data: [{ id: 'text-embedding-3-small' }] }));
 
         await mod.listModels({
@@ -229,14 +175,14 @@ describe('listModels — OpenAI', () => {
     });
 
     test('base_url + secret_id resolves saved secret and disables official name filtering across cloud vector sources', async () => {
-        globalThis.__testSecrets.set('sec-oai-gw', 'sk-oai-gw');
-        globalThis.__testSecrets.set('sec-cohere-gw', 'sk-cohere-gw');
-        globalThis.__testSecrets.set('sec-jina-gw', 'sk-jina-gw');
+        const oaiSecretId = writeSecret(SECRET_KEYS.OPENAI, 'sk-oai-gw');
+        const cohereSecretId = writeSecret(SECRET_KEYS.COHERE, 'sk-cohere-gw');
+        const jinaSecretId = writeSecret(SECRET_KEYS.JINA, 'sk-jina-gw');
 
         const oai = makeFetch(() => jsonResponse({ data: [{ id: 'bge-large-en' }] }));
         const oaiModels = await mod.listModels({
             source: 'openai',
-            request: makeRequest({ base_url: 'https://oai-gw.example/v1', secret_id: 'sec-oai-gw' }),
+            request: makeRequest({ base_url: 'https://oai-gw.example/v1', secret_id: oaiSecretId }),
             fetchImpl: oai.fetchImpl,
         });
         expect(oai.calls[0].url).toBe('https://oai-gw.example/v1/models');
@@ -247,7 +193,7 @@ describe('listModels — OpenAI', () => {
         const cohereModels = await mod.listModels({
             source: 'cohere',
             mode: 'embed',
-            request: makeRequest({ base_url: 'https://cohere-gw.example/v1', secret_id: 'sec-cohere-gw' }),
+            request: makeRequest({ base_url: 'https://cohere-gw.example/v1', secret_id: cohereSecretId }),
             fetchImpl: cohere.fetchImpl,
         });
         expect(cohere.calls[0].url).toBe('https://cohere-gw.example/v1/models?endpoint=embed');
@@ -260,7 +206,7 @@ describe('listModels — OpenAI', () => {
         const jinaModels = await mod.listModels({
             source: 'jina',
             mode: 'embed',
-            request: makeRequest({ base_url: 'https://jina-gw.example/v1', secret_id: 'sec-jina-gw' }),
+            request: makeRequest({ base_url: 'https://jina-gw.example/v1', secret_id: jinaSecretId }),
             fetchImpl: jina.fetchImpl,
         });
         expect(jina.calls[0].url).toBe('https://jina-gw.example/v1/models');
@@ -269,8 +215,8 @@ describe('listModels — OpenAI', () => {
     });
 
     test('blocks saved secret exfiltration to unsaved base_url on non-draft requests', async () => {
-        globalThis.__testSecrets.set('api_key_openai', 'sk-saved-secret');
-        globalThis.__testSettings = {};
+        writeSecret(SECRET_KEYS.OPENAI, 'sk-saved-secret');
+        await writeSettings({});
         const { fetchImpl, calls } = makeFetch(() => jsonResponse({ data: [] }));
 
         await expect(mod.listModels({
@@ -337,7 +283,7 @@ describe('listModels — OpenAI', () => {
                 { id: 'mistral-large', capabilities: { completion_chat: true } },
             ],
         }));
-        globalThis.__testSecrets.set('api_key_mistralai', 'mk-1');
+        writeSecret(SECRET_KEYS.MISTRALAI, 'mk-1');
         const mistralModels = await mod.listModels({
             source: 'mistral',
             request: makeRequest({}),
@@ -359,7 +305,7 @@ describe('listModels — OpenAI', () => {
 
 describe('listModels — Cohere', () => {
     test('uses endpoint=embed for embedding profiles', async () => {
-        globalThis.__testSecrets.set('api_key_cohere', 'co-test');
+        writeSecret(SECRET_KEYS.COHERE, 'co-test');
         const { fetchImpl, calls } = makeFetch(() => jsonResponse({
             models: [{ name: 'embed-english-v3.0' }, { name: 'embed-multilingual-v3.0' }],
         }));
@@ -379,7 +325,7 @@ describe('listModels — Cohere', () => {
     });
 
     test('uses endpoint=rerank for rerank profiles', async () => {
-        globalThis.__testSecrets.set('api_key_cohere', 'co-test');
+        writeSecret(SECRET_KEYS.COHERE, 'co-test');
         const { fetchImpl, calls } = makeFetch(() => jsonResponse({ models: [{ name: 'rerank-v3.5' }] }));
 
         await mod.listModels({
@@ -393,8 +339,8 @@ describe('listModels — Cohere', () => {
     });
 
     test('allows saved Cohere secret on both api.cohere.ai and api.cohere.com official origins without profile allowlist', async () => {
-        globalThis.__testSecrets.set('api_key_cohere', 'co-saved');
-        globalThis.__testSettings = {};
+        writeSecret(SECRET_KEYS.COHERE, 'co-saved');
+        await writeSettings({});
         const { fetchImpl, calls } = makeFetch(() => jsonResponse({ models: [{ name: 'embed-v4.0' }] }));
 
         const models = await mod.listModels({
@@ -509,7 +455,7 @@ describe('listModels — ElectronHub', () => {
 
 describe('listModels — Chutes', () => {
     test('maps slug to id and name to label', async () => {
-        globalThis.__testSecrets.set('api_key_chutes', 'ch-test');
+        writeSecret(SECRET_KEYS.CHUTES, 'ch-test');
         const { fetchImpl, calls } = makeFetch(() => jsonResponse({
             items: [{ slug: 'chutes-qwen-qwen3-embedding-8b', name: 'Qwen3 Embedding 8B' }],
         }));
@@ -527,7 +473,7 @@ describe('listModels — Chutes', () => {
 
 describe('listModels — NanoGPT', () => {
     test('maps id and name from the embedding catalog', async () => {
-        globalThis.__testSecrets.set('api_key_nanogpt', 'ng-test');
+        writeSecret(SECRET_KEYS.NANOGPT, 'ng-test');
         const { fetchImpl, calls } = makeFetch(() => jsonResponse({
             data: [{ id: 'nvidia/Nemotron-3.5-Embed-1B-BF16', name: 'Nemotron 3.5 Embed 1B' }],
         }));
@@ -543,8 +489,8 @@ describe('listModels — NanoGPT', () => {
     });
 
     test('allows saved NanoGPT secret on both nano-gpt.com and api.nano-gpt.com official origins without profile allowlist', async () => {
-        globalThis.__testSecrets.set('api_key_nanogpt', 'ng-saved');
-        globalThis.__testSettings = {};
+        writeSecret(SECRET_KEYS.NANOGPT, 'ng-saved');
+        await writeSettings({});
         const { fetchImpl, calls } = makeFetch(() => jsonResponse({
             data: [{ id: 'text-embedding-3-small', name: 'TE3 Small' }],
         }));
@@ -563,7 +509,7 @@ describe('listModels — NanoGPT', () => {
 
 describe('listModels — SiliconFlow', () => {
     test('uses the international endpoint by default', async () => {
-        globalThis.__testSecrets.set('api_key_siliconflow', 'sf-test');
+        writeSecret(SECRET_KEYS.SILICONFLOW, 'sf-test');
         const { fetchImpl, calls } = makeFetch(() => jsonResponse({ data: [{ id: 'Qwen/Qwen3-Embedding-0.6B' }] }));
 
         await mod.listModels({
@@ -576,7 +522,7 @@ describe('listModels — SiliconFlow', () => {
     });
 
     test('uses the China endpoint when siliconflow_endpoint=cn', async () => {
-        globalThis.__testSecrets.set('api_key_siliconflow', 'sf-test');
+        writeSecret(SECRET_KEYS.SILICONFLOW, 'sf-test');
         const { fetchImpl, calls } = makeFetch(() => jsonResponse({ data: [] }));
 
         await mod.listModels({
@@ -591,7 +537,7 @@ describe('listModels — SiliconFlow', () => {
 
 describe('listModels — Workers AI', () => {
     test('requires an account id', async () => {
-        globalThis.__testSecrets.set('api_key_workers_ai', 'cf-test');
+        writeSecret(SECRET_KEYS.WORKERS_AI, 'cf-test');
 
         await expect(mod.listModels({
             source: 'workers_ai',
@@ -601,7 +547,7 @@ describe('listModels — Workers AI', () => {
     });
 
     test('maps result names to ids', async () => {
-        globalThis.__testSecrets.set('api_key_workers_ai', 'cf-test');
+        writeSecret(SECRET_KEYS.WORKERS_AI, 'cf-test');
         const { fetchImpl, calls } = makeFetch(() => jsonResponse({
             result: [{ name: '@cf/baai/bge-m3' }, { name: '@cf/baai/bge-large-en-v1.5' }],
         }));
@@ -622,7 +568,7 @@ describe('listModels — Workers AI', () => {
 
 describe('listModels — Google AI Studio', () => {
     test('keeps models that support embedContent', async () => {
-        globalThis.__testSecrets.set('api_key_makersuite', 'google-key');
+        writeSecret(SECRET_KEYS.MAKERSUITE, 'google-key');
         const { fetchImpl, calls } = makeFetch(() => jsonResponse({
             models: [
                 { name: 'models/text-embedding-005', supportedGenerationMethods: ['embedContent', 'batchEmbedContents'] },
@@ -642,7 +588,7 @@ describe('listModels — Google AI Studio', () => {
     });
 
     test('uses stored secret for base_url and ignores stale proxy_password', async () => {
-        globalThis.__testSecrets.set('api_key_makersuite', 'stored-ms-key');
+        writeSecret(SECRET_KEYS.MAKERSUITE, 'stored-ms-key');
         const { fetchImpl, calls } = makeFetch(() => jsonResponse({
             models: [{ name: 'models/text-embedding-005', supportedGenerationMethods: ['embedContent'] }],
         }));
@@ -657,7 +603,7 @@ describe('listModels — Google AI Studio', () => {
     });
 
     test('reverse_proxy preserves prefix and never leaks stored secret when proxy_password is empty', async () => {
-        globalThis.__testSecrets.set('api_key_makersuite', 'stored-ms-key');
+        writeSecret(SECRET_KEYS.MAKERSUITE, 'stored-ms-key');
         const { fetchImpl, calls } = makeFetch(() => jsonResponse({
             models: [{ name: 'models/text-embedding-005', supportedGenerationMethods: ['embedContent'] }],
         }));
@@ -686,6 +632,24 @@ describe('listModels — Google AI Studio', () => {
 
 describe('listModels — Vertex AI', () => {
     test('keeps publisher models whose id contains embedding', async () => {
+        const { privateKey } = crypto.generateKeyPairSync('rsa', {
+            modulusLength: 2048,
+            privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+            publicKeyEncoding: { type: 'spki', format: 'pem' },
+        });
+        writeSecret(SECRET_KEYS.VERTEXAI_SERVICE_ACCOUNT, JSON.stringify({
+            project_id: 'test-project',
+            client_email: 'tester@test-project.iam.gserviceaccount.com',
+            private_key: privateKey,
+            token_uri: 'https://oauth2.googleapis.com/token',
+        }));
+        fetchMockHandler = async (url) => {
+            if (url === 'https://oauth2.googleapis.com/token') {
+                return jsonResponse({ access_token: 'full-token', expires_in: 3600 });
+            }
+            throw new Error(`Unexpected OAuth fetch: ${url}`);
+        };
+
         const { fetchImpl, calls } = makeFetch(() => jsonResponse({
             publisherModels: [
                 { name: 'publishers/google/models/text-embedding-005' },
@@ -705,7 +669,7 @@ describe('listModels — Vertex AI', () => {
     });
 
     test('base_url with Express key targets normalized origin and sends x-goog-api-key', async () => {
-        globalThis.__testSecrets.set('api_key_vertexai', 'vx-express-key');
+        writeSecret(SECRET_KEYS.VERTEXAI, 'vx-express-key');
         const { fetchImpl, calls } = makeFetch(() => jsonResponse({
             publisherModels: [{ name: 'publishers/google/models/text-embedding-005' }],
         }));
@@ -740,7 +704,7 @@ describe('listModels — Vertex AI', () => {
     });
 
     test('reverse_proxy preserves path prefix and sends Authorization Bearer proxy_password', async () => {
-        globalThis.__testSecrets.set('api_key_vertexai', 'vx-express-key');
+        writeSecret(SECRET_KEYS.VERTEXAI, 'vx-express-key');
         const { fetchImpl, calls } = makeFetch(() => jsonResponse({
             publisherModels: [{ name: 'publishers/google/models/text-embedding-005' }],
         }));
@@ -818,8 +782,8 @@ describe('listModels — OpenAI-compatible local servers', () => {
     });
 
     test('strict_secret_id: true omits active saved vLLM / LlamaCpp Authorization headers', async () => {
-        globalThis.__testSecrets.set('api_key_vllm', 'sk-active-vllm');
-        globalThis.__testSecrets.set('api_key_llamacpp', 'sk-active-llamacpp');
+        writeSecret(SECRET_KEYS.VLLM, 'sk-active-vllm');
+        writeSecret(SECRET_KEYS.LLAMACPP, 'sk-active-llamacpp');
         const { fetchImpl, calls } = makeFetch(() => jsonResponse({ data: [{ id: 'bge-m3' }] }));
 
         await mod.listModels({
@@ -902,7 +866,7 @@ describe('listModels — error handling', () => {
     });
 
     test('encodes palm API key in non-draft models URL query string', async () => {
-        globalThis.__testSecrets.set('api_key_makersuite', 'palm+key&a=b#frag');
+        writeSecret(SECRET_KEYS.MAKERSUITE, 'palm+key&a=b#frag');
         const { fetchImpl, calls } = makeFetch(() => jsonResponse({ models: [] }));
         await mod.listModels({
             source: 'palm',
