@@ -68,16 +68,30 @@ async function findRedirectedRepositoryUrl(url) {
     probeUrl.pathname = probeUrl.pathname.replace(/\/+$/, '') + INFO_REFS_PATH;
     probeUrl.search = '?service=git-upload-pack';
 
-    const response = await fetch(probeUrl, {
-        headers: { 'User-Agent': 'git/2 (SillyTavern)' },
-        signal: AbortSignal.timeout(PREFLIGHT_TIMEOUT_MS),
-    });
-    response.body?.destroy();
-
-    const finalUrl = new URL(response.url);
-    if (!response.redirected || !finalUrl.pathname.endsWith(INFO_REFS_PATH)) {
+    let current = probeUrl;
+    let redirected = false;
+    // downstream-limit(protocol): bounds manual redirect probe loop against infinite HTTP 3xx chains
+    const MAX_PROBE_REDIRECT_HOPS = 10;
+    for (let hop = 0; hop < MAX_PROBE_REDIRECT_HOPS; hop++) {
+        await checkRemoteUrl(current);
+        const response = await fetch(current, {
+            headers: { 'User-Agent': 'git/2 (SillyTavern)' },
+            redirect: 'manual',
+            signal: AbortSignal.timeout(PREFLIGHT_TIMEOUT_MS),
+        });
+        response.body?.destroy();
+        const location = response.headers?.get?.('location');
+        if ([301, 302, 303, 307, 308].includes(response.status) && location) {
+            current = new URL(location, current);
+            redirected = true;
+            continue;
+        }
+        break;
+    }
+    if (!redirected || !current.pathname.endsWith(INFO_REFS_PATH)) {
         return null;
     }
+    const finalUrl = new URL(current);
 
     finalUrl.pathname = finalUrl.pathname.slice(0, -INFO_REFS_PATH.length);
     finalUrl.search = '';
@@ -113,7 +127,8 @@ export async function prepareGitRemoteUrl(remoteUrl) {
     let redirectedUrl = null;
     try {
         redirectedUrl = await findRedirectedRepositoryUrl(url);
-    } catch {
+    } catch (error) {
+        if (error instanceof GitRemoteNotAllowedError) throw error;
         // Not reachable, or a redirect hop was blocked by the filter (which logs it):
         // git tries the URL itself, without following redirects
     }

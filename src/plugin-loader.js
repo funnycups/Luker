@@ -5,7 +5,9 @@ import url from 'node:url';
 import express from 'express';
 import * as isomorphicGit from 'isomorphic-git';
 import { simpleGit as git, CheckRepoActions } from 'simple-git';
-import { canFallbackToBuiltinGit, shouldUseSystemGit } from './git/client.js';
+import { canFallbackToBuiltinGit, createHardenedSimpleGitOptions, noSymlinkFs, shouldUseSystemGit } from './git/client.js';
+import { getGitRemoteConfig, prepareGitRemoteUrl } from './git/remote-access.js';
+import { buildProxyEnvForUrl } from './request-proxy.js';
 import {
     buildCloneUrlCandidates,
     gitHttpClient as http,
@@ -114,7 +116,7 @@ async function cloneWithIsomorphic({ pluginUrl, pluginPath }) {
             try {
                 fs.rmSync(pluginPath, { recursive: true, force: true });
                 await isomorphicGit.clone({
-                    fs,
+                    fs: noSymlinkFs,
                     http,
                     dir: pluginPath,
                     url: candidate,
@@ -365,22 +367,28 @@ export async function installServerPlugin(pluginsPath, pluginUrl) {
     }
 
     try {
+        if (remoteUrl.startsWith('-')) {
+            throw Object.assign(new Error('Invalid plugin repository URL'), { statusCode: 400 });
+        }
+        const preparedUrl = await prepareGitRemoteUrl(remoteUrl);
         const configuredBackend = getConfiguredGitBackend();
         if (!shouldUseSystemGit(configuredBackend)) {
             await cloneWithIsomorphic({
-                pluginUrl: remoteUrl,
+                pluginUrl: preparedUrl,
                 pluginPath: targetPath,
             });
         } else {
             try {
-                await git().clone(remoteUrl, targetPath, { '--depth': 1 });
+                const proxyEnv = await buildProxyEnvForUrl(preparedUrl);
+                const sg = git(createHardenedSimpleGitOptions({ config: getGitRemoteConfig() }));
+                await (proxyEnv ? sg.env(proxyEnv) : sg).clone(preparedUrl, targetPath, { '--depth': 1, '--config': 'core.symlinks=false' });
             } catch (error) {
                 if (!canFallbackToBuiltinGit(configuredBackend, error)) {
                     throw error;
                 }
 
                 await cloneWithIsomorphic({
-                    pluginUrl: remoteUrl,
+                    pluginUrl: preparedUrl,
                     pluginPath: targetPath,
                 });
             }

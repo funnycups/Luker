@@ -27,14 +27,32 @@ beforeEach(() => {
     mockCheckPrivateRequestUrl.mockReset();
     mockCheckPrivateRequestUrl.mockResolvedValue(undefined);
     // No redirect by default
-    mockFetch.mockImplementation(async (url) => ({ url: String(url), redirected: false, body: null }));
+    mockFetch.mockImplementation(async (url) => ({
+        status: 200,
+        url: String(url),
+        redirected: false,
+        headers: { get: () => null },
+        body: null,
+    }));
 });
 
 /**
- * @param {string} finalUrl URL the probe request ends up at
+ * @param {string} finalUrl URL the probe request redirects to
  */
 function mockRedirectTo(finalUrl) {
-    mockFetch.mockImplementation(async () => ({ url: finalUrl, redirected: true, body: null }));
+    mockFetch
+        .mockImplementationOnce(async (url) => ({
+            status: 302,
+            url: String(url),
+            headers: { get: name => String(name).toLowerCase() === 'location' ? finalUrl : null },
+            body: null,
+        }))
+        .mockImplementationOnce(async (url) => ({
+            status: 200,
+            url: String(url),
+            headers: { get: () => null },
+            body: null,
+        }));
 }
 
 describe('git remote access', () => {
@@ -80,8 +98,12 @@ describe('git remote access', () => {
         mockRedirectTo('https://gitlab.com/owner/repo.git/info/refs?service=git-upload-pack');
 
         await expect(remoteAccess.prepareGitRemoteUrl('https://gitlab.com/owner/repo')).resolves.toBe('https://gitlab.com/owner/repo.git');
-        expect(mockCheckPrivateRequestUrl).toHaveBeenCalledTimes(2);
-        expect(String(mockCheckPrivateRequestUrl.mock.calls[1][0])).toBe('https://gitlab.com/owner/repo.git');
+        expect(mockCheckPrivateRequestUrl.mock.calls.map(c => String(c[0]))).toEqual([
+            'https://gitlab.com/owner/repo',
+            'https://gitlab.com/owner/repo/info/refs?service=git-upload-pack',
+            'https://gitlab.com/owner/repo.git/info/refs?service=git-upload-pack',
+            'https://gitlab.com/owner/repo.git',
+        ]);
     });
 
     test('refuses a redirect to a blocked address', async () => {
@@ -91,6 +113,16 @@ describe('git remote access', () => {
             .mockRejectedValueOnce(new Error('Blocked request to private IP address: 10.0.0.5'));
 
         await expect(remoteAccess.prepareGitRemoteUrl('https://example.com/owner/repo')).rejects.toBeInstanceOf(remoteAccess.GitRemoteNotAllowedError);
+    });
+
+    test('propagates GitRemoteNotAllowedError when a redirect hop probe is blocked mid-chain', async () => {
+        mockRedirectTo('http://127.0.0.1/internal/info/refs?service=git-upload-pack');
+        mockCheckPrivateRequestUrl
+            .mockResolvedValueOnce(undefined)
+            .mockRejectedValueOnce(new Error('Blocked request to private IP address: 127.0.0.1'));
+
+        await expect(remoteAccess.prepareGitRemoteUrl('https://example.com/owner/repo'))
+            .rejects.toBeInstanceOf(remoteAccess.GitRemoteNotAllowedError);
     });
 
     test('keeps credentials only for a redirect on the same host', async () => {

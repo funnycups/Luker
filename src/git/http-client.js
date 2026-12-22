@@ -1,6 +1,7 @@
 import http from 'node:http';
 import https from 'node:https';
 import zlib from 'node:zlib';
+import { checkPrivateRequestUrl } from '../private-request-filter.js';
 
 const DEFAULT_USER_AGENT = 'git/luker';
 // RFC 9110 redirect loop guard — matches standard HTTP client redirect ceilings (e.g. curl/browsers).
@@ -262,7 +263,7 @@ function performRequestWithRedirects({ url, method, headers, agent, bodyBuffer, 
             }
         };
 
-        const send = (currentUrl, currentMethod, currentHeaders, currentBody, remainingRedirects) => {
+        const send = async (currentUrl, currentMethod, currentHeaders, currentBody, remainingRedirects) => {
             let parsed;
             try {
                 parsed = new URL(currentUrl);
@@ -273,6 +274,13 @@ function performRequestWithRedirects({ url, method, headers, agent, bodyBuffer, 
 
             if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
                 done(new Error(`Unsupported Git HTTP protocol: ${parsed.protocol}`));
+                return;
+            }
+
+            try {
+                await checkPrivateRequestUrl(parsed);
+            } catch (err) {
+                done(err);
                 return;
             }
 
