@@ -41,13 +41,16 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import bodyParser from 'body-parser';
 
-import { router as syncRouter } from '../src/endpoints/sync.js';
 import { initStorage, getStorageEngine } from '../src/storage/index.js';
 import { SYNC_CATEGORIES } from '../src/sync/categories.js';
+import { setConfigFilePath } from '../src/util/config.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
+
+setConfigFilePath(path.join(REPO_ROOT, 'default', 'config.yaml'));
+const { router: syncRouter } = await import('../src/endpoints/sync.js');
 
 const args = process.argv.slice(2);
 const KEEP_TEMP = args.includes('--keep-temp');
