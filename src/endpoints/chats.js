@@ -336,6 +336,9 @@ function handleStateError(response, error, logLabel, {
     if (error instanceof ChatPatchValidationError) {
         return response.status(400).send({ error: patchValidationMessage });
     }
+    if (error instanceof NotFoundError) {
+        return response.status(404).send({ error: 'chat_not_found' });
+    }
     if (error instanceof StorageReadOnlyError) {
         return response.status(503).send({ error: 'storage_read_only', message: error.message });
     }

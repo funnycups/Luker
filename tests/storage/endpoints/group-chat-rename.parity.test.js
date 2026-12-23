@@ -184,16 +184,19 @@ describe('filesystem route prevalidation', () => {
     beforeEach(async () => { h = await makeEndpointHarness({ mode: 'fs', mount: app => app.use('/api/chats', chatsRouter) }); await seed(getChatRepo(), h); });
     afterEach(async () => h.cleanup());
 
-    test.each(['memory_graph', 'late-unrelated'])('actual state/patch %s orphan after empty inventory prevents conditional parent publication', async namespace => {
+    test.each(['memory_graph', 'late-unrelated'])('refuses state/patch on missing parent and preserves on-disk %s orphan against conditional publication', async namespace => {
         const repo = getChatRepo(), original = await capture(repo, h, 'old');
         const key = { kind: 'chat', handle: h.handle, charDir: '', name: 'new', ...opts('new') };
         expect(await repo.exists(h.handle, '', 'new', opts('new'))).toBe(false);
         expect(await repo.listStateNamespaces(h.handle, '', 'new', opts('new'))).toEqual([]);
         const value = { retained: ['渡口', null, false], nested: { revision: 7 } };
-        const response = await request(h.server).post('/api/chats/state/patch').send({
+        const refusal = await request(h.server).post('/api/chats/state/patch').send({
             is_group: true, id: 'new', namespace, operations: [{ op: 'add', path: '/owned', value }],
-        }).expect(200);
-        expect(response.body).toEqual({ ok: true, applied: 1, created: true });
+        }).expect(404);
+        expect(refusal.body).toEqual({ error: 'chat_not_found' });
+        expect(await repo.listStateNamespaces(h.handle, '', 'new', opts('new'))).toEqual([]);
+
+        fs.writeFileSync(statePath(h, 'new', namespace), JSON.stringify({ owned: value }), 'utf8');
         expect(await repo.exists(h.handle, '', 'new', opts('new'))).toBe(false);
         expect(await repo.getState(h.handle, '', 'new', namespace, opts('new'))).toEqual({ owned: value });
         const beforePublication = disk(h);

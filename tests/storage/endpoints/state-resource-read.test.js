@@ -128,4 +128,20 @@ describe.each(ENDPOINT_HARNESSES)('state resource GETs on $name', ({ mode }) => 
             .query({ account: harness.handle, apiId: 'bogus', name: 'Alpha', namespace: 'example' })
             .expect(400);
     });
+
+    test('returns 404 when patching state for a non-existent chat', async () => {
+        const res = await request(harness.server)
+            .post('/api/chats/state/patch')
+            .send({
+                is_group: true,
+                id: 'missing-group-chat',
+                namespace: 'example',
+                operations: [{ op: 'add', path: '/k', value: 1 }],
+            })
+            .expect(404);
+        assert.deepEqual(res.body, { error: 'chat_not_found' });
+        expect(
+            await getChatRepo().listStateNamespaces(harness.handle, '', 'missing-group-chat', { isGroup: true, groupId: 'missing-group-chat' }),
+        ).toEqual([]);
+    });
 });
