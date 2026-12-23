@@ -41,6 +41,7 @@ import {
     resolveSchemaPropertyAtPath,
 } from '../../../../public/scripts/lib/streaming-tool-reply.js';
 import { resolveEffectiveApiKey } from '../../../request-inspector.js';
+import { shouldSuppressSavedSecretForCustomHeaders } from '../../../additional-parameters.js';
 import { attachDispatchHttpStatus, createDispatchHttpError } from '../../context.js';
 import { applyAdditionalParameters } from './custom-params.js';
 import { normalizeReasoningToken } from './reasoning-params.js';
@@ -85,6 +86,7 @@ export async function dispatchMakerSuite(ctx) {
     const useVertexAi = body.chat_completion_source === CHAT_COMPLETION_SOURCES.VERTEXAI;
     const apiName = useVertexAi ? 'Google Vertex AI' : 'Google AI Studio';
 
+    const hasSelfSuppliedAuth = shouldSuppressSavedSecretForCustomHeaders(body);
     let apiUrl;
     let apiKey = '';
     let authHeader;
@@ -119,23 +121,28 @@ export async function dispatchMakerSuite(ctx) {
         }
         apiUrl = vertexEndpoint.origin.replace(/\/$/, '');
         endpointMode = vertexEndpoint.mode;
-        try {
-            const auth = await getVertexAIAuth(buildLegacyRequestShim(ctx), { signal: ctx.signal });
-            authHeader = auth.authHeader;
-            authType = auth.authType;
-            apiKey = auth.apiKey || '';
-            authProjectId = auth.projectId || '';
-            console.debug(`Using Vertex AI authentication type: ${authType}`);
-        } catch (authErr) {
-            if (authErr?.name === 'AbortError' || authErr?.code === 'ABORT_ERR' || ctx.signal?.aborted) {
-                handleProviderDispatchError(ctx, authErr, apiName);
+        if (hasSelfSuppliedAuth && endpointMode !== 'reverse_proxy') {
+            authHeader = '';
+            authType = 'keyless';
+        } else {
+            try {
+                const auth = await getVertexAIAuth(buildLegacyRequestShim(ctx), { signal: ctx.signal });
+                authHeader = auth.authHeader;
+                authType = auth.authType;
+                apiKey = auth.apiKey || '';
+                authProjectId = auth.projectId || '';
+                console.debug(`Using Vertex AI authentication type: ${authType}`);
+            } catch (authErr) {
+                if (authErr?.name === 'AbortError' || authErr?.code === 'ABORT_ERR' || ctx.signal?.aborted) {
+                    handleProviderDispatchError(ctx, authErr, apiName);
+                    return;
+                }
+                console.warn(`${apiName} authentication failed: ${authErr.message}`);
+                const taggedAuthErr = attachDispatchHttpStatus(authErr, 400);
+                ctx.inspection.fail(taggedAuthErr, taggedAuthErr.status);
+                ctx.emit.error(taggedAuthErr);
                 return;
             }
-            console.warn(`${apiName} authentication failed: ${authErr.message}`);
-            const taggedAuthErr = attachDispatchHttpStatus(authErr, 400);
-            ctx.inspection.fail(taggedAuthErr, taggedAuthErr.status);
-            ctx.emit.error(taggedAuthErr);
-            return;
         }
         if (ctx.signal?.aborted) {
             handleProviderDispatchError(ctx, createFetchAbortError(ctx.signal.reason), apiName);
@@ -148,7 +155,7 @@ export async function dispatchMakerSuite(ctx) {
                 source: 'makersuite',
                 body,
                 defaultUrl: API_MAKERSUITE,
-                readSecret: () => ctx.secrets.read(SECRET_KEYS.MAKERSUITE),
+                readSecret: () => (hasSelfSuppliedAuth ? '' : ctx.secrets.read(SECRET_KEYS.MAKERSUITE)),
             });
             new URL(endpoint.url);
         } catch (parseErr) {
@@ -167,7 +174,7 @@ export async function dispatchMakerSuite(ctx) {
         apiKey = endpoint.apiKey;
         endpointMode = endpoint.mode;
 
-        if (endpointMode === 'official' && !apiKey) {
+        if (endpointMode === 'official' && !apiKey && !hasSelfSuppliedAuth) {
             console.warn(`${apiName} API key is missing.`);
             const err = createDispatchHttpError(`${apiName} API key is missing`, 400);
             ctx.inspection.fail(err, 400);
@@ -456,7 +463,7 @@ export async function dispatchMakerSuite(ctx) {
                 headers['Authorization'] = authHeader;
             }
         } else {
-            url = endpointMode === 'base_url' && !apiKey
+            url = (!apiKey && (endpointMode === 'base_url' || hasSelfSuppliedAuth))
                 ? `${apiUrl}/${apiVersion}/models/${model}:${responseType}${stream ? '?alt=sse' : ''}`
                 : `${apiUrl}/${apiVersion}/models/${model}:${responseType}?key=${encodeURIComponent(apiKey)}${stream ? '&alt=sse' : ''}`;
         }

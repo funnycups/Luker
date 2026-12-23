@@ -19,6 +19,7 @@ import {
 } from '../../../prompt-converters.js';
 import { isInvalidUrlError, resolveUpstreamEndpoint } from '../../../util/upstream-endpoint.js';
 import { resolveEffectiveApiKey } from '../../../request-inspector.js';
+import { mergeHeadersCaseInsensitive, shouldSuppressSavedSecretForCustomHeaders } from '../../../additional-parameters.js';
 import { attachDispatchHttpStatus, createDispatchHttpError } from '../../context.js';
 import { applyAdditionalParameters } from './custom-params.js';
 import { normalizeReasoningToken } from './reasoning-params.js';
@@ -43,13 +44,14 @@ export async function dispatchDeepSeek(ctx) {
     const body = ctx.body || {};
     ctx.inspection.start();
 
+    const hasSelfSuppliedAuth = shouldSuppressSavedSecretForCustomHeaders(body);
     let endpoint;
     try {
         endpoint = resolveUpstreamEndpoint({
             source: 'deepseek',
             body,
             defaultUrl: API_DEEPSEEK,
-            readSecret: () => ctx.secrets.read(SECRET_KEYS.DEEPSEEK),
+            readSecret: () => (hasSelfSuppliedAuth ? '' : ctx.secrets.read(SECRET_KEYS.DEEPSEEK)),
         });
         new URL(endpoint.url);
     } catch (parseErr) {
@@ -67,7 +69,7 @@ export async function dispatchDeepSeek(ctx) {
 
     const { url: apiUrl, apiKey, mode: endpointMode } = endpoint;
 
-    if (endpointMode === 'official' && !apiKey) {
+    if (endpointMode === 'official' && !apiKey && !hasSelfSuppliedAuth) {
         console.warn('DeepSeek API key is missing.');
         const err = createDispatchHttpError('DeepSeek API key is missing', 400);
         ctx.inspection.fail(err, 400);
@@ -182,9 +184,9 @@ export async function dispatchDeepSeek(ctx) {
         const requestHeaders = {
             'Content-Type': 'application/json',
             ...(apiKey ? { 'Authorization': 'Bearer ' + apiKey } : {}),
-            ...headers,
         };
-        ctx.inspection.attach(fetchUrl, resolveEffectiveApiKey(requestHeaders, apiKey, ['authorization']), requestBody);
+        mergeHeadersCaseInsensitive(requestHeaders, headers);
+        ctx.inspection.attach(fetchUrl, resolveEffectiveApiKey(requestHeaders, apiKey, ['authorization', 'x-api-key', 'api-key']), requestBody);
 
         console.debug('DeepSeek request:', requestBody);
 

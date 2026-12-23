@@ -14,6 +14,7 @@ import {
     serializeOutboundMessagesForSource,
 } from '../../../prompt-converters.js';
 import { resolveEffectiveApiKey } from '../../../request-inspector.js';
+import { shouldSuppressSavedSecretForCustomHeaders } from '../../../additional-parameters.js';
 import { createDispatchHttpError } from '../../context.js';
 import { applyAdditionalParameters } from './custom-params.js';
 import { passthroughReasoningEffort } from './reasoning-params.js';
@@ -41,7 +42,7 @@ export async function dispatchAimlapi(ctx) {
         const apiKey = endpoint.apiKey;
         const isCustomEndpoint = endpoint.mode !== 'official';
 
-        if (!isCustomEndpoint && !apiKey) {
+        if (!isCustomEndpoint && !apiKey && !shouldSuppressSavedSecretForCustomHeaders(body)) {
             console.warn('AI/ML API key is missing.');
             const err = createDispatchHttpError('AI/ML API key is missing', 400);
             ctx.inspection.fail(err, 400);

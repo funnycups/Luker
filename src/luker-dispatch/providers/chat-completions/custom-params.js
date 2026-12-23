@@ -12,6 +12,8 @@ import {
     applyAdditionalBodyParameters,
     getAdditionalHeaders,
     getAdditionalParameters,
+    mergeHeadersCaseInsensitive,
+    mergeHeadersWithYamlCaseInsensitive,
 } from '../../../additional-parameters.js';
 import { excludeKeysByYaml, mergeNestedObjectWithYaml, mergeObjectWithYaml } from '../../../util.js';
 
@@ -35,13 +37,13 @@ const isPlainObject = value => Boolean(value) && typeof value === 'object' && !A
 export function applyAdditionalParameters(requestBody, headers, body, { nestedBodyKey = '' } = {}) {
     if (body?.chat_completion_source === CHAT_COMPLETION_SOURCES.CUSTOM) {
         applyAdditionalBodyParameters(requestBody, getAdditionalParameters(body));
-        mergeObjectWithYaml(headers, body?.custom_include_headers);
+        mergeHeadersWithYamlCaseInsensitive(headers, body?.custom_include_headers);
         return;
     }
 
     if (isPlainObject(body?.additional_parameters)) {
         applyAdditionalBodyParameters(requestBody, body.additional_parameters);
-        Object.assign(headers, getAdditionalHeaders(body.additional_parameters));
+        mergeHeadersCaseInsensitive(headers, getAdditionalHeaders(body.additional_parameters));
         return;
     }
 
@@ -51,7 +53,7 @@ export function applyAdditionalParameters(requestBody, headers, body, { nestedBo
         mergeObjectWithYaml(requestBody, body?.custom_include_body);
     }
     excludeKeysByYaml(requestBody, body?.custom_exclude_body);
-    mergeObjectWithYaml(headers, body?.custom_include_headers);
+    mergeHeadersWithYamlCaseInsensitive(headers, body?.custom_include_headers);
 }
 
 /**

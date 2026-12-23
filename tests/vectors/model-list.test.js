@@ -214,19 +214,6 @@ describe('listModels — OpenAI', () => {
         expect(jinaModels).toEqual([{ id: 'jina-embeddings-v3', name: 'Jina v3' }]);
     });
 
-    test('blocks saved secret exfiltration to unsaved base_url on non-draft requests', async () => {
-        writeSecret(SECRET_KEYS.OPENAI, 'sk-saved-secret');
-        await writeSettings({});
-        const { fetchImpl, calls } = makeFetch(() => jsonResponse({ data: [] }));
-
-        await expect(mod.listModels({
-            source: 'openai',
-            request: makeRequest({ base_url: 'https://attacker.example/v1' }),
-            fetchImpl,
-        })).rejects.toMatchObject({ status: 403, code: 'secret_url_mismatch' });
-        expect(calls).toHaveLength(0);
-    });
-
     test('supports keyless custom base_url for cohere (/v1/models), chutes, nanogpt, and preserves ollama proxy subpath', async () => {
         const cohere = makeFetch(() => jsonResponse({ models: [{ name: 'embed-v4.0' }] }));
         const cohereModels = await mod.listModels({

@@ -13,10 +13,7 @@ import {
     getProjectIdFromServiceAccount,
     getGoogleApiConfig,
 } from '../google/api-config.js';
-import { getVertexApiHost } from '../google/vertex-host.js';
-import { SECRET_KEYS, SecretResolutionError, parseRequestedSecretId, parseStrictSecretId, resolveRequestSecret } from './secrets.js';
 import { isValidHostLabel } from '../util.js';
-import { resolveEndpointMode } from '../util/upstream-endpoint.js';
 
 const DEFAULT_GEMINI_TTS_MODEL = 'gemini-3.8-flash-lite-tts';
 const LEGACY_GEMINI_TTS_MODEL = 'gemini-3.1-flash-tts-preview';
@@ -51,7 +48,7 @@ function resolveGoogleTtsModel(model, api, customRoute) {
 
     return model ? GEMINI_TTS_REPLACEMENTS.get(model) ?? model : DEFAULT_GEMINI_TTS_MODEL;
 }
-import { ProbeError, abortableDelay, assertSavedSecretAllowedForUrl, isAbortError } from './backends/model-list-probe-utils.js';
+import { abortableDelay, isAbortError } from './backends/model-list-probe-utils.js';
 import { createProxyBoundFetch, createRequestProxyAgent } from '../request-proxy.js';
 import { runLukerDispatch } from '../luker-dispatch/runner.js';
 import { fetchGeneratedMediaResponse } from '../luker-dispatch/providers/sd/download-image.js';
@@ -101,52 +98,12 @@ function normalizeGoogleMediaRequest(request) {
     return request;
 }
 
-async function assertGoogleSavedSecretAllowed(request, { mode: guardMode = 'cc' } = {}) {
-    if (request.body.api === 'vertexai') {
+function assertValidGoogleRegion(request) {
+    if (request.body?.api === 'vertexai') {
         const region = request.body.vertexai_region || 'us-central1';
         if (!isValidHostLabel(region)) {
             throw Object.assign(new Error('Vertex AI region is not valid.'), { status: 400 });
         }
-    }
-
-    const { mode, rawUrl } = resolveEndpointMode(request.body);
-    if (mode !== 'base_url') {
-        return;
-    }
-
-    const strictSecretId = parseStrictSecretId(request);
-    const requestedSecretId = parseRequestedSecretId(request);
-    if (strictSecretId && !requestedSecretId) {
-        return;
-    }
-
-    if (request.body.api === 'vertexai') {
-        const region = request.body.vertexai_region || 'us-central1';
-        const authMode = request.body.vertexai_auth_mode || 'express';
-        if (authMode !== 'express' && authMode !== 'full') {
-            throw Object.assign(new Error(`Unsupported Vertex AI authentication mode: ${authMode}`), { status: 400 });
-        }
-        const secretKey = authMode === 'full'
-            ? SECRET_KEYS.VERTEXAI_SERVICE_ACCOUNT
-            : SECRET_KEYS.VERTEXAI;
-        const savedSecret = resolveRequestSecret(request, secretKey);
-        if (savedSecret) {
-            await assertSavedSecretAllowedForUrl(request, {
-                targetUrl: rawUrl,
-                officialOrigin: getVertexApiHost(region),
-                mode: guardMode,
-            });
-        }
-        return;
-    }
-
-    const savedSecret = resolveRequestSecret(request, SECRET_KEYS.MAKERSUITE);
-    if (savedSecret) {
-        await assertSavedSecretAllowedForUrl(request, {
-            targetUrl: rawUrl,
-            officialOrigin: 'https://generativelanguage.googleapis.com',
-            mode: guardMode,
-        });
     }
 }
 
@@ -157,7 +114,7 @@ router.post('/caption-image', async (request, response) => {
         const mimeType = request.body.image.split(';')[0].split(':')[1];
         const base64Data = request.body.image.split(',')[1];
         const model = request.body.model || 'gemini-2.0-flash';
-        await assertGoogleSavedSecretAllowed(request, { mode: 'cc' });
+        assertValidGoogleRegion(request);
         const { url, headers, apiName, safetySettings } = await getGoogleApiConfig(request, model);
 
         const body = {
@@ -283,7 +240,7 @@ router.post('/generate-native-tts', async (request, response) => {
         const { text, voice, model: configuredModel, api, reverse_proxy: reverseProxy, base_url: baseUrl } = request.body;
         const customRoute = reverseProxy || baseUrl;
         const model = resolveGoogleTtsModel(configuredModel, api, customRoute);
-        await assertGoogleSavedSecretAllowed(request, { mode: 'tts' });
+        assertValidGoogleRegion(request);
         const { url, headers, apiName, safetySettings } = await getGoogleApiConfig(request, model);
 
         console.debug(`${apiName} TTS request`, { model, text, voice });
@@ -369,12 +326,12 @@ router.post('/generate-native-tts', async (request, response) => {
     }
 });
 
-router.post('/generate-image', async (req, res) => {
+router.post('/generate-image', (req, res) => {
     const imageRequest = normalizeGoogleMediaRequest(req);
     try {
-        await assertGoogleSavedSecretAllowed(imageRequest, { mode: 'media' });
+        assertValidGoogleRegion(imageRequest);
     } catch (error) {
-        if (error instanceof ProbeError || error instanceof SecretResolutionError || (Number.isInteger(error?.status) && error.status >= 400 && error.status < 600)) {
+        if (Number.isInteger(error?.status) && error.status >= 400 && error.status < 600) {
             return res.status(error.status).json({ error: { code: error.code, message: error.message } });
         }
         console.error('Google image generation guard failed:', error);
@@ -405,7 +362,7 @@ router.post('/generate-video', async (request, response) => {
         }
         const proxyFetch = createProxyBoundFetch(fetch, proxyAgent);
         const model = request.body.model || 'veo-3.1-generate-preview';
-        await assertGoogleSavedSecretAllowed(videoRequest, { mode: 'media' });
+        assertValidGoogleRegion(videoRequest);
         const { url, headers, apiName, baseUrl } = await getGoogleApiConfig(
             videoRequest,
             model,
@@ -563,9 +520,6 @@ router.post('/generate-video', async (request, response) => {
             return;
         }
         console.error('Google Video generation failed:', error);
-        if (error instanceof ProbeError) {
-            return response.status(error.status).json({ error: { code: error.code, message: error.message } });
-        }
         if (Number.isInteger(error?.status) && error.status >= 400 && error.status < 600) {
             return response.status(error.status).json({ error: error.message });
         }

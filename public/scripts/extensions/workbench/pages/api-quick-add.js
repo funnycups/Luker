@@ -26,7 +26,6 @@ const LOCAL_PROVIDER_IDS = new Set([
 const PROBE_ERROR_KEYS = {
     invalid_url: 'Server URL must be a valid http:// or https:// URL.',
     url_credentials_forbidden: 'Server URL must not contain embedded usernames or passwords.',
-    secret_url_mismatch: 'Enter an API key to fetch models from a custom URL.',
     proxy_not_allowed: 'Per-request network proxy is disallowed by server policy.',
     invalid_proxy_url: 'Invalid network proxy URL.',
     auth_failed: 'Authentication failed. Check your API key and endpoint.',
@@ -39,7 +38,6 @@ const PROBE_ERROR_KEYS = {
     missing_api_key: 'API key is required to fetch models for this provider.',
     missing_url: 'Server URL is required for this provider.',
     invalid_request: 'Invalid model probe request parameters.',
-    settings_read_failed: 'Could not verify saved settings on the server.',
     webllm_unavailable: 'WebLLM is not available in this browser.',
     unavailable: 'Connection Manager is not available yet',
     aborted: 'Model fetch cancelled.',
@@ -76,16 +74,6 @@ function isLoopbackHostname(hostname) {
     return false;
 }
 
-function isOfficialDefaultUrl(provider, parsedUrl) {
-    const def = String(provider?.defaultUrl || '').trim();
-    if (!def) return false;
-    try {
-        return new URL(def).origin === parsedUrl.origin;
-    } catch {
-        return false;
-    }
-}
-
 /**
  * Determine whether a provider or entered URL targets a local loopback service.
  *
@@ -108,13 +96,11 @@ export function isLocalProviderOrEndpoint(provider, apiUrl) {
 
 /**
  * Validate a Quick-Add draft before initiating a remote model-list probe.
- * Blocks probing an unsaved custom URL on a non-local provider when API key is blank,
- * while permitting blank API keys for official cloud endpoints and local endpoints.
  *
- * @param {{ mode?: string, provider?: object | null, apiUrl?: string, apiKey?: string, canReuseSavedSecret?: boolean }} spec
+ * @param {{ mode?: string, provider?: object | null, apiUrl?: string }} spec
  * @returns {{ ok: true } | { ok: false, message: string }}
  */
-export function validateDraftForProbe({ provider, apiUrl = '', apiKey = '', canReuseSavedSecret = false } = {}) {
+export function validateDraftForProbe({ provider, apiUrl = '' } = {}) {
     if (!provider) {
         return { ok: false, message: translateProbeErrorCode('unsupported_source') };
     }
@@ -122,7 +108,6 @@ export function validateDraftForProbe({ provider, apiUrl = '', apiKey = '', canR
         return { ok: false, message: translateProbeErrorCode('unsupported_source') };
     }
     const cleanUrl = String(apiUrl || '').trim();
-    const cleanKey = String(apiKey || '').trim();
     if (provider.requiresUrl && !cleanUrl) {
         return { ok: false, message: translateProbeErrorCode('missing_url') };
     }
@@ -141,12 +126,6 @@ export function validateDraftForProbe({ provider, apiUrl = '', apiKey = '', canR
         }
         if (parsed.username !== '' || parsed.password !== '') {
             return { ok: false, message: translateProbeErrorCode('url_credentials_forbidden') };
-        }
-        const isLocal = LOCAL_PROVIDER_IDS.has(String(provider.id || '').trim())
-            || isLoopbackHostname(parsed.hostname)
-            || !provider.secretKey;
-        if (!isOfficialDefaultUrl(provider, parsed) && !isLocal && !cleanKey && !canReuseSavedSecret) {
-            return { ok: false, message: i18n('Enter an API key to fetch models from a custom URL.') };
         }
     }
     return { ok: true };
@@ -239,7 +218,6 @@ export function createApiQuickAddForm(app, {
     let editingIsCatalog = true;
     let editingRawSource = '';
     let editingInitialProvider = '';
-    let editingInitialApiUrl = '';
     let advancedOpen = false;
     let submitting = false;
     let fetchingModels = false;
@@ -308,7 +286,6 @@ export function createApiQuickAddForm(app, {
         editingIsCatalog = true;
         editingRawSource = '';
         editingInitialProvider = '';
-        editingInitialApiUrl = '';
         advancedOpen = false;
         draft.mode = safeMode;
         draft.provider = first?.id || '';
@@ -345,7 +322,6 @@ export function createApiQuickAddForm(app, {
             ? (editingProfileMode !== 'tc' && inCatalog)
             : inCatalog;
         editingInitialProvider = editingIsCatalog ? rawSource : '';
-        editingInitialApiUrl = String(profile?.apiUrl || '').trim();
         advancedOpen = false;
 
         draft.mode = safeMode;
@@ -356,7 +332,6 @@ export function createApiQuickAddForm(app, {
         if (editingIsCatalog && loadedProvider && !loadedProvider.supportsUrlOverride) {
             draft.apiUrl = '';
         }
-        editingInitialApiUrl = draft.apiUrl;
         draft.apiKey = '';
         draft.model = String(profile?.model || '').trim();
         draft.assignAs = 'none';
@@ -398,8 +373,7 @@ export function createApiQuickAddForm(app, {
             intent === 'edit'
             && editingId
             && !draft.apiKey.trim()
-            && draft.provider === editingInitialProvider
-            && draft.apiUrl.trim() === editingInitialApiUrl,
+            && draft.provider === editingInitialProvider,
         );
     }
 
@@ -408,13 +382,10 @@ export function createApiQuickAddForm(app, {
         syncDetailsOpenState();
         const provider = currentProvider();
         const forwardEditingProfile = canForwardEditingProfileForProbe();
-        const reuseSavedSecret = Boolean(editingHasSecret && forwardEditingProfile);
         const check = validateDraftForProbe({
             mode: draft.mode,
             provider,
             apiUrl: draft.apiUrl,
-            apiKey: draft.apiKey,
-            canReuseSavedSecret: reuseSavedSecret,
         });
         if (!check.ok) {
             fetchError = check.message;

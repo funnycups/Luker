@@ -6,8 +6,7 @@ import {
 } from '../../constants.js';
 import { trimV1 } from '../../util.js';
 import { setAdditionalHeaders } from '../../additional-headers.js';
-import { SECRET_KEYS, SecretResolutionError, resolveRequestSecret } from '../secrets.js';
-import { ProbeError, assertSavedSecretAllowedForUrl } from './model-list-probe-utils.js';
+import { SecretResolutionError } from '../secrets.js';
 import { createHash } from 'node:crypto';
 import { runLukerDispatch } from '../../luker-dispatch/runner.js';
 import { createTextDispatchPipeline } from '../../luker-dispatch/text-pipeline.js';
@@ -16,44 +15,6 @@ import { dispatchTextCompletions, resolveApiServer } from '../../luker-dispatch/
 export { resolveApiServer };
 
 export const router = express.Router();
-
-const TEXTGEN_SECRET_GUARD_CONFIG = Object.freeze({
-    [TEXTGEN_TYPES.MANCER]: { secretKey: SECRET_KEYS.MANCER, officialOrigin: 'https://neuro.mancer.tech' },
-    [TEXTGEN_TYPES.VLLM]: { secretKey: SECRET_KEYS.VLLM, officialOrigin: '' },
-    [TEXTGEN_TYPES.APHRODITE]: { secretKey: SECRET_KEYS.APHRODITE, officialOrigin: '' },
-    [TEXTGEN_TYPES.TABBY]: { secretKey: SECRET_KEYS.TABBY, officialOrigin: '' },
-    [TEXTGEN_TYPES.TOGETHERAI]: { secretKey: SECRET_KEYS.TOGETHERAI, officialOrigin: 'https://api.together.xyz' },
-    [TEXTGEN_TYPES.OOBA]: { secretKey: SECRET_KEYS.OOBA, officialOrigin: '' },
-    [TEXTGEN_TYPES.INFERMATICAI]: { secretKey: SECRET_KEYS.INFERMATICAI, officialOrigin: 'https://api.totalgpt.ai' },
-    [TEXTGEN_TYPES.DREAMGEN]: { secretKey: SECRET_KEYS.DREAMGEN, officialOrigin: 'https://dreamgen.com' },
-    [TEXTGEN_TYPES.OPENROUTER]: { secretKey: SECRET_KEYS.OPENROUTER, officialOrigin: 'https://openrouter.ai' },
-    [TEXTGEN_TYPES.KOBOLDCPP]: { secretKey: SECRET_KEYS.KOBOLDCPP, officialOrigin: '' },
-    [TEXTGEN_TYPES.LLAMACPP]: { secretKey: SECRET_KEYS.LLAMACPP, officialOrigin: '' },
-    [TEXTGEN_TYPES.FEATHERLESS]: { secretKey: SECRET_KEYS.FEATHERLESS, officialOrigin: 'https://api.featherless.ai' },
-    [TEXTGEN_TYPES.HUGGINGFACE]: { secretKey: SECRET_KEYS.HUGGINGFACE, officialOrigin: ['https://api-inference.huggingface.co', 'https://router.huggingface.co'] },
-    [TEXTGEN_TYPES.GENERIC]: { secretKey: SECRET_KEYS.GENERIC, officialOrigin: '' },
-});
-
-async function guardTextGenSavedSecretUrl(request, rawServerUrl, apiType) {
-    const trimmedUrl = typeof rawServerUrl === 'string' ? rawServerUrl.trim() : '';
-    if (!trimmedUrl || !apiType || !Object.hasOwn(TEXTGEN_SECRET_GUARD_CONFIG, apiType)) {
-        return;
-    }
-    const { secretKey, officialOrigin } = TEXTGEN_SECRET_GUARD_CONFIG[apiType];
-    const secret = resolveRequestSecret(request, secretKey);
-    if (!secret) {
-        return;
-    }
-    const rewrittenUrl = trimmedUrl.includes('localhost')
-        ? trimmedUrl.replace('localhost', '127.0.0.1')
-        : '';
-    await assertSavedSecretAllowedForUrl(request, {
-        targetUrl: trimmedUrl,
-        alternateTargetUrl: rewrittenUrl && rewrittenUrl !== trimmedUrl ? rewrittenUrl : '',
-        officialOrigin,
-        mode: 'cc',
-    });
-}
 
 //************** Ooba/OpenAI text completions API
 router.post('/status', async function (request, response) {
@@ -64,7 +25,6 @@ router.post('/status', async function (request, response) {
     request.body.api_server = apiServer;
 
     try {
-        const rawApiServer = apiServer;
         if (request.body.api_server.indexOf('localhost') !== -1) {
             request.body.api_server = request.body.api_server.replace('localhost', '127.0.0.1');
         }
@@ -76,7 +36,6 @@ router.post('/status', async function (request, response) {
             headers: { 'Content-Type': 'application/json' },
         };
 
-        await guardTextGenSavedSecretUrl(request, rawApiServer, request.body.api_type);
         setAdditionalHeaders(request, args, baseUrl);
 
         const apiType = request.body.api_type;
@@ -191,9 +150,6 @@ router.post('/status', async function (request, response) {
 
         return response.send({ result, data: data.data });
     } catch (error) {
-        if (error instanceof ProbeError) {
-            return response.status(error.status).json({ error: { code: error.code, message: error.message } });
-        }
         if (error instanceof SecretResolutionError) {
             return response.status(error.status).json({ error: error.message });
         }
@@ -212,7 +168,6 @@ router.post('/props', async function (request, response) {
             headers: {},
         };
 
-        await guardTextGenSavedSecretUrl(request, apiServer, request.body.api_type);
         setAdditionalHeaders(request, args, baseUrl);
 
         const apiType = request.body.api_type;
@@ -239,9 +194,6 @@ router.post('/props', async function (request, response) {
         console.debug(`Model properties: ${JSON.stringify(props)}`);
         return response.send(props);
     } catch (error) {
-        if (error instanceof ProbeError) {
-            return response.status(error.status).json({ error: { code: error.code, message: error.message } });
-        }
         if (error instanceof SecretResolutionError) {
             return response.status(error.status).json({ error: error.message });
         }
@@ -262,22 +214,13 @@ router.post('/props', async function (request, response) {
  * creates the generation job, hands the request to dispatch, and streams
  * emitted chunks/end/error events out via the standard job replay path.
  */
-router.post('/generate', async (req, res) => {
+router.post('/generate', (req, res) => {
     if (!req.body) return res.sendStatus(400);
 
     const apiServer = resolveApiServer(req.body.api_type, req.body.api_server);
     if (!apiServer) return res.sendStatus(400);
     req.body.api_server = apiServer;
 
-    try {
-        await guardTextGenSavedSecretUrl(req, apiServer, req.body.api_type);
-    } catch (error) {
-        if (error instanceof ProbeError || error instanceof SecretResolutionError) {
-            return res.status(error.status).json({ error: { code: error.code, message: error.message } });
-        }
-        console.error(error);
-        return res.sendStatus(500);
-    }
     return runLukerDispatch(req, res, {
         endpoint: 'text-completions',
         select: () => dispatchTextCompletions,
@@ -397,7 +340,6 @@ llamacpp.post('/props', async function (request, response) {
             method: 'GET',
             headers: {},
         };
-        await guardTextGenSavedSecretUrl(request, request.body.server_url, TEXTGEN_TYPES.LLAMACPP);
         setAdditionalHeaders(withDefaultApiType(request, TEXTGEN_TYPES.LLAMACPP), args, baseUrl);
 
         const fetchResponse = await fetch(`${baseUrl}/props`, args);
@@ -412,9 +354,6 @@ llamacpp.post('/props', async function (request, response) {
 
         return response.send(data);
     } catch (error) {
-        if (error instanceof ProbeError) {
-            return response.status(error.status).json({ error: { code: error.code, message: error.message } });
-        }
         if (error instanceof SecretResolutionError) {
             return response.status(error.status).json({ error: error.message });
         }
@@ -435,7 +374,6 @@ llamacpp.post('/slots', async function (request, response) {
         console.debug('LlamaCpp slots request:', request.body);
         const baseUrl = trimV1(request.body.server_url);
         const typedRequest = withDefaultApiType(request, TEXTGEN_TYPES.LLAMACPP);
-        await guardTextGenSavedSecretUrl(typedRequest, request.body.server_url, TEXTGEN_TYPES.LLAMACPP);
 
         let fetchResponse;
         if (request.body.action === 'info') {
@@ -474,9 +412,6 @@ llamacpp.post('/slots', async function (request, response) {
 
         return response.send(data);
     } catch (error) {
-        if (error instanceof ProbeError) {
-            return response.status(error.status).json({ error: { code: error.code, message: error.message } });
-        }
         if (error instanceof SecretResolutionError) {
             return response.status(error.status).json({ error: error.message });
         }
@@ -501,7 +436,6 @@ tabby.post('/download', async function (request, response) {
             timeout: 0,
         };
 
-        await guardTextGenSavedSecretUrl(request, apiServer, request.body.api_type || TEXTGEN_TYPES.TABBY);
         setAdditionalHeaders(request, args, baseUrl);
 
         // Check key permissions
@@ -530,9 +464,6 @@ tabby.post('/download', async function (request, response) {
 
         return response.send({ ok: true });
     } catch (error) {
-        if (error instanceof ProbeError) {
-            return response.status(error.status).json({ error: { code: error.code, message: error.message } });
-        }
         if (error instanceof SecretResolutionError) {
             return response.status(error.status).json({ error: error.message });
         }

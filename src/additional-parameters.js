@@ -14,6 +14,9 @@ import { CHAT_COMPLETION_SOURCES } from './constants.js';
 /** Headers that carry credentials or belong to the transport. A native source sets these itself. */
 const RESERVED_HEADERS = /^(authorization|proxy-authorization|x-api-key|api-key|x-goog-api-key|cookie|set-cookie|host|content-length)$/i;
 
+/** Headers that carry upstream API authentication credentials across supported providers. */
+const CREDENTIAL_HEADERS = /^(authorization|x-api-key|api-key|x-goog-api-key)$/i;
+
 /** Keys that must never be written through a user-supplied path. */
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
@@ -159,4 +162,128 @@ export function getAdditionalHeaders(parameters) {
     }
 
     return headers;
+}
+
+/**
+ * Merges `sourceHeaders` into `target` case-insensitively so an override like
+ * `authorization` replaces an existing `Authorization` entry rather than
+ * leaving both keys on the outgoing header object.
+ *
+ * @param {Record<string, any>} target
+ * @param {Record<string, any>} sourceHeaders
+ * @returns {Record<string, any>}
+ */
+export function mergeHeadersCaseInsensitive(target, sourceHeaders) {
+    if (!isPlainObject(target) || !isPlainObject(sourceHeaders)) {
+        return target;
+    }
+    for (const [name, value] of Object.entries(sourceHeaders)) {
+        if (UNSAFE_KEYS.has(name) || value === undefined) {
+            continue;
+        }
+        const lower = name.toLowerCase();
+        for (const existing of Object.keys(target)) {
+            if (existing !== name && existing.toLowerCase() === lower) {
+                delete target[existing];
+            }
+        }
+        target[name] = value;
+    }
+    return target;
+}
+
+/**
+ * Parses a YAML header mapping (or array of mappings) and merges it into
+ * `target` case-insensitively.
+ *
+ * @param {Record<string, any>} target
+ * @param {string} yamlString
+ * @returns {Record<string, any>}
+ */
+export function mergeHeadersWithYamlCaseInsensitive(target, yamlString) {
+    if (!isPlainObject(target) || typeof yamlString !== 'string' || !yamlString.trim()) {
+        return target;
+    }
+    let parsedObject;
+    try {
+        parsedObject = yaml.parse(yamlString);
+    } catch {
+        return target;
+    }
+    const mappings = Array.isArray(parsedObject) ? parsedObject : [parsedObject];
+    for (const item of mappings) {
+        if (isPlainObject(item)) {
+            mergeHeadersCaseInsensitive(target, item);
+        }
+    }
+    return target;
+}
+
+/**
+ * Returns true when `yamlString` explicitly sets at least one non-empty
+ * upstream authentication header (`authorization`, `x-api-key`, `api-key`,
+ * `x-goog-api-key`).
+ *
+ * @param {unknown} yamlString
+ * @returns {boolean}
+ */
+export function hasCustomIncludeAuthHeaders(yamlString) {
+    if (typeof yamlString !== 'string' || !yamlString.trim()) {
+        return false;
+    }
+    const merged = {};
+    mergeHeadersWithYamlCaseInsensitive(merged, yamlString);
+    return Object.entries(merged).some(([name, value]) => (
+        CREDENTIAL_HEADERS.test(name)
+        && value !== null
+        && value !== undefined
+        && typeof value !== 'object'
+        && String(value).trim().length > 0
+    ));
+}
+
+/**
+ * Returns true when a request body specifies an explicit `secret_id` /
+ * `secretId` property (other than `undefined`, `null`, or `''`).
+ *
+ * @param {Record<string, any> | null | undefined} body
+ * @returns {boolean}
+ */
+export function hasExplicitSecretIdField(body) {
+    if (!body || typeof body !== 'object') {
+        return false;
+    }
+    if (Object.hasOwn(body, 'secret_id') && body.secret_id !== undefined && body.secret_id !== null && body.secret_id !== '') {
+        return true;
+    }
+    if (Object.hasOwn(body, 'secretId') && body.secretId !== undefined && body.secretId !== null && body.secretId !== '') {
+        return true;
+    }
+    return false;
+}
+
+/**
+ * Returns true when a legacy request (no `custom_auth` envelope and no explicit
+ * `secret_id`) supplies its own non-empty credential header through
+ * `custom_include_headers`, in which case stored secrets must not be read or
+ * attached.
+ *
+ * @param {Record<string, any> | null | undefined} body
+ * @returns {boolean}
+ */
+export function shouldSuppressSavedSecretForCustomHeaders(body) {
+    if (!body || typeof body !== 'object') {
+        return false;
+    }
+    if (body.custom_auth !== undefined || hasExplicitSecretIdField(body)) {
+        return false;
+    }
+    if (
+        body.chat_completion_source !== undefined
+        && body.chat_completion_source !== CHAT_COMPLETION_SOURCES.CUSTOM
+        && isPlainObject(body.additional_parameters)
+    ) {
+        return false;
+    }
+    return hasCustomIncludeAuthHeaders(body.custom_include_headers);
 }

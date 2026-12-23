@@ -15,6 +15,7 @@ import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { normalizeProviderBaseUrl } from '../../../util/base-url.js';
 import { getPromptNames } from '../../../prompt-converters.js';
 import { resolveEffectiveApiKey } from '../../../request-inspector.js';
+import { mergeHeadersCaseInsensitive, shouldSuppressSavedSecretForCustomHeaders } from '../../../additional-parameters.js';
 import { createDispatchHttpError } from '../../context.js';
 import { applyAdditionalParameters, reapplyAdditionalBodyExcludes } from './custom-params.js';
 import { resolveOpenAIEffort } from './reasoning-params.js';
@@ -425,9 +426,10 @@ export async function dispatchOpenAIResponses(ctx) {
 
     try {
         const apiUrl = normalizeProviderBaseUrl('openai_responses', body.responses_url || DEFAULT_RESPONSES_BASE_URL);
-        const apiKey = ctx.secrets.read(SECRET_KEYS.OPENAI_RESPONSES);
+        const hasSelfSuppliedAuth = shouldSuppressSavedSecretForCustomHeaders(body);
+        const apiKey = hasSelfSuppliedAuth ? '' : ctx.secrets.read(SECRET_KEYS.OPENAI_RESPONSES);
 
-        if (!apiKey && !body.responses_url) {
+        if (!apiKey && !hasSelfSuppliedAuth && !body.responses_url) {
             console.warn('OpenAI Responses API key is missing.');
             const err = createDispatchHttpError('OpenAI Responses API key is missing.', 400);
             ctx.inspection.fail(err, 400);
@@ -446,9 +448,9 @@ export async function dispatchOpenAIResponses(ctx) {
         const requestHeaders = {
             'Content-Type': 'application/json',
             ...(apiKey ? { 'Authorization': 'Bearer ' + apiKey } : {}),
-            ...headers,
         };
-        ctx.inspection.attach(endpointUrl, resolveEffectiveApiKey(requestHeaders, apiKey, ['authorization']), requestBody);
+        mergeHeadersCaseInsensitive(requestHeaders, headers);
+        ctx.inspection.attach(endpointUrl, resolveEffectiveApiKey(requestHeaders, apiKey, ['authorization', 'x-api-key', 'api-key', 'x-goog-api-key']), requestBody);
 
         console.debug('Responses request:', requestBody);
 

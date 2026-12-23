@@ -6,8 +6,7 @@ import { guardAbortedFetch } from '../../util/node-fetch.js';
 const fetch = guardAbortedFetch(rawFetch);
 
 import { setAdditionalHeaders, setAdditionalHeadersByType } from '../../additional-headers.js';
-import { parseRequestedSecretId, resolveRequestSecret, SECRET_KEYS, SecretResolutionError } from '../secrets.js';
-import { ProbeError, assertSavedSecretAllowedForUrl } from './model-list-probe-utils.js';
+import { parseRequestedSecretId, SecretResolutionError } from '../secrets.js';
 import { TEXTGEN_TYPES } from '../../constants.js';
 import { runLukerDispatch } from '../../luker-dispatch/runner.js';
 import { createTextDispatchPipeline } from '../../luker-dispatch/text-pipeline.js';
@@ -23,43 +22,6 @@ import {
 
 export const router = express.Router();
 
-const KOBOLD_API_TYPE_SECRET_KEYS = Object.freeze({
-    [TEXTGEN_TYPES.KOBOLDCPP]: SECRET_KEYS.KOBOLDCPP,
-    [TEXTGEN_TYPES.MANCER]: SECRET_KEYS.MANCER,
-    [TEXTGEN_TYPES.VLLM]: SECRET_KEYS.VLLM,
-    [TEXTGEN_TYPES.APHRODITE]: SECRET_KEYS.APHRODITE,
-    [TEXTGEN_TYPES.TABBY]: SECRET_KEYS.TABBY,
-    [TEXTGEN_TYPES.TOGETHERAI]: SECRET_KEYS.TOGETHERAI,
-    [TEXTGEN_TYPES.OOBA]: SECRET_KEYS.OOBA,
-    [TEXTGEN_TYPES.INFERMATICAI]: SECRET_KEYS.INFERMATICAI,
-    [TEXTGEN_TYPES.DREAMGEN]: SECRET_KEYS.DREAMGEN,
-    [TEXTGEN_TYPES.OPENROUTER]: SECRET_KEYS.OPENROUTER,
-    [TEXTGEN_TYPES.LLAMACPP]: SECRET_KEYS.LLAMACPP,
-    [TEXTGEN_TYPES.FEATHERLESS]: SECRET_KEYS.FEATHERLESS,
-    [TEXTGEN_TYPES.HUGGINGFACE]: SECRET_KEYS.HUGGINGFACE,
-    [TEXTGEN_TYPES.GENERIC]: SECRET_KEYS.GENERIC,
-});
-
-async function guardKoboldSavedSecretUrl(request, rawServerUrl, apiType) {
-    const trimmedUrl = typeof rawServerUrl === 'string' ? rawServerUrl.trim() : '';
-    if (!trimmedUrl || !apiType || !Object.hasOwn(KOBOLD_API_TYPE_SECRET_KEYS, apiType)) {
-        return;
-    }
-    const secret = resolveRequestSecret(request, KOBOLD_API_TYPE_SECRET_KEYS[apiType]);
-    if (!secret) {
-        return;
-    }
-    const rewrittenUrl = trimmedUrl.includes('localhost')
-        ? trimmedUrl.replace('localhost', '127.0.0.1')
-        : '';
-    await assertSavedSecretAllowedForUrl(request, {
-        targetUrl: trimmedUrl,
-        alternateTargetUrl: rewrittenUrl && rewrittenUrl !== trimmedUrl ? rewrittenUrl : '',
-        officialOrigin: '',
-        mode: 'cc',
-    });
-}
-
 /**
  * Kobold `/generate` — delegates to {@link dispatchKobold} via
  * {@link runLukerDispatch}. Legacy inline handler (localhost rewrite +
@@ -67,27 +29,15 @@ async function guardKoboldSavedSecretUrl(request, rawServerUrl, apiType) {
  * side-channel POST + 403/503 retry + `{detail:{msg}}` error reshape) now
  * lives in src/luker-dispatch/providers/kobold.js.
  */
-router.post('/generate', async (req, res) => {
-    try {
-        await guardKoboldSavedSecretUrl(req, req.body?.api_server, req.body?.api_type);
-    } catch (error) {
-        if (error instanceof ProbeError || error instanceof SecretResolutionError) {
-            return res.status(error.status).json({ error: { code: error.code, message: error.message } });
-        }
-        console.error(error);
-        return res.sendStatus(500);
-    }
-    return runLukerDispatch(req, res, {
-        endpoint: 'kobold',
-        select: () => dispatchKobold,
-        pipeline: createTextDispatchPipeline({ endpoint: 'kobold' }),
-    });
-});
+router.post('/generate', (req, res) => runLukerDispatch(req, res, {
+    endpoint: 'kobold',
+    select: () => dispatchKobold,
+    pipeline: createTextDispatchPipeline({ endpoint: 'kobold' }),
+}));
 
 router.post('/status', async function (request, response) {
     if (!request.body) return response.sendStatus(400);
-    const rawApiServer = String(request.body.api_server || '');
-    let api_server = rawApiServer;
+    let api_server = String(request.body.api_server || '');
     if (api_server.indexOf('localhost') != -1) {
         api_server = api_server.replace('localhost', '127.0.0.1');
     }
@@ -97,12 +47,8 @@ router.post('/status', async function (request, response) {
     };
 
     try {
-        await guardKoboldSavedSecretUrl(request, rawApiServer, request.body.api_type);
         setAdditionalHeaders(request, args, api_server);
     } catch (error) {
-        if (error instanceof ProbeError) {
-            return response.status(error.status).json({ error: { code: error.code, message: error.message } });
-        }
         if (error instanceof SecretResolutionError) {
             return response.status(error.status).json({ error: error.message });
         }
@@ -174,7 +120,6 @@ router.post('/transcribe-audio', async function (request, response) {
 
         console.debug('Transcribing audio with KoboldCpp', server);
 
-        await guardKoboldSavedSecretUrl(request, server, TEXTGEN_TYPES.KOBOLDCPP);
         const headers = {};
         const strictSecretId = request.body?.strict_secret_id === true || request.body?.strict_secret_id === 'true';
         setAdditionalHeadersByType(headers, TEXTGEN_TYPES.KOBOLDCPP, server, request.user.directories, parseRequestedSecretId(request), strictSecretId);
@@ -205,9 +150,6 @@ router.post('/transcribe-audio', async function (request, response) {
         console.debug('KoboldCpp transcription response', data);
         return response.json(data);
     } catch (error) {
-        if (error instanceof ProbeError) {
-            return response.status(error.status).json({ error: { code: error.code, message: error.message } });
-        }
         if (error instanceof SecretResolutionError) {
             return response.status(error.status).json({ error: error.message });
         }
@@ -229,7 +171,6 @@ router.post('/embed', async function (request, response) {
             return response.sendStatus(400);
         }
 
-        await guardKoboldSavedSecretUrl(request, server, TEXTGEN_TYPES.KOBOLDCPP);
         const headers = {};
         const strictSecretId = request.body?.strict_secret_id === true || request.body?.strict_secret_id === 'true';
         setAdditionalHeadersByType(headers, TEXTGEN_TYPES.KOBOLDCPP, server, request.user.directories, parseRequestedSecretId(request), strictSecretId);
@@ -267,10 +208,6 @@ router.post('/embed', async function (request, response) {
         });
         return response.json({ model, embeddings });
     } catch (error) {
-        if (error instanceof ProbeError) {
-            failEmbeddingInspection(request, error.message, error.status);
-            return response.status(error.status).json({ error: { code: error.code, message: error.message } });
-        }
         if (error instanceof SecretResolutionError) {
             failEmbeddingInspection(request, error.message, error.status);
             return response.status(error.status).json({ error: error.message });

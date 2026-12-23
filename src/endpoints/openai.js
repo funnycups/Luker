@@ -9,17 +9,19 @@ import { CustomAuthError, redactCustomKey, resolveCustomAuth } from '../custom-a
 import { getConfigValue, mergeObjectWithYaml, excludeKeysByYaml, trimV1, isValidHostLabel } from '../util.js';
 import { redactError, redactText, sanitizeUrl } from '../util/redact.js';
 import { setAdditionalHeadersByType } from '../additional-headers.js';
+import {
+    mergeHeadersCaseInsensitive,
+    mergeHeadersWithYamlCaseInsensitive,
+    shouldSuppressSavedSecretForCustomHeaders,
+} from '../additional-parameters.js';
 import { SECRET_KEYS, SecretResolutionError, parseRequestedSecretId, requireRequestSecret, resolveRequestSecret } from './secrets.js';
 import { NANOGPT_HOST } from '../nanogpt-host.js';
 import { AIMLAPI_HEADERS, OPENROUTER_HEADERS, SILICONFLOW_ENDPOINT, ZAI_ENDPOINT, POLLINATIONS_ENDPOINT } from '../constants.js';
 import { assertHttpUpstreamUrl, isInvalidUrlError, resolveEndpointMode, resolveUpstreamEndpoint } from '../util/upstream-endpoint.js';
 import { buildValidatedSubdomainUrl } from '../util/base-url.js';
 import {
-    ProbeError,
     abortableDelay,
-    assertSavedSecretAllowedForUrl,
     isAbortError,
-    resolveAlternateTargetUrl,
 } from './backends/model-list-probe-utils.js';
 import { runLukerDispatch } from '../luker-dispatch/runner.js';
 import { dispatchSdOpenaiImage } from '../luker-dispatch/providers/sd/openai-image.js';
@@ -184,20 +186,14 @@ router.post('/caption-image', async (request, response) => {
             if (cloudConfig.extraHeaders) {
                 Object.assign(headers, cloudConfig.extraHeaders);
             }
-            if (endpoint.mode === 'base_url' && key) {
-                await assertSavedSecretAllowedForUrl(request, {
-                    targetUrl: endpoint.rawUrl || endpoint.url,
-                    alternateTargetUrl: resolveAlternateTargetUrl(endpoint.rawUrl, endpoint.url),
-                    officialOrigin: cloudConfig.officialOrigin,
-                    mode: 'cc',
-                });
-            }
         }
 
         const directSecretKey = Object.hasOwn(DIRECT_CAPTION_SECRET_KEYS, api) ? DIRECT_CAPTION_SECRET_KEYS[api] : null;
         if (directSecretKey) {
             if (api === 'custom' && customAuth) {
                 key = customAuth.key;
+            } else if (api === 'custom' && shouldSuppressSavedSecretForCustomHeaders(request.body)) {
+                key = '';
             } else {
                 key = resolveRequestSecret(request, directSecretKey);
             }
@@ -205,7 +201,7 @@ router.post('/caption-image', async (request, response) => {
 
         if (api === 'custom') {
             mergeObjectWithYaml(bodyParams, request.body.custom_include_body);
-            mergeObjectWithYaml(headers, request.body.custom_include_headers);
+            mergeHeadersWithYamlCaseInsensitive(headers, request.body.custom_include_headers);
         }
 
         if (api === 'ooba') {
@@ -282,15 +278,6 @@ router.post('/caption-image', async (request, response) => {
         // The key for the selected API is set above; only add request overrides and client name headers here.
         setAdditionalHeadersByType(headers, null, apiUrl, request.user.directories, null);
 
-        if (!customAuth && (request.body.api === 'custom' || ['koboldcpp', 'vllm', 'llamacpp', 'ooba'].includes(request.body.api)) && (key || headers.Authorization)) {
-            const rawServerUrl = String(request.body.server_url || '').trim();
-            await assertSavedSecretAllowedForUrl(request, {
-                targetUrl: rawServerUrl || apiUrl,
-                alternateTargetUrl: resolveAlternateTargetUrl(rawServerUrl, apiUrl),
-                officialOrigin: '',
-                mode: 'cc',
-            });
-        }
         console.debug('Multimodal captioning request', redactCustomKey(customAuth, body));
 
         const requestHeaders = {
@@ -298,8 +285,8 @@ router.post('/caption-image', async (request, response) => {
             ...(customAuth
                 ? customAuth.headers
                 : (key ? { Authorization: `Bearer ${key}` } : {})),
-            ...headers,
         };
+        mergeHeadersCaseInsensitive(requestHeaders, headers);
 
         const result = await fetch(apiUrl, {
             method: 'POST',
@@ -327,9 +314,6 @@ router.post('/caption-image', async (request, response) => {
     } catch (error) {
         if (error instanceof CustomAuthError) {
             return response.status(400).json({ error: { message: error.message, code: error.code } });
-        }
-        if (error instanceof ProbeError) {
-            return response.status(error.status).json({ error: error.code, message: error.message });
         }
         if (error instanceof SecretResolutionError) {
             return response.status(error.status).json({ error: error.message });
@@ -645,40 +629,10 @@ router.post('/workers-ai/models/embedding', requireRequestSecret(SECRET_KEYS.WOR
     }
 });
 
-router.post('/generate-image', async (request, response) => {
-    try {
-        if (!String(request.body?.reverse_proxy || '').trim()) {
-            const rawUrl = String(request.body?.api_url || '').trim()
-                || String(request.body?.base_url || '').trim();
-            if (rawUrl) {
-                const key = resolveSdSecret(
-                    { body: request.body, user: request.user },
-                    parseRequestedSecretId(request)
-                        ? [SECRET_KEYS.OPENAI, SECRET_KEYS.OPENAI_RESPONSES]
-                        : [SECRET_KEYS.OPENAI],
-                    { allowEmpty: true },
-                );
-                if (key) {
-                    await assertSavedSecretAllowedForUrl(request, {
-                        targetUrl: rawUrl,
-                        officialOrigin: 'https://api.openai.com',
-                        mode: 'media',
-                    });
-                }
-            }
-        }
-    } catch (error) {
-        if (error instanceof ProbeError || error instanceof SecretResolutionError) {
-            return response.status(error.status).json({ error: { code: error.code, message: error.message } });
-        }
-        console.error('OpenAI image secret URL guard failed:', redactError(error));
-        return response.sendStatus(500);
-    }
-    return runLukerDispatch(request, response, {
-        endpoint: 'sd/openai',
-        select: () => dispatchSdOpenaiImage,
-    });
-});
+router.post('/generate-image', (request, response) => runLukerDispatch(request, response, {
+    endpoint: 'sd/openai',
+    select: () => dispatchSdOpenaiImage,
+}));
 
 router.post('/generate-video', async (request, response) => {
     const controller = new AbortController();
@@ -721,14 +675,6 @@ router.post('/generate-video', async (request, response) => {
         const key = endpoint.apiKey;
         if (endpoint.mode === 'official' && !key) {
             return response.status(400).json({ error: 'No API key configured.' });
-        }
-        if (endpoint.mode === 'base_url' && key) {
-            await assertSavedSecretAllowedForUrl(request, {
-                targetUrl: endpoint.rawUrl || endpoint.url,
-                alternateTargetUrl: resolveAlternateTargetUrl(endpoint.rawUrl, endpoint.url),
-                officialOrigin: 'https://api.openai.com',
-                mode: 'media',
-            });
         }
         const videosBaseUrl = `${endpoint.url.replace(/\/+$/, '')}/videos`;
         const authHeaders = key ? { 'Authorization': `Bearer ${key}` } : {};
@@ -820,9 +766,6 @@ router.post('/generate-video', async (request, response) => {
             }
             return;
         }
-        if (error instanceof ProbeError) {
-            return response.status(error.status).json({ error: error.code, message: error.message });
-        }
         if (error instanceof SecretResolutionError) {
             return response.status(error.status).json({ error: error.message });
         }
@@ -864,14 +807,6 @@ custom.post('/generate-voice', async (request, response) => {
         if (!provider_endpoint) {
             console.warn('No OpenAI-compatible TTS provider endpoint provided');
             return response.sendStatus(400);
-        }
-
-        if (key) {
-            await assertSavedSecretAllowedForUrl(request, {
-                targetUrl: provider_endpoint,
-                officialOrigin: '',
-                mode: 'tts',
-            });
         }
 
         const safeEndpoint = sanitizeUrl(provider_endpoint);
@@ -924,9 +859,6 @@ custom.post('/generate-voice', async (request, response) => {
         response.setHeader('Content-Type', result.headers.get('content-type') || 'audio/mpeg');
         return response.send(Buffer.from(buffer));
     } catch (error) {
-        if (error instanceof ProbeError) {
-            return response.status(error.status).json({ error: error.code, message: error.message });
-        }
         if (error instanceof SecretResolutionError) {
             return response.status(error.status).json({ error: error.message });
         }

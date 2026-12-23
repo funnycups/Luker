@@ -7,7 +7,6 @@ import express from 'express';
 import request from 'supertest';
 
 import { router as searchRouter } from '../../src/endpoints/search.js';
-import { SecretManager, SECRET_KEYS } from '../../src/secrets/manager.js';
 import { initStorage } from '../../src/storage/index.js';
 import { reloadConfigCache, setConfigFilePath } from '../../src/util.js';
 
@@ -121,18 +120,6 @@ describe('search routes SSRF and multi-user secret guards', () => {
             .post('/api/search/koboldcpp')
             .send({ url: `http://user:pass@127.0.0.1:${upstreamPort}`, query: 'hello' });
         expect(koboldRes.status).toBe(400);
-        expect(upstreamHits).toHaveLength(0);
-    });
-
-    test('blocks /koboldcpp when SECRET_KEYS.KOBOLDCPP is saved and target URL is not configured', async () => {
-        fs.writeFileSync(configPath, 'enableUserAccounts: false\nallowKeysExposure: false\n', 'utf8');
-        reloadConfigCache();
-        new SecretManager({ root: userRoot }).writeSecret(SECRET_KEYS.KOBOLDCPP, 'sk-kcpp-saved', 'KCPP');
-
-        const res = await request(makeApp({ admin: true }))
-            .post('/api/search/koboldcpp')
-            .send({ url: `http://127.0.0.1:${upstreamPort}`, query: 'hello' });
-        expect(res.status).toBe(403);
         expect(upstreamHits).toHaveLength(0);
     });
 });

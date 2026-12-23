@@ -475,7 +475,7 @@ describe('Standalone endpoints strict secret_id resolution', () => {
             expect(manager.readSecret(SECRET_KEYS.VOLCENGINE_ACCESS_KEY)).toBe('acc-active');
         });
 
-        test('POST /api/volcengine/generate-voice resolves VOLCENGINE_APP_ID by app_secret_id, rejects invalid app_secret_id, and guards unsaved provider_endpoint', async () => {
+        test('POST /api/volcengine/generate-voice resolves VOLCENGINE_APP_ID by app_secret_id, rejects invalid app_secret_id, and rejects non-Volcengine provider_endpoint', async () => {
             const { idB: appIdB } = writeTwoSecrets(SECRET_KEYS.VOLCENGINE_APP_ID, 'app-active', 'app-alt');
             const { idB: accessKeyIdB } = writeTwoSecrets(SECRET_KEYS.VOLCENGINE_ACCESS_KEY, 'acc-active', 'acc-alt');
 
@@ -515,17 +515,6 @@ describe('Standalone endpoints strict secret_id resolution', () => {
                     voice_speaker: 'spk-1',
                 });
             expect(nonVolcRes.status).toBe(400);
-            expect(upstreamHits).toHaveLength(0);
-
-            const blockedUrlRes = await request(makeApp())
-                .post('/api/volcengine/generate-voice')
-                .send({
-                    provider_endpoint: 'https://unsaved.volces.com/api/v3/tts/unidirectional',
-                    resource_id: 'res-1',
-                    text: 'hi',
-                    voice_speaker: 'spk-1',
-                });
-            expect(blockedUrlRes.status).toBe(403);
             expect(upstreamHits).toHaveLength(0);
         });
     });
@@ -636,14 +625,6 @@ describe('Standalone endpoints strict secret_id resolution', () => {
             expect(upstreamHits).toHaveLength(1);
             expect(upstreamHits[0].headers.authorization).toBe('Bearer minimax-alt');
             expect(manager.readSecret(SECRET_KEYS.MINIMAX)).toBe('minimax-active');
-
-            upstreamHits = [];
-            fs.writeFileSync(path.join(userRoot, 'settings.json'), JSON.stringify({}), 'utf8');
-            const blockedRes = await request(makeApp())
-                .post('/api/minimax/generate-voice')
-                .send({ text: 'hi', voiceId: 'v1', apiHost: upstreamBaseUrl, secret_id: idB });
-            expect(blockedRes.status).toBe(403);
-            expect(upstreamHits).toHaveLength(0);
         });
 
         test('POST /api/speech/elevenlabs/voices rejects nonexistent secret_id with 400 and resolves non-active secret_id', async () => {

@@ -9,6 +9,7 @@ import { dispatchLog as console } from '../../logging.js';
 import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { convertMistralMessages, embedOpenRouterMedia, getPromptNames } from '../../../prompt-converters.js';
 import { resolveEffectiveApiKey } from '../../../request-inspector.js';
+import { shouldSuppressSavedSecretForCustomHeaders } from '../../../additional-parameters.js';
 import { attachDispatchHttpStatus, createDispatchHttpError } from '../../context.js';
 import { applyAdditionalParameters } from './custom-params.js';
 import { normalizeReasoningToken } from './reasoning-params.js';
@@ -30,13 +31,14 @@ export async function dispatchMistralAI(ctx) {
     const body = ctx.body || {};
     ctx.inspection.start();
 
+    const hasSelfSuppliedAuth = shouldSuppressSavedSecretForCustomHeaders(body);
     let endpoint;
     try {
         endpoint = resolveUpstreamEndpoint({
             source: 'mistral',
             body,
             defaultUrl: API_MISTRAL,
-            readSecret: () => ctx.secrets.read(SECRET_KEYS.MISTRALAI),
+            readSecret: () => (hasSelfSuppliedAuth ? '' : ctx.secrets.read(SECRET_KEYS.MISTRALAI)),
         });
         new URL(endpoint.url);
     } catch (parseErr) {
@@ -54,7 +56,7 @@ export async function dispatchMistralAI(ctx) {
 
     const { url: apiUrl, apiKey, mode: endpointMode } = endpoint;
 
-    if (endpointMode === 'official' && !apiKey) {
+    if (endpointMode === 'official' && !apiKey && !hasSelfSuppliedAuth) {
         console.warn('MistralAI API key is missing.');
         const err = createDispatchHttpError('MistralAI API key is missing', 400);
         ctx.inspection.fail(err, 400);

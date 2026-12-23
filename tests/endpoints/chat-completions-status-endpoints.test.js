@@ -527,46 +527,6 @@ describe('POST /api/backends/chat-completions/status endpoint separation', () =>
         }
     });
 
-    test('blocks saved secrets to unsaved custom URLs on non-draft /status and /multimodal-models/{mistral,xai,moonshot}', async () => {
-        const manager = new SecretManager(dirs);
-        manager.writeSecret(SECRET_KEYS.OPENAI, 'sk-oai-secret', 'OpenAI');
-        manager.writeSecret(SECRET_KEYS.MISTRALAI, 'sk-mistral-secret', 'Mistral');
-        manager.writeSecret(SECRET_KEYS.XAI, 'sk-xai-secret', 'xAI');
-        manager.writeSecret(SECRET_KEYS.MOONSHOT, 'sk-moonshot-secret', 'Moonshot');
-        manager.writeSecret(SECRET_KEYS.VERTEXAI, 'vx-secret', 'Vertex');
-        writeSettings({});
-
-        const statusOai = await request(makeApp())
-            .post('/api/backends/chat-completions/status')
-            .send({
-                chat_completion_source: 'openai',
-                base_url: `${upstreamBaseUrl}/unsaved/v1`,
-            });
-        expect(statusOai.status).toBe(403);
-        expect(statusOai.body).toMatchObject({ error: true, code: 'secret_url_mismatch' });
-
-        const statusVertex = await request(makeApp())
-            .post('/api/backends/chat-completions/status')
-            .send({
-                chat_completion_source: 'vertexai',
-                vertexai_auth_mode: 'express',
-                vertexai_region: 'us-central1',
-                base_url: `${upstreamBaseUrl}/unsaved/v1`,
-            });
-        expect(statusVertex.status).toBe(403);
-        expect(statusVertex.body).toMatchObject({ error: true, code: 'secret_url_mismatch' });
-
-        for (const provider of ['mistral', 'xai', 'moonshot']) {
-            const mmRes = await request(makeApp())
-                .post(`/api/backends/chat-completions/multimodal-models/${provider}`)
-                .send({ base_url: `${upstreamBaseUrl}/unsaved/v1` });
-            expect(mmRes.status).toBe(403);
-            expect(mmRes.body).toMatchObject({ error: 'secret_url_mismatch' });
-        }
-
-        expect(upstreamHits).toHaveLength(0);
-    });
-
     test('supports Z.AI and keyless custom base_url probing across cloud sources', async () => {
         const zaiRes = await request(makeApp())
             .post('/api/backends/chat-completions/status')

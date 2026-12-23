@@ -3,10 +3,8 @@ import { Router } from 'express';
 
 import { resolveRequestSecret, SecretResolutionError, SECRET_KEYS } from './secrets.js';
 import { isHttpsUrlOnDomain } from '../util.js';
-import { ProbeError, assertSavedSecretAllowedForUrl } from './backends/model-list-probe-utils.js';
 
 const VOLCENGINE_DEFAULT_ENDPOINT = 'https://openspeech.bytedance.com/api/v3/tts/unidirectional';
-const VOLCENGINE_OFFICIAL_ORIGIN = 'https://openspeech.bytedance.com';
 /** Domains that host the Volcengine speech API. */
 const VOLCENGINE_DOMAINS = ['bytedance.com', 'volces.com'];
 
@@ -34,12 +32,6 @@ router.post('/generate-voice', async (req, res) => {
             console.warn('Volcengine generate-voice request missing required parameters appId or accessKey');
             return res.sendStatus(403);
         }
-
-        await assertSavedSecretAllowedForUrl(req, {
-            targetUrl: provider_endpoint,
-            officialOrigin: VOLCENGINE_OFFICIAL_ORIGIN,
-            mode: 'tts',
-        });
 
         const resourceId = req.body.resource_id;
         const text = req.body.text;
@@ -149,9 +141,6 @@ router.post('/generate-voice', async (req, res) => {
         res.set('Content-Type', 'audio/mpeg');
         res.status(200).send(finalAudioData);
     } catch (error) {
-        if (error instanceof ProbeError) {
-            return res.status(error.status).json({ error: error.message, code: error.code });
-        }
         if (error instanceof SecretResolutionError) {
             return res.status(error.status).json({ error: error.message });
         }

@@ -25,7 +25,7 @@ import {
     resolveVertexBaseUrl,
 } from '../util/upstream-endpoint.js';
 import { setAdditionalHeadersByType } from '../additional-headers.js';
-import { CLIENT_NAME_HEADERS, OPENROUTER_HEADERS, TEXTGEN_TYPES } from '../constants.js';
+import { OPENROUTER_HEADERS, TEXTGEN_TYPES } from '../constants.js';
 import { fetchGoogleModels } from '../endpoints/backends/google-models.js';
 import { buildVertexModelsUrl, fetchVertexModels, getVertexModelsHost } from '../endpoints/backends/vertex-models.js';
 import { normalizeVertexRegion } from '../endpoints/vertex-host.js';
@@ -33,12 +33,10 @@ import { getVertexAIAuth } from '../endpoints/google.js';
 import {
     MAX_MODEL_LIST_BYTES,
     ProbeError,
-    assertSavedSecretAllowedForUrl,
     classifyProbeError,
     isAbortError,
     parseDraftProbeAuth,
     readProbeJsonResponse,
-    resolveAlternateTargetUrl,
 } from '../endpoints/backends/model-list-probe-utils.js';
 
 const DEFAULT_URLS = {
@@ -59,11 +57,10 @@ const DEFAULT_URLS = {
  * @param {object} request Express request
  * @param {string} secretKey Secret store key
  * @param {{reverseProxy: string, proxyPassword: string, secretId: string}} credentials
- * @param {{isDraftProbe: boolean, draftApiKey: string, mode: 'embed'|'rerank'}} probeContext
- * @param {{targetUrl?: string, alternateTargetUrl?: string, officialOrigin?: string | string[]}} [guard]
- * @returns {Promise<string>} API key
+ * @param {{isDraftProbe: boolean, draftApiKey: string, draftNoAuth?: boolean, mode: 'embed'|'rerank'}} probeContext
+ * @returns {string} API key
  */
-async function resolveKey(request, secretKey, credentials, probeContext, { targetUrl = '', alternateTargetUrl = '', officialOrigin = '' } = {}) {
+function resolveKey(request, secretKey, credentials, probeContext) {
     if (probeContext?.isDraftProbe && probeContext.draftNoAuth) {
         return '';
     }
@@ -73,27 +70,10 @@ async function resolveKey(request, secretKey, credentials, probeContext, { targe
     if (credentials.reverseProxy && credentials.proxyPassword) {
         return credentials.proxyPassword;
     }
-    if (probeContext?.isDraftProbe && targetUrl) {
-        await assertSavedSecretAllowedForUrl(request, {
-            targetUrl,
-            alternateTargetUrl,
-            officialOrigin,
-            mode: probeContext.mode,
-        });
-    }
     if (credentials.reverseProxy) {
         return '';
     }
-    const resolvedSecret = resolveRequestSecret(request, secretKey);
-    if (!probeContext?.isDraftProbe && resolvedSecret && targetUrl) {
-        await assertSavedSecretAllowedForUrl(request, {
-            targetUrl,
-            alternateTargetUrl,
-            officialOrigin,
-            mode: probeContext.mode,
-        });
-    }
-    return resolvedSecret;
+    return resolveRequestSecret(request, secretKey);
 }
 
 /**
@@ -162,11 +142,7 @@ function resolveCloudVectorEndpoint(sourceKey, request, credentials, defaultUrl)
 
 async function listOpenAI(request, credentials, fetchImpl, probeContext) {
     const { customUrl, base } = resolveCloudVectorEndpoint('openai', request, credentials, DEFAULT_URLS.openai);
-    const key = await resolveKey(request, SECRET_KEYS.OPENAI, credentials, probeContext, {
-        targetUrl: customUrl || base,
-        alternateTargetUrl: resolveAlternateTargetUrl(customUrl, base),
-        officialOrigin: 'https://api.openai.com',
-    });
+    const key = resolveKey(request, SECRET_KEYS.OPENAI, credentials, probeContext);
     const data = await fetchJson(`${base}/models`, {
         headers: key ? { Authorization: `Bearer ${key}` } : {},
         fetchImpl,
@@ -185,11 +161,7 @@ async function listOpenAI(request, credentials, fetchImpl, probeContext) {
 async function listCohere(request, credentials, mode, fetchImpl, probeContext) {
     const { customUrl, base, isReverseProxy } = resolveCloudVectorEndpoint('cohere', request, credentials, DEFAULT_URLS.cohere);
     const modelsBase = isReverseProxy ? base : base.replace(/\/v2$/, '/v1');
-    const key = await resolveKey(request, SECRET_KEYS.COHERE, credentials, probeContext, {
-        targetUrl: customUrl || modelsBase,
-        alternateTargetUrl: resolveAlternateTargetUrl(customUrl, modelsBase),
-        officialOrigin: ['https://api.cohere.ai', 'https://api.cohere.com'],
-    });
+    const key = resolveKey(request, SECRET_KEYS.COHERE, credentials, probeContext);
     if (!key && !customUrl) {
         if (probeContext.isDraftProbe) {
             throw new ProbeError(400, 'missing_api_key', 'No Cohere API key found.');
@@ -210,11 +182,7 @@ async function listCohere(request, credentials, mode, fetchImpl, probeContext) {
 
 async function listJina(request, credentials, mode, fetchImpl, probeContext) {
     const { customUrl, base } = resolveCloudVectorEndpoint('jina', request, credentials, DEFAULT_URLS.jina);
-    const key = await resolveKey(request, SECRET_KEYS.JINA, credentials, probeContext, {
-        targetUrl: customUrl || base,
-        alternateTargetUrl: resolveAlternateTargetUrl(customUrl, base),
-        officialOrigin: 'https://api.jina.ai',
-    });
+    const key = resolveKey(request, SECRET_KEYS.JINA, credentials, probeContext);
     const data = await fetchJson(`${base}/models`, {
         headers: key ? { Authorization: `Bearer ${key}` } : {},
         fetchImpl,
@@ -236,11 +204,7 @@ async function listJina(request, credentials, mode, fetchImpl, probeContext) {
 
 async function listMistral(request, credentials, fetchImpl, probeContext) {
     const { customUrl, base } = resolveCloudVectorEndpoint('mistral', request, credentials, DEFAULT_URLS.mistral);
-    const key = await resolveKey(request, SECRET_KEYS.MISTRALAI, credentials, probeContext, {
-        targetUrl: customUrl || base,
-        alternateTargetUrl: resolveAlternateTargetUrl(customUrl, base),
-        officialOrigin: 'https://api.mistral.ai',
-    });
+    const key = resolveKey(request, SECRET_KEYS.MISTRALAI, credentials, probeContext);
     if (!key && !customUrl) {
         if (probeContext.isDraftProbe) {
             throw new ProbeError(400, 'missing_api_key', 'No Mistral API key found.');
@@ -262,11 +226,7 @@ async function listMistral(request, credentials, fetchImpl, probeContext) {
 
 async function listTogether(request, credentials, fetchImpl, probeContext) {
     const { customUrl, base } = resolveCloudVectorEndpoint('togetherai', request, credentials, DEFAULT_URLS.togetherai);
-    const key = await resolveKey(request, SECRET_KEYS.TOGETHERAI, credentials, probeContext, {
-        targetUrl: customUrl || base,
-        alternateTargetUrl: resolveAlternateTargetUrl(customUrl, base),
-        officialOrigin: 'https://api.together.xyz',
-    });
+    const key = resolveKey(request, SECRET_KEYS.TOGETHERAI, credentials, probeContext);
     const data = await fetchJson(`${base}/models`, {
         headers: key ? { Authorization: `Bearer ${key}` } : {},
         fetchImpl,
@@ -279,12 +239,8 @@ async function listTogether(request, credentials, fetchImpl, probeContext) {
 }
 
 async function listOpenRouter(request, credentials, fetchImpl, probeContext) {
-    const { customUrl, base } = resolveCloudVectorEndpoint('openrouter', request, credentials, DEFAULT_URLS.openrouter);
-    const key = await resolveKey(request, SECRET_KEYS.OPENROUTER, credentials, probeContext, {
-        targetUrl: customUrl || base,
-        alternateTargetUrl: resolveAlternateTargetUrl(customUrl, base),
-        officialOrigin: 'https://openrouter.ai',
-    });
+    const { base } = resolveCloudVectorEndpoint('openrouter', request, credentials, DEFAULT_URLS.openrouter);
+    const key = resolveKey(request, SECRET_KEYS.OPENROUTER, credentials, probeContext);
     const data = await fetchJson(`${base}/models?output_modalities=embeddings`, {
         headers: {
             ...OPENROUTER_HEADERS,
@@ -300,11 +256,7 @@ async function listOpenRouter(request, credentials, fetchImpl, probeContext) {
 
 async function listElectronHub(request, credentials, fetchImpl, probeContext) {
     const { customUrl, base } = resolveCloudVectorEndpoint('electronhub', request, credentials, DEFAULT_URLS.electronhub);
-    const key = await resolveKey(request, SECRET_KEYS.ELECTRONHUB, credentials, probeContext, {
-        targetUrl: customUrl || base,
-        alternateTargetUrl: resolveAlternateTargetUrl(customUrl, base),
-        officialOrigin: 'https://api.electronhub.ai',
-    });
+    const key = resolveKey(request, SECRET_KEYS.ELECTRONHUB, credentials, probeContext);
     const data = await fetchJson(`${base}/models`, {
         headers: key ? { Authorization: `Bearer ${key}` } : {},
         fetchImpl,
@@ -318,11 +270,7 @@ async function listElectronHub(request, credentials, fetchImpl, probeContext) {
 
 async function listChutes(request, credentials, fetchImpl, probeContext) {
     const { customUrl, base } = resolveCloudVectorEndpoint('chutes', request, credentials, 'https://api.chutes.ai');
-    const key = await resolveKey(request, SECRET_KEYS.CHUTES, credentials, probeContext, {
-        targetUrl: customUrl || 'https://api.chutes.ai',
-        alternateTargetUrl: resolveAlternateTargetUrl(customUrl, base),
-        officialOrigin: 'https://api.chutes.ai',
-    });
+    const key = resolveKey(request, SECRET_KEYS.CHUTES, credentials, probeContext);
     if (!key && !customUrl) {
         if (probeContext.isDraftProbe) {
             throw new ProbeError(400, 'missing_api_key', 'No Chutes API key found.');
@@ -349,11 +297,7 @@ async function listChutes(request, credentials, fetchImpl, probeContext) {
 
 async function listNanoGpt(request, credentials, fetchImpl, probeContext) {
     const { customUrl, base } = resolveCloudVectorEndpoint('nanogpt', request, credentials, DEFAULT_URLS.nanogpt);
-    const key = await resolveKey(request, SECRET_KEYS.NANOGPT, credentials, probeContext, {
-        targetUrl: customUrl || 'https://nano-gpt.com',
-        alternateTargetUrl: resolveAlternateTargetUrl(customUrl, base),
-        officialOrigin: ['https://nano-gpt.com', 'https://api.nano-gpt.com'],
-    });
+    const key = resolveKey(request, SECRET_KEYS.NANOGPT, credentials, probeContext);
     if (!key && !customUrl) {
         if (probeContext.isDraftProbe) {
             throw new ProbeError(400, 'missing_api_key', 'No NanoGPT API key found.');
@@ -379,11 +323,7 @@ async function listSiliconFlow(request, credentials, fetchImpl, probeContext) {
         ? DEFAULT_URLS.siliconflowCn
         : DEFAULT_URLS.siliconflow;
     const { customUrl, base } = resolveCloudVectorEndpoint('siliconflow', request, credentials, defaultSiliconFlowUrl);
-    const key = await resolveKey(request, SECRET_KEYS.SILICONFLOW, credentials, probeContext, {
-        targetUrl: customUrl || base,
-        alternateTargetUrl: resolveAlternateTargetUrl(customUrl, base),
-        officialOrigin: ['https://api.siliconflow.com', 'https://api.siliconflow.cn'],
-    });
+    const key = resolveKey(request, SECRET_KEYS.SILICONFLOW, credentials, probeContext);
     if (!key && !customUrl) {
         if (probeContext.isDraftProbe) {
             throw new ProbeError(400, 'missing_api_key', 'No SiliconFlow API key found.');
@@ -400,10 +340,7 @@ async function listSiliconFlow(request, credentials, fetchImpl, probeContext) {
 }
 
 async function listWorkersAi(request, credentials, fetchImpl, probeContext) {
-    const key = await resolveKey(request, SECRET_KEYS.WORKERS_AI, credentials, probeContext, {
-        targetUrl: 'https://api.cloudflare.com',
-        officialOrigin: 'https://api.cloudflare.com',
-    });
+    const key = resolveKey(request, SECRET_KEYS.WORKERS_AI, credentials, probeContext);
     if (!key) {
         if (probeContext.isDraftProbe) {
             throw new ProbeError(400, 'missing_api_key', 'No Cloudflare Workers AI API key found.');
@@ -510,21 +447,7 @@ async function listMakerSuite(request, fetchImpl, probeContext) {
     } else if (ep.mode === 'reverse_proxy') {
         apiKey = typeof request.body.proxy_password === 'string' ? request.body.proxy_password : '';
     } else {
-        if (probeContext.isDraftProbe) {
-            await assertSavedSecretAllowedForUrl(request, {
-                targetUrl: ep.rawUrl || apiUrl,
-                officialOrigin: DEFAULT_URLS.makersuite,
-                mode: probeContext.mode,
-            });
-        }
         apiKey = resolveRequestSecret(request, SECRET_KEYS.MAKERSUITE);
-        if (!probeContext.isDraftProbe && apiKey && ep.mode === 'base_url') {
-            await assertSavedSecretAllowedForUrl(request, {
-                targetUrl: ep.rawUrl || apiUrl,
-                officialOrigin: DEFAULT_URLS.makersuite,
-                mode: probeContext.mode,
-            });
-        }
     }
 
     if (!apiKey && !ep.hasCustomUrl) {
@@ -560,7 +483,7 @@ async function listVertexAi(request, fetchImpl, probeContext) {
     } else {
         region = String(request.body.vertexai_region || 'us-central1');
     }
-    const { mode, origin, rawUrl } = resolveVectorVertexBaseUrl(request.body, region);
+    const { mode, origin } = resolveVectorVertexBaseUrl(request.body, region);
     /** @type {Record<string, string>} */
     let headers = {};
     let modelsUrl;
@@ -585,13 +508,6 @@ async function listVertexAi(request, fetchImpl, probeContext) {
                 modelsUrl = urlObj.toString();
             }
         } else {
-            if (mode === 'base_url') {
-                await assertSavedSecretAllowedForUrl(request, {
-                    targetUrl: rawUrl,
-                    officialOrigin: getVertexModelsHost(region),
-                    mode: probeContext.mode,
-                });
-            }
             let auth;
             try {
                 auth = await getVertexAIAuth(request, { signal: probeContext.signal });
@@ -607,20 +523,6 @@ async function listVertexAi(request, fetchImpl, probeContext) {
             ({ modelsUrl, headers } = applyVertexModelsAuth({ mode, origin, region, auth }));
         }
     } else {
-        if (mode === 'base_url') {
-            const authMode = request.body.vertexai_auth_mode || 'express';
-            const secretKey = authMode === 'full'
-                ? SECRET_KEYS.VERTEXAI_SERVICE_ACCOUNT
-                : SECRET_KEYS.VERTEXAI;
-            const savedSecret = resolveRequestSecret(request, secretKey);
-            if (savedSecret) {
-                await assertSavedSecretAllowedForUrl(request, {
-                    targetUrl: rawUrl,
-                    officialOrigin: getVertexModelsHost(region),
-                    mode: probeContext.mode,
-                });
-            }
-        }
         const auth = await getVertexAIAuth(request, { signal: probeContext.signal });
         ({ modelsUrl, headers } = applyVertexModelsAuth({ mode, origin, region, auth }));
     }
@@ -634,10 +536,6 @@ async function listVertexAi(request, fetchImpl, probeContext) {
     return mode !== 'official'
         ? models
         : models.filter(model => String(model.id).includes('embedding'));
-}
-
-function hasNonClientNameHeaders(headers) {
-    return Object.keys(headers).some(key => !Object.hasOwn(CLIENT_NAME_HEADERS, key));
 }
 
 async function listOllama(request, credentials, fetchImpl, probeContext) {
@@ -661,24 +559,8 @@ async function listOllama(request, credentials, fetchImpl, probeContext) {
     } else if (credentials.reverseProxy && credentials.proxyPassword) {
         headers['Authorization'] = `Bearer ${credentials.proxyPassword}`;
     } else {
-        if (probeContext.isDraftProbe) {
-            await assertSavedSecretAllowedForUrl(request, {
-                targetUrl: rawCustomUrl || base,
-                alternateTargetUrl: resolveAlternateTargetUrl(rawCustomUrl, base),
-                officialOrigin: '',
-                mode: probeContext.mode,
-            });
-        }
         const strictSecretId = request?.body?.strict_secret_id === true || request?.body?.strict_secret_id === 'true';
         setAdditionalHeadersByType(headers, TEXTGEN_TYPES.OLLAMA, base, request.user.directories, parseRequestedSecretId(request) || credentials.secretId || null, strictSecretId);
-        if (!probeContext.isDraftProbe && hasNonClientNameHeaders(headers)) {
-            await assertSavedSecretAllowedForUrl(request, {
-                targetUrl: rawCustomUrl || base,
-                alternateTargetUrl: resolveAlternateTargetUrl(rawCustomUrl, base),
-                officialOrigin: '',
-                mode: probeContext.mode,
-            });
-        }
     }
     const data = await fetchJson(url.toString(), { headers, fetchImpl, probeContext });
     const items = Array.isArray(data?.models) ? data.models : [];
@@ -706,26 +588,9 @@ async function listOpenAICompatibleServer(request, credentials, type, fetchImpl,
         headers['Authorization'] = `Bearer ${probeContext.draftApiKey}`;
     } else if (credentials.reverseProxy && credentials.proxyPassword) {
         headers['Authorization'] = `Bearer ${credentials.proxyPassword}`;
-    } else {
-        if (probeContext.isDraftProbe) {
-            await assertSavedSecretAllowedForUrl(request, {
-                targetUrl: rawCustomUrl || base,
-                officialOrigin: '',
-                mode: probeContext.mode,
-            });
-        }
-        if (!credentials.reverseProxy) {
-            const strictSecretId = request?.body?.strict_secret_id === true || request?.body?.strict_secret_id === 'true';
-            setAdditionalHeadersByType(headers, type, base, request.user.directories, parseRequestedSecretId(request), strictSecretId);
-            if (!probeContext.isDraftProbe && hasNonClientNameHeaders(headers)) {
-                await assertSavedSecretAllowedForUrl(request, {
-                    targetUrl: rawCustomUrl || base,
-                    alternateTargetUrl: resolveAlternateTargetUrl(rawCustomUrl, base),
-                    officialOrigin: '',
-                    mode: probeContext.mode,
-                });
-            }
-        }
+    } else if (!credentials.reverseProxy) {
+        const strictSecretId = request?.body?.strict_secret_id === true || request?.body?.strict_secret_id === 'true';
+        setAdditionalHeadersByType(headers, type, base, request.user.directories, parseRequestedSecretId(request), strictSecretId);
     }
     const data = await fetchJson(`${trimV1(base)}/v1/models`, { headers, fetchImpl, probeContext });
     return mapOpenAIStyle(data);
@@ -749,14 +614,6 @@ async function listCustomRerank(request, credentials, fetchImpl, probeContext) {
         headers['Authorization'] = `Bearer ${probeContext.draftApiKey}`;
     } else if (credentials.proxyPassword) {
         headers['Authorization'] = `Bearer ${credentials.proxyPassword}`;
-    } else {
-        if (probeContext.isDraftProbe) {
-            await assertSavedSecretAllowedForUrl(request, {
-                targetUrl: base,
-                officialOrigin: '',
-                mode: probeContext.mode,
-            });
-        }
     }
     const data = await fetchJson(url.toString(), { headers, fetchImpl, probeContext });
     return mapOpenAIStyle(data);

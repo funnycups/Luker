@@ -16,7 +16,7 @@ import { NANOGPT_HOST } from '../nanogpt-host.js';
 import { getFileNameValidationFunction } from '../middleware/validateFileName.js';
 import { assertWritable } from '../storage/read-only-mode.js';
 import { isForwardedStorageError } from '../middleware/storage-errors.js';
-import { ProbeError, abortableDelay, assertSavedSecretAllowedForUrl, isAbortError } from './backends/model-list-probe-utils.js';
+import { abortableDelay, isAbortError } from './backends/model-list-probe-utils.js';
 import { runLukerDispatch } from '../luker-dispatch/runner.js';
 import { dispatchSdWebui } from '../luker-dispatch/providers/sd/webui.js';
 import { dispatchSdComfy, uploadComfyReferences } from '../luker-dispatch/providers/sd/comfy.js';
@@ -58,42 +58,6 @@ function getComfyWorkflows(directories) {
 }
 
 export const router = express.Router();
-
-async function guardSdSavedSecretUrl(request, primaryKeys, { officialOrigin = '', includeAllChatKeys = false } = {}) {
-    if (String(request.body?.reverse_proxy || '').trim()) {
-        return;
-    }
-    const rawUrl = resolveSdApiUrl(request.body);
-    if (!rawUrl) {
-        return;
-    }
-    const key = resolveSdSecret(
-        { body: request.body, user: request.user },
-        primaryKeys,
-        { allowEmpty: true, includeAllChatKeys },
-    );
-    if (!key) {
-        return;
-    }
-    await assertSavedSecretAllowedForUrl(request, {
-        targetUrl: rawUrl,
-        officialOrigin,
-        mode: 'media',
-    });
-}
-
-async function runGuardedSdDispatch(req, res, { endpoint, select, primaryKeys, officialOrigin = '', includeAllChatKeys = false }) {
-    try {
-        await guardSdSavedSecretUrl(req, primaryKeys, { officialOrigin, includeAllChatKeys });
-    } catch (error) {
-        if (error instanceof ProbeError || error instanceof SecretResolutionError) {
-            return res.status(error.status).json({ error: { code: error.code, message: error.message } });
-        }
-        console.error(error);
-        return res.sendStatus(500);
-    }
-    return runLukerDispatch(req, res, { endpoint, select });
-}
 
 router.post('/ping', async (request, response) => {
     try {
@@ -731,11 +695,6 @@ comfyRunPod.post('/ping', requireRequestSecret(SECRET_KEYS.COMFY_RUNPOD), async 
     try {
         const key = request.resolvedSecret;
         const rawUrl = String(request.body?.url || '').trim();
-        await assertSavedSecretAllowedForUrl(request, {
-            targetUrl: rawUrl,
-            officialOrigin: 'https://api.runpod.ai',
-            mode: 'media',
-        });
 
         const url = new URL(urlJoin(rawUrl, '/health'));
 
@@ -754,7 +713,7 @@ comfyRunPod.post('/ping', requireRequestSecret(SECRET_KEYS.COMFY_RUNPOD), async 
 
         return response.sendStatus(200);
     } catch (error) {
-        if (error instanceof ProbeError || error instanceof SecretResolutionError) {
+        if (error instanceof SecretResolutionError) {
             return response.status(error.status).json({ error: { code: error.code, message: error.message } });
         }
         console.error(error);
@@ -762,29 +721,10 @@ comfyRunPod.post('/ping', requireRequestSecret(SECRET_KEYS.COMFY_RUNPOD), async 
     }
 });
 
-comfyRunPod.post('/generate', async (req, res) => {
-    try {
-        const rawUrl = String(req.body?.url || '').trim();
-        const key = resolveSdSecret({ body: req.body, user: req.user }, SECRET_KEYS.COMFY_RUNPOD, { allowEmpty: true });
-        if (rawUrl && key) {
-            await assertSavedSecretAllowedForUrl(req, {
-                targetUrl: rawUrl,
-                officialOrigin: 'https://api.runpod.ai',
-                mode: 'media',
-            });
-        }
-    } catch (error) {
-        if (error instanceof ProbeError || error instanceof SecretResolutionError) {
-            return res.status(error.status).json({ error: { code: error.code, message: error.message } });
-        }
-        console.error(error);
-        return res.sendStatus(500);
-    }
-    return runLukerDispatch(req, res, {
-        endpoint: 'sd/comfyrunpod',
-        select: () => dispatchSdComfyRunPod,
-    });
-});
+comfyRunPod.post('/generate', (req, res) => runLukerDispatch(req, res, {
+    endpoint: 'sd/comfyrunpod',
+    select: () => dispatchSdComfyRunPod,
+}));
 
 const together = express.Router();
 
@@ -936,7 +876,6 @@ const pollinations = express.Router();
 
 pollinations.post('/models', async (request, response) => {
     try {
-        await guardSdSavedSecretUrl(request, [SECRET_KEYS.POLLINATIONS], { officialOrigin: 'https://gen.pollinations.ai' });
         const customApiUrl = resolveSdApiUrl(request.body);
         const key = resolveSdSecret({ body: request.body, user: request.user }, [SECRET_KEYS.POLLINATIONS], { allowEmpty: true });
         const proxyFetch = createProxyBoundFetch(fetch, createRequestProxyAgent(request.body?.network_proxy));
@@ -967,7 +906,7 @@ pollinations.post('/models', async (request, response) => {
             .map(name => ({ value: name, text: name }));
         return response.send(models);
     } catch (error) {
-        if (error instanceof ProbeError || error instanceof SecretResolutionError) {
+        if (error instanceof SecretResolutionError) {
             return response.status(error.status).json({ error: { code: error.code, message: error.message } });
         }
         console.error(error);
@@ -975,11 +914,9 @@ pollinations.post('/models', async (request, response) => {
     }
 });
 
-pollinations.post('/generate', (req, res) => runGuardedSdDispatch(req, res, {
+pollinations.post('/generate', (req, res) => runLukerDispatch(req, res, {
     endpoint: 'sd/pollinations',
     select: () => dispatchSdPollinations,
-    primaryKeys: [SECRET_KEYS.POLLINATIONS],
-    officialOrigin: 'https://gen.pollinations.ai',
 }));
 
 const stability = express.Router();
@@ -1000,7 +937,6 @@ const electronhub = express.Router();
 
 electronhub.post('/models', async (request, response) => {
     try {
-        await guardSdSavedSecretUrl(request, [SECRET_KEYS.ELECTRONHUB], { officialOrigin: 'https://api.electronhub.ai' });
         const customApiUrl = resolveSdApiUrl(request.body);
         const key = resolveSdSecret({ body: request.body, user: request.user }, [SECRET_KEYS.ELECTRONHUB], { allowEmpty: Boolean(customApiUrl) });
         const proxyFetch = createProxyBoundFetch(fetch, createRequestProxyAgent(request.body?.network_proxy));
@@ -1032,7 +968,7 @@ electronhub.post('/models', async (request, response) => {
             .map(x => ({ ...x, value: x.id, text: x.name }));
         return response.send(models);
     } catch (error) {
-        if (error instanceof ProbeError || error instanceof SecretResolutionError) {
+        if (error instanceof SecretResolutionError) {
             return response.status(error.status).json({ error: { code: error.code, message: error.message } });
         }
         console.error(error);
@@ -1040,11 +976,9 @@ electronhub.post('/models', async (request, response) => {
     }
 });
 
-electronhub.post('/generate', (req, res) => runGuardedSdDispatch(req, res, {
+electronhub.post('/generate', (req, res) => runLukerDispatch(req, res, {
     endpoint: 'sd/electronhub',
     select: () => dispatchSdElectronHub,
-    primaryKeys: [SECRET_KEYS.ELECTRONHUB],
-    officialOrigin: 'https://api.electronhub.ai',
 }));
 
 electronhub.post('/sizes', async (request, response) => {
@@ -1084,9 +1018,6 @@ const chutes = express.Router();
 
 chutes.post('/models', async (request, response) => {
     try {
-        await guardSdSavedSecretUrl(request, [SECRET_KEYS.CHUTES], {
-            officialOrigin: ['https://image.chutes.ai', 'https://api.chutes.ai'],
-        });
         const customApiUrl = resolveSdApiUrl(request.body);
         const key = resolveSdSecret(
             { body: request.body, user: request.user },
@@ -1125,7 +1056,7 @@ chutes.post('/models', async (request, response) => {
             .sort((a, b) => a.text.localeCompare(b.text));
         return response.send(models);
     } catch (error) {
-        if (error instanceof ProbeError || error instanceof SecretResolutionError) {
+        if (error instanceof SecretResolutionError) {
             return response.status(error.status).json({ error: { code: error.code, message: error.message } });
         }
         console.error(error);
@@ -1133,18 +1064,15 @@ chutes.post('/models', async (request, response) => {
     }
 });
 
-chutes.post('/generate', (req, res) => runGuardedSdDispatch(req, res, {
+chutes.post('/generate', (req, res) => runLukerDispatch(req, res, {
     endpoint: 'sd/chutes',
     select: () => dispatchSdChutes,
-    primaryKeys: [SECRET_KEYS.CHUTES],
-    officialOrigin: ['https://image.chutes.ai', 'https://api.chutes.ai'],
 }));
 
 const nanogpt = express.Router();
 
 nanogpt.post('/models', async (request, response) => {
     try {
-        await guardSdSavedSecretUrl(request, [SECRET_KEYS.NANOGPT], { officialOrigin: ['https://nano-gpt.com', 'https://api.nano-gpt.com'] });
         const customApiUrl = resolveSdApiUrl(request.body);
         const key = resolveSdSecret({ body: request.body, user: request.user }, [SECRET_KEYS.NANOGPT], { allowEmpty: Boolean(customApiUrl) });
         const proxyFetch = createProxyBoundFetch(fetch, createRequestProxyAgent(request.body?.network_proxy));
@@ -1176,7 +1104,7 @@ nanogpt.post('/models', async (request, response) => {
         const models = Object.values(imageModels).map(x => ({ value: x.model, text: x.name }));
         return response.send(models);
     } catch (error) {
-        if (error instanceof ProbeError || error instanceof SecretResolutionError) {
+        if (error instanceof SecretResolutionError) {
             return response.status(error.status).json({ error: { code: error.code, message: error.message } });
         }
         console.error(error);
@@ -1184,20 +1112,16 @@ nanogpt.post('/models', async (request, response) => {
     }
 });
 
-nanogpt.post('/generate', (req, res) => runGuardedSdDispatch(req, res, {
+nanogpt.post('/generate', (req, res) => runLukerDispatch(req, res, {
     endpoint: 'sd/nanogpt',
     select: () => dispatchSdNanoGpt,
-    primaryKeys: [SECRET_KEYS.NANOGPT],
-    officialOrigin: ['https://nano-gpt.com', 'https://api.nano-gpt.com'],
 }));
 
 const bfl = express.Router();
 
-bfl.post('/generate', (req, res) => runGuardedSdDispatch(req, res, {
+bfl.post('/generate', (req, res) => runLukerDispatch(req, res, {
     endpoint: 'sd/bfl',
     select: () => dispatchSdBfl,
-    primaryKeys: [SECRET_KEYS.BFL],
-    officialOrigin: ['https://api.bfl.ai', 'https://api.us1.bfl.ai', 'https://api.eu1.bfl.ai'],
 }));
 
 const falai = express.Router();
@@ -1250,27 +1174,22 @@ falai.post('/models', async (_request, response) => {
     }
 });
 
-falai.post('/generate', (req, res) => runGuardedSdDispatch(req, res, {
+falai.post('/generate', (req, res) => runLukerDispatch(req, res, {
     endpoint: 'sd/falai',
     select: () => dispatchSdFalai,
-    primaryKeys: [SECRET_KEYS.FALAI],
-    officialOrigin: ['https://queue.fal.run', 'https://fal.run'],
 }));
 
 const xai = express.Router();
 
-xai.post('/generate', (req, res) => runGuardedSdDispatch(req, res, {
+xai.post('/generate', (req, res) => runLukerDispatch(req, res, {
     endpoint: 'sd/xai',
     select: () => dispatchSdXai,
-    primaryKeys: [SECRET_KEYS.XAI],
-    officialOrigin: 'https://api.x.ai',
 }));
 
 const aimlapi = express.Router();
 
 aimlapi.post('/models', async (request, response) => {
     try {
-        await guardSdSavedSecretUrl(request, [SECRET_KEYS.AIMLAPI], { officialOrigin: 'https://api.aimlapi.com' });
         const customApiUrl = resolveSdApiUrl(request.body);
         const key = resolveSdSecret({ body: request.body, user: request.user }, [SECRET_KEYS.AIMLAPI], { allowEmpty: Boolean(customApiUrl) });
         const proxyFetch = createProxyBoundFetch(fetch, createRequestProxyAgent(request.body?.network_proxy));
@@ -1303,7 +1222,7 @@ aimlapi.post('/models', async (request, response) => {
 
         return response.send({ data: models });
     } catch (error) {
-        if (error instanceof ProbeError || error instanceof SecretResolutionError) {
+        if (error instanceof SecretResolutionError) {
             return response.status(error.status).json({ error: { code: error.code, message: error.message } });
         }
         console.error(error);
@@ -1311,11 +1230,9 @@ aimlapi.post('/models', async (request, response) => {
     }
 });
 
-aimlapi.post('/generate-image', (req, res) => runGuardedSdDispatch(req, res, {
+aimlapi.post('/generate-image', (req, res) => runLukerDispatch(req, res, {
     endpoint: 'sd/aimlapi',
     select: () => dispatchSdAimlapi,
-    primaryKeys: [SECRET_KEYS.AIMLAPI],
-    officialOrigin: 'https://api.aimlapi.com',
 }));
 
 const customOpenai = express.Router();
@@ -1333,13 +1250,6 @@ customOpenai.post('/models', async (request, response) => {
             allowEmpty: true,
             includeAllChatKeys: true,
         });
-        if (key && !String(request.body?.reverse_proxy || '').trim()) {
-            await assertSavedSecretAllowedForUrl(request, {
-                targetUrl: url,
-                officialOrigin: '',
-                mode: 'media',
-            });
-        }
         const proxyFetch = createProxyBoundFetch(fetch, createRequestProxyAgent(request.body?.network_proxy));
 
         const modelsResponse = await proxyFetch(urlJoin(url, '/models'), {
@@ -1360,7 +1270,7 @@ customOpenai.post('/models', async (request, response) => {
 
         return response.send({ data: models });
     } catch (error) {
-        if (error instanceof ProbeError || error instanceof SecretResolutionError) {
+        if (error instanceof SecretResolutionError) {
             return response.status(error.status).json({ error: { code: error.code, message: error.message } });
         }
         console.error(error);
@@ -1368,32 +1278,11 @@ customOpenai.post('/models', async (request, response) => {
     }
 });
 
-customOpenai.post('/generate', async (req, res) => {
-    try {
-        const url = resolveSdApiUrl(req.body) || String(req.body?.url || '').trim();
-        if (!isWebUrl(url)) {
-            console.warn('Custom OpenAI-compatible endpoint: invalid URL.');
-            return res.sendStatus(400);
-        }
-        if (!String(req.body?.reverse_proxy || '').trim()) {
-            const key = resolveSdSecret({ body: req.body, user: req.user }, [SECRET_KEYS.CUSTOM_OPENAI_SD], {
-                allowEmpty: true,
-                includeAllChatKeys: true,
-            });
-            if (key) {
-                await assertSavedSecretAllowedForUrl(req, {
-                    targetUrl: url,
-                    officialOrigin: '',
-                    mode: 'media',
-                });
-            }
-        }
-    } catch (error) {
-        if (error instanceof ProbeError || error instanceof SecretResolutionError) {
-            return res.status(error.status).json({ error: { code: error.code, message: error.message } });
-        }
-        console.error(error);
-        return res.sendStatus(500);
+customOpenai.post('/generate', (req, res) => {
+    const url = resolveSdApiUrl(req.body) || String(req.body?.url || '').trim();
+    if (!isWebUrl(url)) {
+        console.warn('Custom OpenAI-compatible endpoint: invalid URL.');
+        return res.sendStatus(400);
     }
     return runLukerDispatch(req, res, {
         endpoint: 'sd/custom_openai',
@@ -1403,11 +1292,9 @@ customOpenai.post('/generate', async (req, res) => {
 
 const zai = express.Router();
 
-zai.post('/generate', (req, res) => runGuardedSdDispatch(req, res, {
+zai.post('/generate', (req, res) => runLukerDispatch(req, res, {
     endpoint: 'sd/zai',
     select: () => dispatchSdZai,
-    primaryKeys: [SECRET_KEYS.ZAI],
-    officialOrigin: ['https://api.z.ai', 'https://open.bigmodel.cn'],
 }));
 
 function resolveZaiVideoBaseUrl(rawApiUrl) {
@@ -1431,9 +1318,6 @@ zai.post('/generate-video', async (request, response) => {
     response.on('close', onResponseClose);
 
     try {
-        await guardSdSavedSecretUrl(request, [SECRET_KEYS.ZAI], {
-            officialOrigin: ['https://api.z.ai', 'https://open.bigmodel.cn'],
-        });
         const customApiUrl = resolveSdApiUrl(request.body);
         const key = resolveSdSecret({ body: request.body, user: request.user }, [SECRET_KEYS.ZAI], {
             allowEmpty: Boolean(customApiUrl),
@@ -1532,7 +1416,7 @@ zai.post('/generate-video', async (request, response) => {
             }
             return;
         }
-        if (error instanceof ProbeError || error instanceof SecretResolutionError) {
+        if (error instanceof SecretResolutionError) {
             return response.status(error.status).json({ error: { code: error.code, message: error.message } });
         }
         console.error(error);
@@ -1587,9 +1471,6 @@ function resolveWorkersAiModelsUrl(customApiUrl, accountId) {
 
 workersai.post('/models', async (request, response) => {
     try {
-        await guardSdSavedSecretUrl(request, [SECRET_KEYS.WORKERS_AI], {
-            officialOrigin: 'https://api.cloudflare.com',
-        });
         const customApiUrl = resolveSdApiUrl(request.body);
         const key = resolveSdSecret(
             { body: request.body, user: request.user },
@@ -1632,7 +1513,7 @@ workersai.post('/models', async (request, response) => {
             .map(name => ({ value: name, text: name }));
         return response.send(models);
     } catch (error) {
-        if (error instanceof ProbeError || error instanceof SecretResolutionError) {
+        if (error instanceof SecretResolutionError) {
             return response.status(error.status).json({ error: { code: error.code, message: error.message } });
         }
         console.error(error);
@@ -1640,30 +1521,22 @@ workersai.post('/models', async (request, response) => {
     }
 });
 
-workersai.post('/generate', (req, res) => runGuardedSdDispatch(req, res, {
+workersai.post('/generate', (req, res) => runLukerDispatch(req, res, {
     endpoint: 'sd/workersai',
     select: () => dispatchSdWorkersai,
-    primaryKeys: [SECRET_KEYS.WORKERS_AI],
-    officialOrigin: 'https://api.cloudflare.com',
 }));
 
 const minimax = express.Router();
 
-minimax.post('/generate', (req, res) => runGuardedSdDispatch(req, res, {
+minimax.post('/generate', (req, res) => runLukerDispatch(req, res, {
     endpoint: 'sd/minimax',
     select: () => dispatchSdMinimax,
-    primaryKeys: [SECRET_KEYS.MINIMAX],
-    officialOrigin: ['https://api.minimax.io', 'https://api.minimaxi.com'],
 }));
 
 const chatImage = express.Router();
 
 chatImage.post('/models', async (request, response) => {
     try {
-        await guardSdSavedSecretUrl(request, [SECRET_KEYS.CUSTOM], {
-            officialOrigin: 'https://api.openai.com',
-            includeAllChatKeys: true,
-        });
         const key = resolveSdSecret({ body: request.body, user: request.user }, [SECRET_KEYS.CUSTOM], {
             allowEmpty: true,
             includeAllChatKeys: true,
@@ -1686,7 +1559,7 @@ chatImage.post('/models', async (request, response) => {
             .map(id => ({ value: id, text: id }));
         return response.send(models);
     } catch (error) {
-        if (error instanceof ProbeError || error instanceof SecretResolutionError) {
+        if (error instanceof SecretResolutionError) {
             return response.status(error.status).json({ error: { code: error.code, message: error.message } });
         }
         console.error('Chat image models fetch failed:', error);
@@ -1694,12 +1567,9 @@ chatImage.post('/models', async (request, response) => {
     }
 });
 
-chatImage.post('/generate', (req, res) => runGuardedSdDispatch(req, res, {
+chatImage.post('/generate', (req, res) => runLukerDispatch(req, res, {
     endpoint: 'sd/chat_image',
     select: () => dispatchSdChatImage,
-    primaryKeys: [SECRET_KEYS.CUSTOM],
-    officialOrigin: 'https://api.openai.com',
-    includeAllChatKeys: true,
 }));
 
 router.use('/comfy', comfy);

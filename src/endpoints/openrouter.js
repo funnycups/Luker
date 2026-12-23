@@ -1,7 +1,6 @@
 import express from 'express';
 import fetch from 'node-fetch';
 import { requireRequestSecret, SECRET_KEYS, SecretResolutionError } from './secrets.js';
-import { ProbeError, assertSavedSecretAllowedForUrl } from './backends/model-list-probe-utils.js';
 import { runLukerDispatch } from '../luker-dispatch/runner.js';
 import { dispatchSdOpenrouterImage } from '../luker-dispatch/providers/sd/openrouter-image.js';
 import { normalizeModelsUrl, resolveSdApiUrl, resolveSdSecret } from '../luker-dispatch/providers/sd/sd-auth.js';
@@ -9,29 +8,6 @@ import { createProxyBoundFetch, createRequestProxyAgent } from '../request-proxy
 
 export const router = express.Router();
 const API_OPENROUTER = 'https://openrouter.ai/api/v1';
-
-async function guardOpenrouterSavedSecretUrl(req) {
-    if (String(req.body?.reverse_proxy || '').trim()) {
-        return;
-    }
-    const rawUrl = resolveSdApiUrl(req.body);
-    if (!rawUrl) {
-        return;
-    }
-    const key = resolveSdSecret(
-        { body: req.body, user: req.user },
-        [SECRET_KEYS.OPENROUTER],
-        { allowEmpty: true },
-    );
-    if (!key) {
-        return;
-    }
-    await assertSavedSecretAllowedForUrl(req, {
-        targetUrl: rawUrl,
-        officialOrigin: 'https://openrouter.ai',
-        mode: 'media',
-    });
-}
 
 router.post('/models/providers', async (req, res) => {
     try {
@@ -120,13 +96,6 @@ router.post('/models/image', async (req, res) => {
     try {
         const customBase = resolveSdApiUrl(req.body);
         const key = resolveSdSecret({ body: req.body, user: req.user }, [SECRET_KEYS.OPENROUTER], { allowEmpty: true });
-        if (!String(req.body?.reverse_proxy || '').trim() && customBase && key) {
-            await assertSavedSecretAllowedForUrl(req, {
-                targetUrl: customBase,
-                officialOrigin: 'https://openrouter.ai',
-                mode: 'media',
-            });
-        }
         if (!customBase && !req.body?.network_proxy && !key) {
             const models = await fetchModelsByModality('/models', 'text', 'image', m => ({ value: m.id, text: m.name || m.id }));
             return res.json(models);
@@ -154,7 +123,7 @@ router.post('/models/image', async (req, res) => {
             .map(m => ({ value: m.id, text: m.name || m.id }));
         return res.json(filtered);
     } catch (error) {
-        if (error instanceof ProbeError || error instanceof SecretResolutionError) {
+        if (error instanceof SecretResolutionError) {
             return res.status(error.status).json({ error: { code: error.code, message: error.message } });
         }
         console.error(error);
@@ -192,18 +161,7 @@ router.post('/credits', requireRequestSecret(SECRET_KEYS.OPENROUTER), async (req
     }
 });
 
-router.post('/image/generate', async (req, res) => {
-    try {
-        await guardOpenrouterSavedSecretUrl(req);
-    } catch (error) {
-        if (error instanceof ProbeError || error instanceof SecretResolutionError) {
-            return res.status(error.status).json({ error: { code: error.code, message: error.message } });
-        }
-        console.error(error);
-        return res.sendStatus(500);
-    }
-    return runLukerDispatch(req, res, {
-        endpoint: 'sd/openrouter',
-        select: () => dispatchSdOpenrouterImage,
-    });
-});
+router.post('/image/generate', (req, res) => runLukerDispatch(req, res, {
+    endpoint: 'sd/openrouter',
+    select: () => dispatchSdOpenrouterImage,
+}));

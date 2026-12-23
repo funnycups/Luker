@@ -5,7 +5,7 @@ import ipRegex from 'ip-regex';
 
 import { decode } from 'html-entities';
 import { parseRequestedSecretId, resolveRequestSecret, SECRET_KEYS, SecretResolutionError } from './secrets.js';
-import { ProbeError, assertNoUrlCredentials, assertSavedSecretAllowedForUrl, resolveAlternateTargetUrl } from './backends/model-list-probe-utils.js';
+import { ProbeError, assertNoUrlCredentials } from './backends/model-list-probe-utils.js';
 import { getConfigValue, trimV1 } from '../util.js';
 import { redactError, redactText } from '../util/redact.js';
 import { setAdditionalHeadersByType } from '../additional-headers.js';
@@ -1136,15 +1136,6 @@ router.post('/koboldcpp', async (request, response) => {
         try {
             // This route only serves KoboldCpp, so only its key may be attached.
             const strictSecretId = request.body?.strict_secret_id === true || request.body?.strict_secret_id === 'true';
-            const secret = resolveRequestSecret(request, SECRET_KEYS.KOBOLDCPP, { strictSecretId });
-            if (rawUrl && secret) {
-                await assertSavedSecretAllowedForUrl(request, {
-                    targetUrl: rawUrl,
-                    alternateTargetUrl: resolveAlternateTargetUrl(rawUrl, baseUrl),
-                    officialOrigin: '',
-                    mode: 'cc',
-                });
-            }
 
             const args = {
                 method: 'POST',

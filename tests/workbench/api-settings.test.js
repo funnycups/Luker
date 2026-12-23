@@ -454,7 +454,7 @@ describe('workbench API settings page & quick-add', () => {
         page.destroy();
     });
 
-    test('Quick-Add blocks probing an unsaved custom URL on a non-local provider when API key is blank, but allows official cloud and local endpoints', async () => {
+    test('Quick-Add allows probing custom, local, and official cloud endpoints when API key is blank', async () => {
         const { app } = makeHarness();
         const page = createApiSettingsPage(app);
         document.body.appendChild(page.el);
@@ -462,7 +462,7 @@ describe('workbench API settings page & quick-add', () => {
 
         page.el.querySelector('[data-api-add-toggle="true"]').click();
 
-        // Switch to 'custom' chat provider with remote relay URL and blank API key
+        // Switch to 'custom' chat provider with remote relay URL and blank API key -> delegates to listModelsForDraft (draft_no_auth)
         const providerSelect = () => page.el.querySelector('[data-api-field="provider"]');
         providerSelect().value = 'custom';
         providerSelect().dispatchEvent(new Event('change', { bubbles: true }));
@@ -474,12 +474,17 @@ describe('workbench API settings page & quick-add', () => {
         page.el.querySelector('[data-api-fetch-models="true"]').click();
         await flush();
 
-        expect(app.listModelsForDraft).not.toHaveBeenCalled();
-        const errEl = page.el.querySelector('[data-api-fetch-error="true"]');
-        expect(errEl).not.toBeNull();
-        expect(errEl.textContent.trim().length).toBeGreaterThan(0);
+        expect(app.listModelsForDraft).toHaveBeenCalledWith(
+            expect.objectContaining({
+                mode: 'chat',
+                source: 'custom',
+                apiUrl: 'https://relay.example.com/v1',
+            }),
+            expect.any(Object),
+        );
 
         // Local loopback endpoint with blank API key IS allowed
+        app.listModelsForDraft.mockClear();
         urlInput().value = 'http://127.0.0.1:8080/v1';
         urlInput().dispatchEvent(new Event('input', { bubbles: true }));
         page.el.querySelector('[data-api-fetch-models="true"]').click();
@@ -1444,15 +1449,22 @@ describe('workbench API settings page & quick-add', () => {
             expect.any(Object),
         );
 
-        // Changing custom URL without typing a new key invalidates saved-secret reuse and blocks probe
+        // Changing custom URL while keeping provider and leaving key blank forwards profileId so the profile's bound credential is reused
         app.listModelsForDraft.mockClear();
         const urlInput = editForm().querySelector('[data-api-field="apiUrl"]');
         urlInput.value = 'https://other-relay.example.com/v1';
         urlInput.dispatchEvent(new Event('input', { bubbles: true }));
         editForm().querySelector('[data-api-fetch-models="true"]').click();
         await flush();
-        expect(app.listModelsForDraft).not.toHaveBeenCalled();
-        expect(editForm().querySelector('[data-api-fetch-error="true"]')).not.toBeNull();
+        expect(app.listModelsForDraft).toHaveBeenCalledWith(
+            expect.objectContaining({
+                mode: 'chat',
+                source: 'openai',
+                apiUrl: 'https://other-relay.example.com/v1',
+                profileId: 'chat-2',
+            }),
+            expect.any(Object),
+        );
 
         // Restore URL and save with fractional requestTimeout
         urlInput.value = 'https://relay.example.com/v1';
@@ -1555,10 +1567,10 @@ describe('workbench API settings page & quick-add', () => {
         fetchMock.mockClear();
         await cmApi.listModelsForDraft({ mode: 'chat', source: 'openai', apiUrl: 'https://new-base.example.com/v1', profileId: 'c-px-both' });
         chatBody = JSON.parse(fetchMock.mock.calls[0][1].body);
-        expect(chatBody).toMatchObject({ draft_probe: true, base_url: 'https://new-base.example.com/v1' });
+        expect(chatBody).toMatchObject({ draft_probe: true, base_url: 'https://new-base.example.com/v1', secret_id: 'sec-existing' });
         expect(chatBody).not.toHaveProperty('reverse_proxy');
         expect(chatBody).not.toHaveProperty('proxy_password');
-        expect(chatBody).not.toHaveProperty('secret_id');
+        expect(chatBody).not.toHaveProperty('draft_no_auth');
 
         fetchMock.mockClear();
         await cmApi.listModelsForDraft({ mode: 'chat', source: 'custom', apiUrl: 'https://custom-legacy.example.com/v1', profileId: 'c-custom-px' });
@@ -1572,12 +1584,37 @@ describe('workbench API settings page & quick-add', () => {
         expect(chatBody).not.toHaveProperty('proxy_password');
         expect(chatBody).not.toHaveProperty('draft_no_auth');
 
-        // Mismatched URL never leaks saved credentials
+        // Edited URL on the same profile reuses that profile's bound secret_id / proxy_password, while cross-provider switch sends draft_no_auth
         fetchMock.mockClear();
-        await cmApi.listModelsForDraft({ mode: 'chat', source: 'openai', apiUrl: 'https://evil.example.com/v1', profileId: 'c-sec' });
+        await cmApi.listModelsForDraft({ mode: 'chat', source: 'openai', apiUrl: 'https://migrated.example.com/v1', profileId: 'c-sec' });
         chatBody = JSON.parse(fetchMock.mock.calls[0][1].body);
-        expect(chatBody).not.toHaveProperty('secret_id');
-        expect(chatBody).not.toHaveProperty('proxy_password');
+        expect(chatBody).toMatchObject({
+            chat_completion_source: 'openai',
+            draft_probe: true,
+            base_url: 'https://migrated.example.com/v1',
+            secret_id: 'sec-chat-1',
+        });
+        expect(chatBody).not.toHaveProperty('draft_no_auth');
+
+        fetchMock.mockClear();
+        await cmApi.listModelsForDraft({ mode: 'chat', source: 'openai', apiUrl: 'https://migrated-legacy.example.com/v1', profileId: 'c-px' });
+        chatBody = JSON.parse(fetchMock.mock.calls[0][1].body);
+        expect(chatBody).toMatchObject({
+            chat_completion_source: 'openai',
+            draft_probe: true,
+            reverse_proxy: 'https://migrated-legacy.example.com/v1',
+            proxy_password: 'pw-chat-legacy',
+        });
+
+        fetchMock.mockClear();
+        await cmApi.listModelsForDraft({ mode: 'chat', source: 'claude', apiUrl: 'https://claude-gw.example.com/v1', profileId: 'c-sec' });
+        chatBody = JSON.parse(fetchMock.mock.calls[0][1].body);
+        expect(chatBody).toEqual({
+            chat_completion_source: 'claude',
+            draft_probe: true,
+            draft_no_auth: true,
+            base_url: 'https://claude-gw.example.com/v1',
+        });
 
         await cmApi.listModelsForDraft({ mode: 'embed', source: 'openai', apiUrl: 'https://embed-relay.example.com/v1', profileId: 'e-url' });
         expect(listEmbeddingModels.mock.calls[0][0].profile).toMatchObject({

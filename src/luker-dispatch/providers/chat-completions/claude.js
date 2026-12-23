@@ -8,6 +8,7 @@ import { dispatchLog as console } from '../../logging.js';
 
 import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { resolveEffectiveApiKey } from '../../../request-inspector.js';
+import { mergeHeadersCaseInsensitive, shouldSuppressSavedSecretForCustomHeaders } from '../../../additional-parameters.js';
 import {
     convertClaudeMessages,
     convertTrailingClaudeAssistantToUser,
@@ -56,6 +57,7 @@ export async function dispatchClaude(ctx) {
     const body = ctx.body || {};
     ctx.inspection.start();
 
+    const hasSelfSuppliedAuth = shouldSuppressSavedSecretForCustomHeaders(body);
     let endpoint;
     let parsedApiUrl;
     try {
@@ -63,7 +65,7 @@ export async function dispatchClaude(ctx) {
             source: 'claude',
             body,
             defaultUrl: API_CLAUDE,
-            readSecret: () => ctx.secrets.read(SECRET_KEYS.CLAUDE),
+            readSecret: () => (hasSelfSuppliedAuth ? '' : ctx.secrets.read(SECRET_KEYS.CLAUDE)),
         });
         parsedApiUrl = new URL(endpoint.url);
     } catch (parseErr) {
@@ -81,7 +83,7 @@ export async function dispatchClaude(ctx) {
 
     const { url: apiUrl, apiKey: secretKey, mode: endpointMode } = endpoint;
 
-    if (endpointMode === 'official' && !secretKey) {
+    if (endpointMode === 'official' && !secretKey && !hasSelfSuppliedAuth) {
         console.warn('Claude API key is missing.');
         // Legacy shape: `.status(400).send({error:true})`. Surface the missing
         // key as an HTTP 400 with a parseable JSON envelope via head+chunk+
@@ -339,9 +341,9 @@ export async function dispatchClaude(ctx) {
             'Content-Type': 'application/json',
             'anthropic-version': '2023-06-01',
             ...(secretKey ? { 'x-api-key': secretKey } : {}),
-            ...additionalHeaders,
         };
-        ctx.inspection.attach(fetchUrl, resolveEffectiveApiKey(requestHeaders, secretKey, ['x-api-key']), requestBody);
+        mergeHeadersCaseInsensitive(requestHeaders, additionalHeaders);
+        ctx.inspection.attach(fetchUrl, resolveEffectiveApiKey(requestHeaders, secretKey, ['x-api-key', 'authorization', 'api-key']), requestBody);
 
         console.debug('Claude request:', requestBody);
 

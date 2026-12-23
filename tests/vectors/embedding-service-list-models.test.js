@@ -68,12 +68,13 @@ describe('EmbeddingService.listModels draft probe forwarding', () => {
             fetchCalls.push({ url, init });
             return {
                 ok: false,
-                status: 403,
-                statusText: 'Forbidden',
+                status: 502,
+                statusText: 'Bad Gateway',
                 text: async () => JSON.stringify({
                     error: true,
-                    code: 'secret_url_mismatch',
-                    message: 'Saved secret cannot be sent to an unsaved custom URL.',
+                    code: 'auth_failed',
+                    status: 401,
+                    message: 'Authentication failed at upstream model endpoint.',
                 }),
             };
         });
@@ -93,9 +94,9 @@ describe('EmbeddingService.listModels draft probe forwarding', () => {
         }
 
         expect(caught).toBeInstanceOf(Error);
-        expect(caught.status).toBe(403);
-        expect(caught.code).toBe('secret_url_mismatch');
-        expect(caught.detail).toBe('Saved secret cannot be sent to an unsaved custom URL.');
+        expect(caught.status).toBe(502);
+        expect(caught.code).toBe('auth_failed');
+        expect(caught.detail).toBe('Authentication failed at upstream model endpoint.');
         expect(JSON.parse(fetchCalls[0].init.body)).toEqual({
             source: 'custom',
             reverse_proxy: 'http://127.0.0.1:9999/v1/rerank',

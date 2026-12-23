@@ -7,6 +7,7 @@ import { getConfigValue } from '../../../util.js';
 import { redactError, redactText } from '../../../util/redact.js';
 import { isInvalidUrlError, resolveUpstreamEndpoint } from '../../../util/upstream-endpoint.js';
 import { isAbortError } from '../../../endpoints/backends/model-list-probe-utils.js';
+import { shouldSuppressSavedSecretForCustomHeaders } from '../../../additional-parameters.js';
 
 /**
  * Resolve and validate an endpoint for sources supporting `reverse_proxy` and `base_url`.
@@ -25,7 +26,7 @@ export function resolveProxyCapableEndpoint(source, body, defaultUrl, secretKey,
             source,
             body,
             defaultUrl,
-            readSecret: () => ctx.secrets.read(secretKey),
+            readSecret: () => (shouldSuppressSavedSecretForCustomHeaders(body) ? '' : ctx.secrets.read(secretKey)),
         });
         new URL(endpoint.url);
     } catch (parseErr) {

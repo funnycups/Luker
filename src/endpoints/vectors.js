@@ -37,17 +37,12 @@ import { runGatedWrite } from '../sync/in-progress-gate.js';
 import { assertWritable } from '../storage/read-only-mode.js';
 import { isForwardedStorageError } from '../middleware/storage-errors.js';
 import { redactError } from '../util/redact.js';
-import { parseRequestedSecretId, resolveRequestSecret, SECRET_KEYS, SecretResolutionError } from './secrets.js';
+import { parseRequestedSecretId, SecretResolutionError } from './secrets.js';
 import {
     ProbeError,
-    assertSavedSecretAllowedForUrl,
     createTransientProbeProxyFetch,
     isAbortError,
-    resolveAlternateTargetUrl,
 } from './backends/model-list-probe-utils.js';
-import { normalizeProviderBaseUrl } from '../util/base-url.js';
-import { resolveEndpointMode } from '../util/upstream-endpoint.js';
-import { getVertexModelsHost } from './backends/vertex-models.js';
 
 // Vector sources that never hit an upstream HTTP endpoint from the server:
 //   - transformers  → local xenova/transformers pipeline (in-process inference)
@@ -433,9 +428,6 @@ function handleVectorEndpointError(req, res, next, error) {
     if (isForwardedStorageError(error)) {
         return next(error);
     }
-    if (error instanceof ProbeError) {
-        return res.status(error.status).json({ error: error.message, code: error.code });
-    }
     if (error instanceof SecretResolutionError) {
         return res.status(error.status).json({ error: error.message });
     }
@@ -478,125 +470,12 @@ function sendInspectionAbortIfNeeded(req, res) {
     return true;
 }
 
-const VECTOR_CLOUD_GUARD_CONFIG = Object.freeze({
-    openai: { secretKey: SECRET_KEYS.OPENAI, officialOrigin: 'https://api.openai.com' },
-    togetherai: { secretKey: SECRET_KEYS.TOGETHERAI, officialOrigin: 'https://api.together.xyz' },
-    mistral: { secretKey: SECRET_KEYS.MISTRALAI, officialOrigin: 'https://api.mistral.ai' },
-    electronhub: { secretKey: SECRET_KEYS.ELECTRONHUB, officialOrigin: 'https://api.electronhub.ai' },
-    openrouter: { secretKey: SECRET_KEYS.OPENROUTER, officialOrigin: 'https://openrouter.ai' },
-    cohere: { secretKey: SECRET_KEYS.COHERE, officialOrigin: ['https://api.cohere.ai', 'https://api.cohere.com'] },
-    jina: { secretKey: SECRET_KEYS.JINA, officialOrigin: 'https://api.jina.ai' },
-    chutes: { secretKey: SECRET_KEYS.CHUTES, officialOrigin: 'https://api.chutes.ai' },
-    nanogpt: { secretKey: SECRET_KEYS.NANOGPT, officialOrigin: ['https://nano-gpt.com', 'https://api.nano-gpt.com'] },
-    siliconflow: { secretKey: SECRET_KEYS.SILICONFLOW, officialOrigin: ['https://api.siliconflow.com', 'https://api.siliconflow.cn'] },
-    workers_ai: { secretKey: SECRET_KEYS.WORKERS_AI, officialOrigin: 'https://api.cloudflare.com' },
-    nomicai: { secretKey: SECRET_KEYS.NOMICAI, officialOrigin: 'https://api-atlas.nomic.ai' },
-});
-
-const VECTOR_LOCAL_SECRET_KEYS = Object.freeze({
-    vllm: SECRET_KEYS.VLLM,
-    llamacpp: SECRET_KEYS.LLAMACPP,
-});
-
 function resolveVectorSourceSettings(source, req) {
     const sourceSettings = getSourceSettings(source, req);
     if (!LOCAL_ONLY_SOURCES.has(source) && source !== 'extras' && !sourceSettings.reverseProxy) {
         sourceSettings.secretId = parseRequestedSecretId(req);
     }
     return sourceSettings;
-}
-
-async function guardVectorSavedSecretUrl(req, source, sourceSettings, mode = 'embed') {
-    if (LOCAL_ONLY_SOURCES.has(source) || source === 'extras' || (mode === 'rerank' && source === 'custom')) {
-        return;
-    }
-
-    if (source === 'palm' || source === 'vertexai') {
-        const ep = resolveEndpointMode(req.body || {});
-        if (ep.mode !== 'base_url') {
-            return;
-        }
-        if (source === 'palm') {
-            const secret = resolveRequestSecret(req, SECRET_KEYS.MAKERSUITE);
-            if (!secret) return;
-            await assertSavedSecretAllowedForUrl(req, {
-                targetUrl: ep.rawUrl,
-                officialOrigin: 'https://generativelanguage.googleapis.com',
-                mode,
-            });
-            return;
-        }
-        const authMode = req.body?.vertexai_auth_mode || 'express';
-        const secretKey = authMode === 'full' ? SECRET_KEYS.VERTEXAI_SERVICE_ACCOUNT : SECRET_KEYS.VERTEXAI;
-        const secret = resolveRequestSecret(req, secretKey);
-        if (!secret) return;
-        await assertSavedSecretAllowedForUrl(req, {
-            targetUrl: ep.rawUrl,
-            officialOrigin: getVertexModelsHost(String(req.body?.vertexai_region || 'us-central1')),
-            mode,
-        });
-        return;
-    }
-
-    if (sourceSettings?.reverseProxy) {
-        return;
-    }
-
-    if (Object.hasOwn(VECTOR_LOCAL_SECRET_KEYS, source)) {
-        const rawApiUrl = String(sourceSettings?.apiUrl || req.body?.apiUrl || '').trim();
-        if (!rawApiUrl) return;
-        const secret = resolveRequestSecret(
-            req,
-            VECTOR_LOCAL_SECRET_KEYS[source],
-            sourceSettings?.secretId ? { secretId: sourceSettings.secretId } : {},
-        );
-        if (!secret) return;
-        let normalizedUrl = '';
-        try {
-            normalizedUrl = normalizeProviderBaseUrl(source, rawApiUrl);
-        } catch {
-            // Let assertSavedSecretAllowedForUrl reject invalid URLs uniformly.
-        }
-        await assertSavedSecretAllowedForUrl(req, {
-            targetUrl: rawApiUrl,
-            alternateTargetUrl: resolveAlternateTargetUrl(rawApiUrl, normalizedUrl),
-            officialOrigin: '',
-            mode,
-        });
-        return;
-    }
-
-    if (!Object.hasOwn(VECTOR_CLOUD_GUARD_CONFIG, source)) {
-        return;
-    }
-
-    const rawBaseUrl = String(sourceSettings?.baseUrl || sourceSettings?.base_url || req.body?.base_url || '').trim();
-    if (!rawBaseUrl) {
-        return;
-    }
-
-    const { secretKey, officialOrigin } = VECTOR_CLOUD_GUARD_CONFIG[source];
-    const secret = resolveRequestSecret(
-        req,
-        secretKey,
-        sourceSettings?.secretId ? { secretId: sourceSettings.secretId } : {},
-    );
-    if (!secret) {
-        return;
-    }
-
-    let normalizedUrl = '';
-    try {
-        normalizedUrl = normalizeProviderBaseUrl(source, rawBaseUrl);
-    } catch {
-        // Let assertSavedSecretAllowedForUrl reject invalid URLs uniformly.
-    }
-    await assertSavedSecretAllowedForUrl(req, {
-        targetUrl: rawBaseUrl,
-        alternateTargetUrl: resolveAlternateTargetUrl(rawBaseUrl, normalizedUrl),
-        officialOrigin,
-        mode,
-    });
 }
 
 export const router = express.Router();
@@ -616,7 +495,6 @@ router.post('/query', async (req, res, next) => {
         const topK = Number(req.body.topK) || 10;
         const threshold = Number(req.body.threshold) || 0.0;
         const sourceSettings = resolveVectorSourceSettings(source, req);
-        await guardVectorSavedSecretUrl(req, source, sourceSettings, 'embed');
         const includeVectors = Boolean(req.body.includeVectors);
 
         const results = await queryCollection(req.user.directories, collectionId, source, sourceSettings, searchText, topK, threshold, includeVectors, inspect ? req : null);
@@ -695,7 +573,6 @@ router.post('/query-multi', async (req, res, next) => {
         const topK = Number(req.body.topK) || 10;
         const threshold = Number(req.body.threshold) || 0.0;
         const sourceSettings = resolveVectorSourceSettings(source, req);
-        await guardVectorSavedSecretUrl(req, source, sourceSettings, 'embed');
 
         const results = await multiQueryCollection(req.user.directories, collectionIds, source, sourceSettings, searchText, topK, threshold, inspect ? req : null);
         if (inspect) {
@@ -758,7 +635,6 @@ router.post('/rerank', async (req, res) => {
             apiKey: String(req.body.apiKey || ''),
             ...credentials,
         };
-        await guardVectorSavedSecretUrl(req, source, rerankSettings, 'rerank');
 
         const results = await rerank(source, rerankSettings, query, documents, topK, req.user.directories, req);
         const hits = Array.isArray(results)
@@ -776,10 +652,6 @@ router.post('/rerank', async (req, res) => {
         return res.json(results);
     } catch (error) {
         if (sendInspectionAbortIfNeeded(req, res)) return;
-        if (error instanceof ProbeError) {
-            failEmbeddingInspection(req, error.message, error.status);
-            return res.status(error.status).json({ error: error.message, code: error.code });
-        }
         if (error instanceof SecretResolutionError) {
             failEmbeddingInspection(req, error.message, error.status);
             return res.status(error.status).json({ error: error.message });
@@ -907,7 +779,6 @@ router.post('/test', async (req, res) => {
         }
 
         const sourceSettings = resolveVectorSourceSettings(source, req);
-        await guardVectorSavedSecretUrl(req, source, sourceSettings, 'embed');
         const vector = await getVector(source, sourceSettings, 'test', false, req.user.directories, req);
 
         if (!Array.isArray(vector) || vector.length === 0) {
@@ -919,9 +790,6 @@ router.post('/test', async (req, res) => {
             model: String(sourceSettings.model || ''),
         });
     } catch (error) {
-        if (error instanceof ProbeError) {
-            return res.status(error.status).json({ error: error.message, code: error.code });
-        }
         if (error instanceof SecretResolutionError) {
             return res.status(error.status).json({ error: error.message });
         }
@@ -966,7 +834,6 @@ router.post('/insert', async (req, res, next) => {
             ...(x.metadata && typeof x.metadata === 'object' && !Array.isArray(x.metadata) ? { metadata: x.metadata } : {}),
         }));
         const sourceSettings = resolveVectorSourceSettings(source, req);
-        await guardVectorSavedSecretUrl(req, source, sourceSettings, 'embed');
 
         const insertResult = await insertVectorItems(req.user.directories, collectionId, source, sourceSettings, items, inspect ? req : null);
         if (inspect) {

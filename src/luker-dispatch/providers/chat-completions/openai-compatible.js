@@ -26,6 +26,7 @@ import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { NANOGPT_HOST } from '../../../nanogpt-host.js';
 import { CustomAuthError, redactCustomKey, resolveCustomAuth } from '../../../custom-auth.js';
 import { addClientNameHeaders } from '../../../additional-headers.js';
+import { mergeHeadersCaseInsensitive, shouldSuppressSavedSecretForCustomHeaders } from '../../../additional-parameters.js';
 import { getCookieSecret } from '../../../users.js';
 import { TEXT_COMPLETION_MODELS } from '../../../endpoints/tokenizers.js';
 import {
@@ -336,7 +337,9 @@ async function resolveCustom(ctx) {
     const isTextCompletion = detectTextCompletion(body);
     const customAuth = resolveCustomAuth(ctx.user?.directories, body);
     const apiUrl = customAuth?.endpoint ?? normalizeProviderBaseUrl('custom', body.custom_url);
-    const apiKey = customAuth ? customAuth.key : ctx.secrets.read(SECRET_KEYS.CUSTOM);
+    const apiKey = customAuth
+        ? customAuth.key
+        : (shouldSuppressSavedSecretForCustomHeaders(body) ? '' : ctx.secrets.read(SECRET_KEYS.CUSTOM));
     /** @type {any} */
     const headers = {};
     /** @type {any} */
@@ -524,7 +527,9 @@ async function resolvePollinations(ctx) {
     const defaultApiUrl = isAnonymous ? API_POLLINATIONS_ANON : API_POLLINATIONS;
     const endpoint = resolveProxyCapableEndpoint('pollinations', body, defaultApiUrl, SECRET_KEYS.POLLINATIONS, ctx);
     const apiUrl = endpoint.url;
-    const apiKey = endpoint.mode === 'official' && isAnonymous ? 'anonymous' : endpoint.apiKey;
+    const apiKey = endpoint.mode === 'official' && isAnonymous && !shouldSuppressSavedSecretForCustomHeaders(body)
+        ? 'anonymous'
+        : endpoint.apiKey;
     const headers = {};
     /** @type {any} */
     const bodyParams = {
@@ -787,7 +792,8 @@ export async function dispatchOpenAICompatible(ctx) {
         }
 
         // Missing API key check (CUSTOM is exempt because it may be a local server).
-        if (endpointMode === 'official' && !apiKey && source !== CHAT_COMPLETION_SOURCES.CUSTOM) {
+        const hasSelfSuppliedAuth = !customAuth && shouldSuppressSavedSecretForCustomHeaders(body);
+        if (endpointMode === 'official' && !apiKey && !hasSelfSuppliedAuth && source !== CHAT_COMPLETION_SOURCES.CUSTOM) {
             console.warn('OpenAI API key is missing.');
             const err = createDispatchHttpError('OpenAI API key is missing.', 400);
             ctx.inspection.fail(err, 400);
@@ -905,12 +911,12 @@ export async function dispatchOpenAICompatible(ctx) {
             ...(customAuth
                 ? customAuth.headers
                 : (apiKey ? { 'Authorization': 'Bearer ' + apiKey } : {})),
-            ...headers,
         };
+        mergeHeadersCaseInsensitive(requestHeaders, headers);
         const safeWireBody = redactCustomKey(customAuth, requestBody);
         ctx.inspection.attach(
             endpointUrl,
-            resolveEffectiveApiKey(requestHeaders, apiKey, ['authorization', 'x-api-key', 'api-key']),
+            resolveEffectiveApiKey(requestHeaders, apiKey, ['authorization', 'x-api-key', 'api-key', 'x-goog-api-key']),
             safeWireBody,
         );
 

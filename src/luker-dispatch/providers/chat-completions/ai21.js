@@ -9,6 +9,7 @@ import { dispatchLog as console } from '../../logging.js';
 import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { convertAI21Messages, embedOpenRouterMedia, getPromptNames } from '../../../prompt-converters.js';
 import { resolveEffectiveApiKey } from '../../../request-inspector.js';
+import { shouldSuppressSavedSecretForCustomHeaders } from '../../../additional-parameters.js';
 import { createDispatchHttpError } from '../../context.js';
 import { applyAdditionalParameters } from './custom-params.js';
 import { hoistToolMediaToUserMessages } from './tool-media.js';
@@ -34,7 +35,7 @@ export async function dispatchAI21(ctx) {
         const apiKey = endpoint.apiKey;
         const isCustomEndpoint = endpoint.mode !== 'official';
 
-        if (!isCustomEndpoint && !apiKey) {
+        if (!isCustomEndpoint && !apiKey && !shouldSuppressSavedSecretForCustomHeaders(body)) {
             console.warn('AI21 API key is missing.');
             const err = createDispatchHttpError('AI21 API key is missing', 400);
             ctx.inspection.fail(err, 400);

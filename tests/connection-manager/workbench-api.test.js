@@ -1647,10 +1647,11 @@ describe('connection-manager workbench API facade', () => {
             });
             expect(h.state.profiles).toEqual([]);
 
-            const err = Object.assign(new Error('Vector API 403: mismatch'), {
-                status: 403,
-                code: 'secret_url_mismatch',
-                detail: 'Saved embed secret cannot be sent to an unsaved custom URL.',
+            const err = Object.assign(new Error('Vector API 502: auth failed'), {
+                status: 502,
+                upstreamStatus: 401,
+                code: 'auth_failed',
+                detail: 'Authentication failed at upstream model endpoint.',
             });
             h.mocks.listEmbeddingModels.mockRejectedValueOnce(err);
 
@@ -1661,9 +1662,9 @@ describe('connection-manager workbench API facade', () => {
             });
             expect(errRes).toEqual({
                 ok: false,
-                code: 'secret_url_mismatch',
-                status: 403,
-                message: 'Saved embed secret cannot be sent to an unsaved custom URL.',
+                code: 'auth_failed',
+                status: 401,
+                message: 'Authentication failed at upstream model endpoint.',
             });
         });
 
@@ -1810,12 +1811,22 @@ describe('connection-manager workbench API facade', () => {
                 expect(sent.draft_no_auth).toBeUndefined();
             }
 
-            // Non-loopback custom URL on cloud provider with blank key also omits draft_no_auth (preserves 403 guard)
+            // Non-loopback custom URL on cloud provider with blank key on a new draft MUST also send draft_no_auth: true
             await h.api.listModelsForDraft({ mode: 'chat', source: 'openai', apiUrl: 'https://unsaved.example/v1' });
             expect(JSON.parse(h.mocks.fetchMock.mock.calls.at(-1)[1].body)).toEqual({
                 chat_completion_source: 'openai',
                 draft_probe: true,
+                draft_no_auth: true,
                 base_url: 'https://unsaved.example/v1',
+            });
+
+            await h.api.listModelsForDraft({ mode: 'embed', source: 'openai', apiUrl: 'https://unsaved-embed.example/v1' });
+            expect(h.mocks.listEmbeddingModels.mock.calls.at(-1)[0].profile).toEqual({
+                mode: 'embed',
+                source: 'openai',
+                'api-url': 'https://unsaved-embed.example/v1',
+                draft_probe: true,
+                draft_no_auth: true,
             });
 
             // Embed/rerank local or no-secret providers send draft_no_auth: true
@@ -2006,6 +2017,35 @@ describe('connection-manager workbench API facade', () => {
                 'api-url': 'https://cohere-gw.example/v1',
                 draft_probe: true,
                 'secret-id': 'sec-rr-1',
+            });
+
+            // Editing an existing profile with a changed URL and blank key reuses that profile's bound secret-id / proxy-password
+            await h.api.listModelsForDraft({
+                profileId: 'emb-cloud-custom',
+                mode: 'embed',
+                source: 'openai',
+                apiUrl: 'https://migrated-gateway.example/v1',
+            });
+            expect(h.mocks.listEmbeddingModels.mock.calls.at(-1)[0].profile).toEqual({
+                mode: 'embed',
+                source: 'openai',
+                'api-url': 'https://migrated-gateway.example/v1',
+                draft_probe: true,
+                'secret-id': 'sec-emb-1',
+            });
+
+            await h.api.listModelsForDraft({
+                profileId: 'emb-proxy-pw',
+                mode: 'embed',
+                source: 'openai',
+                apiUrl: 'https://migrated-proxy.example/v1',
+            });
+            expect(h.mocks.listEmbeddingModels.mock.calls.at(-1)[0].profile).toEqual({
+                mode: 'embed',
+                source: 'openai',
+                'api-url': 'https://migrated-proxy.example/v1',
+                draft_probe: true,
+                'proxy-password': 'pw-saved',
             });
         });
     });

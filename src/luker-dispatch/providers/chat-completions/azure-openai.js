@@ -10,6 +10,7 @@ import { AZURE_OPENAI_KEYS } from '../../../constants.js';
 import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { embedOpenRouterMedia, serializeOutboundMessagesForSource } from '../../../prompt-converters.js';
 import { resolveEffectiveApiKey } from '../../../request-inspector.js';
+import { shouldSuppressSavedSecretForCustomHeaders } from '../../../additional-parameters.js';
 import { createDispatchHttpError } from '../../context.js';
 import { applyAdditionalParameters } from './custom-params.js';
 import { hoistToolMediaToUserMessages } from './tool-media.js';
@@ -36,10 +37,11 @@ import {
 export async function dispatchAzureOpenAI(ctx) {
     const body = ctx.body || {};
     ctx.inspection.start();
-    const apiKey = ctx.secrets.read(SECRET_KEYS.AZURE_OPENAI) || '';
+    const hasSelfSuppliedAuth = shouldSuppressSavedSecretForCustomHeaders(body);
+    const apiKey = hasSelfSuppliedAuth ? '' : (ctx.secrets.read(SECRET_KEYS.AZURE_OPENAI) || '');
 
     const { azure_base_url, azure_deployment_name, azure_api_version } = body;
-    if (!azure_base_url || !azure_deployment_name || !azure_api_version || !apiKey) {
+    if (!azure_base_url || !azure_deployment_name || !azure_api_version || (!apiKey && !hasSelfSuppliedAuth)) {
         const err = createDispatchHttpError('Azure OpenAI configuration is incomplete. Please provide Base URL, Deployment Name, API Version, and API Key in the connection settings.', 400);
         ctx.inspection.fail(err, 400);
         ctx.emit.error(err);
@@ -121,10 +123,10 @@ export async function dispatchAzureOpenAI(ctx) {
 
         const headers = {
             'Content-Type': 'application/json',
-            'api-key': apiKey,
+            ...(apiKey ? { 'api-key': apiKey } : {}),
         };
         applyAdditionalParameters(apiRequestBody, headers, body);
-        ctx.inspection.attach(fetchUrl, resolveEffectiveApiKey(headers, apiKey, ['api-key']), apiRequestBody);
+        ctx.inspection.attach(fetchUrl, resolveEffectiveApiKey(headers, apiKey, ['api-key', 'authorization', 'x-api-key']), apiRequestBody);
 
         const resp = await ctx.fetch(fetchUrl, {
             method: 'POST',

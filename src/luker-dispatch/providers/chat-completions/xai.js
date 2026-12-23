@@ -9,6 +9,7 @@ import { dispatchLog as console } from '../../logging.js';
 import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { convertXAIMessages, embedOpenRouterMedia, getPromptNames, renameAssistantReasoningToReasoningContent, serializeOutboundMessagesForSource } from '../../../prompt-converters.js';
 import { resolveEffectiveApiKey } from '../../../request-inspector.js';
+import { shouldSuppressSavedSecretForCustomHeaders } from '../../../additional-parameters.js';
 import { attachDispatchHttpStatus, createDispatchHttpError } from '../../context.js';
 import { applyAdditionalParameters } from './custom-params.js';
 import { hoistToolMediaToUserMessages } from './tool-media.js';
@@ -34,13 +35,14 @@ export async function dispatchXai(ctx) {
     const body = ctx.body || {};
     ctx.inspection.start();
 
+    const hasSelfSuppliedAuth = shouldSuppressSavedSecretForCustomHeaders(body);
     let endpoint;
     try {
         endpoint = resolveUpstreamEndpoint({
             source: 'xai',
             body,
             defaultUrl: API_XAI,
-            readSecret: () => ctx.secrets.read(SECRET_KEYS.XAI),
+            readSecret: () => (hasSelfSuppliedAuth ? '' : ctx.secrets.read(SECRET_KEYS.XAI)),
         });
         new URL(endpoint.url);
     } catch (parseErr) {
@@ -58,7 +60,7 @@ export async function dispatchXai(ctx) {
 
     const { url: apiUrl, apiKey, mode: endpointMode } = endpoint;
 
-    if (endpointMode === 'official' && !apiKey) {
+    if (endpointMode === 'official' && !apiKey && !hasSelfSuppliedAuth) {
         console.warn('xAI API key is missing.');
         const err = createDispatchHttpError('xAI API key is missing', 400);
         ctx.inspection.fail(err, 400);
