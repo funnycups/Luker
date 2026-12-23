@@ -145,7 +145,7 @@ test.describe('User Settings drawer redesign', () => {
         );
     });
 
-    test('Lens palette color-override hint hides on night and shows on mist', async ({ page }) => {
+    test('Lens palette color-override hint stays hidden on read-only built-in Lens and toggles on editable Lens copy', async ({ page }) => {
         await page.emulateMedia({ colorScheme: 'dark' });
         await page.setViewportSize({ width: 1280, height: 900 });
         await awaitMainUI(page, server.baseURL);
@@ -158,16 +158,30 @@ test.describe('User Settings drawer redesign', () => {
         const paletteHint = page.locator('#us_theme_colors_palette_hint');
         await expect(paletteHint).toBeHidden();
 
+        // Built-in read-only Lens keeps the color-override hint hidden even on Mist (pickers are read-only)
         const paletteStrip = page.locator('#theme-palette-strip');
         await paletteStrip.locator('[data-mode="mist"]').click();
         await expect.poll(() => page.evaluate(() => document.documentElement.dataset.themePalette)).toBe('mist');
-        await expect(paletteHint).toBeVisible();
+        await expect(paletteHint).toBeHidden();
         await expect.poll(() => readPersistedSettings().power_user?.theme_overrides?.Lens?.palette ?? null, { timeout: 5_000 }).toBe('mist');
+
+        // Deriving an editable copy unlocks pickers and reveals the color-override hint on Mist, hiding it on Night/Auto
+        await page.locator('#ui_preset_derive_button').click();
+        await expect(page.locator('#themes')).toHaveValue('Lens (Custom)');
+        await expect(paletteHint).toBeVisible();
 
         await paletteStrip.locator('[data-mode="auto"]').click();
         await expect.poll(() => page.evaluate(() => document.documentElement.dataset.themePalette)).toBe('night');
         await expect(paletteHint).toBeHidden();
+
+        // Restore default built-in Lens + Auto palette and delete temporary editable copy
+        await selectThemeOption(page, 'Lens');
+        await expect(page.locator('#themes')).toHaveValue('Lens');
+        await paletteStrip.locator('[data-mode="auto"]').click();
         await expect.poll(() => readPersistedSettings().power_user?.theme_overrides?.Lens?.palette ?? null, { timeout: 5_000 }).toBeNull();
+        await page.evaluate(async () => {
+            await window.Luker.getContext().themes.delete('Lens (Custom)');
+        });
     });
 
     test('narrow desktop drawer stacks navigation without hiding Chat Width slider', async ({ page }) => {
@@ -236,6 +250,8 @@ test.describe('User Settings drawer redesign', () => {
             await openUserSettingsDrawer(mobilePage);
 
             await openUserSettingsDisclosure(mobilePage, 'us_appearance_custom');
+            await expect(mobilePage.locator('#us_appearance_panels')).toBeHidden();
+            await expect(mobilePage.locator('#us_appearance_panels')).toHaveAttribute('data-us-card-empty', 'true');
             await expect(mobilePage.locator('#movingUImode')).toBeHidden();
             await expect(mobilePage.locator('#movingUImode').locator('xpath=ancestor::*[@data-us-item][1]'))
                 .toHaveAttribute('data-us-env-hidden', 'true');

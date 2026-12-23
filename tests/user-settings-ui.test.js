@@ -260,7 +260,22 @@ describe('user-settings-ui-core', () => {
         expect(envItemFor('enable_md_hotkeys').hasAttribute('data-us-env-hidden')).toBe(false);
         expect(envItemFor('zoomed_avatar_magnification').hasAttribute('data-us-env-hidden')).toBe(false);
         expect(envItemFor('compact_input_area').getAttribute('data-us-env-hidden')).toBe('true');
-        expect(document.querySelector('#us_appearance_more .luker-us-more-count').textContent).toBe('8');
+        expect(document.querySelector('#us_appearance_more .luker-us-more-count').textContent).toBe('5');
+        expect(document.querySelector('#us_appearance_custom .luker-us-more-count').textContent).toBe('5');
+        expect(document.querySelector('#us_appearance_panels .luker-us-more-count').textContent).toBe('2');
+        expect(document.getElementById('us_appearance_panels').hasAttribute('data-us-card-empty')).toBe(false);
+
+        // Verify spatial partitioning: blur/shadow controls live in #us_appearance_custom, movable panels in #us_appearance_panels
+        const customSection = document.getElementById('us_appearance_custom');
+        const panelsSection = document.getElementById('us_appearance_panels');
+        expect(customSection.contains(document.getElementById('blur_strength'))).toBe(true);
+        expect(customSection.contains(document.getElementById('shadow_width'))).toBe(true);
+        expect(customSection.contains(document.getElementById('noShadowsmode'))).toBe(true);
+        expect(customSection.contains(document.getElementById('customCSS_builtin_notice'))).toBe(true);
+        expect(customSection.contains(document.getElementById('customCSS_draft_notice'))).toBe(true);
+        expect(customSection.contains(document.getElementById('movingUIModeCheckBlock'))).toBe(false);
+        expect(panelsSection.contains(document.getElementById('movingUIModeCheckBlock'))).toBe(true);
+        expect(panelsSection.contains(document.getElementById('MovingUI-presets-block'))).toBe(true);
 
         // Review Focus #5 inverse check: desktop narrow drawer at viewport > 1000px keeps #chat_width_slider visible
         expect(isElementEnvHidden(envItemFor('chat_width_slider'), document.getElementById('us_panel_appearance'))).toBe(false);
@@ -271,12 +286,12 @@ describe('user-settings-ui-core', () => {
         expect(envItemFor('chat_width_slider').getAttribute('data-us-env-hidden')).toBe('true');
         expect(envItemFor('movingUIModeCheckBlock').hasAttribute('data-us-env-hidden')).toBe(false);
         expect(envItemFor('enable_md_hotkeys').hasAttribute('data-us-env-hidden')).toBe(false);
-        expect(document.querySelector('#us_appearance_more .luker-us-more-count').textContent).toBe('9');
+        expect(document.querySelector('#us_appearance_more .luker-us-more-count').textContent).toBe('6');
 
         // 3. Media query change event removing hover capability
         wideSetup.media.setMatches('(hover: hover)', false);
         expect(envItemFor('zoomed_avatar_magnification').getAttribute('data-us-env-hidden')).toBe('true');
-        expect(document.querySelector('#us_appearance_more .luker-us-more-count').textContent).toBe('8');
+        expect(document.querySelector('#us_appearance_more .luker-us-more-count').textContent).toBe('5');
         activeController.destroy();
 
         // 4. Desktop with window.LukerAndroid hides #chat_width_slider even at wide viewport
@@ -308,15 +323,18 @@ describe('user-settings-ui-core', () => {
         expect(envItemFor('MovingUI-presets-block').getAttribute('data-us-env-hidden')).toBe('true');
         expect(envItemFor('enable_md_hotkeys').getAttribute('data-us-env-hidden')).toBe('true');
         expect(envItemFor('zoomed_avatar_magnification').getAttribute('data-us-env-hidden')).toBe('true');
-        expect(document.querySelector('#us_appearance_more .luker-us-more-count').textContent).toBe('7');
+        expect(document.querySelector('#us_appearance_more .luker-us-more-count').textContent).toBe('4');
+        expect(document.querySelector('#us_appearance_custom .luker-us-more-count').textContent).toBe('5');
         const movingUiCard = envItemFor('movingUIModeCheckBlock').closest('.luker-us-card');
         expect(movingUiCard.getAttribute('data-us-card-empty')).toBe('true');
+        expect(document.getElementById('us_appearance_panels').getAttribute('data-us-card-empty')).toBe('true');
+        expect(document.getElementById('us_appearance_custom').hasAttribute('data-us-card-empty')).toBe(false);
 
         // Legacy MediaQueryList.addListener updates dynamically too
         tabletSetup.media.setMatches('(max-width: 1000px)', true);
         expect(envItemFor('compact_input_area').hasAttribute('data-us-env-hidden')).toBe(false);
         expect(envItemFor('chat_width_slider').getAttribute('data-us-env-hidden')).toBe('true');
-        expect(document.querySelector('#us_appearance_more .luker-us-more-count').textContent).toBe('8');
+        expect(document.querySelector('#us_appearance_more .luker-us-more-count').textContent).toBe('5');
     });
 
     it('hides empty cards when all runtime-gated items are hidden and reveals them when any child becomes visible', async () => {

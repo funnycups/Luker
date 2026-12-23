@@ -12,14 +12,20 @@ import { getNamedDocRepo, getSettingsRepo } from '../../src/storage/index.js';
 import { createThemeManager } from '../../public/scripts/theme-manager.js';
 import {
     HISTORICALLY_SEEDED_BUILTIN_THEMES,
+    RETIRED_THEME_PREFERENCE_KEYS,
+    THEME_LAYOUT_DEFAULT_KEYS,
+    THEME_SKIN_SCALAR_KEYS,
     getBuiltinTheme,
     getBuiltinThemeStylesheetText,
     isBuiltinThemeName,
     isHistoricallySeededBuiltinTheme,
+    isUnmodifiedLegacyBuiltinTheme,
     listBuiltinThemeNames,
+    listBuiltinThemes,
     stripInternalThemeFields,
 } from '../../src/themes/builtin-themes.js';
 import {
+    THEME_POWER_USER_KEYS,
     ensureLegacyThemesMigrated,
     invalidateLegacyThemeMigration,
     stripCustomSuffix,
@@ -270,15 +276,16 @@ describe.each(ENDPOINT_HARNESSES)('Theme API built-in hosting, patch, and legacy
         expect(Object.prototype.hasOwnProperty.call(settings.power_user, 'palettes')).toBe(false);
     });
 
-    test('migration preserves user custom CSS written directly on built-in Dark Lite as an independent theme', async () => {
+    test('migration preserves user custom CSS written directly on built-in Dark Lite as an independent theme without leaking global preferences', async () => {
         const builtinDarkLite = getBuiltinTheme('Dark Lite');
-        const legacySeededDarkLite = { ...builtinDarkLite };
+        const legacySeededDarkLite = { ...builtinDarkLite, blur_strength: 10, fast_ui_mode: true, chat_width: 50 };
         delete legacySeededDarkLite.builtin;
         await getNamedDocRepo().save(harness.handle, 'themes', 'Dark Lite', legacySeededDarkLite);
         await getSettingsRepo().save(harness.handle, {
             power_user: {
                 theme: 'Dark Lite',
                 custom_css: '#chat { border: 2px solid magenta; }',
+                shadow_width: 4,
                 chat_width: 68,
             },
         });
@@ -288,12 +295,15 @@ describe.each(ENDPOINT_HARNESSES)('Theme API built-in hosting, patch, and legacy
         expect(await getNamedDocRepo().get(harness.handle, 'themes', 'Dark Lite')).toBeNull();
         const settings = await getSettingsRepo().get(harness.handle);
         expect(settings.power_user.theme).toBe('Dark Lite (Custom)');
+        expect(settings.power_user.chat_width).toBe(68);
         expect(Object.prototype.hasOwnProperty.call(settings.power_user, 'custom_css')).toBe(false);
+        expect(Object.prototype.hasOwnProperty.call(settings.power_user, 'shadow_width')).toBe(false);
 
         const migratedTheme = await getNamedDocRepo().get(harness.handle, 'themes', 'Dark Lite (Custom)');
         expect(migratedTheme).not.toBeNull();
         expect(migratedTheme.custom_css).toBe('#chat { border: 2px solid magenta; }');
-        expect(migratedTheme.chat_width).toBe(68);
+        expect(migratedTheme.shadow_width).toBe(4);
+        expect(migratedTheme.chat_width).toBeUndefined();
         expect(migratedTheme.builtin).toBeUndefined();
         expect(migratedTheme.builtin_stylesheet).toBeUndefined();
     });
@@ -744,7 +754,6 @@ describe.each(ENDPOINT_HARNESSES)('Theme API built-in hosting, patch, and legacy
             ...azureBuiltin,
             name: 'Azure (custom)',
             custom_css: '#chat { border: 1px solid indigo; }',
-            chat_width: 62,
         });
         await getSettingsRepo().save(harness.handle, {
             power_user: {
@@ -756,10 +765,131 @@ describe.each(ENDPOINT_HARNESSES)('Theme API built-in hosting, patch, and legacy
         invalidateLegacyThemeMigration(harness.handle);
         await ensureLegacyThemesMigrated(harness.handle);
         expect((await getSettingsRepo().get(harness.handle)).power_user.theme).toBe('Azure (custom)');
+        expect((await getSettingsRepo().get(harness.handle)).power_user.chat_width).toBe(62);
         const azureNames = (await getNamedDocRepo().list(harness.handle, 'themes'))
             .map(e => e.key.name)
             .filter(n => n.toLowerCase().startsWith('azure'));
         expect(azureNames).toEqual(['Azure (custom)']);
+    });
+
+    test('cleans historical 37-field built-in seeds and migrates residual settings.json skin scalars and layout overrides once', async () => {
+        // 1. Seed all 6 historical 37-field built-in themes (including Dark Lite blur_strength: 10)
+        for (const builtin of listBuiltinThemes()) {
+            const legacySeed = {
+                ...stripInternalThemeFields(builtin),
+                font_scale: 1,
+                chat_width: 55,
+                fast_ui_mode: builtin.name === 'Dark Lite',
+                reduced_motion: builtin.name === 'Lens',
+                enableZenSliders: builtin.name === 'Dark Lite' ? '' : false,
+                enableLabMode: builtin.name === 'Dark Lite' ? '' : false,
+                custom_css: builtin.name === 'Lens' ? LENS_CSS : '',
+            };
+            if (builtin.name === 'Dark Lite') {
+                legacySeed.blur_strength = 10;
+            }
+            expect(isUnmodifiedLegacyBuiltinTheme(builtin.name, legacySeed)).toBe(true);
+            await getNamedDocRepo().save(harness.handle, 'themes', builtin.name, legacySeed);
+        }
+
+        // Modifying a real skin scalar on a historical seed keeps it recognized as user-modified
+        const modifiedDarkLite = {
+            ...stripInternalThemeFields(getBuiltinTheme('Dark Lite')),
+            blur_strength: 6,
+            font_scale: 1,
+        };
+        expect(isUnmodifiedLegacyBuiltinTheme('Dark Lite', modifiedDarkLite)).toBe(false);
+
+        // 2. Migrate legacy settings.json when a user custom theme is active:
+        //    - residual skin scalar edits merge into user theme doc
+        //    - differing chat_display / avatar_style move into power_user.theme_overrides[activeThemeKey]
+        //    - matching layout values stay omitted (sparse)
+        //    - legacy chat_display === 2 preserves click_to_edit = true
+        //    - all 15 theme keys are physically deleted from settings.json power_user
+        await getNamedDocRepo().save(harness.handle, 'themes', 'StudioUser', {
+            name: 'StudioUser',
+            main_text_color: 'rgba(200, 200, 200, 1)',
+            blur_strength: 4,
+            shadow_width: 1,
+            noShadows: false,
+            chat_display: 1,
+            avatar_style: 3,
+            font_scale: 0.92,
+            chat_width: 48,
+            fast_ui_mode: true,
+            custom_css: 'body { color: #ccc; }',
+        });
+        await getSettingsRepo().save(harness.handle, {
+            power_user: {
+                theme: 'StudioUser',
+                main_text_color: 'rgba(250, 240, 220, 1)',
+                blur_strength: 9,
+                shadow_width: 1,
+                noShadows: true,
+                chat_display: 2,
+                avatar_style: 3,
+                font_scale: 1.15,
+                chat_width: 64,
+                reduced_motion: true,
+            },
+        });
+
+        await ensureLegacyThemesMigrated(harness.handle);
+
+        for (const builtinName of listBuiltinThemeNames()) {
+            expect(await getNamedDocRepo().get(harness.handle, 'themes', builtinName)).toBeNull();
+        }
+
+        const updatedUserDoc = await getNamedDocRepo().get(harness.handle, 'themes', 'StudioUser');
+        expect(updatedUserDoc).toEqual({
+            name: 'StudioUser',
+            main_text_color: 'rgba(250, 240, 220, 1)',
+            blur_strength: 9,
+            shadow_width: 1,
+            noShadows: true,
+            chat_display: 1,
+            avatar_style: 3,
+            custom_css: 'body { color: #ccc; }',
+        });
+
+        const migratedSettings = await getSettingsRepo().get(harness.handle);
+        expect(migratedSettings.power_user.font_scale).toBe(1.15);
+        expect(migratedSettings.power_user.chat_width).toBe(64);
+        expect(migratedSettings.power_user.reduced_motion).toBe(true);
+        expect(migratedSettings.power_user.click_to_edit).toBe(true);
+        expect(migratedSettings.power_user.theme_overrides).toEqual({
+            StudioUser: {
+                chat_display: 2,
+            },
+        });
+        for (const removedKey of THEME_POWER_USER_KEYS) {
+            expect(Object.prototype.hasOwnProperty.call(migratedSettings.power_user, removedKey)).toBe(false);
+        }
+
+        // 3. Built-in active theme with legacy chat_display override migrates into theme_overrides[Lens] without touching built-in doc
+        await getSettingsRepo().save(harness.handle, {
+            power_user: {
+                theme: 'Lens',
+                main_text_color: 'rgba(255, 0, 0, 1)',
+                chat_display: 0,
+                avatar_style: 3,
+                font_scale: 1.08,
+            },
+        });
+        invalidateLegacyThemeMigration(harness.handle);
+        await ensureLegacyThemesMigrated(harness.handle);
+
+        const afterBuiltinMigrate = await getSettingsRepo().get(harness.handle);
+        expect(afterBuiltinMigrate.power_user.theme).toBe('Lens');
+        expect(afterBuiltinMigrate.power_user.font_scale).toBe(1.08);
+        expect(afterBuiltinMigrate.power_user.theme_overrides).toEqual({
+            Lens: {
+                chat_display: 0,
+            },
+        });
+        expect(Object.prototype.hasOwnProperty.call(afterBuiltinMigrate.power_user, 'main_text_color')).toBe(false);
+        expect(Object.prototype.hasOwnProperty.call(afterBuiltinMigrate.power_user, 'chat_display')).toBe(false);
+        expect(Object.prototype.hasOwnProperty.call(afterBuiltinMigrate.power_user, 'avatar_style')).toBe(false);
     });
 
     test('invalidation arriving while migration is in flight prevents stale memoization and re-runs migration', async () => {
@@ -864,14 +994,14 @@ describe('Client theme-manager proxy, lazy loading, stylesheet order, and indepe
             return null;
         });
         const onCustomCssApplied = jest.fn();
-        const onCustomCssDraftChanged = jest.fn();
+        const onThemeDraftChanged = jest.fn();
         const onBuiltinWriteBlocked = jest.fn();
 
         const manager = createThemeManager({
             readTheme,
             invalidateReads: jest.fn(),
             onCustomCssApplied,
-            onCustomCssDraftChanged,
+            onThemeDraftChanged,
             onBuiltinWriteBlocked,
             getDocument: () => fakeDoc,
         });
@@ -939,22 +1069,25 @@ describe('Client theme-manager proxy, lazy loading, stylesheet order, and indepe
         // Writing power_user.custom_css on a user theme updates session draft only (never mutates disk cache automatically)
         powerUser.custom_css = 'body { color: green; }';
         expect(powerUser.custom_css).toBe('body { color: green; }');
-        expect(manager.hasUnsavedCustomCssDraft()).toBe(true);
+        expect(manager.hasUnsavedThemeDraft()).toBe(true);
         expect(manager.getCachedTheme('ExternalA', 'user').custom_css).toBe('body { color: blue; }');
         expect(onCustomCssApplied).toHaveBeenLastCalledWith('body { color: green; }', { builtinSessionOverlay: false });
-        expect(onCustomCssDraftChanged).toHaveBeenLastCalledWith({
+        expect(onThemeDraftChanged).toHaveBeenLastCalledWith(expect.objectContaining({
             name: 'ExternalA',
             source: 'user',
             themeKey: 'ExternalA',
             baseCss: 'body { color: blue; }',
             draftCss: 'body { color: green; }',
+            draftScalars: {},
+            cssDirty: true,
+            scalarsDirty: false,
             isDirty: true,
-        });
+        }));
         expect(JSON.parse(JSON.stringify(powerUser))).toEqual({ theme: 'Lens', chat_width: 55 });
         expect(manager.getCachedTheme('ExternalA', 'user').custom_css).toBe('body { color: blue; }');
     });
 
-    test('mountBuiltinStylesheet rejects on link error and discardCustomCssDraft restores disk master CSS', async () => {
+    test('mountBuiltinStylesheet rejects on link error and discardThemeDraft restores disk master CSS and scalars', async () => {
         const fakeDoc = createFakeDocument();
         const onStylesheetLoaded = jest.fn();
         const onCustomCssApplied = jest.fn();
@@ -975,16 +1108,20 @@ describe('Client theme-manager proxy, lazy loading, stylesheet order, and indepe
 
         const powerUser = { theme: 'Editable' };
         manager.installPowerUserProxies(powerUser);
-        manager.setActiveTheme({ name: 'Editable', custom_css: 'body { color: white; }' });
+        manager.setActiveTheme({ name: 'Editable', blur_strength: 6, custom_css: 'body { color: white; }' });
         powerUser.custom_css = 'body { color: red; }';
+        powerUser.blur_strength = 18;
         expect(powerUser.custom_css).toBe('body { color: red; }');
-        expect(manager.hasUnsavedCustomCssDraft()).toBe(true);
+        expect(powerUser.blur_strength).toBe(18);
+        expect(manager.hasUnsavedThemeDraft()).toBe(true);
         expect(manager.getCachedTheme('Editable').custom_css).toBe('body { color: white; }');
 
-        const restored = manager.discardCustomCssDraft();
-        expect(restored).toBe('body { color: white; }');
+        const restored = manager.discardThemeDraft();
+        expect(restored.css).toBe('body { color: white; }');
+        expect(restored.scalars.blur_strength).toBe(6);
         expect(powerUser.custom_css).toBe('body { color: white; }');
-        expect(manager.hasUnsavedCustomCssDraft()).toBe(false);
+        expect(powerUser.blur_strength).toBe(6);
+        expect(manager.hasUnsavedThemeDraft()).toBe(false);
         expect(onCustomCssApplied).toHaveBeenLastCalledWith('body { color: white; }', { builtinSessionOverlay: false, resetHistory: true });
     });
 
@@ -1078,5 +1215,183 @@ describe('Client theme-manager proxy, lazy loading, stylesheet order, and indepe
         await manager.mountBuiltinStylesheet('css/themes/lens.css');
         expect(idxOf(builtinEl)).toBeLessThan(idxOf(customEl));
         expect(idxOf(customEl)).toBeLessThan(idxOf(overridesLink));
+    });
+
+    test('enforces three-tier orthogonal boundaries across default seeds, 13 skin scalar drafts, per-theme layout overrides, and 22 global preferences', async () => {
+        // 1. Verify default/content/settings.json and all 6 built-in themes obey three-tier ownership
+        const defaultSettings = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'default/content/settings.json'), 'utf8'));
+        expect(defaultSettings.power_user.font_scale).toBe(1);
+        expect(defaultSettings.power_user.reduced_motion).toBe(false);
+        for (const key of [...THEME_SKIN_SCALAR_KEYS, ...THEME_LAYOUT_DEFAULT_KEYS, 'custom_css', 'palettes']) {
+            expect(Object.prototype.hasOwnProperty.call(defaultSettings.power_user, key)).toBe(false);
+        }
+
+        expect(RETIRED_THEME_PREFERENCE_KEYS).toHaveLength(22);
+        expect(THEME_SKIN_SCALAR_KEYS).toHaveLength(13);
+        expect(THEME_LAYOUT_DEFAULT_KEYS).toEqual(['chat_display', 'avatar_style']);
+        expect(THEME_POWER_USER_KEYS).toHaveLength(15);
+
+        for (const builtin of listBuiltinThemes()) {
+            for (const retiredKey of RETIRED_THEME_PREFERENCE_KEYS) {
+                expect(Object.prototype.hasOwnProperty.call(builtin, retiredKey)).toBe(false);
+            }
+        }
+        expect(getBuiltinTheme('Dark Lite').blur_strength).toBe(0);
+
+        // 2. Verify power_user non-enumerable proxies, unified draft lifecycle, per-theme layout overrides, and 22 global preferences stability
+        const overridesStore = {};
+        const onBuiltinWriteBlocked = jest.fn();
+        const onThemeDraftChanged = jest.fn();
+        const onLayoutOverrideChanged = jest.fn((themeKey, patch) => {
+            const next = { ...(overridesStore[themeKey] || {}) };
+            for (const [k, v] of Object.entries(patch)) {
+                if (v === null || v === undefined) delete next[k];
+                else next[k] = v;
+            }
+            if (Object.keys(next).length > 0) overridesStore[themeKey] = next;
+            else delete overridesStore[themeKey];
+        });
+
+        const manager = createThemeManager({
+            invalidateReads: jest.fn(),
+            fetchStylesheet: async () => '/* lens sheet */',
+            onBuiltinWriteBlocked,
+            onThemeDraftChanged,
+            getThemeOverride: (themeKey) => overridesStore[themeKey] || null,
+            onLayoutOverrideChanged,
+        });
+
+        const globalPrefValues = {
+            font_scale: 1.22,
+            chat_width: 68,
+            reduced_motion: true,
+            hideChatAvatars_enabled: true,
+            media_display: 'gallery',
+            fast_ui_mode: true,
+            waifuMode: true,
+            zoomed_avatar_magnification: false,
+            compact_input_area: false,
+            click_to_edit: true,
+            timestamps_enabled: false,
+            timer_enabled: false,
+            mesIDDisplay_enabled: false,
+            message_token_count_enabled: false,
+            timestamp_model_icon: true,
+            show_swipe_num_all_messages: false,
+            expand_message_actions: true,
+            toastr_position: 'toast-bottom-right',
+            hotswap_enabled: false,
+            bogus_folders: false,
+            enableZenSliders: true,
+            enableLabMode: false,
+        };
+        const powerUser = {
+            theme: 'Lens',
+            theme_overrides: overridesStore,
+            ...globalPrefValues,
+        };
+        manager.installPowerUserProxies(powerUser);
+
+        // Built-in Lens active: skin scalars are read-only, layout overrides save sparsely per theme, 22 global prefs never change
+        const builtinLens = getBuiltinTheme('Lens');
+        manager.setActiveTheme(builtinLens);
+        expect(powerUser.blur_strength).toBe(8);
+        expect(powerUser.chat_display).toBe(1);
+        expect(powerUser.avatar_style).toBe(3);
+
+        powerUser.blur_strength = 20;
+        powerUser.main_text_color = 'rgba(255, 0, 0, 1)';
+        expect(powerUser.blur_strength).toBe(8);
+        expect(powerUser.main_text_color).toBe(builtinLens.main_text_color);
+        expect(onBuiltinWriteBlocked).toHaveBeenCalledWith('blur_strength', 'Lens');
+        expect(onBuiltinWriteBlocked).toHaveBeenCalledWith('main_text_color', 'Lens');
+
+        // Overriding chat_display on built-in Lens writes theme_overrides.Lens.chat_display; setting back to default deletes it
+        powerUser.chat_display = 0;
+        powerUser.avatar_style = 2;
+        expect(powerUser.chat_display).toBe(0);
+        expect(powerUser.avatar_style).toBe(2);
+        expect(overridesStore.Lens).toEqual({ chat_display: 0, avatar_style: 2 });
+
+        powerUser.avatar_style = 3; // matches Lens baseline default
+        expect(overridesStore.Lens).toEqual({ chat_display: 0 });
+
+        // Switch to a user custom theme: Lens layout override stays isolated, user theme edits enter session draft without touching settings.json
+        const userTheme = {
+            name: 'EditableVelvet',
+            source: 'user',
+            builtin: false,
+            main_text_color: 'rgba(230, 230, 240, 1)',
+            blur_strength: 5,
+            shadow_width: 1,
+            noShadows: false,
+            chat_display: 2,
+            avatar_style: 0,
+            custom_css: 'body { color: #e6e6f0; }',
+        };
+        manager.setActiveTheme(userTheme);
+        powerUser.theme = 'EditableVelvet';
+        expect(powerUser.chat_display).toBe(2);
+        expect(powerUser.avatar_style).toBe(0);
+        expect(manager.hasUnsavedThemeDraft()).toBe(false);
+
+        powerUser.blur_strength = 12;
+        powerUser.noShadows = true;
+        expect(powerUser.blur_strength).toBe(12);
+        expect(powerUser.noShadows).toBe(true);
+        expect(manager.hasUnsavedScalarDraft()).toBe(true);
+        expect(manager.hasUnsavedCustomCssDraft()).toBe(false);
+        expect(manager.hasUnsavedThemeDraft()).toBe(true);
+        expect(onThemeDraftChanged).toHaveBeenLastCalledWith(expect.objectContaining({
+            name: 'EditableVelvet',
+            themeKey: 'EditableVelvet',
+            scalarsDirty: true,
+            cssDirty: false,
+            isDirty: true,
+            draftScalars: { blur_strength: 12, noShadows: true },
+        }));
+
+        // Serializing powerUser for settings.json NEVER includes any Tier 1 scalar, layout accessor, custom_css, or palettes,
+        // and ALL 22 Tier 3 global preferences remain 100% intact across theme switches!
+        const serializedPowerUser = JSON.parse(JSON.stringify(powerUser));
+        for (const key of [...THEME_SKIN_SCALAR_KEYS, ...THEME_LAYOUT_DEFAULT_KEYS, 'custom_css', 'palettes']) {
+            expect(Object.prototype.hasOwnProperty.call(serializedPowerUser, key)).toBe(false);
+        }
+        expect(serializedPowerUser).toMatchObject(globalPrefValues);
+
+        // Discarding unified draft restores both scalars and CSS to saved disk master
+        powerUser.custom_css = 'body { color: hotpink; }';
+        expect(manager.hasUnsavedCustomCssDraft()).toBe(true);
+        manager.discardThemeDraft();
+        expect(manager.hasUnsavedThemeDraft()).toBe(false);
+        expect(powerUser.blur_strength).toBe(5);
+        expect(powerUser.noShadows).toBe(false);
+        expect(powerUser.custom_css).toBe('body { color: #e6e6f0; }');
+
+        // Switch back to built-in Lens: per-theme chat_display override (0) is still remembered, global prefs unchanged
+        manager.setActiveTheme(builtinLens);
+        powerUser.theme = 'Lens';
+        expect(powerUser.chat_display).toBe(0);
+        expect(powerUser.avatar_style).toBe(3);
+        for (const [k, v] of Object.entries(globalPrefValues)) {
+            expect(powerUser[k]).toBe(v);
+        }
+
+        // Deriving/snapshotting bakes effective chat_display/avatar_style and strips any retired Tier 3 fields
+        const derived = await manager.buildIndependentThemeSnapshot({
+            name: 'Lens (Baked)',
+            baseFields: {
+                chat_display: powerUser.chat_display,
+                avatar_style: powerUser.avatar_style,
+                font_scale: 1.5,
+                chat_width: 90,
+            },
+            sourceTheme: builtinLens,
+        });
+        expect(derived.chat_display).toBe(0);
+        expect(derived.avatar_style).toBe(3);
+        expect(derived.font_scale).toBeUndefined();
+        expect(derived.chat_width).toBeUndefined();
+        expect(derived.custom_css).toBe('/* lens sheet */');
     });
 });

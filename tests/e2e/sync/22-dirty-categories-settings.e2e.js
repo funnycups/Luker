@@ -192,16 +192,21 @@ test('a UI edit in each settings, preset, media and extension category reaches t
         arrived: () => readJson(B, 'settings.json').power_user.fast_ui_mode === !fastUiBefore,
     });
 
+    const noShadowsBefore = Boolean(readJson(A, 'themes/Glade Dusk.json')?.noShadows);
     await step('themes', {
         ownRoute: /^\/api\/themes\/save\/?$/,
+        prepare: async () => {
+            await openUserSettingsDisclosure(pageA, 'us_appearance_custom');
+            await pageA.locator('#noShadowsmode').click();
+        },
         edit: () => pageA.locator('#ui-preset-update-button').click(),
-        arrived: () => readJson(B, 'themes/Glade Dusk.json')?.fast_ui_mode === !fastUiBefore,
+        arrived: () => readJson(B, 'themes/Glade Dusk.json')?.noShadows === !noShadowsBefore,
     });
 
     await step('movingUI', {
         ownRoute: /^\/api\/moving-ui\/save\/?$/,
         prepare: async () => {
-            await openUserSettingsDisclosure(pageA, 'us_appearance_custom');
+            await openUserSettingsDisclosure(pageA, 'us_appearance_panels');
             await pageA.locator('#movingUImode').check();
             await answerInput(pageA, '#movingui-preset-save-button', 'Glade Layout');
             await closeTopDrawer(pageA, 'user-settings-button');

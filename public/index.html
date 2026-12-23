@@ -5360,13 +5360,16 @@
                                 <div id="UI-presets-block" class="flex-container flexFlowColumn">
                                     <div class="luker-us-row luker-us-row--control luker-us-theme-selector-row" data-us-item data-us-keywords="ui theme preset import export delete update save 主题 预设 导入 导出 删除 保存">
                                         <div class="luker-us-row-text">
-                                            <label class="luker-us-row-title" for="themes" data-i18n="UI Theme">UI Theme</label>
-                                            <span class="luker-us-row-desc" data-i18n="Select a visual theme preset or manage theme files.">Select a visual theme preset or manage theme files.</span>
+                                            <span class="luker-us-row-title-line">
+                                                <label class="luker-us-row-title" for="themes" data-i18n="UI Theme">UI Theme</label>
+                                                <span id="ui_theme_readonly_badge" class="luker-us-readonly-badge" data-i18n="Built-in · Read-only" hidden>Built-in · Read-only</span>
+                                            </span>
+                                            <span class="luker-us-row-desc" data-i18n="Select a visual theme or manage theme files. Layout, typography, and personal settings save automatically.">Select a visual theme or manage theme files. Layout, typography, and personal settings save automatically.</span>
                                         </div>
                                         <div class="luker-us-row-control luker-us-theme-controls">
                                             <div class="flex-container flexnowrap alignitemscenter wide100p">
                                                 <select id="themes" class="margin0 flex1"></select>
-                                                <div id="ui-preset-update-button" title="Update a theme file" data-i18n="[title]Update a theme file" class="menu_button margin0">
+                                                <div id="ui-preset-update-button" title="No unsaved theme file changes" data-i18n="[title]No unsaved theme file changes" class="menu_button margin0">
                                                     <i class="fa-solid fa-save"></i>
                                                 </div>
                                                 <div id="ui-preset-save-button" title="Save as a new theme" data-i18n="[title]Save as a new theme" class="menu_button margin0">
@@ -5412,7 +5415,7 @@
                                 <div class="luker-us-row luker-us-row--control" data-us-item data-us-keywords="chat style flat bubbles document 聊天风格 气泡 扁平 文档">
                                     <div class="luker-us-row-text">
                                         <label class="luker-us-row-title" for="chat_display" data-i18n="Chat Style">Chat Style</label>
-                                        <span class="luker-us-row-desc" data-i18n="Choose how messages are laid out in the chat log.">Choose how messages are laid out in the chat log.</span>
+                                        <span class="luker-us-row-desc" data-i18n="Choose how messages are laid out in the chat log, remembered per theme.">Choose how messages are laid out in the chat log, remembered per theme.</span>
                                     </div>
                                     <div class="luker-us-row-control">
                                         <select id="chat_display" class="widthNatural flex1 margin0 text_pole">
@@ -5420,12 +5423,15 @@
                                             <option value="1" data-i18n="Bubbles">Bubbles</option>
                                             <option value="2" data-i18n="Document">Document</option>
                                         </select>
+                                        <button type="button" id="chat_display_reset_btn" class="menu_button menu_button_icon luker-us-override-reset-btn" hidden title="Reset to theme defaults" aria-label="Reset to theme defaults" data-i18n="[title]Reset to theme defaults;[aria-label]Reset to theme defaults">
+                                            <i class="fa-solid fa-rotate-left" aria-hidden="true"></i>
+                                        </button>
                                     </div>
                                 </div>
                                 <div class="luker-us-row luker-us-row--control" data-us-item data-us-keywords="avatar style circle square rounded rectangle 头像样式 圆形 方形 圆角">
                                     <div class="luker-us-row-text">
                                         <label class="luker-us-row-title" for="avatar_style" data-i18n="Avatar Style">Avatar Style</label>
-                                        <span class="luker-us-row-desc" data-i18n="Applies globally to Persona, Character Management, and account avatars.">Applies globally to Persona, Character Management, and account avatars.</span>
+                                        <span class="luker-us-row-desc" data-i18n="Set avatar shape and proportions for the current theme, remembered per theme.">Set avatar shape and proportions for the current theme, remembered per theme.</span>
                                     </div>
                                     <div class="luker-us-row-control">
                                         <select id="avatar_style" class="widthNatural flex1 margin0 text_pole">
@@ -5434,6 +5440,9 @@
                                             <option value="3" data-i18n="Rounded">Rounded</option>
                                             <option value="1" data-i18n="Rectangle">Rectangle</option>
                                         </select>
+                                        <button type="button" id="avatar_style_reset_btn" class="menu_button menu_button_icon luker-us-override-reset-btn" hidden title="Reset to theme defaults" aria-label="Reset to theme defaults" data-i18n="[title]Reset to theme defaults;[aria-label]Reset to theme defaults">
+                                            <i class="fa-solid fa-rotate-left" aria-hidden="true"></i>
+                                        </button>
                                     </div>
                                 </div>
                                 <label for="hideChatAvatarsEnabled" class="checkbox_label luker-us-row" data-us-item data-us-keywords="hide chat avatars 隐藏头像">
@@ -5461,7 +5470,7 @@
                                 <div class="luker-us-row luker-us-row--control" data-us-item data-us-keywords="font scale font size 字号 字体比例">
                                     <div class="luker-us-row-text">
                                         <label class="luker-us-row-title" for="font_scale" data-i18n="Font Scale">Font Scale</label>
-                                        <span class="luker-us-row-desc" data-i18n="Global base UI text scale across drawers and menus, separate from per-theme Reading & Appearance typography.">Global base UI text scale across drawers and menus, separate from per-theme Reading &amp; Appearance typography.</span>
+                                        <span class="luker-us-row-desc" data-i18n="Scale global interface and base chat text size. Per-theme Reading & Appearance font size adjusts on top of this base.">Scale global interface and base chat text size. Per-theme Reading &amp; Appearance font size adjusts on top of this base.</span>
                                     </div>
                                     <div class="luker-us-row-control luker-us-slider-control">
                                         <input class="neo-range-slider" type="range" id="font_scale" name="font_scale" min="0.5" max="1.5" step="0.01">
@@ -5499,43 +5508,12 @@
                                                 </select>
                                             </div>
                                         </div>
-                                        <div class="luker-us-row luker-us-row--control" data-us-item data-us-keywords="blur strength backdrop filter 模糊强度">
-                                            <div class="luker-us-row-text">
-                                                <label class="luker-us-row-title" for="blur_strength" data-i18n="Blur Strength">Blur Strength</label>
-                                                <span class="luker-us-row-desc" data-i18n="Adjust background blur strength on translucent UI panels.">Adjust background blur strength on translucent UI panels.</span>
-                                            </div>
-                                            <div class="luker-us-row-control luker-us-slider-control">
-                                                <!-- downstream-limit(ui-layout): HTML range slider and CSS backdrop-filter blur radius bounded to 30px to avoid compositor texture overflow -->
-                                                <input class="neo-range-slider" type="range" id="blur_strength" name="blur_strength" min="0" max="30" step="1">
-                                                <!-- downstream-limit(ui-layout): paired numeric input mirrors CSS backdrop-filter blur radius 30px compositor bound -->
-                                                <input class="neo-range-input" type="number" min="0" max="30" step="1" data-for="blur_strength" id="blur_strength_counter">
-                                            </div>
-                                        </div>
                                         <label for="fast_ui_mode" class="checkbox_label luker-us-row" data-us-item data-us-keywords="no blur effect fast ui mode 禁用模糊 性能">
                                             <span class="luker-us-row-text">
                                                 <span class="luker-us-row-title" data-i18n="No Blur Effect">No Blur Effect</span>
                                                 <span class="luker-us-row-desc" data-i18n="Remove blur from window backgrounds for faster rendering.">Remove blur from window backgrounds for faster rendering.</span>
                                             </span>
                                             <input id="fast_ui_mode" type="checkbox" class="luker-us-switch" />
-                                        </label>
-                                        <div class="luker-us-row luker-us-row--control" data-us-item data-us-keywords="text shadow width 文本阴影宽度">
-                                            <div class="luker-us-row-text">
-                                                <label class="luker-us-row-title" for="shadow_width" data-i18n="Text Shadow Width">Shadow Width</label>
-                                                <span class="luker-us-row-desc" data-i18n="Adjust the spread width of text shadows.">Adjust the spread width of text shadows.</span>
-                                            </div>
-                                            <div class="luker-us-row-control luker-us-slider-control">
-                                                <!-- downstream-limit(ui-layout): HTML range slider and CSS text-shadow spread bounded to 5px so adjacent chat lines remain legible -->
-                                                <input class="neo-range-slider" type="range" id="shadow_width" name="shadow_width" min="0" max="5" step="1">
-                                                <!-- downstream-limit(ui-layout): paired numeric input mirrors CSS text-shadow spread 5px legibility bound -->
-                                                <input class="neo-range-input" type="number" min="0" max="5" step="1" data-for="shadow_width" id="shadow_width_counter">
-                                            </div>
-                                        </div>
-                                        <label for="noShadowsmode" class="checkbox_label luker-us-row" data-us-item data-us-keywords="no text shadows 禁用文本阴影">
-                                            <span class="luker-us-row-text">
-                                                <span class="luker-us-row-title" data-i18n="No Text Shadows">No Text Shadows</span>
-                                                <span class="luker-us-row-desc" data-i18n="Disable drop shadows behind chat and UI text.">Disable drop shadows behind chat and UI text.</span>
-                                            </span>
-                                            <input id="noShadowsmode" type="checkbox" class="luker-us-switch" />
                                         </label>
                                         <label for="waifuMode" class="checkbox_label luker-us-row" data-us-item data-us-keywords="waifu mode visual novel sprite 视觉小说模式">
                                             <span class="luker-us-row-text">
@@ -5574,13 +5552,27 @@
 
                             <details id="us_appearance_custom" class="luker-us-more">
                                 <summary class="luker-us-more-summary">
-                                    <span class="luker-us-more-title" data-i18n="Custom Colors, CSS & Panel Layout">Custom Colors, CSS &amp; Panel Layout</span>
+                                    <span class="luker-us-more-title" data-i18n="Theme Colors, Effects & CSS">Theme Colors, Effects &amp; CSS</span>
                                     <span class="luker-us-more-meta">
                                         <span class="luker-us-more-count"></span>
                                         <i class="fa-solid fa-chevron-down luker-us-more-chevron" aria-hidden="true"></i>
                                     </span>
                                 </summary>
                                 <div class="luker-us-more-body">
+                                    <div id="customCSS_builtin_notice" class="flex-container flexFlowColumn gap5 displayNone">
+                                        <small class="text_muted" data-i18n="Built-in themes are read-only and stay updated with Luker. Create an editable copy to customize colors, effects, or CSS.">Built-in themes are read-only and stay updated with Luker. Create an editable copy to customize colors, effects, or CSS.</small>
+                                        <div id="ui_preset_derive_button" class="menu_button menu_button_icon margin0" title="Create an editable copy of the current theme" data-i18n="[title]Create an editable copy of the current theme">
+                                            <i class="fa-solid fa-copy"></i>
+                                            <span data-i18n="Create editable copy">Create editable copy</span>
+                                        </div>
+                                    </div>
+                                    <div id="customCSS_draft_notice" class="flex-container flexFlowColumn gap5 displayNone" role="status" aria-live="polite">
+                                        <small id="customCSS_draft_notice_text" class="text_muted"></small>
+                                        <div class="flex-container gap5 custom-css-draft-actions">
+                                            <button type="button" id="customCSS_draft_primary_btn" class="menu_button margin0"></button>
+                                            <button type="button" id="customCSS_draft_secondary_btn" class="menu_button margin0"></button>
+                                        </div>
+                                    </div>
                                     <div class="luker-us-card">
                                         <h5 class="luker-us-card-title" data-i18n="Theme Colors">Theme Colors</h5>
                                         <div id="us_theme_colors_palette_hint" class="luker-us-hint" role="note">
@@ -5631,6 +5623,41 @@
                                         </div>
                                     </div>
 
+                                    <div class="luker-us-card">
+                                        <h5 class="luker-us-card-title" data-i18n="Effects & Shadows">Effects &amp; Shadows</h5>
+                                        <div id="blur-strength-block" class="luker-us-row luker-us-row--control" data-us-item data-us-keywords="blur strength backdrop filter 模糊强度">
+                                            <div class="luker-us-row-text">
+                                                <label class="luker-us-row-title" for="blur_strength" data-i18n="Blur Strength">Blur Strength</label>
+                                                <span class="luker-us-row-desc" data-i18n="Adjust background blur strength on translucent UI panels.">Adjust background blur strength on translucent UI panels.</span>
+                                            </div>
+                                            <div class="luker-us-row-control luker-us-slider-control">
+                                                <!-- downstream-limit(ui-layout): HTML range slider and CSS backdrop-filter blur radius bounded to 30px to avoid compositor texture overflow -->
+                                                <input class="neo-range-slider" type="range" id="blur_strength" name="blur_strength" min="0" max="30" step="1">
+                                                <!-- downstream-limit(ui-layout): paired numeric input mirrors CSS backdrop-filter blur radius 30px compositor bound -->
+                                                <input class="neo-range-input" type="number" min="0" max="30" step="1" data-for="blur_strength" id="blur_strength_counter">
+                                            </div>
+                                        </div>
+                                        <div id="shadow-width-block" class="luker-us-row luker-us-row--control" data-us-item data-us-keywords="text shadow width 文本阴影宽度">
+                                            <div class="luker-us-row-text">
+                                                <label class="luker-us-row-title" for="shadow_width" data-i18n="Text Shadow Width">Shadow Width</label>
+                                                <span class="luker-us-row-desc" data-i18n="Adjust the spread width of text shadows.">Adjust the spread width of text shadows.</span>
+                                            </div>
+                                            <div class="luker-us-row-control luker-us-slider-control">
+                                                <!-- downstream-limit(ui-layout): HTML range slider and CSS text-shadow spread bounded to 5px so adjacent chat lines remain legible -->
+                                                <input class="neo-range-slider" type="range" id="shadow_width" name="shadow_width" min="0" max="5" step="1">
+                                                <!-- downstream-limit(ui-layout): paired numeric input mirrors CSS text-shadow spread 5px legibility bound -->
+                                                <input class="neo-range-input" type="number" min="0" max="5" step="1" data-for="shadow_width" id="shadow_width_counter">
+                                            </div>
+                                        </div>
+                                        <label for="noShadowsmode" class="checkbox_label luker-us-row" data-us-item data-us-keywords="no text shadows 禁用文本阴影">
+                                            <span class="luker-us-row-text">
+                                                <span class="luker-us-row-title" data-i18n="No Text Shadows">No Text Shadows</span>
+                                                <span class="luker-us-row-desc" data-i18n="Disable drop shadows behind chat and UI text.">Disable drop shadows behind chat and UI text.</span>
+                                            </span>
+                                            <input id="noShadowsmode" type="checkbox" class="luker-us-switch" />
+                                        </label>
+                                    </div>
+
                                     <div class="luker-us-card" data-us-no-cv="true">
                                         <div id="CustomCSS-block" class="flex-container flexFlowColumn" data-us-item data-us-keywords="custom css stylesheet editable copy derive 自定义 css 样式">
                                             <h5 class="luker-us-card-title title_restorable" title="Apply a custom CSS style to all of the ST GUI." data-i18n="[title]Apply a custom CSS style to all of the ST GUI">
@@ -5640,28 +5667,24 @@
                                                 </label>
                                                 <i id="customCSS_maximize" class="custom_css_maximize fa-solid fa-maximize right_menu_button" data-for="customCSS" title="Expand the editor" data-i18n="[title]Expand the editor"></i>
                                             </h5>
-                                            <div id="customCSS_builtin_notice" class="flex-container flexFlowColumn gap5 displayNone">
-                                                <small class="text_muted" data-i18n="Built-in theme styles are read-only and stay updated with Luker. Create an editable copy to customize CSS.">Built-in theme styles are read-only and stay updated with Luker. Create an editable copy to customize CSS.</small>
-                                                <div id="ui_preset_derive_button" class="menu_button menu_button_icon margin0" title="Create an editable copy of the current theme" data-i18n="[title]Create an editable copy of the current theme">
-                                                    <i class="fa-solid fa-copy"></i>
-                                                    <span data-i18n="Create editable copy">Create editable copy</span>
-                                                </div>
-                                            </div>
-                                            <div id="customCSS_draft_notice" class="flex-container flexFlowColumn gap5 displayNone" role="status" aria-live="polite">
-                                                <small id="customCSS_draft_notice_text" class="text_muted"></small>
-                                                <div class="flex-container gap5 custom-css-draft-actions">
-                                                    <button type="button" id="customCSS_draft_primary_btn" class="menu_button margin0"></button>
-                                                    <button type="button" id="customCSS_draft_secondary_btn" class="menu_button margin0"></button>
-                                                </div>
-                                            </div>
                                             <div id="CustomCSS-textAreaBlock" class="flex-container flexnowrap alignitemscenter">
                                                 <div id="customCSS" class="luker_custom_css_editor margin0 margin-r5" data-code-editor="css" role="region" aria-label="Custom CSS"></div>
                                             </div>
                                         </div>
                                     </div>
+                                </div>
+                            </details>
 
+                            <details id="us_appearance_panels" class="luker-us-more">
+                                <summary class="luker-us-more-summary">
+                                    <span class="luker-us-more-title" data-i18n="Movable UI Panels">Movable UI Panels</span>
+                                    <span class="luker-us-more-meta">
+                                        <span class="luker-us-more-count"></span>
+                                        <i class="fa-solid fa-chevron-down luker-us-more-chevron" aria-hidden="true"></i>
+                                    </span>
+                                </summary>
+                                <div class="luker-us-more-body">
                                     <div class="luker-us-card">
-                                        <h5 class="luker-us-card-title" data-i18n="Movable UI Panels">Movable UI Panels</h5>
                                         <div class="luker-us-row luker-us-row--with-action" data-us-item data-us-device="desktop" data-us-keywords="movingui movable ui panels drag reset 可移动 面板 拖拽 重置">
                                             <label id="movingUIModeCheckBlock" for="movingUImode" class="checkbox_label luker-us-row-main">
                                                 <span class="luker-us-row-text">

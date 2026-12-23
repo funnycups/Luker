@@ -3,7 +3,7 @@ import path from 'node:path';
 import { test, expect } from '../../harness/playwright.js';
 import { startServer } from '../../harness/server.js';
 import { markOnboarded } from '../_lib/fixtures.js';
-import { awaitMainUI, lukerSelectTrigger, openUserSettingsDisclosure, selectCharacterByName, selectThemeOption } from '../_lib/page.js';
+import { awaitMainUI, lukerSelectTrigger, openUserSettingsDisclosure, selectCharacterByName, selectDropdownOption, selectThemeOption } from '../_lib/page.js';
 import { expectCodeEditorReadOnly, readCodeEditorText, replaceCodeEditorText } from '../_lib/code-editor.js';
 
 let server;
@@ -356,65 +356,142 @@ test('built-in themes lazy-load without duplicating CSS into settings, enforce r
     await openUserSettingsDisclosure(page, 'us_appearance_custom');
 
     // Built-in Lens mounts managed static <link> before <style id="custom-style"> (no version query param)
+    // and hides rename/update/delete buttons while displaying the read-only badge and locking skin controls.
     const builtinState = await page.evaluate(() => {
         const headChildren = Array.from(document.head.children);
         const link = document.getElementById('builtin-theme-style');
         const customStyle = document.getElementById('custom-style');
+        const pickers = Array.from(document.querySelectorAll('#color-picker-block toolcool-color-picker'));
         return {
             linkHref: link?.getAttribute('href') ?? null,
             linkBeforeCustom: Boolean(link && customStyle && headChildren.indexOf(link) < headChildren.indexOf(customStyle)),
             customStyleText: customStyle?.textContent ?? '',
-            updateDisabled: document.getElementById('ui-preset-update-button')?.classList.contains('disabled') ?? false,
-            deleteDisabled: document.getElementById('ui-preset-delete-button')?.classList.contains('disabled') ?? false,
+            readonlyBadgeHidden: document.getElementById('ui_theme_readonly_badge')?.hidden ?? true,
+            renameHidden: document.getElementById('ui-preset-rename-button')?.hidden ?? false,
+            updateHidden: document.getElementById('ui-preset-update-button')?.hidden ?? false,
+            deleteHidden: document.getElementById('ui-preset-delete-button')?.hidden ?? false,
+            pickersReadonly: document.getElementById('color-picker-block')?.dataset?.readonly === 'true'
+                && pickers.length === 10
+                && pickers.every((p) => p.hasAttribute('disabled')),
+            blurDisabled: document.getElementById('blur_strength')?.disabled ?? false,
+            shadowDisabled: document.getElementById('shadow_width')?.disabled ?? false,
+            noShadowsDisabled: document.getElementById('noShadowsmode')?.disabled ?? false,
         };
     });
     expect(builtinState).toEqual({
         linkHref: 'css/themes/lens.css',
         linkBeforeCustom: true,
         customStyleText: '',
-        updateDisabled: true,
-        deleteDisabled: true,
+        readonlyBadgeHidden: false,
+        renameHidden: true,
+        updateHidden: true,
+        deleteHidden: true,
+        pickersReadonly: true,
+        blurDisabled: true,
+        shadowDisabled: true,
+        noShadowsDisabled: true,
     });
     await expect(page.locator('#customCSS_builtin_notice')).toBeVisible();
     const customCssEditor = page.locator('#customCSS');
     await expectCodeEditorReadOnly(customCssEditor, true);
 
-    // Verify settings.json on disk does NOT duplicate custom_css or palettes
+    // Verify settings.json on disk does NOT duplicate custom_css, palettes, or skin scalars
     await page.waitForTimeout(1200);
     const settingsPath = path.join(server.dataRoot, 'default-user', 'settings.json');
     const persistedSettings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
     expect(persistedSettings.power_user.theme).toBe('Lens');
     expect(Object.prototype.hasOwnProperty.call(persistedSettings.power_user, 'custom_css')).toBe(false);
     expect(Object.prototype.hasOwnProperty.call(persistedSettings.power_user, 'palettes')).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(persistedSettings.power_user, 'main_text_color')).toBe(false);
 
     // Built-in themes are NOT copied into user's themes directory
     const userThemesDir = path.join(server.dataRoot, 'default-user', 'themes');
     expect(fs.existsSync(path.join(userThemesDir, 'Lens.json'))).toBe(false);
 
+    // Verify per-theme chat_display / avatar_style overrides + reset buttons and global font_scale persistence on built-in Lens
+    await expect(page.locator('#chat_display_reset_btn')).toBeHidden();
+    await expect(page.locator('#avatar_style_reset_btn')).toBeHidden();
+    await selectDropdownOption(page, page.locator('#chat_display'), '0');
+    await selectDropdownOption(page, page.locator('#avatar_style'), '2');
+    await expect(page.locator('#chat_display_reset_btn')).toBeVisible();
+    await expect(page.locator('#avatar_style_reset_btn')).toBeVisible();
+    await page.locator('#font_scale_counter').fill('1.12');
+    await page.locator('#font_scale_counter').press('Tab');
+    await expect.poll(() => JSON.parse(fs.readFileSync(settingsPath, 'utf8')).power_user?.font_scale, { timeout: 5_000 })
+        .toBe(1.12);
+    await expect.poll(() => JSON.parse(fs.readFileSync(settingsPath, 'utf8')).power_user?.theme_overrides?.Lens, { timeout: 5_000 })
+        .toEqual({ chat_display: 0, avatar_style: 2 });
+    await page.locator('#avatar_style_reset_btn').click();
+    await expect(page.locator('#avatar_style_reset_btn')).toBeHidden();
+    await expect.poll(() => JSON.parse(fs.readFileSync(settingsPath, 'utf8')).power_user?.theme_overrides?.Lens, { timeout: 5_000 })
+        .toEqual({ chat_display: 0 });
+
     // Click one-click "Create editable copy" to derive an independent user theme from built-in Lens
+    // (bakes effective chat_display=0 into derived theme JSON and strips baked layout keys from derived override)
     await page.locator('#ui_preset_derive_button').click();
     await expect(page.locator('#themes')).toHaveValue('Lens (Custom)');
     await expect(page.locator('#customCSS_builtin_notice')).toBeHidden();
     await expectCodeEditorReadOnly(customCssEditor, false);
+    await expect(page.locator('#chat_display_reset_btn')).toBeHidden();
 
     const derivedState = await page.evaluate(() => ({
         hasBuiltinLink: Boolean(document.getElementById('builtin-theme-style')),
         customCssLen: (document.getElementById('custom-style')?.textContent || '').length,
-        updateDisabled: document.getElementById('ui-preset-update-button')?.classList.contains('disabled') ?? false,
-        deleteDisabled: document.getElementById('ui-preset-delete-button')?.classList.contains('disabled') ?? false,
+        readonlyBadgeHidden: document.getElementById('ui_theme_readonly_badge')?.hidden ?? false,
+        renameHidden: document.getElementById('ui-preset-rename-button')?.hidden ?? true,
+        updateHidden: document.getElementById('ui-preset-update-button')?.hidden ?? true,
+        updateDirtyAttr: document.getElementById('ui-preset-update-button')?.dataset?.dirty ?? null,
+        updateHasDisabledClass: document.getElementById('ui-preset-update-button')?.classList.contains('disabled') ?? true,
+        deleteHidden: document.getElementById('ui-preset-delete-button')?.hidden ?? true,
+        fontScale: Number(document.getElementById('font_scale_counter')?.value ?? 0),
     }));
     expect(derivedState.hasBuiltinLink).toBe(false);
     expect(derivedState.customCssLen).toBeGreaterThan(10000);
-    expect(derivedState.updateDisabled).toBe(false);
-    expect(derivedState.deleteDisabled).toBe(false);
+    expect(derivedState.readonlyBadgeHidden).toBe(true);
+    expect(derivedState.renameHidden).toBe(false);
+    expect(derivedState.updateHidden).toBe(false);
+    expect(derivedState.updateDirtyAttr).toBe('false');
+    expect(derivedState.updateHasDisabledClass).toBe(false);
+    expect(derivedState.deleteHidden).toBe(false);
+    expect(derivedState.fontScale).toBe(1.12);
 
-    // Derived theme on disk is self-contained with no builtin_stylesheet coupling
+    // Derived theme on disk is self-contained with baked chat_display=0 and zero Tier 3 preference fields
     const derivedPath = path.join(userThemesDir, 'Lens (Custom).json');
     expect(fs.existsSync(derivedPath)).toBe(true);
     const derivedOnDisk = JSON.parse(fs.readFileSync(derivedPath, 'utf8'));
     expect(derivedOnDisk.builtin).toBeUndefined();
     expect(derivedOnDisk.builtin_stylesheet).toBeUndefined();
+    expect(derivedOnDisk.chat_display).toBe(0);
+    expect(derivedOnDisk.avatar_style).toBe(3);
+    expect(derivedOnDisk.font_scale).toBeUndefined();
     expect(derivedOnDisk.custom_css.length).toBeGreaterThan(10000);
+
+    // Clicking clean #ui-preset-update-button via real pointer coordinates proves pointer-events:auto is active
+    // despite aria-disabled="true" and shows the up-to-date info toast without issuing /api/themes/save
+    const preCleanClicks = [];
+    const onSaveReq = (req) => {
+        if (req.url().includes('/api/themes/save')) preCleanClicks.push(req.url());
+    };
+    page.on('request', onSaveReq);
+    const updateBtn = page.locator('#ui-preset-update-button');
+    await expect(updateBtn).toHaveAttribute('data-dirty', 'false');
+    await expect(updateBtn).toHaveAttribute('aria-disabled', 'true');
+    await updateBtn.scrollIntoViewIfNeeded();
+    const updateBox = await updateBtn.boundingBox();
+    expect(updateBox).not.toBeNull();
+    await page.mouse.click(updateBox.x + updateBox.width / 2, updateBox.y + updateBox.height / 2);
+    await expect(page.locator('#toast-container')).toContainText('Theme file is already up to date');
+    page.off('request', onSaveReq);
+    expect(preCleanClicks).toEqual([]);
+
+    // Toggling Tier 1 skin scalar (#noShadowsmode) stages unified draft, lights up #ui-preset-update-button, and never writes settings.json
+    await page.locator('#noShadowsmode').click();
+    await expect(page.locator('#ui-preset-update-button')).toHaveAttribute('data-dirty', 'true');
+    await expect(page.locator('#ui-preset-update-button')).toHaveClass(/luker-theme-update-dirty/);
+    await expect(page.locator('#customCSS_draft_notice')).toBeVisible();
+    await page.locator('#customCSS_draft_secondary_btn').click();
+    await expect(page.locator('#ui-preset-update-button')).toHaveAttribute('data-dirty', 'false');
+    await expect(page.locator('#customCSS_draft_notice')).toBeHidden();
 
     // Edit Custom CSS via real CodeMirror input -> stays as an unsaved local draft until explicitly saved
     const requestedUrls = [];

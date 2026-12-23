@@ -5,8 +5,12 @@ import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globa
 import {
     BUILTIN_THEME_STYLE_ID,
     CUSTOM_STYLE_ID,
+    RETIRED_THEME_PREFERENCE_KEYS,
+    buildThemeDraftStoragePayload,
     createThemeManager,
-    reconcileThemeCssDraft,
+    extractThemeBaseScalars,
+    parseThemeDraftStoragePayload,
+    reconcileThemeDraft,
     sanitizeImportedTheme,
     stripInternalThemeFieldsClient,
 } from '../public/scripts/theme-manager.js';
@@ -95,49 +99,243 @@ describe('Theme backward compatibility: sparse import, drafts, coexistence & res
             source: 'builtin',
         })).toEqual({ name: 'X' });
 
+        // Strips all 22 retired global personal preference fields from legacy 37-field SillyTavern theme imports
+        const legacy37Payload = {
+            name: 'Legacy 37 Theme',
+            main_text_color: 'rgba(210, 215, 225, 1)',
+            blur_strength: 6,
+            noShadows: true,
+            chat_display: 1,
+            avatar_style: 2,
+            custom_css: 'body { color: #d2d7e1; }',
+            ...Object.fromEntries(RETIRED_THEME_PREFERENCE_KEYS.map((k, idx) => [k, idx % 2 === 0])),
+        };
+        const sanitizedLegacy = sanitizeImportedTheme(legacy37Payload);
+        for (const retiredKey of RETIRED_THEME_PREFERENCE_KEYS) {
+            expect(sanitizedLegacy[retiredKey]).toBeUndefined();
+        }
+        expect(sanitizedLegacy).toEqual({
+            name: 'Legacy 37 Theme',
+            main_text_color: 'rgba(210, 215, 225, 1)',
+            blur_strength: 6,
+            noShadows: true,
+            chat_display: 1,
+            avatar_style: 2,
+            custom_css: 'body { color: #d2d7e1; }',
+        });
+
         expect(() => sanitizeImportedTheme(null)).toThrow('Theme must be a JSON object');
         expect(() => sanitizeImportedTheme({ name: '   ' })).toThrow('Missing name');
     });
 
-    test('reconcileThemeCssDraft restores matching draft, clears equal draft, and guards cross-device remote updates', () => {
+    test('reconcileThemeDraft reconciles sparse orthogonal drafts, merges cross-device CSS/scalar updates, and isolates conflict dimensions', () => {
         const hashFn = (s) => `h:${s.length}:${s}`;
+        const serverScalars = {
+            main_text_color: 'rgba(220, 220, 210, 1)',
+            blur_strength: 8,
+            noShadows: true,
+        };
+        const normalizedBaseJson = JSON.stringify(extractThemeBaseScalars(serverScalars));
 
-        expect(reconcileThemeCssDraft({
+        expect(parseThemeDraftStoragePayload(null)).toBeNull();
+        expect(parseThemeDraftStoragePayload('{bad')).toBeNull();
+        expect(parseThemeDraftStoragePayload({ baseHash: 'only-hash' })).toBeNull();
+        expect(parseThemeDraftStoragePayload({ draftScalars: { blur_strength: 12 } })).toBeNull();
+
+        expect(reconcileThemeDraft({
             savedDraft: null,
             serverCss: 'body { color: red; }',
+            serverScalars,
             hashFn,
-        })).toEqual({ status: 'none', css: 'body { color: red; }' });
+        })).toEqual({ status: 'none', css: 'body { color: red; }', scalars: {} });
 
-        // Draft identical to server -> clear redundant local draft
-        expect(reconcileThemeCssDraft({
+        // CSS-only draft: identical to server clears, matching baseHash restores, mismatched baseHash conflicts
+        expect(reconcileThemeDraft({
             savedDraft: { baseHash: hashFn('old'), draftCss: 'body { color: red; }' },
             serverCss: 'body { color: red; }',
+            serverScalars,
             hashFn,
-        })).toEqual({ status: 'clear', css: 'body { color: red; }' });
+        })).toEqual({ status: 'clear', css: 'body { color: red; }', scalars: {} });
 
-        // Base hash matches disk -> safe to restore local unsaved draft
-        expect(reconcileThemeCssDraft({
+        expect(reconcileThemeDraft({
             savedDraft: { baseHash: hashFn('body { color: red; }'), draftCss: 'body { color: blue; }' },
             serverCss: 'body { color: red; }',
+            serverScalars,
             hashFn,
         })).toEqual({
             status: 'draft',
             css: 'body { color: blue; }',
+            scalars: {},
             draftCss: 'body { color: blue; }',
             baseHash: hashFn('body { color: red; }'),
         });
 
-        // Base hash differs (another device updated & synced the theme) -> keep remote, flag conflict
-        expect(reconcileThemeCssDraft({
+        expect(reconcileThemeDraft({
             savedDraft: { baseHash: hashFn('body { color: red; }'), draftCss: 'body { color: blue; }' },
             serverCss: 'body { color: green; }',
+            serverScalars,
             hashFn,
         })).toEqual({
             status: 'conflict',
             css: 'body { color: green; }',
+            scalars: {},
             draftCss: 'body { color: blue; }',
             baseHash: hashFn('body { color: green; }'),
         });
+
+        // 1. Orthogonal merge A: local only edits skin scalars, remote updates Custom CSS -> auto-merges without conflict and keeps remote v2 CSS
+        let storedPayload = null;
+        const managerA = createThemeManager({
+            invalidateReads: jest.fn(),
+            onThemeDraftChanged: ({ baseCss, draftCss, baseScalars, draftScalars, isDirty }) => {
+                storedPayload = isDirty
+                    ? buildThemeDraftStoragePayload({ baseCss, draftCss, baseScalars, draftScalars, hashFn, now: 100 })
+                    : null;
+            },
+        });
+        const puA = {};
+        managerA.installPowerUserProxies(puA);
+        managerA.setActiveTheme({
+            name: 'OrthoTheme',
+            source: 'user',
+            custom_css: '/* v1 */',
+            ...serverScalars,
+        });
+
+        puA.blur_strength = 14;
+        puA.noShadows = false;
+        expect(storedPayload).toEqual({
+            scalarsBaseHash: hashFn(normalizedBaseJson),
+            draftScalars: { blur_strength: 14, noShadows: false },
+            updatedAt: 100,
+        });
+        expect(storedPayload.baseHash).toBeUndefined();
+        expect(storedPayload.draftCss).toBeUndefined();
+
+        // Remote device updates Custom CSS to /* v2 */ while scalars remain unchanged
+        const remoteCssUpdatedDoc = {
+            name: 'OrthoTheme',
+            source: 'user',
+            custom_css: '/* v2 */',
+            ...serverScalars,
+        };
+        const mergedScalarDraft = reconcileThemeDraft({
+            savedDraft: storedPayload,
+            serverCss: remoteCssUpdatedDoc.custom_css,
+            serverScalars: remoteCssUpdatedDoc,
+            hashFn,
+        });
+        expect(mergedScalarDraft).toEqual({
+            status: 'draft',
+            css: '/* v2 */',
+            scalars: { blur_strength: 14, noShadows: false },
+            draftScalars: { blur_strength: 14, noShadows: false },
+            scalarsBaseHash: hashFn(normalizedBaseJson),
+        });
+        expect(mergedScalarDraft.draftCss).toBeUndefined();
+
+        managerA.setActiveTheme(remoteCssUpdatedDoc);
+        managerA.setThemeDraft({ css: mergedScalarDraft.draftCss, scalars: mergedScalarDraft.draftScalars }, { notify: false });
+        expect(puA.custom_css).toBe('/* v2 */');
+        expect(puA.blur_strength).toBe(14);
+        expect(puA.noShadows).toBe(false);
+
+        // 2. Orthogonal merge B: local only edits Custom CSS, remote updates skin scalars -> auto-merges without conflict and keeps remote scalars
+        let storedCssOnlyPayload = null;
+        const managerB = createThemeManager({
+            invalidateReads: jest.fn(),
+            onThemeDraftChanged: ({ baseCss, draftCss, baseScalars, draftScalars, isDirty }) => {
+                storedCssOnlyPayload = isDirty
+                    ? buildThemeDraftStoragePayload({ baseCss, draftCss, baseScalars, draftScalars, hashFn, now: 200 })
+                    : null;
+            },
+        });
+        const puB = {};
+        managerB.installPowerUserProxies(puB);
+        managerB.setActiveTheme({
+            name: 'OrthoThemeB',
+            source: 'user',
+            custom_css: '/* base css */',
+            ...serverScalars,
+        });
+
+        puB.custom_css = '/* local css draft */';
+        expect(storedCssOnlyPayload).toEqual({
+            baseHash: hashFn('/* base css */'),
+            draftCss: '/* local css draft */',
+            updatedAt: 200,
+        });
+        expect(storedCssOnlyPayload.scalarsBaseHash).toBeUndefined();
+        expect(storedCssOnlyPayload.draftScalars).toBeUndefined();
+
+        const remoteScalarUpdatedDoc = {
+            name: 'OrthoThemeB',
+            source: 'user',
+            custom_css: '/* base css */',
+            ...serverScalars,
+            blur_strength: 18,
+        };
+        const mergedCssDraft = reconcileThemeDraft({
+            savedDraft: storedCssOnlyPayload,
+            serverCss: remoteScalarUpdatedDoc.custom_css,
+            serverScalars: remoteScalarUpdatedDoc,
+            hashFn,
+        });
+        expect(mergedCssDraft).toEqual({
+            status: 'draft',
+            css: '/* local css draft */',
+            scalars: {},
+            draftCss: '/* local css draft */',
+            baseHash: hashFn('/* base css */'),
+        });
+        expect(mergedCssDraft.draftScalars).toBeUndefined();
+
+        managerB.setActiveTheme(remoteScalarUpdatedDoc);
+        managerB.setThemeDraft({ css: mergedCssDraft.draftCss, scalars: mergedCssDraft.draftScalars }, { notify: false });
+        expect(puB.custom_css).toBe('/* local css draft */');
+        expect(puB.blur_strength).toBe(18);
+
+        // 3. Conflict isolation: local edits scalar (blur_strength=14), remote updates BOTH blur_strength=22 AND Custom CSS to /* remote v2 */
+        //    -> flags scalar conflict with draftCss=undefined so "Load local draft" never reverts remote /* remote v2 */ CSS
+        const remoteBothUpdatedDoc = {
+            name: 'OrthoTheme',
+            source: 'user',
+            custom_css: '/* remote v2 */',
+            ...serverScalars,
+            blur_strength: 22,
+        };
+        const scalarConflict = reconcileThemeDraft({
+            savedDraft: storedPayload,
+            serverCss: remoteBothUpdatedDoc.custom_css,
+            serverScalars: remoteBothUpdatedDoc,
+            hashFn,
+        });
+        expect(scalarConflict).toEqual({
+            status: 'conflict',
+            css: '/* remote v2 */',
+            scalars: {},
+            draftScalars: { blur_strength: 14, noShadows: false },
+            scalarsBaseHash: hashFn(JSON.stringify(extractThemeBaseScalars(remoteBothUpdatedDoc))),
+        });
+        expect(scalarConflict.draftCss).toBeUndefined();
+
+        // Simulate user clicking "Load local draft" after conflict
+        managerA.setActiveTheme(remoteBothUpdatedDoc);
+        managerA.setThemeDraft({ css: scalarConflict.draftCss, scalars: scalarConflict.draftScalars }, { notify: false });
+        const reanchoredPayload = buildThemeDraftStoragePayload({
+            baseCss: remoteBothUpdatedDoc.custom_css,
+            draftCss: scalarConflict.draftCss,
+            baseScalars: remoteBothUpdatedDoc,
+            draftScalars: scalarConflict.draftScalars,
+            hashFn,
+            now: 300,
+        });
+        expect(puA.custom_css).toBe('/* remote v2 */');
+        expect(puA.blur_strength).toBe(14);
+        expect(puA.noShadows).toBe(false);
+        expect(reanchoredPayload.draftCss).toBeUndefined();
+        expect(reanchoredPayload.baseHash).toBeUndefined();
+        expect(reanchoredPayload.draftScalars).toEqual({ blur_strength: 14, noShadows: false });
     });
 
     test('theme-manager abolishes automatic disk overwrite, keeps built-in extension overlays session-only, and disambiguates same-name coexistence', async () => {
@@ -164,7 +362,7 @@ describe('Theme backward compatibility: sparse import, drafts, coexistence & res
         });
 
         const onCustomCssApplied = jest.fn();
-        const onCustomCssDraftChanged = jest.fn();
+        const onThemeDraftChanged = jest.fn();
         const fetchStylesheet = jest.fn(async () => '/* built-in lens.css */');
 
         const manager = createThemeManager({
@@ -172,7 +370,7 @@ describe('Theme backward compatibility: sparse import, drafts, coexistence & res
             fetchStylesheet,
             invalidateReads: jest.fn(),
             onCustomCssApplied,
-            onCustomCssDraftChanged,
+            onThemeDraftChanged,
         });
 
         // 1. Only built-in Lens exists -> themeKey stays 'Lens' (backward-compatible with saved palette preferences)
@@ -209,23 +407,26 @@ describe('Theme backward compatibility: sparse import, drafts, coexistence & res
         powerUser.custom_css = '/* unsaved user edit */';
         expect(powerUser.custom_css).toBe('/* unsaved user edit */');
         expect(manager.getActiveThemeBaseCss()).toBe('/* user lens disk master */');
-        expect(manager.hasUnsavedCustomCssDraft()).toBe(true);
-        expect(onCustomCssDraftChanged).toHaveBeenLastCalledWith({
+        expect(manager.hasUnsavedThemeDraft()).toBe(true);
+        expect(onThemeDraftChanged).toHaveBeenLastCalledWith(expect.objectContaining({
             name: 'Lens',
             source: 'user',
             themeKey: 'Lens',
             baseCss: '/* user lens disk master */',
             draftCss: '/* unsaved user edit */',
+            draftScalars: {},
+            cssDirty: true,
+            scalarsDirty: false,
             isDirty: true,
-        });
+        }));
         expect(manager.getCachedTheme('Lens', 'user').custom_css).toBe('/* user lens disk master */');
 
-        // Discard restores base CSS; explicit registerSavedTheme commits and clears draft
-        expect(manager.discardCustomCssDraft()).toBe('/* user lens disk master */');
-        expect(manager.hasUnsavedCustomCssDraft()).toBe(false);
+        // Discard restores base CSS and scalars; explicit registerSavedTheme commits and clears draft
+        expect(manager.discardThemeDraft().css).toBe('/* user lens disk master */');
+        expect(manager.hasUnsavedThemeDraft()).toBe(false);
         powerUser.custom_css = '/* saved update */';
         manager.registerSavedTheme({ name: 'Lens', custom_css: '/* saved update */' });
-        expect(manager.hasUnsavedCustomCssDraft()).toBe(false);
+        expect(manager.hasUnsavedThemeDraft()).toBe(false);
         expect(manager.getActiveThemeBaseCss()).toBe('/* saved update */');
 
         // 4. Switch to built-in Lens -> external extension writing power_user.custom_css applies to #custom-style session-only

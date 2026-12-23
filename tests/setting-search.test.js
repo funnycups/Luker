@@ -264,10 +264,12 @@ describe('setting-search-core', () => {
 
         const appearanceMore = document.getElementById('us_appearance_more');
         const appearanceCustom = document.getElementById('us_appearance_custom');
+        const appearancePanels = document.getElementById('us_appearance_panels');
         const chatMore = document.getElementById('us_chat_more');
 
         appearanceMore.open = false;
         appearanceCustom.open = false;
+        appearancePanels.open = false;
         chatMore.open = true;
         ctx.uiController.activateCategory('chat');
 
@@ -280,17 +282,19 @@ describe('setting-search-core', () => {
         expect(emptyEscape.defaultPrevented).toBe(false);
         expect(parentEscapeSpy).toHaveBeenCalledTimes(1);
 
-        // Multi-keystroke refinement: "blur" -> "blur s" -> "blur st"
+        // Multi-keystroke refinement: "blur" (matches No Blur Effect in more + Blur Strength / blur tint in custom) -> "blur str" (only Blur Strength in custom)
         typeQuery(ctx.input, 'blur');
         expect(appearanceMore.open).toBe(true);
         expect(appearanceCustom.open).toBe(true);
+        expect(appearancePanels.open).toBe(false);
 
         typeQuery(ctx.input, 'blur s');
-        expect(appearanceMore.open).toBe(true);
+        expect(appearanceCustom.open).toBe(true);
 
-        typeQuery(ctx.input, 'blur st');
-        expect(appearanceMore.open).toBe(true);
-        expect(appearanceCustom.open).toBe(false);
+        typeQuery(ctx.input, 'blur str');
+        expect(appearanceMore.open).toBe(false);
+        expect(appearanceCustom.open).toBe(true);
+        expect(appearancePanels.open).toBe(false);
         expect(isSearchVisible(chatMore)).toBe(false);
 
         // Escape while non-empty clears search and does NOT propagate to global handlers
@@ -306,6 +310,7 @@ describe('setting-search-core', () => {
         expect(ctx.root.querySelectorAll('[data-us-search-hidden]')).toHaveLength(0);
         expect(appearanceMore.open).toBe(false);
         expect(appearanceCustom.open).toBe(false);
+        expect(appearancePanels.open).toBe(false);
         expect(chatMore.open).toBe(true);
         expect(ctx.uiController.getActiveCategory()).toBe('chat');
         expect(document.getElementById('us_panel_chat').hidden).toBe(false);

@@ -5,6 +5,135 @@ export const BUILTIN_THEME_STYLE_ID = 'builtin-theme-style';
 export const CUSTOM_STYLE_ID = 'custom-style';
 export const THEME_OVERRIDES_STYLE_ID = 'theme-overrides-style';
 
+export const THEME_SKIN_SCALAR_KEYS = Object.freeze([
+    'main_text_color',
+    'italics_text_color',
+    'underline_text_color',
+    'quote_text_color',
+    'blur_tint_color',
+    'chat_tint_color',
+    'user_mes_blur_tint_color',
+    'bot_mes_blur_tint_color',
+    'shadow_color',
+    'border_color',
+    'blur_strength',
+    'shadow_width',
+    'noShadows',
+]);
+
+export const THEME_LAYOUT_DEFAULT_KEYS = Object.freeze([
+    'chat_display',
+    'avatar_style',
+]);
+
+export const RETIRED_THEME_PREFERENCE_KEYS = Object.freeze([
+    'font_scale',
+    'chat_width',
+    'reduced_motion',
+    'hideChatAvatars_enabled',
+    'media_display',
+    'fast_ui_mode',
+    'waifuMode',
+    'zoomed_avatar_magnification',
+    'compact_input_area',
+    'click_to_edit',
+    'timestamps_enabled',
+    'timer_enabled',
+    'mesIDDisplay_enabled',
+    'message_token_count_enabled',
+    'timestamp_model_icon',
+    'show_swipe_num_all_messages',
+    'expand_message_actions',
+    'toastr_position',
+    'hotswap_enabled',
+    'bogus_folders',
+    'enableZenSliders',
+    'enableLabMode',
+]);
+
+export const NEUTRAL_THEME_DEFAULTS = Object.freeze({
+    main_text_color: 'rgba(220, 220, 210, 1)',
+    italics_text_color: 'rgba(145, 145, 145, 1)',
+    underline_text_color: 'rgba(188, 231, 207, 1)',
+    quote_text_color: 'rgba(225, 138, 36, 1)',
+    blur_tint_color: 'rgba(23, 23, 23, 1)',
+    chat_tint_color: 'rgba(23, 23, 23, 1)',
+    user_mes_blur_tint_color: 'rgba(0, 0, 0, 0.3)',
+    bot_mes_blur_tint_color: 'rgba(60, 60, 60, 0.3)',
+    shadow_color: 'rgba(0, 0, 0, 0.5)',
+    border_color: 'rgba(0, 0, 0, 0.5)',
+    blur_strength: 10,
+    shadow_width: 2,
+    noShadows: false,
+    avatar_style: 0,
+    chat_display: 0,
+});
+
+const NUMERIC_SKIN_SCALAR_KEYS = new Set(['blur_strength', 'shadow_width']);
+const BOOLEAN_SKIN_SCALAR_KEYS = new Set(['noShadows']);
+
+export function normalizeSkinScalarValue(key, rawValue, fallback = NEUTRAL_THEME_DEFAULTS[key]) {
+    if (BOOLEAN_SKIN_SCALAR_KEYS.has(key)) {
+        if (typeof rawValue === 'boolean') {
+            return rawValue;
+        }
+        if (rawValue === undefined || rawValue === null || rawValue === '') {
+            return Boolean(fallback);
+        }
+        return Boolean(rawValue);
+    }
+    if (NUMERIC_SKIN_SCALAR_KEYS.has(key)) {
+        if (rawValue === undefined || rawValue === null || rawValue === '' || typeof rawValue === 'boolean') {
+            return Number(fallback);
+        }
+        const parsed = Number(rawValue);
+        return Number.isFinite(parsed) ? parsed : Number(fallback);
+    }
+    if (typeof rawValue === 'string') {
+        return rawValue;
+    }
+    if (rawValue === undefined || rawValue === null) {
+        return String(fallback ?? '');
+    }
+    return String(rawValue);
+}
+
+export function isValidThemeLayoutValue(key, value) {
+    if (typeof value !== 'number' || !Number.isInteger(value)) {
+        return false;
+    }
+    if (key === 'chat_display') {
+        return value >= 0 && value <= 2;
+    }
+    if (key === 'avatar_style') {
+        return value >= 0 && value <= 3;
+    }
+    return false;
+}
+
+export function resolveThemeLayoutBase(key, themeDoc) {
+    if (isPlainObject(themeDoc)) {
+        const raw = themeDoc[key];
+        const num = (raw !== undefined && raw !== null && typeof raw !== 'boolean' && raw !== '') ? Number(raw) : NaN;
+        if (isValidThemeLayoutValue(key, num)) {
+            return num;
+        }
+    }
+    return NEUTRAL_THEME_DEFAULTS[key];
+}
+
+export function extractThemeBaseScalars(themeDoc) {
+    /** @type {Record<string, any>} */
+    const out = {};
+    for (const key of THEME_SKIN_SCALAR_KEYS) {
+        const raw = isPlainObject(themeDoc) ? themeDoc[key] : undefined;
+        out[key] = raw !== undefined
+            ? normalizeSkinScalarValue(key, raw, NEUTRAL_THEME_DEFAULTS[key])
+            : NEUTRAL_THEME_DEFAULTS[key];
+    }
+    return out;
+}
+
 function isNodeAfter(head, node, ref) {
     if (!head || !node || !ref || node === ref) {
         return false;
@@ -66,6 +195,10 @@ export function sanitizeImportedTheme(parsed, resolvedName = undefined) {
     }
     cleaned.name = name;
 
+    for (const retiredKey of RETIRED_THEME_PREFERENCE_KEYS) {
+        delete cleaned[retiredKey];
+    }
+
     if (cleaned.custom_css !== undefined) {
         cleaned.custom_css = String(cleaned.custom_css ?? '');
     }
@@ -83,27 +216,173 @@ export function sanitizeImportedTheme(parsed, resolvedName = undefined) {
 }
 
 /**
- * Compares a locally stored unsaved Custom CSS draft against the current server/disk CSS.
- * Ensures remote synced updates are never silently overwritten by stale local drafts.
- * @param {object} params
- * @param {{ baseHash?: string, draftCss?: string } | null | undefined} params.savedDraft
- * @param {string} params.serverCss
- * @param {(input: string) => string | number} params.hashFn
- * @returns {{ status: 'none' | 'clear' | 'draft' | 'conflict', css: string, draftCss?: string, baseHash?: string }}
+ * Parses and validates a persisted theme style draft payload (from JSON string or plain object).
+ * A payload is valid when it carries a complete CSS draft pair `(baseHash, draftCss)` and/or
+ * a complete skin scalar draft pair `(scalarsBaseHash, draftScalars)`.
+ * @param {unknown} raw
+ * @returns {{ baseHash?: string, draftCss?: string, scalarsBaseHash?: string, draftScalars?: Record<string, any>, updatedAt: number } | null}
  */
-export function reconcileThemeCssDraft({ savedDraft, serverCss, hashFn }) {
-    const base = String(serverCss ?? '');
-    if (!savedDraft || typeof savedDraft.draftCss !== 'string' || typeof savedDraft.baseHash !== 'string') {
-        return { status: 'none', css: base };
+export function parseThemeDraftStoragePayload(raw) {
+    let parsed = raw;
+    if (typeof raw === 'string') {
+        if (!raw) {
+            return null;
+        }
+        try {
+            parsed = JSON.parse(raw);
+        } catch {
+            return null;
+        }
     }
-    if (savedDraft.draftCss === base) {
-        return { status: 'clear', css: base };
+    if (!isPlainObject(parsed)) {
+        return null;
     }
-    const serverHash = String(hashFn(base));
-    if (savedDraft.baseHash === serverHash) {
-        return { status: 'draft', css: savedDraft.draftCss, draftCss: savedDraft.draftCss, baseHash: serverHash };
+    const hasCssPair = typeof parsed.baseHash === 'string' && typeof parsed.draftCss === 'string';
+    const hasScalarsPair = typeof parsed.scalarsBaseHash === 'string' && isPlainObject(parsed.draftScalars);
+    if (!hasCssPair && !hasScalarsPair) {
+        return null;
     }
-    return { status: 'conflict', css: base, draftCss: savedDraft.draftCss, baseHash: serverHash };
+    return {
+        ...(hasCssPair ? { baseHash: parsed.baseHash, draftCss: parsed.draftCss } : {}),
+        ...(hasScalarsPair ? { scalarsBaseHash: parsed.scalarsBaseHash, draftScalars: { ...parsed.draftScalars } } : {}),
+        updatedAt: Number(parsed.updatedAt) || 0,
+    };
+}
+
+/**
+ * Builds a sparse localStorage payload for an unsaved theme draft.
+ * Only dirty dimensions are recorded so orthogonal edits synced from another device
+ * (e.g. remote CSS update while only local scalars were edited) merge cleanly without false conflicts.
+ * @param {object} params
+ * @param {string} [params.baseCss]
+ * @param {string} [params.draftCss]
+ * @param {Record<string, any> | null} [params.baseScalars]
+ * @param {Record<string, any> | null} [params.draftScalars]
+ * @param {(input: string) => string | number} params.hashFn
+ * @param {number} [params.now]
+ * @returns {{ baseHash?: string, draftCss?: string, scalarsBaseHash?: string, draftScalars?: Record<string, any>, updatedAt: number } | null}
+ */
+export function buildThemeDraftStoragePayload({
+    baseCss,
+    draftCss,
+    baseScalars,
+    draftScalars,
+    hashFn,
+    now = Date.now(),
+}) {
+    const cleanBaseCss = String(baseCss ?? '');
+    const hasCss = typeof draftCss === 'string' && draftCss !== cleanBaseCss;
+    const normalizedBaseScalars = extractThemeBaseScalars(baseScalars);
+    /** @type {Record<string, any>} */
+    const cleanDraftScalars = {};
+    if (isPlainObject(draftScalars)) {
+        for (const key of THEME_SKIN_SCALAR_KEYS) {
+            if (!Object.prototype.hasOwnProperty.call(draftScalars, key)) {
+                continue;
+            }
+            const normalized = normalizeSkinScalarValue(key, draftScalars[key], normalizedBaseScalars[key]);
+            if (normalized !== normalizedBaseScalars[key]) {
+                cleanDraftScalars[key] = normalized;
+            }
+        }
+    }
+    const hasScalars = Object.keys(cleanDraftScalars).length > 0;
+    if (!hasCss && !hasScalars) {
+        return null;
+    }
+    return {
+        ...(hasCss
+            ? {
+                baseHash: String(hashFn(cleanBaseCss)),
+                draftCss,
+            }
+            : {}),
+        ...(hasScalars
+            ? {
+                scalarsBaseHash: String(hashFn(JSON.stringify(normalizedBaseScalars))),
+                draftScalars: cleanDraftScalars,
+            }
+            : {}),
+        updatedAt: Number(now) || Date.now(),
+    };
+}
+
+/**
+ * Reconciles a locally stored unified theme draft (13 skin scalars + Custom CSS)
+ * against the server/disk theme document per orthogonal dimension so remote synced
+ * updates are never silently overwritten by stale local snapshots.
+ * @param {object} params
+ * @param {{ baseHash?: string, scalarsBaseHash?: string, draftCss?: string, draftScalars?: Record<string, any> } | null | undefined} params.savedDraft
+ * @param {string} params.serverCss
+ * @param {Record<string, any> | null | undefined} params.serverScalars
+ * @param {(input: string) => string | number} params.hashFn
+ * @returns {{
+ *   status: 'none' | 'clear' | 'draft' | 'conflict',
+ *   css: string,
+ *   scalars: Record<string, any>,
+ *   draftCss?: string,
+ *   draftScalars?: Record<string, any>,
+ *   baseHash?: string,
+ *   scalarsBaseHash?: string,
+ * }}
+ */
+export function reconcileThemeDraft({ savedDraft, serverCss, serverScalars, hashFn }) {
+    const baseCss = String(serverCss ?? '');
+    const baseScalars = extractThemeBaseScalars(serverScalars);
+    const parsedDraft = parseThemeDraftStoragePayload(savedDraft);
+    if (!parsedDraft) {
+        return { status: 'none', css: baseCss, scalars: {} };
+    }
+
+    const hasCssDraft = typeof parsedDraft.baseHash === 'string' && typeof parsedDraft.draftCss === 'string';
+    const hasScalarsDraft = typeof parsedDraft.scalarsBaseHash === 'string' && isPlainObject(parsedDraft.draftScalars);
+    const cssUnchangedFromDraftBase = hasCssDraft && String(hashFn(parsedDraft.draftCss)) === parsedDraft.baseHash;
+    const cssDiffers = hasCssDraft && !cssUnchangedFromDraftBase && parsedDraft.draftCss !== baseCss;
+
+    /** @type {Record<string, any>} */
+    const dirtyScalars = {};
+    if (hasScalarsDraft) {
+        for (const key of THEME_SKIN_SCALAR_KEYS) {
+            if (!Object.prototype.hasOwnProperty.call(parsedDraft.draftScalars, key)) {
+                continue;
+            }
+            const normalized = normalizeSkinScalarValue(key, parsedDraft.draftScalars[key], baseScalars[key]);
+            if (normalized !== baseScalars[key]) {
+                dirtyScalars[key] = normalized;
+            }
+        }
+    }
+    const scalarsDiffer = Object.keys(dirtyScalars).length > 0;
+
+    if (!cssDiffers && !scalarsDiffer) {
+        return { status: 'clear', css: baseCss, scalars: {} };
+    }
+
+    const serverCssHash = String(hashFn(baseCss));
+    const serverScalarsHash = String(hashFn(JSON.stringify(baseScalars)));
+    const cssBaseMatches = hasCssDraft && parsedDraft.baseHash === serverCssHash;
+    const scalarsBaseMatches = hasScalarsDraft && parsedDraft.scalarsBaseHash === serverScalarsHash;
+
+    const cssOk = !cssDiffers || cssBaseMatches;
+    const scalarsOk = !scalarsDiffer || scalarsBaseMatches;
+
+    if (cssOk && scalarsOk) {
+        return {
+            status: 'draft',
+            css: cssDiffers ? parsedDraft.draftCss : baseCss,
+            scalars: dirtyScalars,
+            ...(cssDiffers ? { draftCss: parsedDraft.draftCss, baseHash: serverCssHash } : {}),
+            ...(scalarsDiffer ? { draftScalars: dirtyScalars, scalarsBaseHash: serverScalarsHash } : {}),
+        };
+    }
+
+    return {
+        status: 'conflict',
+        css: baseCss,
+        scalars: {},
+        ...(cssDiffers ? { draftCss: parsedDraft.draftCss, baseHash: serverCssHash } : {}),
+        ...(scalarsDiffer ? { draftScalars: dirtyScalars, scalarsBaseHash: serverScalarsHash } : {}),
+    };
 }
 
 function normalizeThemeSource(source, fallbackBuiltin = false) {
@@ -154,10 +433,12 @@ export function createThemeManager({
     invalidateReads = invalidateThemeResourceReads,
     normalizePalettes = normalizeThemePalettes,
     onCustomCssApplied = null,
-    onCustomCssDraftChanged = null,
+    onThemeDraftChanged = null,
     onPalettesApplied = null,
     onBuiltinWriteBlocked = null,
     onStylesheetLoaded = null,
+    getThemeOverride = null,
+    onLayoutOverrideChanged = null,
     getDocument = () => (typeof document !== 'undefined' ? document : null),
 } = {}) {
     /** @type {Map<string, { name: string, source: 'user' | 'builtin', builtin: boolean }>} */
@@ -170,12 +451,21 @@ export function createThemeManager({
     // Never mutates the cached disk master doc and resets on every theme switch.
     /** @type {string | null} */
     let sessionCustomCss = null;
+    /** @type {Record<string, any>} */
+    let sessionScalars = {};
     /** @type {any} */
     let sessionPalettes = undefined;
     // Detached in-memory fallback used only before any theme is active or when
     // power_user.theme references a missing theme name. Never persisted to settings.json.
     let detachedCustomCss = '';
     let detachedPalettes = null;
+    /** @type {Record<string, any>} */
+    const detachedScalars = extractThemeBaseScalars(null);
+    /** @type {{ chat_display: number, avatar_style: number }} */
+    const detachedLayout = {
+        chat_display: NEUTRAL_THEME_DEFAULTS.chat_display,
+        avatar_style: NEUTRAL_THEME_DEFAULTS.avatar_style,
+    };
 
     function upsertDirectoryEntry(name, sourceOrBuiltin) {
         if (typeof name !== 'string' || !name) return;
@@ -352,6 +642,64 @@ export function createThemeManager({
         return typeof activeThemeDoc?.custom_css === 'string' ? activeThemeDoc.custom_css : '';
     }
 
+    function getActiveThemeBaseScalar(key) {
+        if (activeThemeDoc && activeThemeDoc[key] !== undefined) {
+            return normalizeSkinScalarValue(key, activeThemeDoc[key], NEUTRAL_THEME_DEFAULTS[key]);
+        }
+        return NEUTRAL_THEME_DEFAULTS[key];
+    }
+
+    function getActiveThemeBaseScalars() {
+        return extractThemeBaseScalars(activeThemeDoc);
+    }
+
+    function getActiveThemeLayoutDefault(key) {
+        return resolveThemeLayoutBase(key, activeThemeDoc);
+    }
+
+    function getDirtySessionScalars() {
+        /** @type {Record<string, any>} */
+        const dirty = {};
+        if (!activeThemeDoc || isActiveThemeBuiltin()) {
+            return dirty;
+        }
+        for (const key of THEME_SKIN_SCALAR_KEYS) {
+            if (!Object.prototype.hasOwnProperty.call(sessionScalars, key)) {
+                continue;
+            }
+            const baseVal = getActiveThemeBaseScalar(key);
+            if (sessionScalars[key] !== baseVal) {
+                dirty[key] = sessionScalars[key];
+            }
+        }
+        return dirty;
+    }
+
+    function emitThemeDraftChanged() {
+        if (!activeThemeDoc || isActiveThemeBuiltin()) {
+            return;
+        }
+        const baseCss = getActiveThemeBaseCss();
+        const cssDirty = sessionCustomCss !== null && sessionCustomCss !== baseCss;
+        const draftCss = cssDirty ? sessionCustomCss : undefined;
+        const baseScalars = getActiveThemeBaseScalars();
+        const draftScalars = getDirtySessionScalars();
+        const scalarsDirty = Object.keys(draftScalars).length > 0;
+        const isDirty = cssDirty || scalarsDirty;
+        onThemeDraftChanged?.({
+            name: activeThemeDoc.name,
+            source: 'user',
+            themeKey: getActiveThemeKey(),
+            baseCss,
+            draftCss,
+            baseScalars,
+            draftScalars,
+            cssDirty,
+            scalarsDirty,
+            isDirty,
+        });
+    }
+
     async function ensureThemeLoaded(name, { source, forceRefresh = false } = {}) {
         if (typeof name !== 'string' || !name) {
             return null;
@@ -384,7 +732,13 @@ export function createThemeManager({
 
     function setActiveTheme(doc) {
         sessionCustomCss = null;
+        sessionScalars = {};
         sessionPalettes = undefined;
+        detachedCustomCss = '';
+        detachedPalettes = null;
+        Object.assign(detachedScalars, extractThemeBaseScalars(null));
+        detachedLayout.chat_display = NEUTRAL_THEME_DEFAULTS.chat_display;
+        detachedLayout.avatar_style = NEUTRAL_THEME_DEFAULTS.avatar_style;
         if (isPlainObject(doc) && typeof doc.name === 'string' && doc.name) {
             const source = getDocSource(doc);
             const entryKey = makeEntryKey(doc.name, source);
@@ -393,34 +747,77 @@ export function createThemeManager({
             docCache.set(entryKey, stored);
             upsertDirectoryEntry(stored.name, source);
             activeThemeDoc = stored;
-            detachedCustomCss = '';
-            detachedPalettes = null;
         } else {
             activeThemeDoc = null;
         }
     }
 
-    function setCustomCssDraft(cssText, { notify = true } = {}) {
+    function setThemeDraft({ css = undefined, scalars = undefined } = {}, { notify = true } = {}) {
         if (!activeThemeDoc || isActiveThemeBuiltin()) {
             return;
         }
-        const nextCss = String(cssText ?? '');
-        const baseCss = getActiveThemeBaseCss();
-        const isDirty = nextCss !== baseCss;
-        sessionCustomCss = isDirty ? nextCss : null;
-        if (notify) {
-            onCustomCssApplied?.(nextCss, { builtinSessionOverlay: false });
+        if (css !== undefined) {
+            const nextCss = String(css ?? '');
+            const baseCss = getActiveThemeBaseCss();
+            sessionCustomCss = nextCss !== baseCss ? nextCss : null;
+            if (notify) {
+                onCustomCssApplied?.(nextCss, { builtinSessionOverlay: false });
+            }
+        }
+        if (scalars !== undefined) {
+            /** @type {Record<string, any>} */
+            const nextScalars = {};
+            if (isPlainObject(scalars)) {
+                for (const key of THEME_SKIN_SCALAR_KEYS) {
+                    if (!Object.prototype.hasOwnProperty.call(scalars, key)) {
+                        continue;
+                    }
+                    const baseVal = getActiveThemeBaseScalar(key);
+                    const normalized = normalizeSkinScalarValue(key, scalars[key], baseVal);
+                    if (normalized !== baseVal) {
+                        nextScalars[key] = normalized;
+                    }
+                }
+            }
+            sessionScalars = nextScalars;
         }
     }
 
-    function discardCustomCssDraft() {
+    function getThemeDraftSnapshot() {
+        return {
+            css: sessionCustomCss,
+            scalars: getDirtySessionScalars(),
+        };
+    }
+
+    function restoreThemeDraftSnapshot(snapshot, { notify = false } = {}) {
+        if (!isPlainObject(snapshot) || !activeThemeDoc || isActiveThemeBuiltin()) {
+            return;
+        }
+        const baseCss = getActiveThemeBaseCss();
+        const hasDraftCss = typeof snapshot.css === 'string' && snapshot.css !== baseCss;
+        sessionCustomCss = hasDraftCss ? snapshot.css : null;
+        setThemeDraft({
+            scalars: isPlainObject(snapshot.scalars) ? snapshot.scalars : {},
+        }, { notify: false });
+        if (notify) {
+            if (hasDraftCss) {
+                onCustomCssApplied?.(snapshot.css, { builtinSessionOverlay: false });
+            }
+            emitThemeDraftChanged();
+        }
+    }
+
+    function discardThemeDraft() {
         if (!activeThemeDoc || isActiveThemeBuiltin()) {
-            return '';
+            return { css: '', scalars: extractThemeBaseScalars(null) };
         }
         sessionCustomCss = null;
+        sessionScalars = {};
         const baseCss = getActiveThemeBaseCss();
+        const baseScalars = getActiveThemeBaseScalars();
         onCustomCssApplied?.(baseCss, { builtinSessionOverlay: false, resetHistory: true });
-        return baseCss;
+        return { css: baseCss, scalars: baseScalars };
     }
 
     function hasUnsavedCustomCssDraft() {
@@ -430,6 +827,14 @@ export function createThemeManager({
             && sessionCustomCss !== null
             && sessionCustomCss !== getActiveThemeBaseCss(),
         );
+    }
+
+    function hasUnsavedScalarDraft() {
+        return Object.keys(getDirtySessionScalars()).length > 0;
+    }
+
+    function hasUnsavedThemeDraft() {
+        return hasUnsavedCustomCssDraft() || hasUnsavedScalarDraft();
     }
 
     function registerSavedTheme(doc) {
@@ -445,6 +850,7 @@ export function createThemeManager({
         if (activeThemeDoc && activeThemeDoc.name === stored.name && getDocSource(activeThemeDoc) === 'user') {
             activeThemeDoc = stored;
             sessionCustomCss = null;
+            sessionScalars = {};
             sessionPalettes = undefined;
         }
         invalidateReads();
@@ -459,6 +865,7 @@ export function createThemeManager({
         if (activeThemeDoc && activeThemeDoc.name === name && getDocSource(activeThemeDoc) === targetSource) {
             activeThemeDoc = null;
             sessionCustomCss = null;
+            sessionScalars = {};
             sessionPalettes = undefined;
         }
         invalidateReads();
@@ -470,6 +877,12 @@ export function createThemeManager({
         }
         delete powerUserObj.custom_css;
         delete powerUserObj.palettes;
+        for (const key of THEME_SKIN_SCALAR_KEYS) {
+            delete powerUserObj[key];
+        }
+        for (const key of THEME_LAYOUT_DEFAULT_KEYS) {
+            delete powerUserObj[key];
+        }
 
         Object.defineProperty(powerUserObj, 'custom_css', {
             enumerable: false,
@@ -498,14 +911,7 @@ export function createThemeManager({
                     const isDirty = nextCss !== baseCss;
                     sessionCustomCss = isDirty ? nextCss : null;
                     onCustomCssApplied?.(nextCss, { builtinSessionOverlay: false });
-                    onCustomCssDraftChanged?.({
-                        name: activeThemeDoc.name,
-                        source: 'user',
-                        themeKey: getActiveThemeKey(),
-                        baseCss,
-                        draftCss: nextCss,
-                        isDirty,
-                    });
+                    emitThemeDraftChanged();
                     return;
                 }
                 detachedCustomCss = nextCss;
@@ -544,6 +950,84 @@ export function createThemeManager({
                 onPalettesApplied?.('', nextPalettes, '');
             },
         });
+
+        for (const key of THEME_SKIN_SCALAR_KEYS) {
+            Object.defineProperty(powerUserObj, key, {
+                enumerable: false,
+                configurable: true,
+                get() {
+                    if (activeThemeDoc) {
+                        if (!isActiveThemeBuiltin() && Object.prototype.hasOwnProperty.call(sessionScalars, key)) {
+                            return sessionScalars[key];
+                        }
+                        return getActiveThemeBaseScalar(key);
+                    }
+                    return detachedScalars[key];
+                },
+                set(value) {
+                    const fallback = activeThemeDoc ? getActiveThemeBaseScalar(key) : detachedScalars[key];
+                    const nextVal = normalizeSkinScalarValue(key, value, fallback);
+                    if (activeThemeDoc) {
+                        if (isActiveThemeBuiltin()) {
+                            if (nextVal !== getActiveThemeBaseScalar(key)) {
+                                onBuiltinWriteBlocked?.(key, activeThemeDoc.name);
+                            }
+                            return;
+                        }
+                        const baseVal = getActiveThemeBaseScalar(key);
+                        if (nextVal === baseVal) {
+                            delete sessionScalars[key];
+                        } else {
+                            sessionScalars[key] = nextVal;
+                        }
+                        emitThemeDraftChanged();
+                        return;
+                    }
+                    detachedScalars[key] = nextVal;
+                },
+            });
+        }
+
+        for (const key of THEME_LAYOUT_DEFAULT_KEYS) {
+            Object.defineProperty(powerUserObj, key, {
+                enumerable: false,
+                configurable: true,
+                get() {
+                    if (activeThemeDoc) {
+                        const themeKey = getActiveThemeKey();
+                        const override = themeKey ? getThemeOverride?.(themeKey) : null;
+                        if (isPlainObject(override) && Object.prototype.hasOwnProperty.call(override, key)) {
+                            const rawOv = override[key];
+                            const numOv = (rawOv !== undefined && rawOv !== null && typeof rawOv !== 'boolean' && rawOv !== '')
+                                ? Number(rawOv)
+                                : NaN;
+                            if (isValidThemeLayoutValue(key, numOv)) {
+                                return numOv;
+                            }
+                        }
+                        return getActiveThemeLayoutDefault(key);
+                    }
+                    return detachedLayout[key];
+                },
+                set(value) {
+                    const num = (value !== undefined && value !== null && typeof value !== 'boolean' && value !== '')
+                        ? Number(value)
+                        : NaN;
+                    if (!isValidThemeLayoutValue(key, num)) {
+                        return;
+                    }
+                    if (activeThemeDoc) {
+                        const themeKey = getActiveThemeKey();
+                        const baseVal = getActiveThemeLayoutDefault(key);
+                        if (themeKey) {
+                            onLayoutOverrideChanged?.(themeKey, { [key]: num === baseVal ? null : num });
+                        }
+                        return;
+                    }
+                    detachedLayout[key] = num;
+                },
+            });
+        }
     }
 
     function applyCustomStyleTag(cssText) {
@@ -657,6 +1141,9 @@ export function createThemeManager({
             ...baseClean,
             name,
         };
+        for (const retiredKey of RETIRED_THEME_PREFERENCE_KEYS) {
+            delete snapshot[retiredKey];
+        }
 
         let resolvedCss = '';
         if (sourceTheme?.builtin_stylesheet) {
@@ -700,11 +1187,18 @@ export function createThemeManager({
         getCachedTheme,
         getActiveTheme,
         getActiveThemeBaseCss,
+        getActiveThemeBaseScalar,
+        getActiveThemeBaseScalars,
+        getActiveThemeLayoutDefault,
         ensureThemeLoaded,
         setActiveTheme,
-        setCustomCssDraft,
-        discardCustomCssDraft,
+        setThemeDraft,
+        getThemeDraftSnapshot,
+        restoreThemeDraftSnapshot,
+        discardThemeDraft,
         hasUnsavedCustomCssDraft,
+        hasUnsavedScalarDraft,
+        hasUnsavedThemeDraft,
         registerSavedTheme,
         removeDeletedTheme,
         installPowerUserProxies,

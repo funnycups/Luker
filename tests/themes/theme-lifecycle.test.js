@@ -5,7 +5,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
 
-import { createThemeManager } from '../../public/scripts/theme-manager.js';
+import {
+    buildThemeDraftStoragePayload,
+    createThemeManager,
+    reconcileThemeDraft,
+} from '../../public/scripts/theme-manager.js';
 import {
     THEME_PALETTES_STORAGE_KEY,
     THEME_PALETTE_CURRENT_NAME_ID,
@@ -66,6 +70,7 @@ function mountThemeDom() {
                 </div>
             </div>
         </div>
+        <div id="customCSS_draft_notice" class="displayNone"></div>
     `;
 }
 
@@ -105,6 +110,27 @@ function createHarness({
         localStorage.setItem(THEME_PALETTES_STORAGE_KEY, JSON.stringify(initialPalettePrefs));
     }
 
+    const hashFn = (s) => `h:${String(s).length}:${s}`;
+    let pendingDraftState = null;
+
+    const syncDraftNoticeDom = () => {
+        const notice = typeof document !== 'undefined' ? document.getElementById('customCSS_draft_notice') : null;
+        if (!notice) return;
+        const activeKey = themeManager.getActiveThemeKey() || powerUser.theme || '';
+        const visible = Boolean(
+            pendingDraftState
+            && !themeManager.isActiveThemeBuiltin()
+            && activeKey
+            && pendingDraftState.themeKey === activeKey,
+        );
+        notice.classList.toggle('displayNone', !visible);
+        if (visible) {
+            notice.dataset.state = pendingDraftState.mode;
+        } else {
+            delete notice.dataset.state;
+        }
+    };
+
     const themeManager = createThemeManager({
         readTheme: async (name, opts = {}) => {
             if (opts?.source === 'builtin') {
@@ -122,6 +148,33 @@ function createHarness({
             return null;
         },
         invalidateReads: jest.fn(),
+        onThemeDraftChanged: ({ themeKey, baseCss, draftCss, baseScalars, draftScalars, isDirty }) => {
+            if (!themeKey) return;
+            if (isDirty) {
+                const payload = buildThemeDraftStoragePayload({
+                    baseCss,
+                    draftCss,
+                    baseScalars,
+                    draftScalars,
+                    hashFn,
+                });
+                if (payload) {
+                    cssDrafts.set(themeKey, payload);
+                }
+                pendingDraftState = {
+                    mode: 'draft',
+                    themeKey,
+                    draftCss,
+                    draftScalars: { ...draftScalars },
+                };
+            } else {
+                cssDrafts.delete(themeKey);
+                if (pendingDraftState?.themeKey === themeKey) {
+                    pendingDraftState = null;
+                }
+            }
+            syncDraftNoticeDom();
+        },
     });
 
     themeManager.hydrateFromSettingsData({
@@ -208,9 +261,46 @@ function createHarness({
         }
     });
 
-    let pendingDraftKey = null;
     const clearPendingCssDraft = jest.fn((key) => {
-        if (pendingDraftKey === key) pendingDraftKey = null;
+        if (pendingDraftState?.themeKey === key) {
+            pendingDraftState = null;
+            syncDraftNoticeDom();
+        }
+    });
+    const reconcileActiveDraft = jest.fn(() => {
+        pendingDraftState = null;
+        const activeTheme = themeManager.getActiveTheme();
+        if (!activeTheme || themeManager.isActiveThemeBuiltin()) {
+            syncDraftNoticeDom();
+            return;
+        }
+        const themeKey = themeManager.getActiveThemeKey() || powerUser.theme || '';
+        const savedDraft = cssDrafts.get(themeKey) ?? null;
+        const result = reconcileThemeDraft({
+            savedDraft,
+            serverCss: themeManager.getActiveThemeBaseCss(),
+            serverScalars: themeManager.getActiveThemeBaseScalars(),
+            hashFn,
+        });
+        if (result.status === 'clear') {
+            cssDrafts.delete(themeKey);
+        } else if (result.status === 'draft') {
+            themeManager.setThemeDraft({ css: result.draftCss, scalars: result.draftScalars }, { notify: false });
+            pendingDraftState = {
+                mode: 'draft',
+                themeKey,
+                draftCss: result.draftCss,
+                draftScalars: { ...(result.draftScalars || {}) },
+            };
+        } else if (result.status === 'conflict') {
+            pendingDraftState = {
+                mode: 'conflict',
+                themeKey,
+                draftCss: result.draftCss,
+                draftScalars: { ...(result.draftScalars || {}) },
+            };
+        }
+        syncDraftNoticeDom();
     });
 
     const fetchFn = jest.fn(async (url, init = {}) => {
@@ -423,6 +513,7 @@ function createHarness({
         writeCssDraft: (key, draft) => cssDrafts.set(key, draft),
         clearCssDraft: (key) => cssDrafts.delete(key),
         clearPendingCssDraft,
+        reconcileActiveDraft,
         readPalettePref: (key) => getStoredThemePalettePreference(key),
         setPalettePref: (key, mode) => setStoredThemePalettePreference(key, mode),
         cleanupPalettePref: (deletedKey, opts) => cleanupDeletedThemePalettePreference(deletedKey, opts),
@@ -451,8 +542,13 @@ function createHarness({
         renderSelect,
         saveSettings,
         clearPendingCssDraft,
-        setPendingDraftKey: (k) => { pendingDraftKey = k; },
-        getPendingDraftKey: () => pendingDraftKey,
+        reconcileActiveDraft,
+        setPendingDraftKey: (k) => {
+            pendingDraftState = k ? { mode: 'draft', themeKey: k } : null;
+            syncDraftNoticeDom();
+        },
+        getPendingDraftKey: () => pendingDraftState?.themeKey ?? null,
+        getPendingDraftState: () => pendingDraftState,
     };
 }
 
@@ -930,7 +1026,16 @@ describe('Theme lifecycle: list, atomic delete-batch, collision migration, and t
         expect(h.powerUser.theme_overrides['Harbor Pro']).toEqual({ ui_font: { preset: 'sys-serif' }, palette: 'dusk' });
         expect(h.cssDrafts.has('Harbor')).toBe(false);
         expect(h.cssDrafts.get('Harbor Pro')?.draftCss).toBe('/* unsaved harbor */');
-        expect(h.getPendingDraftKey()).toBeNull();
+        expect(h.reconcileActiveDraft).toHaveBeenCalledTimes(1);
+        expect(h.getPendingDraftKey()).toBe('Harbor Pro');
+        expect(h.getPendingDraftState()).toEqual({
+            mode: 'conflict',
+            themeKey: 'Harbor Pro',
+            draftCss: '/* unsaved harbor */',
+            draftScalars: {},
+        });
+        expect(document.getElementById('customCSS_draft_notice')?.classList.contains('displayNone')).toBe(false);
+        expect(document.getElementById('customCSS_draft_notice')?.dataset.state).toBe('conflict');
         expect(JSON.parse(localStorage.getItem(THEME_PALETTES_STORAGE_KEY))['Harbor Pro']).toBe('dusk');
 
         expect(h.renderSelect).toHaveBeenCalledWith('Harbor Pro', 'user');
@@ -978,7 +1083,7 @@ describe('Theme lifecycle: list, atomic delete-batch, collision migration, and t
         expect(h.powerUser.theme_overrides.Harbor).toEqual({ ui_font: { preset: 'sys-serif' } });
     });
 
-    test('mountThemeRenameButton mounts button next to theme bar, disables it for built-in themes, and commitThemeTrashWithErrorReport surfaces commit failures', async () => {
+    test('mountThemeRenameButton mounts button next to theme bar, hides it for built-in themes, and commitThemeTrashWithErrorReport surfaces commit failures', async () => {
         const onRename = jest.fn();
         const btn = mountThemeRenameButton({
             doc: document,
@@ -990,19 +1095,61 @@ describe('Theme lifecycle: list, atomic delete-batch, collision migration, and t
         expect(document.getElementById('ui-preset-rename-button')).toBe(btn);
         expect(btn.getAttribute('data-i18n')).toBe('[title]Rename');
 
-        // Disabled when built-in theme is active
+        // Hidden when built-in theme is active
         syncThemeRenameButtonState({ editable: false, doc: document });
-        expect(btn.classList.contains('disabled')).toBe(true);
+        expect(btn.hidden).toBe(true);
+        expect(btn.classList.contains('disabled')).toBe(false);
         expect(btn.getAttribute('aria-disabled')).toBe('true');
         btn.click();
         expect(onRename).not.toHaveBeenCalled();
 
-        // Enabled when user theme is active
+        // Visible and enabled when user theme is active
         syncThemeRenameButtonState({ editable: true, doc: document });
+        expect(btn.hidden).toBe(false);
         expect(btn.classList.contains('disabled')).toBe(false);
         expect(btn.getAttribute('aria-disabled')).toBe('false');
         btn.click();
         expect(onRename).toHaveBeenCalledTimes(1);
+
+        // Renaming an active user theme preserves unsaved skin scalar and CSS drafts in themeManager
+        // AND rebuilds pendingThemeDraftState + #customCSS_draft_notice under the new theme key
+        const draftHarness = createHarness({
+            userDocs: [{ name: 'DraftedTheme', main_text_color: 'rgba(200, 200, 200, 1)', blur_strength: 6, custom_css: '/* base */' }],
+            initialActive: { name: 'DraftedTheme', source: 'user' },
+        });
+        draftHarness.themeManager.installPowerUserProxies(draftHarness.powerUser);
+        draftHarness.powerUser.main_text_color = 'rgba(255, 120, 80, 1)';
+        draftHarness.powerUser.blur_strength = 14;
+        draftHarness.powerUser.custom_css = '/* unsaved draft */';
+        expect(draftHarness.themeManager.hasUnsavedThemeDraft()).toBe(true);
+        expect(draftHarness.getPendingDraftKey()).toBe('DraftedTheme');
+        expect(document.getElementById('customCSS_draft_notice')?.classList.contains('displayNone')).toBe(false);
+        expect(document.getElementById('customCSS_draft_notice')?.dataset.state).toBe('draft');
+
+        await draftHarness.lifecycle.renameUserTheme('DraftedTheme', 'DraftedTheme Renamed');
+        expect(draftHarness.themeManager.hasUnsavedThemeDraft()).toBe(true);
+        expect(draftHarness.powerUser.main_text_color).toBe('rgba(255, 120, 80, 1)');
+        expect(draftHarness.powerUser.blur_strength).toBe(14);
+        expect(draftHarness.powerUser.custom_css).toBe('/* unsaved draft */');
+        expect(draftHarness.cssDrafts.has('DraftedTheme')).toBe(false);
+        expect(draftHarness.cssDrafts.get('DraftedTheme Renamed')).toMatchObject({
+            draftCss: '/* unsaved draft */',
+            draftScalars: {
+                main_text_color: 'rgba(255, 120, 80, 1)',
+                blur_strength: 14,
+            },
+        });
+        expect(draftHarness.getPendingDraftState()).toEqual({
+            mode: 'draft',
+            themeKey: 'DraftedTheme Renamed',
+            draftCss: '/* unsaved draft */',
+            draftScalars: {
+                main_text_color: 'rgba(255, 120, 80, 1)',
+                blur_strength: 14,
+            },
+        });
+        expect(document.getElementById('customCSS_draft_notice')?.classList.contains('displayNone')).toBe(false);
+        expect(document.getElementById('customCSS_draft_notice')?.dataset.state).toBe('draft');
 
         // Trash commit errors are logged with console.error and surfaced via toastr.error instead of swallowed
         const h = createHarness({

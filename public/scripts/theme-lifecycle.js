@@ -101,6 +101,7 @@ export function createThemeLifecycle({
     writeCssDraft = () => {},
     clearCssDraft = () => {},
     clearPendingCssDraft = () => {},
+    reconcileActiveDraft = () => {},
     readPalettePref = () => null,
     setPalettePref = () => false,
     cleanupPalettePref = () => false,
@@ -513,8 +514,10 @@ export function createThemeLifecycle({
         const hadOldCollision = themeManager.hasNameCollision(trimmedOld);
         const oldUserKey = themeManager.getThemeKey(trimmedOld, 'user');
         const cachedBefore = themeManager.getCachedTheme(trimmedOld, 'user');
-        const hadSessionCssDraft = Boolean(wasActiveUser && themeManager.hasUnsavedCustomCssDraft());
-        const sessionDraftCss = hadSessionCssDraft ? powerUser.custom_css : null;
+        const hadSessionThemeDraft = Boolean(wasActiveUser && themeManager.hasUnsavedThemeDraft());
+        const sessionDraftSnapshot = hadSessionThemeDraft
+            ? themeManager.getThemeDraftSnapshot()
+            : null;
         const savedLocalDraft = readCssDraft(oldUserKey);
         const savedPalettePref = readPalettePref(oldUserKey);
 
@@ -574,8 +577,9 @@ export function createThemeLifecycle({
             }
         }
 
+        const newUserKey = themeManager.getThemeKey(resolvedNewName, 'user');
         if (isPlainObject(savedLocalDraft)) {
-            writeCssDraft(resolvedNewName, cloneJson(savedLocalDraft));
+            writeCssDraft(newUserKey, cloneJson(savedLocalDraft));
         }
 
         if (isPlainObject(powerUser.theme_overrides)) {
@@ -610,9 +614,6 @@ export function createThemeLifecycle({
             if (nextDoc) {
                 themeManager.setActiveTheme(nextDoc);
             }
-            if (hadSessionCssDraft && sessionDraftCss !== null) {
-                themeManager.setCustomCssDraft(sessionDraftCss, { notify: false });
-            }
             if (powerUser.theme !== resolvedNewName) {
                 powerUser.theme = resolvedNewName;
                 settingsChanged = true;
@@ -620,7 +621,12 @@ export function createThemeLifecycle({
             if (syncThemeSourceSetting(resolvedNewName, 'user')) {
                 settingsChanged = true;
             }
-            rebindActiveThemeKeys(themeManager.getThemeKey(resolvedNewName, 'user'));
+            rebindActiveThemeKeys(newUserKey);
+            if (hadSessionThemeDraft && sessionDraftSnapshot) {
+                themeManager.restoreThemeDraftSnapshot(sessionDraftSnapshot, { notify: true });
+            } else if (isPlainObject(savedLocalDraft)) {
+                reconcileActiveDraft();
+            }
         } else if (activeBefore && activeBefore.source === 'builtin') {
             if (activeBefore.name === trimmedOld || activeBefore.name === resolvedNewName) {
                 if (syncThemeSourceSetting(activeBefore.name, 'builtin')) {
@@ -733,7 +739,7 @@ export function mountThemeRenameButton({
     if (typeof onRename === 'function' && !button.dataset.renameBound) {
         button.dataset.renameBound = 'true';
         button.addEventListener('click', (event) => {
-            if (button.classList.contains('disabled') || button.getAttribute('aria-disabled') === 'true') {
+            if (button.hidden || button.classList.contains('disabled') || button.getAttribute('aria-disabled') === 'true') {
                 event.preventDefault();
                 return;
             }
@@ -745,7 +751,7 @@ export function mountThemeRenameButton({
 }
 
 /**
- * Synchronizes the disabled/aria-disabled state of the theme rename button.
+ * Synchronizes the hidden/aria-disabled state of the theme rename button.
  *
  * @param {{ editable: boolean, doc?: Document | null }} options
  */
@@ -758,7 +764,8 @@ export function syncThemeRenameButtonState({
         return;
     }
     const disabled = !editable;
-    button.classList.toggle('disabled', disabled);
+    button.hidden = disabled;
+    button.classList.remove('disabled');
     button.setAttribute('aria-disabled', String(disabled));
 }
 

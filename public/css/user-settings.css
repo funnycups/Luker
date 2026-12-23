@@ -361,9 +361,13 @@
     margin: 8px 12px 4px;
 }
 
-/* Hidden by default; enabled exclusively for fixed palettes in theme CSS. */
+/* Hidden by default; enabled exclusively for fixed palettes in editable user themes. */
 #user-settings-block #us_theme_colors_palette_hint {
     display: none;
+}
+
+#user-settings-block .luker-us-card:has(#color-picker-block[data-readonly="true"]) #us_theme_colors_palette_hint {
+    display: none !important;
 }
 
 #user-settings-block .luker-us-more {
@@ -533,6 +537,20 @@
     opacity: 0.65;
 }
 
+#user-settings-block .luker-us-readonly-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 7px;
+    border-radius: 999px;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.16));
+    background-color: color-mix(in srgb, var(--SmartThemeBodyColor, #dcdcd2) 8%, transparent);
+    color: var(--SmartThemeEmColor, var(--SmartThemeBodyColor));
+    font-size: max(11px, calc(var(--mainFontSize, 14px) * 0.76));
+    font-weight: 500;
+    line-height: 1.4;
+    white-space: nowrap;
+}
+
 #user-settings-block .luker-us-row-title {
     font-size: max(13.5px, calc(var(--mainFontSize, 14px) * 0.96));
     font-weight: 500;
@@ -630,6 +648,14 @@
 #user-settings-block .luker-us-row-control .menu_button {
     margin: 0;
     min-height: var(--us-control-height);
+}
+
+#user-settings-block .luker-us-row-control .luker-us-override-reset-btn {
+    flex: 0 0 auto;
+    width: var(--us-control-height);
+    height: var(--us-control-height);
+    padding: 0;
+    font-size: 11px;
 }
 
 #user-settings-block .luker-us-row-control > button.menu_button:only-child {
@@ -733,6 +759,26 @@
     gap: inherit;
 }
 
+#user-settings-block #ui-preset-update-button {
+    pointer-events: auto;
+    cursor: pointer;
+}
+
+#user-settings-block #ui-preset-update-button[data-dirty="false"] {
+    opacity: 0.52;
+}
+
+#user-settings-block #ui-preset-update-button[data-dirty="false"]:hover {
+    opacity: 0.82;
+}
+
+#user-settings-block #ui-preset-update-button.luker-theme-update-dirty {
+    opacity: 1;
+    color: var(--theme-palette-accent, var(--lt-accent, var(--SmartThemeQuoteColor, #4aa3ff)));
+    border-color: color-mix(in srgb, var(--theme-palette-accent, var(--lt-accent, var(--SmartThemeQuoteColor, #4aa3ff))) 55%, var(--SmartThemeBorderColor, transparent));
+    background-color: color-mix(in srgb, var(--theme-palette-accent, var(--lt-accent, var(--SmartThemeQuoteColor, #4aa3ff))) 15%, transparent);
+}
+
 #user-settings-block .luker-us-inline-actions {
     display: flex;
     align-items: center;
@@ -778,6 +824,15 @@
     gap: 8px;
     min-width: 0;
     min-height: 32px;
+}
+
+#user-settings-block #color-picker-block[data-readonly="true"] {
+    opacity: 0.58;
+    cursor: not-allowed;
+}
+
+#user-settings-block #color-picker-block[data-readonly="true"] toolcool-color-picker {
+    pointer-events: none;
 }
 
 /* ====== Toggle Switch (.luker-us-switch) ====== */
