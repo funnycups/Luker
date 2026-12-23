@@ -29,10 +29,20 @@ const WORKER_FILE_SET = new Set([
     'scripts/extensions/tts/kokoro-worker.js',
 ]);
 
-const EXTERNAL_SCHEME_RE = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i;
+const EXTERNAL_SCHEME_RE = /^(?:[a-z][a-z0-9+.-]+:|\/\/)/i;
 const HTML_SCRIPT_TAG_RE = /<script\b([^>]*)>/gi;
 const HTML_MODULE_TYPE_ATTR_RE = /\btype\s*=\s*(?:"module"|'module'|module\b)/i;
 const HTML_SRC_ATTR_RE = /\bsrc\s*=\s*(["'])([^"']+)\1/i;
+
+/**
+ * Returns true if `specifier` is a protocol-relative URL or has a URI scheme of 2+ characters
+ * (excluding single-letter Windows drive prefixes like `D:\...` or `C:/...`).
+ * @param {string} specifier
+ * @returns {boolean}
+ */
+export function isExternalImportSpecifier(specifier) {
+    return typeof specifier === 'string' && EXTERNAL_SCHEME_RE.test(specifier);
+}
 
 /**
  * Normalizes a path to POSIX forward-slash separators.
@@ -40,7 +50,7 @@ const HTML_SRC_ATTR_RE = /\bsrc\s*=\s*(["'])([^"']+)\1/i;
  * @returns {string}
  */
 export function toPosixPath(filePath) {
-    return filePath.split(path.sep).join('/');
+    return filePath.replace(/\\/g, '/');
 }
 
 /**
@@ -98,7 +108,7 @@ export function isWorkerRelativePath(relPath) {
  * @returns {'libCore' | 'libOptional' | 'codemirror' | null}
  */
 export function matchVendorBundleKey(fromFile, specifier, publicDir) {
-    if (typeof specifier !== 'string' || specifier.length === 0 || EXTERNAL_SCHEME_RE.test(specifier)) {
+    if (typeof specifier !== 'string' || specifier.length === 0 || isExternalImportSpecifier(specifier)) {
         return null;
     }
     const clean = stripSpecifierQueryAndHash(specifier);
@@ -123,7 +133,7 @@ export function matchVendorBundleKey(fromFile, specifier, publicDir) {
  * @returns {string | null}
  */
 export function resolveLocalModulePath(fromFile, specifier, publicDir) {
-    if (typeof specifier !== 'string' || specifier.length === 0 || EXTERNAL_SCHEME_RE.test(specifier)) {
+    if (typeof specifier !== 'string' || specifier.length === 0 || isExternalImportSpecifier(specifier)) {
         return null;
     }
     if (matchVendorBundleKey(fromFile, specifier, publicDir)) {
@@ -512,8 +522,9 @@ function discoverBuiltinExtensions(publicDir) {
             continue;
         }
         const entryPath = path.resolve(extensionsDir, dirent.name, manifest.js.trim());
-        const relEntryPath = toPosixPath(path.relative(publicDir, entryPath));
-        if (relEntryPath.startsWith('..') || !fs.existsSync(entryPath) || !fs.statSync(entryPath).isFile()) {
+        const relRaw = path.relative(publicDir, entryPath);
+        const relEntryPath = toPosixPath(relRaw);
+        if (relEntryPath.startsWith('..') || path.isAbsolute(relRaw) || !fs.existsSync(entryPath) || !fs.statSync(entryPath).isFile()) {
             throw new Error(`Built-in extension "${dirent.name}" references missing JS entry: ${manifest.js}`);
         }
         entries.push({ name: dirent.name, entryPath, relEntryPath });
@@ -545,7 +556,7 @@ function discoverLoginEntryPaths(publicDir, faviconThemePath) {
                 continue;
             }
             const rawSrc = srcMatch[2].trim();
-            if (!rawSrc || EXTERNAL_SCHEME_RE.test(rawSrc)) {
+            if (!rawSrc || isExternalImportSpecifier(rawSrc)) {
                 continue;
             }
             const normalizedSpec = (rawSrc.startsWith('/') || rawSrc.startsWith('./') || rawSrc.startsWith('../'))

@@ -158,7 +158,7 @@ async function runStageOneWebpack(config) {
                     .map(asset => asset?.name)
                     .filter(name => typeof name === 'string' && name.length > 0);
                 for (const assetName of emittedAssets) {
-                    if (assetName.includes('/')) {
+                    if (assetName.includes('/') || assetName.includes('\\')) {
                         reject(new Error(`Expected flat vendor asset filename, received nested path: ${assetName}`));
                         return;
                     }

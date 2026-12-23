@@ -4,6 +4,7 @@ import path from 'node:path';
 import { synthesizeFacadeSource } from './facades.js';
 import {
     hasNewUrlImportMetaUrl,
+    isExternalImportSpecifier,
     matchVendorBundleKey,
     resolveLocalModulePath,
     toPosixPath,
@@ -13,7 +14,61 @@ export { synthesizeFacadeSource };
 
 const VIRTUAL_ENTRY_PREFIX = '\0luker-entry:';
 const VENDOR_EXTERNAL_PREFIX = 'luker-vendor:';
-const EXTERNAL_SCHEME_RE = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i;
+
+/**
+ * Resolves a Rollup module specifier against `publicDir`, keeping absolute local paths
+ * (including Windows drive-letter paths) internal while marking external URLs and vendor
+ * bundles as external.
+ * @param {object} options
+ * @param {string} options.source
+ * @param {string | undefined} options.importer
+ * @param {string} options.resolvedPublicDir
+ * @param {string} options.publicDirWithSep
+ * @param {{ libCore: string, libOptional: string, codemirror: string }} options.vendorExternalIds
+ * @param {typeof matchVendorBundleKey} [options.matchVendor]
+ * @param {typeof resolveLocalModulePath} [options.resolveLocal]
+ * @returns {string | { id: string, external: true } | null}
+ */
+export function resolvePublicModuleId({
+    source,
+    importer,
+    resolvedPublicDir,
+    publicDirWithSep,
+    vendorExternalIds,
+    matchVendor = matchVendorBundleKey,
+    resolveLocal = resolveLocalModulePath,
+}) {
+    if (source.startsWith(VIRTUAL_ENTRY_PREFIX)) {
+        return null;
+    }
+    if (source.startsWith(VENDOR_EXTERNAL_PREFIX)) {
+        return { id: source, external: true };
+    }
+    if (source.startsWith(publicDirWithSep)) {
+        return source;
+    }
+    if (isExternalImportSpecifier(source)) {
+        return { id: source, external: true };
+    }
+    const vendorKey = matchVendor(importer || resolvedPublicDir, source, resolvedPublicDir);
+    if (vendorKey) {
+        return { id: vendorExternalIds[vendorKey], external: true };
+    }
+    if (source.startsWith('/')) {
+        const resolvedLocal = resolveLocal(importer || resolvedPublicDir, source, resolvedPublicDir);
+        if (resolvedLocal) {
+            return resolvedLocal;
+        }
+        return { id: source, external: true };
+    }
+    if (source.startsWith('./') || source.startsWith('../')) {
+        const resolvedLocal = resolveLocal(importer || resolvedPublicDir, source, resolvedPublicDir);
+        if (resolvedLocal) {
+            return resolvedLocal;
+        }
+    }
+    return null;
+}
 
 /**
  * Generates a flat 1-line compatibility wrapper for a content-hashed vendor bundle.
@@ -631,30 +686,13 @@ export async function buildRollupBundles({
         {
             name: 'luker-resolve-public',
             resolveId(source, importer) {
-                if (source.startsWith(VIRTUAL_ENTRY_PREFIX)) {
-                    return null;
-                }
-                if (source.startsWith(VENDOR_EXTERNAL_PREFIX)) {
-                    return { id: source, external: true };
-                }
-                if (EXTERNAL_SCHEME_RE.test(source)) {
-                    return { id: source, external: true };
-                }
-                const vendorKey = matchVendorBundleKey(importer || resolvedPublicDir, source, resolvedPublicDir);
-                if (vendorKey) {
-                    return { id: vendorExternalIds[vendorKey], external: true };
-                }
-                if (source.startsWith(publicDirWithSep)) {
-                    return source;
-                }
-                if (source.startsWith('/')) {
-                    const resolvedLocal = resolveLocalModulePath(importer || resolvedPublicDir, source, resolvedPublicDir);
-                    if (resolvedLocal) {
-                        return resolvedLocal;
-                    }
-                    return { id: source, external: true };
-                }
-                return null;
+                return resolvePublicModuleId({
+                    source,
+                    importer,
+                    resolvedPublicDir,
+                    publicDirWithSep,
+                    vendorExternalIds,
+                });
             },
         },
         {
@@ -778,7 +816,7 @@ export async function buildRollupBundles({
     const emittedFiles = new Set();
 
     for (const item of output) {
-        if (item.fileName.includes('/')) {
+        if (item.fileName.includes('/') || item.fileName.includes('\\')) {
             throw new Error(`Expected flat bundle output filename, received nested path: ${item.fileName}`);
         }
         emittedFiles.add(item.fileName);

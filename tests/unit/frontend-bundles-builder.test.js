@@ -13,11 +13,14 @@ import {
 } from '../../src/frontend-bundles/prebuilt.js';
 import {
     buildFrontendGraph,
+    isExternalImportSpecifier,
     scanModuleExports,
+    toPosixPath,
 } from '../../src/frontend-bundles/scanner.js';
 import {
     buildRollupBundles,
     buildVendorWrapperSource,
+    resolvePublicModuleId,
     synthesizeFacadeSource,
 } from '../../src/frontend-bundles/rollup-builder.js';
 import {
@@ -1164,5 +1167,40 @@ describe('dual-stage frontend bundle builder', () => {
             commonDef: 'common-default',
             sideEffects: 1,
         });
+    });
+
+    test('treats Windows drive-letter absolute paths inside publicDir as local modules rather than external URI schemes', () => {
+        expect(toPosixPath('D:\\a\\Luker\\Luker\\public\\lib\\structured-clone\\monkey-patch.js'))
+            .toBe('D:/a/Luker/Luker/public/lib/structured-clone/monkey-patch.js');
+
+        expect(isExternalImportSpecifier('https://cdn.example.com/app.js')).toBe(true);
+        expect(isExternalImportSpecifier('data:text/javascript,export default 1')).toBe(true);
+        expect(isExternalImportSpecifier('//cdn.example.com/app.js')).toBe(true);
+        expect(isExternalImportSpecifier('D:\\a\\Luker\\Luker\\public\\lib\\structured-clone\\monkey-patch.js')).toBe(false);
+        expect(isExternalImportSpecifier('C:/Luker/public/script.js')).toBe(false);
+
+        const winPublicDir = 'D:\\a\\Luker\\Luker\\public';
+        const winEntry = 'D:\\a\\Luker\\Luker\\public\\lib\\structured-clone\\monkey-patch.js';
+        const vendorExternalIds = {
+            libCore: 'luker-vendor:libCore',
+            libOptional: 'luker-vendor:libOptional',
+            codemirror: 'luker-vendor:codemirror',
+        };
+
+        expect(resolvePublicModuleId({
+            source: winEntry,
+            importer: '\0luker-entry:app.core',
+            resolvedPublicDir: winPublicDir,
+            publicDirWithSep: `${winPublicDir}\\`,
+            vendorExternalIds,
+        })).toBe(winEntry);
+
+        expect(resolvePublicModuleId({
+            source: 'https://cdn.example.com/app.js',
+            importer: winEntry,
+            resolvedPublicDir: winPublicDir,
+            publicDirWithSep: `${winPublicDir}\\`,
+            vendorExternalIds,
+        })).toEqual({ id: 'https://cdn.example.com/app.js', external: true });
     });
 });
