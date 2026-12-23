@@ -11,6 +11,10 @@ import { isPlainRecord } from '../storage/json-utils.js';
 import { runGatedWrite } from '../sync/in-progress-gate.js';
 import { registerSyncHooks } from '../sync/pipeline/sync-hooks.js';
 import {
+    NEUTRAL_THEME_DEFAULTS,
+    RETIRED_THEME_PREFERENCE_KEYS,
+    THEME_LAYOUT_DEFAULT_KEYS,
+    THEME_SKIN_SCALAR_KEYS,
     deepEqualJson,
     getBuiltinTheme,
     getBuiltinThemeStylesheetText,
@@ -23,44 +27,9 @@ import {
     stripInternalThemeFields,
 } from './builtin-themes.js';
 
-const THEME_POWER_USER_KEYS = Object.freeze([
-    'blur_strength',
-    'main_text_color',
-    'italics_text_color',
-    'underline_text_color',
-    'quote_text_color',
-    'blur_tint_color',
-    'chat_tint_color',
-    'user_mes_blur_tint_color',
-    'bot_mes_blur_tint_color',
-    'shadow_color',
-    'shadow_width',
-    'border_color',
-    'font_scale',
-    'fast_ui_mode',
-    'waifuMode',
-    'avatar_style',
-    'chat_display',
-    'toastr_position',
-    'noShadows',
-    'chat_width',
-    'timer_enabled',
-    'timestamps_enabled',
-    'timestamp_model_icon',
-    'mesIDDisplay_enabled',
-    'hideChatAvatars_enabled',
-    'message_token_count_enabled',
-    'expand_message_actions',
-    'enableZenSliders',
-    'enableLabMode',
-    'hotswap_enabled',
-    'bogus_folders',
-    'zoomed_avatar_magnification',
-    'reduced_motion',
-    'compact_input_area',
-    'show_swipe_num_all_messages',
-    'click_to_edit',
-    'media_display',
+export const THEME_POWER_USER_KEYS = Object.freeze([
+    ...THEME_SKIN_SCALAR_KEYS,
+    ...THEME_LAYOUT_DEFAULT_KEYS,
 ]);
 
 /** @type {WeakMap<object, Set<string>>} */
@@ -132,6 +101,9 @@ function pickUniqueCustomThemeName(baseName, existingNames) {
 function stripNameForContentCompare(doc) {
     const comparable = stripInternalThemeFields(doc);
     delete comparable.name;
+    for (const retiredKey of RETIRED_THEME_PREFERENCE_KEYS) {
+        delete comparable[retiredKey];
+    }
     return comparable;
 }
 
@@ -164,6 +136,9 @@ function buildMigratedThemeDoc(newName, baseDoc, powerUser, legacyCss, legacyPal
         ...stripInternalThemeFields(baseDoc),
         name: newName,
     };
+    for (const retiredKey of RETIRED_THEME_PREFERENCE_KEYS) {
+        delete doc[retiredKey];
+    }
     if (isPlainRecord(powerUser)) {
         for (const key of THEME_POWER_USER_KEYS) {
             if (powerUser[key] !== undefined) {
@@ -223,8 +198,33 @@ function hasLegacyThemeSettingsFields(settingsDoc) {
         return false;
     }
     const pu = settingsDoc.power_user;
-    return Object.prototype.hasOwnProperty.call(pu, 'custom_css')
-        || Object.prototype.hasOwnProperty.call(pu, 'palettes');
+    if (
+        Object.prototype.hasOwnProperty.call(pu, 'custom_css')
+        || Object.prototype.hasOwnProperty.call(pu, 'palettes')
+    ) {
+        return true;
+    }
+    return THEME_POWER_USER_KEYS.some((key) => Object.prototype.hasOwnProperty.call(pu, key));
+}
+
+function isValidLayoutValue(key, value) {
+    if (typeof value !== 'number' || !Number.isInteger(value)) {
+        return false;
+    }
+    if (key === 'chat_display') {
+        return value >= 0 && value <= 2;
+    }
+    if (key === 'avatar_style') {
+        return value >= 0 && value <= 3;
+    }
+    return false;
+}
+
+function resolveThemeLayoutBaseValue(key, themeDoc) {
+    if (isPlainRecord(themeDoc) && isValidLayoutValue(key, themeDoc[key])) {
+        return themeDoc[key];
+    }
+    return NEUTRAL_THEME_DEFAULTS[key];
 }
 
 async function applyLegacyThemeMigration(namedDocRepo, settingsRepo, handle) {
@@ -260,8 +260,9 @@ async function applyLegacyThemeMigration(namedDocRepo, settingsRepo, handle) {
         }
     }
 
-    // 2. Strip legacy power_user.custom_css / power_user.palettes from settings.json,
-    //    preserving any unsaved custom CSS as an independent user theme.
+    // 2. Strip legacy theme fields from settings.json, preserving unsaved CSS/palettes,
+    //    merging residual skin scalars into the active user theme, and moving layout
+    //    overrides into power_user.theme_overrides[activeThemeKey].
     let settingsRead;
     try {
         settingsRead = await settingsRepo.read(handle);
@@ -282,22 +283,30 @@ async function applyLegacyThemeMigration(namedDocRepo, settingsRepo, handle) {
     const pu = settingsDoc.power_user;
     const legacyCss = typeof pu.custom_css === 'string' ? pu.custom_css : '';
     const legacyPalettes = isPlainRecord(pu.palettes) ? pu.palettes : null;
-    const activeName = typeof pu.theme === 'string' ? pu.theme : '';
+    let activeName = typeof pu.theme === 'string' ? pu.theme : '';
     const hasCustomCssPayload = legacyCss.trim().length > 0;
     const hasCustomPalettesPayload = legacyPalettes !== null && Object.keys(legacyPalettes).length > 0;
 
-    if (hasCustomCssPayload || hasCustomPalettesPayload) {
-        const activeBuiltinDoc = isBuiltinThemeName(activeName) ? getBuiltinTheme(activeName) : null;
-        let activeUserDoc = null;
-        if (activeName && pu.theme_source !== 'builtin') {
-            const activeUserRead = await namedDocRepo.read(handle, 'themes', activeName);
-            if (activeUserRead.exists && !activeUserRead.valid) {
-                return false;
+    let activeBuiltinDoc = isBuiltinThemeName(activeName) ? getBuiltinTheme(activeName) : null;
+    let activeUserDoc = null;
+    let hasCollidingUserTheme = false;
+    if (activeName) {
+        const activeUserRead = await namedDocRepo.read(handle, 'themes', activeName);
+        if (activeUserRead.exists) {
+            if (!activeUserRead.valid) {
+                if (pu.theme_source !== 'builtin') {
+                    return false;
+                }
+            } else {
+                hasCollidingUserTheme = isPlainRecord(activeUserRead.value);
+                if (pu.theme_source !== 'builtin' && hasCollidingUserTheme) {
+                    activeUserDoc = activeUserRead.value;
+                }
             }
-            activeUserDoc = activeUserRead.exists && isPlainRecord(activeUserRead.value)
-                ? activeUserRead.value
-                : null;
         }
+    }
+
+    if (hasCustomCssPayload || hasCustomPalettesPayload) {
         const activeDoc = activeUserDoc || activeBuiltinDoc || null;
         const comparingAgainstBuiltin = !activeUserDoc && Boolean(activeBuiltinDoc);
 
@@ -330,18 +339,91 @@ async function applyLegacyThemeMigration(namedDocRepo, settingsRepo, handle) {
             const reusableName = await findEquivalentCustomThemeName(namedDocRepo, handle, cleanBase, candidateTheme, names);
             if (reusableName) {
                 pu.theme = reusableName;
+                const reusedRead = await namedDocRepo.read(handle, 'themes', reusableName);
+                activeUserDoc = reusedRead.exists && reusedRead.valid && isPlainRecord(reusedRead.value)
+                    ? reusedRead.value
+                    : { ...candidateTheme, name: reusableName };
             } else {
                 const newName = pickUniqueCustomThemeName(cleanBase, names);
                 const migratedTheme = { ...candidateTheme, name: newName };
                 await namedDocRepo.save(handle, 'themes', newName, migratedTheme);
                 pu.theme = newName;
+                activeUserDoc = migratedTheme;
             }
             delete pu.theme_source;
+            activeName = pu.theme;
+            activeBuiltinDoc = isBuiltinThemeName(activeName) ? getBuiltinTheme(activeName) : null;
+            hasCollidingUserTheme = true;
         }
     }
 
+    // 3. When the active theme is a user custom theme, strip retired global preference
+    //    keys and merge any differing residual skin scalars back into the user theme document.
+    if (activeName && isPlainRecord(activeUserDoc)) {
+        const mergedUserDoc = { ...stripInternalThemeFields(activeUserDoc), name: activeName };
+        let userDocMutated = false;
+        for (const retiredKey of RETIRED_THEME_PREFERENCE_KEYS) {
+            if (Object.prototype.hasOwnProperty.call(mergedUserDoc, retiredKey)) {
+                delete mergedUserDoc[retiredKey];
+                userDocMutated = true;
+            }
+        }
+        for (const key of THEME_SKIN_SCALAR_KEYS) {
+            if (Object.prototype.hasOwnProperty.call(pu, key) && pu[key] !== undefined) {
+                if (!deepEqualJson(pu[key], mergedUserDoc[key])) {
+                    mergedUserDoc[key] = pu[key];
+                    userDocMutated = true;
+                }
+            }
+        }
+        if (userDocMutated) {
+            await namedDocRepo.save(handle, 'themes', activeName, mergedUserDoc);
+            activeUserDoc = mergedUserDoc;
+        }
+    }
+
+    // 4. Preserve legacy document-mode click_to_edit migration, then move differing
+    //    chat_display / avatar_style values into power_user.theme_overrides[activeThemeKey].
+    if (pu.click_to_edit === undefined && pu.chat_display === 2) {
+        pu.click_to_edit = true;
+    }
+
+    const effectiveActiveDoc = activeUserDoc || activeBuiltinDoc || null;
+    if (activeName && effectiveActiveDoc) {
+        const activeIsBuiltin = !activeUserDoc && Boolean(activeBuiltinDoc);
+        const activeThemeKey = activeIsBuiltin && hasCollidingUserTheme
+            ? `builtin:${activeName}`
+            : activeName;
+
+        for (const key of THEME_LAYOUT_DEFAULT_KEYS) {
+            if (!Object.prototype.hasOwnProperty.call(pu, key) || !isValidLayoutValue(key, pu[key])) {
+                continue;
+            }
+            const existingOverrideEntry = isPlainRecord(pu.theme_overrides) && isPlainRecord(pu.theme_overrides[activeThemeKey])
+                ? pu.theme_overrides[activeThemeKey]
+                : null;
+            if (existingOverrideEntry && Object.prototype.hasOwnProperty.call(existingOverrideEntry, key)) {
+                continue;
+            }
+            const baseDefault = resolveThemeLayoutBaseValue(key, effectiveActiveDoc);
+            if (pu[key] !== baseDefault) {
+                if (!isPlainRecord(pu.theme_overrides)) {
+                    pu.theme_overrides = {};
+                }
+                if (!isPlainRecord(pu.theme_overrides[activeThemeKey])) {
+                    pu.theme_overrides[activeThemeKey] = {};
+                }
+                pu.theme_overrides[activeThemeKey][key] = pu[key];
+            }
+        }
+    }
+
+    // 5. Physically delete retired settings.json theme keys idempotently.
     delete pu.custom_css;
     delete pu.palettes;
+    for (const key of THEME_POWER_USER_KEYS) {
+        delete pu[key];
+    }
     await settingsRepo.save(handle, settingsDoc);
     return !hadCorruptShadowedTheme;
 }
@@ -377,11 +459,8 @@ async function runMigrationForHandle(handle, userRoot = null) {
 
     if (hasLegacySettings) {
         const pu = settingsDoc.power_user;
-        const legacyCss = typeof pu.custom_css === 'string' ? pu.custom_css : '';
-        const legacyPalettes = isPlainRecord(pu.palettes) ? pu.palettes : null;
         const activeName = typeof pu.theme === 'string' ? pu.theme : '';
-        const hasPayload = legacyCss.trim().length > 0 || (legacyPalettes !== null && Object.keys(legacyPalettes).length > 0);
-        if (hasPayload && activeName && pu.theme_source !== 'builtin') {
+        if (activeName && pu.theme_source !== 'builtin') {
             const activeUserRead = await namedDocRepo.read(handle, 'themes', activeName);
             if (activeUserRead.exists && !activeUserRead.valid) {
                 return false;

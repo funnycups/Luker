@@ -31,6 +31,70 @@ export const HISTORICALLY_SEEDED_BUILTIN_THEMES = Object.freeze(new Set([
     'Lens',
 ]));
 
+export const THEME_SKIN_SCALAR_KEYS = Object.freeze([
+    'main_text_color',
+    'italics_text_color',
+    'underline_text_color',
+    'quote_text_color',
+    'blur_tint_color',
+    'chat_tint_color',
+    'user_mes_blur_tint_color',
+    'bot_mes_blur_tint_color',
+    'shadow_color',
+    'border_color',
+    'blur_strength',
+    'shadow_width',
+    'noShadows',
+]);
+
+export const THEME_LAYOUT_DEFAULT_KEYS = Object.freeze([
+    'chat_display',
+    'avatar_style',
+]);
+
+export const RETIRED_THEME_PREFERENCE_KEYS = Object.freeze([
+    'font_scale',
+    'chat_width',
+    'reduced_motion',
+    'hideChatAvatars_enabled',
+    'media_display',
+    'fast_ui_mode',
+    'waifuMode',
+    'zoomed_avatar_magnification',
+    'compact_input_area',
+    'click_to_edit',
+    'timestamps_enabled',
+    'timer_enabled',
+    'mesIDDisplay_enabled',
+    'message_token_count_enabled',
+    'timestamp_model_icon',
+    'show_swipe_num_all_messages',
+    'expand_message_actions',
+    'toastr_position',
+    'hotswap_enabled',
+    'bogus_folders',
+    'enableZenSliders',
+    'enableLabMode',
+]);
+
+export const NEUTRAL_THEME_DEFAULTS = Object.freeze({
+    main_text_color: 'rgba(220, 220, 210, 1)',
+    italics_text_color: 'rgba(145, 145, 145, 1)',
+    underline_text_color: 'rgba(188, 231, 207, 1)',
+    quote_text_color: 'rgba(225, 138, 36, 1)',
+    blur_tint_color: 'rgba(23, 23, 23, 1)',
+    chat_tint_color: 'rgba(23, 23, 23, 1)',
+    user_mes_blur_tint_color: 'rgba(0, 0, 0, 0.3)',
+    bot_mes_blur_tint_color: 'rgba(60, 60, 60, 0.3)',
+    shadow_color: 'rgba(0, 0, 0, 0.5)',
+    border_color: 'rgba(0, 0, 0, 0.5)',
+    blur_strength: 10,
+    shadow_width: 2,
+    noShadows: false,
+    avatar_style: 0,
+    chat_display: 0,
+});
+
 export function isHistoricallySeededBuiltinTheme(name) {
     return typeof name === 'string' && HISTORICALLY_SEEDED_BUILTIN_THEMES.has(name);
 }
@@ -231,6 +295,15 @@ export function isUnmodifiedLegacyBuiltinTheme(name, userDoc) {
     delete builtinComparable.custom_css;
     delete userComparable.palettes;
     delete builtinComparable.palettes;
+
+    for (const retiredKey of RETIRED_THEME_PREFERENCE_KEYS) {
+        delete userComparable[retiredKey];
+        delete builtinComparable[retiredKey];
+    }
+
+    if (name === 'Dark Lite' && userComparable.blur_strength === 10 && builtinComparable.blur_strength === 0) {
+        userComparable.blur_strength = 0;
+    }
 
     if (!deepEqualJson(userComparable, builtinComparable)) {
         return false;
