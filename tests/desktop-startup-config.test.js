@@ -1,4 +1,7 @@
+import fs from 'node:fs';
 import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import yaml from 'yaml';
 import { describe, expect, test } from '@jest/globals';
@@ -8,6 +11,7 @@ import {
     pickPort,
     probePort,
     readCliPort,
+    resolvePrebuiltBundlesDir,
     resolveStartupListenPlan,
     shouldPassBackendPortFlag,
     updateConfigPort,
@@ -207,5 +211,30 @@ describe('desktop startup port and listen configuration', () => {
             resolvedPort: 8002,
             preferredPort: 8000,
         })).toBe(true);
+    });
+
+    test('resolvePrebuiltBundlesDir loads prebuilt validator from backendRoot rather than relative to app.asar', async () => {
+        const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-desktop-prebuilt-'));
+        try {
+            const backendRoot = path.join(tempRoot, 'resources', 'luker');
+            const prebuiltDir = path.join(backendRoot, '_prebuilt-bundles');
+            const prebuiltModDir = path.join(backendRoot, 'src', 'frontend-bundles');
+            fs.mkdirSync(prebuiltDir, { recursive: true });
+            fs.mkdirSync(prebuiltModDir, { recursive: true });
+            fs.writeFileSync(path.join(backendRoot, 'package.json'), JSON.stringify({ type: 'module' }), 'utf8');
+            fs.writeFileSync(
+                path.join(prebuiltModDir, 'prebuilt.js'),
+                'export function validateBundleOutputDir(dir) { return { valid: dir.endsWith("_prebuilt-bundles") }; }\n',
+                'utf8',
+            );
+
+            await expect(resolvePrebuiltBundlesDir({ backendRoot, envDir: '' })).resolves.toBe(prebuiltDir);
+            await expect(resolvePrebuiltBundlesDir({ backendRoot, envDir: '/explicit/prebuilt' })).resolves.toBe('/explicit/prebuilt');
+
+            fs.rmSync(prebuiltDir, { recursive: true, force: true });
+            await expect(resolvePrebuiltBundlesDir({ backendRoot, envDir: '' })).resolves.toBeNull();
+        } finally {
+            fs.rmSync(tempRoot, { recursive: true, force: true });
+        }
     });
 });

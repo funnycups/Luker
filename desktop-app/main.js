@@ -36,6 +36,7 @@ import {
     isSameFileUrl,
     pickPort,
     readCliPort,
+    resolvePrebuiltBundlesDir,
     resolveStartupListenPlan,
     shouldPassBackendPortFlag,
     updateConfigPort,
@@ -154,13 +155,9 @@ const backendRoot = process.env.LUKER_BACKEND_ROOT
 // A packaged tree ships the frontend bundles pre-compiled; point the backend
 // at them so it skips its in-process compile. An explicit setting wins.
 if (!process.env.LUKER_PREBUILT_BUNDLES_DIR) {
-    const prebuiltBundles = path.join(backendRoot, '_prebuilt-bundles');
-    if (fs.existsSync(prebuiltBundles)) {
-        const prebuiltModuleUrl = new URL('../src/frontend-bundles/prebuilt.js', import.meta.url);
-        const { validateBundleOutputDir } = await import(prebuiltModuleUrl.href);
-        if (validateBundleOutputDir(prebuiltBundles).valid) {
-            process.env.LUKER_PREBUILT_BUNDLES_DIR = prebuiltBundles;
-        }
+    const prebuiltBundles = await resolvePrebuiltBundlesDir({ backendRoot, envDir: null });
+    if (prebuiltBundles) {
+        process.env.LUKER_PREBUILT_BUNDLES_DIR = prebuiltBundles;
     }
 }
 

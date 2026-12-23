@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 FunnyCups (https://github.com/funnycups)
 
+import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 export const DEFAULT_PORT = 8000;
 // Probe window for a free port, matching the range the mobile shells use.
@@ -272,4 +274,25 @@ export function isSameFileUrl(rawUrl, expectedPath, platform = process.platform)
         return fromUrl === target;
     }
     return path.posix.normalize(decodedPathname) === path.posix.normalize(expectedPath);
+}
+
+/**
+ * Resolves a packaged pre-compiled frontend bundle directory relative to `backendRoot`.
+ * Loads the bundle validator from `backendRoot` so packaged layouts (where Electron's main
+ * module lives inside `resources/app.asar` while the backend lives under `resources/luker`)
+ * resolve the validator cleanly.
+ * @param {{ backendRoot: string, envDir?: string | null }} options
+ * @returns {Promise<string | null>}
+ */
+export async function resolvePrebuiltBundlesDir({ backendRoot, envDir = process.env.LUKER_PREBUILT_BUNDLES_DIR }) {
+    if (envDir) {
+        return envDir;
+    }
+    const prebuiltBundles = path.join(backendRoot, '_prebuilt-bundles');
+    if (!fs.existsSync(prebuiltBundles)) {
+        return null;
+    }
+    const prebuiltModuleUrl = pathToFileURL(path.join(backendRoot, 'src', 'frontend-bundles', 'prebuilt.js'));
+    const { validateBundleOutputDir } = await import(prebuiltModuleUrl.href);
+    return validateBundleOutputDir(prebuiltBundles).valid ? prebuiltBundles : null;
 }
