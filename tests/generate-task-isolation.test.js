@@ -161,6 +161,7 @@ beforeAll(async () => {
         scenarioId: 'generation-isolation',
         extraConfig: {
             enableUserAccounts: false,
+            performance: { bundleFrontend: false },
             // Use the existing minimum acknowledgement grace to observe the
             // real recovery write. This does not time out model requests.
             generationAckGraceMs: 1000,

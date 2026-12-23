@@ -245,6 +245,7 @@ beforeAll(async () => {
         extraConfig: {
             enableUserAccounts: true,
             disableCsrfProtection: false,
+            performance: { bundleFrontend: false },
             privateAddressWhitelist: { mode: false },
             requestProxy: { enabled: true, url: `http://127.0.0.1:${proxyPort}` },
         },
