@@ -1,12 +1,12 @@
 # Themes
 
-Luker extends **User Settings → Appearance & Reading** with read-only built-in theme hosting, declarative multi-palette switching, per-theme font and reading typography overrides, and explicit Custom CSS draft management.
+Luker extends **User Settings → Appearance & Reading** with read-only built-in theme hosting, declarative multi-palette switching, per-theme layout and reading typography overrides, and unified style draft management for colors, effects, and Custom CSS.
 
 ## Built-in themes and editable copies
 
-Built-in themes such as `Lens` are hosted as read-only themes and update together with Luker. Selecting a built-in theme loads its stylesheet on demand.
+Built-in themes such as `Lens` are hosted as read-only themes and update together with Luker. Selecting a built-in theme loads its stylesheet on demand and displays the **Built-in · Read-only** badge on the **UI Theme** row while hiding file-mutation buttons.
 
-To customize a built-in theme's styles, open **User Settings → Appearance & Reading → Custom Colors, CSS & Panel Layout → Custom CSS** and click **Create editable copy**. Luker creates an independent user theme copy that supports full editing, saving, exporting, and deletion.
+While a built-in theme is active, color pickers, blur and shadow controls, and the Custom CSS editor under **User Settings → Appearance & Reading → Theme Colors, Effects & CSS** stay locked to read-only inspection. Click **Create editable copy** at the top of **Theme Colors, Effects & CSS** or **Save as a new theme** on the **UI Theme** row to generate an independent user theme copy that supports full editing, renaming, saving, exporting, and deletion.
 
 User themes and built-in themes can share the same name. Both entries appear separately in the theme selector, with built-in entries marked as **Built-in**.
 
@@ -24,11 +24,23 @@ The built-in `Lens` theme includes the following palettes:
 
 Third-party themes can declare their own palette set and automatic day/night mapping. Switching palettes updates the interface immediately and synchronizes native status bar and bottom bar colors in the mobile apps. Each theme stores its selected palette independently and synchronizes it across devices with your settings.
 
-## Fonts and reading typography
+## Per-theme layout, fonts, and reading typography
 
-Open **User Settings → Appearance & Reading → Theme & Typography → Reading & Appearance** to adjust fonts and chat reading layout for the active theme. A dot next to the drawer title indicates active overrides for the current theme.
+Layout, font, and reading typography adjustments apply immediately and save automatically for the active theme, including read-only built-in themes, while global preferences such as **Font Scale**, **Chat Width**, and **Reduced Motion** stay consistent across theme switches.
+
+### Chat and avatar styles
+
+Under **User Settings → Appearance & Reading → Layout & Display**:
+
+- **Chat Style** — sets the message layout for the active theme. When overridden away from the theme's baseline default, a **Reset to theme defaults** button appears next to the selector.
+- **Avatar Style** — sets the avatar shape and proportions for the active theme, with an individual **Reset to theme defaults** button whenever overridden.
+- **Font Scale** — scales global interface and base chat text size across all themes; per-theme **Reading Font Size** adjusts on top of this global base.
+
+Creating an editable copy or exporting a theme bakes the active **Chat Style** and **Avatar Style** into the new theme file as its baseline defaults.
 
 ### Fonts
+
+Open **User Settings → Appearance & Reading → Theme & Typography → Reading & Appearance** to adjust fonts and chat reading layout for the active theme. A dot next to the drawer title indicates active overrides for the current theme.
 
 - **Interface Font** — defaults to **Follow Theme**. Choose from **System Fonts**, **Built-in Fonts**, or **Custom Local Font** to type the name of an installed font on your device.
 - **Reading Font** — defaults to **Follow UI Font**. Select an independent font applied specifically to chat message bodies and reasoning blocks, keeping interface chrome and code blocks on their own fonts.
@@ -38,27 +50,27 @@ Available font options include **System Sans**, **System Serif**, **System Kai**
 ### Reading typography
 
 - **Font Weight** — choose **Default**, **Light**, **Regular**, or **Medium** for chat body text.
-- **Reading Font Size** — adjust chat text size relative to the active theme's interface font scale.
+- **Reading Font Size** — adjust chat text size relative to the global **Font Scale** base.
 - **Line Height** — adjust line spacing for chat message paragraphs.
 - **Paragraph Spacing** — adjust spacing between chat message paragraphs while keeping code blocks and custom HTML status cards intact.
 
-Every slider provides an individual clear button to return that parameter to the theme default. Click **Reset to theme defaults** to clear all font and reading typography overrides for the current theme at once.
+Every slider provides an individual clear button to return that parameter to the theme default. Click **Reset to theme defaults** inside **Reading & Appearance** to clear all font and reading typography overrides for the current theme at once.
 
-All font and reading typography overrides are stored per theme and synchronize across devices with your settings. When you create an editable copy of a theme, the new copy inherits its current overrides.
+All per-theme overrides synchronize across devices with your settings. When you create an editable copy of a theme, the new copy inherits its current font, reading typography, and palette overrides.
 
-## Custom CSS editing and drafts
+## Theme colors, effects, and Custom CSS drafts
 
-User themes use a code editor under **User Settings → Appearance & Reading → Custom Colors, CSS & Panel Layout → Custom CSS** with syntax highlighting, code folding, search and replace, and an **Expand the editor** button for full-screen editing.
+Under **User Settings → Appearance & Reading → Theme Colors, Effects & CSS**, user themes group **Theme Colors**, **Effects & Shadows**, and the **Custom CSS** code editor with syntax highlighting, code folding, search and replace, and an **Expand the editor** button for full-screen editing.
 
-Edits to a user theme's Custom CSS preview immediately in the active session and are saved locally as a draft until you explicitly write them back to the theme file:
+Edits to a user theme's colors, blur strength, text shadows, or Custom CSS preview live in the current session and stage locally as a unified draft. While unsaved style changes exist, the save button on the **UI Theme** row highlights and a draft banner appears at the top of **Theme Colors, Effects & CSS**:
 
-- **Save update** — writes the current Custom CSS draft into the theme file.
-- **Discard draft** — reverts the editor and page preview back to the saved theme file.
+- **Save update** — writes all staged color, effect, and Custom CSS changes to the theme file and clears the dirty indicator.
+- **Discard draft** — reverts colors, effects, the Custom CSS editor, and the page preview back to the saved theme file.
 
-When a theme file is updated on another device while an older local draft exists, the notice banner displays the following options:
+When a theme file is updated on another device while an older local draft exists, the banner displays conflict resolution actions:
 
 - **Keep remote version** — clears the older local draft and keeps the synced theme file.
-- **Load local draft** — restores the local draft into the editor for review before saving.
+- **Load local draft** — restores the local style draft for review before saving.
 
 ::: tip Related pages
 [Theme Authoring Guide](/development/themes) · [User Settings Additions](/features/user-settings-additions) · [Sync](/improvements/sync)

@@ -473,7 +473,7 @@ interface DeleteUserThemeResult {
 context.themes.delete(name: string): Promise<DeleteUserThemeResult>
 ```
 
-Deletes a user theme by name via `POST /api/themes/delete` and synchronizes the theme selector, client caches, local Custom CSS draft, per-theme `power_user.theme_overrides`, and local palette preference storage.
+Deletes a user theme by name via `POST /api/themes/delete` and synchronizes the theme selector, client caches, local theme style draft, per-theme `power_user.theme_overrides`, and local palette preference storage.
 
 - Deleting an inactive user theme keeps the current theme active without switching or reapplying styles. When the deleted user theme shared a name with the active built-in theme, Luker migrates the built-in theme's override and palette keys from `builtin:<name>` back to `<name>` automatically.
 - Deleting the active user theme falls back to the colliding built-in theme or the first remaining theme and reapplies styles.
@@ -495,7 +495,7 @@ for (const entry of unusedUserThemes) {
 context.themes.rename(oldName: string, newName: string): Promise<object>
 ```
 
-Atomically renames a user theme via `POST /api/themes/rename` and synchronizes client caches, `power_user.theme_overrides`, custom CSS drafts, palette preferences, and the theme selector.
+Atomically renames a user theme via `POST /api/themes/rename` and synchronizes client caches, `power_user.theme_overrides`, local theme style drafts, palette preferences, and the theme selector.
 
 ### themes.deleteBatch / themes.restore
 

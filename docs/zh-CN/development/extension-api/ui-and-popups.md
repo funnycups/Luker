@@ -473,7 +473,7 @@ interface DeleteUserThemeResult {
 context.themes.delete(name: string): Promise<DeleteUserThemeResult>
 ```
 
-按名称调用 `POST /api/themes/delete` 删除用户主题，并同步刷新主题选择器、客户端缓存、本地自定义 CSS 草稿、`power_user.theme_overrides` 覆盖配置与本地配色记录。
+按名称调用 `POST /api/themes/delete` 删除用户主题，并同步刷新主题选择器、客户端缓存、本地主题样式草稿、`power_user.theme_overrides` 覆盖配置与本地配色记录。
 
 - 删除未启用的用户主题时保持当前主题不变，不切换也不重新应用样式；若被删除的用户主题与当前启用的内置主题同名，Luker 自动将该内置主题的覆盖设置与配色键从 `builtin:<name>` 迁回 `<name>`。
 - 删除当前启用的用户主题时，自动回退至同名内置主题或剩余首套主题并重新应用样式。
@@ -495,7 +495,7 @@ for (const entry of unusedUserThemes) {
 context.themes.rename(oldName: string, newName: string): Promise<object>
 ```
 
-通过 `POST /api/themes/rename` 原子重命名用户主题，同步更新客户端缓存、`power_user.theme_overrides`、本地自定义 CSS 草稿、配色偏好与主题选择器。
+通过 `POST /api/themes/rename` 原子重命名用户主题，同步更新客户端缓存、`power_user.theme_overrides`、本地主题样式草稿、配色偏好与主题选择器。
 
 ### themes.deleteBatch / themes.restore
 

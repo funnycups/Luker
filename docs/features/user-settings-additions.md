@@ -6,7 +6,7 @@ The **User Settings** drawer opens from the **User Settings** icon in the top ba
 
 Settings are organized into task-oriented category panels:
 
-- **Appearance & Reading** — UI themes, palettes, reading typography, layout, display options, and collapsed **More Appearance Options** and **Custom Colors, CSS & Panel Layout** sections.
+- **Appearance & Reading** — UI themes, palettes, reading typography, layout, display options, and collapsed **More Appearance Options**, **Theme Colors, Effects & CSS**, and desktop **Movable UI Panels** sections.
 - **Chat & Input** — message sending, scrolling and swipes, streaming output, AI impersonation, message metadata badges, and a collapsed **More Chat & Automation Options** section.
 - **Notifications & Runtime** — completion notifications, sounds, toast placement, app and background execution controls, and chat and storage maintenance.
 - **Characters & Lorebooks** — card tag and lorebook import behavior, card prompt overrides, spoiler mode, and a collapsed **Character List & Avatars** section.
@@ -35,7 +35,7 @@ The Logs viewer and the frontend log buffer are described in more detail under [
 
 ## Appearance and themes
 
-Under **Appearance & Reading → Theme & Typography**, Luker provides read-only built-in theme hosting, a **Theme palette** selector row for multi-palette themes, and a collapsible **Reading & Appearance** panel for per-theme interface font, reading font, and reading typography overrides. Under **Appearance & Reading → Custom Colors, CSS & Panel Layout**, **Custom CSS** provides **Create editable copy** and explicit draft management, and **Theme Colors** displays an informational note when the active `Lens` palette overrides theme color variables. See [Themes](/features/themes) for details.
+Under **Appearance & Reading → Theme & Typography**, Luker provides read-only built-in theme hosting, a **Theme palette** selector row for multi-palette themes, and a collapsible **Reading & Appearance** panel for per-theme interface font, reading font, and reading typography overrides. **Chat Style** and **Avatar Style** under **Layout & Display** remember overrides per theme with one-click reset buttons, while **Theme Colors, Effects & CSS** groups theme colors, blur and text shadow effects, and **Custom CSS** with **Create editable copy** and unified draft saving. See [Themes](/features/themes) for details.
 
 ## Immersive mode
 

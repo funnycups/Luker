@@ -1,12 +1,16 @@
 # Theme Authoring Guide
 
-This guide covers Luker's extensions to the SillyTavern theme format: declarative multi-palette themes, stylesheet cascade order, compatibility hooks for per-theme font and reading typography overrides, and theme storage endpoints.
+This guide covers Luker's theme document boundaries, declarative multi-palette themes, stylesheet cascade order, compatibility hooks for per-theme font and reading typography overrides, and theme storage endpoints.
 
-## Theme file format
+## Theme file format and ownership boundaries
 
-Luker loads standard SillyTavern theme JSON files directly. All color fields, layout options, and `custom_css` behave identically to SillyTavern.
+Luker separates visual skin documents, per-theme personal overrides, and global user preferences into orthogonal layers:
 
-Built-in themes shipped by Luker are served read-only from the server and may reference a static stylesheet via internal metadata fields (`builtin`, `builtin_stylesheet`). When a user imports a theme or creates an editable copy from a built-in theme, Luker strips internal built-in metadata and writes a standalone theme JSON document with `custom_css` inlined.
+- **Theme skin document** — stored in built-in `default/content/themes/*.json` or user `themes/<name>.json`. Owns the color tokens `main_text_color`, `italics_text_color`, `underline_text_color`, `quote_text_color`, `blur_tint_color`, `chat_tint_color`, `user_mes_blur_tint_color`, `bot_mes_blur_tint_color`, `shadow_color`, and `border_color`, the effect scalars `blur_strength`, `shadow_width`, and `noShadows`, the baseline layout defaults `chat_display` and `avatar_style`, `custom_css`, and `palettes`. On `power_user`, these fields are exposed as non-enumerable runtime accessors backed by the active theme document and any unsaved user-theme draft rather than persisted to `settings.json`.
+- **Per-theme personal overrides** — stored sparsely under `power_user.theme_overrides[themeKey]` in `settings.json`, covering `palette`, `ui_font`, `reading_font`, `typography`, `chat_display`, and `avatar_style`.
+- **Global user preferences** — stored directly on `power_user` in `settings.json`, including `font_scale`, `chat_width`, `reduced_motion`, `fast_ui_mode`, `waifuMode`, `media_display`, `hideChatAvatars_enabled`, `toastr_position`, and message metadata switches. Theme imports, switches, derivations, and exports leave global preferences untouched and strip legacy preference fields from imported theme JSON files.
+
+Built-in themes shipped by Luker are served read-only from the server and may reference a static stylesheet via internal metadata fields `builtin` and `builtin_stylesheet`. When a user imports a theme or creates an editable copy from a built-in theme, Luker strips internal built-in metadata and writes a standalone theme JSON document with `custom_css` inlined and effective `chat_display` and `avatar_style` values baked in.
 
 ## Declarative palettes
 
@@ -126,15 +130,17 @@ Luker maintains a fixed stylesheet order inside `<head>`:
 
 ## Theme storage and HTTP endpoints
 
-Per-theme user overrides (palette selection, interface font, reading font, and reading typography) are stored sparsely under `power_user.theme_overrides[themeKey]` in user settings, where `themeKey` is `builtin:<name>` when a built-in theme shares a name with a user theme and `<name>` otherwise.
+Per-theme user overrides `palette`, `ui_font`, `reading_font`, `typography`, `chat_display`, and `avatar_style` are stored sparsely under `power_user.theme_overrides[themeKey]` in user settings, where `themeKey` is `builtin:<name>` when a built-in theme shares a name with a user theme and `<name>` otherwise. Creating a derived copy or exporting a theme bakes the effective `chat_display` and `avatar_style` values into the exported or derived theme JSON baseline and omits redundant `chat_display` and `avatar_style` keys from the derived copy's inherited `theme_overrides` entry.
 
-Theme documents are managed through the following authenticated server routes (frontend extensions should prefer [`Luker.getContext().themes`](/development/extension-api/ui-and-popups#themes) so client caches, CSS drafts, overrides, and the selector UI stay synchronized):
+Theme documents are managed through the following authenticated server routes; frontend extensions should use [`Luker.getContext().themes`](/development/extension-api/ui-and-popups#themes) to keep client caches, style drafts, overrides, and the selector UI synchronized:
 
 - `GET /api/themes/list` — returns `names`, `builtin`, and `user` theme lists.
-- `GET /api/themes/get?name=<name>&source=<builtin|user>` — reads a single theme document (`source` disambiguates same-name coexistence).
+- `GET /api/themes/get?name=<name>&source=<builtin|user>` — reads a single theme document, where `source` disambiguates same-name coexistence.
 - `POST /api/themes/save` — saves a user theme document.
-- `POST /api/themes/patch` — partially updates fields on a user theme document (such as `custom_css`).
-- `POST /api/themes/delete` — deletes a user theme document.
+- `POST /api/themes/patch` — partially updates fields on a user theme document.
+- `POST /api/themes/rename` — atomically renames a user theme and cascades `settings.json` theme references and overrides.
+- `POST /api/themes/delete` — deletes a single user theme document.
+- `POST /api/themes/delete-batch` — atomically deletes one or more user themes with optional trash staging and override cleanup.
 
 ::: tip Related pages
 [Themes](/features/themes) · [Card Developer Guide](/development/card-developers) · [Frontend Plugin Development](/development/frontend-plugin)
