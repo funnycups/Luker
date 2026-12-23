@@ -180,13 +180,14 @@ export async function runCli(argv = process.argv.slice(2)) {
             profile.project,
         ];
         // Recycle idle Jest workers between suites before Node's --experimental-vm-modules
-        // ESM context retention reaches the ~4 GiB V8 old-space heap ceiling across 1,000+ suites.
+        // ESM context retention reaches the ~4 GiB V8 old-space heap ceiling across 1,000+ suites,
+        // while staying high enough to avoid excessive worker respawns on Linux RSS (~1 GiB per worker).
         const hasWorkerMemoryLimit = options.passthrough.some(
             arg => arg === '--workerIdleMemoryLimit' || arg.startsWith('--workerIdleMemoryLimit='),
         );
         const runsInBand = options.passthrough.some(arg => arg === '--runInBand' || arg === '-i');
         if (!hasWorkerMemoryLimit && !runsInBand) {
-            args.push('--workerIdleMemoryLimit=512MB');
+            args.push('--workerIdleMemoryLimit=1024MB');
         }
         if (relFiles.length) args.push('--runTestsByPath', ...relFiles);
         args.push(...options.passthrough);
