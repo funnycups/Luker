@@ -214,7 +214,17 @@ dialog.dw-layer::backdrop {
     text-shadow: none;
 }
 
-.dw-layer code,
+.dw-layer :where(code) {
+    padding: 1px 5px;
+    border: 1px solid var(--dw-border);
+    border-radius: var(--dw-r-sm);
+    background: var(--dw-hover);
+    font-family: var(--dw-mono);
+    line-height: inherit;
+    color: inherit;
+    opacity: 1;
+}
+
 .dw-layer small,
 .dw-layer b,
 .dw-layer strong,

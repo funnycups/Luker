@@ -42,6 +42,7 @@
     display: block;
     margin: 3px 0 0;
     padding: 0;
+    border: 0;
     background: none;
     font-family: var(--dw-mono);
     font-size: 11.5px;
@@ -589,10 +590,11 @@
     color: var(--dw-danger);
 }
 
-.dw-files {
+.dw-layer .dw-files {
     display: block;
     margin-top: 4px;
     padding: 0;
+    border: 0;
     background: none;
     font-family: var(--dw-mono);
     font-size: 11.5px;
