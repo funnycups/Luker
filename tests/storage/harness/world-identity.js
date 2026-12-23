@@ -69,10 +69,10 @@ export async function holdSettingsRead(h) {
             pid,
             async waits() {
                 if (mysql) {
-                    const [rows] = await pool.query('SELECT ID AS pid, INFO AS statement, STATE AS state FROM information_schema.PROCESSLIST WHERE DB=? AND ID<>? AND INFO LIKE \'SELECT doc FROM settings WHERE handle=%\' AND STATE LIKE \'Waiting%lock%\'', [h.dbName, pid]);
+                    const [rows] = await pool.query('SELECT ID AS pid, INFO AS statement, STATE AS state FROM information_schema.PROCESSLIST WHERE DB=? AND ID<>? AND INFO LIKE \'SELECT CAST(doc AS CHAR) AS doc FROM settings WHERE handle=%\' AND STATE LIKE \'Waiting%lock%\'', [h.dbName, pid]);
                     return rows;
                 }
-                const { rows } = await pool.query('SELECT pid, query AS statement, pg_blocking_pids(pid) AS blockers FROM pg_stat_activity WHERE wait_event_type=\'Lock\' AND query LIKE \'SELECT doc FROM settings WHERE handle=%\' AND $1=ANY(pg_blocking_pids(pid))', [pid]);
+                const { rows } = await pool.query('SELECT pid, query AS statement, pg_blocking_pids(pid) AS blockers FROM pg_stat_activity WHERE wait_event_type=\'Lock\' AND query LIKE \'SELECT doc::text AS doc FROM settings WHERE handle=%\' AND $1=ANY(pg_blocking_pids(pid))', [pid]);
                 return rows;
             },
             async release() {

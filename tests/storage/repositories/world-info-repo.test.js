@@ -136,6 +136,7 @@ describe.each(CONTRACT_HARNESSES)('WorldInfoRepo on $name — patch', ({ make })
 
     test('patch refuses to overwrite an existing corrupt world document with an empty seed', async () => {
         const rawCorrupt = '{not valid json, preserve me';
+        const nonObjectJson = '["corrupt","preserve me"]';
         if (h.engine.kind === 'fs') {
             fs.writeFileSync(path.join(h.dirs.worlds, 'Broken.json'), rawCorrupt, 'utf8');
         } else if (h.engine.kind === 'sqlite') {
@@ -143,14 +144,41 @@ describe.each(CONTRACT_HARNESSES)('WorldInfoRepo on $name — patch', ({ make })
             const db = h.engine._dbs.get(h.handle);
             db.prepare('INSERT INTO worlds (handle, name, doc, updated_at, revision) VALUES (?, ?, ?, ?, ?)')
                 .run(h.handle, 'Broken', rawCorrupt, Date.now(), 'rev-1');
+        } else if (h.engine.kind === 'mysql') {
+            await h.engine.withTransaction(h.handle, (tx) => tx._conn.execute(
+                'INSERT INTO worlds (handle, name, doc, updated_at, revision) VALUES (?, ?, ?, ?, ?)',
+                [h.handle, 'Broken', nonObjectJson, Date.now(), 'rev-1'],
+            ));
+        } else if (h.engine.kind === 'postgres') {
+            await h.engine.withTransaction(h.handle, (tx) => tx._client.query(
+                'INSERT INTO worlds (handle, name, doc, updated_at, revision) VALUES ($1, $2, $3::jsonb, $4, $5)',
+                [h.handle, 'Broken', nonObjectJson, Date.now(), 'rev-1'],
+            ));
         }
         await expect(repo.patch(h.handle, 'Broken', [
             { op: 'add', path: '/entries/0', value: { content: 'clobber' } },
         ])).rejects.toBeInstanceOf(UnreadableResourceError);
-        const persisted = h.engine.kind === 'fs'
-            ? fs.readFileSync(path.join(h.dirs.worlds, 'Broken.json'), 'utf8')
-            : h.engine._dbs.get(h.handle).prepare('SELECT doc FROM worlds WHERE handle=? AND name=?').get(h.handle, 'Broken').doc;
-        expect(persisted).toBe(rawCorrupt);
+        let persisted;
+        if (h.engine.kind === 'fs') {
+            persisted = fs.readFileSync(path.join(h.dirs.worlds, 'Broken.json'), 'utf8');
+        } else if (h.engine.kind === 'sqlite') {
+            persisted = h.engine._dbs.get(h.handle)
+                .prepare('SELECT doc FROM worlds WHERE handle=? AND name=?')
+                .get(h.handle, 'Broken').doc;
+        } else if (h.engine.kind === 'mysql') {
+            const [rows] = await h.engine.withTransaction(h.handle, (tx) => tx._conn.execute(
+                'SELECT CAST(doc AS CHAR) AS doc FROM worlds WHERE handle=? AND name=?',
+                [h.handle, 'Broken'],
+            ));
+            persisted = JSON.stringify(JSON.parse(rows[0].doc));
+        } else if (h.engine.kind === 'postgres') {
+            const { rows } = await h.engine.withTransaction(h.handle, (tx) => tx._client.query(
+                'SELECT doc::text AS doc FROM worlds WHERE handle=$1 AND name=$2',
+                [h.handle, 'Broken'],
+            ));
+            persisted = JSON.stringify(JSON.parse(rows[0].doc));
+        }
+        expect(persisted).toBe(h.engine.kind === 'fs' || h.engine.kind === 'sqlite' ? rawCorrupt : nonObjectJson);
     });
 });
 

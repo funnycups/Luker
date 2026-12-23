@@ -160,14 +160,24 @@ describe.each(CONTRACT_HARNESSES)('GroupRepo on $name', ({ make }) => {
     });
 
     test('delete removes a corrupt group document instead of leaving it undeletable', async () => {
+        const now = Date.now();
         if (h.engine.kind === 'fs') {
             fs.writeFileSync(path.join(h.dirs.groups, 'corrupt-grp.json'), '{not valid json', 'utf8');
         } else if (h.engine.kind === 'sqlite') {
             h.engine._dbFor(h.handle);
             const db = h.engine._dbs.get(h.handle);
-            const now = Date.now();
             db.prepare('INSERT INTO groups_table (handle, id, doc, updated_at, created_at) VALUES (?, ?, ?, ?, ?)')
                 .run(h.handle, 'corrupt-grp', '{not valid json', now, now);
+        } else if (h.engine.kind === 'mysql') {
+            await h.engine.withTransaction(h.handle, (tx) => tx._conn.execute(
+                'INSERT INTO groups_table (handle, id, doc, updated_at, created_at) VALUES (?, ?, ?, ?, ?)',
+                [h.handle, 'corrupt-grp', '["not an object"]', now, now],
+            ));
+        } else if (h.engine.kind === 'postgres') {
+            await h.engine.withTransaction(h.handle, (tx) => tx._client.query(
+                'INSERT INTO groups_table (handle, id, doc, updated_at, created_at) VALUES ($1, $2, $3::jsonb, $4, $5)',
+                [h.handle, 'corrupt-grp', '["not an object"]', now, now],
+            ));
         }
         expect((await repo.list(h.handle)).map((e) => e.key.id)).toContain('corrupt-grp');
         const delResult = await repo.delete(h.handle, 'corrupt-grp');

@@ -44,6 +44,16 @@ describe.each(CONTRACT_HARNESSES)('PresetRepo on $name — basic CRUD', ({ make 
             const db = h.engine._dbs.get(h.handle);
             db.prepare('INSERT INTO presets (handle, dir_key, name, doc, updated_at) VALUES (?, ?, ?, ?, ?)')
                 .run(h.handle, 'openAI_Settings', 'corrupt', '{not valid json', Date.now());
+        } else if (h.engine.kind === 'mysql') {
+            await h.engine.withTransaction(h.handle, (tx) => tx._conn.execute(
+                'INSERT INTO presets (handle, dir_key, name, doc, updated_at) VALUES (?, ?, ?, ?, ?)',
+                [h.handle, 'openAI_Settings', 'corrupt', '["not an object"]', Date.now()],
+            ));
+        } else if (h.engine.kind === 'postgres') {
+            await h.engine.withTransaction(h.handle, (tx) => tx._client.query(
+                'INSERT INTO presets (handle, dir_key, name, doc, updated_at) VALUES ($1, $2, $3, $4::jsonb, $5)',
+                [h.handle, 'openAI_Settings', 'corrupt', '["not an object"]', Date.now()],
+            ));
         }
         expect(await repo.exists(h.handle, 'openai', 'corrupt')).toBe(true);
         expect(await repo.delete(h.handle, 'openai', 'corrupt')).toBe(true);

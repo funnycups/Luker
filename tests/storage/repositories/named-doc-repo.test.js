@@ -67,6 +67,7 @@ describe.each(CONTRACT_HARNESSES)('NamedDocRepo on $name', ({ make }) => {
 
     test('patch refuses to overwrite an existing corrupt named document with an empty seed', async () => {
         const rawCorrupt = '{not valid json, preserve me';
+        const nonObjectJson = '["corrupt","preserve me"]';
         if (h.engine.kind === 'fs') {
             fs.writeFileSync(path.join(h.dirs.themes, 'BrokenTheme.json'), rawCorrupt, 'utf8');
         } else if (h.engine.kind === 'sqlite') {
@@ -74,14 +75,41 @@ describe.each(CONTRACT_HARNESSES)('NamedDocRepo on $name', ({ make }) => {
             const db = h.engine._dbs.get(h.handle);
             db.prepare('INSERT INTO named_docs (handle, bucket, name, doc, updated_at) VALUES (?, ?, ?, ?, ?)')
                 .run(h.handle, 'themes', 'BrokenTheme', rawCorrupt, Date.now());
+        } else if (h.engine.kind === 'mysql') {
+            await h.engine.withTransaction(h.handle, (tx) => tx._conn.execute(
+                'INSERT INTO named_docs (handle, bucket, name, doc, updated_at) VALUES (?, ?, ?, ?, ?)',
+                [h.handle, 'themes', 'BrokenTheme', nonObjectJson, Date.now()],
+            ));
+        } else if (h.engine.kind === 'postgres') {
+            await h.engine.withTransaction(h.handle, (tx) => tx._client.query(
+                'INSERT INTO named_docs (handle, bucket, name, doc, updated_at) VALUES ($1, $2, $3, $4::jsonb, $5)',
+                [h.handle, 'themes', 'BrokenTheme', nonObjectJson, Date.now()],
+            ));
         }
         await expect(repo.patch(h.handle, 'themes', 'BrokenTheme', [
             { op: 'add', path: '/bg', value: '#000' },
         ])).rejects.toBeInstanceOf(UnreadableResourceError);
-        const persisted = h.engine.kind === 'fs'
-            ? fs.readFileSync(path.join(h.dirs.themes, 'BrokenTheme.json'), 'utf8')
-            : h.engine._dbs.get(h.handle).prepare('SELECT doc FROM named_docs WHERE handle=? AND bucket=? AND name=?').get(h.handle, 'themes', 'BrokenTheme').doc;
-        expect(persisted).toBe(rawCorrupt);
+        let persisted;
+        if (h.engine.kind === 'fs') {
+            persisted = fs.readFileSync(path.join(h.dirs.themes, 'BrokenTheme.json'), 'utf8');
+        } else if (h.engine.kind === 'sqlite') {
+            persisted = h.engine._dbs.get(h.handle)
+                .prepare('SELECT doc FROM named_docs WHERE handle=? AND bucket=? AND name=?')
+                .get(h.handle, 'themes', 'BrokenTheme').doc;
+        } else if (h.engine.kind === 'mysql') {
+            const [rows] = await h.engine.withTransaction(h.handle, (tx) => tx._conn.execute(
+                'SELECT CAST(doc AS CHAR) AS doc FROM named_docs WHERE handle=? AND bucket=? AND name=?',
+                [h.handle, 'themes', 'BrokenTheme'],
+            ));
+            persisted = JSON.stringify(JSON.parse(rows[0].doc));
+        } else if (h.engine.kind === 'postgres') {
+            const { rows } = await h.engine.withTransaction(h.handle, (tx) => tx._client.query(
+                'SELECT doc::text AS doc FROM named_docs WHERE handle=$1 AND bucket=$2 AND name=$3',
+                [h.handle, 'themes', 'BrokenTheme'],
+            ));
+            persisted = JSON.stringify(JSON.parse(rows[0].doc));
+        }
+        expect(persisted).toBe(h.engine.kind === 'fs' || h.engine.kind === 'sqlite' ? rawCorrupt : nonObjectJson);
     });
 });
 
