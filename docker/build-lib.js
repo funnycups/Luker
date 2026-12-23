@@ -1,4 +1,5 @@
-import getWebpackServeMiddleware from '../src/middleware/webpack-serve.js';
+import { runFrontendBuild } from '../src/frontend-bundles/index.js';
 
-const middleware = getWebpackServeMiddleware({ prebuiltBundleDir: null, enableWatcher: false });
-await middleware.runWebpackCompiler({ forceDist: true, pruneCache: true, minify: true });
+console.log();
+console.log('Compiling frontend bundles...');
+await runFrontendBuild({ forceDist: true, pruneCache: true, minify: true });

@@ -57,7 +57,6 @@ val prebuildFrontendBundles by tasks.registering(Exec::class) {
     val outputDir = File(projectRootDir, "dist/_webpack")
     inputs.file(File(projectRootDir, "webpack.config.js"))
     inputs.file(File(projectRootDir, "docker/build-lib.js"))
-    inputs.file(File(projectRootDir, "src/middleware/webpack-serve.js"))
     inputs.dir(File(projectRootDir, "src/frontend-bundles"))
     inputs.files(fileTree(File(projectRootDir, "public")) {
         exclude("scripts/extensions/third-party/**")
