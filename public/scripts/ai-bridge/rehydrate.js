@@ -11,6 +11,10 @@
 
 import { invalidateResourceReadsByPrefix } from '../resource-read.js';
 import { invalidateCharacterResource } from '../character/resource-read.js';
+import {
+    invalidateWorldInfoListResourceReads,
+    invalidateWorldInfoResourceReads,
+} from '../lib/world-info-cache-coordinator.js';
 import { invalidateFloorStateCache } from '../floor-state.js';
 import {
     isGenerationRuntimeSettled,
@@ -469,6 +473,8 @@ async function resolveRuntimeDeps(overrides = {}) {
 
     return {
         invalidateResourceReadsByPrefix: overrides.invalidateResourceReadsByPrefix || invalidateResourceReadsByPrefix,
+        invalidateWorldInfoResourceReads: overrides.invalidateWorldInfoResourceReads || invalidateWorldInfoResourceReads,
+        invalidateWorldInfoListResourceReads: overrides.invalidateWorldInfoListResourceReads || invalidateWorldInfoListResourceReads,
         reconcileServerSettingsDelta: overrides.reconcileServerSettingsDelta
             || ((ops) => ctx?.reconcileServerSettingsDelta?.(ops)),
         invalidateCharacterResource: overrides.invalidateCharacterResource || invalidateCharacterResource,
@@ -835,7 +841,10 @@ export async function rehydrateMutations(mutations, depsOverride = {}) {
 
                 case 'worldbook': {
                     const bookName = normalizeTargetBookName(target);
-                    deps.invalidateResourceReadsByPrefix('/api/worldinfo/');
+                    if (bookName) {
+                        deps.invalidateWorldInfoResourceReads(bookName);
+                    }
+                    deps.invalidateWorldInfoListResourceReads();
                     applyEmbeddedSettingsDelta(mutation);
                     await deps.evictWorldInfoCache(bookName);
                     sawWorldbookMutation = true;

@@ -40,6 +40,8 @@ describe('ai-bridge targeted live cache rehydration', () => {
         };
         return {
             invalidateResourceReadsByPrefix: jest.fn(),
+            invalidateWorldInfoResourceReads: jest.fn(),
+            invalidateWorldInfoListResourceReads: jest.fn(),
             reconcileServerSettingsDelta: jest.fn(),
             invalidateCharacterResource: jest.fn(async () => {}),
             refreshCharacter: jest.fn(async () => {}),
@@ -115,7 +117,8 @@ describe('ai-bridge targeted live cache rehydration', () => {
 
         expect(deps.worldInfoCache.has('LoreBookA')).toBe(false);
         expect(deps.worldInfoCache.has('LoreBookB')).toBe(true);
-        expect(deps.invalidateResourceReadsByPrefix).toHaveBeenCalledWith('/api/worldinfo/');
+        expect(deps.invalidateWorldInfoResourceReads).toHaveBeenCalledWith('LoreBookA');
+        expect(deps.invalidateWorldInfoListResourceReads).toHaveBeenCalledTimes(1);
         expect(deps.updateWorldInfoList).toHaveBeenCalledTimes(1);
         expect(deps.reloadWorldInfoEditor).toHaveBeenCalledWith('LoreBookA', false);
     });

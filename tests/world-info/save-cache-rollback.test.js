@@ -4,8 +4,11 @@ import { describe, test, expect, beforeEach, afterEach, jest } from '@jest/globa
 import { StructuredCloneMap } from '../../public/scripts/util/StructuredCloneMap.js';
 import {
     createWorldInfoPersistenceCoordinator,
+    invalidateWorldInfoResourceReads,
     normalizeEmbeddedWorldBookName,
 } from '../../public/scripts/lib/world-info-cache-coordinator.js';
+import { readWorldInfoDocument } from '../../public/scripts/named-resource-read.js';
+import { resetResourceReads } from '../../public/scripts/resource-read.js';
 import { prepareWorldInfoEntriesFromBook } from '../../public/scripts/lib/world-info-entry-prep.js';
 
 describe('world-info-cache-coordinator saveWorldInfo cache rollback and delete fencing', () => {
@@ -713,5 +716,138 @@ describe('world-info-cache-coordinator evictWorldInfoCache', () => {
         expect(coordinator.getWorldInfoSnapshot('BookTwo')).toBeNull();
         expect(coordinator.getWorldInfoRequestGeneration('BookOne')).toBeGreaterThan(genOne);
         expect(coordinator.getWorldInfoRequestGeneration('BookTwo')).toBeGreaterThan(genTwo);
+    });
+});
+
+describe('world-info-cache-coordinator targeted resource-read invalidation', () => {
+    let origFetch;
+
+    beforeEach(() => {
+        origFetch = globalThis.fetch;
+        resetResourceReads();
+    });
+
+    afterEach(() => {
+        resetResourceReads();
+        globalThis.fetch = origFetch;
+    });
+
+    function jsonResourceResponse(value) {
+        return {
+            ok: true,
+            status: 200,
+            headers: {
+                get: (name) => (String(name).toLowerCase() === 'content-type' ? 'application/json' : null),
+            },
+            text: async () => JSON.stringify(value),
+        };
+    }
+
+    function gateFetchForNamedReads() {
+        const started = new Map();
+        const releases = new Map();
+        const startedWaiters = new Map();
+        const readUrls = [];
+        for (const name of ['人设保持', '人设保持2', 'BookA', 'BookB']) {
+            started.set(name, new Promise((resolve) => {
+                startedWaiters.set(name, resolve);
+            }));
+            releases.set(name, null);
+        }
+        globalThis.fetch = jest.fn(async (url, init = {}) => {
+            const href = String(url);
+            if (href === '/api/bootstrap/metadata') {
+                return { ok: true, status: 200, json: async () => ({ account: 'tester' }) };
+            }
+            if (href === '/api/worldinfo/edit') {
+                return { ok: true, status: 200 };
+            }
+            if (href.startsWith('/api/worldinfo/get?')) {
+                readUrls.push(href);
+                const name = new URLSearchParams(href.slice('/api/worldinfo/get?'.length)).get('name');
+                startedWaiters.get(name)?.();
+                return await new Promise((resolve, reject) => {
+                    const onAbort = () => reject(Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' }));
+                    if (init.signal?.aborted) {
+                        onAbort();
+                        return;
+                    }
+                    init.signal?.addEventListener('abort', onAbort, { once: true });
+                    new Promise((release) => {
+                        releases.set(name, () => {
+                            init.signal?.removeEventListener('abort', onAbort);
+                            release();
+                        });
+                    }).then(() => resolve(jsonResourceResponse({
+                        entries: { 0: { uid: 0, content: `${name}-content` } },
+                    })));
+                });
+            }
+            throw new Error(`Unexpected fetch: ${href}`);
+        });
+        return {
+            started,
+            release: (name) => releases.get(name)?.(),
+            readUrls,
+        };
+    }
+
+    test('saving one book does not abort an in-flight load of another book', async () => {
+        const gates = gateFetchForNamedReads();
+        const onLoadError = jest.fn();
+        const cache = new StructuredCloneMap({ cloneOnGet: true, cloneOnSet: true });
+        const coordinator = createWorldInfoPersistenceCoordinator({
+            worldInfoCache: cache,
+            readWorldInfoDocument: (name) => readWorldInfoDocument(name),
+            buildObjectPatchOperationsAsync: async () => [],
+            debounce: (fn) => fn,
+            onLoadError,
+        });
+
+        const loadBookB = coordinator.loadWorldInfo('BookB');
+        await gates.started.get('BookB');
+        await coordinator.saveWorldInfo('BookA', { entries: {} }, true);
+        gates.release('BookB');
+
+        await expect(loadBookB).resolves.toEqual({
+            entries: { 0: { uid: 0, content: 'BookB-content' } },
+        });
+        expect(onLoadError).not.toHaveBeenCalled();
+        expect(gates.readUrls).toEqual([expect.stringContaining('name=BookB')]);
+    });
+
+    test('invalidates only exact matching worldinfo GET reads and leaves sibling names in flight', async () => {
+        const gates = gateFetchForNamedReads();
+
+        const pendingMain = readWorldInfoDocument('人设保持');
+        const pendingPrefixed = readWorldInfoDocument('人设保持2');
+        await Promise.all([gates.started.get('人设保持'), gates.started.get('人设保持2')]);
+
+        invalidateWorldInfoResourceReads(['人设保持']);
+
+        await expect(pendingMain).rejects.toMatchObject({ name: 'AbortError' });
+        gates.release('人设保持');
+        gates.release('人设保持2');
+        await expect(pendingPrefixed).resolves.toEqual({
+            entries: { 0: { uid: 0, content: '人设保持2-content' } },
+        });
+    });
+
+    test('save aborts an in-flight read of the saved book itself', async () => {
+        const gates = gateFetchForNamedReads();
+        const cache = new StructuredCloneMap({ cloneOnGet: true, cloneOnSet: true });
+        const coordinator = createWorldInfoPersistenceCoordinator({
+            worldInfoCache: cache,
+            readWorldInfoDocument: (name) => readWorldInfoDocument(name),
+            buildObjectPatchOperationsAsync: async () => [],
+            debounce: (fn) => fn,
+        });
+
+        const pendingLoad = readWorldInfoDocument('BookA');
+        await gates.started.get('BookA');
+        await coordinator.saveWorldInfo('BookA', { entries: { 0: { uid: 0, content: 'saved' } } }, true);
+        gates.release('BookA');
+
+        await expect(pendingLoad).rejects.toMatchObject({ name: 'AbortError' });
     });
 });

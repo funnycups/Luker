@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { invalidateResourceReadsByPrefix } from '../resource-read.js';
+import { invalidateResourceReadsByPrefix, invalidateResourceReadsWhere } from '../resource-read.js';
 import { BULK_RESOURCE_READ_CONCURRENCY, mapWithConcurrency } from '../util/concurrent-map.js';
 import { createIdempotencyHeaders } from './idempotency.js';
 
@@ -60,6 +60,37 @@ function normalizeWorldInfoSaveOptions(options = null) {
         refreshEditor: options?.refreshEditor === true,
         onSaved: options?.onSaved,
     };
+}
+
+const WORLD_INFO_GET_PATH = '/api/worldinfo/get';
+const WORLD_INFO_LIST_PATH = '/api/worldinfo/list';
+
+/**
+ * Invalidates in-flight resource reads for specific World Info documents only.
+ * Saving or deleting one book must not abort concurrent reads of other books.
+ *
+ * @param {string | string[]} names
+ */
+export function invalidateWorldInfoResourceReads(names = []) {
+    const targets = new Set(
+        (Array.isArray(names) ? names : [names])
+            .map((name) => String(name || '').trim())
+            .filter(Boolean),
+    );
+    if (targets.size === 0) {
+        return;
+    }
+    invalidateResourceReadsWhere((url) => {
+        if (!url.startsWith(`${WORLD_INFO_GET_PATH}?`)) {
+            return false;
+        }
+        const query = new URLSearchParams(url.slice(WORLD_INFO_GET_PATH.length + 1));
+        return targets.has(String(query.get('name') || '').trim());
+    });
+}
+
+export function invalidateWorldInfoListResourceReads() {
+    invalidateResourceReadsByPrefix(`${WORLD_INFO_LIST_PATH}?`);
 }
 
 // downstream-limit(storage): MySQL/Postgres VARCHAR(128) primary key width enforced by assertSafeRepoName in src/storage/name-validation.js
@@ -417,7 +448,7 @@ export function createWorldInfoPersistenceCoordinator({
                 });
                 saved = patchResult.ok;
                 if (saved) {
-                    invalidateResourceReadsByPrefix('/api/worldinfo/');
+                    invalidateWorldInfoResourceReads(name);
                 }
             }
         }
@@ -441,7 +472,7 @@ export function createWorldInfoPersistenceCoordinator({
                     ? `Failed to save world info: ${fullSaveResult.status} - ${detail}`
                     : `Failed to save world info: ${fullSaveResult.status}`);
             }
-            invalidateResourceReadsByPrefix('/api/worldinfo/');
+            invalidateWorldInfoResourceReads(name);
             normalizedOptions.onSaved?.(fullSaveResult);
         }
 
@@ -766,7 +797,8 @@ export function createWorldInfoPersistenceCoordinator({
         }
 
         recordWorldInfoDeleted(resolvedWorldInfoName);
-        invalidateResourceReadsByPrefix('/api/worldinfo/');
+        invalidateWorldInfoResourceReads(resolvedWorldInfoName);
+        invalidateWorldInfoListResourceReads();
         return {
             deleted: true,
             resolvedName: resolvedWorldInfoName,

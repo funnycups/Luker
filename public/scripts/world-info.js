@@ -2,7 +2,6 @@ import { Fuse } from '../lib.js';
 
 import { saveSettingsDebounced as scheduleSettingsSaveDebounced, substituteParams, getRequestHeaders, chat_metadata, this_chid, characters, saveCharacterDebounced, menu_type, eventSource, event_types, getExtensionPromptByName, saveMetadata, getCurrentChatId, extension_prompt_roles, create_save, name1, buildObjectPatchOperationsAsync, requestAsyncDiffForNextSettingsSave, getCharacterName, getOneCharacter, select_selected_character, flushPendingSettingsSave, reconcileServerSettingsDelta } from '../script.js';
 import { readWorldInfoDocument } from './named-resource-read.js';
-import { invalidateResourceReadsByPrefix } from './resource-read.js';
 import { createIdempotencyHeaders } from './lib/idempotency.js';
 import { commitTrashToken, restoreTrashToken } from './lib/trash-client.js';
 import { areLookupNamesEqual, download, debounce, findCanonicalIndexInList, findCanonicalNameInList, initScrollHeight, resetScrollHeight, parseJsonFile, extractDataFromPng, getFileBuffer, getCharaFilename, PAGINATION_TEMPLATE, navigation_option, waitUntilCondition, isTrueBoolean, setValueByPath, flashHighlight, getSelect2OptionId, highlightRegex, isFalseBoolean, getSanitizedFilename, checkOverwriteExistingData, getStringHash, parseStringArray, cancelDebounce, findChar, onlyUnique, equalsIgnoreCaseAndAccents, uuidv4, normalizeArray, getUniqueName, logSlashCommandWarn, addLongPressEvent, escapeHtml, setInfoBlock, clearInfoBlock } from './utils.js';
@@ -43,6 +42,8 @@ import { enhanceLukerTagInput, destroyLukerTagInput } from './lens-shared/tag-in
 import { showUndoToast } from './undo-toast.js';
 import {
     createWorldInfoPersistenceCoordinator,
+    invalidateWorldInfoListResourceReads,
+    invalidateWorldInfoResourceReads,
     normalizeEmbeddedWorldBookName,
     readWorldInfoErrorDetail,
 } from './lib/world-info-cache-coordinator.js';
@@ -2501,7 +2502,8 @@ export async function updateWorldInfoList({ evictCache = false } = {}) {
     if (evictCache) {
         worldInfoPersistence.invalidateWorldInfoRequestCache(Array.isArray(world_names) ? world_names : []);
         worldInfoPersistence.evictWorldInfoCache();
-        invalidateResourceReadsByPrefix('/api/worldinfo/');
+        invalidateWorldInfoResourceReads(Array.isArray(world_names) ? world_names : []);
+        invalidateWorldInfoListResourceReads();
     }
 
     const result = await fetch('/api/worldinfo/list', {
@@ -8627,7 +8629,8 @@ async function renameWorldInfo(name, data) {
     const canonicalOldName = result.oldName || oldName;
 
     worldInfoPersistence.recordWorldInfoDeleted(canonicalOldName);
-    invalidateResourceReadsByPrefix('/api/worldinfo/');
+    invalidateWorldInfoResourceReads([canonicalOldName, canonicalNewName]);
+    invalidateWorldInfoListResourceReads();
     if (data && typeof data === 'object') {
         worldInfoPersistence.cacheWorldInfoData(canonicalNewName, data, { invalidateSearch: true });
     }
@@ -8848,7 +8851,8 @@ export async function deleteWorldInfoWithUndo(worldInfoName) {
         worldInfoPersistence.recordWorldInfoDeleted(deletedName);
         selectedWorldInfoManagerNames.delete(deletedName);
     }
-    invalidateResourceReadsByPrefix('/api/worldinfo/');
+    invalidateWorldInfoResourceReads(deletedNames);
+    invalidateWorldInfoListResourceReads();
     reconcileServerSettingsDelta(result.settingsDelta?.operations || []);
 
     const isLookupNameInBatch = (candidate) => deletedNames.some((name) => areLookupNamesEqual(candidate, name));
@@ -8893,7 +8897,8 @@ export async function deleteWorldInfoWithUndo(worldInfoName) {
                 for (const restoredName of deletedNames) {
                     worldInfoPersistence.evictWorldInfoCache(restoredName);
                 }
-                invalidateResourceReadsByPrefix('/api/worldinfo/');
+                invalidateWorldInfoResourceReads(deletedNames);
+                invalidateWorldInfoListResourceReads();
                 await updateWorldInfoList();
 
                 syncGlobalWorldInfoSettingsState();
@@ -11023,7 +11028,8 @@ export async function importWorldInfo(file) {
 
         if (data.name) {
             worldInfoPersistence.evictWorldInfoCache(data.name);
-            invalidateResourceReadsByPrefix('/api/worldinfo/');
+            invalidateWorldInfoResourceReads(data.name);
+            invalidateWorldInfoListResourceReads();
             await updateWorldInfoList();
 
             const newIndex = world_names.indexOf(data.name);
