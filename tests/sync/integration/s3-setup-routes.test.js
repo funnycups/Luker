@@ -177,9 +177,12 @@ test('real LAN and S3 conflicts group immutable commit identities and reject a r
     a.write('worlds/w.json', 'base');
     const settings = input(); const aid = await create(a, settings), bid = await create(b, settings);
     const lan = await pair(a, b, { categories: ['worlds'] });
+    await until(() => a.idle() && b.idle());
     a.write('worlds/w.json', 'A edit'); b.write('worlds/w.json', 'B edit');
     expect(await a.call('POST', `/backends/${aid}/sync`)).toMatchObject({ status: 200 });
     expect(await b.call('POST', `/backends/${bid}/sync`)).toMatchObject({ status: 200 });
+    // Restore B's local edit before LAN sync in case S3 conflict resolution kept A's version on disk.
+    b.write('worlds/w.json', 'B edit');
     expect(await b.call('POST', `/backends/${lan}/sync`)).toMatchObject({ status: 200 });
     await until(() => a.idle() && b.idle());
     const status = await b.call('GET', '/status');

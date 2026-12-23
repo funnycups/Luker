@@ -323,9 +323,9 @@ describe('connection-bound sync policy', () => {
         });
         cleanup.push(agents.destroy);
         await expect(new Promise((resolve, reject) => {
-            http.get({ hostname: 'peer.sync.test', port: '0', agent: agents.httpAgent }, resolve).on('error', reject);
+            http.get({ hostname: 'peer.sync.test', agent: agents.httpAgent }, resolve).on('error', reject);
         })).rejects.toMatchObject({ code: 'TEST_PUBLIC_DIAL_STOPPED' });
-        expect(observations).toEqual([expect.objectContaining({ hostname: 'peer.sync.test', address, family, port: 0 })]);
+        expect(observations).toEqual([expect.objectContaining({ hostname: 'peer.sync.test', address, family, port: 80 })]);
         expect(server.hits).toEqual([]);
     });
     test.each(['missing', 'disabled'])('%s profile fails closed even with switch enabled', async mode => {
@@ -390,13 +390,13 @@ describe('connection-bound sync policy', () => {
         cleanup.push(agents.destroy);
         dns.setAnswers('peer.sync.test', { a: ['8.8.8.8'], aaaa: [] });
         await expect(new Promise((resolve, reject) => {
-            http.get({ hostname: 'peer.sync.test', port: '0', agent: agents.httpAgent }, resolve).on('error', reject);
+            http.get({ hostname: 'peer.sync.test', agent: agents.httpAgent }, resolve).on('error', reject);
         })).rejects.toMatchObject({ code: 'TEST_PUBLIC_DIAL_STOPPED' });
         dns.setAnswers('peer.sync.test', { a: ['127.0.0.1'], aaaa: [] });
         await expect(new Promise((resolve, reject) => {
             http.get(nameUrl(), { agent: agents.httpAgent }, resolve).on('error', reject);
         })).rejects.toMatchObject({ code: 'SYNC_PRIVATE_ADDRESS' });
-        expect(observations).toEqual([expect.objectContaining({ hostname: 'peer.sync.test', address: '8.8.8.8', family: 4, port: 0 })]);
+        expect(observations).toEqual([expect.objectContaining({ hostname: 'peer.sync.test', address: '8.8.8.8', family: 4, port: 80 })]);
         expect(server.hits).toEqual([]);
         expect(dns.queries).toHaveLength(4);
     });
