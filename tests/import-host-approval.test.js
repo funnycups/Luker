@@ -327,7 +327,7 @@ whitelistImportDomains:
             mode: false,
             listen: false,
             privateAddressWhitelist: [],
-            requestProxyEnabled: true,
+            requestProxyEnabled: false,
         });
 
         upstreamServer = http.createServer((req, res) => {
@@ -362,7 +362,7 @@ whitelistImportDomains:
 
     afterAll(async () => {
         initPrivateRequestFilter({
-            mode: false,
+            mode: 'auto',
             listen: false,
             privateAddressWhitelist: [],
             requestProxyEnabled: false,

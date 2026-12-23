@@ -36,7 +36,7 @@ describe('assets staging', () => {
             mode: false,
             listen: false,
             privateAddressWhitelist: [],
-            requestProxyEnabled: true,
+            requestProxyEnabled: false,
         });
         ({ router } = await import('../../src/endpoints/assets.js'));
         gate = await import('../../src/sync/in-progress-gate.js');
@@ -55,7 +55,7 @@ describe('assets staging', () => {
 
     afterAll(() => {
         initPrivateRequestFilter({
-            mode: false,
+            mode: 'auto',
             listen: false,
             privateAddressWhitelist: [],
             requestProxyEnabled: false,

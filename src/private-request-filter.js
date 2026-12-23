@@ -259,8 +259,9 @@ class PrivateRequestAgent extends Agent {
 
 /**
  * Whether requests to untrusted URLs should follow the global agent chain instead of the strict agent:
- * either the private request filter is enabled (the global agents filter with the user's configured
- * whitelist), or a request proxy owns outbound routing and a direct connection would bypass it.
+ * the private request filter is enabled (the global agents filter with the user's configured whitelist),
+ * the filter was explicitly disabled (`privateAddressWhitelist.mode: false`), or a request proxy owns
+ * outbound routing and a direct connection would bypass it.
  * @type {boolean}
  */
 let untrustedFilteringDelegated = false;
@@ -268,7 +269,17 @@ let untrustedFilteringDelegated = false;
 /** @type {PrivateRequestAgent|null} */
 let strictAgent = null;
 
-/** @type {PrivateRequestAgent|null} */
+/**
+ * The agent for untrusted URLs while the filter also allows the Docker host and networks: it allows only the
+ * configured whitelist. Null when the global agent does not allow more than that.
+ * @type {PrivateRequestAgent|null}
+ */
+let configuredOnlyAgent = null;
+
+/**
+ * The agent of the enabled private request filter, null when the filter is off.
+ * @type {PrivateRequestAgent|null}
+ */
 let filterAgent = null;
 
 /** @type {http.Agent|null} */
@@ -334,13 +345,16 @@ export async function checkPrivateRequestUrl(url) {
 /**
  * Get the agent to use for outbound requests to untrusted, user-supplied URLs (e.g. /api/search/visit).
  * Returns a strict agent that blocks all private addresses at connection time, including on redirect hops,
- * regardless of whether the private request filter is enabled. Returns undefined when the global agent
- * chain already handles these requests (private request filter enabled, or request proxy owns routing),
- * so the default agent selection applies. The addresses that are allowed automatically in Docker are meant
- * for the user's own backends and do not apply to untrusted URLs.
+ * when local "auto" mode leaves the global filter off. Returns `configuredOnlyAgent` when Docker automatic
+ * ranges are active on the global agent so untrusted URLs honor only `privateAddressWhitelist.allowedRanges`,
+ * or `undefined` when the global agent chain already owns routing (private request filter enabled without
+ * Docker automatic ranges, explicitly disabled via `mode: false`, or a request proxy is active).
  * @returns {PrivateRequestAgent|undefined} The agent to pass to the outbound request, or undefined.
  */
 export function getUntrustedRequestAgent() {
+    if (configuredOnlyAgent) {
+        return configuredOnlyAgent;
+    }
     if (untrustedFilteringDelegated) {
         return undefined;
     }
@@ -358,6 +372,7 @@ export const AUTO_MODE = 'auto';
 /**
  * @typedef {object} PrivateRequestFilterState
  * @property {boolean} enabled Whether the private request filter is enabled.
+ * @property {boolean} explicit Whether the mode was configured explicitly rather than resolved via "auto".
  * @property {string[]} autoReasons Why the filter was enabled automatically. Empty when it was set explicitly or is off.
  */
 
@@ -382,12 +397,12 @@ export function resolvePrivateRequestFilterState(configValue, { listen, userAcco
         if (userAccounts) {
             autoReasons.push('user accounts are enabled');
         }
-        return { enabled: autoReasons.length > 0, autoReasons };
+        return { enabled: autoReasons.length > 0, explicit: false, autoReasons };
     }
 
     // Same reading as the other boolean config values: "false" is off, any other value by its truthiness
     const enabled = normalized === 'false' ? false : Boolean(normalized);
-    return { enabled, autoReasons: [] };
+    return { enabled, explicit: true, autoReasons: [] };
 }
 
 /**
@@ -406,9 +421,11 @@ export function resolvePrivateRequestFilterState(configValue, { listen, userAcco
  * @returns {boolean} Whether the private request filter was enabled.
  */
 export default function initPrivateRequestFilter({ listen, userAccounts, mode, privateAddressWhitelist, dockerRanges = [], logBlocked, logAllowed, allowUnresolvedHosts, enableKeepAlive, requestProxyEnabled }) {
-    const { enabled, autoReasons } = resolvePrivateRequestFilterState(mode, { listen: !!listen, userAccounts: !!userAccounts });
-    untrustedFilteringDelegated = !!requestProxyEnabled;
+    const { enabled, explicit, autoReasons } = resolvePrivateRequestFilterState(mode, { listen: !!listen, userAccounts: !!userAccounts });
+    const explicitlyDisabled = !enabled && explicit;
+    untrustedFilteringDelegated = enabled || explicitlyDisabled || !!requestProxyEnabled;
     filterAgent = null;
+    configuredOnlyAgent = null;
 
     if (!enabled) {
         if (http.globalAgent instanceof PrivateRequestAgent && previousHttpGlobalAgent) {
@@ -430,6 +447,10 @@ export default function initPrivateRequestFilter({ listen, userAccounts, mode, p
     const agentOptions = { privateAddressWhitelist, logBlocked, logAllowed, allowUnresolvedHosts, enableKeepAlive };
     const automaticRanges = autoReasons.length > 0 ? dockerRanges : [];
     const agent = new PrivateRequestAgent({ ...agentOptions, privateAddressWhitelist: [privateAddressWhitelist ?? [], automaticRanges].flat() });
+
+    if (automaticRanges.length > 0 && !requestProxyEnabled) {
+        configuredOnlyAgent = new PrivateRequestAgent(agentOptions);
+    }
 
     if (!(http.globalAgent instanceof PrivateRequestAgent)) {
         previousHttpGlobalAgent = http.globalAgent;

@@ -86,7 +86,7 @@ describe('import whitelist endpoints (/api/content/importURL, /api/assets/downlo
             mode: false,
             listen: false,
             privateAddressWhitelist: [],
-            requestProxyEnabled: true,
+            requestProxyEnabled: false,
         });
 
         hits = [];
@@ -116,7 +116,7 @@ describe('import whitelist endpoints (/api/content/importURL, /api/assets/downlo
 
     afterAll(async () => {
         initPrivateRequestFilter({
-            mode: false,
+            mode: 'auto',
             listen: false,
             privateAddressWhitelist: [],
             requestProxyEnabled: false,

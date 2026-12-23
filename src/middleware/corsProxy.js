@@ -1,5 +1,4 @@
 import fetch from 'node-fetch';
-import { getUntrustedRequestAgent } from '../private-request-filter.js';
 import { forwardFetchResponse } from '../util.js';
 
 function isCircularProxyTarget(targetUrl, req) {
@@ -58,7 +57,6 @@ export default async function corsProxyMiddleware(req, res) {
             method: req.method,
             headers: headers,
             body: bodyMethods.includes(req.method) ? JSON.stringify(req.body) : undefined,
-            agent: getUntrustedRequestAgent(),
         });
 
         // Copy over relevant response params to the proxy response

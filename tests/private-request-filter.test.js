@@ -250,29 +250,65 @@ describe('private request filter URL check', () => {
 });
 
 describe('untrusted request agent', () => {
-    test('returns strict agent even when the private request filter is enabled with private whitelist', async () => {
+    test('returns undefined when the private request filter is enabled', () => {
         initAgent({ enabled: true, privateAddressWhitelist: ['127.0.0.0/8', '::1/128'] });
-        const agent = getUntrustedRequestAgent();
-        expect(agent).toBeDefined();
-        await expect(agent.connect({}, { host: '127.0.0.1', secureEndpoint: false }))
-            .rejects
-            .toThrow('Blocked request to private IP address: 127.0.0.1');
-    });
-
-    test('returns undefined when a request proxy owns outbound routing', () => {
-        initAgent({ enabled: false, requestProxyEnabled: true });
         expect(getUntrustedRequestAgent()).toBeUndefined();
     });
 
-    test('returns the same strict agent instance when the filter is disabled', () => {
-        initAgent({ enabled: false });
+    test.each([false, 'false', ' FALSE '])('returns undefined when the filter is explicitly disabled (%p)', (mode) => {
+        initPrivateRequestFilter({
+            listen: true,
+            userAccounts: true,
+            mode,
+            privateAddressWhitelist: [],
+            logBlocked: false,
+            logAllowed: false,
+            allowUnresolvedHosts: false,
+            enableKeepAlive: false,
+        });
+        expect(isPrivateRequestFilterEnabled()).toBe(false);
+        expect(getUntrustedRequestAgent()).toBeUndefined();
+    });
+
+    test('returns undefined when a request proxy owns outbound routing', () => {
+        initPrivateRequestFilter({
+            listen: false,
+            userAccounts: false,
+            mode: 'auto',
+            privateAddressWhitelist: [],
+            logBlocked: false,
+            logAllowed: false,
+            allowUnresolvedHosts: false,
+            requestProxyEnabled: true,
+        });
+        expect(getUntrustedRequestAgent()).toBeUndefined();
+    });
+
+    test('returns the same strict agent instance when local auto mode resolves to off', () => {
+        initPrivateRequestFilter({
+            listen: false,
+            userAccounts: false,
+            mode: 'auto',
+            privateAddressWhitelist: [],
+            logBlocked: false,
+            logAllowed: false,
+            allowUnresolvedHosts: false,
+        });
         const agent = getUntrustedRequestAgent();
         expect(agent).toBeDefined();
         expect(getUntrustedRequestAgent()).toBe(agent);
     });
 
-    test('blocks private addresses even when the configured whitelist allows them', async () => {
-        initAgent({ enabled: false, privateAddressWhitelist: ['127.0.0.0/8', '::1/128'] });
+    test('blocks private addresses in local auto mode even when the configured whitelist allows them', async () => {
+        initPrivateRequestFilter({
+            listen: false,
+            userAccounts: false,
+            mode: 'auto',
+            privateAddressWhitelist: ['127.0.0.0/8', '::1/128'],
+            logBlocked: false,
+            logAllowed: false,
+            allowUnresolvedHosts: false,
+        });
         const agent = getUntrustedRequestAgent();
 
         await expect(agent.connect({}, { host: '127.0.0.1', secureEndpoint: false }))
@@ -284,8 +320,16 @@ describe('untrusted request agent', () => {
         expect(mockNetConnect).not.toHaveBeenCalled();
     });
 
-    test('blocks hostnames that resolve to private addresses', async () => {
-        initAgent({ enabled: false });
+    test('blocks hostnames that resolve to private addresses in local auto mode', async () => {
+        initPrivateRequestFilter({
+            listen: false,
+            userAccounts: false,
+            mode: 'auto',
+            privateAddressWhitelist: [],
+            logBlocked: false,
+            logAllowed: false,
+            allowUnresolvedHosts: false,
+        });
         mockLookup.mockResolvedValue({ address: '192.168.1.8' });
         const agent = getUntrustedRequestAgent();
 
@@ -295,8 +339,16 @@ describe('untrusted request agent', () => {
         expect(mockNetConnect).not.toHaveBeenCalled();
     });
 
-    test('blocks unresolvable hostnames', async () => {
-        initAgent({ enabled: false });
+    test('blocks unresolvable hostnames in local auto mode', async () => {
+        initPrivateRequestFilter({
+            listen: false,
+            userAccounts: false,
+            mode: 'auto',
+            privateAddressWhitelist: [],
+            logBlocked: false,
+            logAllowed: false,
+            allowUnresolvedHosts: false,
+        });
         mockLookup.mockRejectedValue(new Error('lookup failed'));
         const agent = getUntrustedRequestAgent();
 
@@ -307,7 +359,15 @@ describe('untrusted request agent', () => {
     });
 
     test('connects public hostnames to their resolved IP for both http and https', async () => {
-        initAgent({ enabled: false });
+        initPrivateRequestFilter({
+            listen: false,
+            userAccounts: false,
+            mode: 'auto',
+            privateAddressWhitelist: [],
+            logBlocked: false,
+            logAllowed: false,
+            allowUnresolvedHosts: false,
+        });
         mockLookup.mockResolvedValue({ address: '93.184.216.34' });
         const agent = getUntrustedRequestAgent();
 
@@ -328,7 +388,7 @@ describe('private request filter auto mode', () => {
         [undefined, { listen: true, userAccounts: false }, true, ['the server listens on the network']],
         [undefined, { listen: false, userAccounts: false }, false, []],
     ])('resolves %p with %p', (value, context, enabled, autoReasons) => {
-        expect(resolvePrivateRequestFilterState(value, context)).toEqual({ enabled, autoReasons });
+        expect(resolvePrivateRequestFilterState(value, context)).toEqual({ enabled, explicit: false, autoReasons });
     });
 
     test.each([
@@ -339,7 +399,7 @@ describe('private request filter auto mode', () => {
         [' FALSE ', false],
     ])('keeps explicit value %p regardless of listen and user accounts', (value, enabled) => {
         for (const context of [{ listen: false, userAccounts: false }, { listen: true, userAccounts: true }]) {
-            expect(resolvePrivateRequestFilterState(value, context)).toEqual({ enabled, autoReasons: [] });
+            expect(resolvePrivateRequestFilterState(value, context)).toEqual({ enabled, explicit: true, autoReasons: [] });
         }
     });
 
@@ -358,7 +418,7 @@ describe('private request filter auto mode', () => {
         expect(result).toBe(true);
         expect(http.globalAgent).not.toBe(originalHttpGlobalAgent);
         expect(https.globalAgent).toBe(http.globalAgent);
-        expect(getUntrustedRequestAgent()).toBeDefined();
+        expect(getUntrustedRequestAgent()).toBeUndefined();
 
         const agent = http.globalAgent;
         await expect(agent.connect({}, { host: '127.0.0.1', secureEndpoint: false })).resolves.toEqual({ type: 'net-socket' });
@@ -396,16 +456,17 @@ describe('private request filter auto mode', () => {
             initPrivateRequestFilter({ ...options, mode: true });
 
             await expect(http.globalAgent.connect({}, { host: '192.168.65.254', secureEndpoint: false })).rejects.toThrow('Blocked request');
-            expect(getUntrustedRequestAgent()).toBeDefined();
+            expect(getUntrustedRequestAgent()).toBeUndefined();
         });
 
-        test('blocks loopback and Docker ranges for untrusted URLs even when global agent allows them', async () => {
+        test('allows only the configured ranges for untrusted URLs', async () => {
             initPrivateRequestFilter(options);
             const agent = getUntrustedRequestAgent();
 
-            await expect(agent.connect({}, { host: '127.0.0.1', secureEndpoint: false })).rejects.toThrow('Blocked request');
+            await expect(agent.connect({}, { host: '127.0.0.1', secureEndpoint: false })).resolves.toEqual({ type: 'net-socket' });
             await expect(agent.connect({}, { host: '192.168.65.254', secureEndpoint: false })).rejects.toThrow('Blocked request');
             await expect(agent.connect({}, { host: '172.18.0.9', secureEndpoint: false })).rejects.toThrow('Blocked request');
+            await expect(agent.connect({}, { host: '169.254.169.254', secureEndpoint: false })).rejects.toThrow('Blocked request');
         });
 
         test('leaves untrusted URLs to the request proxy', () => {
