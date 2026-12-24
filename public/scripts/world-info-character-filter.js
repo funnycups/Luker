@@ -26,6 +26,26 @@ export const CHARACTER_FILTER_STATES = {
 };
 
 /**
+ * Builds the persona choices for the character filter picker from global
+ * personas and character-dedicated persona entries.
+ * @param {Record<string, string>} globalPersonas
+ * @param {Array<{ avatar?: string, name?: string }>} dedicatedPersonas
+ * @returns {Array<[string, string]>}
+ */
+export function collectCharacterFilterPersonas(globalPersonas, dedicatedPersonas = []) {
+    const personas = new Map(Object.entries(globalPersonas ?? {}));
+    for (const entry of dedicatedPersonas) {
+        const avatarId = String(entry?.avatar ?? '').trim();
+        const name = String(entry?.name ?? '').trim();
+        if (!avatarId || !name || personas.has(avatarId)) {
+            continue;
+        }
+        personas.set(avatarId, name);
+    }
+    return [...personas.entries()];
+}
+
+/**
  * One item of an entry's character filter.
  * @typedef {object} CharacterFilterItem
  * @property {string} type One of CHARACTER_FILTER_TYPES

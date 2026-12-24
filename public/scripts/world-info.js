@@ -32,8 +32,8 @@ import {
     restoreEntriesFromSnapshot,
 } from './world-info-bulk-edit.js';
 import { accountStorage } from './util/AccountStorage.js';
-import { getOrCreatePersonaDescriptor, setPersonaDescription, user_avatar } from './personas.js';
-import { CHARACTER_FILTER_STATES, CHARACTER_FILTER_TYPES, evaluateCharacterFilter, migrateCharacterFilter } from './world-info-character-filter.js';
+import { getDedicatedPersonaEntriesFromCharacter, getOrCreatePersonaDescriptor, setPersonaDescription, user_avatar } from './personas.js';
+import { CHARACTER_FILTER_STATES, CHARACTER_FILTER_TYPES, collectCharacterFilterPersonas, evaluateCharacterFilter, migrateCharacterFilter } from './world-info-character-filter.js';
 import { destroyLukerSelectsIn, enhanceLukerSelect, refreshOpenLukerSelect, syncLukerSelect } from './lens-shared/select.js';
 import { openChatLorebookDialog } from './world-info/lorebook-binding-dialogs.js';
 import { buildBulkDeleteConfirmBody } from './lens-shared/select-actions.js';
@@ -7351,8 +7351,9 @@ function fillCharacterFilterOptionsHelper({ characterFilter, entry }) {
     // Personas optgroup
     const personaGroup = document.createElement('optgroup');
     personaGroup.label = t`Personas`;
-    const personas = power_user.personas;
-    Object.entries(personas).forEach(([avatarId, personaName]) => {
+    const dedicatedPersonas = characters.flatMap(character => getDedicatedPersonaEntriesFromCharacter(character));
+    const personas = collectCharacterFilterPersonas(power_user.personas, dedicatedPersonas);
+    personas.forEach(([avatarId, personaName]) => {
         const option = document.createElement('option');
         option.innerText = personaName;
         option.value = avatarId;

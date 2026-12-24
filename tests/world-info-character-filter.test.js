@@ -1,5 +1,5 @@
 import { describe, expect, test } from '@jest/globals';
-import { CHARACTER_FILTER_STATES, CHARACTER_FILTER_TYPES, evaluateCharacterFilter, migrateCharacterFilter } from '../public/scripts/world-info-character-filter.js';
+import { CHARACTER_FILTER_STATES, CHARACTER_FILTER_TYPES, collectCharacterFilterPersonas, evaluateCharacterFilter, migrateCharacterFilter } from '../public/scripts/world-info-character-filter.js';
 
 const { ONE_OF, REQUIRED, EXCLUDED } = CHARACTER_FILTER_STATES;
 const { CHARACTER, TAG, PERSONA } = CHARACTER_FILTER_TYPES;
@@ -88,5 +88,21 @@ describe('evaluateCharacterFilter', () => {
         expect(evaluateCharacterFilter([item(CHARACTER, '', ONE_OF)], {}).pass).toBe(false);
         expect(evaluateCharacterFilter([item(PERSONA, 'me.png', REQUIRED)], { character: 'Alice' }).pass).toBe(false);
         expect(evaluateCharacterFilter([item('group', 'x', ONE_OF)], current).pass).toBe(false);
+    });
+});
+
+describe('collectCharacterFilterPersonas', () => {
+    test('includes character-dedicated personas alongside global personas', () => {
+        const personas = collectCharacterFilterPersonas(
+            { 'global.png': 'Global User' },
+            [
+                { avatar: 'alice__hero.png', name: 'Alice Hero' },
+                { avatar: 'global.png', name: 'Duplicate Global' },
+            ],
+        );
+        expect(personas).toEqual([
+            ['global.png', 'Global User'],
+            ['alice__hero.png', 'Alice Hero'],
+        ]);
     });
 });

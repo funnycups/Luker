@@ -235,6 +235,7 @@ jest.unstable_mockModule('../public/scripts/slash-commands/SlashCommandCommonEnu
 jest.unstable_mockModule('../public/scripts/slash-commands/SlashCommandClosure.js', () => ({ SlashCommandClosure: class {} }));
 jest.unstable_mockModule('../public/scripts/templates.js', () => ({ renderTemplateAsync: jest.fn(async () => '') }));
 jest.unstable_mockModule('../public/scripts/personas.js', () => ({
+    getDedicatedPersonaEntriesFromCharacter: (character) => character?.data?.extensions?.luker?.dedicated_personas ?? [],
     getOrCreatePersonaDescriptor: jest.fn(),
     setPersonaDescription: jest.fn(),
     user_avatar: 'user.png',
