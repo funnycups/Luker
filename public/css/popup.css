@@ -472,12 +472,7 @@ body.no-blur .popup[open]::backdrop {
     filter: none;
 }
 
-.popup-controls .popup-button-custom {
-    order: 0;
-}
-
 .popup-controls .popup-button-cancel {
-    order: 10;
     border-color: transparent;
     background-color: transparent;
     color: var(--popup-muted);
@@ -490,7 +485,6 @@ body.no-blur .popup[open]::backdrop {
 }
 
 .popup-controls .menu_button.popup-button-ok {
-    order: 20;
     border-color: var(--popup-ok-border);
     background-color: var(--popup-ok-bg);
     color: var(--popup-ok-fg);

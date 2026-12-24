@@ -247,6 +247,22 @@ test.describe('#44 — Save To Character Override embed-summary popup', () => {
         // the default `.menu_button`.
         const namesOnlyBtn = dialog.locator('.popup-button-custom', { hasText: /Save names only/i }).first();
         await namesOnlyBtn.waitFor({ state: 'visible', timeout: 5000 });
+
+        const buttonOrder = await dialog.evaluate((el) => {
+            const ok = el.querySelector('.popup-button-ok').getBoundingClientRect();
+            const customButtons = Array.from(el.querySelectorAll('.popup-button-custom')).map((button) => ({
+                text: button.textContent.trim(),
+                left: button.getBoundingClientRect().left,
+            }));
+            return {
+                okLeft: ok.left,
+                namesOnlyLeft: customButtons.find((button) => /Save names only/i.test(button.text))?.left,
+                cancelLeft: customButtons.find((button) => /^Cancel$/i.test(button.text))?.left,
+            };
+        });
+        expect(buttonOrder.okLeft).toBeLessThan(buttonOrder.namesOnlyLeft);
+        expect(buttonOrder.namesOnlyLeft).toBeLessThan(buttonOrder.cancelLeft);
+
         await namesOnlyBtn.click();
         await dialog.waitFor({ state: 'hidden', timeout: 10_000 }).catch(() => {});
 

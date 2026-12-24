@@ -215,6 +215,13 @@ test.describe('illustration actions', () => {
         const inputPopup = page.locator('dialog.popup[open]').last();
         const promptInput = inputPopup.locator('.popup-input').last();
         await promptInput.waitFor({ state: 'visible', timeout: 5000 });
+        const confirmOrder = await inputPopup.evaluate((dialog) => {
+            const ok = dialog.querySelector('.popup-button-ok').getBoundingClientRect();
+            const cancel = dialog.querySelector('.popup-button-cancel').getBoundingClientRect();
+            return { okLeft: ok.left, cancelLeft: cancel.left, okTop: ok.top, cancelTop: cancel.top };
+        });
+        expect(confirmOrder.okLeft).toBeLessThan(confirmOrder.cancelLeft);
+        expect(Math.abs(confirmOrder.okTop - confirmOrder.cancelTop)).toBeLessThanOrEqual(1);
         expect(await promptInput.evaluate(element => element.rows)).toBeGreaterThanOrEqual(6);
         await promptInput.fill('1girl, edited prompt, dawn');
         await inputPopup.locator('.popup-button-ok').click();
