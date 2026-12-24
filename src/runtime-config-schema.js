@@ -14,6 +14,7 @@ import { SUPPORTED_PROXY_PROTOCOLS, validateSupportedProxyUrl } from './request-
  * @property {readonly number[]} [allowValues]
  * @property {readonly (string | number)[]} [values]
  * @property {boolean} [nonEmpty]
+ * @property {boolean} [allowWildcard]
  */
 
 /**
@@ -107,7 +108,7 @@ export const RUNTIME_CONFIG_FIELDS = Object.freeze([
         applyMode: 'restart',
     }),
 
-    // network (17)
+    // network (19)
     defineField({
         key: 'requestProxy.enabled',
         section: 'network',
@@ -244,6 +245,21 @@ export const RUNTIME_CONFIG_FIELDS = Object.freeze([
         type: 'boolean',
         defaultValue: false,
         applyMode: 'live',
+    }),
+    defineField({
+        key: 'forwardedHeaders.requireTrustedProxy',
+        section: 'network',
+        type: 'boolean',
+        defaultValue: true,
+        applyMode: 'live',
+    }),
+    defineField({
+        key: 'forwardedHeaders.trustedProxies',
+        section: 'network',
+        type: 'ipPatternList',
+        defaultValue: ['::1', '127.0.0.1'],
+        applyMode: 'live',
+        constraints: { allowWildcard: true },
     }),
 
     // security (18)
@@ -565,7 +581,15 @@ export const RUNTIME_CONFIG_FIELDS = Object.freeze([
         applyMode: 'live',
     }),
 
-    // performance (13)
+    // performance (14)
+    defineField({
+        key: 'uploads.maxFileSizeMb',
+        section: 'performance',
+        type: 'integer',
+        defaultValue: 500,
+        applyMode: 'restart',
+        constraints: { min: 0 },
+    }),
     defineField({
         key: 'thumbnails.enabled',
         section: 'performance',
@@ -971,6 +995,10 @@ export function validateFieldValue(field, raw) {
                 const trimmed = entry.trim();
                 if (!trimmed) {
                     return { ok: false, error: `${field.key} entries must not be empty.` };
+                }
+                if (trimmed === '*' && field.constraints?.allowWildcard) {
+                    normalized.push(trimmed);
+                    continue;
                 }
                 try {
                     ipMatching.getMatch(trimmed);

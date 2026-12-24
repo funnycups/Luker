@@ -172,9 +172,10 @@ export function getConfigSections() {
             id: 'performance',
             icon: 'gear',
             label: t`Media, Performance & Logs`,
-            description: t`Thumbnails, character caches, frontend bundling, request compression, and logging.`,
+            description: t`Thumbnails, upload limits, character caches, frontend bundling, request compression, and logging.`,
             groups: [
                 { id: 'thumbnails', label: t`Thumbnails` },
+                { id: 'uploads', label: t`Upload Limits` },
                 { id: 'caching', label: t`Caching & Bundling` },
                 { id: 'compression', label: t`Request Compression` },
                 { id: 'logging', label: t`Logging` },
@@ -218,7 +219,7 @@ function getModeOptions(fieldKey) {
 }
 
 /**
- * Returns localized presentation metadata for all 77 managed runtime config fields.
+ * Returns localized presentation metadata for all 80 managed runtime config fields.
  * Parity with `src/runtime-config-schema.js` is enforced by `tests/admin-config-metadata.test.js`.
  * @returns {ConfigFieldMeta[]}
  */
@@ -533,6 +534,33 @@ export function getConfigFields() {
             defaultValue: false,
             dependsOn: [],
             visible: ALWAYS_VISIBLE,
+        },
+        {
+            key: 'forwardedHeaders.requireTrustedProxy',
+            section: 'network',
+            group: 'forwardedHeaders',
+            label: t`Require trusted proxy for forwarded headers`,
+            description: t`Only read forwarded client IP headers when the request comes from one of the trusted proxies.`,
+            keywords: ['forwarded', 'header', 'proxy', 'trusted', 'ip'],
+            control: 'toggle',
+            applyMode: 'live',
+            defaultValue: true,
+            dependsOn: [],
+            visible: ALWAYS_VISIBLE,
+        },
+        {
+            key: 'forwardedHeaders.trustedProxies',
+            section: 'network',
+            group: 'forwardedHeaders',
+            label: t`Trusted proxies`,
+            description: t`IP addresses or CIDR ranges allowed to supply forwarded client IP headers. Use * to trust every proxy.`,
+            keywords: ['forwarded', 'header', 'proxy', 'trusted', 'ip', 'cidr', 'wildcard'],
+            control: 'ipPatternList',
+            applyMode: 'live',
+            defaultValue: ['::1', '127.0.0.1'],
+            dependsOn: [],
+            visible: ALWAYS_VISIBLE,
+            placeholder: '127.0.0.1, ::1, 10.0.0.0/8, *',
         },
 
         // ---------- security (18) ----------
@@ -1157,7 +1185,23 @@ export function getConfigFields() {
             placeholder: '[Start a new chat]',
         },
 
-        // ---------- performance (13) ----------
+        // ---------- performance (14) ----------
+        {
+            key: 'uploads.maxFileSizeMb',
+            section: 'performance',
+            group: 'uploads',
+            label: t`Maximum upload file size`,
+            description: t`Largest single uploaded file in megabytes. Set to 0 for no limit.`,
+            keywords: ['upload', 'file', 'size', 'limit', 'megabytes'],
+            control: 'number',
+            applyMode: 'restart',
+            defaultValue: 500,
+            dependsOn: [],
+            visible: ALWAYS_VISIBLE,
+            min: 0,
+            step: 1,
+            unit: 'MB',
+        },
         {
             key: 'thumbnails.enabled',
             section: 'performance',

@@ -9891,5 +9891,13 @@
     "No unsaved theme file changes": "無未儲存的主題檔變更",
     "Theme file is already up to date. Layout and personal settings save automatically.": "主題檔已是最新，版面與個人設定會自動儲存。",
     "You have unsaved style changes for this theme.": "此主題有未儲存的樣式修改。",
-    "This theme was updated on another device, and an older local draft was found.": "此主題已從其他裝置更新，偵測到較早的本機樣式草稿。"
+    "This theme was updated on another device, and an older local draft was found.": "此主題已從其他裝置更新，偵測到較早的本機樣式草稿。",
+    "Thumbnails, upload limits, character caches, frontend bundling, request compression, and logging.": "縮圖、上傳限制、角色快取、前端打包、請求壓縮和日誌。",
+    "Upload Limits": "上傳限制",
+    "Maximum upload file size": "單一檔案上傳大小上限",
+    "Largest single uploaded file in megabytes. Set to 0 for no limit.": "允許上傳的單一檔案大小上限，單位為 MB。設為 0 表示不限制。",
+    "Require trusted proxy for forwarded headers": "僅信任代理轉送標頭",
+    "Only read forwarded client IP headers when the request comes from one of the trusted proxies.": "僅當請求來自受信任代理時，讀取轉送用戶端 IP 標頭。",
+    "Trusted proxies": "受信任代理",
+    "IP addresses or CIDR ranges allowed to supply forwarded client IP headers. Use * to trust every proxy.": "允許提供轉送用戶端 IP 標頭的 IP 位址或 CIDR 網段。使用 * 表示信任所有代理。"
 }

@@ -63,12 +63,12 @@ describe('runtime-config-schema metadata invariants', () => {
         ]);
     });
 
-    test('contains all 77 unique managed fields matching default/config.yaml and passing validation', () => {
+    test('contains all 80 unique managed fields matching default/config.yaml and passing validation', () => {
         const sectionIds = new Set(RUNTIME_CONFIG_SECTIONS.map(section => section.id));
         const seenKeys = new Set();
 
-        expect(RUNTIME_CONFIG_FIELDS).toHaveLength(77);
-        expect(RUNTIME_CONFIG_FIELD_MAP.size).toBe(77);
+        expect(RUNTIME_CONFIG_FIELDS).toHaveLength(80);
+        expect(RUNTIME_CONFIG_FIELD_MAP.size).toBe(80);
         expect(RUNTIME_CONFIG_FIELD_MAP.get('nanogpt.useDirectApi')).toMatchObject({
             key: 'nanogpt.useDirectApi',
             path: ['nanogpt', 'useDirectApi'],
@@ -188,6 +188,27 @@ describe('validateFieldValue strict validation', () => {
             false,
         ]) {
             expect(validateFieldValue(target, badUrl).ok).toBe(false);
+        }
+    });
+
+    test('trustedProxies accepts IP patterns and the all-proxies wildcard and rejects invalid entries', () => {
+        const target = field('forwardedHeaders.trustedProxies');
+        expect(validateFieldValue(target, ['127.0.0.1', '::1', '10.0.0.0/8', '*'])).toEqual({
+            ok: true,
+            value: ['127.0.0.1', '::1', '10.0.0.0/8', '*'],
+        });
+
+        for (const bad of [['bad'], [''], [42], '127.0.0.1', null]) {
+            expect(validateFieldValue(target, bad).ok).toBe(false);
+        }
+    });
+
+    test('uploads.maxFileSizeMb accepts non-negative integer megabytes', () => {
+        const target = field('uploads.maxFileSizeMb');
+        expect(validateFieldValue(target, 0)).toEqual({ ok: true, value: 0 });
+        expect(validateFieldValue(target, 500)).toEqual({ ok: true, value: 500 });
+        for (const bad of [-1, 1.5, '500', null]) {
+            expect(validateFieldValue(target, bad).ok).toBe(false);
         }
     });
 

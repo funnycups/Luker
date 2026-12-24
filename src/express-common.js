@@ -117,22 +117,16 @@ function getForwardedIpOptions(overrides = {}) {
     };
 }
 
-/** @type {string[]|undefined} */
-let trustedProxies;
-
 /**
  * Gets the valid entries of the configured trusted proxies.
  * @returns {string[]} IP patterns of the trusted proxies
  */
 function getTrustedProxies() {
-    if (!trustedProxies) {
-        const configured = getConfigValue('forwardedHeaders.trustedProxies', ['127.0.0.1', '::1']);
-        const entries = Array.isArray(configured) ? configured : [];
-        trustedProxies = entries.includes('*')
-            ? ['*']
-            : filterValidIpPatterns(entries, (entry, message) => `Warning: Ignoring invalid forwardedHeaders.trustedProxies entry ${entry} - ${message}`);
-    }
-    return trustedProxies;
+    const configured = getConfigValue('forwardedHeaders.trustedProxies', ['127.0.0.1', '::1']);
+    const entries = Array.isArray(configured) ? configured : [];
+    return entries.includes('*')
+        ? ['*']
+        : filterValidIpPatterns(entries, (entry, message) => `Warning: Ignoring invalid forwardedHeaders.trustedProxies entry ${entry} - ${message}`);
 }
 
 /** Peers that were already told about, so the hint below is printed once for each. */

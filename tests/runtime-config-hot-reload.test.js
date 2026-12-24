@@ -437,6 +437,59 @@ describe('runtime config hot-reload and bundle mode latching', () => {
         expect(fs.existsSync(path.join(userDirs.thumbnailsAvatar, 'second.png'))).toBe(true);
     });
 
+    test('forwardedHeaders.requireTrustedProxy and trustedProxies reload live', async () => {
+        const configPath = await createTempConfig({
+            forwardedHeaders: {
+                xRealIp: true,
+                cfConnectingIp: false,
+                xForwardedFor: true,
+                requireTrustedProxy: true,
+                trustedProxies: ['127.0.0.1'],
+            },
+        });
+
+        jest.resetModules();
+        const utilMod = await import('../src/util.js');
+        utilMod.setConfigFilePath(configPath);
+        utilMod.reloadConfigCache();
+
+        const { getRealOrForwardedIp } = await import('../src/express-common.js');
+        const req = {
+            socket: { remoteAddress: '127.0.0.1' },
+            headers: { 'x-real-ip': '198.51.100.10' },
+        };
+        const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            expect(getRealOrForwardedIp(req)).toBe('198.51.100.10');
+
+            writeConfig(configPath, {
+                forwardedHeaders: {
+                    xRealIp: true,
+                    cfConnectingIp: false,
+                    xForwardedFor: true,
+                    requireTrustedProxy: true,
+                    trustedProxies: ['10.0.0.1'],
+                },
+            });
+            utilMod.reloadConfigCache();
+            expect(getRealOrForwardedIp(req)).toBeUndefined();
+
+            writeConfig(configPath, {
+                forwardedHeaders: {
+                    xRealIp: true,
+                    cfConnectingIp: false,
+                    xForwardedFor: true,
+                    requireTrustedProxy: false,
+                    trustedProxies: ['10.0.0.1'],
+                },
+            });
+            utilMod.reloadConfigCache();
+            expect(getRealOrForwardedIp(req)).toBe('198.51.100.10');
+        } finally {
+            warnSpy.mockRestore();
+        }
+    });
+
     test('tokenizers reloads enableDownloadableTokenizers live', async () => {
         const configPath = await createTempConfig({ enableDownloadableTokenizers: false });
         globalThis.DATA_ROOT = makeTempDir('luker-tok-data-');
