@@ -877,6 +877,15 @@ export async function dispatchOpenAICompatible(ctx) {
             console.debug('OpenRouter Gemini history cache:', plan);
         }
 
+        const openAITokenLimitParameter = source === CHAT_COMPLETION_SOURCES.OPENAI && !isTextCompletion
+            ? body.openai_token_limit_parameter
+            : undefined;
+        const explicitOpenAITokenLimit = openAITokenLimitParameter === 'max_tokens'
+            ? (body.max_tokens ?? body.max_completion_tokens)
+            : openAITokenLimitParameter === 'max_completion_tokens'
+                ? (body.max_completion_tokens ?? body.max_tokens)
+                : undefined;
+
         // Unified capability normalization before applying user custom_include_body overrides.
         const thinkingActive = bodyParams.thinking?.type === 'enabled'
             ? true
@@ -890,16 +899,12 @@ export async function dispatchOpenAICompatible(ctx) {
         });
 
         // Respect explicit OpenAI output token limit parameter overrides when requested by the caller.
-        if (source === CHAT_COMPLETION_SOURCES.OPENAI && !isTextCompletion) {
-            if (body.openai_token_limit_parameter === 'max_tokens') {
-                const limit = requestBody.max_tokens ?? requestBody.max_completion_tokens;
-                if (limit !== undefined) requestBody.max_tokens = limit;
-                delete requestBody.max_completion_tokens;
-            } else if (body.openai_token_limit_parameter === 'max_completion_tokens') {
-                const limit = requestBody.max_completion_tokens ?? requestBody.max_tokens;
-                if (limit !== undefined) requestBody.max_completion_tokens = limit;
-                delete requestBody.max_tokens;
-            }
+        if (openAITokenLimitParameter === 'max_tokens') {
+            if (explicitOpenAITokenLimit !== undefined) requestBody.max_tokens = explicitOpenAITokenLimit;
+            delete requestBody.max_completion_tokens;
+        } else if (openAITokenLimitParameter === 'max_completion_tokens') {
+            if (explicitOpenAITokenLimit !== undefined) requestBody.max_completion_tokens = explicitOpenAITokenLimit;
+            delete requestBody.max_tokens;
         }
 
         applyAdditionalParameters(requestBody, headers, body);

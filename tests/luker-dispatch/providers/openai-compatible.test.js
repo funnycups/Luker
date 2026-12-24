@@ -1854,6 +1854,36 @@ describe('dispatchOpenAICompatible', () => {
             expect('frequency_penalty' in gpt54OffSent).toBe(false);
         });
 
+        test('explicit openai_token_limit_parameter preserves the selected token field after capability normalization', async () => {
+            const maxTokensCtx = fakeCtx({
+                body: {
+                    model: 'gpt-6-astra',
+                    max_tokens: 321,
+                    max_completion_tokens: 999,
+                    openai_token_limit_parameter: 'max_tokens',
+                },
+                secretMap: { api_key_openai: 'oa-key' },
+            });
+            await dispatchOpenAICompatible(maxTokensCtx);
+            const maxTokensSent = JSON.parse(maxTokensCtx.fetch.mock.calls[0][1].body);
+            expect(maxTokensSent.max_tokens).toBe(321);
+            expect('max_completion_tokens' in maxTokensSent).toBe(false);
+
+            const maxCompletionCtx = fakeCtx({
+                body: {
+                    model: 'gpt-4o',
+                    max_tokens: 999,
+                    max_completion_tokens: 321,
+                    openai_token_limit_parameter: 'max_completion_tokens',
+                },
+                secretMap: { api_key_openai: 'oa-key' },
+            });
+            await dispatchOpenAICompatible(maxCompletionCtx);
+            const maxCompletionSent = JSON.parse(maxCompletionCtx.fetch.mock.calls[0][1].body);
+            expect(maxCompletionSent.max_completion_tokens).toBe(321);
+            expect('max_tokens' in maxCompletionSent).toBe(false);
+        });
+
         test('OpenRouter Gemini cache-support probe aborts immediately on ctx.signal and skips main completion request', async () => {
             const ac = new AbortController();
             const onFetch = jest.fn((url, init) => {

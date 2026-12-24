@@ -3763,6 +3763,7 @@ export function applyOpenAITokenLimit(payload, settings, limit) {
     }
 
     const mode = settings.openai_token_limit_parameter ?? 'auto';
+    payload.openai_token_limit_parameter = mode;
     // New GPT generations can arrive in the API model list before they have dedicated rules.
     const major = /^(?:openai\/)?gpt-(\d+)(?:\.\d+)?(?:-|$)/i.exec(payload.model)?.[1];
     const useCompletionTokens = Number(major) >= 5 || payload.max_completion_tokens != null;

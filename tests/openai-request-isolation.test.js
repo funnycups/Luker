@@ -260,6 +260,7 @@ beforeEach(() => {
     openaiMod.oai_settings.proxy_password = '';
     openaiMod.oai_settings.base_url = '';
     openaiMod.oai_settings.stream_openai = false;
+    openaiMod.oai_settings.openai_token_limit_parameter = 'auto';
 
     const payload = {
         choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
@@ -742,5 +743,59 @@ describe('openai.js main profile secret_id binding and isolated request state is
     test('isImageInliningSupported ignores global non-openai main_api when given an isolated settings snapshot', () => {
         const isolated = { ...openaiMod.oai_settings, chat_completion_source: 'openai', openai_model: 'gpt-4o' };
         expect(openaiMod.isImageInliningSupported(isolated)).toBe(true);
+    });
+
+    test('sendOpenAIRequest forwards the selected OpenAI token limit parameter to the backend', async () => {
+        const settings = {
+            ...openaiMod.oai_settings,
+            chat_completion_source: 'openai',
+            openai_token_limit_parameter: 'max_tokens',
+        };
+        const payload = { chat_completion_source: 'openai', model: 'gpt-5.6', max_tokens: 300 };
+        openaiMod.applyOpenAITokenLimit(payload, settings, 300);
+        expect(payload).toEqual({
+            chat_completion_source: 'openai',
+            model: 'gpt-5.6',
+            openai_token_limit_parameter: 'max_tokens',
+            max_tokens: 300,
+        });
+
+        const completionPayload = { chat_completion_source: 'openai', model: 'gpt-4o', max_tokens: 300 };
+        openaiMod.applyOpenAITokenLimit(completionPayload, {
+            ...settings,
+            openai_token_limit_parameter: 'max_completion_tokens',
+        }, 300);
+        expect(completionPayload).toEqual({
+            chat_completion_source: 'openai',
+            model: 'gpt-4o',
+            openai_token_limit_parameter: 'max_completion_tokens',
+            max_completion_tokens: 300,
+        });
+
+        const autoPayload = { chat_completion_source: 'openai', model: 'gpt-7', max_tokens: 300 };
+        openaiMod.applyOpenAITokenLimit(autoPayload, { ...settings, openai_token_limit_parameter: 'auto' }, 300);
+        expect(autoPayload).toEqual({
+            chat_completion_source: 'openai',
+            model: 'gpt-7',
+            openai_token_limit_parameter: 'auto',
+            max_completion_tokens: 300,
+        });
+
+        const openrouterPayload = { chat_completion_source: 'openrouter', model: 'openai/gpt-7', max_tokens: 300 };
+        openaiMod.applyOpenAITokenLimit(openrouterPayload, settings, 300);
+        expect(openrouterPayload).toEqual({ chat_completion_source: 'openrouter', model: 'openai/gpt-7', max_tokens: 300 });
+
+        openaiMod.oai_settings.chat_completion_source = 'openai';
+        openaiMod.oai_settings.openai_model = 'gpt-5.6';
+        openaiMod.oai_settings.openai_token_limit_parameter = 'max_tokens';
+        openaiMod.oai_settings.openai_max_tokens = 333;
+        await openaiMod.sendOpenAIRequest('quiet', [{ role: 'user', content: 'hi' }], new AbortController().signal, {
+            transientSessionId: 'ts-token-limit',
+            requestScope: 'extension_internal',
+        });
+        const sent = JSON.parse(fetchMock.mock.calls[0][1].body);
+        expect(sent.openai_token_limit_parameter).toBe('max_tokens');
+        expect(sent.max_tokens).toBe(333);
+        expect(sent).not.toHaveProperty('max_completion_tokens');
     });
 });
