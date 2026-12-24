@@ -50,13 +50,13 @@ afterEach(() => {
 });
 
 describe('admin-config-metadata parity and browser purity', () => {
-    test('covers the exact same 6 sections and 76 fields, applyMode, and sensitive flags as backend schema', () => {
+    test('covers the exact same 6 sections and 77 fields, applyMode, and sensitive flags as backend schema', () => {
         const sections = getConfigSections();
         expect(sections.map(s => s.id)).toEqual(RUNTIME_CONFIG_SECTIONS.map(s => s.id));
         expect(sections).toHaveLength(6);
 
         const fields = getConfigFields();
-        expect(fields).toHaveLength(76);
+        expect(fields).toHaveLength(77);
         expect(fields).toHaveLength(RUNTIME_CONFIG_FIELDS.length);
 
         const backendByKey = new Map(RUNTIME_CONFIG_FIELDS.map(f => [f.key, f]));

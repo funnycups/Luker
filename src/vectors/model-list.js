@@ -15,6 +15,7 @@ const fetch = guardAbortedFetch(rawFetch);
 
 import { SECRET_KEYS, SecretResolutionError, parseRequestedSecretId, resolveRequestSecret } from '../secrets/manager.js';
 import { getCommonCredentials } from './source-settings.js';
+import { NANOGPT_HOST } from '../nanogpt-host.js';
 import { getConfigValue, trimV1 } from '../util.js';
 import { normalizeProviderBaseUrl } from '../util/base-url.js';
 import {
@@ -47,7 +48,7 @@ const DEFAULT_URLS = {
     togetherai: 'https://api.together.xyz/v1',
     openrouter: 'https://openrouter.ai/api/v1',
     electronhub: 'https://api.electronhub.ai/v1',
-    nanogpt: 'https://nano-gpt.com/api/v1',
+    nanogpt: `${NANOGPT_HOST}/api/v1`,
     siliconflow: 'https://api.siliconflow.com/v1',
     siliconflowCn: 'https://api.siliconflow.cn/v1',
     makersuite: 'https://generativelanguage.googleapis.com',

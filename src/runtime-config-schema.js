@@ -430,7 +430,7 @@ export const RUNTIME_CONFIG_FIELDS = Object.freeze([
         applyMode: 'live',
     }),
 
-    // providers (17)
+    // providers (18)
     defineField({
         key: 'claude.enableSystemPromptCache',
         section: 'providers',
@@ -541,6 +541,13 @@ export const RUNTIME_CONFIG_FIELDS = Object.freeze([
         type: 'boolean',
         defaultValue: false,
         applyMode: 'live',
+    }),
+    defineField({
+        key: 'nanogpt.useDirectApi',
+        section: 'providers',
+        type: 'boolean',
+        defaultValue: false,
+        applyMode: 'restart',
     }),
     defineField({
         key: 'deepl.formality',

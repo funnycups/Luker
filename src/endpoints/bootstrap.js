@@ -1,6 +1,7 @@
 import express from 'express';
 
 import { getConfigValue, getImages } from '../util.js';
+import { NANOGPT_HOST } from '../nanogpt-host.js';
 import { getCharactersSnapshot } from '../characters/service.js';
 import { getGroupsSnapshot } from '../groups/service.js';
 import { SecretManager } from './secrets.js';
@@ -16,6 +17,7 @@ router.get('/bootstrap/metadata', (request, response) => {
             enable_extensions: !!getConfigValue('extensions.enabled', true, 'boolean'),
             enable_extensions_auto_update: !!getConfigValue('extensions.autoUpdate', true, 'boolean'),
             enable_accounts: !!getConfigValue('enableUserAccounts', false, 'boolean'),
+            nanogpt_host: NANOGPT_HOST,
             request_compression: getRequestCompressionConfig(),
             secret_state: new SecretManager(request.user.directories).getSecretState(),
         });

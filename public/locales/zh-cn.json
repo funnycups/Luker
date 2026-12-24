@@ -9302,6 +9302,8 @@
     "Optional system prompt prepended to OpenAI image captioning requests.": "可选系统提示词，将附加在 OpenAI 图片描述请求之前。",
     "Mistral assistant prefix": "Mistral 助手前缀",
     "Enable prefix prefill for the trailing assistant message in Mistral requests.": "在 Mistral 请求中对末尾助手消息启用前缀预填。",
+    "NanoGPT direct API host": "NanoGPT 直连 API 主机",
+    "Use api.nano-gpt.com instead of nano-gpt.com for larger requests and longer inference. Keep disabled in IPv6-only environments.": "使用 api.nano-gpt.com 替代 nano-gpt.com 以支持更大请求与更长推理耗时，纯 IPv6 环境请保持关闭。",
     "DeepL formality": "DeepL 语气正式度",
     "Tone preference sent to the DeepL translation API.": "发送给 DeepL 翻译 API 的语气偏好。",
     "Prompt placeholder text": "提示词占位文本",

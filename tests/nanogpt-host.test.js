@@ -34,6 +34,11 @@ const secretsMock = {
             this.status = status;
         }
     },
+    SecretManager: class SecretManager {
+        getSecretState() {
+            return {};
+        }
+    },
     SECRET_KEYS: { NANOGPT: 'api_key_nanogpt' },
     SECRETS_FILE: 'secrets.json',
     allowKeysExposure: false,
@@ -240,6 +245,29 @@ describe('NanoGPT host selection', () => {
             expect(await getOpenAIVector('text', 'nanogpt', {})).toEqual([1]);
             expect(fetchMock.mock.calls[0][0]).toBe(`${host}/api/v1/embeddings`);
             expect(fetchMock.mock.calls[0][1].headers.Authorization).toBe('Bearer test-key');
+        });
+
+        test('vector model-list adapter', async () => {
+            fetchMock.mockResolvedValue(jsonResponse({
+                data: [{ id: 'nvidia/Nemotron-3.5-Embed-1B-BF16', name: 'Nemotron 3.5 Embed 1B' }],
+            }));
+            jest.resetModules();
+            await applyConfig(value);
+            const { listModels } = await import('../src/vectors/model-list.js');
+            const models = await listModels({
+                source: 'nanogpt',
+                request: { body: {}, user: { profile: { handle: 'test-user' }, directories: {} } },
+            });
+            expect(fetchMock.mock.calls[0][0]).toBe(`${host}/api/v1/embedding-models`);
+            expect(models).toEqual([{ id: 'nvidia/Nemotron-3.5-Embed-1B-BF16', name: 'Nemotron 3.5 Embed 1B' }]);
+        });
+
+        test('bootstrap metadata exposes configured nanogpt_host', async () => {
+            const base = await start(value, '../src/endpoints/bootstrap.js', '/api');
+            const res = await global.fetch(`${base}/bootstrap/metadata`);
+            expect(res.status).toBe(200);
+            const body = await res.json();
+            expect(body.nanogpt_host).toBe(host);
         });
     });
 });

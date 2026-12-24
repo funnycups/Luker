@@ -20,6 +20,7 @@ import {
 } from './profile-normalization.js';
 import { normalizeCustomEndpoint, validateCustomSnapshot } from '../../custom-connection.js';
 import { reconcileCustomCredential } from '../../custom-providers.js';
+import { getNanoGptDefaultApiUrl } from '../../lib/provider-host-config.js';
 
 export { resolveLegacyProxyEntry };
 
@@ -244,7 +245,7 @@ const CHAT_QUICK_PROVIDER_SPECS = [
         secretKeyName: 'NANOGPT',
         supportsUrlOverride: true,
         requiresUrl: false,
-        defaultUrl: 'https://nano-gpt.com/api/v1',
+        defaultUrl: '',
         requiresKey: true,
         urlProfileField: 'base-url',
         probeUrlField: 'base_url',
@@ -338,7 +339,6 @@ const EMBED_DEFAULT_URLS = {
     openrouter: 'https://openrouter.ai/api/v1',
     electronhub: 'https://api.electronhub.ai/v1',
     chutes: 'https://api.chutes.ai',
-    nanogpt: 'https://nano-gpt.com/api/v1',
     siliconflow: 'https://api.siliconflow.com/v1',
     palm: 'https://generativelanguage.googleapis.com',
 };
@@ -358,7 +358,8 @@ function getWebLlmEmbeddingModelsDefault() {
     }));
 }
 
-function buildQuickCatalog(mode, secretKeys) {
+function buildQuickCatalog(mode, secretKeys, getNanoGptDefaultUrl = getNanoGptDefaultApiUrl) {
+    const nanogptDefaultUrl = String(getNanoGptDefaultUrl?.() || '').trim();
     if (mode === 'chat') {
         return CHAT_QUICK_PROVIDER_SPECS
             .filter((entry) => !EXCLUDED_QUICK_SOURCES.has(entry.id))
@@ -368,7 +369,7 @@ function buildQuickCatalog(mode, secretKeys) {
                 secretKey: secretKeys[entry.secretKeyName] || null,
                 supportsUrlOverride: entry.supportsUrlOverride,
                 requiresUrl: entry.requiresUrl,
-                defaultUrl: entry.defaultUrl,
+                defaultUrl: entry.id === 'nanogpt' ? nanogptDefaultUrl : entry.defaultUrl,
                 requiresKey: entry.requiresKey,
                 supportsModelList: !CHAT_NO_MODEL_LIST_SOURCES.has(entry.id),
                 defaultModel: '',
@@ -387,7 +388,9 @@ function buildQuickCatalog(mode, secretKeys) {
                 secretKey: def.secretKey ?? null,
                 supportsUrlOverride: Boolean(def.needsUrl || def.urlOptional),
                 requiresUrl: Boolean(def.needsUrl && !def.urlOptional),
-                defaultUrl: defaultUrls[def.id] || '',
+                defaultUrl: mode === EMBED_MODE && def.id === 'nanogpt'
+                    ? nanogptDefaultUrl
+                    : (defaultUrls[def.id] || ''),
                 requiresKey: Boolean(def.needsKey),
                 supportsModelList: mode === EMBED_MODE ? !EMBED_NO_MODEL_LIST_SOURCES.has(def.id) : true,
                 defaultModel: String(def.defaultModel || ''),
@@ -811,10 +814,11 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
         onAuxiliaryConfigChanged,
         notifyWorkbench,
         getProxyPresets,
+        getNanoGptDefaultUrl = getNanoGptDefaultApiUrl,
     } = deps;
 
     function getQuickProviderCatalog(mode) {
-        return buildQuickCatalog(String(mode || '').trim(), SECRET_KEYS);
+        return buildQuickCatalog(String(mode || '').trim(), SECRET_KEYS, getNanoGptDefaultUrl);
     }
 
     async function selectMainProfile(profileId) {

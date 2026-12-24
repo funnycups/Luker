@@ -63,12 +63,20 @@ describe('runtime-config-schema metadata invariants', () => {
         ]);
     });
 
-    test('contains all 76 unique managed fields matching default/config.yaml and passing validation', () => {
+    test('contains all 77 unique managed fields matching default/config.yaml and passing validation', () => {
         const sectionIds = new Set(RUNTIME_CONFIG_SECTIONS.map(section => section.id));
         const seenKeys = new Set();
 
-        expect(RUNTIME_CONFIG_FIELDS).toHaveLength(76);
-        expect(RUNTIME_CONFIG_FIELD_MAP.size).toBe(76);
+        expect(RUNTIME_CONFIG_FIELDS).toHaveLength(77);
+        expect(RUNTIME_CONFIG_FIELD_MAP.size).toBe(77);
+        expect(RUNTIME_CONFIG_FIELD_MAP.get('nanogpt.useDirectApi')).toMatchObject({
+            key: 'nanogpt.useDirectApi',
+            path: ['nanogpt', 'useDirectApi'],
+            section: 'providers',
+            type: 'boolean',
+            defaultValue: false,
+            applyMode: 'restart',
+        });
 
         for (const field of RUNTIME_CONFIG_FIELDS) {
             expect(seenKeys.has(field.key)).toBe(false);

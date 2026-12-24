@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globa
 import { CC_PROFILE_DEFAULTS } from '../../public/scripts/extensions/connection-manager/profile-normalization.js';
 import { validateCustomSnapshot } from '../../public/scripts/custom-connection.js';
 import { getProfileCustomConnection } from '../../public/scripts/custom-providers.js';
+import { loadResourceBootstrap, resetResourceReads } from '../../public/scripts/resource-read.js';
 
 const mockExtensionSettings = { connectionManager: { profiles: [] } };
 jest.unstable_mockModule('../../public/script.js', () => ({
@@ -345,6 +346,49 @@ describe('connection-manager workbench API facade', () => {
         test('unknown mode returns empty array', () => {
             const { api } = createHarness();
             expect(api.getQuickProviderCatalog('unknown')).toEqual([]);
+        });
+
+        test('derives NanoGPT defaultUrl dynamically from server bootstrap metadata (useDirectApi false vs true)', async () => {
+            const origFetch = globalThis.fetch;
+            try {
+                resetResourceReads();
+                globalThis.fetch = jest.fn(async () => ({
+                    ok: true,
+                    status: 200,
+                    headers: new Headers({ 'content-type': 'application/json' }),
+                    json: async () => ({
+                        account: 'default-user',
+                        nanogpt_host: 'https://api.nano-gpt.com',
+                    }),
+                }));
+                await loadResourceBootstrap();
+
+                const { api } = createHarness();
+                const chatNano = api.getQuickProviderCatalog('chat').find((p) => p.id === 'nanogpt');
+                const embedNano = api.getQuickProviderCatalog('embed').find((p) => p.id === 'nanogpt');
+                expect(chatNano?.defaultUrl).toBe('https://api.nano-gpt.com/api/v1');
+                expect(embedNano?.defaultUrl).toBe('https://api.nano-gpt.com/api/v1');
+
+                resetResourceReads();
+                globalThis.fetch = jest.fn(async () => ({
+                    ok: true,
+                    status: 200,
+                    headers: new Headers({ 'content-type': 'application/json' }),
+                    json: async () => ({
+                        account: 'default-user',
+                        nanogpt_host: 'https://nano-gpt.com',
+                    }),
+                }));
+                await loadResourceBootstrap();
+
+                const chatWebsite = api.getQuickProviderCatalog('chat').find((p) => p.id === 'nanogpt');
+                const embedWebsite = api.getQuickProviderCatalog('embed').find((p) => p.id === 'nanogpt');
+                expect(chatWebsite?.defaultUrl).toBe('https://nano-gpt.com/api/v1');
+                expect(embedWebsite?.defaultUrl).toBe('https://nano-gpt.com/api/v1');
+            } finally {
+                resetResourceReads();
+                globalThis.fetch = origFetch;
+            }
         });
     });
 

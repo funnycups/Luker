@@ -6,6 +6,7 @@
  * persisted here: the browser HTTP cache owns storage and revalidation.
  */
 
+import { resetConfiguredNanoGptHost, setConfiguredNanoGptHost } from './lib/provider-host-config.js';
 import { BULK_RESOURCE_READ_CONCURRENCY, mapWithConcurrency } from './util/concurrent-map.js';
 
 const inFlight = new Map();
@@ -302,6 +303,7 @@ export async function loadResourceBootstrap({ signal, url = '/api/bootstrap/meta
                 throw resourceError('invalid_resource', url, 'Bootstrap metadata has no account.');
             }
             cachedResourceAccount = value.account;
+            setConfiguredNanoGptHost(value.nanogpt_host);
             return value;
         }).catch((error) => {
             if (bootstrapPromise === currentPromise) {
@@ -416,4 +418,5 @@ export function resetResourceReads() {
     generations.clear();
     bootstrapPromise = null;
     cachedResourceAccount = null;
+    resetConfiguredNanoGptHost();
 }

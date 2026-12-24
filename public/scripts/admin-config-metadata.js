@@ -218,7 +218,7 @@ function getModeOptions(fieldKey) {
 }
 
 /**
- * Returns localized presentation metadata for all 76 managed runtime config fields.
+ * Returns localized presentation metadata for all 77 managed runtime config fields.
  * Parity with `src/runtime-config-schema.js` is enforced by `tests/admin-config-metadata.test.js`.
  * @returns {ConfigFieldMeta[]}
  */
@@ -885,7 +885,7 @@ export function getConfigFields() {
             visible: ALWAYS_VISIBLE,
         },
 
-        // ---------- providers (17) ----------
+        // ---------- providers (18) ----------
         {
             key: 'claude.enableSystemPromptCache',
             section: 'providers',
@@ -1105,6 +1105,19 @@ export function getConfigFields() {
             keywords: ['mistral', 'prefix', 'prefill', 'assistant'],
             control: 'toggle',
             applyMode: 'live',
+            defaultValue: false,
+            dependsOn: [],
+            visible: ALWAYS_VISIBLE,
+        },
+        {
+            key: 'nanogpt.useDirectApi',
+            section: 'providers',
+            group: 'otherProviders',
+            label: t`NanoGPT direct API host`,
+            description: t`Use api.nano-gpt.com instead of nano-gpt.com for larger requests and longer inference. Keep disabled in IPv6-only environments.`,
+            keywords: ['nanogpt', 'nano-gpt', 'direct', 'api', 'host', 'ipv6'],
+            control: 'toggle',
+            applyMode: 'restart',
             defaultValue: false,
             dependsOn: [],
             visible: ALWAYS_VISIBLE,
