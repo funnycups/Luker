@@ -19,7 +19,11 @@ import {
     resolveLegacyProxyEntry,
 } from './profile-normalization.js';
 import { normalizeCustomEndpoint, validateCustomSnapshot } from '../../custom-connection.js';
-import { reconcileCustomCredential } from '../../custom-providers.js';
+import {
+    getProfileCustomConnection,
+    reconcileCustomCredential,
+    resolveLegacyCustomConnection,
+} from '../../custom-providers.js';
 import { getNanoGptDefaultApiUrl } from '../../lib/provider-host-config.js';
 
 export { resolveLegacyProxyEntry };
@@ -456,6 +460,8 @@ function resolveExistingChatHttpUrl(profile, legacyProxyUrl = '') {
     if (isHttpUrl(rawBaseUrl)) return rawBaseUrl;
     const rawApiUrl = String(profile?.['api-url'] || '').trim();
     if (isHttpUrl(rawApiUrl)) return rawApiUrl;
+    const rawCustomField = String(profile?.custom_url || '').trim();
+    if (profile?.api === 'custom' && isHttpUrl(rawCustomField)) return rawCustomField;
     const rawCustomUrl = String(profile?.['custom-connection']?.settings?.custom_url || '').trim();
     if (profile?.api === 'custom' && isHttpUrl(rawCustomUrl)) return rawCustomUrl;
     const cleanLegacy = String(legacyProxyUrl || '').trim();
@@ -463,19 +469,30 @@ function resolveExistingChatHttpUrl(profile, legacyProxyUrl = '') {
     return '';
 }
 
-function extractValidExistingCustomSnapshot(profile) {
-    if (!profile || !Object.hasOwn(profile, 'custom-connection')) {
-        return null;
-    }
-    const raw = profile['custom-connection'];
-    if (!raw || typeof raw !== 'object' || raw.excluded === true) {
-        return null;
-    }
-    try {
-        return validateCustomSnapshot(raw);
-    } catch {
-        return null;
-    }
+function buildLegacyCustomProfileSnapshot(profile, existingHttpUrl = '') {
+    const rawPost = String(profile?.['prompt-post-processing'] ?? profile?.custom_prompt_post_processing ?? '').trim();
+    const normalizedPost = rawPost === 'none' ? '' : rawPost;
+    const oldSecretId = String(profile?.['secret-id'] || '').trim() || null;
+    const manualBaselineSettings = {
+        custom_url: String(existingHttpUrl || profile?.['api-url'] || profile?.custom_url || ''),
+        custom_model: String(profile?.model ?? profile?.custom_model ?? ''),
+        custom_include_headers: String(profile?.['custom-include-headers'] ?? profile?.custom_include_headers ?? ''),
+        custom_include_body: String(profile?.['custom-include-body'] ?? profile?.custom_include_body ?? ''),
+        custom_exclude_body: String(profile?.['custom-exclude-body'] ?? profile?.custom_exclude_body ?? ''),
+        custom_prompt_post_processing: normalizedPost,
+        custom_provider_state: {
+            version: 1,
+            active: {
+                provider: null,
+                models: { mode: 'discover', suggestions: [] },
+                auth: { mode: 'bearer', required: false },
+                credential: { mode: 'legacy-custom', id: oldSecretId },
+            },
+            manual: null,
+            drafts: {},
+        },
+    };
+    return resolveLegacyCustomConnection(manualBaselineSettings, profile, {}, oldSecretId);
 }
 
 /**
@@ -1129,12 +1146,32 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
                 const legacyProxy = resolveLegacyProxyEntry(target, proxyPresets);
                 const legacyProxyUrl = isHttpUrl(legacyProxy.url) ? legacyProxy.url : '';
                 const existingHttpUrl = resolveExistingChatHttpUrl(target, legacyProxyUrl);
+                let existingCustomSnapshot = null;
+                let existingCustomExcluded = false;
+                if (existingSource === 'custom') {
+                    try {
+                        const resolvedExisting = getProfileCustomConnection(target);
+                        if (resolvedExisting === null) {
+                            existingCustomExcluded = true;
+                        } else if (resolvedExisting !== undefined) {
+                            existingCustomSnapshot = resolvedExisting;
+                        } else if (requestedProvider.id === 'custom') {
+                            existingCustomSnapshot = buildLegacyCustomProfileSnapshot(target, existingHttpUrl);
+                        }
+                    } catch (error) {
+                        return { ok: false, error: String(error?.message || error) };
+                    }
+                }
+                const isExcludedCustomEdit = existingCustomExcluded && requestedProvider.id === 'custom';
+
                 const hasExplicitApiUrl = Object.hasOwn(spec, 'apiUrl');
-                const apiUrl = hasExplicitApiUrl
-                    ? String(spec.apiUrl ?? '').trim()
-                    : existingHttpUrl;
-                const apiUrlChanged = hasExplicitApiUrl && apiUrl !== existingHttpUrl;
-                if (requestedProvider.requiresUrl && !apiUrl) {
+                const apiUrl = isExcludedCustomEdit
+                    ? ''
+                    : (hasExplicitApiUrl
+                        ? String(spec.apiUrl ?? '').trim()
+                        : existingHttpUrl);
+                const apiUrlChanged = !isExcludedCustomEdit && hasExplicitApiUrl && apiUrl !== existingHttpUrl;
+                if (!isExcludedCustomEdit && requestedProvider.requiresUrl && !apiUrl) {
                     return { ok: false, error: `Server URL is required for ${requestedProvider.label}.` };
                 }
                 if (apiUrl && !requestedProvider.supportsUrlOverride) {
@@ -1147,7 +1184,7 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
                     }
                 }
                 let normalizedCustomEndpoint = '';
-                if (requestedProvider.id === 'custom') {
+                if (requestedProvider.id === 'custom' && !isExcludedCustomEdit) {
                     try {
                         normalizedCustomEndpoint = normalizeCustomEndpoint(apiUrl);
                     } catch (error) {
@@ -1155,24 +1192,23 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
                     }
                 }
 
-                const existingCustomSnapshot = existingSource === 'custom'
-                    ? extractValidExistingCustomSnapshot(target)
-                    : null;
-
                 const proxyName = String(target.proxy || '').trim();
-                const isUnmigratedLegacyProxy = !String(target['base-url'] || '').trim()
+                const isUnmigratedLegacyProxy = !isExcludedCustomEdit
+                    && !String(target['base-url'] || '').trim()
                     && Boolean(
                         (proxyName && proxyName !== 'None')
                         || String(target['proxy-url'] || '').trim()
                         || String(target['proxy-password'] || '').trim(),
                     );
-                const apiKey = typeof spec.apiKey === 'string'
-                    ? spec.apiKey.trim()
-                    : String(spec.apiKey ?? '').trim();
+                const apiKey = isExcludedCustomEdit
+                    ? ''
+                    : (typeof spec.apiKey === 'string'
+                        ? spec.apiKey.trim()
+                        : String(spec.apiKey ?? '').trim());
                 const isSameSource = existingSource === requestedProvider.id;
                 const keepLegacyProxy = isUnmigratedLegacyProxy && isSameSource && !apiUrlChanged && !apiKey;
                 const isMain = cm.selectedProfile === target.id;
-                const wroteNewSecret = Boolean(!keepLegacyProxy && apiKey && requestedProvider.secretKey);
+                const wroteNewSecret = Boolean(!isExcludedCustomEdit && !keepLegacyProxy && apiKey && requestedProvider.secretKey);
 
                 let nextSecretId = '';
                 if (!keepLegacyProxy) {
@@ -1200,16 +1236,22 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
                     }
                 }
                 delete target.exclude;
+                delete target.custom_url;
+                delete target.custom_model;
                 target.mode = 'cc';
                 target.name = name;
                 target.api = requestedProvider.id;
 
-                if (hasExplicitModel) {
+                if (isExcludedCustomEdit) {
+                    delete target.model;
+                } else if (hasExplicitModel) {
                     if (requestedModel) {
                         target.model = requestedModel;
                     } else {
                         delete target.model;
                     }
+                } else if (!target.model && existingCustomSnapshot?.settings?.custom_model) {
+                    target.model = existingCustomSnapshot.settings.custom_model;
                 }
 
                 if (!keepLegacyProxy) {
@@ -1248,7 +1290,12 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
                 }
                 applyChatAdvancedOptions(target, advancedCheck.value, { isChatCompletion: true });
 
-                if (requestedProvider.id === 'custom') {
+                if (isExcludedCustomEdit) {
+                    target['custom-connection'] = { version: 1, excluded: true };
+                    delete target['secret-id'];
+                    delete target['strict-secret-id'];
+                    delete target['api-url'];
+                } else if (requestedProvider.id === 'custom') {
                     const baseSettings = existingCustomSnapshot?.settings;
                     let nextAuth = existingCustomSnapshot
                         ? structuredClone(existingCustomSnapshot.auth)
@@ -1280,28 +1327,13 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
                             } else {
                                 existingCredential = prevCred;
                             }
-                        } else if (existingSource === 'custom' && nextSecretId) {
-                            let prevEndpoint = '';
-                            try {
-                                prevEndpoint = existingHttpUrl ? normalizeCustomEndpoint(existingHttpUrl) : '';
-                            } catch {
-                                prevEndpoint = '';
-                            }
-                            existingCredential = prevEndpoint
-                                ? {
-                                    mode: 'reference',
-                                    key: requestedProvider.secretKey,
-                                    id: nextSecretId,
-                                    endpoint: prevEndpoint,
-                                }
-                                : { mode: 'unbound' };
                         } else {
                             existingCredential = { mode: 'none' };
                         }
                         nextCredential = reconcileCustomCredential(nextAuth, existingCredential, normalizedCustomEndpoint);
                     }
 
-                    target['custom-connection'] = validateCustomSnapshot({
+                    const nextSnapshot = validateCustomSnapshot({
                         version: 1,
                         settings: {
                             custom_url: normalizedCustomEndpoint,
@@ -1318,6 +1350,11 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
                         auth: nextAuth,
                         credential: nextCredential,
                     });
+                    target['custom-connection'] = nextSnapshot;
+                    target['custom-include-headers'] = nextSnapshot.settings.custom_include_headers;
+                    target['custom-include-body'] = nextSnapshot.settings.custom_include_body;
+                    target['custom-exclude-body'] = nextSnapshot.settings.custom_exclude_body;
+                    target['prompt-post-processing'] = nextSnapshot.settings.custom_prompt_post_processing;
 
                     if (
                         (nextCredential.mode === 'legacy-custom' && nextCredential.id)

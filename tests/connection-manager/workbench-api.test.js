@@ -1276,6 +1276,153 @@ describe('connection-manager workbench API facade', () => {
             });
         });
 
+        test('migrates legacy Custom profile top-level fields without dropping parameters and preserves excluded Custom connection marker', async () => {
+            const h = createHarness({
+                profiles: [
+                    {
+                        id: 'p-legacy-custom-keyed',
+                        mode: 'cc',
+                        name: 'Legacy Custom Keyed',
+                        api: 'custom',
+                        'api-url': 'https://legacy-relay.example/v1',
+                        model: 'legacy-m1',
+                        'secret-id': 'sec-legacy-1',
+                        'custom-include-headers': 'X-Custom-Trace: legacy-header',
+                        'custom-include-body': 'top_k: 42',
+                        'custom-exclude-body': '- frequency_penalty',
+                        'prompt-post-processing': 'strict',
+                    },
+                    {
+                        id: 'p-legacy-custom-keyless',
+                        mode: 'cc',
+                        name: 'Legacy Custom Keyless',
+                        api: 'custom',
+                        custom_url: 'http://127.0.0.1:8080/v1',
+                        custom_model: 'local-v1',
+                        'custom-include-headers': 'Authorization: Bearer sk-self-header',
+                        'custom-include-body': 'seed: 7',
+                        'custom-exclude-body': '- presence_penalty',
+                        'prompt-post-processing': 'none',
+                    },
+                    {
+                        id: 'p-excluded-custom',
+                        mode: 'cc',
+                        name: 'Excluded Custom',
+                        api: 'custom',
+                        'custom-connection': { version: 1, excluded: true },
+                    },
+                ],
+                auxiliaryProfile: 'Excluded Custom',
+            });
+
+            // 1. Keyed legacy Custom profile: editing name & model preserves custom_include_*, prompt-post-processing, and legacy-custom credential
+            const migratedKeyed = await h.api.updateQuickProfile({
+                id: 'p-legacy-custom-keyed',
+                mode: 'chat',
+                name: 'Legacy Custom Renamed',
+                source: 'custom',
+                apiUrl: 'https://legacy-relay.example/v1/',
+                apiKey: '',
+                model: 'legacy-m2',
+            });
+            expect(migratedKeyed.ok).toBe(true);
+            expect(migratedKeyed.profile['secret-id']).toBe('sec-legacy-1');
+            expect(getProfileCustomConnection(migratedKeyed.profile)).toEqual({
+                version: 1,
+                settings: {
+                    custom_url: 'https://legacy-relay.example/v1',
+                    custom_model: 'legacy-m2',
+                    custom_include_headers: 'X-Custom-Trace: legacy-header',
+                    custom_include_body: 'top_k: 42',
+                    custom_exclude_body: '- frequency_penalty',
+                    custom_prompt_post_processing: 'strict',
+                },
+                provider: null,
+                models: { mode: 'discover', suggestions: [] },
+                auth: { mode: 'bearer', required: false },
+                credential: { mode: 'legacy-custom', id: 'sec-legacy-1' },
+            });
+
+            // 1b. Changing URL on that migrated legacy-custom profile without a new key downgrades credential to unbound while keeping parameters
+            const changedUrlNoKey = await h.api.updateQuickProfile({
+                id: 'p-legacy-custom-keyed',
+                mode: 'chat',
+                name: 'Legacy Custom Renamed',
+                source: 'custom',
+                apiUrl: 'https://other-relay.example/v1',
+                apiKey: '',
+                model: 'legacy-m2',
+            });
+            expect(changedUrlNoKey.ok).toBe(true);
+            expect(changedUrlNoKey.profile['secret-id']).toBeUndefined();
+            expect(getProfileCustomConnection(changedUrlNoKey.profile)).toMatchObject({
+                settings: {
+                    custom_url: 'https://other-relay.example/v1',
+                    custom_include_headers: 'X-Custom-Trace: legacy-header',
+                    custom_include_body: 'top_k: 42',
+                    custom_exclude_body: '- frequency_penalty',
+                    custom_prompt_post_processing: 'strict',
+                },
+                credential: { mode: 'unbound' },
+            });
+
+            // 2. Keyless legacy Custom profile (with custom_url/custom_model & prompt-post-processing: "none"):
+            //    preserves parameters, normalizes "none" -> "", and retains keyless legacy-custom binding across URL edits
+            const migratedKeyless = await h.api.updateQuickProfile({
+                id: 'p-legacy-custom-keyless',
+                mode: 'chat',
+                name: 'Legacy Custom Keyless',
+                source: 'custom',
+                apiUrl: 'http://127.0.0.1:9090/v1/',
+                apiKey: '',
+            });
+            expect(migratedKeyless.ok).toBe(true);
+            expect(migratedKeyless.profile['secret-id']).toBeUndefined();
+            expect(migratedKeyless.profile['strict-secret-id']).toBe(true);
+            expect(getProfileCustomConnection(migratedKeyless.profile)).toEqual({
+                version: 1,
+                settings: {
+                    custom_url: 'http://127.0.0.1:9090/v1',
+                    custom_model: 'local-v1',
+                    custom_include_headers: 'Authorization: Bearer sk-self-header',
+                    custom_include_body: 'seed: 7',
+                    custom_exclude_body: '- presence_penalty',
+                    custom_prompt_post_processing: '',
+                },
+                provider: null,
+                models: { mode: 'discover', suggestions: [] },
+                auth: { mode: 'bearer', required: false },
+                credential: { mode: 'legacy-custom', id: null },
+            });
+
+            // 3. Excluded Custom profile ({ version: 1, excluded: true }):
+            //    editing name and advanced options preserves { version: 1, excluded: true } verbatim without creating a normal snapshot or attaching credentials
+            const editedExcluded = await h.api.updateQuickProfile({
+                id: 'p-excluded-custom',
+                mode: 'chat',
+                name: 'Excluded Custom Updated',
+                source: 'custom',
+                apiUrl: '',
+                apiKey: 'sk-must-not-attach',
+                model: '',
+                advanced: {
+                    rpmLimit: 30,
+                    networkProxy: 'http://127.0.0.1:7890',
+                },
+            });
+            expect(editedExcluded.ok).toBe(true);
+            expect(h.mocks.writeSecret).not.toHaveBeenCalled();
+            expect(editedExcluded.profile['custom-connection']).toEqual({ version: 1, excluded: true });
+            expect(getProfileCustomConnection(editedExcluded.profile)).toBeNull();
+            expect(editedExcluded.profile['secret-id']).toBeUndefined();
+            expect(editedExcluded.profile['strict-secret-id']).toBeUndefined();
+            expect(editedExcluded.profile['api-url']).toBeUndefined();
+            expect(editedExcluded.profile.name).toBe('Excluded Custom Updated');
+            expect(editedExcluded.profile['rpm-limit']).toBe(30);
+            expect(editedExcluded.profile['network-proxy']).toBe('http://127.0.0.1:7890');
+            expect(h.state.auxiliaryProfile).toBe('Excluded Custom Updated');
+        });
+
         test('allows editing non-catalog chat profile name and advanced options without corrupting its provider fields', async () => {
             const h = createHarness({
                 profiles: [
