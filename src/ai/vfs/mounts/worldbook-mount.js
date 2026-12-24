@@ -10,7 +10,7 @@ import {
     listWorldInfo,
     saveWorldInfo,
 } from '../../../worldinfo/service.js';
-import { readBoundPresetSnapshot } from './character-mount.js';
+import { getCharLoreArray, readBoundPresetSnapshot } from './character-mount.js';
 import { readGlobalPresetSnapshot } from './preset-mount.js';
 import {
     cloneJson,
@@ -173,7 +173,9 @@ async function resolveActivePresetLorebookName(ctx, settings) {
 export async function resolveBoundWorldBooks(ctx) {
     const existingNames = new Set(await listWorldInfo(ctx.owner));
     const settings = (await getSettings(ctx.owner)) || {};
-    const wiSettings = settings.world_info_settings?.world_info || {};
+    const wiSettings = (settings.world_info_settings !== undefined && settings.world_info_settings !== null)
+        ? (settings.world_info_settings.world_info || {})
+        : (isPlainObject(settings.world_info) ? settings.world_info : {});
 
     const globalBooks = Array.isArray(wiSettings.globalSelect)
         ? wiSettings.globalSelect.filter(n => typeof n === 'string' && n.trim())
@@ -193,7 +195,7 @@ export async function resolveBoundWorldBooks(ctx) {
             }
         }
         const stem = avatar.replace(/\.png$/i, '');
-        const charLore = Array.isArray(wiSettings.charLore) ? wiSettings.charLore : [];
+        const charLore = getCharLoreArray(settings);
         const loreEntry = charLore.find(e => e && e.name === stem);
         if (Array.isArray(loreEntry?.extraBooks)) {
             auxCard = loreEntry.extraBooks.filter(n => typeof n === 'string' && n.trim());
@@ -401,12 +403,13 @@ export async function deleteWorldBookDirect(ctx, bookName, { skipLedger = false,
         throw vfsError('ENOENT', `Worldbook not found: /worldbooks/all/${bookName}`);
     }
     const prevSettings = (await getSettings(ctx.owner)) || {};
-    const prevGlobalSelect = Array.isArray(prevSettings.world_info_settings?.world_info?.globalSelect)
-        ? cloneJson(prevSettings.world_info_settings.world_info.globalSelect)
+    const prevWi = (prevSettings.world_info_settings !== undefined && prevSettings.world_info_settings !== null)
+        ? prevSettings.world_info_settings.world_info
+        : prevSettings.world_info;
+    const prevGlobalSelect = Array.isArray(prevWi?.globalSelect)
+        ? cloneJson(prevWi.globalSelect)
         : [];
-    const prevCharLore = Array.isArray(prevSettings.world_info_settings?.world_info?.charLore)
-        ? cloneJson(prevSettings.world_info_settings.world_info.charLore)
-        : [];
+    const prevCharLore = getCharLoreArray(prevSettings);
     const prevPowerUser = isPlainObject(prevSettings.power_user)
         ? cloneJson(prevSettings.power_user)
         : {};
@@ -426,12 +429,13 @@ export async function deleteWorldBookDirect(ctx, bookName, { skipLedger = false,
 
     if (settingsChanged) {
         const nextSettings = (await getSettings(ctx.owner)) || {};
-        const nextGlobalSelect = Array.isArray(nextSettings.world_info_settings?.world_info?.globalSelect)
-            ? cloneJson(nextSettings.world_info_settings.world_info.globalSelect)
+        const nextWi = (nextSettings.world_info_settings !== undefined && nextSettings.world_info_settings !== null)
+            ? nextSettings.world_info_settings.world_info
+            : nextSettings.world_info;
+        const nextGlobalSelect = Array.isArray(nextWi?.globalSelect)
+            ? cloneJson(nextWi.globalSelect)
             : [];
-        const nextCharLore = Array.isArray(nextSettings.world_info_settings?.world_info?.charLore)
-            ? cloneJson(nextSettings.world_info_settings.world_info.charLore)
-            : [];
+        const nextCharLore = getCharLoreArray(nextSettings);
         const nextPowerUser = isPlainObject(nextSettings.power_user)
             ? cloneJson(nextSettings.power_user)
             : {};

@@ -1746,7 +1746,7 @@ describe.each([
             context.ai.revertTurn(handleOnlyOwner, { turnId: 'handle-ai-turn' }));
         expect(handleRev.ok).toBe(true);
         const afterRevSettings = await context.settings.getSettings(owner);
-        expect(afterRevSettings.variables.global.handle_ai_k).toBe('v');
+        expect(afterRevSettings.extension_settings.variables.global.handle_ai_k).toBe('v');
     });
 
     test('ai namespace is frozen and exposes turn, VFS, and page-bridge operations', async () => {
@@ -1770,7 +1770,7 @@ describe.each([
 
         await context.settings.saveSettings(owner, {
             main_api: 'openai',
-            variables: { global: { plugin_ai_key: 'initial' } },
+            extension_settings: { variables: { global: { plugin_ai_key: 'initial' } } },
         });
 
         context.ai.beginTurn(owner, { sessionId: 'plugin-ai-sess', turnId: 'plugin-ai-turn-1' });
@@ -1815,7 +1815,7 @@ describe.each([
         const rev = await context.ai.revertTurn(owner, { turnId: 'plugin-ai-turn-1' });
         expect(rev.ok).toBe(true);
         const restored = await context.settings.getSettings(owner);
-        expect(restored.variables.global.plugin_ai_key).toBe('initial');
+        expect(restored.extension_settings.variables.global.plugin_ai_key).toBe('initial');
 
         await context.ai.writeFile(owner, {
             sessionId: 'plugin-ai-sess',

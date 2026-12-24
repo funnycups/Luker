@@ -110,14 +110,14 @@ describe('src/ai/bash-runner, file-ops, service & /api/ai endpoints', () => {
             main_api: 'openai',
             power_user: {},
             oai_settings: { temperature: 0.7 },
-            variables: {
-                global: {
-                    alpha: 'one',
-                    beta: 'two',
-                    gamma: 'three',
-                },
-            },
             extension_settings: {
+                variables: {
+                    global: {
+                        alpha: 'one',
+                        beta: 'two',
+                        gamma: 'three',
+                    },
+                },
                 regex: [],
             },
         });
@@ -370,7 +370,7 @@ describe('src/ai/bash-runner, file-ops, service & /api/ai endpoints', () => {
             type: 'ai_vfs_mutated',
             sourceTabId: 'tab-main',
             mutations: expect.arrayContaining([
-                expect.objectContaining({ domain: 'settings', target: 'variables.global' }),
+                expect.objectContaining({ domain: 'settings', target: 'extension_settings.variables.global' }),
             ]),
         });
 
@@ -386,7 +386,7 @@ describe('src/ai/bash-runner, file-ops, service & /api/ai endpoints', () => {
 
         // Make a non-overlapping manual/later edit to `gamma`
         const currentSettings = await getSettings(owner);
-        currentSettings.variables.global.gamma = 'THREE_BY_USER';
+        currentSettings.extension_settings.variables.global.gamma = 'THREE_BY_USER';
         await saveSettings(owner, currentSettings);
 
         receivedFrames.length = 0;
@@ -403,7 +403,8 @@ describe('src/ai/bash-runner, file-ops, service & /api/ai endpoints', () => {
         });
 
         const afterRevert = await getSettings(owner);
-        expect(afterRevert.variables.global).toEqual({
+        expect(afterRevert.variables).toBeUndefined();
+        expect(afterRevert.extension_settings.variables.global).toEqual({
             alpha: 'one',
             beta: 'two',
             gamma: 'THREE_BY_USER',
@@ -413,7 +414,7 @@ describe('src/ai/bash-runner, file-ops, service & /api/ai endpoints', () => {
         expect(receivedFrames.find((f) => f.type === 'ai_vfs_mutated')).toMatchObject({
             type: 'ai_vfs_mutated',
             mutations: expect.arrayContaining([
-                expect.objectContaining({ domain: 'settings', target: 'variables.global' }),
+                expect.objectContaining({ domain: 'settings', target: 'extension_settings.variables.global' }),
             ]),
         });
     });
@@ -757,7 +758,7 @@ describe('src/ai/bash-runner, file-ops, service & /api/ai endpoints', () => {
             expect.arrayContaining([
                 expect.objectContaining({
                     op: 'replace',
-                    path: '/variables/global/alpha',
+                    path: '/extension_settings/variables/global/alpha',
                     value: 'DELTA_VAL',
                 }),
             ]),

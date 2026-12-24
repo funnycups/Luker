@@ -33,6 +33,10 @@ import { startInspection, completeInspection, cleanupExpiredEntries } from '../.
 import { attachChatPersistence } from '../../src/luker-dispatch/chat-persistence.js';
 import { createDeliveryTask, failDeliveryTask } from '../../src/ws-delivery/task-store.js';
 
+function cloneJsonFromTest(value) {
+    return JSON.parse(JSON.stringify(value));
+}
+
 function makeOwnerDirs(rootDir, handle) {
     const userRoot = path.join(rootDir, handle);
     const dirs = {
@@ -118,10 +122,10 @@ describe.each(['fs', 'sqlite'])('src/ai/vfs LukerVfs (%s engine)', (storageMode)
                     charLore: [],
                 },
             },
-            variables: {
-                global: { greeting_count: 1 },
-            },
             extension_settings: {
+                variables: {
+                    global: { greeting_count: 1 },
+                },
                 regex: [
                     { id: 'r-global-1', scriptName: 'GlobalTrim', findRegex: '/foo/g', replaceString: 'bar', disabled: false },
                 ],
@@ -648,8 +652,11 @@ describe.each(['fs', 'sqlite'])('src/ai/vfs LukerVfs (%s engine)', (storageMode)
         await expect(vfs.writeFile('/settings/regex/plugin.json', '[]')).rejects.toThrow(/EROFS/);
 
         // Global variables & power_user & chat_completion & connections
+        expect(JSON.parse(await vfs.readFile('/settings/global_variables.json'))).toEqual({ greeting_count: 1 });
         await vfs.writeFile('/settings/global_variables.json', JSON.stringify({ greeting_count: 9 }));
-        expect((await getSettings(owner)).variables.global).toEqual({ greeting_count: 9 });
+        const settingsAfterGlobalVars = await getSettings(owner);
+        expect(settingsAfterGlobalVars.extension_settings.variables.global).toEqual({ greeting_count: 9 });
+        expect(settingsAfterGlobalVars.variables).toBeUndefined();
         const conns = JSON.parse(await vfs.readFile('/settings/connections.json'));
         expect(conns.main_api).toBe('openai');
         expect(conns.connectionManager).toEqual({ activeProfile: 'MainAPI' });
@@ -1265,6 +1272,68 @@ describe.each(['fs', 'sqlite'])('src/ai/vfs LukerVfs (%s engine)', (storageMode)
         await vfs.writeFile('/character/current/aux_worlds.json', JSON.stringify({ extraBooks: ['AuxBook1'] }));
         const charLoreFromSettings = JSON.parse(await vfs.readFile('/settings/world_info_char_lore.json'));
         expect(charLoreFromSettings).toEqual([{ name: avatarName.replace(/\.png$/i, ''), extraBooks: ['AuxBook1'] }]);
+
+        // Legacy top-level settings.world_info.charLore (without world_info_settings): read, write in-place without forking, and revert
+        await saveWorldInfo(owner, 'LegacyAuxBook', {
+            entries: { 0: { uid: 0, key: ['legacy'], content: 'Legacy aux lore', disable: false } },
+        }, { syncGate: false });
+        await saveWorldInfo(owner, 'LegacyAuxBook2', {
+            entries: { 0: { uid: 0, key: ['legacy2'], content: 'Legacy aux lore 2', disable: false } },
+        }, { syncGate: false });
+        const stemForLegacy = avatarName.replace(/\.png$/i, '');
+        const preLegacySettings = await getSettings(owner);
+        const legacyDoc = cloneJsonFromTest(preLegacySettings);
+        delete legacyDoc.world_info_settings;
+        legacyDoc.world_info_depth = 6;
+        legacyDoc.world_info = {
+            globalSelect: ['GlobalLore'],
+            charLore: [{ name: stemForLegacy, extraBooks: ['LegacyAuxBook'] }],
+        };
+        await saveSettings(owner, legacyDoc, { syncGate: false });
+
+        const legacyTurnId = 'turn-legacy-charlore';
+        ledger.beginTurn(owner, { sessionId: 'sess-carriers', turnId: legacyTurnId });
+        const legacyVfs = createVfs({ turnLedger: ledger, turnId: legacyTurnId });
+
+        expect(JSON.parse(await legacyVfs.readFile('/character/current/aux_worlds.json'))).toEqual({
+            extraBooks: ['LegacyAuxBook'],
+        });
+        expect(JSON.parse(await legacyVfs.readFile('/settings/world_info_char_lore.json'))).toEqual([
+            { name: stemForLegacy, extraBooks: ['LegacyAuxBook'] },
+        ]);
+        const boundOnLegacy = JSON.parse(await legacyVfs.readFile('/worldbooks/bound.json'));
+        expect(boundOnLegacy.auxCard).toEqual(['LegacyAuxBook']);
+        expect(boundOnLegacy.global).toEqual(['GlobalLore']);
+
+        await legacyVfs.writeFile(
+            '/character/current/aux_worlds.json',
+            JSON.stringify({ extraBooks: ['LegacyAuxBook', 'LegacyAuxBook2'] }),
+        );
+        const persistedLegacyAfterWrite = await getSettings(owner);
+        expect(persistedLegacyAfterWrite.world_info_settings).toBeUndefined();
+        expect(persistedLegacyAfterWrite.world_info_depth).toBe(6);
+        expect(persistedLegacyAfterWrite.world_info).toEqual({
+            globalSelect: ['GlobalLore'],
+            charLore: [{ name: stemForLegacy, extraBooks: ['LegacyAuxBook', 'LegacyAuxBook2'] }],
+        });
+
+        await ledger.finalizeTurn(owner, { sessionId: 'sess-carriers', turnId: legacyTurnId });
+        const legacyRev = await ledger.revertTurn(owner, {
+            turnId: legacyTurnId,
+            readResourceState: (r) => legacyVfs.readResourceState(r),
+            preflightResourceState: (p) => legacyVfs.preflightResourceState(p),
+            applyResourceState: (p) => legacyVfs.applyResourceState(p),
+        });
+        expect(legacyRev.ok).toBe(true);
+        const persistedLegacyAfterRevert = await getSettings(owner);
+        expect(persistedLegacyAfterRevert.world_info_settings).toBeUndefined();
+        expect(persistedLegacyAfterRevert.world_info).toEqual({
+            globalSelect: ['GlobalLore'],
+            charLore: [{ name: stemForLegacy, extraBooks: ['LegacyAuxBook'] }],
+        });
+
+        // Restore modern shape for the rest of this test
+        await saveSettings(owner, preLegacySettings, { syncGate: false });
 
         // 3. /worldbooks/all/<book>/entries/new.json returns canonicalPath & uid
         const newEntryRes = await writeVfsFile(vfs, {

@@ -71,6 +71,25 @@ function readRegexAllowlist(settings) {
     };
 }
 
+function readGlobalVariablesSlice(settings) {
+    const raw = settings?.extension_settings?.variables?.global;
+    return isPlainObject(raw) ? cloneJson(raw) : {};
+}
+
+function readGlobalWorldSelectSlice(settings) {
+    const modern = settings?.world_info_settings?.world_info?.globalSelect;
+    if (Array.isArray(modern)) {
+        return cloneJson(modern);
+    }
+    if (settings?.world_info_settings === undefined || settings?.world_info_settings === null) {
+        const legacy = settings?.world_info?.globalSelect;
+        if (Array.isArray(legacy)) {
+            return cloneJson(legacy);
+        }
+    }
+    return [];
+}
+
 async function updateSettingsSection(ctx, { resourceId, path, label, domain, target, readSlice, applySlice, nextValue, skipLedger = false, skipGate = false }) {
     const prevSettings = await readSettingsDoc(ctx.owner);
     const beforeSnapshot = { existed: true, kind: 'json', value: cloneJson(readSlice(prevSettings)) };
@@ -109,13 +128,13 @@ export async function readSettingsSliceSnapshot(owner, sliceName) {
         case 'main_api':
             return { existed: true, kind: 'json', value: { main_api: settings.main_api ?? 'openai' } };
         case 'global_variables':
-            return { existed: true, kind: 'json', value: cloneJson(settings.variables?.global || {}) };
+            return { existed: true, kind: 'json', value: readGlobalVariablesSlice(settings) };
         case 'regex_allowlist':
             return { existed: true, kind: 'json', value: readRegexAllowlist(settings) };
         case 'regex_global':
             return { existed: true, kind: 'json', value: cloneJson(Array.isArray(settings.extension_settings?.regex) ? settings.extension_settings.regex : []) };
         case 'world_info_global_select':
-            return { existed: true, kind: 'json', value: cloneJson(Array.isArray(settings.world_info_settings?.world_info?.globalSelect) ? settings.world_info_settings.world_info.globalSelect : []) };
+            return { existed: true, kind: 'json', value: readGlobalWorldSelectSlice(settings) };
         default:
             return { existed: false, kind: 'json', value: null };
     }
@@ -313,11 +332,12 @@ export async function writeSettingsSliceDirect(ctx, sliceName, nextValue, { skip
                 path: '/settings/global_variables.json',
                 label: 'Global Variables',
                 domain: 'settings',
-                target: 'variables.global',
-                readSlice: s => s.variables?.global || {},
+                target: 'extension_settings.variables.global',
+                readSlice: readGlobalVariablesSlice,
                 applySlice: (s, v) => {
-                    if (!isPlainObject(s.variables)) s.variables = {};
-                    s.variables.global = v;
+                    if (!isPlainObject(s.extension_settings)) s.extension_settings = {};
+                    if (!isPlainObject(s.extension_settings.variables)) s.extension_settings.variables = {};
+                    s.extension_settings.variables.global = v;
                 },
                 nextValue,
                 skipLedger,
@@ -344,11 +364,16 @@ export async function writeSettingsSliceDirect(ctx, sliceName, nextValue, { skip
                 label: 'Global Worldbook Selection',
                 domain: 'settings',
                 target: 'world_info_global_select',
-                readSlice: s => (Array.isArray(s.world_info_settings?.world_info?.globalSelect) ? s.world_info_settings.world_info.globalSelect : []),
+                readSlice: readGlobalWorldSelectSlice,
                 applySlice: (s, v) => {
-                    if (!isPlainObject(s.world_info_settings)) s.world_info_settings = {};
-                    if (!isPlainObject(s.world_info_settings.world_info)) s.world_info_settings.world_info = {};
-                    s.world_info_settings.world_info.globalSelect = v;
+                    if (s.world_info_settings !== undefined && s.world_info_settings !== null) {
+                        if (!isPlainObject(s.world_info_settings)) s.world_info_settings = {};
+                        if (!isPlainObject(s.world_info_settings.world_info)) s.world_info_settings.world_info = {};
+                        s.world_info_settings.world_info.globalSelect = v;
+                    } else {
+                        if (!isPlainObject(s.world_info)) s.world_info = {};
+                        s.world_info.globalSelect = v;
+                    }
                 },
                 nextValue,
                 skipLedger,

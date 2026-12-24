@@ -175,6 +175,7 @@ function splitThreeEncoded(tail, delimiter, resourceId) {
 const ENV_NON_EXTENSION_KEYS = new Set([
     'disabledExtensions',
     'notifyUpdates',
+    'variables',
     'character_allowed_regex',
     'preset_allowed_regex',
     'regex_presets',

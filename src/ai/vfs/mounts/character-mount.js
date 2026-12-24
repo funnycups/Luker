@@ -240,9 +240,13 @@ export async function writeCharacterCardDirect(ctx, avatar, nextCard, { skipLedg
     });
 }
 
-function getCharLoreArray(settings) {
-    const raw = settings?.world_info_settings?.world_info?.charLore;
-    return Array.isArray(raw) ? cloneJson(raw) : [];
+export function getCharLoreArray(settings) {
+    const modern = settings?.world_info_settings?.world_info?.charLore;
+    if (Array.isArray(modern)) {
+        return cloneJson(modern);
+    }
+    const legacy = settings?.world_info?.charLore;
+    return Array.isArray(legacy) ? cloneJson(legacy) : [];
 }
 
 function getAuxWorldsForAvatar(settings, avatar) {
@@ -268,9 +272,22 @@ export async function writeCharLoreDirect(ctx, nextCharLore, { skipLedger = fals
     await withVfsPersistentWrite(ctx.owner, async () => {
         await withWorldReferenceOperation(getStorageEngine(), ctx.owner.handle, async () => {
             const live = cloneJson((await loadOrInitializeSettings(ctx.owner, { syncGate: false })) || {});
-            if (!isPlainObject(live.world_info_settings)) live.world_info_settings = {};
-            if (!isPlainObject(live.world_info_settings.world_info)) live.world_info_settings.world_info = {};
-            live.world_info_settings.world_info.charLore = cloneJson(nextCharLore);
+            if (live.world_info_settings !== undefined && live.world_info_settings !== null) {
+                if (!isPlainObject(live.world_info_settings)) live.world_info_settings = {};
+                if (!isPlainObject(live.world_info_settings.world_info)) live.world_info_settings.world_info = {};
+                live.world_info_settings.world_info.charLore = cloneJson(nextCharLore);
+                if (isPlainObject(live.world_info) && Object.prototype.hasOwnProperty.call(live.world_info, 'charLore')) {
+                    delete live.world_info.charLore;
+                }
+            } else {
+                if (!isPlainObject(live.world_info)) {
+                    const migratedGlobalSelect = typeof live.world_info === 'string'
+                        ? [live.world_info]
+                        : (Array.isArray(live.world_info) ? cloneJson(live.world_info) : undefined);
+                    live.world_info = migratedGlobalSelect ? { globalSelect: migratedGlobalSelect } : {};
+                }
+                live.world_info.charLore = cloneJson(nextCharLore);
+            }
             await saveSettings(ctx.owner, live, { syncGate: false });
         });
     }, { skipGate });
