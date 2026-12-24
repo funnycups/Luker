@@ -4,7 +4,7 @@ import rawFetch from 'node-fetch';
 import { guardAbortedFetch } from '../util/node-fetch.js';
 
 const fetch = guardAbortedFetch(rawFetch);
-import { createGuardedHttpAgents, isProhibitedAddress, resolveAndValidatePublicHost } from '../net/outbound-guard.js';
+import { createGuardedHttpAgents, isProhibitedAddress } from '../net/outbound-guard.js';
 import { resolveProxyForUrl } from '../request-proxy.js';
 import { redactError, sanitizeUrl } from '../util/redact.js';
 
@@ -492,16 +492,6 @@ export async function fetchRemotePresetJson(rawUrl, {
         let abortListener = null;
 
         try {
-            // Validate public DNS resolution unconditionally on every hop (direct and proxied)
-            // before consulting or dispatching through any proxy transport.
-            await resolveAndValidatePublicHost(current.parsed.hostname, {
-                resolveAll,
-                allowPrivate: false,
-            });
-            if (signal?.aborted) {
-                throw createAbortError(signal.reason);
-            }
-
             proxyUrl = String((await resolveProxy(current.resolvedUrl)) || '').trim();
             if (signal?.aborted) {
                 throw createAbortError(signal.reason);

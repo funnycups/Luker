@@ -490,25 +490,60 @@ describe('createGuardedHttpAgents', () => {
         }
     });
 
-    test('blocks private DNS targets before contacting the proxy when allowPrivate is false', async () => {
+    test('blocks literal prohibited hosts before contacting the proxy and skips local DNS for proxied domains when allowPrivate is false', async () => {
         const proxy = await startProxyFixture();
+        let dnsCalls = 0;
         const agents = createGuardedHttpAgents({
             allowPrivate: false,
-            resolveAll: async () => [{ address: '127.0.0.1', family: 4 }],
+            resolveAll: async () => {
+                dnsCalls += 1;
+                throw new Error('local DNS must not be called when routing via forward proxy');
+            },
             resolveProxy: async () => proxy.url,
         });
         try {
-            await expect(new Promise((resolve, reject) => {
-                http.get('http://private.example/secret', { agent: agents.httpAgent }, resolve).on('error', reject);
-            })).rejects.toMatchObject({ code: 'PRIVATE_ADDRESS' });
+            for (const blockedUrl of [
+                'http://127.0.0.1/secret',
+                'http://localhost/secret',
+                'http://sub.localhost/secret',
+                'http://[::1]/secret',
+                'http://[64:ff9b::10.0.0.1]/secret',
+            ]) {
+                await expect(new Promise((resolve, reject) => {
+                    http.get(blockedUrl, { agent: agents.httpAgent }, resolve).on('error', reject);
+                })).rejects.toMatchObject({ code: 'PRIVATE_ADDRESS' });
+            }
             expect(proxy.httpRequests).toEqual([]);
+            expect(dnsCalls).toBe(0);
+
+            // Allowed literals (Fake-IP 198.18.0.1 and public NAT64) and domain names pass through without local DNS.
+            for (const [allowedUrl, expectedProxyUrl, expectedHost] of [
+                ['http://proxy-only.example/items', 'http://proxy-only.example/items', 'proxy-only.example'],
+                ['http://198.18.0.1/fake-ip', 'http://198.18.0.1/fake-ip', '198.18.0.1'],
+                ['http://[64:ff9b::5db8:d822]/nat64', 'http://[64:ff9b::5db8:d822]/nat64', '[64:ff9b::5db8:d822]'],
+            ]) {
+                const body = await new Promise((resolve, reject) => {
+                    http.get(allowedUrl, { agent: agents.httpAgent }, (res) => {
+                        const chunks = [];
+                        res.on('data', chunk => chunks.push(chunk));
+                        res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+                    }).on('error', reject);
+                });
+                expect(body).toBe(`proxied:${expectedProxyUrl}`);
+                expect(proxy.httpRequests.at(-1)).toEqual({
+                    method: 'GET',
+                    url: expectedProxyUrl,
+                    host: expectedHost,
+                });
+            }
+            expect(dnsCalls).toBe(0);
         } finally {
             agents.destroy();
             await proxy.close();
         }
     });
 
-    test('pins validated public IP on HTTP proxy requests while preserving Host and Proxy-Authorization', async () => {
+    test('forwards original hostname on HTTP proxy requests without local DNS while preserving Host and Proxy-Authorization', async () => {
         const proxy = await startProxyFixture();
         const observations = [];
         const proxyUrl = new URL(proxy.url);
@@ -516,7 +551,9 @@ describe('createGuardedHttpAgents', () => {
         proxyUrl.password = 'secret';
         const agents = createGuardedHttpAgents({
             allowPrivate: false,
-            resolveAll: async () => [{ address: '93.184.216.34', family: 4 }],
+            resolveAll: async () => {
+                throw new Error('local DNS must not run for proxied HTTP requests');
+            },
             resolveProxy: async () => proxyUrl.toString(),
             onValidatedDial: observation => observations.push(observation),
         });
@@ -528,32 +565,32 @@ describe('createGuardedHttpAgents', () => {
                     res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
                 }).on('error', reject);
             });
-            expect(body).toBe('proxied:http://93.184.216.34/object');
+            expect(body).toBe('proxied:http://public.example/object');
             expect(proxy.httpRequests).toEqual([
                 {
                     method: 'GET',
-                    url: 'http://93.184.216.34/object',
+                    url: 'http://public.example/object',
                     host: 'public.example',
                     proxyAuthorization: `Basic ${Buffer.from('alice:secret').toString('base64')}`,
                 },
             ]);
-            expect(observations).toEqual([
-                { hostname: 'public.example', address: '93.184.216.34', family: 4, port: 80 },
-            ]);
+            expect(observations).toEqual([]);
         } finally {
             agents.destroy();
             await proxy.close();
         }
     });
 
-    test('pins validated public IP on HTTPS CONNECT proxy requests while enforcing original TLS identity', async () => {
+    test('forwards original hostname on HTTPS CONNECT proxy requests without local DNS while enforcing original TLS identity', async () => {
         const tlsFixture = await startTlsFixture({ dnsSans: ['s3.proxy.test'] });
         const proxy = await startProxyFixture({ connectTargetPort: tlsFixture.port });
         const observations = [];
         const agents = createGuardedHttpAgents({
             allowPrivate: false,
             ca: tlsFixture.caPem,
-            resolveAll: async () => [{ address: '93.184.216.34', family: 4 }],
+            resolveAll: async () => {
+                throw new Error('local DNS must not run for proxied HTTPS CONNECT requests');
+            },
             resolveProxy: async () => proxy.url,
             onValidatedDial: observation => observations.push(observation),
         });
@@ -566,11 +603,9 @@ describe('createGuardedHttpAgents', () => {
                 }).on('error', reject);
             });
             expect(body).toBe('secure');
-            expect(proxy.connectRequests).toEqual([{ authority: `93.184.216.34:${tlsFixture.port}` }]);
+            expect(proxy.connectRequests).toEqual([{ authority: `s3.proxy.test:${tlsFixture.port}` }]);
             expect(tlsFixture.sniNames).toEqual(['s3.proxy.test']);
-            expect(observations).toEqual([
-                { hostname: 's3.proxy.test', address: '93.184.216.34', family: 4, port: tlsFixture.port },
-            ]);
+            expect(observations).toEqual([]);
         } finally {
             agents.destroy();
             await proxy.close();
@@ -627,7 +662,12 @@ describe('createGuardedHttpAgents', () => {
         const publicObservations = [];
         const publicAgents = createGuardedHttpAgents({
             allowPrivate: false,
-            resolveAll: async () => [{ address: '93.184.216.34', family: 4 }],
+            resolveAll: async (host) => {
+                if (host === 'private.direct.local') {
+                    return [{ address: '127.0.0.1', family: 4 }];
+                }
+                throw new Error(`local DNS should not run for PAC PROXY host ${host}`);
+            },
             onValidatedDial: (obs) => publicObservations.push(obs),
         });
 
@@ -646,10 +686,14 @@ describe('createGuardedHttpAgents', () => {
                     res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
                 }).on('error', reject);
             });
-            expect(proxiedBody).toBe('proxied:http://93.184.216.34/items');
-            expect(publicObservations).toEqual([
-                { hostname: 'api.proxied.example', address: '93.184.216.34', family: 4, port: 80 },
-            ]);
+            expect(proxiedBody).toBe('proxied:http://api.proxied.example/items');
+            expect(publicObservations).toEqual([]);
+
+            // PAC DIRECT still enforces local DNS private-IP validation when allowPrivate is false.
+            await expect(new Promise((resolve, reject) => {
+                http.get(`http://private.direct.local:${directPort}/blocked`, { agent: publicAgents.httpAgent }, resolve)
+                    .on('error', reject);
+            })).rejects.toMatchObject({ code: 'PRIVATE_ADDRESS' });
 
             const directBody = await new Promise((resolve, reject) => {
                 http.get(`http://direct.local:${directPort}/ping`, { agent: privateAllowedAgents.httpAgent }, (res) => {
@@ -671,7 +715,7 @@ describe('createGuardedHttpAgents', () => {
         }
     });
 
-    test('preserves IP pinning and Proxy-Authorization when HTTP paths contain :// or leading //', async () => {
+    test('preserves original hostname and Proxy-Authorization when HTTP paths contain :// or leading //', async () => {
         const proxy = await startProxyFixture();
         const proxyUrl = new URL(proxy.url);
         proxyUrl.username = ['guard', 'user'].join('-');
@@ -680,7 +724,9 @@ describe('createGuardedHttpAgents', () => {
 
         const agents = createGuardedHttpAgents({
             allowPrivate: false,
-            resolveAll: async () => [{ address: '93.184.216.34', family: 4 }],
+            resolveAll: async () => {
+                throw new Error('local DNS must not run for proxied HTTP requests');
+            },
             resolveProxy: async () => proxyUrl.toString(),
         });
 
@@ -692,7 +738,7 @@ describe('createGuardedHttpAgents', () => {
                     res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
                 }).on('error', reject);
             });
-            expect(nestedUrlBody).toBe('proxied:http://93.184.216.34/fetch/https://nested.example/item?next=http://cb.test');
+            expect(nestedUrlBody).toBe('proxied:http://public.example/fetch/https://nested.example/item?next=http://cb.test');
 
             const doubleSlashBody = await new Promise((resolve, reject) => {
                 http.get('http://public.example//127.0.0.1:9000/admin', { agent: agents.httpAgent }, (res) => {
@@ -701,18 +747,18 @@ describe('createGuardedHttpAgents', () => {
                     res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
                 }).on('error', reject);
             });
-            expect(doubleSlashBody).toBe('proxied:http://93.184.216.34//127.0.0.1:9000/admin');
+            expect(doubleSlashBody).toBe('proxied:http://public.example//127.0.0.1:9000/admin');
 
             expect(proxy.httpRequests).toEqual([
                 {
                     method: 'GET',
-                    url: 'http://93.184.216.34/fetch/https://nested.example/item?next=http://cb.test',
+                    url: 'http://public.example/fetch/https://nested.example/item?next=http://cb.test',
                     host: 'public.example',
                     proxyAuthorization: expectedAuth,
                 },
                 {
                     method: 'GET',
-                    url: 'http://93.184.216.34//127.0.0.1:9000/admin',
+                    url: 'http://public.example//127.0.0.1:9000/admin',
                     host: 'public.example',
                     proxyAuthorization: expectedAuth,
                 },
@@ -811,7 +857,7 @@ describe('createGuardedHttpAgents', () => {
         }
     });
 
-    test('tunnels ws:// WebSocket upgrades via HTTP CONNECT to pinned public IP and passes ws: scheme to PAC/proxy resolvers', async () => {
+    test('tunnels ws:// WebSocket upgrades via HTTP CONNECT with original hostname and passes ws: scheme to PAC/proxy resolvers', async () => {
         const wsSockets = new Set();
         const wsServer = http.createServer();
         wsServer.on('upgrade', (req, socket) => {
@@ -850,7 +896,9 @@ describe('createGuardedHttpAgents', () => {
         const resolvedTargets = [];
         const agents = createGuardedHttpAgents({
             allowPrivate: false,
-            resolveAll: async () => [{ address: '93.184.216.34', family: 4 }],
+            resolveAll: async () => {
+                throw new Error('local DNS must not run for proxied WebSocket upgrades');
+            },
             resolveProxy: async (targetUrl) => {
                 resolvedTargets.push(targetUrl);
                 return pacDataUrl;
@@ -884,7 +932,7 @@ describe('createGuardedHttpAgents', () => {
 
             expect(echoed).toBe('ws-tunnel-ok');
             expect(resolvedTargets).toEqual(['ws://ws.proxied.example:8080/live?room=1']);
-            expect(proxy.connectRequests).toEqual([{ authority: '93.184.216.34:8080' }]);
+            expect(proxy.connectRequests).toEqual([{ authority: 'ws.proxied.example:8080' }]);
             expect(proxy.httpRequests).toEqual([]);
         } finally {
             agents.destroy();

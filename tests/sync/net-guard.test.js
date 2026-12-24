@@ -87,7 +87,7 @@ describe('connection-bound sync policy', () => {
         expect(server.hits).toHaveLength(1);
     });
 
-    test('createSyncFetch routes through an active proxy and still blocks non-admin private targets and mid-flight revocation', async () => {
+    test('createSyncFetch routes through an active proxy without local DNS while blocking literal private hosts, disabled accounts, and direct private DNS', async () => {
         const proxyHits = [];
         const proxyServer = http.createServer((req, res) => {
             proxyHits.push({ url: req.url, host: req.headers.host });
@@ -110,33 +110,53 @@ describe('connection-bound sync policy', () => {
         });
         const adminRes = await adminFetch('http://proxy-only.sync.invalid/ping');
         expect(await adminRes.text()).toBe('via-proxy');
-        expect(proxyHits).toHaveLength(1);
+        expect(proxyHits).toEqual([{ url: 'http://proxy-only.sync.invalid/ping', host: 'proxy-only.sync.invalid' }]);
 
-        // Non-admin with private DNS target is blocked before contacting proxy.
+        // Non-admin request through active proxy skips local DNS and forwards original hostname.
         await store.setItem('alice', { handle: 'alice', enabled: true, admin: false });
-        dns.setAnswers('private.sync.test', { a: ['127.0.0.1'], aaaa: [] });
-        const userFetch = fetchFor({ network: { resolveAll: dns.resolveAll, resolveProxy: async () => proxyUrl } });
-        await expect(userFetch('http://private.sync.test/secret')).rejects.toMatchObject({ code: 'SYNC_PRIVATE_ADDRESS' });
-        expect(proxyHits).toHaveLength(1);
+        const userProxyFetch = fetchFor({
+            network: {
+                resolveAll: async () => { throw new Error('local DNS must not be required when proxied as non-admin'); },
+                resolveProxy: async () => proxyUrl,
+            },
+        });
+        const userProxyRes = await userProxyFetch('http://proxy-domain.sync.test/ok');
+        expect(await userProxyRes.text()).toBe('via-proxy');
+        expect(proxyHits).toEqual([
+            { url: 'http://proxy-only.sync.invalid/ping', host: 'proxy-only.sync.invalid' },
+            { url: 'http://proxy-domain.sync.test/ok', host: 'proxy-domain.sync.test' },
+        ]);
 
-        // Non-admin with public DNS target routes through proxy after SSRF check.
-        dns.setAnswers('public.sync.test', { a: ['93.184.216.34'], aaaa: [] });
-        const publicRes = await userFetch('http://public.sync.test/ok');
-        expect(await publicRes.text()).toBe('via-proxy');
+        // Non-admin literal private host / localhost is blocked before contacting proxy.
+        for (const literalPrivateUrl of ['http://127.0.0.1/secret', 'http://localhost/secret', 'http://[::1]/secret']) {
+            await expect(userProxyFetch(literalPrivateUrl)).rejects.toMatchObject({ code: 'SYNC_PRIVATE_ADDRESS' });
+        }
         expect(proxyHits).toHaveLength(2);
 
-        // Admin revoked mid-flight while proxy resolves falls back to SSRF validation and blocks private target.
+        // Disabled account (enabled: false) is blocked before contacting proxy.
+        await store.setItem('alice', { handle: 'alice', enabled: false, admin: false });
+        await expect(userProxyFetch('http://proxy-domain.sync.test/disabled')).rejects.toMatchObject({ code: 'SYNC_PRIVATE_ADDRESS' });
+        expect(proxyHits).toHaveLength(2);
+
+        // Admin revoked mid-flight on literal private target or disabled mid-flight is blocked before contacting proxy.
         await store.setItem('alice', { handle: 'alice', enabled: true, admin: true });
-        const revokedFetch = fetchFor({
+        const revokedLiteralFetch = fetchFor({
             network: {
-                resolveAll: dns.resolveAll,
+                resolveAll: async () => { throw new Error('local DNS must not run on literal target'); },
                 resolveProxy: async () => {
                     await store.setItem('alice', { handle: 'alice', enabled: true, admin: false });
                     return proxyUrl;
                 },
             },
         });
-        await expect(revokedFetch('http://private.sync.test/revoked')).rejects.toMatchObject({ code: 'SYNC_PRIVATE_ADDRESS' });
+        await expect(revokedLiteralFetch('http://127.0.0.1/revoked')).rejects.toMatchObject({ code: 'SYNC_PRIVATE_ADDRESS' });
+        expect(proxyHits).toHaveLength(2);
+
+        // Direct path (no proxy) still blocks non-admin private DNS target locally.
+        await store.setItem('alice', { handle: 'alice', enabled: true, admin: false });
+        dns.setAnswers('private.sync.test', { a: ['127.0.0.1'], aaaa: [] });
+        const directUserFetch = fetchFor({ network: { resolveAll: dns.resolveAll, resolveProxy: async () => '' } });
+        await expect(directUserFetch('http://private.sync.test/secret')).rejects.toMatchObject({ code: 'SYNC_PRIVATE_ADDRESS' });
         expect(proxyHits).toHaveLength(2);
     });
 

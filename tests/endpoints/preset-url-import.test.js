@@ -318,6 +318,10 @@ describe('POST /api/presets/import-url integration', () => {
             if (routeThroughProxy && init.agent) {
                 return nodeFetch(String(url), init);
             }
+            const configuredAnswers = dnsRecords.get(parsed.hostname);
+            if (init.agent && (!configuredAnswers || configuredAnswers.some(entry => entry.address !== '93.184.216.34'))) {
+                return nodeFetch(String(url), init);
+            }
             const rest = { ...init, headers: { ...(init.headers || {}), host: parsed.host } };
             delete rest.agent;
             return nodeFetch(`http://127.0.0.1:${upstreamPort}${parsed.pathname}${parsed.search}`, rest);
@@ -388,25 +392,50 @@ describe('POST /api/presets/import-url integration', () => {
         expect(res.body.name).toBe('Imported Preset');
     });
 
-    test('direct path enforces DNS rebinding check in GuardedHttpAgent', async () => {
-        let calls = 0;
-        let caught;
+    test('direct path enforces private DNS and DNS rebinding checks in GuardedHttpAgent', async () => {
+        let caughtPrivate;
         try {
             await fetchRemotePresetJson('http://rebind.example.com/preset.json', {
-                resolveAll: async () => {
-                    calls += 1;
-                    return calls === 1
-                        ? [{ address: '93.184.216.34', family: 4 }]
-                        : [{ address: '127.0.0.1', family: 4 }];
-                },
+                resolveAll: async () => [{ address: '127.0.0.1', family: 4 }],
                 resolveProxy: async () => '',
             });
         } catch (error) {
-            caught = error;
+            caughtPrivate = error;
         }
-        expect(caught).toBeInstanceOf(PresetUrlImportError);
-        expect(caught.status).toBe(400);
-        expect(caught.code).toBe('ssrf_blocked');
+        expect(caughtPrivate).toBeInstanceOf(PresetUrlImportError);
+        expect(caughtPrivate.status).toBe(400);
+        expect(caughtPrivate.code).toBe('ssrf_blocked');
+
+        let caughtEmptyDns;
+        try {
+            await fetchRemotePresetJson('http://empty-dns.example.com/preset.json', {
+                resolveAll: async () => [],
+                resolveProxy: async () => '',
+            });
+        } catch (error) {
+            caughtEmptyDns = error;
+        }
+        expect(caughtEmptyDns).toBeInstanceOf(PresetUrlImportError);
+        expect(caughtEmptyDns.status).toBe(502);
+        expect(caughtEmptyDns.code).toBe('dns_error');
+
+        // Rebinding across hops: hop 1 resolves to public IP and redirects back to same host, hop 2 rebinds in DNS to 127.0.0.1.
+        upstreamHandler = (req, res) => {
+            if (req.url === '/rebind-hop.json') {
+                dnsRecords.set('presets.example.com', [{ address: '127.0.0.1', family: 4 }]);
+                res.writeHead(302, { Location: 'http://presets.example.com/rebound.json' });
+                res.end();
+                return;
+            }
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ temperature: 0.7 }));
+        };
+        const rebindRes = await request(createApp())
+            .post('/api/presets/import-url')
+            .send({ url: 'http://presets.example.com/rebind-hop.json' });
+        expect(rebindRes.status).toBe(400);
+        expect(rebindRes.body).toMatchObject({ ok: false, code: 'ssrf_blocked' });
+        expect(upstreamHits).toEqual(['/rebind-hop.json']);
     });
 
     test('follows up to 3 redirect hops and updates resolvedUrl and name', async () => {
@@ -486,7 +515,8 @@ describe('POST /api/presets/import-url integration', () => {
             .send({ url: 'http://presets.example.com/to-dns.json' });
         expect(dnsRes.status).toBe(400);
         expect(dnsRes.body).toMatchObject({ ok: false, code: 'ssrf_blocked' });
-        expect(dispatchedRequests).toHaveLength(2);
+        expect(upstreamHits).toEqual(['/to-ip.json', '/to-dns.json']);
+        expect(dispatchedRequests).toHaveLength(3);
     });
 
     test('rejects redirect without Location or with invalid Location with 502 invalid_redirect', async () => {
@@ -513,20 +543,35 @@ describe('POST /api/presets/import-url integration', () => {
         expect(badLoc.body).toMatchObject({ ok: false, code: 'invalid_redirect' });
     });
 
-    test('Review Focus #1: blocks SSRF via DNS before sending any request through an active proxy', async () => {
+    test('skips local DNS resolution when routing through an active proxy while still blocking literal private hosts', async () => {
         activeProxyResolver = () => `http://127.0.0.1:${proxyPort}`;
 
-        const res = await request(createApp({ routeThroughProxy: true }))
+        // Domain absent from local DNS (resolveAll throws ENOTFOUND) still succeeds via proxy with original hostname.
+        const proxyOnlyRes = await request(createApp({ routeThroughProxy: true }))
             .post('/api/presets/import-url')
-            .send({ url: 'https://internal.nip.io/preset.json' });
+            .send({ url: 'http://proxy-only.example.com/preset.json' });
 
-        expect(res.status).toBe(400);
-        expect(res.body).toMatchObject({ ok: false, code: 'ssrf_blocked' });
+        expect(proxyOnlyRes.status).toBe(200);
+        expect(proxyOnlyRes.body).toMatchObject({
+            ok: true,
+            name: 'preset',
+            preset: { temperature: 0.7, prompt_order: [] },
+        });
+        expect(proxyHits).toEqual(['http://proxy-only.example.com/preset.json']);
+
+        // Literal private targets and localhost are still blocked before touching the proxy.
+        proxyHits = [];
+        for (const blockedLiteral of ['http://127.0.0.1/preset.json', 'http://localhost/preset.json', 'http://[::1]/preset.json']) {
+            const blockedRes = await request(createApp({ routeThroughProxy: true }))
+                .post('/api/presets/import-url')
+                .send({ url: blockedLiteral });
+            expect(blockedRes.status).toBe(400);
+            expect(blockedRes.body).toMatchObject({ ok: false, code: 'ssrf_blocked' });
+        }
         expect(proxyHits).toHaveLength(0);
-        expect(dispatchedRequests).toHaveLength(0);
     });
 
-    test('forwards validated public requests through active proxy via guarded agent', async () => {
+    test('forwards requests with original hostname through active proxy via guarded agent', async () => {
         activeProxyResolver = () => `http://127.0.0.1:${proxyPort}`;
 
         const res = await request(createApp({ ca: tlsCaPem, routeThroughProxy: true }))
@@ -539,7 +584,7 @@ describe('POST /api/presets/import-url integration', () => {
             name: 'proxied',
             preset: { temperature: 0.7, prompt_order: [] },
         });
-        expect(proxyHits).toEqual(['http://93.184.216.34/proxied.json']);
+        expect(proxyHits).toEqual(['http://presets.example.com/proxied.json']);
         expect(dispatchedRequests).toHaveLength(1);
         expect(dispatchedRequests[0].agent?.ca).toBe(tlsCaPem);
     });

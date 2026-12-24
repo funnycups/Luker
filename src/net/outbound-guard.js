@@ -48,6 +48,21 @@ function isProhibitedHostname(hostname) {
         || lower === 'ip6-loopback';
 }
 
+function isProhibitedLiteralTarget(hostname) {
+    if (isProhibitedHostname(hostname)) return true;
+    if (net.isIP(hostname)) return isProhibitedAddress(hostname);
+    if (hostname.includes(':')) return isProhibitedAddress(hostname);
+    try {
+        const canonical = normalizeHostname(new URL(`http://${hostname}`).hostname);
+        if (canonical && (isProhibitedHostname(canonical) || (net.isIP(canonical) && isProhibitedAddress(canonical)))) {
+            return true;
+        }
+    } catch {
+        // Non-URL-parseable raw host falls through to normal validation.
+    }
+    return false;
+}
+
 function isWebSocketUpgradeRequest(req) {
     const upgradeHeader = typeof req?.getHeader === 'function' ? req.getHeader('upgrade') : undefined;
     return typeof upgradeHeader === 'string' && upgradeHeader.toLowerCase() === 'websocket';
@@ -219,7 +234,7 @@ class GuardedHttpAgent extends Agent {
         }
     }
 
-    async connectViaProxy(req, proxyUrl, { hostname, literalFamily, address, family, port, checkActive, onSocket }) {
+    async connectViaProxy(req, proxyUrl, { hostname, literalFamily, port, checkActive, onSocket }) {
         const sanitizedProxy = sanitizeUrl(proxyUrl);
         let parsedProxy;
         try {
@@ -246,14 +261,12 @@ class GuardedHttpAgent extends Agent {
         checkActive();
 
         const isHttpProxyProto = proxyProto === 'http' || proxyProto === 'https';
-        // Pass unbracketed IPv6 literals: `HttpsProxyAgent` brackets IPv6 in the
-        // `CONNECT [ipv6]:port` header itself while relying on `net.isIP(opts.host)`
-        // to avoid injecting an invalid RFC 6066 IP-literal TLS SNI extension.
-        const dialHost = address ?? hostname;
 
+        // Pass original hostname (and unbracketed IPv6 literals, which HttpsProxyAgent
+        // brackets in CONNECT headers while avoiding invalid IP-literal TLS SNI).
         const proxyAgent = new ProxyAgentCtor(proxyUrl, { keepAlive: false });
         const connectOpts = {
-            host: dialHost,
+            host: hostname,
             port,
             secureEndpoint: this.secure,
             ...(this.secure ? {
@@ -283,9 +296,7 @@ class GuardedHttpAgent extends Agent {
                 proxyAgent.setRequestProps(req, connectOpts);
             }
 
-            const targetHost = address
-                ? (family === 6 ? `[${address}]` : address)
-                : (literalFamily === 6 ? `[${hostname}]` : hostname);
+            const targetHost = literalFamily === 6 ? `[${hostname}]` : hostname;
             const portSuffix = Number.isFinite(port) && port !== 80 ? `:${port}` : '';
             req.path = `http://${targetHost}${portSuffix}${originPath}`;
         }
@@ -338,6 +349,7 @@ class GuardedHttpAgent extends Agent {
             throw this.createError('DNS_ERROR', 'Hostname has no valid address');
         }
         const literalFamily = net.isIP(hostname);
+        const isLiteralProhibited = isProhibitedLiteralTarget(hostname);
         const rawPort = options.port;
         const port = (rawPort === undefined || rawPort === null || rawPort === '')
             ? this.defaultPort
@@ -345,11 +357,13 @@ class GuardedHttpAgent extends Agent {
         if (!Number.isInteger(port) || port < 1 || port > 65535) {
             throw this.createError('INVALID_PORT', 'Outbound target port is out of range');
         }
-        if (!initialPermission && (isProhibitedHostname(hostname) || (literalFamily && isProhibitedAddress(hostname)))) {
+        if (!initialPermission && isLiteralProhibited) {
             throw this.createError('PRIVATE_ADDRESS', 'Outbound connection to a prohibited address is not permitted');
         }
 
-        const formattedHost = literalFamily === 6 ? `[${hostname}]` : hostname;
+        const formattedHost = (literalFamily === 6 || (!literalFamily && hostname.includes(':')))
+            ? `[${hostname}]`
+            : hostname;
         const portSuffix = Number.isFinite(port) && port !== this.defaultPort ? `:${port}` : '';
         const reqPath = typeof req.path === 'string' && req.path.startsWith('/') ? req.path : '/';
         const targetProtocol = isWebSocketUpgradeRequest(req)
@@ -357,39 +371,17 @@ class GuardedHttpAgent extends Agent {
             : this.protocol;
         const targetUrl = `${targetProtocol}//${formattedHost}${portSuffix}${reqPath}`;
 
-        // When private targets are permitted (single-user or admin), honor an
-        // active proxy without requiring local DNS so proxy-only networks work.
-        if (initialPermission) {
-            const proxyUrl = await this.resolveProxyUrl(targetUrl);
-            checkActive();
-            if (proxyUrl) {
-                const permitted = isDynamicPolicy ? await this.allowPrivate() : initialPermission;
+        const proxyUrl = await this.resolveProxyUrl(targetUrl);
+        checkActive();
+        if (proxyUrl) {
+            if (isDynamicPolicy) {
+                const permitted = await this.allowPrivate();
                 checkActive();
-                if (permitted) {
-                    return this.connectViaProxy(req, proxyUrl, { hostname, literalFamily, port, checkActive, onSocket });
-                }
-                const validated = await resolveHostAnswers(hostname, {
-                    resolveAll: this.resolveAll,
-                    allowPrivate: false,
-                    checkActive,
-                    createError: this.createError,
-                });
-                if (isProhibitedHostname(validated.hostname) || validated.answers.some(answer => isProhibitedAddress(answer.address))) {
+                if (!permitted && isLiteralProhibited) {
                     throw this.createError('PRIVATE_ADDRESS', 'Outbound connection to a prohibited address is not permitted');
                 }
-                const { address, family } = validated.answers[0];
-                this.onValidatedDial?.(Object.freeze({ hostname: validated.hostname, address, family, port }));
-                checkActive();
-                return this.connectViaProxy(req, proxyUrl, {
-                    hostname: validated.hostname,
-                    literalFamily: validated.literalFamily,
-                    address,
-                    family,
-                    port,
-                    checkActive,
-                    onSocket,
-                });
             }
+            return this.connectViaProxy(req, proxyUrl, { hostname, literalFamily, port, checkActive, onSocket });
         }
 
         const { answers } = await resolveHostAnswers(hostname, {
@@ -404,32 +396,6 @@ class GuardedHttpAgent extends Agent {
         checkActive();
         if (containsPrivate && !permitted) {
             throw this.createError('PRIVATE_ADDRESS', 'Outbound connection to a prohibited address is not permitted');
-        }
-
-        if (!initialPermission) {
-            const proxyUrl = await this.resolveProxyUrl(targetUrl);
-            checkActive();
-            if (proxyUrl) {
-                if (isDynamicPolicy) {
-                    const stillPermitted = await this.allowPrivate();
-                    checkActive();
-                    if (containsPrivate && !stillPermitted) {
-                        throw this.createError('PRIVATE_ADDRESS', 'Outbound connection to a prohibited address is not permitted');
-                    }
-                }
-                const { address, family } = answers[0];
-                this.onValidatedDial?.(Object.freeze({ hostname, address, family, port }));
-                checkActive();
-                return this.connectViaProxy(req, proxyUrl, {
-                    hostname,
-                    literalFamily,
-                    address,
-                    family,
-                    port,
-                    checkActive,
-                    onSocket,
-                });
-            }
         }
 
         const { address, family } = answers[0];
