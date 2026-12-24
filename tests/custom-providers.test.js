@@ -181,10 +181,60 @@ describe('resolved connection state', () => {
         expect(legacy.credential).toEqual({ mode: 'legacy-custom', id: 'legacy-id' });
         expect(legacy.provider).toBeNull();
     });
+    test('legacy Profiles map their top-level custom request customization fields', () => {
+        const settings = manual();
+        const a = registerCustomProvider(owner, 'a', definition());
+        switchCustomProvider(settings, a.id);
+        const legacy = resolveLegacyCustomConnection(settings, {
+            api: 'custom',
+            'api-url': 'https://customized.test/v1',
+            'custom-include-body': 'max_tokens: 64',
+            'custom-exclude-body': '- stop',
+            'custom-include-headers': 'X-Legacy: yes',
+        });
+        expect(legacy.settings.custom_include_body).toBe('max_tokens: 64');
+        expect(legacy.settings.custom_exclude_body).toBe('- stop');
+        expect(legacy.settings.custom_include_headers).toBe('X-Legacy: yes');
+    });
+    test('legacy Profiles resolve when an active provider has no remembered Manual tuple', () => {
+        const settings = {
+            ...captureCustomFields({ custom_url: 'https://provider.test/v1', custom_include_body: 'private: provider' }),
+            custom_provider_state: {
+                version: 1,
+                active: {
+                    provider: { id: 'test:a', label: 'A' },
+                    models: { mode: 'discover', suggestions: [] },
+                    auth: { mode: 'bearer', required: true },
+                    credential: { mode: 'unbound' },
+                },
+                manual: null,
+                drafts: {},
+            },
+        };
+        const legacy = resolveLegacyCustomConnection(settings, {
+            api: 'custom',
+            'api-url': 'https://legacy.test/v1',
+            'secret-id': 'legacy-id',
+        }, { custom_model: 'preset-model' });
+        expect(legacy.provider).toBeNull();
+        expect(legacy.settings.custom_url).toBe('https://legacy.test/v1');
+        expect(legacy.settings.custom_model).toBe('preset-model');
+        expect(legacy.settings.custom_include_body).toBe('');
+        expect(legacy.credential).toEqual({ mode: 'legacy-custom', id: 'legacy-id' });
+    });
     test('keyless legacy Profiles can change roots without becoming unbound', () => {
         const settings = manual();
         const a = registerCustomProvider(owner, 'a', definition());
         switchCustomProvider(settings, a.id);
+        const legacy = resolveLegacyCustomConnection(settings, { api: 'custom', 'api-url': 'https://keyless.test/v1' });
+        expect(legacy.credential).toEqual({ mode: 'legacy-custom', id: null });
+        applyCustomSnapshot(settings, legacy);
+        expect(getCustomAuth(settings).credential).toEqual({ mode: 'legacy-custom', id: null });
+    });
+    test('keyless legacy Profiles drop a remembered legacy key when changing roots', () => {
+        const settings = manual();
+        const a = registerCustomProvider(owner, 'a', definition());
+        switchCustomProvider(settings, a.id, 'remembered-id');
         const legacy = resolveLegacyCustomConnection(settings, { api: 'custom', 'api-url': 'https://keyless.test/v1' });
         expect(legacy.credential).toEqual({ mode: 'legacy-custom', id: null });
         applyCustomSnapshot(settings, legacy);
@@ -202,7 +252,7 @@ describe('resolved connection state', () => {
         const legacy = resolveLegacyCustomConnection(settings, { api: 'custom', 'api-url': 'http://localhost:1234/v1/' });
         expect(legacy.credential).toEqual(credential);
         const changed = resolveLegacyCustomConnection(settings, { api: 'custom', 'api-url': 'https://different.test/v1' });
-        expect(changed.credential).toEqual({ mode: 'unbound' });
+        expect(changed.credential).toEqual(credential.mode === 'reference' ? { mode: 'unbound' } : { mode: 'legacy-custom', id: null });
     });
     test('isolated request overlays preserve empties and reject unapproved rerouting', () => {
         const snapshot = captureCustomConnection(manual());

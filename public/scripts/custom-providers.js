@@ -408,20 +408,37 @@ export function getProfileCustomConnection(profile) {
     return validateCustomSnapshot(value);
 }
 
+function defaultManualConnection(legacySecretId = null) {
+    return validateCustomSnapshot({
+        version: 1,
+        settings: captureCustomFields({}),
+        provider: null,
+        models: { mode: 'discover', suggestions: [] },
+        auth: { mode: 'bearer', required: false },
+        credential: { mode: 'legacy-custom', id: legacySecretId },
+    });
+}
+
 /** Resolve old Custom profiles from their own preset and remembered Manual baseline in mixed mode. */
 export function resolveLegacyCustomConnection(settings, profile, preset = {}, legacySecretId = null) {
     const state = settings.custom_provider_state;
     if (!state?.active && !state?.manual) return undefined;
     const baseline = state.active
-        ? (state.active.provider ? state.manual : captureCustomConnection(settings, legacySecretId))
+        ? (state.active.provider ? state.manual ?? defaultManualConnection(legacySecretId) : captureCustomConnection(settings, legacySecretId))
         : state.manual;
-    if (!baseline) throw new Error('The remembered Manual connection is unavailable.');
     const snapshot = validateCustomSnapshot(baseline);
     const excluded = profile.exclude ?? [];
     for (const field of CUSTOM_CONNECTION_FIELDS) {
         if (preset[field] !== undefined && !excluded.includes('preset')) snapshot.settings[field] = text(preset[field], field);
     }
-    for (const [command, field] of [['api-url', 'custom_url'], ['model', 'custom_model'], ['prompt-post-processing', 'custom_prompt_post_processing']]) {
+    for (const [command, field] of [
+        ['api-url', 'custom_url'],
+        ['model', 'custom_model'],
+        ['prompt-post-processing', 'custom_prompt_post_processing'],
+        ['custom-include-body', 'custom_include_body'],
+        ['custom-exclude-body', 'custom_exclude_body'],
+        ['custom-include-headers', 'custom_include_headers'],
+    ]) {
         if (excluded.includes(command) || profile[command] === undefined) continue;
         // Older profiles hold "none" instead of an empty post-processing value
         const value = command === 'prompt-post-processing' && profile[command] === 'none' ? '' : profile[command];
@@ -433,7 +450,11 @@ export function resolveLegacyCustomConnection(settings, profile, preset = {}, le
         try {
             sameRoot = normalizeCustomEndpoint(snapshot.settings.custom_url) === normalizeCustomEndpoint(baseline.settings.custom_url);
         } catch { /* An incomplete or invalid changed root cannot retain credential approval. */ }
-        if (!sameRoot) snapshot.credential = { mode: 'unbound' };
+        if (!sameRoot) {
+            snapshot.credential = snapshot.credential.mode === 'legacy-custom'
+                ? { mode: 'legacy-custom', id: null }
+                : { mode: 'unbound' };
+        }
     }
     return validateCustomSnapshot(snapshot);
 }
