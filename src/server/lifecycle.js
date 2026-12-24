@@ -226,7 +226,6 @@ export function createServerLifecycle({
         const hasHostSystemProxy = !cliArgs.requestProxyEnabled && hasSystemProxyResolverFn();
         const shouldUseNativeOsProxy = !cliArgs.requestProxyEnabled && !trimmedSystemProxyUrl && !hasHostSystemProxy;
         const osSystemProxyResolver = shouldUseNativeOsProxy ? createOsSystemProxyResolverFn() : null;
-        const hasActiveOsProxy = osSystemProxyResolver ? await osSystemProxyResolver.hasActiveProxy() : false;
 
         const requestFilterOptions = {
             listen: cliArgs.listen,
@@ -239,7 +238,7 @@ export function createServerLifecycle({
             allowUnresolvedHosts: !!getConfigValueFn('privateAddressWhitelist.allowUnresolvedHosts', false, 'boolean'),
             enableKeepAlive: cliArgs.enableKeepAlive,
             requestProxyEnabled: Boolean(
-                hasValidExplicitProxy || hasHostSystemProxy || hasValidStaticSystemProxy || hasActiveOsProxy,
+                hasValidExplicitProxy || hasValidStaticSystemProxy,
             ),
         };
         const privateRequestFilterEnabled = initPrivateRequestFilterFn(requestFilterOptions);

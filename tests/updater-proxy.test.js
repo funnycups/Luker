@@ -407,8 +407,9 @@ describe('unified proxy integration across updater, CLI, and server lifecycle', 
             'loadPlugins',
         ]);
         expect(initPrivateFilterSpy).toHaveBeenCalledWith(expect.objectContaining({
-            requestProxyEnabled: true,
+            requestProxyEnabled: false,
         }));
+        expect(osResolver.hasActiveProxy).not.toHaveBeenCalled();
         expect(initRequestProxySpy).toHaveBeenCalledWith(expect.objectContaining({
             osSystemProxyResolver: osResolver,
         }));
@@ -574,7 +575,7 @@ describe('unified proxy integration across updater, CLI, and server lifecycle', 
         } finally {
             logSpy2.mockRestore();
         }
-        expect(osResolverForWhitespace.hasActiveProxy).toHaveBeenCalledTimes(1);
+        expect(osResolverForWhitespace.hasActiveProxy).not.toHaveBeenCalled();
         expect(initProxyWhitespaceSpy).toHaveBeenCalledWith(expect.objectContaining({
             osSystemProxyResolver: osResolverForWhitespace,
         }));

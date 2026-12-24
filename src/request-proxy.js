@@ -47,6 +47,8 @@ let savedAmbientProxyEnv = {
 const retainedSnapshotAgents = new Map();
 /** @type {WeakMap<object, Set<import('node:http').Agent>>} */
 const snapshotAgentSets = new WeakMap();
+/** @type {WeakMap<ProxyAgent, Map<import('node:http').Agent, ProxyAgent>>} */
+const untrustedProxyAgentWrappers = new WeakMap();
 /** @type {WeakMap<object, string>} */
 const capturedRawArrayHeaders = new WeakMap();
 
@@ -1235,6 +1237,24 @@ function releaseSnapshotAgents(snapshot) {
     }
 }
 
+function destroyUntrustedWrappersForGlobalAgent(proxyAgent) {
+    if (!proxyAgent) {
+        return;
+    }
+    const wrappers = untrustedProxyAgentWrappers.get(proxyAgent);
+    if (!wrappers) {
+        return;
+    }
+    untrustedProxyAgentWrappers.delete(proxyAgent);
+    for (const wrapper of wrappers.values()) {
+        try {
+            wrapper.destroy?.();
+        } catch {
+            /* ignore */
+        }
+    }
+}
+
 function unwrapGlobalProxyAgentAndRestoreEnv() {
     if (installedGlobalProxyAgent) {
         if (http.globalAgent === installedGlobalProxyAgent) {
@@ -1244,6 +1264,7 @@ function unwrapGlobalProxyAgentAndRestoreEnv() {
             https.globalAgent = installedGlobalProxyAgent.httpsAgent;
         }
         if (!isRetainedBySnapshot(installedGlobalProxyAgent)) {
+            destroyUntrustedWrappersForGlobalAgent(installedGlobalProxyAgent);
             try {
                 installedGlobalProxyAgent.destroy();
             } catch {
@@ -1321,6 +1342,7 @@ export function restoreRequestProxyState(snapshot) {
         && installedGlobalProxyAgent !== currentHttps
         && !isRetainedBySnapshot(installedGlobalProxyAgent)
     ) {
+        destroyUntrustedWrappersForGlobalAgent(installedGlobalProxyAgent);
         try { installedGlobalProxyAgent.destroy?.(); } catch { /* ignore */ }
     }
     for (const agent of pacProxyAgents.values()) {
@@ -1416,6 +1438,39 @@ export function createProxyBoundFetch(fetchImpl, agent) {
         return fetchImpl;
     }
     return (url, options = {}) => fetchImpl(url, { ...options, agent });
+}
+
+/**
+ * Wraps a direct untrusted-request agent (`strictAgent` or Docker
+ * `configuredOnlyAgent`) so each outbound request consults the active global
+ * or dynamic system proxy resolver at request time, falling back to
+ * `directAgent` whenever no proxy applies (`DIRECT`, bypass/loopback rules, or
+ * OS system proxy disabled at runtime).
+ * @template {import('node:http').Agent} T
+ * @param {T} directAgent
+ * @returns {T | ProxyAgent}
+ */
+export function wrapUntrustedAgentWithGlobalProxy(directAgent) {
+    if (!directAgent || !installedGlobalProxyAgent || !activeGlobalProxyResolver) {
+        return directAgent;
+    }
+    let wrappers = untrustedProxyAgentWrappers.get(installedGlobalProxyAgent);
+    if (!wrappers) {
+        wrappers = new Map();
+        untrustedProxyAgentWrappers.set(installedGlobalProxyAgent, wrappers);
+    }
+    let wrapped = wrappers.get(directAgent);
+    if (!wrapped) {
+        const globalProxyAgent = installedGlobalProxyAgent;
+        wrapped = new NormalizedProxyAgent({
+            httpAgent: directAgent,
+            httpsAgent: directAgent,
+            keepAlive: requestProxyKeepAlive,
+            getProxyForUrl: (reqUrl, req) => globalProxyAgent.getProxyForUrl(reqUrl, req),
+        });
+        wrappers.set(directAgent, wrapped);
+    }
+    return wrapped;
 }
 
 /**

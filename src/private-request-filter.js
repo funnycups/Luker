@@ -9,6 +9,7 @@ import ipaddr from 'ipaddr.js';
 import { Agent } from 'agent-base';
 import { color } from './util.js';
 import { filterValidIpPatterns } from './express-common.js';
+import { wrapUntrustedAgentWithGlobalProxy } from './request-proxy.js';
 
 const LOG_HEADER = '[Private Request Filter]';
 
@@ -353,7 +354,7 @@ export async function checkPrivateRequestUrl(url) {
  */
 export function getUntrustedRequestAgent() {
     if (configuredOnlyAgent) {
-        return configuredOnlyAgent;
+        return wrapUntrustedAgentWithGlobalProxy(configuredOnlyAgent);
     }
     if (untrustedFilteringDelegated) {
         return undefined;
@@ -361,7 +362,7 @@ export function getUntrustedRequestAgent() {
     if (!strictAgent) {
         strictAgent = new PrivateRequestAgent({ privateAddressWhitelist: [], logBlocked: true, logAllowed: false, allowUnresolvedHosts: false, enableKeepAlive: false });
     }
-    return strictAgent;
+    return wrapUntrustedAgentWithGlobalProxy(strictAgent);
 }
 
 /**
