@@ -21,8 +21,10 @@ const PROHIBITED_CIDRS = [
     '::/128',
     '::1/128',
     '::/96',
-    '64:ff9b::/96',
+    '::ffff:0:0:0/96',
     '64:ff9b:1::/48',
+    '100::/64',
+    '2001::/32',
     '2002::/16',
     'fc00::/7',
     'fe80::/10',
@@ -60,21 +62,28 @@ function isWebSocketUpgradeRequest(req) {
 export function isProhibitedAddress(address) {
     if (typeof address !== 'string' || !address) return true;
     if (address.includes('%')) return true;
-    // Reject IPv6 forms carrying dotted IPv4 syntax outside canonical ::ffff:<ipv4> mapping
-    // so non-standard embeddings fail closed before and after parser normalization.
-    if (address.includes(':') && address.includes('.') && !/^::ffff:[^:]+$/i.test(address)) {
+    // Reject IPv6 forms carrying dotted IPv4 syntax outside canonical ::ffff:<ipv4>
+    // or well-known NAT64 64:ff9b::<ipv4> forms so ambiguous embeddings fail closed.
+    if (address.includes(':') && address.includes('.') && !/^(?:::ffff:|64:ff9b::)[^:]+$/i.test(address)) {
         return true;
     }
     if (!net.isIP(address)) return true;
-    let parsed = ipaddr.parse(address);
+    let parsed;
+    try {
+        parsed = ipaddr.parse(address);
+    } catch {
+        return true;
+    }
     if (parsed.kind() === 'ipv6') {
         if (parsed.isIPv4MappedAddress()) {
             parsed = parsed.toIPv4Address();
+        } else if (parsed.range() === 'rfc6052') {
+            const [high, low] = parsed.parts.slice(6);
+            parsed = new ipaddr.IPv4([(high >> 8) & 0xff, high & 0xff, (low >> 8) & 0xff, low & 0xff]);
         } else if (address.includes('.')) {
             return true;
         }
     }
-    if (parsed.range() !== 'unicast') return true;
     return PROHIBITED_CIDRS.some(([range, bits]) => range.kind() === parsed.kind() && parsed.match(range, bits));
 }
 

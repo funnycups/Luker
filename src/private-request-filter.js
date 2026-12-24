@@ -29,8 +29,6 @@ const privateIpRanges = [
     ipMatch.getMatch('169.254.0.0/16'),
     // Shared address space, used by carrier-grade NAT and overlay networks
     ipMatch.getMatch('100.64.0.0/10'),
-    // Benchmarking (RFC 2544)
-    ipMatch.getMatch('198.18.0.0/15'),
     // Multicast (IPv4)
     ipMatch.getMatch('224.0.0.0/4'),
     // Reserved for future use (IPv4)
