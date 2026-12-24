@@ -191,4 +191,41 @@ describe('through the generate endpoint', () => {
         await post({ chat_completion_source: 'openai', model: 'gpt-4o', messages, temperature: 0.5, max_tokens: 10 });
         expect(sent().body.temperature).toBe(0.5);
     });
+
+    test('empty additional_parameters object does not swallow legacy custom_include_* or bypass self-supplied auth header isolation', async () => {
+        const res1 = await post({
+            chat_completion_source: 'openai',
+            model: 'gpt-4o',
+            messages,
+            temperature: 0.5,
+            max_tokens: 10,
+            additional_parameters: {},
+            custom_include_body: 'service_tier: flex',
+            custom_exclude_body: '- temperature',
+            custom_include_headers: 'X-Legacy: applied',
+        });
+        expect(res1.status).toBe(200);
+        const sent1 = sent();
+        expect(sent1.body.service_tier).toBe('flex');
+        expect(sent1.body).not.toHaveProperty('temperature');
+        expect(sent1.headers['X-Legacy']).toBe('applied');
+        expect(sent1.headers.Authorization).toBe('Bearer synthetic-openai');
+
+        upstream.mockClear();
+        const res2 = await post({
+            chat_completion_source: 'claude',
+            base_url: 'https://claude-relay.test/v1',
+            model: 'claude-sonnet-4-5',
+            messages,
+            max_tokens: 10,
+            additional_parameters: { include_body: '', exclude_body: '', include_headers: '' },
+            custom_include_body: 'output_config:\n  effort: high',
+            custom_include_headers: 'Authorization: Bearer sk-self-supplied',
+        });
+        expect(res2.status).toBe(200);
+        const sent2 = sent();
+        expect(sent2.body.output_config).toEqual({ effort: 'high' });
+        expect(sent2.headers.Authorization).toBe('Bearer sk-self-supplied');
+        expect(sent2.headers['x-api-key']).toBeUndefined();
+    });
 });

@@ -12,12 +12,11 @@ import {
     applyAdditionalBodyParameters,
     getAdditionalHeaders,
     getAdditionalParameters,
+    hasAdditionalParametersContent,
     mergeHeadersCaseInsensitive,
     mergeHeadersWithYamlCaseInsensitive,
 } from '../../../additional-parameters.js';
 import { excludeKeysByYaml, mergeNestedObjectWithYaml, mergeObjectWithYaml } from '../../../util.js';
-
-const isPlainObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
 /**
  * Merge the user's additional body parameters and headers into an upstream
@@ -41,7 +40,7 @@ export function applyAdditionalParameters(requestBody, headers, body, { nestedBo
         return;
     }
 
-    if (isPlainObject(body?.additional_parameters)) {
+    if (hasAdditionalParametersContent(body?.additional_parameters)) {
         applyAdditionalBodyParameters(requestBody, body.additional_parameters);
         mergeHeadersCaseInsensitive(headers, getAdditionalHeaders(body.additional_parameters));
         return;
@@ -70,7 +69,7 @@ export function reapplyAdditionalBodyExcludes(requestBody, body) {
         return;
     }
 
-    if (isPlainObject(body?.additional_parameters)) {
+    if (hasAdditionalParametersContent(body?.additional_parameters)) {
         applyAdditionalBodyParameters(requestBody, { exclude_body: body.additional_parameters.exclude_body });
         return;
     }

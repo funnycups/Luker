@@ -303,4 +303,76 @@ describe('resolveChatProfileKnobs and profile-resolver isolation against main-AP
         expect(apiSettingsOverride.proxy_password).toBe('inline-proxy-secret');
         proxies.splice(0, proxies.length);
     });
+
+    test('maps legacy custom-include-* onto non-custom additional_parameters when additional-parameters is missing or empty while preserving self-supplied auth isolation and explicit additional-parameters precedence', () => {
+        settings.connectionManager.profiles = [
+            {
+                name: 'Legacy Gemini Params',
+                mode: 'cc',
+                api: 'makersuite',
+                model: 'gemini-2.5-pro',
+                'custom-include-body': 'generationConfig:\n  topK: 16\n',
+                'custom-exclude-body': '- safetySettings\n',
+                'custom-include-headers': 'X-Legacy-Header: enabled\n',
+            },
+            {
+                name: 'Legacy Self Auth Relay',
+                mode: 'cc',
+                api: 'openai',
+                model: 'gpt-4o',
+                'base-url': 'https://relay.example/v1',
+                'custom-include-body': 'service_tier: flex\n',
+                'custom-include-headers': 'Authorization: Bearer sk-self-supplied\n',
+            },
+            {
+                name: 'Modern Gemini Params',
+                mode: 'cc',
+                api: 'makersuite',
+                model: 'gemini-2.5-pro',
+                'additional-parameters': JSON.stringify({
+                    include_body: 'generationConfig:\n  topK: 32',
+                    exclude_body: '- cachedContent',
+                    include_headers: 'X-Modern: 1',
+                }),
+                'custom-include-body': 'ignored: true',
+            },
+        ];
+
+        const legacyResolved = resolveChatCompletionRequestProfile({
+            profileName: 'Legacy Gemini Params',
+            defaultSource: 'openai',
+        });
+        expect(legacyResolved.apiSettingsOverride.additional_parameters).toEqual({
+            makersuite: {
+                include_body: 'generationConfig:\n  topK: 16\n',
+                exclude_body: '- safetySettings\n',
+                include_headers: 'X-Legacy-Header: enabled\n',
+            },
+        });
+
+        const selfAuthResolved = resolveChatCompletionRequestProfile({
+            profileName: 'Legacy Self Auth Relay',
+            defaultSource: 'openai',
+        });
+        expect(selfAuthResolved.apiSettingsOverride.additional_parameters).toEqual({
+            openai: {
+                include_body: '',
+                exclude_body: '',
+                include_headers: '',
+            },
+        });
+        expect(selfAuthResolved.apiSettingsOverride.custom_include_headers).toBe('Authorization: Bearer sk-self-supplied\n');
+
+        const modernResolved = resolveChatCompletionRequestProfile({
+            profileName: 'Modern Gemini Params',
+            defaultSource: 'openai',
+        });
+        expect(modernResolved.apiSettingsOverride.additional_parameters).toEqual({
+            makersuite: {
+                include_body: 'generationConfig:\n  topK: 32',
+                exclude_body: '- cachedContent',
+                include_headers: 'X-Modern: 1',
+            },
+        });
+    });
 });

@@ -26,6 +26,7 @@ import {
 import { NANOGPT_HOST } from '../../nanogpt-host.js';
 import { addClientNameHeaders } from '../../additional-headers.js';
 import {
+    hasAdditionalParametersContent,
     mergeHeadersCaseInsensitive,
     mergeHeadersWithYamlCaseInsensitive,
     shouldSuppressSavedSecretForCustomHeaders,
@@ -474,7 +475,7 @@ router.post('/status', async function (request, statusResponse) {
 
         const source = request.body.chat_completion_source;
         const canApplyLegacyCustomHeaders = source === CHAT_COMPLETION_SOURCES.CUSTOM
-            || !(request.body.additional_parameters && typeof request.body.additional_parameters === 'object' && !Array.isArray(request.body.additional_parameters));
+            || !hasAdditionalParametersContent(request.body.additional_parameters);
         const hasSelfSuppliedAuth = !customAuth && shouldSuppressSavedSecretForCustomHeaders(request.body);
         let apiUrl = '';
         let apiKey = '';

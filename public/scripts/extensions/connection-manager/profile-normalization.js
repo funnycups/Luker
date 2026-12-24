@@ -12,6 +12,7 @@ export const ALLOW_EMPTY = [
     'stop-strings',
     'start-reply-with',
     'reasoning-template',
+    'additional-parameters',
     'custom-include-body',
     'custom-exclude-body',
     'custom-include-headers',
@@ -26,6 +27,7 @@ export const CC_COMMANDS = [
     'custom-include-body',
     'custom-exclude-body',
     'custom-include-headers',
+    'additional-parameters',
     'api-url',
     ...CHAT_PROVIDER_CONNECTION_PROFILE_KEYS,
     'secret-id',
@@ -161,10 +163,137 @@ export const CC_PROFILE_DEFAULTS = Object.freeze({
     'openrouter-use-fallback': 'false',
     'openrouter-middleout': 'on',
     'custom-models': '[]',
+    'additional-parameters': '',
     'custom-include-body': '',
     'custom-exclude-body': '',
     'custom-include-headers': '',
 });
+
+const LEGACY_CREDENTIAL_HEADER_KEY_RE = /(?:^|[{\[,]\s*|\r?\n\s*)(?:-\s*)?["']?(?:authorization|x-api-key|api-key|x-goog-api-key)["']?\s*:\s*([^\r\n,}\]]+)/gi;
+
+/**
+ * Returns true when an additional-parameters mapping contains at least one non-empty YAML field.
+ * @param {unknown} parameters
+ * @returns {boolean}
+ */
+export function hasAdditionalParametersValue(parameters) {
+    if (!parameters || typeof parameters !== 'object' || Array.isArray(parameters)) {
+        return false;
+    }
+    return ['include_body', 'exclude_body', 'include_headers'].some(
+        (field) => typeof parameters[field] === 'string' && parameters[field].trim().length > 0,
+    );
+}
+
+/**
+ * Detects whether a legacy `custom-include-headers` YAML/JSON snippet supplies an explicit
+ * upstream credential header (`authorization`, `x-api-key`, `api-key`, `x-goog-api-key`).
+ * @param {unknown} rawYaml
+ * @returns {boolean}
+ */
+export function hasLegacySelfSuppliedAuthHeader(rawYaml) {
+    if (typeof rawYaml !== 'string' || !rawYaml.trim()) {
+        return false;
+    }
+    LEGACY_CREDENTIAL_HEADER_KEY_RE.lastIndex = 0;
+    let match;
+    while ((match = LEGACY_CREDENTIAL_HEADER_KEY_RE.exec(rawYaml)) !== null) {
+        const rawVal = match[1].replace(/\s+#.*$/, '').trim();
+        if (!rawVal || /^["']\s*["']$/.test(rawVal) || /^(?:null|~)$/i.test(rawVal)) {
+            continue;
+        }
+        return true;
+    }
+    return false;
+}
+
+/**
+ * Resolves a Connection Profile's `additional-parameters`, falling back to legacy beta.1
+ * top-level `custom-include-*` fields when `additional-parameters` is missing or empty
+ * (unless the legacy profile relies on self-supplied credential headers without a `secret-id`).
+ *
+ * @param {Record<string, any> | null | undefined} profile
+ * @param {{ strictJson?: boolean, includeLegacyCustomFields?: boolean }} [options]
+ * @returns {{ include_body: string, exclude_body: string, include_headers: string }}
+ */
+export function resolveProfileAdditionalParameters(
+    profile,
+    { strictJson = false, includeLegacyCustomFields = true } = {},
+) {
+    const empty = { include_body: '', exclude_body: '', include_headers: '' };
+    if (!profile || typeof profile !== 'object') {
+        return empty;
+    }
+
+    const profileLabel = profile.name || profile.id || 'unknown';
+    const saved = profile['additional-parameters'];
+    if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
+        const normalized = {
+            include_body: String(saved.include_body ?? ''),
+            exclude_body: String(saved.exclude_body ?? ''),
+            include_headers: String(saved.include_headers ?? ''),
+        };
+        if (hasAdditionalParametersValue(normalized)) {
+            return normalized;
+        }
+    } else if (typeof saved === 'string') {
+        const trimmed = saved.trim();
+        if (trimmed) {
+            let parsed;
+            try {
+                parsed = JSON.parse(trimmed);
+            } catch (error) {
+                if (strictJson) {
+                    throw new Error(
+                        `Invalid JSON in connection profile "${profileLabel}" additional-parameters: ${error?.message || error}`,
+                        { cause: error },
+                    );
+                }
+                return empty;
+            }
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                if (strictJson) {
+                    throw new Error(
+                        `Invalid JSON in connection profile "${profileLabel}" additional-parameters: expected a JSON object.`,
+                    );
+                }
+                return empty;
+            }
+            const normalized = {
+                include_body: String(parsed.include_body ?? ''),
+                exclude_body: String(parsed.exclude_body ?? ''),
+                include_headers: String(parsed.include_headers ?? ''),
+            };
+            if (hasAdditionalParametersValue(normalized)) {
+                return normalized;
+            }
+        }
+    } else if (saved !== undefined && saved !== null && strictJson) {
+        throw new Error(
+            `Invalid JSON in connection profile "${profileLabel}" additional-parameters: expected a JSON object.`,
+        );
+    }
+
+    if (!includeLegacyCustomFields) {
+        return empty;
+    }
+
+    const legacy = {
+        include_body: String(profile['custom-include-body'] ?? ''),
+        exclude_body: String(profile['custom-exclude-body'] ?? ''),
+        include_headers: String(profile['custom-include-headers'] ?? ''),
+    };
+    if (!hasAdditionalParametersValue(legacy)) {
+        return empty;
+    }
+
+    const hasSecretId = Boolean(String(profile['secret-id'] || '').trim());
+    if (!hasSecretId && hasLegacySelfSuppliedAuthHeader(legacy.include_headers)) {
+        return empty;
+    }
+
+    return legacy;
+}
 
 /**
  * Parse a profile boolean field stored as boolean or string ('true'/'false').

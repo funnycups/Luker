@@ -927,6 +927,7 @@ export function createCompletionServices({
                 settings.proxy_password = '';
                 delete settings.secret_id;
                 settings.custom_include_headers = '';
+                delete settings.additional_parameters;
 
                 if (Object.hasOwn(effectiveOverridePayload, 'base_url') && effectiveOverridePayload.base_url !== undefined) {
                     settings.base_url = String(effectiveOverridePayload.base_url ?? '');
@@ -981,6 +982,16 @@ export function createCompletionServices({
             const payload = data.generate_data;
 
             const merged = this.createRequestData({ ...payload, ...effectiveOverridePayload });
+            if (
+                merged.additional_parameters
+                && typeof merged.additional_parameters === 'object'
+                && !Array.isArray(merged.additional_parameters)
+                && !['include_body', 'exclude_body', 'include_headers'].some(
+                    (k) => typeof merged.additional_parameters[k] === 'string' && merged.additional_parameters[k].trim().length > 0,
+                )
+            ) {
+                delete merged.additional_parameters;
+            }
             if (isolateConnectionFields && !customConnection && !String(effectiveOverridePayload.secret_id ?? '').trim()) {
                 delete merged.secret_id;
             }

@@ -139,7 +139,57 @@ describe('ConnectionManagerRequestService cc profile isolation and unified trans
         expect(payload).not.toHaveProperty('function_calling_plain_text_error_retry');
         expect(payload).not.toHaveProperty('function_calling_plain_text_error_retry_max_attempts');
         expect(payload).not.toHaveProperty('luker_plain_text_tools');
+        expect(payload).not.toHaveProperty('additional_parameters');
         expect(options.presetName).toBeUndefined();
+    });
+
+    test('sendRequest maps legacy custom-include-* onto additional_parameters for non-custom profiles and omits empty additional_parameters even when field is empty string', async () => {
+        settings.connectionManager.profiles = [
+            {
+                id: 'legacy-gemini-params',
+                name: 'Legacy Gemini Params',
+                mode: 'cc',
+                api: 'makersuite',
+                model: 'gemini-2.5-flash',
+                'additional-parameters': '',
+                'custom-include-body': 'caller: {{user}}',
+                'custom-exclude-body': '- {{user}}_drop',
+                'custom-include-headers': 'X-Caller: {{user}}',
+            },
+            {
+                id: 'empty-with-blank-field',
+                name: 'Empty Blank Field',
+                mode: 'cc',
+                api: 'openai',
+                model: 'gpt-5',
+                'additional-parameters': '',
+                'custom-include-body': '',
+                'custom-exclude-body': '',
+                'custom-include-headers': '',
+            },
+        ];
+
+        await ConnectionManagerRequestService.sendRequest('legacy-gemini-params', 'hello', 256, {
+            stream: false,
+            includePreset: false,
+            includeInstruct: false,
+        });
+        expect(processRequestMock.mock.calls[0][0].additional_parameters).toEqual({
+            include_body: 'caller: Alice',
+            exclude_body: '- Alice_drop',
+            include_headers: 'X-Caller: Alice',
+        });
+
+        await ConnectionManagerRequestService.sendRequest('empty-with-blank-field', 'hello', 256, {
+            stream: false,
+            includePreset: false,
+            includeInstruct: false,
+        }, {
+            custom_include_headers: 'Authorization: Bearer sk-override',
+        });
+        const emptyPayload = processRequestMock.mock.calls[1][0];
+        expect(emptyPayload).not.toHaveProperty('additional_parameters');
+        expect(emptyPayload.custom_include_headers).toBe('Authorization: Bearer sk-override');
     });
 
     test('sendRequest builds luker_plain_text_tools instead of dead fields when plain-text tool calling is enabled with tools, and substitutes macros in custom params', async () => {

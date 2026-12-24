@@ -8,35 +8,11 @@ import {
     resolveChatSourceFromAlias,
     resolveProviderConnectionSettingsOverrides,
 } from '../../lib/connection-field-registry.js';
-import { resolveChatProfileKnobs, resolveLegacyProxyEntry } from './profile-normalization.js';
-
-function parseProfileAdditionalParameters(profile) {
-    const empty = { include_body: '', exclude_body: '', include_headers: '' };
-    const saved = profile?.['additional-parameters'];
-    if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
-        return {
-            include_body: String(saved.include_body ?? ''),
-            exclude_body: String(saved.exclude_body ?? ''),
-            include_headers: String(saved.include_headers ?? ''),
-        };
-    }
-    if (typeof saved !== 'string' || !saved.trim()) {
-        return empty;
-    }
-    try {
-        const parsed = JSON.parse(saved);
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-            return {
-                include_body: String(parsed.include_body ?? ''),
-                exclude_body: String(parsed.exclude_body ?? ''),
-                include_headers: String(parsed.include_headers ?? ''),
-            };
-        }
-    } catch {
-        return empty;
-    }
-    return empty;
-}
+import {
+    resolveChatProfileKnobs,
+    resolveLegacyProxyEntry,
+    resolveProfileAdditionalParameters,
+} from './profile-normalization.js';
 
 export function getChatCompletionConnectionProfiles() {
     const profiles = extension_settings?.connectionManager?.profiles;
@@ -164,7 +140,7 @@ function buildApiSettingsOverrideFromProfile(profile, fallbackSource = '') {
         overrides.custom_provider_state = null;
         if (resolvedSource) {
             overrides.additional_parameters = {
-                [resolvedSource]: parseProfileAdditionalParameters(profile),
+                [resolvedSource]: resolveProfileAdditionalParameters(profile),
             };
         }
     }

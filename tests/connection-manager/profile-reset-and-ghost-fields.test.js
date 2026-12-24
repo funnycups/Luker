@@ -436,4 +436,71 @@ describe('ghost api-url cleanup and default resets on profile switch (1.3)', () 
         expect(oai_settings.zai_endpoint).toBe('common');
         expect(oai_settings.vertexai_region).toBe('us-central1');
     });
+
+    test('switching to legacy or Workbench-created profiles without additional-parameters clears previous additional_parameters and migrates legacy custom-include-*', async () => {
+        const calls = [];
+        slashCommands['additional-parameters'] = {
+            callback: jest.fn(async (args, val) => {
+                calls.push({ force: args?.force, val });
+                const src = oai_settings.chat_completion_source;
+                if (!oai_settings.additional_parameters) oai_settings.additional_parameters = {};
+                if (val && String(val).trim()) {
+                    oai_settings.additional_parameters[src] = JSON.parse(val);
+                } else if (args?.force === 'true') {
+                    delete oai_settings.additional_parameters[src];
+                }
+                return '';
+            }),
+        };
+        slashCommands.api.callback = jest.fn(async (_args, val) => {
+            if (val) {
+                oai_settings.chat_completion_source = val;
+            }
+            return oai_settings.chat_completion_source;
+        });
+
+        oai_settings.additional_parameters = {
+            openai: { include_body: 'stale_openai: 1', exclude_body: '', include_headers: '' },
+            openai_responses: { include_body: 'stale_responses: 1', exclude_body: '', include_headers: '' },
+        };
+
+        // 1. Switch to bare/Workbench profile lacking `additional-parameters` -> must clear stale additional_parameters
+        const selectEl = document.getElementById('connection_profiles');
+        selectEl.value = 'prof-clean-responses';
+        await changeHandlers.get(selectEl).call(selectEl);
+
+        expect(calls).toEqual([{ force: 'true', val: '' }]);
+        expect(oai_settings.additional_parameters).toEqual({});
+
+        // 2. Switch to a legacy non-custom profile carrying only `custom-include-*` -> migrates into additional_parameters
+        const legacyResponses = {
+            id: 'prof-legacy-responses-params',
+            name: 'Legacy Responses Params',
+            mode: 'cc',
+            api: 'openai_responses',
+            model: 'gpt-5',
+            'custom-include-body': 'service_tier: flex',
+            'custom-exclude-body': '- temperature',
+            'custom-include-headers': 'X-Legacy: 1',
+        };
+        extension_settings.connectionManager.profiles.push(legacyResponses);
+        selectEl.appendChild(new Option('Legacy Responses Params', 'prof-legacy-responses-params'));
+        calls.length = 0;
+
+        selectEl.value = 'prof-legacy-responses-params';
+        await changeHandlers.get(selectEl).call(selectEl);
+
+        expect(calls).toHaveLength(1);
+        expect(calls[0].force).toBe('true');
+        expect(JSON.parse(calls[0].val)).toEqual({
+            include_body: 'service_tier: flex',
+            exclude_body: '- temperature',
+            include_headers: 'X-Legacy: 1',
+        });
+        expect(oai_settings.additional_parameters.openai_responses).toEqual({
+            include_body: 'service_tier: flex',
+            exclude_body: '- temperature',
+            include_headers: 'X-Legacy: 1',
+        });
+    });
 });

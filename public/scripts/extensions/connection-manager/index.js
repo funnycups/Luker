@@ -53,9 +53,11 @@ import {
     clampPlainTextRetryAttempts,
     clampRpmLimit,
     getCommandsForMode,
+    hasAdditionalParametersValue,
     normalizeConnectionProfile as normalizeConnectionProfileCore,
     parseProfileBoolean,
     parseProfilePositiveInteger,
+    resolveProfileAdditionalParameters,
     resolveProfileCommandExecution,
     resolveProfileMode as resolveProfileModeCore,
 } from './profile-normalization.js';
@@ -377,6 +379,15 @@ async function readProfileFromCommands(mode, profile, cleanUp = false) {
                     delete profile['api-url'];
                     continue;
                 }
+            }
+
+            if (
+                mode === 'cc'
+                && !custom
+                && (command === 'custom-include-body' || command === 'custom-exclude-body' || command === 'custom-include-headers')
+            ) {
+                profile[command] = '';
+                continue;
             }
 
             const allowEmpty = ALLOW_EMPTY_COMMANDS.has(command);
@@ -752,7 +763,7 @@ async function applyConnectionProfile(profile, isCurrent = () => true, qualifyCo
         const release = transactional ? beginCustomConnectionTransition() : () => {};
 
         const baseCommands = getCommandsForMode(mode);
-        const commands = mode === 'cc' && !baseCommands.includes('additional-parameters') && Object.hasOwn(profile, 'additional-parameters')
+        const commands = mode === 'cc' && !baseCommands.includes('additional-parameters')
             ? [...baseCommands, 'additional-parameters']
             : baseCommands;
         const spinner = new ConnectionManagerSpinner();
@@ -787,6 +798,7 @@ async function applyConnectionProfile(profile, isCurrent = () => true, qualifyCo
                 'custom-include-body',
                 'custom-exclude-body',
                 'custom-include-headers',
+                'additional-parameters',
                 'api-url',
                 ...CHAT_PROVIDER_CONNECTION_PROFILE_KEYS,
                 'secret-id',
@@ -900,10 +912,30 @@ async function applyConnectionProfile(profile, isCurrent = () => true, qualifyCo
 
                 let argument;
                 let forceEmpty;
-                if (command === 'prompt-post-processing' || command === 'additional-parameters') {
+                if (command === 'additional-parameters') {
+                    if (oai_settings.additional_parameters && typeof oai_settings.additional_parameters === 'object') {
+                        for (const sourceKey of Object.keys(oai_settings.additional_parameters)) {
+                            if (sourceKey !== targetChatSource) {
+                                delete oai_settings.additional_parameters[sourceKey];
+                            }
+                        }
+                    }
+                    const rawSaved = profile['additional-parameters'];
+                    if (typeof rawSaved === 'string' && rawSaved.trim()) {
+                        argument = rawSaved;
+                    } else if (targetChatSource === 'custom') {
+                        continue;
+                    } else if (targetChatSource) {
+                        const resolved = resolveProfileAdditionalParameters(profile);
+                        argument = hasAdditionalParametersValue(resolved) ? JSON.stringify(resolved) : '';
+                    } else {
+                        argument = '';
+                    }
+                    forceEmpty = true;
+                } else if (command === 'prompt-post-processing') {
                     // Profiles saved before the fix may hold the getter's "none" instead of an empty value.
                     const rawValue = profile[command];
-                    argument = command === 'prompt-post-processing' && rawValue === 'none' ? '' : rawValue;
+                    argument = rawValue === 'none' ? '' : rawValue;
                     forceEmpty = ALLOW_EMPTY_COMMANDS.has(command);
                     if (!argument && !(forceEmpty && argument === '')) {
                         continue;

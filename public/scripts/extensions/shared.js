@@ -23,7 +23,12 @@ import {
     isKeylessCustomChatProfile,
     resolveActiveConnectionProfileSecretId,
 } from '../lib/openai-prompt-override.js';
-import { resolveChatProfileKnobs, resolveLegacyProxyEntry } from './connection-manager/profile-normalization.js';
+import {
+    hasAdditionalParametersValue,
+    resolveChatProfileKnobs,
+    resolveLegacyProxyEntry,
+    resolveProfileAdditionalParameters,
+} from './connection-manager/profile-normalization.js';
 
 const CAPTION_API_TO_CHAT_SOURCE = Object.freeze({
     openai: 'openai',
@@ -501,25 +506,48 @@ export async function getWebLlmContextSize() {
  * @param {object} profile Connection profile
  * @returns {{additional_parameters?: object}} Field to spread into the request data
  */
-function getProfileAdditionalParameters(profile) {
+function getProfileAdditionalParameters(profile, source = '') {
     const saved = profile?.['additional-parameters'];
-    if (typeof saved !== 'string') return {};
-    if (!saved.trim()) return { additional_parameters: {} };
-    let parsed;
-    try {
-        parsed = JSON.parse(saved);
-    } catch (error) {
-        throw new Error(
-            `Invalid JSON in connection profile "${profile?.name || profile?.id || 'unknown'}" additional-parameters: ${error?.message || error}`,
-            { cause: error },
-        );
+    if (typeof saved === 'string' && saved.trim()) {
+        let parsed;
+        try {
+            parsed = JSON.parse(saved);
+        } catch (error) {
+            throw new Error(
+                `Invalid JSON in connection profile "${profile?.name || profile?.id || 'unknown'}" additional-parameters: ${error?.message || error}`,
+                { cause: error },
+            );
+        }
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            throw new Error(
+                `Invalid JSON in connection profile "${profile?.name || profile?.id || 'unknown'}" additional-parameters: expected a JSON object.`,
+            );
+        }
+        if (hasAdditionalParametersValue(parsed)) {
+            const substituted = Object.fromEntries(
+                Object.entries(parsed).map(([k, v]) => [
+                    k,
+                    typeof v === 'string' && v ? substituteParams(v) : v,
+                ]),
+            );
+            return { additional_parameters: substituted };
+        }
     }
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        throw new Error(
-            `Invalid JSON in connection profile "${profile?.name || profile?.id || 'unknown'}" additional-parameters: expected a JSON object.`,
-        );
+
+    const resolved = resolveProfileAdditionalParameters(profile, {
+        strictJson: true,
+        includeLegacyCustomFields: Boolean(source && source !== 'custom'),
+    });
+    if (!hasAdditionalParametersValue(resolved)) {
+        return {};
     }
-    return { additional_parameters: parsed };
+    return {
+        additional_parameters: {
+            include_body: resolved.include_body ? substituteParams(resolved.include_body) : '',
+            exclude_body: resolved.exclude_body ? substituteParams(resolved.exclude_body) : '',
+            include_headers: resolved.include_headers ? substituteParams(resolved.include_headers) : '',
+        },
+    };
 }
 
 const dropdownCleanupMap = new WeakMap();
@@ -671,7 +699,7 @@ export class ConnectionManagerRequestService {
                             reverse_proxy: legacyProxy.url,
                             proxy_password: legacyProxy.password,
                             network_proxy: getProfileNetworkProxy(profile) || undefined,
-                            ...getProfileAdditionalParameters(profile),
+                            ...getProfileAdditionalParameters(profile, 'custom'),
                             ...overrides,
                             ...requestTimeoutFields,
                         };
@@ -701,7 +729,7 @@ export class ConnectionManagerRequestService {
                         max_tokens: maxTokens,
                         model: profile.model,
                         chat_completion_source: selectedApiMap.source,
-                        ...getProfileAdditionalParameters(profile),
+                        ...getProfileAdditionalParameters(profile, selectedApiMap.source),
                         secret_id: profile['secret-id'],
                         ...(strictChatSecretId ? { strict_secret_id: true } : {}),
                         base_url: String(profile['base-url'] || ''),

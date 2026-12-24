@@ -23,6 +23,22 @@ const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const isPlainObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
 /**
+ * Returns true when an `additional_parameters` object carries at least one non-empty YAML string.
+ * Empty objects (`{}` or `{ include_body: '', exclude_body: '', include_headers: '' }`) must not
+ * suppress legacy `custom_include_*` fields or self-supplied credential headers.
+ * @param {unknown} parameters
+ * @returns {boolean}
+ */
+export function hasAdditionalParametersContent(parameters) {
+    if (!isPlainObject(parameters)) {
+        return false;
+    }
+    return ['include_body', 'exclude_body', 'include_headers'].some(
+        field => typeof parameters[field] === 'string' && parameters[field].trim().length > 0,
+    );
+}
+
+/**
  * Parses YAML text, returning undefined for empty or invalid input.
  * @param {string} text YAML text
  * @param {string} field Name used in the warning
@@ -281,7 +297,7 @@ export function shouldSuppressSavedSecretForCustomHeaders(body) {
     if (
         body.chat_completion_source !== undefined
         && body.chat_completion_source !== CHAT_COMPLETION_SOURCES.CUSTOM
-        && isPlainObject(body.additional_parameters)
+        && hasAdditionalParametersContent(body.additional_parameters)
     ) {
         return false;
     }
