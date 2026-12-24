@@ -636,4 +636,209 @@ describe('sd connection binding and preset isolation', () => {
             network_proxy: undefined,
         });
     });
+
+    test('resolves v1 custom-connection snapshot custom_url and reference/legacy-custom/none/unbound credentials including non-custom vault buckets', () => {
+        const referenceBuckets = [
+            ['claude', 'api_key_claude', 'sec-claude-ref'],
+            ['ai21', 'api_key_ai21', 'sec-ai21-ref'],
+            ['cohere', 'api_key_cohere', 'sec-cohere-ref'],
+            ['azure_openai', 'api_key_azure_openai', 'sec-azure-ref'],
+            ['workers_ai', 'api_key_workers_ai', 'sec-workers-ref'],
+        ];
+
+        const customProfiles = [
+            ...referenceBuckets.map(([slug, key, secId]) => ({
+                id: `p-ref-${slug}`,
+                name: `Custom Ref ${slug}`,
+                mode: 'cc',
+                api: 'custom',
+                // Connection Manager deletes top-level secret-id for non-api_key_custom references;
+                // top-level api-url may also be stale or absent.
+                'api-url': 'https://stale-top-level.example/v1',
+                'custom-connection': {
+                    version: 1,
+                    provider: { id: `ext:${slug}`, label: `Ext ${slug}` },
+                    models: { mode: 'discover', suggestions: [] },
+                    auth: { mode: 'bearer', required: true },
+                    credential: {
+                        mode: 'reference',
+                        key,
+                        id: secId,
+                        endpoint: `https://${slug}.gateway.example/v1`,
+                    },
+                    settings: {
+                        custom_url: `https://${slug}.gateway.example/v1`,
+                        custom_model: `img-${slug}`,
+                        custom_include_headers: '',
+                        custom_include_body: '',
+                        custom_exclude_body: '',
+                        custom_prompt_post_processing: '',
+                    },
+                },
+            })),
+            {
+                id: 'p-legacy-custom-snap',
+                name: 'Snapshot Legacy Custom',
+                mode: 'cc',
+                api: 'custom',
+                'secret-id': 'sec-legacy-top',
+                'custom-connection': {
+                    version: 1,
+                    provider: null,
+                    models: { mode: 'discover', suggestions: [] },
+                    auth: { mode: 'bearer', required: false },
+                    credential: { mode: 'legacy-custom', id: 'sec-legacy-snap' },
+                    settings: {
+                        custom_url: 'https://legacy-snap.example/v1',
+                        custom_model: 'm1',
+                        custom_include_headers: '',
+                        custom_include_body: '',
+                        custom_exclude_body: '',
+                        custom_prompt_post_processing: '',
+                    },
+                },
+            },
+            {
+                id: 'p-legacy-custom-top-fallback',
+                name: 'Snapshot Empty Url And Top Secret Fallback',
+                mode: 'cc',
+                api: 'custom',
+                'api-url': 'https://fallback-api-url.example/v1',
+                'secret-id': 'sec-top-only',
+                'custom-connection': {
+                    version: 1,
+                    provider: null,
+                    models: { mode: 'discover', suggestions: [] },
+                    auth: { mode: 'bearer', required: false },
+                    credential: { mode: 'legacy-custom', id: null },
+                    settings: {
+                        custom_url: '',
+                        custom_model: 'm1',
+                        custom_include_headers: '',
+                        custom_include_body: '',
+                        custom_exclude_body: '',
+                        custom_prompt_post_processing: '',
+                    },
+                },
+            },
+            {
+                id: 'p-snap-none',
+                name: 'Snapshot Auth None',
+                mode: 'cc',
+                api: 'custom',
+                'secret-id': 'sec-stale-must-ignore',
+                'custom-connection': {
+                    version: 1,
+                    provider: { id: 'ext:local', label: 'Local' },
+                    models: { mode: 'discover', suggestions: [] },
+                    auth: { mode: 'none' },
+                    credential: { mode: 'none' },
+                    settings: {
+                        custom_url: 'http://127.0.0.1:8188/v1',
+                        custom_model: 'sdxl',
+                        custom_include_headers: '',
+                        custom_include_body: '',
+                        custom_exclude_body: '',
+                        custom_prompt_post_processing: '',
+                    },
+                },
+            },
+            {
+                id: 'p-snap-unbound',
+                name: 'Snapshot Auth Unbound',
+                mode: 'cc',
+                api: 'custom',
+                'secret-id': 'sec-stale-must-ignore',
+                'custom-connection': {
+                    version: 1,
+                    provider: { id: 'ext:unapproved', label: 'Unapproved' },
+                    models: { mode: 'discover', suggestions: [] },
+                    auth: { mode: 'bearer', required: false },
+                    credential: { mode: 'unbound' },
+                    settings: {
+                        custom_url: 'https://unbound-gw.example/v1',
+                        custom_model: 'flux',
+                        custom_include_headers: '',
+                        custom_include_body: '',
+                        custom_exclude_body: '',
+                        custom_prompt_post_processing: '',
+                    },
+                },
+            },
+        ];
+
+        const ctx = { connectionProfiles: { list: () => customProfiles } };
+
+        for (const [slug, key, secId] of referenceBuckets) {
+            for (const sdSource of ['openai', 'custom', 'chat_image']) {
+                const binding = resolveSdConnectionBinding(
+                    { source: sdSource, connection_profile: `Custom Ref ${slug}` },
+                    ctx,
+                );
+                expect(binding).toEqual({
+                    mode: 'profile',
+                    profileName: `Custom Ref ${slug}`,
+                    secretId: secId,
+                    secretKey: key,
+                    apiUrl: `https://${slug}.gateway.example/v1`,
+                    reverseProxy: '',
+                    proxyPassword: '',
+                    networkProxy: '',
+                    googleApi: '',
+                });
+                expect(buildSdBindingTransportFields(binding)).toEqual({
+                    api_url: `https://${slug}.gateway.example/v1`,
+                    reverse_proxy: undefined,
+                    proxy_password: undefined,
+                    secret_id: secId,
+                    secret_key: key,
+                    strict_secret_id: true,
+                    network_proxy: undefined,
+                });
+            }
+        }
+
+        const legacySnapBinding = resolveSdConnectionBinding(
+            { source: 'openai', connection_profile: 'Snapshot Legacy Custom' },
+            ctx,
+        );
+        expect(legacySnapBinding).toMatchObject({
+            mode: 'profile',
+            secretId: 'sec-legacy-snap',
+            apiUrl: 'https://legacy-snap.example/v1',
+        });
+
+        const fallbackBinding = resolveSdConnectionBinding(
+            { source: 'custom', connection_profile: 'Snapshot Empty Url And Top Secret Fallback' },
+            ctx,
+        );
+        expect(fallbackBinding).toMatchObject({
+            mode: 'profile',
+            secretId: 'sec-top-only',
+            apiUrl: 'https://fallback-api-url.example/v1',
+        });
+
+        for (const [profileName, expectedUrl] of [
+            ['Snapshot Auth None', 'http://127.0.0.1:8188/v1'],
+            ['Snapshot Auth Unbound', 'https://unbound-gw.example/v1'],
+        ]) {
+            const keylessBinding = resolveSdConnectionBinding(
+                { source: 'openai', connection_profile: profileName },
+                ctx,
+            );
+            expect(keylessBinding).toMatchObject({
+                mode: 'profile',
+                secretId: '',
+                apiUrl: expectedUrl,
+            });
+            expect(buildSdBindingTransportFields(keylessBinding)).toEqual({
+                api_url: expectedUrl,
+                reverse_proxy: undefined,
+                proxy_password: undefined,
+                secret_id: undefined,
+                strict_secret_id: true,
+                network_proxy: undefined,
+            });
+        }
+    });
 });

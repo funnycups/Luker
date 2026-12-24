@@ -15,7 +15,8 @@ import { dispatchSdOpenrouterImage } from '../src/luker-dispatch/providers/sd/op
 import { dispatchSdXai } from '../src/luker-dispatch/providers/sd/xai.js';
 import { dispatchSdWebui } from '../src/luker-dispatch/providers/sd/webui.js';
 import { dispatchSdPollinations } from '../src/luker-dispatch/providers/sd/pollinations.js';
-import { resolveSdSecret } from '../src/luker-dispatch/providers/sd/sd-auth.js';
+import { CHAT_CANDIDATE_SECRET_KEYS, resolveSdSecret, stripInternalSdDispatchFields } from '../src/luker-dispatch/providers/sd/sd-auth.js';
+import { CUSTOM_CREDENTIAL_KEYS } from '../public/scripts/custom-connection.js';
 import { PROXY_PATTERNS } from '../public/scripts/ws-delivery.js';
 
 const PNG_1X1_B64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
@@ -861,5 +862,49 @@ describe('Google Gemini native image and chat_image multimodal reference provide
         } finally {
             fs.rmSync(onlyResponsesDir, { recursive: true, force: true });
         }
+
+        // 6. CHAT_CANDIDATE_SECRET_KEYS covers every scalar CUSTOM_CREDENTIAL_KEYS bucket (including CLAUDE, AI21, COHERE, AZURE_OPENAI, WORKERS_AI) and excludes non-scalar account documents
+        expect(Array.isArray(CHAT_CANDIDATE_SECRET_KEYS)).toBe(true);
+        expect([...CHAT_CANDIDATE_SECRET_KEYS].sort()).toEqual([...CUSTOM_CREDENTIAL_KEYS].sort());
+        expect(CHAT_CANDIDATE_SECRET_KEYS).not.toContain(SECRET_KEYS.VERTEXAI_SERVICE_ACCOUNT);
+        expect(CHAT_CANDIDATE_SECRET_KEYS).not.toContain(SECRET_KEYS.MINIMAX_GROUP_ID);
+
+        for (const [bucketKey, rawSecret] of [
+            [SECRET_KEYS.CLAUDE, 'sk-ref-claude-bucket'],
+            [SECRET_KEYS.AI21, 'sk-ref-ai21-bucket'],
+            [SECRET_KEYS.COHERE, 'sk-ref-cohere-bucket'],
+            [SECRET_KEYS.AZURE_OPENAI, 'sk-ref-azure-bucket'],
+            [SECRET_KEYS.WORKERS_AI, 'sk-ref-workers-bucket'],
+        ]) {
+            const refSecretId = manager.writeSecret(bucketKey, rawSecret, `Ref ${bucketKey}`, { activate: false });
+
+            // Resolves via includeAllChatKeys (chat_image / custom_openai) even without secret_key
+            expect(resolveSdSecret(
+                { body: { secret_id: refSecretId, strict_secret_id: true }, user: { directories } },
+                [SECRET_KEYS.CUSTOM],
+                { includeAllChatKeys: true },
+            )).toBe(rawSecret);
+
+            // Resolves on dispatchSdOpenaiImage when bound to a Custom profile carrying reference credential
+            receivedRequests.length = 0;
+            const oaiRefCtx = makeTestCtx({
+                directories,
+                body: {
+                    model: 'gpt-image-1',
+                    prompt: 'reference bucket image',
+                    size: '1024x1024',
+                    n: 1,
+                    api_url: `${upstreamUrl}/v1`,
+                    secret_id: refSecretId,
+                    secret_key: bucketKey,
+                    strict_secret_id: true,
+                },
+            });
+            await dispatchSdOpenaiImage(oaiRefCtx);
+            expect(oaiRefCtx.errors).toHaveLength(0);
+            expect(receivedRequests[0].headers.authorization).toBe(`Bearer ${rawSecret}`);
+            expect(receivedRequests[0].body.secret_key).toBeUndefined();
+        }
+        expect(stripInternalSdDispatchFields({ prompt: 'a', secret_id: 's', secret_key: 'api_key_claude' })).toEqual({ prompt: 'a' });
     });
 });

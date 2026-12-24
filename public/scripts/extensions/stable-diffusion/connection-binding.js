@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { resolveChatSourceFromAlias } from '../../lib/connection-field-registry.js';
+import { getProfileCustomConnection } from '../../custom-providers.js';
 import { resolveLegacyProxyEntry } from '../connection-manager/profile-normalization.js';
 
 const COMPATIBLE_PROFILE_APIS_BY_SOURCE = Object.freeze({
@@ -135,8 +136,14 @@ function isHttpUrl(value) {
     return /^https?:\/\//i.test(String(value || '').trim());
 }
 
-function extractProfileEndpointUrl(profile) {
+function extractProfileEndpointUrl(profile, customConnection = undefined) {
     const profileApi = normalizeProfileApi(profile?.api);
+    if (profileApi === 'custom') {
+        const snapshotUrl = String(customConnection?.settings?.custom_url || '').trim();
+        if (snapshotUrl) {
+            return snapshotUrl;
+        }
+    }
     const apiUrl = String(profile?.['api-url'] || '').trim();
     const baseUrl = String(profile?.['base-url'] || '').trim();
 
@@ -147,6 +154,34 @@ function extractProfileEndpointUrl(profile) {
         return baseUrl;
     }
     return baseUrl || (isHttpUrl(apiUrl) ? apiUrl : '');
+}
+
+function extractProfileCredential(profile, customConnection = undefined) {
+    if (customConnection === null) {
+        return { secretId: '', secretKey: '' };
+    }
+    const cred = customConnection?.credential;
+    if (cred && typeof cred === 'object') {
+        if (cred.mode === 'reference') {
+            return {
+                secretId: String(cred.id || '').trim(),
+                secretKey: String(cred.key || '').trim(),
+            };
+        }
+        if (cred.mode === 'legacy-custom') {
+            return {
+                secretId: String(cred.id || profile?.['secret-id'] || '').trim(),
+                secretKey: '',
+            };
+        }
+        if (cred.mode === 'none' || cred.mode === 'unbound') {
+            return { secretId: '', secretKey: '' };
+        }
+    }
+    return {
+        secretId: String(profile?.['secret-id'] || '').trim(),
+        secretKey: '',
+    };
 }
 
 /**
@@ -185,20 +220,27 @@ export function resolveSdConnectionBinding(sd = {}, context = null) {
         throw new Error(`Connection profile "${profileName}" (api: ${found.api || 'unknown'}) is not compatible with image source "${source}".`);
     }
 
+    const profileApi = normalizeProfileApi(found.api);
+    const customConnection = profileApi === 'custom'
+        ? getProfileCustomConnection(found.api === 'custom' ? found : { ...found, api: 'custom' })
+        : undefined;
     const proxyPresets = Array.isArray(context?.proxies) ? context.proxies : null;
     const legacyProxy = resolveLegacyProxyEntry(found, proxyPresets);
     const reverseProxy = String(legacyProxy.url || '').trim();
     const useLegacyReverseProxy = Boolean(reverseProxy);
     const proxyPassword = useLegacyReverseProxy ? String(legacyProxy.password || '') : '';
-    const secretId = useLegacyReverseProxy ? '' : String(found['secret-id'] || '').trim();
-    const apiUrl = useLegacyReverseProxy ? '' : extractProfileEndpointUrl(found);
+    const resolvedCred = useLegacyReverseProxy
+        ? { secretId: '', secretKey: '' }
+        : extractProfileCredential(found, customConnection);
+    const secretId = resolvedCred.secretId;
+    const secretKey = resolvedCred.secretKey;
+    const apiUrl = useLegacyReverseProxy ? '' : extractProfileEndpointUrl(found, customConnection);
     const allowsKeyless = useLegacyReverseProxy || Boolean(apiUrl) || source === 'pollinations' || source === 'custom';
 
     if (!allowsKeyless && !secretId) {
         throw new Error(`Connection profile "${profileName}" has no saved API key (secret_id is empty).`);
     }
 
-    const profileApi = normalizeProfileApi(found.api);
     const googleApi = source === 'google' && (profileApi === 'makersuite' || profileApi === 'vertexai')
         ? profileApi
         : '';
@@ -207,6 +249,7 @@ export function resolveSdConnectionBinding(sd = {}, context = null) {
         mode: 'profile',
         profileName,
         secretId,
+        ...(secretKey ? { secretKey } : {}),
         apiUrl,
         reverseProxy,
         proxyPassword,
@@ -231,6 +274,7 @@ export function buildSdBindingTransportFields(binding) {
         reverse_proxy: binding?.reverseProxy || undefined,
         proxy_password: binding?.reverseProxy ? binding.proxyPassword : undefined,
         secret_id: binding?.secretId || undefined,
+        ...(binding?.secretKey ? { secret_key: binding.secretKey } : {}),
         strict_secret_id: strictSecretId ? true : undefined,
         network_proxy: binding?.networkProxy || undefined,
     };

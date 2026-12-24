@@ -16,28 +16,33 @@ import {
     SecretResolutionError,
 } from '../../../secrets/manager.js';
 
-const CHAT_CANDIDATE_SECRET_KEYS = Object.freeze([
+export const CHAT_CANDIDATE_SECRET_KEYS = Object.freeze([
     SECRET_KEYS.CUSTOM,
     SECRET_KEYS.OPENAI,
     SECRET_KEYS.OPENAI_RESPONSES,
+    SECRET_KEYS.CLAUDE,
     SECRET_KEYS.OPENROUTER,
+    SECRET_KEYS.AI21,
     SECRET_KEYS.MAKERSUITE,
     SECRET_KEYS.VERTEXAI,
-    SECRET_KEYS.XAI,
-    SECRET_KEYS.ZAI,
-    SECRET_KEYS.NANOGPT,
+    SECRET_KEYS.MISTRALAI,
+    SECRET_KEYS.COHERE,
+    SECRET_KEYS.PERPLEXITY,
+    SECRET_KEYS.GROQ,
     SECRET_KEYS.CHUTES,
     SECRET_KEYS.ELECTRONHUB,
-    SECRET_KEYS.AIMLAPI,
-    SECRET_KEYS.POLLINATIONS,
-    SECRET_KEYS.MINIMAX,
-    SECRET_KEYS.SILICONFLOW,
-    SECRET_KEYS.FIREWORKS,
-    SECRET_KEYS.GROQ,
-    SECRET_KEYS.MISTRALAI,
+    SECRET_KEYS.NANOGPT,
     SECRET_KEYS.DEEPSEEK,
+    SECRET_KEYS.AIMLAPI,
+    SECRET_KEYS.XAI,
+    SECRET_KEYS.FIREWORKS,
+    SECRET_KEYS.MINIMAX,
     SECRET_KEYS.MOONSHOT,
-    SECRET_KEYS.PERPLEXITY,
+    SECRET_KEYS.AZURE_OPENAI,
+    SECRET_KEYS.ZAI,
+    SECRET_KEYS.SILICONFLOW,
+    SECRET_KEYS.POLLINATIONS,
+    SECRET_KEYS.WORKERS_AI,
 ]);
 
 /**
@@ -101,19 +106,28 @@ export function resolveSdSecret(ctx, primaryKeys, { allowEmpty = false, includeA
         );
     }
 
+    const requestedSecretKey = explicitSecretId
+        && typeof ctx?.body?.secret_key === 'string'
+        && CHAT_CANDIDATE_SECRET_KEYS.includes(ctx.body.secret_key.trim())
+        ? ctx.body.secret_key.trim()
+        : '';
+    const orderedKeys = requestedSecretKey
+        ? [requestedSecretKey, ...keys.filter(k => k !== requestedSecretKey)]
+        : keys;
+    const includeChatBuckets = includeAllChatKeys || Boolean(resolveSdApiUrl(ctx?.body));
     const fallbackKeys = [...new Set(
         explicitSecretId
-            ? [...keys.slice(1), SECRET_KEYS.CUSTOM, ...(includeAllChatKeys ? CHAT_CANDIDATE_SECRET_KEYS : [])]
-            : keys.slice(1),
-    )].filter(k => k && k !== keys[0]);
+            ? [...orderedKeys.slice(1), SECRET_KEYS.CUSTOM, ...(includeChatBuckets ? CHAT_CANDIDATE_SECRET_KEYS : [])]
+            : orderedKeys.slice(1),
+    )].filter(k => k && k !== orderedKeys[0]);
     const options = { fallbackKeys, required: !allowEmpty };
 
     if (typeof ctx?.secrets?.read === 'function') {
-        const value = ctx.secrets.read(keys[0], options);
+        const value = ctx.secrets.read(orderedKeys[0], options);
         return String(value || '');
     }
 
-    return resolveRequestSecret(ctx, keys[0], options);
+    return resolveRequestSecret(ctx, orderedKeys[0], options);
 }
 
 export function formatReferenceCaption(ref) {
@@ -175,6 +189,7 @@ export function stripInternalSdDispatchFields(body) {
     }
     const clone = { ...body };
     delete clone.secret_id;
+    delete clone.secret_key;
     delete clone.strict_secret_id;
     delete clone.api_url;
     delete clone.base_url;
