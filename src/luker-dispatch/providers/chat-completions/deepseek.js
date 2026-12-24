@@ -147,6 +147,7 @@ export async function dispatchDeepSeek(ctx) {
         embedOpenRouterMedia(processedMessages, { audio: true, video: true });
         ensureDeepSeekReasoningContent(processedMessages);
         const outboundMessages = serializeOutboundMessagesForSource(processedMessages, 'deepseek', {
+            isCustomEndpoint,
             preserveToolCallExtraContent: isCustomEndpoint,
             preserveReasoningContent: true,
         });

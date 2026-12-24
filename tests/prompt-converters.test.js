@@ -1108,39 +1108,91 @@ describe('serializeOutboundMessagesForSource', () => {
         reasoning: 'internal-cot',
         reasoning_content: 'provider-cot',
         signature: 'sig-1',
+        reasoning_signature: 'legacy-sig-1',
+        reasoning_duration: 1200,
+        reasoning_type: 'model',
         reasoning_details: [{ type: 'reasoning.encrypted', id: 'rd-1', data: 'enc' }],
         reasoning_blocks: [{ type: 'thinking', thinking: 't', signature: 's' }],
         native_parts: [{ text: 'hello' }],
         native_content_blocks: [{ type: 'text', text: 'hello' }],
         responses_output_items: [{ type: 'message', id: 'm1' }],
+        invocations: [{ id: 'inv-1' }],
+        tool_invocations: [{ id: 'tinv-1' }],
+        standalone_tool_turn: true,
+        tool_origin_name: 'Alice',
+        sourceFloorIndex: 3,
+        applyPluginRegex: false,
+        substituteMacros: false,
+        _round: 2,
         prefix: true,
         partial: true,
+        tool_plan: 'plan-step',
         tool_calls: [{
             id: 'tc1',
+            index: 0,
             type: 'function',
             function: { name: 'lookup', arguments: '{}' },
             signature: 'tc-sig',
+            thoughtSignature: 'tc-thought-sig',
             extra_content: { google: { thought_signature: 'g-sig' } },
+            x_tool_ext: 'tool-meta',
         }],
     };
 
-    test('strips all internal replay and reasoning fields on standard OpenAI chat channels', () => {
+    const ALL_INTERNAL_MESSAGE_KEYS = [
+        'signature',
+        'reasoning_signature',
+        'reasoning_duration',
+        'reasoning_type',
+        'reasoning_blocks',
+        'native_parts',
+        'native_content_blocks',
+        'responses_output_items',
+        'invocations',
+        'tool_invocations',
+        'standalone_tool_turn',
+        'tool_origin_name',
+        'sourceFloorIndex',
+        'applyPluginRegex',
+        'substituteMacros',
+        '_round',
+    ];
+
+    test('strips all internal replay and unsupported reasoning/prefill fields on standard OpenAI chat channels while keeping tool_calls index and extension fields', () => {
+        const msgWithExtensions = {
+            ...richAssistantMessage,
+            audio: { id: 'audio_123' },
+            x_custom_field: 'ext-ok',
+        };
         for (const source of ['openai', 'azure_openai', 'xai', 'groq', 'perplexity', 'ai21']) {
-            const [out] = mod.serializeOutboundMessagesForSource([richAssistantMessage], source);
-            expect(Object.keys(out).sort()).toEqual(['content', 'name', 'refusal', 'role', 'tool_calls']);
+            const [out] = mod.serializeOutboundMessagesForSource([msgWithExtensions], source);
+            for (const internalKey of ALL_INTERNAL_MESSAGE_KEYS) {
+                expect(out[internalKey]).toBeUndefined();
+            }
+            expect(out.reasoning).toBeUndefined();
+            expect(out.reasoning_content).toBeUndefined();
+            expect(out.reasoning_details).toBeUndefined();
+            expect(out.prefix).toBeUndefined();
+            expect(out.partial).toBeUndefined();
+            expect(out.tool_plan).toBeUndefined();
+            expect(out.audio).toEqual({ id: 'audio_123' });
+            expect(out.x_custom_field).toBe('ext-ok');
             expect(out.tool_calls[0]).toEqual({
                 id: 'tc1',
+                index: 0,
                 type: 'function',
                 function: { name: 'lookup', arguments: '{}' },
+                x_tool_ext: 'tool-meta',
             });
         }
     });
 
-    test('retains reasoning_content and channel prefill flag only on declared reasoning_content channels', () => {
+    test('retains reasoning_content and channel-specific control flags on declared official channels and allows cache_control on nanogpt', () => {
         const [ds] = mod.serializeOutboundMessagesForSource([richAssistantMessage], 'deepseek');
         expect(ds.reasoning_content).toBe('provider-cot');
         expect(ds.prefix).toBe(true);
         expect(ds.partial).toBeUndefined();
+        expect(ds.tool_plan).toBeUndefined();
         expect(ds.reasoning).toBeUndefined();
         expect(ds.signature).toBeUndefined();
         expect(ds.reasoning_details).toBeUndefined();
@@ -1149,20 +1201,91 @@ describe('serializeOutboundMessagesForSource', () => {
         expect(ms.reasoning_content).toBe('provider-cot');
         expect(ms.partial).toBe(true);
         expect(ms.prefix).toBeUndefined();
+        expect(ms.tool_plan).toBeUndefined();
         expect(ms.reasoning).toBeUndefined();
 
-        for (const source of ['zai', 'minimax', 'custom', 'siliconflow', 'chutes', 'fireworks', 'electronhub', 'nanogpt', 'aimlapi', 'workers_ai']) {
-            const [out] = mod.serializeOutboundMessagesForSource([richAssistantMessage], source);
+        const [mistral] = mod.serializeOutboundMessagesForSource([richAssistantMessage], 'mistralai');
+        expect(mistral.prefix).toBe(true);
+        expect(mistral.partial).toBeUndefined();
+        expect(mistral.reasoning).toBeUndefined();
+        expect(mistral.reasoning_content).toBeUndefined();
+        expect(mistral.reasoning_details).toBeUndefined();
+
+        const [cohere] = mod.serializeOutboundMessagesForSource([richAssistantMessage], 'cohere');
+        expect(cohere.tool_plan).toBe('plan-step');
+        expect(cohere.refusal).toBeUndefined();
+        expect(cohere.prefix).toBeUndefined();
+        expect(cohere.partial).toBeUndefined();
+        expect(cohere.reasoning).toBeUndefined();
+        expect(cohere.reasoning_content).toBeUndefined();
+        expect(cohere.reasoning_details).toBeUndefined();
+
+        for (const source of ['zai', 'minimax', 'siliconflow', 'chutes', 'fireworks', 'electronhub', 'nanogpt', 'aimlapi', 'workers_ai', 'pollinations']) {
+            const [out] = mod.serializeOutboundMessagesForSource([
+                { ...richAssistantMessage, cache_control: { type: 'ephemeral' } },
+            ], source);
             expect(out.reasoning_content).toBe('provider-cot');
+            expect(out.cache_control).toEqual({ type: 'ephemeral' });
             expect(out.prefix).toBeUndefined();
             expect(out.partial).toBeUndefined();
+            expect(out.tool_plan).toBeUndefined();
             expect(out.reasoning).toBeUndefined();
             expect(out.signature).toBeUndefined();
             expect(out.reasoning_details).toBeUndefined();
         }
     });
 
-    test('preserves tool_calls[].extra_content and reasoning_content on openai custom endpoints when enabled via options', () => {
+    test('custom source and isCustomEndpoint preserve unknown extension fields, cache_control, reasoning_details, reasoning/reasoning_content, prefix/partial, and tool_calls index/extra_content while stripping internal replay fields', () => {
+        const customInput = {
+            ...richAssistantMessage,
+            cache_control: { type: 'ephemeral', ttl: '5m' },
+            audio: { id: 'aud_99' },
+            x_gateway_tag: 'custom-v1',
+        };
+
+        const [fromCustom] = mod.serializeOutboundMessagesForSource([customInput], 'custom');
+        for (const internalKey of ALL_INTERNAL_MESSAGE_KEYS) {
+            expect(fromCustom[internalKey]).toBeUndefined();
+        }
+        expect(fromCustom.cache_control).toEqual({ type: 'ephemeral', ttl: '5m' });
+        expect(fromCustom.audio).toEqual({ id: 'aud_99' });
+        expect(fromCustom.x_gateway_tag).toBe('custom-v1');
+        expect(fromCustom.reasoning).toBe('internal-cot');
+        expect(fromCustom.reasoning_content).toBe('provider-cot');
+        expect(fromCustom.reasoning_details).toEqual(richAssistantMessage.reasoning_details);
+        expect(fromCustom.prefix).toBe(true);
+        expect(fromCustom.partial).toBe(true);
+        expect(fromCustom.tool_calls[0]).toEqual({
+            id: 'tc1',
+            index: 0,
+            type: 'function',
+            function: { name: 'lookup', arguments: '{}' },
+            extra_content: { google: { thought_signature: 'g-sig' } },
+            x_tool_ext: 'tool-meta',
+        });
+
+        for (const source of ['openai', 'xai', 'mistralai', 'ai21', 'cohere', 'groq', 'deepseek', 'minimax']) {
+            const [proxied] = mod.serializeOutboundMessagesForSource([customInput], source, {
+                isCustomEndpoint: true,
+            });
+            for (const internalKey of ALL_INTERNAL_MESSAGE_KEYS) {
+                expect(proxied[internalKey]).toBeUndefined();
+            }
+            expect(proxied.cache_control).toEqual({ type: 'ephemeral', ttl: '5m' });
+            expect(proxied.audio).toEqual({ id: 'aud_99' });
+            expect(proxied.x_gateway_tag).toBe('custom-v1');
+            expect(proxied.reasoning).toBe('internal-cot');
+            expect(proxied.reasoning_content).toBe('provider-cot');
+            expect(proxied.reasoning_details).toEqual(richAssistantMessage.reasoning_details);
+            expect(proxied.tool_calls[0].signature).toBeUndefined();
+            expect(proxied.tool_calls[0].thoughtSignature).toBeUndefined();
+            expect(proxied.tool_calls[0].index).toBe(0);
+            expect(proxied.tool_calls[0].extra_content).toEqual({ google: { thought_signature: 'g-sig' } });
+            expect(proxied.tool_calls[0].x_tool_ext).toBe('tool-meta');
+        }
+    });
+
+    test('preserves tool_calls[].extra_content and reasoning_content on openai custom endpoints when enabled via legacy granular options', () => {
         const [official] = mod.serializeOutboundMessagesForSource([richAssistantMessage], 'openai');
         expect(official.reasoning_content).toBeUndefined();
         expect(official.tool_calls[0].extra_content).toBeUndefined();
@@ -1174,13 +1297,18 @@ describe('serializeOutboundMessagesForSource', () => {
         expect(proxied.reasoning_content).toBe('provider-cot');
         expect(proxied.reasoning).toBeUndefined();
         expect(proxied.tool_calls[0].extra_content).toEqual({ google: { thought_signature: 'g-sig' } });
+        expect(proxied.tool_calls[0].index).toBe(0);
         expect(proxied.tool_calls[0].signature).toBeUndefined();
+        expect(proxied.tool_calls[0].thoughtSignature).toBeUndefined();
     });
 
-    test('retains reasoning_details and reasoning on openrouter while stripping signature and native envelopes', () => {
-        const [or] = mod.serializeOutboundMessagesForSource([richAssistantMessage], 'openrouter');
+    test('retains reasoning_details, reasoning, and cache_control on openrouter while stripping signature and native envelopes', () => {
+        const [or] = mod.serializeOutboundMessagesForSource([
+            { ...richAssistantMessage, cache_control: { type: 'ephemeral' } },
+        ], 'openrouter');
         expect(or.reasoning_details).toEqual(richAssistantMessage.reasoning_details);
         expect(or.reasoning).toBe('internal-cot');
+        expect(or.cache_control).toEqual({ type: 'ephemeral' });
         expect(or.signature).toBeUndefined();
         expect(or.reasoning_content).toBeUndefined();
         expect(or.reasoning_blocks).toBeUndefined();
@@ -1188,7 +1316,60 @@ describe('serializeOutboundMessagesForSource', () => {
         expect(or.native_content_blocks).toBeUndefined();
         expect(or.responses_output_items).toBeUndefined();
         expect(or.tool_calls[0].signature).toBeUndefined();
+        expect(or.tool_calls[0].thoughtSignature).toBeUndefined();
+        expect(or.tool_calls[0].index).toBe(0);
         expect(or.tool_calls[0].extra_content).toEqual({ google: { thought_signature: 'g-sig' } });
+    });
+
+    test('convertXAIMessages, convertMistralMessages, convertAI21Messages, and convertCohereMessages forward isCustomEndpoint while stripping internal replay fields', () => {
+        const names = makeNames('Char', 'User');
+        const makeSample = () => ([
+            { role: 'user', content: 'Hello' },
+            {
+                role: 'assistant',
+                name: 'Char',
+                content: 'Reply',
+                reasoning_content: 'proxy-cot',
+                reasoning_details: [{ type: 'reasoning.encrypted', id: 'rd1', data: 'enc' }],
+                cache_control: { type: 'ephemeral' },
+                x_custom: 'keep-ext',
+                signature: 'strip-sig',
+                native_parts: [{ text: 'Reply' }],
+                native_content_blocks: [{ type: 'text', text: 'Reply' }],
+                responses_output_items: [{ type: 'message' }],
+                reasoning_blocks: [{ type: 'thinking', thinking: 'hmm' }],
+                tool_calls: [{
+                    id: 'call_1',
+                    index: 0,
+                    type: 'function',
+                    function: { name: 'lookup', arguments: '{}' },
+                    signature: 'strip-tc-sig',
+                    extra_content: { google: { thought_signature: 'keep-g-sig' } },
+                    x_tc_custom: 'keep-tc',
+                }],
+            },
+        ]);
+
+        const xaiCustom = mod.convertXAIMessages(makeSample(), names, { isCustomEndpoint: true })[1];
+        const mistralCustom = mod.convertMistralMessages(makeSample(), names, { isCustomEndpoint: true })[1];
+        const ai21Custom = mod.convertAI21Messages(makeSample(), names, { isCustomEndpoint: true })[1];
+        const cohereCustom = mod.convertCohereMessages(makeSample(), names, { isCustomEndpoint: true }).chatHistory[1];
+
+        for (const msg of [xaiCustom, mistralCustom, ai21Custom, cohereCustom]) {
+            expect(msg.reasoning_content).toBe('proxy-cot');
+            expect(msg.reasoning_details).toEqual([{ type: 'reasoning.encrypted', id: 'rd1', data: 'enc' }]);
+            expect(msg.cache_control).toEqual({ type: 'ephemeral' });
+            expect(msg.x_custom).toBe('keep-ext');
+            expect(msg.signature).toBeUndefined();
+            expect(msg.native_parts).toBeUndefined();
+            expect(msg.native_content_blocks).toBeUndefined();
+            expect(msg.responses_output_items).toBeUndefined();
+            expect(msg.reasoning_blocks).toBeUndefined();
+            expect(msg.tool_calls[0].signature).toBeUndefined();
+            expect(msg.tool_calls[0].index).toBe(0);
+            expect(msg.tool_calls[0].extra_content).toEqual({ google: { thought_signature: 'keep-g-sig' } });
+            expect(msg.tool_calls[0].x_tc_custom).toBe('keep-tc');
+        }
     });
 });
 

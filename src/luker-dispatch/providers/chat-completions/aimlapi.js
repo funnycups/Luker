@@ -89,6 +89,7 @@ export async function dispatchAimlapi(ctx) {
 
         const requestBody = {
             'messages': serializeOutboundMessagesForSource(hoistedMessages, 'aimlapi', {
+                isCustomEndpoint,
                 preserveToolCallExtraContent: isCustomEndpoint,
                 preserveReasoningContent: isCustomEndpoint,
             }),

@@ -105,6 +105,7 @@ export async function dispatchElectronHub(ctx) {
 
         const requestBody = {
             'messages': serializeOutboundMessagesForSource(hoistedMessages, 'electronhub', {
+                isCustomEndpoint,
                 preserveToolCallExtraContent: isCustomEndpoint,
                 preserveReasoningContent: isCustomEndpoint,
             }),

@@ -65,7 +65,12 @@ export async function dispatchMistralAI(ctx) {
     }
 
     try {
-        const messages = convertMistralMessages(hoistToolMediaToUserMessages(body.messages), getPromptNames({ body }));
+        const isCustomEndpoint = endpointMode !== 'official';
+        const messages = convertMistralMessages(
+            hoistToolMediaToUserMessages(body.messages),
+            getPromptNames({ body }),
+            { isCustomEndpoint },
+        );
         embedOpenRouterMedia(messages, { audio: true, video: true });
 
         const requestBody = {

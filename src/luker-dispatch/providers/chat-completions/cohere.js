@@ -59,6 +59,7 @@ export async function dispatchCohere(ctx) {
         const convertedHistory = convertCohereMessages(
             hoistToolMediaToUserMessages(body.messages),
             getPromptNames({ body }),
+            { isCustomEndpoint },
         );
         const tools = [];
 

@@ -57,7 +57,7 @@ export async function dispatchAI21(ctx) {
             messages.push(schemaMessage);
         }
 
-        const convertedPrompt = convertAI21Messages(messages, getPromptNames({ body }));
+        const convertedPrompt = convertAI21Messages(messages, getPromptNames({ body }), { isCustomEndpoint });
         embedOpenRouterMedia(convertedPrompt, { audio: true, video: true });
         const useTools = Array.isArray(body.tools) && body.tools.length > 0;
         // AI21 requires stream=false when tools are present, and n must be 1 when streaming.

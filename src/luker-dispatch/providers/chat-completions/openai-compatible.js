@@ -847,6 +847,7 @@ export async function dispatchOpenAICompatible(ctx) {
         const requestBody = {
             'messages': isTextCompletion === false
                 ? serializeOutboundMessagesForSource(body.messages, source, {
+                    isCustomEndpoint,
                     preserveToolCallExtraContent: isCustomEndpoint,
                     preserveReasoningContent: isCustomEndpoint,
                 })

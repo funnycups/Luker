@@ -300,5 +300,48 @@ describe('dispatchMistralAI', () => {
                 { type: 'image_url', image_url: { url: 'data:image/png;base64,CCCC' } },
             ]);
         });
+
+        test('isCustomEndpoint forwards extension fields, cache_control, reasoning_details, and tool_calls[].extra_content while stripping internal replay fields', async () => {
+            const ctx = fakeCtx({
+                secret: 'proxy-key',
+                body: {
+                    base_url: 'https://mistral-proxy.example/v1',
+                    messages: [
+                        { role: 'user', content: 'hi', cache_control: { type: 'ephemeral' } },
+                        {
+                            role: 'assistant',
+                            content: 'ok',
+                            reasoning_content: 'mistral-cot',
+                            reasoning_details: [{ type: 'reasoning.encrypted', id: 'rd1', data: 'enc' }],
+                            x_custom: 'keep-mistral-ext',
+                            signature: 'strip-sig',
+                            native_parts: [{ text: 'strip' }],
+                            tool_calls: [{
+                                id: 'call_m1',
+                                index: 0,
+                                type: 'function',
+                                function: { name: 'fn', arguments: '{}' },
+                                signature: 'strip-tc-sig',
+                                extra_content: { google: { thought_signature: 'g-sig' } },
+                            }],
+                        },
+                        { role: 'tool', tool_call_id: 'call_m1', content: 'res' },
+                    ],
+                },
+            });
+            await dispatchMistralAI(ctx);
+
+            const sent = wireBody(ctx);
+            expect(sent.messages[0].cache_control).toEqual({ type: 'ephemeral' });
+            const assistant = sent.messages[1];
+            expect(assistant.reasoning_content).toBe('mistral-cot');
+            expect(assistant.reasoning_details).toEqual([{ type: 'reasoning.encrypted', id: 'rd1', data: 'enc' }]);
+            expect(assistant.x_custom).toBe('keep-mistral-ext');
+            expect(assistant.signature).toBeUndefined();
+            expect(assistant.native_parts).toBeUndefined();
+            expect(assistant.tool_calls[0].signature).toBeUndefined();
+            expect(assistant.tool_calls[0].index).toBe(0);
+            expect(assistant.tool_calls[0].extra_content).toEqual({ google: { thought_signature: 'g-sig' } });
+        });
     });
 });

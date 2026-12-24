@@ -84,6 +84,7 @@ export async function dispatchChutes(ctx) {
 
         const requestBody = {
             'messages': serializeOutboundMessagesForSource(hoistedMessages, 'chutes', {
+                isCustomEndpoint,
                 preserveToolCallExtraContent: isCustomEndpoint,
                 preserveReasoningContent: isCustomEndpoint,
             }),

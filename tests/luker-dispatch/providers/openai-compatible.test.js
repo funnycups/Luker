@@ -1474,7 +1474,7 @@ describe('dispatchOpenAICompatible', () => {
             expect(assistant.reasoning_blocks).toBeUndefined();
         });
 
-        test('strips reasoning, signature, reasoning_details, and tool_calls[].signature on standard OpenAI-compatible channels', async () => {
+        test('strips reasoning, signature, reasoning_details, and tool_calls[].signature on official OpenAI-compatible channels while preserving NanoGPT cache_control and Custom extension fields', async () => {
             const standardChannels = [
                 [CHAT_COMPLETION_SOURCES.OPENAI, { api_key_openai: 'k' }, { model: 'gpt-4o' }],
                 [CHAT_COMPLETION_SOURCES.GROQ, { api_key_groq: 'k' }, { model: 'llama-3.3-70b-versatile' }],
@@ -1483,7 +1483,6 @@ describe('dispatchOpenAICompatible', () => {
                 [CHAT_COMPLETION_SOURCES.NANOGPT, { api_key_nanogpt: 'k' }, { model: 'gpt-4o' }],
                 [CHAT_COMPLETION_SOURCES.SILICONFLOW, { api_key_siliconflow: 'k' }, { model: 'Qwen/Qwen3-32B' }],
                 [CHAT_COMPLETION_SOURCES.WORKERS_AI, { api_key_workers_ai: 'k' }, { model: '@cf/meta/llama-3', workers_ai_account_id: 'acc-1' }],
-                [CHAT_COMPLETION_SOURCES.CUSTOM, { api_key_custom: 'k' }, { model: 'gpt-4o', custom_url: 'http://127.0.0.1:8317/v1' }],
             ];
 
             for (const [source, secretMap, extraBody] of standardChannels) {
@@ -1492,7 +1491,7 @@ describe('dispatchOpenAICompatible', () => {
                         chat_completion_source: source,
                         ...extraBody,
                         messages: [
-                            { role: 'user', content: 'hi' },
+                            { role: 'user', content: 'hi', cache_control: { type: 'ephemeral' } },
                             {
                                 role: 'assistant',
                                 content: 'hello',
@@ -1503,7 +1502,7 @@ describe('dispatchOpenAICompatible', () => {
                                 native_parts: [{ text: 'hello' }],
                                 native_content_blocks: [{ type: 'text', text: 'hello' }],
                                 responses_output_items: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'hello' }] }],
-                                tool_calls: [{ id: 'tc1', type: 'function', function: { name: 'f', arguments: '{}' }, signature: 'tc-sig' }],
+                                tool_calls: [{ id: 'tc1', index: 0, type: 'function', function: { name: 'f', arguments: '{}' }, signature: 'tc-sig' }],
                             },
                             { role: 'tool', tool_call_id: 'tc1', content: 'ok' },
                         ],
@@ -1512,6 +1511,7 @@ describe('dispatchOpenAICompatible', () => {
                 });
                 await dispatchOpenAICompatible(ctx);
                 const sent = JSON.parse(ctx.fetch.mock.calls[0][1].body);
+                expect(sent.messages[0].cache_control).toEqual({ type: 'ephemeral' });
                 const assistant = sent.messages[1];
                 expect(assistant.reasoning).toBeUndefined();
                 expect(assistant.signature).toBeUndefined();
@@ -1521,7 +1521,65 @@ describe('dispatchOpenAICompatible', () => {
                 expect(assistant.native_content_blocks).toBeUndefined();
                 expect(assistant.responses_output_items).toBeUndefined();
                 expect(assistant.tool_calls[0].signature).toBeUndefined();
+                expect(assistant.tool_calls[0].index).toBe(0);
             }
+
+            const customCtx = fakeCtx({
+                body: {
+                    chat_completion_source: CHAT_COMPLETION_SOURCES.CUSTOM,
+                    model: 'gpt-4o',
+                    custom_url: 'http://127.0.0.1:8317/v1',
+                    messages: [
+                        { role: 'user', content: 'hi', cache_control: { type: 'ephemeral' } },
+                        {
+                            role: 'assistant',
+                            content: 'hello',
+                            reasoning: 'internal thought',
+                            signature: 'sig-1',
+                            reasoning_details: [{ type: 'reasoning.encrypted', id: 'r1', data: 'enc' }],
+                            reasoning_blocks: [{ type: 'thinking', thinking: 't', signature: 's' }],
+                            native_parts: [{ text: 'hello' }],
+                            native_content_blocks: [{ type: 'text', text: 'hello' }],
+                            responses_output_items: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'hello' }] }],
+                            audio: { id: 'aud-1' },
+                            x_custom: 'keep-me',
+                            tool_calls: [{
+                                id: 'tc1',
+                                index: 0,
+                                type: 'function',
+                                function: { name: 'f', arguments: '{}' },
+                                signature: 'tc-sig',
+                                extra_content: { google: { thought_signature: 'g-sig' } },
+                                x_tc_meta: 'keep-tc',
+                            }],
+                        },
+                        { role: 'tool', tool_call_id: 'tc1', content: 'ok' },
+                    ],
+                },
+                secretMap: { api_key_custom: 'k' },
+            });
+            await dispatchOpenAICompatible(customCtx);
+            const customSent = JSON.parse(customCtx.fetch.mock.calls[0][1].body);
+            expect(customSent.messages[0].cache_control).toEqual({ type: 'ephemeral' });
+            const customAssistant = customSent.messages[1];
+            expect(customAssistant.reasoning).toBeUndefined();
+            expect(customAssistant.reasoning_content).toBe('internal thought');
+            expect(customAssistant.reasoning_details).toEqual([{ type: 'reasoning.encrypted', id: 'r1', data: 'enc' }]);
+            expect(customAssistant.audio).toEqual({ id: 'aud-1' });
+            expect(customAssistant.x_custom).toBe('keep-me');
+            expect(customAssistant.signature).toBeUndefined();
+            expect(customAssistant.reasoning_blocks).toBeUndefined();
+            expect(customAssistant.native_parts).toBeUndefined();
+            expect(customAssistant.native_content_blocks).toBeUndefined();
+            expect(customAssistant.responses_output_items).toBeUndefined();
+            expect(customAssistant.tool_calls[0]).toEqual({
+                id: 'tc1',
+                index: 0,
+                type: 'function',
+                function: { name: 'f', arguments: '{}' },
+                extra_content: { google: { thought_signature: 'g-sig' } },
+                x_tc_meta: 'keep-tc',
+            });
         });
 
         test('ZAI maps assistant reasoning to reasoning_content and strips non-whitelisted internal fields', async () => {

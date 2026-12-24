@@ -69,6 +69,7 @@ export async function dispatchMinimax(ctx) {
         embedOpenRouterMedia(messages, { audio: true, video: true });
         renameAssistantReasoningToReasoningContent(messages);
         const outboundMessages = serializeOutboundMessagesForSource(messages, 'minimax', {
+            isCustomEndpoint,
             preserveToolCallExtraContent: isCustomEndpoint,
             preserveReasoningContent: isCustomEndpoint,
         });

@@ -7,7 +7,7 @@ import { dispatchLog as console } from '../../logging.js';
 // head/chunk/end/error events; never touches Express request/response.
 
 import { SECRET_KEYS } from '../../../secrets/manager.js';
-import { convertXAIMessages, embedOpenRouterMedia, getPromptNames, renameAssistantReasoningToReasoningContent, serializeOutboundMessagesForSource } from '../../../prompt-converters.js';
+import { convertXAIMessages, embedOpenRouterMedia, getPromptNames, renameAssistantReasoningToReasoningContent } from '../../../prompt-converters.js';
 import { resolveEffectiveApiKey } from '../../../request-inspector.js';
 import { shouldSuppressSavedSecretForCustomHeaders } from '../../../additional-parameters.js';
 import { attachDispatchHttpStatus, createDispatchHttpError } from '../../context.js';
@@ -105,19 +105,16 @@ export async function dispatchXai(ctx) {
             };
         }
 
-        const convertedMessages = convertXAIMessages(hoistToolMediaToUserMessages(body.messages), getPromptNames({ body }));
-        embedOpenRouterMedia(convertedMessages, { audio: true, video: true });
-        if (isCustomEndpoint) {
-            renameAssistantReasoningToReasoningContent(convertedMessages);
-        }
-        const processedMessages = serializeOutboundMessagesForSource(
-            convertedMessages,
-            'xai',
-            {
-                preserveToolCallExtraContent: isCustomEndpoint,
-                preserveReasoningContent: isCustomEndpoint,
-            },
+        const inputMessages = hoistToolMediaToUserMessages(body.messages).map(
+            msg => (msg && typeof msg === 'object' ? { ...msg } : msg),
         );
+        if (isCustomEndpoint) {
+            renameAssistantReasoningToReasoningContent(inputMessages);
+        }
+        const processedMessages = convertXAIMessages(inputMessages, getPromptNames({ body }), {
+            isCustomEndpoint,
+        });
+        embedOpenRouterMedia(processedMessages, { audio: true, video: true });
 
         const requestBody = {
             'messages': processedMessages,
