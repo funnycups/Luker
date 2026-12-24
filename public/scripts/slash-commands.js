@@ -6921,13 +6921,16 @@ async function setApiUrlCallback({ api = null, connect = 'true', quiet = 'false'
             return '';
         }
 
-        oai_settings[spec.settingKey] = effectiveValue;
-        const $input = $(spec.selector).val(effectiveValue);
-        if (spec.skipReconnectOnQuietInput) {
-            $input.trigger('input', [{ skipReconnect: !autoConnect }]);
-        } else {
-            $input.trigger('input');
+        const $input = $(spec.selector);
+        if ($input.length) {
+            $input.val(effectiveValue);
+            if (spec.skipReconnectOnQuietInput) {
+                $input.trigger('input', [{ skipReconnect: !autoConnect }]);
+            } else {
+                $input.trigger('input');
+            }
         }
+        oai_settings[spec.settingKey] = effectiveValue;
 
         if (autoConnect) {
             $('#api_button_openai').trigger('click');

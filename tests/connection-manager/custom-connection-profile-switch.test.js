@@ -1,0 +1,571 @@
+/**
+ * @jest-environment jsdom
+ */
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(__dirname, '../..');
+const jqSource = fs.readFileSync(path.resolve(repoRoot, 'public/lib/jquery-3.5.1.min.js'), 'utf8');
+new Function('window', 'document', jqSource).call(window, window, document);
+globalThis.jQuery = window.jQuery;
+globalThis.$ = window.$;
+window.jQuery.fn.sortable = function () { return undefined; };
+globalThis.CSS = { supports: () => false, escape: (s) => String(s ?? '') };
+globalThis.Response ??= class Response {};
+
+const toastrMock = {
+    options: { timeOut: 5000, extendedTimeOut: 1000 },
+    clear: jest.fn(),
+    info: jest.fn(),
+    success: jest.fn(),
+    warning: jest.fn(),
+    error: jest.fn(),
+};
+globalThis.toastr = toastrMock;
+
+function buildExportsStub(relFromRepoRoot) {
+    const src = fs.readFileSync(path.resolve(repoRoot, relFromRepoRoot), 'utf8');
+    const names = new Set();
+    for (const m of src.matchAll(/\bexport\s+(?:async\s+)?(?:function|const|let|var|class)\s+([A-Za-z0-9_$]+)/g)) {
+        names.add(m[1]);
+    }
+    for (const m of src.matchAll(/\bexport\s*\{([^}]+)\}/g)) {
+        for (const part of m[1].split(',')) {
+            const alias = part.trim().split(/\s+as\s+/).pop()?.trim();
+            if (alias) names.add(alias);
+        }
+    }
+    const stub = {};
+    for (const name of names) {
+        stub[name] = jest.fn();
+    }
+    return stub;
+}
+
+const settingsHtml = fs.readFileSync(
+    path.resolve(repoRoot, 'public/scripts/extensions/connection-manager/settings.html'),
+    'utf8',
+);
+
+const extensionSettings = {
+    connectionManager: {
+        profiles: [],
+        selectedProfile: null,
+        auxiliaryProfile: '',
+        auxiliaryPreset: '',
+    },
+    disabledExtensions: [],
+};
+
+const secretState = {
+    api_key_custom: [{ id: 'sec-custom-1', label: 'Custom Key 1', active: true }],
+    api_key_openai: [{ id: 'sec-openai-1', label: 'OpenAI Key 1', active: true }],
+    api_key_claude: [{ id: 'sec-claude-1', label: 'Claude Key 1', active: true }],
+};
+
+const CONNECT_API_MAP = {
+    custom: { selected: 'openai', button: '#api_button_openai', source: 'custom' },
+    openai: { selected: 'openai', button: '#api_button_openai', source: 'openai' },
+    claude: { selected: 'openai', button: '#api_button_openai', source: 'claude' },
+};
+const eventListeners = new Map();
+const eventSourceMock = {
+    on: jest.fn((evt, fn) => {
+        if (!evt || typeof fn !== 'function') return;
+        if (!eventListeners.has(evt)) eventListeners.set(evt, []);
+        eventListeners.get(evt).push(fn);
+    }),
+    once: jest.fn(),
+    makeFirst: jest.fn(),
+    emit: jest.fn(async (evt, ...args) => {
+        for (const fn of eventListeners.get(evt) || []) {
+            await fn(...args);
+        }
+    }),
+};
+
+const eventTypes = {
+    APP_READY: 'app_ready',
+    SETTINGS_UPDATED: 'settings_updated',
+    SETTINGS_LOADED_AFTER: 'settings_loaded_after',
+    OAI_PRESET_CHANGED_AFTER: 'oai_preset_changed_after',
+    PRESET_CHANGED: 'preset_changed',
+    CONNECTION_PROFILE_LOADED: 'connection_profile_loaded',
+    CONNECTION_PROFILE_CREATED: 'connection_profile_created',
+    CONNECTION_PROFILE_UPDATED: 'connection_profile_updated',
+    CONNECTION_PROFILE_DELETED: 'connection_profile_deleted',
+    CHATCOMPLETION_SOURCE_CHANGED: 'chatcompletion_source_changed',
+    MAIN_API_CHANGED: 'main_api_changed',
+    CUSTOM_PROVIDER_REGISTRY_CHANGED: 'custom_provider_registry_changed',
+    CUSTOM_CONNECTION_CHANGED: 'custom_connection_changed',
+    SECRET_WRITTEN: 'secret_written',
+    SECRET_DELETED: 'secret_deleted',
+    CHAT_CHANGED: 'chat_changed',
+};
+
+jest.unstable_mockModule('../../public/script.js', () => ({
+    ...buildExportsStub('public/script.js'),
+    AbortReason: class AbortReason extends Error {},
+    abortStatusCheck: new AbortController(),
+    CONNECT_API_MAP,
+    DEFAULT_PRINT_TIMEOUT: 50,
+    activateSendButtons: jest.fn(),
+    cancelStatusCheck: jest.fn(),
+    chat: [],
+    chat_metadata: {},
+    characters: [{ name: 'Alice' }],
+    cloneAsJsonWire: (x) => JSON.parse(JSON.stringify(x)),
+    deactivateSendButtons: jest.fn(),
+    event_types: eventTypes,
+    eventSource: eventSourceMock,
+    extension_prompt_roles: { SYSTEM: 0, USER: 1, ASSISTANT: 2 },
+    extension_prompt_types: { IN_PROMPT: 0, IN_CHAT: 1, BEFORE_PROMPT: 2 },
+    getCharacterName: () => 'Alice',
+    getCurrentChatId: () => 'chat-1',
+    getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
+    is_send_press: false,
+    main_api: 'openai',
+    name1: 'Player',
+    name2: 'Alice',
+    online_status: 'connected',
+    resultCheckStatus: jest.fn(),
+    saveSettings: jest.fn(async () => ({ ok: true })),
+    saveSettingsDebounced: jest.fn(),
+    setOnlineStatus: jest.fn(),
+    startStatusLoading: jest.fn(),
+    substituteParams: (s) => String(s ?? ''),
+    substituteParamsExtended: (s) => String(s ?? ''),
+    system_message_types: {},
+    this_chid: 0,
+}));
+
+jest.unstable_mockModule('../../public/scripts/events.js', () => ({
+    event_types: eventTypes,
+    eventSource: eventSourceMock,
+}));
+
+jest.unstable_mockModule('../../public/scripts/extensions.js', () => ({
+    ...buildExportsStub('public/scripts/extensions.js'),
+    extension_settings: extensionSettings,
+    getContext: () => ({
+        CONNECT_API_MAP,
+        extensionSettings: extensionSettings,
+        registerExtensionApi: jest.fn(),
+        getExtensionApi: () => null,
+    }),
+    renderExtensionTemplateAsync: jest.fn(async (_mod, tpl) => (tpl === 'settings' ? settingsHtml : '<div></div>')),
+}));
+
+jest.unstable_mockModule('../../public/scripts/secrets.js', () => ({
+    ...buildExportsStub('public/scripts/secrets.js'),
+    SECRET_KEYS: {
+        OPENAI: 'api_key_openai',
+        CLAUDE: 'api_key_claude',
+        CUSTOM: 'api_key_custom',
+    },
+    secret_state: secretState,
+    getSecretLabelById: () => '',
+    updateSecretDisplay: jest.fn(),
+    writeSecret: jest.fn(async () => 'sec-written'),
+}));
+
+jest.unstable_mockModule('../../public/scripts/power-user.js', () => ({
+    ...buildExportsStub('public/scripts/power-user.js'),
+    collapseNewlines: (s) => String(s ?? ''),
+    context_presets: [],
+    forceCharacterEditorTokenize: jest.fn(),
+    fuzzySearchCharacters: () => [],
+    fuzzySearchGroups: () => [],
+    fuzzySearchPersonas: () => [],
+    fuzzySearchTags: () => [],
+    fuzzySearchWorldInfo: () => [],
+    getContextSettings: () => ({}),
+    getCustomStoppingStrings: () => [],
+    performFuzzySearch: () => [],
+    persona_description_positions: { IN_PROMPT: 0 },
+    power_user: {
+        console_log_prompts: false,
+        request_token_probabilities: false,
+        custom_stopping_strings: '[]',
+        custom_stopping_strings_macro: true,
+        user_prompt_bias: '',
+        show_user_prompt_bias: false,
+    },
+}));
+
+jest.unstable_mockModule('../../public/scripts/group-chats.js', () => ({
+    ...buildExportsStub('public/scripts/group-chats.js'),
+    getGroupNames: () => [],
+    groups: [],
+    selected_group: null,
+}));
+jest.unstable_mockModule('../../public/scripts/RossAscends-mods.js', () => ({
+    ...buildExportsStub('public/scripts/RossAscends-mods.js'),
+    isMobile: () => false,
+}));
+jest.unstable_mockModule('../../public/scripts/chats.js', () => buildExportsStub('public/scripts/chats.js'));
+jest.unstable_mockModule('../../public/scripts/character/api-client.js', () => buildExportsStub('public/scripts/character/api-client.js'));
+jest.unstable_mockModule('../../public/scripts/extensions/regex/engine.js', () => ({
+    ...buildExportsStub('public/scripts/extensions/regex/engine.js'),
+    getRegexedString: (s) => String(s ?? ''),
+    regex_placement: {},
+}));
+jest.unstable_mockModule('../../public/scripts/personas.js', () => ({
+    ...buildExportsStub('public/scripts/personas.js'),
+    user_avatar: 'user.png',
+}));
+jest.unstable_mockModule('../../public/scripts/textgen-settings.js', () => ({
+    ...buildExportsStub('public/scripts/textgen-settings.js'),
+    SERVER_INPUTS: {},
+    textgen_types: { OOBA: 'ooba', OPENROUTER: 'openrouter' },
+    textgenerationwebui_settings: { type: 'ooba', server_urls: {} },
+}));
+jest.unstable_mockModule('../../public/scripts/textgen-models.js', () => buildExportsStub('public/scripts/textgen-models.js'));
+jest.unstable_mockModule('../../public/scripts/tokenizers.js', () => ({
+    ...buildExportsStub('public/scripts/tokenizers.js'),
+    countTokensOpenAIAsync: async () => 5,
+    countTokensOpenAIItemsAsync: async (items) => items.map(() => 5),
+    getAvailableTokenizers: () => [],
+    getEncodingTokenizerType: () => 'cl100k_base',
+    getTokenizerModel: () => 'gpt-4o',
+    tokenizer_settings: {},
+    tokenizers: {},
+}));
+jest.unstable_mockModule('../../public/scripts/variables.js', () => buildExportsStub('public/scripts/variables.js'));
+jest.unstable_mockModule('../../public/scripts/action-loader-slashcommands.js', () => buildExportsStub('public/scripts/action-loader-slashcommands.js'));
+jest.unstable_mockModule('../../public/scripts/backgrounds.js', () => ({
+    ...buildExportsStub('public/scripts/backgrounds.js'),
+    background_settings: {},
+}));
+jest.unstable_mockModule('../../public/scripts/kai-settings.js', () => ({
+    ...buildExportsStub('public/scripts/kai-settings.js'),
+    kai_settings: { api_server: '' },
+}));
+jest.unstable_mockModule('../../public/scripts/instruct-mode.js', () => ({
+    ...buildExportsStub('public/scripts/instruct-mode.js'),
+    instruct_presets: [],
+}));
+jest.unstable_mockModule('../../public/scripts/floor-state.js', () => buildExportsStub('public/scripts/floor-state.js'));
+jest.unstable_mockModule('../../public/scripts/templates.js', () => ({
+    ...buildExportsStub('public/scripts/templates.js'),
+    renderTemplateAsync: async () => '<div>confirm</div>',
+}));
+jest.unstable_mockModule('../../public/scripts/popup.js', () => ({
+    ...buildExportsStub('public/scripts/popup.js'),
+    callGenericPopup: jest.fn(async () => 1),
+    Popup: { show: { confirm: jest.fn(async () => true) } },
+    POPUP_RESULT: { AFFIRMATIVE: 1 },
+    POPUP_TYPE: { CONFIRM: 1, INPUT: 2, TEXT: 1 },
+}));
+jest.unstable_mockModule('../../public/scripts/i18n.js', () => ({
+    ...buildExportsStub('public/scripts/i18n.js'),
+    applyLocale: () => {},
+    t: (strings, ...vals) => Array.isArray(strings) ? strings.reduce((acc, s, i) => acc + s + (vals[i] ?? ''), '') : String(strings),
+    translate: (s) => String(s ?? ''),
+}));
+jest.unstable_mockModule('../../public/scripts/tool-calling.js', () => ({
+    ...buildExportsStub('public/scripts/tool-calling.js'),
+    ToolManager: {
+        RECURSE_LIMIT: 5,
+        isToolCallingSupported: () => false,
+        canPerformToolCalls: () => false,
+        getStreamingPreviewTargets: () => [],
+    },
+}));
+jest.unstable_mockModule('../../public/scripts/util/AccountStorage.js', () => {
+    const map = new Map();
+    return {
+        accountStorage: {
+            getItem: (k) => map.get(k) ?? null,
+            setItem: (k, v) => map.set(k, String(v)),
+        },
+    };
+});
+jest.unstable_mockModule('../../public/scripts/world-info.js', () => ({
+    ...buildExportsStub('public/scripts/world-info.js'),
+    PRESET_LINKED_LOREBOOK_KEY: 'linked_lorebook',
+    maybeDeleteLinkedLorebookForPresetDeletion: jest.fn(),
+}));
+jest.unstable_mockModule('../../public/scripts/undo-toast.js', () => ({
+    DEFAULT_UNDO_TOAST_WINDOW_MS: 5000,
+    showUndoToast: jest.fn(),
+}));
+jest.unstable_mockModule('../../public/scripts/st-context.js', () => ({
+    ...buildExportsStub('public/scripts/st-context.js'),
+    getContext: () => ({ chat: [], characterId: 0, characters: [{ name: 'Alice' }] }),
+}));
+jest.unstable_mockModule('../../public/scripts/sse-stream.js', () => ({
+    getEventSourceStream: jest.fn(),
+}));
+jest.unstable_mockModule('../../public/scripts/preset-manager.js', () => ({
+    getPresetManager: () => null,
+}));
+jest.unstable_mockModule('../../public/scripts/ws-delivery.js', () => ({
+    bindLukerResponseMeta: jest.fn(),
+    getLukerResponseMeta: jest.fn(() => null),
+    onLukerResponseMeta: jest.fn(() => () => {}),
+    wsFetch: jest.fn(),
+}));
+jest.unstable_mockModule('../../public/scripts/embedding-service.js', () => ({
+    EmbeddingService: {},
+}));
+jest.unstable_mockModule('../../public/scripts/streaming-display.js', () => ({
+    StreamingDisplay: class {},
+}));
+jest.unstable_mockModule('../../public/scripts/reasoning.js', () => ({
+    ...buildExportsStub('public/scripts/reasoning.js'),
+    formatReasoning: (v) => v,
+    reasoning_templates: [],
+}));
+jest.unstable_mockModule('../../public/scripts/extensions/shared.js', () => ({
+    ...buildExportsStub('public/scripts/extensions/shared.js'),
+    ConnectionManagerRequestService: {},
+}));
+jest.unstable_mockModule('../../public/scripts/extensions/connection-manager/embed-rerank.js', () => ({
+    ...buildExportsStub('public/scripts/extensions/connection-manager/embed-rerank.js'),
+    EMBEDDING_MODE_NAME: 'embed',
+    RERANK_MODE_NAME: 'rerank',
+    listEmbeddingProfiles: () => [],
+    listRerankProfiles: () => [],
+}));
+jest.unstable_mockModule('../../public/scripts/lens-shared/behavior-summary.js', () => ({
+    ...buildExportsStub('public/scripts/lens-shared/behavior-summary.js'),
+    createExternalFieldFocuser: () => () => {},
+    mountBehaviorSummary: () => ({ refresh: () => {}, destroy: () => {} }),
+}));
+
+let openaiMod;
+let slashCommandsMod;
+let slashParserMod;
+let connectionManagerMod;
+
+function makeCustomProfile(id, name, url, secretId = 'sec-custom-1', key = 'api_key_custom') {
+    return {
+        id,
+        name,
+        mode: 'cc',
+        api: 'custom',
+        'api-url': url,
+        model: `${id}-model`,
+        'secret-id': secretId,
+        'custom-connection': {
+            version: 1,
+            settings: {
+                custom_url: url,
+                custom_model: `${id}-model`,
+                custom_include_headers: `X-Profile: ${id}`,
+                custom_include_body: '',
+                custom_exclude_body: '',
+                custom_prompt_post_processing: 'merge',
+            },
+            provider: null,
+            models: { mode: 'discover', suggestions: [] },
+            auth: { mode: 'bearer', required: false },
+            credential: {
+                mode: 'reference',
+                key,
+                id: secretId,
+                endpoint: url,
+            },
+        },
+    };
+}
+
+beforeAll(async () => {
+    document.body.innerHTML = fs.readFileSync(path.resolve(repoRoot, 'public/index.html'), 'utf8');
+    Object.defineProperty(globalThis, 'toastr', { value: toastrMock, writable: true, configurable: true });
+    globalThis.fetch = jest.fn(async () => ({
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        headers: { get: () => 'application/json' },
+        json: async () => ({ data: [{ id: 'custom-1-model' }, { id: 'custom-2-model' }, { id: 'claude-sonnet-4-5' }, { id: 'gpt-5' }] }),
+        text: async () => '{}',
+    }));
+
+    slashParserMod = await import('../../public/scripts/slash-commands/SlashCommandParser.js');
+    openaiMod = await import('../../public/scripts/openai.js');
+    slashCommandsMod = await import('../../public/scripts/slash-commands.js');
+    connectionManagerMod = await import('../../public/scripts/extensions/connection-manager/index.js');
+
+    slashCommandsMod.initDefaultSlashCommands();
+    openaiMod.initOpenAI();
+    // Stub commands normally registered by other subsystems (secrets / reasoning / power-user).
+    for (const cmdName of ['secret-id', 'stop-strings', 'start-reply-with', 'reasoning-template']) {
+        if (!slashParserMod.SlashCommandParser.commands[cmdName]) {
+            slashParserMod.SlashCommandParser.commands[cmdName] = { callback: jest.fn(async () => '') };
+        }
+    }
+    await connectionManagerMod.init();
+});
+
+beforeEach(() => {
+    toastrMock.error.mockClear();
+    toastrMock.warning.mockClear();
+    toastrMock.success.mockClear();
+    delete openaiMod.oai_settings.custom_provider_state;
+    openaiMod.oai_settings.chat_completion_source = 'custom';
+    openaiMod.oai_settings.custom_url = 'https://initial.example/v1';
+    openaiMod.oai_settings.custom_model = 'initial-model';
+    openaiMod.oai_settings.custom_include_headers = '';
+    openaiMod.oai_settings.custom_include_body = '';
+    openaiMod.oai_settings.custom_exclude_body = '';
+    openaiMod.oai_settings.custom_prompt_post_processing = '';
+    $('#custom_api_url_text').val('https://initial.example/v1');
+    $('#custom_provider_error').text('');
+});
+
+async function switchMainProfileViaSelect(profileId) {
+    const select = /** @type {HTMLSelectElement} */ (document.getElementById('connection_profiles'));
+    if (![...select.options].some((opt) => opt.value === profileId)) {
+        select.add(new Option(profileId, profileId));
+    }
+    select.value = profileId;
+    $(select).trigger('change');
+    // Allow queued transactional promises and event emissions to settle.
+    for (let i = 0; i < 8; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+}
+
+describe('Custom connection profile switching and reference credential reconciliation', () => {
+    test('switching Custom (reference credential) -> non-Custom cc profile -> Custom profile succeeds without "API root must be nonempty text."', async () => {
+        const custom1 = makeCustomProfile('custom-1', 'Custom Relay 1', 'https://relay-one.example/v1', 'sec-custom-1');
+        const claudeOfficial = {
+            id: 'claude-official',
+            name: 'Claude Official',
+            mode: 'cc',
+            api: 'claude',
+            model: 'claude-sonnet-4-5',
+            'secret-id': 'sec-claude-1',
+        };
+        const custom2 = makeCustomProfile('custom-2', 'Custom Relay 2', 'https://relay-two.example/v1', 'sec-openai-1', 'api_key_openai');
+
+        extensionSettings.connectionManager.profiles = [custom1, claudeOfficial, custom2];
+        extensionSettings.connectionManager.selectedProfile = null;
+
+        // 1. Activate Custom profile 1 (sets custom_provider_state.active.credential.mode = 'reference').
+        await switchMainProfileViaSelect('custom-1');
+        expect(toastrMock.error).not.toHaveBeenCalled();
+        expect(extensionSettings.connectionManager.selectedProfile).toBe('custom-1');
+        expect(openaiMod.oai_settings.chat_completion_source).toBe('custom');
+        expect(openaiMod.oai_settings.custom_url).toBe('https://relay-one.example/v1');
+        expect(openaiMod.oai_settings.custom_provider_state?.active?.credential?.mode).toBe('reference');
+
+        // 2. Switch to non-Custom cc profile (resets oai_settings.custom_url = '' and custom_* fields).
+        await switchMainProfileViaSelect('claude-official');
+        expect(toastrMock.error).not.toHaveBeenCalled();
+        expect(extensionSettings.connectionManager.selectedProfile).toBe('claude-official');
+        expect(openaiMod.oai_settings.chat_completion_source).toBe('claude');
+        expect(openaiMod.oai_settings.custom_url).toBe('');
+        // Active Custom metadata must be parked/deactivated rather than left pointing at reference + empty custom_url.
+        expect(openaiMod.oai_settings.custom_provider_state?.active).toBeNull();
+        expect(openaiMod.oai_settings.custom_provider_state?.manual?.settings?.custom_url).toBe('https://relay-one.example/v1');
+        expect(openaiMod.oai_settings.custom_provider_state?.manual?.settings?.custom_include_headers).toBe('X-Profile: custom-1');
+
+        // 3. Switch to Custom profile 2 — must load cleanly with zero error toast.
+        await switchMainProfileViaSelect('custom-2');
+        expect(toastrMock.error).not.toHaveBeenCalled();
+        expect(extensionSettings.connectionManager.selectedProfile).toBe('custom-2');
+        expect(openaiMod.oai_settings.chat_completion_source).toBe('custom');
+        expect(openaiMod.oai_settings.custom_url).toBe('https://relay-two.example/v1');
+        expect(openaiMod.oai_settings.custom_provider_state?.active?.credential).toEqual({
+            mode: 'reference',
+            key: 'api_key_openai',
+            id: 'sec-openai-1',
+            endpoint: 'https://relay-two.example/v1',
+        });
+    });
+
+    test('/api-url setApiUrlCallback triggers input before mutating oai_settings.custom_url so active reference credential reconciles', async () => {
+        const custom1 = makeCustomProfile('custom-1', 'Custom Relay 1', 'https://relay-one.example/v1', 'sec-custom-1');
+        openaiMod.restoreCustomConnection(custom1['custom-connection']);
+        expect(openaiMod.oai_settings.custom_provider_state?.active?.credential?.mode).toBe('reference');
+
+        const apiUrlCmd = slashParserMod.SlashCommandParser.commands['api-url'];
+        await apiUrlCmd.callback({ connect: 'false', quiet: 'true', force: 'false' }, 'https://changed-relay.example/v1');
+
+        expect(openaiMod.oai_settings.custom_url).toBe('https://changed-relay.example/v1');
+        expect(openaiMod.oai_settings.custom_provider_state?.active?.credential).toEqual({ mode: 'unbound' });
+        expect(() => openaiMod.captureCurrentCustomConnection()).not.toThrow();
+
+        // Forced empty reset via /api-url force=true also reconciles active reference credential to unbound.
+        openaiMod.restoreCustomConnection(custom1['custom-connection']);
+        await apiUrlCmd.callback({ connect: 'false', quiet: 'true', force: 'true' }, '');
+        expect(openaiMod.oai_settings.custom_url).toBe('');
+        expect(openaiMod.oai_settings.custom_provider_state?.active?.credential).toEqual({ mode: 'unbound' });
+        expect(() => openaiMod.captureCurrentCustomConnection()).not.toThrow();
+    });
+
+    test('loadOpenAISettings explicitly logs and reconciles persisted corrupted custom_provider_state so profile switching recovers after startup', async () => {
+        const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+            const corruptedPersistedSettings = {
+                ...structuredClone(openaiMod.oai_settings),
+                chat_completion_source: 'openai',
+                custom_url: '',
+                custom_model: '',
+                custom_include_headers: '',
+                custom_include_body: '',
+                custom_exclude_body: '',
+                custom_prompt_post_processing: '',
+                custom_provider_state: {
+                    version: 1,
+                    active: {
+                        provider: null,
+                        models: { mode: 'discover', suggestions: [] },
+                        auth: { mode: 'bearer', required: false },
+                        credential: {
+                            mode: 'reference',
+                            key: 'api_key_custom',
+                            id: 'sec-custom-1',
+                            endpoint: 'https://stale-approved.example/v1',
+                        },
+                    },
+                    manual: null,
+                    drafts: {},
+                },
+            };
+
+            openaiMod.loadOpenAISettings(
+                { openai_setting_names: { Default: 0 }, openai_settings: [{}] },
+                corruptedPersistedSettings,
+            );
+
+            // Corruption must be surfaced explicitly in error logs, never silently swallowed.
+            expect(consoleErrorSpy).toHaveBeenCalledWith(expect.stringMatching(/stale-approved\.example\/v1/));
+            expect(openaiMod.oai_settings.custom_provider_state?.active).toBeNull();
+
+            // Switching to a Custom profile immediately after startup must now succeed.
+            const custom2 = makeCustomProfile('custom-2', 'Custom Relay 2', 'https://relay-two.example/v1', 'sec-custom-1');
+            extensionSettings.connectionManager.profiles = [custom2];
+            extensionSettings.connectionManager.selectedProfile = null;
+
+            await switchMainProfileViaSelect('custom-2');
+            expect(toastrMock.error).not.toHaveBeenCalled();
+            expect(extensionSettings.connectionManager.selectedProfile).toBe('custom-2');
+            expect(openaiMod.oai_settings.custom_url).toBe('https://relay-two.example/v1');
+
+            // Also verify startup recovery when chat_completion_source itself was persisted as 'custom' with empty custom_url + reference credential.
+            consoleErrorSpy.mockClear();
+            openaiMod.loadOpenAISettings(
+                { openai_setting_names: { Default: 0 }, openai_settings: [{}] },
+                {
+                    ...corruptedPersistedSettings,
+                    chat_completion_source: 'custom',
+                },
+            );
+            expect(consoleErrorSpy).toHaveBeenCalledWith(expect.stringMatching(/stale-approved\.example\/v1/));
+            expect(openaiMod.oai_settings.custom_provider_state?.active?.credential).toEqual({ mode: 'unbound' });
+            expect($('#custom_provider_error').text()).toMatch(/Select a key again|API root/i);
+            expect(() => openaiMod.captureCurrentCustomConnection()).not.toThrow();
+        } finally {
+            consoleErrorSpy.mockRestore();
+        }
+    });
+});

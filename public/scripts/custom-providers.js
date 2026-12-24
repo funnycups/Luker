@@ -270,12 +270,95 @@ function saveInactive(state, snapshot) {
     else state.manual = snapshot;
 }
 
+/** Park an active managed Custom tuple before non-Custom profile resets overwrite flat custom_* fields. */
+export function deactivateCustomConnection(settings) {
+    const state = settings?.custom_provider_state;
+    if (!state) return false;
+    if (state.version !== 1) throw new Error('Unsupported Custom provider state version.');
+    if (!state.active) return false;
+    const credential = reconcileCustomCredential(state.active.auth, state.active.credential, settings.custom_url);
+    const hasSavedSlot = state.active.provider ? Boolean(state.drafts?.[state.active.provider.id]) : Boolean(state.manual);
+    const hasCustomUrl = Boolean(String(settings.custom_url ?? '').trim());
+    if (hasCustomUrl || !hasSavedSlot) {
+        const snapshot = validateCustomSnapshot({
+            version: 1,
+            settings: captureCustomFields(settings, true),
+            ...copy(state.active),
+            credential,
+        });
+        saveInactive(state, snapshot);
+    }
+    state.active = null;
+    return true;
+}
+
+/**
+ * Reconcile persisted custom_provider_state against loaded settings at startup.
+ * Never silently ignores corruption: returns diagnostic details so callers surface an explicit error.
+ * @param {Record<string, any>} settings
+ * @returns {{reconciled: boolean, logMessage: string|null, uiMessage: string|null}}
+ */
+export function reconcilePersistedCustomProviderState(settings) {
+    const state = settings?.custom_provider_state;
+    if (!state || typeof state !== 'object' || state.version !== 1 || !state.active) {
+        return { reconciled: false, logMessage: null, uiMessage: null };
+    }
+    try {
+        captureCustomConnection(settings);
+        return { reconciled: false, logMessage: null, uiMessage: null };
+    } catch (error) {
+        const active = state.active;
+        const isCustomSource = settings.chat_completion_source === 'custom';
+        const approvedEndpoint = active?.credential?.mode === 'reference' ? String(active.credential.endpoint ?? '') : '';
+        const currentUrl = String(settings.custom_url ?? '');
+        const logMessage = approvedEndpoint
+            ? `Custom connection state corrupted on load: credential approved for "${approvedEndpoint}" does not match custom_url "${currentUrl}". ${isCustomSource ? 'Reconciled credential binding to unbound.' : 'Cleared stale active Custom provider binding.'}`
+            : `Custom connection state corrupted on load: ${error.message}`;
+
+        if (isCustomSource) {
+            try {
+                const reconciledCredential = reconcileCustomCredential(active.auth, active.credential, currentUrl);
+                const validated = validateCustomSnapshot({
+                    version: 1,
+                    settings: captureCustomFields(settings, true),
+                    ...copy(active),
+                    credential: reconciledCredential,
+                });
+                state.active = {
+                    provider: validated.provider,
+                    models: validated.models,
+                    auth: validated.auth,
+                    credential: validated.credential,
+                };
+                return {
+                    reconciled: true,
+                    logMessage,
+                    uiMessage: approvedEndpoint
+                        ? 'The API root changed. Select a key again to approve the new root.'
+                        : error.message,
+                };
+            } catch {
+                state.active = null;
+                return { reconciled: true, logMessage, uiMessage: error.message };
+            }
+        }
+
+        state.active = null;
+        return { reconciled: true, logMessage, uiMessage: null };
+    }
+}
+
 /** Restore one whole tuple. Registration is presentation, never restoration input. */
 export function applyCustomSnapshot(settings, value, legacySecretId = null) {
     const snapshot = validateCustomSnapshot(value);
-    const previous = captureCustomConnection(settings, legacySecretId);
+    const hadOptedInState = Boolean(settings.custom_provider_state);
+    if (settings.custom_provider_state && settings.custom_provider_state.version !== 1) {
+        throw new Error('Unsupported Custom provider state version.');
+    }
+    const shouldCaptureOutgoing = !hadOptedInState || settings.custom_provider_state.active !== null;
+    const previous = shouldCaptureOutgoing ? captureCustomConnection(settings, legacySecretId) : null;
     const state = ensureCustomProviderState(settings);
-    saveInactive(state, previous);
+    if (previous) saveInactive(state, previous);
     const metadata = { provider: snapshot.provider, models: snapshot.models, auth: snapshot.auth, credential: snapshot.credential };
     Object.assign(settings, snapshot.settings);
     state.active = metadata;
@@ -285,9 +368,11 @@ export function applyCustomSnapshot(settings, value, legacySecretId = null) {
 
 /** Select a saved slot or first-use descriptor, without inheriting the prior tuple. */
 export function switchCustomProvider(settings, id, legacySecretId = null) {
-    if (settings.custom_provider_state?.active?.provider?.id === id || id === null && settings.custom_provider_state?.active?.provider === null) return;
+    const active = settings.custom_provider_state?.active;
+    if (active && (active.provider?.id === id || id === null && active.provider === null)) return;
     const state = settings.custom_provider_state;
     if (state && state.version !== 1) throw new Error('Unsupported Custom provider state version.');
+    if (id === null && state && !state.active && !state.manual) return;
     let snapshot = id === null ? state?.manual : state?.drafts?.[id];
     if (!snapshot) {
         const definition = getCustomProvider(id);
@@ -326,8 +411,10 @@ export function getProfileCustomConnection(profile) {
 /** Resolve old Custom profiles from their own preset and remembered Manual baseline in mixed mode. */
 export function resolveLegacyCustomConnection(settings, profile, preset = {}, legacySecretId = null) {
     const state = settings.custom_provider_state;
-    if (!state?.active) return undefined;
-    const baseline = state.active.provider ? state.manual : captureCustomConnection(settings, legacySecretId);
+    if (!state?.active && !state?.manual) return undefined;
+    const baseline = state.active
+        ? (state.active.provider ? state.manual : captureCustomConnection(settings, legacySecretId))
+        : state.manual;
     if (!baseline) throw new Error('The remembered Manual connection is unavailable.');
     const snapshot = validateCustomSnapshot(baseline);
     const excluded = profile.exclude ?? [];

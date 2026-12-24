@@ -17,7 +17,7 @@ import { collapseSpaces, escapeHtml, getUniqueName, isFalseBoolean, isTrueBoolea
 import { t, translate } from '../../i18n.js';
 import { getSecretLabelById, SECRET_KEYS, writeSecret } from '../../secrets.js';
 import { applyProxyProfileEntry, beginCustomConnectionTransition, captureCurrentCustomConnection, commitCustomConnection, connectChatCompletion, getCurrentProxyProfileEntry, oai_settings, proxies, refreshCustomConnection, restoreCustomConnection, settingsToUpdate, updateReverseProxyConflictWarning, whenChatCompletionModelListReady } from '../../openai.js';
-import { CUSTOM_CONNECTION_FIELDS, getCustomProvider, getProfileCustomConnection, resolveLegacyCustomConnection } from '../../custom-providers.js';
+import { CUSTOM_CONNECTION_FIELDS, deactivateCustomConnection, getCustomProvider, getProfileCustomConnection, resolveLegacyCustomConnection } from '../../custom-providers.js';
 import { getPresetManager } from '../../preset-manager.js';
 import { enhanceLukerSelect, syncLukerSelect } from '../../lens-shared/select.js';
 import { enhanceGroupedPresetSelect, syncGroupedPresetSelect } from '../../lens-shared/grouped-preset-select.js';
@@ -805,6 +805,10 @@ async function applyConnectionProfile(profile, isCurrent = () => true, qualifyCo
         try {
             if (resolvedCustomConnection) {
                 await SlashCommandParser.commands.api.callback(getNamedArguments(), 'custom');
+            } else if (mode === 'cc' && !compositional && targetChatSource !== 'custom') {
+                if (deactivateCustomConnection(oai_settings)) {
+                    refreshCustomConnection();
+                }
             }
             for (const command of commands) {
                 if (!transactional && spinner.isAborted()) {
@@ -875,13 +879,18 @@ async function applyConnectionProfile(profile, isCurrent = () => true, qualifyCo
                     continue;
                 }
 
+                let deferredTargetApiUrlSpec = null;
+                let deferredTargetApiUrlValue = '';
                 if (command === 'api-url' && mode === 'cc') {
                     const apiUrlOverrides = resolveApiUrlSettingsOverrides(targetChatSource, profile['api-url']);
                     for (const [sourceKey, spec] of Object.entries(CHAT_SOURCE_API_URL_FIELDS)) {
                         const resetValue = apiUrlOverrides[spec.settingKey];
-                        oai_settings[spec.settingKey] = resetValue;
                         if (sourceKey !== targetChatSource) {
+                            oai_settings[spec.settingKey] = resetValue;
                             $(spec.selector).val(resetValue);
+                        } else {
+                            deferredTargetApiUrlSpec = spec;
+                            deferredTargetApiUrlValue = resetValue;
                         }
                     }
                     if (!Object.hasOwn(CHAT_SOURCE_API_URL_FIELDS, targetChatSource)) {
@@ -939,6 +948,9 @@ async function applyConnectionProfile(profile, isCurrent = () => true, qualifyCo
                     }
                     const args = getNamedArguments(extraArgs);
                     await cmdObj.callback(args, argument);
+                    if (deferredTargetApiUrlSpec && (!Array.isArray(deferredTargetApiUrlSpec.allowedValues) || deferredTargetApiUrlSpec.allowedValues.includes(deferredTargetApiUrlValue))) {
+                        oai_settings[deferredTargetApiUrlSpec.settingKey] = deferredTargetApiUrlValue;
+                    }
                 } catch (error) {
                     if (!transactional && spinner.isAborted()) {
                         throw error;
@@ -954,7 +966,11 @@ async function applyConnectionProfile(profile, isCurrent = () => true, qualifyCo
                 await SlashCommandParser.commands.api.callback(getNamedArguments(), 'custom');
                 // Save the actual outgoing tuple, never a preset's temporary connection fields.
                 Object.assign(oai_settings, Object.fromEntries(CUSTOM_CONNECTION_FIELDS.map(field => [field, previous[field]])));
-                oai_settings.custom_provider_state = structuredClone(previous.custom_provider_state);
+                if (previous.custom_provider_state === undefined) delete oai_settings.custom_provider_state;
+                else oai_settings.custom_provider_state = structuredClone(previous.custom_provider_state);
+                if (previous.chat_completion_source !== 'custom' && oai_settings.custom_provider_state?.active) {
+                    deactivateCustomConnection(oai_settings);
+                }
                 restoreCustomConnection(resolvedCustomConnection);
             } else if (compositional) {
                 await restorePrevious();

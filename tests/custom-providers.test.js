@@ -1,6 +1,6 @@
 /* eslint-disable playwright/no-standalone-expect -- Jest test.each is not recognized by the shared Playwright rule. */
 import { afterEach, describe, expect, test } from '@jest/globals';
-import { applyCustomSnapshot, captureCustomConnection, captureCustomFields, getCustomAuth, getCustomProvider, getProfileCustomConnection, listCustomProviders, normalizeCustomEndpoint, reconcileCustomCredential, registerCustomProvider, resolveLegacyCustomConnection, resumeCustomProviderOwner, settingsForCustomRequest, suspendCustomProviderOwner, switchCustomProvider, validateCustomSnapshot } from '../public/scripts/custom-providers.js';
+import { applyCustomSnapshot, captureCustomConnection, captureCustomFields, deactivateCustomConnection, getCustomAuth, getCustomProvider, getProfileCustomConnection, listCustomProviders, normalizeCustomEndpoint, reconcileCustomCredential, reconcilePersistedCustomProviderState, registerCustomProvider, resolveLegacyCustomConnection, resumeCustomProviderOwner, settingsForCustomRequest, suspendCustomProviderOwner, switchCustomProvider, validateCustomSnapshot } from '../public/scripts/custom-providers.js';
 
 const owner = 'third-party/test-providers';
 const definition = (url = 'https://example.test/v1') => ({ label: 'Test', defaults: { custom_url: url }, models: { mode: 'discover' }, auth: { mode: 'bearer', required: true } });
@@ -214,5 +214,73 @@ describe('resolved connection state', () => {
         expect(active.custom_include_body).toBe('private: active');
         expect(() => settingsForCustomRequest(active, snapshot, { custom_url: 'https://different.test/v1' })).toThrow('explicit credential');
         expect(() => settingsForCustomRequest(active, snapshot, { chat_completion_source: 'openai' })).toThrow('source');
+    });
+    test('deactivateCustomConnection parks active reference tuples across non-Custom resets without clobbering saved slots', () => {
+        const settings = manual();
+        const refSnapshot = {
+            ...captureCustomConnection(settings),
+            credential: { mode: 'reference', key: 'api_key_custom', id: 'ref-1', endpoint: 'http://localhost:1234/v1' },
+        };
+        applyCustomSnapshot(settings, refSnapshot);
+        expect(deactivateCustomConnection(settings)).toBe(true);
+        expect(settings.custom_provider_state.active).toBeNull();
+        expect(settings.custom_provider_state.manual).toEqual(refSnapshot);
+
+        // Non-Custom profile resets zero flat custom_* fields; subsequent Custom restoration must succeed.
+        settings.custom_url = '';
+        settings.custom_include_headers = '';
+        const a = registerCustomProvider(owner, 'a', definition('https://provider-a.test/v1'));
+        switchCustomProvider(settings, a.id);
+        expect(settings.custom_url).toBe('https://provider-a.test/v1');
+        expect(settings.custom_provider_state.manual).toEqual(refSnapshot);
+
+        // Legacy profile resolution also finds the parked Manual baseline while state.active is null.
+        expect(deactivateCustomConnection(settings)).toBe(true);
+        settings.custom_url = '';
+        const legacy = resolveLegacyCustomConnection(settings, { api: 'custom', 'api-url': 'http://localhost:1234/v1/' });
+        expect(legacy.credential).toEqual(refSnapshot.credential);
+        expect(legacy.settings.custom_include_headers).toBe('X-Manual: yes');
+    });
+    test('reconcilePersistedCustomProviderState reports corruption and preserves manual and draft caches', () => {
+        const preservedManual = captureCustomConnection(manual());
+        const nonCustomCorrupted = {
+            chat_completion_source: 'claude',
+            ...captureCustomFields({ custom_url: '' }),
+            custom_provider_state: {
+                version: 1,
+                active: {
+                    provider: null,
+                    models: { mode: 'discover', suggestions: [] },
+                    auth: { mode: 'bearer', required: false },
+                    credential: { mode: 'reference', key: 'api_key_custom', id: 'ref-1', endpoint: 'https://relay.test/v1' },
+                },
+                manual: preservedManual,
+                drafts: {},
+            },
+        };
+        const res1 = reconcilePersistedCustomProviderState(nonCustomCorrupted);
+        expect(res1.reconciled).toBe(true);
+        expect(res1.logMessage).toMatch(/relay\.test\/v1/);
+        expect(nonCustomCorrupted.custom_provider_state.active).toBeNull();
+        expect(nonCustomCorrupted.custom_provider_state.manual).toEqual(preservedManual);
+
+        const customCorrupted = {
+            ...nonCustomCorrupted,
+            chat_completion_source: 'custom',
+            custom_provider_state: {
+                ...nonCustomCorrupted.custom_provider_state,
+                active: {
+                    provider: { id: 'ext:a', label: 'A' },
+                    models: { mode: 'discover', suggestions: [] },
+                    auth: { mode: 'bearer', required: true },
+                    credential: { mode: 'reference', key: 'api_key_openai', id: 'ref-2', endpoint: 'https://relay.test/v1' },
+                },
+            },
+        };
+        const res2 = reconcilePersistedCustomProviderState(customCorrupted);
+        expect(res2.reconciled).toBe(true);
+        expect(res2.uiMessage).toMatch(/Select a key again/);
+        expect(customCorrupted.custom_provider_state.active.credential).toEqual({ mode: 'unbound' });
+        expect(() => captureCustomConnection(customCorrupted)).not.toThrow();
     });
 });

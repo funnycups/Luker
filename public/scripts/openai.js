@@ -58,7 +58,7 @@ import {
 
 import { forceCharacterEditorTokenize, getCustomStoppingStrings, persona_description_positions, power_user } from './power-user.js';
 import { SECRET_KEYS, secret_state, writeSecret, updateSecretDisplay } from './secrets.js';
-import { CUSTOM_CONNECTION_FIELDS, CUSTOM_CREDENTIAL_KEYS, CUSTOM_PROVIDER_CONTROLS, applyCustomSnapshot, captureCustomConnection, ensureCustomProviderState, getCustomAuth, getCustomProvider, listCustomProviders, normalizeCustomEndpoint, reconcileCustomCredential, resolveLegacyCustomConnection, settingsForCustomRequest, switchCustomProvider, validateCustomSnapshot } from './custom-providers.js';
+import { CUSTOM_CONNECTION_FIELDS, CUSTOM_CREDENTIAL_KEYS, CUSTOM_PROVIDER_CONTROLS, applyCustomSnapshot, captureCustomConnection, ensureCustomProviderState, getCustomAuth, getCustomProvider, listCustomProviders, normalizeCustomEndpoint, reconcileCustomCredential, reconcilePersistedCustomProviderState, resolveLegacyCustomConnection, settingsForCustomRequest, switchCustomProvider, validateCustomSnapshot } from './custom-providers.js';
 import { extension_settings } from './extensions.js';
 import { acquire as acquireRequestSlot } from './extensions/connection-manager/request-throttler.js';
 import { getMaxRequestRetries, resolveProfile } from './extensions/connection-manager/max-retries.js';
@@ -6619,6 +6619,11 @@ function loadOpenAISettings(data, settings) {
     oai_settings.preset_settings_openai = resolvedGlobalPresetName;
     oai_settings.character_bound_preset_active = false;
 
+    const customStateReconciliation = reconcilePersistedCustomProviderState(oai_settings);
+    if (customStateReconciliation.reconciled && customStateReconciliation.logMessage) {
+        console.error(customStateReconciliation.logMessage);
+    }
+
     // Preserve preset-body alias keys that the active preset (or programmatic
     // callers) mirrored onto oai_settings before save. default_settings only
     // covers runtime keys (e.g. `temp_openai`), so without this any extra
@@ -6786,6 +6791,9 @@ function loadOpenAISettings(data, settings) {
     $('#nanogpt_provider').trigger('change');
     refreshCustomModelsEditor();
     $('#chat_completion_source').trigger('change');
+    if (customStateReconciliation.reconciled && customStateReconciliation.uiMessage) {
+        showCustomProviderError(new Error(customStateReconciliation.uiMessage));
+    }
     syncLukerSelectsIn(document.getElementById('rm_api_block'));
 }
 
@@ -10536,7 +10544,13 @@ function registerConnectionProfileAdditionalParameterSlashCommands() {
                 if (value === undefined || value === null || (value === '' && !forceApply)) {
                     return String(oai_settings[definition.settingKey] || '');
                 }
-                oai_settings[definition.settingKey] = String(value);
+                const nextValue = String(value);
+                const changed = oai_settings[definition.settingKey] !== nextValue;
+                oai_settings[definition.settingKey] = nextValue;
+                if (changed && oai_settings.chat_completion_source === chat_completion_sources.CUSTOM) {
+                    customConnectionEdited(definition.settingKey);
+                }
+                renderAdditionalParametersSummary();
                 saveSettingsDebounced();
                 return String(oai_settings[definition.settingKey] || '');
             },
@@ -11001,8 +11015,10 @@ export function restoreCustomConnection(snapshot, reason = 'profile restore') {
  */
 export async function selectCustomProvider(id) {
     if (main_api !== 'openai' || oai_settings.chat_completion_source !== chat_completion_sources.CUSTOM) throw new Error('Select Chat Completion → Custom before choosing a provider setup.');
-    if ((oai_settings.custom_provider_state?.active?.provider?.id ?? null) === id) return;
-    const oldProviderId = oai_settings.custom_provider_state?.active?.provider?.id ?? null;
+    const state = oai_settings.custom_provider_state;
+    const currentId = state?.active ? (state.active.provider?.id ?? null) : (id === null && state?.manual ? undefined : null);
+    if (currentId === id) return;
+    const oldProviderId = state?.active?.provider?.id ?? null;
     switchCustomProvider(oai_settings, id, currentCustomSecretId());
     customConnectionChanged('selection', { oldProviderId, invalidateStatus: true, clearModels: true, clearKey: true });
 }
@@ -11477,7 +11493,8 @@ export function initOpenAI() {
         // Code that only re-triggers this event keeps whichever setup is active.
         const pickedByUser = Boolean(event?.originalEvent);
         const targetProvider = providerId ?? (pickedByUser && source === chat_completion_sources.CUSTOM ? null : undefined);
-        const activeProvider = oai_settings.custom_provider_state?.active?.provider?.id ?? null;
+        const customState = oai_settings.custom_provider_state;
+        const activeProvider = customState?.active ? (customState.active.provider?.id ?? null) : (customState?.manual ? undefined : null);
         if (targetProvider !== undefined && targetProvider !== activeProvider) {
             // Selecting a setup never connects on its own: the user chooses a key and clicks Connect.
             void selectCustomProvider(targetProvider).catch(error => { showCustomProviderError(error); renderCustomProviderSetup(); });
