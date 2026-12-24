@@ -1,6 +1,7 @@
 import path from 'node:path';
 
 import { getChatRepo, getGroupRepo } from '../storage/index.js';
+import { UnreadableResourceError } from '../storage/errors.js';
 import { stripJsonlExt } from '../storage/name-validation.js';
 import { formatBytes, isPathUnderParent } from '../util.js';
 import { hasUnsafePathToken, resolveCharDirectory, resolveChatTarget, resolveHandle } from './common.js';
@@ -151,10 +152,19 @@ export async function searchChats(owner, { query, charDir, groupId, all = false,
             break;
         }
 
-        const chat = await repo.get(handle, entry.key.charDir, entry.key.name, {
-            isGroup: entry.key.isGroup,
-            groupId: entry.key.groupId,
-        });
+        let chat;
+        try {
+            chat = await repo.get(handle, entry.key.charDir, entry.key.name, {
+                isGroup: entry.key.isGroup,
+                groupId: entry.key.groupId,
+            });
+        } catch (error) {
+            if (!(error instanceof UnreadableResourceError)) {
+                throw error;
+            }
+            console.warn(`searchChats: skipping unreadable chat ${entry.key.charDir || ''}/${entry.key.name}`, error.message);
+            continue;
+        }
         if (chat == null) {
             continue;
         }

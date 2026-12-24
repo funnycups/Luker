@@ -136,4 +136,17 @@ describe('/api/chats/search', () => {
         expect(cellar.match_message.endsWith('...')).toBe(true);
         expect(cellar.match_message.length).toBeLessThanOrEqual(406);
     });
+
+    test('skips unreadable chats without failing the search', async () => {
+        const corruptPath = path.join(tmpDir, 'chats', 'Alice', 'corrupt.jsonl');
+        fs.writeFileSync(corruptPath, '{not json');
+        try {
+            const all = await search({ query: 'lantern', all: true });
+            expect(all.map(x => x.file_name)).toEqual(['cellar.jsonl', 'harbour.jsonl', 'party.jsonl']);
+            const scoped = await search({ query: 'lantern', avatar_url: 'Alice.png' });
+            expect(scoped.map(x => x.file_name)).toEqual(['harbour.jsonl']);
+        } finally {
+            fs.rmSync(corruptPath, { force: true });
+        }
+    });
 });
