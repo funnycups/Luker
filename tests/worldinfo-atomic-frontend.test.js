@@ -36,6 +36,16 @@ const flushPendingSettingsSaveMock = jest.fn(async () => {});
 const showUndoToastMock = jest.fn();
 const mockCharacters = [];
 const mockEventSource = { emit: jest.fn(async () => {}), on: jest.fn(), events: {} };
+const mockChatMetadata = {};
+let mockChatStateTarget = null;
+const popupInputMock = jest.fn();
+const applyIntegrityFromWritePayloadToTargetMock = jest.fn((payload, target, metadata) => {
+    if (metadata && typeof payload?.integrity === 'string') {
+        metadata.integrity = payload.integrity;
+    }
+});
+const resolveChatStateTargetMock = jest.fn(() => mockChatStateTarget);
+const seedChatMetadataSnapshotMock = jest.fn();
 
 const mockServerWorlds = new Map();
 const mockWorldInfoSettings = {
@@ -82,7 +92,7 @@ jest.unstable_mockModule('../public/script.js', () => ({
     saveSettingsDebounced: jest.fn(),
     substituteParams: (s) => s,
     getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
-    chat_metadata: {},
+    chat_metadata: mockChatMetadata,
     this_chid: 0,
     characters: mockCharacters,
     saveCharacterDebounced: jest.fn(),
@@ -103,6 +113,9 @@ jest.unstable_mockModule('../public/script.js', () => ({
     getOneCharacter: jest.fn(async () => {}),
     select_selected_character: jest.fn(),
     flushPendingSettingsSave: flushPendingSettingsSaveMock,
+    resolveChatStateTarget: resolveChatStateTargetMock,
+    applyIntegrityFromWritePayloadToTarget: applyIntegrityFromWritePayloadToTargetMock,
+    seedChatMetadataSnapshot: seedChatMetadataSnapshotMock,
     reconcileServerSettingsDelta: (operations = []) => {
         for (const op of operations) {
             if (op?.path === '/world_info_settings/world_info/charLore' || op?.path === '/world_info/charLore') {
@@ -124,7 +137,7 @@ jest.unstable_mockModule('../public/scripts/i18n.js', () => ({
 }));
 jest.unstable_mockModule('../public/scripts/popup.js', () => ({
     callGenericPopup: jest.fn(async () => 1),
-    Popup: { show: { confirm: jest.fn(async () => 1), input: jest.fn() } },
+    Popup: { show: { confirm: jest.fn(async () => 1), input: popupInputMock } },
     POPUP_TYPE: { CONFIRM: 2 },
     POPUP_RESULT: { AFFIRMATIVE: 1, CUSTOM1: 100 },
 }));
@@ -249,6 +262,7 @@ jest.unstable_mockModule('../public/scripts/named-resource-read.js', () => ({
 let worldInfoMod;
 let deleteWorldInfoWithUndo;
 let updateWorldInfoList;
+let renameWorldInfo;
 const origFetch = globalThis.fetch;
 
 beforeAll(async () => {
@@ -260,7 +274,7 @@ beforeAll(async () => {
         <div id="world_info_manager_list"></div>
     `;
     worldInfoMod = await import('../public/scripts/world-info.js');
-    ({ deleteWorldInfoWithUndo, updateWorldInfoList } = worldInfoMod);
+    ({ deleteWorldInfoWithUndo, updateWorldInfoList, renameWorldInfo } = worldInfoMod);
 });
 
 beforeEach(async () => {
@@ -273,6 +287,12 @@ beforeEach(async () => {
     mockWorldInfoSettings.pinnedWorlds = ['BookA'];
     mockWorldInfoSettings.globalSelect = ['BookA', 'KeepBook'];
     mockPowerUser.persona_description_lorebook = 'BookA';
+    mockPowerUser.persona_descriptions = { 'user.png': { lorebook: 'BookA' } };
+    mockCharacters.length = 0;
+    for (const key of Object.keys(mockChatMetadata)) {
+        delete mockChatMetadata[key];
+    }
+    mockChatStateTarget = null;
 
     document.getElementById('character_world').value = 'BookA';
 
@@ -597,6 +617,79 @@ describe('WorldInfo atomic delete-batch and server trash undo frontend flow', ()
         expect(toastrMock.error).not.toHaveBeenCalled();
         const reloadedAfterImport = await worldInfoMod.loadWorldInfo('ImportedBook');
         expect(reloadedAfterImport?.entries?.[0]?.content).toBe('Imported-content');
+    });
+
+    test('renameWorldInfo reconciles dedicated persona lorebooks and active chat integrity snapshot', async () => {
+        const activeChatTarget = { is_group: false, avatar_url: 'char.png', file_name: 'chat-1', char_name: 'Char' };
+        mockChatStateTarget = activeChatTarget;
+        mockChatMetadata.world_info = 'BookA';
+        mockCharacters.push({
+            avatar: 'char.png',
+            data: {
+                name: 'Char',
+                extensions: {
+                    world: 'BookA',
+                    luker: {
+                        dedicated_personas: [
+                            { avatar: 'p1.png', name: 'P1', lorebook: 'BookA' },
+                            { avatar: 'p2.png', name: 'P2', lorebook: 'KeepBook' },
+                        ],
+                    },
+                },
+            },
+        });
+        popupInputMock.mockResolvedValueOnce('BookB');
+        globalThis.fetch = jest.fn(async (url, init = {}) => {
+            if (url === '/api/worldinfo/rename') {
+                expect(JSON.parse(init.body)).toEqual({
+                    oldName: 'BookA',
+                    newName: 'BookB',
+                    updateBoundCharacters: true,
+                    activeChat: { isGroup: false, avatarUrl: 'char.png', chatFile: 'chat-1' },
+                });
+                mockServerWorlds.delete('BookA');
+                mockServerWorlds.set('BookB', { entries: { 0: { uid: 0, content: 'A' } } });
+                return {
+                    ok: true,
+                    status: 200,
+                    json: async () => ({
+                        ok: true,
+                        oldName: 'BookA',
+                        newName: 'BookB',
+                        updatedAvatars: ['char.png'],
+                        updatedActiveChat: true,
+                        activeChatIntegrity: 'integrity-new',
+                        settingsDelta: {
+                            operations: [
+                                { op: 'replace', path: '/power_user/persona_description_lorebook', value: 'BookB' },
+                                { op: 'replace', path: '/power_user/persona_descriptions/user.png/lorebook', value: 'BookB' },
+                            ],
+                        },
+                    }),
+                };
+            }
+            if (url === '/api/worldinfo/list') {
+                return {
+                    ok: true,
+                    status: 200,
+                    json: async () => [...mockServerWorlds.keys()].map((name) => ({ file_id: name })),
+                };
+            }
+            throw new Error(`Unexpected fetch: ${url}`);
+        });
+
+        await renameWorldInfo('BookA', null);
+
+        expect(mockCharacters[0].data.extensions.luker.dedicated_personas.map((entry) => entry.lorebook)).toEqual(['BookB', 'KeepBook']);
+        expect(applyIntegrityFromWritePayloadToTargetMock).toHaveBeenCalledWith(
+            { integrity: 'integrity-new' },
+            activeChatTarget,
+            mockChatMetadata,
+        );
+        expect(mockChatMetadata.integrity).toBe('integrity-new');
+        expect(seedChatMetadataSnapshotMock).toHaveBeenCalledWith(activeChatTarget, mockChatMetadata);
+        expect(mockChatMetadata.world_info).toBe('BookB');
+        expect(mockPowerUser.persona_description_lorebook).toBe('BookB');
     });
 
     test('setWorldInfoSettings is idempotent across sync rehydrations without reviving deactivated global books or duplicating options/listeners', () => {

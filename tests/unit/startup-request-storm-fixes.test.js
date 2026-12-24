@@ -280,6 +280,8 @@ jest.unstable_mockModule('../../public/script.js', () => ({
     reloadCurrentChat: jest.fn(async () => {}),
     requestAsyncDiffForNextSettingsSave: jest.fn(),
     resolveChatStateTarget: () => ({ is_group: false, avatar_url: 'avatar.png', file_name: 'chat' }),
+    applyIntegrityFromWritePayloadToTarget: jest.fn(),
+    seedChatMetadataSnapshot: jest.fn(),
     saveCharacterDebounced: jest.fn(),
     saveChatConditional: jest.fn(async () => {}),
     saveMetadata: jest.fn(async () => {}),

@@ -48,12 +48,16 @@ async function until(predicate) {
     }
 }
 
-function seedCard(charsDir, avatarFile, { name, world = '' } = {}) {
+function seedCard(charsDir, avatarFile, { name, world = '', dedicatedPersonas = [] } = {}) {
     fs.mkdirSync(charsDir, { recursive: true });
+    const extensions = world ? { world } : {};
+    if (dedicatedPersonas.length > 0) {
+        extensions.luker = { dedicated_personas: dedicatedPersonas };
+    }
     const data = {
         name,
         description: `Card for ${name}`,
-        extensions: world ? { world } : {},
+        extensions,
     };
     const payload = {
         spec: 'chara_card_v2',
@@ -259,8 +263,23 @@ describe('worldinfo domain service', () => {
         const settingsRepo = getSettingsRepo();
         const chatRepo = getChatRepo();
 
-        seedCard(h.dirs.characters, 'Alice.png', { name: 'Alice', world: 'OldLore' });
+        seedCard(h.dirs.characters, 'Alice.png', {
+            name: 'Alice',
+            world: 'OldLore',
+            dedicatedPersonas: [
+                { avatar: 'alice-p1.png', name: 'Alice P1', lorebook: 'OldLore' },
+                { avatar: 'alice-p2.png', name: 'Alice P2', lorebook: 'OtherLore' },
+            ],
+        });
+        seedCard(h.dirs.characters, 'Bob.png', {
+            name: 'Bob',
+            world: 'OtherLore',
+            dedicatedPersonas: [
+                { avatar: 'bob-p1.png', name: 'Bob P1', lorebook: 'OldLore' },
+            ],
+        });
         await saveWorldInfo(owner, 'OldLore', { entries: { '1': { uid: 1, content: 'history' } } });
+        await saveWorldInfo(owner, 'OtherLore', { entries: { '2': { uid: 2, content: 'other' } } });
         await settingsRepo.save(h.handle, {
             world_info_settings: {
                 world_info: {
@@ -300,7 +319,10 @@ describe('worldinfo domain service', () => {
 
         expect(await worldRepo.get(h.handle, 'OldLore')).not.toBeNull();
         expect(await worldRepo.get(h.handle, 'NewLore')).toBeNull();
-        expect((await getCharacter(owner, 'Alice.png')).data.extensions.world).toBe('OldLore');
+        const aliceAfterFault = await getCharacter(owner, 'Alice.png');
+        expect(aliceAfterFault.data.extensions.world).toBe('OldLore');
+        expect(aliceAfterFault.data.extensions.luker.dedicated_personas.map((entry) => entry.lorebook)).toEqual(['OldLore', 'OtherLore']);
+        expect((await getCharacter(owner, 'Bob.png')).data.extensions.luker.dedicated_personas[0].lorebook).toBe('OldLore');
         expect((await settingsRepo.get(h.handle)).power_user.persona_description_lorebook).toBe('OldLore');
         expect((await chatRepo.get(h.handle, 'Alice', 'active-chat')).header.chat_metadata.world_info).toBe('OldLore');
 
@@ -315,11 +337,16 @@ describe('worldinfo domain service', () => {
         expect(renamed.ok).toBe(true);
         expect(renamed.oldName).toBe('OldLore');
         expect(renamed.newName).toBe('NewLore');
-        expect(renamed.updatedAvatars).toEqual(['Alice.png']);
+        expect([...renamed.updatedAvatars].sort()).toEqual(['Alice.png', 'Bob.png']);
         expect(renamed.updatedActiveChat).toBe(true);
         expect(await worldRepo.get(h.handle, 'OldLore')).toBeNull();
         expect((await worldRepo.get(h.handle, 'NewLore')).entries['1'].content).toBe('history');
-        expect((await getCharacter(owner, 'Alice.png')).data.extensions.world).toBe('NewLore');
+        const aliceAfterRename = await getCharacter(owner, 'Alice.png');
+        expect(aliceAfterRename.data.extensions.world).toBe('NewLore');
+        expect(aliceAfterRename.data.extensions.luker.dedicated_personas.map((entry) => entry.lorebook)).toEqual(['NewLore', 'OtherLore']);
+        const bobAfterRename = await getCharacter(owner, 'Bob.png');
+        expect(bobAfterRename.data.extensions.world).toBe('OtherLore');
+        expect(bobAfterRename.data.extensions.luker.dedicated_personas.map((entry) => entry.lorebook)).toEqual(['NewLore']);
         const nextSettings = await settingsRepo.get(h.handle);
         expect(nextSettings.world_info_settings.world_info.charLore).toEqual([
             { name: 'Alice', extraBooks: ['NewLore', 'OtherLore'] },
@@ -328,7 +355,45 @@ describe('worldinfo domain service', () => {
         expect(nextSettings.world_info_settings.world_info.pinnedWorlds).toEqual(['NewLore']);
         expect(nextSettings.power_user.persona_description_lorebook).toBe('NewLore');
         expect(nextSettings.power_user.persona_descriptions.p1.lorebook).toBe('NewLore');
-        expect((await chatRepo.get(h.handle, 'Alice', 'active-chat')).header.chat_metadata.world_info).toBe('NewLore');
+        const renamedActiveChat = await chatRepo.get(h.handle, 'Alice', 'active-chat');
+        expect(renamedActiveChat.header.chat_metadata.world_info).toBe('NewLore');
+        expect(renamed.activeChatIntegrity).toBe(renamedActiveChat.integrity);
+    });
+
+    testWithResources('renameWorldInfo retargets dedicated persona lorebooks even when primary character links are declined', async (scope) => {
+        const h = await makeEndpointHarness({ scope, mode: 'sqlite', mount: () => {} });
+        const owner = ownerOf(h);
+        const worldRepo = getWorldInfoRepo();
+
+        seedCard(h.dirs.characters, 'Alice.png', {
+            name: 'Alice',
+            world: 'OldLore',
+            dedicatedPersonas: [{ avatar: 'alice-p1.png', name: 'Alice P1', lorebook: 'OldLore' }],
+        });
+        seedCard(h.dirs.characters, 'Bob.png', {
+            name: 'Bob',
+            world: 'OtherLore',
+            dedicatedPersonas: [{ avatar: 'bob-p1.png', name: 'Bob P1', lorebook: 'OldLore' }],
+        });
+        await saveWorldInfo(owner, 'OldLore', { entries: { '1': { uid: 1, content: 'history' } } });
+        await saveWorldInfo(owner, 'OtherLore', { entries: { '2': { uid: 2, content: 'other' } } });
+
+        const renamed = await renameWorldInfo(owner, {
+            oldName: 'OldLore',
+            newName: 'NewLore',
+            updateBoundCharacters: false,
+        });
+        expect(renamed.ok).toBe(true);
+        expect([...renamed.updatedAvatars].sort()).toEqual(['Alice.png', 'Bob.png']);
+        expect(await worldRepo.get(h.handle, 'OldLore')).toBeNull();
+        expect(await worldRepo.get(h.handle, 'NewLore')).not.toBeNull();
+
+        const alice = await getCharacter(owner, 'Alice.png');
+        expect(alice.data.extensions.world).toBe('OldLore');
+        expect(alice.data.extensions.luker.dedicated_personas[0].lorebook).toBe('NewLore');
+        const bob = await getCharacter(owner, 'Bob.png');
+        expect(bob.data.extensions.world).toBe('OtherLore');
+        expect(bob.data.extensions.luker.dedicated_personas[0].lorebook).toBe('NewLore');
     });
 
     testWithResources('deleteWorldInfo enforces onlyIfUnbound, expectedVersion, and missing semantics', async (scope) => {

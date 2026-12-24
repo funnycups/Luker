@@ -68,7 +68,18 @@ describe('character metadata cache index', () => {
         const alicePath = writeCardPng(charsDir, 'Alice.png', {
             spec: 'chara_card_v2',
             spec_version: '2.0',
-            data: { name: '  Alice  ', extensions: { world: '  Realm One  ' } },
+            data: {
+                name: '  Alice  ',
+                extensions: {
+                    world: '  Realm One  ',
+                    luker: {
+                        dedicated_personas: [
+                            { avatar: 'alice-p1.png', name: 'Alice P1', lorebook: '  Realm One  ' },
+                            { avatar: 'alice-p2.png', name: 'Alice P2', lorebook: 'Other Realm' },
+                        ],
+                    },
+                },
+            },
         });
         const dotPath = writeCardPng(charsDir, 'Dot.png', {
             spec: 'chara_card_v2',
@@ -92,14 +103,17 @@ describe('character metadata cache index', () => {
             size: fs.statSync(alicePath).size,
             folderName: 'Alice',
             boundWorld: 'Realm One',
+            dedicatedPersonaLorebooks: ['Realm One', 'Other Realm'],
         });
         expect(cold.get('Dot.png')).toMatchObject({
             folderName: '',
             boundWorld: '',
+            dedicatedPersonaLorebooks: [],
         });
         expect(cold.get('Legacy.png')).toMatchObject({
             folderName: 'Legacy Hero',
             boundWorld: 'Old Realm',
+            dedicatedPersonaLorebooks: [],
         });
         expect(readFileSyncSpy).toHaveBeenCalledTimes(3);
         expect(statSpy).toHaveBeenCalledTimes(3);
@@ -128,6 +142,7 @@ describe('character metadata cache index', () => {
         expect(refreshed.get('Alice.png')).toMatchObject({
             folderName: 'Alice Renamed',
             boundWorld: 'Realm Two',
+            dedicatedPersonaLorebooks: [],
         });
         expect(refreshed.get('Legacy.png')).toEqual(cold.get('Legacy.png'));
         expect(readFileSyncSpy).toHaveBeenCalledTimes(1);

@@ -1,6 +1,6 @@
 import { Fuse } from '../lib.js';
 
-import { saveSettingsDebounced as scheduleSettingsSaveDebounced, substituteParams, getRequestHeaders, chat_metadata, this_chid, characters, saveCharacterDebounced, menu_type, eventSource, event_types, getExtensionPromptByName, saveMetadata, getCurrentChatId, extension_prompt_roles, create_save, name1, buildObjectPatchOperationsAsync, requestAsyncDiffForNextSettingsSave, getCharacterName, getOneCharacter, select_selected_character, flushPendingSettingsSave, reconcileServerSettingsDelta } from '../script.js';
+import { saveSettingsDebounced as scheduleSettingsSaveDebounced, substituteParams, getRequestHeaders, chat_metadata, this_chid, characters, saveCharacterDebounced, menu_type, eventSource, event_types, getExtensionPromptByName, saveMetadata, getCurrentChatId, extension_prompt_roles, create_save, name1, buildObjectPatchOperationsAsync, requestAsyncDiffForNextSettingsSave, getCharacterName, getOneCharacter, select_selected_character, flushPendingSettingsSave, reconcileServerSettingsDelta, resolveChatStateTarget, applyIntegrityFromWritePayloadToTarget, seedChatMetadataSnapshot } from '../script.js';
 import { readWorldInfoDocument } from './named-resource-read.js';
 import { createIdempotencyHeaders } from './lib/idempotency.js';
 import { commitTrashToken, restoreTrashToken } from './lib/trash-client.js';
@@ -8553,7 +8553,30 @@ function notifyWorldInfoTrashRestoreError(error) {
     }
 }
 
-async function renameWorldInfo(name, data) {
+/**
+ * Retargets lorebook links stored on character-dedicated persona entries.
+ * @param {string} oldName
+ * @param {string} newName
+ */
+function retargetDedicatedPersonaLorebooks(oldName, newName) {
+    for (const character of characters) {
+        const entries = getDedicatedPersonaEntriesFromCharacter(character);
+        let changed = false;
+        const nextEntries = entries.map((entry) => {
+            if (!entry || typeof entry !== 'object' || !areLookupNamesEqual(entry.lorebook, oldName)) {
+                return entry;
+            }
+            changed = true;
+            return { ...entry, lorebook: newName };
+        });
+        if (!changed) {
+            continue;
+        }
+        character.data.extensions.luker.dedicated_personas = nextEntries;
+    }
+}
+
+export async function renameWorldInfo(name, data) {
     const oldName = name;
     const newName = await Popup.show.input('Rename World Info', 'Enter a new name:', oldName);
 
@@ -8669,6 +8692,14 @@ async function renameWorldInfo(name, data) {
     if (localChatMetadataChanged && !result.updatedActiveChat) {
         await saveMetadata();
     }
+
+    if (typeof result.activeChatIntegrity === 'string' && result.activeChatIntegrity.trim()) {
+        const activeChatTarget = resolveChatStateTarget();
+        applyIntegrityFromWritePayloadToTarget({ integrity: result.activeChatIntegrity }, activeChatTarget, chat_metadata);
+        seedChatMetadataSnapshot(activeChatTarget, chat_metadata);
+    }
+
+    retargetDedicatedPersonaLorebooks(canonicalOldName, canonicalNewName);
 
     let localSettingsMutated = false;
     if (Array.isArray(world_info.charLore)) {

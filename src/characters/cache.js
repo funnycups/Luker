@@ -696,6 +696,12 @@ async function readCharacterMetadataEntry(filePath, avatar, stat) {
         const sanitizedName = sanitize(String(card?.data?.name ?? card?.name ?? '').trim());
         const folderName = (sanitizedName === '.' || sanitizedName === '..') ? '' : sanitizedName;
         const boundWorld = String(card?.data?.extensions?.world || '').trim();
+        const rawDedicatedPersonas = card?.data?.extensions?.luker?.dedicated_personas;
+        const dedicatedPersonaLorebooks = Array.isArray(rawDedicatedPersonas)
+            ? rawDedicatedPersonas
+                .map((entry) => String(entry?.lorebook || '').trim())
+                .filter(Boolean)
+            : [];
         return {
             avatar,
             entry: {
@@ -703,6 +709,7 @@ async function readCharacterMetadataEntry(filePath, avatar, stat) {
                 size: stat.size,
                 folderName,
                 boundWorld,
+                dedicatedPersonaLorebooks,
             },
             cacheable: true,
         };
@@ -717,6 +724,7 @@ async function readCharacterMetadataEntry(filePath, avatar, stat) {
                 size: stat.size,
                 folderName: '',
                 boundWorld: '',
+                dedicatedPersonaLorebooks: [],
                 error: error instanceof Error ? error : new Error(String(error)),
             },
             cacheable: true,
@@ -747,6 +755,7 @@ async function buildCharacterMetadataIndex(dirKey, startGen) {
                     size: -1,
                     folderName: '',
                     boundWorld: '',
+                    dedicatedPersonaLorebooks: [],
                     error: error instanceof Error ? error : new Error(String(error)),
                 },
                 cacheable: false,

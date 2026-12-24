@@ -143,6 +143,8 @@ jest.unstable_mockModule('../public/script.js', () => ({
     substituteParams: (s) => String(s ?? ''),
     substituteParamsExtended: (s) => String(s ?? ''),
     resolveChatStateTarget: () => ({ is_group: false, avatar_url: 'Alice.png', file_name: 'chat-1' }),
+    applyIntegrityFromWritePayloadToTarget: jest.fn(),
+    seedChatMetadataSnapshot: jest.fn(),
     converter: { makeHtml: (s) => String(s ?? '') },
     settingsReady: true,
     wasFirstRunAtBoot: () => false,

@@ -4,9 +4,10 @@ import sanitize from 'sanitize-filename';
 
 import { assertWorldNotBound } from '../character-world-ownership.js';
 import { invalidateRecentChatIndex } from '../chats/recent-index.js';
-import { getCharacterMetadataIndex } from '../characters/cache.js';
+import { getCharacterMetadataIndex, readCharacterData } from '../characters/cache.js';
 import { withCharacterFileLocks } from '../characters/locks.js';
 import { mergeCharacterAttributes } from '../characters/service.js';
+import { getStoredCharaCardV2 } from '../characters/transforms.js';
 import {
     ConflictError,
     InvalidArgumentError,
@@ -111,6 +112,17 @@ function wrapWorldConflict(error, fallbackMessage) {
         });
     }
     return wrapped;
+}
+
+async function readCharacterDedicatedPersonas(owner, avatar) {
+    const characterPath = path.join(owner.directories.characters, avatar);
+    const raw = await readCharacterData(characterPath);
+    if (typeof raw !== 'string' || raw.length === 0) {
+        throw new Error(`Character '${avatar}' could not be read while updating dedicated persona lorebook links.`);
+    }
+    const card = getStoredCharaCardV2(JSON.parse(raw), false);
+    const entries = card?.data?.extensions?.luker?.dedicated_personas;
+    return Array.isArray(entries) ? entries : [];
 }
 
 async function buildWorldRenameSettingsOps(liveSettings, { oldIdentityKey, newName, resolveName }) {
@@ -630,20 +642,33 @@ export async function renameWorldInfo(owner, {
                 });
             }
 
-            const hasCharDir = updateBoundCharacters !== false
-                && typeof resolvedOwner.directories?.characters === 'string'
+            const hasCharDir = typeof resolvedOwner.directories?.characters === 'string'
                 && resolvedOwner.directories.characters.length > 0;
+            const updatePrimaryWorld = updateBoundCharacters !== false;
             const lockedAvatarSet = new Set();
             if (hasCharDir) {
                 const identityResolver = await worldRepo.captureIdentity(handle);
                 const oldKey = await resolveWorldIdentityKey(identityResolver, canonicalOldName);
                 const metaIndex = await getCharacterMetadataIndex(resolvedOwner);
                 for (const [avatar, entry] of metaIndex) {
-                    if (entry?.error || !entry?.boundWorld) {
+                    if (entry?.error) {
                         continue;
                     }
-                    const boundKey = await resolveWorldIdentityKey(identityResolver, entry.boundWorld);
-                    if (boundKey !== null && boundKey === oldKey) {
+                    let matchesOldWorld = false;
+                    if (updatePrimaryWorld && entry?.boundWorld) {
+                        const boundKey = await resolveWorldIdentityKey(identityResolver, entry.boundWorld);
+                        matchesOldWorld = boundKey !== null && boundKey === oldKey;
+                    }
+                    if (!matchesOldWorld) {
+                        for (const lorebook of entry?.dedicatedPersonaLorebooks ?? []) {
+                            const lorebookKey = await resolveWorldIdentityKey(identityResolver, lorebook);
+                            if (lorebookKey !== null && lorebookKey === oldKey) {
+                                matchesOldWorld = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (matchesOldWorld) {
                         lockedAvatarSet.add(avatar);
                     }
                 }
@@ -690,17 +715,31 @@ export async function renameWorldInfo(owner, {
                             const newlyBoundAvatars = [];
                             const matchingAvatars = [];
                             for (const [avatar, entry] of freshIndex) {
-                                if (!entry || entry.error || !entry.boundWorld) {
+                                if (!entry || entry.error) {
                                     continue;
                                 }
-                                const entryKey = await resolveWorldIdentityKey(resolveName, entry.boundWorld);
-                                if (entryKey !== oldIdentityKey) {
+                                let previousWorld = null;
+                                if (updatePrimaryWorld && entry.boundWorld) {
+                                    const entryKey = await resolveWorldIdentityKey(resolveName, entry.boundWorld);
+                                    if (entryKey === oldIdentityKey) {
+                                        previousWorld = entry.boundWorld;
+                                    }
+                                }
+                                let hasDedicatedMatch = false;
+                                for (const lorebook of entry.dedicatedPersonaLorebooks ?? []) {
+                                    const lorebookKey = await resolveWorldIdentityKey(resolveName, lorebook);
+                                    if (lorebookKey === oldIdentityKey) {
+                                        hasDedicatedMatch = true;
+                                        break;
+                                    }
+                                }
+                                if (previousWorld === null && !hasDedicatedMatch) {
                                     continue;
                                 }
                                 if (!lockedAvatarSet.has(avatar)) {
                                     newlyBoundAvatars.push(avatar);
                                 }
-                                matchingAvatars.push({ avatar, previousWorld: entry.boundWorld });
+                                matchingAvatars.push({ avatar, previousWorld, hasDedicatedMatch });
                             }
                             if (newlyBoundAvatars.length > 0) {
                                 return { retryAvatars: newlyBoundAvatars };
@@ -718,13 +757,42 @@ export async function renameWorldInfo(owner, {
                             await worldRepo.save(handle, safeNewName, cloneJsonRecord(normalizedDoc));
                             rollbacks.push(() => worldRepo.delete(handle, safeNewName));
 
-                            for (const { avatar, previousWorld } of boundTargets) {
+                            for (const { avatar, previousWorld, hasDedicatedMatch } of boundTargets) {
+                                const nextExtensions = {};
+                                const rollbackExtensions = {};
+                                if (previousWorld !== null) {
+                                    nextExtensions.world = safeNewName;
+                                    rollbackExtensions.world = previousWorld;
+                                }
+                                if (hasDedicatedMatch) {
+                                    const currentDedicatedPersonas = await readCharacterDedicatedPersonas(resolvedOwner, avatar);
+                                    let dedicatedChanged = false;
+                                    const nextDedicatedPersonas = [];
+                                    for (const entry of currentDedicatedPersonas) {
+                                        if (isPlainRecord(entry)
+                                            && typeof entry.lorebook === 'string'
+                                            && entry.lorebook.trim()
+                                            && (await resolveWorldIdentityKey(resolveName, entry.lorebook)) === oldIdentityKey) {
+                                            nextDedicatedPersonas.push({ ...entry, lorebook: safeNewName });
+                                            dedicatedChanged = true;
+                                        } else {
+                                            nextDedicatedPersonas.push(entry);
+                                        }
+                                    }
+                                    if (dedicatedChanged) {
+                                        nextExtensions.luker = { dedicated_personas: nextDedicatedPersonas };
+                                        rollbackExtensions.luker = { dedicated_personas: currentDedicatedPersonas };
+                                    }
+                                }
+                                if (Object.keys(nextExtensions).length === 0) {
+                                    continue;
+                                }
                                 await mergeCharacterAttributes(resolvedOwner, {
-                                    update: { avatar, data: { extensions: { world: safeNewName } } },
+                                    update: { avatar, data: { extensions: nextExtensions } },
                                     syncGate: false,
                                 });
                                 rollbacks.push(() => mergeCharacterAttributes(resolvedOwner, {
-                                    update: { avatar, data: { extensions: { world: previousWorld } } },
+                                    update: { avatar, data: { extensions: rollbackExtensions } },
                                     syncGate: false,
                                 }));
                                 updatedAvatars.push(avatar);
