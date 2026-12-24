@@ -169,7 +169,7 @@ export const CC_PROFILE_DEFAULTS = Object.freeze({
     'custom-include-headers': '',
 });
 
-const LEGACY_CREDENTIAL_HEADER_KEY_RE = /(?:^|[{\[,]\s*|\r?\n\s*)(?:-\s*)?["']?(?:authorization|x-api-key|api-key|x-goog-api-key)["']?\s*:\s*([^\r\n,}\]]+)/gi;
+const LEGACY_CREDENTIAL_HEADER_KEY_RE = /(?:^|[[,{]\s*|\r?\n\s*)(?:-\s*)?["']?(?:authorization|x-api-key|api-key|x-goog-api-key)["']?\s*:\s*([^\r\n,}\]]+)/gi;
 
 /**
  * Returns true when an additional-parameters mapping contains at least one non-empty YAML field.
