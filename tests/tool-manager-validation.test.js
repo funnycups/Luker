@@ -182,6 +182,37 @@ describe('ToolManager.saveFunctionToolInvocations replay persistence', () => {
             lukerGenerationIds: ['gen-41', 'gen-42'],
         });
     });
+
+    test('preserves native replay envelopes on the active swipe tool call entry', async () => {
+        const replayExtra = {
+            reasoning: 'plan the lookup',
+            reasoning_type: 'model',
+            reasoning_signature: 'swipe-sig-1',
+            reasoning_blocks: [{ type: 'thinking', thinking: 'plan the lookup', signature: 'swipe-block-sig' }],
+            reasoning_details: [{ type: 'reasoning.encrypted', id: 'swipe-rd-1', data: 'enc' }],
+            native_parts: [{ functionCall: { name: 'lookup', args: {} }, thoughtSignature: 'swipe-gsig' }],
+            native_content_blocks: [{ type: 'tool_use', id: 'tc1', name: 'lookup', input: {} }],
+            responses_output_items: [{ type: 'function_call', call_id: 'tc1', name: 'lookup', arguments: '{}' }],
+        };
+        const swipeMessage = {
+            name: 'Alice',
+            is_user: false,
+            mes: 'Checking first.',
+            extra: { ...replayExtra },
+        };
+        const invocations = [{ id: 'tc1', name: 'lookup', displayName: 'Lookup', parameters: '{}', result: 'ok' }];
+
+        await ToolManager.saveFunctionToolInvocations(invocations, swipeMessage);
+
+        expect(swipeMessage.extra.swipe_tool_calls).toHaveLength(1);
+        expect(swipeMessage.extra.swipe_tool_calls[0]).toMatchObject({
+            text: 'Checking first.',
+            tool_invocations: invocations,
+            api: 'openai',
+            model: 'gpt-4o',
+            ...replayExtra,
+        });
+    });
 });
 
 describe('ToolManager.isToolCallingSupported declarative capability gating', () => {

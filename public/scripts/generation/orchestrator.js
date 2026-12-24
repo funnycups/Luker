@@ -132,9 +132,22 @@ function getSwipeToolCalls(message) {
  * @returns {object[]} Messages that go before the swipe in the prompt
  */
 function expandSwipeToolCalls(message) {
-    return getSwipeToolCalls(message).flatMap(({ text, tool_invocations, api, model }) => {
-        const toolMessage = { name: systemUserName, is_system: true, is_user: false, mes: '', extra: { tool_invocations, api, model } };
-        return text ? [{ ...message, mes: text, extra: { api, model } }, toolMessage] : [toolMessage];
+    return getSwipeToolCalls(message).flatMap(call => {
+        const { text, tool_invocations, api, model } = call;
+        const replayExtra = extractToolRoundReplayExtra({ messageExtra: call });
+        const toolExtra = {
+            isSmallSys: true,
+            tool_invocations,
+            api,
+            model,
+            ...(message?.name ? { tool_origin_name: message.name } : {}),
+        };
+        if (!text) {
+            toolExtra.standalone_tool_turn = true;
+            Object.assign(toolExtra, replayExtra);
+        }
+        const toolMessage = { name: systemUserName, is_system: true, is_user: false, mes: '', extra: toolExtra };
+        return text ? [{ ...message, mes: text, extra: { api, model, ...replayExtra } }, toolMessage] : [toolMessage];
     });
 }
 

@@ -15,7 +15,7 @@ import { t } from './i18n.js';
 import { resolveModelCapabilities, resolveReasoningEffort } from './lib/provider-capabilities.js';
 import { validateToolCall } from './lib/tool-call-validation.js';
 import { isToolResult } from './lib/tool-result.js';
-import { applyToolRoundReplayExtra } from './lib/tool-turn-replay.js';
+import { applyToolRoundReplayExtra, extractToolRoundReplayExtra } from './lib/tool-turn-replay.js';
 
 /**
  * @typedef {object} ToolInvocation
@@ -1097,13 +1097,17 @@ export class ToolManager {
         if (swipeMessage) {
             swipeMessage.extra ??= {};
             swipeMessage.extra.swipe_tool_calls ??= [];
-            swipeMessage.extra.swipe_tool_calls.push({
+            const swipeToolCall = {
                 // '...' is the placeholder shown while nothing has been written yet
                 text: swipeMessage.mes === '...' ? '' : swipeMessage.mes,
                 tool_invocations: invocations,
                 api: getGeneratingApi(),
                 model: getGeneratingModel(),
+            };
+            applyToolRoundReplayExtra(swipeToolCall, {
+                replayExtra: extractToolRoundReplayExtra({ messageExtra: swipeMessage.extra }),
             });
+            swipeMessage.extra.swipe_tool_calls.push(swipeToolCall);
             await eventSource.emit(event_types.TOOL_CALLS_PERFORMED, invocations);
             return;
         }

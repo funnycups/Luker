@@ -94,6 +94,14 @@ declare global {
         tool_invocations: ToolInvocation[];
         api?: string;
         model?: string;
+        reasoning?: string;
+        reasoning_type?: string;
+        reasoning_signature?: string;
+        reasoning_blocks?: any[];
+        reasoning_details?: any[];
+        native_parts?: any[];
+        native_content_blocks?: any[];
+        responses_output_items?: any[];
     }
 
     interface BaseMessageExtra {

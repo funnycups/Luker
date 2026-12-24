@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globa
 import { IGNORE_SYMBOL, SWIPE_DIRECTION, SWIPE_SOURCE } from '../../public/scripts/constants.js';
 import { event_types, eventSource } from '../../public/scripts/events.js';
 import { createGenerationOrchestrator, hasMessageReasoning, isBlankMessageText, isHiddenChatMessage, resolveToolInvocationOwners } from '../../public/scripts/generation/orchestrator.js';
+import { formatOpenAIChatMessages } from '../../public/scripts/lib/tool-turn-replay.js';
 import { t, translate } from '../../public/scripts/i18n.js';
 import {
     BUILTIN_PRESET_IDS,
@@ -1166,6 +1167,122 @@ describe('createGenerationOrchestrator', () => {
                 }),
             }),
         );
+    });
+
+    test('swipe prompt expansion tags tool summaries and keeps native replay envelopes on both text and pure tool turns', async () => {
+        let capturedCoreChat = null;
+        const replayText = {
+            reasoning: 'plan text turn',
+            reasoning_type: 'model',
+            reasoning_signature: 'sig-text',
+            reasoning_blocks: [{ type: 'thinking', thinking: 'plan text turn', signature: 'block-text' }],
+            reasoning_details: [{ type: 'reasoning.encrypted', id: 'rd-text', data: 'enc-text' }],
+            native_parts: [{ functionCall: { name: 'step1', args: {} }, thoughtSignature: 'gsig-text' }],
+            native_content_blocks: [{ type: 'tool_use', id: 'tc1', name: 'step1', input: {} }],
+            responses_output_items: [{ type: 'function_call', call_id: 'tc1', name: 'step1', arguments: '{}' }],
+        };
+        const replayTool = {
+            reasoning: 'plan tool-only turn',
+            reasoning_type: 'model',
+            reasoning_signature: 'sig-tool',
+            reasoning_blocks: [{ type: 'thinking', thinking: 'plan tool-only turn', signature: 'block-tool' }],
+            reasoning_details: [{ type: 'reasoning.encrypted', id: 'rd-tool', data: 'enc-tool' }],
+            native_parts: [{ functionCall: { name: 'step2', args: {} }, thoughtSignature: 'gsig-tool' }],
+            native_content_blocks: [{ type: 'tool_use', id: 'tc2', name: 'step2', input: {} }],
+            responses_output_items: [{ type: 'function_call', call_id: 'tc2', name: 'step2', arguments: '{}' }],
+        };
+        const invocationsText = [{ id: 'tc1', name: 'step1', parameters: '{}', result: 'r1' }];
+        const invocationsTool = [{ id: 'tc2', name: 'step2', parameters: '{}', result: 'r2' }];
+
+        const { orchestrator } = createHarness({
+            state: {
+                chat: [
+                    { name: 'User', is_user: true, mes: 'Run both steps' },
+                    {
+                        name: 'Alice',
+                        is_user: false,
+                        mes: '',
+                        extra: {
+                            swipe_tool_calls: [
+                                { text: 'First step.', tool_invocations: invocationsText, api: 'openai', model: 'gpt-4o', ...replayText },
+                                { text: '', tool_invocations: invocationsTool, api: 'openai', model: 'gpt-4o', ...replayTool },
+                            ],
+                        },
+                    },
+                ],
+                ToolManager: {
+                    RECURSE_LIMIT: 5,
+                    isToolCallingSupported: () => true,
+                    canPerformToolCalls: () => false,
+                    hasToolCalls: () => false,
+                    invokeFunctionTools: jest.fn(async () => ({ invocations: [], stealthCalls: [], errors: [] })),
+                    saveFunctionToolInvocations: jest.fn(async () => {}),
+                    showToolCallError: jest.fn(),
+                },
+            },
+            host: {
+                setOpenAIMessages: jest.fn((coreChat) => {
+                    capturedCoreChat = coreChat;
+                    return [];
+                }),
+            },
+        });
+
+        await orchestrator.generateInternal('swipe', { depth: 1 }, true);
+
+        expect(capturedCoreChat).toHaveLength(4);
+        const textTurn = capturedCoreChat.find(message => message.mes === 'First step.');
+        const textToolSummary = capturedCoreChat.find(message => message.extra?.tool_invocations === invocationsText);
+        const pureToolSummary = capturedCoreChat.find(message => message.extra?.tool_invocations === invocationsTool);
+        expect(textTurn.extra).toMatchObject({ api: 'openai', model: 'gpt-4o', ...replayText });
+        expect(textToolSummary.extra).toMatchObject({
+            isSmallSys: true,
+            tool_invocations: invocationsText,
+            tool_origin_name: 'Alice',
+        });
+        expect(textToolSummary.extra.standalone_tool_turn).toBeUndefined();
+        expect(pureToolSummary.extra).toMatchObject({
+            isSmallSys: true,
+            standalone_tool_turn: true,
+            tool_invocations: invocationsTool,
+            tool_origin_name: 'Alice',
+            ...replayTool,
+        });
+
+        const namesBehavior = { NONE: -1, DEFAULT: 0, COMPLETION: 1, CONTENT: 2 };
+        const formatContext = {
+            currentApi: 'openai',
+            currentModel: 'gpt-4o',
+            namesBehavior: namesBehavior.DEFAULT,
+            name1: 'User',
+            name2: 'Alice',
+            characterNamesBehavior: namesBehavior,
+            systemMessageTypes: { NARRATOR: 'narrator' },
+            ignoreSymbol: IGNORE_SYMBOL,
+            getMediaDisplay: () => 'list',
+            getMediaIndex: () => 0,
+        };
+        const formatted = formatOpenAIChatMessages(capturedCoreChat, { ...formatContext, selectedGroup: '' });
+        expect(formatted).toHaveLength(3);
+        const [formattedPureTool, formattedTextTurn] = formatted;
+        expect(formattedPureTool.name).toBe('Alice');
+        expect(formattedPureTool.invocations).toEqual(invocationsTool);
+        expect(formattedPureTool.signature).toBe(replayTool.reasoning_signature);
+        expect(formattedPureTool.native_parts).toEqual(replayTool.native_parts);
+        expect(formattedPureTool.responses_output_items).toEqual(replayTool.responses_output_items);
+        expect(formattedTextTurn.content).toBe('First step.');
+        expect(formattedTextTurn.invocations).toEqual(invocationsText);
+        expect(formattedTextTurn.signature).toBe(replayText.reasoning_signature);
+        expect(formattedTextTurn.reasoning_blocks).toEqual(replayText.reasoning_blocks);
+        expect(formattedTextTurn.reasoning_details).toEqual(replayText.reasoning_details);
+        expect(formattedTextTurn.native_parts).toEqual(replayText.native_parts);
+        expect(formattedTextTurn.native_content_blocks).toEqual(replayText.native_content_blocks);
+        expect(formattedTextTurn.responses_output_items).toEqual(replayText.responses_output_items);
+
+        const grouped = formatOpenAIChatMessages(capturedCoreChat, { ...formatContext, selectedGroup: 'group-1' });
+        expect(grouped).toHaveLength(3);
+        expect(grouped[0].name).toBe('Alice');
+        expect(grouped[0].invocations).toEqual(invocationsTool);
     });
 
     test('prompt assembly preserves standalone pure tool turns before final reply without collapsing or stripping native replay on regex edits', async () => {
