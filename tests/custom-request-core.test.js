@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { afterEach, describe, expect, jest, test } from '@jest/globals';
 import { createCompletionServices } from '../public/scripts/custom-request-core.js';
+import { settingsForCustomRequest } from '../public/scripts/custom-providers.js';
 
 function createServices({ tryParseStreamingError = jest.fn(), createGenerationParameters = async () => ({ generate_data: {} }) } = {}) {
     return createCompletionServices({
@@ -576,5 +577,138 @@ describe('ChatCompletionService SSE and error handling', () => {
                 expect(chunk).toBeDefined();
             }
         })()).rejects.toThrow(/Malformed XML tool block/);
+    });
+
+    test('direct customConnection calls use snapshot custom_url when main chat has a different custom_url while preserving ordinary explicit custom_url overrides and other connection fields', async () => {
+        const capturedSettings = [];
+        const { ChatCompletionService } = createCompletionServices({
+            getPresetManager: () => ({
+                ensurePresetHydrated: async () => {},
+                getCompletionPresetByName: () => ({}),
+            }),
+            extractJsonFromData: (json) => json?.choices?.[0]?.message?.content ?? '{}',
+            extractMessageFromData: (json) => json?.choices?.[0]?.message?.content ?? '',
+            getGenerateUrl: (type) => `/api/generate/${type}`,
+            getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
+            getName1: () => 'User',
+            getName2: () => 'Char',
+            getTextGenServer: () => '',
+            createTextGenGenerationData: () => ({}),
+            getTextGenSettingNames: () => [],
+            getTextGenSettings: () => ({}),
+            extractReasoningFromData: () => '',
+            formatInstructModeChat: (_n, content) => content,
+            formatInstructModePrompt: () => '',
+            getInstructStoppingSequences: () => [],
+            tryParseStreamingError: jest.fn(),
+            settingsForCustomRequest,
+            createGenerationParameters: async (settings, model) => {
+                capturedSettings.push(structuredClone(settings));
+                return {
+                    generate_data: {
+                        model,
+                        chat_completion_source: settings.chat_completion_source,
+                        custom_url: settings.custom_url,
+                        responses_url: settings.responses_url,
+                        azure_api_version: settings.azure_api_version,
+                    },
+                };
+            },
+            isOpenAIConnectionPresetField: () => false,
+            getOpenAISettingsToUpdate: () => ({}),
+            getOpenAISettings: () => ({
+                chat_completion_source: 'custom',
+                custom_url: 'https://main-chat-a.example/v1',
+                responses_url: 'https://responses-main.example/v1',
+                azure_api_version: '2025-01-01-preview',
+            }),
+        });
+
+        const customConnection = {
+            version: 1,
+            provider: { id: 'ext:provider-b', label: 'Provider B' },
+            models: { mode: 'discover', suggestions: [] },
+            auth: { mode: 'bearer', required: true },
+            credential: {
+                mode: 'reference',
+                key: 'api_key_custom',
+                id: 'sec-b',
+                endpoint: 'https://snapshot-b.example/v1',
+            },
+            settings: {
+                custom_url: 'https://snapshot-b.example/v1',
+                custom_model: 'model-b',
+                custom_include_headers: '',
+                custom_include_body: '',
+                custom_exclude_body: '',
+                custom_prompt_post_processing: '',
+            },
+        };
+
+        // 1. Direct presetToGeneratePayload with customConnection (no chat_completion_source or custom_url in overridePayload)
+        const directPayload = await ChatCompletionService.presetToGeneratePayload(
+            {},
+            {},
+            { messages: [{ role: 'user', content: 'hello' }] },
+            customConnection,
+        );
+        expect(capturedSettings[0].custom_url).toBe('https://snapshot-b.example/v1');
+        expect(directPayload.chat_completion_source).toBe('custom');
+        expect(directPayload.custom_url).toBe('https://snapshot-b.example/v1');
+        expect(directPayload.model).toBe('model-b');
+        expect(directPayload.responses_url).toBe('https://responses-main.example/v1');
+        expect(directPayload.azure_api_version).toBe('2025-01-01-preview');
+
+        // 2. Direct processRequest with customConnection also uses snapshot custom_url B without throwing
+        globalThis.fetch = jest.fn(async () => new Response(JSON.stringify({
+            choices: [{ index: 0, message: { role: 'assistant', content: 'from-b' }, finish_reason: 'stop' }],
+        }), { status: 200, headers: { 'content-type': 'application/json' } }));
+
+        const processRes = await ChatCompletionService.processRequest(
+            { stream: false, messages: [{ role: 'user', content: 'hello' }] },
+            { customConnection },
+            true,
+        );
+        expect(processRes.content).toBe('from-b');
+        const sentBody = JSON.parse(globalThis.fetch.mock.calls[0][1].body);
+        expect(sentBody.custom_url).toBe('https://snapshot-b.example/v1');
+        expect(sentBody.model).toBe('model-b');
+
+        // 3. Explicit unapproved custom_url override WITH customConnection is still rejected by settingsForCustomRequest
+        await expect(ChatCompletionService.presetToGeneratePayload(
+            {},
+            {},
+            {
+                messages: [{ role: 'user', content: 'hello' }],
+                custom_url: 'https://unapproved-c.example/v1',
+            },
+            customConnection,
+        )).rejects.toThrow('An API root override requires an explicit credential binding.');
+
+        // 4. Ordinary explicit custom_url override WITHOUT customConnection still works and preserves other connection fields
+        const explicitOverridePayload = await ChatCompletionService.presetToGeneratePayload(
+            {},
+            {},
+            {
+                chat_completion_source: 'custom',
+                model: 'manual-model',
+                custom_url: 'https://explicit-override.example/v1',
+                messages: [{ role: 'user', content: 'hello' }],
+            },
+        );
+        expect(explicitOverridePayload.custom_url).toBe('https://explicit-override.example/v1');
+        expect(explicitOverridePayload.responses_url).toBe('https://responses-main.example/v1');
+        expect(explicitOverridePayload.azure_api_version).toBe('2025-01-01-preview');
+
+        // 5. Ordinary non-cross-source call WITHOUT customConnection or explicit custom_url still inherits main custom_url
+        const inheritedPayload = await ChatCompletionService.presetToGeneratePayload(
+            {},
+            {},
+            {
+                model: 'manual-model',
+                messages: [{ role: 'user', content: 'hello' }],
+            },
+        );
+        expect(inheritedPayload.custom_url).toBe('https://main-chat-a.example/v1');
     });
 });

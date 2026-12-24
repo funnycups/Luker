@@ -954,6 +954,7 @@ export function createCompletionServices({
                 if (Object.hasOwn(effectiveOverridePayload, field) && effectiveOverridePayload[field] !== undefined) {
                     settings[field] = effectiveOverridePayload[field];
                 } else if (!isCrossSourceOverride) {
+                    if (customConnection && field === 'custom_url') continue;
                     effectiveOverridePayload[field] = settings[field] ?? oai_settings[field];
                 }
             }
