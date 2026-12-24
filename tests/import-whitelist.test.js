@@ -1,11 +1,15 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
 import { promises as fsPromises } from 'node:fs';
 import http from 'node:http';
+import https from 'node:https';
 import path from 'node:path';
 import { ensureRun, trackScope } from './harness/jest-run.js';
+import initPrivateRequestFilter from '../src/private-request-filter.js';
 import { reloadConfigCache, setConfigFilePath } from '../src/util.js';
+import * as contentManagerModule from '../src/endpoints/content-manager.js';
 import {
     HostNotWhitelistedError,
+    MAX_REDIRECT_HOPS,
     buildHostNotWhitelistedPayload,
     fetchFromWhitelistedHost,
     getActiveWhitelistEnvOverride,
@@ -222,12 +226,16 @@ describe('persistApprovedImportHost & live hot reload', () => {
     });
 });
 
-describe('fetchFromWhitelistedHost — real HTTP redirect enforcement', () => {
+describe('fetchFromWhitelistedHost — real HTTP redirect enforcement and global filter delegation', () => {
     let server;
     let port;
     let hits;
+    let savedHttpGlobalAgent;
+    let savedHttpsGlobalAgent;
 
     beforeAll(async () => {
+        savedHttpGlobalAgent = http.globalAgent;
+        savedHttpsGlobalAgent = https.globalAgent;
         hits = [];
         const started = await startHttpServer((req, res) => {
             hits.push({ host: req.headers.host, url: req.url });
@@ -259,11 +267,39 @@ describe('fetchFromWhitelistedHost — real HTTP redirect enforcement', () => {
     });
 
     afterAll(async () => {
+        initPrivateRequestFilter({
+            listen: false,
+            userAccounts: false,
+            mode: 'auto',
+            privateAddressWhitelist: [],
+            logBlocked: false,
+            logAllowed: false,
+            allowUnresolvedHosts: false,
+            enableKeepAlive: false,
+        });
+        http.globalAgent = savedHttpGlobalAgent;
+        https.globalAgent = savedHttpsGlobalAgent;
         if (server) await closeHttpServer(server);
     });
 
     beforeEach(() => {
         hits = [];
+        initPrivateRequestFilter({
+            listen: false,
+            userAccounts: false,
+            mode: 'auto',
+            privateAddressWhitelist: [],
+            logBlocked: false,
+            logAllowed: false,
+            allowUnresolvedHosts: false,
+            enableKeepAlive: false,
+        });
+        http.globalAgent = savedHttpGlobalAgent;
+        https.globalAgent = savedHttpsGlobalAgent;
+    });
+
+    test('re-exports fetchFromWhitelistedHost from content-manager with identical reference', () => {
+        expect(contentManagerModule.fetchFromWhitelistedHost).toBe(fetchFromWhitelistedHost);
     });
 
     test('blocks unwhitelisted initial host before issuing any HTTP request', async () => {
@@ -279,13 +315,67 @@ describe('fetchFromWhitelistedHost — real HTTP redirect enforcement', () => {
         expect(hits).toHaveLength(0);
     });
 
-    test('blocks private IP targets by default even when host is approved', async () => {
+    test('delegates private IP filtering of approved hosts to the global private request filter', async () => {
+        // Default local auto mode (global filter off): approved private host succeeds without custom agent override.
+        const localRes = await fetchFromWhitelistedHost(`http://127.0.0.1:${port}/direct.png`, {
+            approvedHosts: new Set(['127.0.0.1']),
+        });
+        expect(localRes.response.ok).toBe(true);
+        expect(hits).toHaveLength(1);
+
+        // Global filter enabled with empty whitelist: approved private host is blocked by global filter.
+        hits = [];
+        initPrivateRequestFilter({
+            listen: false,
+            userAccounts: true,
+            mode: true,
+            privateAddressWhitelist: [],
+            logBlocked: false,
+            logAllowed: false,
+            allowUnresolvedHosts: false,
+            enableKeepAlive: false,
+        });
         await expect(
             fetchFromWhitelistedHost(`http://127.0.0.1:${port}/direct.png`, {
                 approvedHosts: new Set(['127.0.0.1']),
             }),
         ).rejects.toThrow(/Blocked request to private IP address/i);
         expect(hits).toHaveLength(0);
+
+        // Global filter enabled with 127.0.0.0/8 whitelisted: approved private host is allowed.
+        initPrivateRequestFilter({
+            listen: false,
+            userAccounts: true,
+            mode: true,
+            privateAddressWhitelist: ['127.0.0.0/8'],
+            logBlocked: false,
+            logAllowed: false,
+            allowUnresolvedHosts: false,
+            enableKeepAlive: false,
+        });
+        const whitelistedRes = await fetchFromWhitelistedHost(`http://127.0.0.1:${port}/direct.png`, {
+            approvedHosts: new Set(['127.0.0.1']),
+        });
+        expect(whitelistedRes.response.ok).toBe(true);
+        expect(hits).toHaveLength(1);
+
+        // Global filter explicitly disabled (mode: false): approved private host is allowed.
+        hits = [];
+        initPrivateRequestFilter({
+            listen: true,
+            userAccounts: true,
+            mode: false,
+            privateAddressWhitelist: [],
+            logBlocked: false,
+            logAllowed: false,
+            allowUnresolvedHosts: false,
+            enableKeepAlive: false,
+        });
+        const modeFalseRes = await fetchFromWhitelistedHost(`http://127.0.0.1:${port}/direct.png`, {
+            approvedHosts: new Set(['127.0.0.1']),
+        });
+        expect(modeFalseRes.response.ok).toBe(true);
+        expect(hits).toHaveLength(1);
     });
 
     test('blocks unwhitelisted redirect target host before fetching it', async () => {
@@ -293,7 +383,6 @@ describe('fetchFromWhitelistedHost — real HTTP redirect enforcement', () => {
             `http://127.0.0.1:${port}/redirect-to-localhost`,
             {
                 approvedHosts: new Set(['127.0.0.1']),
-                fetchOptions: { agent: new http.Agent() },
             },
         ).catch(e => e);
 
@@ -313,7 +402,6 @@ describe('fetchFromWhitelistedHost — real HTTP redirect enforcement', () => {
             `http://127.0.0.1:${port}/redirect-to-localhost`,
             {
                 approvedHosts: new Set(['127.0.0.1', 'localhost']),
-                fetchOptions: { agent: new http.Agent() },
             },
         );
 
@@ -324,13 +412,21 @@ describe('fetchFromWhitelistedHost — real HTTP redirect enforcement', () => {
         expect(hits.map(h => h.url)).toEqual(['/redirect-to-localhost', '/final-card.png']);
     });
 
-    test('rejects excessive redirect chains', async () => {
+    test('rejects excessive redirect chains including default 20-hop cap', async () => {
         await expect(
             fetchFromWhitelistedHost(`http://127.0.0.1:${port}/loop`, {
                 approvedHosts: new Set(['127.0.0.1']),
-                fetchOptions: { agent: new http.Agent() },
                 maxRedirects: 2,
             }),
         ).rejects.toThrow(/redirect/i);
+        expect(hits).toHaveLength(3);
+
+        hits = [];
+        await expect(
+            fetchFromWhitelistedHost(`http://127.0.0.1:${port}/loop`, {
+                approvedHosts: new Set(['127.0.0.1']),
+            }),
+        ).rejects.toThrow(`exceeded ${MAX_REDIRECT_HOPS} hops`);
+        expect(hits).toHaveLength(MAX_REDIRECT_HOPS + 1);
     });
 });

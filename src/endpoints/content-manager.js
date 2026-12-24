@@ -35,6 +35,7 @@ export {
     CONTENT_SCOPE,
     CONTENT_TYPES,
     checkForNewContent,
+    fetchFromWhitelistedHost,
     getContentOfType,
     getDefaultPresetFile,
     getDefaultPresets,
