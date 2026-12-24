@@ -65,6 +65,43 @@ function resolveCaptionChatCompletionSource(api) {
 }
 
 /**
+ * Resolve the Custom connection settings used for multimodal captioning.
+ * While main chat runs on Custom the flat execution fields are authoritative; after
+ * switching to another source those fields are cleared and the parked Manual
+ * connection in custom_provider_state supplies the endpoint and request metadata.
+ * @returns {Record<string, any>}
+ */
+function resolveCaptionCustomSettings() {
+    const state = oai_settings.custom_provider_state;
+    if (!state || state.active || oai_settings.chat_completion_source === 'custom') {
+        return oai_settings;
+    }
+    if (state.version !== 1) {
+        throw new Error('Unsupported Custom provider state version.');
+    }
+    const snapshot = resolveLegacyCustomConnection(oai_settings, { api: 'custom' });
+    if (!snapshot) {
+        return oai_settings;
+    }
+    return {
+        ...oai_settings,
+        ...snapshot.settings,
+        chat_completion_source: 'custom',
+        custom_provider_state: {
+            version: 1,
+            active: {
+                provider: snapshot.provider,
+                models: snapshot.models,
+                auth: snapshot.auth,
+                credential: snapshot.credential,
+            },
+            manual: null,
+            drafts: {},
+        },
+    };
+}
+
+/**
  * Generates a caption for an image using a multimodal model.
  * @param {string} base64Img Base64 encoded image
  * @param {string} prompt Prompt to use for captioning
@@ -89,8 +126,9 @@ export async function getMultimodalCaption(base64Img, prompt) {
     }
     const useReverseProxy = allowCustomEndpoint && hasReverseProxy;
     const useBaseUrl = allowCustomEndpoint && !hasReverseProxy && hasBaseUrl;
+    const customSettings = captionApi === 'custom' ? resolveCaptionCustomSettings() : oai_settings;
 
-    throwIfInvalidModel(useReverseProxy || useBaseUrl);
+    throwIfInvalidModel(useReverseProxy || useBaseUrl, customSettings);
 
     // OpenRouter has a payload limit of ~2MB. Google is 4MB, but we love democracy.
     // Ooba requires all images to be JPEGs. Koboldcpp just asked nicely.
@@ -128,7 +166,7 @@ export async function getMultimodalCaption(base64Img, prompt) {
         : '';
     const strictSecretId = Boolean(
         isSameProviderAsMainChat
-        && (useBaseUrl || (isCustom && Boolean(String(oai_settings.custom_url || '').trim())))
+        && (useBaseUrl || (isCustom && Boolean(String(customSettings.custom_url || '').trim())))
         && !useReverseProxy
         && !activeSecretId
         && isActiveConnectionProfileKeylessCustom({
@@ -206,18 +244,18 @@ export async function getMultimodalCaption(base64Img, prompt) {
     if (isCustom) {
         if (isCustomConnectionTransition()) throw new Error('A connection profile is still being applied.');
         if (extension_settings.caption.multimodal_model === 'custom_current') {
-            requestBody.model = oai_settings.custom_model || '';
+            requestBody.model = customSettings.custom_model || '';
         }
 
         if (extension_settings.caption.multimodal_model === 'custom_custom') {
             requestBody.model = extension_settings.caption.custom_model || '';
         }
 
-        requestBody.server_url = oai_settings.custom_url;
-        requestBody.custom_include_headers = substituteParams(oai_settings.custom_include_headers);
-        requestBody.custom_include_body = substituteParams(oai_settings.custom_include_body);
-        requestBody.custom_exclude_body = substituteParams(oai_settings.custom_exclude_body);
-        requestBody.custom_auth = getCustomAuth(oai_settings);
+        requestBody.server_url = customSettings.custom_url;
+        requestBody.custom_include_headers = substituteParams(customSettings.custom_include_headers);
+        requestBody.custom_include_body = substituteParams(customSettings.custom_include_body);
+        requestBody.custom_exclude_body = substituteParams(customSettings.custom_exclude_body);
+        requestBody.custom_auth = getCustomAuth(customSettings);
     }
 
     if (extension_settings.caption.multimodal_api === 'zai') {
@@ -276,7 +314,7 @@ export async function getMultimodalCaption(base64Img, prompt) {
     return String(caption).trim();
 }
 
-function throwIfInvalidModel(useReverseProxy) {
+function throwIfInvalidModel(useReverseProxy, customSettings = oai_settings) {
     const altEndpointEnabled = extension_settings.caption.alt_endpoint_enabled;
     const altEndpointUrl = extension_settings.caption.alt_endpoint_url;
     const multimodalModel = extension_settings.caption.multimodal_model;
@@ -370,7 +408,7 @@ function throwIfInvalidModel(useReverseProxy) {
         throw new Error('vLLM model is not set.');
     }
 
-    if (multimodalApi === 'custom' && !oai_settings.custom_url) {
+    if (multimodalApi === 'custom' && !customSettings.custom_url) {
         throw new Error('Custom API URL is not set.');
     }
 

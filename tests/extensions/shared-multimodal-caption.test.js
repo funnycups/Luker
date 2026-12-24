@@ -138,6 +138,11 @@ describe('getMultimodalCaption endpoint validation', () => {
         delete secretState.api_key_workers_ai;
         delete secretState.api_key_custom;
         oaiSettings.custom_url = '';
+        oaiSettings.custom_model = '';
+        oaiSettings.custom_include_headers = '';
+        oaiSettings.custom_include_body = '';
+        oaiSettings.custom_exclude_body = '';
+        delete oaiSettings.custom_provider_state;
         oaiSettings.workers_ai_account_id = '';
 
         fetchMock = jest.fn(async () => ({
@@ -331,5 +336,104 @@ describe('getMultimodalCaption endpoint validation', () => {
 
         await expect(getMultimodalCaption(SAMPLE_IMAGE, 'Describe'))
             .rejects.toThrow('Unsupported image resolution for model');
+    });
+
+    test('uses the remembered Manual Custom connection after main chat switches to another source and flat fields are reset', async () => {
+        const parkedSettings = {
+            custom_url: 'https://parked-relay.example/v1',
+            custom_model: 'parked-model',
+            custom_include_headers: 'X-Parked: yes',
+            custom_include_body: 'seed: 7',
+            custom_exclude_body: '- presence_penalty',
+            custom_prompt_post_processing: '',
+        };
+        oaiSettings.chat_completion_source = 'claude';
+        oaiSettings.custom_url = '';
+        oaiSettings.custom_include_headers = '';
+        oaiSettings.custom_include_body = '';
+        oaiSettings.custom_exclude_body = '';
+        oaiSettings.custom_provider_state = {
+            version: 1,
+            active: null,
+            manual: {
+                version: 1,
+                settings: parkedSettings,
+                provider: null,
+                models: { mode: 'discover', suggestions: [] },
+                auth: { mode: 'bearer', required: false },
+                credential: {
+                    mode: 'reference',
+                    key: 'api_key_custom',
+                    id: 'sec-parked-1',
+                    endpoint: 'https://parked-relay.example/v1',
+                },
+            },
+            drafts: {},
+        };
+        settings.caption.multimodal_api = 'custom';
+        settings.caption.multimodal_model = 'custom_current';
+        settings.caption.allow_reverse_proxy = true;
+
+        await expect(getMultimodalCaption(SAMPLE_IMAGE, 'Describe')).resolves.toBe('A scenic sunset.');
+        const body = JSON.parse(fetchMock.mock.calls.at(-1)[1].body);
+        expect(body.server_url).toBe('https://parked-relay.example/v1');
+        expect(body.model).toBe('parked-model');
+        expect(body.custom_include_headers).toBe('X-Parked: yes');
+        expect(body.custom_include_body).toBe('seed: 7');
+        expect(body.custom_exclude_body).toBe('- presence_penalty');
+        expect(body.custom_auth).toEqual({
+            version: 1,
+            auth: { mode: 'bearer', required: false },
+            credential: {
+                mode: 'reference',
+                key: 'api_key_custom',
+                id: 'sec-parked-1',
+                endpoint: 'https://parked-relay.example/v1',
+            },
+        });
+    });
+
+    test('uses the active Custom connection while main chat is Custom and still reports a missing URL when none is configured', async () => {
+        oaiSettings.chat_completion_source = 'custom';
+        oaiSettings.custom_url = 'https://active-relay.example/v1';
+        oaiSettings.custom_model = 'active-model';
+        oaiSettings.custom_provider_state = {
+            version: 1,
+            active: {
+                provider: null,
+                models: { mode: 'discover', suggestions: [] },
+                auth: { mode: 'bearer', required: false },
+                credential: { mode: 'legacy-custom', id: null },
+            },
+            manual: {
+                version: 1,
+                settings: {
+                    custom_url: 'https://stale-manual.example/v1',
+                    custom_model: 'manual-model',
+                    custom_include_headers: '',
+                    custom_include_body: '',
+                    custom_exclude_body: '',
+                    custom_prompt_post_processing: '',
+                },
+                provider: null,
+                models: { mode: 'discover', suggestions: [] },
+                auth: { mode: 'bearer', required: false },
+                credential: { mode: 'legacy-custom', id: null },
+            },
+            drafts: {},
+        };
+        settings.caption.multimodal_api = 'custom';
+        settings.caption.multimodal_model = 'custom_current';
+
+        await expect(getMultimodalCaption(SAMPLE_IMAGE, 'Describe')).resolves.toBe('A scenic sunset.');
+        const body = JSON.parse(fetchMock.mock.calls.at(-1)[1].body);
+        expect(body.server_url).toBe('https://active-relay.example/v1');
+        expect(body.model).toBe('active-model');
+
+        oaiSettings.chat_completion_source = 'claude';
+        oaiSettings.custom_url = '';
+        oaiSettings.custom_provider_state = { version: 1, active: null, manual: null, drafts: {} };
+        await expect(getMultimodalCaption(SAMPLE_IMAGE, 'Describe'))
+            .rejects.toThrow('Custom API URL is not set.');
     });
 });
