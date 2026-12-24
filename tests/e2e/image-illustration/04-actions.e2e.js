@@ -154,6 +154,38 @@ test.describe('illustration actions', () => {
         await expect(page.locator('#sd_illustration_actions')).toBeVisible();
         await expect(page.locator('#sd_illustration_actions .sd_illustration_actions_buttons')).toHaveCSS('justify-content', 'center');
 
+        // Viewer content stays symmetric inside the popup and zoom badge clears the close button.
+        const viewerLayout = await page.evaluate(() => {
+            const content = document.querySelector('dialog.popup[open] .popup-content');
+            const viewer = document.querySelector('#sd_illustration_actions');
+            const contentStyle = getComputedStyle(content);
+            const contentRect = content.getBoundingClientRect();
+            const viewerRect = viewer.getBoundingClientRect();
+            return {
+                paddingLeft: parseFloat(contentStyle.paddingLeft),
+                paddingRight: parseFloat(contentStyle.paddingRight),
+                viewerInsetLeft: viewerRect.left - contentRect.left,
+                viewerInsetRight: contentRect.right - viewerRect.right,
+            };
+        });
+        expect(viewerLayout.paddingRight).toBe(viewerLayout.paddingLeft);
+        expect(Math.abs(viewerLayout.viewerInsetRight - viewerLayout.viewerInsetLeft)).toBeLessThanOrEqual(1);
+
+        await page.locator('#sd_illustration_viewer_img').click();
+        const zoomBadge = page.locator('#sd_illustration_viewer_media .luker-img-zoom-badge');
+        await expect(zoomBadge).toBeVisible();
+        const controlsOverlap = await page.evaluate(() => {
+            const badge = document.querySelector('#sd_illustration_viewer_media .luker-img-zoom-badge');
+            const close = document.querySelector('dialog.popup[open] > .popup-button-close');
+            const badgeRect = badge.getBoundingClientRect();
+            const closeRect = close.getBoundingClientRect();
+            const overlapX = Math.min(badgeRect.right, closeRect.right) - Math.max(badgeRect.left, closeRect.left);
+            const overlapY = Math.min(badgeRect.bottom, closeRect.bottom) - Math.max(badgeRect.top, closeRect.top);
+            return overlapX > 0 && overlapY > 0;
+        });
+        expect(controlsOverlap).toBe(false);
+        await zoomBadge.click();
+
         // 2. Regenerate creates a new child record and swaps the marker.
         await page.locator('#sd_illustration_action_regenerate').click();
         await page.waitForFunction(() => {

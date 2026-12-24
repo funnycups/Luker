@@ -215,6 +215,10 @@ img[data-illustration-id] {
     cursor: grabbing;
 }
 
+.sd_illustration_viewer_media .luker-img-zoom-badge {
+    right: 46px;
+}
+
 .sd_illustration_viewer_img {
     display: block;
     max-width: 100%;

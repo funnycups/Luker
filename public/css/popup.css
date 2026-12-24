@@ -168,16 +168,16 @@ dialog {
     overflow: hidden;
 }
 
-.popup:not(.transparent_dialogue_popup):not(:has(#loader)):not(.popup--flush) .popup-content p {
+:where(.popup:not(.transparent_dialogue_popup):not(:has(#loader)):not(.popup--flush)) .popup-content :where(p) {
     margin: 0 0 8px;
 }
 
-.popup:not(.transparent_dialogue_popup):not(:has(#loader)):not(.popup--flush) .popup-content p:last-child {
+:where(.popup:not(.transparent_dialogue_popup):not(:has(#loader)):not(.popup--flush)) .popup-content :where(p:last-child) {
     margin-bottom: 0;
 }
 
 /* Promote leading <h3> into an edge-to-edge title bar matching Workbench dialogs */
-.popup:not(.transparent_dialogue_popup):not(:has(#loader)):not(.popup--flush) .popup-content > h3:first-child {
+:where(.popup:not(.transparent_dialogue_popup):not(:has(#loader)):not(.popup--flush)) .popup-content > :where(h3:first-child) {
     margin: -16px -18px 14px -18px;
     padding: 13px 18px;
     border-bottom: 1px solid var(--popup-border);
@@ -189,16 +189,16 @@ dialog {
     text-align: left;
 }
 
-.popup:not(.transparent_dialogue_popup):not(:has(#loader)):not(.popup--flush) .popup-content > h3:first-child:last-child {
+:where(.popup:not(.transparent_dialogue_popup):not(:has(#loader)):not(.popup--flush)) .popup-content > :where(h3:first-child:last-child) {
     margin-bottom: -16px;
     border-bottom: 0;
 }
 
-.popup:not(.transparent_dialogue_popup):not(:has(#loader)):not(.popup--flush):has(> .popup-button-close[style*="block"]) .popup-content > h3:first-child {
+:where(.popup:not(.transparent_dialogue_popup):not(:has(#loader)):not(.popup--flush):has(> .popup-button-close[style*="block"])) .popup-content > :where(h3:first-child) {
     padding-right: 48px;
 }
 
-.popup:not(.transparent_dialogue_popup):not(:has(#loader)):not(.popup--flush):has(> .popup-button-close[style*="block"]) .popup-content:not(:has(> h3:first-child)) {
+.popup:where(:not(.transparent_dialogue_popup):not(:has(#loader)):not(.popup--flush):has(> .popup-button-close[style*="block"])) .popup-content:where(:not(:has(> h3:first-child))) {
     padding-right: 46px;
 }
 
