@@ -41,10 +41,14 @@ RUN \
   chown -R node:node config data plugins public/scripts/extensions/third-party backups && \
   ln -s "./config/config.yaml" "config.yaml"
 
-# Pre-compile public libraries
+# Pre-compile public libraries and stage prebuilt bundle directory
 RUN \
   echo "*** Run Webpack ***" && \
-  node "./docker/build-lib.js"
+  node "./docker/build-lib.js" && \
+  rm -rf ./dist/_webpack/*/cache && \
+  chown -R node:node ./dist
+
+ENV LUKER_PREBUILT_BUNDLES_DIR=${APP_HOME}/dist/_prebuilt-bundles
 
 # Set the entrypoint script and cleanup
 RUN \

@@ -3,12 +3,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { describe, expect, jest, test, afterEach } from '@jest/globals';
+import { describe, expect, test, afterEach } from '@jest/globals';
 import { parseAst } from '@rollup/wasm-node/parseAst';
 
 import {
     ASSET_MANIFEST_FILENAME,
     LEGACY_VENDOR_FILES,
+    stagePrebuiltBundlesDir,
     validateBundleOutputDir,
 } from '../../src/frontend-bundles/prebuilt.js';
 import {
@@ -24,10 +25,15 @@ import {
     synthesizeFacadeSource,
 } from '../../src/frontend-bundles/rollup-builder.js';
 import {
+    BUILDER_SOURCE_FILES,
     computeBuildCacheVersion,
     runFrontendBuild,
 } from '../../src/frontend-bundles/index.js';
-import getPublicLibConfig, { getHashedVendorLibConfig } from '../../webpack.config.js';
+import getPublicLibConfig, {
+    getHashedVendorLibConfig,
+    getWebpackCacheVersion,
+    pruneWebpackCache,
+} from '../../webpack.config.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const REAL_PUBLIC_DIR = path.join(REPO_ROOT, 'public');
@@ -775,30 +781,180 @@ describe('dual-stage frontend bundle builder', () => {
         });
     });
 
-    test('computeBuildCacheVersion hashes package-lock.json stats', () => {
-        const lockPath = path.join(REPO_ROOT, 'package-lock.json');
-        const baseline = computeBuildCacheVersion({ publicDir: makeTempDir('luker-lock-pub-') });
-        const realStatSync = fs.statSync;
-        const statCalls = [];
-        const statSpy = jest.spyOn(fs, 'statSync').mockImplementation((targetPath, ...args) => {
-            const resolved = path.resolve(String(targetPath));
-            statCalls.push(resolved);
-            const stat = realStatSync(targetPath, ...args);
-            if (resolved === lockPath) {
-                return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, {
-                    size: stat.size + 17,
-                    mtimeMs: stat.mtimeMs + 1000,
-                });
-            }
-            return stat;
+    test('computeBuildCacheVersion and getWebpackCacheVersion hash file contents and stay invariant under OCI mtime truncation', () => {
+        expect(BUILDER_SOURCE_FILES).toContain(path.join(REPO_ROOT, 'package-lock.json'));
+
+        const fakeRoot = makeTempDir('luker-cache-key-root-');
+        const publicDir = path.join(fakeRoot, 'public');
+        const lockFile = path.join(fakeRoot, 'package-lock.json');
+        const pkgFile = path.join(fakeRoot, 'package.json');
+        writeFiles(fakeRoot, {
+            'package.json': '{"name":"@funnycups/luker","version":"2.11.0"}\n',
+            'package-lock.json': '{"name":"@funnycups/luker","lockfileVersion":3,"packages":{"node_modules/a":{"version":"1.0.0"}}}\n',
+            'public/script.js': 'export const answer = 42;\n',
+            'public/style.css': 'body { color: #111; }\n',
+            'public/lib-bundle-core.js': 'export const core = 1;\n',
+            'public/lib-bundle-optional.js': 'export const optional = 1;\n',
+            'public/lib-bundle-codemirror.js': 'export const cm = 1;\n',
+            'public/css/user.css': 'body { color: #f00; }\n',
+            'public/scripts/extensions/third-party/demo/index.js': 'export const tp = 1;\n',
         });
-        try {
-            const changed = computeBuildCacheVersion({ publicDir: makeTempDir('luker-lock-pub-2-') });
-            expect(statCalls).toContain(lockPath);
-            expect(changed).not.toBe(baseline);
-        } finally {
-            statSpy.mockRestore();
+
+        const builderSourceFiles = [pkgFile, lockFile];
+
+        // Stamp sub-millisecond / fractional timestamps first, then truncate to whole seconds like OCI tar layers.
+        const subSecond = 1766500123.789;
+        const truncatedWholeSecond = 1766500123.0;
+        const allTrackedFiles = [
+            pkgFile,
+            lockFile,
+            path.join(publicDir, 'script.js'),
+            path.join(publicDir, 'style.css'),
+            path.join(publicDir, 'lib-bundle-core.js'),
+            path.join(publicDir, 'lib-bundle-optional.js'),
+            path.join(publicDir, 'lib-bundle-codemirror.js'),
+        ];
+        for (const file of allTrackedFiles) {
+            fs.utimesSync(file, subSecond, subSecond);
         }
+
+        const baselineMinified = computeBuildCacheVersion({
+            publicDir,
+            minify: true,
+            builderSourceFiles,
+            baseDir: fakeRoot,
+        });
+        const baselineUnminified = computeBuildCacheVersion({
+            publicDir,
+            minify: false,
+            builderSourceFiles,
+            baseDir: fakeRoot,
+        });
+        const baselineVendorKey = getWebpackCacheVersion({ publicDir });
+        expect(baselineMinified).not.toBe(baselineUnminified);
+
+        // Truncate all timestamps to integer seconds (and also shift by +3600s to simulate fresh checkout).
+        for (const file of allTrackedFiles) {
+            fs.utimesSync(file, truncatedWholeSecond, truncatedWholeSecond);
+        }
+        expect(computeBuildCacheVersion({
+            publicDir,
+            minify: true,
+            builderSourceFiles,
+            baseDir: fakeRoot,
+        })).toBe(baselineMinified);
+        expect(getWebpackCacheVersion({ publicDir })).toBe(baselineVendorKey);
+
+        for (const file of allTrackedFiles) {
+            fs.utimesSync(file, truncatedWholeSecond + 3600, truncatedWholeSecond + 3600);
+        }
+        expect(computeBuildCacheVersion({
+            publicDir,
+            minify: true,
+            builderSourceFiles,
+            baseDir: fakeRoot,
+        })).toBe(baselineMinified);
+
+        // Ignored user/third-party mutations must not alter cacheVersion.
+        writeFiles(publicDir, {
+            'css/user.css': 'body { color: #0f0; }\n',
+            'scripts/extensions/third-party/demo/index.js': 'export const tp = 2;\n',
+        });
+        expect(computeBuildCacheVersion({
+            publicDir,
+            minify: true,
+            builderSourceFiles,
+            baseDir: fakeRoot,
+        })).toBe(baselineMinified);
+
+        // Same-length byte edit in package-lock.json with preserved whole-second mtime MUST change cacheVersion.
+        fs.writeFileSync(
+            lockFile,
+            '{"name":"@funnycups/luker","lockfileVersion":3,"packages":{"node_modules/a":{"version":"1.0.1"}}}\n',
+            'utf8',
+        );
+        fs.utimesSync(lockFile, truncatedWholeSecond, truncatedWholeSecond);
+        const afterLockEdit = computeBuildCacheVersion({
+            publicDir,
+            minify: true,
+            builderSourceFiles,
+            baseDir: fakeRoot,
+        });
+        expect(afterLockEdit).not.toBe(baselineMinified);
+
+        // Same-length byte edit in public/script.js MUST change cacheVersion.
+        fs.writeFileSync(path.join(publicDir, 'script.js'), 'export const answer = 43;\n', 'utf8');
+        fs.utimesSync(path.join(publicDir, 'script.js'), truncatedWholeSecond, truncatedWholeSecond);
+        const afterPublicEdit = computeBuildCacheVersion({
+            publicDir,
+            minify: true,
+            builderSourceFiles,
+            baseDir: fakeRoot,
+        });
+        expect(afterPublicEdit).not.toBe(afterLockEdit);
+
+        // Vendor entry content edit MUST change getWebpackCacheVersion.
+        fs.writeFileSync(path.join(publicDir, 'lib-bundle-core.js'), 'export const core = 2;\n', 'utf8');
+        fs.utimesSync(path.join(publicDir, 'lib-bundle-core.js'), truncatedWholeSecond, truncatedWholeSecond);
+        expect(getWebpackCacheVersion({ publicDir })).not.toBe(baselineVendorKey);
+    });
+
+    test('pruneWebpackCache preserves active prebuilt bundle directories and stagePrebuiltBundlesDir stages valid hard-linked outputs', () => {
+        const root = makeTempDir('luker-prune-guard-');
+        const webpackRoot = path.join(root, 'dist', '_webpack');
+        const activePrebuiltParent = path.join(webpackRoot, '1111aaaa2222bbbb');
+        const activePrebuiltOutput = path.join(activePrebuiltParent, 'output');
+        const staleDir = path.join(webpackRoot, '0000stale0000000');
+        const currentDir = path.join(webpackRoot, '9999current99999');
+
+        for (const dir of [activePrebuiltOutput, path.join(staleDir, 'output'), path.join(currentDir, 'output')]) {
+            fs.mkdirSync(dir, { recursive: true });
+        }
+
+        const manifest = {
+            schemaVersion: 1,
+            staticTreeHash: '0123456789ab',
+            cacheVersion: '1111aaaa2222bbbb',
+            bundles: {
+                libCore: '/_assets/lib.core.000000000001.js',
+                libOptional: '/_assets/lib.optional.000000000002.js',
+                codemirror: '/_assets/codemirror.000000000003.js',
+                appInit: '/_assets/app.init.000000000004.js',
+                appCore: '/_assets/app.core.000000000005.js',
+                faviconTheme: '/_assets/favicon-theme.000000000006.js',
+                extensions: {},
+            },
+            facades: {},
+            files: [
+                'app.core.000000000005.js',
+                'app.init.000000000004.js',
+                'codemirror.000000000003.js',
+                'favicon-theme.000000000006.js',
+                'lib.core.000000000001.js',
+                'lib.optional.000000000002.js',
+            ],
+        };
+        for (const file of [...manifest.files, ...LEGACY_VENDOR_FILES]) {
+            fs.writeFileSync(path.join(activePrebuiltOutput, file), `export const f = ${JSON.stringify(file)};\n`, 'utf8');
+        }
+        fs.writeFileSync(path.join(activePrebuiltOutput, ASSET_MANIFEST_FILENAME), JSON.stringify(manifest), 'utf8');
+
+        // Even if currentCacheVersion differs, pruneWebpackCache must NOT delete the directory enclosing protectedDir.
+        pruneWebpackCache(webpackRoot, '9999current99999', { protectedDir: activePrebuiltOutput });
+        expect(fs.existsSync(staleDir)).toBe(false);
+        expect(fs.existsSync(currentDir)).toBe(true);
+        expect(validateBundleOutputDir(activePrebuiltOutput).valid).toBe(true);
+
+        // stagePrebuiltBundlesDir stages a validated flat bundle directory outside _webpack.
+        const stagedPrebuilt = path.join(root, 'dist', '_prebuilt-bundles');
+        const staged = stagePrebuiltBundlesDir(activePrebuiltOutput, stagedPrebuilt);
+        expect(staged.dir).toBe(stagedPrebuilt);
+        expect(validateBundleOutputDir(stagedPrebuilt).valid).toBe(true);
+        expect(
+            fs.statSync(path.join(stagedPrebuilt, 'app.core.000000000005.js')).ino,
+        ).toBe(
+            fs.statSync(path.join(activePrebuiltOutput, 'app.core.000000000005.js')).ino,
+        );
     });
 
     test('auto-split shared chunk named ext.helper.js does not emit an ext.<name> filename matching extension frame regex', async () => {

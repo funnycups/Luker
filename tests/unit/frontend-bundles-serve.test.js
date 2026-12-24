@@ -579,6 +579,68 @@ describe('frontend bundle serving, virtual thin facades, and index.html renderer
         ]);
     });
 
+    test('skips compilation with prebuilt bundles in Docker runtime and aligns forceDist/minify defaults when prebuilt is disabled', async () => {
+        const { publicDir, bundleDir, manifest } = createFixture();
+        const prebuiltBuildSpy = jest.fn();
+
+        // 1. Standard Docker runtime path with LUKER_PREBUILT_BUNDLES_DIR set: zero compiler calls on lifecycle startup.
+        const savedEnv = process.env.LUKER_PREBUILT_BUNDLES_DIR;
+        let prebuiltMiddleware;
+        try {
+            process.env.LUKER_PREBUILT_BUNDLES_DIR = bundleDir;
+            prebuiltMiddleware = getWebpackServeMiddleware({
+                publicDir,
+                isBundlingEnabled: () => true,
+                buildFrontend: prebuiltBuildSpy,
+                enableWatcher: true,
+                isDockerRuntime: () => true,
+            });
+        } finally {
+            if (savedEnv === undefined) {
+                delete process.env.LUKER_PREBUILT_BUNDLES_DIR;
+            } else {
+                process.env.LUKER_PREBUILT_BUNDLES_DIR = savedEnv;
+            }
+        }
+
+        await prebuiltMiddleware.runWebpackCompiler({ pruneCache: true });
+        expect(prebuiltBuildSpy).not.toHaveBeenCalled();
+
+        const { port } = await startTestServer(prebuiltMiddleware, publicDir);
+        const indexRes = await rawHttpGet(port, '/');
+        expect(indexRes.status).toBe(200);
+        expect(indexRes.body).toContain(manifest.bundles.appInit);
+
+        // 2. Docker runtime with prebuilt explicitly opted out: lifecycle's `{ pruneCache: true }` defaults to `forceDist: true, minify: true` and does not start dev watcher.
+        const fallbackBuildSpy = jest.fn(async () => ({
+            outputDir: bundleDir,
+            manifest,
+            rollupCache: null,
+        }));
+        const nonPrebuiltDockerMiddleware = getWebpackServeMiddleware({
+            publicDir,
+            prebuiltBundleDir: null,
+            isBundlingEnabled: () => true,
+            buildFrontend: fallbackBuildSpy,
+            enableWatcher: true,
+            isDockerRuntime: () => true,
+        });
+        await nonPrebuiltDockerMiddleware.runWebpackCompiler({ pruneCache: true });
+        expect(fallbackBuildSpy).toHaveBeenCalledTimes(1);
+        expect(fallbackBuildSpy.mock.calls[0][0]).toMatchObject({
+            forceDist: true,
+            pruneCache: true,
+            minify: true,
+        });
+
+        const { port: nonPrebuiltPort } = await startTestServer(nonPrebuiltDockerMiddleware, publicDir);
+        fs.writeFileSync(path.join(publicDir, 'style.css'), 'body { color: #999; }\n', 'utf8');
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        const afterEditRes = await rawHttpGet(nonPrebuiltPort, '/');
+        expect(afterEditRes.status).toBe(200);
+        expect(fallbackBuildSpy).toHaveBeenCalledTimes(1);
+    });
+
     test('throws descriptive error instead of silently falling back when explicit prebuiltBundleDir or LUKER_PREBUILT_BUNDLES_DIR is invalid', () => {
         const { publicDir, bundleDir } = createFixture();
         const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});

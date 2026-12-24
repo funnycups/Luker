@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -256,4 +257,57 @@ export function resolveLatestBundleOutputDir(webpackRoot) {
     });
     const latest = validCandidates[0];
     return { dir: latest.dir, manifest: latest.manifest, errors };
+}
+
+/**
+ * Atomically stages a validated flat bundle output directory into `targetDir`
+ * (using hard-links when on the same filesystem so zero duplicate bytes are stored).
+ * @param {string} sourceDir
+ * @param {string} targetDir
+ * @returns {{ dir: string, manifest: object }}
+ */
+export function stagePrebuiltBundlesDir(sourceDir, targetDir) {
+    const sourceValidation = validateBundleOutputDir(sourceDir);
+    if (!sourceValidation.valid) {
+        throw new Error(`Cannot stage invalid frontend bundles from "${sourceDir}": ${sourceValidation.error}`);
+    }
+
+    const resolvedSource = path.resolve(sourceDir);
+    const resolvedTarget = path.resolve(targetDir);
+    if (resolvedSource === resolvedTarget) {
+        return { dir: resolvedTarget, manifest: sourceValidation.manifest };
+    }
+
+    const stagingDir = `${resolvedTarget}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
+    fs.mkdirSync(stagingDir, { recursive: true });
+    try {
+        for (const entry of fs.readdirSync(resolvedSource, { withFileTypes: true })) {
+            const srcFile = path.join(resolvedSource, entry.name);
+            if (!fs.statSync(srcFile).isFile()) {
+                continue;
+            }
+            const dstFile = path.join(stagingDir, entry.name);
+            try {
+                fs.linkSync(srcFile, dstFile);
+            } catch (error) {
+                if (error?.code === 'EXDEV' || error?.code === 'EPERM' || error?.code === 'ENOTSUP') {
+                    fs.copyFileSync(srcFile, dstFile);
+                } else {
+                    throw error;
+                }
+            }
+        }
+
+        const stagedValidation = validateBundleOutputDir(stagingDir);
+        if (!stagedValidation.valid) {
+            throw new Error(`Staged pre-built frontend bundles failed validation: ${stagedValidation.error}`);
+        }
+
+        fs.rmSync(resolvedTarget, { recursive: true, force: true });
+        fs.renameSync(stagingDir, resolvedTarget);
+        return { dir: resolvedTarget, manifest: stagedValidation.manifest };
+    } catch (error) {
+        fs.rmSync(stagingDir, { recursive: true, force: true });
+        throw error;
+    }
 }

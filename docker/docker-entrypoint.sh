@@ -5,6 +5,12 @@ start_sillytavern() {
     local PREFIX="$1"
     shift # Remove the first argument (PREFIX) so $@ contains the rest
 
+    # Point the server at the image's pre-compiled bundles unless the caller
+    # explicitly configured LUKER_PREBUILT_BUNDLES_DIR (including empty string).
+    if [ -z "${LUKER_PREBUILT_BUNDLES_DIR+x}" ] && [ -d "dist/_prebuilt-bundles" ]; then
+        export LUKER_PREBUILT_BUNDLES_DIR="$(pwd)/dist/_prebuilt-bundles"
+    fi
+
     # Config Check
     if [ ! -e "config/config.yaml" ]; then
         echo "Resource not found, copying from defaults: config.yaml"

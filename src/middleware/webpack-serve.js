@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import isDocker from 'is-docker';
 import getPublicLibConfig from '../../webpack.config.js';
 import { serverDirectory } from '../server-directory.js';
 import { getConfigValue } from '../util.js';
@@ -175,6 +176,7 @@ function resolvePrebuiltBundleState(rawDir) {
  * @param {() => boolean} [options.isBundlingEnabled]
  * @param {typeof runFrontendBuild} [options.buildFrontend]
  * @param {boolean} [options.enableWatcher=true]
+ * @param {() => boolean} [options.isDockerRuntime]
  */
 export default function getWebpackServeMiddleware(options = {}) {
     const resolvedPublicDir = path.resolve(options.publicDir ?? path.join(serverDirectory, 'public'));
@@ -190,6 +192,7 @@ export default function getWebpackServeMiddleware(options = {}) {
     }
     const buildFrontend = options.buildFrontend ?? runFrontendBuild;
     const enableWatcher = options.enableWatcher ?? true;
+    const isDockerRuntime = typeof options.isDockerRuntime === 'function' ? options.isDockerRuntime : isDocker;
 
     const initialPrebuiltDir = options.prebuiltBundleDir === undefined
         ? process.env.LUKER_PREBUILT_BUNDLES_DIR
@@ -729,25 +732,28 @@ export default function getWebpackServeMiddleware(options = {}) {
      * In non-prebuilt bundled dev mode, installs a non-persistent `fs.watch` watcher to flag
      * edits for incremental rebuilds on the next `GET /`.
      * @param {object} [param]
-     * @param {boolean} [param.forceDist=false]
+     * @param {boolean} [param.forceDist]
      * @param {boolean} [param.pruneCache=false]
      * @param {boolean} [param.minify]
      * @returns {Promise<void>}
      */
-    devMiddleware.runWebpackCompiler = async ({ forceDist = false, pruneCache = false, minify } = {}) => {
+    devMiddleware.runWebpackCompiler = async ({ forceDist, pruneCache = false, minify } = {}) => {
         if (activeState?.isPrebuilt) {
             console.log();
             console.log(`Using pre-built frontend bundles from ${activeState.outputDir}`);
             return;
         }
 
-        if (forceDist || isBundlingEnabled()) {
+        const resolvedForceDist = typeof forceDist === 'boolean' ? forceDist : Boolean(isDockerRuntime());
+        const resolvedMinify = typeof minify === 'boolean' ? minify : resolvedForceDist;
+
+        if (resolvedForceDist || isBundlingEnabled()) {
             console.log();
             console.log('Compiling frontend bundles...');
             const result = await buildFrontend({
-                forceDist,
+                forceDist: resolvedForceDist,
                 pruneCache,
-                minify: typeof minify === 'boolean' ? minify : Boolean(forceDist),
+                minify: resolvedMinify,
                 cache: rollupCache,
                 publicDir: resolvedPublicDir,
             });
@@ -758,7 +764,7 @@ export default function getWebpackServeMiddleware(options = {}) {
                 isPrebuilt: false,
             });
             isDirty = false;
-            if (!forceDist && enableWatcher && isBundlingEnabled()) {
+            if (!resolvedForceDist && enableWatcher && isBundlingEnabled()) {
                 startWatcher();
             }
             return;
@@ -767,7 +773,11 @@ export default function getWebpackServeMiddleware(options = {}) {
         console.log();
         console.log('Compiling frontend libraries...');
         const { default: webpack } = await import('webpack');
-        const publicLibConfig = getPublicLibConfig({ forceDist, pruneCache });
+        const publicLibConfig = getPublicLibConfig({
+            forceDist: resolvedForceDist,
+            pruneCache,
+            publicDir: resolvedPublicDir,
+        });
         const compiler = webpack(publicLibConfig);
 
         return new Promise((resolve, reject) => {

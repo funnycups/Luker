@@ -20,33 +20,41 @@ export const VENDOR_ENTRY_NAMES = Object.freeze([
 ]);
 
 /**
- * Generate a cache version string based on the application version, Git revision, and Webpack version.
+ * Generate a deterministic cache version string based on the application version,
+ * Git revision, Webpack version, and vendor entry file contents.
+ * @param {{ publicDir?: string }} [options]
  * @returns {string} The cache version string.
  */
-export function getWebpackCacheVersion() {
-    const publicDir = path.resolve(process.cwd(), 'public');
-    const vendorStats = ['lib-bundle-core.js', 'lib-bundle-optional.js', 'lib-bundle-codemirror.js'].map((file) => {
+export function getWebpackCacheVersion({
+    publicDir = path.join(serverDirectory, 'public'),
+} = {}) {
+    const resolvedPublicDir = path.resolve(publicDir);
+    const vendorDigests = ['lib-bundle-core.js', 'lib-bundle-optional.js', 'lib-bundle-codemirror.js'].map((file) => {
         try {
-            const st = fs.statSync(path.join(publicDir, file));
-            return [file, st.size, st.mtimeMs];
+            const content = fs.readFileSync(path.join(resolvedPublicDir, file));
+            const digest = crypto.createHash('sha256').update(content).digest('hex');
+            return [file, content.length, digest];
         } catch {
             return [file, null, null];
         }
     });
     return crypto.createHash('sha256')
-        .update(JSON.stringify([appVersion.lukerVersion, appVersion.gitRevision, webpackVersion, vendorStats]))
+        .update(JSON.stringify([appVersion.lukerVersion, appVersion.gitRevision, webpackVersion, vendorDigests]))
         .digest('hex')
         .slice(0, 16);
 }
 
 /**
  * Resolve the root directory where frontend bundle caches and outputs are stored.
- * @param {{ forceDist?: boolean }} [options]
+ * @param {{ forceDist?: boolean, isDockerRuntime?: boolean | (() => boolean) }} [options]
  * @returns {string}
  * @throws {Error} If the DATA_ROOT variable is not set when not targeting dist.
  */
-export function getWebpackRoot({ forceDist = false } = {}) {
-    if (forceDist || isDocker()) {
+export function getWebpackRoot({ forceDist = false, isDockerRuntime = isDocker } = {}) {
+    const inDocker = typeof isDockerRuntime === 'function'
+        ? Boolean(isDockerRuntime())
+        : Boolean(isDockerRuntime);
+    if (forceDist || inDocker) {
         return path.resolve(process.cwd(), 'dist', '_webpack');
     }
 
@@ -58,11 +66,56 @@ export function getWebpackRoot({ forceDist = false } = {}) {
 }
 
 /**
- * Prune old Webpack cache directories that do not match the current cache version.
+ * Checks whether a candidate cache directory under `webpackRoot` matches or encloses
+ * an active pre-built bundle directory so cache pruning cannot delete live outputs.
+ * @param {string} entryPath
+ * @param {string | null | undefined} rawProtectedDir
+ * @returns {boolean}
+ */
+function isProtectedCacheEntry(entryPath, rawProtectedDir) {
+    if (typeof rawProtectedDir !== 'string' || rawProtectedDir.trim().length === 0) {
+        return false;
+    }
+    const trimmed = rawProtectedDir.trim();
+    const protectedCandidates = [path.resolve(trimmed)];
+    const entryCandidates = [path.resolve(entryPath)];
+    try {
+        if (fs.existsSync(trimmed)) {
+            protectedCandidates.push(fs.realpathSync(trimmed));
+        }
+    } catch {
+        // Keep lexical path comparison when target cannot be dereferenced.
+    }
+    try {
+        if (fs.existsSync(entryPath)) {
+            entryCandidates.push(fs.realpathSync(entryPath));
+        }
+    } catch {
+        // Entry disappeared concurrently.
+    }
+    for (const entryCandidate of entryCandidates) {
+        const prefix = entryCandidate.endsWith(path.sep) ? entryCandidate : `${entryCandidate}${path.sep}`;
+        for (const protectedCandidate of protectedCandidates) {
+            if (protectedCandidate === entryCandidate || protectedCandidate.startsWith(prefix)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+/**
+ * Prune old Webpack cache directories that do not match the current cache version,
+ * preserving any directory backing an active `LUKER_PREBUILT_BUNDLES_DIR`.
  * @param {string} webpackRoot The root directory where Webpack caches are stored.
  * @param {string} currentCacheVersion The current cache version to keep.
+ * @param {{ protectedDir?: string | null }} [options]
  */
-export function pruneWebpackCache(webpackRoot, currentCacheVersion) {
+export function pruneWebpackCache(
+    webpackRoot,
+    currentCacheVersion,
+    { protectedDir = process.env.LUKER_PREBUILT_BUNDLES_DIR } = {},
+) {
     try {
         if (!fs.existsSync(webpackRoot)) {
             return;
@@ -74,7 +127,7 @@ export function pruneWebpackCache(webpackRoot, currentCacheVersion) {
 
         for (const dir of cacheDirectories) {
             const dirPath = path.join(webpackRoot, dir);
-            if (dir !== currentCacheVersion) {
+            if (dir !== currentCacheVersion && !isProtectedCacheEntry(dirPath, protectedDir)) {
                 try {
                     fs.rmSync(dirPath, { recursive: true, force: true });
                     console.debug(`Removed outdated cache directory: ${color.yellow(dir)}`);
@@ -114,7 +167,7 @@ export default function getPublicLibConfig({
     cacheDir,
     publicDir = path.join(serverDirectory, 'public'),
 } = {}) {
-    const resolvedCacheVersion = cacheVersion || getWebpackCacheVersion();
+    const resolvedCacheVersion = cacheVersion || getWebpackCacheVersion({ publicDir });
     const webpackRoot = (!outputDir || !cacheDir) ? getWebpackRoot({ forceDist }) : null;
     const cacheDirectory = cacheDir || path.join(webpackRoot, resolvedCacheVersion, 'cache');
     const outputDirectory = outputDir || path.join(webpackRoot, resolvedCacheVersion, 'output');

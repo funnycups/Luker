@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import isDocker from 'is-docker';
 import { getHashedVendorLibConfig, getWebpackRoot, pruneWebpackCache } from '../../webpack.config.js';
 import { serverDirectory } from '../server-directory.js';
 import { swapDirectoryInto } from '../sync/staging.js';
@@ -31,7 +32,7 @@ const rollupWasmVersion = require('@rollup/wasm-node/package.json').version;
 const appVersion = await getVersion();
 
 const BUILDER_DIR = path.dirname(fileURLToPath(import.meta.url));
-const BUILDER_SOURCE_FILES = Object.freeze([
+export const BUILDER_SOURCE_FILES = Object.freeze([
     path.join(serverDirectory, 'package.json'),
     path.join(serverDirectory, 'package-lock.json'),
     path.join(serverDirectory, 'webpack.config.js'),
@@ -42,14 +43,46 @@ const BUILDER_SOURCE_FILES = Object.freeze([
     path.join(BUILDER_DIR, 'index.js'),
 ]);
 
+const HASH_STREAM_BUFFER = Buffer.allocUnsafe(64 * 1024);
+
 /**
- * Recursively feeds `(relativePath, size, mtimeMs)` for all non-ignored files under `publicDir`
- * into `hash`.
+ * Streams a file's exact byte length and SHA-256 content digest into `targetHash`
+ * using a reusable buffer so cache keys stay deterministic across filesystem `mtime`
+ * truncation (such as OCI archive layers, `git clone`, and file copies).
+ * @param {import('node:crypto').Hash} targetHash
+ * @param {string} filePath
+ */
+function updateHashWithFileContent(targetHash, filePath) {
+    const fd = fs.openSync(filePath, 'r');
+    const contentHash = crypto.createHash('sha256');
+    let totalBytes = 0;
+    try {
+        while (true) {
+            const bytesRead = fs.readSync(fd, HASH_STREAM_BUFFER, 0, HASH_STREAM_BUFFER.length, null);
+            if (bytesRead <= 0) {
+                break;
+            }
+            contentHash.update(
+                bytesRead === HASH_STREAM_BUFFER.length
+                    ? HASH_STREAM_BUFFER
+                    : HASH_STREAM_BUFFER.subarray(0, bytesRead),
+            );
+            totalBytes += bytesRead;
+        }
+    } finally {
+        fs.closeSync(fd);
+    }
+    targetHash.update(`\0${totalBytes}\0`);
+    targetHash.update(contentHash.digest());
+}
+
+/**
+ * Recursively collects POSIX relative paths for all non-ignored files under `publicDir`.
  * @param {string} rootDir
  * @param {string} currentDir
  * @param {Array<string>} out
  */
-function collectPublicStatEntries(rootDir, currentDir, out) {
+function collectPublicRelativeFiles(rootDir, currentDir, out) {
     for (const dirent of fs.readdirSync(currentDir, { withFileTypes: true })) {
         const absPath = path.join(currentDir, dirent.name);
         const relPath = toPosixPath(path.relative(rootDir, absPath));
@@ -57,25 +90,28 @@ function collectPublicStatEntries(rootDir, currentDir, out) {
             continue;
         }
         if (dirent.isDirectory()) {
-            collectPublicStatEntries(rootDir, absPath, out);
+            collectPublicRelativeFiles(rootDir, absPath, out);
         } else if (dirent.isFile()) {
-            const stat = fs.statSync(absPath);
-            out.push(`${relPath}\0${stat.size}\0${stat.mtimeMs}`);
+            out.push(relPath);
         }
     }
 }
 
 /**
  * Computes a deterministic 16-char SHA-256 build cache key incorporating app version,
- * git revision, bundler versions, builder sources, and non-ignored `public/` file stats.
- * @param {{ publicDir?: string, minify?: boolean }} [options]
+ * git revision, bundler versions, builder source contents, and non-ignored `public/`
+ * file contents (independent of filesystem modification timestamps).
+ * @param {{ publicDir?: string, minify?: boolean, builderSourceFiles?: readonly string[], baseDir?: string }} [options]
  * @returns {string}
  */
 export function computeBuildCacheVersion({
     publicDir = path.join(serverDirectory, 'public'),
     minify = false,
+    builderSourceFiles = BUILDER_SOURCE_FILES,
+    baseDir = serverDirectory,
 } = {}) {
     const resolvedPublicDir = path.resolve(publicDir);
+    const resolvedBaseDir = path.resolve(baseDir);
     const hash = crypto.createHash('sha256');
     hash.update(JSON.stringify([
         appVersion.lukerVersion,
@@ -85,20 +121,21 @@ export function computeBuildCacheVersion({
         Boolean(minify),
     ]));
 
-    for (const filePath of BUILDER_SOURCE_FILES) {
+    for (const filePath of builderSourceFiles) {
         if (fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
-            const stat = fs.statSync(filePath);
-            hash.update(`\0B:${toPosixPath(path.relative(serverDirectory, filePath))}\0${stat.size}\0${stat.mtimeMs}`);
+            hash.update(`\0B:${toPosixPath(path.relative(resolvedBaseDir, filePath))}`);
+            updateHashWithFileContent(hash, filePath);
         }
     }
 
-    const statEntries = [];
+    const publicFiles = [];
     if (fs.existsSync(resolvedPublicDir)) {
-        collectPublicStatEntries(resolvedPublicDir, resolvedPublicDir, statEntries);
+        collectPublicRelativeFiles(resolvedPublicDir, resolvedPublicDir, publicFiles);
     }
-    statEntries.sort();
-    for (const entry of statEntries) {
-        hash.update(`\0P:${entry}`);
+    publicFiles.sort();
+    for (const relPath of publicFiles) {
+        hash.update(`\0P:${relPath}`);
+        updateHashWithFileContent(hash, path.join(resolvedPublicDir, relPath));
     }
 
     return hash.digest('hex').slice(0, 16);
@@ -175,7 +212,7 @@ async function runStageOneWebpack(config) {
  * app/extension bundles + compatibility wrappers + `asset-manifest.json`).
  * Skips compilation when a valid output matching `cacheVersion` already exists on disk.
  * @param {object} [options]
- * @param {boolean} [options.forceDist=false]
+ * @param {boolean} [options.forceDist]
  * @param {boolean} [options.pruneCache=false]
  * @param {boolean} [options.minify]
  * @param {any} [options.cache=null]
@@ -183,22 +220,38 @@ async function runStageOneWebpack(config) {
  * @param {string} [options.outputDir]
  * @param {string} [options.cacheDir]
  * @param {boolean} [options.forceRebuild=false]
+ * @param {boolean | (() => boolean)} [options.isDockerRuntime]
  */
 export async function runFrontendBuild({
-    forceDist = false,
+    forceDist,
     pruneCache = false,
-    minify = Boolean(forceDist),
+    minify,
     cache = null,
     publicDir = path.join(serverDirectory, 'public'),
     outputDir,
     cacheDir,
     forceRebuild = false,
+    isDockerRuntime = isDocker,
 } = {}) {
-    const resolvedPublicDir = path.resolve(publicDir);
-    const cacheVersion = computeBuildCacheVersion({ publicDir: resolvedPublicDir, minify });
-
+    const inDocker = typeof isDockerRuntime === 'function'
+        ? Boolean(isDockerRuntime())
+        : Boolean(isDockerRuntime);
     const useDefaultRoot = !outputDir || !cacheDir;
-    const webpackRoot = useDefaultRoot ? getWebpackRoot({ forceDist }) : null;
+    const resolvedForceDist = typeof forceDist === 'boolean'
+        ? forceDist
+        : (useDefaultRoot && inDocker);
+    const resolvedMinify = typeof minify === 'boolean'
+        ? minify
+        : resolvedForceDist;
+    const resolvedPublicDir = path.resolve(publicDir);
+    const cacheVersion = computeBuildCacheVersion({
+        publicDir: resolvedPublicDir,
+        minify: resolvedMinify,
+    });
+
+    const webpackRoot = useDefaultRoot
+        ? getWebpackRoot({ forceDist: resolvedForceDist, isDockerRuntime: inDocker })
+        : null;
     const resolvedOutputDir = outputDir
         ? path.resolve(outputDir)
         : path.join(webpackRoot, cacheVersion, 'output');
@@ -206,13 +259,12 @@ export async function runFrontendBuild({
         ? path.resolve(cacheDir)
         : path.join(webpackRoot, cacheVersion, 'cache');
 
-    if (pruneCache && webpackRoot) {
-        pruneWebpackCache(webpackRoot, cacheVersion);
-    }
-
     if (!forceRebuild) {
         const cached = validateBundleOutputDir(resolvedOutputDir);
         if (cached.valid && cached.manifest?.cacheVersion === cacheVersion) {
+            if (pruneCache && webpackRoot) {
+                pruneWebpackCache(webpackRoot, cacheVersion);
+            }
             return {
                 outputDir: resolvedOutputDir,
                 manifest: cached.manifest,
@@ -228,7 +280,7 @@ export async function runFrontendBuild({
     fs.mkdirSync(path.dirname(stagingOutputDir), { recursive: true });
     try {
         const webpackConfig = getHashedVendorLibConfig({
-            forceDist,
+            forceDist: resolvedForceDist,
             pruneCache: false,
             cacheVersion,
             outputDir: stagingOutputDir,
@@ -254,7 +306,7 @@ export async function runFrontendBuild({
             outputDir: stagingOutputDir,
             graph,
             vendorBundles,
-            minify,
+            minify: resolvedMinify,
             cache,
         });
 
@@ -294,6 +346,9 @@ export async function runFrontendBuild({
         }
 
         await swapDirectoryInto(stagingOutputDir, resolvedOutputDir);
+        if (pruneCache && webpackRoot) {
+            pruneWebpackCache(webpackRoot, cacheVersion);
+        }
 
         return {
             outputDir: resolvedOutputDir,
