@@ -61,8 +61,9 @@
     transition: border-color 140ms ease, background-color 140ms ease;
 }
 
-.luker-select.has-clear .luker-select-trigger {
-    padding-inline-end: 28px;
+.luker-select.has-clear .luker-select-trigger__label,
+.luker-select.has-clear .luker-select-chips {
+    padding-inline-end: 22px;
 }
 
 .luker-select-trigger.is-multiple {
@@ -115,7 +116,7 @@
 .luker-select-clear {
     position: absolute;
     top: 50%;
-    inset-inline-end: 24px;
+    inset-inline-end: 27px;
     transform: translateY(-50%);
     display: inline-flex;
     align-items: center;
