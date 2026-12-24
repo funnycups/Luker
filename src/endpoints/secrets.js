@@ -120,7 +120,7 @@ router.post('/find', (request, response) => {
         const manager = new SecretManager(request.user.directories);
         const state = manager.getSecretState();
 
-        if (!state[key]) {
+        if (!Object.hasOwn(state, key) || !state[key]) {
             return response.sendStatus(404);
         }
 

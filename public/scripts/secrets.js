@@ -300,7 +300,7 @@ function formatSecretSummaryLabel(secret) {
 export function getSecretLabelById(id) {
     const keys = new Set([...Object.values(SECRET_KEYS), ...Object.keys(secret_state || {})]);
     for (const key of keys) {
-        const secrets = secret_state[key];
+        const secrets = secret_state && Object.hasOwn(secret_state, key) ? secret_state[key] : undefined;
         if (!Array.isArray(secrets)) {
             continue;
         }
@@ -417,13 +417,54 @@ export function getHostSecretKey(host) {
     return HOST_SECRET_PREFIX + String(host).toLowerCase();
 }
 
+const BUILTIN_SECRET_KEY_SET = new Set(Object.values(SECRET_KEYS));
+const FORBIDDEN_SECRET_KEYS = new Set(['__proto__', 'constructor', 'prototype', '_migrated']);
+const SAFE_CUSTOM_SECRET_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
+const SAFE_HOST_AUTHORITY_RE = /^(?:\[[0-9a-fA-F:]+\]|[A-Za-z0-9._-]+)(?::\d+)?$/;
+
+function isValidHostSecretSuffix(hostPart) {
+    if (!hostPart || hostPart.startsWith('.') || hostPart.includes('..') || !SAFE_HOST_AUTHORITY_RE.test(hostPart)) {
+        return false;
+    }
+    try {
+        const parsed = new URL(`http://${hostPart}`);
+        return parsed.pathname === '/'
+            && !parsed.username
+            && !parsed.password
+            && !parsed.search
+            && !parsed.hash;
+    } catch {
+        return false;
+    }
+}
+
 /**
  * Checks if a secret key name is a key that is saved for one host.
  * @param {string} key Secret key name
  * @returns {boolean} True if it is a host key
  */
 function isHostSecretKey(key) {
-    return typeof key === 'string' && key.startsWith(HOST_SECRET_PREFIX) && key.length > HOST_SECRET_PREFIX.length;
+    return typeof key === 'string'
+        && key.startsWith(HOST_SECRET_PREFIX)
+        && isValidHostSecretSuffix(key.slice(HOST_SECRET_PREFIX.length));
+}
+
+/**
+ * Validates whether a secret key name is safe for storage and key management.
+ * @param {unknown} key Candidate secret key name
+ * @returns {key is string}
+ */
+export function isAllowedSecretKey(key) {
+    if (typeof key !== 'string' || !key) {
+        return false;
+    }
+    if (key.startsWith('_') || key.includes('..') || FORBIDDEN_SECRET_KEYS.has(key) || key in Object.prototype) {
+        return false;
+    }
+    if (key.startsWith(HOST_SECRET_PREFIX)) {
+        return isValidHostSecretSuffix(key.slice(HOST_SECRET_PREFIX.length));
+    }
+    return BUILTIN_SECRET_KEY_SET.has(key) || SAFE_CUSTOM_SECRET_KEY_RE.test(key);
 }
 
 export function primeSecretStateSnapshot(snapshot) {
@@ -484,7 +525,7 @@ export async function writeSecret(key, value, label, { allowEmpty, activate = tr
         }
 
         const { id } = await response.json();
-        if (shouldActivate) {
+        if (shouldActivate && Object.hasOwn(INPUT_MAP, key)) {
             // Clear the input field
             $(INPUT_MAP[key]).val('').trigger('input');
         }
@@ -896,10 +937,16 @@ async function openKeyManagerDialog(key) {
 }
 
 function registerSecretSlashCommands() {
-    const secretKeyEnumProvider = () => Object.values(SECRET_KEYS).map(key => new SlashCommandEnumValue(key, FRIENDLY_NAMES[key] || key, enumTypes.name, enumIcons.key));
+    const secretKeyEnumProvider = () => {
+        const keys = new Set([
+            ...Object.values(SECRET_KEYS),
+            ...Object.keys(secret_state || {}).filter(isAllowedSecretKey),
+        ]);
+        return [...keys].map(key => new SlashCommandEnumValue(key, FRIENDLY_NAMES[key] || key, enumTypes.name, enumIcons.key));
+    };
     const secretIdEnumProvider = (/** @type {SlashCommandExecutor} */ executor, /** @type {SlashCommandScope} */ _scope) => {
         const key = executor?.namedArgumentList?.find(x => x.name === 'key')?.value?.toString() || resolveSecretKey();
-        if (!key || !secret_state[key] || !Array.isArray(secret_state[key]) || secret_state[key].length === 0) {
+        if (!key || !isAllowedSecretKey(key) || !Object.hasOwn(secret_state, key) || !Array.isArray(secret_state[key]) || secret_state[key].length === 0) {
             return [];
         }
 
@@ -959,7 +1006,14 @@ function registerSecretSlashCommands() {
                 return '';
             }
 
-            const secrets = secret_state[key];
+            if (!isAllowedSecretKey(key)) {
+                if (!quiet) {
+                    toastr.error(t`Invalid secret key: ${key}`);
+                }
+                return '';
+            }
+
+            const secrets = Object.hasOwn(secret_state, key) ? secret_state[key] : undefined;
             if (!Array.isArray(secrets) || secrets.length === 0) {
                 if (!quiet) {
                     toastr.error(t`No saved secrets found for the key: ${key}`);
@@ -1046,7 +1100,14 @@ function registerSecretSlashCommands() {
                 return '';
             }
 
-            const secrets = secret_state[key];
+            if (!isAllowedSecretKey(key)) {
+                if (!quiet) {
+                    toastr.error(t`Invalid secret key: ${key}`);
+                }
+                return '';
+            }
+
+            const secrets = Object.hasOwn(secret_state, key) ? secret_state[key] : undefined;
             if (!Array.isArray(secrets) || secrets.length === 0) {
                 if (!quiet) {
                     toastr.error(t`No saved secrets found for the key: ${key}`);
@@ -1128,7 +1189,7 @@ function registerSecretSlashCommands() {
                 return '';
             }
 
-            if (!Object.values(SECRET_KEYS).includes(key) && !isHostSecretKey(key)) {
+            if (!isAllowedSecretKey(key)) {
                 if (!quiet) {
                     toastr.error(t`Invalid secret key: ${key}`);
                 }
@@ -1204,7 +1265,14 @@ function registerSecretSlashCommands() {
                 return '';
             }
 
-            const secrets = secret_state[key];
+            if (!isAllowedSecretKey(key)) {
+                if (!quiet) {
+                    toastr.error(t`Invalid secret key: ${key}`);
+                }
+                return '';
+            }
+
+            const secrets = Object.hasOwn(secret_state, key) ? secret_state[key] : undefined;
             if (!Array.isArray(secrets) || secrets.length === 0) {
                 if (!quiet) {
                     toastr.error(t`No saved secrets found for the key: ${key}`);
@@ -1283,7 +1351,14 @@ function registerSecretSlashCommands() {
                 return '';
             }
 
-            const secrets = secret_state[key];
+            if (!isAllowedSecretKey(key)) {
+                if (!quiet) {
+                    toastr.error(t`Invalid secret key: ${key}`);
+                }
+                return '';
+            }
+
+            const secrets = Object.hasOwn(secret_state, key) ? secret_state[key] : undefined;
             if (!Array.isArray(secrets) || secrets.length === 0) {
                 if (!quiet) {
                     toastr.error(t`No saved secrets found for the key: ${key}`);
@@ -1319,9 +1394,10 @@ function registerSecretSlashCommands() {
 export async function initSecrets() {
     $('#viewSecrets').on('click', viewSecrets);
     $(document).on('click', '.manage-api-keys', async function () {
-        const key = $(this).attr('data-key') || $(this).data('key');
-        if (!key || !(Object.values(SECRET_KEYS).includes(key) || isHostSecretKey(key))) {
-            console.error('Invalid key for manage-api-keys:', key);
+        const rawKey = $(this).attr('data-key') || $(this).data('key');
+        const key = typeof rawKey === 'string' ? rawKey.trim() : '';
+        if (!isAllowedSecretKey(key)) {
+            console.error('Invalid key for manage-api-keys:', rawKey);
             return;
         }
         await openKeyManagerDialog(key);

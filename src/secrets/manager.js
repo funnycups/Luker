@@ -82,13 +82,47 @@ export const SECRET_KEYS = {
     VOXSHERPA: 'api_key_voxsherpa',
 };
 
-const ALLOWED_SECRET_KEY_SET = new Set(Object.values(SECRET_KEYS).filter(k => k !== SECRET_KEYS._MIGRATED));
+const BUILTIN_SECRET_KEYS = Object.freeze(
+    Object.values(SECRET_KEYS).filter(k => k !== SECRET_KEYS._MIGRATED),
+);
+const BUILTIN_SECRET_KEY_SET = new Set(BUILTIN_SECRET_KEYS);
+const FORBIDDEN_SECRET_KEYS = new Set(['__proto__', 'constructor', 'prototype', SECRET_KEYS._MIGRATED]);
+const SAFE_CUSTOM_SECRET_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
+const SAFE_HOST_AUTHORITY_RE = /^(?:\[[0-9a-fA-F:]+\]|[A-Za-z0-9._-]+)(?::\d+)?$/;
+
+function isValidHostSecretSuffix(hostPart) {
+    if (!hostPart || hostPart.startsWith('.') || hostPart.includes('..') || !SAFE_HOST_AUTHORITY_RE.test(hostPart)) {
+        return false;
+    }
+    try {
+        const parsed = new URL(`http://${hostPart}`);
+        return parsed.pathname === '/'
+            && !parsed.username
+            && !parsed.password
+            && !parsed.search
+            && !parsed.hash;
+    } catch {
+        return false;
+    }
+}
 
 export function isAllowedSecretKey(key) {
-    return typeof key === 'string' && (
-        ALLOWED_SECRET_KEY_SET.has(key)
-        || (key.startsWith(HOST_SECRET_PREFIX) && key.length > HOST_SECRET_PREFIX.length)
-    );
+    if (typeof key !== 'string' || !key) {
+        return false;
+    }
+    if (key.startsWith('_') || key.includes('..') || FORBIDDEN_SECRET_KEYS.has(key) || key in Object.prototype) {
+        return false;
+    }
+    if (key.startsWith(HOST_SECRET_PREFIX)) {
+        return isValidHostSecretSuffix(key.slice(HOST_SECRET_PREFIX.length));
+    }
+    return BUILTIN_SECRET_KEY_SET.has(key) || SAFE_CUSTOM_SECRET_KEY_RE.test(key);
+}
+
+function assertAllowedSecretKey(key) {
+    if (!isAllowedSecretKey(key)) {
+        throw new Error(`Invalid secret key: ${String(key)}`);
+    }
 }
 
 export function parseStrictSecretId(source) {
@@ -255,10 +289,11 @@ export class SecretManager {
      * @returns {string} The ID of the newly created secret
      */
     writeSecret(key, value, label = 'Unlabeled', { activate = true } = {}) {
+        assertAllowedSecretKey(key);
         assertSecretsWritable();
         const secrets = this._readSecretsFile();
 
-        if (!Array.isArray(secrets[key])) {
+        if (!Object.hasOwn(secrets, key) || !Array.isArray(secrets[key])) {
             secrets[key] = [];
         }
 
@@ -285,6 +320,7 @@ export class SecretManager {
      * @param {string?} id Secret ID to delete
      */
     deleteSecret(key, id) {
+        assertAllowedSecretKey(key);
         assertSecretsWritable();
         if (!fs.existsSync(this.filePath)) {
             return;
@@ -321,11 +357,14 @@ export class SecretManager {
      * @returns {string} Secret value or empty string if not found
      */
     readSecret(key, id) {
-        if (!fs.existsSync(this.filePath)) {
+        if (!isAllowedSecretKey(key) || !fs.existsSync(this.filePath)) {
             return '';
         }
 
         const secrets = this._readSecretsFile();
+        if (!Object.hasOwn(secrets, key)) {
+            return '';
+        }
         const secretArray = secrets[key];
 
         if (Array.isArray(secretArray) && secretArray.length > 0) {
@@ -342,6 +381,7 @@ export class SecretManager {
      * @param {string} id ID of the secret to activate
      */
     rotateSecret(key, id) {
+        assertAllowedSecretKey(key);
         assertSecretsWritable();
         if (!fs.existsSync(this.filePath)) {
             return;
@@ -374,6 +414,7 @@ export class SecretManager {
      * @param {string} label New label for the secret
      */
     renameSecret(key, id, label) {
+        assertAllowedSecretKey(key);
         assertSecretsWritable();
         const secrets = this._readSecretsFile();
 
@@ -401,14 +442,13 @@ export class SecretManager {
         const secrets = fs.existsSync(this.filePath) ? this._readSecretsFile() : {};
         /** @type {SecretStateMap} */
         const state = {};
-        const hostKeys = Object.keys(secrets).filter(key => key.startsWith(HOST_SECRET_PREFIX));
+        const extraKeys = Object.keys(secrets)
+            .filter(key => !BUILTIN_SECRET_KEY_SET.has(key) && isAllowedSecretKey(key))
+            .sort();
 
-        for (const key of [...Object.values(SECRET_KEYS), ...hostKeys]) {
-            if (key === SECRET_KEYS._MIGRATED) {
-                continue;
-            }
-            const value = secrets[key];
-            if (value && Array.isArray(value) && value.length > 0) {
+        for (const key of [...BUILTIN_SECRET_KEYS, ...extraKeys]) {
+            const value = Object.hasOwn(secrets, key) ? secrets[key] : undefined;
+            if (Array.isArray(value) && value.length > 0) {
                 state[key] = value.map(secret => ({
                     id: secret.id,
                     value: this.getMaskedValue(secret.value, key),
@@ -447,7 +487,7 @@ export class SecretManager {
         const secrets = /** @type {FlatSecretKeys} */ (JSON.parse(fileContents));
         const values = Object.values(secrets);
 
-        if (secrets[SECRET_KEYS._MIGRATED] || values.length === 0 || values.some(v => Array.isArray(v))) {
+        if ((Object.hasOwn(secrets, SECRET_KEYS._MIGRATED) && secrets[SECRET_KEYS._MIGRATED]) || values.length === 0 || values.some(v => Array.isArray(v))) {
             return;
         }
 
@@ -455,6 +495,9 @@ export class SecretManager {
         const migratedSecrets = {};
 
         for (const [key, value] of Object.entries(secrets)) {
+            if (!isAllowedSecretKey(key)) {
+                continue;
+            }
             if (typeof value === 'string' && value.trim()) {
                 migratedSecrets[key] = [{
                     id: uuidv4(),
@@ -513,11 +556,8 @@ export function readSecret(directories, key, id = null) {
 export function readSecretState(directories) {
     const state = new SecretManager(directories).getSecretState();
     const result = /** @type {Record<string, boolean>} */ ({});
-    for (const key of Object.values(SECRET_KEYS)) {
-        if (key === SECRET_KEYS._MIGRATED) {
-            continue;
-        }
-        result[key] = Array.isArray(state[key]) && state[key].length > 0;
+    for (const [key, entries] of Object.entries(state)) {
+        result[key] = Array.isArray(entries) && entries.length > 0;
     }
     return result;
 }
@@ -531,7 +571,7 @@ export function getAllSecrets(directories) {
     const secrets = new SecretManager(directories).getAllSecrets();
     const result = /** @type {Record<string, string>} */ ({});
     for (const [key, values] of Object.entries(secrets)) {
-        if (key === SECRET_KEYS._MIGRATED) {
+        if (!isAllowedSecretKey(key)) {
             continue;
         }
         if (Array.isArray(values) && values.length > 0) {

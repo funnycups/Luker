@@ -95,8 +95,9 @@ jest.unstable_mockModule('../../public/scripts/slash-commands/SlashCommandScope.
     SlashCommandScope: class {},
 }));
 
+const renderTemplateMock = jest.fn(async () => '<div></div>');
 jest.unstable_mockModule('../../public/scripts/templates.js', () => ({
-    renderTemplateAsync: jest.fn(async () => '<div></div>'),
+    renderTemplateAsync: renderTemplateMock,
 }));
 
 jest.unstable_mockModule('../../public/scripts/textgen-settings.js', () => ({
@@ -374,5 +375,51 @@ describe('client writeSecret activate option forwarding', () => {
         expect(triggerCalls).toEqual([{ selector: '#api_key_openai', args: ['input'] }]);
         expect(clientEventEmit).toHaveBeenCalledWith('secret_written', 'api_key_openai');
         consoleWarnSpy.mockRestore();
+    });
+
+    test('.manage-api-keys click handler opens key manager for custom extension keys and rejects unsafe keys', async () => {
+        const onHandlers = [];
+        const prevDollarLocal = globalThis.$;
+        const jQueryCapture = (target) => {
+            const stub = prevDollarLocal(target);
+            const wrapped = {
+                ...stub,
+                on: (evt, selectorOrCb, maybeCb) => {
+                    onHandlers.push({ target, evt, selectorOrCb, maybeCb });
+                    return wrapped;
+                },
+                attr: (name) => (name === 'data-key' ? target?.datasetKey : undefined),
+                data: (name) => (name === 'key' ? target?.datasetKey : undefined),
+                find: () => wrapped,
+                scrollTop: () => wrapped,
+                toggle: () => wrapped,
+                empty: () => wrapped,
+                append: () => wrapped,
+            };
+            return wrapped;
+        };
+        globalThis.$ = jQueryCapture;
+        globalThis.jQuery = jQueryCapture;
+        renderTemplateMock.mockClear();
+        const errSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+        try {
+            await clientSecretsMod.initSecrets();
+            const manageEntry = onHandlers.find(h => h.evt === 'click' && h.selectorOrCb === '.manage-api-keys');
+            expect(manageEntry).toBeDefined();
+
+            for (const badKey of ['', '_migrated', '__proto__', 'constructor', 'prototype', '../evil', 'api_key_host_']) {
+                await manageEntry.maybeCb.call({ datasetKey: badKey });
+            }
+            expect(renderTemplateMock).not.toHaveBeenCalled();
+
+            await manageEntry.maybeCb.call({ datasetKey: 'ext_custom_api_key' });
+            expect(renderTemplateMock).toHaveBeenCalledWith('secretKeyManager', {
+                name: 'ext_custom_api_key',
+                key: 'ext_custom_api_key',
+            });
+        } finally {
+            errSpy.mockRestore();
+        }
     });
 });
