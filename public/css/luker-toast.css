@@ -413,9 +413,11 @@ body.activity-pill-visible #toast-container.toast-top-right {
 
 #toast-container .luker-toast-task-spinner {
     animation: luker-toast-spin 0.95s linear infinite;
+    will-change: transform;
 }
 
 @keyframes luker-toast-spin {
+    from { transform: rotate(0deg); }
     to { transform: rotate(360deg); }
 }
 

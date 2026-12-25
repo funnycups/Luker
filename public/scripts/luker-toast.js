@@ -1693,13 +1693,9 @@ export function createToastEngine() {
         surfaceEl.className = 'luker-toast-surface';
 
         const iconWrap = document.createElement('span');
-        iconWrap.className = 'luker-toast-icon';
+        iconWrap.className = isOngoingTask ? 'luker-toast-icon luker-toast-task-spinner' : 'luker-toast-icon';
         iconWrap.setAttribute('aria-hidden', 'true');
-        if (isOngoingTask) {
-            iconWrap.appendChild(createSvgIcon(ICON_PATHS.spinner, 'luker-toast-svg luker-toast-task-spinner'));
-        } else {
-            iconWrap.appendChild(createSvgIcon(ICON_PATHS[map.type] || ICON_PATHS.info, 'luker-toast-svg'));
-        }
+        iconWrap.appendChild(createSvgIcon(isOngoingTask ? ICON_PATHS.spinner : (ICON_PATHS[map.type] || ICON_PATHS.info), 'luker-toast-svg'));
 
         const bodyEl = document.createElement('div');
         bodyEl.className = 'luker-toast-body';
@@ -1770,13 +1766,9 @@ export function createToastEngine() {
             capsuleEl.tabIndex = 0;
 
             const capIconWrap = document.createElement('span');
-            capIconWrap.className = 'luker-toast-capsule-icon';
+            capIconWrap.className = isOngoingTask ? 'luker-toast-capsule-icon luker-toast-task-spinner' : 'luker-toast-capsule-icon';
             capIconWrap.setAttribute('aria-hidden', 'true');
-            if (isOngoingTask) {
-                capIconWrap.appendChild(createSvgIcon(ICON_PATHS.spinner, 'luker-toast-svg luker-toast-task-spinner'));
-            } else {
-                capIconWrap.appendChild(createSvgIcon(ICON_PATHS[map.type] || ICON_PATHS.info, 'luker-toast-svg'));
-            }
+            capIconWrap.appendChild(createSvgIcon(isOngoingTask ? ICON_PATHS.spinner : (ICON_PATHS[map.type] || ICON_PATHS.info), 'luker-toast-svg'));
 
             capsuleLabelEl = document.createElement('span');
             capsuleLabelEl.className = 'luker-toast-capsule-label';

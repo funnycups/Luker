@@ -70,6 +70,7 @@
 /* ---- Status Icons ---- */
 
 .ri-status {
+    display: inline-block;
     font-weight: 700;
 }
 
@@ -88,11 +89,18 @@
 .ri-running {
     color: #2196f3;
     animation: ri-spin 1.2s linear infinite;
+    will-change: transform;
 }
 
 @keyframes ri-spin {
     from { transform: rotate(0deg); }
     to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .ri-running {
+        animation: none;
+    }
 }
 
 /* ---- Abort Request ---- */

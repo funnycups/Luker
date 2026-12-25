@@ -308,8 +308,17 @@ describe('closability and minimizability DOM chrome', () => {
         const $task = toastr.info('Indexing...', '', { timeOut: 0, tapToDismiss: false });
         expect($task.find('.toast-close-button')).toHaveLength(0);
         expect($task.find('.luker-toast-minimize-button')).toHaveLength(1);
-        expect($task.find('.luker-toast-surface .luker-toast-task-spinner')).toHaveLength(1);
-        expect($task.find('.luker-toast-capsule .luker-toast-task-spinner')).toHaveLength(1);
+        const surfaceSpinners = $task.find('.luker-toast-surface .luker-toast-task-spinner');
+        const capsuleSpinners = $task.find('.luker-toast-capsule .luker-toast-task-spinner');
+        expect(surfaceSpinners).toHaveLength(1);
+        expect(capsuleSpinners).toHaveLength(1);
+        // Spinner animation must live on the HTML icon wrapper (not on <svg>) so
+        // browsers with non-1x zoom can composite transform rotation off the main thread.
+        expect(surfaceSpinners[0].tagName).toBe('SPAN');
+        expect(capsuleSpinners[0].tagName).toBe('SPAN');
+        expect(surfaceSpinners[0].querySelector('svg.luker-toast-svg')).not.toBeNull();
+        expect(capsuleSpinners[0].querySelector('svg.luker-toast-svg')).not.toBeNull();
+        expect($task.find('svg.luker-toast-task-spinner')).toHaveLength(0);
         expect($task.hasClass('toast-non-interactable')).toBe(true);
         // Clicking body does NOT dismiss ongoing task
         $task.find('.toast-message')[0].click();
