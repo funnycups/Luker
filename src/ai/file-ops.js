@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { Buffer } from 'node:buffer';
+
 import * as Diff from 'diff';
+import mime from 'mime-types';
 
 import { dirnameVfs, normalizeVfsPath, splitVfsPath } from './vfs/path-utils.js';
 
 // downstream-limit(protocol): default wb_read page window (300 lines) keeping single read calls bounded within model context
 const DEFAULT_READ_LINE_LIMIT = 300;
+// Structural binary-probe prefix window (8 KiB) for NUL-byte inspection prior to UTF-8 decoding
+const BINARY_PROBE_WINDOW = 8192;
 
 // Structural snippet context half-window (characters left and right of anchor hit)
 const SNIPPET_HALF_WINDOW = 80;
@@ -149,22 +154,95 @@ function replaceAllOccurrences(haystack, needle, replacement) {
     return haystack.split(needle).join(replacement);
 }
 
+function detectUtf16Bom(buf) {
+    if (!buf || buf.byteLength < 2) return null;
+    if (buf[0] === 0xff && buf[1] === 0xfe) {
+        if (buf.byteLength >= 4 && buf[2] === 0x00 && buf[3] === 0x00) {
+            return null;
+        }
+        return 'utf-16le';
+    }
+    if (buf[0] === 0xfe && buf[1] === 0xff) {
+        return 'utf-16be';
+    }
+    return null;
+}
+
+function hasBinaryMagicHeader(buf) {
+    if (buf.byteLength >= 5 && buf[0] === 0x25 && buf[1] === 0x50 && buf[2] === 0x44 && buf[3] === 0x46 && buf[4] === 0x2d) {
+        return true; // %PDF-
+    }
+    if (buf.byteLength >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47
+        && buf[4] === 0x0d && buf[5] === 0x0a && buf[6] === 0x1a && buf[7] === 0x0a) {
+        return true; // PNG
+    }
+    if (buf.byteLength >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+        return true; // JPEG
+    }
+    if (buf.byteLength >= 4 && buf[0] === 0x50 && buf[1] === 0x4b && (buf[2] === 0x03 || buf[2] === 0x05 || buf[2] === 0x07)) {
+        return true; // ZIP / OOXML / ODF / EPUB
+    }
+    if (buf.byteLength >= 8 && buf[0] === 0xd0 && buf[1] === 0xcf && buf[2] === 0x11 && buf[3] === 0xe0
+        && buf[4] === 0xa1 && buf[5] === 0xb1 && buf[6] === 0x1a && buf[7] === 0xe1) {
+        return true; // OLE2 Office container
+    }
+    return false;
+}
+
+function isBinaryBuffer(buf) {
+    if (!buf || buf.byteLength === 0) return false;
+    if (detectUtf16Bom(buf)) return false;
+    if (hasBinaryMagicHeader(buf)) return true;
+    const probe = buf.byteLength > BINARY_PROBE_WINDOW ? buf.subarray(0, BINARY_PROBE_WINDOW) : buf;
+    for (let i = 0; i < probe.byteLength; i += 1) {
+        if (probe[i] === 0x00) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /**
  * Read a slice of a VFS file formatted with 1-based line numbers (`123 | line`).
+ * Binary files return structured metadata instead of garbled UTF-8 text.
  *
  * @param {import('just-bash').IFileSystem} vfs
  * @param {{ path: string, offset?: number, limit?: number }} options
- * @returns {Promise<{ path: string, offset: number, limit: number, totalLines: number, content: string }>}
+ * @returns {Promise<{ path: string, offset: number, limit: number, totalLines: number, content: string, binary?: boolean, bytes?: number, mime?: string }>}
  */
 export async function readVfsLines(vfs, { path: rawPath, offset = 1, limit = DEFAULT_READ_LINE_LIMIT } = {}) {
     if (typeof rawPath !== 'string' || !rawPath.trim()) {
         throw new TypeError('readVfsLines: path must be a non-empty string');
     }
     const normalizedPath = normalizeVfsPath(rawPath);
-    const raw = await vfs.readFile(normalizedPath, 'utf8');
-
     const safeOffset = Math.max(1, Math.floor(Number(offset) || 1));
     const safeLimit = Math.max(1, Math.floor(Number(limit) || DEFAULT_READ_LINE_LIMIT));
+
+    let raw;
+    if (typeof vfs.readFileBuffer === 'function') {
+        const buf = await vfs.readFileBuffer(normalizedPath);
+        if (isBinaryBuffer(buf)) {
+            const detectedMime = String(mime.lookup(normalizedPath) || 'application/octet-stream');
+            return {
+                path: normalizedPath,
+                binary: true,
+                bytes: buf.byteLength,
+                mime: detectedMime,
+                offset: safeOffset,
+                limit: safeLimit,
+                totalLines: 0,
+                content: `[Binary file: ${normalizedPath} (${buf.byteLength} bytes, ${detectedMime}). Cannot be displayed as UTF-8 text lines.]`,
+            };
+        }
+        const utf16Encoding = detectUtf16Bom(buf);
+        if (utf16Encoding) {
+            raw = new TextDecoder(utf16Encoding).decode(buf.subarray(2));
+        } else {
+            raw = Buffer.from(buf.buffer, buf.byteOffset, buf.byteLength).toString('utf8');
+        }
+    } else {
+        raw = await vfs.readFile(normalizedPath, 'utf8');
+    }
 
     if (raw.length === 0) {
         return {

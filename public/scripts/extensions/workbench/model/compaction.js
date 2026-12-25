@@ -4,11 +4,16 @@
 // and history compaction into factual `<context_summary>` checkpoints for the
 // unified Workbench Agent. Pure module (no DOM dependencies).
 
-import { extractTextContent, normalizeImageAttachments } from '../../../lib/multimodal-messages.js';
+import {
+    extractTextContent,
+    isNativeDocumentAttachment,
+    normalizeChatAttachments,
+} from '../../../lib/multimodal-messages.js';
 
 export const DEFAULT_CONTEXT_BUDGET = 1000000;
 export const DEFAULT_RESPONSE_RESERVE = 65535;
 export const IMAGE_ESTIMATE_TOKENS = 1400;
+export const FILE_DOCUMENT_ESTIMATE_TOKENS = 1400;
 const MIN_EFFECTIVE_WINDOW = 4096;
 const COMPACTION_RATIO = 0.9;
 
@@ -166,16 +171,29 @@ export function estimateMessageTokens(messages) {
             }
         }
         let imageCount = 0;
+        let nativeFileCount = 0;
         if (Array.isArray(msg.content)) {
             for (const part of msg.content) {
-                if (part && typeof part === 'object' && (part.type === 'image_url' || part.type === 'image')) {
+                if (!part || typeof part !== 'object') continue;
+                if (part.type === 'image_url' || part.type === 'image') {
                     imageCount += 1;
+                } else if (part.type === 'file') {
+                    nativeFileCount += 1;
                 }
             }
         }
-        const atts = normalizeImageAttachments(msg.attachments);
-        imageCount += atts.length;
+        const atts = normalizeChatAttachments(msg.attachments);
+        for (const att of atts) {
+            if (att.kind === 'image') {
+                imageCount += 1;
+            } else if (isNativeDocumentAttachment(att)) {
+                nativeFileCount += 1;
+            } else {
+                total += estimateTextTokens(`[Attached file: /attachments/${att.name || att.path}]`);
+            }
+        }
         total += imageCount * IMAGE_ESTIMATE_TOKENS;
+        total += nativeFileCount * FILE_DOCUMENT_ESTIMATE_TOKENS;
     }
     return total;
 }
@@ -205,12 +223,20 @@ export function groupExchangeBlocks(messages) {
     return groups;
 }
 
+function formatAttachmentForTranscript(att) {
+    if (att.kind === 'file') {
+        const label = att.name ? `${att.name} (${att.path})` : att.path;
+        return `[File attachment: ${label}]`;
+    }
+    return `[Image attachment: ${att.path}]`;
+}
+
 function formatMessageForTranscript(msg, { omitToolBody = false } = {}) {
     if (!msg || typeof msg !== 'object') return '';
     const role = String(msg.role || 'unknown').toUpperCase();
     const parts = [];
     const text = extractTextContent(msg.content).trim();
-    const atts = normalizeImageAttachments(msg.attachments);
+    const atts = normalizeChatAttachments(msg.attachments);
 
     if (msg.role === 'tool') {
         const header = `[TOOL ${msg.tool_call_id || ''}]`.trim();
@@ -222,7 +248,7 @@ function formatMessageForTranscript(msg, { omitToolBody = false } = {}) {
             parts.push(`${header} (empty)`);
         }
         if (atts.length > 0) {
-            parts.push(atts.map(a => `[Image attachment: ${a.path}]`).join('\n'));
+            parts.push(atts.map(formatAttachmentForTranscript).join('\n'));
         }
         return parts.join('\n');
     }
@@ -238,7 +264,7 @@ function formatMessageForTranscript(msg, { omitToolBody = false } = {}) {
         parts.push(`[${role} TOOL_CALLS]\n${callsDesc}`);
     }
     if (atts.length > 0) {
-        parts.push(atts.map(a => `[Image attachment: ${a.path}]`).join('\n'));
+        parts.push(atts.map(formatAttachmentForTranscript).join('\n'));
     }
     return parts.join('\n');
 }

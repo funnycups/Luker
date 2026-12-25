@@ -2734,8 +2734,32 @@ export interface ServerPluginGroupsServiceApi {
 export interface ServerPluginAiApi {
     beginTurn(
         owner: PluginUserOwner,
-        params: { sessionId?: string; turnId: string; tabId?: string | null },
-    ): { sessionId: string; turnId: string; tabId: string | null; startedAt: string };
+        params: {
+            sessionId?: string;
+            turnId: string;
+            tabId?: string | null;
+            attachments?: Array<{
+                path: string;
+                name?: string;
+                mime?: string;
+                size?: number;
+                kind?: 'image' | 'file';
+            }>;
+        },
+    ): {
+        sessionId: string;
+        turnId: string;
+        tabId: string | null;
+        startedAt: string;
+        attachments: Array<{
+            path: string;
+            vfsPath: string;
+            name: string;
+            mime: string;
+            size: number;
+            kind: 'image' | 'file';
+        }>;
+    };
     finalizeTurn(
         owner: PluginUserOwner,
         params: { sessionId?: string; turnId: string },

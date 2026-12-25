@@ -610,9 +610,9 @@ export function groupSessions(list, now = Date.now()) {
     ].filter(Boolean);
 }
 
-/** Session title from the first question (or image placeholder when text is empty). */
+/** Session title from the first question (or attachment placeholder when text is empty). */
 export function titleFrom(text, attachments = []) {
-    const raw = buildAttachmentSummaryLabel(text, attachments, i18n('[Image]'));
+    const raw = buildAttachmentSummaryLabel(text, attachments, i18n('[Image]'), i18n('[File]'));
     const one = String(raw || '').replace(/\s+/g, ' ').trim();
     return one.length > 28 ? `${one.slice(0, 27)}…` : one || i18n('New conversation');
 }

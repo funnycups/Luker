@@ -1,11 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// Shared DOM image attachment tray, message attachment grid, and lightbox
+// Shared DOM attachment tray, message attachment grid, and image lightbox
 // overlay for Workbench, SD Lens, Character Builder, and CardApp Studio.
+// Defaults to image-only (`acceptMode: 'images'`); Workbench Ask opts into
+// `acceptMode: 'all'` to accept ordinary files alongside images.
 
 import { h, clear, put } from './util.js';
 import { sharedIcon } from './ui.js';
-import { normalizeImageAttachments } from '../lib/multimodal-messages.js';
+import {
+    formatAttachmentSize,
+    normalizeChatAttachments,
+    normalizeImageAttachments,
+} from '../lib/multimodal-messages.js';
 import { resolvePublicAssetUrl } from '../lib/asset-url.js';
 
 const CSS_LINK_ID = 'luker-lens-shared-image-attachments-css';
@@ -132,14 +138,14 @@ function isImageFile(file) {
     return /\.(png|jpe?g|webp|gif|bmp|jfif)$/i.test(name);
 }
 
-function extractImageFilesFromDataTransfer(dt) {
+function extractFilesFromDataTransfer(dt, { allowAllFiles = false } = {}) {
     if (!dt) return [];
     const files = [];
     if (dt.items && dt.items.length > 0) {
         for (const item of dt.items) {
             if (item?.kind === 'file') {
                 const file = item.getAsFile?.();
-                if (file && isImageFile(file)) {
+                if (file && (allowAllFiles || isImageFile(file))) {
                     files.push(file);
                 }
             }
@@ -147,7 +153,7 @@ function extractImageFilesFromDataTransfer(dt) {
     }
     if (files.length === 0 && dt.files && dt.files.length > 0) {
         for (const file of dt.files) {
-            if (isImageFile(file)) {
+            if (allowAllFiles || isImageFile(file)) {
                 files.push(file);
             }
         }
@@ -155,14 +161,20 @@ function extractImageFilesFromDataTransfer(dt) {
     return files;
 }
 
+function basenameFromPath(rawPath) {
+    const clean = String(rawPath || '').trim().split(/[?#]/, 1)[0];
+    return clean.split(/[\\/]/).pop() || '';
+}
+
 /**
- * Creates a reusable, memory-staged image attachment controller bound to any
- * composer container and textarea. Pending images remain in memory as `File`
- * + `blob:` preview URLs until `commit(uploader)` is called on send.
+ * Creates a reusable, memory-staged attachment controller bound to any
+ * composer container and textarea. Pending items remain in memory as `File`
+ * + `blob:` preview URLs (for images) until `commit(uploader)` is called on send.
  *
  * @param {{
  *   composerEl?: HTMLElement | null,
  *   textareaEl?: HTMLTextAreaElement | null,
+ *   acceptMode?: 'images' | 'all',
  *   disabled?: boolean,
  *   buttonClass?: string,
  *   renderIcon?: Function,
@@ -175,6 +187,7 @@ function extractImageFilesFromDataTransfer(dt) {
 export function createImageAttachmentTray({
     composerEl = null,
     textareaEl = null,
+    acceptMode = 'images',
     disabled = false,
     buttonClass = '',
     renderIcon = sharedIcon,
@@ -185,6 +198,7 @@ export function createImageAttachmentTray({
 } = {}) {
     ensureImageAttachmentsStyles(doc);
 
+    const allowAllFiles = acceptMode === 'all';
     let isDisabled = Boolean(disabled);
     let nextId = 1;
     let items = [];
@@ -192,7 +206,7 @@ export function createImageAttachmentTray({
 
     const fileInput = h('input', {
         type: 'file',
-        accept: 'image/*',
+        ...(allowAllFiles ? {} : { accept: 'image/*' }),
         multiple: true,
         hidden: true,
         disabled: isDisabled,
@@ -206,18 +220,19 @@ export function createImageAttachmentTray({
         },
     });
 
+    const attachLabel = allowAllFiles ? i18n('Attach files or images') : i18n('Attach images');
     const attachButton = h('button', {
         type: 'button',
         class: `lw-att-btn ${buttonClass}`.trim(),
-        title: i18n('Attach images'),
-        'aria-label': i18n('Attach images'),
+        title: attachLabel,
+        'aria-label': attachLabel,
         disabled: isDisabled,
         dataset: { lwRole: 'att-button' },
         onClick: () => {
             if (isDisabled) return;
             fileInput.click();
         },
-    }, renderIcon('image', { size: 16 }));
+    }, renderIcon(allowAllFiles ? 'paperclip' : 'image', { size: 16 }));
 
     const trayEl = h('div', {
         class: 'lw-att-tray',
@@ -257,6 +272,36 @@ export function createImageAttachmentTray({
         clear(trayEl);
         trayEl.hidden = items.length === 0;
         for (const item of items) {
+            if (item.mediaKind === 'file') {
+                const displayName = item.name || basenameFromPath(item.path) || i18n('Attached file');
+                const sizeText = formatAttachmentSize(item.size);
+                const removeBtn = h('button', {
+                    type: 'button',
+                    class: 'lw-att-chip-remove',
+                    title: i18n('Remove attachment'),
+                    'aria-label': i18n('Remove attachment'),
+                    disabled: isDisabled,
+                    dataset: { lwRole: 'att-remove', attId: item.id },
+                    onClick: (e) => {
+                        e.stopPropagation();
+                        if (isDisabled) return;
+                        removeById(item.id);
+                    },
+                }, renderIcon('x', { size: 11 }));
+
+                put(trayEl, h('div', {
+                    class: 'lw-att-chip lw-att-file-chip',
+                    title: displayName,
+                    dataset: { lwRole: 'att-chip', attId: item.id, attKind: item.kind, mediaKind: 'file' },
+                },
+                renderIcon('file', { size: 15, className: 'lw-att-file-icon' }),
+                h('div', { class: 'lw-att-file-meta' },
+                    h('span', { class: 'lw-att-file-name', text: displayName }),
+                    sizeText ? h('span', { class: 'lw-att-file-size', text: sizeText }) : null),
+                removeBtn));
+                continue;
+            }
+
             const imgEl = createPreviewImg(item);
             const previewBtn = h('button', {
                 type: 'button',
@@ -285,7 +330,7 @@ export function createImageAttachmentTray({
 
             put(trayEl, h('div', {
                 class: 'lw-att-chip',
-                dataset: { lwRole: 'att-chip', attId: item.id, attKind: item.kind },
+                dataset: { lwRole: 'att-chip', attId: item.id, attKind: item.kind, mediaKind: 'image' },
             }, previewBtn, removeBtn));
         }
     }
@@ -301,20 +346,24 @@ export function createImageAttachmentTray({
         let added = 0;
         let rejected = 0;
         for (const file of arr) {
-            if (!isImageFile(file)) {
+            const isImg = isImageFile(file);
+            if (!allowAllFiles && !isImg) {
                 rejected += 1;
                 continue;
             }
-            const previewUrl = typeof URL?.createObjectURL === 'function'
+            const previewUrl = (isImg && typeof URL?.createObjectURL === 'function')
                 ? URL.createObjectURL(file)
                 : '';
+            const size = Number.isFinite(Number(file.size)) ? Math.floor(Number(file.size)) : undefined;
             items.push({
                 id: `att_${nextId++}`,
                 kind: 'file',
+                mediaKind: isImg ? 'image' : 'file',
                 file,
                 previewUrl,
                 name: String(file.name || '').trim(),
                 mime: String(file.type || '').trim(),
+                size,
             });
             added += 1;
         }
@@ -329,13 +378,15 @@ export function createImageAttachmentTray({
 
     function setManagedItems(attachments, { cloneOnCommit = false } = {}) {
         clearItems();
-        for (const att of normalizeImageAttachments(attachments)) {
+        for (const att of normalizeChatAttachments(attachments)) {
             items.push({
                 id: `att_${nextId++}`,
                 kind: 'managed',
+                mediaKind: att.kind,
                 path: att.path,
                 name: att.name || '',
                 mime: att.mime || '',
+                size: att.size,
                 previewUrl: '',
                 cloneOnCommit: Boolean(cloneOnCommit),
             });
@@ -385,7 +436,7 @@ export function createImageAttachmentTray({
             ? await uploader(localEntries.map(entry => entry.file))
             : [];
         if (uploadedList.length !== localEntries.length) {
-            throw new Error('Image attachment upload returned an unexpected number of results.');
+            throw new Error('Attachment upload returned an unexpected number of results.');
         }
 
         let copyMap = new Map();
@@ -405,11 +456,15 @@ export function createImageAttachmentTray({
                     path: nextPath,
                     ...(entry.name ? { name: entry.name } : {}),
                     ...(entry.mime ? { mime: entry.mime } : {}),
+                    ...(entry.size !== undefined ? { size: entry.size } : {}),
+                    ...(entry.mediaKind === 'file' || allowAllFiles ? { kind: entry.mediaKind } : {}),
                 });
             }
         }
 
-        const normalized = normalizeImageAttachments(resolved);
+        const normalized = allowAllFiles
+            ? normalizeChatAttachments(resolved)
+            : normalizeImageAttachments(resolved);
         if (clearAfter) {
             clearItems();
         }
@@ -418,13 +473,13 @@ export function createImageAttachmentTray({
 
     const onPaste = (e) => {
         if (isDisabled) return;
-        const images = extractImageFilesFromDataTransfer(e.clipboardData);
-        if (images.length === 0) return;
+        const files = extractFilesFromDataTransfer(e.clipboardData, { allowAllFiles });
+        if (files.length === 0) return;
         const hasPlainText = Boolean(e.clipboardData?.getData?.('text/plain'));
         if (!hasPlainText) {
             e.preventDefault();
         }
-        addFiles(images);
+        addFiles(files);
     };
 
     const hasFileDrag = (e) => {
@@ -460,10 +515,10 @@ export function createImageAttachmentTray({
         dragDepth = 0;
         composerEl.classList.remove('lw-att-drop-active');
         if (isDisabled) return;
-        const images = extractImageFilesFromDataTransfer(e.dataTransfer);
-        if (images.length === 0) return;
+        const files = extractFilesFromDataTransfer(e.dataTransfer, { allowAllFiles });
+        if (files.length === 0) return;
         e.preventDefault();
-        addFiles(images);
+        addFiles(files);
     };
 
     textareaEl?.addEventListener('paste', onPaste);
@@ -506,9 +561,9 @@ export function createImageAttachmentTray({
 }
 
 /**
- * Renders persisted image attachments inside a sent user message bubble.
+ * Renders persisted image and file attachments inside a sent user message bubble.
  *
- * @param {Array<{ path: string, name?: string, mime?: string }>} attachments
+ * @param {Array<{ path: string, name?: string, mime?: string, size?: number, kind?: 'image' | 'file' }>} attachments
  * @param {{
  *   loadPreview?: ((path: string) => Promise<string>) | null,
  *   className?: string,
@@ -523,7 +578,7 @@ export function renderMessageAttachments(attachments, {
     doc = globalThis.document,
     renderIcon = sharedIcon,
 } = {}) {
-    const list = normalizeImageAttachments(attachments);
+    const list = normalizeChatAttachments(attachments);
     if (list.length === 0) return null;
     ensureImageAttachmentsStyles(doc);
 
@@ -531,6 +586,24 @@ export function renderMessageAttachments(attachments, {
         class: `lw-att-msg-grid ${className}`.trim(),
         dataset: { lwRole: 'msg-attachments' },
     }, list.map(att => {
+        if (att.kind === 'file') {
+            const displayName = att.name || basenameFromPath(att.path) || i18n('Attached file');
+            const sizeText = formatAttachmentSize(att.size);
+            return h('a', {
+                class: 'lw-att-msg-file',
+                href: att.path,
+                target: '_blank',
+                rel: 'noopener noreferrer',
+                title: displayName,
+                'aria-label': `${i18n('Open attached file')}: ${displayName}`,
+                dataset: { lwRole: 'msg-att-file', filePath: att.path },
+            },
+            renderIcon('file', { size: 15, className: 'lw-att-file-icon' }),
+            h('span', { class: 'lw-att-file-meta' },
+                h('span', { class: 'lw-att-file-name', text: displayName }),
+                sizeText ? h('span', { class: 'lw-att-file-size', text: sizeText }) : null));
+        }
+
         const useAsyncPreview = typeof loadPreview === 'function';
         const img = useAsyncPreview
             ? h('img', { alt: att.name || i18n('Attached image'), dataset: { imagePath: att.path, loading: 'true' } })

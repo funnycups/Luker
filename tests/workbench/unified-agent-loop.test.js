@@ -190,7 +190,7 @@ describe('Unified Workbench Agent loop, tools, turn lifecycle, and inline diff/u
         expect(callsLog[0]).toBe('flush');
         expect(callsLog[1].url).toBe('/api/ai/turns/begin');
         expect(callsLog[1].headers['X-CSRF-Token']).toBe('csrf-123');
-        expect(callsLog[1].body).toEqual({ sessionId: 'sess_1', turnId: 'turn_1', tabId: 'tab_42' });
+        expect(callsLog[1].body).toEqual({ sessionId: 'sess_1', turnId: 'turn_1', tabId: 'tab_42', attachments: [] });
         expect(callsLog[2].url).toBe('/api/ai/vfs/bash');
         expect(callsLog[2].body).toEqual({
             sessionId: 'sess_1',
@@ -520,6 +520,7 @@ describe('Unified Workbench Agent loop, tools, turn lifecycle, and inline diff/u
             maxContext: 1000000,
             maxTokens: 65535,
             acceptsImages: true,
+            acceptsFiles: true,
         });
         expect(builtinCtx.presets.builtins.getSync).toHaveBeenCalledWith('luker:builtin:plugin-only');
 
@@ -556,6 +557,7 @@ describe('Unified Workbench Agent loop, tools, turn lifecycle, and inline diff/u
             maxContext: 128000,
             maxTokens: 8192,
             acceptsImages: false,
+            acceptsFiles: false,
         });
     });
 

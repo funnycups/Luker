@@ -3,7 +3,10 @@
 import { describe, test, expect, jest } from '@jest/globals';
 
 import {
+    normalizeChatAttachments,
     normalizeImageAttachments,
+    isNativeDocumentAttachment,
+    collectAttachmentsFromRecords,
     extractTextContent,
     buildAttachmentSummaryLabel,
     collectAttachmentPathsFromRecords,
@@ -12,6 +15,11 @@ import {
     mergeMultimodalContent,
 } from '../../public/scripts/lib/multimodal-messages.js';
 import { applyMacroSubstitution } from '../../public/scripts/generate-task.js';
+import {
+    convertClaudeMessages,
+    convertGooglePrompt,
+    embedOpenRouterMedia,
+} from '../../src/prompt-converters.js';
 
 describe('lib/multimodal-messages', () => {
     test('normalizes, deduplicates, and extracts attachment paths cleanly', () => {
@@ -160,5 +168,170 @@ describe('lib/multimodal-messages', () => {
             img2,
         ]);
         expect(JSON.stringify(combined)).not.toContain('[object Object]');
+    });
+
+    test('normalizeChatAttachments preserves image/file kinds, sizes, and native document detection', () => {
+        const list = normalizeChatAttachments([
+            { path: '/user/images/_ai_attachments/a.png', name: 'shot.png', mime: 'image/png' },
+            { path: '/user/files/_ai_attachments/b.txt', name: 'logs.txt', mime: 'text/plain', size: 2048 },
+            { path: '/user/files/_ai_attachments/c.pdf', name: 'manual.pdf', mime: 'application/pdf', size: 10240, kind: 'file' },
+            { path: '/user/files/_ai_attachments/b.txt', name: 'dup.txt' },
+        ]);
+        expect(list).toEqual([
+            { path: '/user/images/_ai_attachments/a.png', name: 'shot.png', mime: 'image/png', kind: 'image' },
+            { path: '/user/files/_ai_attachments/b.txt', name: 'logs.txt', mime: 'text/plain', size: 2048, kind: 'file' },
+            { path: '/user/files/_ai_attachments/c.pdf', name: 'manual.pdf', mime: 'application/pdf', size: 10240, kind: 'file' },
+        ]);
+        expect(isNativeDocumentAttachment(list[0])).toBe(false);
+        expect(isNativeDocumentAttachment(list[1])).toBe(false);
+        expect(isNativeDocumentAttachment(list[2])).toBe(true);
+        expect(isNativeDocumentAttachment({ path: '/user/files/_ai_attachments/deck.pptx', name: 'deck.pptx' })).toBe(true);
+        expect(isNativeDocumentAttachment({ path: '/user/files/_ai_attachments/sheet.xlsx', name: 'sheet.xlsx' })).toBe(true);
+
+        const collected = collectAttachmentsFromRecords([
+            { role: 'user', attachments: [list[0], list[1]] },
+            { role: 'user', attachments: [list[1], list[2]] },
+        ]);
+        expect(collected).toHaveLength(3);
+
+        expect(buildAttachmentSummaryLabel('', [list[1]], '[Image]', '[File]')).toBe('logs.txt');
+        expect(buildAttachmentSummaryLabel('', [list[1], list[2]], '[Image]', '[File]')).toBe('[File] (2)');
+    });
+
+    test('hydrateMessagesForLlm emits VFS path annotations for files and canonical file parts for native documents when acceptsFiles is true', async () => {
+        const loader = jest.fn(async (p) => {
+            if (p.endsWith('.pdf')) return `data:application/pdf;base64,${Buffer.from('%PDF-1.7').toString('base64')}`;
+            if (p.endsWith('.png')) return `data:image/png;base64,${Buffer.from('PNG').toString('base64')}`;
+            throw new Error(`Text files must not be loaded into prompt: ${p}`);
+        });
+
+        const messages = [
+            {
+                role: 'user',
+                content: 'Analyze these files',
+                attachments: [
+                    { path: '/user/files/_ai_attachments/u1.log', name: 'server.log', mime: 'text/plain', size: 2048, kind: 'file' },
+                    { path: '/user/files/_ai_attachments/u2.pdf', name: 'report.pdf', mime: 'application/pdf', size: 10240, kind: 'file' },
+                    { path: '/user/images/_ai_attachments/i1.png', name: 'screen.png', mime: 'image/png', kind: 'image' },
+                ],
+            },
+        ];
+
+        const vfsMap = new Map([
+            ['/user/files/_ai_attachments/u1.log', '/attachments/server.log'],
+            ['/user/files/_ai_attachments/u2.pdf', '/attachments/report.pdf'],
+            ['/user/images/_ai_attachments/i1.png', '/attachments/screen.png'],
+        ]);
+
+        const withFiles = await hydrateMessagesForLlm(messages, {
+            loadDataUrl: loader,
+            vfsPathByAttachmentPath: vfsMap,
+            acceptsImages: true,
+            acceptsFiles: true,
+        });
+
+        expect(loader).toHaveBeenCalledTimes(2);
+        expect(loader).not.toHaveBeenCalledWith('/user/files/_ai_attachments/u1.log', expect.anything());
+        expect(withFiles[0].content[0].type).toBe('text');
+        expect(withFiles[0].content[0].text).toContain('Analyze these files');
+        expect(withFiles[0].content[0].text).toContain('/attachments/server.log');
+        expect(withFiles[0].content[0].text).toContain('wb_read or wb_bash');
+        expect(withFiles[0].content[0].text).toContain('/attachments/report.pdf');
+        expect(withFiles[0].content).toContainEqual({
+            type: 'image_url',
+            image_url: { url: `data:image/png;base64,${Buffer.from('PNG').toString('base64')}` },
+        });
+        expect(withFiles[0].content).toContainEqual({
+            type: 'file',
+            file: {
+                filename: 'report.pdf',
+                file_data: `data:application/pdf;base64,${Buffer.from('%PDF-1.7').toString('base64')}`,
+            },
+        });
+
+        // When acceptsFiles is false (and acceptsImages is false), only compact annotations remain
+        loader.mockClear();
+        const textOnly = await hydrateMessagesForLlm(messages, {
+            loadDataUrl: loader,
+            vfsPathByAttachmentPath: vfsMap,
+            acceptsImages: false,
+            acceptsFiles: false,
+        });
+        expect(loader).not.toHaveBeenCalled();
+        expect(typeof textOnly[0].content).toBe('string');
+        expect(textOnly[0].content).toContain('/attachments/server.log');
+        expect(textOnly[0].content).toContain('/attachments/report.pdf');
+        expect(textOnly[0].content).toContain('[Image omitted: screen.png]');
+    });
+
+    test('hydrated native document file parts convert cleanly through Claude, Gemini, and OpenAI Chat wire converters', async () => {
+        const pdfB64 = Buffer.from('%PDF-1.7\nhello').toString('base64');
+        const pptxB64 = Buffer.from('PK\x03\x04slide').toString('base64');
+        const loader = jest.fn(async (p) => (
+            p.endsWith('.pdf')
+                ? `data:application/octet-stream;base64,${pdfB64}`
+                : `data:application/octet-stream;base64,${pptxB64}`
+        ));
+        const messages = [{
+            role: 'user',
+            content: 'Summarize these files.',
+            attachments: [
+                { path: '/user/files/_ai_attachments/r.pdf', name: 'report.pdf', kind: 'file', size: 1200 },
+                { path: '/user/files/_ai_attachments/d.pptx', name: 'deck.pptx', kind: 'file', size: 3400 },
+            ],
+        }];
+
+        const hydrated = await hydrateMessagesForLlm(messages, {
+            loadDataUrl: loader,
+            vfsPathByAttachmentPath: new Map([
+                ['/user/files/_ai_attachments/r.pdf', '/attachments/report.pdf'],
+                ['/user/files/_ai_attachments/d.pptx', '/attachments/deck.pptx'],
+            ]),
+            acceptsImages: true,
+            acceptsFiles: true,
+        });
+
+        const claude = convertClaudeMessages(
+            structuredClone(hydrated),
+            '',
+            false,
+            false,
+            { userName: 'User', charName: 'Assistant', startsWithGroupName: () => false },
+        );
+        expect(claude.messages[0].content.filter(b => b.type === 'document')).toEqual([
+            {
+                type: 'document',
+                title: 'report.pdf',
+                source: { type: 'base64', media_type: 'application/pdf', data: pdfB64 },
+            },
+            {
+                type: 'document',
+                title: 'deck.pptx',
+                source: {
+                    type: 'base64',
+                    media_type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+                    data: pptxB64,
+                },
+            },
+        ]);
+
+        const gemini = convertGooglePrompt(
+            structuredClone(hydrated),
+            'gemini-2.5-pro',
+            false,
+            { userName: 'User', charName: 'Assistant', startsWithGroupName: () => false },
+        );
+        const geminiInline = gemini.contents[0].parts.filter(p => p.inlineData).map(p => p.inlineData);
+        expect(geminiInline).toEqual([
+            { mimeType: 'application/pdf', data: pdfB64 },
+            {
+                mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+                data: pptxB64,
+            },
+        ]);
+
+        const oai = structuredClone(hydrated);
+        embedOpenRouterMedia(oai);
+        expect(oai[0].content.filter(p => p.type === 'file')).toHaveLength(2);
     });
 });

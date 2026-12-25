@@ -35,6 +35,7 @@ Use this skill whenever reading, searching, or mutating persistent Luker data th
 | `/memory-graph/{overview.json,nodes/<id>.json,edges.json}` | RO / RW | Active chat Memory Graph summary, nodes, and edges (commits to `memory_graph__floor_log`) |
 | `/skills/<scope>/<name>/...` | RW | Unified skills across all 5 canonical scopes (`workbench`, `global`, `preset/<name>`, `orch-preset/<mode>/<name>`, `character/<avatar>`) |
 | `/runtime/{requests,logs,prompt,docs,code}/...` | RO | Request inspector, server/frontend logs, prompt budget & WI trace, official docs, live source tree |
+| `/attachments/<name>` | RO | Session-scoped files and images attached by the user in the active Workbench conversation |
 | `/scratch/...` (symlink `/tmp`) | RW | Ephemeral per-session workspace & spilled outputs; excluded from Undo ledger |
 
 ## Mandatory Write-Through Invariants

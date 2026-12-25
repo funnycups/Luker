@@ -191,6 +191,7 @@ export function createAskPage(app) {
     const attachmentTray = createImageAttachmentTray({
         composerEl: composer,
         textareaEl: input,
+        acceptMode: 'all',
         buttonClass: 'wb-att-btn',
         onError: (msg) => app.toast(msg, { error: true }),
     });
@@ -365,6 +366,7 @@ export function createAskPage(app) {
             maxContext: Number(raw?.maxContext) > 0 ? Number(raw.maxContext) : DEFAULT_CONTEXT_BUDGET,
             maxTokens: Number(raw?.maxTokens) >= 0 ? Number(raw.maxTokens) : DEFAULT_RESPONSE_RESERVE,
             acceptsImages: raw?.acceptsImages !== false,
+            acceptsFiles: raw?.acceptsFiles === true,
         };
     }
 
@@ -1247,7 +1249,7 @@ export function createAskPage(app) {
             } else if (hasTrayAttachments) {
                 attachments = await attachmentTray.commit(
                     async (files) => {
-                        const uploaded = await uploadChatAttachments(ctx, files);
+                        const uploaded = await uploadChatAttachments(ctx, files, { allowFiles: true });
                         for (const item of uploaded) newlyCreatedAttachmentPaths.push(item.path);
                         return uploaded;
                     },
@@ -1342,6 +1344,7 @@ export function createAskPage(app) {
                     history,
                     sessionId: ownerId,
                     acceptsImages: budget.acceptsImages,
+                    acceptsFiles: budget.acceptsFiles,
                     maxContext: budget.maxContext,
                     maxTokens: budget.maxTokens,
                     systemPrompt: customPrompt,

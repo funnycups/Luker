@@ -61,6 +61,8 @@ export const QUOTA_ENFORCED_PATH_PREFIXES = Object.freeze([
     '/api/images/upload',
     '/api/images/copy',
     '/api/files/upload',
+    '/api/files/upload-attachment',
+    '/api/files/copy',
     '/api/backgrounds/upload',
     '/api/backgrounds/copy',
     '/api/avatars/upload',

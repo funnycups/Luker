@@ -100,7 +100,7 @@ export const GATED_ROUTES = Object.freeze([
     route(/^\/api\/assets\/delete$/i, ['assets']),
     route(/^\/api\/assets\/get$/i, ['assets'], { dirty: false }),
     route(/^\/api\/avatars\/(upload|delete|copy)$/i, ['avatars']),
-    route(/^\/api\/files\/(upload|delete|delete-batch)$/i, ['user-files']),
+    route(/^\/api\/files\/(upload|upload-attachment|copy|delete|delete-batch)$/i, ['user-files']),
     route(/^\/api\/images\/(upload|delete|copy|delete-batch)$/i, ['user-images', 'chats']),
     route(/^\/api\/media\/delete$/i, ['user-images', 'characters', 'chats']),
     route(/^\/api\/sd\/character-sources\/.+$/i, ['user-images']),

@@ -7,7 +7,9 @@
 
 import { i18n } from '../i18n.js';
 import {
+    buildAttachmentSummaryLabel,
     collectAttachmentPathsFromRecords,
+    collectAttachmentsFromRecords,
     extractTextContent,
     hydrateMessagesForLlm,
     normalizeImageAttachments,
@@ -372,6 +374,7 @@ const DEFAULT_ASK_SYSTEM_PROMPT = [
     '- `/memory-graph/` [RW]: `overview.json` [RO], `nodes/<id>.json`, `edges.json`.',
     '- `/skills/` [RW]: `{workbench,global,preset/<name>,orch-preset/<mode>/<name>,character/<avatar>}/<name>/...` (managed via Skill Manager).',
     '- `/runtime/` [RO]: `requests/{index.jsonl,latest,<id>/*}`, `logs/{server.log,frontend.log}`, `prompt/{last-budget.json,world-info-trace.jsonl}`, `docs/`, `code/{scripts,user-extensions}/`.',
+    '- `/attachments/` [RO]: files and images attached by the user in this session (inspect text, JSON, logs, or code via `wb_read` or `wb_bash`).',
     '- `/scratch/` (and `/tmp`) [RW, ephemeral]: per-session scratchpad excluded from Undo.',
 ].join('\n');
 
@@ -626,6 +629,7 @@ export async function runAsk({
     turnId = '',
     tabId = '',
     acceptsImages = true,
+    acceptsFiles = false,
     systemPrompt = '',
     skillsConfig = null,
     maxContext = DEFAULT_CONTEXT_BUDGET,
@@ -671,7 +675,8 @@ export async function runAsk({
     const allowedToolNames = new Set(tools.map(t => t.function.name));
 
     const currentAttachments = normalizeImageAttachments(attachments);
-    const promptQuestion = String(question || '').trim() || (currentAttachments.length ? i18n('[Image]') : '');
+    const promptQuestion = String(question || '').trim()
+        || (currentAttachments.length ? buildAttachmentSummaryLabel('', currentAttachments, i18n('[Image]'), i18n('[File]')) : '');
     const skillsContext = context ?? globalThis.Luker?.getContext?.() ?? globalThis.lukerContext ?? null;
     const wbSkillsSettings = skillsConfig !== null
         ? { skills: skillsConfig }
@@ -757,12 +762,30 @@ export async function runAsk({
     }
     if (signal?.aborted) throw new Error(i18n('Stopped'));
 
-    await postAiJson('/api/ai/turns/begin', {
+    const sessionAttachmentManifest = collectAttachmentsFromRecords(
+        [
+            ...(Array.isArray(history) ? history : []),
+            ...(currentAttachments.length ? [{ attachments: currentAttachments }] : []),
+        ],
+        { filter: isAiAttachmentPath },
+    );
+
+    const beginResp = await postAiJson('/api/ai/turns/begin', {
         sessionId: effectiveSessionId,
         turnId: effectiveTurnId,
         ...(effectiveTabId ? { tabId: effectiveTabId } : {}),
+        attachments: sessionAttachmentManifest,
     }, { context, fetchFn, signal });
     beginSucceeded = true;
+
+    const vfsPathByAttachmentPath = new Map();
+    if (Array.isArray(beginResp?.attachments)) {
+        for (const item of beginResp.attachments) {
+            if (typeof item?.path === 'string' && typeof item?.vfsPath === 'string' && item.path && item.vfsPath) {
+                vfsPathByAttachmentPath.set(item.path, item.vfsPath);
+            }
+        }
+    }
 
     let loopError = null;
     let finalAnswer = '';
@@ -785,7 +808,9 @@ export async function runAsk({
                     context,
                     loadDataUrl,
                     cache: imageCache,
+                    vfsPathByAttachmentPath,
                     acceptsImages,
+                    acceptsFiles,
                     signal,
                     fetchFn,
                 });

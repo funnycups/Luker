@@ -98,8 +98,8 @@ export function createAiRouter(aiService = defaultAiService) {
     router.post('/turns/begin', (req, res) => {
         try {
             const owner = ownerFromRequest(req);
-            const { sessionId, turnId, tabId } = req.body || {};
-            const result = aiService.beginTurn(owner, { sessionId, turnId, tabId });
+            const { sessionId, turnId, tabId, attachments } = req.body || {};
+            const result = aiService.beginTurn(owner, { sessionId, turnId, tabId, attachments });
             res.json(result);
         } catch (err) {
             sendAiError(err, res);
@@ -133,11 +133,12 @@ export function createAiRouter(aiService = defaultAiService) {
         const { signal, cleanup } = attachRequestAbortSignal(res);
         try {
             const owner = ownerFromRequest(req);
-            const { sessionId, turnId, tabId, callId, command, cwd } = req.body || {};
+            const { sessionId, turnId, tabId, attachments, callId, command, cwd } = req.body || {};
             const result = await aiService.execBash(owner, {
                 sessionId,
                 turnId,
                 tabId,
+                attachments,
                 callId,
                 command,
                 cwd,
@@ -155,11 +156,12 @@ export function createAiRouter(aiService = defaultAiService) {
         const { signal, cleanup } = attachRequestAbortSignal(res);
         try {
             const owner = ownerFromRequest(req);
-            const { sessionId, turnId, tabId, path, offset, limit } = req.body || {};
+            const { sessionId, turnId, tabId, attachments, path, offset, limit } = req.body || {};
             const result = await aiService.readFile(owner, {
                 sessionId,
                 turnId,
                 tabId,
+                attachments,
                 path,
                 offset,
                 limit,
@@ -177,7 +179,7 @@ export function createAiRouter(aiService = defaultAiService) {
         const { signal, cleanup } = attachRequestAbortSignal(res);
         try {
             const owner = ownerFromRequest(req);
-            const { sessionId, turnId, tabId, path, old_string, new_string, replace_all, edits } = req.body || {};
+            const { sessionId, turnId, tabId, attachments, path, old_string, new_string, replace_all, edits } = req.body || {};
             if (!isScratchPath(path)) {
                 assertWritable();
             }
@@ -185,6 +187,7 @@ export function createAiRouter(aiService = defaultAiService) {
                 sessionId,
                 turnId,
                 tabId,
+                attachments,
                 path,
                 old_string,
                 new_string,
@@ -204,7 +207,7 @@ export function createAiRouter(aiService = defaultAiService) {
         const { signal, cleanup } = attachRequestAbortSignal(res);
         try {
             const owner = ownerFromRequest(req);
-            const { sessionId, turnId, tabId, path, content, delete: isDelete } = req.body || {};
+            const { sessionId, turnId, tabId, attachments, path, content, delete: isDelete } = req.body || {};
             if (!isScratchPath(path)) {
                 assertWritable();
             }
@@ -212,6 +215,7 @@ export function createAiRouter(aiService = defaultAiService) {
                 sessionId,
                 turnId,
                 tabId,
+                attachments,
                 path,
                 content,
                 delete: isDelete,

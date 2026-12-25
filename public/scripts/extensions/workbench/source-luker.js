@@ -10,7 +10,7 @@ import {
     isBuiltinPresetRef,
     isCurrentPresetSentinel,
 } from '../../lib/builtin-presets.js';
-import { isImageInliningAllowed } from '../../lib/media-inlining.js';
+import { isFileInliningAllowed, isImageInliningAllowed } from '../../lib/media-inlining.js';
 import { normalizeToolCallRetryMax } from '../../lib/iter-tool-calling.js';
 import { subscribeBindingLifecycle, syncNamedBinding } from '../../lib/binding-lifecycle.js';
 import { accountLocalStorage } from '../../lens-shared/current-account.js';
@@ -580,17 +580,19 @@ export async function promptInfo(role, registry = defaultRegistry) {
 }
 
 /**
- * Resolves the active context budget (`maxContext`, `maxTokens`) and image
- * capability (`acceptsImages`) for the Workbench Agent from its effective
- * preset and connection profile (never silently falling back to the main RP
- * chat's `chatCompletionSettings` when a built-in or named preset is selected).
+ * Resolves the active context budget (`maxContext`, `maxTokens`) and media
+ * capabilities (`acceptsImages`, `acceptsFiles`) for the Workbench Agent from
+ * its effective preset and connection profile (never silently falling back to
+ * the main RP chat's `chatCompletionSettings` when a built-in or named preset
+ * is selected).
  */
 export function resolveAskBudget(ctx = getContext()) {
     let maxContext = DEFAULT_CONTEXT_BUDGET;
     let maxTokens = DEFAULT_RESPONSE_RESERVE;
     let acceptsImages = true;
+    let acceptsFiles = false;
     if (!ctx || typeof ctx !== 'object') {
-        return { maxContext, maxTokens, acceptsImages };
+        return { maxContext, maxTokens, acceptsImages, acceptsFiles };
     }
 
     const target = typeof ctx.resolveTaskAi === 'function'
@@ -628,6 +630,7 @@ export function resolveAskBudget(ctx = getContext()) {
 
     if (!mediaInlining) {
         acceptsImages = false;
+        acceptsFiles = false;
     } else {
         const defaultApi = String(ctx.mainApi || 'openai').trim() || 'openai';
         const resolvedProfile = target.apiPresetName && typeof ctx.connectionProfiles?.resolve === 'function'
@@ -651,12 +654,17 @@ export function resolveAskBudget(ctx = getContext()) {
                 mainApi: effectiveMainApi,
                 settings: mergedSettings,
             });
+            acceptsFiles = isFileInliningAllowed({
+                mainApi: effectiveMainApi,
+                settings: mergedSettings,
+            });
         } else {
             acceptsImages = true;
+            acceptsFiles = true;
         }
     }
 
-    return { maxContext, maxTokens, acceptsImages };
+    return { maxContext, maxTokens, acceptsImages, acceptsFiles };
 }
 
 /**

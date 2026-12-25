@@ -96,6 +96,7 @@ import {
     writeWorldBookEntryDirect,
     writeWorldBookMetaDirect,
 } from './mounts/worldbook-mount.js';
+import { createAttachmentsMount } from './mounts/attachments-mount.js';
 import {
     decodeResourceSeg,
     dirnameVfs,
@@ -134,6 +135,7 @@ const ROOT_ENTRIES = Object.freeze([
     { name: 'memory-graph', kind: 'directory' },
     { name: 'skills', kind: 'directory' },
     { name: 'runtime', kind: 'directory' },
+    { name: 'attachments', kind: 'directory' },
     { name: 'scratch', kind: 'directory' },
     { name: 'tmp', kind: 'symlink' },
 ]);
@@ -250,6 +252,7 @@ export function createLukerVfs({
     activeTabContext = null,
     turnLedger = null,
     scratchFs = null,
+    attachments = [],
     pageRpc = null,
     onMutated = null,
     repoRoot = DEFAULT_REPO_ROOT,
@@ -272,6 +275,7 @@ export function createLukerVfs({
         turnId: turnId ?? null,
         activeTabContext: activeTabContext ?? null,
         turnLedger: turnLedger ?? null,
+        attachments: Array.isArray(attachments) ? attachments : [],
         pageRpc: pageRpc ?? null,
         onMutated: onMutated ?? null,
         defaultRoot,
@@ -290,6 +294,7 @@ export function createLukerVfs({
         'memory-graph': createMemoryGraphMount(ctx),
         skills: createSkillsMount(ctx),
         runtime: createRuntimeMount(ctx),
+        attachments: createAttachmentsMount(ctx),
     };
 
     function toScratchSubPath(segs) {
@@ -974,7 +979,10 @@ export function createLukerVfs({
             const scratchPaths = scratch.getAllPaths()
                 .filter(p => p !== '/')
                 .map(p => `/scratch${p}`);
-            return ['/', ...ROOT_ENTRIES.map(e => `/${e.name}`), ...scratchPaths];
+            const attachmentPaths = ctx.attachments
+                .filter(e => e?.virtualName)
+                .map(e => `/attachments/${e.virtualName}`);
+            return ['/', ...ROOT_ENTRIES.map(e => `/${e.name}`), ...attachmentPaths, ...scratchPaths];
         },
 
         async lstat(p) {

@@ -22,6 +22,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Extended Config snapshot backups to preserve per-target preset overrides, automatically migrating legacy iteration preset bindings and dropping deprecated request-binding fields when importing older Config snapshot backups and Preset Packs.
 - Fixed multi-option segmented controls in Workbench extension settings overflowing narrow mobile containers.
 - Fixed interface lag during frequent UI and settings updates while Workbench or confirmation dialogs are open.
+- Added file attachment support in AI Assistant alongside images, persisting uploaded files per session with branch copying and session cleanup, mounting them read-only in the virtual filesystem for on-demand inspection, and sending supported document files natively when enabled.
 
 ### CardApp Studio
 

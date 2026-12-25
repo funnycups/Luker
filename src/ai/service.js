@@ -11,6 +11,7 @@ import { editVfsFile, readVfsLines, writeVfsFile } from './file-ops.js';
 import { defaultAiPageBridgeHub } from './page-bridge.js';
 import { createTurnLedgerManager } from './turn-ledger.js';
 import { createLukerVfs } from './vfs/index.js';
+import { normalizeSessionAttachments, toPublicAttachmentManifest } from './vfs/mounts/attachments-mount.js';
 import { cloneJson, normalizeVfsOwner } from './vfs/path-utils.js';
 
 function assertOwner(owner) {
@@ -273,6 +274,8 @@ export function createAiService({
 } = {}) {
     /** @type {Map<string, { handle: string, fs: InMemoryFs }>} */
     const sessionScratches = new Map();
+    /** @type {Map<string, { handle: string, entries: Array<object> }>} */
+    const sessionAttachments = new Map();
 
     if (typeof pageBridgeHub?.addDisconnectListener === 'function' && typeof turnLedger?.evictTabActiveTurns === 'function') {
         pageBridgeHub.addDisconnectListener(({ handle, tabId }) => {
@@ -299,17 +302,34 @@ export function createAiService({
         return scratchFs;
     }
 
+    function setSessionAttachments(owner, sessionId, rawAttachments) {
+        const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
+        const normalized = normalizeSessionAttachments(owner, rawAttachments);
+        if (sid) {
+            sessionAttachments.set(scratchKey(owner.handle, sid), { handle: owner.handle, entries: normalized });
+        }
+        return normalized;
+    }
+
+    function getSessionAttachments(handle, sessionId) {
+        const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
+        if (!sid) return [];
+        return sessionAttachments.get(scratchKey(handle, sid))?.entries || [];
+    }
+
     function deleteSession(owner, { sessionId } = {}) {
         assertOwner(owner);
         const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
         if (!sid) {
             throw new InvalidArgumentError('ai-service: sessionId must be a non-empty string');
         }
-        const deleted = sessionScratches.delete(scratchKey(owner.handle, sid));
+        const key = scratchKey(owner.handle, sid);
+        const deletedScratch = sessionScratches.delete(key);
+        const deletedAttachments = sessionAttachments.delete(key);
         if (typeof turnLedger?.evictSessionActiveTurns === 'function') {
             turnLedger.evictSessionActiveTurns(owner.handle, sid);
         }
-        return { ok: true, deleted };
+        return { ok: true, deleted: deletedScratch || deletedAttachments };
     }
 
     /**
@@ -328,6 +348,11 @@ export function createAiService({
             if (entry.handle === handle) {
                 sessionScratches.delete(key);
                 evictedScratches += 1;
+            }
+        }
+        for (const [key, entry] of sessionAttachments.entries()) {
+            if (entry.handle === handle) {
+                sessionAttachments.delete(key);
             }
         }
         const evictedTurns = typeof turnLedger?.evictUserActiveTurns === 'function'
@@ -353,10 +378,13 @@ export function createAiService({
         };
     }
 
-    async function withVfsSession(owner, { sessionId = '', turnId = null, tabId = null, signal = null, trackMutations = true } = {}, fn) {
+    async function withVfsSession(owner, { sessionId = '', turnId = null, tabId = null, attachments = undefined, signal = null, trackMutations = true } = {}, fn) {
         assertOwner(owner);
         const activeTabContext = pageBridgeHub.getTabContext(owner.handle, tabId);
         const scratchFs = getOrCreateSessionScratchFs(owner.handle, sessionId);
+        const mountedAttachments = attachments !== undefined
+            ? setSessionAttachments(owner, sessionId, attachments)
+            : getSessionAttachments(owner.handle, sessionId);
         const mutations = [];
 
         let preSettingsSnapshot = null;
@@ -383,6 +411,7 @@ export function createAiService({
             activeTabContext,
             turnLedger,
             scratchFs,
+            attachments: mountedAttachments,
             pageRpc,
             onMutated: (event) => {
                 if (event) mutations.push(event);
@@ -423,10 +452,17 @@ export function createAiService({
         }
     }
 
-    function beginTurn(owner, { sessionId = '', turnId, tabId = null } = {}) {
+    function beginTurn(owner, { sessionId = '', turnId, tabId = null, attachments = undefined } = {}) {
         assertOwner(owner);
         const resolvedTabId = (typeof tabId === 'string' && tabId.trim()) ? tabId.trim() : null;
-        return turnLedger.beginTurn(owner, { sessionId, turnId, tabId: resolvedTabId });
+        const mounted = attachments !== undefined
+            ? setSessionAttachments(owner, sessionId, attachments)
+            : getSessionAttachments(owner.handle, sessionId);
+        const begun = turnLedger.beginTurn(owner, { sessionId, turnId, tabId: resolvedTabId });
+        return {
+            ...begun,
+            attachments: toPublicAttachmentManifest(mounted),
+        };
     }
 
     async function finalizeTurn(owner, { sessionId, turnId } = {}) {
@@ -448,26 +484,26 @@ export function createAiService({
         });
     }
 
-    async function execBash(owner, { sessionId = '', turnId = null, tabId = null, callId, command, cwd = '/', signal = null } = {}) {
-        return await withVfsSession(owner, { sessionId, turnId, tabId, signal }, async (vfs, scratchFs) => {
+    async function execBash(owner, { sessionId = '', turnId = null, tabId = null, attachments = undefined, callId, command, cwd = '/', signal = null } = {}) {
+        return await withVfsSession(owner, { sessionId, turnId, tabId, attachments, signal }, async (vfs, scratchFs) => {
             return await executeVfsBash({ vfs, scratchFs, command, cwd, callId, signal });
         });
     }
 
-    async function readFile(owner, { sessionId = '', turnId = null, tabId = null, path, offset, limit, signal = null } = {}) {
-        return await withVfsSession(owner, { sessionId, turnId, tabId, signal, trackMutations: false }, async (vfs) => {
+    async function readFile(owner, { sessionId = '', turnId = null, tabId = null, attachments = undefined, path, offset, limit, signal = null } = {}) {
+        return await withVfsSession(owner, { sessionId, turnId, tabId, attachments, signal, trackMutations: false }, async (vfs) => {
             return await readVfsLines(vfs, { path, offset, limit });
         });
     }
 
-    async function editFile(owner, { sessionId = '', turnId = null, tabId = null, path, old_string, new_string, replace_all = false, edits, signal = null } = {}) {
-        return await withVfsSession(owner, { sessionId, turnId, tabId, signal }, async (vfs) => {
+    async function editFile(owner, { sessionId = '', turnId = null, tabId = null, attachments = undefined, path, old_string, new_string, replace_all = false, edits, signal = null } = {}) {
+        return await withVfsSession(owner, { sessionId, turnId, tabId, attachments, signal }, async (vfs) => {
             return await editVfsFile(vfs, { path, old_string, new_string, replace_all, edits });
         });
     }
 
-    async function writeFile(owner, { sessionId = '', turnId = null, tabId = null, path, content = '', delete: isDelete = false, signal = null } = {}) {
-        return await withVfsSession(owner, { sessionId, turnId, tabId, signal }, async (vfs) => {
+    async function writeFile(owner, { sessionId = '', turnId = null, tabId = null, attachments = undefined, path, content = '', delete: isDelete = false, signal = null } = {}) {
+        return await withVfsSession(owner, { sessionId, turnId, tabId, attachments, signal }, async (vfs) => {
             return await writeVfsFile(vfs, { path, content, delete: isDelete });
         });
     }
