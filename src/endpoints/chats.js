@@ -650,7 +650,21 @@ router.post('/get', validateAvatarUrlMiddleware, async function (request, respon
 
 router.get('/state/get', async function (request, response) {
     const target = chatStateTargetFromQuery(request.query);
-    const namespace = normalizeChatStateNamespace(request.query?.namespace);
+    let namespace;
+    try {
+        namespace = normalizeChatStateNamespace(request.query?.namespace);
+    } catch (error) {
+        if (error instanceof ChatValidationError) {
+            const badResource = `chat-state:${target?.is_group ? 'group' : 'chat'}:${target?.is_group ? target?.id : `${target?.avatar_url}:${target?.file_name}`}:`;
+            return sendResourceReadError(response, {
+                code: 'invalid_args',
+                resource: badResource,
+                detail: error.message,
+                status: 400,
+            });
+        }
+        throw error;
+    }
     const resource = `chat-state:${target?.is_group ? 'group' : 'chat'}:${target?.is_group ? target?.id : `${target?.avatar_url}:${target?.file_name}`}:${namespace}`;
     if (!target) {
         return sendResourceReadError(response, {

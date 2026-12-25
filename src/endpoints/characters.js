@@ -151,7 +151,16 @@ function requireSanitizedStateTarget(request, response, { requireNamespace = tru
     if (!requireNamespace) {
         return { avatarUrl, namespace: '' };
     }
-    const namespace = normalizeCharacterStateNamespace(request.body?.namespace);
+    let namespace;
+    try {
+        namespace = normalizeCharacterStateNamespace(request.body?.namespace);
+    } catch (error) {
+        if (error instanceof CharacterValidationError) {
+            response.status(400).send({ error: error.message });
+            return null;
+        }
+        throw error;
+    }
     if (!namespace) {
         response.status(400).send({ error: 'Expected body.namespace string.' });
         return null;
@@ -736,7 +745,20 @@ router.post('/snapshot', validateAvatarUrlMiddleware, async function (request, r
 router.get('/state/get', async function (request, response) {
     const target = getQueryCharacterAvatar(request, response);
     if (!target) return;
-    const namespace = normalizeCharacterStateNamespace(request.query?.namespace);
+    let namespace;
+    try {
+        namespace = normalizeCharacterStateNamespace(request.query?.namespace);
+    } catch (error) {
+        if (error instanceof CharacterValidationError) {
+            return sendResourceReadError(response, {
+                code: 'invalid_args',
+                resource: `character-state:${target.avatar}:`,
+                detail: error.message,
+                status: 400,
+            });
+        }
+        throw error;
+    }
     if (!namespace) {
         return sendResourceReadError(response, {
             code: 'invalid_args',

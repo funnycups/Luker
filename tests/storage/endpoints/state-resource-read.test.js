@@ -211,4 +211,38 @@ describe.each(ENDPOINT_HARNESSES)('state resource GETs on $name', ({ mode }) => 
             expect(presetStateRes.body.code).toBe('invalid_resource');
         }
     });
+
+    test('overlong state namespaces return 400 instead of 500 on character and chat state routes', async () => {
+        const overlongNs = 'a'.repeat(97);
+
+        const chatGet = await request(harness.server)
+            .get('/api/chats/state/get')
+            .query({
+                account: harness.handle,
+                is_group: 'false',
+                avatar_url: 'Alice.png',
+                file_name: 'chat-1.jsonl',
+                namespace: overlongNs,
+            })
+            .expect(400);
+        expect(chatGet.body.code).toBe('invalid_args');
+
+        const charGet = await request(harness.server)
+            .get('/api/characters/state/get')
+            .query({
+                account: harness.handle,
+                avatar: 'Alice.png',
+                namespace: overlongNs,
+            })
+            .expect(400);
+        expect(charGet.body.code).toBe('invalid_args');
+
+        await request(harness.server)
+            .post('/api/characters/state/get')
+            .send({
+                avatar_url: 'Alice.png',
+                namespace: overlongNs,
+            })
+            .expect(400);
+    });
 });

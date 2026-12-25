@@ -1,7 +1,14 @@
-import { invalidateResourceReads, invalidateResourceReadsByPrefix, loadResourceBootstrap, readResourceJson } from './resource-read.js';
+import {
+    getCachedResourceAccount,
+    invalidateResourceReads,
+    invalidateResourceReadsByPrefix,
+    invalidateResourceReadsWhere,
+    loadResourceBootstrap,
+    readResourceJson,
+} from './resource-read.js';
 
 export function normalizeStateNamespace(namespace) {
-    return String(namespace || '').trim().toLowerCase().replace(/[^a-z0-9._-]/g, '_').slice(0, 96);
+    return String(namespace || '').trim().toLowerCase().replace(/[^a-z0-9._-]/g, '_');
 }
 
 function stateResourceUrl(path, params, account) {
@@ -38,10 +45,41 @@ export async function invalidateStateResources(path, targetParams, namespaces) {
     if (namespaces?.length === 0) {
         return;
     }
-    const { account } = await loadResourceBootstrap();
-    if (namespaces === undefined) {
-        invalidateResourceReadsByPrefix(`${stateResourceUrl(path, targetParams, account)}&namespace=`);
-    } else {
-        invalidateResourceReads(namespaces.map(namespace => stateResourceUrl(path, { ...targetParams, namespace }, account)));
+    const normalizedTargets = Object.entries(targetParams || {})
+        .filter(([, value]) => value !== undefined && value !== null && value !== '')
+        .map(([key, value]) => [key, String(value)]);
+    const account = getCachedResourceAccount();
+    const canUseExactUrl = Boolean(account) && (path === '/api/state/get' || normalizedTargets.length > 0);
+    if (canUseExactUrl) {
+        if (namespaces === undefined) {
+            invalidateResourceReadsByPrefix(`${stateResourceUrl(path, targetParams, account)}&namespace=`);
+        } else {
+            invalidateResourceReads(namespaces.map(namespace => stateResourceUrl(path, { ...targetParams, namespace }, account)));
+        }
+        return;
     }
+    const namespaceSet = namespaces === undefined
+        ? null
+        : new Set(namespaces.map(namespace => (
+            path === '/api/state/get'
+                ? String(namespace || '').trim()
+                : normalizeStateNamespace(namespace)
+        )));
+    invalidateResourceReadsWhere((url) => {
+        if (!url.startsWith(`${path}?`)) {
+            return false;
+        }
+        const query = new URLSearchParams(url.slice(path.length + 1));
+        for (const [key, expected] of normalizedTargets) {
+            if (query.get(key) !== expected) {
+                return false;
+            }
+        }
+        if (namespaceSet !== null) {
+            const rawNs = query.get('namespace') ?? '';
+            const actualNs = path === '/api/state/get' ? rawNs.trim() : normalizeStateNamespace(rawNs);
+            return namespaceSet.has(actualNs);
+        }
+        return true;
+    });
 }
