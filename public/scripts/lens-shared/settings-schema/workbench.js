@@ -8,6 +8,7 @@
 // page injects its own `helpButton` so `?` popups match the Workbench.
 
 import { resolvePublicAssetUrl } from '../../lib/asset-url.js';
+import { createVisibilityRefreshController } from '../deferred-ui-refresh.js';
 import { h } from '../util.js';
 import { button, switchControl } from '../ui.js';
 import {
@@ -506,7 +507,7 @@ export function renderWorkbenchSettings(def, host, {
         linksEl);
     host.append(root);
 
-    function refresh() {
+    function refreshNow() {
         if (destroyed) return;
         state = readState(def);
         statusEl.textContent = readStatus(def, state);
@@ -525,8 +526,23 @@ export function renderWorkbenchSettings(def, host, {
         }
     }
 
+    const visibilityRefresh = createVisibilityRefreshController({
+        getTarget: () => root,
+        onRefresh: refreshNow,
+    });
+
+    function refresh({ force = false } = {}) {
+        if (destroyed) return;
+        if (!root.isConnected) return;
+        if (force) {
+            visibilityRefresh.flush();
+        } else {
+            visibilityRefresh.schedule();
+        }
+    }
+
     const refreshIfConnected = () => {
-        if (!destroyed && root.isConnected) refresh();
+        if (!destroyed && root.isConnected) visibilityRefresh.schedule();
     };
     const unsubscribe = subscribeDef(def, () => {
         for (const h of lifecycleHandlers) h.onStoreUpdate?.();
@@ -537,13 +553,14 @@ export function renderWorkbenchSettings(def, host, {
             for (const h of lifecycleHandlers) h.onPersisted?.();
         },
     });
-    refresh();
+    refreshNow();
     return {
         el: root,
         refresh,
         destroy() {
             if (destroyed) return;
             destroyed = true;
+            visibilityRefresh.destroy();
             unsubscribe();
             unsubscribeCatalog();
             for (const fn of cleanups) fn();

@@ -1295,9 +1295,6 @@ jQuery(() => {
         saveSettingsDebounced();
     }
     chatChangeGuard.evaluateChatChange(context);
-    if (context.eventTypes?.SETTINGS_UPDATED) {
-        context.eventSource.on(context.eventTypes.SETTINGS_UPDATED, syncDrawerEnabledCheckbox);
-    }
     context.eventSource.on(ORCH_CONFIG_CHANGED_EVENT, syncDrawerEnabledCheckbox);
     wirePresetLibraryMigrationPersist();
     void rehydrateBridgedSillyTavernTools(extension_settings[MODULE_NAME]);

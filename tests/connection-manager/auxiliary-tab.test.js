@@ -473,15 +473,21 @@ describe('Connection Manager Auxiliary tab', () => {
     });
 
     test('renaming or deleting the assigned auxiliary profile updates or clears #connection_auxiliary_profile cleanly', async () => {
+        const rmApiBlock = document.getElementById('rm_api_block');
+        const auxTab = rmApiBlock.querySelector('.connection_profile_mode_tab[data-mode="auxiliary"]');
+        const chatTab = rmApiBlock.querySelector('.connection_profile_mode_tab[data-mode="chat"]');
         const profileSelect = document.getElementById('connection_auxiliary_profile');
         extension_settings.connectionManager.selectedProfile = 'p-helper';
         extension_settings.connectionManager.auxiliaryProfile = 'Helper DeepSeek';
         await emitEvent('settings_updated');
 
+        // Deferred while auxiliary tab is hidden; switching to the tab flushes immediately
+        auxTab.click();
         expect(profileSelect.value).toBe('Helper DeepSeek');
         expect(getTriggerLabel(profileSelect)).toContain('Helper DeepSeek');
 
-        // Rename through the real Connection Manager rename popup
+        // Rename through the real Connection Manager rename popup from the chat tab
+        chatTab.click();
         document.getElementById('edit_connection_profile').click();
         const renameDialog = await waitForOpenPopupDialog();
         const popupInput = renameDialog.querySelector('.popup-input');
@@ -490,17 +496,20 @@ describe('Connection Manager Auxiliary tab', () => {
         await new Promise((resolve) => setTimeout(resolve, 0));
 
         expect(extension_settings.connectionManager.auxiliaryProfile).toBe('Helper Renamed');
+        auxTab.click();
         expect(profileSelect.value).toBe('Helper Renamed');
         expect(getTriggerLabel(profileSelect)).toContain('Helper Renamed');
 
         // Delete through the real Connection Manager delete confirm popup:
         // auxiliaryProfile preserves the deleted name so the UI shows "(missing)" and consumers fail fast.
+        chatTab.click();
         document.getElementById('delete_connection_profile').click();
         const deleteDialog = await waitForOpenPopupDialog();
         await confirmOpenPopupDialog(deleteDialog);
         await new Promise((resolve) => setTimeout(resolve, 0));
 
         expect(extension_settings.connectionManager.auxiliaryProfile).toBe('Helper Renamed');
+        auxTab.click();
         expect(profileSelect.value).toBe('Helper Renamed');
         expect(getTriggerLabel(profileSelect)).toBe('Helper Renamed (missing)');
     });
@@ -536,12 +545,17 @@ describe('Connection Manager Auxiliary tab', () => {
     });
 
     test('shows missing placeholder when persisted auxiliaryProfile does not match any chat profile and refreshes presets on preset events', async () => {
+        const rmApiBlock = document.getElementById('rm_api_block');
+        const auxTab = rmApiBlock.querySelector('.connection_profile_mode_tab[data-mode="auxiliary"]');
         const profileSelect = document.getElementById('connection_auxiliary_profile');
         const presetSelect = document.getElementById('connection_auxiliary_preset');
 
         extension_settings.connectionManager.auxiliaryProfile = 'Ghost Profile';
         await emitEvent('settings_updated');
 
+        // Hidden tab skips synchronous DOM rebuild until opened
+        expect(profileSelect.value).toBe('');
+        auxTab.click();
         expect(profileSelect.value).toBe('Ghost Profile');
         expect(getTriggerLabel(profileSelect)).toBe('Ghost Profile (missing)');
 
@@ -553,6 +567,8 @@ describe('Connection Manager Auxiliary tab', () => {
     });
 
     test('renaming or deleting presets immediately syncs #connection_auxiliary_preset options and selected label', async () => {
+        const rmApiBlock = document.getElementById('rm_api_block');
+        rmApiBlock.querySelector('.connection_profile_mode_tab[data-mode="auxiliary"]').click();
         const presetSelect = document.getElementById('connection_auxiliary_preset');
 
         // Prepend an async listener on settings_updated (mirroring real EventEmitter async queue)

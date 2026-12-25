@@ -84,6 +84,7 @@ export function createSearchToolsSettingsUi(deps) {
     const {
         DEFAULT_SETTINGS,
         MODULE_NAME,
+        SECRET_KEYS,
         UI_BLOCK_ID,
         clampInteger,
         ensureSharedLorebook,
@@ -523,8 +524,27 @@ export function createSearchToolsSettingsUi(deps) {
         subscribe(listener) {
             const off = emitter.subscribe(listener);
             const c = getContext();
-            const events = [c?.eventTypes?.SETTINGS_UPDATED, c?.eventTypes?.MAIN_API_CHANGED, c?.eventTypes?.CHATCOMPLETION_SOURCE_CHANGED, c?.eventTypes?.SECRET_WRITTEN, c?.eventTypes?.SECRET_DELETED].filter(Boolean);
+            const events = [
+                c?.eventTypes?.SETTINGS_UPDATED,
+                c?.eventTypes?.MAIN_API_CHANGED,
+                c?.eventTypes?.CHATCOMPLETION_SOURCE_CHANGED,
+                c?.eventTypes?.CONNECTION_PROFILE_LOADED,
+            ].filter(Boolean);
             for (const evt of events) c.eventSource?.on?.(evt, listener);
+            const searchSecretKeys = new Set(
+                SEARCH_PROVIDERS.map(provider => provider.secretKey).filter(Boolean),
+            );
+            const secretEvents = [
+                c?.eventTypes?.SECRET_WRITTEN,
+                c?.eventTypes?.SECRET_DELETED,
+                c?.eventTypes?.SECRET_ROTATED,
+            ].filter(Boolean);
+            const onSecretEvent = (key) => {
+                if (!key || key === SECRET_KEYS?.BRAVE_SEARCH || searchSecretKeys.has(key)) {
+                    listener();
+                }
+            };
+            for (const evt of secretEvents) c.eventSource?.on?.(evt, onSecretEvent);
             const offDock = c?.runPanel?.subscribeRunDockPrefs?.(listener) || null;
             const handledDomEvents = new WeakSet();
             const onChatSettingDomEvent = (event) => {
@@ -552,6 +572,7 @@ export function createSearchToolsSettingsUi(deps) {
             return () => {
                 off();
                 for (const evt of events) c.eventSource?.removeListener?.(evt, listener);
+                for (const evt of secretEvents) c.eventSource?.removeListener?.(evt, onSecretEvent);
                 if (typeof offDock === 'function') offDock();
                 for (const node of directTargets) {
                     node.removeEventListener('change', onChatSettingDomEvent);

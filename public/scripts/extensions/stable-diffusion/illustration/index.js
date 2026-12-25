@@ -15,6 +15,7 @@ import { emitMessageChanged } from './message-events.js';
 import { createStudioSessionStore } from '../lens/studio-store.js';
 import { getSdWorkspace, initSdLens } from '../lens/index.js';
 import { openWorkspaceInPopup } from '../../../lens-shared/workspace-popup.js';
+import { setElementVisible } from '../../../lens-shared/deferred-ui-refresh.js';
 import { attachImageActivityDock, getImageActivityStore } from '../activity.js';
 import { getWorkbenchApi } from '../../../lens-shared/workbench-api.js';
 import { saveSettingsChecked } from '../../../lens-shared/model/patch.js';
@@ -263,23 +264,6 @@ export async function initIllustration(bridge) {
         },
     });
 
-    for (const event of [
-        event_types.PRESET_CHANGED,
-        event_types.PRESET_RENAMED,
-        event_types.PRESET_DELETED,
-        event_types.PRESET_GROUPS_CHANGED,
-        event_types.OAI_PRESET_CHANGED_AFTER,
-    ].filter(Boolean)) {
-        eventSource.on(event, () => {
-            settingsUi.refreshLlmPresetOptions();
-        });
-    }
-    for (const event of [event_types.CONNECTION_PROFILE_CREATED, event_types.CONNECTION_PROFILE_UPDATED, event_types.CONNECTION_PROFILE_DELETED]) {
-        eventSource.on(event, () => {
-            settingsUi.refreshConnectionOptions();
-        });
-    }
-
     const openWorkbenchStudio = () => {
         const liveCtx = getContext() || context;
         const workbench = getWorkbenchApi(liveCtx);
@@ -299,7 +283,7 @@ export async function initIllustration(bridge) {
     studioButton.off('click.sdWorkbench').on('click.sdWorkbench', openWorkbenchStudio);
     if (!getWorkbenchApi(context)) {
         studioButton.find('span').text(translate('Image Studio', 'sd_illustration_open_studio'));
-        $('#sd_comfy_iterate_workflow').hide();
+        setElementVisible(document.getElementById('sd_comfy_iterate_workflow'), false);
     }
 
     await initMenus({

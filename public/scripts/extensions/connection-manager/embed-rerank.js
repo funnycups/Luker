@@ -22,6 +22,7 @@ import {
     enhanceLukerSelect,
     syncLukerSelect,
 } from '../../lens-shared/select.js';
+import { setElementVisible } from '../../lens-shared/deferred-ui-refresh.js';
 import {
     EMBED_MODE,
     RERANK_MODE,
@@ -302,7 +303,7 @@ function applySourceVisibility($form, mode, sourceId) {
     if (!def) return;
 
     const showRow = (rowName, show) => {
-        $form.find(`[data-row="${rowName}"]`).toggle(!!show);
+        setElementVisible($form.find(`[data-row="${rowName}"]`), !!show);
     };
 
     showRow('model', !!def.needsModel || !!def.modelOptional || sourceId === 'webllm');

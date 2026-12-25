@@ -20,6 +20,7 @@ import { applyProxyProfileEntry, beginCustomConnectionTransition, captureCurrent
 import { CUSTOM_CONNECTION_FIELDS, deactivateCustomConnection, getCustomProvider, getProfileCustomConnection, resolveLegacyCustomConnection } from '../../custom-providers.js';
 import { getPresetManager } from '../../preset-manager.js';
 import { enhanceLukerSelect, syncLukerSelect } from '../../lens-shared/select.js';
+import { createVisibilityRefreshController, setElementVisible } from '../../lens-shared/deferred-ui-refresh.js';
 import { enhanceGroupedPresetSelect, syncGroupedPresetSelect } from '../../lens-shared/grouped-preset-select.js';
 import { buildPluginGroupedPresetModel } from '../../lens-shared/preset-selectors.js';
 import { BUILTIN_PRESET_IDS } from '../../lib/builtin-presets.js';
@@ -839,7 +840,7 @@ async function applyConnectionProfile(profile, isCurrent = () => true, qualifyCo
                         }
                     }
                     $('#openai_base_url').val(value);
-                    $('.reverse_proxy_warning').toggle(oai_settings.reverse_proxy !== '' || oai_settings.base_url !== '');
+                    setElementVisible(document.querySelectorAll('.reverse_proxy_warning'), oai_settings.reverse_proxy !== '' || oai_settings.base_url !== '');
                     updateReverseProxyConflictWarning();
                     continue;
                 }
@@ -2102,8 +2103,57 @@ export async function init() {
     }
 
     // Refresh function calling controls when main API changes (cc <-> tc)
+    const getApiDrawerTarget = () => document.getElementById('rm_api_block');
+    const getAdvancedDrawerTarget = () => advancedDrawerContent || getApiDrawerTarget();
+    const cacheBlockRefresh = createVisibilityRefreshController({
+        getTarget: getApiDrawerTarget,
+        coalesce: 'microtask',
+        onRefresh: () => applyCacheBlockVisibility(),
+    });
+    const profileEditorRefresh = createVisibilityRefreshController({
+        getTarget: getAdvancedDrawerTarget,
+        coalesce: 'microtask',
+        onRefresh: () => syncProfileEditorControls(),
+    });
+    const AUX_REFRESH_PROFILE = 1;
+    const AUX_REFRESH_PRESET = 2;
+    let pendingAuxRefreshMask = 0;
+    const getAuxiliaryPanelTarget = () => document.querySelector('#rm_api_block .connection_profile_tab_panel[data-mode="auxiliary"]');
+    const auxiliaryTabRefresh = createVisibilityRefreshController({
+        getTarget: getAuxiliaryPanelTarget,
+        coalesce: 'sync',
+        onRefresh: () => {
+            const mask = pendingAuxRefreshMask;
+            pendingAuxRefreshMask = 0;
+            if (mask & AUX_REFRESH_PROFILE) {
+                renderAuxiliaryProfileSelect();
+            }
+            if (mask & AUX_REFRESH_PRESET) {
+                syncAuxiliaryPresetSelect();
+            }
+        },
+    });
+    const scheduleAuxiliaryRefresh = (mask) => {
+        pendingAuxRefreshMask |= mask;
+        auxiliaryTabRefresh.schedule();
+    };
+    const embedTabRefresh = createVisibilityRefreshController({
+        getTarget: () => document.querySelector('#rm_api_block .connection_profile_tab_panel[data-mode="embed"]'),
+        coalesce: 'sync',
+        onRefresh: () => {
+            if (embedSelect) renderProfileSelect(embedSelect, 'embed', editingEmbedId);
+        },
+    });
+    const rerankTabRefresh = createVisibilityRefreshController({
+        getTarget: () => document.querySelector('#rm_api_block .connection_profile_tab_panel[data-mode="rerank"]'),
+        coalesce: 'sync',
+        onRefresh: () => {
+            if (rerankSelect) renderProfileSelect(rerankSelect, 'rerank', editingRerankId);
+        },
+    });
+
     eventSource.on(event_types.MAIN_API_CHANGED, () => {
-        syncProfileEditorControls();
+        profileEditorRefresh.schedule();
     });
 
     // The global `[data-source]` toggler in openai.js only runs on
@@ -2119,13 +2169,13 @@ export async function init() {
         const currentSource = oai_settings.chat_completion_source;
         for (const block of cacheBlocks) {
             const validSources = String(block.dataset.source || '').split(',').map(s => s.trim()).filter(Boolean);
-            block.style.display = validSources.includes(currentSource) ? '' : 'none';
+            setElementVisible(block, validSources.includes(currentSource));
         }
     };
     applyCacheBlockVisibility();
-    $('#chat_completion_source').on('change', applyCacheBlockVisibility);
-    $('#chat_completion_source').on('change', syncProfileEditorControls);
-    $('#custom_prompt_post_processing').on('input change', syncProfileEditorControls);
+    $('#chat_completion_source').on('change', () => cacheBlockRefresh.schedule());
+    $('#chat_completion_source').on('change', () => profileEditorRefresh.schedule());
+    $('#custom_prompt_post_processing').on('input change', () => profileEditorRefresh.schedule());
 
     [
         event_types.OAI_PRESET_CHANGED_AFTER,
@@ -2136,12 +2186,12 @@ export async function init() {
     ].forEach((evt) => {
         if (!evt) return;
         eventSource.on(evt, () => {
-            applyCacheBlockVisibility();
-            syncProfileEditorControls();
+            cacheBlockRefresh.schedule();
+            profileEditorRefresh.schedule();
             if (evt === event_types.SETTINGS_UPDATED) {
-                refreshAuxiliaryTabUi();
+                scheduleAuxiliaryRefresh(AUX_REFRESH_PROFILE | AUX_REFRESH_PRESET);
             } else if (evt === event_types.OAI_PRESET_CHANGED_AFTER || evt === event_types.PRESET_CHANGED) {
-                syncAuxiliaryPresetSelect();
+                scheduleAuxiliaryRefresh(AUX_REFRESH_PRESET);
             }
         });
     });
@@ -2153,7 +2203,7 @@ export async function init() {
     ].forEach((evt) => {
         if (!evt) return;
         eventSource.on(evt, () => {
-            syncAuxiliaryPresetSelect();
+            scheduleAuxiliaryRefresh(AUX_REFRESH_PRESET);
         });
     });
 
@@ -2458,6 +2508,16 @@ export async function init() {
         // Non-chat tabs (Embed / Rerank / Auxiliary) aren't the active chat connection —
         // hide chat API siblings inside #rm_api_block so users don't conflate them.
         rmApiBlock?.classList.toggle('hide-chat-api', mode !== 'chat');
+        if (mode === 'auxiliary') {
+            auxiliaryTabRefresh.flushIfDirty();
+        } else if (mode === 'embed') {
+            embedTabRefresh.flushIfDirty();
+        } else if (mode === 'rerank') {
+            rerankTabRefresh.flushIfDirty();
+        } else if (mode === 'chat') {
+            cacheBlockRefresh.flushIfDirty();
+            profileEditorRefresh.flushIfDirty();
+        }
     }
     tabButtons.forEach(btn => {
         btn.addEventListener('click', () => setActiveMode(btn.dataset.mode));
@@ -2660,9 +2720,9 @@ export async function init() {
     // emits CONNECTION_PROFILE_UPDATED on every field change.
     [event_types.CONNECTION_PROFILE_CREATED, event_types.CONNECTION_PROFILE_UPDATED, event_types.CONNECTION_PROFILE_DELETED].forEach(evt => {
         eventSource.on(evt, () => {
-            if (embedSelect) renderProfileSelect(embedSelect, 'embed', editingEmbedId);
-            if (rerankSelect) renderProfileSelect(rerankSelect, 'rerank', editingRerankId);
-            renderAuxiliaryProfileSelect();
+            embedTabRefresh.schedule();
+            rerankTabRefresh.schedule();
+            scheduleAuxiliaryRefresh(AUX_REFRESH_PROFILE);
             notifyWorkbench();
         });
     });
@@ -2671,7 +2731,7 @@ export async function init() {
         onPresetRenamed: ({ oldName, newName }) => {
             const cm = extension_settings.connectionManager;
             const changed = syncNamedBinding(cm, 'auxiliaryPreset', oldName, newName);
-            syncAuxiliaryPresetSelect();
+            scheduleAuxiliaryRefresh(AUX_REFRESH_PRESET);
             if (!changed) return;
             saveSettingsDebounced();
             notifyWorkbench();

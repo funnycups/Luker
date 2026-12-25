@@ -500,6 +500,10 @@ describe('Workbench regression sweep: deep links, iterate cross-target guards, S
         await sdMainMod.init();
         await flush();
 
+        // Expand the native Image Generation drawer before verifying live control syncing & focus guard
+        const sdDrawerIcon = document.querySelector('#sd_container .sd_settings > .inline-drawer > .inline-drawer-header .inline-drawer-icon');
+        sdDrawerIcon?.classList.replace('down', 'up');
+
         // Clear any init-time save calls
         hostState.saveSettingsDebounced.mockClear();
 
@@ -574,6 +578,73 @@ describe('Workbench regression sweep: deep links, iterate cross-target guards, S
         } finally {
             cleanupSd();
         }
+    });
+
+    test('3b. stable-diffusion/index.js defers hidden drawer refreshes without calling getComputedStyle and flushes on reveal', async () => {
+        document.body.innerHTML = `
+            <div id="rm_extensions_block" class="drawer-content closedDrawer">
+                <div id="sd_container"></div>
+            </div>
+            <div id="sd_wand_container"></div>
+            <div id="extensionsMenu"></div>
+        `;
+        hostState.extensionSettings.sd = {
+            source: 'google',
+            prompt_prefix: 'before_hidden_update',
+            negative_prompt: 'neg_before',
+            style: 'Default',
+            styles: [{ name: 'Default', prefix: 'before_hidden_update', negative: 'neg_before' }],
+            scale: 7,
+            steps: 20,
+            width: 512,
+            height: 768,
+            generationPresets: {
+                currentId: 'gp_1',
+                presets: [{ id: 'gp_1', name: 'GP 1', config: { source: 'google', prompt_prefix: 'before_hidden_update', scale: 7 } }],
+            },
+            illustration: {
+                enabled: false,
+                autoGenerate: false,
+                initialized: true,
+                currentPresetId: 'p1',
+                presets: [{ id: 'p1', name: 'P1', illustrationPrompt: 'ill', studioPrompt: 'stu', llm: {}, explorationLlm: {} }],
+            },
+        };
+
+        await sdMainMod.init();
+        await flush();
+
+        const computedSpy = jest.spyOn(window, 'getComputedStyle');
+        const sd = hostState.extensionSettings.sd;
+        sd.prompt_prefix = 'after_hidden_update';
+        sd.source = 'openai';
+
+        hostEventSource.emit(hostEventTypes.MAIN_API_CHANGED);
+        hostEventSource.emit(hostEventTypes.OAI_PRESET_CHANGED_AFTER);
+        hostEventSource.emit(hostEventTypes.CONNECTION_PROFILE_LOADED);
+        hostEventSource.emit(hostEventTypes.SETTINGS_UPDATED);
+        await flush();
+
+        // While #rm_extensions_block is closed and panel is collapsed, zero computed-style reads or hidden DOM writes occur
+        expect(computedSpy).not.toHaveBeenCalled();
+        expect(document.getElementById('sd_prompt_prefix').value).toBe('before_hidden_update');
+
+        // Opening only the outer extensions drawer keeps collapsed SD panel deferred
+        const extDrawer = document.getElementById('rm_extensions_block');
+        extDrawer.classList.replace('closedDrawer', 'openDrawer');
+        await flush();
+        expect(document.getElementById('sd_prompt_prefix').value).toBe('before_hidden_update');
+        expect(computedSpy).not.toHaveBeenCalled();
+
+        // Expanding the Image Generation inline-drawer flushes all queued changes via pure class toggling
+        const icon = document.querySelector('#sd_container .sd_settings > .inline-drawer > .inline-drawer-header .inline-drawer-icon');
+        icon.classList.replace('down', 'up');
+        await flush();
+
+        expect(document.getElementById('sd_prompt_prefix').value).toBe('after_hidden_update');
+        expect(document.getElementById('sd_source').value).toBe('openai');
+        expect(computedSpy).not.toHaveBeenCalled();
+        computedSpy.mockRestore();
     });
 
     test('4. openWorkspaceInPopup subscribes/unsubscribes SETTINGS_UPDATED -> instance.onSnapshot(), and MG source-luker forwards settings/filter events', async () => {

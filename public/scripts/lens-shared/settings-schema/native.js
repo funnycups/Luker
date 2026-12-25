@@ -20,6 +20,7 @@ import {
     readTaskAiAssignment,
     writeTaskAiAssignment,
 } from '../model/task-ai-assignment.js';
+import { createVisibilityRefreshController } from '../deferred-ui-refresh.js';
 import { getWorkbenchApi } from '../workbench-api.js';
 import { buildPluginGroupedPresetModel } from '../preset-selectors.js';
 import {
@@ -789,18 +790,18 @@ export function renderNativeSettings(def, host, { id = '', open = false } = {}) 
     target.append(block);
     wasConnected = block.isConnected;
 
-    function refresh() {
+    function refreshHeaderNow() {
         if (destroyed) return;
-        if (block.isConnected) {
-            wasConnected = true;
-        } else if (wasConnected || !block.parentNode) {
-            return;
-        }
         state = readState(def);
         statusEl.textContent = readStatus(def, state);
         const sTone = typeof def.statusTone === 'function' ? String(def.statusTone(state) || '') : '';
         statusEl.classList.toggle('is-error', sTone === 'error');
         statusEl.classList.toggle('is-warn', sTone === 'warn');
+    }
+
+    function refreshBodyNow() {
+        if (destroyed) return;
+        state = readState(def);
         if (masterInput) masterInput.checked = Boolean(readMaster(def));
         for (const view of groupViews) {
             const visible = isVisible(view.group, state) && view.fields.some(f => f.visible(state));
@@ -812,22 +813,54 @@ export function renderNativeSettings(def, host, { id = '', open = false } = {}) 
         taskAiGroup?.refresh();
     }
 
+    const headerRefresh = createVisibilityRefreshController({
+        getTarget: () => block,
+        onRefresh: refreshHeaderNow,
+    });
+    const bodyRefresh = createVisibilityRefreshController({
+        getTarget: () => content,
+        onRefresh: refreshBodyNow,
+    });
+
+    function refresh({ force = false } = {}) {
+        if (destroyed) return;
+        if (block.isConnected) {
+            wasConnected = true;
+            if (force) {
+                headerRefresh.flush();
+                bodyRefresh.flush();
+            } else {
+                headerRefresh.schedule();
+                bodyRefresh.schedule();
+            }
+            return;
+        }
+        if (wasConnected || !block.parentNode) {
+            return;
+        }
+        refreshHeaderNow();
+        refreshBodyNow();
+    }
+
     const unsubscribe = subscribeDef(def, () => {
         for (const h of lifecycleHandlers) h.onStoreUpdate?.();
         refresh();
     });
-    const unsubscribeCatalog = subscribeContextCatalogEvents(refresh, {
+    const unsubscribeCatalog = subscribeContextCatalogEvents(() => refresh(), {
         onSettingsUpdated: () => {
             for (const h of lifecycleHandlers) h.onPersisted?.();
         },
     });
-    refresh();
+    refreshHeaderNow();
+    refreshBodyNow();
     const handle = {
         el: block,
         refresh,
         destroy() {
             if (destroyed) return;
             destroyed = true;
+            headerRefresh.destroy();
+            bodyRefresh.destroy();
             unsubscribe();
             unsubscribeCatalog();
             for (const f of parts) f.destroy();
@@ -878,28 +911,44 @@ export function renderNativeEntry(def, host, { id = '', onOpen }) {
     target.append(block);
     wasConnected = block.isConnected;
 
-    const refresh = () => {
+    const refreshNow = () => {
         if (destroyed) return;
-        if (block.isConnected) {
-            wasConnected = true;
-        } else if (wasConnected || !block.parentNode) {
-            return;
-        }
         const entryState = readState(def);
         statusEl.textContent = readStatus(def, entryState);
         const sTone = typeof def.statusTone === 'function' ? String(def.statusTone(entryState) || '') : '';
         statusEl.classList.toggle('is-error', sTone === 'error');
         statusEl.classList.toggle('is-warn', sTone === 'warn');
     };
-    const unsubscribe = subscribeDef(def, refresh);
-    const unsubscribeCatalog = subscribeContextCatalogEvents(refresh);
-    refresh();
+    const entryRefresh = createVisibilityRefreshController({
+        getTarget: () => block,
+        onRefresh: refreshNow,
+    });
+    const refresh = ({ force = false } = {}) => {
+        if (destroyed) return;
+        if (block.isConnected) {
+            wasConnected = true;
+            if (force) {
+                entryRefresh.flush();
+            } else {
+                entryRefresh.schedule();
+            }
+            return;
+        }
+        if (wasConnected || !block.parentNode) {
+            return;
+        }
+        refreshNow();
+    };
+    const unsubscribe = subscribeDef(def, () => refresh());
+    const unsubscribeCatalog = subscribeContextCatalogEvents(() => refresh());
+    refreshNow();
     const handle = {
         el: block,
         refresh,
         destroy() {
             if (destroyed) return;
             destroyed = true;
+            entryRefresh.destroy();
             unsubscribe();
             unsubscribeCatalog();
             mountedBlocks.delete(block);

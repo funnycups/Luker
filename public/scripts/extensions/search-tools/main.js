@@ -2243,7 +2243,6 @@ function registerSearchToolsStructuralSync(context = getContext()) {
 const {
     destroy: destroySettingsUi,
     ensureUi,
-    refreshRuntimeUi,
     refreshUiStatusForCurrentChat,
     updateUiStatus,
 } = createSearchToolsSettingsUi({
@@ -2341,58 +2340,6 @@ jQuery(() => {
         onChatConnectionRenamed: ({ oldName, newName }) => syncSearchBinding('agentApiPresetName', oldName, newName),
         onPresetRenamed: ({ oldName, newName }) => syncSearchBinding('agentPresetName', oldName, newName),
     });
-
-    const presetEvents = [
-        context?.eventTypes?.PRESET_CHANGED,
-        context?.eventTypes?.PRESET_DELETED,
-        context?.eventTypes?.PRESET_RENAMED,
-        context?.eventTypes?.PRESET_GROUPS_CHANGED,
-        context?.eventTypes?.OAI_PRESET_CHANGED_AFTER,
-    ].filter(Boolean);
-    for (const eventName of presetEvents) {
-        context.eventSource.on(eventName, (event) => {
-            if (!event?.apiId || String(event.apiId) === 'openai') {
-                ensureUi();
-            }
-        });
-    }
-
-    const connectionProfileEvents = [
-        context?.eventTypes?.CONNECTION_PROFILE_LOADED,
-        context?.eventTypes?.CONNECTION_PROFILE_CREATED,
-        context?.eventTypes?.CONNECTION_PROFILE_DELETED,
-        context?.eventTypes?.CONNECTION_PROFILE_UPDATED,
-    ].filter(Boolean);
-    for (const eventName of connectionProfileEvents) {
-        context.eventSource.on(eventName, () => ensureUi());
-    }
-
-    // 监听主 API / 补全源 / 预设 / 设置变更，实时刷新函数调用与网搜冲突诊断条
-    const runtimeEvents = [
-        context?.eventTypes?.MAIN_API_CHANGED,
-        context?.eventTypes?.CHATCOMPLETION_SOURCE_CHANGED,
-        context?.eventTypes?.OAI_PRESET_CHANGED_AFTER,
-        context?.eventTypes?.SETTINGS_UPDATED,
-    ].filter(Boolean);
-    for (const eventName of runtimeEvents) {
-        context.eventSource.on(eventName, () => refreshRuntimeUi());
-    }
-
-    const searchSecretKeys = new Set(
-        SEARCH_PROVIDERS.map(provider => provider.secretKey).filter(Boolean),
-    );
-    const secretEvents = [
-        event_types.SECRET_WRITTEN,
-        event_types.SECRET_DELETED,
-        event_types.SECRET_ROTATED,
-    ].filter(Boolean);
-    for (const eventName of secretEvents) {
-        eventSource.on(eventName, (key) => {
-            if (key === SECRET_KEYS?.BRAVE_SEARCH || searchSecretKeys.has(key)) {
-                ensureUi();
-            }
-        });
-    }
 });
 
 export {

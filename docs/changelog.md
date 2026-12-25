@@ -58,6 +58,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Unified native popup styling with Workbench and migrated What's New, Update Center, onboarding, and Web Search confirmation modals onto the native popup.
 - Added continuous pinch-to-zoom, wheel zoom, and zoomed panning to chat image and AI illustration previews, and opened run-panel images in a viewport-fitted in-page zoomable viewer.
 - Fixed pressing Enter during IME composition confirming tag or input widgets prematurely, Escape closing parent modals ahead of top-layer popovers, and closed dialogs leaving orphaned autocomplete menus.
+- Fixed hidden and collapsed extension settings panels triggering synchronous DOM refreshes and layout reflows when switching API connections or presets.
 - Fixed redundant startup requests for World Info lists, user avatars, recent chats, and reasoning templates, as well as unintended Quick Reply and settings saves triggered during boot.
 - Fixed server crashes when a generation or upstream request is cancelled before the request is sent.
 - Fixed regular chat saves interrupting active reply recovery, multi-turn auto-continues and long tool calls colliding with background reply saving, and reconnects racing with in-progress saves.

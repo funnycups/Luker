@@ -951,6 +951,7 @@ describe('5. tts/settings-ui.js regressions', () => {
         const mounted = ui.mount('#tts_container');
         const root = document.getElementById('tts_settings');
         expect(root).not.toBeNull();
+        root.querySelector('.inline-drawer-header .inline-drawer-icon')?.classList.replace('down', 'up');
 
         // 1. Provider error status sets .is-error on header status and provider description
         ui.setStatus('HTTP 502 Bad Gateway from upstream TTS backend', false);

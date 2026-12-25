@@ -1,9 +1,10 @@
 import { renderExtensionTemplateAsync } from '../../../extensions.js';
+import { setElementVisible } from '../../../lens-shared/deferred-ui-refresh.js';
 
 export function setIllustrationEnabled(enabled) {
     const value = Boolean(enabled);
     $('body').toggleClass('illustration-enabled', value);
-    $('#sd_illustration_generate_last, #sd_illustration_open_studio').toggle(value);
+    setElementVisible(document.querySelectorAll('#sd_illustration_generate_last, #sd_illustration_open_studio'), value);
 }
 
 export async function initMenus({ settings, onGenerateLast, onGenerateMessage, onOpenStudio }) {
