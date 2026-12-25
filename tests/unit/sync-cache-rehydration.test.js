@@ -34,6 +34,7 @@ jest.unstable_mockModule('../../public/scripts/group-chats.js', () => groupMocks
 let createSyncSource;
 let checkSyncStatusNow;
 let createPreviewCache;
+let invalidateAndRehydrateAfterSyncWrite;
 let readStatus;
 let resetLiveReconcileSeqTracking;
 let submitConflictChoices;
@@ -49,6 +50,7 @@ beforeAll(async () => {
     ({
         checkSyncStatusNow,
         createPreviewCache,
+        invalidateAndRehydrateAfterSyncWrite,
         readStatus,
         resetLiveReconcileSeqTracking,
         submitConflictChoices,
@@ -539,5 +541,181 @@ describe('sync workspace write cache invalidation and rehydration', () => {
         const recovered = await cache.blob('peer-1', 'oid-1');
         expect(recovered).toEqual({ size: 9, label: 'recovered' });
         expect(attempts).toBe(2);
+    });
+
+    function createDomainScopedPendingFetch() {
+        const pendingControllers = new Map();
+        const started = new Map();
+        const waitForStarted = (url) => {
+            if (pendingControllers.has(url)) {
+                return Promise.resolve();
+            }
+            return new Promise((resolve) => {
+                started.set(url, resolve);
+            });
+        };
+
+        const fetchImpl = jest.fn(async (url, init = {}) => {
+            const route = String(url);
+            if (route === '/api/bootstrap/metadata') {
+                return jsonResponse({ account: 'default-user' });
+            }
+            return new Promise((resolve, reject) => {
+                pendingControllers.set(route, {
+                    resolve: (body) => resolve(jsonResponse(body)),
+                    aborted: false,
+                });
+                const notify = started.get(route);
+                if (notify) {
+                    started.delete(route);
+                    notify();
+                }
+                init.signal?.addEventListener('abort', () => {
+                    const entry = pendingControllers.get(route);
+                    if (entry) entry.aborted = true;
+                    reject(new DOMException('Aborted', 'AbortError'));
+                }, { once: true });
+            });
+        });
+
+        const resolveRoute = (route, body = { ok: true }) => {
+            pendingControllers.get(route)?.resolve(body);
+        };
+
+        return { fetchImpl, pendingControllers, waitForStarted, resolveRoute };
+    }
+
+    test('domain-scoped sync for worlds only invalidates worldinfo reads and leaves presets, characters, chats, and settings in flight', async () => {
+        const { fetchImpl, waitForStarted, resolveRoute } = createDomainScopedPendingFetch();
+        globalThis.fetch = fetchImpl;
+
+        const wiGetUrl = '/api/worldinfo/get?account=default-user&name=FantasyLore';
+        const wiListUrl = '/api/worldinfo/list?account=default-user';
+        const openaiPresetUrl = '/api/presets/envelope?account=default-user&apiId=openai&name=Default';
+        const chatStateUrl = '/api/chats/state/get?account=default-user&namespace=rpg';
+        const settingsUrl = '/api/settings/document';
+        const charFieldsUrl = '/api/characters/fields?account=default-user&avatar=alice.png&mode=grouped';
+
+        const pendingWiGet = readResourceText(wiGetUrl);
+        const pendingWiList = readResourceText(wiListUrl);
+        const pendingOpenAiPreset = readResourceText(openaiPresetUrl);
+        const pendingChatState = readResourceText(chatStateUrl);
+        const pendingSettings = readResourceText(settingsUrl);
+        const pendingChar = loadCharacterResource('alice.png');
+
+        await Promise.all([
+            waitForStarted(wiGetUrl),
+            waitForStarted(wiListUrl),
+            waitForStarted(openaiPresetUrl),
+            waitForStarted(chatStateUrl),
+            waitForStarted(settingsUrl),
+            waitForStarted(charFieldsUrl),
+        ]);
+
+        await invalidateAndRehydrateAfterSyncWrite({ categories: ['worlds'] });
+
+        await expect(pendingWiGet).rejects.toMatchObject({ name: 'AbortError' });
+        await expect(pendingWiList).rejects.toMatchObject({ name: 'AbortError' });
+
+        // Unrelated domains stay alive and resolve cleanly.
+        resolveRoute(openaiPresetUrl, { core: {} });
+        resolveRoute(chatStateUrl, { value: {} });
+        resolveRoute(settingsUrl, { settings: {} });
+        await expect(pendingOpenAiPreset).resolves.toMatchObject({ text: JSON.stringify({ core: {} }) });
+        await expect(pendingChatState).resolves.toMatchObject({ text: JSON.stringify({ value: {} }) });
+        await expect(pendingSettings).resolves.toMatchObject({ text: JSON.stringify({ settings: {} }) });
+
+        // Character resource read was not aborted by worlds-only sync.
+        expect(fetchImpl.mock.calls.find(([u]) => String(u) === charFieldsUrl)?.[1]?.signal?.aborted).toBe(false);
+        resetResourceReads();
+        await expect(pendingChar).rejects.toMatchObject({ name: 'AbortError' });
+    });
+
+    test('domain-scoped sync for openai-presets only invalidates openai preset reads and preset state cache without aborting other preset APIs or unrelated domains', async () => {
+        const { fetchImpl, waitForStarted, resolveRoute } = createDomainScopedPendingFetch();
+        globalThis.fetch = fetchImpl;
+
+        const openaiEnvUrl = '/api/presets/envelope?account=default-user&apiId=openai&name=Default';
+        const openaiListUrl = '/api/presets/list?account=default-user&apiId=openai';
+        const novelEnvUrl = '/api/presets/envelope?account=default-user&apiId=novel&name=Story';
+        const instructEnvUrl = '/api/presets/envelope?account=default-user&apiId=instruct&name=ChatML';
+        const wiGetUrl = '/api/worldinfo/get?account=default-user&name=FantasyLore';
+        const chatStateUrl = '/api/chats/state/get?account=default-user&namespace=rpg';
+        const charFieldsUrl = '/api/characters/fields?account=default-user&avatar=alice.png&mode=grouped';
+
+        const pendingOpenAiEnv = readResourceText(openaiEnvUrl);
+        const pendingOpenAiList = readResourceText(openaiListUrl);
+        const pendingNovelEnv = readResourceText(novelEnvUrl);
+        const pendingInstructEnv = readResourceText(instructEnvUrl);
+        const pendingWiGet = readResourceText(wiGetUrl);
+        const pendingChatState = readResourceText(chatStateUrl);
+        const pendingChar = loadCharacterResource('alice.png');
+
+        await Promise.all([
+            waitForStarted(openaiEnvUrl),
+            waitForStarted(openaiListUrl),
+            waitForStarted(novelEnvUrl),
+            waitForStarted(instructEnvUrl),
+            waitForStarted(wiGetUrl),
+            waitForStarted(chatStateUrl),
+            waitForStarted(charFieldsUrl),
+        ]);
+
+        await invalidateAndRehydrateAfterSyncWrite({ categories: ['openai-presets'] });
+
+        await expect(pendingOpenAiEnv).rejects.toMatchObject({ name: 'AbortError' });
+        await expect(pendingOpenAiList).rejects.toMatchObject({ name: 'AbortError' });
+        expect(scriptMocks.invalidatePresetStateCache).toHaveBeenCalledTimes(1);
+
+        // Non-openai presets and unrelated domains remain intact.
+        resolveRoute(novelEnvUrl, { core: { api: 'novel' } });
+        resolveRoute(instructEnvUrl, { core: { api: 'instruct' } });
+        resolveRoute(wiGetUrl, { entries: {} });
+        resolveRoute(chatStateUrl, { value: {} });
+        await expect(pendingNovelEnv).resolves.toMatchObject({ text: JSON.stringify({ core: { api: 'novel' } }) });
+        await expect(pendingInstructEnv).resolves.toMatchObject({ text: JSON.stringify({ core: { api: 'instruct' } }) });
+        await expect(pendingWiGet).resolves.toMatchObject({ text: JSON.stringify({ entries: {} }) });
+        await expect(pendingChatState).resolves.toMatchObject({ text: JSON.stringify({ value: {} }) });
+        expect(fetchImpl.mock.calls.find(([u]) => String(u) === charFieldsUrl)?.[1]?.signal?.aborted).toBe(false);
+
+        resetResourceReads();
+        await expect(pendingChar).rejects.toMatchObject({ name: 'AbortError' });
+    });
+
+    test('full sync with categories: null and paths: null invalidates all domains and character resources', async () => {
+        const { fetchImpl, waitForStarted } = createDomainScopedPendingFetch();
+        globalThis.fetch = fetchImpl;
+
+        const wiGetUrl = '/api/worldinfo/get?account=default-user&name=FantasyLore';
+        const openaiEnvUrl = '/api/presets/envelope?account=default-user&apiId=openai&name=Default';
+        const novelEnvUrl = '/api/presets/envelope?account=default-user&apiId=novel&name=Story';
+        const chatStateUrl = '/api/chats/state/get?account=default-user&namespace=rpg';
+        const settingsUrl = '/api/settings/document';
+        const charFieldsUrl = '/api/characters/fields?account=default-user&avatar=alice.png&mode=grouped';
+
+        const pendingWiGet = readResourceText(wiGetUrl);
+        const pendingOpenAiEnv = readResourceText(openaiEnvUrl);
+        const pendingNovelEnv = readResourceText(novelEnvUrl);
+        const pendingChatState = readResourceText(chatStateUrl);
+        const pendingSettings = readResourceText(settingsUrl);
+        const pendingChar = loadCharacterResource('alice.png');
+
+        await Promise.all([
+            waitForStarted(wiGetUrl),
+            waitForStarted(openaiEnvUrl),
+            waitForStarted(novelEnvUrl),
+            waitForStarted(chatStateUrl),
+            waitForStarted(settingsUrl),
+            waitForStarted(charFieldsUrl),
+        ]);
+
+        await invalidateAndRehydrateAfterSyncWrite({ categories: null, paths: null });
+
+        await expect(pendingWiGet).rejects.toMatchObject({ name: 'AbortError' });
+        await expect(pendingOpenAiEnv).rejects.toMatchObject({ name: 'AbortError' });
+        await expect(pendingNovelEnv).rejects.toMatchObject({ name: 'AbortError' });
+        await expect(pendingChatState).rejects.toMatchObject({ name: 'AbortError' });
+        await expect(pendingSettings).rejects.toMatchObject({ name: 'AbortError' });
+        await expect(pendingChar).rejects.toMatchObject({ name: 'AbortError' });
     });
 });

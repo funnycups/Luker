@@ -12,7 +12,8 @@ import { eventSource, event_types } from './events.js';
 import { invalidateFloorStateCache } from './floor-state.js';
 import { getGroups, groups, openGroupById, openGroupChat, selected_group } from './group-chats.js';
 import { t } from './i18n.js';
-import { invalidateResourceReadsByPrefix } from './resource-read.js';
+import { invalidateThemeResourceReads } from './lib/preset-resource-invalidation.js';
+import { invalidateResourceReadsByPrefix, invalidateResourceReadsWhere } from './resource-read.js';
 import {
     isGenerationInFlight,
     isGenerationRuntimeSettled,
@@ -77,6 +78,25 @@ const SETTINGS_REHYDRATE_CATEGORIES = new Set([
     'extensions',
 ]);
 const CHARACTER_REHYDRATE_CATEGORIES = new Set(['characters', 'avatars', 'card-apps', 'worlds']);
+const CHARACTER_RESOURCE_INVALIDATION_CATEGORIES = new Set(['characters', 'avatars', 'card-apps']);
+const PRESET_CATEGORY_API_IDS = Object.freeze({
+    'openai-presets': 'openai',
+    'novelai-presets': 'novel',
+    'koboldai-presets': 'kobold',
+    'textgen-presets': 'textgenerationwebui',
+    instruct: 'instruct',
+    context: 'context',
+    sysprompt: 'sysprompt',
+    reasoning: 'reasoning',
+});
+const CATALOG_INVALIDATION_CATEGORIES = new Set([
+    'settings',
+    'worlds',
+    'themes',
+    'movingUI',
+    'quickreplies',
+    ...Object.keys(PRESET_CATEGORY_API_IDS),
+]);
 const PRESET_STATE_REHYDRATE_CATEGORIES = new Set([
     'settings',
     'characters',
@@ -88,7 +108,6 @@ const PRESET_STATE_REHYDRATE_CATEGORIES = new Set([
 const WORLDS_REHYDRATE_CATEGORIES = new Set(['worlds']);
 const GROUPS_REHYDRATE_CATEGORIES = new Set(['groups', 'chats']);
 const CHAT_REHYDRATE_CATEGORIES = new Set(['chats']);
-const ALL_REHYDRATE_CATEGORIES = ['settings', 'characters', 'groups', 'chats', 'worlds'];
 
 /** Merge cases in `src/sync/pipeline/cycle.js` that reconcile changes into live files. */
 export const LIVE_APPLY_MERGE_CASES = new Set([
@@ -231,6 +250,79 @@ function enqueueDeferredSyncRehydration(effectiveCategories) {
     });
 }
 
+function invalidatePresetCategoryResourceReads(apiIds) {
+    if (!apiIds || apiIds.size === 0) {
+        return;
+    }
+    invalidateResourceReadsWhere((url) => {
+        if (!url.startsWith('/api/presets/')) {
+            return false;
+        }
+        const queryIndex = url.indexOf('?');
+        if (queryIndex === -1) {
+            return false;
+        }
+        const query = new URLSearchParams(url.slice(queryIndex + 1));
+        const rawApiId = String(query.get('apiId') || '').trim();
+        const normalized = rawApiId === 'koboldhorde' ? 'kobold' : rawApiId;
+        return apiIds.has(normalized);
+    });
+}
+
+function invalidateResourceReadsForSyncCategories(effectiveCategories) {
+    if (!effectiveCategories) {
+        invalidateResourceReadsByPrefix('/api/');
+        invalidateAllCharacterResources();
+        return;
+    }
+
+    if ([...effectiveCategories].some((cat) => CHARACTER_RESOURCE_INVALIDATION_CATEGORIES.has(cat))) {
+        invalidateAllCharacterResources();
+    }
+    if (effectiveCategories.has('worlds')) {
+        invalidateResourceReadsByPrefix('/api/worldinfo/');
+    }
+
+    const presetApiIds = new Set();
+    for (const cat of effectiveCategories) {
+        const apiId = PRESET_CATEGORY_API_IDS[cat];
+        if (apiId) {
+            presetApiIds.add(apiId);
+        }
+    }
+    if (presetApiIds.size > 0) {
+        invalidatePresetCategoryResourceReads(presetApiIds);
+    }
+
+    if (effectiveCategories.has('themes')) {
+        invalidateThemeResourceReads();
+    }
+    if (effectiveCategories.has('quickreplies')) {
+        invalidateResourceReadsByPrefix('/api/quick-replies');
+    }
+    if (effectiveCategories.has('settings')) {
+        invalidateResourceReadsByPrefix('/api/settings/');
+    }
+    if (effectiveCategories.has('movingUI')) {
+        invalidateResourceReadsByPrefix('/api/moving-ui');
+    }
+    if (effectiveCategories.has('global-states')) {
+        invalidateResourceReadsByPrefix('/api/state/');
+    }
+    if (effectiveCategories.has('groups') || effectiveCategories.has('chats')) {
+        invalidateResourceReadsByPrefix('/api/groups/');
+    }
+    if (effectiveCategories.has('chats')) {
+        invalidateResourceReadsByPrefix('/api/chats/');
+    }
+    if (effectiveCategories.has('skills') || effectiveCategories.has('extensions')) {
+        invalidateResourceReadsByPrefix('/api/skills/');
+    }
+    if ([...effectiveCategories].some((cat) => CATALOG_INVALIDATION_CATEGORIES.has(cat))) {
+        invalidateResourceReadsByPrefix('/api/resources/catalog');
+    }
+}
+
 /**
  * Invalidates frontend ETag resource reads immediately after a sync operation
  * writes to the local workspace, then safely rehydrates affected settings,
@@ -241,10 +333,8 @@ function enqueueDeferredSyncRehydration(effectiveCategories) {
  * @returns {Promise<void>}
  */
 export async function invalidateAndRehydrateAfterSyncWrite({ categories = null, paths = null } = {}) {
-    invalidateResourceReadsByPrefix('/api/');
-    invalidateAllCharacterResources();
-
     const effectiveCategories = resolveEffectiveRehydrateCategories({ categories, paths });
+    invalidateResourceReadsForSyncCategories(effectiveCategories);
     const needsChats = !effectiveCategories || [...effectiveCategories].some(cat => CHAT_REHYDRATE_CATEGORIES.has(cat));
     if (needsChats) {
         invalidateFloorStateCache(null);
@@ -352,7 +442,7 @@ async function reconcileLiveSeqFromStatus(status) {
         ? status.lastReconcileCategories.filter(cat => typeof cat === 'string' && cat.length > 0)
         : [];
     const categories = (delta > 1 || reported.length === 0 || reported.includes('all'))
-        ? ALL_REHYDRATE_CATEGORIES
+        ? null
         : reported;
     await invalidateAndRehydrateAfterSyncWrite({ categories });
 }
