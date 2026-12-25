@@ -36,6 +36,7 @@ import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { extractImageMeta } from '../../../request-inspector.js';
 import { downloadGeneratedImageBuffer } from './download-image.js';
 import {
+    buildSdAuthHeaders,
     handleSdDispatchError,
     normalizeImagesBaseUrl,
     rejectUnsupportedReferences,
@@ -85,7 +86,7 @@ export async function dispatchSdAimlapi(ctx) {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
-                ...(key ? { 'Authorization': `Bearer ${key}` } : {}),
+                ...buildSdAuthHeaders(ctx, key),
                 ...AIMLAPI_HEADERS,
             },
             body: JSON.stringify(outgoing),

@@ -5,6 +5,7 @@ import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { loadReferenceInputs } from '../../../media-input-loader.js';
 import { extractImageMeta } from '../../../request-inspector.js';
 import {
+    buildSdAuthHeaders,
     extractImageFromChatCompletionResponse,
     formatReferenceCaption,
     handleSdDispatchError,
@@ -62,7 +63,7 @@ export async function dispatchSdChatImage(ctx) {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
-                ...(key ? { 'Authorization': `Bearer ${key}` } : {}),
+                ...buildSdAuthHeaders(ctx, key),
             },
             body: JSON.stringify(requestBody),
             signal: ctx.signal,

@@ -1,3 +1,4 @@
+import { describe, expect, jest, test } from '@jest/globals';
 import {
     CONNECTION_PROFILE_CAPABLE_SOURCES,
     DIRECT_SECRET_KEY_BY_SOURCE,
@@ -765,6 +766,39 @@ describe('sd connection binding and preset isolation', () => {
                     },
                 },
             },
+            {
+                id: 'p-snap-excluded',
+                name: 'Snapshot Excluded Custom',
+                mode: 'cc',
+                api: 'custom',
+                'custom-connection': { version: 1, excluded: true },
+            },
+            {
+                id: 'p-snap-header-auth',
+                name: 'Snapshot Custom Header Auth',
+                mode: 'cc',
+                api: 'custom',
+                'custom-connection': {
+                    version: 1,
+                    provider: { id: 'ext:header', label: 'Header Auth' },
+                    models: { mode: 'discover', suggestions: [] },
+                    auth: { mode: 'header', name: 'x-api-key', required: true },
+                    credential: {
+                        mode: 'reference',
+                        key: 'api_key_openai',
+                        id: 'sec-header-1',
+                        endpoint: 'https://header-gw.example/v1',
+                    },
+                    settings: {
+                        custom_url: 'https://header-gw.example/v1',
+                        custom_model: 'img-header',
+                        custom_include_headers: '',
+                        custom_include_body: '',
+                        custom_exclude_body: '',
+                        custom_prompt_post_processing: '',
+                    },
+                },
+            },
         ];
 
         const ctx = { connectionProfiles: { list: () => customProfiles } };
@@ -780,6 +814,7 @@ describe('sd connection binding and preset isolation', () => {
                     profileName: `Custom Ref ${slug}`,
                     secretId: secId,
                     secretKey: key,
+                    customAuth: { mode: 'bearer', required: true },
                     apiUrl: `https://${slug}.gateway.example/v1`,
                     reverseProxy: '',
                     proxyPassword: '',
@@ -792,6 +827,7 @@ describe('sd connection binding and preset isolation', () => {
                     proxy_password: undefined,
                     secret_id: secId,
                     secret_key: key,
+                    custom_auth_policy: { mode: 'bearer', required: true },
                     strict_secret_id: true,
                     network_proxy: undefined,
                 });
@@ -805,6 +841,7 @@ describe('sd connection binding and preset isolation', () => {
         expect(legacySnapBinding).toMatchObject({
             mode: 'profile',
             secretId: 'sec-legacy-snap',
+            customAuth: { mode: 'bearer', required: false },
             apiUrl: 'https://legacy-snap.example/v1',
         });
 
@@ -815,30 +852,156 @@ describe('sd connection binding and preset isolation', () => {
         expect(fallbackBinding).toMatchObject({
             mode: 'profile',
             secretId: 'sec-top-only',
+            customAuth: { mode: 'bearer', required: false },
             apiUrl: 'https://fallback-api-url.example/v1',
         });
 
-        for (const [profileName, expectedUrl] of [
-            ['Snapshot Auth None', 'http://127.0.0.1:8188/v1'],
-            ['Snapshot Auth Unbound', 'https://unbound-gw.example/v1'],
-        ]) {
-            const keylessBinding = resolveSdConnectionBinding(
-                { source: 'openai', connection_profile: profileName },
-                ctx,
-            );
-            expect(keylessBinding).toMatchObject({
-                mode: 'profile',
-                secretId: '',
-                apiUrl: expectedUrl,
-            });
-            expect(buildSdBindingTransportFields(keylessBinding)).toEqual({
-                api_url: expectedUrl,
-                reverse_proxy: undefined,
-                proxy_password: undefined,
-                secret_id: undefined,
+        // auth.mode === 'none' + credential.mode === 'none' is explicitly keyless and forwards custom_auth_policy.
+        const noneBinding = resolveSdConnectionBinding(
+            { source: 'openai', connection_profile: 'Snapshot Auth None' },
+            ctx,
+        );
+        expect(noneBinding).toMatchObject({
+            mode: 'profile',
+            secretId: '',
+            customAuth: { mode: 'none' },
+            apiUrl: 'http://127.0.0.1:8188/v1',
+        });
+        expect(buildSdBindingTransportFields(noneBinding)).toEqual({
+            api_url: 'http://127.0.0.1:8188/v1',
+            reverse_proxy: undefined,
+            proxy_password: undefined,
+            secret_id: undefined,
+            custom_auth_policy: { mode: 'none' },
+            strict_secret_id: true,
+            network_proxy: undefined,
+        });
+
+        // Header-auth custom profile forwards auth.mode === 'header' and header name to backend.
+        const headerBinding = resolveSdConnectionBinding(
+            { source: 'custom', connection_profile: 'Snapshot Custom Header Auth' },
+            ctx,
+        );
+        expect(headerBinding).toMatchObject({
+            mode: 'profile',
+            secretId: 'sec-header-1',
+            secretKey: 'api_key_openai',
+            customAuth: { mode: 'header', name: 'x-api-key', required: true },
+            apiUrl: 'https://header-gw.example/v1',
+        });
+        expect(buildSdBindingTransportFields(headerBinding)).toMatchObject({
+            secret_id: 'sec-header-1',
+            secret_key: 'api_key_openai',
+            custom_auth_policy: { mode: 'header', name: 'x-api-key', required: true },
+            strict_secret_id: true,
+        });
+
+        // Unbound custom credentials and excluded custom connections fail fast instead of falling into allowsKeyless.
+        expect(() => resolveSdConnectionBinding(
+            { source: 'openai', connection_profile: 'Snapshot Auth Unbound' },
+            ctx,
+        )).toThrow(/no bound API key/i);
+
+        expect(() => resolveSdConnectionBinding(
+            { source: 'custom', connection_profile: 'Snapshot Excluded Custom' },
+            ctx,
+        )).toThrow(/excludes its Custom connection/i);
+    });
+
+    test('sd-auth honors custom_auth_policy (bearer, header, none) and strips internal custom_auth_policy before upstream dispatch', async () => {
+        const {
+            buildSdAuthHeaders,
+            resolveSdSecret,
+            stripInternalSdDispatchFields,
+        } = await import('../src/luker-dispatch/providers/sd/sd-auth.js');
+        const { dispatchSdCustomOpenai } = await import('../src/luker-dispatch/providers/sd/custom-openai.js');
+
+        // 1. buildSdAuthHeaders covers bearer / header / none / default scheme
+        expect(buildSdAuthHeaders({ body: { custom_auth_policy: { mode: 'bearer', required: true } } }, 'k-1'))
+            .toEqual({ Authorization: 'Bearer k-1' });
+        expect(buildSdAuthHeaders({ body: { custom_auth_policy: { mode: 'header', name: 'x-api-key', required: true } } }, 'k-2'))
+            .toEqual({ 'x-api-key': 'k-2' });
+        expect(buildSdAuthHeaders({ body: { custom_auth_policy: { mode: 'none' } } }, 'k-3'))
+            .toEqual({});
+        expect(() => buildSdAuthHeaders({ body: { custom_auth_policy: { mode: 'header', name: 'Cookie', required: true } } }, 'k-4'))
+            .toThrow(/plain header name/i);
+
+        // 2. resolveSdSecret short-circuits on mode: 'none' and enforces required: true even with custom api_url
+        const readSpy = jest.fn(() => 'should-not-read');
+        expect(resolveSdSecret(
+            { body: { custom_auth_policy: { mode: 'none' } }, secrets: { read: readSpy } },
+            ['api_key_custom'],
+            { allowEmpty: false },
+        )).toBe('');
+        expect(readSpy).not.toHaveBeenCalled();
+
+        expect(() => resolveSdSecret(
+            {
+                body: {
+                    api_url: 'https://custom-img.example/v1',
+                    strict_secret_id: true,
+                    custom_auth_policy: { mode: 'header', name: 'x-api-key', required: true },
+                },
+                secrets: { read: jest.fn(() => '') },
+            },
+            ['api_key_custom'],
+            { allowEmpty: true },
+        )).toThrow(/missing/i);
+
+        // 3. stripInternalSdDispatchFields strips custom_auth_policy alongside other internal fields
+        expect(stripInternalSdDispatchFields({
+            prompt: 'a cat',
+            model: 'flux',
+            secret_id: 'sec-1',
+            secret_key: 'api_key_openai',
+            strict_secret_id: true,
+            custom_auth_policy: { mode: 'header', name: 'x-api-key', required: true },
+        })).toEqual({
+            prompt: 'a cat',
+            model: 'flux',
+        });
+
+        // 4. End-to-end dispatchSdCustomOpenai sends custom header auth and omits custom_auth_policy from upstream body
+        const fetchCalls = [];
+        const emitted = [];
+        await dispatchSdCustomOpenai({
+            body: {
+                api_url: 'https://header-img.example/v1',
+                model: 'img-1',
+                prompt: 'sunset',
+                secret_id: 'sec-hdr',
+                secret_key: 'api_key_openai',
                 strict_secret_id: true,
-                network_proxy: undefined,
-            });
-        }
+                custom_auth_policy: { mode: 'header', name: 'x-api-key', required: true },
+            },
+            secrets: { read: () => 'sk-header-secret' },
+            signal: new AbortController().signal,
+            inspection: {
+                startImage: () => {},
+                attach: () => {},
+                completeImage: () => {},
+                failImage: () => {},
+            },
+            fetch: async (url, init) => {
+                fetchCalls.push({ url, init });
+                return new Response(JSON.stringify({
+                    data: [{ b64_json: Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString('base64') }],
+                }), { status: 200, headers: { 'content-type': 'application/json' } });
+            },
+            emit: {
+                head: (v) => emitted.push(['head', v]),
+                chunk: (v) => emitted.push(['chunk', v]),
+                end: () => emitted.push(['end']),
+                error: (e) => emitted.push(['error', e]),
+            },
+        });
+        expect(fetchCalls).toHaveLength(1);
+        expect(fetchCalls[0].init.headers).toEqual({
+            'Content-Type': 'application/json',
+            'x-api-key': 'sk-header-secret',
+        });
+        const sentBody = JSON.parse(fetchCalls[0].init.body);
+        expect(sentBody).toEqual({ model: 'img-1', prompt: 'sunset' });
+        expect(emitted.some(([k]) => k === 'error')).toBe(false);
     });
 });

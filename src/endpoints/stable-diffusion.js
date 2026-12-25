@@ -40,7 +40,7 @@ import { dispatchSdZai } from '../luker-dispatch/providers/sd/zai.js';
 import { dispatchSdWorkersai } from '../luker-dispatch/providers/sd/workersai.js';
 import { dispatchSdMinimax } from '../luker-dispatch/providers/sd/minimax.js';
 import { dispatchSdChatImage } from '../luker-dispatch/providers/sd/chat-image.js';
-import { normalizeModelsUrl, resolveSdApiUrl, resolveSdSecret } from '../luker-dispatch/providers/sd/sd-auth.js';
+import { buildSdAuthHeaders, normalizeModelsUrl, resolveSdApiUrl, resolveSdSecret } from '../luker-dispatch/providers/sd/sd-auth.js';
 import { createProxyBoundFetch, createRequestProxyAgent } from '../request-proxy.js';
 import { fetchComfyObjectInfo, inspectComfyNodes, searchComfyObjectInfo } from '../comfy-object-info.js';
 import { assertTransientMediaRead, trackTransientOperation } from '../transient-sessions.js';
@@ -884,7 +884,7 @@ pollinations.post('/models', async (request, response) => {
             : 'https://gen.pollinations.ai/image/models';
         const result = await proxyFetch(modelsUrl, {
             method: 'GET',
-            headers: key ? { 'Authorization': `Bearer ${key}` } : {},
+            headers: buildSdAuthHeaders(request.body, key),
         });
 
         if (!result.ok) {
@@ -945,7 +945,7 @@ electronhub.post('/models', async (request, response) => {
         const modelsResponse = await proxyFetch(modelsUrl, {
             method: 'GET',
             headers: {
-                ...(key ? { 'Authorization': `Bearer ${key}` } : {}),
+                ...buildSdAuthHeaders(request.body, key),
                 'Content-Type': 'application/json',
             },
         });
@@ -1032,7 +1032,7 @@ chutes.post('/models', async (request, response) => {
         const modelsResponse = await proxyFetch(modelsUrl, {
             method: 'GET',
             headers: {
-                ...(key ? { 'Authorization': `Bearer ${key}` } : {}),
+                ...buildSdAuthHeaders(request.body, key),
                 'Content-Type': 'application/json',
             },
         });
@@ -1082,7 +1082,7 @@ nanogpt.post('/models', async (request, response) => {
         const modelsResponse = await proxyFetch(modelsUrl, {
             method: 'GET',
             headers: {
-                ...(key ? { 'x-api-key': key } : {}),
+                ...buildSdAuthHeaders(request.body, key, { mode: 'header', name: 'x-api-key' }),
                 'Content-Type': 'application/json',
             },
         });
@@ -1197,9 +1197,7 @@ aimlapi.post('/models', async (request, response) => {
 
         const modelsResponse = await proxyFetch(modelsUrl, {
             method: 'GET',
-            headers: {
-                ...(key ? { Authorization: `Bearer ${key}` } : {}),
-            },
+            headers: buildSdAuthHeaders(request.body, key),
         });
 
         if (!modelsResponse.ok) {
@@ -1254,7 +1252,7 @@ customOpenai.post('/models', async (request, response) => {
 
         const modelsResponse = await proxyFetch(urlJoin(url, '/models'), {
             method: 'GET',
-            headers: key ? { Authorization: `Bearer ${key}` } : {},
+            headers: buildSdAuthHeaders(request.body, key),
         });
 
         if (!modelsResponse.ok) {
@@ -1332,7 +1330,7 @@ zai.post('/generate-video', async (request, response) => {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
-                ...(key ? { 'Authorization': `Bearer ${key}` } : {}),
+                ...buildSdAuthHeaders(request.body, key),
             },
             body: JSON.stringify({
                 prompt: request.body.prompt,
@@ -1363,9 +1361,7 @@ zai.post('/generate-video', async (request, response) => {
 
             const pollResponse = await proxyFetch(`${videoBaseUrl}/async-result/${data.id}`, {
                 method: 'GET',
-                headers: {
-                    ...(key ? { 'Authorization': `Bearer ${key}` } : {}),
-                },
+                headers: buildSdAuthHeaders(request.body, key),
                 signal: controller.signal,
             });
 
@@ -1543,10 +1539,7 @@ chatImage.post('/models', async (request, response) => {
         });
         const modelsUrl = normalizeModelsUrl(resolveSdApiUrl(request.body) || 'https://api.openai.com/v1');
         const proxyFetch = createProxyBoundFetch(fetch, createRequestProxyAgent(request.body?.network_proxy));
-        const headers = {};
-        if (key) {
-            headers['Authorization'] = `Bearer ${key}`;
-        }
+        const headers = buildSdAuthHeaders(request.body, key);
         const result = await proxyFetch(modelsUrl, { method: 'GET', headers });
         if (!result.ok) {
             return response.status(result.status).send(await result.text());

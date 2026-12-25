@@ -15,6 +15,7 @@ import { extractImageMeta } from '../../../request-inspector.js';
 import { mergeObjectWithYaml } from '../../../util.js';
 import { downloadGeneratedImageBuffer, isWebUrl } from './download-image.js';
 import {
+    buildSdAuthHeaders,
     handleSdDispatchError,
     rejectUnsupportedReferences,
     resolveSdApiUrl,
@@ -91,7 +92,7 @@ export async function dispatchSdCustomOpenai(ctx) {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
-                ...(key ? { Authorization: `Bearer ${key}` } : {}),
+                ...buildSdAuthHeaders(ctx, key),
             },
             body: JSON.stringify(outgoing),
             signal: ctx.signal,

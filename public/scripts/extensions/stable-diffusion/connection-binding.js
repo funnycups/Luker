@@ -224,11 +224,27 @@ export function resolveSdConnectionBinding(sd = {}, context = null) {
     const customConnection = profileApi === 'custom'
         ? getProfileCustomConnection(found.api === 'custom' ? found : { ...found, api: 'custom' })
         : undefined;
+    if (customConnection === null) {
+        throw new Error(`Connection profile "${profileName}" excludes its Custom connection and cannot be used for image generation.`);
+    }
     const proxyPresets = Array.isArray(context?.proxies) ? context.proxies : null;
     const legacyProxy = resolveLegacyProxyEntry(found, proxyPresets);
     const reverseProxy = String(legacyProxy.url || '').trim();
     const useLegacyReverseProxy = Boolean(reverseProxy);
     const proxyPassword = useLegacyReverseProxy ? String(legacyProxy.password || '') : '';
+    const customAuth = !useLegacyReverseProxy && customConnection?.auth
+        ? structuredClone(customConnection.auth)
+        : null;
+    if (!useLegacyReverseProxy && customConnection) {
+        const cred = customConnection.credential;
+        const auth = customConnection.auth;
+        if (
+            cred?.mode === 'unbound'
+            || (auth?.mode !== 'none' && auth?.required && cred?.mode === 'none')
+        ) {
+            throw new Error(`Connection profile "${profileName}" has no bound API key. Choose a stored key before generating.`);
+        }
+    }
     const resolvedCred = useLegacyReverseProxy
         ? { secretId: '', secretKey: '' }
         : extractProfileCredential(found, customConnection);
@@ -250,6 +266,7 @@ export function resolveSdConnectionBinding(sd = {}, context = null) {
         profileName,
         secretId,
         ...(secretKey ? { secretKey } : {}),
+        ...(customAuth ? { customAuth } : {}),
         apiUrl,
         reverseProxy,
         proxyPassword,
@@ -275,6 +292,7 @@ export function buildSdBindingTransportFields(binding) {
         proxy_password: binding?.reverseProxy ? binding.proxyPassword : undefined,
         secret_id: binding?.secretId || undefined,
         ...(binding?.secretKey ? { secret_key: binding.secretKey } : {}),
+        ...(binding?.customAuth ? { custom_auth_policy: binding.customAuth } : {}),
         strict_secret_id: strictSecretId ? true : undefined,
         network_proxy: binding?.networkProxy || undefined,
     };

@@ -23,6 +23,7 @@ import { attachDispatchHttpStatus } from '../../context.js';
 import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { extractImageMeta } from '../../../request-inspector.js';
 import {
+    buildSdAuthHeaders,
     handleSdDispatchError,
     normalizeImagesBaseUrl,
     rejectUnsupportedReferences,
@@ -77,7 +78,7 @@ export async function dispatchSdElectronHub(ctx) {
         const result = await ctx.fetch(apiUrl, {
             method: 'POST',
             headers: {
-                ...(key ? { 'Authorization': `Bearer ${key}` } : {}),
+                ...buildSdAuthHeaders(ctx, key),
                 'Content-Type': 'application/json',
             },
             body: JSON.stringify(bodyParams),

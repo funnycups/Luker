@@ -37,7 +37,7 @@ import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { extractImageMeta } from '../../../request-inspector.js';
 import { abortableDelay } from '../../../endpoints/backends/model-list-probe-utils.js';
 import { fetchGeneratedMediaResponse, isWebUrl } from './download-image.js';
-import { handleSdDispatchError, rejectUnsupportedReferences, resolveSdApiUrl, resolveSdSecret } from './sd-auth.js';
+import { buildSdAuthHeaders, handleSdDispatchError, rejectUnsupportedReferences, resolveSdApiUrl, resolveSdSecret } from './sd-auth.js';
 
 const DEFAULT_API_URL = 'https://api.z.ai/api/paas/v4/images/generations';
 const IMAGE_FETCH_MAX_ATTEMPTS = 5;
@@ -89,7 +89,7 @@ export async function dispatchSdZai(ctx) {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
-                ...(key ? { 'Authorization': `Bearer ${key}` } : {}),
+                ...buildSdAuthHeaders(ctx, key),
             },
             body: JSON.stringify({
                 prompt: body.prompt,

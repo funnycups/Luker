@@ -29,6 +29,7 @@ import { loadReferenceInputs } from '../../../media-input-loader.js';
 import { extractImageMeta } from '../../../request-inspector.js';
 import {
     buildMultipartImageEditsPayload,
+    buildSdAuthHeaders,
     handleSdDispatchError,
     normalizeImagesBaseUrl,
     resolveSdApiUrl,
@@ -87,7 +88,7 @@ export async function dispatchSdXai(ctx) {
                 body: multipart.body,
                 headers: {
                     ...multipart.headers,
-                    ...(key ? { 'Authorization': `Bearer ${key}` } : {}),
+                    ...buildSdAuthHeaders(ctx, key),
                 },
                 signal: ctx.signal,
             };
@@ -106,7 +107,7 @@ export async function dispatchSdXai(ctx) {
                 body: JSON.stringify(requestBody),
                 headers: {
                     'Content-Type': 'application/json',
-                    ...(key ? { 'Authorization': `Bearer ${key}` } : {}),
+                    ...buildSdAuthHeaders(ctx, key),
                 },
                 signal: ctx.signal,
             };

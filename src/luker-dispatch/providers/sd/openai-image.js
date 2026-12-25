@@ -7,6 +7,7 @@ import { extractImageMeta } from '../../../request-inspector.js';
 import { downloadGeneratedImageBuffer } from './download-image.js';
 import {
     buildMultipartImageEditsPayload,
+    buildSdAuthHeaders,
     handleSdDispatchError,
     normalizeImagesBaseUrl,
     resolveSdApiUrl,
@@ -58,7 +59,7 @@ export async function dispatchSdOpenaiImage(ctx) {
                 method: 'POST',
                 headers: {
                     ...multipart.headers,
-                    ...(key ? { 'Authorization': `Bearer ${key}` } : {}),
+                    ...buildSdAuthHeaders(ctx, key),
                 },
                 body: multipart.body,
                 signal: ctx.signal,
@@ -70,7 +71,7 @@ export async function dispatchSdOpenaiImage(ctx) {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
-                    ...(key ? { 'Authorization': `Bearer ${key}` } : {}),
+                    ...buildSdAuthHeaders(ctx, key),
                 },
                 body: JSON.stringify(cleanBody),
                 signal: ctx.signal,

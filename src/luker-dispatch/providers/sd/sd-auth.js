@@ -15,6 +15,7 @@ import {
     SECRET_KEYS,
     SecretResolutionError,
 } from '../../../secrets/manager.js';
+import { normalizeAuth } from '../../../../public/scripts/custom-connection.js';
 
 export const CHAT_CANDIDATE_SECRET_KEYS = Object.freeze([
     SECRET_KEYS.CUSTOM,
@@ -80,15 +81,67 @@ export function handleSdDispatchError(ctx, error, label = '') {
     ctx.emit.error(error);
 }
 
+function resolveSdCustomAuthPolicy(ctxOrBody) {
+    const body = ctxOrBody && typeof ctxOrBody === 'object' && 'body' in ctxOrBody
+        ? ctxOrBody.body
+        : ctxOrBody;
+    const raw = body?.custom_auth_policy;
+    if (raw === undefined || raw === null) {
+        return null;
+    }
+    try {
+        return normalizeAuth(raw);
+    } catch (error) {
+        throw new SecretResolutionError(400, 'invalid_auth_policy', String(error?.message || error));
+    }
+}
+
+/**
+ * Build upstream authentication headers for an SD provider request.
+ * Honors `custom_auth_policy` (`none` | `bearer` | `header`) forwarded from a
+ * Custom Connection Profile when present; otherwise falls back to the provider's
+ * default auth scheme.
+ *
+ * @param {object} ctxOrBody DispatchContext or request body
+ * @param {string} key Resolved API key
+ * @param {{ mode?: 'bearer' | 'header', name?: string }} [defaultAuth]
+ * @returns {Record<string, string>}
+ */
+export function buildSdAuthHeaders(ctxOrBody, key, defaultAuth = { mode: 'bearer' }) {
+    const authPolicy = resolveSdCustomAuthPolicy(ctxOrBody);
+    if (authPolicy) {
+        if (authPolicy.mode === 'none' || !key) {
+            return {};
+        }
+        if (authPolicy.mode === 'header') {
+            return { [authPolicy.name]: key };
+        }
+        return { Authorization: `Bearer ${key}` };
+    }
+    if (!key) {
+        return {};
+    }
+    if (defaultAuth?.mode === 'header' && defaultAuth.name) {
+        return { [defaultAuth.name]: key };
+    }
+    return { Authorization: `Bearer ${key}` };
+}
+
 export function resolveSdSecret(ctx, primaryKeys, { allowEmpty = false, includeAllChatKeys = false } = {}) {
     const reverseProxy = String(ctx?.body?.reverse_proxy || '').trim();
     if (reverseProxy) {
         return typeof ctx?.body?.proxy_password === 'string' ? ctx.body.proxy_password : '';
     }
 
+    const authPolicy = resolveSdCustomAuthPolicy(ctx);
+    if (authPolicy?.mode === 'none') {
+        return '';
+    }
+    const effectiveAllowEmpty = authPolicy ? (allowEmpty && !authPolicy.required) : allowEmpty;
+
     const keys = [...new Set((Array.isArray(primaryKeys) ? primaryKeys : [primaryKeys]).filter(Boolean))];
     if (keys.length === 0) {
-        if (allowEmpty) {
+        if (effectiveAllowEmpty) {
             return '';
         }
         throw new SecretResolutionError(400, 'secret_missing', 'No API key configured.');
@@ -96,7 +149,7 @@ export function resolveSdSecret(ctx, primaryKeys, { allowEmpty = false, includeA
 
     const explicitSecretId = parseRequestedSecretId(ctx);
     if (parseStrictSecretId(ctx) && !explicitSecretId) {
-        if (allowEmpty) {
+        if (effectiveAllowEmpty) {
             return '';
         }
         throw new SecretResolutionError(
@@ -120,7 +173,7 @@ export function resolveSdSecret(ctx, primaryKeys, { allowEmpty = false, includeA
             ? [...orderedKeys.slice(1), SECRET_KEYS.CUSTOM, ...(includeChatBuckets ? CHAT_CANDIDATE_SECRET_KEYS : [])]
             : orderedKeys.slice(1),
     )].filter(k => k && k !== orderedKeys[0]);
-    const options = { fallbackKeys, required: !allowEmpty };
+    const options = { fallbackKeys, required: !effectiveAllowEmpty };
 
     if (typeof ctx?.secrets?.read === 'function') {
         const value = ctx.secrets.read(orderedKeys[0], options);
@@ -190,6 +243,7 @@ export function stripInternalSdDispatchFields(body) {
     const clone = { ...body };
     delete clone.secret_id;
     delete clone.secret_key;
+    delete clone.custom_auth_policy;
     delete clone.strict_secret_id;
     delete clone.api_url;
     delete clone.base_url;

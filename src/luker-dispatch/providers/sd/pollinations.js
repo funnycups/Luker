@@ -26,7 +26,7 @@ import { attachDispatchHttpStatus } from '../../context.js';
 import mime from 'mime-types';
 import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { extractImageMeta } from '../../../request-inspector.js';
-import { handleSdDispatchError, rejectUnsupportedReferences, resolveSdApiUrl, resolveSdSecret } from './sd-auth.js';
+import { buildSdAuthHeaders, handleSdDispatchError, rejectUnsupportedReferences, resolveSdApiUrl, resolveSdSecret } from './sd-auth.js';
 
 const DEFAULT_IMAGE_BASE = 'https://gen.pollinations.ai/image';
 
@@ -86,7 +86,7 @@ export async function dispatchSdPollinations(ctx) {
 
         const result = await ctx.fetch(promptUrl, {
             method: 'GET',
-            headers: key ? { Authorization: `Bearer ${key}` } : {},
+            headers: buildSdAuthHeaders(ctx, key),
             signal: ctx.signal,
         });
 

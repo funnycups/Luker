@@ -25,6 +25,7 @@ import { NANOGPT_HOST } from '../../../nanogpt-host.js';
 import { extractImageMeta } from '../../../request-inspector.js';
 import { downloadGeneratedImageBuffer } from './download-image.js';
 import {
+    buildSdAuthHeaders,
     handleSdDispatchError,
     rejectUnsupportedReferences,
     resolveSdApiUrl,
@@ -81,7 +82,7 @@ export async function dispatchSdNanoGpt(ctx) {
             method: 'POST',
             body: JSON.stringify(outgoing),
             headers: {
-                ...(key ? { 'x-api-key': key } : {}),
+                ...buildSdAuthHeaders(ctx, key, { mode: 'header', name: 'x-api-key' }),
                 'Content-Type': 'application/json',
             },
             signal: ctx.signal,
