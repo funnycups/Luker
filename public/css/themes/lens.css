@@ -188,16 +188,16 @@ body {
 /* Keep backdrop-filter off dialog.popup itself so reparented #toast-container
  * (and its position:fixed detached cards / minimized capsules) remain positioned
  * relative to the viewport rather than trapping inside the dialog box. */
-dialog.popup:not(.transparent_dialogue_popup):not(:has(#loader)) {
+dialog.popup:where(:not(.transparent_dialogue_popup):not(:has(#loader)):not(.luker-image-lightbox)) {
     color: var(--lt-ink);
-    background-color: transparent !important;
-    background-image: none !important;
-    border: 1px solid var(--lt-hair) !important;
-    border-radius: var(--lt-radius) !important;
-    box-shadow: var(--lt-shadow-lg) !important;
+    background-color: transparent;
+    background-image: none;
+    border: 1px solid var(--lt-hair);
+    border-radius: var(--lt-radius);
+    box-shadow: var(--lt-shadow-lg);
 }
 
-dialog.popup:not(.transparent_dialogue_popup):not(:has(#loader))::before {
+dialog.popup:where(:not(.transparent_dialogue_popup):not(:has(#loader)):not(.luker-image-lightbox))::before {
     content: "";
     position: absolute;
     inset: 0;
@@ -1402,14 +1402,14 @@ body.no-blur #shadow_select_chat_popup {
 
     /* Do not set contain:layout on dialog.popup so position:fixed #toast-container
      * descendants stay viewport-anchored when reparented into open modal dialogs. */
-    dialog.popup:not(.transparent_dialogue_popup):not(:has(#loader)) {
-        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28) !important;
+    dialog.popup:where(:not(.transparent_dialogue_popup):not(:has(#loader)):not(.luker-image-lightbox)) {
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
     }
 
-    dialog.popup:not(.transparent_dialogue_popup):not(:has(#loader))::before {
-        -webkit-backdrop-filter: none !important;
-        backdrop-filter: none !important;
-        background-color: color-mix(in srgb, var(--lt-surface) 94%, transparent) !important;
+    dialog.popup:where(:not(.transparent_dialogue_popup):not(:has(#loader)):not(.luker-image-lightbox))::before {
+        -webkit-backdrop-filter: none;
+        backdrop-filter: none;
+        background-color: color-mix(in srgb, var(--lt-surface) 94%, transparent);
     }
 
     dialog::backdrop,

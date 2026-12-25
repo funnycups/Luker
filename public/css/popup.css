@@ -98,9 +98,9 @@ dialog {
     --popup-animation-speed: var(--animation-duration-slow);
 }
 
-.popup:not(.transparent_dialogue_popup):not(:has(#loader)) *,
-.popup:not(.transparent_dialogue_popup):not(:has(#loader)) *::before,
-.popup:not(.transparent_dialogue_popup):not(:has(#loader)) *::after {
+:where(.popup:not(.transparent_dialogue_popup):not(:has(#loader))) *,
+:where(.popup:not(.transparent_dialogue_popup):not(:has(#loader))) *::before,
+:where(.popup:not(.transparent_dialogue_popup):not(:has(#loader))) *::after {
     box-sizing: border-box;
     text-shadow: none;
 }
@@ -146,7 +146,7 @@ dialog {
     max-height: 95dvh;
 }
 
-.popup .popup-content {
+:where(.popup) .popup-content {
     margin-top: 0;
     padding: 16px 18px;
     overflow: hidden;
@@ -198,7 +198,7 @@ dialog {
     padding-right: 48px;
 }
 
-.popup:where(:not(.transparent_dialogue_popup):not(:has(#loader)):not(.popup--flush):has(> .popup-button-close[style*="block"])) .popup-content:where(:not(:has(> h3:first-child))) {
+:where(.popup:not(.transparent_dialogue_popup):not(:has(#loader)):not(.popup--flush):has(> .popup-button-close[style*="block"])) .popup-content:where(:not(:has(> h3:first-child))) {
     padding-right: 46px;
 }
 
