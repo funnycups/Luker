@@ -3005,7 +3005,7 @@ function syncCustomModelsToModelPicker({ triggerModelChange = false } = {}) {
         // We DON'T inject a value — the picker's current .val() (whatever
         // syncSourceModelInputs / user interaction last set) is what
         // propagates.
-        $(binding.selector).trigger('change');
+        $(binding.selector).trigger('change', [{ sourceSync: true }]);
     }
 }
 
@@ -9191,12 +9191,13 @@ function getNanoGptMaxContext(model, isUnlocked) {
     return max_128k;
 }
 
-async function onModelChange() {
+async function onModelChange(_event, data) {
     biasCache = undefined;
     let value = String($(this).val() || '');
 
     // Skip setting the context size for sources that get it from external APIs
     const hasModelsLoaded = Array.isArray(model_list) && model_list.length > 0;
+    const isSourceSync = Boolean(data?.sourceSync);
 
     if ($(this).is('#model_openai_select')) {
         console.log('OpenAI model picked from list:', value);
@@ -9207,7 +9208,7 @@ async function onModelChange() {
     }
 
     if ($(this).is('#model_openrouter_select')) {
-        if (!value || !hasModelsLoaded) {
+        if (!value || (isSourceSync && !hasModelsLoaded)) {
             console.debug('Null OR model selected. Ignoring.');
             return;
         }
@@ -9248,7 +9249,7 @@ async function onModelChange() {
     }
 
     if ($(this).is('#model_mistralai_select')) {
-        if (!value || !hasModelsLoaded) {
+        if (!value) {
             console.debug('Null MistralAI model selected. Ignoring.');
             return;
         }
@@ -9267,7 +9268,7 @@ async function onModelChange() {
     }
 
     if ($(this).is('#model_groq_select')) {
-        if (!value || !hasModelsLoaded) {
+        if (!value || (isSourceSync && !hasModelsLoaded)) {
             console.debug('Null Groq model selected. Ignoring.');
             return;
         }
@@ -9276,7 +9277,7 @@ async function onModelChange() {
     }
 
     if ($(this).is('#model_responses_select')) {
-        if (!value || !hasModelsLoaded) {
+        if (!value || (isSourceSync && !hasModelsLoaded)) {
             console.debug('Null OpenAI Responses model selected. Ignoring.');
             return;
         }
@@ -9303,7 +9304,7 @@ async function onModelChange() {
     }
 
     if ($(this).is('#model_electronhub_select')) {
-        if (!value || !hasModelsLoaded) {
+        if (!value || (isSourceSync && !hasModelsLoaded)) {
             console.debug('Null ElectronHub model selected. Ignoring.');
             return;
         }
@@ -9312,7 +9313,7 @@ async function onModelChange() {
     }
 
     if ($(this).is('#model_chutes_select')) {
-        if (!value || !hasModelsLoaded) {
+        if (!value || (isSourceSync && !hasModelsLoaded)) {
             console.debug('Null Chutes model selected. Ignoring.');
             return;
         }
@@ -9321,7 +9322,7 @@ async function onModelChange() {
     }
 
     if ($(this).is('#model_nanogpt_select')) {
-        if (!value || !hasModelsLoaded) {
+        if (!value || (isSourceSync && !hasModelsLoaded)) {
             console.debug('Null NanoGPT model selected. Ignoring.');
             return;
         }
@@ -9357,7 +9358,7 @@ async function onModelChange() {
     }
 
     if ($(this).is('#model_aimlapi_select')) {
-        if (!value || !hasModelsLoaded) {
+        if (!value || (isSourceSync && !hasModelsLoaded)) {
             console.debug('Null AI/ML model selected. Ignoring.');
             return;
         }
@@ -9375,7 +9376,7 @@ async function onModelChange() {
     }
 
     if ($(this).is('#model_moonshot_select')) {
-        if (!value || !hasModelsLoaded) {
+        if (!value) {
             console.debug('Null Moonshot model selected. Ignoring.');
             return;
         }
@@ -9384,7 +9385,7 @@ async function onModelChange() {
     }
 
     if ($(this).is('#model_fireworks_select')) {
-        if (!value || !hasModelsLoaded) {
+        if (!value || (isSourceSync && !hasModelsLoaded)) {
             console.debug('Null Fireworks model selected. Ignoring.');
             return;
         }
@@ -9410,7 +9411,7 @@ async function onModelChange() {
     }
 
     if ($(this).is('#model_workers_ai_select')) {
-        if (!value || !hasModelsLoaded) {
+        if (!value || (isSourceSync && !hasModelsLoaded)) {
             console.debug('Null Workers AI model selected. Ignoring.');
             return;
         }
@@ -9429,18 +9430,20 @@ async function onModelChange() {
     }
 
     if (oai_settings.chat_completion_source == chat_completion_sources.OPENROUTER) {
-        if (oai_settings.max_context_unlocked) {
-            $('#openai_max_context').attr('max', unlocked_max);
-        } else {
-            const model = model_list.find(m => m.id == oai_settings.openrouter_model);
-            if (model?.context_length) {
-                $('#openai_max_context').attr('max', model.context_length);
+        if (oai_settings.max_context_unlocked || hasModelsLoaded) {
+            if (oai_settings.max_context_unlocked) {
+                $('#openai_max_context').attr('max', unlocked_max);
             } else {
-                $('#openai_max_context').attr('max', max_128k);
+                const model = model_list.find(m => m.id == oai_settings.openrouter_model);
+                if (model?.context_length) {
+                    $('#openai_max_context').attr('max', model.context_length);
+                } else {
+                    $('#openai_max_context').attr('max', max_128k);
+                }
             }
+            oai_settings.openai_max_context = Math.min(Number($('#openai_max_context').attr('max')), oai_settings.openai_max_context);
+            $('#openai_max_context').val(oai_settings.openai_max_context).trigger('input');
         }
-        oai_settings.openai_max_context = Math.min(Number($('#openai_max_context').attr('max')), oai_settings.openai_max_context);
-        $('#openai_max_context').val(oai_settings.openai_max_context).trigger('input');
 
         if (value && (value.includes('claude') || value.includes('palm-2'))) {
             oai_settings.temp_openai = Math.min(claude_max_temp, oai_settings.temp_openai);
@@ -9532,10 +9535,12 @@ async function onModelChange() {
     }
 
     if (oai_settings.chat_completion_source == chat_completion_sources.CHUTES) {
-        const maxContext = getChutesMaxContext(oai_settings.chutes_model, oai_settings.max_context_unlocked);
-        $('#openai_max_context').attr('max', maxContext);
-        oai_settings.openai_max_context = Math.min(Number($('#openai_max_context').attr('max')), oai_settings.openai_max_context);
-        $('#openai_max_context').val(oai_settings.openai_max_context).trigger('input');
+        if (oai_settings.max_context_unlocked || hasModelsLoaded) {
+            const maxContext = getChutesMaxContext(oai_settings.chutes_model, oai_settings.max_context_unlocked);
+            $('#openai_max_context').attr('max', maxContext);
+            oai_settings.openai_max_context = Math.min(Number($('#openai_max_context').attr('max')), oai_settings.openai_max_context);
+            $('#openai_max_context').val(oai_settings.openai_max_context).trigger('input');
+        }
         oai_settings.temp_openai = Math.min(oai_max_temp, oai_settings.temp_openai);
         $('#temp_openai').attr('max', oai_max_temp).val(oai_settings.temp_openai).trigger('input');
 
@@ -9543,10 +9548,12 @@ async function onModelChange() {
     }
 
     if (oai_settings.chat_completion_source == chat_completion_sources.ELECTRONHUB) {
-        const maxContext = getElectronHubMaxContext(oai_settings.electronhub_model, oai_settings.max_context_unlocked);
-        $('#openai_max_context').attr('max', maxContext);
-        oai_settings.openai_max_context = Math.min(Number($('#openai_max_context').attr('max')), oai_settings.openai_max_context);
-        $('#openai_max_context').val(oai_settings.openai_max_context).trigger('input');
+        if (oai_settings.max_context_unlocked || hasModelsLoaded) {
+            const maxContext = getElectronHubMaxContext(oai_settings.electronhub_model, oai_settings.max_context_unlocked);
+            $('#openai_max_context').attr('max', maxContext);
+            oai_settings.openai_max_context = Math.min(Number($('#openai_max_context').attr('max')), oai_settings.openai_max_context);
+            $('#openai_max_context').val(oai_settings.openai_max_context).trigger('input');
+        }
         oai_settings.temp_openai = Math.min(oai_max_temp, oai_settings.temp_openai);
         $('#temp_openai').attr('max', oai_max_temp).val(oai_settings.temp_openai).trigger('input');
 
@@ -9554,10 +9561,12 @@ async function onModelChange() {
     }
 
     if (oai_settings.chat_completion_source === chat_completion_sources.NANOGPT) {
-        const maxContext = getNanoGptMaxContext(oai_settings.nanogpt_model, oai_settings.max_context_unlocked);
-        $('#openai_max_context').attr('max', maxContext);
-        oai_settings.openai_max_context = Math.min(Number($('#openai_max_context').attr('max')), oai_settings.openai_max_context);
-        $('#openai_max_context').val(oai_settings.openai_max_context).trigger('input');
+        if (oai_settings.max_context_unlocked || hasModelsLoaded) {
+            const maxContext = getNanoGptMaxContext(oai_settings.nanogpt_model, oai_settings.max_context_unlocked);
+            $('#openai_max_context').attr('max', maxContext);
+            oai_settings.openai_max_context = Math.min(Number($('#openai_max_context').attr('max')), oai_settings.openai_max_context);
+            $('#openai_max_context').val(oai_settings.openai_max_context).trigger('input');
+        }
         oai_settings.temp_openai = Math.min(oai_max_temp, oai_settings.temp_openai);
         $('#temp_openai').attr('max', oai_max_temp).val(oai_settings.temp_openai).trigger('input');
     }
@@ -9583,16 +9592,18 @@ async function onModelChange() {
     }
 
     if (oai_settings.chat_completion_source === chat_completion_sources.WORKERS_AI) {
-        if (oai_settings.max_context_unlocked) {
-            $('#openai_max_context').attr('max', unlocked_max);
-        } else {
-            const model = model_list.find(m => m.id === oai_settings.workers_ai_model);
-            const ctxProp = Array.isArray(model?.properties) && model.properties.find(p => p.property_id === 'context_window');
-            const contextLength = ctxProp ? Number(ctxProp.value) : max_8k;
-            $('#openai_max_context').attr('max', contextLength || max_8k);
+        if (oai_settings.max_context_unlocked || hasModelsLoaded) {
+            if (oai_settings.max_context_unlocked) {
+                $('#openai_max_context').attr('max', unlocked_max);
+            } else {
+                const model = model_list.find(m => m.id === oai_settings.workers_ai_model);
+                const ctxProp = Array.isArray(model?.properties) && model.properties.find(p => p.property_id === 'context_window');
+                const contextLength = ctxProp ? Number(ctxProp.value) : max_8k;
+                $('#openai_max_context').attr('max', contextLength || max_8k);
+            }
+            oai_settings.openai_max_context = Math.min(Number($('#openai_max_context').attr('max')), oai_settings.openai_max_context);
+            $('#openai_max_context').val(oai_settings.openai_max_context).trigger('input');
         }
-        oai_settings.openai_max_context = Math.min(Number($('#openai_max_context').attr('max')), oai_settings.openai_max_context);
-        $('#openai_max_context').val(oai_settings.openai_max_context).trigger('input');
         const workersAiMaxTemp = 5.0;
         oai_settings.temp_openai = Math.min(workersAiMaxTemp, oai_settings.temp_openai);
         $('#temp_openai').attr('max', workersAiMaxTemp).val(oai_settings.temp_openai).trigger('input');
@@ -9608,26 +9619,29 @@ async function onModelChange() {
     }
 
     if (oai_settings.chat_completion_source === chat_completion_sources.AIMLAPI) {
-        let maxContext;
-        if (oai_settings.max_context_unlocked) {
-            maxContext = unlocked_max;
-        } else {
-            const model = model_list.find(m => m.id === oai_settings.aimlapi_model);
-            maxContext = (model?.info?.contextLength ?? model?.context_length) || max_32k;
-            console.log('[AI/ML API] Model CTX:', model?.info?.contextLength);
-        }
+        if (oai_settings.max_context_unlocked || hasModelsLoaded) {
+            let maxContext;
+            if (oai_settings.max_context_unlocked) {
+                maxContext = unlocked_max;
+            } else {
+                const model = model_list.find(m => m.id === oai_settings.aimlapi_model);
+                maxContext = (model?.info?.contextLength ?? model?.context_length) || max_32k;
+                console.log('[AI/ML API] Model CTX:', model?.info?.contextLength);
+            }
 
-        $('#openai_max_context')
-            .prop('max', maxContext)
-            .val(Math.min(Number(oai_settings.openai_max_context), maxContext))
-            .trigger('input');
+            $('#openai_max_context')
+                .prop('max', maxContext)
+                .val(Math.min(Number(oai_settings.openai_max_context), maxContext))
+                .trigger('input');
+
+            oai_settings.openai_max_context = Number($('#openai_max_context').val());
+        }
 
         $('#temp_openai')
             .prop('max', oai_max_temp)
             .val(Number(oai_settings.temp_openai))
             .trigger('input');
 
-        oai_settings.openai_max_context = Number($('#openai_max_context').val());
         oai_settings.temp_openai = Number($('#temp_openai').val());
     }
 
@@ -9649,10 +9663,12 @@ async function onModelChange() {
     }
 
     if (oai_settings.chat_completion_source === chat_completion_sources.FIREWORKS) {
-        const maxContext = getFireworksMaxContext(oai_settings.fireworks_model, oai_settings.max_context_unlocked);
-        $('#openai_max_context').attr('max', maxContext);
-        oai_settings.openai_max_context = Math.min(Number($('#openai_max_context').attr('max')), oai_settings.openai_max_context);
-        $('#openai_max_context').val(oai_settings.openai_max_context).trigger('input');
+        if (oai_settings.max_context_unlocked || hasModelsLoaded) {
+            const maxContext = getFireworksMaxContext(oai_settings.fireworks_model, oai_settings.max_context_unlocked);
+            $('#openai_max_context').attr('max', maxContext);
+            oai_settings.openai_max_context = Math.min(Number($('#openai_max_context').attr('max')), oai_settings.openai_max_context);
+            $('#openai_max_context').val(oai_settings.openai_max_context).trigger('input');
+        }
         oai_settings.temp_openai = Math.min(oai_max_temp, oai_settings.temp_openai);
         $('#temp_openai').attr('max', oai_max_temp).val(oai_settings.temp_openai).trigger('input');
     }
@@ -9823,50 +9839,50 @@ function toggleChatCompletionForms() {
         // Update UI based on authentication mode
         onVertexAIAuthModeChange.call($('#vertexai_auth_mode')[0]);
     } else if (oai_settings.chat_completion_source == chat_completion_sources.OPENROUTER) {
-        $('#model_openrouter_select').trigger('change');
+        $('#model_openrouter_select').trigger('change', [{ sourceSync: true }]);
     } else if (oai_settings.chat_completion_source == chat_completion_sources.AI21) {
-        $('#model_ai21_select').trigger('change');
+        $('#model_ai21_select').trigger('change', [{ sourceSync: true }]);
     } else if (oai_settings.chat_completion_source == chat_completion_sources.MISTRALAI) {
         // input-driven, no trigger.
     } else if (oai_settings.chat_completion_source == chat_completion_sources.COHERE) {
-        $('#model_cohere_select').trigger('change');
+        $('#model_cohere_select').trigger('change', [{ sourceSync: true }]);
     } else if (oai_settings.chat_completion_source == chat_completion_sources.PERPLEXITY) {
-        $('#model_perplexity_select').trigger('change');
+        $('#model_perplexity_select').trigger('change', [{ sourceSync: true }]);
     } else if (oai_settings.chat_completion_source == chat_completion_sources.GROQ) {
-        $('#model_groq_select').trigger('change');
+        $('#model_groq_select').trigger('change', [{ sourceSync: true }]);
     } else if (oai_settings.chat_completion_source == chat_completion_sources.OPENAI_RESPONSES) {
-        $('#model_responses_select').trigger('change');
+        $('#model_responses_select').trigger('change', [{ sourceSync: true }]);
     } else if (oai_settings.chat_completion_source == chat_completion_sources.CHUTES) {
-        $('#model_chutes_select').trigger('change');
+        $('#model_chutes_select').trigger('change', [{ sourceSync: true }]);
     } else if (oai_settings.chat_completion_source == chat_completion_sources.SILICONFLOW) {
-        $('#model_siliconflow_select').trigger('change');
+        $('#model_siliconflow_select').trigger('change', [{ sourceSync: true }]);
     } else if (oai_settings.chat_completion_source == chat_completion_sources.MINIMAX) {
-        $('#model_minimax_select').trigger('change');
+        $('#model_minimax_select').trigger('change', [{ sourceSync: true }]);
     } else if (oai_settings.chat_completion_source == chat_completion_sources.ELECTRONHUB) {
-        $('#model_electronhub_select').trigger('change');
+        $('#model_electronhub_select').trigger('change', [{ sourceSync: true }]);
     } else if (oai_settings.chat_completion_source == chat_completion_sources.NANOGPT) {
-        $('#model_nanogpt_select').trigger('change');
+        $('#model_nanogpt_select').trigger('change', [{ sourceSync: true }]);
     } else if (oai_settings.chat_completion_source == chat_completion_sources.CUSTOM) {
         syncCustomModelSelect();
     } else if (oai_settings.chat_completion_source == chat_completion_sources.DEEPSEEK) {
         // input-driven, no trigger.
     } else if (oai_settings.chat_completion_source == chat_completion_sources.AIMLAPI) {
-        $('#model_aimlapi_select').trigger('change');
+        $('#model_aimlapi_select').trigger('change', [{ sourceSync: true }]);
     } else if (oai_settings.chat_completion_source == chat_completion_sources.XAI) {
         // input-driven, no trigger.
     } else if (oai_settings.chat_completion_source == chat_completion_sources.POLLINATIONS) {
         $('#pollinations_key_section').toggle(oai_settings.pollinations_endpoint === POLLINATIONS_ENDPOINT.AUTHENTICATED);
-        $('#model_pollinations_select').trigger('change');
+        $('#model_pollinations_select').trigger('change', [{ sourceSync: true }]);
     } else if (oai_settings.chat_completion_source == chat_completion_sources.MOONSHOT) {
         // input-driven, no trigger.
     } else if (oai_settings.chat_completion_source == chat_completion_sources.FIREWORKS) {
-        $('#model_fireworks_select').trigger('change');
+        $('#model_fireworks_select').trigger('change', [{ sourceSync: true }]);
     } else if (oai_settings.chat_completion_source == chat_completion_sources.AZURE_OPENAI) {
-        $('#azure_openai_model').trigger('change');
+        $('#azure_openai_model').trigger('change', [{ sourceSync: true }]);
     } else if (oai_settings.chat_completion_source == chat_completion_sources.ZAI) {
         // input-driven, no trigger.
     } else if (oai_settings.chat_completion_source == chat_completion_sources.WORKERS_AI) {
-        $('#model_workers_ai_select').trigger('change');
+        $('#model_workers_ai_select').trigger('change', [{ sourceSync: true }]);
     }
 
     $('[data-source]').each(function () {

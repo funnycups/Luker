@@ -6636,7 +6636,7 @@ function modelCallback(args, model) {
         return model;
     }
 
-    if (!options.length) {
+    if (!options.length && !(modelSelectControl instanceof HTMLSelectElement)) {
         !quiet && toastr.warning(t`No model options found. Check your API settings.`);
         return '';
     }

@@ -72,6 +72,7 @@ const CONNECT_API_MAP = {
     custom: { selected: 'openai', button: '#api_button_openai', source: 'custom' },
     openai: { selected: 'openai', button: '#api_button_openai', source: 'openai' },
     claude: { selected: 'openai', button: '#api_button_openai', source: 'claude' },
+    openrouter: { selected: 'openai', button: '#api_button_openai', source: 'openrouter' },
 };
 const eventListeners = new Map();
 const eventSourceMock = {
@@ -625,5 +626,159 @@ describe('Custom connection profile switching and reference credential reconcili
         expect(await modelCmd.callback({ quiet: 'true' }, 'gpt-4.1')).toBe('gpt-4.1');
         expect(azureSelect.value).toBe('gpt-4.1');
         expect(openaiMod.oai_settings.azure_openai_model).toBe('gpt-4.1');
+    });
+
+    test('/model writes custom model ids before /status loads model_list for dynamic select and input-backed sources', async () => {
+        const modelCmd = slashParserMod.SlashCommandParser.commands.model;
+        const cases = [
+            {
+                source: 'openrouter',
+                selectId: 'model_openrouter_select',
+                initialHtml: '<option value="">-- Connect to the API --</option>',
+                settingKey: 'openrouter_model',
+                modelId: 'anthropic/custom-or-model',
+            },
+            {
+                source: 'openai_responses',
+                selectId: 'model_responses_select',
+                initialHtml: '',
+                settingKey: 'openai_responses_model',
+                modelId: 'gpt-5-custom-responses',
+            },
+            {
+                source: 'workers_ai',
+                selectId: 'model_workers_ai_select',
+                initialHtml: '<option value="">-- Connect to the API --</option>',
+                settingKey: 'workers_ai_model',
+                modelId: '@cf/custom/workers-model',
+            },
+            {
+                source: 'fireworks',
+                selectId: 'model_fireworks_select',
+                initialHtml: '<option value="">-- Connect to the API --</option>',
+                settingKey: 'fireworks_model',
+                modelId: 'accounts/fireworks/models/custom-fw',
+            },
+            {
+                source: 'aimlapi',
+                selectId: 'model_aimlapi_select',
+                initialHtml: '',
+                settingKey: 'aimlapi_model',
+                modelId: 'vendor/custom-aiml',
+            },
+            {
+                source: 'mistralai',
+                selectId: 'model_mistralai_select',
+                inputId: 'mistralai_model_id',
+                initialHtml: '<option value="">-- Connect to the API --</option>',
+                settingKey: 'mistralai_model',
+                modelId: 'mistral-custom-preview',
+            },
+            {
+                source: 'moonshot',
+                selectId: 'model_moonshot_select',
+                inputId: 'moonshot_model_id',
+                initialHtml: '<option value="kimi-k2-0711-preview">kimi-k2-0711-preview</option>',
+                settingKey: 'moonshot_model',
+                modelId: 'kimi-custom-preview',
+            },
+        ];
+
+        for (const item of cases) {
+            // Reset model_list to [] via source change with skipReconnect so no /status response populates it.
+            $('#chat_completion_source').val(item.source).trigger('change', [{ skipReconnect: true }]);
+            expect(openaiMod.model_list).toEqual([]);
+
+            const selectEl = /** @type {HTMLSelectElement} */ (document.getElementById(item.selectId));
+            selectEl.innerHTML = item.initialHtml;
+            if (item.inputId) {
+                const inputEl = /** @type {HTMLInputElement} */ (document.getElementById(item.inputId));
+                inputEl.value = '';
+            }
+            openaiMod.oai_settings[item.settingKey] = '';
+            openaiMod.oai_settings.max_context_unlocked = false;
+            openaiMod.oai_settings.openai_max_context = 65536;
+
+            const result = await modelCmd.callback({ quiet: 'true' }, item.modelId);
+            expect(result).toBe(item.modelId);
+            expect(selectEl.value).toBe(item.modelId);
+            expect(selectEl.querySelector(`option[value="${item.modelId}"][data-user-model="1"]`)).not.toBeNull();
+            expect(openaiMod.oai_settings[item.settingKey]).toBe(item.modelId);
+            const mirroredInputValue = item.inputId
+                ? /** @type {HTMLInputElement} */ (document.getElementById(item.inputId)).value
+                : item.modelId;
+            expect(mirroredInputValue).toBe(item.modelId);
+
+            // Querying `/model` without arguments returns the newly set model.
+            expect(await modelCmd.callback({ quiet: 'true' }, '')).toBe(item.modelId);
+
+            // Re-applying the same model reuses the existing option without duplicating it.
+            await modelCmd.callback({ quiet: 'true' }, item.modelId);
+            expect(selectEl.querySelectorAll(`option[value="${item.modelId}"]`).length).toBe(1);
+
+            // Unloaded external-metadata sources must not clamp openai_max_context to an 8k/32k fallback.
+            const preserveContext = ['openrouter', 'workers_ai', 'aimlapi', 'fireworks'].includes(item.source);
+            expect(!preserveContext || openaiMod.oai_settings.openai_max_context === 65536).toBe(true);
+        }
+    });
+
+    test('source sync and startup loadOpenAISettings do not clobber saved models before model_list loads', () => {
+        // 1. Static-option select (#model_groq_select): switching source with model_list=[] must keep saved dynamic id.
+        const groqSelect = /** @type {HTMLSelectElement} */ (document.getElementById('model_groq_select'));
+        groqSelect.innerHTML = '<option value="qwen/qwen3-32b">qwen/qwen3-32b</option><option value="llama-3.3-70b-versatile">llama-3.3-70b-versatile</option>';
+        groqSelect.selectedIndex = 0;
+        openaiMod.oai_settings.groq_model = 'openai/gpt-oss-120b';
+
+        $('#chat_completion_source').val('groq').trigger('change', [{ skipReconnect: true }]);
+        expect(openaiMod.oai_settings.groq_model).toBe('openai/gpt-oss-120b');
+
+        // 2. Empty select (#model_responses_select) with custom_models: syncCustomModelsToModelPicker must not clobber saved model.
+        const responsesSelect = /** @type {HTMLSelectElement} */ (document.getElementById('model_responses_select'));
+        responsesSelect.innerHTML = '';
+        openaiMod.oai_settings.openai_responses_model = 'gpt-5-saved';
+        openaiMod.oai_settings.chat_completion_custom_models = ['extra-custom-model'];
+
+        $('#chat_completion_source').val('openai_responses').trigger('change', [{ skipReconnect: true }]);
+        expect(openaiMod.oai_settings.openai_responses_model).toBe('gpt-5-saved');
+        openaiMod.oai_settings.chat_completion_custom_models = [];
+    });
+
+    test('Connection Manager profile switch persists dynamic select model even when /status fails to populate model_list', async () => {
+        const fetchMock = /** @type {jest.Mock} */ (globalThis.fetch);
+        const origImpl = fetchMock.getMockImplementation();
+        fetchMock.mockImplementation(async () => ({
+            ok: false,
+            status: 502,
+            statusText: 'Bad Gateway',
+            headers: { get: () => 'application/json' },
+            json: async () => ({ error: true, data: { data: [] } }),
+            text: async () => '{}',
+        }));
+
+        try {
+            const orSelect = /** @type {HTMLSelectElement} */ (document.getElementById('model_openrouter_select'));
+            orSelect.innerHTML = '<option value="">-- Connect to the API --</option>';
+            openaiMod.oai_settings.openrouter_model = '';
+
+            const orProfile = {
+                id: 'or-offline',
+                name: 'OpenRouter Offline',
+                mode: 'cc',
+                api: 'openrouter',
+                model: 'anthropic/claude-opus-offline',
+            };
+            extensionSettings.connectionManager.profiles = [orProfile];
+            extensionSettings.connectionManager.selectedProfile = null;
+
+            await switchMainProfileViaSelect('or-offline');
+
+            expect(openaiMod.oai_settings.chat_completion_source).toBe('openrouter');
+            expect(openaiMod.model_list).toEqual([]);
+            expect(openaiMod.oai_settings.openrouter_model).toBe('anthropic/claude-opus-offline');
+            expect(orSelect.value).toBe('anthropic/claude-opus-offline');
+            expect(orSelect.querySelector('option[value="anthropic/claude-opus-offline"][data-user-model="1"]')).not.toBeNull();
+        } finally {
+            if (origImpl) fetchMock.mockImplementation(origImpl);
+        }
     });
 });
