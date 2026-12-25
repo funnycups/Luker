@@ -510,17 +510,10 @@ async function deleteConnectionProfile(profileId = extension_settings.connection
         return false;
     }
 
-    const removedName = String(profile.name || '').trim();
     const wasSelected = extension_settings.connectionManager.selectedProfile === selectedProfile;
-    const previousAuxiliary = extension_settings.connectionManager.auxiliaryProfile;
-    const clearedAuxiliary = Boolean(removedName)
-        && String(previousAuxiliary || '').trim() === removedName;
     extension_settings.connectionManager.profiles.splice(index, 1);
     if (wasSelected) {
         extension_settings.connectionManager.selectedProfile = null;
-    }
-    if (clearedAuxiliary) {
-        extension_settings.connectionManager.auxiliaryProfile = '';
     }
     let saved;
     try {
@@ -532,9 +525,6 @@ async function deleteConnectionProfile(profileId = extension_settings.connection
         extension_settings.connectionManager.profiles.splice(index, 0, profile);
         if (wasSelected) {
             extension_settings.connectionManager.selectedProfile = selectedProfile;
-        }
-        if (clearedAuxiliary) {
-            extension_settings.connectionManager.auxiliaryProfile = previousAuxiliary;
         }
         return false;
     }
@@ -565,8 +555,6 @@ async function deleteConnectionProfilesWithUndo(profileIds, refresh) {
 
     const selectedId = extension_settings.connectionManager.selectedProfile;
     const wasSelected = removed.some((profile) => profile.id === selectedId);
-    const previousAuxiliary = String(extension_settings.connectionManager.auxiliaryProfile || '').trim();
-    const removedAuxiliary = Boolean(previousAuxiliary) && removed.some((profile) => String(profile.name || '').trim() === previousAuxiliary);
     const snapshots = structuredClone(removed);
 
     const removedEntries = [];
@@ -580,9 +568,6 @@ async function deleteConnectionProfilesWithUndo(profileIds, refresh) {
     if (wasSelected) {
         extension_settings.connectionManager.selectedProfile = null;
     }
-    if (removedAuxiliary) {
-        extension_settings.connectionManager.auxiliaryProfile = '';
-    }
     const saved = await saveSettings();
     if (!saved.ok) {
         const profiles = extension_settings.connectionManager.profiles;
@@ -594,9 +579,6 @@ async function deleteConnectionProfilesWithUndo(profileIds, refresh) {
         }
         if (wasSelected && extension_settings.connectionManager.selectedProfile === null) {
             extension_settings.connectionManager.selectedProfile = selectedId;
-        }
-        if (removedAuxiliary && !extension_settings.connectionManager.auxiliaryProfile) {
-            extension_settings.connectionManager.auxiliaryProfile = previousAuxiliary;
         }
         await refresh();
         return;
@@ -611,9 +593,6 @@ async function deleteConnectionProfilesWithUndo(profileIds, refresh) {
             extension_settings.connectionManager.profiles.push(...snapshots);
             if (wasSelected) {
                 extension_settings.connectionManager.selectedProfile = selectedId;
-            }
-            if (removedAuxiliary && !extension_settings.connectionManager.auxiliaryProfile) {
-                extension_settings.connectionManager.auxiliaryProfile = previousAuxiliary;
             }
             await saveSettings();
             await refresh();
@@ -635,9 +614,6 @@ async function deleteConnectionProfilesWithUndo(profileIds, refresh) {
                 }
                 await eventSource.emit(event_types.CONNECTION_PROFILE_LOADED, restored?.name || NONE);
             }
-            if (removedAuxiliary) {
-                await eventSource.emit(event_types.SETTINGS_UPDATED);
-            }
             notifyWorkbench();
         },
         onCommit: async () => {
@@ -650,9 +626,6 @@ async function deleteConnectionProfilesWithUndo(profileIds, refresh) {
             // would tell every consumer the connection was cleared.
             if (wasSelected && !extension_settings.connectionManager.selectedProfile) {
                 await eventSource.emit(event_types.CONNECTION_PROFILE_LOADED, NONE);
-            }
-            if (removedAuxiliary) {
-                await eventSource.emit(event_types.SETTINGS_UPDATED);
             }
             notifyWorkbench();
         },
@@ -2704,15 +2677,9 @@ export async function init() {
             notifyWorkbench();
             void eventSource.emit(event_types.SETTINGS_UPDATED);
         },
-        onPresetDeleted: ({ name }) => {
-            const cm = extension_settings.connectionManager;
-            const changed = syncNamedBinding(cm, 'auxiliaryPreset', name, '');
-            syncAuxiliaryPresetSelect();
-            if (!changed) return;
-            saveSettingsDebounced();
-            notifyWorkbench();
-            void eventSource.emit(event_types.SETTINGS_UPDATED);
-        },
+        // Intentionally preserve deleted auxiliaryPreset / auxiliaryProfile names so
+        // the UI displays "(missing)" and consumers fail fast instead of silently
+        // falling back to the main chat model or built-in default preset.
     });
 
     if (embedSelect) enhanceLukerSelect(embedSelect);

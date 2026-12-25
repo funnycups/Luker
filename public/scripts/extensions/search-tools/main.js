@@ -2339,9 +2339,7 @@ jQuery(() => {
     };
     subscribeBindingLifecycle(context?.eventSource, context?.eventTypes, {
         onChatConnectionRenamed: ({ oldName, newName }) => syncSearchBinding('agentApiPresetName', oldName, newName),
-        onChatConnectionDeleted: ({ needles }) => syncSearchBinding('agentApiPresetName', needles, ''),
         onPresetRenamed: ({ oldName, newName }) => syncSearchBinding('agentPresetName', oldName, newName),
-        onPresetDeleted: ({ name }) => syncSearchBinding('agentPresetName', name, ''),
     });
 
     const presetEvents = [

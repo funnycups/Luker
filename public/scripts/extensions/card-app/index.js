@@ -493,10 +493,14 @@ const initSettingsUi = async () => {
     if (context?.eventSource && context?.eventTypes) {
         subscribeBindingLifecycle(context.eventSource, context.eventTypes, {
             onChatConnectionRenamed: ({ oldName, newName }) => syncStudioSlot('connection', oldName, newName),
-            onChatConnectionDeleted: ({ needles }) => syncStudioSlot('connection', needles, ''),
             onPresetRenamed: ({ oldName, newName }) => syncStudioSlot('preset', oldName, newName),
-            onPresetDeleted: ({ name }) => syncStudioSlot('preset', name, ''),
         });
+        for (const evt of [
+            context.eventTypes.CONNECTION_PROFILE_DELETED,
+            context.eventTypes.PRESET_DELETED,
+        ].filter(Boolean)) {
+            context.eventSource.on(evt, () => settingsUi.refreshUiState());
+        }
     }
 };
 

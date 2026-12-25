@@ -493,15 +493,16 @@ describe('Connection Manager Auxiliary tab', () => {
         expect(profileSelect.value).toBe('Helper Renamed');
         expect(getTriggerLabel(profileSelect)).toContain('Helper Renamed');
 
-        // Delete through the real Connection Manager delete confirm popup
+        // Delete through the real Connection Manager delete confirm popup:
+        // auxiliaryProfile preserves the deleted name so the UI shows "(missing)" and consumers fail fast.
         document.getElementById('delete_connection_profile').click();
         const deleteDialog = await waitForOpenPopupDialog();
         await confirmOpenPopupDialog(deleteDialog);
         await new Promise((resolve) => setTimeout(resolve, 0));
 
-        expect(extension_settings.connectionManager.auxiliaryProfile).toBe('');
-        expect(profileSelect.value).toBe('');
-        expect(getTriggerLabel(profileSelect)).toBe('Follow current main chat model');
+        expect(extension_settings.connectionManager.auxiliaryProfile).toBe('Helper Renamed');
+        expect(profileSelect.value).toBe('Helper Renamed');
+        expect(getTriggerLabel(profileSelect)).toBe('Helper Renamed (missing)');
     });
 
     test('updating auxiliary config via workbench-api refreshes the native Auxiliary tab bidirectionally', async () => {
@@ -577,9 +578,10 @@ describe('Connection Manager Auxiliary tab', () => {
         presetNames = ['Roleplay Base'];
         renderPresetSelectOptions(presetNames);
         await emitEvent('preset_deleted', { apiId: 'openai', name: 'Minimal Tool v2' });
-        expect(extension_settings.connectionManager.auxiliaryPreset).toBe('');
-        expect(presetSelect.value).toBe('');
-        expect(Array.from(presetSelect.options, (opt) => opt.value)).not.toContain('Minimal Tool v2');
+        expect(extension_settings.connectionManager.auxiliaryPreset).toBe('Minimal Tool v2');
+        expect(presetSelect.value).toBe('Minimal Tool v2');
+        expect(getTriggerLabel(presetSelect)).toContain('Minimal Tool v2');
+        expect(getTriggerLabel(presetSelect)).toMatch(/missing/i);
 
         await new Promise((resolve) => setTimeout(resolve, 30));
     });

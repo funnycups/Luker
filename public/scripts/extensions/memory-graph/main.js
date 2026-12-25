@@ -11042,7 +11042,6 @@ jQuery(async () => {
     };
     subscribeBindingLifecycle(context.eventSource, context.eventTypes, {
         onChatConnectionRenamed: ({ oldName, newName }) => commitMemoryBindingSync(MEMORY_CHAT_CONNECTION_KEYS, oldName, newName),
-        onChatConnectionDeleted: ({ needles }) => commitMemoryBindingSync(MEMORY_CHAT_CONNECTION_KEYS, needles, ''),
         onEmbedProfileDeleted: ({ id }) => {
             if (!id) return;
             commitMemoryBindingSync(['embeddingProfileId'], id, '');
@@ -11052,7 +11051,6 @@ jQuery(async () => {
             commitMemoryBindingSync(['rerankProfileId'], id, '');
         },
         onPresetRenamed: ({ oldName, newName }) => commitMemoryBindingSync(MEMORY_PRESET_KEYS, oldName, newName),
-        onPresetDeleted: ({ name }) => commitMemoryBindingSync(MEMORY_PRESET_KEYS, name, ''),
     });
     void ensureMemoryStoreLoaded(context).catch(() => {});
     void syncPersistentProjectionForCurrentChat();

@@ -757,17 +757,9 @@ export function bindImpersonateLifecycleSync({
             const target = powerUser?.impersonate;
             commitIfChanged(syncNamedBinding(target, 'api_preset', oldName, newName));
         },
-        onChatConnectionDeleted: ({ needles }) => {
-            const target = powerUser?.impersonate;
-            commitIfChanged(syncNamedBinding(target, 'api_preset', needles, ''));
-        },
         onPresetRenamed: ({ oldName, newName }) => {
             const target = powerUser?.impersonate;
             commitIfChanged(syncNamedBinding(target, 'llm_preset', oldName, newName));
-        },
-        onPresetDeleted: ({ name }) => {
-            const target = powerUser?.impersonate;
-            commitIfChanged(syncNamedBinding(target, 'llm_preset', name, ''));
         },
     });
 }

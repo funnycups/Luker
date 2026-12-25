@@ -397,9 +397,7 @@ export function subscribeWorkbenchBindingLifecycle(ctx = getContext(), registry 
     };
     return subscribeBindingLifecycle(ctx.eventSource, ctx.eventTypes, {
         onChatConnectionRenamed: ({ oldName, newName }) => syncAndPersist('connection', oldName, newName),
-        onChatConnectionDeleted: ({ needles }) => syncAndPersist('connection', needles, ''),
         onPresetRenamed: ({ oldName, newName }) => syncAndPersist('preset', oldName, newName),
-        onPresetDeleted: ({ name }) => syncAndPersist('preset', name, ''),
     });
 }
 

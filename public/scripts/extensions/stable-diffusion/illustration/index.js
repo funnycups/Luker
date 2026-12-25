@@ -254,23 +254,9 @@ export async function initIllustration(bridge) {
             saveSettingsDebounced();
             settingsUi.refreshFields();
         },
-        onChatConnectionDeleted: ({ needles }) => {
-            const m1 = syncIllustrationPresetBindings('llm', 'apiPresetName', needles, '');
-            const m2 = syncIllustrationPresetBindings('explorationLlm', 'apiPresetName', needles, '');
-            if (!m1 && !m2) return;
-            saveSettingsDebounced();
-            settingsUi.refreshFields();
-        },
         onPresetRenamed: ({ oldName, newName }) => {
             const m1 = syncIllustrationPresetBindings('llm', 'llmPresetName', oldName, newName);
             const m2 = syncIllustrationPresetBindings('explorationLlm', 'llmPresetName', oldName, newName);
-            if (!m1 && !m2) return;
-            saveSettingsDebounced();
-            settingsUi.refreshFields();
-        },
-        onPresetDeleted: ({ name }) => {
-            const m1 = syncIllustrationPresetBindings('llm', 'llmPresetName', name, '');
-            const m2 = syncIllustrationPresetBindings('explorationLlm', 'llmPresetName', name, '');
             if (!m1 && !m2) return;
             saveSettingsDebounced();
             settingsUi.refreshFields();

@@ -203,7 +203,7 @@ describe('subsystem autonomous binding sync', () => {
         expect(saveSettingsDebounced).toHaveBeenCalledTimes(2);
     });
 
-    test('Impersonate lifecycle sync updates api_preset and llm_preset on rename and delete', async () => {
+    test('Impersonate lifecycle sync updates api_preset and llm_preset on rename and preserves them on delete', async () => {
         const { eventSource, eventTypes } = createEventBus();
         const powerUser = {
             impersonate: { api_preset: 'FastChat', llm_preset: 'CleanPreset', prompt: '' },
@@ -230,9 +230,9 @@ describe('subsystem autonomous binding sync', () => {
 
         await eventSource.emit(eventTypes.CONNECTION_PROFILE_DELETED, { id: 'p1', mode: 'cc', name: 'FastChat v2' });
         await eventSource.emit(eventTypes.PRESET_DELETED, { apiId: 'openai', name: 'CleanPreset v2' });
-        expect(powerUser.impersonate.api_preset).toBe('');
-        expect(powerUser.impersonate.llm_preset).toBe('');
-        expect(saveSettingsDebounced).toHaveBeenCalledTimes(4);
+        expect(powerUser.impersonate.api_preset).toBe('FastChat v2');
+        expect(powerUser.impersonate.llm_preset).toBe('CleanPreset v2');
+        expect(saveSettingsDebounced).toHaveBeenCalledTimes(2);
         unsub();
     });
 

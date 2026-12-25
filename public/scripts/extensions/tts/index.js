@@ -1890,9 +1890,7 @@ export async function init() {
     };
     subscribeBindingLifecycle(eventSource, event_types, {
         onChatConnectionRenamed: ({ oldName, newName }) => syncTtsBindings({ chatConn: { matcher: oldName, nextValue: newName } }),
-        onChatConnectionDeleted: ({ needles }) => syncTtsBindings({ chatConn: { matcher: needles, nextValue: '' } }),
         onPresetRenamed: ({ oldName, newName }) => syncTtsBindings({ preset: { matcher: oldName, nextValue: newName } }),
-        onPresetDeleted: ({ name }) => syncTtsBindings({ preset: { matcher: name, nextValue: '' } }),
     });
     $(document).on('click', '.mes_narrate', onNarrateOneMessage);
     loadTtsProvider(extension_settings.tts.currentProvider);

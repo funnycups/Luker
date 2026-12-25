@@ -1329,7 +1329,8 @@ jQuery(() => {
     }
     // Keep orchestrator global settings, presetLibraries, and card-embedded
     // presetLibraries synchronized when chat connection profiles or OpenAI
-    // presets are renamed or deleted.
+    // presets are renamed. Deleted names are preserved so UI displays "(missing)"
+    // and runs fail fast without rewriting character cards.
     const syncOrchestratorBindings = async ({ topKeys, libraryField, matcher, nextValue, label }) => {
         try {
             let mutatedSettings = false;
@@ -1376,26 +1377,12 @@ jQuery(() => {
             nextValue: newName,
             label: 'CONNECTION_PROFILE_UPDATED',
         }),
-        onChatConnectionDeleted: ({ needles }) => syncOrchestratorBindings({
-            topKeys: ['llmNodeApiPresetName'],
-            libraryField: 'apiPresetName',
-            matcher: needles,
-            nextValue: '',
-            label: 'CONNECTION_PROFILE_DELETED',
-        }),
         onPresetRenamed: ({ oldName, newName }) => syncOrchestratorBindings({
             topKeys: ['llmNodePresetName'],
             libraryField: 'promptPresetName',
             matcher: oldName,
             nextValue: newName,
             label: 'PRESET_RENAMED',
-        }),
-        onPresetDeleted: ({ name }) => syncOrchestratorBindings({
-            topKeys: ['llmNodePresetName'],
-            libraryField: 'promptPresetName',
-            matcher: name,
-            nextValue: '',
-            label: 'PRESET_DELETED',
         }),
     });
     clearCapsulePrompt(context);
