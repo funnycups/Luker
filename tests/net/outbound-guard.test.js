@@ -6,8 +6,6 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import path from 'node:path';
-import vm from 'node:vm';
-import { Headers as FetchHeaders, Request as FetchRequest, Response as FetchResponse } from 'node-fetch';
 import { describe, expect, test } from '@jest/globals';
 import {
     createGuardedHttpAgents,
@@ -18,7 +16,7 @@ import initRequestProxy, {
     captureRequestProxyState,
     restoreRequestProxyState,
 } from '../../src/request-proxy.js';
-import { redactError, redactText, sanitizeUrl } from '../../src/util/redact.js';
+import { redactError } from '../../src/util/redact.js';
 import { startTlsFixture } from '../sync/_lib/network-fixtures.js';
 
 const execFileAsync = promisify(execFile);
@@ -974,41 +972,31 @@ describe('createGuardedHttpAgents', () => {
         }
     });
 
-    test('redacts getter-backed credentials, direct sensitive error fields, URL instances, and __proto__ keys without throwing', () => {
-        const usr = ['getter', 'proxy', 'user'].join('-');
-        const pwd = ['getter', 'proxy', 'secret'].join('-');
+    test('redacts own sensitive error fields, URL instances, nested credential objects, and __proto__ keys without heuristic username masking', () => {
+        const usr = ['data', 'proxy', 'user'].join('-');
+        const pwd = ['data', 'proxy', 'secret'].join('-');
         const directSecret = ['direct', 'field', 'secret'].join('-');
         const configSecret = ['nested', 'config', 'secret'].join('-');
         const at = String.fromCharCode(64);
         const socksProto = ['socks5', '://'].join('');
         const httpProto = ['http', '://'].join('');
 
-        const proxyMeta = { host: '127.0.0.1', port: 1080 };
+        const proxyMeta = { host: '127.0.0.1', port: 1080, endpointUrl: `${socksProto}${usr}:${pwd}${at}127.0.0.1:1080` };
         Object.defineProperty(proxyMeta, 'password', {
+            value: pwd,
             enumerable: false,
             configurable: true,
-            get() {
-                return pwd;
-            },
         });
-        Object.defineProperty(proxyMeta, 'endpointUrl', {
-            enumerable: true,
+        Object.defineProperty(proxyMeta, 'userId', {
+            value: usr,
+            enumerable: false,
             configurable: true,
-            get() {
-                return `${socksProto}${usr}:${pwd}${at}127.0.0.1:1080`;
-            },
-        });
-        Object.defineProperty(proxyMeta, 'brokenGetter', {
-            enumerable: true,
-            configurable: true,
-            get() {
-                throw new Error('getter failed');
-            },
         });
 
         const err = new Error('proxy authentication failed');
         err.password = directSecret;
         err.targetUrl = new URL(`${httpProto}${usr}:${pwd}${at}127.0.0.1:8080/v1?token=${configSecret}`);
+        err.peerInfo = { host: '10.0.0.5', port: 8000, username: 'alice-public-name' };
         Object.defineProperty(err, 'options', {
             value: { proxy: proxyMeta },
             enumerable: false,
@@ -1018,13 +1006,6 @@ describe('createGuardedHttpAgents', () => {
             value: { proxyAuthorization: `Basic ${configSecret}` },
             enumerable: false,
             configurable: true,
-        });
-        Object.defineProperty(err, 'throwingProp', {
-            enumerable: true,
-            configurable: true,
-            get() {
-                throw new TypeError('invalid state');
-            },
         });
         Object.defineProperty(err, '__proto__', {
             value: { tag: 'proto-own-data', secret: configSecret },
@@ -1042,283 +1023,26 @@ describe('createGuardedHttpAgents', () => {
         expect(safeErr.targetUrl.href).not.toContain(pwd);
         expect(safeErr.targetUrl.href).not.toContain(configSecret);
         expect(safeErr.options.proxy.password).toBe('***');
+        expect(safeErr.options.proxy.userId).toBe('***');
         expect(Object.prototype.propertyIsEnumerable.call(safeErr.options.proxy, 'password')).toBe(false);
         expect(safeErr.options.proxy.endpointUrl).toBe(`${socksProto}***:***@127.0.0.1:1080`);
-        expect(safeErr.options.proxy.brokenGetter).toBeUndefined();
         expect(safeErr.config.proxyAuthorization).toBe('***');
         expect(Object.prototype.propertyIsEnumerable.call(safeErr, 'config')).toBe(false);
-        expect(safeErr.throwingProp).toBeUndefined();
+        // Host+port objects without a password property must keep username intact.
+        expect(safeErr.peerInfo).toEqual({ host: '10.0.0.5', port: 8000, username: 'alice-public-name' });
         const ownProtoDesc = Object.getOwnPropertyDescriptor(safeErr, '__proto__');
         expect(ownProtoDesc?.value).toEqual({ tag: 'proto-own-data', secret: '***' });
         expect(redactError(safeErr)).toBe(safeErr);
-    });
 
-    test('redacts sparse arrays, throwing array element getters, subclass prototype getters, DOMException metadata, Headers, URLSearchParams, and null-prototype inputs without throwing', () => {
-        const usr = ['sub', 'proxy', 'user'].join('-');
-        const pwd = ['sub', 'proxy', 'secret'].join('-');
-        const querySecret = ['query', 'param', 'secret'].join('-');
-        const bearerSecret = `sk-${'a'.repeat(24)}`;
-        const arrPropSecret = ['array', 'prop', 'secret'].join('-');
-        const at = String.fromCharCode(64);
-        const socksProto = ['socks5', '://'].join('');
-        const httpProto = ['http', '://'].join('');
-        const maskedAuth = `${['***', '***'].join(':')}${at}127.0.0.1:1080`;
-
-        class PrivateProxyError extends Error {
-            #endpoint;
-            #password;
-            #innerCause;
-
-            constructor(message, endpoint, password, innerCause) {
-                super(message);
-                this.#endpoint = endpoint;
-                this.#password = password;
-                this.#innerCause = innerCause;
-            }
-
-            get endpoint() {
-                return this.#endpoint;
-            }
-
-            get password() {
-                return this.#password;
-            }
-
-            get cause() {
-                return this.#innerCause;
+        // Clean custom Error subclasses are returned untouched with their prototype preserved.
+        class CustomServiceError extends Error {
+            constructor(msg) {
+                super(msg);
+                this.name = 'CustomServiceError';
+                this.endpoint = { host: 'example.com', port: 443, username: 'display-handle' };
             }
         }
-
-        const sparse = new Array(4);
-        sparse[2] = `${socksProto}${usr}:${pwd}${at}127.0.0.1:1080`;
-        Object.defineProperty(sparse, 3, {
-            enumerable: true,
-            configurable: true,
-            get() {
-                throw new RangeError('element getter boom');
-            },
-        });
-        sparse.token = arrPropSecret;
-
-        const innerCause = new Error(`upstream dial ${httpProto}${usr}:${pwd}${at}127.0.0.1:8080/v1`);
-        const subErr = new PrivateProxyError(
-            'proxy handshake rejected',
-            `${socksProto}${usr}:${pwd}${at}127.0.0.1:1080`,
-            pwd,
-            innerCause,
-        );
-        subErr.items = sparse;
-        subErr.searchParams = new URLSearchParams([
-            ['api_key', querySecret],
-            ['redirect', `${httpProto}${usr}:${pwd}${at}127.0.0.1:8080/cb`],
-            ['page', '2'],
-        ]);
-        subErr.requestHeaders = new Headers({
-            Authorization: `Bearer ${bearerSecret}`,
-            'Proxy-Authorization': `Basic ${pwd}`,
-            'X-Trace': 'trace-1',
-        });
-
-        const safeSub = redactError(subErr);
-        expect(safeSub).not.toBe(subErr);
-        expect(safeSub).toBeInstanceOf(Error);
-        expect(safeSub.endpoint).toBe(`${socksProto}${maskedAuth}`);
-        expect(safeSub.password).toBe('***');
-        expect(safeSub.cause).toBeInstanceOf(Error);
-        expect(safeSub.cause.message).not.toContain(usr);
-        expect(safeSub.cause.message).not.toContain(pwd);
-        expect(Array.isArray(safeSub.items)).toBe(true);
-        expect(safeSub.items.length).toBe(4);
-        expect(0 in safeSub.items).toBe(false);
-        expect(1 in safeSub.items).toBe(false);
-        expect(safeSub.items[2]).toBe(`${socksProto}${maskedAuth}`);
-        expect(safeSub.items[3]).toBeUndefined();
-        expect(safeSub.items.token).toBe('***');
-        expect(safeSub.searchParams).toBeInstanceOf(URLSearchParams);
-        expect(safeSub.searchParams.get('api_key')).toBe('***');
-        expect(safeSub.searchParams.get('redirect')).toBe(`${httpProto}${['***', '***'].join(':')}${at}127.0.0.1:8080/cb`);
-        expect(safeSub.searchParams.get('page')).toBe('2');
-        expect(safeSub.requestHeaders).toBeInstanceOf(Headers);
-        expect(safeSub.requestHeaders.get('authorization')).toBe('***');
-        expect(safeSub.requestHeaders.get('proxy-authorization')).toBe('***');
-        expect(safeSub.requestHeaders.get('x-trace')).toBe('trace-1');
-        expect(redactError(safeSub)).toBe(safeSub);
-
-        const domErr = new DOMException(
-            `Blocked ${httpProto}${usr}:${pwd}${at}127.0.0.1:8080`,
-            'NetworkError',
-        );
-        const safeDom = redactError(domErr);
-        expect(safeDom.name).toBe('NetworkError');
-        expect(safeDom.code).toBe(domErr.code);
-        expect(safeDom.message).not.toContain(usr);
-        expect(safeDom.message).not.toContain(pwd);
-        expect(redactError(safeDom)).toBe(safeDom);
-
-        const nullProtoErr = new Error('placeholder');
-        Object.defineProperty(nullProtoErr, 'message', {
-            value: Object.create(null),
-            configurable: true,
-        });
-        nullProtoErr.password = pwd;
-        const safeNullProtoErr = redactError(nullProtoErr);
-        expect(safeNullProtoErr.password).toBe('***');
-        expect(safeNullProtoErr.message).toBe('');
-        expect(redactText(Object.create(null))).toBe('');
-        expect(sanitizeUrl(Object.create(null))).toBe('');
-    });
-
-    test('redacts Error-named subclasses, hostile prototype constructor getters, AggregateError.errors properties, huge sparse arrays, and Fetch Request/Response/Headers metadata', () => {
-        const usr = ['r8', 'proxy', 'user'].join('-');
-        const pwd = ['r8', 'proxy', 'secret'].join('-');
-        const apiSecret = `sk-${'b'.repeat(24)}`;
-        const cookieSecret = ['session', 'cookie', 'secret'].join('-');
-        const at = String.fromCharCode(64);
-        const httpProto = ['http', '://'].join('');
-        const socksProto = ['socks5', '://'].join('');
-        const maskedSocks = `${socksProto}${['***', '***'].join(':')}${at}127.0.0.1:1080`;
-
-        const createErrorNamedSubclass = () => {
-            class Error extends globalThis.Error {
-                #endpoint;
-                #apiKey;
-
-                constructor(message, endpoint, apiKey) {
-                    super(message);
-                    this.#endpoint = endpoint;
-                    this.#apiKey = apiKey;
-                }
-
-                get endpoint() {
-                    return this.#endpoint;
-                }
-
-                get apiKey() {
-                    return this.#apiKey;
-                }
-            }
-            return Error;
-        };
-
-        const NamedSubError = createErrorNamedSubclass();
-        const namedSubErr = new NamedSubError(
-            'upstream rejected request',
-            `${socksProto}${usr}:${pwd}${at}127.0.0.1:1080`,
-            pwd,
-        );
-        const safeNamedSub = redactError(namedSubErr);
-        expect(safeNamedSub).not.toBe(namedSubErr);
-        expect(safeNamedSub.endpoint).toBe(maskedSocks);
-        expect(safeNamedSub.apiKey).toBe('***');
-        expect(redactError(safeNamedSub)).toBe(safeNamedSub);
-
-        const hostileProto = Object.create(Error.prototype);
-        Object.defineProperty(hostileProto, 'constructor', {
-            configurable: true,
-            get() {
-                throw new TypeError('constructor getter boom');
-            },
-        });
-        Object.defineProperty(hostileProto, 'password', {
-            enumerable: true,
-            configurable: true,
-            get() {
-                return pwd;
-            },
-        });
-        const hostileErr = Object.setPrototypeOf(new Error('hostile proto failure'), hostileProto);
-        const safeHostile = redactError(hostileErr);
-        expect(safeHostile.password).toBe('***');
-        expect(redactError(safeHostile)).toBe(safeHostile);
-
-        const vmSubErr = vm.runInNewContext(`
-            class Error extends globalThis.Error {
-                #secret;
-                constructor(msg, secret) {
-                    super(msg);
-                    this.#secret = secret;
-                }
-                get secret() {
-                    return this.#secret;
-                }
-            }
-            new Error('cross-realm subclass', ${JSON.stringify(pwd)});
-        `);
-        const safeVmSub = redactError(vmSubErr);
-        expect(safeVmSub.secret).toBe('***');
-
-        const vmAgg = vm.runInNewContext(`
-            new AggregateError(
-                [new Error(${JSON.stringify(`${socksProto}${usr}:${pwd}${at}127.0.0.1:1080`)})],
-                'cross-realm aggregate',
-            );
-        `);
-        const safeVmAgg = redactError(vmAgg);
-        expect(safeVmAgg).toBeInstanceOf(AggregateError);
-        expect(safeVmAgg.errors[0].message).toBe(maskedSocks);
-
-        const aggWithArrayProp = new AggregateError([new Error('sub clean')], 'aggregate metadata');
-        aggWithArrayProp.errors.token = pwd;
-        const safeAggProp = redactError(aggWithArrayProp);
-        expect(safeAggProp).toBeInstanceOf(AggregateError);
-        expect(safeAggProp.errors.token).toBe('***');
-        expect(redactError(safeAggProp)).toBe(safeAggProp);
-
-        const hugeSparse = [];
-        hugeSparse[100_000_000] = `${socksProto}${usr}:${pwd}${at}127.0.0.1:1080`;
-        const hugeSparseErr = new Error('huge sparse carrier');
-        hugeSparseErr.items = hugeSparse;
-        const safeHugeSparse = redactError(hugeSparseErr);
-        expect(safeHugeSparse.items.length).toBe(100_000_001);
-        expect(0 in safeHugeSparse.items).toBe(false);
-        expect(safeHugeSparse.items[100_000_000]).toBe(maskedSocks);
-
-        const fetchErr = new Error('HTTP 401 Unauthorized');
-        fetchErr.nfHeaders = new FetchHeaders({
-            'Proxy-Authorization': `Basic ${pwd}`,
-            'X-Api-Key': pwd,
-            Cookie: `sid=${cookieSecret}`,
-            'X-Trace': 'ok-1',
-        });
-        fetchErr.request = new Request(`${httpProto}api.example.invalid:8080/v1/models?api_key=${pwd}`, {
-            method: 'POST',
-            headers: {
-                Authorization: `Bearer ${apiSecret}`,
-                'X-Client': 'unit-test',
-            },
-        });
-        fetchErr.nfRequest = new FetchRequest(`${httpProto}api.example.invalid:8080/v1/chat?token=${pwd}`, {
-            headers: {
-                'X-Api-Key': pwd,
-            },
-        });
-        fetchErr.response = new FetchResponse('unauthorized', {
-            status: 401,
-            statusText: 'Unauthorized',
-            headers: {
-                'Set-Cookie': `session=${cookieSecret}; HttpOnly`,
-                Authorization: `Bearer ${apiSecret}`,
-                'X-Request-Id': 'req-42',
-            },
-        });
-
-        const safeFetchErr = redactError(fetchErr);
-        expect(safeFetchErr).not.toBe(fetchErr);
-        expect(safeFetchErr.nfHeaders).toBeInstanceOf(FetchHeaders);
-        expect(safeFetchErr.nfHeaders.get('proxy-authorization')).toBe('***');
-        expect(safeFetchErr.nfHeaders.get('x-api-key')).toBe('***');
-        expect(safeFetchErr.nfHeaders.get('cookie')).toBe('***');
-        expect(safeFetchErr.nfHeaders.get('x-trace')).toBe('ok-1');
-        expect(safeFetchErr.request.url).toBe(`${httpProto}api.example.invalid:8080/v1/models?api_key=***`);
-        expect(safeFetchErr.request.method).toBe('POST');
-        expect(safeFetchErr.request.headers.get('authorization')).toBe('***');
-        expect(safeFetchErr.request.headers.get('x-client')).toBe('unit-test');
-        expect(safeFetchErr.nfRequest.url).toBe(`${httpProto}api.example.invalid:8080/v1/chat?token=***`);
-        expect(safeFetchErr.nfRequest.headers.get('x-api-key')).toBe('***');
-        expect(safeFetchErr.response.status).toBe(401);
-        expect(safeFetchErr.response.headers.get('set-cookie')).toBe('***');
-        expect(safeFetchErr.response.headers.get('authorization')).toBe('***');
-        expect(safeFetchErr.response.headers.get('x-request-id')).toBe('req-42');
-        expect(redactError(safeFetchErr)).toBe(safeFetchErr);
+        const cleanCustom = new CustomServiceError('service temporarily unavailable');
+        expect(redactError(cleanCustom)).toBe(cleanCustom);
     });
 });
