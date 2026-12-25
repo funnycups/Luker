@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { resolveLegacyProxyEntry } from '../connection-manager/profile-normalization.js';
+import { isActiveConnectionProfileKeylessCustom } from '../../lib/openai-prompt-override.js';
 
 export const MAKERSUITE_PROFILE_APIS = Object.freeze(new Set(['makersuite', 'google']));
 
@@ -161,6 +162,19 @@ export function resolveGoogleNativeTtsConnection({
             }
         }
 
+        const isKeylessCustomActive = Boolean(
+            useBaseUrl
+            && !activeSecretId
+            && isActiveConnectionProfileKeylessCustom({
+                connectionManager: {
+                    selectedProfile,
+                    profiles,
+                },
+                chatCompletionSource: targetSource,
+                resolveSourceFromAlias: resolveGoogleTtsSource,
+            }),
+        );
+
         return {
             mode: 'global',
             profileName: '',
@@ -171,7 +185,7 @@ export function resolveGoogleNativeTtsConnection({
                 proxy_password: useReverseProxy ? String(oaiSettings.proxy_password || '') : '',
                 base_url: useBaseUrl ? String(oaiSettings.base_url) : '',
                 secret_id: activeSecretId,
-                strict_secret_id: Boolean(activeSecretId),
+                strict_secret_id: Boolean(activeSecretId || isKeylessCustomActive),
             },
         };
     }

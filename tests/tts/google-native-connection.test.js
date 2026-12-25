@@ -240,6 +240,37 @@ describe('google-native-connection', () => {
             secret_id: '',
             strict_secret_id: false,
         });
+
+        // Active keyless custom-URL MakerSuite profile must set strict_secret_id=true in global mode to block global key leakage.
+        const keylessProfiles = [
+            {
+                id: 'p-ms-keyless',
+                name: 'Keyless MakerSuite GW',
+                mode: 'cc',
+                api: 'makersuite',
+                'base-url': 'https://gemini-keyless-gw.example/v1beta',
+                'secret-id': '',
+            },
+        ];
+        const keylessGlobal = resolveGoogleNativeTtsConnection({
+            profileName: '',
+            profiles: keylessProfiles,
+            selectedProfile: 'p-ms-keyless',
+            oaiSettings: {
+                chat_completion_source: 'makersuite',
+                base_url: 'https://gemini-keyless-gw.example/v1beta',
+                reverse_proxy: '',
+                proxy_password: '',
+            },
+        });
+        expect(keylessGlobal.hasBoundSecret).toBe(false);
+        expect(keylessGlobal.requestFields).toEqual({
+            reverse_proxy: '',
+            proxy_password: '',
+            base_url: 'https://gemini-keyless-gw.example/v1beta',
+            secret_id: '',
+            strict_secret_id: true,
+        });
     });
 
     test('resolveGoogleNativeTtsVertexFields reads bound profile vertexai-* fields instead of global oai_settings', () => {
