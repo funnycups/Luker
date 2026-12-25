@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, jest, test } from '@jest/globals';
 import {
     CONNECTION_PROFILE_CAPABLE_SOURCES,
@@ -1003,5 +1006,66 @@ describe('sd connection binding and preset isolation', () => {
         const sentBody = JSON.parse(fetchCalls[0].init.body);
         expect(sentBody).toEqual({ model: 'img-1', prompt: 'sunset' });
         expect(emitted.some(([k]) => k === 'error')).toBe(false);
+    });
+
+    test('resolveSdSecret honors allowed custom secret_key with explicit secret_id while rejecting unsafe keys and preserving fallback scope', async () => {
+        const { resolveSdSecret } = await import('../src/luker-dispatch/providers/sd/sd-auth.js');
+        const { SecretManager } = await import('../src/secrets/manager.js');
+
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-sd-custom-key-'));
+        try {
+            const directories = { root: tmpDir, backups: path.join(tmpDir, 'backups') };
+            fs.mkdirSync(directories.backups, { recursive: true });
+            const manager = new SecretManager(directories);
+
+            const extKeyName = 'ext:custom-img.token';
+            const extId = manager.writeSecret(extKeyName, 'sk-ext-custom-777', 'Ext Image Key');
+            const customId = manager.writeSecret('api_key_custom', 'sk-global-custom-111', 'Global Custom');
+
+            // Explicit secret_id + allowed custom secret_key resolves the exact custom bucket entry
+            const resolved = resolveSdSecret(
+                {
+                    user: { directories },
+                    body: {
+                        secret_id: extId,
+                        secret_key: extKeyName,
+                        strict_secret_id: true,
+                    },
+                },
+                ['api_key_custom_openai_sd'],
+                { allowEmpty: false },
+            );
+            expect(resolved).toBe('sk-ext-custom-777');
+
+            // Unsafe secret_key values are ignored and do not override primary lookup
+            const resolvedWithBadKey = resolveSdSecret(
+                {
+                    user: { directories },
+                    body: {
+                        secret_id: customId,
+                        secret_key: '__proto__',
+                        strict_secret_id: true,
+                    },
+                },
+                ['api_key_custom'],
+                { allowEmpty: false },
+            );
+            expect(resolvedWithBadKey).toBe('sk-global-custom-111');
+
+            // Without explicit secret_id, body.secret_key does not probe arbitrary custom buckets
+            const resolvedWithoutId = resolveSdSecret(
+                {
+                    user: { directories },
+                    body: {
+                        secret_key: extKeyName,
+                    },
+                },
+                ['api_key_custom_openai_sd'],
+                { allowEmpty: true },
+            );
+            expect(resolvedWithoutId).toBe('');
+        } finally {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
     });
 });
