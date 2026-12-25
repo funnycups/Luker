@@ -97,8 +97,8 @@ function timingSafeStringEqual(a, b) {
 export async function tryBasicAuth(request) {
     const ip = request.socket ? getIpAddress(request, PREFER_REAL_IP_HEADER) : (request.ip || 'unknown');
 
-    const basicAuthUserName = getConfigValue('basicAuthUser.username');
-    const basicAuthUserPassword = getConfigValue('basicAuthUser.password');
+    const basicAuthUserName = getConfigValue('basicAuthUser.username', 'user');
+    const basicAuthUserPassword = getConfigValue('basicAuthUser.password', 'password');
     const authHeader = request.headers?.authorization;
 
     if (!authHeader) {

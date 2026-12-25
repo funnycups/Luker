@@ -602,7 +602,7 @@ router.post('/config/save', requireAdminMiddleware, async (request, response, ne
         return response.json({
             ok: true,
             hotReloadApplied: true,
-            restartRecommended: true,
+            restartRecommended: pendingRestartCount > 0,
             pendingRestartCount,
         });
     } catch (error) {
@@ -843,7 +843,7 @@ router.post('/import/config', requireAdminMiddleware, async (request, response, 
             ok: true,
             path: configPath,
             hotReloadApplied: true,
-            restartRecommended: true,
+            restartRecommended: pendingRestartCount > 0,
             pendingRestartCount,
         });
     } catch (error) {

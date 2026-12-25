@@ -172,6 +172,8 @@ export function rewriteStructuredConfigBlock(yamlContent, validatedChanges) {
     return doc.toString();
 }
 
+const LIVE_UNMANAGED_PREFIXES = new Set(['backups', 'requestOverrides']);
+
 export function createRuntimeConfigService() {
     /** @type {Record<string, CliOverrideEntry>} */
     let cliOverrides = {};
@@ -182,6 +184,7 @@ export function createRuntimeConfigService() {
     function collectUnmanagedEntries(obj, prefix = [], out = {}) {
         if (!isPlainObject(obj)) return out;
         for (const [k, v] of Object.entries(obj)) {
+            if (prefix.length === 0 && LIVE_UNMANAGED_PREFIXES.has(k)) continue;
             const nextPath = [...prefix, k];
             const dotKey = nextPath.join('.');
             if (RUNTIME_CONFIG_FIELD_MAP.has(dotKey)) continue;
@@ -350,6 +353,40 @@ export function createRuntimeConfigService() {
         },
 
         /**
+         * Refreshes the boot snapshot baseline for an unmanaged config prefix
+         * after an online hot-switch (such as live storage backend migration).
+         * @param {string} configPath Path to `config.yaml`
+         * @param {string} prefix Top-level unmanaged key prefix (for example `'storage'`)
+         * @param {unknown} [parsedDoc] Optional already-parsed YAML root object
+         */
+        syncUnmanagedBootSnapshotPrefix(configPath, prefix, parsedDoc = undefined) {
+            if (typeof configPath !== 'string' || !configPath || typeof prefix !== 'string' || !prefix) {
+                return;
+            }
+            const resolvedPath = path.resolve(configPath);
+            if (bootSnapshot === null || bootSnapshot.configPath !== resolvedPath) {
+                return;
+            }
+            const parsed = parsedDoc !== undefined
+                ? parsedDoc
+                : yaml.parse(fs.readFileSync(resolvedPath, 'utf8'));
+            const nextUnmanaged = collectUnmanagedEntries(parsed);
+            const prefixDot = `${prefix}.`;
+            const target = bootSnapshot.bootUnmanagedValues ?? {};
+            for (const key of Object.keys(target)) {
+                if (key === prefix || key.startsWith(prefixDot)) {
+                    delete target[key];
+                }
+            }
+            for (const [key, value] of Object.entries(nextUnmanaged)) {
+                if (key === prefix || key.startsWith(prefixDot)) {
+                    target[key] = value;
+                }
+            }
+            bootSnapshot.bootUnmanagedValues = target;
+        },
+
+        /**
          * Reads structured runtime config state from `config.yaml`, annotated with
          * active env/CLI overrides (sensitive overrides redacted) and pending restart diffs.
          * @param {string} configPath Path to `config.yaml`
@@ -495,5 +532,6 @@ const defaultRuntimeConfigService = createRuntimeConfigService();
 export const recordCliOverrides = defaultRuntimeConfigService.recordCliOverrides;
 export const getCliOverrides = defaultRuntimeConfigService.getCliOverrides;
 export const captureRuntimeConfigBootSnapshot = defaultRuntimeConfigService.captureRuntimeConfigBootSnapshot;
+export const syncUnmanagedBootSnapshotPrefix = defaultRuntimeConfigService.syncUnmanagedBootSnapshotPrefix;
 export const readStructuredConfigState = defaultRuntimeConfigService.readStructuredConfigState;
 export const persistStructuredConfigChanges = defaultRuntimeConfigService.persistStructuredConfigChanges;

@@ -4,6 +4,7 @@
 
 import { createRequire } from 'node:module';
 import { TextDecoder, TextEncoder } from 'node:util';
+import zlib from 'node:zlib';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import { SCRIPT_EXPORT_NAMES } from './bookmarks/_mocks/script-exports.js';
 import { getConfigFields } from '../public/scripts/admin-config-metadata.js';
@@ -12,6 +13,14 @@ Object.assign(globalThis, { TextEncoder, TextDecoder });
 globalThis.CSS ??= { supports: () => false, escape: (s) => String(s).replace(/([^\w-])/g, '\\$1') };
 const require = createRequire(import.meta.url);
 jest.unstable_mockModule('fflate', () => require('fflate'));
+const realLibStub = await import('./util/lib-stub.js');
+jest.unstable_mockModule('../public/lib.js', () => ({
+    ...realLibStub,
+    gzip: (input, cb) => {
+        zlib.gzip(Buffer.from(input), (err, buf) => cb(err, buf ? new Uint8Array(buf) : undefined));
+        return () => {};
+    },
+}));
 
 const EXTRA_SCRIPT_EXPORTS = [
     'completeOnboardingPrompt',
@@ -79,6 +88,8 @@ await jest.unstable_mockModule('../public/script.js', () => ({
 let AdminConfigCenter;
 let LukerWindow;
 let mountLukerWindow;
+let compressRequest;
+let setRequestCompressionConfig;
 
 function buildBaseValues(overrides = {}) {
     /** @type {Record<string, unknown>} */
@@ -307,6 +318,9 @@ beforeAll(async () => {
 
     const ccMod = await import('../public/scripts/admin-config-center.js');
     AdminConfigCenter = ccMod.AdminConfigCenter;
+    const compressionMod = await import('../public/scripts/request-compression.js');
+    compressRequest = compressionMod.compressRequest;
+    setRequestCompressionConfig = compressionMod.setRequestCompressionConfig;
 
     globalThis.setInterval = realSetInterval;
     for (const handle of trackedIntervals) {
@@ -971,5 +985,80 @@ describe('AdminConfigCenter dirty-leave guard and raw YAML continuity', () => {
         expect(hint().hidden).toBe(false);
         expect(hint().textContent).toContain('2 h');
         h.close();
+    });
+
+    test('refreshes client requestCompression cache immediately after structured save and raw YAML save', async () => {
+        setRequestCompressionConfig({
+            enabled: false,
+            minPayloadSize: 262144,
+            maxPayloadSize: 8388608,
+            timeout: 4000,
+        });
+        const samplePayload = 'a'.repeat(512);
+        const beforeReq = await compressRequest({ body: samplePayload });
+        expect(beforeReq.headers).toBeUndefined();
+
+        const initial = buildState({
+            values: {
+                'performance.requestCompression.enabled': false,
+                'performance.requestCompression.minPayloadSize': '256kb',
+                'performance.requestCompression.maxPayloadSize': '8mb',
+                'performance.requestCompression.timeout': 4000,
+            },
+        });
+        const enabledState = buildState({
+            values: {
+                'performance.requestCompression.enabled': true,
+                'performance.requestCompression.minPayloadSize': '64b',
+                'performance.requestCompression.maxPayloadSize': '8mb',
+                'performance.requestCompression.timeout': 4000,
+            },
+        });
+        mockRequestSaveStructuredConfig.mockResolvedValue({
+            ok: true,
+            appliedKeys: ['performance.requestCompression.enabled', 'performance.requestCompression.minPayloadSize'],
+            restartRequired: false,
+            restartKeys: [],
+            overriddenKeys: [],
+            state: enabledState,
+        });
+
+        const h = createHarness(initial, 'users', [{ view: 'adminConfig' }, { view: 'adminConfigSection', section: 'performance' }]);
+        h.ui.root.querySelector('[data-act="adm-cfg-toggle"][data-cfg-key="performance.requestCompression.enabled"]').click();
+        const minInput = h.ui.root.querySelector('[data-cfg-input="text"][data-cfg-key="performance.requestCompression.minPayloadSize"]');
+        minInput.value = '64b';
+        minInput.dispatchEvent(new Event('input', { bubbles: true }));
+
+        h.ui.root.querySelector('[data-act="adm-cfg-save"]').click();
+        await flush();
+
+        const afterStructuredReq = await compressRequest({ body: samplePayload });
+        expect(afterStructuredReq.headers?.get('Content-Encoding')).toBe('gzip');
+        h.close();
+
+        // Raw YAML save reloads structuredConfig and refreshes requestCompression cache back to disabled.
+        const disabledState = buildState({
+            values: {
+                'performance.requestCompression.enabled': false,
+                'performance.requestCompression.minPayloadSize': '256kb',
+                'performance.requestCompression.maxPayloadSize': '8mb',
+                'performance.requestCompression.timeout': 4000,
+            },
+        });
+        mockFetchStructuredConfig.mockResolvedValue(disabledState);
+        mockRequestSaveRuntimeConfig.mockResolvedValue({
+            ok: true,
+            hotReloadApplied: true,
+            restartRecommended: false,
+            pendingRestartCount: 0,
+        });
+
+        const rawHarness = createHarness(enabledState, 'users', [{ view: 'adminConfig' }, { view: 'adminConfigRaw' }]);
+        rawHarness.ui.root.querySelector('[data-act="adm-config-save"]').click();
+        await flush();
+
+        const afterRawReq = await compressRequest({ body: samplePayload });
+        expect(afterRawReq.headers).toBeUndefined();
+        rawHarness.close();
     });
 });

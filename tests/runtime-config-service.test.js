@@ -16,6 +16,7 @@ import {
     recordCliOverrides,
     rewriteStructuredConfigBlock,
 } from '../src/runtime-config-service.js';
+import { persistStorageBackendToConfig } from '../src/storage/config-persistence.js';
 
 const COMMENTED_CONFIG = `# Top-level Luker header comment
 dataRoot: ./data # unmanaged data root
@@ -615,5 +616,66 @@ describe('runtime config service state, safety, overrides, and boot snapshot', (
             if (savedEnv === undefined) delete process.env.LUKER_WHITELISTIMPORTDOMAINS;
             else process.env.LUKER_WHITELISTIMPORTDOMAINS = savedEnv;
         }
+    });
+
+    test('excludes live unmanaged prefixes (backups.*, requestOverrides) from pendingRestart and refreshes storage.* baseline after online storage switch', async () => {
+        await fsPromises.writeFile(
+            configPath,
+            [
+                'listen: false',
+                'storage:',
+                '  mode: fs',
+                'backups:',
+                '  common:',
+                '    numberOfBackups: 50',
+                'requestOverrides:',
+                '  - model: gpt-4',
+                '    temperature: 0.2',
+                '',
+            ].join('\n'),
+            'utf8',
+        );
+        reloadConfigCache();
+        captureRuntimeConfigBootSnapshot(configPath);
+
+        // Live-read backups.* and requestOverrides edits must never appear in pendingRestart.
+        await fsPromises.writeFile(
+            configPath,
+            [
+                'listen: false',
+                'storage:',
+                '  mode: fs',
+                'backups:',
+                '  common:',
+                '    numberOfBackups: 120',
+                '  chat:',
+                '    enabled: false',
+                'requestOverrides:',
+                '  - model: gpt-4o',
+                '    temperature: 0.7',
+                '',
+            ].join('\n'),
+            'utf8',
+        );
+        reloadConfigCache();
+        expect((await readStructuredConfigState(configPath)).pendingRestart).toEqual([]);
+
+        // Online storage backend switch refreshes storage.* boot baseline without dirty pendingRestart.
+        const persistRes = await persistStorageBackendToConfig({
+            configPath,
+            safetyCheck: validateConfigSafety,
+            targetMode: 'sqlite',
+        });
+        expect(persistRes).toEqual({ ok: true });
+        expect((await readStructuredConfigState(configPath)).pendingRestart).toEqual([]);
+
+        // Manual raw edit of storage.mode without online switch still flags pendingRestart.
+        const rawAfter = await fsPromises.readFile(configPath, 'utf8');
+        await fsPromises.writeFile(configPath, rawAfter.replace('mode: sqlite', 'mode: fs'), 'utf8');
+        reloadConfigCache();
+        expect((await readStructuredConfigState(configPath)).pendingRestart).toContainEqual({
+            key: 'storage.mode',
+            redacted: true,
+        });
     });
 });

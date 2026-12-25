@@ -259,7 +259,7 @@ describe('users-admin /config/structured/{get,save} and config write serializati
         expect(proxyPending).toEqual({ key: 'requestProxy.url', redacted: true });
     });
 
-    test('admin raw YAML save reports accurate pendingRestartCount', async () => {
+    test('admin raw YAML save reports accurate pendingRestartCount and restartRecommended', async () => {
         const app = buildApp({ admin: true });
         const modifiedYaml = SAMPLE_CONFIG.replace('enableServerPlugins: false', 'enableServerPlugins: true');
 
@@ -267,27 +267,43 @@ describe('users-admin /config/structured/{get,save} and config write serializati
         expect(enableRes.status).toBe(200);
         expect(enableRes.body.ok).toBe(true);
         expect(enableRes.body.pendingRestartCount).toBe(1);
+        expect(enableRes.body.restartRecommended).toBe(true);
 
         const revertRes = await request(app).post('/api/users/config/save').send({ content: SAMPLE_CONFIG });
         expect(revertRes.status).toBe(200);
         expect(revertRes.body.ok).toBe(true);
         expect(revertRes.body.pendingRestartCount).toBe(0);
+        expect(revertRes.body.restartRecommended).toBe(false);
+
+        const liveOnlyYaml = `${SAMPLE_CONFIG}\nbackups:\n  common:\n    numberOfBackups: 75\n`;
+        const liveRes = await request(app).post('/api/users/config/save').send({ content: liveOnlyYaml });
+        expect(liveRes.status).toBe(200);
+        expect(liveRes.body.pendingRestartCount).toBe(0);
+        expect(liveRes.body.restartRecommended).toBe(false);
     });
 
-    test('admin import config reports accurate pendingRestartCount', async () => {
+    test('admin import config reports accurate pendingRestartCount and restartRecommended', async () => {
         const uploadPath = path.join(tmpDir, 'uploaded-config.yaml');
+        const revertUploadPath = path.join(tmpDir, 'uploaded-config-revert.yaml');
         const modifiedYaml = SAMPLE_CONFIG.replace('enableServerPlugins: false', 'enableServerPlugins: true');
         await fsPromises.writeFile(uploadPath, modifiedYaml, 'utf8');
+        await fsPromises.writeFile(revertUploadPath, SAMPLE_CONFIG, 'utf8');
 
         try {
-            const app = buildApp({ admin: true, uploadPath });
-            const res = await request(app).post('/api/users/import/config').send({});
+            const res = await request(buildApp({ admin: true, uploadPath })).post('/api/users/import/config').send({});
 
             expect(res.status).toBe(200);
             expect(res.body.ok).toBe(true);
             expect(res.body.pendingRestartCount).toBe(1);
+            expect(res.body.restartRecommended).toBe(true);
+
+            const revertRes = await request(buildApp({ admin: true, uploadPath: revertUploadPath })).post('/api/users/import/config').send({});
+            expect(revertRes.status).toBe(200);
+            expect(revertRes.body.pendingRestartCount).toBe(0);
+            expect(revertRes.body.restartRecommended).toBe(false);
         } finally {
             await fsPromises.rm(uploadPath, { force: true });
+            await fsPromises.rm(revertUploadPath, { force: true });
         }
     });
 

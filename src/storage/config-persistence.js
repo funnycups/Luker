@@ -3,6 +3,7 @@ import path from 'node:path';
 import writeFileAtomic from 'write-file-atomic';
 import yaml from 'yaml';
 import { withConfigWriteLock } from '../config-write-queue.js';
+import { syncUnmanagedBootSnapshotPrefix } from '../runtime-config-service.js';
 import { getConfigFilePath, reloadConfigCache } from '../util/config.js';
 
 /**
@@ -106,6 +107,7 @@ export async function persistStorageBackendToConfig(opts) {
             if (activeConfigPath && path.resolve(activeConfigPath) === resolvedPath) {
                 reloadConfigCache();
             }
+            syncUnmanagedBootSnapshotPrefix(resolvedPath, 'storage', parsedAfter);
             return { ok: true };
         } catch (err) {
             return { ok: false, error: err?.message || String(err) };

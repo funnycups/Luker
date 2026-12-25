@@ -8,7 +8,7 @@ const maxKnownHosts = 1000;
 
 const hostWhitelistEnabled = getConfigValue('hostWhitelist.enabled', false, 'boolean');
 const hostWhitelist = Object.freeze(getConfigValue('hostWhitelist.hosts', []));
-const hostWhitelistScan = !!getConfigValue('hostWhitelist.scan', false, 'boolean');
+const hostWhitelistScan = !!getConfigValue('hostWhitelist.scan', true, 'boolean');
 
 const validationMiddleware = hostValidationMiddleware({
     allowedHosts: hostWhitelist,

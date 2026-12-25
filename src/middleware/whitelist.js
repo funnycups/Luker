@@ -11,7 +11,7 @@ import { DOCKER_HOSTNAMES } from '../docker-networks.js';
 import { isPrivateLanSyncProtocolRequest } from './lanSyncWhitelistBypass.js';
 
 const whitelistPath = path.join(process.cwd(), './whitelist.txt');
-const enableForwardedWhitelist = !!getConfigValue('enableForwardedWhitelist', false, 'boolean');
+const enableForwardedWhitelist = !!getConfigValue('enableForwardedWhitelist', true, 'boolean');
 const whitelistDockerHosts = !!getConfigValue('whitelistDockerHosts', true, 'boolean');
 /** @type {string[]} */
 let whitelist = getConfigValue('whitelist', []);

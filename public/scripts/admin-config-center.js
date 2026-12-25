@@ -16,10 +16,48 @@ import {
     requestSaveRuntimeConfig,
     requestSaveStructuredConfig,
 } from './user.js';
+import { setRequestCompressionConfig } from './request-compression.js';
 
 const CONFIG_VIEWS = new Set(['adminConfig', 'adminConfigSection', 'adminConfigRaw']);
 const ADDRESS_OR_AUTH_RE = /^(port|listen|listenAddress\..+|protocol\..+|enableUserAccounts|basicAuthMode)$/;
 const STRICT_INT_RE = /^-?\d+$/;
+const COMPRESSION_BYTE_UNIT_MULTIPLIERS = Object.freeze({
+    b: 1,
+    kb: 1024,
+    mb: 1024 ** 2,
+    gb: 1024 ** 3,
+    tb: 1024 ** 4,
+    pb: 1024 ** 5,
+});
+
+function parseCompressionByteSize(rawValue, fallbackBytes) {
+    if (typeof rawValue === 'number') {
+        return Number.isFinite(rawValue) && rawValue >= 0 ? Math.floor(rawValue) : fallbackBytes;
+    }
+    const trimmed = String(rawValue ?? '').trim();
+    const match = /^(\d+(?:\.\d+)?)\s*(b|kb|mb|gb|tb|pb)?$/i.exec(trimmed);
+    if (!match) {
+        return fallbackBytes;
+    }
+    const amount = Number(match[1]);
+    const unit = (match[2] || 'b').toLowerCase();
+    const parsed = Math.floor(amount * COMPRESSION_BYTE_UNIT_MULTIPLIERS[unit]);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallbackBytes;
+}
+
+function syncRequestCompressionConfigFromState(state) {
+    const source = state?.effectiveValues ?? state?.values;
+    if (!source || typeof source !== 'object') {
+        return;
+    }
+    const timeoutRaw = Number(source['performance.requestCompression.timeout']);
+    setRequestCompressionConfig({
+        enabled: Boolean(source['performance.requestCompression.enabled']),
+        minPayloadSize: parseCompressionByteSize(source['performance.requestCompression.minPayloadSize'], 262144),
+        maxPayloadSize: parseCompressionByteSize(source['performance.requestCompression.maxPayloadSize'], 8388608),
+        timeout: Number.isFinite(timeoutRaw) && timeoutRaw > 0 ? timeoutRaw : 4000,
+    });
+}
 
 function cloneValue(value) {
     if (Array.isArray(value)) return [...value];
@@ -848,6 +886,9 @@ export class AdminConfigCenter {
                 if (result?.state) {
                     this.admin.res.structuredConfig = { data: result.state };
                     this.resetSectionDraft(tp, result.state);
+                    if (Object.keys(changes).some(key => key.startsWith('performance.requestCompression.'))) {
+                        syncRequestCompressionConfigFromState(result.state);
+                    }
                 }
                 this.admin.stale('config', 'backups', 'plugins');
                 this.w.toast(buildConfigSaveToast(result));
@@ -936,6 +977,9 @@ export class AdminConfigCenter {
                 this.admin.load('backups'),
                 this.admin.load('structuredConfig'),
             ]);
+            if (this.admin.res.structuredConfig?.data) {
+                syncRequestCompressionConfigFromState(this.admin.res.structuredConfig.data);
+            }
             this.w.toast(result?.restartRecommended ? t`Config file saved. Some settings may require a backend restart to fully apply.` : t`Config file saved.`);
         });
     }
