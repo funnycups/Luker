@@ -214,7 +214,7 @@ dialog.dw-layer::backdrop {
     text-shadow: none;
 }
 
-.dw-layer :where(code) {
+.dw-layer :where(:not(pre) > code) {
     padding: 1px 5px;
     border: 1px solid var(--dw-border);
     border-radius: var(--dw-r-sm);
@@ -225,12 +225,80 @@ dialog.dw-layer::backdrop {
     opacity: 1;
 }
 
+.dw-layer :where(pre) {
+    margin: 8px 0;
+    padding: 10px 12px;
+    overflow: auto;
+    border: 1px solid var(--dw-border);
+    border-radius: var(--dw-r-sm);
+    background: var(--dw-surface);
+    font-family: var(--dw-mono);
+    font-size: 12px;
+    line-height: 1.55;
+    color: var(--dw-text);
+}
+
+.dw-layer :where(pre > code) {
+    display: block;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    font-family: inherit;
+    font-size: inherit;
+    line-height: inherit;
+    color: inherit;
+    white-space: pre;
+    opacity: 1;
+}
+
+.dw-layer :where(hr) {
+    height: 0;
+    min-height: 0;
+    margin: 12px 0;
+    border: 0;
+    border-top: 1px solid var(--dw-border);
+    background: none;
+    opacity: 1;
+}
+
+.dw-layer :where(blockquote) {
+    margin: 8px 0;
+    padding: 4px 12px;
+    border-left: 3px solid var(--dw-border-strong);
+    color: var(--dw-muted);
+}
+
+.dw-layer :where(table) {
+    width: 100%;
+    margin: 8px 0;
+    border-collapse: collapse;
+    font-size: 12.5px;
+}
+
+.dw-layer :where(th, td) {
+    padding: 6px 8px;
+    border: 1px solid var(--dw-border);
+    text-align: left;
+    color: var(--dw-text);
+}
+
+.dw-layer :where(th) {
+    background: var(--dw-hover);
+    font-weight: 600;
+}
+
 .dw-layer small,
 .dw-layer b,
 .dw-layer strong,
 .dw-layer a {
     color: inherit;
     opacity: 1;
+}
+
+.dw-layer .dw-adm-preview a {
+    color: var(--dw-accent);
+    text-decoration: underline;
 }
 
 .dw-layer button,
@@ -1125,7 +1193,7 @@ details[open] > summary .dw-chev {
 }
 
 .dw-layer .dw-inp::placeholder {
-    color: var(--dw-faint);
+    color: var(--dw-faint) !important;
     opacity: 1;
 }
 

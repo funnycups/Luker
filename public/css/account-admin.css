@@ -186,14 +186,14 @@ svg.dw-ic.dw-adm-chev {
     height: 380px;
     min-height: 280px;
     max-height: 60vh;
-    --luker-cm-bg: var(--dw-surface-2, var(--dw-card));
-    --luker-cm-fg: var(--dw-ink);
-    --luker-cm-gutter-bg: var(--dw-surface, var(--dw-card));
+    --luker-cm-bg: var(--dw-surface-2);
+    --luker-cm-fg: var(--dw-text);
+    --luker-cm-gutter-bg: var(--dw-surface);
     --luker-cm-gutter-fg: var(--dw-muted);
-    --luker-cm-border: var(--dw-line);
+    --luker-cm-border: var(--dw-border);
     --luker-cm-focus: var(--dw-accent);
-    --luker-cm-panel-bg: var(--dw-surface, var(--dw-card));
-    --luker-cm-panel-fg: var(--dw-ink);
+    --luker-cm-panel-bg: var(--dw-surface);
+    --luker-cm-panel-fg: var(--dw-text);
 }
 
 .dw-layer .dw-adm-code-host.dw-adm-notice-editor {

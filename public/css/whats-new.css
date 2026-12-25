@@ -36,7 +36,6 @@ dialog.popup.wn-dialog .wn-head-main {
 dialog.popup.wn-dialog .wn-title {
     flex: 0 1 auto;
     margin: 0;
-    font-size: 15px;
     line-height: 1.3;
     color: var(--popup-text);
 }
@@ -50,7 +49,7 @@ dialog.popup.wn-dialog .wn-meta-pills {
 
 dialog.popup.wn-dialog .wn-range-pill {
     font-family: var(--popup-mono);
-    font-size: 11px;
+    font-size: var(--popup-fs-2xs);
 }
 
 dialog.popup.wn-dialog .wn-body {
@@ -80,13 +79,13 @@ dialog.popup.wn-dialog .wn-version-head {
 
 dialog.popup.wn-dialog .wn-version-label {
     font-family: var(--popup-mono);
-    font-size: 13px;
+    font-size: var(--popup-fs);
     font-weight: 600;
     color: var(--popup-text);
 }
 
 dialog.popup.wn-dialog .wn-version-date {
-    font-size: 11.5px;
+    font-size: var(--popup-fs-2xs);
     color: var(--popup-faint);
     font-variant-numeric: tabular-nums;
 }
@@ -95,14 +94,14 @@ dialog.popup.wn-dialog .wn-md {
     display: flex;
     flex-direction: column;
     gap: 8px;
-    font-size: 13px;
+    font-size: var(--popup-fs);
     line-height: 1.6;
     color: var(--popup-text);
 }
 
 dialog.popup.wn-dialog .wn-md h4 {
     margin: 4px 0 0;
-    font-size: 12px;
+    font-size: var(--popup-fs-xs);
     font-weight: 600;
     letter-spacing: 0.02em;
     color: var(--popup-muted);
@@ -138,7 +137,7 @@ dialog.popup.wn-dialog .wn-md code {
     color: var(--popup-text);
     line-height: inherit;
     font-family: var(--popup-mono);
-    font-size: 12px;
+    font-size: var(--popup-fs-xs);
     overflow-wrap: anywhere;
 }
 
@@ -159,7 +158,7 @@ dialog.popup.wn-dialog .wn-foot-links a.popup-link:hover {
 dialog.popup.wn-dialog .wn-empty-note {
     margin: 0;
     padding: 6px 2px;
-    font-size: 13.5px;
+    font-size: var(--popup-fs-md);
     line-height: 1.6;
     color: var(--popup-muted);
 }
@@ -185,7 +184,7 @@ dialog.popup.wn-dialog .wn-foot-links {
 
 dialog.popup.wn-dialog .wn-foot-links a.popup-link {
     text-decoration: none;
-    font-size: 12.5px;
+    font-size: var(--popup-fs-sm);
 }
 
 @media (max-width: 720px) {

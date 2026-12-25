@@ -58,7 +58,6 @@ dialog.popup.uc-dialog .uc-head-main {
 dialog.popup.uc-dialog .uc-title {
     flex: 0 1 auto;
     margin: 0;
-    font-size: 15px;
     line-height: 1.3;
     color: var(--popup-text);
 }
@@ -72,7 +71,7 @@ dialog.popup.uc-dialog .uc-meta-pills {
 
 dialog.popup.uc-dialog .uc-range-pill {
     font-family: var(--popup-mono);
-    font-size: 11px;
+    font-size: var(--popup-fs-2xs);
 }
 
 dialog.popup.uc-dialog .uc-head-controls {
@@ -88,7 +87,7 @@ dialog.popup.uc-dialog .uc-ring-select {
     min-width: 112px;
     max-width: 156px;
     height: 28px;
-    font-size: 12px;
+    font-size: var(--popup-fs-xs);
 }
 
 /* ---- Environment strip ---- */
@@ -103,7 +102,7 @@ dialog.popup.uc-dialog .uc-env-strip {
     padding: 8px 18px;
     background: var(--popup-surface-2);
     border-bottom: 1px solid var(--popup-border);
-    font-size: 12px;
+    font-size: var(--popup-fs-xs);
     color: var(--popup-muted);
 }
 
@@ -114,7 +113,7 @@ dialog.popup.uc-dialog .uc-env-shell {
 
 dialog.popup.uc-dialog .uc-env-identity {
     font-family: var(--popup-mono);
-    font-size: 11.5px;
+    font-size: var(--popup-fs-2xs);
     color: var(--popup-muted);
     overflow-wrap: anywhere;
 }
@@ -135,7 +134,7 @@ dialog.popup.uc-dialog .uc-callout {
     border-radius: var(--popup-r);
     border: 1px solid var(--popup-border);
     background: var(--popup-surface-2);
-    font-size: 12.5px;
+    font-size: var(--popup-fs-sm);
     line-height: 1.5;
     color: var(--popup-text);
 }
@@ -218,13 +217,13 @@ dialog.popup.uc-dialog .uc-status-icon {
 }
 
 dialog.popup.uc-dialog .uc-status-title {
-    font-size: 14px;
+    font-size: var(--popup-fs-md);
     font-weight: 600;
     color: var(--popup-text);
 }
 
 dialog.popup.uc-dialog .uc-status-meta {
-    font-size: 12.5px;
+    font-size: var(--popup-fs-sm);
     color: var(--popup-muted);
 }
 
@@ -264,7 +263,7 @@ dialog.popup.uc-dialog .uc-docker-title {
     display: inline-flex;
     align-items: center;
     gap: 7px;
-    font-size: 13px;
+    font-size: var(--popup-fs);
     font-weight: 600;
     color: var(--popup-text);
 }
@@ -274,7 +273,7 @@ dialog.popup.uc-dialog .uc-release-tag {
 }
 
 dialog.popup.uc-dialog .uc-release-date {
-    font-size: 11.5px;
+    font-size: var(--popup-fs-2xs);
     color: var(--popup-faint);
     font-variant-numeric: tabular-nums;
 }
@@ -283,14 +282,14 @@ dialog.popup.uc-dialog .wn-md {
     display: flex;
     flex-direction: column;
     gap: 8px;
-    font-size: 13px;
+    font-size: var(--popup-fs);
     line-height: 1.6;
     color: var(--popup-text);
 }
 
 dialog.popup.uc-dialog .wn-md h4 {
     margin: 4px 0 0;
-    font-size: 12px;
+    font-size: var(--popup-fs-xs);
     font-weight: 600;
     letter-spacing: 0.02em;
     color: var(--popup-muted);
@@ -326,7 +325,7 @@ dialog.popup.uc-dialog .wn-md code {
     color: var(--popup-text);
     line-height: inherit;
     font-family: var(--popup-mono);
-    font-size: 12px;
+    font-size: var(--popup-fs-xs);
     overflow-wrap: anywhere;
 }
 
@@ -348,7 +347,7 @@ dialog.popup.uc-dialog .uc-commit-sha:hover {
 dialog.popup.uc-dialog .uc-empty-note,
 dialog.popup.uc-dialog .uc-note {
     margin: 0;
-    font-size: 12.5px;
+    font-size: var(--popup-fs-sm);
     line-height: 1.55;
     color: var(--popup-muted);
 }
@@ -368,7 +367,7 @@ dialog.popup.uc-dialog .uc-commit-item {
     display: flex;
     align-items: baseline;
     gap: 10px;
-    font-size: 12.5px;
+    font-size: var(--popup-fs-sm);
     line-height: 1.45;
 }
 
@@ -379,7 +378,7 @@ dialog.popup.uc-dialog .uc-commit-sha {
     background: var(--popup-hover);
     border: 1px solid var(--popup-border);
     font-family: var(--popup-mono);
-    font-size: 11px;
+    font-size: var(--popup-fs-2xs);
     color: var(--popup-accent);
     text-decoration: none;
 }
@@ -393,7 +392,7 @@ dialog.popup.uc-dialog .uc-commit-msg {
 
 dialog.popup.uc-dialog .uc-commit-date {
     flex: none;
-    font-size: 11px;
+    font-size: var(--popup-fs-2xs);
     color: var(--popup-faint);
     font-variant-numeric: tabular-nums;
 }
@@ -408,7 +407,7 @@ dialog.popup.uc-dialog .uc-asset-row {
     border-radius: var(--popup-r);
     border: 1px solid var(--popup-border);
     background: var(--popup-surface-2);
-    font-size: 12.5px;
+    font-size: var(--popup-fs-sm);
     color: var(--popup-muted);
 }
 
@@ -416,14 +415,14 @@ dialog.popup.uc-dialog .uc-asset-name {
     flex: 1;
     min-width: 0;
     font-family: var(--popup-mono);
-    font-size: 12px;
+    font-size: var(--popup-fs-xs);
     color: var(--popup-text);
     overflow-wrap: anywhere;
 }
 
 dialog.popup.uc-dialog .uc-asset-size {
     flex: none;
-    font-size: 11.5px;
+    font-size: var(--popup-fs-2xs);
     font-variant-numeric: tabular-nums;
 }
 
@@ -434,7 +433,7 @@ dialog.popup.uc-dialog .uc-code-block {
     border: 1px solid var(--popup-border);
     background: var(--popup-field);
     font-family: var(--popup-mono);
-    font-size: 12px;
+    font-size: var(--popup-fs-xs);
     line-height: 1.5;
     color: var(--popup-text);
     overflow-x: auto;
@@ -445,7 +444,7 @@ dialog.popup.uc-dialog .uc-code-block {
 
 dialog.popup.uc-dialog .uc-progress-file {
     font-family: var(--popup-mono);
-    font-size: 12.5px;
+    font-size: var(--popup-fs-sm);
     font-weight: 600;
     color: var(--popup-text);
     overflow-wrap: anywhere;
@@ -478,7 +477,7 @@ dialog.popup.uc-dialog .uc-progress-fill.is-indeterminate {
 
 dialog.popup.uc-dialog .uc-progress-meta {
     font-family: var(--popup-mono);
-    font-size: 12px;
+    font-size: var(--popup-fs-xs);
     color: var(--popup-muted);
     font-variant-numeric: tabular-nums;
 }
@@ -489,7 +488,7 @@ dialog.popup.uc-dialog .uc-log-status {
     display: inline-flex;
     align-items: center;
     gap: 8px;
-    font-size: 12.5px;
+    font-size: var(--popup-fs-sm);
     font-weight: 600;
     color: var(--popup-text);
 }
@@ -502,7 +501,7 @@ dialog.popup.uc-dialog .uc-log-viewer {
     border: 1px solid var(--popup-border);
     background: var(--popup-field);
     font-family: var(--popup-mono);
-    font-size: 11.5px;
+    font-size: var(--popup-fs-2xs);
     line-height: 1.55;
     overflow-y: auto;
     overscroll-behavior: contain;
@@ -548,7 +547,7 @@ dialog.popup.uc-dialog .uc-foot-links {
 
 dialog.popup.uc-dialog .uc-foot-links a.popup-link {
     text-decoration: none;
-    font-size: 12.5px;
+    font-size: var(--popup-fs-sm);
 }
 
 dialog.popup.uc-dialog .uc-foot-actions {
@@ -573,7 +572,7 @@ dialog.popup.uc-dialog .uc-foot-actions {
 
     dialog.popup.uc-dialog .uc-ring-select {
         height: 36px;
-        font-size: 13px;
+        font-size: var(--popup-fs);
     }
 
     dialog.popup.uc-dialog .uc-env-strip {

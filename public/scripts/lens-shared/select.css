@@ -213,6 +213,16 @@
 }
 
 /* ---- Floating panel (Classic ST default theme) ---- */
+.luker-select-panel,
+.luker-select-ctx-menu {
+    --luker-select-font-base: var(--popup-font-base, var(--mainFontSize, calc(var(--fontScale, 1) * 15px)));
+    --luker-select-fs: var(--popup-fs, calc(var(--luker-select-font-base) * 13 / 15));
+    --luker-select-fs-sm: var(--popup-fs-sm, calc(var(--luker-select-font-base) * 12.5 / 15));
+    --luker-select-fs-xs: var(--popup-fs-xs, calc(var(--luker-select-font-base) * 12 / 15));
+    --luker-select-fs-2xs: var(--popup-fs-2xs, calc(var(--luker-select-font-base) * 11 / 15));
+    --luker-select-fs-md: var(--popup-fs-md, calc(var(--luker-select-font-base) * 14 / 15));
+}
+
 .luker-select-panel {
     inset: auto;
     margin: 0;
@@ -229,7 +239,7 @@
     color: var(--SmartThemeBodyColor, #e8e8ec);
     box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
     overflow: hidden;
-    font-size: 13px;
+    font-size: var(--luker-select-fs);
 }
 
 .luker-select-search {
@@ -253,7 +263,7 @@
     background-color: var(--black30a, rgba(0, 0, 0, 0.28));
     color: inherit;
     font: inherit;
-    font-size: 12.5px;
+    font-size: var(--luker-select-fs-sm);
     outline: none;
 }
 
@@ -312,7 +322,7 @@
     background: transparent;
     color: inherit;
     font: inherit;
-    font-size: 12px;
+    font-size: var(--luker-select-fs-xs);
     opacity: 0.85;
     cursor: pointer;
 }
@@ -484,7 +494,7 @@
 .luker-select-empty {
     padding: 12px 10px;
     text-align: center;
-    font-size: 12.5px;
+    font-size: var(--luker-select-fs-sm);
     opacity: 0.65;
 }
 
@@ -497,7 +507,7 @@
     padding: 6px 8px;
     border-top: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.18));
     background-color: var(--black30a, rgba(0, 0, 0, 0.25));
-    font-size: 12px;
+    font-size: var(--luker-select-fs-xs);
 }
 
 .luker-select-bulk-toolbar__select-all {
@@ -529,7 +539,7 @@
     background: transparent;
     color: inherit;
     font: inherit;
-    font-size: 12px;
+    font-size: var(--luker-select-fs-xs);
     cursor: pointer;
 }
 
@@ -575,7 +585,7 @@
     background-color: var(--SmartThemeBlurTintColor, #1c1d22);
     color: var(--SmartThemeBodyColor, #e8e8ec);
     box-shadow: 0 12px 30px rgba(0, 0, 0, 0.48);
-    font-size: 12.5px;
+    font-size: var(--luker-select-fs-sm);
 }
 
 .luker-select-ctx-menu__divider {
@@ -603,7 +613,7 @@
 .luker-select-ctx-menu__item.is-label {
     opacity: 0.65;
     cursor: default;
-    font-size: 11.5px;
+    font-size: var(--luker-select-fs-2xs);
 }
 
 .luker-select-ctx-menu__item:not(.is-label):hover {
@@ -669,12 +679,17 @@
 
 :is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .luker-select-panel,
 :is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .luker-select-ctx-menu {
+    --luker-select-fs: 12.5px;
+    --luker-select-fs-sm: 12.5px;
+    --luker-select-fs-xs: 12px;
+    --luker-select-fs-2xs: 11.5px;
+    --luker-select-fs-md: 14px;
     border: 1px solid var(--lw-border-strong);
     border-radius: var(--lw-r, 8px);
     background-color: var(--lw-surface);
     color: var(--lw-text);
     box-shadow: var(--lw-shadow-pop, 0 12px 28px rgba(0, 0, 0, 0.35));
-    font-size: 12.5px;
+    font-size: var(--luker-select-fs);
 }
 
 :is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .luker-select-search,
@@ -750,7 +765,7 @@
 
     .luker-select-search__input {
         height: 36px;
-        font-size: 14px;
+        font-size: var(--luker-select-fs-md);
     }
 
     .luker-select-bulk-toolbar__export,

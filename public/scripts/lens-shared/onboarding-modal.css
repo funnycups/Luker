@@ -54,7 +54,6 @@ dialog.popup.lw-onb-dialog .lw-onb-head-main {
 dialog.popup.lw-onb-dialog .lw-onb-title {
     flex: 0 1 auto;
     margin: 0;
-    font-size: 15px;
     line-height: 1.3;
     color: var(--popup-text);
 }
@@ -67,14 +66,14 @@ dialog.popup.lw-onb-dialog .lw-onb-body {
 
 dialog.popup.lw-onb-dialog .lw-onb-intro {
     margin: 0;
-    font-size: 13px;
+    font-size: var(--popup-fs);
     line-height: 1.55;
     color: var(--popup-muted);
 }
 
 dialog.popup.lw-onb-dialog .lw-onb-note {
     margin: 0;
-    font-size: 12.5px;
+    font-size: var(--popup-fs-sm);
     line-height: 1.5;
     color: var(--popup-muted);
 }
@@ -149,7 +148,7 @@ dialog.popup.lw-onb-dialog .lw-onb-card[aria-checked="true"] .lw-onb-card-dot::a
 }
 
 dialog.popup.lw-onb-dialog .lw-onb-card-title {
-    font-size: 13.5px;
+    font-size: var(--popup-fs-md);
     font-weight: 600;
     color: var(--popup-text);
 }
@@ -157,7 +156,7 @@ dialog.popup.lw-onb-dialog .lw-onb-card-title {
 dialog.popup.lw-onb-dialog .lw-onb-card-desc {
     margin: 0;
     padding-left: 25px;
-    font-size: 12.5px;
+    font-size: var(--popup-fs-sm);
     line-height: 1.5;
     color: var(--popup-muted);
 }
@@ -172,7 +171,7 @@ dialog.popup.lw-onb-dialog .lw-onb-callout {
     border-radius: var(--popup-r);
     border: 1px solid var(--popup-border);
     background: var(--popup-surface-2);
-    font-size: 12.5px;
+    font-size: var(--popup-fs-sm);
     line-height: 1.5;
     color: var(--popup-text);
 }

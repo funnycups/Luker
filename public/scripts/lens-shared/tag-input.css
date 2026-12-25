@@ -138,6 +138,7 @@
 
 /* ---- Autocomplete suggestion popover ---- */
 .luker-tag-suggestions {
+    --luker-tag-font-base: var(--popup-font-base, var(--mainFontSize, calc(var(--fontScale, 1) * 15px)));
     inset: auto;
     margin: 0;
     padding: 4px 0;
@@ -155,7 +156,7 @@
     background-color: var(--SmartThemeBlurTintColor, #1c1d22);
     color: var(--SmartThemeBodyColor, #e8e8ec);
     box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
-    font-size: 13px;
+    font-size: var(--popup-fs, calc(var(--luker-tag-font-base) * 13 / 15));
 }
 
 .luker-tag-suggestion {
@@ -254,6 +255,10 @@
 
     .luker-tag-input__field {
         min-height: 28px;
+        font-size: var(--popup-fs-md, calc(var(--mainFontSize, calc(var(--fontScale, 1) * 15px)) * 14 / 15));
+    }
+
+    :is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .luker-tag-input__field {
         font-size: 14px;
     }
 
