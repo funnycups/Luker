@@ -9,7 +9,7 @@ import ipaddr from 'ipaddr.js';
 import { Agent } from 'agent-base';
 import { color } from './util.js';
 import { filterValidIpPatterns } from './express-common.js';
-import { wrapUntrustedAgentWithGlobalProxy } from './request-proxy.js';
+import { resolveConcreteProxyForUrl, wrapUntrustedAgentWithGlobalProxy } from './request-proxy.js';
 
 const LOG_HEADER = '[Private Request Filter]';
 
@@ -310,7 +310,8 @@ export async function checkPrivateRequestUrl(url) {
         return;
     }
 
-    const host = new URL(url).hostname.replace(/^\[(.*)\]$/, '$1');
+    const parsed = new URL(url);
+    const host = parsed.hostname.replace(/^\[(.*)\]$/, '$1');
     if (!host) {
         throw new Error('No host specified in the URL');
     }
@@ -318,16 +319,28 @@ export async function checkPrivateRequestUrl(url) {
     const isIp = ipRegex.v4({ exact: true }).test(host) || ipRegex.v6({ exact: true }).test(host);
     let addresses = [host];
     if (!isIp) {
-        try {
-            addresses = (await dns.promises.lookup(host, { all: true })).map(entry => entry.address);
-        } catch {
-            addresses = [];
-        }
-        if (addresses.length === 0) {
-            if (agent.allowUnresolvedHosts) {
+        const proxyUrl = await resolveConcreteProxyForUrl(parsed.href);
+        if (proxyUrl) {
+            const lowerHost = host.replace(/\.+$/, '').toLowerCase();
+            if (lowerHost === 'ip6-localhost' || lowerHost === 'ip6-loopback') {
+                addresses = ['::1'];
+            } else if (lowerHost === 'localhost' || lowerHost.endsWith('.localhost')) {
+                addresses = ['127.0.0.1', '::1'];
+            } else {
                 return;
             }
-            throw new Error(`Unable to resolve host: ${host}. Set privateAddressWhitelist.allowUnresolvedHosts to true to bypass this check.`);
+        } else {
+            try {
+                addresses = (await dns.promises.lookup(host, { all: true })).map(entry => entry.address);
+            } catch {
+                addresses = [];
+            }
+            if (addresses.length === 0) {
+                if (agent.allowUnresolvedHosts) {
+                    return;
+                }
+                throw new Error(`Unable to resolve host: ${host}. Set privateAddressWhitelist.allowUnresolvedHosts to true to bypass this check.`);
+            }
         }
     }
 
@@ -343,11 +356,12 @@ export async function checkPrivateRequestUrl(url) {
 
 /**
  * Get the agent to use for outbound requests to untrusted, user-supplied URLs (e.g. /api/search/visit).
- * Returns a strict agent that blocks all private addresses at connection time, including on redirect hops,
- * when local "auto" mode leaves the global filter off. Returns `configuredOnlyAgent` when Docker automatic
- * ranges are active on the global agent so untrusted URLs honor only `privateAddressWhitelist.allowedRanges`,
- * or `undefined` when the global agent chain already owns routing (private request filter enabled without
- * Docker automatic ranges, explicitly disabled via `mode: false`, or a request proxy is active).
+ * Returns a strict agent that honors `privateAddressWhitelist.allowedRanges` and `allowUnresolvedHosts`
+ * (defaulting to blocking all private addresses when unconfigured) when local "auto" mode leaves the
+ * global filter off. Returns `configuredOnlyAgent` when Docker automatic ranges are active on the global
+ * agent so untrusted URLs honor only `privateAddressWhitelist.allowedRanges`, or `undefined` when the
+ * global agent chain already owns routing (private request filter enabled without Docker automatic
+ * ranges, explicitly disabled via `mode: false`, or a request proxy is active).
  * @returns {PrivateRequestAgent|undefined} The agent to pass to the outbound request, or undefined.
  */
 export function getUntrustedRequestAgent() {
@@ -425,8 +439,25 @@ export default function initPrivateRequestFilter({ listen, userAccounts, mode, p
     untrustedFilteringDelegated = enabled || explicitlyDisabled || !!requestProxyEnabled;
     filterAgent = null;
     configuredOnlyAgent = null;
+    if (strictAgent) {
+        try {
+            strictAgent.destroy();
+        } catch {
+            /* ignore */
+        }
+        strictAgent = null;
+    }
 
     if (!enabled) {
+        if (!untrustedFilteringDelegated) {
+            strictAgent = new PrivateRequestAgent({
+                privateAddressWhitelist: privateAddressWhitelist ?? [],
+                logBlocked: logBlocked ?? true,
+                logAllowed: logAllowed ?? false,
+                allowUnresolvedHosts: Boolean(allowUnresolvedHosts),
+                enableKeepAlive: Boolean(enableKeepAlive),
+            });
+        }
         if (http.globalAgent instanceof PrivateRequestAgent && previousHttpGlobalAgent) {
             http.globalAgent = previousHttpGlobalAgent;
         }

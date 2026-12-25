@@ -40,6 +40,12 @@ let resolvePrivateRequestFilterState;
 let checkPrivateRequestUrl;
 /** @type {import('../src/private-request-filter.js').isPrivateRequestFilterEnabled} */
 let isPrivateRequestFilterEnabled;
+/** @type {import('../src/request-proxy.js').default} */
+let initRequestProxy;
+/** @type {import('../src/request-proxy.js').captureRequestProxyState} */
+let captureRequestProxyState;
+/** @type {import('../src/request-proxy.js').restoreRequestProxyState} */
+let restoreRequestProxyState;
 /** @type {import('node:http').default} */
 let http;
 /** @type {import('node:https').default} */
@@ -49,6 +55,7 @@ let originalHttpsGlobalAgent;
 
 beforeAll(async () => {
     ({ default: initPrivateRequestFilter, getUntrustedRequestAgent, resolvePrivateRequestFilterState, checkPrivateRequestUrl, isPrivateRequestFilterEnabled } = await import('../src/private-request-filter.js'));
+    ({ default: initRequestProxy, captureRequestProxyState, restoreRequestProxyState } = await import('../src/request-proxy.js'));
     ({ default: http } = await import('node:http'));
     ({ default: https } = await import('node:https'));
     originalHttpGlobalAgent = http.globalAgent;
@@ -248,6 +255,47 @@ describe('private request filter URL check', () => {
         initAgent({ allowUnresolvedHosts: true });
         await expect(checkPrivateRequestUrl('https://missing-host.local/repo')).resolves.toBeUndefined();
     });
+
+    test('skips local DNS for public hostnames routed through a forward proxy while still checking literal IPs and localhost', async () => {
+        const snapshot = captureRequestProxyState();
+        try {
+            initAgent({ privateAddressWhitelist: [], allowUnresolvedHosts: false });
+            initRequestProxy({
+                enabled: true,
+                url: 'http://127.0.0.1:7890',
+                bypass: ['bypassed.internal'],
+                enableKeepAlive: false,
+                privateRequestFilterEnabled: true,
+                quiet: true,
+            });
+            mockLookup.mockResolvedValue([{ address: '0.0.0.0', family: 4 }]);
+
+            // Proxied external domain skips local DNS (would fail if local poisoned DNS ran).
+            await expect(checkPrivateRequestUrl('https://github.com/org/repo.git')).resolves.toBeUndefined();
+            expect(mockLookup).not.toHaveBeenCalled();
+
+            // Literal private IP and localhost hostnames remain checked against the whitelist even when proxied.
+            await expect(checkPrivateRequestUrl('http://127.0.0.1/repo.git')).rejects.toThrow('Blocked request to private IP address: 127.0.0.1');
+            await expect(checkPrivateRequestUrl('http://192.168.1.8/repo.git')).rejects.toThrow('Blocked request to private IP address: 192.168.1.8');
+            await expect(checkPrivateRequestUrl('http://localhost/repo.git')).rejects.toThrow('Blocked request to private IP address');
+            await expect(checkPrivateRequestUrl('http://sub.localhost/repo.git')).rejects.toThrow('Blocked request to private IP address');
+            await expect(checkPrivateRequestUrl('http://ip6-localhost/repo.git')).rejects.toThrow('Blocked request to private IP address: ::1');
+            expect(mockLookup).not.toHaveBeenCalled();
+
+            // Bypassed hostname falls back to local DNS validation.
+            await expect(checkPrivateRequestUrl('https://bypassed.internal/repo.git')).rejects.toThrow('Blocked request to private IP address: 0.0.0.0 (bypassed.internal)');
+            expect(mockLookup).toHaveBeenCalledWith('bypassed.internal', { all: true });
+
+            // Whitelisted loopback hostnames are allowed through the proxy without calling local DNS.
+            mockLookup.mockClear();
+            initAgent({ privateAddressWhitelist: ['127.0.0.0/8', '::1/128'], allowUnresolvedHosts: false });
+            await expect(checkPrivateRequestUrl('http://localhost/repo.git')).resolves.toBeUndefined();
+            await expect(checkPrivateRequestUrl('http://127.0.0.1/repo.git')).resolves.toBeUndefined();
+            expect(mockLookup).not.toHaveBeenCalled();
+        } finally {
+            restoreRequestProxyState(snapshot);
+        }
+    });
 });
 
 describe('untrusted request agent', () => {
@@ -300,7 +348,24 @@ describe('untrusted request agent', () => {
         expect(getUntrustedRequestAgent()).toBe(agent);
     });
 
-    test('blocks private addresses in local auto mode even when the configured whitelist allows them', async () => {
+    test('honors configured privateAddressWhitelist and allowUnresolvedHosts in local auto mode while still blocking unwhitelisted private addresses', async () => {
+        // Default empty whitelist keeps local auto mode strict against private addresses.
+        initPrivateRequestFilter({
+            listen: false,
+            userAccounts: false,
+            mode: 'auto',
+            privateAddressWhitelist: [],
+            logBlocked: false,
+            logAllowed: false,
+            allowUnresolvedHosts: false,
+        });
+        const emptyWhitelistAgent = getUntrustedRequestAgent();
+        await expect(emptyWhitelistAgent.connect({}, { host: '127.0.0.1', secureEndpoint: false }))
+            .rejects
+            .toThrow('Blocked request to private IP address: 127.0.0.1');
+        expect(mockNetConnect).not.toHaveBeenCalled();
+
+        // Explicit allowedRanges in local auto mode behaves identically to multi-user/network mode.
         initPrivateRequestFilter({
             listen: false,
             userAccounts: false,
@@ -310,15 +375,32 @@ describe('untrusted request agent', () => {
             logAllowed: false,
             allowUnresolvedHosts: false,
         });
-        const agent = getUntrustedRequestAgent();
+        const whitelistedAgent = getUntrustedRequestAgent();
+        await expect(whitelistedAgent.connect({}, { host: '127.0.0.1', secureEndpoint: false }))
+            .resolves
+            .toEqual({ type: 'net-socket' });
+        await expect(whitelistedAgent.connect({}, { host: '::1', secureEndpoint: false }))
+            .resolves
+            .toEqual({ type: 'net-socket' });
+        await expect(whitelistedAgent.connect({}, { host: '192.168.1.8', secureEndpoint: false }))
+            .rejects
+            .toThrow('Blocked request to private IP address: 192.168.1.8');
 
-        await expect(agent.connect({}, { host: '127.0.0.1', secureEndpoint: false }))
-            .rejects
-            .toThrow('Blocked request to private IP address: 127.0.0.1');
-        await expect(agent.connect({}, { host: '::1', secureEndpoint: false }))
-            .rejects
-            .toThrow('Blocked request to private IP address: ::1');
-        expect(mockNetConnect).not.toHaveBeenCalled();
+        // Explicit allowUnresolvedHosts is also respected in local auto mode.
+        mockLookup.mockRejectedValue(new Error('lookup failed'));
+        initPrivateRequestFilter({
+            listen: false,
+            userAccounts: false,
+            mode: 'auto',
+            privateAddressWhitelist: [],
+            logBlocked: false,
+            logAllowed: false,
+            allowUnresolvedHosts: true,
+        });
+        const unresolvedAllowedAgent = getUntrustedRequestAgent();
+        await expect(unresolvedAllowedAgent.connect({}, { host: 'missing-host.local', secureEndpoint: false }))
+            .resolves
+            .toEqual({ type: 'net-socket' });
     });
 
     test('blocks hostnames that resolve to private addresses in local auto mode', async () => {

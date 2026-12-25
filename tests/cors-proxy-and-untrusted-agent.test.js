@@ -6,7 +6,7 @@ import express from 'express';
 import request from 'supertest';
 
 import corsProxyMiddleware from '../src/middleware/corsProxy.js';
-import { downloadGeneratedImageBuffer } from '../src/luker-dispatch/providers/sd/download-image.js';
+import { downloadGeneratedImageBuffer, fetchGeneratedMediaResponse } from '../src/luker-dispatch/providers/sd/download-image.js';
 import initPrivateRequestFilter from '../src/private-request-filter.js';
 import initRequestProxy, { captureRequestProxyState, restoreRequestProxyState } from '../src/request-proxy.js';
 import { createServerLifecycle } from '../src/server/lifecycle.js';
@@ -39,7 +39,7 @@ describe('corsProxyMiddleware and downloadGeneratedImageBuffer privateAddressWhi
 
     beforeAll(async () => {
         backendServer = http.createServer((req, res) => {
-            backendHits.push({ method: req.method, url: req.url });
+            backendHits.push({ method: req.method, url: req.url, headers: req.headers });
             if (req.url === '/img.png') {
                 res.writeHead(200, { 'Content-Type': 'image/png' });
                 res.end(IMAGE_BYTES);
@@ -185,16 +185,16 @@ describe('corsProxyMiddleware and downloadGeneratedImageBuffer privateAddressWhi
         clientAgent.destroy();
     });
 
-    test('downloadGeneratedImageBuffer enforces strict local auto default, respects allowedRanges & mode:false, and withholds automatic Docker ranges', async () => {
+    test('downloadGeneratedImageBuffer honors allowedRanges in local and network auto modes, allows same-hostname multi-port endpoints without forwarding auth headers, and withholds automatic Docker ranges', async () => {
         const crossHostImgUrl = `http://127.0.0.1:${backendPort}/img.png`;
         const providerEndpoint = 'https://api.image-provider.example/v1/images/generations';
 
-        // 1. Local single-user auto mode (listen=false, userAccounts=false) stays strict even with default 127.0.0.0/8 whitelist
+        // 1a. Local single-user auto mode with empty allowedRanges blocks private cross-host media URLs
         initPrivateRequestFilter({
             listen: false,
             userAccounts: false,
             mode: 'auto',
-            privateAddressWhitelist: ['127.0.0.0/8', '::1/128'],
+            privateAddressWhitelist: [],
             logBlocked: false,
             logAllowed: false,
             allowUnresolvedHosts: false,
@@ -205,7 +205,51 @@ describe('corsProxyMiddleware and downloadGeneratedImageBuffer privateAddressWhi
             .toThrow('Blocked request to private IP address: 127.0.0.1');
         expect(backendHits).toHaveLength(0);
 
+        // 1b. Same-hostname multi-port self-hosted gateway + object store bypasses untrusted agent even with empty allowedRanges,
+        // while withholding sameHostHeaders because the port differs.
+        const sameHostnameOtherPortEndpoint = `http://127.0.0.1:${backendPort === 4000 ? 4001 : 4000}/v1/images/generations`;
+        const sameHostMultiPortRes = await fetchGeneratedMediaResponse(
+            crossHostImgUrl,
+            sameHostnameOtherPortEndpoint,
+            null,
+            { sameHostHeaders: { Authorization: 'Bearer should-not-forward' } },
+        );
+        expect(sameHostMultiPortRes.ok).toBe(true);
+        expect(Buffer.from(await sameHostMultiPortRes.arrayBuffer())).toEqual(IMAGE_BYTES);
+        expect(backendHits).toHaveLength(1);
+        expect(backendHits[0].headers.authorization).toBeUndefined();
+
+        // Exact same host (including port) still forwards sameHostHeaders.
+        backendHits = [];
+        const exactSameHostRes = await fetchGeneratedMediaResponse(
+            crossHostImgUrl,
+            `http://127.0.0.1:${backendPort}/v1/images/generations`,
+            null,
+            { sameHostHeaders: { Authorization: 'Bearer same-host-token' } },
+        );
+        expect(exactSameHostRes.ok).toBe(true);
+        expect(Buffer.from(await exactSameHostRes.arrayBuffer())).toEqual(IMAGE_BYTES);
+        expect(backendHits).toHaveLength(1);
+        expect(backendHits[0].headers.authorization).toBe('Bearer same-host-token');
+
+        // 1c. Local single-user auto mode respects explicit allowedRanges just like VPS/network mode
+        backendHits = [];
+        initPrivateRequestFilter({
+            listen: false,
+            userAccounts: false,
+            mode: 'auto',
+            privateAddressWhitelist: ['127.0.0.0/8', '::1/128'],
+            logBlocked: false,
+            logAllowed: false,
+            allowUnresolvedHosts: false,
+            enableKeepAlive: false,
+        });
+        const localWhitelistedBuf = await downloadGeneratedImageBuffer(crossHostImgUrl, providerEndpoint);
+        expect(localWhitelistedBuf).toEqual(IMAGE_BYTES);
+        expect(backendHits).toHaveLength(1);
+
         // 2. VPS/network mode (listen=true, mode=auto) respects explicit allowedRanges
+        backendHits = [];
         initPrivateRequestFilter({
             listen: true,
             userAccounts: false,
@@ -378,7 +422,7 @@ describe('corsProxyMiddleware and downloadGeneratedImageBuffer privateAddressWhi
             await bootWithLifecycle({
                 listenOnNetwork: false,
                 mode: 'auto',
-                allowedRanges: ['127.0.0.0/8', '::1/128'],
+                allowedRanges: [],
                 resolver: resolver1,
             });
 
@@ -417,7 +461,7 @@ describe('corsProxyMiddleware and downloadGeneratedImageBuffer privateAddressWhi
             await bootWithLifecycle({
                 listenOnNetwork: false,
                 mode: 'auto',
-                allowedRanges: ['127.0.0.0/8', '::1/128'],
+                allowedRanges: [],
                 resolver: resolver2,
             });
 
