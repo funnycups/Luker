@@ -12,6 +12,7 @@ import {
 } from '../../../worldinfo/service.js';
 import { getCharLoreArray, readBoundPresetSnapshot } from './character-mount.js';
 import { readGlobalPresetSnapshot } from './preset-mount.js';
+import { readGlobalWorldSelectSlice } from './settings-mount.js';
 import {
     cloneJson,
     encodeResourceSeg,
@@ -166,6 +167,21 @@ async function resolveActivePresetLorebookName(ctx, settings) {
     return typeof rawName === 'string' && rawName.trim() ? rawName.trim() : null;
 }
 
+function extractChatWorldBookNames(chatMetadata) {
+    const raw = chatMetadata?.world_info;
+    const items = Array.isArray(raw) ? raw : (typeof raw === 'string' ? [raw] : []);
+    const seen = new Set();
+    const result = [];
+    for (const item of items) {
+        if (typeof item !== 'string') continue;
+        const trimmed = item.trim();
+        if (!trimmed || seen.has(trimmed)) continue;
+        seen.add(trimmed);
+        result.push(trimmed);
+    }
+    return result;
+}
+
 /**
  * Resolve ordered bound worldbooks for the active session.
  * @param {object} ctx
@@ -173,21 +189,17 @@ async function resolveActivePresetLorebookName(ctx, settings) {
 export async function resolveBoundWorldBooks(ctx) {
     const existingNames = new Set(await listWorldInfo(ctx.owner));
     const settings = (await getSettings(ctx.owner)) || {};
-    const wiSettings = (settings.world_info_settings !== undefined && settings.world_info_settings !== null)
-        ? (settings.world_info_settings.world_info || {})
-        : (isPlainObject(settings.world_info) ? settings.world_info : {});
-
-    const globalBooks = Array.isArray(wiSettings.globalSelect)
-        ? wiSettings.globalSelect.filter(n => typeof n === 'string' && n.trim())
-        : [];
+    const globalBooks = readGlobalWorldSelectSlice(settings)
+        .filter(n => typeof n === 'string' && n.trim());
 
     let primaryCard = null;
     let auxCard = [];
+    let loadedChar = null;
     const avatar = ctx.activeTabContext?.characterAvatar;
     if (avatar && !ctx.activeTabContext?.isGroup) {
         try {
-            const char = await getCharacter(ctx.owner, avatar);
-            const worldName = String(char?.data?.extensions?.world || '').trim();
+            loadedChar = await getCharacter(ctx.owner, avatar);
+            const worldName = String(loadedChar?.data?.extensions?.world || '').trim();
             if (worldName) primaryCard = worldName;
         } catch (err) {
             if (!(err instanceof CharacterNotFoundError || err instanceof CharacterValidationError)) {
@@ -202,7 +214,7 @@ export async function resolveBoundWorldBooks(ctx) {
         }
     }
 
-    let chatBook = null;
+    let chatBooks = [];
     if (ctx.activeTabContext?.chatId) {
         try {
             const target = ctx.activeTabContext.isGroup
@@ -214,20 +226,30 @@ export async function resolveBoundWorldBooks(ctx) {
                 }
                 : { isGroup: false, avatarUrl: ctx.activeTabContext.characterAvatar, fileName: ctx.activeTabContext.chatId };
             const chat = await getChat(ctx.owner, target);
-            const chatWorld = String(chat?.header?.chat_metadata?.world_info || '').trim();
-            if (chatWorld) chatBook = chatWorld;
+            chatBooks = extractChatWorldBookNames(chat?.header?.chat_metadata);
         } catch (err) {
             if (!(err instanceof ChatValidationError)) {
                 throw err;
             }
         }
     }
+    const chatBook = chatBooks.length === 0
+        ? null
+        : (chatBooks.length === 1 ? chatBooks[0] : chatBooks);
 
     let personaBook = null;
     const pu = settings.power_user || {};
     const userAvatar = String(settings.user_avatar || '').trim();
-    const personaDescBook = userAvatar && pu.persona_descriptions?.[userAvatar]?.lorebook;
-    const candidatePersona = String(personaDescBook || pu.persona_description_lorebook || '').trim();
+    const dedicatedPersonas = loadedChar?.data?.extensions?.luker?.dedicated_personas;
+    const dedicatedEntry = userAvatar && Array.isArray(dedicatedPersonas)
+        ? dedicatedPersonas.find(
+            (entry) => entry && typeof entry === 'object' && String(entry.avatar ?? '').trim() === userAvatar,
+        )
+        : null;
+    const entryLorebook = dedicatedEntry
+        ? String(dedicatedEntry.lorebook || '').trim()
+        : String((userAvatar && pu.persona_descriptions?.[userAvatar]?.lorebook) || '').trim();
+    const candidatePersona = String(pu.persona_description_lorebook || entryLorebook || '').trim();
     if (candidatePersona) personaBook = candidatePersona;
 
     const presetBook = await resolveActivePresetLorebookName(ctx, settings);
@@ -243,7 +265,7 @@ export async function resolveBoundWorldBooks(ctx) {
     for (const b of globalBooks) pushBook(b);
     pushBook(primaryCard);
     for (const b of auxCard) pushBook(b);
-    pushBook(chatBook);
+    for (const b of chatBooks) pushBook(b);
     pushBook(personaBook);
     pushBook(presetBook);
 
@@ -403,12 +425,7 @@ export async function deleteWorldBookDirect(ctx, bookName, { skipLedger = false,
         throw vfsError('ENOENT', `Worldbook not found: /worldbooks/all/${bookName}`);
     }
     const prevSettings = (await getSettings(ctx.owner)) || {};
-    const prevWi = (prevSettings.world_info_settings !== undefined && prevSettings.world_info_settings !== null)
-        ? prevSettings.world_info_settings.world_info
-        : prevSettings.world_info;
-    const prevGlobalSelect = Array.isArray(prevWi?.globalSelect)
-        ? cloneJson(prevWi.globalSelect)
-        : [];
+    const prevGlobalSelect = readGlobalWorldSelectSlice(prevSettings);
     const prevCharLore = getCharLoreArray(prevSettings);
     const prevPowerUser = isPlainObject(prevSettings.power_user)
         ? cloneJson(prevSettings.power_user)
@@ -429,12 +446,7 @@ export async function deleteWorldBookDirect(ctx, bookName, { skipLedger = false,
 
     if (settingsChanged) {
         const nextSettings = (await getSettings(ctx.owner)) || {};
-        const nextWi = (nextSettings.world_info_settings !== undefined && nextSettings.world_info_settings !== null)
-            ? nextSettings.world_info_settings.world_info
-            : nextSettings.world_info;
-        const nextGlobalSelect = Array.isArray(nextWi?.globalSelect)
-            ? cloneJson(nextWi.globalSelect)
-            : [];
+        const nextGlobalSelect = readGlobalWorldSelectSlice(nextSettings);
         const nextCharLore = getCharLoreArray(nextSettings);
         const nextPowerUser = isPlainObject(nextSettings.power_user)
             ? cloneJson(nextSettings.power_user)

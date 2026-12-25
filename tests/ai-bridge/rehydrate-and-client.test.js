@@ -40,6 +40,10 @@ describe('ai-bridge targeted live cache rehydration', () => {
         };
         return {
             invalidateResourceReadsByPrefix: jest.fn(),
+            invalidateStateResources: jest.fn(async () => {}),
+            invalidatePresetResourceReads: jest.fn(),
+            invalidatePresetListResourceReads: jest.fn(),
+            invalidatePresetStateCache: jest.fn(async () => {}),
             invalidateWorldInfoResourceReads: jest.fn(),
             invalidateWorldInfoListResourceReads: jest.fn(),
             reconcileServerSettingsDelta: jest.fn(),
@@ -47,6 +51,7 @@ describe('ai-bridge targeted live cache rehydration', () => {
             refreshCharacter: jest.fn(async () => {}),
             refreshCharacterBoundPreset: jest.fn(async () => {}),
             refreshPreset: jest.fn(async () => {}),
+            renamePreset: jest.fn(async () => {}),
             worldInfoCache,
             updateWorldInfoList: jest.fn(async () => {}),
             getOpenWorldInfoEditorBook: jest.fn(() => 'LoreBookA'),
@@ -60,6 +65,8 @@ describe('ai-bridge targeted live cache rehydration', () => {
             eventTypes: {
                 SETTINGS_UPDATED: 'settings_updated',
                 PRESET_CHANGED: 'preset_changed',
+                PRESET_RENAMED: 'preset_renamed',
+                PRESET_DELETED: 'preset_deleted',
             },
             getPresetManager: jest.fn(() => presetManager),
             mgApi,
@@ -86,7 +93,7 @@ describe('ai-bridge targeted live cache rehydration', () => {
         expect(deps.emitEvent).toHaveBeenCalledWith('settings_updated');
     });
 
-    test('rehydrates character, bound_preset, and character_state mutations', async () => {
+    test('rehydrates character, bound_preset, and character_state mutations selectively without broad prefix invalidation', async () => {
         const deps = makeDeps();
 
         const out = await rehydrateMutations([
@@ -97,7 +104,9 @@ describe('ai-bridge targeted live cache rehydration', () => {
 
         expect(out.errors).toEqual([]);
         expect(deps.invalidateCharacterResource).toHaveBeenCalledWith('Alice.png');
-        expect(deps.invalidateResourceReadsByPrefix).toHaveBeenCalledWith('/api/characters/');
+        expect(deps.invalidateStateResources).toHaveBeenCalledWith('/api/characters/state/get', { avatar: 'Alice.png' }, ['rpg']);
+        expect(deps.invalidateResourceReadsByPrefix).not.toHaveBeenCalledWith('/api/characters/');
+        expect(deps.invalidateResourceReadsByPrefix).not.toHaveBeenCalledWith('/api/presets/');
         expect(deps.refreshCharacter).toHaveBeenCalledWith('Alice.png');
         expect(deps.refreshCharacterBoundPreset).toHaveBeenCalledWith({ avatar: 'Alice.png', name: 'CardPreset' });
     });
@@ -111,7 +120,9 @@ describe('ai-bridge targeted live cache rehydration', () => {
         ], deps);
 
         expect(out.errors).toEqual([]);
-        expect(deps.invalidateResourceReadsByPrefix).toHaveBeenCalledWith('/api/presets/');
+        expect(deps.invalidatePresetResourceReads).toHaveBeenCalledWith('openai', 'MyPreset');
+        expect(deps.invalidatePresetListResourceReads).not.toHaveBeenCalled();
+        expect(deps.invalidateResourceReadsByPrefix).not.toHaveBeenCalledWith('/api/presets/');
         expect(deps.refreshPreset).toHaveBeenCalledWith({ apiId: 'openai', name: 'MyPreset' });
         expect(deps.emitEvent).toHaveBeenCalledWith('preset_changed', { apiId: 'openai', name: 'MyPreset' });
 
@@ -121,6 +132,45 @@ describe('ai-bridge targeted live cache rehydration', () => {
         expect(deps.invalidateWorldInfoListResourceReads).toHaveBeenCalledTimes(1);
         expect(deps.updateWorldInfoList).toHaveBeenCalledTimes(1);
         expect(deps.reloadWorldInfoEditor).toHaveBeenCalledWith('LoreBookA', false);
+    });
+
+    test('rehydrates preset rename with settingsDelta, targeted read/state invalidation, and PRESET_RENAMED without fake PRESET_DELETED', async () => {
+        const deps = makeDeps();
+        const deltaOps = [{ op: 'replace', path: '/oai_settings/preset_settings_openai', value: 'NewPreset' }];
+
+        const out = await rehydrateMutations([
+            {
+                domain: 'preset',
+                target: { apiId: 'openai', name: 'OldPreset', newName: 'NewPreset' },
+                action: 'rename',
+                settingsDelta: { operations: deltaOps },
+            },
+            {
+                domain: 'preset_state',
+                target: { apiId: 'openai', name: 'NewPreset', namespace: 'orchestrator' },
+                action: 'write',
+            },
+        ], deps);
+
+        expect(out.errors).toEqual([]);
+        expect(deps.reconcileServerSettingsDelta).toHaveBeenCalledWith(deltaOps);
+        expect(deps.invalidatePresetResourceReads).toHaveBeenCalledWith('openai', ['OldPreset', 'NewPreset']);
+        expect(deps.invalidatePresetListResourceReads).toHaveBeenCalledWith('openai');
+        expect(deps.invalidatePresetStateCache).toHaveBeenCalledWith({ target: { apiId: 'openai', name: 'OldPreset' } });
+        expect(deps.invalidatePresetStateCache).toHaveBeenCalledWith({ target: { apiId: 'openai', name: 'NewPreset' } });
+        expect(deps.invalidatePresetStateCache).toHaveBeenCalledWith({
+            target: { apiId: 'openai', name: 'NewPreset' },
+            namespaces: ['orchestrator'],
+        });
+        expect(deps.invalidateResourceReadsByPrefix).not.toHaveBeenCalledWith('/api/presets/');
+        expect(deps.invalidateResourceReadsByPrefix).not.toHaveBeenCalledWith('/api/state/');
+        expect(deps.renamePreset).toHaveBeenCalledWith({ apiId: 'openai', oldName: 'OldPreset', newName: 'NewPreset' });
+        expect(deps.emitEvent).toHaveBeenCalledWith('preset_renamed', {
+            apiId: 'openai',
+            oldName: 'OldPreset',
+            newName: 'NewPreset',
+        });
+        expect(deps.emitEvent).not.toHaveBeenCalledWith('preset_deleted', expect.anything());
     });
 
     test('rehydrates chat and floor_state with exact chatKey matching and defers reload during active generation until GENERATION_ENDED', async () => {
@@ -134,7 +184,7 @@ describe('ai-bridge targeted live cache rehydration', () => {
             { domain: 'chat', target: 'Alice/chat_1', action: 'write' },
         ], depsIdle);
 
-        expect(depsIdle.invalidateResourceReadsByPrefix).toHaveBeenCalledWith('/api/chats/');
+        expect(depsIdle.invalidateResourceReadsByPrefix).not.toHaveBeenCalledWith('/api/chats/');
         expect(depsIdle.invalidateChatStateCache).toHaveBeenCalled();
         expect(depsIdle.invalidateFloorStateCache).toHaveBeenCalledWith('rpg_vars');
         expect(depsIdle.reloadCurrentChat).toHaveBeenCalledTimes(1);
@@ -164,7 +214,7 @@ describe('ai-bridge targeted live cache rehydration', () => {
             { domain: 'chat', target: 'Bob/chat_9', action: 'write' },
             { domain: 'memory_graph', target: 'Bob/chat_9', action: 'write', meta: { upsertedNodeIds: ['n1'] } },
         ], depsCrossTab);
-        expect(depsCrossTab.invalidateResourceReadsByPrefix).toHaveBeenCalledWith('/api/chats/');
+        expect(depsCrossTab.invalidateResourceReadsByPrefix).not.toHaveBeenCalledWith('/api/chats/');
         expect(depsCrossTab.invalidateChatStateCache).toHaveBeenCalled();
         expect(depsCrossTab.reloadCurrentChat).not.toHaveBeenCalled();
         expect(depsCrossTab.mgApi.reloadActiveStore).not.toHaveBeenCalled();
@@ -584,8 +634,12 @@ describe('ai-bridge targeted live cache rehydration', () => {
         ], deps);
 
         expect(out.errors).toEqual([]);
-        expect(deps.invalidateResourceReadsByPrefix).toHaveBeenCalledWith('/api/state/');
+        expect(deps.invalidateStateResources).toHaveBeenCalledWith('/api/state/get', {}, ['my_ns']);
+        expect(deps.invalidateResourceReadsByPrefix).not.toHaveBeenCalledWith('/api/state/');
         expect(deps.invalidateResourceReadsByPrefix).toHaveBeenCalledWith('/api/quick-replies');
+        expect(deps.invalidatePresetResourceReads).toHaveBeenCalledWith('openai', 'OldPreset');
+        expect(deps.invalidatePresetListResourceReads).toHaveBeenCalledWith('openai');
+        expect(deps.invalidatePresetStateCache).toHaveBeenCalledWith({ target: { apiId: 'openai', name: 'OldPreset' } });
         expect(refreshQuickReplySet).toHaveBeenCalledWith({ name: 'DefaultSet', action: 'write' });
         expect(deps.reconcileServerSettingsDelta).toHaveBeenCalledWith(deltaOps);
         expect(removeDeletedPreset).toHaveBeenCalledWith({ apiId: 'openai', name: 'OldPreset' });

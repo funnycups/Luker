@@ -15,6 +15,13 @@ import {
     invalidateWorldInfoListResourceReads,
     invalidateWorldInfoResourceReads,
 } from '../lib/world-info-cache-coordinator.js';
+import {
+    invalidatePresetListResourceReads,
+    invalidatePresetResourceReads,
+} from '../lib/preset-resource-invalidation.js';
+import { encodeBoundPresetStateKey } from '../lib/bound-preset-state-key.js';
+import { clearPresetDeleted, markPresetDeleted } from '../util/preset-hydration.js';
+import { invalidateStateResources } from '../state-resource.js';
 import { invalidateFloorStateCache } from '../floor-state.js';
 import {
     isGenerationRuntimeSettled,
@@ -254,7 +261,10 @@ export async function flushDeferredChatRehydrations(depsOverride = {}) {
                 continue;
             }
             try {
-                mergedDeps.invalidateResourceReadsByPrefix('/api/chats/');
+                const stateTarget = chatTargetFromKey(liveItem.chatKey);
+                if (stateTarget) {
+                    await mergedDeps.invalidateChatStateCache?.({ target: stateTarget });
+                }
                 if (liveItem.invalidateAllFloorState) {
                     mergedDeps.invalidateFloorStateCache(null);
                 } else {
@@ -364,18 +374,20 @@ function normalizePresetTarget(target) {
     if (typeof target === 'string') {
         const idx = target.indexOf(':');
         if (idx > 0) {
-            return { apiId: target.slice(0, idx).trim(), name: target.slice(idx + 1).trim() };
+            return { apiId: target.slice(0, idx).trim(), name: target.slice(idx + 1).trim(), newName: '', avatar: '', namespace: '' };
         }
-        return { apiId: 'openai', name: target.trim() };
+        return { apiId: 'openai', name: target.trim(), newName: '', avatar: '', namespace: '' };
     }
     if (target && typeof target === 'object') {
         return {
             apiId: String(target.apiId || target.collection || 'openai').trim() || 'openai',
             name: String(target.name || target.presetName || '').trim(),
+            newName: String(target.newName || '').trim(),
             avatar: String(target.avatar || '').trim(),
+            namespace: String(target.namespace || '').trim(),
         };
     }
-    return { apiId: 'openai', name: '', avatar: '' };
+    return { apiId: 'openai', name: '', newName: '', avatar: '', namespace: '' };
 }
 
 function extractDeltaOps(settingsDelta) {
@@ -473,6 +485,11 @@ async function resolveRuntimeDeps(overrides = {}) {
 
     return {
         invalidateResourceReadsByPrefix: overrides.invalidateResourceReadsByPrefix || invalidateResourceReadsByPrefix,
+        invalidateStateResources: overrides.invalidateStateResources || invalidateStateResources,
+        invalidatePresetResourceReads: overrides.invalidatePresetResourceReads || invalidatePresetResourceReads,
+        invalidatePresetListResourceReads: overrides.invalidatePresetListResourceReads || invalidatePresetListResourceReads,
+        invalidatePresetStateCache: overrides.invalidatePresetStateCache
+            || ((opts) => ctx?.invalidatePresetStateCache?.(opts)),
         invalidateWorldInfoResourceReads: overrides.invalidateWorldInfoResourceReads || invalidateWorldInfoResourceReads,
         invalidateWorldInfoListResourceReads: overrides.invalidateWorldInfoListResourceReads || invalidateWorldInfoListResourceReads,
         reconcileServerSettingsDelta: overrides.reconcileServerSettingsDelta
@@ -552,6 +569,33 @@ async function resolveRuntimeDeps(overrides = {}) {
                 && manager?.getSelectedPresetOrigin?.()?.kind !== 'character',
             );
             manager?._removeDeletedPresetsFromLocalState?.([name], { switchPresets: isGlobalSelected });
+            if (isGlobalSelected && apiId === 'openai') {
+                const mod = await ensureOpenaiMod();
+                mod.promptManager?.render?.(false);
+            }
+        }),
+        renamePreset: overrides.renamePreset || (async ({ apiId = 'openai', oldName = '', newName = '' }) => {
+            if (!oldName || !newName) return;
+            const pmMod = await ensurePresetManagerMod();
+            const manager = overrides.getPresetManager?.(apiId) || pmMod.getPresetManager?.(apiId);
+            const selectedName = manager?.getSelectedPresetName?.();
+            const isGlobalSelected = Boolean(
+                selectedName
+                && selectedName === oldName
+                && manager?.getSelectedPresetOrigin?.()?.kind !== 'character',
+            );
+            markPresetDeleted(apiId, oldName);
+            clearPresetDeleted(apiId, newName);
+            manager?.updatePresetNameInGroups?.(oldName, newName);
+            manager?._removeDeletedPresetsFromLocalState?.([oldName], { switchPresets: false });
+            if (typeof ctx?.presets?.readDocument === 'function') {
+                const doc = await ctx.presets.readDocument(apiId, newName);
+                const body = doc?.preset || doc;
+                if (body && typeof body === 'object' && typeof manager?.updateList === 'function') {
+                    manager.updateList(newName, body, { select: isGlobalSelected });
+                }
+            }
+            manager?.rebuildSelectWithGroups?.();
             if (isGlobalSelected && apiId === 'openai') {
                 const mod = await ensureOpenaiMod();
                 mod.promptManager?.render?.(false);
@@ -691,6 +735,7 @@ export async function rehydrateMutations(mutations, depsOverride = {}) {
     let reloadCurrentChatKey = '';
     const editedCharacterAvatars = new Set();
     const presetEventsToEmit = new Map();
+    const presetRenamedEventsToEmit = new Map();
     const presetDeletedEventsToEmit = new Map();
     const worldbooksToRefresh = new Set();
     let sawWorldbookMutation = false;
@@ -744,7 +789,10 @@ export async function rehydrateMutations(mutations, depsOverride = {}) {
                 }
 
                 case 'global_state': {
-                    deps.invalidateResourceReadsByPrefix('/api/state/');
+                    const ns = typeof target === 'string'
+                        ? target.trim()
+                        : String(target?.namespace || target?.name || '').trim();
+                    await deps.invalidateStateResources('/api/state/get', {}, ns ? [ns] : undefined);
                     applied.push(domain);
                     break;
                 }
@@ -776,18 +824,26 @@ export async function rehydrateMutations(mutations, depsOverride = {}) {
                     break;
                 }
 
-                case 'character':
-                case 'character_state': {
+                case 'character': {
                     const avatar = normalizeTargetAvatar(target);
                     if (avatar) {
                         await deps.invalidateCharacterResource(avatar);
-                    }
-                    deps.invalidateResourceReadsByPrefix('/api/characters/');
-                    if (domain === 'character' && avatar) {
                         await deps.refreshCharacter(avatar);
                         editedCharacterAvatars.add(avatar);
                         shouldRefreshRegexPanel = true;
                     }
+                    applied.push(domain);
+                    break;
+                }
+
+                case 'character_state': {
+                    const avatar = normalizeTargetAvatar(target);
+                    const ns = target && typeof target === 'object' ? String(target.namespace || '').trim() : '';
+                    await deps.invalidateStateResources(
+                        '/api/characters/state/get',
+                        avatar ? { avatar } : {},
+                        ns ? [ns] : undefined,
+                    );
                     applied.push(domain);
                     break;
                 }
@@ -797,8 +853,6 @@ export async function rehydrateMutations(mutations, depsOverride = {}) {
                     if (presetInfo.avatar) {
                         await deps.invalidateCharacterResource(presetInfo.avatar);
                     }
-                    deps.invalidateResourceReadsByPrefix('/api/characters/');
-                    deps.invalidateResourceReadsByPrefix('/api/presets/');
                     await deps.refreshCharacterBoundPreset({
                         avatar: presetInfo.avatar,
                         name: presetInfo.name,
@@ -808,19 +862,38 @@ export async function rehydrateMutations(mutations, depsOverride = {}) {
                     break;
                 }
 
-                case 'preset':
-                case 'preset_state': {
-                    deps.invalidateResourceReadsByPrefix('/api/presets/');
-                    if (domain === 'preset_state') {
-                        deps.invalidateResourceReadsByPrefix('/api/state/');
-                    }
+                case 'preset': {
                     applyEmbeddedSettingsDelta(mutation);
                     const presetInfo = normalizePresetTarget(target);
-                    if (presetInfo.avatar) {
-                        await deps.invalidateCharacterResource(presetInfo.avatar);
-                    }
-                    if (domain === 'preset' && presetInfo.name) {
+                    if (action === 'rename' && presetInfo.name && presetInfo.newName) {
+                        deps.invalidatePresetResourceReads(presetInfo.apiId, [presetInfo.name, presetInfo.newName]);
+                        deps.invalidatePresetListResourceReads(presetInfo.apiId);
+                        await deps.invalidatePresetStateCache?.({
+                            target: { apiId: presetInfo.apiId, name: presetInfo.name },
+                        });
+                        await deps.invalidatePresetStateCache?.({
+                            target: { apiId: presetInfo.apiId, name: presetInfo.newName },
+                        });
+                        await deps.renamePreset({
+                            apiId: presetInfo.apiId,
+                            oldName: presetInfo.name,
+                            newName: presetInfo.newName,
+                        });
+                        presetRenamedEventsToEmit.set(`${presetInfo.apiId}:${presetInfo.name}->${presetInfo.newName}`, {
+                            apiId: presetInfo.apiId,
+                            oldName: presetInfo.name,
+                            newName: presetInfo.newName,
+                        });
+                        shouldRefreshRegexPanel = true;
+                    } else if (presetInfo.name) {
+                        deps.invalidatePresetResourceReads(presetInfo.apiId, presetInfo.name);
+                        if (action === 'delete' || action === 'create') {
+                            deps.invalidatePresetListResourceReads(presetInfo.apiId);
+                        }
                         if (action === 'delete') {
+                            await deps.invalidatePresetStateCache?.({
+                                target: { apiId: presetInfo.apiId, name: presetInfo.name },
+                            });
                             await deps.removeDeletedPreset({ apiId: presetInfo.apiId, name: presetInfo.name });
                             presetDeletedEventsToEmit.set(`${presetInfo.apiId}:${presetInfo.name}`, {
                                 apiId: presetInfo.apiId,
@@ -834,6 +907,30 @@ export async function rehydrateMutations(mutations, depsOverride = {}) {
                             });
                         }
                         shouldRefreshRegexPanel = true;
+                    } else {
+                        deps.invalidatePresetListResourceReads(presetInfo.apiId);
+                    }
+                    applied.push(domain);
+                    break;
+                }
+
+                case 'preset_state': {
+                    applyEmbeddedSettingsDelta(mutation);
+                    const presetInfo = normalizePresetTarget(target);
+                    const namespaces = presetInfo.namespace ? [presetInfo.namespace] : undefined;
+                    if (presetInfo.avatar && presetInfo.name) {
+                        const encodedKey = encodeBoundPresetStateKey(presetInfo.avatar, presetInfo.name);
+                        await deps.invalidatePresetStateCache?.({
+                            target: { apiId: presetInfo.apiId, name: encodedKey },
+                            ...(namespaces ? { namespaces } : {}),
+                        });
+                    } else if (presetInfo.name) {
+                        await deps.invalidatePresetStateCache?.({
+                            target: { apiId: presetInfo.apiId, name: presetInfo.name },
+                            ...(namespaces ? { namespaces } : {}),
+                        });
+                    } else {
+                        await deps.invalidatePresetStateCache?.(namespaces ? { namespaces } : {});
                     }
                     applied.push(domain);
                     break;
@@ -865,8 +962,7 @@ export async function rehydrateMutations(mutations, depsOverride = {}) {
                         ? [parsed.namespace, `${parsed.namespace}__floor_log`]
                         : undefined;
 
-                    deps.invalidateResourceReadsByPrefix('/api/chats/');
-                    deps.invalidateChatStateCache?.({ target: stateTarget, namespaces });
+                    await deps.invalidateChatStateCache?.({ target: stateTarget, namespaces });
 
                     if (domain === 'floor_state') {
                         const ns = parsed.namespace || (typeof target === 'string' && !target.includes('/') ? target.trim() : '');
@@ -899,8 +995,7 @@ export async function rehydrateMutations(mutations, depsOverride = {}) {
                     const isMatchingChat = matchesActiveChat(parsed.chatKey);
                     const stateTarget = chatTargetFromKey(parsed.chatKey);
 
-                    deps.invalidateResourceReadsByPrefix('/api/chats/');
-                    deps.invalidateChatStateCache?.({
+                    await deps.invalidateChatStateCache?.({
                         target: stateTarget,
                         namespaces: ['memory_graph', 'memory_graph__floor_log', 'memory_graph__meta'],
                     });
@@ -1018,6 +1113,18 @@ export async function rehydrateMutations(mutations, depsOverride = {}) {
                 const message = err instanceof Error ? err.message : String(err);
                 console.error('[ai-bridge/rehydrate] CHARACTER_EDITED emit failed:', err);
                 errors.push({ domain: 'character', error: message });
+            }
+        }
+    }
+
+    if (presetRenamedEventsToEmit.size > 0 && deps.eventTypes?.PRESET_RENAMED) {
+        for (const payload of presetRenamedEventsToEmit.values()) {
+            try {
+                await deps.emitEvent(deps.eventTypes.PRESET_RENAMED, payload);
+            } catch (err) {
+                const message = err instanceof Error ? err.message : String(err);
+                console.error('[ai-bridge/rehydrate] PRESET_RENAMED emit failed:', err);
+                errors.push({ domain: 'preset', error: message });
             }
         }
     }

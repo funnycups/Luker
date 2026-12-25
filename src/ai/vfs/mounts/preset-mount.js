@@ -416,7 +416,6 @@ export async function renameGlobalPresetDirect(ctx, apiId, oldName, newName, { s
         kind: 'json',
         beforeSnapshot: beforeOld,
         afterSnapshot: { existed: false, kind: 'json', value: null },
-        event: { domain: 'preset', target: { apiId, name: oldName }, action: 'delete' },
         skipLedger,
     });
 
@@ -429,9 +428,9 @@ export async function renameGlobalPresetDirect(ctx, apiId, oldName, newName, { s
         afterSnapshot: afterNew,
         event: {
             domain: 'preset',
-            target: { apiId, name: newName },
-            action: beforeNew.existed ? 'write' : 'create',
-            ...(settingsChanged ? { settingsChanged: true } : {}),
+            target: { apiId, name: oldName, newName },
+            action: 'rename',
+            ...(result?.settingsDelta ? { settingsDelta: result.settingsDelta } : {}),
         },
         skipLedger,
     });

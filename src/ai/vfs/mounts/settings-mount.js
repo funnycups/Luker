@@ -76,18 +76,13 @@ function readGlobalVariablesSlice(settings) {
     return isPlainObject(raw) ? cloneJson(raw) : {};
 }
 
-function readGlobalWorldSelectSlice(settings) {
+export function readGlobalWorldSelectSlice(settings) {
     const modern = settings?.world_info_settings?.world_info?.globalSelect;
     if (Array.isArray(modern)) {
         return cloneJson(modern);
     }
-    if (settings?.world_info_settings === undefined || settings?.world_info_settings === null) {
-        const legacy = settings?.world_info?.globalSelect;
-        if (Array.isArray(legacy)) {
-            return cloneJson(legacy);
-        }
-    }
-    return [];
+    const legacy = settings?.world_info?.globalSelect;
+    return Array.isArray(legacy) ? cloneJson(legacy) : [];
 }
 
 async function updateSettingsSection(ctx, { resourceId, path, label, domain, target, readSlice, applySlice, nextValue, skipLedger = false, skipGate = false }) {
@@ -370,6 +365,9 @@ export async function writeSettingsSliceDirect(ctx, sliceName, nextValue, { skip
                         if (!isPlainObject(s.world_info_settings)) s.world_info_settings = {};
                         if (!isPlainObject(s.world_info_settings.world_info)) s.world_info_settings.world_info = {};
                         s.world_info_settings.world_info.globalSelect = v;
+                        if (isPlainObject(s.world_info) && Object.prototype.hasOwnProperty.call(s.world_info, 'globalSelect')) {
+                            delete s.world_info.globalSelect;
+                        }
                     } else {
                         if (!isPlainObject(s.world_info)) s.world_info = {};
                         s.world_info.globalSelect = v;
@@ -452,9 +450,12 @@ export async function readGlobalStateSnapshot(owner, namespace) {
     if (isReservedLedgerNamespace(namespace)) {
         return { existed: false, kind: 'json', value: null };
     }
-    const value = await getNamedDocRepo().get(owner.handle, GLOBAL_STATE_BUCKET, namespace);
-    if (value == null) return { existed: false, kind: 'json', value: null };
-    return { existed: true, kind: 'json', value: cloneJson(value) };
+    const env = await getNamedDocRepo().read(owner.handle, GLOBAL_STATE_BUCKET, namespace);
+    if (!env.exists) return { existed: false, kind: 'json', value: null };
+    if (!env.valid) {
+        throw vfsError('EIO', `Corrupted global state JSON at /settings/global-state/${namespace}.json: ${env.detail || 'invalid JSON'}`);
+    }
+    return { existed: true, kind: 'json', value: cloneJson(env.value) };
 }
 
 export async function writeGlobalStateDirect(ctx, namespace, nextValue, { skipLedger = false, skipGate = false } = {}) {
@@ -505,9 +506,12 @@ export async function deleteGlobalStateDirect(ctx, namespace, { skipLedger = fal
 }
 
 export async function readQuickReplySnapshot(owner, name) {
-    const value = await getNamedDocRepo().get(owner.handle, QUICK_REPLIES_BUCKET, name);
-    if (value == null) return { existed: false, kind: 'json', value: null };
-    return { existed: true, kind: 'json', value: cloneJson(value) };
+    const env = await getNamedDocRepo().read(owner.handle, QUICK_REPLIES_BUCKET, name);
+    if (!env.exists) return { existed: false, kind: 'json', value: null };
+    if (!env.valid) {
+        throw vfsError('EIO', `Corrupted quick reply JSON at /settings/quick_replies/${name}.json: ${env.detail || 'invalid JSON'}`);
+    }
+    return { existed: true, kind: 'json', value: cloneJson(env.value) };
 }
 
 export async function writeQuickReplyDirect(ctx, name, nextValue, { skipLedger = false, skipGate = false } = {}) {
@@ -788,6 +792,7 @@ const TOP_LEVEL_FILES = Object.freeze({
     'chat_completion.json': 'chat_completion',
     'connections.json': 'connections',
     'global_variables.json': 'global_variables',
+    'world_info_global_select.json': 'world_info_global_select',
 });
 
 export function createSettingsMount(ctx) {
@@ -901,6 +906,7 @@ export function createSettingsMount(ctx) {
                     makeDirent('chat_completion.json', 'file'),
                     makeDirent('connections.json', 'file'),
                     makeDirent('global_variables.json', 'file'),
+                    makeDirent('world_info_global_select.json', 'file'),
                     makeDirent('world_info_char_lore.json', 'file'),
                     makeDirent('quick_replies', 'directory'),
                     makeDirent('regex', 'directory'),
@@ -1053,8 +1059,13 @@ export function createSettingsMount(ctx) {
                 throw vfsError('ENOENT', `secrets.json is never mounted in LukerVfs (${fullPath})`);
             }
             if (segs.length === 1 && Object.prototype.hasOwnProperty.call(TOP_LEVEL_FILES, segs[0])) {
-                const parsed = parseJsonWrite(content, fullPath, { expectObject: true });
-                await writeSettingsSliceDirect(ctx, TOP_LEVEL_FILES[segs[0]], parsed);
+                const sliceName = TOP_LEVEL_FILES[segs[0]];
+                const parsed = parseJsonWrite(
+                    content,
+                    fullPath,
+                    sliceName === 'world_info_global_select' ? { expectArray: true } : { expectObject: true },
+                );
+                await writeSettingsSliceDirect(ctx, sliceName, parsed);
                 return;
             }
             if (segs.length === 1 && segs[0] === 'world_info_char_lore.json') {

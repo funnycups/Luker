@@ -394,6 +394,8 @@ describe('global state client helpers', () => {
 
     test('setGlobalState posts to /api/state/set, invalidates GET cache, and maps HTTP/transport errors', async () => {
         const calls = [];
+        let staleGetSignal;
+        let resolveStaleGet;
         fetchMock.mockImplementation(async (url, init) => {
             calls.push({ url, init });
             if (url === '/api/bootstrap/metadata') {
@@ -403,10 +405,18 @@ describe('global state client helpers', () => {
                 return makeJsonResponse({ ok: true });
             }
             if (url === '/api/state/get?account=default-user&namespace=Workbench') {
-                return makeJsonResponse({ ok: true, data: { theme: 'dark' } });
+                staleGetSignal = init?.signal;
+                return new Promise((resolve, reject) => {
+                    init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+                    resolveStaleGet = () => resolve(makeJsonResponse({ ok: true, data: { stale: true } }));
+                });
             }
             throw new Error(`Unexpected URL: ${url}`);
         });
+
+        const inflightGet = getGlobalState('Workbench');
+        await new Promise((r) => setTimeout(r, 0));
+        expect(resolveStaleGet).toBeDefined();
 
         const res = await setGlobalState('  Workbench  ', { theme: 'dark' });
         expect(res).toEqual({ ok: true, state: { theme: 'dark' } });
@@ -418,8 +428,8 @@ describe('global state client helpers', () => {
             namespace: 'Workbench',
             data: { theme: 'dark' },
         });
-
-        expect(calls.some(c => c.url === '/api/bootstrap/metadata')).toBe(true);
+        expect(staleGetSignal?.aborted).toBe(true);
+        await expect(inflightGet).resolves.toMatchObject({ ok: false });
 
         fetchMock.mockResolvedValueOnce(makeJsonResponse({ error: 'Expected body.data object.' }, { status: 400, statusText: 'Bad Request' }));
         expect(await setGlobalState('Workbench', [1, 2])).toMatchObject({
@@ -584,10 +594,19 @@ describe('global state client helpers', () => {
 
     test('deleteGlobalState posts to /api/state/delete, invalidates GET cache, and maps errors', async () => {
         const calls = [];
+        let resolveStaleGet;
+        let staleGetSignal;
         fetchMock.mockImplementation(async (url, init) => {
             calls.push({ url, init });
             if (url === '/api/bootstrap/metadata') {
                 return makeJsonResponse({ account: 'default-user' });
+            }
+            if (url === '/api/state/get?account=default-user&namespace=OldNs') {
+                staleGetSignal = init?.signal;
+                return new Promise((resolve, reject) => {
+                    init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+                    resolveStaleGet = () => resolve(makeJsonResponse({ ok: true, data: { stale: true } }));
+                });
             }
             if (url === '/api/state/delete') {
                 return makeJsonResponse({ ok: true, deleted: true });
@@ -595,12 +614,17 @@ describe('global state client helpers', () => {
             throw new Error(`Unexpected URL: ${url}`);
         });
 
+        const inflightGet = getGlobalState('OldNs');
+        await new Promise((r) => setTimeout(r, 0));
+        expect(resolveStaleGet).toBeDefined();
+
         expect(await deleteGlobalState('  OldNs  ')).toEqual({ ok: true });
         const delCall = calls.find(c => c.url === '/api/state/delete');
         expect(delCall.init.method).toBe('POST');
         expect(delCall.init.cache).toBe('no-cache');
         expect(JSON.parse(delCall.init.body)).toEqual({ namespace: 'OldNs' });
-        expect(calls.some(c => c.url === '/api/bootstrap/metadata')).toBe(true);
+        expect(staleGetSignal?.aborted).toBe(true);
+        await expect(inflightGet).resolves.toMatchObject({ ok: false });
 
         fetchMock.mockResolvedValueOnce(makeJsonResponse({ error: 'forbidden' }, { status: 403, statusText: 'Forbidden' }));
         expect(await deleteGlobalState('OldNs')).toMatchObject({

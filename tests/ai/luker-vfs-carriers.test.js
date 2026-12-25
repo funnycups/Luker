@@ -57,6 +57,7 @@ function makeOwnerDirs(rootDir, handle) {
         states: path.join(userRoot, 'states'),
         themes: path.join(userRoot, 'themes'),
         quickReplies: path.join(userRoot, 'QuickReplies'),
+        quickreplies: path.join(userRoot, 'QuickReplies'),
         comfyWorkflows: path.join(userRoot, 'user', 'workflows'),
         movingUI: path.join(userRoot, 'movingUI'),
         backups: path.join(userRoot, 'backups'),
@@ -2026,6 +2027,195 @@ describe.each(['fs', 'sqlite'])('src/ai/vfs LukerVfs (%s engine)', (storageMode)
                 },
             });
             await expect(chatVfs.readFile('/worldbooks/bound.json')).rejects.toBeInstanceOf(UnreadableResourceError);
+        }
+    });
+
+    test('corrupted global-state and quick_replies files surface EIO without fabricating existed:false snapshots', async () => {
+        const brokenRaw = '{corrupted json';
+        if (storageMode === 'fs') {
+            fs.mkdirSync(owner.directories.states, { recursive: true });
+            fs.mkdirSync(owner.directories.quickreplies, { recursive: true });
+            fs.writeFileSync(path.join(owner.directories.states, 'BrokenState.json'), brokenRaw, 'utf8');
+            fs.writeFileSync(path.join(owner.directories.quickreplies, 'BrokenQr.json'), brokenRaw, 'utf8');
+        } else {
+            const db = getStorageEngine()._dbFor(owner.handle);
+            db.prepare('INSERT OR REPLACE INTO named_docs (handle, bucket, name, doc, updated_at) VALUES (?, ?, ?, ?, ?)')
+                .run(owner.handle, 'globalStates', 'BrokenState', brokenRaw, Date.now());
+            db.prepare('INSERT OR REPLACE INTO named_docs (handle, bucket, name, doc, updated_at) VALUES (?, ?, ?, ?, ?)')
+                .run(owner.handle, 'quickReplies', 'BrokenQr', brokenRaw, Date.now());
+        }
+
+        const ledger = createTurnLedgerManager();
+        ledger.beginTurn(owner, { sessionId: 'sess-corrupt-named', turnId: 'turn-corrupt-named' });
+        const vfs = createVfs({ turnLedger: ledger, turnId: 'turn-corrupt-named' });
+
+        await expect(vfs.readFile('/settings/global-state/BrokenState.json')).rejects.toMatchObject({ code: 'EIO' });
+        await expect(vfs.writeFile('/settings/global-state/BrokenState.json', '{"ok":true}')).rejects.toMatchObject({ code: 'EIO' });
+        await expect(vfs.rm('/settings/global-state/BrokenState.json')).rejects.toMatchObject({ code: 'EIO' });
+
+        await expect(vfs.readFile('/settings/quick_replies/BrokenQr.json')).rejects.toMatchObject({ code: 'EIO' });
+        await expect(vfs.writeFile('/settings/quick_replies/BrokenQr.json', '{"name":"BrokenQr"}')).rejects.toMatchObject({ code: 'EIO' });
+        await expect(vfs.rm('/settings/quick_replies/BrokenQr.json')).rejects.toMatchObject({ code: 'EIO' });
+
+        const fin = await ledger.finalizeTurn(owner, { sessionId: 'sess-corrupt-named', turnId: 'turn-corrupt-named' });
+        expect(fin.changes).toEqual([]);
+        const preservedStateRaw = storageMode === 'fs'
+            ? fs.readFileSync(path.join(owner.directories.states, 'BrokenState.json'), 'utf8')
+            : brokenRaw;
+        const preservedQrRaw = storageMode === 'fs'
+            ? fs.readFileSync(path.join(owner.directories.quickreplies, 'BrokenQr.json'), 'utf8')
+            : brokenRaw;
+        expect(preservedStateRaw).toBe(brokenRaw);
+        expect(preservedQrRaw).toBe(brokenRaw);
+    });
+
+    test('settings/world_info_global_select.json supports shell world_info_settings dual-shape read/write and cleans stale top-level globalSelect', async () => {
+        const baselineSettings = structuredClone(await getSettings(owner));
+        try {
+            const shellDoc = structuredClone(baselineSettings);
+            shellDoc.world_info_settings = { world_info: {} };
+            shellDoc.world_info = { globalSelect: ['GlobalLore'], extraFlag: true };
+            await saveSettings(owner, shellDoc, { syncGate: false });
+
+            const ledger = createTurnLedgerManager();
+            ledger.beginTurn(owner, { sessionId: 'sess-wi-global', turnId: 'turn-wi-global' });
+            const vfs = createVfs({ turnLedger: ledger, turnId: 'turn-wi-global' });
+
+            const entries = await vfs.readdir('/settings');
+            expect(entries).toContain('world_info_global_select.json');
+            const stat = await vfs.lstat('/settings/world_info_global_select.json');
+            expect(stat.isFile).toBe(true);
+
+            // Empty world_info_settings shell must not hide top-level settings.world_info.globalSelect
+            expect(JSON.parse(await vfs.readFile('/settings/world_info_global_select.json'))).toEqual(['GlobalLore']);
+            expect(JSON.parse(await vfs.readFile('/worldbooks/bound.json')).global).toEqual(['GlobalLore']);
+
+            // Reject non-array payloads
+            await expect(vfs.writeFile('/settings/world_info_global_select.json', '{"not":"array"}')).rejects.toMatchObject({ code: 'EINVAL' });
+
+            // Write modern array -> persists under world_info_settings.world_info.globalSelect and removes stale top-level globalSelect
+            await vfs.writeFile('/settings/world_info_global_select.json', JSON.stringify(['GlobalLore', 'AliceWorld']));
+            const afterWrite = await getSettings(owner);
+            expect(afterWrite.world_info_settings.world_info.globalSelect).toEqual(['GlobalLore', 'AliceWorld']);
+            expect(Object.prototype.hasOwnProperty.call(afterWrite.world_info || {}, 'globalSelect')).toBe(false);
+            expect(afterWrite.world_info.extraFlag).toBe(true);
+
+            await ledger.finalizeTurn(owner, { sessionId: 'sess-wi-global', turnId: 'turn-wi-global' });
+            const rev = await ledger.revertTurn(owner, {
+                turnId: 'turn-wi-global',
+                readResourceState: (r) => vfs.readResourceState(r),
+                preflightResourceState: (p) => vfs.preflightResourceState(p),
+                applyResourceState: (p) => vfs.applyResourceState(p),
+            });
+            expect(rev.ok).toBe(true);
+            expect(JSON.parse(await vfs.readFile('/settings/world_info_global_select.json'))).toEqual(['GlobalLore']);
+        } finally {
+            await saveSettings(owner, baselineSettings, { syncGate: false });
+        }
+    });
+
+    test('resolveBoundWorldBooks exposes multi-book chat_metadata.world_info arrays and dedicated persona lorebooks with pu.persona_description_lorebook priority', async () => {
+        const baselineSettings = structuredClone(await getSettings(owner));
+        const baselineCard = JSON.parse(await createVfs().readFile(`/character/by-avatar/${avatarName}/card.json`));
+        const setupVfs = createVfs();
+        try {
+            await setupVfs.writeFile('/worldbooks/all/ChatBookA/book.json', JSON.stringify({ entries: {} }));
+            await setupVfs.writeFile('/worldbooks/all/ChatBookB/book.json', JSON.stringify({ entries: {} }));
+            await setupVfs.writeFile('/worldbooks/all/DedicatedLore/book.json', JSON.stringify({ entries: {} }));
+            await setupVfs.writeFile('/worldbooks/all/ActivePersonaLore/book.json', JSON.stringify({ entries: {} }));
+
+            // Attach multi-book chat_metadata.world_info array
+            await setupVfs.writeFile('/chat/metadata.json', JSON.stringify({ world_info: ['ChatBookA', 'ChatBookB', 'ChatBookA'] }));
+
+            // Attach dedicated persona with lorebook on character card
+            const cardWithDedicated = structuredClone(baselineCard);
+            cardWithDedicated.data.extensions.luker = {
+                ...(cardWithDedicated.data.extensions.luker || {}),
+                dedicated_personas: [
+                    { avatar: 'ded-knight.png', name: 'Knight', lorebook: 'DedicatedLore' },
+                ],
+            };
+            await setupVfs.writeFile(`/character/by-avatar/${avatarName}/card.json`, JSON.stringify(cardWithDedicated));
+
+            // 1. Dedicated persona selected with empty pu.persona_description_lorebook -> resolves DedicatedLore even when global map has another book
+            const settingsDedicated = structuredClone(baselineSettings);
+            settingsDedicated.user_avatar = 'ded-knight.png';
+            settingsDedicated.power_user = {
+                ...(settingsDedicated.power_user || {}),
+                persona_description_lorebook: '',
+                persona_descriptions: {
+                    ...(settingsDedicated.power_user?.persona_descriptions || {}),
+                    'ded-knight.png': { lorebook: 'PersonaLore' },
+                },
+            };
+            await saveSettings(owner, settingsDedicated, { syncGate: false });
+
+            const bound1 = JSON.parse(await setupVfs.readFile('/worldbooks/bound.json'));
+            expect(bound1.chat).toEqual(['ChatBookA', 'ChatBookB']);
+            expect(bound1.persona).toBe('DedicatedLore');
+            expect(bound1.ordered).toEqual(expect.arrayContaining(['ChatBookA', 'ChatBookB', 'DedicatedLore']));
+            const symlinks1 = await setupVfs.readdir('/worldbooks/bound');
+            expect(symlinks1).toEqual(expect.arrayContaining(['ChatBookA', 'ChatBookB', 'DedicatedLore']));
+
+            // 2. pu.persona_description_lorebook takes precedence over both dedicated_personas and persona_descriptions
+            const settingsPriority = structuredClone(settingsDedicated);
+            settingsPriority.power_user.persona_description_lorebook = 'ActivePersonaLore';
+            await saveSettings(owner, settingsPriority, { syncGate: false });
+
+            const bound2 = JSON.parse(await setupVfs.readFile('/worldbooks/bound.json'));
+            expect(bound2.persona).toBe('ActivePersonaLore');
+            expect(bound2.ordered).toContain('ActivePersonaLore');
+        } finally {
+            await saveSettings(owner, baselineSettings, { syncGate: false });
+            await setupVfs.writeFile(`/character/by-avatar/${avatarName}/card.json`, JSON.stringify(baselineCard));
+            await setupVfs.writeFile('/chat/metadata.json', JSON.stringify({}));
+        }
+    });
+
+    test('preset mv emits domain:preset action:rename with settingsDelta instead of fake delete and still reverts cleanly', async () => {
+        const baselineSettings = structuredClone(await getSettings(owner));
+        const setupVfs = createVfs();
+        try {
+            await setupVfs.writeFile('/preset/openai/MvOrigin.json', JSON.stringify({ temperature: 0.64 }));
+            const nextSettings = structuredClone(await getSettings(owner));
+            nextSettings.oai_settings = {
+                ...(nextSettings.oai_settings || {}),
+                preset_settings_openai: 'MvOrigin',
+                global_preset_settings_openai: 'MvOrigin',
+            };
+            await saveSettings(owner, nextSettings, { syncGate: false });
+
+            const events = [];
+            const ledger = createTurnLedgerManager();
+            ledger.beginTurn(owner, { sessionId: 'sess-preset-rename-evt', turnId: 'turn-preset-rename-evt' });
+            const mvVfs = createVfs({
+                turnLedger: ledger,
+                turnId: 'turn-preset-rename-evt',
+                onMutated: (evt) => { events.push(evt); },
+            });
+
+            await mvVfs.mv('/preset/openai/MvOrigin.json', '/preset/openai/MvRenamed.json');
+
+            const presetEvents = events.filter((e) => e?.domain === 'preset');
+            expect(presetEvents).toHaveLength(1);
+            expect(presetEvents[0].action).toBe('rename');
+            expect(presetEvents[0].target).toEqual({ apiId: 'openai', name: 'MvOrigin', newName: 'MvRenamed' });
+            expect(Array.isArray(presetEvents[0].settingsDelta?.operations)).toBe(true);
+            expect(presetEvents[0].settingsDelta.operations.length).toBeGreaterThan(0);
+            expect(presetEvents.some((e) => e.action === 'delete')).toBe(false);
+
+            await ledger.finalizeTurn(owner, { sessionId: 'sess-preset-rename-evt', turnId: 'turn-preset-rename-evt' });
+            const rev = await ledger.revertTurn(owner, {
+                turnId: 'turn-preset-rename-evt',
+                readResourceState: (r) => mvVfs.readResourceState(r),
+                preflightResourceState: (p) => mvVfs.preflightResourceState(p),
+                applyResourceState: (p) => mvVfs.applyResourceState(p),
+            });
+            expect(rev.ok).toBe(true);
+            expect(await mvVfs.exists('/preset/openai/MvOrigin.json')).toBe(true);
+            expect(await mvVfs.exists('/preset/openai/MvRenamed.json')).toBe(false);
+        } finally {
+            await saveSettings(owner, baselineSettings, { syncGate: false });
         }
     });
 });
