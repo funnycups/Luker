@@ -328,7 +328,16 @@ export async function listGroupChats(owner, { groupId } = {}) {
             continue;
         }
         seen.add(chatId);
-        const info = await chatRepo.getInfo(handle, '', chatId, { isGroup: true, groupId: chatId });
+        let info;
+        try {
+            info = await chatRepo.getInfo(handle, '', chatId, { isGroup: true, groupId: chatId });
+        } catch (error) {
+            if (!(error instanceof UnreadableResourceError)) {
+                throw error;
+            }
+            console.warn(`listGroupChats: skipping unreadable group chat ${chatId}`, error.message);
+            continue;
+        }
         if (!info) {
             continue;
         }

@@ -15,6 +15,7 @@ import {
     PatchMissingParentError,
     PatchTestFailedError,
     StorageReadOnlyError,
+    UnreadableResourceError,
     UnsupportedPatchOpError,
 } from '../storage/errors.js';
 import {
@@ -450,7 +451,16 @@ export async function getWorldInfoBatch(owner, names, { allowDummy = true, syncG
     }
     const data = {};
     for (const name of uniqueNames) {
-        data[name] = await getWorldInfo(resolvedOwner, name, { allowDummy, syncGate });
+        try {
+            data[name] = await getWorldInfo(resolvedOwner, name, { allowDummy, syncGate });
+        } catch (err) {
+            if ((err instanceof WorldInfoValidationError && err.code === 'invalid_resource')
+                || err instanceof UnreadableResourceError) {
+                console.warn(`[worldinfo] getWorldInfoBatch: skipping unreadable World Info "${name}":`, err.message);
+                continue;
+            }
+            throw err;
+        }
     }
     return data;
 }
@@ -527,6 +537,12 @@ export async function patchWorldInfo(owner, name, operations, { syncGate = true 
         }
         if (error instanceof InvalidArgumentError) {
             throw new WorldInfoValidationError(error.message);
+        }
+        if (error instanceof UnreadableResourceError) {
+            throw new WorldInfoValidationError(error.message || 'World Info document is unreadable.', {
+                code: 'invalid_resource',
+                status: 422,
+            });
         }
         if (error instanceof UnsupportedPatchOpError) {
             throw new WorldInfoValidationError('Invalid world info patch payload.', {

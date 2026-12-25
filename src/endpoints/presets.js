@@ -22,7 +22,7 @@ import {
     restoreDefaultPreset,
     savePreset,
 } from '../presets/service.js';
-import { ConflictError, StorageReadOnlyError } from '../storage/errors.js';
+import { ConflictError, StorageReadOnlyError, UnreadableResourceError } from '../storage/errors.js';
 import { isPlainRecord } from '../storage/json-utils.js';
 import { TrashConflictError, TrashValidationError } from '../trash/errors.js';
 import { createImportUrlHandler } from './preset-url-import.js';
@@ -310,6 +310,14 @@ router.get('/state/get', async function (request, response) {
             value: { ok: true, data },
         });
     } catch (error) {
+        if (error?.code === 'PRESET_DOCUMENT_INVALID' || error instanceof UnreadableResourceError) {
+            return sendResourceReadError(response, {
+                code: 'invalid_resource',
+                resource,
+                detail: error.message || 'Preset state document is not valid JSON.',
+                status: 422,
+            });
+        }
         if (error instanceof PresetValidationError) {
             return sendResourceReadError(response, {
                 code: error.code || 'invalid_args',
@@ -338,6 +346,12 @@ router.post('/state/get', async function (request, response) {
         );
         return response.send({ ok: true, data });
     } catch (error) {
+        if (error?.code === 'PRESET_DOCUMENT_INVALID' || error instanceof UnreadableResourceError) {
+            return response.status(422).send({
+                code: 'invalid_resource',
+                error: error.message || 'Preset state document is not valid JSON.',
+            });
+        }
         if (error instanceof PresetValidationError) {
             return response.status(400).send({ error: error.message });
         }

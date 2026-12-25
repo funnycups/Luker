@@ -11,7 +11,7 @@ import {
 } from '../luker-dispatch/chat-persistence.js';
 import { isPathUnderParent } from '../util.js';
 import { createDownloadTicketStore } from '../download-tickets.js';
-import { ConflictError, InvalidArgumentError, NotFoundError, StorageReadOnlyError } from '../storage/errors.js';
+import { ConflictError, InvalidArgumentError, NotFoundError, StorageReadOnlyError, UnreadableResourceError } from '../storage/errors.js';
 import { TrashConflictError, TrashValidationError } from '../trash/errors.js';
 import { assertSafeRepoName, stripJsonlExt } from '../storage/name-validation.js';
 import { sendJsonResource, sendResourceReadError } from '../http-resource-cache.js';
@@ -338,6 +338,9 @@ function handleStateError(response, error, logLabel, {
     }
     if (error instanceof NotFoundError) {
         return response.status(404).send({ error: 'chat_not_found' });
+    }
+    if (error instanceof UnreadableResourceError) {
+        return response.status(422).send({ code: 'invalid_resource', error: error.message || 'Chat state document is not valid JSON.' });
     }
     if (error instanceof StorageReadOnlyError) {
         return response.status(503).send({ error: 'storage_read_only', message: error.message });
@@ -677,6 +680,14 @@ router.get('/state/get', async function (request, response) {
             value: { ok: true, data },
         });
     } catch (error) {
+        if (error instanceof UnreadableResourceError) {
+            return sendResourceReadError(response, {
+                code: 'invalid_resource',
+                resource,
+                detail: error.message || 'Chat state document is not valid JSON.',
+                status: 422,
+            });
+        }
         if (error instanceof ChatValidationError) {
             return sendResourceReadError(response, {
                 code: 'invalid_args',

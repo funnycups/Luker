@@ -15,6 +15,7 @@ import {
 import { buildCharacterSourceView } from '../character-resource-view.js';
 import { packEmbedPayload } from '../skills/embed.js';
 import { createSkillRepository } from '../skills/repository.js';
+import { UnreadableResourceError } from '../storage/errors.js';
 import { getChatRepo } from '../storage/index.js';
 import { formatBytes } from '../util.js';
 import {
@@ -289,7 +290,16 @@ export async function listCharacterChats(owner, avatarUrl, { simple = false, met
     const withMetadata = Boolean(metadata);
     const chatData = [];
     for (const entry of entries) {
-        const info = await repo.getInfo(handle, characterDirectory, entry.key.name);
+        let info;
+        try {
+            info = await repo.getInfo(handle, characterDirectory, entry.key.name);
+        } catch (error) {
+            if (!(error instanceof UnreadableResourceError)) {
+                throw error;
+            }
+            console.warn(`listCharacterChats: skipping unreadable chat ${characterDirectory}/${entry.key.name}`, error.message);
+            continue;
+        }
         if (!info) continue;
         const lastMessage = info.lastMessage;
         const sortRaw = lastMessage?.send_date ?? info.updatedAt;

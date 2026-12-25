@@ -1,5 +1,6 @@
 import path from 'node:path';
 
+import { UnreadableResourceError } from '../storage/errors.js';
 import { getChatRepo, getGroupRepo } from '../storage/index.js';
 import { registerSyncHooks } from '../sync/pipeline/sync-hooks.js';
 import { formatBytes } from '../util.js';
@@ -135,10 +136,19 @@ async function buildRecentChatIndexEntries(owner) {
         const isGroup = !!descriptor.group;
         const charDir = isGroup ? '' : path.basename(parsed.dir);
         const name = parsed.name;
-        const info = await repo.getInfo(handle, charDir, name, {
-            isGroup,
-            groupId: isGroup ? (descriptor.group || name) : undefined,
-        });
+        let info;
+        try {
+            info = await repo.getInfo(handle, charDir, name, {
+                isGroup,
+                groupId: isGroup ? (descriptor.group || name) : undefined,
+            });
+        } catch (error) {
+            if (!(error instanceof UnreadableResourceError)) {
+                throw error;
+            }
+            console.warn(`buildRecentChatIndexEntries: skipping unreadable chat ${charDir || ''}/${name}`, error.message);
+            continue;
+        }
         if (!info) continue;
         const groupTag = isGroup
             ? (await resolveGroupIdForChatId(handle, name)) || descriptor.group
@@ -268,10 +278,20 @@ export async function refreshRecentChatIndexEntry(owner, filePath, overrides = {
     const isGroup = !!descriptor.group;
     const charDir = isGroup ? '' : path.basename(parsed.dir);
     const name = parsed.name;
-    const info = await getChatRepo().getInfo(handle, charDir, name, {
-        isGroup,
-        groupId: isGroup ? name : undefined,
-    });
+    let info;
+    try {
+        info = await getChatRepo().getInfo(handle, charDir, name, {
+            isGroup,
+            groupId: isGroup ? name : undefined,
+        });
+    } catch (error) {
+        if (!(error instanceof UnreadableResourceError)) {
+            throw error;
+        }
+        console.warn(`refreshRecentChatIndexEntry: skipping unreadable chat ${charDir || ''}/${name}`, error.message);
+        state.entries.delete(path.resolve(descriptor.filePath));
+        return;
+    }
 
     if (!info) {
         state.entries.delete(path.resolve(descriptor.filePath));

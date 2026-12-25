@@ -61,6 +61,7 @@ import {
     PatchMissingParentError,
     PatchTestFailedError,
     StorageReadOnlyError,
+    UnreadableResourceError,
     UnsupportedPatchOpError,
 } from '../storage/errors.js';
 import { TrashConflictError, TrashValidationError } from '../trash/errors.js';
@@ -344,6 +345,12 @@ router.post('/edit', validateAvatarUrlMiddleware, async function (request, respo
         if (err instanceof ConflictError) {
             return response.status(409).send({ code: err.code, details: err.details });
         }
+        if (err instanceof CharacterNotFoundError) {
+            return response.status(404).send({ code: 'not_found', error: err.message });
+        }
+        if (err instanceof CharacterInvalidResourceError) {
+            return response.status(422).send({ code: err.code || 'invalid_resource', error: err.message });
+        }
         if (err instanceof CharacterValidationError) {
             return response.status(400).send(`Error: ${err.message}`);
         }
@@ -554,6 +561,9 @@ router.post('/delete-batch', async function (request, response, next) {
         if (err instanceof CharacterNotFoundError) {
             return response.status(404).send({ code: 'not_found', error: err.message });
         }
+        if (err instanceof CharacterInvalidResourceError) {
+            return response.status(422).send({ code: err.code || 'invalid_resource', error: err.message });
+        }
         if (
             err instanceof CharacterForbiddenError
             || err instanceof CharacterValidationError
@@ -691,6 +701,9 @@ router.post('/get', validateAvatarUrlMiddleware, async function (request, respon
         if (err instanceof CharacterNotFoundError) {
             return response.sendStatus(404);
         }
+        if (err instanceof CharacterInvalidResourceError) {
+            return response.status(422).send({ code: err.code || 'invalid_resource', error: err.message });
+        }
         if (err instanceof CharacterValidationError) {
             return response.sendStatus(400);
         }
@@ -708,6 +721,9 @@ router.post('/snapshot', validateAvatarUrlMiddleware, async function (request, r
     } catch (error) {
         if (error instanceof CharacterNotFoundError) {
             return response.sendStatus(404);
+        }
+        if (error instanceof CharacterInvalidResourceError) {
+            return response.status(422).send({ code: error.code || 'invalid_resource', error: error.message });
         }
         if (error instanceof CharacterValidationError) {
             return response.status(400).send({ error: error.message });
@@ -734,6 +750,14 @@ router.get('/state/get', async function (request, response) {
         const data = await getCharacterState(ownerFromRequest(request), target.avatar, namespace);
         return sendJsonResource(request, response, { resource, value: { ok: true, data } });
     } catch (error) {
+        if (error instanceof CharacterInvalidResourceError || error instanceof UnreadableResourceError) {
+            return sendResourceReadError(response, {
+                code: 'invalid_resource',
+                resource,
+                detail: error.message,
+                status: 422,
+            });
+        }
         if (error instanceof CharacterValidationError) {
             return sendResourceReadError(response, {
                 code: 'invalid_args',
@@ -759,6 +783,9 @@ router.post('/state/get', validateAvatarUrlMiddleware, async function (request, 
         const data = await getCharacterState(ownerFromRequest(request), target.avatarUrl, target.namespace);
         return response.send({ ok: true, data });
     } catch (error) {
+        if (error instanceof CharacterInvalidResourceError || error instanceof UnreadableResourceError) {
+            return response.status(422).send({ code: 'invalid_resource', error: error.message });
+        }
         if (error instanceof CharacterValidationError) {
             return response.status(400).send({ error: error.message });
         }

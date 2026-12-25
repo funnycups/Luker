@@ -6,7 +6,7 @@ import { sync as writeFileAtomicSync } from 'write-file-atomic';
 
 import { applyJsonPatch } from '../storage/repositories/json-patch.js';
 import { tryParse, tryReadFileSync } from '../util.js';
-import { CharacterValidationError } from './errors.js';
+import { CharacterInvalidResourceError, CharacterValidationError } from './errors.js';
 
 export const CHARACTER_STATE_FILE_PREFIX = '.state.';
 export const CHARACTER_STATE_FILE_SUFFIX = '.json';
@@ -82,10 +82,10 @@ export function readCharacterStateSidecar(characterFilePath, namespace) {
     try {
         parsed = JSON.parse(raw);
     } catch (error) {
-        throw new Error(`Character state "${fileName}" contains invalid JSON.`, { cause: error });
+        throw new CharacterInvalidResourceError(`Character state "${fileName}" contains invalid JSON.`, { details: error?.message });
     }
     if (!_.isObjectLike(parsed) || Array.isArray(parsed)) {
-        throw new Error(`Character state "${fileName}" must contain a JSON object.`);
+        throw new CharacterInvalidResourceError(`Character state "${fileName}" must contain a JSON object.`);
     }
     return parsed;
 }

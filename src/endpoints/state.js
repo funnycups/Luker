@@ -5,6 +5,7 @@ import {
     PatchMissingParentError,
     PatchTestFailedError,
     StorageReadOnlyError,
+    UnreadableResourceError,
     UnsupportedPatchOpError,
 } from '../storage/errors.js';
 import { getNamedDocRepo } from '../storage/index.js';
@@ -66,6 +67,12 @@ function isPlainObject(value) {
 }
 
 function mapStatePatchError(error, response) {
+    if (error instanceof UnreadableResourceError) {
+        return response.status(422).send({
+            error: error.message || 'Global state document is unreadable.',
+            code: 'invalid_resource',
+        });
+    }
     if (error instanceof PatchTestFailedError || error instanceof PatchMissingParentError) {
         return response.status(409).send({
             error: 'Global state patch conflict.',

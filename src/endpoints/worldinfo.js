@@ -380,9 +380,12 @@ router.post('/patch', async (request, response) => {
             });
         }
         if (error instanceof WorldInfoValidationError) {
+            if (error.code === 'invalid_resource') {
+                return response.status(error.status || 422).send({ error: error.message, code: 'invalid_resource' });
+            }
             return error.code === 'patch_payload_invalid'
                 ? response.status(400).send({ error: error.message, code: error.code, details: error.details })
-                : response.status(400).send({ error: error.message });
+                : response.status(error.status || 400).send({ error: error.message });
         }
         console.error('Error patching world info:', error);
         return response.status(500).send({ error: 'Failed to patch world info.' });

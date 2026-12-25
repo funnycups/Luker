@@ -1,4 +1,4 @@
-import { ConflictError, NotFoundError } from '../errors.js';
+import { ConflictError, NotFoundError, UnreadableResourceError } from '../errors.js';
 import { assertWritable } from '../read-only-mode.js';
 import { applyJsonPatch } from './json-patch.js';
 
@@ -170,8 +170,16 @@ export class PresetRepo {
             for (const entry of entries) {
                 const name = entry?.key?.name;
                 if (!name) continue;
-                const doc = await tx.getResource({ kind: 'preset', handle, dirKey, name });
-                if (doc != null) out.push({ name, doc });
+                try {
+                    const doc = await tx.getResource({ kind: 'preset', handle, dirKey, name });
+                    if (doc != null) out.push({ name, doc });
+                } catch (err) {
+                    if (err?.code === 'PRESET_DOCUMENT_INVALID' || err instanceof UnreadableResourceError) {
+                        console.warn(`[PresetRepo.listWithDocs] skipping unreadable preset ${dirKey}/${name}:`, err.message);
+                        continue;
+                    }
+                    throw err;
+                }
             }
             out.sort((a, b) => a.name.localeCompare(b.name));
             return out;

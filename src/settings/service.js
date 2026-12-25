@@ -7,7 +7,7 @@ import _ from 'lodash';
 import writeFileAtomic from 'write-file-atomic';
 
 import { getDefaultPresetFile } from '../content-seeding/index.js';
-import { NotFoundError } from '../storage/errors.js';
+import { NotFoundError, UnreadableResourceError } from '../storage/errors.js';
 import { getNamedDocRepo, getPresetRepo, getSettingsRepo, getWorldInfoRepo, isReadOnly } from '../storage/index.js';
 import { isPlainRecord } from '../storage/json-utils.js';
 import { assertWritable } from '../storage/read-only-mode.js';
@@ -309,8 +309,16 @@ async function presetsFromRepo(handle, apiId, { includeContents = true, selected
         if (name !== selectedName) {
             return null;
         }
-        const doc = await repo.get(handle, apiId, name);
-        return doc == null ? null : JSON.stringify(doc);
+        try {
+            const doc = await repo.get(handle, apiId, name);
+            return doc == null ? null : JSON.stringify(doc);
+        } catch (err) {
+            if (err?.code === 'PRESET_DOCUMENT_INVALID' || err instanceof UnreadableResourceError) {
+                console.warn(`[settings] skipping unreadable selected preset ${apiId}/${name}:`, err.message);
+                return null;
+            }
+            throw err;
+        }
     }));
     return { fileContents, fileNames };
 }
