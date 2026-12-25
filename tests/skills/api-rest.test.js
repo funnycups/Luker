@@ -629,14 +629,15 @@ describe('REST /api/skills', () => {
             expect(res.body).toEqual({ installed: 0, replaced: 0, alreadyInstalled: 0 });
         });
 
-        test('import-from-url rejects http://', async () => {
+        test('import-from-url rejects non-http(s) URLs', async () => {
             const res = await request(app)
                 .post('/api/skills/import-from-url')
                 .send({
-                    url: 'http://example.com/SKILL.md',
+                    url: 'ftp://example.com/SKILL.md',
                     targetScope: { kind: 'global' },
                 });
             expect(res.status).toBe(400);
+            expect(res.body.error).toMatch(/only http:\/\/ and https:\/\//i);
         });
 
         test('import-from-url rejects non-string URL', async () => {

@@ -4,9 +4,9 @@
  * Single-file SKILL.md fetcher. For multi-file or binary skills, the caller
  * should use the regular zip-upload import path instead.
  *
- * Security: HTTPS-only, routed through the untrusted request agent with manual
- * redirect handling so every hop stays on HTTPS and cannot target private
- * networks. The fetched payload must begin with a YAML frontmatter delimiter
+ * Security: HTTP(S)-only, routed through the untrusted request agent with manual
+ * redirect handling so every hop stays on HTTP(S) and respects global
+ * `privateAddressWhitelist`. The fetched payload must begin with a YAML frontmatter delimiter
  * (`---\n` or `---\r\n`); plain HTML pages or arbitrary content are rejected
  * before reaching the repository.
  */
@@ -43,17 +43,17 @@ async function readBoundedUtf8(res, maxBytes) {
 }
 
 /**
- * Import a single SKILL.md file from an HTTPS raw URL.
+ * Import a single SKILL.md file from an HTTP(S) raw URL.
  * @param {object} opts
- * @param {string} opts.url - HTTPS URL of the raw SKILL.md.
+ * @param {string} opts.url - HTTP(S) URL of the raw SKILL.md.
  * @param {object} opts.targetScope - destination scope.
  * @param {object} opts.repository - SkillRepository instance.
  * @param {typeof nodeFetch} [opts.fetchImpl] - optional fetch implementation for tests.
  * @returns {Promise<{name:string, conflict:'new'|'same'|'different'}>}
  */
 export async function importFromUrl({ url, targetScope, repository, fetchImpl = nodeFetch }) {
-    if (typeof url !== 'string' || !/^https:\/\//.test(url)) {
-        throw new Error('only https:// URLs are allowed');
+    if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) {
+        throw new Error('only http:// and https:// URLs are allowed');
     }
 
     let currentUrl = url;
@@ -63,10 +63,10 @@ export async function importFromUrl({ url, targetScope, repository, fetchImpl = 
         try {
             parsed = new URL(currentUrl);
         } catch {
-            throw new Error('only https:// URLs are allowed');
+            throw new Error('only http:// and https:// URLs are allowed');
         }
-        if (parsed.protocol !== 'https:') {
-            throw new Error('only https:// URLs are allowed');
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+            throw new Error('only http:// and https:// URLs are allowed');
         }
         res = await fetchImpl(parsed.toString(), {
             agent: getUntrustedRequestAgent(),

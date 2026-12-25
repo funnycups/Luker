@@ -15,17 +15,17 @@ describe('url-import (validation paths)', () => {
 
     afterEach(async () => { await fs.rm(tmpRoot, { recursive: true, force: true }); });
 
-    test('rejects non-https URL', async () => {
-        await expect(importFromUrl({
-            url: 'http://example.com/SKILL.md',
-            targetScope: { kind: 'global' },
-            repository: repo,
-        })).rejects.toThrow(/https/i);
+    test('rejects non-http(s) URL', async () => {
         await expect(importFromUrl({
             url: 'file:///etc/passwd',
             targetScope: { kind: 'global' },
             repository: repo,
-        })).rejects.toThrow(/https/i);
+        })).rejects.toThrow(/http:\/\/ and https:\/\//i);
+        await expect(importFromUrl({
+            url: 'ftp://example.com/SKILL.md',
+            targetScope: { kind: 'global' },
+            repository: repo,
+        })).rejects.toThrow(/http:\/\/ and https:\/\//i);
     });
 
     test('rejects non-string URL', async () => {
@@ -33,7 +33,7 @@ describe('url-import (validation paths)', () => {
             url: null,
             targetScope: { kind: 'global' },
             repository: repo,
-        })).rejects.toThrow(/https/i);
+        })).rejects.toThrow(/http:\/\/ and https:\/\//i);
     });
 });
 
@@ -83,17 +83,38 @@ describe('url-import (body validation via fetch stub)', () => {
         })).rejects.toThrow(/exceeds/);
     });
 
-    test('rejects redirect to non-https URL', async () => {
+    test('rejects redirect to non-http(s) URL', async () => {
         const fetchImpl = async () => ({
             ok: false, status: 302,
-            headers: new Map([['location', 'http://169.254.169.254/latest/meta-data/']]),
+            headers: new Map([['location', 'file:///etc/passwd']]),
         });
         await expect(importFromUrl({
             url: 'https://example.com/skill.md',
             targetScope: { kind: 'global' },
             repository: repo,
             fetchImpl,
-        })).rejects.toThrow(/https/i);
+        })).rejects.toThrow(/http:\/\/ and https:\/\//i);
+    });
+
+    test('allows http:// URLs and passes untrusted request agent', async () => {
+        let seenOptions = null;
+        const fetchImpl = async (_url, opts) => {
+            seenOptions = opts;
+            return {
+                ok: true, status: 200,
+                text: async () => '---\nname: from-http-url\ndescription: imported over http\n---\nbody\n',
+            };
+        };
+        const result = await importFromUrl({
+            url: 'http://skills.internal:8080/SKILL.md',
+            targetScope: { kind: 'global' },
+            repository: repo,
+            fetchImpl,
+        });
+        expect(result.name).toBe('from-http-url');
+        expect(result.conflict).toBe('new');
+        expect(seenOptions).toMatchObject({ redirect: 'manual' });
+        expect('agent' in seenOptions).toBe(true);
     });
 
     test('propagates non-2xx HTTP status', async () => {

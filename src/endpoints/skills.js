@@ -104,7 +104,7 @@ export function createSkillsRouter({ getRepository, getMemoryIndex }) {
         // ("SKILL.md must start with...", "must include name", "must include description").
         // `frontmatter` and `file is binary` cover the same parser + readFile
         // user-input failures that previously fell through to 500.
-        if (/illegal|invalid|path traversal|unknown scope|unsupported|missing|must (?:include|start|be)|required|frontmatter|file is binary|no sub-path|scope path|only https|did not return|no YAML|name mismatch|oldString not found|multiple matches|empty|not.*frontmatter|has no files|fetch failed|cannot (?:delete|rename|overwrite) SKILL\.md/i.test(msg)) return 400;
+        if (/illegal|invalid|path traversal|unknown scope|unsupported|missing|must (?:include|start|be)|required|frontmatter|file is binary|no sub-path|scope path|only https?|did not return|no YAML|name mismatch|oldString not found|multiple matches|empty|not.*frontmatter|has no files|fetch failed|cannot (?:delete|rename|overwrite) SKILL\.md/i.test(msg)) return 400;
 
         return 500;
     }
