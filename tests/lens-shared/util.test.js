@@ -9,9 +9,11 @@ import { describe, test, expect, beforeAll, beforeEach } from '@jest/globals';
 
 import {
     clear,
+    copyText,
     formatDuration,
     formatTime,
     formatTokens,
+    getTopmostOpenDialog,
     hashString,
     h,
     initialOf,
@@ -104,6 +106,46 @@ describe('lens-shared util', () => {
         expect(relativeTime(now - 5 * 60e3, now)).toContain('5');
         table['${0} days ago'] = 'LOCALIZED_${0}_DAYS';
         expect(relativeTime(now - 3 * 86400e3, now)).toBe('LOCALIZED_3_DAYS');
+    });
+
+    test('getTopmostOpenDialog, copyText fallback, and confirmDialog find open dialog even when closed or closing sibling dialogs follow', async () => {
+        const openDlg = document.createElement('dialog');
+        openDlg.setAttribute('open', '');
+        const closingDlg = document.createElement('dialog');
+        closingDlg.setAttribute('open', '');
+        closingDlg.setAttribute('closing', '');
+        const closedDlg = document.createElement('dialog');
+        document.body.append(openDlg, closingDlg, closedDlg);
+
+        // :last-of-type would wrongly return null here because closedDlg is last-of-type
+        expect(getTopmostOpenDialog(document)).toBe(openDlg);
+
+        // confirmDialog without explicit host mounts into openDlg, not document.body
+        const confirmPromise = confirmDialog({ title: 'Trailing sibling test' });
+        expect(openDlg.querySelector('.lw-dialog-backdrop')).not.toBeNull();
+        expect(document.body.querySelector(':scope > .lw-dialog-backdrop')).toBeNull();
+        openDlg.querySelector('.lw-btn.is-ghost').click();
+        await expect(confirmPromise).resolves.toBe(false);
+
+        // copyText fallback mounts its temporary textarea inside openDlg
+        const origClipboard = navigator.clipboard;
+        const origExecCommand = document.execCommand;
+        let mountedParent = null;
+        Object.defineProperty(navigator, 'clipboard', {
+            configurable: true,
+            value: { writeText: async () => { throw new Error('blocked'); } },
+        });
+        document.execCommand = () => {
+            mountedParent = document.querySelector('textarea[readonly]')?.parentElement ?? null;
+            return true;
+        };
+        try {
+            await expect(copyText('copied-value')).resolves.toBe(true);
+            expect(mountedParent).toBe(openDlg);
+        } finally {
+            Object.defineProperty(navigator, 'clipboard', { configurable: true, value: origClipboard });
+            document.execCommand = origExecCommand;
+        }
     });
 });
 

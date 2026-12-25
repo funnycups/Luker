@@ -7,7 +7,7 @@
 // `disabled`, form state, and bubbling `change` events.
 
 import { resolvePublicAssetUrl } from '../lib/asset-url.js';
-import { h, clear, put } from './util.js';
+import { h, clear, put, getTopmostOpenDialog } from './util.js';
 import { sharedIcon } from './ui.js';
 import { createActionableExtensions } from './select-actions.js';
 
@@ -1521,6 +1521,7 @@ export function enhanceLukerSelect(selectEl, options = {}) {
         const { signal } = openAbort;
         const win = doc.defaultView || globalThis.window;
         const hostDialog = trigger.closest('dialog');
+        const hostBackdrop = trigger.closest('.lw-dialog-backdrop');
         hostDialog?.addEventListener('close', () => close({ restoreFocus: false }), { signal });
 
         doc.addEventListener('pointerdown', (event) => {
@@ -1531,6 +1532,8 @@ export function enhanceLukerSelect(selectEl, options = {}) {
             if (target instanceof Element) {
                 const targetDialog = target.closest('dialog[open]:not([closing])');
                 if (targetDialog && targetDialog !== hostDialog && !panel?.contains(targetDialog)) return;
+                const targetBackdrop = target.closest('.lw-dialog-backdrop');
+                if (targetBackdrop && targetBackdrop !== hostBackdrop && !panel?.contains(targetBackdrop)) return;
             }
             close({ restoreFocus: false });
         }, { capture: true, signal });
@@ -1540,8 +1543,12 @@ export function enhanceLukerSelect(selectEl, options = {}) {
                 close({ restoreFocus: false });
                 return;
             }
-            const topDialog = doc.querySelector('dialog[open]:not([closing]):last-of-type');
+            const topDialog = getTopmostOpenDialog(doc);
             if (topDialog && topDialog !== trigger.closest('dialog[open]') && !panel.contains(topDialog)) {
+                return;
+            }
+            const topBackdrop = Array.from(doc.querySelectorAll('.lw-dialog-backdrop')).pop() ?? null;
+            if (topBackdrop && topBackdrop !== hostBackdrop && !panel.contains(topBackdrop)) {
                 return;
             }
             if (event.isComposing || event.keyCode === 229) return;

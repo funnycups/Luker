@@ -663,4 +663,54 @@ describe('lens-shared select engine', () => {
         window.dispatchEvent(new Event('resize'));
         expect(handle.isOpen()).toBe(false);
     });
+
+    test('yields pointerdown and Escape to external .lw-dialog-backdrop and open <dialog> even when closing sibling dialogs follow', async () => {
+        const { confirmDialog } = await import('../../public/scripts/lens-shared/ui.js');
+        const workbench = document.createElement('div');
+        workbench.className = 'wbench';
+        const selectEl = document.createElement('select');
+        populateOptions(selectEl, [
+            { value: 'a', label: 'Alpha' },
+            { value: 'b', label: 'Beta' },
+        ]);
+        workbench.appendChild(selectEl);
+        document.body.appendChild(workbench);
+
+        const handle = enhanceLukerSelect(selectEl);
+        handle.open();
+        expect(handle.isOpen()).toBe(true);
+
+        // 1. Opening a confirmDialog (.lw-dialog-backdrop) over the workbench select must not close
+        //    the dropdown on pointerdown inside the backdrop, and Escape must dismiss only the modal.
+        const confirmPromise = confirmDialog(document.body, { title: 'Delete group?' });
+        const backdrop = document.querySelector('.lw-dialog-backdrop');
+        expect(backdrop).not.toBeNull();
+        const okBtn = backdrop.querySelector('.lw-btn.is-primary');
+        okBtn.dispatchEvent(new Event('pointerdown', { bubbles: true, cancelable: true }));
+        expect(handle.isOpen()).toBe(true);
+
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        expect(await confirmPromise).toBe(false);
+        expect(document.querySelector('.lw-dialog-backdrop')).toBeNull();
+        expect(handle.isOpen()).toBe(true);
+
+        // 2. An open <dialog> followed by a closing <dialog> still blocks Escape from the select below it.
+        const openDlg = document.createElement('dialog');
+        openDlg.setAttribute('open', '');
+        const closingDlg = document.createElement('dialog');
+        closingDlg.setAttribute('open', '');
+        closingDlg.setAttribute('closing', '');
+        document.body.append(openDlg, closingDlg);
+
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        expect(handle.isOpen()).toBe(true);
+
+        openDlg.remove();
+        closingDlg.remove();
+
+        // Now Escape closes the select panel itself
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        expect(handle.isOpen()).toBe(false);
+        handle.destroy();
+    });
 });

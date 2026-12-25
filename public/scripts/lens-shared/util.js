@@ -136,6 +136,19 @@ export function formatDuration(ms) {
     return `${(v / 1000).toFixed(1)}s`;
 }
 
+/**
+ * Returns the topmost open non-closing native `<dialog>` in `doc`, or `null`.
+ * Avoids `:last-of-type`, which misses an open dialog followed by a closed or closing sibling.
+ * @param {Document} [doc]
+ * @returns {HTMLDialogElement | null}
+ */
+export function getTopmostOpenDialog(doc = globalThis.document) {
+    if (!doc || typeof doc.querySelectorAll !== 'function') return null;
+    const dialogs = Array.from(doc.querySelectorAll('dialog[open]:not([closing])'));
+    const top = dialogs.pop();
+    return top ? /** @type {HTMLDialogElement} */ (top) : null;
+}
+
 export async function copyText(text) {
     try {
         await navigator.clipboard.writeText(String(text));
@@ -146,7 +159,7 @@ export async function copyText(text) {
         area.setAttribute('readonly', '');
         area.style.position = 'fixed';
         area.style.opacity = '0';
-        const mountTarget = document.querySelector('dialog[open]:not([closing]):last-of-type') ?? document.body;
+        const mountTarget = getTopmostOpenDialog(document) ?? document.body;
         mountTarget.appendChild(area);
         area.select();
         let ok = false;

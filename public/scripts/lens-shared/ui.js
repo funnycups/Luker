@@ -6,7 +6,7 @@
 import { resolvePublicAssetUrl } from '../lib/asset-url.js';
 import { cleanupPopupChildOverlays, getTopmostNativePopupDialog, hasOpenPopupChildOverlay } from '../lib/popup-dialog.js';
 import { shouldBlockEscapeClose } from '../lib/code-editor-core.js';
-import { h } from './util.js';
+import { getTopmostOpenDialog, h } from './util.js';
 import { fitToViewport } from './viewport.js';
 import { createLukerSelect } from './select.js';
 
@@ -364,7 +364,7 @@ function normalizeDialogCall(hostOrOptions, maybeOptions) {
     const options = (maybeOptions !== undefined ? maybeOptions : (hasHost ? {} : hostOrOptions)) || {};
     const doc = globalThis.document;
     const defaultHost = getTopmostNativePopupDialog()
-        || doc?.querySelector('dialog[open]:not([closing]):last-of-type')
+        || getTopmostOpenDialog(doc)
         || doc?.body;
     const host = hasHost ? hostOrOptions : (options.host || defaultHost);
     return { host, options };
