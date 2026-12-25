@@ -80,5 +80,13 @@ export async function assertWorldNotBound(charactersDirectory, worldName, except
             if (await isExcludedByInode(avatar)) continue;
             throw new ConflictError('world_in_use', { name: worldName, avatar });
         }
+        if (Array.isArray(entry.dedicatedPersonaLorebooks)) {
+            for (const personaLorebook of entry.dedicatedPersonaLorebooks) {
+                if (personaLorebook && await resolveWorldIdentityKey(resolveName, personaLorebook) === targetIdentity) {
+                    if (await isExcludedByInode(avatar)) break;
+                    throw new ConflictError('world_in_use', { name: worldName, avatar });
+                }
+            }
+        }
     }
 }

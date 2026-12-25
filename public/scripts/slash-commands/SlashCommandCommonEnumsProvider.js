@@ -1,6 +1,7 @@
-import { chat_metadata, characters, getCharacterName, substituteParams, chat, extension_prompt_roles, extension_prompt_types, name2, neutralCharacterName } from '../../script.js';
+import { chat_metadata, characters, getCharacterName, substituteParams, chat, extension_prompt_roles, extension_prompt_types, name2, neutralCharacterName, this_chid } from '../../script.js';
 import { extension_settings } from '../extensions.js';
-import { getGroupMembers, groups } from '../group-chats.js';
+import { getGroupMembers, groups, selected_group } from '../group-chats.js';
+import { listActivePersonas } from '../lib/active-personas.js';
 import { power_user } from '../power-user.js';
 import { searchCharByName, getTagsList, tags, tag_map } from '../tags.js';
 import { onlyUniqueJson, sortIgnoreCaseAndAccents } from '../utils.js';
@@ -216,11 +217,19 @@ export const commonEnumProviders = {
      *
      * @returns {() => SlashCommandEnumValue[]}
      */
-    personas: ({ allowPersonaKey = false } = {}) => () => Object.entries(power_user.personas).map(([personaKey, personaName]) => {
-        const existsMultiple = Object.values(power_user.personas).filter(p => p === personaName).length > 1;
-        const returnValue = allowPersonaKey && existsMultiple ? personaKey : personaName;
-        return new SlashCommandEnumValue(returnValue, allowPersonaKey && existsMultiple ? personaName : null, enumTypes.name, enumIcons.persona);
-    }),
+    personas: ({ allowPersonaKey = false } = {}) => () => {
+        const allPersonas = listActivePersonas({
+            powerUser: power_user,
+            characters,
+            thisChid: this_chid,
+            selectedGroup: selected_group,
+        });
+        return allPersonas.map(({ avatar: personaKey, name: personaName }) => {
+            const existsMultiple = allPersonas.filter(p => p.name === personaName).length > 1;
+            const returnValue = allowPersonaKey && existsMultiple ? personaKey : personaName;
+            return new SlashCommandEnumValue(returnValue, allowPersonaKey && existsMultiple ? personaName : null, enumTypes.name, enumIcons.persona);
+        });
+    },
 
     /**
      * All possible tags, or only those that have been assigned

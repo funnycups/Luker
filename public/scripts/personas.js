@@ -2311,7 +2311,8 @@ async function deletePersona(avatarId, { silent = false } = {}) {
         }),
     });
 
-    if (request.ok) {
+    const isMissingAvatarForDedicated = request.status === 404 && isPersonaDedicatedToAnyCharacter(avatarId);
+    if (request.ok || isMissingAvatarForDedicated) {
         invalidateUserAvatarsCache();
         const affectedCharacterAvatars = getCharacterAvatarsConnectedToPersona(avatarId);
 
@@ -3236,6 +3237,8 @@ export async function duplicatePersona(avatarId, { silent = false, select = fals
 
     const newAvatarId = `${Date.now()}-${personaName.replace(/[^a-zA-Z0-9]/g, '')}.png`;
     const descriptor = getPersonaDescriptorByAvatar(avatarId, { preferredCharacterAvatar });
+    const dedicatedContext = getEditableDedicatedPersonaContext(avatarId);
+    const duplicateAsDedicated = Boolean(dedicatedContext && !isGlobalPersonaAvatar(avatarId));
 
     const copyResult = await copyServerAvatar({
         sourceFileName: avatarId,
@@ -3245,15 +3248,36 @@ export async function duplicatePersona(avatarId, { silent = false, select = fals
     });
     const finalAvatarId = copyResult?.fileName || newAvatarId;
 
-    power_user.personas[finalAvatarId] = personaName;
-    power_user.persona_descriptions[finalAvatarId] = {
-        description: descriptor?.description ?? '',
-        position: descriptor?.position ?? persona_description_positions.IN_PROMPT,
-        depth: descriptor?.depth ?? DEFAULT_DEPTH,
-        role: descriptor?.role ?? DEFAULT_ROLE,
-        lorebook: descriptor?.lorebook ?? '',
-        title: descriptor?.title ?? '',
-    };
+    if (duplicateAsDedicated) {
+        const duplicatedEntry = {
+            avatar: finalAvatarId,
+            name: personaName,
+            description: descriptor?.description ?? '',
+            position: descriptor?.position ?? persona_description_positions.IN_PROMPT,
+            depth: descriptor?.depth ?? DEFAULT_DEPTH,
+            role: descriptor?.role ?? DEFAULT_ROLE,
+            lorebook: descriptor?.lorebook ?? '',
+            title: descriptor?.title ?? '',
+        };
+        const saved = await setCharacterDedicatedPersonaEntries(
+            dedicatedContext.characterAvatar,
+            [...dedicatedContext.entries, duplicatedEntry],
+            { restoreRemovedToGlobal: false },
+        );
+        if (!saved) {
+            return '';
+        }
+    } else {
+        power_user.personas[finalAvatarId] = personaName;
+        power_user.persona_descriptions[finalAvatarId] = {
+            description: descriptor?.description ?? '',
+            position: descriptor?.position ?? persona_description_positions.IN_PROMPT,
+            depth: descriptor?.depth ?? DEFAULT_DEPTH,
+            role: descriptor?.role ?? DEFAULT_ROLE,
+            lorebook: descriptor?.lorebook ?? '',
+            title: descriptor?.title ?? '',
+        };
+    }
 
     const eventData = {
         avatarId: finalAvatarId,
@@ -3265,7 +3289,9 @@ export async function duplicatePersona(avatarId, { silent = false, select = fals
     await eventSource.emit(event_types.PERSONA_CREATED, eventData);
 
     await getUserAvatars(true, finalAvatarId);
-    saveSettingsDebounced();
+    if (!duplicateAsDedicated) {
+        saveSettingsDebounced();
+    }
 
     if (select) {
         await setUserAvatar(finalAvatarId);
@@ -3487,11 +3513,128 @@ async function updatePersonaCallback(args) {
     if (!persona) return '';
 
     const avatarId = persona.avatar;
+    const preferredCharacterAvatar = getCurrentCharacterAvatarForDedicatedPersona();
+    const dedicatedContext = getEditableDedicatedPersonaContext(avatarId);
     const descriptor = power_user.persona_descriptions[avatarId];
 
-    if (!descriptor) {
+    if (!dedicatedContext && !descriptor) {
         toastr.warning(t`Persona data not found for "${persona.name}"`);
         return '';
+    }
+
+    if (dedicatedContext) {
+        const dedicatedPatch = {};
+        let renamedFrom = '';
+        let hasUpdates = false;
+
+        if (args.name !== undefined) {
+            const newName = String(args.name).trim();
+            if (newName) {
+                renamedFrom = String(dedicatedContext.entry?.name || persona.name || '');
+                dedicatedPatch.name = newName;
+                hasUpdates = true;
+            }
+        }
+
+        if (args.description !== undefined) {
+            dedicatedPatch.description = args.description;
+            hasUpdates = true;
+        }
+
+        if (args.title !== undefined) {
+            dedicatedPatch.title = args.title;
+            hasUpdates = true;
+        }
+
+        if (args.descriptionPosition !== undefined) {
+            const position = parsePersonaPosition(args.descriptionPosition);
+            if (position !== null) {
+                dedicatedPatch.position = position;
+                hasUpdates = true;
+            }
+        }
+
+        if (args.descriptionDepth !== undefined) {
+            const depth = Number(args.descriptionDepth);
+            if (!isNaN(depth)) {
+                dedicatedPatch.depth = depth;
+                hasUpdates = true;
+            }
+        }
+
+        if (args.descriptionRole !== undefined) {
+            const role = parsePersonaRole(args.descriptionRole);
+            if (role !== null) {
+                dedicatedPatch.role = role;
+                hasUpdates = true;
+            }
+        }
+
+        if (args.lorebook !== undefined) {
+            dedicatedPatch.lorebook = args.lorebook;
+            hasUpdates = true;
+        }
+
+        const avatarData = args.avatar ? await resolveAvatarData(args.avatar) : null;
+        if (avatarData) {
+            const resizePrompt = !isFalseBoolean(args.avatarPromptResize ?? 'true');
+            const uploaded = await uploadPersonaAvatar(avatarId, avatarData, { resizePrompt });
+            if (uploaded) {
+                hasUpdates = true;
+            }
+        }
+
+        if (!hasUpdates) {
+            toastr.info(t`No fields provided to update`);
+            return avatarId;
+        }
+
+        if (Object.keys(dedicatedPatch).length > 0) {
+            const saved = await updateDedicatedPersonaEntry(avatarId, () => dedicatedPatch);
+            if (!saved) {
+                toastr.error(t`Failed to update persona "${persona.name}"`);
+                return '';
+            }
+        }
+
+        if (dedicatedPatch.name !== undefined) {
+            if (avatarId === user_avatar) {
+                setUserName(dedicatedPatch.name);
+            }
+            await eventSource.emit(event_types.PERSONA_RENAMED, {
+                avatarId,
+                oldName: renamedFrom,
+                newName: dedicatedPatch.name,
+            });
+        }
+
+        if (avatarId === user_avatar) {
+            if (dedicatedPatch.description !== undefined) {
+                power_user.persona_description = dedicatedPatch.description;
+            }
+            if (dedicatedPatch.position !== undefined) {
+                power_user.persona_description_position = dedicatedPatch.position;
+            }
+            if (dedicatedPatch.depth !== undefined) {
+                power_user.persona_description_depth = dedicatedPatch.depth;
+            }
+            if (dedicatedPatch.role !== undefined) {
+                power_user.persona_description_role = dedicatedPatch.role;
+            }
+            if (dedicatedPatch.lorebook !== undefined) {
+                power_user.persona_description_lorebook = dedicatedPatch.lorebook;
+            }
+            saveSettingsDebounced();
+            setPersonaDescription();
+        }
+
+        await eventSource.emit(event_types.PERSONA_UPDATED, avatarId);
+        await getUserAvatars(true, avatarId);
+        updatePersonaUIStates();
+
+        const updatedName = getPersonaNameByAvatar(avatarId, { preferredCharacterAvatar }) || persona.name;
+        toastr.success(t`Persona "${updatedName}" updated successfully`);
+        return avatarId;
     }
 
     let hasUpdates = false;
@@ -3608,13 +3751,20 @@ async function getPersonaDataCallback(args) {
     const persona = getTargetPersona(args.persona);
     if (!persona) return '';
 
+    const preferredCharacterAvatar = getCurrentCharacterAvatarForDedicatedPersona();
     const avatarId = persona.avatar;
-    const descriptor = power_user.persona_descriptions[avatarId] ?? {};
+    const personaName = getPersonaNameByAvatar(avatarId, { preferredCharacterAvatar }) || persona.name || '';
+    const descriptor = getPersonaDescriptorByAvatar(avatarId, { preferredCharacterAvatar }) ?? {};
+    const descriptorConnections = (power_user.persona_descriptions?.[avatarId]?.connections ?? [])
+        .filter(connection => connection?.type === 'group' && connection?.id);
+    const characterConnections = getCharacterAvatarsConnectedToPersona(avatarId)
+        .map(characterAvatar => ({ type: 'character', id: characterAvatar }));
+    const connections = [...characterConnections, ...descriptorConnections];
 
     if (args.field) {
         /** @type {Record<string, unknown>} */
         const fieldMap = {
-            name: power_user.personas[avatarId] ?? '',
+            name: personaName,
             description: descriptor.description ?? '',
             title: descriptor.title ?? '',
             position: descriptor.position ?? persona_description_positions.IN_PROMPT,
@@ -3623,7 +3773,7 @@ async function getPersonaDataCallback(args) {
             lorebook: descriptor.lorebook ?? '',
             avatar: avatarId,
             default: power_user.default_persona === avatarId,
-            connections: descriptor.connections ?? [],
+            connections,
         };
 
         const value = fieldMap[args.field];
@@ -3641,7 +3791,7 @@ async function getPersonaDataCallback(args) {
     // Return full persona data
     const personaData = {
         avatar: avatarId,
-        name: power_user.personas[avatarId] ?? '',
+        name: personaName,
         description: descriptor.description ?? '',
         title: descriptor.title ?? '',
         position: descriptor.position ?? persona_description_positions.IN_PROMPT,
@@ -3649,7 +3799,7 @@ async function getPersonaDataCallback(args) {
         role: descriptor.role ?? DEFAULT_ROLE,
         lorebook: descriptor.lorebook ?? '',
         default: power_user.default_persona === avatarId,
-        connections: descriptor.connections ?? [],
+        connections,
     };
 
     return await slashCommandReturnHelper.doReturn(
@@ -3689,7 +3839,9 @@ async function duplicatePersonaCallback(args) {
         return '';
     }
 
-    toastr.success(t`Persona "${power_user.personas[newAvatarId]}" duplicated successfully`);
+    const preferredCharacterAvatar = getCurrentCharacterAvatarForDedicatedPersona();
+    const duplicatedName = getPersonaNameByAvatar(newAvatarId, { preferredCharacterAvatar }) || persona.name;
+    toastr.success(t`Persona "${duplicatedName}" duplicated successfully`);
     return newAvatarId;
 }
 

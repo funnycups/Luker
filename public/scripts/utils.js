@@ -20,6 +20,7 @@ import { transientSessionHeaders } from './lib/transient-session.js';
 import { escapeHtml } from './lib/html-escape.js';
 import { fetchWithImportHostApproval, readImportErrorPayload } from './lib/import-host-approval.js';
 import { getStringHash } from './lib/string-hash.js';
+import { listActivePersonas } from './lib/active-personas.js';
 import { ensureLegacySelect2Loaded } from './lib/legacy-select2-loader.js';
 import { normalizeSearchText, paginateSelect2Options } from './lib/search-normalize.js';
 import {
@@ -2780,7 +2781,12 @@ export async function showFontAwesomePicker(customList = null) {
  */
 export function findPersona({ name = null, allowAvatar = true, insensitive = true, preferCurrentPersona = true, quiet = false } = {}) {
     /** @type {PersonaViewModel[]} */
-    const personas = Object.entries(power_user.personas).map(([avatar, name]) => ({ avatar, name }));
+    const personas = listActivePersonas({
+        powerUser: power_user,
+        characters,
+        thisChid: this_chid,
+        selectedGroup: selected_group,
+    }).map(({ avatar, name: personaName }) => ({ avatar, name: personaName }));
     const matches = (/** @type {PersonaViewModel} */ persona) => !name || (allowAvatar && persona.avatar === name) || (insensitive ? equalsIgnoreCaseAndAccents(persona.name, name) : persona.name === name);
 
     // If we have a current persona and prefer it, return that if it matches

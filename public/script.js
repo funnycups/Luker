@@ -405,6 +405,7 @@ import {
     updatePersonaConnectionsAvatarList,
     isPersonaPanelOpen,
 } from './scripts/personas.js';
+import { isKnownActivePersonaAvatar } from './scripts/lib/active-personas.js';
 import { initBackgrounds, loadBackgroundSettings, background_settings } from './scripts/backgrounds.js';
 import { hideLoader, isLoaderVisible, showLoader } from './scripts/loader.js';
 import { loader } from './scripts/action-loader.js';
@@ -4341,8 +4342,8 @@ export async function sendMessageAsUser(messageText, messageBias, insertAt = nul
         message.extra.token_count = await getTokenCountAsync(message.mes, 0);
     }
 
-    // Lock user avatar to a persona.
-    if (avatar in power_user.personas) {
+    // Lock user avatar to a persona (global or active character's dedicated persona).
+    if (isKnownActivePersonaAvatar(avatar, { powerUser: power_user, characters, thisChid: this_chid, selectedGroup: selected_group })) {
         message.force_avatar = getThumbnailUrl('persona', avatar);
     }
 

@@ -363,6 +363,36 @@ describe('character metadata cache index', () => {
                 owner,
             }),
         ).resolves.toBeUndefined();
+
+        // Dedicated persona lorebook on another character blocks deletion of that world book
+        // when deleting a different character, and releases once that character is excluded.
+        writeCardPng(charsDir, 'CardDedicated.png', {
+            spec: 'chara_card_v2',
+            spec_version: '2.0',
+            data: {
+                name: 'CardDedicated',
+                extensions: {
+                    luker: {
+                        dedicated_personas: [
+                            { avatar: 'ded.png', name: 'Knight', lorebook: 'DedicatedOnlyBook' },
+                        ],
+                    },
+                },
+            },
+        });
+        await expect(
+            assertWorldNotBound(charsDir, 'DedicatedOnlyBook', 'CardA.png', undefined, resolveName, {
+                excludeAvatars: ['Corrupt.png'],
+                owner,
+            }),
+        ).rejects.toMatchObject({ code: 'world_in_use', details: { name: 'DedicatedOnlyBook', avatar: 'CardDedicated.png' } });
+
+        await expect(
+            assertWorldNotBound(charsDir, 'DedicatedOnlyBook', undefined, undefined, resolveName, {
+                excludeAvatars: ['CardDedicated.png', 'Corrupt.png'],
+                owner,
+            }),
+        ).resolves.toBeUndefined();
     });
 });
 
