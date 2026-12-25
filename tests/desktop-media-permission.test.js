@@ -101,4 +101,22 @@ describe('desktop media permission policy', () => {
             expect(isAllowedSessionPermission(permission, active, active, active)).toBe(false);
         }
     });
+
+    test('allows same-origin audio and video media requests while rejecting unknown mediaTypes or cross-origin audio', () => {
+        const active = 'http://127.0.0.1:8000';
+        expect(isAllowedDesktopMediaPermission('media', `${active}/chat`, active, { mediaTypes: ['audio'] })).toBe(true);
+        expect(isAllowedDesktopMediaPermission('media', `${active}/chat`, active, { mediaTypes: ['video'] })).toBe(true);
+        expect(isAllowedDesktopMediaPermission('media', `${active}/chat`, active, { mediaTypes: ['video', 'audio'] })).toBe(true);
+        expect(isAllowedDesktopMediaPermission('media', `${active}/chat`, active, { mediaType: 'audio' })).toBe(true);
+        expect(isAllowedDesktopMediaPermission('media', `${active}/chat`, active, { mediaType: 'video' })).toBe(true);
+        expect(isAllowedDesktopMediaPermission('media', `${active}/chat`, active, { mediaType: 'unknown' })).toBe(true);
+
+        expect(isAllowedDesktopMediaPermission('media', `${active}/chat`, active, { mediaTypes: [] })).toBe(false);
+        expect(isAllowedDesktopMediaPermission('media', `${active}/chat`, active, { mediaTypes: ['audio', 'unknown'] })).toBe(false);
+        expect(isAllowedDesktopMediaPermission('media', `${active}/chat`, active, { mediaType: 'screen' })).toBe(false);
+
+        expect(isAllowedDesktopMediaPermission('media', 'https://evil.example', active, { mediaTypes: ['audio'] })).toBe(false);
+        expect(isAllowedSessionPermission('media', `${active}/chat`, active, `${active}/`, { mediaTypes: ['audio'] })).toBe(true);
+        expect(isAllowedSessionPermission('media', `${active}/chat`, active, 'https://evil.example', { mediaTypes: ['audio'] })).toBe(false);
+    });
 });

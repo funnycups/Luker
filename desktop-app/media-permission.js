@@ -30,22 +30,26 @@ const SAME_ORIGIN_APP_PERMISSIONS = new Set([
     'fullscreen',
 ]);
 
+const ALLOWED_MEDIA_TYPES = new Set(['video', 'audio']);
+const ALLOWED_MEDIA_TYPE_VALUES = new Set(['video', 'audio', 'unknown']);
+
 /**
  * Returns true only when requesting `'media'` permission from an `http`/`https`
  * origin whose scheme, host, and effective port match `activeLocalOrigin`.
  * @param {string} permission
  * @param {string | null | undefined} originUrl
  * @param {string | null | undefined} activeLocalOrigin
+ * @param {{ mediaTypes?: string[], mediaType?: string } | null | undefined} [details]
  * @returns {boolean}
  */
 export function isAllowedDesktopMediaPermission(permission, originUrl, activeLocalOrigin, details = null) {
     if (permission !== 'media') {
         return false;
     }
-    if (Array.isArray(details?.mediaTypes) && (details.mediaTypes.length === 0 || !details.mediaTypes.every(t => t === 'video'))) {
+    if (Array.isArray(details?.mediaTypes) && (details.mediaTypes.length === 0 || !details.mediaTypes.every(t => ALLOWED_MEDIA_TYPES.has(t)))) {
         return false;
     }
-    if (typeof details?.mediaType === 'string' && details.mediaType.length > 0 && details.mediaType !== 'video') {
+    if (typeof details?.mediaType === 'string' && details.mediaType.length > 0 && !ALLOWED_MEDIA_TYPE_VALUES.has(details.mediaType)) {
         return false;
     }
     const activeOrigin = normalizeHttpOrigin(activeLocalOrigin);

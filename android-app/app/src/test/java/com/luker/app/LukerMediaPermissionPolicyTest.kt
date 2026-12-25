@@ -45,7 +45,7 @@ class LukerMediaPermissionPolicyTest {
     }
 
     @Test
-    fun filters_to_video_capture_on_matching_origin_and_top_level_url_only() {
+    fun filters_to_video_and_audio_capture_on_matching_origin_and_top_level_url_only() {
         val requested = arrayOf(
             PermissionRequest.RESOURCE_VIDEO_CAPTURE,
             PermissionRequest.RESOURCE_AUDIO_CAPTURE,
@@ -54,6 +54,7 @@ class LukerMediaPermissionPolicyTest {
         assertEquals(
             listOf(
                 PermissionRequest.RESOURCE_VIDEO_CAPTURE,
+                PermissionRequest.RESOURCE_AUDIO_CAPTURE,
             ),
             LukerMediaPermissionPolicy.filterAllowedMediaResources(
                 requestOrigin = "http://127.0.0.1:8000",
@@ -81,7 +82,7 @@ class LukerMediaPermissionPolicyTest {
             ),
         )
         assertEquals(
-            emptyList<String>(),
+            listOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE),
             LukerMediaPermissionPolicy.filterAllowedMediaResources(
                 requestOrigin = "http://127.0.0.1:8000",
                 activeEndpointOrigin = "http://127.0.0.1:8000",
