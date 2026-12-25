@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { Buffer } from 'node:buffer';
-import { ProxyAgent, proxies } from 'proxy-agent';
 
-import { getConfigValue } from '../../util.js';
-import { isPrivateRequestFilterEnabled, resolvePrivateRequestFilterState } from '../../private-request-filter.js';
+import { createProxyBoundFetch, createRequestProxyAgent } from '../../request-proxy.js';
 import { redactText } from '../../util/redact.js';
 
 // downstream-limit(transport): cap buffered model catalog response at 10 MiB to prevent Node.js V8 heap OOM on misconfigured or untrusted streams
@@ -380,9 +378,6 @@ export async function readJsonWithByteLimit(response, budget = { remaining: MAX_
  */
 export function mapUpstreamHttpStatusToProbeError(status, statusText = '') {
     const safeStatusText = redactText(String(statusText || '')).trim();
-    if (status >= 300 && status < 400) {
-        return new ProbeError(502, 'upstream_redirect', 'Upstream model endpoint attempted an HTTP redirect.', status);
-    }
     if (status === 401 || status === 403) {
         return new ProbeError(502, 'auth_failed', 'Authentication failed at upstream model endpoint.', status);
     }
@@ -398,7 +393,7 @@ export function mapUpstreamHttpStatusToProbeError(status, statusText = '') {
 }
 
 /**
- * Checks redirect / HTTP error status before streaming JSON with the byte budget.
+ * Checks HTTP error status before streaming JSON with the byte budget.
  *
  * @param {any} response
  * @param {{ remaining: number }} budget
@@ -406,10 +401,6 @@ export function mapUpstreamHttpStatusToProbeError(status, statusText = '') {
  * @returns {Promise<any>}
  */
 export async function readProbeJsonResponse(response, budget, signal) {
-    if (response.status >= 300 && response.status < 400) {
-        discardResponseBody(response);
-        throw mapUpstreamHttpStatusToProbeError(response.status, response.statusText);
-    }
     if (!response.ok) {
         discardResponseBody(response);
         throw mapUpstreamHttpStatusToProbeError(response.status, response.statusText);
@@ -418,7 +409,8 @@ export async function readProbeJsonResponse(response, budget, signal) {
 }
 
 /**
- * Creates a transient non-pooled `ProxyAgent` fetch wrapper for one probe call.
+ * Binds a probe fetch implementation to a validated `request-proxy` agent
+ * (supporting normalized HTTP/HTTPS/SOCKS and `pac+` proxy URLs).
  * Validates the proxy URL without echoing the raw string in error messages.
  *
  * @param {Function} baseFetch
@@ -437,46 +429,20 @@ export function createTransientProbeProxyFetch(baseFetch, rawProxyUrl) {
         return { fetchImpl: baseFetch, cleanup: () => {} };
     }
 
-    const privateFilterActive = isPrivateRequestFilterEnabled()
-        || resolvePrivateRequestFilterState(getConfigValue('privateAddressWhitelist.mode', 'auto'), {
-            listen: !!getConfigValue('listen', false, 'boolean'),
-            userAccounts: !!getConfigValue('enableUserAccounts', false, 'boolean'),
-        }).enabled;
-    if (privateFilterActive) {
-        throw new ProbeError(400, 'proxy_not_allowed', 'Per-request network proxy cannot be used while private address filtering is enabled.');
-    }
-
-    let parsed;
+    let agent;
     try {
-        parsed = new URL(trimmed);
-    } catch {
+        agent = createRequestProxyAgent(trimmed);
+    } catch (error) {
+        const message = String(error?.message || '');
+        if (message.startsWith('Unsupported proxy protocol:')) {
+            throw new ProbeError(400, 'invalid_proxy_url', 'Unsupported network proxy protocol.');
+        }
         throw new ProbeError(400, 'invalid_proxy_url', 'Invalid network proxy URL.');
     }
 
-    const protocol = parsed.protocol.replace(/:$/, '');
-    if (!Object.hasOwn(proxies, protocol)) {
-        throw new ProbeError(400, 'invalid_proxy_url', 'Unsupported network proxy protocol.');
-    }
-
-    const agent = new ProxyAgent({
-        getProxyForUrl: () => trimmed,
-        keepAlive: false,
-    });
-
-    let cleanedUp = false;
-    const cleanup = () => {
-        if (cleanedUp) return;
-        cleanedUp = true;
-        try {
-            agent.destroy();
-        } catch {
-            // Ignore errors on already-closed agents.
-        }
-    };
-
     return {
-        fetchImpl: (url, options = {}) => baseFetch(url, { ...options, agent }),
-        cleanup,
+        fetchImpl: createProxyBoundFetch(/** @type {typeof fetch} */ (baseFetch), agent),
+        cleanup: () => {},
     };
 }
 

@@ -88,9 +88,6 @@ async function fetchJson(url, { headers = {}, fetchImpl = fetch, probeContext } 
     if (probeContext?.signal) {
         fetchOptions.signal = probeContext.signal;
     }
-    if (probeContext?.isDraftProbe) {
-        fetchOptions.redirect = 'manual';
-    }
 
     const response = await fetchImpl(url, fetchOptions);
     if (probeContext?.isDraftProbe) {
@@ -467,7 +464,7 @@ async function listMakerSuite(request, fetchImpl, probeContext) {
     const models = await fetchGoogleModels(modelsUrl, fetchImpl, {
         supportedMethods: ['embedContent', 'batchEmbedContents'],
         ...(probeContext.signal ? { signal: probeContext.signal } : {}),
-        ...(probeContext.isDraftProbe ? { redirect: 'manual', byteBudget: probeContext.byteBudget } : {}),
+        ...(probeContext.isDraftProbe ? { byteBudget: probeContext.byteBudget } : {}),
     });
     return models.map(model => ({ id: String(model.id), name: String(model.displayName || model.id) }));
 }
@@ -532,7 +529,7 @@ async function listVertexAi(request, fetchImpl, probeContext) {
         headers,
         fetchImpl,
         ...(probeContext.signal ? { signal: probeContext.signal } : {}),
-        ...(probeContext.isDraftProbe ? { redirect: 'manual', byteBudget: probeContext.byteBudget } : {}),
+        ...(probeContext.isDraftProbe ? { byteBudget: probeContext.byteBudget } : {}),
     });
     return mode !== 'official'
         ? models

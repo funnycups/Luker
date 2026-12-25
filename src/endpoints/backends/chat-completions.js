@@ -695,7 +695,6 @@ router.post('/status', async function (request, statusResponse) {
                     const response = await fetchImpl(modelsUrl, {
                         method: 'GET',
                         headers: fireworksHeaders,
-                        redirect: 'manual',
                         signal: abortController.signal,
                     });
                     const data = await readProbeJsonResponse(response, byteBudget, abortController.signal);
@@ -753,7 +752,6 @@ router.post('/status', async function (request, statusResponse) {
                 const response = await fetchImpl(claudeModelsUrl, {
                     method: 'GET',
                     headers: claudeHeaders,
-                    redirect: 'manual',
                     signal: abortController.signal,
                 });
                 const data = await readProbeJsonResponse(response, byteBudget, abortController.signal);
@@ -837,7 +835,6 @@ router.post('/status', async function (request, statusResponse) {
                     headers: modelHeaders,
                     fetchImpl,
                     signal: abortController.signal,
-                    redirect: 'manual',
                     byteBudget,
                 });
                 console.info('Available Vertex AI models:', models.map(m => m.id));
@@ -892,7 +889,6 @@ router.post('/status', async function (request, statusResponse) {
                 }
                 const models = await fetchGoogleModels(modelsUrlObj.toString(), fetchImpl, {
                     signal: abortController.signal,
-                    redirect: 'manual',
                     byteBudget,
                 });
                 console.info('Available Google AI Studio models:', models.map(m => m.id));
@@ -941,13 +937,8 @@ router.post('/status', async function (request, statusResponse) {
                 const apiConfigTest = await fetchImpl(modelsUrl, {
                     method: 'GET',
                     headers: { 'api-key': apiKey, 'Accept': 'application/json' },
-                    redirect: 'manual',
                     signal: abortController.signal,
                 });
-                if (apiConfigTest.status >= 300 && apiConfigTest.status < 400) {
-                    discardResponseBody(apiConfigTest);
-                    throw mapUpstreamHttpStatusToProbeError(apiConfigTest.status, apiConfigTest.statusText);
-                }
                 if (!apiConfigTest.ok) {
                     discardResponseBody(apiConfigTest);
                     throw mapUpstreamHttpStatusToProbeError(apiConfigTest.status, apiConfigTest.statusText);
@@ -963,7 +954,6 @@ router.post('/status', async function (request, statusResponse) {
                     method: 'POST',
                     headers: { 'api-key': apiKey, 'Content-Type': 'application/json', 'Accept': 'application/json' },
                     body: JSON.stringify(modelPayload),
-                    redirect: 'manual',
                     signal: abortController.signal,
                 });
                 const modelResponse = await readProbeJsonResponse(modelRequest, byteBudget, abortController.signal);
@@ -1085,7 +1075,6 @@ router.post('/status', async function (request, statusResponse) {
                         headers: {
                             'Authorization': 'Bearer ' + apiKey,
                         },
-                        redirect: 'manual',
                         signal: abortController.signal,
                     });
                     const data = await readProbeJsonResponse(response, byteBudget, abortController.signal);
@@ -1163,9 +1152,8 @@ router.post('/status', async function (request, statusResponse) {
         const response = await fetchImpl(modelsUrl, {
             method: 'GET',
             headers: requestHeaders,
-            ...(isDraftProbe
-                ? { redirect: 'manual', signal: abortController.signal }
-                : (customAuth?.redirect ? { redirect: customAuth.redirect } : {})),
+            ...(isDraftProbe ? { signal: abortController.signal } : {}),
+            ...(customAuth?.redirect ? { redirect: customAuth.redirect } : {}),
         });
 
         if (isDraftProbe) {
