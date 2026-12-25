@@ -213,26 +213,18 @@ describe('desktop startup port and listen configuration', () => {
         })).toBe(true);
     });
 
-    test('resolvePrebuiltBundlesDir loads prebuilt validator from backendRoot rather than relative to app.asar', async () => {
+    test('resolvePrebuiltBundlesDir returns the packaged _prebuilt-bundles directory whenever present and defers validation to the server', () => {
         const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-desktop-prebuilt-'));
         try {
             const backendRoot = path.join(tempRoot, 'resources', 'luker');
             const prebuiltDir = path.join(backendRoot, '_prebuilt-bundles');
-            const prebuiltModDir = path.join(backendRoot, 'src', 'frontend-bundles');
             fs.mkdirSync(prebuiltDir, { recursive: true });
-            fs.mkdirSync(prebuiltModDir, { recursive: true });
-            fs.writeFileSync(path.join(backendRoot, 'package.json'), JSON.stringify({ type: 'module' }), 'utf8');
-            fs.writeFileSync(
-                path.join(prebuiltModDir, 'prebuilt.js'),
-                'export function validateBundleOutputDir(dir) { return { valid: dir.endsWith("_prebuilt-bundles") }; }\n',
-                'utf8',
-            );
 
-            await expect(resolvePrebuiltBundlesDir({ backendRoot, envDir: '' })).resolves.toBe(prebuiltDir);
-            await expect(resolvePrebuiltBundlesDir({ backendRoot, envDir: '/explicit/prebuilt' })).resolves.toBe('/explicit/prebuilt');
+            expect(resolvePrebuiltBundlesDir({ backendRoot, envDir: '' })).toBe(prebuiltDir);
+            expect(resolvePrebuiltBundlesDir({ backendRoot, envDir: '/explicit/prebuilt' })).toBe('/explicit/prebuilt');
 
             fs.rmSync(prebuiltDir, { recursive: true, force: true });
-            await expect(resolvePrebuiltBundlesDir({ backendRoot, envDir: '' })).resolves.toBeNull();
+            expect(resolvePrebuiltBundlesDir({ backendRoot, envDir: '' })).toBeNull();
         } finally {
             fs.rmSync(tempRoot, { recursive: true, force: true });
         }

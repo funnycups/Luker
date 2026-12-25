@@ -4,7 +4,6 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { prepareHarmonyRuntime } from '../../harmony-app/resfile-src/bootstrap.js';
-import { validateBundleOutputDir } from '../../src/frontend-bundles/prebuilt.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const NODE_CTL_C = path.join(REPO_ROOT, 'harmony-app', 'entry', 'src', 'main', 'cpp', 'node_ctl.c');
@@ -90,7 +89,6 @@ describe('HarmonyOS copy-based runtime bootstrap', () => {
             runtimeRoot,
             dataRoot,
             port: '8000',
-            validateBundleOutputDir,
         });
 
         expect(fs.lstatSync(path.join(runtimeRoot, 'server.js')).isSymbolicLink()).toBe(false);
@@ -178,7 +176,6 @@ describe('HarmonyOS copy-based runtime bootstrap', () => {
             runtimeRoot,
             dataRoot,
             port: '8000',
-            validateBundleOutputDir,
         });
 
         expect(fs.readFileSync(path.join(dataRoot, 'config.yaml'), 'utf8')).toContain('8123');
@@ -225,7 +222,6 @@ describe('HarmonyOS copy-based runtime bootstrap', () => {
             runtimeRoot,
             dataRoot,
             port: '8000',
-            validateBundleOutputDir,
         });
         expect(fs.readFileSync(path.join(runtimeRoot, 'server.js'), 'utf8')).toBe('// new bundle\n');
         expect(fs.readFileSync(path.join(runtimeRoot, 'plugins', 'after-first.js'), 'utf8')).toBe(
@@ -260,7 +256,6 @@ describe('HarmonyOS copy-based runtime bootstrap', () => {
             runtimeRoot,
             dataRoot,
             port: '8000',
-            validateBundleOutputDir,
         });
 
         expect(fs.lstatSync(path.join(runtimeRoot, 'server.js')).isSymbolicLink()).toBe(false);
@@ -275,8 +270,8 @@ describe('HarmonyOS copy-based runtime bootstrap', () => {
         expect(fs.readFileSync(path.join(sourceRoot, 'server.js'), 'utf8')).toBe('// source server\n');
     });
 
-    test('rejects an incomplete _prebuilt-bundles directory missing manifest or hashed chunks', async () => {
-        const root = makeTempDir('luker-harmony-incomplete-');
+    test('passes through _prebuilt-bundles when present and returns null when absent so the server owns validation', async () => {
+        const root = makeTempDir('luker-harmony-prebuilt-passthrough-');
         tempDirs.push(root);
 
         const sourceRoot = path.join(root, 'resfile', 'luker');
@@ -285,20 +280,26 @@ describe('HarmonyOS copy-based runtime bootstrap', () => {
         const logs = [];
 
         writeFile(path.join(sourceRoot, 'server.js'), 'export default {};\n');
-        writeFile(path.join(sourceRoot, 'runtime-tree-version.txt'), 'sha256-incomplete\n');
-        writeValidPrebuiltBundles(path.join(sourceRoot, '_prebuilt-bundles'));
-        fs.unlinkSync(path.join(sourceRoot, '_prebuilt-bundles', 'app.core.0123456789ab.js'));
+        writeFile(path.join(sourceRoot, 'runtime-tree-version.txt'), 'sha256-no-prebuilt\n');
 
-        const result = await prepareHarmonyRuntime({
+        const withoutPrebuilt = await prepareHarmonyRuntime({
             sourceRoot,
             runtimeRoot,
             dataRoot,
             log: (level, message) => logs.push({ level, message }),
-            validateBundleOutputDir,
         });
+        expect(withoutPrebuilt.prebuiltBundlesDir).toBeNull();
 
-        expect(result.prebuiltBundlesDir).toBeNull();
-        expect(logs.some(entry => entry.level === 'WARN' && entry.message.includes('app.core.0123456789ab.js'))).toBe(true);
+        writeFile(path.join(sourceRoot, 'runtime-tree-version.txt'), 'sha256-with-prebuilt\n');
+        fs.mkdirSync(path.join(sourceRoot, '_prebuilt-bundles'), { recursive: true });
+        const withPrebuilt = await prepareHarmonyRuntime({
+            sourceRoot,
+            runtimeRoot,
+            dataRoot,
+            log: (level, message) => logs.push({ level, message }),
+        });
+        expect(withPrebuilt.prebuiltBundlesDir).toBe(path.join(runtimeRoot, '_prebuilt-bundles'));
+        expect(logs.some(entry => entry.level === 'WARN')).toBe(false);
     });
 
     test('node_ctl.c keeps preserve-symlinks flags and Index.ets keeps retry and export on startup failure', () => {

@@ -155,7 +155,7 @@ const backendRoot = process.env.LUKER_BACKEND_ROOT
 // A packaged tree ships the frontend bundles pre-compiled; point the backend
 // at them so it skips its in-process compile. An explicit setting wins.
 if (!process.env.LUKER_PREBUILT_BUNDLES_DIR) {
-    const prebuiltBundles = await resolvePrebuiltBundlesDir({ backendRoot, envDir: null });
+    const prebuiltBundles = resolvePrebuiltBundlesDir({ backendRoot, envDir: null });
     if (prebuiltBundles) {
         process.env.LUKER_PREBUILT_BUNDLES_DIR = prebuiltBundles;
     }

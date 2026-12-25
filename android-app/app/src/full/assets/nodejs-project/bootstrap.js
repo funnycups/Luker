@@ -4,7 +4,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { validateBundleOutputDir } from './src/frontend-bundles/prebuilt.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -67,16 +66,17 @@ if (!fs.existsSync(dataRoot)) {
 }
 
 // The packager releases prebuilt frontend bundles into runtime root under
-// _prebuilt-bundles/. Only set LUKER_PREBUILT_BUNDLES_DIR when the directory
-// passes the exact same manifest and file-list validation as the server.
+// _prebuilt-bundles/. Hand the directory path straight to the server so
+// webpack-serve validates it once and fails fast if the package is corrupt.
 if (!process.env.LUKER_PREBUILT_BUNDLES_DIR) {
   const candidate = path.join(runtimeRoot, '_prebuilt-bundles');
-  if (fs.existsSync(candidate)) {
-    const validation = validateBundleOutputDir(candidate);
-    if (validation.valid) {
+  try {
+    if (fs.statSync(candidate).isDirectory()) {
       process.env.LUKER_PREBUILT_BUNDLES_DIR = candidate;
-    } else {
-      console.warn(`Ignoring incomplete _prebuilt-bundles directory: ${validation.error}`);
+    }
+  } catch (error) {
+    if (error?.code !== 'ENOENT') {
+      throw error;
     }
   }
 }

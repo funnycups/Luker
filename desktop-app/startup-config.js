@@ -4,7 +4,6 @@
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 
 export const DEFAULT_PORT = 8000;
 // Probe window for a free port, matching the range the mobile shells use.
@@ -278,21 +277,22 @@ export function isSameFileUrl(rawUrl, expectedPath, platform = process.platform)
 
 /**
  * Resolves a packaged pre-compiled frontend bundle directory relative to `backendRoot`.
- * Loads the bundle validator from `backendRoot` so packaged layouts (where Electron's main
- * module lives inside `resources/app.asar` while the backend lives under `resources/luker`)
- * resolve the validator cleanly.
+ * Hands the directory path straight to the server so `webpack-serve` performs the
+ * single authoritative manifest validation and fails fast if the package is corrupt.
  * @param {{ backendRoot: string, envDir?: string | null }} options
- * @returns {Promise<string | null>}
+ * @returns {string | null}
  */
-export async function resolvePrebuiltBundlesDir({ backendRoot, envDir = process.env.LUKER_PREBUILT_BUNDLES_DIR }) {
+export function resolvePrebuiltBundlesDir({ backendRoot, envDir = process.env.LUKER_PREBUILT_BUNDLES_DIR }) {
     if (envDir) {
         return envDir;
     }
     const prebuiltBundles = path.join(backendRoot, '_prebuilt-bundles');
-    if (!fs.existsSync(prebuiltBundles)) {
-        return null;
+    try {
+        return fs.statSync(prebuiltBundles).isDirectory() ? prebuiltBundles : null;
+    } catch (error) {
+        if (error?.code === 'ENOENT') {
+            return null;
+        }
+        throw error;
     }
-    const prebuiltModuleUrl = pathToFileURL(path.join(backendRoot, 'src', 'frontend-bundles', 'prebuilt.js'));
-    const { validateBundleOutputDir } = await import(prebuiltModuleUrl.href);
-    return validateBundleOutputDir(prebuiltBundles).valid ? prebuiltBundles : null;
 }

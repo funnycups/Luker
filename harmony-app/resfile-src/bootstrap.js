@@ -116,7 +116,6 @@ function readRuntimeTreeVersion(sourceRoot) {
  * @param {string} options.dataRoot
  * @param {string} [options.port='8000']
  * @param {Function} [options.log]
- * @param {Function} [options.validateBundleOutputDir]
  */
 export async function prepareHarmonyRuntime({
     sourceRoot,
@@ -124,7 +123,6 @@ export async function prepareHarmonyRuntime({
     dataRoot,
     port = '8000',
     log = () => {},
-    validateBundleOutputDir = null,
 }) {
     const resolvedSource = path.resolve(sourceRoot);
     const resolvedRuntime = path.resolve(runtimeRoot);
@@ -205,15 +203,13 @@ export async function prepareHarmonyRuntime({
 
     const prebuiltCandidate = path.join(resolvedRuntime, '_prebuilt-bundles');
     let prebuiltBundlesDir = null;
-    if (fs.existsSync(prebuiltCandidate)) {
-        const validator = validateBundleOutputDir || (
-            await import(pathToFileURL(path.join(resolvedRuntime, 'src', 'frontend-bundles', 'prebuilt.js')).href)
-        ).validateBundleOutputDir;
-        const validation = validator(prebuiltCandidate);
-        if (validation.valid) {
+    try {
+        if (fs.statSync(prebuiltCandidate).isDirectory()) {
             prebuiltBundlesDir = prebuiltCandidate;
-        } else {
-            log('WARN', `ignoring incomplete _prebuilt-bundles directory: ${validation.error}`);
+        }
+    } catch (error) {
+        if (error?.code !== 'ENOENT') {
+            throw error;
         }
     }
 

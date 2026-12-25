@@ -57,9 +57,6 @@ function writeValidBundleOutput(bundleDir) {
 function runAndroidBootstrap(runtimeRoot) {
     const capturePath = path.join(runtimeRoot, 'captured-env.json');
     fs.copyFileSync(ANDROID_BOOTSTRAP, path.join(runtimeRoot, 'bootstrap.js'));
-    const prebuiltDest = path.join(runtimeRoot, 'src', 'frontend-bundles', 'prebuilt.js');
-    fs.mkdirSync(path.dirname(prebuiltDest), { recursive: true });
-    fs.copyFileSync(path.join(REPO_ROOT, 'src', 'frontend-bundles', 'prebuilt.js'), prebuiltDest);
     fs.writeFileSync(
         path.join(runtimeRoot, 'server.js'),
         `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(capturePath)}, JSON.stringify({ prebuilt: process.env.LUKER_PREBUILT_BUNDLES_DIR ?? null }));\n`,
@@ -126,20 +123,15 @@ describe('prebuilt warmup and Android bootstrap validation', () => {
         expect(resolveWarmupBundlesDir(dataRoot)).toBe(newerHashDir);
     });
 
-    test('Android bootstrap sets LUKER_PREBUILT_BUNDLES_DIR only when asset-manifest.json and legacy wrappers exist', () => {
-        const incompleteRuntime = makeTempDir('luker-android-boot-incomplete-');
-        const completeRuntime = makeTempDir('luker-android-boot-complete-');
-        tempDirs.push(incompleteRuntime, completeRuntime);
+    test('Android bootstrap passes through _prebuilt-bundles whenever the directory exists and defers validation to the server', () => {
+        const missingRuntime = makeTempDir('luker-android-boot-missing-');
+        const presentRuntime = makeTempDir('luker-android-boot-present-');
+        tempDirs.push(missingRuntime, presentRuntime);
 
-        const incompletePrebuilt = path.join(incompleteRuntime, '_prebuilt-bundles');
-        fs.mkdirSync(incompletePrebuilt, { recursive: true });
-        for (const legacy of ['lib.core.bundle.js', 'lib.optional.bundle.js', 'codemirror.bundle.js']) {
-            fs.writeFileSync(path.join(incompletePrebuilt, legacy), `// ${legacy}\n`);
-        }
-        expect(runAndroidBootstrap(incompleteRuntime).prebuilt).toBeNull();
+        expect(runAndroidBootstrap(missingRuntime).prebuilt).toBeNull();
 
-        const completePrebuilt = path.join(completeRuntime, '_prebuilt-bundles');
-        writeValidBundleOutput(completePrebuilt);
-        expect(runAndroidBootstrap(completeRuntime).prebuilt).toBe(fs.realpathSync(completePrebuilt));
+        const prebuiltDir = path.join(presentRuntime, '_prebuilt-bundles');
+        fs.mkdirSync(prebuiltDir, { recursive: true });
+        expect(runAndroidBootstrap(presentRuntime).prebuilt).toBe(fs.realpathSync(prebuiltDir));
     });
 });
