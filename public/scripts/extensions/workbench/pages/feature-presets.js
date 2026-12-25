@@ -35,7 +35,6 @@ const IMPORT_ERROR_KEYS = {
     invalid_url: 'Invalid preset URL. Please enter a valid http:// or https:// address.',
     unsupported_protocol: 'Only http:// and https:// URLs are supported.',
     url_credentials_forbidden: 'Preset URLs must not contain embedded usernames or passwords.',
-    non_default_port: 'Non-default ports are not allowed in preset URLs.',
     ssrf_blocked: 'Blocked private or local network address for security.',
     response_too_large: 'Remote preset file exceeds the 2 MiB size limit.',
     invalid_json: 'Remote response is not valid JSON.',
@@ -294,9 +293,6 @@ export async function importPresetFromUrlToLibrary(rawUrl, {
     }
     if (parsedUrl.username !== '' || parsedUrl.password !== '') {
         throw new Error(translateImportErrorCode('url_credentials_forbidden'));
-    }
-    if (parsedUrl.port !== '') {
-        throw new Error(translateImportErrorCode('non_default_port'));
     }
     if (typeof fetchImpl !== 'function') {
         throw new Error(translateImportErrorCode('connection_failed'));

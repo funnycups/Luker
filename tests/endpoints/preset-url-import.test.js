@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import tls from 'node:tls';
 import { promisify } from 'node:util';
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
 import express from 'express';
 import nodeFetch from 'node-fetch';
 import request from 'supertest';
@@ -24,6 +24,8 @@ import {
     normalizeRemotePresetUrl,
     validateImportedPresetObject,
 } from '../../src/endpoints/preset-url-import.js';
+import initPrivateRequestFilter, { getUntrustedRequestAgent } from '../../src/private-request-filter.js';
+import initRequestProxy, { captureRequestProxyState, restoreRequestProxyState } from '../../src/request-proxy.js';
 
 const exec = promisify(execFile);
 
@@ -63,12 +65,18 @@ describe('normalizeRemotePresetUrl', () => {
         expect(second.resolvedUrl).toBe('https://raw.githubusercontent.com/owner/repo/main/a.json');
     });
 
-    test('preserves non-blob GitHub URLs and regular URLs while stripping hash fragments', () => {
+    test('preserves non-blob GitHub URLs, regular URLs, and non-default ports while stripping hash fragments', () => {
         const nonBlob = normalizeRemotePresetUrl('https://github.com/owner/repo/releases/download/v1/preset.json?dl=1#section');
         expect(nonBlob.resolvedUrl).toBe('https://github.com/owner/repo/releases/download/v1/preset.json?dl=1');
 
         const regular = normalizeRemotePresetUrl('https://example.com/presets/demo.json?v=2#frag');
         expect(regular.resolvedUrl).toBe('https://example.com/presets/demo.json?v=2');
+
+        const customPortHttps = normalizeRemotePresetUrl('https://git.example.com:8443/org/repo/raw/branch/main/preset.json#top');
+        expect(customPortHttps.resolvedUrl).toBe('https://git.example.com:8443/org/repo/raw/branch/main/preset.json');
+
+        const customPortHttp = normalizeRemotePresetUrl('http://127.0.0.1:8080/preset.json');
+        expect(customPortHttp.resolvedUrl).toBe('http://127.0.0.1:8080/preset.json');
     });
 
     test.each([
@@ -86,18 +94,6 @@ describe('normalizeRemotePresetUrl', () => {
         ['https://user:pass@example.com/preset.json', 'url_credentials_forbidden'],
         ['https://token@example.com/preset.json', 'url_credentials_forbidden'],
         ['https://:secret@example.com/preset.json', 'url_credentials_forbidden'],
-        ['https://example.com:8443/preset.json', 'non_default_port'],
-        ['https://example.com:80/preset.json', 'non_default_port'],
-        ['http://example.com:8080/preset.json', 'non_default_port'],
-        ['http://localhost/preset.json', 'ssrf_blocked'],
-        ['https://sub.localhost/preset.json', 'ssrf_blocked'],
-        ['http://localhost./preset.json', 'ssrf_blocked'],
-        ['http://ip6-localhost/preset.json', 'ssrf_blocked'],
-        ['http://127.0.0.1/preset.json', 'ssrf_blocked'],
-        ['http://[::1]/preset.json', 'ssrf_blocked'],
-        ['http://169.254.169.254/latest/meta-data', 'ssrf_blocked'],
-        ['http://10.0.0.1/preset.json', 'ssrf_blocked'],
-        ['http://192.168.1.1/preset.json', 'ssrf_blocked'],
     ])('rejects %j with %s', (input, expectedCode) => {
         let caught;
         try {
@@ -192,6 +188,8 @@ describe('POST /api/presets/import-url integration', () => {
     /** @type {http.Server} */
     let proxyServer;
     let proxyPort;
+    /** @type {http.Agent} */
+    let directProxyAgent;
     /** @type {https.Server} */
     let tlsServer;
     let tlsPort;
@@ -204,10 +202,6 @@ describe('POST /api/presets/import-url integration', () => {
     let proxyHits;
     /** @type {(req: http.IncomingMessage, res: http.ServerResponse) => void} */
     let upstreamHandler;
-    /** @type {Map<string, Array<{ address: string, family: 4 | 6 }>>} */
-    let dnsRecords;
-    /** @type {(url: string) => string} */
-    let activeProxyResolver;
     /** @type {Array<{ url: string, agent: unknown }>} */
     let dispatchedRequests;
 
@@ -218,6 +212,7 @@ describe('POST /api/presets/import-url integration', () => {
         });
         upstreamPort = await listen(upstreamServer);
 
+        directProxyAgent = new http.Agent();
         proxyServer = http.createServer((req, res) => {
             proxyHits.push(String(req.url || ''));
             const target = new URL(String(req.url));
@@ -227,6 +222,7 @@ describe('POST /api/presets/import-url integration', () => {
                 path: `${target.pathname}${target.search}`,
                 method: req.method,
                 headers: { ...req.headers, host: target.host },
+                agent: directProxyAgent,
             }, (proxyRes) => {
                 res.writeHead(proxyRes.statusCode, proxyRes.headers);
                 proxyRes.pipe(res);
@@ -254,6 +250,7 @@ describe('POST /api/presets/import-url integration', () => {
     });
 
     afterAll(async () => {
+        directProxyAgent?.destroy();
         await closeServer(upstreamServer);
         await closeServer(proxyServer);
         await closeServer(tlsServer);
@@ -264,26 +261,38 @@ describe('POST /api/presets/import-url integration', () => {
         upstreamHits = [];
         proxyHits = [];
         dispatchedRequests = [];
-        activeProxyResolver = () => '';
-        dnsRecords = new Map([
-            ['raw.githubusercontent.com', [{ address: '93.184.216.34', family: 4 }]],
-            ['presets.example.com', [{ address: '93.184.216.34', family: 4 }]],
-            ['hop1.example.com', [{ address: '93.184.216.34', family: 4 }]],
-            ['hop2.example.com', [{ address: '93.184.216.34', family: 4 }]],
-            ['hop3.example.com', [{ address: '93.184.216.34', family: 4 }]],
-            ['hop4.example.com', [{ address: '93.184.216.34', family: 4 }]],
-            ['tls.example.com', [{ address: '93.184.216.34', family: 4 }]],
-            ['wrong-host.example.com', [{ address: '93.184.216.34', family: 4 }]],
-            ['private-dns.example.com', [{ address: '127.0.0.1', family: 4 }]],
-            ['internal.nip.io', [{ address: '127.0.0.1', family: 4 }]],
-        ]);
+        initPrivateRequestFilter({
+            listen: false,
+            userAccounts: false,
+            mode: 'auto',
+            privateAddressWhitelist: [],
+            logBlocked: false,
+            logAllowed: false,
+            allowUnresolvedHosts: false,
+            enableKeepAlive: false,
+            requestProxyEnabled: false,
+        });
         upstreamHandler = (_req, res) => {
             res.writeHead(200, { 'content-type': 'application/json' });
             res.end(JSON.stringify({ temperature: 0.7, prompt_order: [] }));
         };
     });
 
-    function createFixtureFetch({ routeThroughProxy = false } = {}) {
+    afterEach(() => {
+        initPrivateRequestFilter({
+            listen: false,
+            userAccounts: false,
+            mode: 'auto',
+            privateAddressWhitelist: [],
+            logBlocked: false,
+            logAllowed: false,
+            allowUnresolvedHosts: false,
+            enableKeepAlive: false,
+            requestProxyEnabled: false,
+        });
+    });
+
+    function createFixtureFetch({ ca } = {}) {
         return async (url, init = {}) => {
             dispatchedRequests.push({ url: String(url), agent: init.agent });
             const parsed = new URL(String(url));
@@ -301,9 +310,12 @@ describe('POST /api/presets/import-url integration', () => {
                     headers: init.headers,
                 });
             }
+            if (parsed.hostname === 'missing-host.example.com') {
+                throw Object.assign(new Error('getaddrinfo ENOTFOUND missing-host.example.com'), { code: 'ENOTFOUND' });
+            }
             if (parsed.protocol === 'https:' && (parsed.hostname === 'tls.example.com' || parsed.hostname === 'wrong-host.example.com')) {
                 const agent = new https.Agent({
-                    ca: init.agent?.ca,
+                    ca,
                     servername: parsed.hostname,
                     checkServerIdentity: (_host, cert) => tls.checkServerIdentity(parsed.hostname, cert),
                 });
@@ -315,11 +327,8 @@ describe('POST /api/presets/import-url integration', () => {
                     agent,
                 });
             }
-            if (routeThroughProxy && init.agent) {
-                return nodeFetch(String(url), init);
-            }
-            const configuredAnswers = dnsRecords.get(parsed.hostname);
-            if (init.agent && (!configuredAnswers || configuredAnswers.some(entry => entry.address !== '93.184.216.34'))) {
+            // Let literal 127.0.0.1 / private hosts run against the real untrusted agent.
+            if (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost') {
                 return nodeFetch(String(url), init);
             }
             const rest = { ...init, headers: { ...(init.headers || {}), host: parsed.host } };
@@ -328,20 +337,11 @@ describe('POST /api/presets/import-url integration', () => {
         };
     }
 
-    function createApp({ ca, routeThroughProxy = false } = {}) {
+    function createApp({ ca } = {}) {
         const app = express();
         app.use(express.json());
         app.post('/api/presets/import-url', createImportUrlHandler({
-            resolveAll: async (hostname) => {
-                const answers = dnsRecords.get(hostname);
-                if (!answers) {
-                    throw Object.assign(new Error(`queryA ENOTFOUND ${hostname}`), { code: 'ENOTFOUND' });
-                }
-                return answers;
-            },
-            resolveProxy: async (url) => activeProxyResolver(url),
-            fetchImpl: createFixtureFetch({ routeThroughProxy }),
-            ca,
+            fetchImpl: createFixtureFetch({ ca }),
         }));
         return app;
     }
@@ -352,7 +352,7 @@ describe('POST /api/presets/import-url integration', () => {
         expect(MAX_JSON_DEPTH).toBe(32);
     });
 
-    test('mounts POST /import-url on src/endpoints/presets.js router', async () => {
+    test('mounts POST /import-url on src/endpoints/presets.js router and honors global privateAddressWhitelist', async () => {
         const app = express();
         app.use(express.json());
         app.use('/api/presets', presetsRouter);
@@ -361,12 +361,58 @@ describe('POST /api/presets/import-url integration', () => {
         expect(missingRes.status).toBe(400);
         expect(missingRes.body).toMatchObject({ ok: false, code: 'missing_url' });
 
-        const ssrfRes = await request(app).post('/api/presets/import-url').send({ url: 'http://127.0.0.1/preset.json' });
-        expect(ssrfRes.status).toBe(400);
-        expect(ssrfRes.body).toMatchObject({ ok: false, code: 'ssrf_blocked' });
+        // With empty whitelist, private IP on non-default port is blocked by getUntrustedRequestAgent() -> 400 ssrf_blocked.
+        const blockedRes = await request(app)
+            .post('/api/presets/import-url')
+            .send({ url: `http://127.0.0.1:${upstreamPort}/preset.json` });
+        expect(blockedRes.status).toBe(400);
+        expect(blockedRes.body).toMatchObject({ ok: false, code: 'ssrf_blocked' });
+        expect(upstreamHits).toHaveLength(0);
+
+        // When 127.0.0.1/32 is added to privateAddressWhitelist.allowedRanges, non-default port import succeeds.
+        initPrivateRequestFilter({
+            listen: false,
+            userAccounts: false,
+            mode: 'auto',
+            privateAddressWhitelist: ['127.0.0.1/32'],
+            logBlocked: false,
+            logAllowed: false,
+            allowUnresolvedHosts: false,
+            enableKeepAlive: false,
+            requestProxyEnabled: false,
+        });
+        const whitelistedRes = await request(app)
+            .post('/api/presets/import-url')
+            .send({ url: `http://127.0.0.1:${upstreamPort}/local-preset.json` });
+        expect(whitelistedRes.status).toBe(200);
+        expect(whitelistedRes.body).toEqual({
+            ok: true,
+            name: 'local-preset',
+            sourceUrl: `http://127.0.0.1:${upstreamPort}/local-preset.json`,
+            resolvedUrl: `http://127.0.0.1:${upstreamPort}/local-preset.json`,
+            preset: { temperature: 0.7, prompt_order: [] },
+        });
+
+        // When privateAddressWhitelist.mode is explicitly false, private host import is also allowed.
+        initPrivateRequestFilter({
+            listen: true,
+            userAccounts: false,
+            mode: false,
+            privateAddressWhitelist: [],
+            logBlocked: false,
+            logAllowed: false,
+            allowUnresolvedHosts: false,
+            enableKeepAlive: false,
+            requestProxyEnabled: false,
+        });
+        const disabledFilterRes = await request(app)
+            .post('/api/presets/import-url')
+            .send({ url: `http://127.0.0.1:${upstreamPort}/unfiltered.json` });
+        expect(disabledFilterRes.status).toBe(200);
+        expect(disabledFilterRes.body.name).toBe('unfiltered');
     });
 
-    test('imports valid preset JSON from GitHub blob URL and derives preset name', async () => {
+    test('imports valid preset JSON from GitHub blob URL and derives preset name while passing getUntrustedRequestAgent', async () => {
         const res = await request(createApp())
             .post('/api/presets/import-url')
             .send({ url: 'https://github.com/owner/repo/blob/main/presets/Clean%20Preset.json?v=1#top' });
@@ -380,7 +426,7 @@ describe('POST /api/presets/import-url integration', () => {
             preset: { temperature: 0.7, prompt_order: [] },
         });
         expect(upstreamHits).toEqual(['/owner/repo/main/presets/Clean%20Preset.json?v=1']);
-        expect(dispatchedRequests[0].agent).toBeDefined();
+        expect(dispatchedRequests[0].agent).toBe(getUntrustedRequestAgent());
     });
 
     test('falls back to "Imported Preset" when resolved path has no filename stem', async () => {
@@ -390,52 +436,6 @@ describe('POST /api/presets/import-url integration', () => {
 
         expect(res.status).toBe(200);
         expect(res.body.name).toBe('Imported Preset');
-    });
-
-    test('direct path enforces private DNS and DNS rebinding checks in GuardedHttpAgent', async () => {
-        let caughtPrivate;
-        try {
-            await fetchRemotePresetJson('http://rebind.example.com/preset.json', {
-                resolveAll: async () => [{ address: '127.0.0.1', family: 4 }],
-                resolveProxy: async () => '',
-            });
-        } catch (error) {
-            caughtPrivate = error;
-        }
-        expect(caughtPrivate).toBeInstanceOf(PresetUrlImportError);
-        expect(caughtPrivate.status).toBe(400);
-        expect(caughtPrivate.code).toBe('ssrf_blocked');
-
-        let caughtEmptyDns;
-        try {
-            await fetchRemotePresetJson('http://empty-dns.example.com/preset.json', {
-                resolveAll: async () => [],
-                resolveProxy: async () => '',
-            });
-        } catch (error) {
-            caughtEmptyDns = error;
-        }
-        expect(caughtEmptyDns).toBeInstanceOf(PresetUrlImportError);
-        expect(caughtEmptyDns.status).toBe(502);
-        expect(caughtEmptyDns.code).toBe('dns_error');
-
-        // Rebinding across hops: hop 1 resolves to public IP and redirects back to same host, hop 2 rebinds in DNS to 127.0.0.1.
-        upstreamHandler = (req, res) => {
-            if (req.url === '/rebind-hop.json') {
-                dnsRecords.set('presets.example.com', [{ address: '127.0.0.1', family: 4 }]);
-                res.writeHead(302, { Location: 'http://presets.example.com/rebound.json' });
-                res.end();
-                return;
-            }
-            res.writeHead(200, { 'content-type': 'application/json' });
-            res.end(JSON.stringify({ temperature: 0.7 }));
-        };
-        const rebindRes = await request(createApp())
-            .post('/api/presets/import-url')
-            .send({ url: 'http://presets.example.com/rebind-hop.json' });
-        expect(rebindRes.status).toBe(400);
-        expect(rebindRes.body).toMatchObject({ ok: false, code: 'ssrf_blocked' });
-        expect(upstreamHits).toEqual(['/rebind-hop.json']);
     });
 
     test('follows up to 3 redirect hops and updates resolvedUrl and name', async () => {
@@ -451,7 +451,7 @@ describe('POST /api/presets/import-url integration', () => {
                 return;
             }
             if (req.url === '/step2.json') {
-                res.writeHead(307, { Location: 'http://hop3.example.com/final-preset.json' });
+                res.writeHead(307, { Location: 'http://hop3.example.com:8443/final-preset.json' });
                 res.end();
                 return;
             }
@@ -468,7 +468,7 @@ describe('POST /api/presets/import-url integration', () => {
             ok: true,
             name: 'final-preset',
             sourceUrl: 'http://presets.example.com/start.json',
-            resolvedUrl: 'http://hop3.example.com/final-preset.json',
+            resolvedUrl: 'http://hop3.example.com:8443/final-preset.json',
             preset: { temperature: 0.9 },
         });
     });
@@ -493,15 +493,15 @@ describe('POST /api/presets/import-url integration', () => {
         expect(res.body).toMatchObject({ ok: false, code: 'redirect_limit_exceeded' });
     });
 
-    test('blocks redirect hops targeting 127.0.0.1 or private DNS with 400 ssrf_blocked', async () => {
+    test('blocks redirect hops targeting unwhitelisted 127.0.0.1 via getUntrustedRequestAgent with 400 ssrf_blocked', async () => {
         upstreamHandler = (req, res) => {
             if (req.url === '/to-ip.json') {
-                res.writeHead(302, { Location: 'http://127.0.0.1/secret.json' });
+                res.writeHead(302, { Location: `http://127.0.0.1:${upstreamPort}/secret.json` });
                 res.end();
                 return;
             }
-            res.writeHead(302, { Location: 'http://private-dns.example.com/secret.json' });
-            res.end();
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ leaked: true }));
         };
 
         const ipRes = await request(createApp())
@@ -509,14 +509,7 @@ describe('POST /api/presets/import-url integration', () => {
             .send({ url: 'http://presets.example.com/to-ip.json' });
         expect(ipRes.status).toBe(400);
         expect(ipRes.body).toMatchObject({ ok: false, code: 'ssrf_blocked' });
-
-        const dnsRes = await request(createApp())
-            .post('/api/presets/import-url')
-            .send({ url: 'http://presets.example.com/to-dns.json' });
-        expect(dnsRes.status).toBe(400);
-        expect(dnsRes.body).toMatchObject({ ok: false, code: 'ssrf_blocked' });
-        expect(upstreamHits).toEqual(['/to-ip.json', '/to-dns.json']);
-        expect(dispatchedRequests).toHaveLength(3);
+        expect(upstreamHits).toEqual(['/to-ip.json']);
     });
 
     test('rejects redirect without Location or with invalid Location with 502 invalid_redirect', async () => {
@@ -543,68 +536,38 @@ describe('POST /api/presets/import-url integration', () => {
         expect(badLoc.body).toMatchObject({ ok: false, code: 'invalid_redirect' });
     });
 
-    test('skips local DNS resolution when routing through an active proxy while still blocking literal private hosts', async () => {
-        activeProxyResolver = () => `http://127.0.0.1:${proxyPort}`;
+    test('routes through active global request proxy via getUntrustedRequestAgent', async () => {
+        const snapshot = captureRequestProxyState();
+        try {
+            initPrivateRequestFilter({
+                listen: false,
+                userAccounts: false,
+                mode: 'auto',
+                privateAddressWhitelist: [],
+                logBlocked: false,
+                logAllowed: false,
+                allowUnresolvedHosts: false,
+                enableKeepAlive: false,
+                requestProxyEnabled: false,
+            });
+            initRequestProxy({
+                enabled: true,
+                url: `http://127.0.0.1:${proxyPort}`,
+                bypass: [],
+                enableKeepAlive: false,
+                privateRequestFilterEnabled: false,
+                quiet: true,
+            });
 
-        // Domain absent from local DNS (resolveAll throws ENOTFOUND) still succeeds via proxy with original hostname.
-        const proxyOnlyRes = await request(createApp({ routeThroughProxy: true }))
-            .post('/api/presets/import-url')
-            .send({ url: 'http://proxy-only.example.com/preset.json' });
-
-        expect(proxyOnlyRes.status).toBe(200);
-        expect(proxyOnlyRes.body).toMatchObject({
-            ok: true,
-            name: 'preset',
-            preset: { temperature: 0.7, prompt_order: [] },
-        });
-        expect(proxyHits).toEqual(['http://proxy-only.example.com/preset.json']);
-
-        // Literal private targets and localhost are still blocked before touching the proxy.
-        proxyHits = [];
-        for (const blockedLiteral of ['http://127.0.0.1/preset.json', 'http://localhost/preset.json', 'http://[::1]/preset.json']) {
-            const blockedRes = await request(createApp({ routeThroughProxy: true }))
-                .post('/api/presets/import-url')
-                .send({ url: blockedLiteral });
-            expect(blockedRes.status).toBe(400);
-            expect(blockedRes.body).toMatchObject({ ok: false, code: 'ssrf_blocked' });
+            const res = await fetchRemotePresetJson('http://proxy-only.example.com:8443/proxied.json');
+            expect(res).toMatchObject({
+                name: 'proxied',
+                preset: { temperature: 0.7, prompt_order: [] },
+            });
+            expect(proxyHits).toEqual(['http://proxy-only.example.com:8443/proxied.json']);
+        } finally {
+            restoreRequestProxyState(snapshot);
         }
-        expect(proxyHits).toHaveLength(0);
-    });
-
-    test('forwards requests with original hostname through active proxy via guarded agent', async () => {
-        activeProxyResolver = () => `http://127.0.0.1:${proxyPort}`;
-
-        const res = await request(createApp({ ca: tlsCaPem, routeThroughProxy: true }))
-            .post('/api/presets/import-url')
-            .send({ url: 'http://presets.example.com/proxied.json' });
-
-        expect(res.status).toBe(200);
-        expect(res.body).toMatchObject({
-            ok: true,
-            name: 'proxied',
-            preset: { temperature: 0.7, prompt_order: [] },
-        });
-        expect(proxyHits).toEqual(['http://presets.example.com/proxied.json']);
-        expect(dispatchedRequests).toHaveLength(1);
-        expect(dispatchedRequests[0].agent?.ca).toBe(tlsCaPem);
-    });
-
-    test('destroys guarded proxy agent when fetchRemotePresetJson signal aborts', async () => {
-        const controller = new AbortController();
-        let capturedAgent = null;
-        await expect(fetchRemotePresetJson('https://presets.example.com/proxied-abort.json', {
-            signal: controller.signal,
-            ca: tlsCaPem,
-            resolveAll: async () => [{ address: '93.184.216.34', family: 4 }],
-            resolveProxy: async () => `http://127.0.0.1:${proxyPort}`,
-            fetchImpl: async (_url, init) => {
-                capturedAgent = init.agent;
-                controller.abort(new DOMException('Cancelled', 'AbortError'));
-                throw new DOMException('Cancelled', 'AbortError');
-            },
-        })).rejects.toMatchObject({ name: 'AbortError' });
-        expect(capturedAgent?.ca).toBe(tlsCaPem);
-        expect(capturedAgent?.disposed).toBe(true);
     });
 
     test('rejects responses exceeding 2 MiB via Content-Length and chunked streaming with 413 response_too_large', async () => {
@@ -713,7 +676,6 @@ describe('POST /api/presets/import-url integration', () => {
         expect(httpErrRes.status).toBe(502);
         expect(httpErrRes.body).toMatchObject({ ok: false, code: 'upstream_http_error', status: 404 });
 
-        dnsRecords.set('dead.example.com', [{ address: '93.184.216.34', family: 4 }]);
         const connFailRes = await request(createApp())
             .post('/api/presets/import-url')
             .send({ url: 'http://dead.example.com/preset.json' });
@@ -721,7 +683,7 @@ describe('POST /api/presets/import-url integration', () => {
         expect(connFailRes.body).toMatchObject({ ok: false, code: 'connection_failed' });
     });
 
-    test('Review Focus #5: client socket disconnect aborts hanging upstream HTTP request immediately', async () => {
+    test('client socket disconnect aborts hanging upstream HTTP request immediately', async () => {
         let notifyConnected;
         let notifyClosed;
         let upstreamClosedFlag = false;
@@ -770,7 +732,7 @@ describe('POST /api/presets/import-url integration', () => {
         }
     });
 
-    test('Review Focus #5: client socket disconnect mid-stream aborts active upstream body read', async () => {
+    test('client socket disconnect mid-stream aborts active upstream body read', async () => {
         let notifyBodyStarted;
         let notifyClosed;
         let upstreamClosedFlag = false;
@@ -835,14 +797,12 @@ describe('POST /api/presets/import-url integration', () => {
         });
 
         await expect(fetchRemotePresetJson('https://presets.example.com/web-stream.json', {
-            resolveAll: async () => [{ address: '93.184.216.34', family: 4 }],
-            resolveProxy: async () => '',
             fetchImpl: async () => new Response(stream, { status: 200, headers: { 'content-type': 'application/json' } }),
         })).rejects.toMatchObject({ status: 413, code: 'response_too_large' });
         expect(canceled).toBe(true);
     });
 
-    test('Final Fix #6: synchronous close on custom EventEmitter stream never overrides 413 response_too_large or AbortError', async () => {
+    test('synchronous close on custom EventEmitter stream never overrides 413 response_too_large or AbortError', async () => {
         const makeSyncCloseResponse = () => {
             const body = new EventEmitter();
             body.readableEnded = false;
@@ -860,8 +820,6 @@ describe('POST /api/presets/import-url integration', () => {
 
         const oversizedBodyRes = makeSyncCloseResponse();
         const oversizedPromise = fetchRemotePresetJson('https://presets.example.com/sync-close-large.json', {
-            resolveAll: async () => [{ address: '93.184.216.34', family: 4 }],
-            resolveProxy: async () => '',
             fetchImpl: async () => {
                 setTimeout(() => {
                     oversizedBodyRes.body.emit('data', Buffer.alloc(MAX_PRESET_BYTES + 1, 'a'));
@@ -875,8 +833,6 @@ describe('POST /api/presets/import-url integration', () => {
         const controller = new AbortController();
         const abortPromise = fetchRemotePresetJson('https://presets.example.com/sync-close-abort.json', {
             signal: controller.signal,
-            resolveAll: async () => [{ address: '93.184.216.34', family: 4 }],
-            resolveProxy: async () => '',
             fetchImpl: async () => {
                 setTimeout(() => controller.abort(new DOMException('Cancelled', 'AbortError')), 0);
                 return abortBodyRes;
@@ -885,12 +841,10 @@ describe('POST /api/presets/import-url integration', () => {
         await expect(abortPromise).rejects.toMatchObject({ name: 'AbortError' });
     });
 
-    test('Final Fix #6: unexpected internal AbortError while client is connected maps to 502 connection_failed instead of 499', async () => {
+    test('unexpected internal AbortError while client is connected maps to 502 connection_failed instead of 499', async () => {
         const app = express();
         app.use(express.json());
         app.post('/api/presets/import-url', createImportUrlHandler({
-            resolveAll: async () => [{ address: '93.184.216.34', family: 4 }],
-            resolveProxy: async () => '',
             fetchImpl: async () => {
                 const err = new Error('Internal transport abort');
                 err.name = 'AbortError';

@@ -24,7 +24,6 @@ const ALL_IMPORT_ERROR_CODES = [
     'invalid_url',
     'unsupported_protocol',
     'url_credentials_forbidden',
-    'non_default_port',
     'ssrf_blocked',
     'response_too_large',
     'invalid_json',
@@ -280,7 +279,7 @@ describe('workbench feature presets section & helpers', () => {
         expect(document.querySelector('dialog.wb-fp-url-dialog')).toBeNull();
     });
 
-    test('translates all 18 backend import error codes without raw English fallback and saves data.preset directly without re-stringifying/re-parsing', async () => {
+    test('translates all backend import error codes without raw English fallback and saves data.preset directly without re-stringifying/re-parsing', async () => {
         for (const loc of ['zh-cn', 'zh-tw']) {
             const ctxLoc = makeLocaleContext(loc);
             globalThis.Luker = { getContext: () => ctxLoc };
@@ -337,7 +336,7 @@ describe('workbench feature presets section & helpers', () => {
             }),
         }));
 
-        const res = await importPresetFromUrlToLibrary('https://example.com/remote-clean.json', {
+        const res = await importPresetFromUrlToLibrary('https://example.com:8443/remote-clean.json', {
             context: ctxEn,
             fetchImpl: fetchOk,
         });
