@@ -45,14 +45,6 @@ final class ViewController: UIViewController {
     private var isUnconfiguredLite: Bool {
         LukerBuildFlavor.isLite && !LukerEndpointConfig.shared.selection.hasConfiguredRemoteEndpoint
     }
-    private struct ActiveJSDialogSession {
-        let attemptID: UUID
-        weak var host: UIViewController?
-        weak var alert: UIAlertController?
-        let cancel: () -> Void
-        let rehost: () -> Void
-    }
-
     private final class DownloadTempCleanupToken {
         private var fileURL: URL?
 
@@ -73,12 +65,16 @@ final class ViewController: UIViewController {
 
     private var bootGeneration = 0
     private var navigationFailureAlertShown = false
+    private let modalQueue = LukerModalPresentationQueue()
+    private var isWaitingForModalTransition = false
+    private var externalModalWatchWorkItem: DispatchWorkItem?
+    private var activeMainJSDialogTaskID: UUID?
+    private weak var activeMainJSDialogHost: UIViewController?
     private let popupCoordinator = LukerManagedPopupCoordinator<LukerPopupWebViewController>()
     private var popupViewController: LukerPopupWebViewController? {
         get { popupCoordinator.activePopup }
         set { popupCoordinator.activePopup = newValue }
     }
-    private var activeMainJSDialogs: [UUID: ActiveJSDialogSession] = [:]
 
     // MARK: - HTTP authentication state
 
@@ -86,7 +82,7 @@ final class ViewController: UIViewController {
         NSURLAuthenticationMethodHTTPBasic,
         NSURLAuthenticationMethodHTTPDigest,
     ]
-    private static let httpAuthDialogRetryInterval: TimeInterval = 0.5
+    private static let externalModalPollInterval: TimeInterval = 0.25
 
     private var recentHttpAuthAttempts: [String: LukerHttpAuthCredentials] = [:]
     private let httpAuthChallenges = LukerHttpAuthChallengeQueue<
@@ -94,14 +90,11 @@ final class ViewController: UIViewController {
         LukerPopupWebViewController,
         UIAlertController
     >()
-    private var httpAuthRetryScheduled = false
-    private var httpAuthWaitingOnTransition = false
     private var downloadDestinations: [ObjectIdentifier: URL] = [:]
     private let handledFailedDownloads = NSHashTable<WKDownload>.weakObjects()
     private var safeModeTripped = false
     private var safeModeBanner: UIView?
     private var pendingCrashShown = false
-    private var pendingCrashRetryCount = 0
     private var isExportingDiagnostics = false
     private var runtimePrepareTask: UIBackgroundTaskIdentifier = .invalid
     private var isViewTransitioning = false
@@ -184,6 +177,8 @@ final class ViewController: UIViewController {
     deinit {
         foregroundRecovery.cancel()
         viewportSyncWorkItem?.cancel()
+        externalModalWatchWorkItem?.cancel()
+        modalQueue.cancelAll()
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -228,10 +223,11 @@ final class ViewController: UIViewController {
             presentEndpointSettings()
         }
         #endif
-        schedulePendingEndpointSettingsIfReady()
+        if LukerDeepLinkRouter.shared.pendingEndpointSettings {
+            presentEndpointSettings()
+        }
         if case .needsEndpointSetup = currentBootState,
-           !didAutoPresentInitialLiteSetup,
-           presentedViewController == nil {
+           !didAutoPresentInitialLiteSetup {
             didAutoPresentInitialLiteSetup = true
             presentEndpointSettings()
         }
@@ -239,6 +235,16 @@ final class ViewController: UIViewController {
         // home page must still show the previous run's report and export path.
         showPendingCrashIfNeeded()
         presentNextHttpAuthDialog()
+        drainModalQueue()
+    }
+
+    override func dismiss(animated flag: Bool, completion: (() -> Void)? = nil) {
+        super.dismiss(animated: flag) { [weak self] in
+            completion?()
+            DispatchQueue.main.async { [weak self] in
+                self?.drainModalQueue()
+            }
+        }
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -319,7 +325,10 @@ final class ViewController: UIViewController {
     }
 
     func handleSceneDidBecomeActive() {
-        schedulePendingEndpointSettingsIfReady()
+        if LukerDeepLinkRouter.shared.pendingEndpointSettings {
+            presentEndpointSettings()
+        }
+        drainModalQueue()
         handleForegroundResume()
     }
 
@@ -892,76 +901,198 @@ final class ViewController: UIViewController {
         }
     }
 
-    private func resumeDeferredDialogsAfterModalDismissal() {
-        schedulePendingEndpointSettingsIfReady()
-        showPendingCrashIfNeeded()
-        presentNextHttpAuthDialog()
+    // MARK: - Serial FIFO modal queue
+
+    private func enqueueModal(_ task: LukerModalTask) {
+        if !Thread.isMainThread {
+            DispatchQueue.main.async { [weak self] in
+                self?.enqueueModal(task)
+            }
+            return
+        }
+        modalQueue.enqueue(task)
+        drainModalQueue()
     }
 
-    private func resumeDeferredDialogsWhenRootSettles(
-        remainingDeferrals: Int = LukerModalTransitionPolicy.maxTransitionDeferrals
+    private func cancelScopedModals(_ scopeID: AnyHashable) {
+        if !Thread.isMainThread {
+            DispatchQueue.main.async { [weak self] in
+                self?.cancelScopedModals(scopeID)
+            }
+            return
+        }
+        modalQueue.cancelTasks { task in
+            if case .jsDialog(let taskScope) = task.category {
+                return taskScope == scopeID
+            }
+            return false
+        }
+        drainModalQueue()
+    }
+
+    private func stopExternalModalObservation() {
+        externalModalWatchWorkItem?.cancel()
+        externalModalWatchWorkItem = nil
+    }
+
+    private func scheduleExternalModalObservation() {
+        guard externalModalWatchWorkItem == nil else { return }
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.externalModalWatchWorkItem = nil
+            self.drainModalQueue()
+        }
+        externalModalWatchWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.externalModalPollInterval, execute: item)
+    }
+
+    private func scheduleModalTransitionWakeup(
+        _ target: LukerModalTransitionWaitTarget,
+        host: UIViewController
     ) {
-        let step = LukerModalTransitionPolicy.decideDeferredDialogResumeStep(
-            hasActiveManagedPopup: popupViewController != nil,
-            root: modalHostSnapshot(for: self),
-            remainingDeferrals: remainingDeferrals
-        )
-        switch step {
-        case .resumeNow:
-            resumeDeferredDialogsAfterModalDismissal()
-        case .waitForPresentedDismissal(let useCoordinator, let hopMainQueue):
-            let coordinator = useCoordinator ? presentedViewController?.lukerActiveModalTransitionCoordinator : nil
-            Self.lukerRunAfterTransition(
-                on: coordinator,
-                hopMainQueueAfterCoordinator: hopMainQueue
-            ) { [weak self] in
-                self?.resumeDeferredDialogsWhenRootSettles(remainingDeferrals: remainingDeferrals - 1)
-            }
-        case .waitForHostTransition(let useCoordinator):
-            let coordinator = useCoordinator ? transitionCoordinator : nil
-            Self.lukerRunAfterTransition(
-                on: coordinator,
-                hopMainQueueAfterCoordinator: coordinator != nil
-            ) { [weak self] in
-                self?.resumeDeferredDialogsWhenRootSettles(remainingDeferrals: remainingDeferrals - 1)
-            }
-        case .skip:
-            break
+        guard !isWaitingForModalTransition else { return }
+        isWaitingForModalTransition = true
+        scheduleAfterModalTransitionWait(target, targetHost: host) { [weak self] in
+            guard let self else { return }
+            self.isWaitingForModalTransition = false
+            self.drainModalQueue()
         }
     }
 
-    /// Presents a modal controller once any in-flight UIKit modal transition
-    /// settles. `remainingDeferrals` bounds retries to `LukerModalTransitionPolicy.maxTransitionDeferrals`.
-    private func presentModalWhenReady(
-        preferredHost: UIViewController? = nil,
-        remainingDeferrals: Int = LukerModalTransitionPolicy.maxTransitionDeferrals,
-        suppressedDebugMessage: String,
-        onSkipped: (() -> Void)? = nil,
-        buildController: @escaping (UIViewController) -> UIViewController
+    private func drainModalQueue() {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in
+                self?.drainModalQueue()
+            }
+            return
+        }
+        guard !modalQueue.hasActiveTask else {
+            stopExternalModalObservation()
+            return
+        }
+        guard !modalQueue.isEmpty else {
+            stopExternalModalObservation()
+            return
+        }
+
+        let activeHost = activePresentationHost
+        let rootReadiness = modalHostReadiness(for: self)
+        let activeReadiness = (activeHost === self) ? rootReadiness : modalHostReadiness(for: activeHost)
+        let canPresentOnRoot = (popupViewController == nil) && isViewAppeared && (rootReadiness == .readyNow)
+        let canPresentOnActiveHost = (activeHost === self) ? canPresentOnRoot : (activeReadiness == .readyNow)
+
+        let started = modalQueue.tryStartNext(
+            canPresentOnRoot: canPresentOnRoot,
+            canPresentOnActiveHost: canPresentOnActiveHost
+        ) { [weak self] in
+            DispatchQueue.main.async { [weak self] in
+                self?.drainModalQueue()
+            }
+        }
+        if started {
+            stopExternalModalObservation()
+            return
+        }
+
+        guard !modalQueue.isEmpty, !modalQueue.hasActiveTask else {
+            stopExternalModalObservation()
+            return
+        }
+
+        if modalQueue.hasNonRootOnlyPendingTask {
+            switch activeReadiness {
+            case .readyNow:
+                break
+            case .waitingForTransition(let target):
+                scheduleModalTransitionWakeup(target, host: activeHost)
+            case .occupied:
+                if activeHost.presentedViewController != nil {
+                    scheduleExternalModalObservation()
+                }
+            }
+            return
+        }
+
+        if modalQueue.hasRootOnlyPendingTask, popupViewController == nil, isViewAppeared {
+            switch rootReadiness {
+            case .readyNow:
+                break
+            case .waitingForTransition(let target):
+                scheduleModalTransitionWakeup(target, host: self)
+            case .occupied:
+                if presentedViewController != nil {
+                    scheduleExternalModalObservation()
+                }
+            }
+        }
+    }
+
+    private func buildShareSheet(
+        for url: URL,
+        host: UIViewController,
+        cleanupToken: DownloadTempCleanupToken?,
+        onDismissed: @escaping () -> Void
+    ) -> UIActivityViewController {
+        let activity = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        activity.completionWithItemsHandler = { _, _, _, _ in
+            cleanupToken?.cleanupNow()
+            onDismissed()
+        }
+        if let popover = activity.popoverPresentationController {
+            popover.sourceView = host.view
+            popover.permittedArrowDirections = []
+            popover.sourceRect = CGRect(
+                x: host.view.bounds.midX,
+                y: host.view.bounds.midY,
+                width: 1,
+                height: 1
+            )
+        }
+        return activity
+    }
+
+    /// Hands off from a download-saved alert to its share sheet within the same
+    /// active serial modal slot so the file stays alive and other queued modals
+    /// cannot preempt the user's Share action while the alert dismisses.
+    private func presentShareSheetInActiveSlot(
+        for url: URL,
+        preferredHost: UIViewController?,
+        cleanupToken: DownloadTempCleanupToken,
+        complete: @escaping () -> Void
     ) {
         let host = resolveModalPresentationHost(preferred: preferredHost)
-        let step = modalPresentationStep(for: host, remainingDeferrals: remainingDeferrals)
-        switch step {
-        case .presentNow:
-            let modal = buildController(host)
-            host.present(modal, animated: true)
-        case .waitForPresentedDismissal, .waitForHostTransition, .waitForRootPopupAttachment:
-            scheduleAfterModalTransitionStep(step, targetHost: host) { [weak self, weak preferredHost] in
+        switch modalHostReadiness(for: host) {
+        case .readyNow:
+            let activity = buildShareSheet(for: url, host: host, cleanupToken: cleanupToken, onDismissed: complete)
+            host.present(activity, animated: true)
+        case .waitingForTransition(let target):
+            scheduleAfterModalTransitionWait(target, targetHost: host) { [weak self, weak preferredHost] in
                 guard let self else {
-                    onSkipped?()
+                    cleanupToken.cleanupNow()
+                    complete()
                     return
                 }
-                self.presentModalWhenReady(
+                self.presentShareSheetInActiveSlot(
+                    for: url,
                     preferredHost: preferredHost,
-                    remainingDeferrals: remainingDeferrals - 1,
-                    suppressedDebugMessage: suppressedDebugMessage,
-                    onSkipped: onSkipped,
-                    buildController: buildController
+                    cleanupToken: cleanupToken,
+                    complete: complete
                 )
             }
-        case .abort:
-            LukerDebugTrail.shared.append(category: "native", text: suppressedDebugMessage)
-            onSkipped?()
+        case .occupied:
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.externalModalPollInterval) { [weak self, weak preferredHost] in
+                guard let self else {
+                    cleanupToken.cleanupNow()
+                    complete()
+                    return
+                }
+                self.presentShareSheetInActiveSlot(
+                    for: url,
+                    preferredHost: preferredHost,
+                    cleanupToken: cleanupToken,
+                    complete: complete
+                )
+            }
         }
     }
 
@@ -975,90 +1106,86 @@ final class ViewController: UIViewController {
                 ? DownloadTempCleanupToken(fileURL: url)
                 : nil
         )
-        presentModalWhenReady(
-            preferredHost: presenter,
-            suppressedDebugMessage: "share sheet suppressed: modal presentation unavailable file=\(url.lastPathComponent)",
-            onSkipped: {
-                token?.cleanupNow()
-            },
-            buildController: { [weak self] host in
-                let activity = UIActivityViewController(activityItems: [url], applicationActivities: nil)
-                activity.completionWithItemsHandler = { [weak self] _, _, _, _ in
+        let category: LukerModalTaskCategory = (token != nil) ? .download : .appModal
+        enqueueModal(LukerModalTask(
+            category: category,
+            requiresRootHost: false,
+            present: { [weak self, weak presenter] complete in
+                guard let self else {
                     token?.cleanupNow()
-                    self?.resumeDeferredDialogsAfterModalDismissal()
+                    return false
                 }
-                if let popover = activity.popoverPresentationController {
-                    popover.sourceView = host.view
-                    popover.permittedArrowDirections = []
-                    popover.sourceRect = CGRect(
-                        x: host.view.bounds.midX,
-                        y: host.view.bounds.midY,
-                        width: 1,
-                        height: 1
-                    )
-                }
-                return activity
+                let host = self.resolveModalPresentationHost(preferred: presenter)
+                let activity = self.buildShareSheet(for: url, host: host, cleanupToken: token, onDismissed: complete)
+                host.present(activity, animated: true)
+                return true
+            },
+            onCancel: {
+                token?.cleanupNow()
             }
-        )
+        ))
     }
 
     private func showPendingCrashIfNeeded() {
         guard !pendingCrashShown else { return }
-        guard view.window != nil else { return }
-        guard canPresentModal(on: self), popupViewController == nil else {
-            guard pendingCrashRetryCount < 20 else { return }
-            pendingCrashRetryCount += 1
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-                self?.showPendingCrashIfNeeded()
+        enqueueModal(LukerModalTask(
+            category: .appModal,
+            deduplicationKey: "pending-crash",
+            requiresRootHost: true,
+            isStillValid: { [weak self] in
+                guard let self else { return false }
+                return !self.pendingCrashShown
+            },
+            present: { [weak self] complete in
+                guard let self, !self.pendingCrashShown else { return false }
+                guard let crash = LukerDiagnosticsCenter.shared.takePendingCrash() else { return false }
+                self.pendingCrashShown = true
+                let summary = String(crash.report.prefix(4000))
+                let message = """
+                \(NSLocalizedString("crash_report_dialog_intro", comment: ""))
+
+                \(summary)
+                """
+                let alert = UIAlertController(
+                    title: NSLocalizedString("crash_report_dialog_title", comment: ""),
+                    message: message,
+                    preferredStyle: .alert
+                )
+                alert.addAction(UIAlertAction(
+                    title: NSLocalizedString("diagnostics_export_bundle", comment: ""),
+                    style: .default
+                ) { [weak self] _ in
+                    complete()
+                    self?.exportDiagnosticsBundle()
+                })
+                alert.addAction(UIAlertAction(
+                    title: NSLocalizedString("crash_dialog_close", comment: ""),
+                    style: .cancel
+                ) { _ in
+                    complete()
+                })
+                alert.preferredAction = alert.actions.first
+                self.present(alert, animated: true)
+                return true
             }
-            return
-        }
-        guard let crash = LukerDiagnosticsCenter.shared.takePendingCrash() else { return }
-        pendingCrashShown = true
-        let summary = String(crash.report.prefix(4000))
-        let message = """
-        \(NSLocalizedString("crash_report_dialog_intro", comment: ""))
-
-        \(summary)
-        """
-        presentReportAlert(
-            title: NSLocalizedString("crash_report_dialog_title", comment: ""),
-            message: message
-        )
-    }
-
-    private func presentReportAlert(title: String, message: String) {
-        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(
-            title: NSLocalizedString("diagnostics_export_bundle", comment: ""),
-            style: .default
-        ) { [weak self] _ in
-            self?.exportDiagnosticsBundle()
-        })
-        alert.addAction(UIAlertAction(
-            title: NSLocalizedString("crash_dialog_close", comment: ""),
-            style: .cancel
-        ) { [weak self] _ in
-            self?.resumeDeferredDialogsAfterModalDismissal()
-        })
-        alert.preferredAction = alert.actions.first
-        present(alert, animated: true)
+        ))
     }
 
     private func showAlert(title: String?, message: String?) {
-        presentModalWhenReady(
-            suppressedDebugMessage: "alert suppressed title=\(title ?? "") message=\(message ?? "")",
-            onSkipped: { [weak self] in
-                self?.resumeDeferredDialogsWhenRootSettles()
-            },
-            buildController: { [weak self] _ in
+        enqueueModal(LukerModalTask(
+            category: .appModal,
+            requiresRootHost: false,
+            present: { [weak self] complete in
+                guard let self else { return false }
+                let host = self.activePresentationHost
                 let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
-                alert.addAction(UIAlertAction(title: NSLocalizedString("close", comment: ""), style: .default) { [weak self] _ in
-                    self?.resumeDeferredDialogsAfterModalDismissal()
+                alert.addAction(UIAlertAction(title: NSLocalizedString("close", comment: ""), style: .default) { _ in
+                    complete()
                 })
-                return alert
+                host.present(alert, animated: true)
+                return true
             }
-        )
+        ))
     }
 
     private func showSafeModeBanner() {
@@ -1107,59 +1234,7 @@ final class ViewController: UIViewController {
     // MARK: - Endpoint settings
 
     @objc private func handleOpenEndpointSettingsNotification() {
-        schedulePendingEndpointSettingsIfReady()
-    }
-
-    private func presentPendingEndpointSettingsIfReady() {
-        guard isViewAppeared,
-              canPresentModal(on: self),
-              popupViewController == nil else {
-            return
-        }
-        guard LukerDeepLinkRouter.shared.consumePendingEndpointSettings() else {
-            return
-        }
         presentEndpointSettings()
-    }
-
-    private func schedulePendingEndpointSettingsIfReady(
-        remainingDeferrals: Int = LukerModalTransitionPolicy.maxTransitionDeferrals
-    ) {
-        guard LukerDeepLinkRouter.shared.pendingEndpointSettings else { return }
-        guard Thread.isMainThread else {
-            DispatchQueue.main.async { [weak self] in
-                self?.schedulePendingEndpointSettingsIfReady(remainingDeferrals: remainingDeferrals)
-            }
-            return
-        }
-        guard isViewAppeared else { return }
-        let step = LukerModalTransitionPolicy.decideDeferredDialogResumeStep(
-            hasActiveManagedPopup: popupViewController != nil,
-            root: modalHostSnapshot(for: self),
-            remainingDeferrals: remainingDeferrals
-        )
-        switch step {
-        case .resumeNow:
-            presentPendingEndpointSettingsIfReady()
-        case .waitForPresentedDismissal(let useCoordinator, let hopMainQueue):
-            let coordinator = useCoordinator ? presentedViewController?.lukerActiveModalTransitionCoordinator : nil
-            Self.lukerRunAfterTransition(
-                on: coordinator,
-                hopMainQueueAfterCoordinator: hopMainQueue
-            ) { [weak self] in
-                self?.schedulePendingEndpointSettingsIfReady(remainingDeferrals: remainingDeferrals - 1)
-            }
-        case .waitForHostTransition(let useCoordinator):
-            let coordinator = useCoordinator ? transitionCoordinator : nil
-            Self.lukerRunAfterTransition(
-                on: coordinator,
-                hopMainQueueAfterCoordinator: coordinator != nil
-            ) { [weak self] in
-                self?.schedulePendingEndpointSettingsIfReady(remainingDeferrals: remainingDeferrals - 1)
-            }
-        case .skip:
-            break
-        }
     }
 
     func presentEndpointSettings() {
@@ -1169,78 +1244,81 @@ final class ViewController: UIViewController {
             }
             return
         }
-        guard isViewAppeared, viewIfLoaded?.window != nil else {
-            LukerDeepLinkRouter.shared.markPendingEndpointSettings()
-            return
-        }
-        guard canPresentModal(on: self), popupViewController == nil else {
-            LukerDeepLinkRouter.shared.markPendingEndpointSettings()
-            schedulePendingEndpointSettingsIfReady()
-            return
-        }
-        _ = LukerDeepLinkRouter.shared.consumePendingEndpointSettings()
-        let selection = LukerEndpointConfig.shared.selection
-        let isLite = LukerBuildFlavor.isLite
-        let alert = UIAlertController(
-            title: NSLocalizedString(
-                isLite ? "endpoint_lite_dialog_title" : "endpoint_dialog_title",
-                comment: ""
-            ),
-            message: NSLocalizedString(
-                isLite ? "endpoint_lite_dialog_message" : "endpoint_dialog_message",
-                comment: ""
-            ),
-            preferredStyle: .alert
-        )
-        alert.addTextField { field in
-            field.placeholder = NSLocalizedString("endpoint_dialog_hint", comment: "")
-            field.text = selection.customBaseURL?.absoluteString
-            field.keyboardType = .URL
-            field.autocapitalizationType = .none
-            field.autocorrectionType = .no
-            field.clearButtonMode = .whileEditing
-        }
-        alert.addAction(UIAlertAction(
-            title: NSLocalizedString("endpoint_dialog_save", comment: ""),
-            style: .default
-        ) { [weak self, weak alert] _ in
-            let value = alert?.textFields?.first?.text ?? ""
-            do {
-                _ = try LukerEndpointConfig.shared.save(value)
-                self?.applyEndpointChange()
-            } catch {
-                self?.showAlert(
-                    title: NSLocalizedString("endpoint_invalid_url", comment: ""),
-                    message: nil
+        enqueueModal(LukerModalTask(
+            category: .appModal,
+            deduplicationKey: "endpoint-settings",
+            requiresRootHost: true,
+            present: { [weak self] complete in
+                guard let self else { return false }
+                _ = LukerDeepLinkRouter.shared.consumePendingEndpointSettings()
+                let selection = LukerEndpointConfig.shared.selection
+                let isLite = LukerBuildFlavor.isLite
+                let alert = UIAlertController(
+                    title: NSLocalizedString(
+                        isLite ? "endpoint_lite_dialog_title" : "endpoint_dialog_title",
+                        comment: ""
+                    ),
+                    message: NSLocalizedString(
+                        isLite ? "endpoint_lite_dialog_message" : "endpoint_dialog_message",
+                        comment: ""
+                    ),
+                    preferredStyle: .alert
                 )
-            }
-        })
-        if isLite {
-            if selection.hasConfiguredRemoteEndpoint {
+                alert.addTextField { field in
+                    field.placeholder = NSLocalizedString("endpoint_dialog_hint", comment: "")
+                    field.text = selection.customBaseURL?.absoluteString
+                    field.keyboardType = .URL
+                    field.autocapitalizationType = .none
+                    field.autocorrectionType = .no
+                    field.clearButtonMode = .whileEditing
+                }
                 alert.addAction(UIAlertAction(
-                    title: NSLocalizedString("endpoint_lite_dialog_clear", comment: ""),
-                    style: .destructive
-                ) { [weak self] _ in
-                    LukerEndpointConfig.shared.reset()
-                    self?.applyEndpointChange()
+                    title: NSLocalizedString("endpoint_dialog_save", comment: ""),
+                    style: .default
+                ) { [weak self, weak alert] _ in
+                    let value = alert?.textFields?.first?.text ?? ""
+                    complete()
+                    do {
+                        _ = try LukerEndpointConfig.shared.save(value)
+                        self?.applyEndpointChange()
+                    } catch {
+                        self?.showAlert(
+                            title: NSLocalizedString("endpoint_invalid_url", comment: ""),
+                            message: nil
+                        )
+                    }
                 })
+                if isLite {
+                    if selection.hasConfiguredRemoteEndpoint {
+                        alert.addAction(UIAlertAction(
+                            title: NSLocalizedString("endpoint_lite_dialog_clear", comment: ""),
+                            style: .destructive
+                        ) { [weak self] _ in
+                            complete()
+                            LukerEndpointConfig.shared.reset()
+                            self?.applyEndpointChange()
+                        })
+                    }
+                } else {
+                    alert.addAction(UIAlertAction(
+                        title: NSLocalizedString("endpoint_dialog_reset", comment: ""),
+                        style: .destructive
+                    ) { [weak self] _ in
+                        complete()
+                        LukerEndpointConfig.shared.reset()
+                        self?.applyEndpointChange()
+                    })
+                }
+                alert.addAction(UIAlertAction(
+                    title: NSLocalizedString("cancel", comment: ""),
+                    style: .cancel
+                ) { _ in
+                    complete()
+                })
+                self.present(alert, animated: true)
+                return true
             }
-        } else {
-            alert.addAction(UIAlertAction(
-                title: NSLocalizedString("endpoint_dialog_reset", comment: ""),
-                style: .destructive
-            ) { [weak self] _ in
-                LukerEndpointConfig.shared.reset()
-                self?.applyEndpointChange()
-            })
-        }
-        alert.addAction(UIAlertAction(
-            title: NSLocalizedString("cancel", comment: ""),
-            style: .cancel
-        ) { [weak self] _ in
-            self?.resumeDeferredDialogsAfterModalDismissal()
-        })
-        present(alert, animated: true)
+        ))
     }
 
     private func refreshEndpointShortcutSubtitle() {
@@ -1268,56 +1346,48 @@ final class ViewController: UIViewController {
         return self
     }
 
-    private func canPresentModal(on host: UIViewController) -> Bool {
-        modalHostSnapshot(for: host).canPresentImmediately
-    }
-
     private func modalHostSnapshot(for host: UIViewController) -> LukerModalHostSnapshot {
         host.lukerModalHostSnapshot(isRootHost: host === self) { modal in
             (modal as? LukerPopupWebViewController)?.isClosing ?? false
         }
     }
 
-    private func modalPresentationStep(
-        for host: UIViewController,
-        remainingDeferrals: Int
-    ) -> LukerModalTransitionStep {
+    private func modalHostReadiness(for host: UIViewController) -> LukerModalHostReadiness {
         let targetSnapshot = modalHostSnapshot(for: host)
         let rootSnapshot = (host === self) ? targetSnapshot : modalHostSnapshot(for: self)
         let isPendingPopup = (host !== self)
             && (host === popupViewController)
             && (host.presentingViewController == nil)
         let isTargetClosing = (host as? LukerPopupWebViewController)?.isClosing ?? false
-        return LukerModalTransitionPolicy.decideModalPresentationStep(
+        return LukerModalTransitionPolicy.evaluateHostReadiness(
             target: targetSnapshot,
             root: rootSnapshot,
             isPendingManagedPopup: isPendingPopup,
-            isTargetClosing: isTargetClosing,
-            remainingDeferrals: remainingDeferrals
+            isTargetClosing: isTargetClosing
         )
     }
 
-    private func scheduleAfterModalTransitionStep(
-        _ step: LukerModalTransitionStep,
+    private func scheduleAfterModalTransitionWait(
+        _ target: LukerModalTransitionWaitTarget,
         targetHost: UIViewController,
-        _ retry: @escaping () -> Void
+        _ action: @escaping () -> Void
     ) {
-        switch step {
-        case .waitForPresentedDismissal(let useCoordinator, let hopMainQueue):
+        switch target {
+        case .presentedDismissal(let useCoordinator, let hopMainQueue):
             let coordinator = useCoordinator ? targetHost.presentedViewController?.lukerActiveModalTransitionCoordinator : nil
             Self.lukerRunAfterTransition(
                 on: coordinator,
                 hopMainQueueAfterCoordinator: hopMainQueue,
-                retry
+                action
             )
-        case .waitForHostTransition(let useCoordinator):
+        case .hostTransition(let useCoordinator):
             let coordinator = useCoordinator ? targetHost.transitionCoordinator : nil
             Self.lukerRunAfterTransition(
                 on: coordinator,
                 hopMainQueueAfterCoordinator: coordinator != nil,
-                retry
+                action
             )
-        case .waitForRootPopupAttachment(let usePresentedCoordinator, let useRootCoordinator):
+        case .rootPopupAttachment(let usePresentedCoordinator, let useRootCoordinator):
             let coordinator: UIViewControllerTransitionCoordinator?
             if usePresentedCoordinator {
                 coordinator = presentedViewController?.lukerActiveModalTransitionCoordinator
@@ -1329,10 +1399,8 @@ final class ViewController: UIViewController {
             Self.lukerRunAfterTransition(
                 on: coordinator,
                 hopMainQueueAfterCoordinator: coordinator != nil,
-                retry
+                action
             )
-        case .presentNow, .abort:
-            break
         }
     }
 
@@ -1369,31 +1437,15 @@ final class ViewController: UIViewController {
             isHostClosing: { [weak host] in
                 isHostClosing || ((host as? LukerPopupWebViewController)?.isClosing ?? false)
             },
-            onDismissed: { [weak self, weak host] in
-                guard let self else { return }
-                if let popup = host as? LukerPopupWebViewController {
-                    guard !popup.isClosing, self.popupViewController === popup else { return }
-                    self.resumeDeferredDialogsAfterModalDismissal()
-                } else {
-                    self.resumeDeferredDialogsWhenRootSettles()
-                }
+            onDismissed: { [weak self] in
+                self?.drainModalQueue()
             }
         )
     }
 
-    private func cancelMainJSDialogs(
-        hostedBy host: UIViewController? = nil,
-        isHostClosing: Bool = false
-    ) {
-        let entries = activeMainJSDialogs
-        for (id, session) in entries {
-            if let host {
-                guard session.host === host else { continue }
-            }
-            activeMainJSDialogs.removeValue(forKey: id)
-            dismissOrphanedAlert(session.alert, on: session.host, isHostClosing: isHostClosing)
-            session.cancel()
-        }
+    private func cancelMainJSDialogs() {
+        guard let webView else { return }
+        cancelScopedModals(ObjectIdentifier(webView))
     }
 
     private func handleMainJSDialogs(
@@ -1401,10 +1453,9 @@ final class ViewController: UIViewController {
         isPopupClosing: Bool,
         preserveHostDialogs: Bool
     ) {
-        let entries = activeMainJSDialogs
-        for (id, session) in entries {
+        if let activeTaskID = activeMainJSDialogTaskID {
             let disposition = LukerModalTransitionPolicy.mainJSDialogDisposition(
-                isHostedOnPopup: session.host === popup,
+                isHostedOnPopup: activeMainJSDialogHost === popup,
                 isPopupClosing: isPopupClosing,
                 preserveHostDialogs: preserveHostDialogs
             )
@@ -1412,14 +1463,13 @@ final class ViewController: UIViewController {
             case .keepOnPopup:
                 break
             case .rehostOnActiveHost:
-                activeMainJSDialogs.removeValue(forKey: id)
-                dismissOrphanedAlert(session.alert, on: session.host, isHostClosing: isPopupClosing)
-                session.rehost()
+                modalQueue.requeueActiveTaskToFront { $0.id == activeTaskID }
             case .cancelDialog:
-                activeMainJSDialogs.removeValue(forKey: id)
-                dismissOrphanedAlert(session.alert, on: session.host, isHostClosing: isPopupClosing)
-                session.cancel()
+                modalQueue.cancelTasks { $0.id == activeTaskID }
             }
+        }
+        if isPopupClosing, !preserveHostDialogs {
+            cancelMainJSDialogs()
         }
     }
 
@@ -1462,8 +1512,14 @@ final class ViewController: UIViewController {
             onDownload: { [weak self] download in
                 download.delegate = self
             },
+            onEnqueueModal: { [weak self] task in
+                self?.enqueueModal(task)
+            },
+            onCancelScopedModals: { [weak self] scopeID in
+                self?.cancelScopedModals(scopeID)
+            },
             onModalDismissed: { [weak self] in
-                self?.resumeDeferredDialogsAfterModalDismissal()
+                self?.drainModalQueue()
             },
             onClosed: { [weak self] in
                 guard let self else { return }
@@ -1476,35 +1532,29 @@ final class ViewController: UIViewController {
         createdController = controller
         controller.loadViewIfNeeded()
 
-        let initialStep = modalPresentationStep(
-            for: self,
-            remainingDeferrals: LukerModalTransitionPolicy.maxTransitionDeferrals
-        )
-        switch initialStep {
-        case .presentNow:
+        switch modalHostReadiness(for: self) {
+        case .readyNow:
             popupViewController = controller
             present(controller, animated: true) { [weak self] in
                 self?.presentNextHttpAuthDialog()
+                self?.drainModalQueue()
             }
             return true
 
-        case .waitForPresentedDismissal, .waitForHostTransition, .waitForRootPopupAttachment:
+        case .waitingForTransition(let target):
             let previousPending = (popupViewController !== presentedViewController) ? popupViewController : nil
             popupViewController = controller
             previousPending?.closePopup(animated: false)
-            scheduleAfterModalTransitionStep(initialStep, targetHost: self) { [weak self] in
+            scheduleAfterModalTransitionWait(target, targetHost: self) { [weak self] in
                 guard let self else {
                     controller.closePopup(animated: false)
                     return
                 }
-                self.attemptDeferredPopupPresentation(
-                    controller,
-                    remainingDeferrals: LukerModalTransitionPolicy.maxTransitionDeferrals - 1
-                )
+                self.attemptDeferredPopupPresentation(controller)
             }
             return true
 
-        case .abort:
+        case .occupied:
             let reason = presentedViewController != nil
                 ? "popup presentation skipped: another modal is active"
                 : "popup presentation skipped: host cannot present modal"
@@ -1514,32 +1564,26 @@ final class ViewController: UIViewController {
         }
     }
 
-    private func attemptDeferredPopupPresentation(
-        _ controller: LukerPopupWebViewController,
-        remainingDeferrals: Int
-    ) {
+    private func attemptDeferredPopupPresentation(_ controller: LukerPopupWebViewController) {
         guard popupViewController === controller, !controller.isClosing else {
             controller.closePopup(animated: false)
             return
         }
-        let step = modalPresentationStep(for: self, remainingDeferrals: remainingDeferrals)
-        switch step {
-        case .presentNow:
+        switch modalHostReadiness(for: self) {
+        case .readyNow:
             present(controller, animated: true) { [weak self] in
                 self?.presentNextHttpAuthDialog()
+                self?.drainModalQueue()
             }
-        case .waitForPresentedDismissal, .waitForHostTransition, .waitForRootPopupAttachment:
-            scheduleAfterModalTransitionStep(step, targetHost: self) { [weak self] in
+        case .waitingForTransition(let target):
+            scheduleAfterModalTransitionWait(target, targetHost: self) { [weak self] in
                 guard let self else {
                     controller.closePopup(animated: false)
                     return
                 }
-                self.attemptDeferredPopupPresentation(
-                    controller,
-                    remainingDeferrals: remainingDeferrals - 1
-                )
+                self.attemptDeferredPopupPresentation(controller)
             }
-        case .abort:
+        case .occupied:
             if popupViewController === controller {
                 popupViewController = nil
             }
@@ -1572,16 +1616,14 @@ final class ViewController: UIViewController {
                 )
             },
             resumeDeferredDialogsInline: { [weak self] in
-                self?.resumeDeferredDialogsWhenRootSettles()
+                self?.presentNextHttpAuthDialog()
+                self?.drainModalQueue()
             },
             resumeDeferredDialogsDeferred: { [weak self] in
                 DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
-                    if self.popupViewController != nil {
-                        self.presentNextHttpAuthDialog()
-                    } else {
-                        self.resumeDeferredDialogsWhenRootSettles()
-                    }
+                    self.presentNextHttpAuthDialog()
+                    self.drainModalQueue()
                 }
             }
         )
@@ -1721,9 +1763,7 @@ final class ViewController: UIViewController {
         }
     }
 
-    private func presentNextHttpAuthDialog(
-        remainingDeferrals: Int = LukerModalTransitionPolicy.maxTransitionDeferrals
-    ) {
+    private func pruneStaleHttpAuthChallenges() {
         httpAuthChallenges.pruneStalePopupChallenges { [weak self] owner in
             owner === self?.popupViewController
                 && LukerModalTransitionPolicy.isPopupUsableHost(
@@ -1731,112 +1771,121 @@ final class ViewController: UIViewController {
                     isClosing: owner.isClosing
                 )
         }
+    }
 
-        guard !httpAuthChallenges.hasActiveSession, let next = httpAuthChallenges.peekNext() else { return }
-        let hostPresenter = resolveModalPresentationHost(preferred: next.presenter)
-        let step = modalPresentationStep(for: hostPresenter, remainingDeferrals: remainingDeferrals)
-        switch step {
-        case .presentNow:
-            break
-        case .waitForPresentedDismissal, .waitForHostTransition, .waitForRootPopupAttachment:
-            guard !httpAuthWaitingOnTransition else { return }
-            httpAuthWaitingOnTransition = true
-            scheduleAfterModalTransitionStep(step, targetHost: hostPresenter) { [weak self] in
-                guard let self else { return }
-                self.httpAuthWaitingOnTransition = false
-                self.presentNextHttpAuthDialog(remainingDeferrals: remainingDeferrals - 1)
+    private func presentNextHttpAuthDialog() {
+        pruneStaleHttpAuthChallenges()
+        guard !httpAuthChallenges.hasActiveSession, httpAuthChallenges.peekNext() != nil else { return }
+
+        enqueueModal(LukerModalTask(
+            category: .httpAuth,
+            deduplicationKey: "http-auth",
+            requiresRootHost: false,
+            isStillValid: { [weak self] in
+                guard let self else { return false }
+                self.pruneStaleHttpAuthChallenges()
+                return !self.httpAuthChallenges.hasActiveSession && self.httpAuthChallenges.peekNext() != nil
+            },
+            present: { [weak self] complete in
+                guard let self else { return false }
+                self.pruneStaleHttpAuthChallenges()
+                guard !self.httpAuthChallenges.hasActiveSession,
+                      let next = self.httpAuthChallenges.peekNext() else {
+                    return false
+                }
+                let hostPresenter = self.resolveModalPresentationHost(preferred: next.presenter)
+                guard let (pending, presentationID) = self.httpAuthChallenges.activateNext(on: hostPresenter) else {
+                    return false
+                }
+                let sessionID = pending.id
+
+                var lines = [NSLocalizedString("http_auth_dialog_message", comment: "")]
+                lines.append(String(
+                    format: NSLocalizedString("http_auth_dialog_host", comment: ""),
+                    "\(pending.host):\(pending.port)"
+                ))
+                if !pending.realm.isEmpty {
+                    lines.append(String(
+                        format: NSLocalizedString("http_auth_dialog_realm", comment: ""),
+                        pending.realm
+                    ))
+                }
+
+                let alert = UIAlertController(
+                    title: NSLocalizedString("http_auth_dialog_title", comment: ""),
+                    message: lines.joined(separator: "\n\n"),
+                    preferredStyle: .alert
+                )
+                alert.addTextField { field in
+                    field.placeholder = NSLocalizedString("http_auth_dialog_username_hint", comment: "")
+                    field.text = pending.prefill?.username ?? ""
+                    field.autocapitalizationType = .none
+                    field.autocorrectionType = .no
+                }
+                alert.addTextField { field in
+                    field.placeholder = NSLocalizedString("http_auth_dialog_password_hint", comment: "")
+                    field.text = pending.prefill?.password ?? ""
+                    field.isSecureTextEntry = true
+                }
+                alert.addAction(UIAlertAction(
+                    title: NSLocalizedString("http_auth_dialog_login", comment: ""),
+                    style: .default
+                ) { [weak self, weak alert] _ in
+                    guard pending.presentationID == presentationID else { return }
+                    let credentials = LukerHttpAuthCredentials(
+                        username: alert?.textFields?.first?.text ?? "",
+                        password: alert?.textFields?.last?.text ?? ""
+                    )
+                    let credential = URLCredential(
+                        user: credentials.username,
+                        password: credentials.password,
+                        persistence: .none
+                    )
+                    guard pending.resolve(.useCredential, credential: credential) else { return }
+                    guard let self else {
+                        complete()
+                        return
+                    }
+                    self.httpAuthChallenges.clearActive(id: sessionID)
+                    LukerHttpAuthStore.shared.save(
+                        host: pending.host,
+                        port: pending.port,
+                        realm: pending.realm,
+                        credentials: credentials
+                    )
+                    self.recentHttpAuthAttempts[pending.key] = credentials
+                    LukerDebugTrail.shared.append(
+                        category: "native",
+                        text: "http auth credentials submitted host=\(pending.host) port=\(pending.port) realm=\(pending.realm)"
+                    )
+                    self.resolveQueuedHttpAuthChallenges(key: pending.key, credentials: credentials)
+                    complete()
+                    self.presentNextHttpAuthDialog()
+                })
+                alert.addAction(UIAlertAction(
+                    title: NSLocalizedString("cancel", comment: ""),
+                    style: .cancel
+                ) { [weak self] _ in
+                    guard pending.presentationID == presentationID else { return }
+                    guard pending.resolve(.cancelAuthenticationChallenge) else { return }
+                    guard let self else {
+                        complete()
+                        return
+                    }
+                    self.httpAuthChallenges.clearActive(id: sessionID)
+                    self.cancelQueuedHttpAuthChallenges(key: pending.key)
+                    LukerDebugTrail.shared.append(
+                        category: "native",
+                        text: "http auth cancelled by the user host=\(pending.host) port=\(pending.port) realm=\(pending.realm)"
+                    )
+                    complete()
+                    self.presentNextHttpAuthDialog()
+                })
+                pending.presentedAlert = alert
+                hostPresenter.present(alert, animated: true)
+                return true
             }
-            return
-        case .abort:
-            guard !httpAuthRetryScheduled else { return }
-            httpAuthRetryScheduled = true
-            DispatchQueue.main.asyncAfter(deadline: .now() + Self.httpAuthDialogRetryInterval) { [weak self] in
-                guard let self else { return }
-                self.httpAuthRetryScheduled = false
-                self.presentNextHttpAuthDialog()
-            }
-            return
-        }
-
-        guard let (pending, presentationID) = httpAuthChallenges.activateNext(on: hostPresenter) else { return }
-        let sessionID = pending.id
-
-        var lines = [NSLocalizedString("http_auth_dialog_message", comment: "")]
-        lines.append(String(
-            format: NSLocalizedString("http_auth_dialog_host", comment: ""),
-            "\(pending.host):\(pending.port)"
         ))
-        if !pending.realm.isEmpty {
-            lines.append(String(
-                format: NSLocalizedString("http_auth_dialog_realm", comment: ""),
-                pending.realm
-            ))
-        }
-
-        let alert = UIAlertController(
-            title: NSLocalizedString("http_auth_dialog_title", comment: ""),
-            message: lines.joined(separator: "\n\n"),
-            preferredStyle: .alert
-        )
-        alert.addTextField { field in
-            field.placeholder = NSLocalizedString("http_auth_dialog_username_hint", comment: "")
-            field.text = pending.prefill?.username ?? ""
-            field.autocapitalizationType = .none
-            field.autocorrectionType = .no
-        }
-        alert.addTextField { field in
-            field.placeholder = NSLocalizedString("http_auth_dialog_password_hint", comment: "")
-            field.text = pending.prefill?.password ?? ""
-            field.isSecureTextEntry = true
-        }
-        alert.addAction(UIAlertAction(
-            title: NSLocalizedString("http_auth_dialog_login", comment: ""),
-            style: .default
-        ) { [weak self, weak alert] _ in
-            guard pending.presentationID == presentationID else { return }
-            let credentials = LukerHttpAuthCredentials(
-                username: alert?.textFields?.first?.text ?? "",
-                password: alert?.textFields?.last?.text ?? ""
-            )
-            let credential = URLCredential(
-                user: credentials.username,
-                password: credentials.password,
-                persistence: .none
-            )
-            guard pending.resolve(.useCredential, credential: credential) else { return }
-            guard let self else { return }
-            self.httpAuthChallenges.clearActive(id: sessionID)
-            LukerHttpAuthStore.shared.save(
-                host: pending.host,
-                port: pending.port,
-                realm: pending.realm,
-                credentials: credentials
-            )
-            self.recentHttpAuthAttempts[pending.key] = credentials
-            LukerDebugTrail.shared.append(
-                category: "native",
-                text: "http auth credentials submitted host=\(pending.host) port=\(pending.port) realm=\(pending.realm)"
-            )
-            self.resolveQueuedHttpAuthChallenges(key: pending.key, credentials: credentials)
-            self.resumeDeferredDialogsAfterModalDismissal()
-        })
-        alert.addAction(UIAlertAction(
-            title: NSLocalizedString("cancel", comment: ""),
-            style: .cancel
-        ) { [weak self] _ in
-            guard pending.presentationID == presentationID else { return }
-            guard pending.resolve(.cancelAuthenticationChallenge) else { return }
-            guard let self else { return }
-            self.httpAuthChallenges.clearActive(id: sessionID)
-            self.cancelQueuedHttpAuthChallenges(key: pending.key)
-            LukerDebugTrail.shared.append(
-                category: "native",
-                text: "http auth cancelled by the user host=\(pending.host) port=\(pending.port) realm=\(pending.realm)"
-            )
-            self.resumeDeferredDialogsAfterModalDismissal()
-        })
-        pending.presentedAlert = alert
-        hostPresenter.present(alert, animated: true)
     }
 
     private func resolveQueuedHttpAuthChallenges(key: String, credentials: LukerHttpAuthCredentials) {
@@ -1864,6 +1913,7 @@ final class ViewController: UIViewController {
             preserveHostChallenges: preserveHostChallenges
         )
         if plan.shouldDismissOrphanedAlert {
+            modalQueue.releaseActiveTask { $0.category == .httpAuth }
             dismissOrphanedAlert(plan.orphanedAlert, on: plan.orphanedHost, isHostClosing: isPopupClosing)
         }
         for item in plan.sessionsToCancel {
@@ -1876,6 +1926,7 @@ final class ViewController: UIViewController {
 
     private func cancelAllHttpAuthSessions() {
         let plan = httpAuthChallenges.drainAll()
+        modalQueue.cancelTasks { $0.category == .httpAuth }
         dismissOrphanedAlert(plan.orphanedAlert, on: plan.orphanedHost)
         for item in plan.sessionsToCancel {
             item.resolve(.cancelAuthenticationChallenge)
@@ -1917,13 +1968,16 @@ final class ViewController: UIViewController {
         guard !runtime.usesLocalRuntime, !isUnconfiguredLite else { return }
         guard !navigationFailureAlertShown else { return }
         navigationFailureAlertShown = true
-        presentModalWhenReady(
-            preferredHost: self,
-            suppressedDebugMessage: "endpoint failure alert suppressed: modal presentation unavailable",
-            onSkipped: { [weak self] in
-                self?.navigationFailureAlertShown = false
+        enqueueModal(LukerModalTask(
+            category: .appModal,
+            deduplicationKey: "navigation-failure",
+            requiresRootHost: true,
+            isStillValid: { [weak self] in
+                guard let self else { return false }
+                return !self.runtime.usesLocalRuntime && !self.isUnconfiguredLite
             },
-            buildController: { [weak self] _ in
+            present: { [weak self] complete in
+                guard let self else { return false }
                 let alert = UIAlertController(
                     title: NSLocalizedString("endpoint_failure_title", comment: ""),
                     message: String(
@@ -1936,26 +1990,29 @@ final class ViewController: UIViewController {
                     title: NSLocalizedString("endpoint_failure_switch", comment: ""),
                     style: .default
                 ) { [weak self] _ in
-                    DispatchQueue.main.async { [weak self] in
-                        self?.presentEndpointSettings()
-                    }
+                    complete()
+                    self?.presentEndpointSettings()
                 })
                 alert.addAction(UIAlertAction(
                     title: NSLocalizedString("endpoint_failure_retry", comment: ""),
                     style: .default
                 ) { [weak self] _ in
+                    complete()
                     self?.loadCurrentEndpoint()
-                    self?.schedulePendingEndpointSettingsIfReady()
                 })
                 alert.addAction(UIAlertAction(
                     title: NSLocalizedString("endpoint_failure_cancel", comment: ""),
                     style: .cancel
-                ) { [weak self] _ in
-                    self?.resumeDeferredDialogsAfterModalDismissal()
+                ) { _ in
+                    complete()
                 })
-                return alert
+                self.present(alert, animated: true)
+                return true
+            },
+            onCancel: { [weak self] in
+                self?.navigationFailureAlertShown = false
             }
-        )
+        ))
     }
 }
 
@@ -2071,14 +2128,11 @@ extension ViewController: WKNavigationDelegate {
 
         \(String(crash.report.prefix(2000)))
         """
-        presentModalWhenReady(
-            preferredHost: self,
-            suppressedDebugMessage: "webview crash alert suppressed: modal presentation unavailable",
-            onSkipped: { [weak self] in
-                self?.loadCurrentEndpoint()
-                self?.resumeDeferredDialogsWhenRootSettles()
-            },
-            buildController: { [weak self] _ in
+        enqueueModal(LukerModalTask(
+            category: .appModal,
+            requiresRootHost: true,
+            present: { [weak self] complete in
+                guard let self else { return false }
                 let alert = UIAlertController(
                     title: NSLocalizedString("webview_crash_dialog_title", comment: ""),
                     message: message,
@@ -2088,6 +2142,7 @@ extension ViewController: WKNavigationDelegate {
                     title: NSLocalizedString("diagnostics_export_bundle", comment: ""),
                     style: .default
                 ) { [weak self] _ in
+                    complete()
                     guard let self else { return }
                     self.loadCurrentEndpoint()
                     self.exportDiagnosticsBundle()
@@ -2096,13 +2151,14 @@ extension ViewController: WKNavigationDelegate {
                     title: NSLocalizedString("crash_dialog_close", comment: ""),
                     style: .cancel
                 ) { [weak self] _ in
+                    complete()
                     self?.loadCurrentEndpoint()
-                    self?.resumeDeferredDialogsAfterModalDismissal()
                 })
                 alert.preferredAction = alert.actions.first
-                return alert
+                self.present(alert, animated: true)
+                return true
             }
-        )
+        ))
     }
 
     func webView(
@@ -2201,10 +2257,12 @@ extension ViewController: WKDownloadDelegate {
     }
 
     private func presentDownloadFailureAlert(preferredHost: UIViewController?) {
-        presentModalWhenReady(
-            preferredHost: preferredHost,
-            suppressedDebugMessage: "download failure alert suppressed: modal presentation unavailable",
-            buildController: { [weak self] _ in
+        enqueueModal(LukerModalTask(
+            category: .appModal,
+            requiresRootHost: false,
+            present: { [weak self, weak preferredHost] complete in
+                guard let self else { return false }
+                let host = self.resolveModalPresentationHost(preferred: preferredHost)
                 let alert = UIAlertController(
                     title: nil,
                     message: NSLocalizedString("download_failed", comment: ""),
@@ -2213,12 +2271,13 @@ extension ViewController: WKDownloadDelegate {
                 alert.addAction(UIAlertAction(
                     title: NSLocalizedString("close", comment: ""),
                     style: .cancel
-                ) { [weak self] _ in
-                    self?.resumeDeferredDialogsAfterModalDismissal()
+                ) { _ in
+                    complete()
                 })
-                return alert
+                host.present(alert, animated: true)
+                return true
             }
-        )
+        ))
     }
 
     func download(
@@ -2273,13 +2332,15 @@ extension ViewController: WKDownloadDelegate {
             category: "native",
             text: "download finished file=\(fileURL.lastPathComponent)"
         )
-        presentModalWhenReady(
-            preferredHost: activePresentationHost,
-            suppressedDebugMessage: "download completion alert suppressed: modal presentation unavailable file=\(fileURL.lastPathComponent)",
-            onSkipped: {
-                cleanupToken.cleanupNow()
-            },
-            buildController: { [weak self] host in
+        enqueueModal(LukerModalTask(
+            category: .download,
+            requiresRootHost: false,
+            present: { [weak self] complete in
+                guard let self else {
+                    cleanupToken.cleanupNow()
+                    return false
+                }
+                let host = self.activePresentationHost
                 let alert = UIAlertController(
                     title: nil,
                     message: String(format: NSLocalizedString("download_saved", comment: ""), fileURL.lastPathComponent),
@@ -2291,20 +2352,30 @@ extension ViewController: WKDownloadDelegate {
                 ) { [weak self, weak host] _ in
                     guard let self else {
                         cleanupToken.cleanupNow()
+                        complete()
                         return
                     }
-                    self.presentShareSheet(for: fileURL, from: host, cleanupToken: cleanupToken)
+                    self.presentShareSheetInActiveSlot(
+                        for: fileURL,
+                        preferredHost: host,
+                        cleanupToken: cleanupToken,
+                        complete: complete
+                    )
                 })
                 alert.addAction(UIAlertAction(
                     title: NSLocalizedString("close", comment: ""),
                     style: .cancel
-                ) { [weak self] _ in
+                ) { _ in
                     cleanupToken.cleanupNow()
-                    self?.resumeDeferredDialogsAfterModalDismissal()
+                    complete()
                 })
-                return alert
+                host.present(alert, animated: true)
+                return true
+            },
+            onCancel: {
+                cleanupToken.cleanupNow()
             }
-        )
+        ))
     }
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
@@ -2403,120 +2474,77 @@ extension ViewController: WKUIDelegate {
         decisionHandler(type == .camera ? .grant : .prompt)
     }
 
-    /// JS alert()/confirm()/prompt() land here; show them natively so the web
-    /// UI can use the same dialogs it uses on Android.
+    /// JS alert()/confirm()/prompt() land here; show them natively in strict
+    /// serial FIFO order so concurrent native modals never silently cancel them.
     private func presentMainJavaScriptDialog<Value>(
         in webView: WKWebView,
         cancelValue: Value,
         buildAlert: @escaping (LukerJSDialogCompletion<Value>) -> UIAlertController,
         completionHandler: @escaping (Value) -> Void
     ) {
-        let dialogID = UUID()
+        guard self.webView === webView else {
+            completionHandler(cancelValue)
+            return
+        }
+        let taskID = UUID()
+        let scopeID = ObjectIdentifier(webView)
+        var completeSlot: (() -> Void)?
+        weak var presentedAlert: UIAlertController?
+        weak var presentedHost: UIViewController?
+
         let completion = LukerJSDialogCompletion(
             cancelValue: cancelValue,
             handler: completionHandler,
             onCleanup: { [weak self] in
-                self?.activeMainJSDialogs.removeValue(forKey: dialogID)
+                guard let self, self.activeMainJSDialogTaskID == taskID else { return }
+                self.activeMainJSDialogTaskID = nil
+                self.activeMainJSDialogHost = nil
             },
-            onUserDismissed: { [weak self] in
-                self?.resumeDeferredDialogsAfterModalDismissal()
+            onUserDismissed: {
+                completeSlot?()
             }
         )
 
-        attemptMainJSDialogPresentation(
-            for: webView,
-            dialogID: dialogID,
-            completion: completion,
-            buildAlert: buildAlert,
-            remainingDeferrals: LukerModalTransitionPolicy.maxTransitionDeferrals,
-            isDeferredRetry: false
-        )
-    }
-
-    private func attemptMainJSDialogPresentation<Value>(
-        for webView: WKWebView,
-        dialogID: UUID,
-        attemptID: UUID = UUID(),
-        completion: LukerJSDialogCompletion<Value>,
-        buildAlert: @escaping (LukerJSDialogCompletion<Value>) -> UIAlertController,
-        remainingDeferrals: Int,
-        isDeferredRetry: Bool
-    ) {
-        guard !completion.isCompleted else { return }
-        if isDeferredRetry {
-            guard activeMainJSDialogs[dialogID]?.attemptID == attemptID else {
-                return
-            }
-            activeMainJSDialogs.removeValue(forKey: dialogID)
-        }
-        guard self.webView === webView else {
-            completion.cancel()
-            return
-        }
-
-        let rehostAction: () -> Void = { [weak self, weak webView] in
-            guard let self, let webView else {
-                completion.cancel()
-                return
-            }
-            self.attemptMainJSDialogPresentation(
-                for: webView,
-                dialogID: dialogID,
-                completion: completion,
-                buildAlert: buildAlert,
-                remainingDeferrals: LukerModalTransitionPolicy.maxTransitionDeferrals,
-                isDeferredRetry: false
-            )
-        }
-
-        let host = activePresentationHost
-        let step = modalPresentationStep(for: host, remainingDeferrals: remainingDeferrals)
-        switch step {
-        case .presentNow:
-            let alert = buildAlert(completion)
-            activeMainJSDialogs[dialogID] = ActiveJSDialogSession(
-                attemptID: attemptID,
-                host: host,
-                alert: alert,
-                cancel: { [weak completion] in
-                    completion?.cancel()
-                },
-                rehost: rehostAction
-            )
-            host.present(alert, animated: true)
-
-        case .waitForPresentedDismissal, .waitForHostTransition, .waitForRootPopupAttachment:
-            activeMainJSDialogs[dialogID] = ActiveJSDialogSession(
-                attemptID: attemptID,
-                host: host,
-                cancel: { [weak completion] in
-                    completion?.cancel()
-                },
-                rehost: rehostAction
-            )
-            scheduleAfterModalTransitionStep(step, targetHost: host) { [weak self, weak webView] in
-                guard let self, let webView else {
+        enqueueModal(LukerModalTask(
+            id: taskID,
+            category: .jsDialog(scopeID: scopeID),
+            requiresRootHost: false,
+            isStillValid: { [weak self, weak webView] in
+                guard let self, let webView, !completion.isCompleted else { return false }
+                return self.webView === webView
+            },
+            present: { [weak self, weak webView] complete in
+                guard let self, let webView, !completion.isCompleted, self.webView === webView else {
                     completion.cancel()
-                    return
+                    return false
                 }
-                self.attemptMainJSDialogPresentation(
-                    for: webView,
-                    dialogID: dialogID,
-                    attemptID: attemptID,
-                    completion: completion,
-                    buildAlert: buildAlert,
-                    remainingDeferrals: remainingDeferrals - 1,
-                    isDeferredRetry: true
-                )
+                completeSlot = complete
+                let host = self.activePresentationHost
+                let alert = buildAlert(completion)
+                presentedAlert = alert
+                presentedHost = host
+                self.activeMainJSDialogTaskID = taskID
+                self.activeMainJSDialogHost = host
+                host.present(alert, animated: true)
+                return true
+            },
+            onCancel: {
+                completion.cancel()
+            },
+            onDismissActive: { [weak self] in
+                guard let self else { return }
+                let alertToDismiss = presentedAlert
+                let hostToDismiss = presentedHost
+                presentedAlert = nil
+                presentedHost = nil
+                if self.activeMainJSDialogTaskID == taskID {
+                    self.activeMainJSDialogTaskID = nil
+                    self.activeMainJSDialogHost = nil
+                }
+                let isHostClosing = (hostToDismiss as? LukerPopupWebViewController)?.isClosing ?? false
+                self.dismissOrphanedAlert(alertToDismiss, on: hostToDismiss, isHostClosing: isHostClosing)
             }
-
-        case .abort:
-            LukerDebugTrail.shared.append(
-                category: "native",
-                text: "js dialog suppressed: modal presentation unavailable"
-            )
-            completion.cancel()
-        }
+        ))
     }
 
     func webView(

@@ -28,19 +28,21 @@ struct LukerModalHostSnapshot: Equatable {
     }
 }
 
-enum LukerModalTransitionStep: Equatable {
-    case presentNow
-    case waitForPresentedDismissal(useCoordinator: Bool, hopMainQueueAfterCoordinator: Bool)
-    case waitForHostTransition(useCoordinator: Bool)
-    case waitForRootPopupAttachment(usePresentedCoordinator: Bool, useRootCoordinator: Bool)
-    case abort
+enum LukerModalTransitionWaitTarget: Equatable {
+    case presentedDismissal(useCoordinator: Bool, hopMainQueueAfterCoordinator: Bool)
+    case hostTransition(useCoordinator: Bool)
+    case rootPopupAttachment(usePresentedCoordinator: Bool, useRootCoordinator: Bool)
 }
 
-enum LukerDeferredDialogResumeStep: Equatable {
-    case resumeNow
-    case waitForPresentedDismissal(useCoordinator: Bool, hopMainQueueAfterCoordinator: Bool)
-    case waitForHostTransition(useCoordinator: Bool)
-    case skip
+enum LukerModalHostReadiness: Equatable {
+    /// Host is attached, windowed, idle, and has no presented modal.
+    case readyNow
+    /// Host is currently in a transient UIKit transition (presenting, dismissing,
+    /// rotating, or waiting for a closing popup / pending dismissal to finish).
+    case waitingForTransition(LukerModalTransitionWaitTarget)
+    /// Host currently displays another steady modal or is not yet attached/windowed;
+    /// queued tasks remain in FIFO order until dismissal or appearance wakes the queue.
+    case occupied
 }
 
 enum LukerPopupCloseAuthDisposition: Equatable {
@@ -60,14 +62,236 @@ enum LukerOrphanedModalDismissalStep: Equatable {
     case waitForPresentationToFinish(useCoordinator: Bool, hopMainQueueAfterCoordinator: Bool)
     case waitForExistingDismissal(useCoordinator: Bool, hopMainQueueAfterCoordinator: Bool)
     case completeAlreadyDismissed
-    case abort
+    case skip
 }
 
 enum LukerMainFrameNavigationPopupEvent: Equatable {
     case didStartProvisional
-    case didBecomeDownload
     case didCommitDocument
     case enteredNonReadyBootState
+}
+
+enum LukerModalTaskCategory: Equatable {
+    /// Downloaded file alerts and share sheets. Own isolated temp directories and are
+    /// never cancelled because another modal is active or the page navigates.
+    case download
+    /// WebView JS alert / confirm / prompt scoped to a specific WebView or page lifecycle.
+    /// Queued while busy; cancelled only on explicit page reset or WebView teardown.
+    case jsDialog(scopeID: AnyHashable)
+    /// App-level alerts and sheets (endpoint settings, crash reports, diagnostics, errors).
+    case appModal
+    /// HTTP authentication prompt backed by `LukerHttpAuthChallengeQueue`.
+    case httpAuth
+}
+
+struct LukerModalTask {
+    let id: UUID
+    let category: LukerModalTaskCategory
+    /// Prevents duplicate enqueueing when an identical singleton modal (such as endpoint
+    /// settings or an HTTP auth trigger) is already queued or active.
+    let deduplicationKey: String?
+    /// Requires presenting directly on the root controller rather than on top of an in-app popup.
+    let requiresRootHost: Bool
+    /// Evaluated immediately before presenting; returning false cancels the stale task.
+    let isStillValid: () -> Bool
+    /// Presents the modal on the current host. Must call `complete()` once the modal dismisses.
+    /// Returns `true` when presentation started and holds the serial slot, or `false` if nothing
+    /// was presented and the queue should immediately inspect the next item.
+    let present: (_ complete: @escaping () -> Void) -> Bool
+    /// Invoked only on explicit invalidation/reset/teardown, never because another modal is busy.
+    let onCancel: () -> Void
+    /// Optional hook to dismiss an already-presented UIKit modal when the active task is
+    /// cancelled or rehosted externally (for example when its host popup closes).
+    let onDismissActive: (() -> Void)?
+
+    init(
+        id: UUID = UUID(),
+        category: LukerModalTaskCategory,
+        deduplicationKey: String? = nil,
+        requiresRootHost: Bool = false,
+        isStillValid: @escaping () -> Bool = { true },
+        present: @escaping (_ complete: @escaping () -> Void) -> Bool,
+        onCancel: @escaping () -> Void = {},
+        onDismissActive: (() -> Void)? = nil
+    ) {
+        self.id = id
+        self.category = category
+        self.deduplicationKey = deduplicationKey
+        self.requiresRootHost = requiresRootHost
+        self.isStillValid = isStillValid
+        self.present = present
+        self.onCancel = onCancel
+        self.onDismissActive = onDismissActive
+    }
+}
+
+/// Serial FIFO scheduler for native iOS modals (downloads, JS dialogs, HTTP auth,
+/// endpoint settings, crash reports, and alerts). Guarantees at most one active
+/// modal at a time without dropping queued tasks or deleting downloaded files
+/// while another modal is on screen.
+final class LukerModalPresentationQueue {
+    private var pending: [LukerModalTask] = []
+    private var activeTask: LukerModalTask?
+    private var activePresentationID: UUID?
+
+    var hasActiveTask: Bool {
+        activeTask != nil
+    }
+
+    var activeTaskID: UUID? {
+        activeTask?.id
+    }
+
+    var activeCategory: LukerModalTaskCategory? {
+        activeTask?.category
+    }
+
+    var pendingCount: Int {
+        pending.count
+    }
+
+    var isEmpty: Bool {
+        activeTask == nil && pending.isEmpty
+    }
+
+    var hasNonRootOnlyPendingTask: Bool {
+        pending.contains { !$0.requiresRootHost }
+    }
+
+    var hasRootOnlyPendingTask: Bool {
+        pending.contains { $0.requiresRootHost }
+    }
+
+    @discardableResult
+    func enqueue(_ task: LukerModalTask) -> Bool {
+        if let key = task.deduplicationKey {
+            if activeTask?.deduplicationKey == key
+                || pending.contains(where: { $0.deduplicationKey == key }) {
+                return false
+            }
+        }
+        pending.append(task)
+        return true
+    }
+
+    func enqueueFront(_ task: LukerModalTask) {
+        if let key = task.deduplicationKey {
+            pending.removeAll { $0.deduplicationKey == key }
+        }
+        pending.insert(task, at: 0)
+    }
+
+    /// Starts the first eligible FIFO task when the serial slot is idle and the
+    /// required host is ready. Returns `true` if a task started presenting.
+    @discardableResult
+    func tryStartNext(
+        canPresentOnRoot: Bool,
+        canPresentOnActiveHost: Bool,
+        onTaskCompleted: @escaping () -> Void
+    ) -> Bool {
+        guard activeTask == nil else { return false }
+
+        while let index = pending.firstIndex(where: { task in
+            task.requiresRootHost ? canPresentOnRoot : canPresentOnActiveHost
+        }) {
+            let task = pending.remove(at: index)
+            guard task.isStillValid() else {
+                task.onCancel()
+                continue
+            }
+
+            let presentationID = UUID()
+            activeTask = task
+            activePresentationID = presentationID
+
+            let complete: () -> Void = { [weak self] in
+                guard let self, self.activePresentationID == presentationID else { return }
+                self.activeTask = nil
+                self.activePresentationID = nil
+                onTaskCompleted()
+            }
+
+            if task.present(complete) {
+                return true
+            }
+
+            if activePresentationID == presentationID {
+                activeTask = nil
+                activePresentationID = nil
+            }
+        }
+
+        return false
+    }
+
+    /// Moves the currently active task back to the front of the FIFO queue (for
+    /// example when its hosting popup closes cleanly and the dialog must rehost
+    /// onto the root controller).
+    @discardableResult
+    func requeueActiveTaskToFront(matching predicate: (LukerModalTask) -> Bool) -> Bool {
+        guard let active = activeTask, predicate(active) else { return false }
+        activeTask = nil
+        activePresentationID = nil
+        active.onDismissActive?()
+        pending.insert(active, at: 0)
+        return true
+    }
+
+    /// Releases the active serial slot if the active task matches `predicate`
+    /// without invoking `onCancel` (used when an externally managed challenge
+    /// such as HTTP auth tears down or requeues its own active prompt).
+    @discardableResult
+    func releaseActiveTask(matching predicate: (LukerModalTask) -> Bool) -> Bool {
+        guard let active = activeTask, predicate(active) else { return false }
+        activeTask = nil
+        activePresentationID = nil
+        return true
+    }
+
+    /// Explicitly cancels matching queued and/or active tasks (e.g. stale WebView
+    /// JS dialogs on page navigation or popup teardown) while leaving unrelated
+    /// tasks such as completed downloads intact.
+    func cancelTasks(matching predicate: (LukerModalTask) -> Bool) {
+        var toCancel: [LukerModalTask] = []
+        var kept: [LukerModalTask] = []
+        for task in pending {
+            if predicate(task) {
+                toCancel.append(task)
+            } else {
+                kept.append(task)
+            }
+        }
+        pending = kept
+
+        if let active = activeTask, predicate(active) {
+            activeTask = nil
+            activePresentationID = nil
+            active.onDismissActive?()
+            toCancel.append(active)
+        }
+
+        for task in toCancel {
+            task.onCancel()
+        }
+    }
+
+    /// Explicitly cancels every queued and active task during full controller teardown.
+    func cancelAll() {
+        let active = activeTask
+        activeTask = nil
+        activePresentationID = nil
+        let queued = pending
+        pending.removeAll()
+        active?.onDismissActive?()
+        active?.onCancel()
+        for task in queued {
+            task.onCancel()
+        }
+    }
+
+    deinit {
+        cancelAll()
+    }
 }
 
 final class LukerJSDialogCompletion<Value> {
@@ -452,12 +676,6 @@ final class LukerManagedPopupCoordinator<Popup: AnyObject> {
 }
 
 enum LukerModalTransitionPolicy {
-    /// Bounds retries to the 4 discrete UIKit transition steps in the worst-case
-    /// modal handoff chain: a closing popup finishes its in-flight presentation,
-    /// dismisses from the root controller, a replacement popup presents, and the
-    /// target alert or share sheet presents on the settled host.
-    static let maxTransitionDeferrals = 4
-
     static func isPopupUsableHost(isBeingDismissed: Bool, isClosing: Bool) -> Bool {
         !isBeingDismissed && !isClosing
     }
@@ -488,29 +706,22 @@ enum LukerModalTransitionPolicy {
         isModalBeingDismissed: Bool,
         modalHasTransitionCoordinator: Bool,
         hostHasTransitionCoordinator: Bool,
-        remainingDeferrals: Int,
         hasObservedAttachmentOnHost: Bool = false
     ) -> LukerOrphanedModalDismissalStep {
         if isHostBeingDismissed || isHostClosing {
-            return .abort
+            return .skip
         }
         if !isModalPresentedOnHost {
-            return hasObservedAttachmentOnHost ? .completeAlreadyDismissed : .abort
+            return hasObservedAttachmentOnHost ? .completeAlreadyDismissed : .skip
         }
         let hasCoordinator = modalHasTransitionCoordinator || hostHasTransitionCoordinator
         if isModalBeingDismissed {
-            guard remainingDeferrals > 0 else {
-                return .abort
-            }
             return .waitForExistingDismissal(
                 useCoordinator: hasCoordinator,
                 hopMainQueueAfterCoordinator: hasCoordinator
             )
         }
         if isModalBeingPresented || hasCoordinator {
-            guard remainingDeferrals > 0 else {
-                return .abort
-            }
             return .waitForPresentationToFinish(
                 useCoordinator: hasCoordinator,
                 hopMainQueueAfterCoordinator: hasCoordinator
@@ -548,94 +759,61 @@ enum LukerModalTransitionPolicy {
 
     static func shouldDismissPopup(onMainFrameEvent event: LukerMainFrameNavigationPopupEvent) -> Bool {
         switch event {
-        case .didStartProvisional, .didBecomeDownload:
+        case .didStartProvisional:
             return false
         case .didCommitDocument, .enteredNonReadyBootState:
             return true
         }
     }
 
-    static func decideDeferredDialogResumeStep(
-        hasActiveManagedPopup: Bool,
-        root: LukerModalHostSnapshot,
-        remainingDeferrals: Int = maxTransitionDeferrals
-    ) -> LukerDeferredDialogResumeStep {
-        guard !hasActiveManagedPopup,
-              root.hasWindow,
-              !root.isBeingDismissed,
-              root.isAttachedToPresenter else {
-            return .skip
-        }
-        if root.canPresentImmediately {
-            return .resumeNow
-        }
-        guard remainingDeferrals > 0 else {
-            return .skip
-        }
-        if root.hasPresentedModal {
-            if root.presentedModalIsBeingDismissed
-                || root.presentedModalIsClosingPopup
-                || root.presentedModalIsPendingDismissal {
-                return .waitForPresentedDismissal(
-                    useCoordinator: root.presentedModalHasCoordinator,
-                    hopMainQueueAfterCoordinator: true
-                )
-            }
-            return .skip
-        }
-        if root.isBeingPresented || root.hasTransitionCoordinator {
-            return .waitForHostTransition(useCoordinator: root.hasTransitionCoordinator)
-        }
-        return .skip
-    }
-
-    static func decideModalPresentationStep(
+    /// Evaluates whether a host controller can present a native modal immediately,
+    /// is mid-transition (so callers should attach to the coordinator and re-check),
+    /// or is occupied/unattached (so tasks stay safely queued in FIFO order).
+    static func evaluateHostReadiness(
         target: LukerModalHostSnapshot,
         root: LukerModalHostSnapshot,
         isPendingManagedPopup: Bool,
-        isTargetClosing: Bool,
-        remainingDeferrals: Int
-    ) -> LukerModalTransitionStep {
+        isTargetClosing: Bool
+    ) -> LukerModalHostReadiness {
         if isTargetClosing || target.isBeingDismissed {
-            return .abort
+            return .occupied
         }
         if target.canPresentImmediately {
-            return .presentNow
-        }
-        guard remainingDeferrals > 0 else {
-            return .abort
+            return .readyNow
         }
         if target.hasPresentedModal {
             if target.presentedModalIsBeingDismissed
                 || target.presentedModalIsClosingPopup
                 || target.presentedModalIsPendingDismissal {
-                return .waitForPresentedDismissal(
+                return .waitingForTransition(.presentedDismissal(
                     useCoordinator: target.presentedModalHasCoordinator,
                     hopMainQueueAfterCoordinator: !target.presentedModalIsBeingDismissed
-                )
+                ))
             }
-            return .abort
+            return .occupied
         }
         if target.isBeingPresented || target.hasTransitionCoordinator {
-            return .waitForHostTransition(useCoordinator: target.hasTransitionCoordinator)
+            return .waitingForTransition(.hostTransition(
+                useCoordinator: target.hasTransitionCoordinator
+            ))
         }
         if !target.isAttachedToPresenter && isPendingManagedPopup {
             let rootModalIsClosing = root.presentedModalIsBeingDismissed
                 || root.presentedModalIsClosingPopup
                 || root.presentedModalIsPendingDismissal
             if root.hasPresentedModal && !rootModalIsClosing {
-                return .abort
+                return .occupied
             }
             let usePresented = root.hasPresentedModal
                 && rootModalIsClosing
                 && root.presentedModalHasCoordinator
             let useRoot = !usePresented && root.hasTransitionCoordinator
-            return .waitForRootPopupAttachment(
+            return .waitingForTransition(.rootPopupAttachment(
                 usePresentedCoordinator: usePresented,
                 useRootCoordinator: useRoot
-            )
+            ))
         }
-        return .abort
+        return .occupied
     }
 }
 
@@ -706,7 +884,6 @@ extension UIViewController {
         _ modal: UIViewController?,
         on host: UIViewController?,
         isHostClosing: @escaping () -> Bool = { false },
-        remainingDeferrals: Int = LukerModalTransitionPolicy.maxTransitionDeferrals,
         hasObservedAttachmentOnHost: Bool = false,
         onDismissed: (() -> Void)? = nil
     ) {
@@ -724,7 +901,6 @@ extension UIViewController {
             isModalBeingDismissed: modal?.lukerIsBeingDismissedInModalChain ?? false,
             modalHasTransitionCoordinator: modal?.lukerActiveModalTransitionCoordinator != nil,
             hostHasTransitionCoordinator: host.transitionCoordinator != nil,
-            remainingDeferrals: remainingDeferrals,
             hasObservedAttachmentOnHost: hasObservedAttachmentOnHost
         )
         switch step {
@@ -753,7 +929,6 @@ extension UIViewController {
                     modal,
                     on: host,
                     isHostClosing: isHostClosing,
-                    remainingDeferrals: remainingDeferrals - 1,
                     hasObservedAttachmentOnHost: true,
                     onDismissed: onDismissed
                 )
@@ -763,7 +938,7 @@ extension UIViewController {
                 modalsPendingDismissal.remove(modal)
             }
             onDismissed?()
-        case .abort:
+        case .skip:
             if let modal {
                 modalsPendingDismissal.remove(modal)
             }

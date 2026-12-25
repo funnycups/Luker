@@ -45,7 +45,6 @@ final class LukerPopupWebViewController: UIViewController {
     private weak var hostRootController: UIViewController?
     private var observations: [NSKeyValueObservation] = []
     private let popupOwnedAlerts = NSHashTable<UIAlertController>.weakObjects()
-    private var activeJSDialogCancels: [UUID: () -> Void] = [:]
     private(set) var isClosing = false
     private var hasRequestedImmediateClose = false
     private var didNotifyClosed = false
@@ -56,6 +55,8 @@ final class LukerPopupWebViewController: UIViewController {
         @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
     ) -> Void
     private let onDownload: (WKDownload) -> Void
+    private let onEnqueueModal: (LukerModalTask) -> Void
+    private let onCancelScopedModals: (AnyHashable) -> Void
     private let onModalDismissed: () -> Void
     private let onClosed: () -> Void
 
@@ -158,6 +159,8 @@ final class LukerPopupWebViewController: UIViewController {
             @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
         ) -> Void,
         onDownload: @escaping (WKDownload) -> Void,
+        onEnqueueModal: @escaping (LukerModalTask) -> Void = { _ in },
+        onCancelScopedModals: @escaping (AnyHashable) -> Void = { _ in },
         onModalDismissed: @escaping () -> Void = {},
         onClosed: @escaping () -> Void
     ) {
@@ -166,6 +169,8 @@ final class LukerPopupWebViewController: UIViewController {
         self.hostRootController = hostRootController
         self.onHttpAuthChallenge = onHttpAuthChallenge
         self.onDownload = onDownload
+        self.onEnqueueModal = onEnqueueModal
+        self.onCancelScopedModals = onCancelScopedModals
         self.onModalDismissed = onModalDismissed
         self.onClosed = onClosed
         super.init(nibName: nil, bundle: nil)
@@ -324,6 +329,13 @@ final class LukerPopupWebViewController: UIViewController {
         popover.sourceRect = CGRect(x: targetSize.width * 0.5, y: targetSize.height * 0.5, width: 1, height: 1)
     }
 
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        if !isClosing {
+            onModalDismissed()
+        }
+    }
+
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         if isBeingDismissed || presentingViewController == nil {
@@ -376,10 +388,7 @@ final class LukerPopupWebViewController: UIViewController {
         }
     }
 
-    func closePopup(
-        animated: Bool,
-        remainingDeferrals: Int = LukerModalTransitionPolicy.maxTransitionDeferrals
-    ) {
+    func closePopup(animated: Bool) {
         if !animated {
             hasRequestedImmediateClose = true
         }
@@ -410,39 +419,37 @@ final class LukerPopupWebViewController: UIViewController {
             }
             return
         }
-        if remainingDeferrals > 0 {
-            if isBeingPresented {
-                Self.lukerRunAfterTransition(
-                    on: transitionCoordinator,
-                    hopMainQueueAfterCoordinator: transitionCoordinator != nil
-                ) { [weak self] in
-                    self?.closePopup(animated: shouldAnimate, remainingDeferrals: remainingDeferrals - 1)
-                }
-                return
+        if isBeingPresented {
+            Self.lukerRunAfterTransition(
+                on: transitionCoordinator,
+                hopMainQueueAfterCoordinator: transitionCoordinator != nil
+            ) { [weak self] in
+                self?.closePopup(animated: shouldAnimate)
             }
-            if let activeCoordinator = presentedViewController?.lukerActiveModalTransitionCoordinator
-                ?? transitionCoordinator
-                ?? presentingViewController?.transitionCoordinator {
-                Self.lukerRunAfterTransition(
-                    on: activeCoordinator,
-                    hopMainQueueAfterCoordinator: true
-                ) { [weak self] in
-                    self?.closePopup(animated: shouldAnimate, remainingDeferrals: remainingDeferrals - 1)
-                }
-                return
+            return
+        }
+        if let activeCoordinator = presentedViewController?.lukerActiveModalTransitionCoordinator
+            ?? transitionCoordinator
+            ?? presentingViewController?.transitionCoordinator {
+            Self.lukerRunAfterTransition(
+                on: activeCoordinator,
+                hopMainQueueAfterCoordinator: true
+            ) { [weak self] in
+                self?.closePopup(animated: shouldAnimate)
             }
-            if let child = presentedViewController,
-               (child.lukerIsBeingPresentedInModalChain || child.lukerIsBeingDismissedInModalChain) {
-                DispatchQueue.main.async { [weak self] in
-                    self?.closePopup(animated: shouldAnimate, remainingDeferrals: remainingDeferrals - 1)
-                }
-                return
+            return
+        }
+        if let child = presentedViewController,
+           (child.lukerIsBeingPresentedInModalChain || child.lukerIsBeingDismissedInModalChain) {
+            DispatchQueue.main.async { [weak self] in
+                self?.closePopup(animated: shouldAnimate)
             }
+            return
         }
         let completion: () -> Void = { [weak self] in
             guard let self else { return }
-            if self.presentingViewController != nil && !self.isBeingDismissed && remainingDeferrals > 0 {
-                self.closePopup(animated: false, remainingDeferrals: remainingDeferrals - 1)
+            if self.presentingViewController != nil && !self.isBeingDismissed {
+                self.closePopup(animated: false)
             } else {
                 self.notifyClosedIfNeeded()
             }
@@ -499,79 +506,14 @@ final class LukerPopupWebViewController: UIViewController {
     }
 
     private func tearDownWebView() {
-        if !activeJSDialogCancels.isEmpty {
-            let cancels = activeJSDialogCancels
-            activeJSDialogCancels.removeAll()
-            for cancel in cancels.values {
-                cancel()
-            }
-        }
         observations.removeAll()
         guard let webView = popupWebView else { return }
         popupWebView = nil
+        onCancelScopedModals(ObjectIdentifier(webView))
         webView.navigationDelegate = nil
         webView.uiDelegate = nil
         webView.stopLoading()
         webView.removeFromSuperview()
-    }
-
-    fileprivate func popupModalPresentationStep(remainingDeferrals: Int) -> LukerModalTransitionStep {
-        let targetSnapshot = lukerModalHostSnapshot(isRootHost: false) { modal in
-            (modal as? LukerPopupWebViewController)?.isClosing ?? false
-        }
-        let rootController = presentingViewController ?? hostRootController
-        let rootSnapshot = rootController?.lukerModalHostSnapshot(isRootHost: true) { modal in
-            (modal as? LukerPopupWebViewController)?.isClosing ?? false
-        } ?? targetSnapshot
-        let isPendingAttachment = !isClosing
-            && presentingViewController == nil
-            && rootController != nil
-        return LukerModalTransitionPolicy.decideModalPresentationStep(
-            target: targetSnapshot,
-            root: rootSnapshot,
-            isPendingManagedPopup: isPendingAttachment,
-            isTargetClosing: isClosing || isBeingDismissed,
-            remainingDeferrals: remainingDeferrals
-        )
-    }
-
-    fileprivate func scheduleAfterPopupModalTransitionStep(
-        _ step: LukerModalTransitionStep,
-        _ retry: @escaping () -> Void
-    ) {
-        switch step {
-        case .waitForPresentedDismissal(let useCoordinator, let hopMainQueue):
-            let coordinator = useCoordinator ? presentedViewController?.lukerActiveModalTransitionCoordinator : nil
-            Self.lukerRunAfterTransition(
-                on: coordinator,
-                hopMainQueueAfterCoordinator: hopMainQueue,
-                retry
-            )
-        case .waitForHostTransition(let useCoordinator):
-            let coordinator = useCoordinator ? transitionCoordinator : nil
-            Self.lukerRunAfterTransition(
-                on: coordinator,
-                hopMainQueueAfterCoordinator: coordinator != nil,
-                retry
-            )
-        case .waitForRootPopupAttachment(let usePresentedCoordinator, let useRootCoordinator):
-            let rootController = presentingViewController ?? hostRootController
-            let coordinator: UIViewControllerTransitionCoordinator?
-            if usePresentedCoordinator {
-                coordinator = rootController?.presentedViewController?.lukerActiveModalTransitionCoordinator
-            } else if useRootCoordinator {
-                coordinator = rootController?.transitionCoordinator
-            } else {
-                coordinator = nil
-            }
-            Self.lukerRunAfterTransition(
-                on: coordinator,
-                hopMainQueueAfterCoordinator: coordinator != nil,
-                retry
-            )
-        case .presentNow, .abort:
-            break
-        }
     }
 
     private func notifyClosedIfNeeded() {
@@ -720,39 +662,42 @@ extension LukerPopupWebViewController: WKNavigationDelegate {
         presentNavigationFailureAlert(for: webView, message: message)
     }
 
-    private func presentNavigationFailureAlert(
-        for webView: WKWebView,
-        message: String,
-        remainingDeferrals: Int = LukerModalTransitionPolicy.maxTransitionDeferrals
-    ) {
+    private func presentNavigationFailureAlert(for webView: WKWebView, message: String) {
         guard !isClosing, popupWebView === webView else { return }
-        let step = popupModalPresentationStep(remainingDeferrals: remainingDeferrals)
-        switch step {
-        case .presentNow:
-            let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
-            alert.addAction(UIAlertAction(title: NSLocalizedString("close", comment: ""), style: .default) { [weak self] _ in
-                DispatchQueue.main.async { [weak self] in
+        let scopeID = ObjectIdentifier(webView)
+        weak var presentedAlert: UIAlertController?
+        onEnqueueModal(LukerModalTask(
+            category: .jsDialog(scopeID: scopeID),
+            requiresRootHost: false,
+            isStillValid: { [weak self, weak webView] in
+                guard let self, let webView else { return false }
+                return !self.isClosing && !self.isBeingDismissed && self.popupWebView === webView
+            },
+            present: { [weak self, weak webView] complete in
+                guard let self, let webView, !self.isClosing, self.popupWebView === webView else {
+                    return false
+                }
+                let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+                alert.addAction(UIAlertAction(title: NSLocalizedString("close", comment: ""), style: .default) { _ in
+                    complete()
+                })
+                presentedAlert = alert
+                self.popupOwnedAlerts.add(alert)
+                self.present(alert, animated: true)
+                return true
+            },
+            onDismissActive: { [weak self] in
+                guard let self, let alert = presentedAlert else { return }
+                Self.lukerDismissModalWhenReady(
+                    alert,
+                    on: self,
+                    isHostClosing: { [weak self] in self?.isClosing ?? true }
+                ) { [weak self] in
                     guard let self, !self.isClosing, self.popupWebView != nil else { return }
                     self.onModalDismissed()
                 }
-            })
-            popupOwnedAlerts.add(alert)
-            present(alert, animated: true)
-        case .waitForPresentedDismissal, .waitForHostTransition, .waitForRootPopupAttachment:
-            scheduleAfterPopupModalTransitionStep(step) { [weak self, weak webView] in
-                guard let self, let webView else { return }
-                self.presentNavigationFailureAlert(
-                    for: webView,
-                    message: message,
-                    remainingDeferrals: remainingDeferrals - 1
-                )
             }
-        case .abort:
-            LukerDebugTrail.shared.append(
-                category: "native",
-                text: "popup navigation failure alert suppressed message=\(message)"
-            )
-        }
+        ))
     }
 
     func webView(
@@ -809,81 +754,56 @@ extension LukerPopupWebViewController: WKUIDelegate {
         buildAlert: @escaping (LukerJSDialogCompletion<Value>) -> UIAlertController,
         completionHandler: @escaping (Value) -> Void
     ) {
-        let dialogID = UUID()
+        guard !isClosing, popupWebView === webView else {
+            completionHandler(cancelValue)
+            return
+        }
+        let scopeID = ObjectIdentifier(webView)
+        var completeSlot: (() -> Void)?
+        weak var presentedAlert: UIAlertController?
         let completion = LukerJSDialogCompletion(
             cancelValue: cancelValue,
             handler: completionHandler,
-            onCleanup: { [weak self] in
-                self?.activeJSDialogCancels.removeValue(forKey: dialogID)
+            onUserDismissed: {
+                completeSlot?()
+            }
+        )
+
+        onEnqueueModal(LukerModalTask(
+            category: .jsDialog(scopeID: scopeID),
+            requiresRootHost: false,
+            isStillValid: { [weak self, weak webView] in
+                guard let self, let webView, !completion.isCompleted else { return false }
+                return !self.isClosing && !self.isBeingDismissed && self.popupWebView === webView
             },
-            onUserDismissed: { [weak self] in
-                DispatchQueue.main.async { [weak self] in
+            present: { [weak self, weak webView] complete in
+                guard let self, let webView, !completion.isCompleted,
+                      !self.isClosing, self.popupWebView === webView else {
+                    completion.cancel()
+                    return false
+                }
+                completeSlot = complete
+                let alert = buildAlert(completion)
+                presentedAlert = alert
+                self.popupOwnedAlerts.add(alert)
+                self.present(alert, animated: true)
+                return true
+            },
+            onCancel: {
+                completion.cancel()
+            },
+            onDismissActive: { [weak self] in
+                guard let self, let alert = presentedAlert else { return }
+                Self.lukerDismissModalWhenReady(
+                    alert,
+                    on: self,
+                    isHostClosing: { [weak self] in self?.isClosing ?? true }
+                ) { [weak self] in
                     guard let self, !self.isClosing, self.popupWebView != nil else { return }
                     self.onModalDismissed()
                 }
             }
-        )
-
-        attemptPopupJSDialogPresentation(
-            for: webView,
-            dialogID: dialogID,
-            completion: completion,
-            buildAlert: buildAlert,
-            remainingDeferrals: LukerModalTransitionPolicy.maxTransitionDeferrals,
-            isDeferredRetry: false
-        )
-    }
-
-    private func attemptPopupJSDialogPresentation<Value>(
-        for webView: WKWebView,
-        dialogID: UUID,
-        completion: LukerJSDialogCompletion<Value>,
-        buildAlert: @escaping (LukerJSDialogCompletion<Value>) -> UIAlertController,
-        remainingDeferrals: Int,
-        isDeferredRetry: Bool
-    ) {
-        guard !completion.isCompleted else { return }
-        if isDeferredRetry, activeJSDialogCancels[dialogID] == nil {
-            completion.cancel()
-            return
-        }
-        guard !isClosing, popupWebView === webView else {
-            completion.cancel()
-            return
-        }
-
-        let step = popupModalPresentationStep(remainingDeferrals: remainingDeferrals)
-        switch step {
-        case .presentNow:
-            activeJSDialogCancels[dialogID] = { [weak completion] in
-                completion?.cancel()
-            }
-            let alert = buildAlert(completion)
-            popupOwnedAlerts.add(alert)
-            present(alert, animated: true)
-
-        case .waitForPresentedDismissal, .waitForHostTransition, .waitForRootPopupAttachment:
-            activeJSDialogCancels[dialogID] = { [weak completion] in
-                completion?.cancel()
-            }
-            scheduleAfterPopupModalTransitionStep(step) { [weak self, weak webView] in
-                guard let self, let webView else {
-                    completion.cancel()
-                    return
-                }
-                self.attemptPopupJSDialogPresentation(
-                    for: webView,
-                    dialogID: dialogID,
-                    completion: completion,
-                    buildAlert: buildAlert,
-                    remainingDeferrals: remainingDeferrals - 1,
-                    isDeferredRetry: true
-                )
-            }
-
-        case .abort:
-            completion.cancel()
-        }
+        ))
     }
 
     func webView(

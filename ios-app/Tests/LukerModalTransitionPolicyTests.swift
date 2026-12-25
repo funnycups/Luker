@@ -19,63 +19,52 @@ final class LukerModalTransitionPolicyTests: XCTestCase {
         )
     }
 
-    func testClosingPopupIsRejectedAsPresentationOrReuseHostBeforeDismissalStarts() {
+    func testHostReadinessReturnsOccupiedForSteadyModalOrClosingHostWithoutAborting() {
         XCTAssertTrue(LukerModalTransitionPolicy.isPopupUsableHost(isBeingDismissed: false, isClosing: false))
         XCTAssertFalse(LukerModalTransitionPolicy.isPopupUsableHost(isBeingDismissed: true, isClosing: false))
         XCTAssertFalse(LukerModalTransitionPolicy.isPopupUsableHost(isBeingDismissed: false, isClosing: true))
 
-        // A popup that called closePopup() must abort popup-owned modal presentation
-        // even if its view still has a window and dismissal has not started yet.
-        let closingPopup = readyHostSnapshot()
+        // A closing popup reports `.occupied` (no longer usable as a presentation host).
         XCTAssertEqual(
-            LukerModalTransitionPolicy.decideModalPresentationStep(
-                target: closingPopup,
+            LukerModalTransitionPolicy.evaluateHostReadiness(
+                target: readyHostSnapshot(),
                 root: readyHostSnapshot(),
                 isPendingManagedPopup: false,
-                isTargetClosing: true,
-                remainingDeferrals: LukerModalTransitionPolicy.maxTransitionDeferrals
+                isTargetClosing: true
             ),
-            .abort
+            .occupied
+        )
+
+        // A host displaying another steady modal reports `.occupied` so queued modals wait
+        // in FIFO order instead of aborting.
+        var busyHost = readyHostSnapshot()
+        busyHost.hasPresentedModal = true
+        XCTAssertEqual(
+            LukerModalTransitionPolicy.evaluateHostReadiness(
+                target: busyHost,
+                root: busyHost,
+                isPendingManagedPopup: false,
+                isTargetClosing: false
+            ),
+            .occupied
+        )
+
+        // An unwindowed host (before viewDidAppear) also reports `.occupied`.
+        var unwindowedHost = readyHostSnapshot()
+        unwindowedHost.hasWindow = false
+        XCTAssertEqual(
+            LukerModalTransitionPolicy.evaluateHostReadiness(
+                target: unwindowedHost,
+                root: unwindowedHost,
+                isPendingManagedPopup: false,
+                isTargetClosing: false
+            ),
+            .occupied
         )
     }
 
-    func testRootWaitsForClosingPopupThatHasNotYetEnteredIsBeingDismissed() {
-        // Popup 1 called window.close() while still finishing its presentation animation:
-        // root.presentedViewController is Popup 1 (`presentedModalIsClosingPopup == true`),
-        // `presentedModalIsBeingDismissed` is still false, and coordinator is active.
-        var root = readyHostSnapshot()
-        root.hasPresentedModal = true
-        root.presentedModalIsBeingDismissed = false
-        root.presentedModalHasCoordinator = true
-        root.presentedModalIsClosingPopup = true
-
-        XCTAssertEqual(
-            LukerModalTransitionPolicy.decideModalPresentationStep(
-                target: root,
-                root: root,
-                isPendingManagedPopup: false,
-                isTargetClosing: false,
-                remainingDeferrals: LukerModalTransitionPolicy.maxTransitionDeferrals
-            ),
-            .waitForPresentedDismissal(useCoordinator: true, hopMainQueueAfterCoordinator: true)
-        )
-
-        // Next step: Popup 1 enters actual UIKit dismissal (`isBeingDismissed == true`).
-        root.presentedModalIsBeingDismissed = true
-        XCTAssertEqual(
-            LukerModalTransitionPolicy.decideModalPresentationStep(
-                target: root,
-                root: root,
-                isPendingManagedPopup: false,
-                isTargetClosing: false,
-                remainingDeferrals: LukerModalTransitionPolicy.maxTransitionDeferrals - 1
-            ),
-            .waitForPresentedDismissal(useCoordinator: true, hopMainQueueAfterCoordinator: false)
-        )
-    }
-
-    func testFourStepTransitionChainReachesPresentationWithoutPrematureAbort() {
-        // Step 1 (4 -> 3): Root is finishing presentation of closing Popup 1 while Popup 2 is pending.
+    func testHostReadinessTracksMultiStepTransitionsUntilReadyWithoutHardRetryCap() {
+        // Step 1: Root is finishing presentation of closing Popup 1 while Popup 2 awaits attachment.
         var rootStep1 = readyHostSnapshot()
         rootStep1.hasPresentedModal = true
         rootStep1.presentedModalIsClosingPopup = true
@@ -87,114 +76,352 @@ final class LukerModalTransitionPolicyTests: XCTestCase {
         pendingPopup.isAttachedToPresenter = false
 
         XCTAssertEqual(
-            LukerModalTransitionPolicy.decideModalPresentationStep(
+            LukerModalTransitionPolicy.evaluateHostReadiness(
                 target: pendingPopup,
                 root: rootStep1,
                 isPendingManagedPopup: true,
-                isTargetClosing: false,
-                remainingDeferrals: 4
+                isTargetClosing: false
             ),
-            .waitForRootPopupAttachment(usePresentedCoordinator: true, useRootCoordinator: false)
+            .waitingForTransition(.rootPopupAttachment(usePresentedCoordinator: true, useRootCoordinator: false))
         )
 
-        // Step 2 (3 -> 2): Popup 1 is now dismissing on root; Popup 2 is still awaiting attachment.
+        // Step 2: Closing popup enters dismissal on root.
         var rootStep2 = rootStep1
         rootStep2.presentedModalIsBeingDismissed = true
         XCTAssertEqual(
-            LukerModalTransitionPolicy.decideModalPresentationStep(
-                target: pendingPopup,
+            LukerModalTransitionPolicy.evaluateHostReadiness(
+                target: rootStep2,
                 root: rootStep2,
-                isPendingManagedPopup: true,
-                isTargetClosing: false,
-                remainingDeferrals: 3
-            ),
-            .waitForRootPopupAttachment(usePresentedCoordinator: true, useRootCoordinator: false)
-        )
-
-        // Step 3 (2 -> 1): Popup 2 is now attached and animating onto screen (`isBeingPresented == true`).
-        var presentingPopup = readyHostSnapshot()
-        presentingPopup.isBeingPresented = true
-        presentingPopup.hasTransitionCoordinator = true
-        XCTAssertEqual(
-            LukerModalTransitionPolicy.decideModalPresentationStep(
-                target: presentingPopup,
-                root: readyHostSnapshot(),
                 isPendingManagedPopup: false,
-                isTargetClosing: false,
-                remainingDeferrals: 2
+                isTargetClosing: false
             ),
-            .waitForHostTransition(useCoordinator: true)
+            .waitingForTransition(.presentedDismissal(useCoordinator: true, hopMainQueueAfterCoordinator: false))
         )
 
-        // Step 4 (1 -> 0): Device rotation / Split View resize coordinator runs before settling.
-        var rotatingPopup = readyHostSnapshot()
-        rotatingPopup.hasTransitionCoordinator = true
+        // Step 3: Pending-dismissal orphaned alert defers until dismissal completes.
+        var hostWithPendingDismissal = readyHostSnapshot()
+        hostWithPendingDismissal.hasPresentedModal = true
+        hostWithPendingDismissal.presentedModalIsPendingDismissal = true
+        hostWithPendingDismissal.presentedModalHasCoordinator = true
         XCTAssertEqual(
-            LukerModalTransitionPolicy.decideModalPresentationStep(
-                target: rotatingPopup,
-                root: readyHostSnapshot(),
+            LukerModalTransitionPolicy.evaluateHostReadiness(
+                target: hostWithPendingDismissal,
+                root: hostWithPendingDismissal,
                 isPendingManagedPopup: false,
-                isTargetClosing: false,
-                remainingDeferrals: 1
+                isTargetClosing: false
             ),
-            .waitForHostTransition(useCoordinator: true)
+            .waitingForTransition(.presentedDismissal(useCoordinator: true, hopMainQueueAfterCoordinator: true))
         )
 
-        // Settled (0 remaining): Target host can now present immediately, whereas an unsettled
-        // coordinator-less pending host aborts instead of spinning main-queue retries forever.
+        // Step 4+: Arbitrary chain of host transitions (presentation, rotation, resize) keeps
+        // waiting cleanly and transitions to `.readyNow` once settled.
+        var rotatingHost = readyHostSnapshot()
+        rotatingHost.hasTransitionCoordinator = true
+        for _ in 0..<8 {
+            XCTAssertEqual(
+                LukerModalTransitionPolicy.evaluateHostReadiness(
+                    target: rotatingHost,
+                    root: readyHostSnapshot(),
+                    isPendingManagedPopup: false,
+                    isTargetClosing: false
+                ),
+                .waitingForTransition(.hostTransition(useCoordinator: true))
+            )
+        }
+
         XCTAssertEqual(
-            LukerModalTransitionPolicy.decideModalPresentationStep(
+            LukerModalTransitionPolicy.evaluateHostReadiness(
                 target: readyHostSnapshot(),
                 root: readyHostSnapshot(),
                 isPendingManagedPopup: false,
-                isTargetClosing: false,
-                remainingDeferrals: 0
+                isTargetClosing: false
             ),
-            .presentNow
+            .readyNow
         )
+
+        // An active unrelated steady modal on root keeps pending popup attachment `.occupied`.
+        var rootWithSteadyModal = readyHostSnapshot()
+        rootWithSteadyModal.hasPresentedModal = true
+        rootWithSteadyModal.presentedModalHasCoordinator = true
         XCTAssertEqual(
-            LukerModalTransitionPolicy.decideModalPresentationStep(
+            LukerModalTransitionPolicy.evaluateHostReadiness(
                 target: pendingPopup,
-                root: readyHostSnapshot(),
+                root: rootWithSteadyModal,
                 isPendingManagedPopup: true,
-                isTargetClosing: false,
-                remainingDeferrals: 1
+                isTargetClosing: false
             ),
-            .waitForRootPopupAttachment(usePresentedCoordinator: false, useRootCoordinator: false)
-        )
-        XCTAssertEqual(
-            LukerModalTransitionPolicy.decideModalPresentationStep(
-                target: pendingPopup,
-                root: readyHostSnapshot(),
-                isPendingManagedPopup: true,
-                isTargetClosing: false,
-                remainingDeferrals: 0
-            ),
-            .abort
+            .occupied
         )
     }
 
-    func testActiveUnrelatedModalOnRootAbortsPendingPopupAttachmentInsteadOfUsingStaleCoordinator() {
-        var rootWithActiveModal = readyHostSnapshot()
-        rootWithActiveModal.hasPresentedModal = true
-        rootWithActiveModal.presentedModalIsBeingDismissed = false
-        rootWithActiveModal.presentedModalIsClosingPopup = false
-        rootWithActiveModal.presentedModalHasCoordinator = true
+    func testBackgroundDownloadCompletionWhileAnotherModalIsActiveKeepsFileAndPresentsAfterDismissal() throws {
+        let queue = LukerModalPresentationQueue()
+        let runDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("luker-modal-queue-download-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: runDir, withIntermediateDirectories: true)
+        let downloadedFile = runDir.appendingPathComponent("backup.zip", isDirectory: false)
+        try Data("archive-payload".utf8).write(to: downloadedFile)
+        defer { try? FileManager.default.removeItem(at: runDir) }
 
-        var pendingPopup = readyHostSnapshot()
-        pendingPopup.hasWindow = false
-        pendingPopup.isAttachedToPresenter = false
+        var events: [String] = []
+        var finishActiveModal: (() -> Void)?
+        var finishDownloadModal: (() -> Void)?
+        var cleanupCount = 0
 
-        XCTAssertEqual(
-            LukerModalTransitionPolicy.decideModalPresentationStep(
-                target: pendingPopup,
-                root: rootWithActiveModal,
-                isPendingManagedPopup: true,
-                isTargetClosing: false,
-                remainingDeferrals: 2
-            ),
-            .abort
+        let cleanupFile = {
+            cleanupCount += 1
+            try? FileManager.default.removeItem(at: runDir)
+        }
+
+        // 1. An existing modal (e.g. endpoint settings) is already on screen.
+        queue.enqueue(LukerModalTask(
+            category: .appModal,
+            present: { complete in
+                events.append("present:settings")
+                finishActiveModal = complete
+                return true
+            }
+        ))
+        XCTAssertTrue(queue.tryStartNext(canPresentOnRoot: true, canPresentOnActiveHost: true, onTaskCompleted: {}))
+        XCTAssertEqual(events, ["present:settings"])
+
+        // 2. While the settings modal is active, a background download finishes.
+        queue.enqueue(LukerModalTask(
+            category: .download,
+            present: { complete in
+                events.append("present:download:\(FileManager.default.fileExists(atPath: downloadedFile.path))")
+                finishDownloadModal = {
+                    cleanupFile()
+                    complete()
+                }
+                return true
+            },
+            onCancel: {
+                events.append("cancel:download")
+                cleanupFile()
+            }
+        ))
+
+        // Attempting to drain while busy must keep the download queued and NEVER delete the file.
+        XCTAssertFalse(queue.tryStartNext(canPresentOnRoot: true, canPresentOnActiveHost: true, onTaskCompleted: {}))
+        XCTAssertEqual(queue.pendingCount, 1)
+        XCTAssertEqual(cleanupCount, 0)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: downloadedFile.path))
+
+        // Even an unrelated page navigation reset cancelling web JS dialogs must leave downloads untouched.
+        queue.cancelTasks { task in
+            if case .jsDialog = task.category { return true }
+            return false
+        }
+        XCTAssertEqual(queue.pendingCount, 1)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: downloadedFile.path))
+
+        // 3. Once the settings modal dismisses, the queued download alert presents in FIFO order
+        // with the downloaded file still intact on disk.
+        var completedCallbackCount = 0
+        finishActiveModal?()
+        XCTAssertTrue(queue.tryStartNext(
+            canPresentOnRoot: true,
+            canPresentOnActiveHost: true,
+            onTaskCompleted: { completedCallbackCount += 1 }
+        ))
+        XCTAssertEqual(events, ["present:settings", "present:download:true"])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: downloadedFile.path))
+
+        // 4. Only when the user dismisses the download alert/share sheet is the file cleaned up.
+        finishDownloadModal?()
+        XCTAssertEqual(cleanupCount, 1)
+        XCTAssertEqual(completedCallbackCount, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: downloadedFile.path))
+        XCTAssertTrue(queue.isEmpty)
+    }
+
+    func testJSConfirmQueuesWhileAnotherModalIsActiveInsteadOfSilentlyReturningFalse() {
+        let queue = LukerModalPresentationQueue()
+        var finishFirstModal: (() -> Void)?
+        var confirmResults: [Bool] = []
+        var finishConfirm: ((Bool) -> Void)?
+
+        // Existing modal holds the screen.
+        queue.enqueue(LukerModalTask(
+            category: .appModal,
+            present: { complete in
+                finishFirstModal = complete
+                return true
+            }
+        ))
+        XCTAssertTrue(queue.tryStartNext(canPresentOnRoot: true, canPresentOnActiveHost: true, onTaskCompleted: {}))
+
+        // Page triggers window.confirm() while the first modal is still visible.
+        var completeSlot: (() -> Void)?
+        let confirmCompletion = LukerJSDialogCompletion<Bool>(
+            cancelValue: false,
+            handler: { confirmResults.append($0) },
+            onUserDismissed: { completeSlot?() }
         )
+        queue.enqueue(LukerModalTask(
+            category: .jsDialog(scopeID: "main-webview"),
+            present: { complete in
+                completeSlot = complete
+                finishConfirm = { accepted in
+                    confirmCompletion.complete(accepted)
+                }
+                return true
+            },
+            onCancel: {
+                confirmCompletion.cancel()
+            }
+        ))
+
+        // Confirm must NOT be silently cancelled to `false` while the first modal is active.
+        XCTAssertFalse(queue.tryStartNext(canPresentOnRoot: true, canPresentOnActiveHost: true, onTaskCompleted: {}))
+        XCTAssertTrue(confirmResults.isEmpty)
+        XCTAssertFalse(confirmCompletion.isCompleted)
+        XCTAssertEqual(queue.pendingCount, 1)
+
+        // First modal closes -> confirm dequeues and user accepts -> WebKit receives `true`.
+        finishFirstModal?()
+        var confirmSlotDone = false
+        XCTAssertTrue(queue.tryStartNext(
+            canPresentOnRoot: true,
+            canPresentOnActiveHost: true,
+            onTaskCompleted: { confirmSlotDone = true }
+        ))
+        XCTAssertTrue(confirmResults.isEmpty)
+
+        finishConfirm?(true)
+        XCTAssertEqual(confirmResults, [true])
+        XCTAssertTrue(confirmSlotDone)
+        XCTAssertTrue(queue.isEmpty)
+    }
+
+    func testScopedResetCancelsOnlyMatchingWebViewDialogsWhilePreservingDownloadsAndOtherScopes() {
+        let queue = LukerModalPresentationQueue()
+        var events: [String] = []
+        var finishActivePopupDialog: (() -> Void)?
+
+        // Active dialog belongs to popup webview scope.
+        queue.enqueue(LukerModalTask(
+            category: .jsDialog(scopeID: "popup-webview"),
+            present: { complete in
+                events.append("present:popup-js")
+                finishActivePopupDialog = complete
+                return true
+            },
+            onCancel: { events.append("cancel:popup-js") },
+            onDismissActive: { events.append("dismiss:popup-js") }
+        ))
+        // Queued main webview JS dialog.
+        queue.enqueue(LukerModalTask(
+            category: .jsDialog(scopeID: "main-webview"),
+            present: { complete in
+                events.append("present:main-js")
+                complete()
+                return true
+            },
+            onCancel: { events.append("cancel:main-js") }
+        ))
+        // Queued download completion alert.
+        queue.enqueue(LukerModalTask(
+            category: .download,
+            present: { complete in
+                events.append("present:download")
+                complete()
+                return true
+            },
+            onCancel: { events.append("cancel:download") }
+        ))
+
+        XCTAssertTrue(queue.tryStartNext(canPresentOnRoot: true, canPresentOnActiveHost: true, onTaskCompleted: {}))
+        XCTAssertEqual(events, ["present:popup-js"])
+
+        // Popup closes: only popup-webview scope is cancelled.
+        queue.cancelTasks { $0.category == .jsDialog(scopeID: "popup-webview") }
+        XCTAssertEqual(events, ["present:popup-js", "dismiss:popup-js", "cancel:popup-js"])
+        XCTAssertFalse(queue.hasActiveTask)
+        // Late callback from old popup presentation must be ignored.
+        finishActivePopupDialog?()
+
+        // Remaining tasks execute in strict FIFO order: main-js then download.
+        XCTAssertTrue(queue.tryStartNext(canPresentOnRoot: true, canPresentOnActiveHost: true, onTaskCompleted: {}))
+        XCTAssertTrue(queue.tryStartNext(canPresentOnRoot: true, canPresentOnActiveHost: true, onTaskCompleted: {}))
+        XCTAssertEqual(events, [
+            "present:popup-js",
+            "dismiss:popup-js",
+            "cancel:popup-js",
+            "present:main-js",
+            "present:download",
+        ])
+        XCTAssertTrue(queue.isEmpty)
+    }
+
+    func testRootOnlyModalsYieldWhilePopupIsActiveAndDeduplicateAndRehostPreservesOrder() {
+        let queue = LukerModalPresentationQueue()
+        var events: [String] = []
+        var activeCompleter: (() -> Void)?
+
+        // Root-only endpoint settings queued twice -> second enqueue deduplicated.
+        XCTAssertTrue(queue.enqueue(LukerModalTask(
+            category: .appModal,
+            deduplicationKey: "endpoint-settings",
+            requiresRootHost: true,
+            present: { complete in
+                events.append("present:endpoint")
+                activeCompleter = complete
+                return true
+            }
+        )))
+        XCTAssertFalse(queue.enqueue(LukerModalTask(
+            category: .appModal,
+            deduplicationKey: "endpoint-settings",
+            requiresRootHost: true,
+            present: { _ in
+                events.append("present:duplicate-endpoint")
+                return true
+            }
+        )))
+
+        // Main JS dialog can present on the active popup host while root-only modal waits.
+        let mainDialogID = UUID()
+        queue.enqueue(LukerModalTask(
+            id: mainDialogID,
+            category: .jsDialog(scopeID: "main"),
+            requiresRootHost: false,
+            present: { complete in
+                events.append("present:main-js")
+                activeCompleter = complete
+                return true
+            },
+            onDismissActive: {
+                events.append("dismiss-for-rehost:main-js")
+            }
+        ))
+
+        // Popup is active: `canPresentOnRoot == false`, `canPresentOnActiveHost == true`.
+        XCTAssertTrue(queue.tryStartNext(canPresentOnRoot: false, canPresentOnActiveHost: true, onTaskCompleted: {}))
+        XCTAssertEqual(events, ["present:main-js"])
+
+        // Popup closes while main-js is hosted on it -> requeue to front so it re-presents on root
+        // before endpoint settings, and stale completer from the dismissed popup alert is ignored.
+        let stalePopupCompleter = activeCompleter
+        XCTAssertTrue(queue.requeueActiveTaskToFront { $0.id == mainDialogID })
+        stalePopupCompleter?()
+        XCTAssertEqual(events, ["present:main-js", "dismiss-for-rehost:main-js"])
+
+        // Now root is free: main-js re-presents first, then endpoint settings presents once.
+        XCTAssertTrue(queue.tryStartNext(canPresentOnRoot: true, canPresentOnActiveHost: true, onTaskCompleted: {}))
+        XCTAssertEqual(events, ["present:main-js", "dismiss-for-rehost:main-js", "present:main-js"])
+        activeCompleter?()
+
+        XCTAssertTrue(queue.tryStartNext(canPresentOnRoot: true, canPresentOnActiveHost: true, onTaskCompleted: {}))
+        XCTAssertEqual(events, [
+            "present:main-js",
+            "dismiss-for-rehost:main-js",
+            "present:main-js",
+            "present:endpoint",
+        ])
+        activeCompleter?()
+        XCTAssertTrue(queue.isEmpty)
     }
 
     func testPopupTeardownRequeuesHostOwnedHttpAuthChallengeAndCancelsPopupOwnedChallenge() {
@@ -257,130 +484,13 @@ final class LukerModalTransitionPolicyTests: XCTestCase {
         )
     }
 
-    func testMainFrameProvisionalDownloadKeepsActivePopupUntilDocumentCommitsOrLeavesReadyState() {
+    func testMainFrameProvisionalNavigationKeepsActivePopupUntilDocumentCommitsOrLeavesReadyState() {
         XCTAssertFalse(LukerModalTransitionPolicy.shouldDismissPopup(onMainFrameEvent: .didStartProvisional))
-        XCTAssertFalse(LukerModalTransitionPolicy.shouldDismissPopup(onMainFrameEvent: .didBecomeDownload))
         XCTAssertTrue(LukerModalTransitionPolicy.shouldDismissPopup(onMainFrameEvent: .didCommitDocument))
         XCTAssertTrue(LukerModalTransitionPolicy.shouldDismissPopup(onMainFrameEvent: .enteredNonReadyBootState))
     }
 
-    func testPendingDismissalChildModalDefersPresentationInsteadOfAborting() {
-        var hostWithPendingDismissalAlert = readyHostSnapshot()
-        hostWithPendingDismissalAlert.hasPresentedModal = true
-        hostWithPendingDismissalAlert.presentedModalIsBeingDismissed = false
-        hostWithPendingDismissalAlert.presentedModalIsClosingPopup = false
-        hostWithPendingDismissalAlert.presentedModalIsPendingDismissal = true
-        hostWithPendingDismissalAlert.presentedModalHasCoordinator = true
-
-        XCTAssertEqual(
-            LukerModalTransitionPolicy.decideModalPresentationStep(
-                target: hostWithPendingDismissalAlert,
-                root: hostWithPendingDismissalAlert,
-                isPendingManagedPopup: false,
-                isTargetClosing: false,
-                remainingDeferrals: LukerModalTransitionPolicy.maxTransitionDeferrals
-            ),
-            .waitForPresentedDismissal(useCoordinator: true, hopMainQueueAfterCoordinator: true)
-        )
-
-        var pendingPopup = readyHostSnapshot()
-        pendingPopup.hasWindow = false
-        pendingPopup.isAttachedToPresenter = false
-        XCTAssertEqual(
-            LukerModalTransitionPolicy.decideModalPresentationStep(
-                target: pendingPopup,
-                root: hostWithPendingDismissalAlert,
-                isPendingManagedPopup: true,
-                isTargetClosing: false,
-                remainingDeferrals: LukerModalTransitionPolicy.maxTransitionDeferrals
-            ),
-            .waitForRootPopupAttachment(usePresentedCoordinator: true, useRootCoordinator: false)
-        )
-    }
-
-    func testDeferredDialogResumeWaitsForDismissingPopupBeforeResumingOnSettledRoot() {
-        // During viewDidDisappear / coordinator teardown, UIKit can still report the
-        // dismissing popup as root.presentedViewController; deferred dialogs must wait
-        // for detachment rather than dropping the resume trigger.
-        var rootDuringPopupDismissal = readyHostSnapshot()
-        rootDuringPopupDismissal.hasPresentedModal = true
-        rootDuringPopupDismissal.presentedModalIsBeingDismissed = true
-        rootDuringPopupDismissal.presentedModalIsClosingPopup = true
-        rootDuringPopupDismissal.presentedModalHasCoordinator = true
-
-        XCTAssertEqual(
-            LukerModalTransitionPolicy.decideDeferredDialogResumeStep(
-                hasActiveManagedPopup: false,
-                root: rootDuringPopupDismissal
-            ),
-            .waitForPresentedDismissal(useCoordinator: true, hopMainQueueAfterCoordinator: true)
-        )
-
-        // Once root detaches the dismissed popup, deferred dialogs resume immediately.
-        XCTAssertEqual(
-            LukerModalTransitionPolicy.decideDeferredDialogResumeStep(
-                hasActiveManagedPopup: false,
-                root: readyHostSnapshot()
-            ),
-            .resumeNow
-        )
-
-        // If a replacement popup or a newly rehosted active alert owns presentation,
-        // deferred dialogs stay parked until that modal closes.
-        XCTAssertEqual(
-            LukerModalTransitionPolicy.decideDeferredDialogResumeStep(
-                hasActiveManagedPopup: true,
-                root: readyHostSnapshot()
-            ),
-            .skip
-        )
-
-        var rootWithActiveRehostedAlert = readyHostSnapshot()
-        rootWithActiveRehostedAlert.hasPresentedModal = true
-        XCTAssertEqual(
-            LukerModalTransitionPolicy.decideDeferredDialogResumeStep(
-                hasActiveManagedPopup: false,
-                root: rootWithActiveRehostedAlert
-            ),
-            .skip
-        )
-
-        // If the root host is rotating / resizing or detached from a window when popup teardown
-        // finishes, deferred dialogs wait for the host transition or skip instead of presenting
-        // mid-transition.
-        var rotatingRoot = readyHostSnapshot()
-        rotatingRoot.hasTransitionCoordinator = true
-        XCTAssertEqual(
-            LukerModalTransitionPolicy.decideDeferredDialogResumeStep(
-                hasActiveManagedPopup: false,
-                root: rotatingRoot
-            ),
-            .waitForHostTransition(useCoordinator: true)
-        )
-
-        var unwindowedRoot = readyHostSnapshot()
-        unwindowedRoot.hasWindow = false
-        XCTAssertEqual(
-            LukerModalTransitionPolicy.decideDeferredDialogResumeStep(
-                hasActiveManagedPopup: false,
-                root: unwindowedRoot
-            ),
-            .skip
-        )
-
-        XCTAssertEqual(
-            LukerModalTransitionPolicy.decideDeferredDialogResumeStep(
-                hasActiveManagedPopup: false,
-                root: rotatingRoot,
-                remainingDeferrals: 0
-            ),
-            .skip
-        )
-    }
-
     func testReusingManagedPopupPreservesHostModalsAndReusesPendingAttachmentPopup() {
-        // Both already-presented and pending-attachment usable popups are reused in place,
-        // while closing or dismissing popups are never reused.
         XCTAssertTrue(
             LukerModalTransitionPolicy.canReuseManagedPopupHost(
                 isCurrentManagedPopup: true,
@@ -418,8 +528,6 @@ final class LukerModalTransitionPolicyTests: XCTestCase {
             )
         )
 
-        // Replacing a popup's WKWebView dismisses popup-owned alerts (popup JS / nav failure)
-        // but keeps host-owned alerts and share sheets presented on the reused popup.
         XCTAssertTrue(
             LukerModalTransitionPolicy.shouldDismissPresentedModalOnPopupWebViewReplacement(
                 isPopupOwnedModal: true
@@ -431,8 +539,6 @@ final class LukerModalTransitionPolicyTests: XCTestCase {
             )
         )
 
-        // Replacing a popup's WKWebView cancels popup-owned HTTP auth challenges while keeping
-        // main-WebView or WKDownload HTTP auth dialogs active in place on the reused popup.
         XCTAssertEqual(
             LukerModalTransitionPolicy.activeAuthDispositionOnPopupTeardown(
                 belongsToPopup: true,
@@ -452,8 +558,6 @@ final class LukerModalTransitionPolicyTests: XCTestCase {
             .keepActive
         )
 
-        // Main-WebView JS dialogs stay on the reused popup during WKWebView replacement,
-        // rehost onto the next active host when the popup closes normally, and cancel on reset.
         XCTAssertEqual(
             LukerModalTransitionPolicy.mainJSDialogDisposition(
                 isHostedOnPopup: true,
@@ -480,9 +584,7 @@ final class LukerModalTransitionPolicyTests: XCTestCase {
         )
     }
 
-    func testOrphanedModalDismissalWaitsForPresentationAndExistingDismissalAndAbortsOnClosingHost() {
-        // Coordinator-less presentation start hops main queue first, then attaches to coordinator
-        // once presentation animation starts, and dismisses only after transitions clear.
+    func testOrphanedModalDismissalWaitsForPresentationAndExistingDismissalAndSkipsOnClosingHost() {
         XCTAssertEqual(
             LukerModalTransitionPolicy.decideOrphanedModalDismissalStep(
                 isHostBeingDismissed: false,
@@ -491,8 +593,7 @@ final class LukerModalTransitionPolicyTests: XCTestCase {
                 isModalBeingPresented: true,
                 isModalBeingDismissed: false,
                 modalHasTransitionCoordinator: false,
-                hostHasTransitionCoordinator: false,
-                remainingDeferrals: 4
+                hostHasTransitionCoordinator: false
             ),
             .waitForPresentationToFinish(useCoordinator: false, hopMainQueueAfterCoordinator: false)
         )
@@ -504,8 +605,7 @@ final class LukerModalTransitionPolicyTests: XCTestCase {
                 isModalBeingPresented: true,
                 isModalBeingDismissed: false,
                 modalHasTransitionCoordinator: true,
-                hostHasTransitionCoordinator: true,
-                remainingDeferrals: 3
+                hostHasTransitionCoordinator: true
             ),
             .waitForPresentationToFinish(useCoordinator: true, hopMainQueueAfterCoordinator: true)
         )
@@ -517,14 +617,10 @@ final class LukerModalTransitionPolicyTests: XCTestCase {
                 isModalBeingPresented: false,
                 isModalBeingDismissed: false,
                 modalHasTransitionCoordinator: false,
-                hostHasTransitionCoordinator: false,
-                remainingDeferrals: 2
+                hostHasTransitionCoordinator: false
             ),
             .dismissNow
         )
-
-        // If the host popup starts closing while waiting for the child alert's presentation
-        // to finish, child dismissal aborts so parent dismissal tears down the stack cleanly.
         XCTAssertEqual(
             LukerModalTransitionPolicy.decideOrphanedModalDismissalStep(
                 isHostBeingDismissed: false,
@@ -533,14 +629,10 @@ final class LukerModalTransitionPolicyTests: XCTestCase {
                 isModalBeingPresented: false,
                 isModalBeingDismissed: false,
                 modalHasTransitionCoordinator: false,
-                hostHasTransitionCoordinator: false,
-                remainingDeferrals: 2
+                hostHasTransitionCoordinator: false
             ),
-            .abort
+            .skip
         )
-
-        // An alert already dismissing when programmatic cancellation fires awaits completion
-        // instead of dropping post-dismissal dialog resumption or double-dismissing.
         XCTAssertEqual(
             LukerModalTransitionPolicy.decideOrphanedModalDismissalStep(
                 isHostBeingDismissed: false,
@@ -549,28 +641,10 @@ final class LukerModalTransitionPolicyTests: XCTestCase {
                 isModalBeingPresented: false,
                 isModalBeingDismissed: true,
                 modalHasTransitionCoordinator: true,
-                hostHasTransitionCoordinator: false,
-                remainingDeferrals: 4
+                hostHasTransitionCoordinator: false
             ),
             .waitForExistingDismissal(useCoordinator: true, hopMainQueueAfterCoordinator: true)
         )
-
-        // Exhausting deferrals while still mid-presentation aborts cleanly instead of calling
-        // UIKit dismiss during an active presentation transition.
-        XCTAssertEqual(
-            LukerModalTransitionPolicy.decideOrphanedModalDismissalStep(
-                isHostBeingDismissed: false,
-                isHostClosing: false,
-                isModalPresentedOnHost: true,
-                isModalBeingPresented: true,
-                isModalBeingDismissed: false,
-                modalHasTransitionCoordinator: false,
-                hostHasTransitionCoordinator: false,
-                remainingDeferrals: 0
-            ),
-            .abort
-        )
-        // A modal not attached as host.presentedViewController on initial check aborts even if mid-presentation elsewhere.
         XCTAssertEqual(
             LukerModalTransitionPolicy.decideOrphanedModalDismissalStep(
                 isHostBeingDismissed: false,
@@ -579,15 +653,10 @@ final class LukerModalTransitionPolicyTests: XCTestCase {
                 isModalBeingPresented: true,
                 isModalBeingDismissed: false,
                 modalHasTransitionCoordinator: true,
-                hostHasTransitionCoordinator: false,
-                remainingDeferrals: 4
+                hostHasTransitionCoordinator: false
             ),
-            .abort
+            .skip
         )
-
-        // Once attachment on the host was observed, a modal that finishes dismissing and
-        // detaches (or deallocates under ARC) during the transition hop must still complete
-        // post-dismissal resumption unless the host itself is closing or dismissing.
         XCTAssertEqual(
             LukerModalTransitionPolicy.decideOrphanedModalDismissalStep(
                 isHostBeingDismissed: false,
@@ -597,7 +666,6 @@ final class LukerModalTransitionPolicyTests: XCTestCase {
                 isModalBeingDismissed: false,
                 modalHasTransitionCoordinator: false,
                 hostHasTransitionCoordinator: false,
-                remainingDeferrals: 3,
                 hasObservedAttachmentOnHost: true
             ),
             .completeAlreadyDismissed
@@ -611,30 +679,13 @@ final class LukerModalTransitionPolicyTests: XCTestCase {
                 isModalBeingDismissed: false,
                 modalHasTransitionCoordinator: false,
                 hostHasTransitionCoordinator: false,
-                remainingDeferrals: 3,
                 hasObservedAttachmentOnHost: true
             ),
-            .abort
-        )
-        XCTAssertEqual(
-            LukerModalTransitionPolicy.decideOrphanedModalDismissalStep(
-                isHostBeingDismissed: true,
-                isHostClosing: false,
-                isModalPresentedOnHost: false,
-                isModalBeingPresented: false,
-                isModalBeingDismissed: false,
-                modalHasTransitionCoordinator: false,
-                hostHasTransitionCoordinator: false,
-                remainingDeferrals: 3,
-                hasObservedAttachmentOnHost: true
-            ),
-            .abort
+            .skip
         )
     }
 
     func testJSDialogCompletionSeparatesTrackingCleanupFromUserDismissalResumption() {
-        // User action completion cleans up tracking, resolves WebKit's handler first, and then
-        // resumes deferred modals once.
         var userEvents: [String] = []
         let userCompletion = LukerJSDialogCompletion<Bool>(
             cancelValue: false,
@@ -652,8 +703,6 @@ final class LukerModalTransitionPolicyTests: XCTestCase {
         userCompletion.cancel()
         XCTAssertEqual(userEvents, ["cleanup", "handler:true", "resumed"])
 
-        // Programmatic cancellation (teardown or .abort suppression) cleans up tracking and
-        // resolves WebKit's handler with cancelValue, without firing post-dismissal resumption.
         var cancelEvents: [String] = []
         let cancelledCompletion = LukerJSDialogCompletion<String?>(
             cancelValue: nil,
@@ -671,8 +720,6 @@ final class LukerModalTransitionPolicyTests: XCTestCase {
         cancelledCompletion.complete("ignored")
         XCTAssertEqual(cancelEvents, ["cleanup", "handler:nil"])
 
-        // Deallocation fallback resolves WebKit's handler and cleans up tracking without
-        // firing post-dismissal resumption.
         var deinitEvents: [String] = []
         do {
             _ = LukerJSDialogCompletion<Bool>(
@@ -715,8 +762,6 @@ final class LukerModalTransitionPolicyTests: XCTestCase {
             outcomes.append(disposition)
         })
 
-        // Present the host-owned challenge on the active popup; only the alert's action
-        // closures hold external references to the session while presented.
         do {
             guard let (activated, presentationID) = queue.activateNext(on: popupHost) else {
                 return XCTFail("Expected queued host HTTP auth challenge to activate on popup")
@@ -728,8 +773,6 @@ final class LukerModalTransitionPolicyTests: XCTestCase {
             }
             activated.presentedAlert = alert
         }
-        // `alert` has now deallocated, mirroring UIKit tearing down the popup's presented
-        // UIAlertController during animated popup dismissal before `onClosed` runs.
         XCTAssertTrue(outcomes.isEmpty, "Popup alert teardown must not cancel a host-owned auth challenge")
 
         let plan = queue.preparePopupTeardown(
@@ -740,7 +783,6 @@ final class LukerModalTransitionPolicyTests: XCTestCase {
         XCTAssertTrue(plan.sessionsToCancel.isEmpty)
         XCTAssertTrue(plan.shouldPresentNext)
 
-        // Re-activate on the root host and submit credentials cleanly.
         guard let (rehosted, rehostedPresentationID) = queue.activateNext(on: rootHost) else {
             return XCTFail("Expected host HTTP auth challenge to be requeued for root host")
         }
@@ -752,7 +794,6 @@ final class LukerModalTransitionPolicyTests: XCTestCase {
         XCTAssertFalse(queue.hasActiveSession)
         XCTAssertEqual(outcomes, [.useCredential])
 
-        // Dropping an unresolved queue on controller teardown still cancels WebKit's handler.
         var teardownOutcomes: [URLSession.AuthChallengeDisposition] = []
         do {
             let transientQueue = LukerHttpAuthChallengeQueue<TestHost, TestPopup, TestAlert>()
@@ -838,10 +879,6 @@ final class LukerModalTransitionPolicyTests: XCTestCase {
         }
         coordinator.activePopup = popup
 
-        // Full reset dismissal (preserveHostDialogs: false, preserveHostHttpAuth: false)
-        // when popup.closePopup completes synchronously must cancel the popup-hosted
-        // challenge directly without requeuing/re-presenting via onClosed, and must defer
-        // root dialog resumption so caller recovery alerts are not preempted inline.
         coordinator.dismissActivePopup(
             animated: false,
             preserveHostDialogs: false,
@@ -864,7 +901,6 @@ final class LukerModalTransitionPolicyTests: XCTestCase {
             ]
         )
 
-        // Popup-initiated self-close still performs default preserve-and-resume handoff inline.
         events.removeAll()
         let selfClosingPopup = TestPopup()
         selfClosingPopup.onClosed = {
@@ -883,8 +919,6 @@ final class LukerModalTransitionPolicyTests: XCTestCase {
             ]
         )
 
-        // Deferred UIKit dismissal completion after host-initiated teardown must also skip
-        // duplicate preserve=true handoffs and only trigger deferred root resumption.
         events.removeAll()
         let asyncPopup = TestPopup()
         var asyncHandlers = handlers

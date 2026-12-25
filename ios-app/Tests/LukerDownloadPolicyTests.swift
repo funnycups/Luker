@@ -423,9 +423,6 @@ final class LukerDownloadPolicyTests: XCTestCase {
             }
 
             func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
-                if LukerModalTransitionPolicy.shouldDismissPopup(onMainFrameEvent: .didBecomeDownload) {
-                    popupDismissalCount += 1
-                }
                 download.delegate = self
             }
 
