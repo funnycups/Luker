@@ -188,6 +188,7 @@ export function createDeliveryServer({
             ws.subscriptions = new Map();
             ws.deferredPersistTasks = new Map();
             ws.subscribeSeq = new Map();
+            ws.pendingSubscribeAttempt = new Map();
             ws.lastPongAt = Date.now();
             wss.emit('connection', ws, req);
         });
@@ -216,8 +217,6 @@ export function createDeliveryServer({
                 return;
             }
             const attemptEcho = requestedAttempt !== null ? { attempt: requestedAttempt } : {};
-            const subToken = (ws.subscribeSeq.get(requestId) || 0) + 1;
-            ws.subscribeSeq.set(requestId, subToken);
             let job;
             try { job = getTaskByRequestId(requestId, ws.userHandle, msg.transient_session_id); } catch (err) {
                 console.warn(`[ws-delivery] subscribe forbidden user=${ws.userHandle} request_id=${requestId}`);
@@ -233,13 +232,19 @@ export function createDeliveryServer({
                 console.info(`[ws-delivery] ignoring stale-attempt ${msg.type} user=${ws.userHandle} request_id=${requestId} got=${requestedAttempt} current=${job.attempt}`);
                 return;
             }
+            const subToken = (ws.subscribeSeq.get(requestId) || 0) + 1;
+            ws.subscribeSeq.set(requestId, subToken);
 
             // Wait for any in-flight server fallback persistence to settle before
             // replaying frames so a reconnecting client never receives a stale
             // `persisted: false, status: 'awaiting_ack'` frame while disk write
             // is actively running.
             if (String(job.status || '') === 'persisting' || getTaskSettlePromise(job)) {
+                ws.pendingSubscribeAttempt.set(requestId, Number(job.attempt || 1));
                 await waitForTaskSettle(job);
+                if (ws.subscribeSeq.get(requestId) === subToken) {
+                    ws.pendingSubscribeAttempt.delete(requestId);
+                }
                 if (ws.readyState !== ws.OPEN || ws.subscribeSeq.get(requestId) !== subToken) {
                     return;
                 }
@@ -551,11 +556,17 @@ export function createDeliveryServer({
                 const requestId = String(msg.request_id || '');
                 const requestedAttempt = parseOptionalAttempt(msg.attempt);
                 if (Number.isNaN(requestedAttempt)) return;
+                const pendingAttempt = ws.pendingSubscribeAttempt.get(requestId);
+                if (pendingAttempt !== undefined && (requestedAttempt === null || pendingAttempt === requestedAttempt)) {
+                    ws.subscribeSeq.set(requestId, (ws.subscribeSeq.get(requestId) || 0) + 1);
+                    ws.pendingSubscribeAttempt.delete(requestId);
+                }
                 const sub = ws.subscriptions.get(requestId);
                 if (sub) {
                     if (requestedAttempt !== null && sub.attempt !== requestedAttempt) {
                         return;
                     }
+                    ws.subscribeSeq.set(requestId, (ws.subscribeSeq.get(requestId) || 0) + 1);
                     sub.unsub();
                     ws.subscriptions.delete(requestId);
                     // Only clear activeSubscriptions if we're the current
@@ -583,6 +594,7 @@ export function createDeliveryServer({
             }
             ws.deferredPersistTasks.clear();
             ws.subscribeSeq.clear();
+            ws.pendingSubscribeAttempt.clear();
             void closeTransientOwnerSessions(ws).catch(error => {
                 console.error('Temporary media cleanup after socket close failed:', error);
             });

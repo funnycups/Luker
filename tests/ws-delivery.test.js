@@ -778,4 +778,46 @@ describe('ws-delivery server', () => {
             ws.close();
         } finally { await server.close(); }
     });
+
+    test('unsubscribe cancels a subscribe waiting on waitForTaskSettle without ghost replay', async () => {
+        const server = await startTestServer({
+            verifyTicket: (t) => (t === 'good' ? { user_handle: 'alice' } : null),
+        });
+        try {
+            const request = { user: { profile: { handle: 'alice' } } };
+            const task = createDeliveryTask(request, { taskId: 'settle-unsub-1', endpoint: 'chat' });
+            appendDeliveryEvent(task, { kind: 'head', data: { status: 200, headers: {} } });
+            appendDeliveryEvent(task, { kind: 'chunk', data: Buffer.from('should-not-replay', 'utf8') });
+            appendDeliveryEvent(task, { kind: 'end', data: null });
+            setDeliveryTaskStatus(task, 'persisting');
+
+            let releaseSettle;
+            setTaskSettlePromise(task, new Promise((resolve) => {
+                releaseSettle = resolve;
+            }));
+
+            const ws = server.connect('good');
+            await waitOpen(ws);
+            const received = [];
+            ws.on('message', (raw) => received.push(JSON.parse(String(raw))));
+
+            // Start resume while task is still settling, then unsubscribe before settle finishes.
+            ws.send(JSON.stringify({ type: 'resume', request_id: 'settle-unsub-1', from_seq: 1, attempt: 1 }));
+            await new Promise((r) => setTimeout(r, 25));
+
+            // Stale attempt unsubscribe must not cancel the pending attempt-1 wait,
+            // while matching attempt-1 unsubscribe cancels it cleanly.
+            ws.send(JSON.stringify({ type: 'unsubscribe', request_id: 'settle-unsub-1', attempt: 99 }));
+            await new Promise((r) => setTimeout(r, 15));
+            ws.send(JSON.stringify({ type: 'unsubscribe', request_id: 'settle-unsub-1', attempt: 1 }));
+            await new Promise((r) => setTimeout(r, 25));
+
+            completeDeliveryTask(task);
+            releaseSettle();
+            await new Promise((r) => setTimeout(r, 40));
+
+            expect(received).toEqual([]);
+            ws.close();
+        } finally { await server.close(); }
+    });
 });
