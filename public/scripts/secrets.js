@@ -581,7 +581,11 @@ export async function readSecretState() {
         });
 
         if (!response.ok) {
-            console.error(`Could not read secrets file: HTTP ${response.status}`);
+            const payload = typeof response.json === 'function' ? await response.json().catch(() => null) : null;
+            const detail = typeof payload?.error === 'string' && payload.error.trim()
+                ? `: ${payload.error.trim()}`
+                : '';
+            console.error(`Could not read secrets file: HTTP ${response.status}${detail}`);
             return false;
         }
 
@@ -594,8 +598,8 @@ export async function readSecretState() {
         applySecretState(nextState);
         await checkOpenRouterAuth();
         return true;
-    } catch {
-        console.error('Could not read secrets file');
+    } catch (error) {
+        console.error('Could not read secrets file', error);
         return false;
     }
 }

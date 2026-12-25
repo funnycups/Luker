@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import express from 'express';
 import request from 'supertest';
 
@@ -246,6 +246,24 @@ describe('secrets open safe key validation and state merging', () => {
             expect(fs.existsSync(path.join(userRoot, 'secrets.json'))).toBe(false);
         } finally {
             setReadOnly(false);
+        }
+    });
+
+    test('POST /api/secrets/read returns 200 with null defaults when secrets.json is absent and 500 on corrupted secrets.json', async () => {
+        const initialRes = await request(app).post('/api/secrets/read').send({});
+        expect(initialRes.status).toBe(200);
+        expect(initialRes.body[SECRET_KEYS.OPENAI]).toBeNull();
+
+        fs.writeFileSync(path.join(userRoot, 'secrets.json'), '{ corrupted json', 'utf8');
+        const errSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+            const corruptedRes = await request(app).post('/api/secrets/read').send({});
+            expect(corruptedRes.status).toBe(500);
+            expect(typeof corruptedRes.body?.error).toBe('string');
+            expect(corruptedRes.body.error.length).toBeGreaterThan(0);
+            expect(errSpy).toHaveBeenCalled();
+        } finally {
+            errSpy.mockRestore();
         }
     });
 });

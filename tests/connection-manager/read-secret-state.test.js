@@ -161,7 +161,7 @@ describe('readSecretState return-status contract', () => {
         globalThis.fetch = jest.fn(async () => ({
             ok: false,
             status: 500,
-            json: async () => ({ error: 'boom' }),
+            json: async () => ({ error: 'Unexpected token in secrets.json' }),
         }));
 
         const ok = await secretsMod.readSecretState();
@@ -170,7 +170,9 @@ describe('readSecretState return-status contract', () => {
         expect(secretsMod.secret_state.api_key_openai).toEqual([
             { id: 'sec-prev', label: 'Prev', active: true },
         ]);
-        expect(consoleErrorSpy).toHaveBeenCalled();
+        expect(consoleErrorSpy).toHaveBeenCalledWith(
+            expect.stringContaining('HTTP 500: Unexpected token in secrets.json'),
+        );
     });
 
     test('returns false when fetch throws a network error', async () => {

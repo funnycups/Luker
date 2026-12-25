@@ -80,7 +80,7 @@ router.post('/read', (request, response) => {
         return response.send(state);
     } catch (error) {
         console.error('Error reading secret state:', error);
-        return response.send({});
+        return response.status(500).send({ error: error?.message || 'Failed to read secret state.' });
     }
 });
 
