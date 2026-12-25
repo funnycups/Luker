@@ -5409,6 +5409,7 @@
     "Embedding profiles are used by Vector Storage and Memory Graph for text embeddings. They are not active chat connections.": "嵌入設定檔供向量儲存、記憶圖等外掛運算文字嵌入，不會作為聊天連線生效。",
     "Rerank profiles are used to re-score candidates after vector retrieval. They are not active chat connections.": "重排序設定檔用於在向量檢索後對候選結果重新評分，不會作為聊天連線生效。",
     "Fetch model list": "取得模型清單",
+    "Select a fetched model (${0})": "選擇已取得的模型（共 ${0} 個）",
     "Test Connection": "測試連線",
     "Testing...": "測試中…",
     "Connection OK — ${0} dimensions in ${1} ms": "連線正常，${0} 維，耗時 ${1} 毫秒",

@@ -286,8 +286,24 @@
     display: none;
 }
 
-#rm_api_block .connection_profile_inline_editor .embed-rerank-profile-form label {
+#rm_api_block .connection_profile_inline_editor .embed-rerank-profile-form label,
+#rm_api_block .connection_profile_inline_editor .embed-rerank-profile-form .embed-rerank-field {
     margin-top: 6px;
+}
+
+#rm_api_block .connection_profile_inline_editor .embed-rerank-profile-form .embed-rerank-field > label {
+    display: block;
+    margin-top: 0;
+}
+
+#rm_api_block .connection_profile_inline_editor .embed-rerank-fetch-models {
+    flex: 0 0 auto;
+    min-height: 30px;
+    min-width: 32px;
+}
+
+#rm_api_block .connection_profile_inline_editor .embed-rerank-model-picker[hidden] {
+    display: none;
 }
 
 #rm_api_block .embed-rerank-test-status {
