@@ -28,19 +28,13 @@ function fail(status, message) {
 }
 
 /**
- * Wraps a Fish Audio route with auth lookup, timeout/disconnect abort, and sanitized error handling.
- * @param {number} timeoutMs Total deadline in milliseconds
+ * Wraps a Fish Audio route with auth lookup, client-disconnect abort propagation, and sanitized error handling.
  * @param {(request: express.Request, response: express.Response, upstream: Function) => Promise<void>} action Route handler
  * @returns {express.RequestHandler} Express middleware
  */
-function handleRequest(timeoutMs, action) {
+function handleRequest(action) {
     return async (request, response) => {
         const controller = new AbortController();
-        let timedOut = false;
-        const timer = setTimeout(() => {
-            timedOut = true;
-            controller.abort();
-        }, timeoutMs);
         const disconnect = () => controller.abort();
         response.once('close', disconnect);
 
@@ -87,19 +81,18 @@ function handleRequest(timeoutMs, action) {
             if (response.headersSent) {
                 response.destroy();
             } else {
-                response.status(timedOut ? 504 : error.status ?? 502).json({
-                    error: timedOut ? 'Fish Audio request timed out.' : error.status ? error.message : 'Could not complete the Fish Audio request.',
+                response.status(error.status ?? 502).json({
+                    error: error.status ? error.message : 'Could not complete the Fish Audio request.',
                 });
             }
         } finally {
-            clearTimeout(timer);
             response.off('close', disconnect);
             controller.abort();
         }
     };
 }
 
-router.post('/voices', handleRequest(30_000, async (_request, response, upstream) => {
+router.post('/voices', handleRequest(async (_request, response, upstream) => {
     const voices = new Map();
     const seen = new Set();
     let count = 0;
@@ -138,7 +131,7 @@ router.post('/voices', handleRequest(30_000, async (_request, response, upstream
     response.json({ voices: [...voices.values()], complete });
 }));
 
-router.post('/synthesize', handleRequest(300_000, async (request, response, upstream) => {
+router.post('/synthesize', handleRequest(async (request, response, upstream) => {
     const {
         text,
         reference_id,

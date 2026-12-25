@@ -15,7 +15,6 @@ const HEADER_VALUE = /^[\x20-\x7e]{0,2048}$/;
 const AUTH_PREFIX = /^[\x20-\x7e]{0,32}$/;
 // Headers that carry credentials or belong to the connection. They cannot be set by the caller.
 const RESERVED_HEADERS = ['authorization', 'proxy-authorization', 'cookie', 'set-cookie', 'x-api-key', 'api-key', 'host', 'content-length', 'connection', 'transfer-encoding'];
-const REQUEST_TIMEOUT = 5 * 60 * 1000;
 
 /** A request that cannot be sent as described. Its message is safe to show to the user. */
 export class ProviderRequestError extends Error {
@@ -151,7 +150,6 @@ function redactKey(text, key) {
  */
 router.post('/send', async (request, response) => {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT);
     const onClose = () => controller.abort();
     response.once('close', onClose);
     let key = '';
@@ -208,7 +206,6 @@ router.post('/send', async (request, response) => {
         console.error('Provider request failed:', redactKey(String(error?.message ?? error), key));
         return response.status(502).json({ error: 'The provider could not be reached.' });
     } finally {
-        clearTimeout(timer);
         response.off('close', onClose);
     }
 });
