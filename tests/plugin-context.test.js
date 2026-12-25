@@ -679,6 +679,12 @@ describe.each([
         const charRead = await context.characters.getCharacter(owner, 'Lyra.png');
         expect(charRead.name).toBe('Lyra');
 
+        const exportedV3 = await context.characters.exportCharacter(owner, 'Lyra.png', { format: 'json' });
+        expect(JSON.parse(exportedV3.json).spec).toBe('chara_card_v3');
+        const exportedV2 = await context.characters.exportCharacter(owner, 'Lyra.png', { format: 'json', cardSpec: 'v2' });
+        expect(JSON.parse(exportedV2.json).spec).toBe('chara_card_v2');
+        await expect(context.characters.exportCharacter(owner, 'Lyra.png', { format: 'json', cardSpec: 'v3-compat' })).rejects.toThrow();
+
         await context.characters.setCharacterState(owner, {
             avatarUrl: 'Lyra.png',
             namespace: 'demo_state',

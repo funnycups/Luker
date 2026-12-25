@@ -4,7 +4,7 @@ import { describe, test, expect, beforeEach, afterEach, jest } from '@jest/globa
 import {
     maybeAttachSkillsToPresetExport,
     maybeAttachSkillsToOrchPresetExport,
-    confirmCharacterSkillsExport,
+    listCharacterExportSkills,
 } from '../../public/scripts/skills/embed-export-hook.js';
 import { registerSkillEmbedLifecycle } from '../../public/scripts/skills/embed-lifecycle.js';
 
@@ -59,11 +59,11 @@ describe('skills export/lifecycle surfaces listing and attachment failures loudl
             .rejects.toThrow('legacy list 503');
     });
 
-    test('confirmCharacterSkillsExport rejects when character skills.list fails', async () => {
+    test('listCharacterExportSkills rejects when character skills.list fails', async () => {
         const context = {
             skills: { list: jest.fn(async () => { throw new Error('char skills 500'); }) },
         };
-        await expect(confirmCharacterSkillsExport({ context, characterFile: 'alice.png' }))
+        await expect(listCharacterExportSkills({ context, characterFile: 'alice.png' }))
             .rejects.toThrow('char skills 500');
     });
 

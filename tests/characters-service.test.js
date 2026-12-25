@@ -708,6 +708,72 @@ describe.each([
         await expect(exportCharacter(owner, 'NoMeta.png', { format: 'json' })).rejects.toBeInstanceOf(CharacterValidationError);
     });
 
+    test('exportCharacter supports v3 (default), v3-compat, and allowlisted v2 cardSpec modes', async () => {
+        seedCardFile(directories.characters, 'SpecHero.png', {
+            spec: 'chara_card_v3',
+            spec_version: '3.0',
+            data: {
+                name: 'SpecHero',
+                description: 'Spec export test',
+                nickname: 'HeroNick',
+                group_only_greetings: ['Group hello'],
+                assets: [{ type: 'icon', uri: 'ccdefault:', name: 'main', ext: 'png' }],
+                source: ['https://example.invalid/spec-hero'],
+                extensions: { custom_ext: { enabled: true } },
+            },
+        });
+
+        const readChunkKeywords = (buffer) => extractPng(buffer)
+            .filter(chunk => chunk.name === 'tEXt')
+            .map(chunk => {
+                const sep = chunk.data.indexOf(0);
+                return Buffer.from(chunk.data.buffer, chunk.data.byteOffset, sep).toString('latin1').toLowerCase();
+            })
+            .filter(k => k === 'chara' || k === 'ccv3');
+
+        // Default PNG -> V3 only (single ccv3 chunk)
+        const v3Png = await exportCharacter(owner, 'SpecHero.png', { format: 'png' });
+        expect(readChunkKeywords(v3Png.buffer)).toEqual(['ccv3']);
+        expect(JSON.parse(readCardChunk(v3Png.buffer))).toMatchObject({
+            spec: 'chara_card_v3',
+            spec_version: '3.0',
+            data: { name: 'SpecHero', nickname: 'HeroNick', group_only_greetings: ['Group hello'] },
+        });
+
+        // PNG v3-compat -> dual chunks (chara V2 allowlisted + ccv3 V3 full)
+        const compatPng = await exportCharacter(owner, 'SpecHero.png', { format: 'png', cardSpec: 'v3-compat' });
+        expect(readChunkKeywords(compatPng.buffer).sort()).toEqual(['ccv3', 'chara']);
+        expect(v3Png.buffer.length).toBeLessThan(compatPng.buffer.length);
+
+        // PNG v2 -> single chara chunk with V3 fields stripped and extensions preserved
+        const v2Png = await exportCharacter(owner, 'SpecHero.png', { format: 'png', cardSpec: 'v2' });
+        expect(readChunkKeywords(v2Png.buffer)).toEqual(['chara']);
+        const v2FromPng = JSON.parse(readCardChunk(v2Png.buffer));
+        expect(Object.keys(v2FromPng)).toEqual(['spec', 'spec_version', 'data']);
+        expect(v2FromPng.spec).toBe('chara_card_v2');
+        expect(v2FromPng.spec_version).toBe('2.0');
+        expect(v2FromPng.data.nickname).toBeUndefined();
+        expect(v2FromPng.data.group_only_greetings).toBeUndefined();
+        expect(v2FromPng.data.assets).toBeUndefined();
+        expect(v2FromPng.data.source).toBeUndefined();
+        expect(v2FromPng.data.extensions.custom_ext).toEqual({ enabled: true });
+
+        // JSON default -> V3; JSON v2 -> allowlisted V2
+        const v3Json = JSON.parse((await exportCharacter(owner, 'SpecHero.png', { format: 'json' })).json);
+        expect(v3Json.spec).toBe('chara_card_v3');
+        expect(v3Json.data.nickname).toBe('HeroNick');
+
+        const v2Json = JSON.parse((await exportCharacter(owner, 'SpecHero.png', { format: 'json', cardSpec: 'v2' })).json);
+        expect(Object.keys(v2Json)).toEqual(['spec', 'spec_version', 'data']);
+        expect(v2Json.spec).toBe('chara_card_v2');
+        expect(v2Json.data.nickname).toBeUndefined();
+        expect(v2Json.data.extensions.custom_ext).toEqual({ enabled: true });
+
+        // Invalid cardSpec or JSON + v3-compat -> CharacterValidationError
+        await expect(exportCharacter(owner, 'SpecHero.png', { format: 'png', cardSpec: 'v1' })).rejects.toBeInstanceOf(CharacterValidationError);
+        await expect(exportCharacter(owner, 'SpecHero.png', { format: 'json', cardSpec: 'v3-compat' })).rejects.toBeInstanceOf(CharacterValidationError);
+    });
+
     test('importCharacter fixes Gradio chat field, preserves caller source filePath across all formats, and supports preservedName/preservedChat', async () => {
         expect(SUPPORTED_IMPORT_FORMATS).toEqual(['yaml', 'yml', 'json', 'png', 'charx', 'byaf']);
 

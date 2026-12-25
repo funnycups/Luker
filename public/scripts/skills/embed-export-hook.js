@@ -13,8 +13,9 @@
  * bundled skills only on yes: any payload the stored preset kept from its
  * own import is removed first. No skills in the scope means no popup.
  *
- * Character card export asks through `confirmCharacterSkillsExport` and
- * sends `includeSkills` to `/api/characters/export`, which packs the
+ * Character card export lists character-scope skills through
+ * `listCharacterExportSkills`, presents the option inside the export dialog,
+ * and sends `includeSkills` to `/api/characters/export`, which packs the
  * character scope into the exported copy server-side.
  */
 
@@ -280,30 +281,21 @@ function confirmIncludeSkills({ context, t, list, targetScope }) {
 }
 
 /**
- * Ask whether a character card export should bundle the character-scope
- * skills. Resolves false without a popup when the scope has no skills; listing
- * failures reject so the caller can surface the error loudly. The server packs
- * the skills when this resolves true.
+ * List the character-scope skills installed for a character card export.
+ * Returns an empty array when the scope has no skills or skills API is absent;
+ * listing failures reject so the caller can surface the error loudly.
  *
  * @param {object} opts
- * @param {object} opts.context - SillyTavern context
+ * @param {object} opts.context - Application context
  * @param {string} opts.characterFile - the character's avatar file name
- * @param {(s:string)=>string} [opts.t]
- * @returns {Promise<boolean>}
+ * @returns {Promise<Array<{ name?: string }>>}
  */
-export async function confirmCharacterSkillsExport({ context, characterFile, t = (s) => s } = {}) {
-    if (!context || !context.skills) return false;
+export async function listCharacterExportSkills({ context, characterFile } = {}) {
+    if (!context || !context.skills) return [];
     const trimmed = String(characterFile || '').trim();
-    if (!trimmed) return false;
+    if (!trimmed) return [];
     const list = await context.skills.list({ scope: { kind: 'character', characterFile: trimmed } });
-    if (!Array.isArray(list) || list.length === 0) return false;
-    return confirmIncludeSkillsForScope({
-        context,
-        t,
-        list,
-        question: t('Include this character\'s skills in the export?'),
-        scopeLabel: t('Character: ${0}').replace('${0}', context.characters?.find(character => character.avatar === trimmed)?.name || trimmed),
-    });
+    return Array.isArray(list) ? list : [];
 }
 
 function isAffirmative(result) {

@@ -857,7 +857,11 @@ export interface ServerPluginCharactersApi {
     exportCharacter(
         owner: PluginUserOwner,
         avatarUrl: string,
-        options: { format: 'png' | 'json'; includeSkills?: boolean },
+        options: {
+            format: 'png' | 'json';
+            cardSpec?: 'v3' | 'v3-compat' | 'v2';
+            includeSkills?: boolean;
+        },
     ): Promise<{
         format: 'png' | 'json';
         contentType: string;

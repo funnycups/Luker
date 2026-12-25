@@ -68,7 +68,7 @@ You can import character cards in the following ways:
 
 ### Exporting Character Cards
 
-When exporting, you can choose PNG or JSON format. PNG format embeds the character data into the portrait image, making it convenient to share.
+When exporting, the export dialog lets you pick PNG or JSON format and choose the card specification: **V3** by default, **V3 (V2 compatible)** for PNG exports that also include a V2 copy, or **V2** for a pure CCv2 card without V3-only fields. When character-scope skills are installed, you can toggle bundling them in the same dialog.
 
 ::: info
 Exported character cards include all core field data. If the character card has bound Luker extension data (such as bound presets, orchestration configs), that data is exported as well.

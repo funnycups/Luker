@@ -761,9 +761,6 @@ function buildCharacterDomFixture() {
         <input id="character_import_file" type="file" />
         <input id="character_replace_file" type="file" />
         <button id="export_button"></button>
-        <div id="export_format_popup" style="display: none;">
-            <button class="export_format" data-format="png"></button>
-        </div>
         <select id="char-management-dropdown">
             <option id="placeholder">More</option>
             <option id="replace_update">Replace</option>
@@ -823,8 +820,6 @@ function createCharacterDomHarness(overrides = {}) {
         power_user: overrides.power_user ?? { tag_import_setting: 'ask' },
     };
 
-    const popperUpdate = jest.fn();
-    const createPopper = jest.fn(() => ({ update: popperUpdate }));
     const toastr = { info: jest.fn(), warning: jest.fn(), error: jest.fn(), success: jest.fn() };
     const accountStorage = { setItem: jest.fn(), getItem: jest.fn() };
     const tag_import_setting = Object.freeze({ NONE: 'none', ASK: 'ask', ALL: 'all' });
@@ -859,7 +854,6 @@ function createCharacterDomHarness(overrides = {}) {
     globalThis.fetch = fetchMock;
 
     const host = {
-        Popper: { createPopper },
         Popup: {
             show: {
                 confirm: jest.fn(async () => POPUP_RESULT_EXT.CUSTOM2),
@@ -891,7 +885,7 @@ function createCharacterDomHarness(overrides = {}) {
         importCharacter: jest.fn(async (file) => `${file.name}.png`),
         importCharactersTags: jest.fn(async () => {}),
         selectImportedChar: jest.fn(),
-        confirmCharacterSkillsExport: jest.fn(async () => false),
+        openCharacterExportDialog: jest.fn(async () => ({ format: 'png', cardSpec: 'v3', includeSkills: false })),
         describeCharacterExportWarnings: jest.fn(() => []),
         getContext: jest.fn(() => ({ characters: state.characters })),
         getRequestHeaders: jest.fn(() => ({ 'Content-Type': 'application/json' })),
@@ -941,8 +935,6 @@ function createCharacterDomHarness(overrides = {}) {
         bindings,
         host,
         state,
-        popperUpdate,
-        createPopper,
         toastr,
         accountStorage,
         fetchMock,
@@ -980,30 +972,6 @@ describe('character DOM bindings', () => {
         expect(() => createCharacterDomBindings(tdzHost)).not.toThrow();
         expect(querySpy).not.toHaveBeenCalled();
         querySpy.mockRestore();
-    });
-
-    test('closeExportPopupIfOpen toggles closed, updates popper, and stays a no-op when closed', () => {
-        const harness = createCharacterDomHarness();
-        // Safe no-op before binding when popup is closed
-        expect(() => harness.bindings.closeExportPopupIfOpen()).not.toThrow();
-
-        harness.bindings.bindCharacterDomHandlers();
-        expect(harness.createPopper).toHaveBeenCalledWith(
-            document.getElementById('export_button'),
-            document.getElementById('export_format_popup'),
-            { placement: 'left' },
-        );
-
-        harness.bindings.closeExportPopupIfOpen();
-        expect(harness.popperUpdate).not.toHaveBeenCalled();
-
-        $('#export_button').trigger('click');
-        expect($('#export_format_popup').css('display')).not.toBe('none');
-        expect(harness.popperUpdate).toHaveBeenCalledTimes(1);
-
-        harness.bindings.closeExportPopupIfOpen();
-        expect($('#export_format_popup').css('display')).toBe('none');
-        expect(harness.popperUpdate).toHaveBeenCalledTimes(2);
     });
 
     test('character_import_file imports files, applies tags, selects last imported card, emits CHARACTER_IMPORTED, and clears input', async () => {
@@ -1155,7 +1123,7 @@ describe('character DOM bindings', () => {
         setTimeoutSpy.mockRestore();
     });
 
-    test('export_format hides popup, calls createOrEditCharacter, reports export warnings, downloads blob, and revokes object URL', async () => {
+    test('export_button opens export dialog, calls createOrEditCharacter, sends cardSpec, reports warnings, downloads blob, and revokes object URL', async () => {
         const prevCreateObjectURL = URL.createObjectURL;
         const prevRevokeObjectURL = URL.revokeObjectURL;
         const createObjectURL = jest.fn(() => 'blob:mock-card');
@@ -1172,23 +1140,26 @@ describe('character DOM bindings', () => {
             const harness = createCharacterDomHarness({
                 fetch: fetchMock,
                 host: {
-                    confirmCharacterSkillsExport: jest.fn(async () => true),
+                    openCharacterExportDialog: jest.fn(async () => ({ format: 'png', cardSpec: 'v3-compat', includeSkills: true })),
                     describeCharacterExportWarnings: jest.fn(() => ['Skill warning']),
                 },
             });
             harness.bindings.bindCharacterDomHandlers();
 
             $('#export_button').trigger('click');
-            $('.export_format').trigger('click');
             await flushAsync();
 
-            expect($('#export_format_popup').css('display')).toBe('none');
+            expect(harness.host.openCharacterExportDialog).toHaveBeenCalledWith({
+                context: expect.any(Object),
+                characterFile: 'alice.png',
+                characterName: 'Alice',
+            });
             expect(harness.host.createOrEditCharacter).toHaveBeenCalledTimes(1);
             expect(fetchMock).toHaveBeenCalledWith(
                 '/api/characters/export',
                 expect.objectContaining({
                     method: 'POST',
-                    body: JSON.stringify({ format: 'png', avatar_url: 'alice.png', includeSkills: true }),
+                    body: JSON.stringify({ format: 'png', cardSpec: 'v3-compat', avatar_url: 'alice.png', includeSkills: true }),
                 }),
             );
             expect(harness.host.describeCharacterExportWarnings).toHaveBeenCalledWith('encoded-warning', expect.any(Function));
@@ -1200,6 +1171,32 @@ describe('character DOM bindings', () => {
             URL.createObjectURL = prevCreateObjectURL;
             URL.revokeObjectURL = prevRevokeObjectURL;
         }
+    });
+
+    test('export_button aborts without saving or fetching when dialog is cancelled and toasts on failed export response', async () => {
+        const cancelledFetch = jest.fn();
+        const cancelledHarness = createCharacterDomHarness({
+            fetch: cancelledFetch,
+            host: { openCharacterExportDialog: jest.fn(async () => null) },
+        });
+        cancelledHarness.bindings.bindCharacterDomHandlers();
+
+        $('#export_button').trigger('click');
+        await flushAsync();
+        expect(cancelledHarness.host.createOrEditCharacter).not.toHaveBeenCalled();
+        expect(cancelledFetch).not.toHaveBeenCalled();
+
+        const failedFetch = jest.fn(async () => ({ ok: false, status: 400, headers: { get: () => null } }));
+        const failedHarness = createCharacterDomHarness({
+            fetch: failedFetch,
+            host: { openCharacterExportDialog: jest.fn(async () => ({ format: 'json', cardSpec: 'v2', includeSkills: false })) },
+        });
+        failedHarness.bindings.bindCharacterDomHandlers();
+
+        $('#export_button').trigger('click');
+        await flushAsync();
+        expect(failedHarness.host.createOrEditCharacter).toHaveBeenCalledTimes(1);
+        expect(failedHarness.toastr.error).toHaveBeenCalledTimes(1);
     });
 });
 
@@ -1224,8 +1221,6 @@ function buildShellDomFixture() {
             <input id="temp_counter" type="number" data-for="temp_slider" min="0" max="2" value="1" />
         </div>
         <input id="temp_slider" type="range" min="0" max="2" value="1" />
-        <button id="export_button"></button>
-        <div id="export_format_popup"></div>
         <div id="outside_area"></div>
         <div class="drawer">
             <button class="drawer-opener" data-target="panel-a"></button>
@@ -1290,7 +1285,6 @@ function createShellDomHarness(overrides = {}) {
         doNavbarIconClick(...args) {
             navbarIconCalls.push({ receiver: this, args });
         },
-        closeExportPopupIfOpen: jest.fn(),
         resetScrollHeights: jest.fn(),
         resetMovableStyles: jest.fn(),
         flushPendingWorldEntries: jest.fn(),
@@ -1345,16 +1339,11 @@ describe('shell DOM bindings', () => {
         querySpy.mockRestore();
     });
 
-    test('global outside-click invokes closeExportPopupIfOpen and closes unpinned drawers without closing when clicking export controls', () => {
+    test('global outside-click closes unpinned drawers', () => {
         const harness = createShellDomHarness();
         harness.bindings.bindShellDomHandlers();
 
-        $('#export_button').trigger('mousedown');
-        $('#export_format_popup').trigger('mousedown');
-        expect(harness.host.closeExportPopupIfOpen).not.toHaveBeenCalled();
-
         $('#outside_area').trigger('mousedown');
-        expect(harness.host.closeExportPopupIfOpen).toHaveBeenCalledTimes(1);
         expect($('#panel-a').hasClass('closedDrawer')).toBe(true);
         expect($('.drawer-icon').hasClass('closedIcon')).toBe(true);
     });

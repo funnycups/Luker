@@ -42,6 +42,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 ### Platform
 
+- Switched PNG character card storage to single-chunk Character Card V3 format and replaced the export menu with an export dialog supporting PNG and JSON formats, V3, V2-compatible V3, and V2 specifications, and optional character skill bundling.
 - Now tracks SillyTavern 1.20.1.
 - Unified outbound proxy routing across the server, update checks, and Git and npm self-updates, honoring configured request proxies, proxy environment variables, and Windows, macOS, and Linux system proxy and PAC settings.
 - Restored automatic word wrapping for standard message code blocks and added a per-block word-wrap toggle alongside the copy button while keeping oversized single-line blocks horizontally scrollable.

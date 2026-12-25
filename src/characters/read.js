@@ -5,7 +5,13 @@ import path from 'node:path';
 import _ from 'lodash';
 import mime from 'mime-types';
 
-import { read, writeWithMetadata } from '../character-card-parser.js';
+import {
+    CARD_WRITE_MODES,
+    projectCharacterCardToV2,
+    projectCharacterCardToV3,
+    read,
+    writeWithMetadata,
+} from '../character-card-parser.js';
 import { buildCharacterSourceView } from '../character-resource-view.js';
 import { packEmbedPayload } from '../skills/embed.js';
 import { createSkillRepository } from '../skills/repository.js';
@@ -316,12 +322,19 @@ export async function listCharacterChats(owner, avatarUrl, { simple = false, met
  * @param {string} avatarUrl Character PNG filename
  * @param {object} options Export options
  * @param {'png'|'json'} options.format Target export format
+ * @param {'v3'|'v3-compat'|'v2'} [options.cardSpec='v3'] Target card specification mode
  * @param {boolean} [options.includeSkills=false] Include installed character-scope skills
  * @returns {Promise<{ format: 'png'|'json', contentType: string, fileName: string, buffer?: Buffer, json?: string, warnings: Array<{ reason: string, name?: string, error?: string }> }>}
  */
-export async function exportCharacter(owner, avatarUrl, { format, includeSkills = false } = {}) {
+export async function exportCharacter(owner, avatarUrl, { format, cardSpec = 'v3', includeSkills = false } = {}) {
     if (format !== 'png' && format !== 'json') {
         throw new CharacterValidationError('Unsupported export format.');
+    }
+    if (!CARD_WRITE_MODES.includes(cardSpec)) {
+        throw new CharacterValidationError('Unsupported export card spec.');
+    }
+    if (format === 'json' && cardSpec === 'v3-compat') {
+        throw new CharacterValidationError('v3-compat export is only supported for PNG format.');
     }
 
     const filePath = resolveCharacterPath(owner, avatarUrl);
@@ -333,7 +346,7 @@ export async function exportCharacter(owner, avatarUrl, { format, includeSkills 
         const rawBuffer = await fsPromises.readFile(filePath);
         const rawData = read(rawBuffer);
         const { card, warnings } = await prepareExportCharacterCard(owner, avatarUrl, rawData, Boolean(includeSkills));
-        const { buffer } = writeWithMetadata(rawBuffer, JSON.stringify(card), { parsedData: card });
+        const { buffer } = writeWithMetadata(rawBuffer, JSON.stringify(card), { parsedData: card, mode: cardSpec });
         const contentType = mime.lookup(filePath) || 'image/png';
         return {
             format: 'png',
@@ -354,11 +367,14 @@ export async function exportCharacter(owner, avatarUrl, { format, includeSkills 
         throw new CharacterValidationError('Failed to read character card.');
     }
     const { card, warnings } = await prepareExportCharacterCard(owner, avatarUrl, rawJson, Boolean(includeSkills));
+    const exportedCard = cardSpec === 'v2'
+        ? projectCharacterCardToV2(card)
+        : projectCharacterCardToV3(card);
     return {
         format: 'json',
         contentType: 'application/json; charset=utf-8',
         fileName: `${avatarUrl.replace(/\.png$/i, '')}.json`,
-        json: JSON.stringify(card, null, 4),
+        json: JSON.stringify(exportedCard, null, 4),
         warnings,
     };
 }

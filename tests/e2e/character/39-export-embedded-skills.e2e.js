@@ -33,6 +33,7 @@ import { closeWorkbench } from '../_lib/ui-workbench.js';
 import { importCharacterFile, deleteSelectedCharacter } from '../_lib/ui-character.js';
 import { writeEmbeddedCharacter, disableTagImportPopup, clickCharacterCard, openCharacterEditPanel } from './_helpers.js';
 import { read as readPngCard, write as writePngCard } from '../../../src/character-card-parser.js';
+import extractPng from '../../../src/png/extract.js';
 import { writeCharacterPng } from '../groups/_helpers.js';
 
 const CHARACTER_NAME = 'Ash the Cartographer';
@@ -197,29 +198,53 @@ async function moveSkillIntoCharacterScope(page, skillName = SKILL, characterFil
     await closeWorkbench(page);
 }
 
-// decision 'none' expects the export to download without any confirm.
-async function exportCard(page, format, decision, listed = [SKILL]) {
+// decision 'none' expects no skills section in the export dialog.
+async function exportCard(page, format, decision, listed = [SKILL], cardSpec = 'v3') {
     await openCharacterEditPanel(page);
     await page.locator('#export_button').click();
-    const download = page.waitForEvent('download', { timeout: 30_000 });
-    await page.locator(`#export_format_popup .export_format[data-format="${format}"]`).click();
-    const confirm = page.locator('dialog.popup[open]', { has: page.locator('.luker_skill_export_confirm') });
-    if (decision !== 'none') {
-        await expect(confirm).toBeVisible({ timeout: 15_000 });
-        await expect(confirm.locator('.luker_skill_export_confirm_list li')).toHaveText(listed);
+    const dialog = page.locator('dialog.popup.character_export_popup[open]');
+    await expect(dialog).toBeVisible({ timeout: 15_000 });
+    await dialog.locator('#character_export_format').selectOption(format);
+    if (cardSpec) {
+        await dialog.locator('#character_export_spec').selectOption(cardSpec);
+    }
+
+    const skillsSection = dialog.locator('.character_export_skills');
+    if (decision === 'none') {
+        await expect(skillsSection).toHaveCount(0);
+    } else {
+        await expect(skillsSection).toBeVisible({ timeout: 15_000 });
+        await expect(skillsSection.locator('.luker_skill_export_confirm_list li')).toHaveText(listed);
         const displayName = await page.evaluate(() => {
             const context = window.Luker.getContext();
             return context.characters[context.characterId].name;
         });
-        await expect(confirm.locator('.luker_skill_export_confirm_scope')).toContainText(displayName);
-        await confirm.locator(decision === 'include' ? '.popup-button-ok' : '.popup-button-cancel').click();
-        await expect(confirm).toBeHidden();
+        await expect(skillsSection.locator('.luker_skill_export_confirm_scope')).toContainText(displayName);
+        const checkbox = skillsSection.locator('#character_export_include_skills');
+        if (decision === 'include') {
+            await checkbox.check();
+        } else {
+            await checkbox.uncheck();
+        }
     }
+
+    const download = page.waitForEvent('download', { timeout: 30_000 });
+    await dialog.locator('.popup-button-ok').click();
+    await expect(dialog).toBeHidden();
     const file = await download;
-    await expect(confirm).toHaveCount(0);
-    const target = resolve(scratchDir, `${listed.join('_')}-${decision}-${format}.${format}`);
+    const target = resolve(scratchDir, `${listed.join('_')}-${decision}-${cardSpec}-${format}.${format}`);
     await file.saveAs(target);
     return target;
+}
+
+function readPngCardKeywords(filePath) {
+    return extractPng(readFileSync(filePath))
+        .filter(chunk => chunk.name === 'tEXt')
+        .map(chunk => {
+            const sep = chunk.data.indexOf(0);
+            return Buffer.from(chunk.data.buffer, chunk.data.byteOffset, sep).toString('latin1').toLowerCase();
+        })
+        .filter(k => k === 'chara' || k === 'ccv3');
 }
 
 function readExportedCard(path, format) {
@@ -271,6 +296,42 @@ test.describe('#39 — character card export bundles character-scope skills', ()
         await exportCard(page, 'json', 'none', []);
         await expect(page.locator('#toast-container .toast-warning').last()).toContainText('失落海图🌊');
     });
+
+    test('export dialog supports V3 default, V3 (V2 compatible), and allowlisted V2 across PNG and JSON', async ({ page }) => {
+        await awaitMainUI(page, server.baseURL);
+        await clickCharacterCard(page, 'Keeper of the Lost Atlas');
+
+        const v3Png = await exportCard(page, 'png', 'none', ['spec'], 'v3');
+        expect(readPngCardKeywords(v3Png)).toEqual(['ccv3']);
+        expect(readExportedCard(v3Png, 'png').spec).toBe('chara_card_v3');
+
+        const compatPng = await exportCard(page, 'png', 'none', ['spec'], 'v3-compat');
+        expect(readPngCardKeywords(compatPng).sort()).toEqual(['ccv3', 'chara']);
+        expect(readFileSync(v3Png).length).toBeLessThan(readFileSync(compatPng).length);
+
+        const v2Png = await exportCard(page, 'png', 'none', ['spec'], 'v2');
+        expect(readPngCardKeywords(v2Png)).toEqual(['chara']);
+        expect(readExportedCard(v2Png, 'png').spec).toBe('chara_card_v2');
+
+        await openCharacterEditPanel(page);
+        await page.locator('#export_button').click();
+        const dialog = page.locator('dialog.popup.character_export_popup[open]');
+        await expect(dialog).toBeVisible({ timeout: 15_000 });
+        await dialog.locator('#character_export_spec').selectOption('v3-compat');
+        await dialog.locator('#character_export_format').selectOption('json');
+        await expect(dialog.locator('#character_export_spec option[value="v3-compat"]')).toHaveCount(0);
+        await expect(dialog.locator('#character_export_spec')).toHaveValue('v3');
+        await dialog.locator('#character_export_spec').selectOption('v2');
+        const download = page.waitForEvent('download', { timeout: 30_000 });
+        await dialog.locator('.popup-button-ok').click();
+        await expect(dialog).toBeHidden();
+        const v2JsonPath = resolve(scratchDir, 'spec-v2.json');
+        await (await download).saveAs(v2JsonPath);
+        const v2Json = readExportedCard(v2JsonPath, 'json');
+        expect(Object.keys(v2Json)).toEqual(['spec', 'spec_version', 'data']);
+        expect(v2Json.spec).toBe('chara_card_v2');
+    });
+
     test('Include bundles the skill into PNG and JSON exports, Skip leaves it out, and the exported card installs it on import', async ({ page }) => {
         test.setTimeout(180_000);
         await awaitMainUI(page, server.baseURL);

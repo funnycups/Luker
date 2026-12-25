@@ -81,17 +81,15 @@ test.afterAll(async () => {
 
 /**
  * Export the currently-selected character as PNG via the real
- * `#export_button` (character edit panel) → `.export_format[data-format=png]`
+ * `#export_button` (character edit panel) → export dialog (default PNG + V3)
  * gesture. Returns a Playwright Download object.
  */
 async function exportSelectedCharacterAsPng(page) {
-    const dl = page.waitForEvent('download', { timeout: 30_000 });
     await page.locator('#export_button').click();
-    // The Popper-mounted export format popup renders with the PNG /
-    // JSON options; click the PNG format entry.
-    const pngOption = page.locator('.export_format[data-format="png"]').first();
-    await pngOption.waitFor({ state: 'visible', timeout: 5000 });
-    await pngOption.click();
+    const dialog = page.locator('dialog.popup.character_export_popup[open]');
+    await dialog.waitFor({ state: 'visible', timeout: 5000 });
+    const dl = page.waitForEvent('download', { timeout: 30_000 });
+    await dialog.locator('.popup-button-ok').click();
     return dl;
 }
 

@@ -1076,6 +1076,7 @@ router.post('/export', validateAvatarUrlMiddleware, async function (request, res
 
         const result = await exportCharacter(ownerFromRequest(request), avatarUrl, {
             format: request.body.format,
+            ...(request.body.cardSpec !== undefined ? { cardSpec: request.body.cardSpec } : {}),
             includeSkills: request.body.includeSkills === true,
         });
         if (result.warnings.length > 0) {

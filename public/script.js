@@ -440,7 +440,7 @@ import { ensureAllSystemPromptsHydrated, initSystemPrompts } from './scripts/sys
 import { registerExtensionSlashCommands as initExtensionSlashCommands } from './scripts/extensions-slashcommands.js';
 import { ToolManager } from './scripts/tool-calling.js';
 import { registerSkillEmbedLifecycle } from './scripts/skills/embed-lifecycle.js';
-import { confirmCharacterSkillsExport } from './scripts/skills/embed-export-hook.js';
+import { openCharacterExportDialog } from './scripts/character/export-dialog.js';
 import { describeCharacterExportWarnings } from './scripts/character/export-warnings.js';
 import { addShowdownPatch } from './scripts/util/showdown-patch.js';
 import { applyBrowserFixes } from './scripts/browser-fixes.js';
@@ -7128,7 +7128,6 @@ const chatDomBindings = createChatDomBindings({
 });
 
 const characterDomBindings = createCharacterDomBindings({
-    get Popper() { return Popper; },
     get Popup() { return Popup; },
     get POPUP_TYPE() { return POPUP_TYPE; },
     get POPUP_RESULT() { return POPUP_RESULT; },
@@ -7156,7 +7155,12 @@ const characterDomBindings = createCharacterDomBindings({
     importCharacter: (...args) => characterCatalog.importCharacter(...args),
     importCharactersTags: (...args) => characterCatalog.importCharactersTags(...args),
     selectImportedChar: (...args) => characterCatalog.selectImportedChar(...args),
-    confirmCharacterSkillsExport,
+    openCharacterExportDialog: (options) => openCharacterExportDialog({
+        Popup,
+        POPUP_TYPE,
+        POPUP_RESULT,
+        ...options,
+    }),
     describeCharacterExportWarnings,
     getContext,
     getRequestHeaders,
@@ -7194,7 +7198,6 @@ const shellDomBindings = createShellDomBindings({
     saveSettingsDebounced: (...args) => saveSettingsDebounced(...args),
     doDrawerOpenClick(...args) { return doDrawerOpenClick.apply(this, args); },
     doNavbarIconClick(...args) { return doNavbarIconClick.apply(this, args); },
-    closeExportPopupIfOpen: () => characterDomBindings.closeExportPopupIfOpen(),
     resetScrollHeights,
     resetMovableStyles,
     flushPendingWorldEntries,

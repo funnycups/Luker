@@ -2,7 +2,7 @@
 
 import { DragAndDropHandler } from '../dragdrop.js';
 import { event_types, eventSource } from '../events.js';
-import { t, translate } from '../i18n.js';
+import { t } from '../i18n.js';
 import { escapeHtml } from '../lib/html-escape.js';
 import {
     characters,
@@ -20,13 +20,11 @@ import {
 
 /**
  * Creates the character DOM event bindings controller owning advanced popup
- * visibility state and the character export format popper.
+ * visibility state.
  * Does not read `host` properties or query the DOM during construction.
  * @param {object} host Host dependency bridge
  */
 export function createCharacterDomBindings(host) {
-    let exportPopper = null;
-    let isExportPopupOpen = false;
     let is_advanced_char_open = false;
 
     function cloneCharacterSnapshot(character) {
@@ -37,28 +35,10 @@ export function createCharacterDomBindings(host) {
     }
 
     /**
-     * Hides the character export format popup and updates its popper when open.
-     */
-    function closeExportPopupIfOpen() {
-        if (!isExportPopupOpen) {
-            return;
-        }
-        $('#export_format_popup').hide();
-        isExportPopupOpen = false;
-        exportPopper.update();
-    }
-
-    /**
-     * Binds all character-domain DOM listeners and initializes the export
-     * popper and character drag-and-drop handler.
+     * Binds all character-domain DOM listeners and initializes the character
+     * drag-and-drop handler.
      */
     function bindCharacterDomHandlers() {
-        exportPopper = host.Popper.createPopper(
-            document.getElementById('export_button'),
-            document.getElementById('export_format_popup'),
-            { placement: 'left' },
-        );
-
         //menu buttons setup
 
         $('#rm_button_settings').on('click', function () {
@@ -274,22 +254,20 @@ export function createCharacterDomBindings(host) {
             e.target.value = '';
         });
 
-        $('#export_button').on('click', function () {
-            isExportPopupOpen = !isExportPopupOpen;
-            $('#export_format_popup').toggle(isExportPopupOpen);
-            exportPopper.update();
-        });
-
-        $(document).on('click', '.export_format', async function () {
-            const format = $(this).data('format');
-
-            if (!format) {
+        $('#export_button').on('click', async function () {
+            const character = characters[this_chid];
+            if (!character?.avatar) {
                 return;
             }
 
-            $('#export_format_popup').hide();
-            isExportPopupOpen = false;
-            exportPopper.update();
+            const selection = await host.openCharacterExportDialog({
+                context: host.getContext(),
+                characterFile: character.avatar,
+                characterName: character.name,
+            });
+            if (!selection) {
+                return;
+            }
 
             // Save before exporting. If save throws, createOrEditCharacter has
             // already toasted the cause — bail so we don't ship a stale snapshot.
@@ -298,14 +276,14 @@ export function createCharacterDomBindings(host) {
             } catch {
                 return;
             }
-            const body = { format, avatar_url: characters[this_chid].avatar };
-            try {
-                if (await host.confirmCharacterSkillsExport({ context: host.getContext(), characterFile: body.avatar_url, t: translate })) {
-                    body.includeSkills = true;
-                }
-            } catch (err) {
-                console.error('Failed to check character skills for export:', err);
-                globalThis.toastr.error(t`Failed to bundle this character's skills. The card was exported without them.`);
+
+            const body = {
+                format: selection.format,
+                cardSpec: selection.cardSpec,
+                avatar_url: character.avatar,
+            };
+            if (selection.includeSkills) {
+                body.includeSkills = true;
             }
 
             const response = await globalThis.fetch('/api/characters/export', {
@@ -314,31 +292,34 @@ export function createCharacterDomBindings(host) {
                 body: JSON.stringify(body),
             });
 
-            if (response.ok) {
-                const rawExportWarningHeader = response.headers.get('X-Luker-Export-Warning');
-                try {
-                    const warnings = host.describeCharacterExportWarnings(rawExportWarningHeader, t);
-                    for (const message of warnings) {
-                        globalThis.toastr.warning(message, t`Export warning`, { timeOut: 8000, extendedTimeOut: 12000 });
-                    }
-                } catch (err) {
-                    console.error('Failed to parse character export warning header:', err, rawExportWarningHeader);
-                    globalThis.toastr.warning(
-                        String(err?.message || err),
-                        t`Export warning`,
-                        { timeOut: 8000, extendedTimeOut: 12000 },
-                    );
-                }
-                const filename = characters[this_chid].avatar.replace('.png', `.${format}`);
-                const blob = await response.blob();
-                const a = document.createElement('a');
-                a.href = URL.createObjectURL(blob);
-                a.setAttribute('download', filename);
-                document.body.appendChild(a);
-                a.click();
-                URL.revokeObjectURL(a.href);
-                document.body.removeChild(a);
+            if (!response.ok) {
+                globalThis.toastr.error(t`Failed to export character card.`);
+                return;
             }
+
+            const rawExportWarningHeader = response.headers.get('X-Luker-Export-Warning');
+            try {
+                const warnings = host.describeCharacterExportWarnings(rawExportWarningHeader, t);
+                for (const message of warnings) {
+                    globalThis.toastr.warning(message, t`Export warning`, { timeOut: 8000, extendedTimeOut: 12000 });
+                }
+            } catch (err) {
+                console.error('Failed to parse character export warning header:', err, rawExportWarningHeader);
+                globalThis.toastr.warning(
+                    String(err?.message || err),
+                    t`Export warning`,
+                    { timeOut: 8000, extendedTimeOut: 12000 },
+                );
+            }
+            const filename = character.avatar.replace(/\.png$/i, `.${selection.format}`);
+            const blob = await response.blob();
+            const a = document.createElement('a');
+            a.href = URL.createObjectURL(blob);
+            a.setAttribute('download', filename);
+            document.body.appendChild(a);
+            a.click();
+            URL.revokeObjectURL(a.href);
+            document.body.removeChild(a);
         });
 
         $('#rm_button_group_chats').on('click', function () {
@@ -759,6 +740,5 @@ export function createCharacterDomBindings(host) {
 
     return {
         bindCharacterDomHandlers,
-        closeExportPopupIfOpen,
     };
 }

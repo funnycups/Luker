@@ -150,11 +150,6 @@ export function createShellDomBindings(host) {
         $('html').on('touchstart mousedown', async function (e) {
             const clickTarget = $(e.target);
 
-            if (clickTarget.closest('#export_button').length == 0
-                && clickTarget.closest('#export_format_popup').length == 0) {
-                host.closeExportPopupIfOpen();
-            }
-
             const forbiddenTargets = [
                 '#character_cross',
                 '#avatar-and-name-block',

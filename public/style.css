@@ -5455,9 +5455,43 @@ a {
     }
 }
 
-#export_format_popup {
-    display: none;
-    z-index: 9999;
+.character_export_dialog {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    text-align: start;
+}
+
+.character_export_dialog h3 {
+    margin: 0;
+}
+
+.character_export_field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.character_export_field label {
+    font-weight: 600;
+}
+
+.character_export_spec_hint {
+    font-size: 0.9em;
+    opacity: 0.78;
+}
+
+.character_export_skills {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding-top: 8px;
+    border-top: 1px solid var(--SmartThemeBorderColor);
+}
+
+.character_export_skills .luker_skill_export_confirm_list {
+    margin: 0;
+    padding-inline-start: 20px;
 }
 
 #rawPromptPopup {

@@ -241,4 +241,23 @@ describe.each(ENDPOINT_HARNESSES)('character export skill bundling on $name', ({
         expect(card.data.extensions.luker?.embedded_skills_source).toBeUndefined();
         expect(decodeWarnings(res).map(w => w.reason)).toEqual(['skills_pack_failed']);
     });
+
+    test('POST /api/characters/export honors cardSpec and rejects invalid combinations with 400', async () => {
+        const v2Json = await exportCard(harness.app, 'json', { cardSpec: 'v2' });
+        expect(v2Json.card.spec).toBe('chara_card_v2');
+        expect(v2Json.card.spec_version).toBe('2.0');
+
+        const compatPng = await exportCard(harness.app, 'png', { cardSpec: 'v3-compat' });
+        expect(compatPng.card.spec).toBe('chara_card_v3');
+
+        await request(harness.app)
+            .post('/api/characters/export')
+            .send({ format: 'json', cardSpec: 'v3-compat', avatar_url: AVATAR })
+            .expect(400);
+
+        await request(harness.app)
+            .post('/api/characters/export')
+            .send({ format: 'png', cardSpec: 'v1', avatar_url: AVATAR })
+            .expect(400);
+    });
 });

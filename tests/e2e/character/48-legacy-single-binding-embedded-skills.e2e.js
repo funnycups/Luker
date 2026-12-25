@@ -165,17 +165,28 @@ async function moveGlobalSkillToCharacter(page, skillName, characterFile) {
 async function exportCard(page, { tag, format, decision, listed = [] }) {
     await openCharacterEditPanel(page);
     await page.locator('#export_button').click();
-    const download = page.waitForEvent('download', { timeout: 30_000 });
-    await page.locator(`#export_format_popup .export_format[data-format="${format}"]`).click();
-    const confirm = page.locator('dialog.popup[open]', { has: page.locator('.luker_skill_export_confirm') });
-    if (decision !== 'none') {
-        await expect(confirm).toBeVisible({ timeout: 15_000 });
-        await expect(confirm.locator('.luker_skill_export_confirm_list li')).toHaveText(listed);
-        await confirm.locator(decision === 'include' ? '.popup-button-ok' : '.popup-button-cancel').click();
-        await expect(confirm).toBeHidden({ timeout: 15_000 });
+    const dialog = page.locator('dialog.popup.character_export_popup[open]');
+    await expect(dialog).toBeVisible({ timeout: 15_000 });
+    await dialog.locator('#character_export_format').selectOption(format);
+
+    const skillsSection = dialog.locator('.character_export_skills');
+    if (decision === 'none') {
+        await expect(skillsSection).toHaveCount(0);
+    } else {
+        await expect(skillsSection).toBeVisible({ timeout: 15_000 });
+        await expect(skillsSection.locator('.luker_skill_export_confirm_list li')).toHaveText(listed);
+        const checkbox = skillsSection.locator('#character_export_include_skills');
+        if (decision === 'include') {
+            await checkbox.check();
+        } else {
+            await checkbox.uncheck();
+        }
     }
+
+    const download = page.waitForEvent('download', { timeout: 30_000 });
+    await dialog.locator('.popup-button-ok').click();
+    await expect(dialog).toBeHidden({ timeout: 15_000 });
     const file = await download;
-    await expect(confirm).toHaveCount(0);
     const target = resolve(scratchDir, `${tag}-${decision}-${format}.${format}`);
     await file.saveAs(target);
     const bytes = readFileSync(target);

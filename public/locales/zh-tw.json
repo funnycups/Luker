@@ -9899,5 +9899,16 @@
     "Require trusted proxy for forwarded headers": "僅信任代理轉送標頭",
     "Only read forwarded client IP headers when the request comes from one of the trusted proxies.": "僅當請求來自受信任代理時，讀取轉送用戶端 IP 標頭。",
     "Trusted proxies": "受信任代理",
-    "IP addresses or CIDR ranges allowed to supply forwarded client IP headers. Use * to trust every proxy.": "允許提供轉送用戶端 IP 標頭的 IP 位址或 CIDR 網段。使用 * 表示信任所有代理。"
+    "IP addresses or CIDR ranges allowed to supply forwarded client IP headers. Use * to trust every proxy.": "允許提供轉送用戶端 IP 標頭的 IP 位址或 CIDR 網段。使用 * 表示信任所有代理。",
+    "Export Character Card": "匯出角色卡",
+    "File format": "檔案格式",
+    "Card specification": "角色卡規範",
+    "V3 (V2 compatible)": "V3（相容 V2）",
+    "Include this character's skills in the export": "匯出時附帶此角色的技能",
+    "Writes only the ccv3 chunk for modern clients without duplicate metadata.": "僅寫入 ccv3 資料塊，相容現代用戶端且無重複中繼資料。",
+    "Writes both ccv3 and a V2-compatible chara chunk for older tools.": "同時寫入 ccv3 與相容 V2 的 chara 資料塊，適合舊版工具。",
+    "Writes only a CCv2 chara chunk and strips V3-only fields.": "僅寫入 CCv2 規範的 chara 資料塊，並移除 V3 專屬欄位。",
+    "Exports a Character Card V3 JSON file.": "匯出 Character Card V3 格式的 JSON 檔案。",
+    "Exports a CCv2 JSON file and strips V3-only fields.": "匯出符合 CCv2 規範的 JSON 檔案，並移除 V3 專屬欄位。",
+    "Failed to export character card.": "匯出角色卡失敗。"
 }
