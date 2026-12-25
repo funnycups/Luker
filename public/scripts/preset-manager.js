@@ -1882,10 +1882,7 @@ class PresetManager {
             getHeaders: getRequestHeaders,
             flushPendingSettingsSave,
             reconcileServerSettingsDelta,
-            invalidateResourceReadsByPrefix: () => {
-                invalidatePresetResourceReads(this.apiId, [nameToDelete]);
-                invalidatePresetListResourceReads(this.apiId);
-            },
+            invalidatePresetStateCache,
         });
 
         if (!ok || !deletedNames.length) {
@@ -1925,10 +1922,7 @@ class PresetManager {
             getHeaders: getRequestHeaders,
             flushPendingSettingsSave,
             reconcileServerSettingsDelta,
-            invalidateResourceReadsByPrefix: () => {
-                invalidatePresetResourceReads(this.apiId, resolvedNames);
-                invalidatePresetListResourceReads(this.apiId);
-            },
+            invalidatePresetStateCache,
         });
 
         if (!ok) {
@@ -1989,6 +1983,11 @@ class PresetManager {
                     const restoredNames = restoredRecords.map((rec) => rec.name);
                     invalidatePresetResourceReads(this.apiId, restoredNames);
                     invalidatePresetListResourceReads(this.apiId);
+                    if (typeof invalidatePresetStateCache === 'function') {
+                        for (const restoredName of restoredNames) {
+                            await invalidatePresetStateCache({ target: { apiId: this.apiId, name: restoredName } });
+                        }
+                    }
 
                     for (const restoredName of restoredNames) {
                         const restoredDoc = await readPresetDocument(this.apiId, restoredName);

@@ -8,6 +8,10 @@
  */
 
 import { createIdempotencyHeaders } from '../lib/idempotency.js';
+import {
+    invalidatePresetListResourceReads as defaultInvalidatePresetListResourceReads,
+    invalidatePresetResourceReads as defaultInvalidatePresetResourceReads,
+} from '../lib/preset-resource-invalidation.js';
 import { markPresetDeleted } from '../util/preset-hydration.js';
 
 function isReadOnlyPayload(payload) {
@@ -67,7 +71,9 @@ function buildFailedOutcome(status, isReadOnly, result) {
  * @param {() => Record<string, string>|Headers|undefined} [params.getHeaders]
  * @param {() => Promise<unknown>} [params.flushPendingSettingsSave]
  * @param {(operations: object[]) => void} [params.reconcileServerSettingsDelta]
- * @param {(prefix: string) => void} [params.invalidateResourceReadsByPrefix]
+ * @param {(apiId: string, names: string[]) => void} [params.invalidatePresetResourceReads]
+ * @param {(apiId: string) => void} [params.invalidatePresetListResourceReads]
+ * @param {(options: { target: { apiId: string, name: string } }) => Promise<unknown>|unknown} [params.invalidatePresetStateCache]
  * @param {typeof globalThis.fetch} [params.fetchImpl=globalThis.fetch]
  * @param {string} [params.idempotencyKey]
  * @param {(invalidNames: string[]) => Promise<boolean>|boolean} [params.confirmPermanentDelete]
@@ -89,7 +95,9 @@ export async function deletePresetsBatch({
     getHeaders,
     flushPendingSettingsSave,
     reconcileServerSettingsDelta,
-    invalidateResourceReadsByPrefix,
+    invalidatePresetResourceReads = defaultInvalidatePresetResourceReads,
+    invalidatePresetListResourceReads = defaultInvalidatePresetListResourceReads,
+    invalidatePresetStateCache,
     fetchImpl = globalThis.fetch,
     idempotencyKey,
     confirmPermanentDelete,
@@ -109,19 +117,28 @@ export async function deletePresetsBatch({
         body: JSON.stringify({ apiId, names: targetNames, undoable: targetUndoable }),
     });
 
-    const applyBatchSuccessSideEffects = (payload) => {
+    const applyBatchSuccessSideEffects = async (payload, requestedNames) => {
         if (typeof reconcileServerSettingsDelta === 'function') {
             const operations = Array.isArray(payload.settingsDelta?.operations)
                 ? payload.settingsDelta.operations
                 : [];
             reconcileServerSettingsDelta(operations);
         }
-        if (typeof invalidateResourceReadsByPrefix === 'function') {
-            invalidateResourceReadsByPrefix('/api/presets/');
-        }
         const batchDeleted = Array.isArray(payload.deleted) ? payload.deleted : [];
+        const namesToInvalidate = batchDeleted.length > 0
+            ? batchDeleted
+            : (Array.isArray(requestedNames) ? requestedNames : []);
+        if (typeof invalidatePresetResourceReads === 'function') {
+            invalidatePresetResourceReads(apiId, namesToInvalidate);
+        }
+        if (typeof invalidatePresetListResourceReads === 'function') {
+            invalidatePresetListResourceReads(apiId);
+        }
         for (const deletedName of batchDeleted) {
             markPresetDeleted(apiId, deletedName);
+            if (typeof invalidatePresetStateCache === 'function') {
+                await invalidatePresetStateCache({ target: { apiId, name: deletedName } });
+            }
         }
         return batchDeleted;
     };
@@ -152,7 +169,7 @@ export async function deletePresetsBatch({
         return buildFailedOutcome(response.status, isReadOnlyPayload(result), result);
     }
 
-    let deleted = applyBatchSuccessSideEffects(result);
+    let deleted = await applyBatchSuccessSideEffects(result, names);
     let failed = Array.isArray(result.failed) ? result.failed : [];
     const undoToken = !retriedWholeRequestAsPermanent && typeof result.undoToken === 'string' && result.undoToken
         ? result.undoToken
@@ -170,7 +187,7 @@ export async function deletePresetsBatch({
                 if (retryResponse.ok) {
                     const retryResult = await retryResponse.json().catch(() => null);
                     if (retryResult && typeof retryResult === 'object' && !Array.isArray(retryResult) && retryResult.ok !== false) {
-                        const retryDeleted = applyBatchSuccessSideEffects(retryResult);
+                        const retryDeleted = await applyBatchSuccessSideEffects(retryResult, invalidNames);
                         const retryDeletedSet = new Set(retryDeleted);
                         deleted = [...new Set([...deleted, ...retryDeleted])];
                         const remainingInitialFailed = failed.filter(

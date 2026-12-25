@@ -1175,10 +1175,7 @@ async function deletePresetBatch(names, options = {}) {
         getHeaders: getRequestHeaders,
         flushPendingSettingsSave,
         reconcileServerSettingsDelta,
-        invalidateResourceReadsByPrefix: () => {
-            invalidatePresetResourceReads(collection, resolvedNames);
-            invalidatePresetListResourceReads(collection);
-        },
+        invalidatePresetStateCache,
         idempotencyKey: options?.idempotencyKey,
     });
 
@@ -1187,9 +1184,6 @@ async function deletePresetBatch(names, options = {}) {
             && Boolean(selectedName)
             && outcome.deleted.some((name) => areLookupNamesEqual(name, selectedName));
         manager?._removeDeletedPresetsFromLocalState?.(outcome.deleted, { switchPresets });
-        for (const deletedName of outcome.deleted) {
-            await invalidatePresetStateCache({ target: { apiId: collection, name: deletedName } });
-        }
         if (options?.undoable === false || !outcome.undoToken) {
             for (const deletedName of outcome.deleted) {
                 await eventSource.emit(event_types.PRESET_DELETED, { apiId: collection, name: deletedName });

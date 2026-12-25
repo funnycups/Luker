@@ -24,6 +24,7 @@ import {
     getMediaDisplay,
     getMediaIndex,
     getRequestHeaders,
+    invalidatePresetStateCache,
     is_send_press,
     main_api,
     name1,
@@ -8356,10 +8357,7 @@ async function onDeletePresetClick() {
         getHeaders: getRequestHeaders,
         flushPendingSettingsSave,
         reconcileServerSettingsDelta,
-        invalidateResourceReadsByPrefix: () => {
-            invalidatePresetResourceReads('openai', [nameToDelete]);
-            invalidatePresetListResourceReads('openai');
-        },
+        invalidatePresetStateCache,
     });
 
     if (!ok) {
@@ -8425,6 +8423,9 @@ async function onDeletePresetClick() {
                     clearPresetDeleted('openai', nameToDelete);
                     invalidatePresetResourceReads('openai', nameToDelete);
                     invalidatePresetListResourceReads('openai');
+                    if (typeof invalidatePresetStateCache === 'function') {
+                        await invalidatePresetStateCache({ target: { apiId: 'openai', name: nameToDelete } });
+                    }
 
                     const restoredDoc = await readPresetDocument('openai', nameToDelete);
                     if (restoredDoc) {

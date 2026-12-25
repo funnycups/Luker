@@ -617,21 +617,25 @@ describe('PresetManager atomic rename, delete-batch & trash undo', () => {
 
         readPresetDocumentMock.mockImplementation(async (_apiId, name) => trashDocs.get('trash-p-1')?.[name] || null);
 
+        invalidatePresetStateCacheMock.mockClear();
         const pm = getPresetManager('openai');
         const deletedOk = await pm.deletePresetInteractive('Alpha');
         expect(deletedOk).toBe(true);
         expect(flushPendingSettingsSaveMock).toHaveBeenCalled();
 
-        // PRESET_DELETED must NOT have fired before commit
+        // PRESET_DELETED must NOT have fired before commit, yet presetStateRequestCache must already be evicted
         expect(eventSourceMock.emit).not.toHaveBeenCalledWith(event_types.PRESET_DELETED, expect.anything());
+        expect(invalidatePresetStateCacheMock).toHaveBeenCalledWith({ target: { apiId: 'openai', name: 'Alpha' } });
         expect(maybeDeleteLinkedLorebookMock).not.toHaveBeenCalled();
         expect(showUndoToastMock).toHaveBeenCalledTimes(1);
         expect(pm.getAllPresets()).not.toContain('Alpha');
         expect(pm.getSelectedPresetName()).toBe('Beta');
 
-        // Run Undo: must re-read from server (`readPresetDocument`), never keep RAM snapshot
+        // Run Undo: must re-read from server (`readPresetDocument`), evict preset state cache, and never keep RAM snapshot
+        invalidatePresetStateCacheMock.mockClear();
         const toastArgs = showUndoToastMock.mock.calls[0][0];
         await toastArgs.onUndo();
+        expect(invalidatePresetStateCacheMock).toHaveBeenCalledWith({ target: { apiId: 'openai', name: 'Alpha' } });
         expect(readPresetDocumentMock).toHaveBeenCalledWith('openai', 'Alpha');
         expect(pm.getAllPresets()).toContain('Alpha');
         expect(pm.getSelectedPresetName()).toBe('Alpha');

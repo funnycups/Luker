@@ -47,8 +47,14 @@ describe('deletePresetsBatch', () => {
         const reconcileServerSettingsDelta = jest.fn(() => {
             callOrder.push('reconcile');
         });
-        const invalidateResourceReadsByPrefix = jest.fn(() => {
-            callOrder.push('invalidate');
+        const invalidatePresetResourceReads = jest.fn(() => {
+            callOrder.push('invalidateReads');
+        });
+        const invalidatePresetListResourceReads = jest.fn(() => {
+            callOrder.push('invalidateList');
+        });
+        const invalidatePresetStateCache = jest.fn(async () => {
+            callOrder.push('invalidateState');
         });
         const serverPayload = {
             ok: true,
@@ -79,12 +85,14 @@ describe('deletePresetsBatch', () => {
             getHeaders: () => ({ 'Content-Type': 'application/json', 'X-CSRF-Token': 'tok' }),
             flushPendingSettingsSave,
             reconcileServerSettingsDelta,
-            invalidateResourceReadsByPrefix,
+            invalidatePresetResourceReads,
+            invalidatePresetListResourceReads,
+            invalidatePresetStateCache,
             fetchImpl,
             idempotencyKey: 'batch-del-key-1',
         });
 
-        expect(callOrder).toEqual(['flush', 'fetch', 'reconcile', 'invalidate']);
+        expect(callOrder).toEqual(['flush', 'fetch', 'reconcile', 'invalidateReads', 'invalidateList', 'invalidateState']);
         expect(fetchImpl).toHaveBeenCalledTimes(1);
         const [url, init] = fetchImpl.mock.calls[0];
         expect(url).toBe('/api/presets/delete-batch');
@@ -100,7 +108,9 @@ describe('deletePresetsBatch', () => {
             undoable: true,
         });
         expect(reconcileServerSettingsDelta).toHaveBeenCalledWith(serverPayload.settingsDelta.operations);
-        expect(invalidateResourceReadsByPrefix).toHaveBeenCalledWith('/api/presets/');
+        expect(invalidatePresetResourceReads).toHaveBeenCalledWith('openai', ['Alpha']);
+        expect(invalidatePresetListResourceReads).toHaveBeenCalledWith('openai');
+        expect(invalidatePresetStateCache).toHaveBeenCalledWith({ target: { apiId: 'openai', name: 'Alpha' } });
         expect(outcome).toEqual({
             ok: true,
             status: 200,
@@ -115,7 +125,9 @@ describe('deletePresetsBatch', () => {
 
     test('defaults undoable to true and generates X-Idempotency-Key when idempotencyKey is omitted', async () => {
         const reconcileServerSettingsDelta = jest.fn();
-        const invalidateResourceReadsByPrefix = jest.fn();
+        const invalidatePresetResourceReads = jest.fn();
+        const invalidatePresetListResourceReads = jest.fn();
+        const invalidatePresetStateCache = jest.fn();
         const fetchImpl = jest.fn(async () => ({
             ok: true,
             status: 200,
@@ -131,7 +143,9 @@ describe('deletePresetsBatch', () => {
             getHeaders: () => ({ 'Content-Type': 'application/json' }),
             flushPendingSettingsSave: async () => {},
             reconcileServerSettingsDelta,
-            invalidateResourceReadsByPrefix,
+            invalidatePresetResourceReads,
+            invalidatePresetListResourceReads,
+            invalidatePresetStateCache,
             fetchImpl,
         });
 
@@ -144,7 +158,9 @@ describe('deletePresetsBatch', () => {
             undoable: true,
         });
         expect(reconcileServerSettingsDelta).toHaveBeenCalledWith([]);
-        expect(invalidateResourceReadsByPrefix).toHaveBeenCalledWith('/api/presets/');
+        expect(invalidatePresetResourceReads).toHaveBeenCalledWith('openai', ['Beta']);
+        expect(invalidatePresetListResourceReads).toHaveBeenCalledWith('openai');
+        expect(invalidatePresetStateCache).not.toHaveBeenCalled();
         expect(outcome).toEqual({
             ok: true,
             status: 200,
@@ -159,7 +175,9 @@ describe('deletePresetsBatch', () => {
 
     test('marks 503 and storage_read_only responses as isReadOnly without reconciling or invalidating', async () => {
         const reconcileServerSettingsDelta = jest.fn();
-        const invalidateResourceReadsByPrefix = jest.fn();
+        const invalidatePresetResourceReads = jest.fn();
+        const invalidatePresetListResourceReads = jest.fn();
+        const invalidatePresetStateCache = jest.fn();
 
         const readOnlyPayload503 = { error: 'storage_read_only', message: 'read only' };
         const res503 = await deletePresetsBatch({
@@ -169,7 +187,9 @@ describe('deletePresetsBatch', () => {
             getHeaders: () => ({ 'Content-Type': 'application/json' }),
             flushPendingSettingsSave: async () => {},
             reconcileServerSettingsDelta,
-            invalidateResourceReadsByPrefix,
+            invalidatePresetResourceReads,
+            invalidatePresetListResourceReads,
+            invalidatePresetStateCache,
             fetchImpl: async () => ({
                 ok: false,
                 status: 503,
@@ -196,7 +216,9 @@ describe('deletePresetsBatch', () => {
             getHeaders: () => ({ 'Content-Type': 'application/json' }),
             flushPendingSettingsSave: async () => {},
             reconcileServerSettingsDelta,
-            invalidateResourceReadsByPrefix,
+            invalidatePresetResourceReads,
+            invalidatePresetListResourceReads,
+            invalidatePresetStateCache,
             fetchImpl: async () => ({
                 ok: false,
                 status: 500,
@@ -216,12 +238,16 @@ describe('deletePresetsBatch', () => {
         });
 
         expect(reconcileServerSettingsDelta).not.toHaveBeenCalled();
-        expect(invalidateResourceReadsByPrefix).not.toHaveBeenCalled();
+        expect(invalidatePresetResourceReads).not.toHaveBeenCalled();
+        expect(invalidatePresetListResourceReads).not.toHaveBeenCalled();
+        expect(invalidatePresetStateCache).not.toHaveBeenCalled();
     });
 
     test('handles non-JSON 500 error responses without throwing SyntaxError', async () => {
         const reconcileServerSettingsDelta = jest.fn();
-        const invalidateResourceReadsByPrefix = jest.fn();
+        const invalidatePresetResourceReads = jest.fn();
+        const invalidatePresetListResourceReads = jest.fn();
+        const invalidatePresetStateCache = jest.fn();
 
         const outcome = await deletePresetsBatch({
             apiId: 'openai',
@@ -230,7 +256,9 @@ describe('deletePresetsBatch', () => {
             getHeaders: () => ({ 'Content-Type': 'application/json' }),
             flushPendingSettingsSave: async () => {},
             reconcileServerSettingsDelta,
-            invalidateResourceReadsByPrefix,
+            invalidatePresetResourceReads,
+            invalidatePresetListResourceReads,
+            invalidatePresetStateCache,
             fetchImpl: async () => ({
                 ok: false,
                 status: 500,
@@ -251,12 +279,16 @@ describe('deletePresetsBatch', () => {
             result: null,
         });
         expect(reconcileServerSettingsDelta).not.toHaveBeenCalled();
-        expect(invalidateResourceReadsByPrefix).not.toHaveBeenCalled();
+        expect(invalidatePresetResourceReads).not.toHaveBeenCalled();
+        expect(invalidatePresetListResourceReads).not.toHaveBeenCalled();
+        expect(invalidatePresetStateCache).not.toHaveBeenCalled();
     });
 
     test('treats malformed or ok:false 2xx responses as failures without reconciling or invalidating', async () => {
         const reconcileServerSettingsDelta = jest.fn();
-        const invalidateResourceReadsByPrefix = jest.fn();
+        const invalidatePresetResourceReads = jest.fn();
+        const invalidatePresetListResourceReads = jest.fn();
+        const invalidatePresetStateCache = jest.fn();
 
         const nonJson200 = await deletePresetsBatch({
             apiId: 'openai',
@@ -264,7 +296,9 @@ describe('deletePresetsBatch', () => {
             getHeaders: () => ({ 'Content-Type': 'application/json' }),
             flushPendingSettingsSave: async () => {},
             reconcileServerSettingsDelta,
-            invalidateResourceReadsByPrefix,
+            invalidatePresetResourceReads,
+            invalidatePresetListResourceReads,
+            invalidatePresetStateCache,
             fetchImpl: async () => ({
                 ok: true,
                 status: 200,
@@ -290,7 +324,9 @@ describe('deletePresetsBatch', () => {
             getHeaders: () => ({ 'Content-Type': 'application/json' }),
             flushPendingSettingsSave: async () => {},
             reconcileServerSettingsDelta,
-            invalidateResourceReadsByPrefix,
+            invalidatePresetResourceReads,
+            invalidatePresetListResourceReads,
+            invalidatePresetStateCache,
             fetchImpl: async () => ({
                 ok: true,
                 status: 200,
@@ -307,7 +343,9 @@ describe('deletePresetsBatch', () => {
             getHeaders: () => ({ 'Content-Type': 'application/json' }),
             flushPendingSettingsSave: async () => {},
             reconcileServerSettingsDelta,
-            invalidateResourceReadsByPrefix,
+            invalidatePresetResourceReads,
+            invalidatePresetListResourceReads,
+            invalidatePresetStateCache,
             fetchImpl: async () => ({
                 ok: true,
                 status: 200,
@@ -326,7 +364,9 @@ describe('deletePresetsBatch', () => {
         });
 
         expect(reconcileServerSettingsDelta).not.toHaveBeenCalled();
-        expect(invalidateResourceReadsByPrefix).not.toHaveBeenCalled();
+        expect(invalidatePresetResourceReads).not.toHaveBeenCalled();
+        expect(invalidatePresetListResourceReads).not.toHaveBeenCalled();
+        expect(invalidatePresetStateCache).not.toHaveBeenCalled();
     });
 
     test('propagates flushPendingSettingsSave errors without issuing fetch', async () => {
@@ -340,7 +380,9 @@ describe('deletePresetsBatch', () => {
                 throw new Error('flush failed');
             },
             reconcileServerSettingsDelta: jest.fn(),
-            invalidateResourceReadsByPrefix: jest.fn(),
+            invalidatePresetResourceReads: jest.fn(),
+            invalidatePresetListResourceReads: jest.fn(),
+            invalidatePresetStateCache: jest.fn(),
             fetchImpl,
         })).rejects.toThrow('flush failed');
 
@@ -349,7 +391,9 @@ describe('deletePresetsBatch', () => {
 
     test('prompts and retries invalid_resource failed items with undoable: false when confirmed, and preserves failed when declined', async () => {
         const reconcileServerSettingsDelta = jest.fn();
-        const invalidateResourceReadsByPrefix = jest.fn();
+        const invalidatePresetResourceReads = jest.fn();
+        const invalidatePresetListResourceReads = jest.fn();
+        const invalidatePresetStateCache = jest.fn();
         const requests = [];
         const fetchImpl = jest.fn(async (_url, init) => {
             const body = JSON.parse(init.body);
@@ -392,7 +436,9 @@ describe('deletePresetsBatch', () => {
             getHeaders: () => ({ 'Content-Type': 'application/json' }),
             flushPendingSettingsSave: async () => {},
             reconcileServerSettingsDelta,
-            invalidateResourceReadsByPrefix,
+            invalidatePresetResourceReads,
+            invalidatePresetListResourceReads,
+            invalidatePresetStateCache,
             fetchImpl,
             confirmPermanentDelete: confirmYes,
         });
@@ -407,9 +453,15 @@ describe('deletePresetsBatch', () => {
         expect(confirmedOutcome.failed).toEqual([]);
         expect(confirmedOutcome.undoToken).toBe('trash-preset-1');
         expect(reconcileServerSettingsDelta).toHaveBeenCalledTimes(2);
+        expect(invalidatePresetResourceReads).toHaveBeenNthCalledWith(1, 'openai', ['GoodPreset']);
+        expect(invalidatePresetResourceReads).toHaveBeenNthCalledWith(2, 'openai', ['BrokenPreset']);
+        expect(invalidatePresetListResourceReads).toHaveBeenCalledTimes(2);
+        expect(invalidatePresetStateCache).toHaveBeenNthCalledWith(1, { target: { apiId: 'openai', name: 'GoodPreset' } });
+        expect(invalidatePresetStateCache).toHaveBeenNthCalledWith(2, { target: { apiId: 'openai', name: 'BrokenPreset' } });
 
         const confirmNo = jest.fn(async () => false);
         requests.length = 0;
+        invalidatePresetStateCache.mockClear();
         const declinedOutcome = await deletePresetsBatch({
             apiId: 'openai',
             names: ['GoodPreset', 'BrokenPreset'],
@@ -417,7 +469,9 @@ describe('deletePresetsBatch', () => {
             getHeaders: () => ({ 'Content-Type': 'application/json' }),
             flushPendingSettingsSave: async () => {},
             reconcileServerSettingsDelta,
-            invalidateResourceReadsByPrefix,
+            invalidatePresetResourceReads,
+            invalidatePresetListResourceReads,
+            invalidatePresetStateCache,
             fetchImpl,
             confirmPermanentDelete: confirmNo,
         });
@@ -425,6 +479,8 @@ describe('deletePresetsBatch', () => {
         expect(requests).toHaveLength(1);
         expect(declinedOutcome.deleted).toEqual(['GoodPreset']);
         expect(declinedOutcome.failed).toEqual([{ name: 'BrokenPreset', code: 'invalid_resource', error: 'Invalid JSON' }]);
+        expect(invalidatePresetStateCache).toHaveBeenCalledTimes(1);
+        expect(invalidatePresetStateCache).toHaveBeenCalledWith({ target: { apiId: 'openai', name: 'GoodPreset' } });
     });
 });
 
