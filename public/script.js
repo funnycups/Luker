@@ -115,6 +115,7 @@ import {
 } from './scripts/chats/state-client.js';
 import { createChatPersistenceController } from './scripts/chats/persistence.js';
 import { humanizedDateTime, favsToHotswap, getMessageTimeStamp, dragElement, isMobile, initNavPanelPins, initRossMods, initSendTextareaState } from './scripts/RossAscends-mods.js';
+import { collectClosableOpenDrawersAndIcons } from './scripts/lib/nav-panel-layout.js';
 import {
     abortGenerationControllers,
 } from './scripts/message-takeover.js';
@@ -6869,15 +6870,14 @@ export async function doNavbarIconClick() {
     const targetDrawerID = $(this).parent().find('.drawer-content').attr('id');
 
     if (!drawerWasOpenAlready) {
-        const $openDrawers = $('.openDrawer:not(.pinnedOpen)');
-        const $openIcons = $('.openIcon:not(.drawerPinnedOpen)');
-        for (const iconEl of $openIcons) {
+        const { drawers: openDrawers, icons: openIcons } = collectClosableOpenDrawersAndIcons({ isMobileDevice: isMobile() });
+        for (const iconEl of openIcons) {
             $(iconEl).toggleClass('closedIcon openIcon');
         }
-        for (const el of $openDrawers) {
+        for (const el of openDrawers) {
             $(el).toggleClass('closedDrawer openDrawer');
         }
-        if ($openDrawers.length && animation_duration) {
+        if (openDrawers.length && animation_duration) {
             await delay(animation_duration);
         }
         icon.toggleClass('openIcon closedIcon');
@@ -7196,6 +7196,7 @@ const shellDomBindings = createShellDomBindings({
     cancelStatusCheck,
     changeMainAPI,
     isCustomConnectionTransition,
+    isMobile: (...args) => isMobile(...args),
     saveSettingsDebounced: (...args) => saveSettingsDebounced(...args),
     doDrawerOpenClick(...args) { return doDrawerOpenClick.apply(this, args); },
     doNavbarIconClick(...args) { return doNavbarIconClick.apply(this, args); },

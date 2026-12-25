@@ -1423,6 +1423,44 @@ describe('shell DOM bindings', () => {
         expect($('.drawer-icon').hasClass('closedIcon')).toBe(true);
     });
 
+    test('global outside-click respects pinned drawers on wide desktop but closes them on narrow or mobile viewports', () => {
+        const prevInnerWidth = window.innerWidth;
+        const prevMatchMedia = window.matchMedia;
+        try {
+            Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1440 });
+            window.matchMedia = jest.fn(() => ({ matches: false }));
+
+            const wideHarness = createShellDomHarness({ host: { isMobile: () => false } });
+            wideHarness.bindings.bindShellDomHandlers();
+            $('#panel-a').addClass('pinnedOpen fillRight');
+            $('.drawer-icon').addClass('drawerPinnedOpen');
+
+            $('#outside_area').trigger('mousedown');
+            expect($('#panel-a').hasClass('openDrawer')).toBe(true);
+            expect($('.drawer-icon').hasClass('openIcon')).toBe(true);
+
+            // Narrow viewport (<= 1000px) closes even pinned drawers on outside click
+            window.matchMedia = jest.fn(() => ({ matches: true }));
+            $('#outside_area').trigger('mousedown');
+            expect($('#panel-a').hasClass('closedDrawer')).toBe(true);
+            expect($('.drawer-icon').hasClass('closedIcon')).toBe(true);
+
+            // Mobile UA at wide viewport also closes pinned drawers on outside click
+            window.matchMedia = jest.fn(() => ({ matches: false }));
+            const mobileHarness = createShellDomHarness({ host: { isMobile: () => true } });
+            mobileHarness.bindings.bindShellDomHandlers();
+            $('#panel-a').addClass('pinnedOpen fillRight');
+            $('.drawer-icon').addClass('drawerPinnedOpen');
+
+            $('#outside_area').trigger('mousedown');
+            expect($('#panel-a').hasClass('closedDrawer')).toBe(true);
+            expect($('.drawer-icon').hasClass('closedIcon')).toBe(true);
+        } finally {
+            Object.defineProperty(window, 'innerWidth', { configurable: true, value: prevInnerWidth });
+            window.matchMedia = prevMatchMedia;
+        }
+    });
+
     test('dialogue_popup_ok and dialogue_popup_cancel sync dialogueResolve, dialogueCloseStop, and popup_type', () => {
         jest.useFakeTimers();
         const resolveInput = jest.fn();

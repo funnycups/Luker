@@ -8,7 +8,8 @@
     }
 
     #rm_button_panel_pin_div,
-    #lm_button_panel_pin_div {
+    #lm_button_panel_pin_div,
+    #WI_panel_pin_div {
         display: none;
     }
 
@@ -746,6 +747,12 @@
     #world_popup,
     .drawer-content {
         margin-top: 36px;
+    }
+
+    #rm_button_panel_pin_div,
+    #lm_button_panel_pin_div,
+    #WI_panel_pin_div {
+        display: none;
     }
 
     .scrollableInner {

@@ -43,6 +43,7 @@ import { debounce_timeout, SWIPE_SOURCE } from './constants.js';
 
 import { Popup } from './popup.js';
 import { accountStorage } from './util/AccountStorage.js';
+import { canPanelStayPinned, subscribeNavPanelLayoutChanges } from './lib/nav-panel-layout.js';
 import { getCurrentUserHandle } from './user.js';
 import { kai_settings } from './kai-settings.js';
 import { t } from './i18n.js';
@@ -50,6 +51,9 @@ import { t } from './i18n.js';
 var RPanelPin = document.getElementById('rm_button_panel_pin');
 var LPanelPin = document.getElementById('lm_button_panel_pin');
 var WIPanelPin = document.getElementById('WI_panel_pin');
+var RPanelPinDiv = document.getElementById('rm_button_panel_pin_div');
+var LPanelPinDiv = document.getElementById('lm_button_panel_pin_div');
+var WIPanelPinDiv = document.getElementById('WI_panel_pin_div');
 
 var RightNavPanel = document.getElementById('right-nav-panel');
 var RightNavDrawerIcon = document.getElementById('rightNavDrawerIcon');
@@ -574,36 +578,68 @@ function RA_autoconnect(PrevApi) {
 }
 
 function OpenNavPanels() {
-    if (!isMobile()) {
-        //auto-open R nav if locked and previously open
-        if (accountStorage.getItem('NavLockOn') == 'true' && accountStorage.getItem('NavOpened') == 'true') {
-            //console.log("RA -- clicking right nav to open");
-            $('#rightNavDrawerIcon').trigger('click');
-        }
+    const layoutContext = { isMobileDevice: isMobile() };
 
-        //auto-open L nav if locked and previously open
-        if (accountStorage.getItem('LNavLockOn') == 'true' && accountStorage.getItem('LNavOpened') == 'true') {
-            console.debug('RA -- clicking left nav to open');
-            $('#leftNavDrawerIcon').trigger('click');
-        }
+    //auto-open R nav if locked and previously open
+    if (canPanelStayPinned(RightNavPanel, layoutContext)
+        && accountStorage.getItem('NavLockOn') == 'true'
+        && accountStorage.getItem('NavOpened') == 'true') {
+        //console.log("RA -- clicking right nav to open");
+        $('#rightNavDrawerIcon').trigger('click');
+    }
 
-        //auto-open WI if locked and previously open
-        if (accountStorage.getItem('WINavLockOn') == 'true' && accountStorage.getItem('WINavOpened') == 'true') {
-            console.debug('RA -- clicking WI to open');
-            $('#WIDrawerIcon').trigger('click');
-        }
+    //auto-open L nav if locked and previously open
+    if (canPanelStayPinned(LeftNavPanel, layoutContext)
+        && accountStorage.getItem('LNavLockOn') == 'true'
+        && accountStorage.getItem('LNavOpened') == 'true') {
+        console.debug('RA -- clicking left nav to open');
+        $('#leftNavDrawerIcon').trigger('click');
+    }
+
+    //auto-open WI if locked and previously open
+    if (canPanelStayPinned(WorldInfo, layoutContext)
+        && accountStorage.getItem('WINavLockOn') == 'true'
+        && accountStorage.getItem('WINavOpened') == 'true') {
+        console.debug('RA -- clicking WI to open');
+        $('#WIDrawerIcon').trigger('click');
     }
 }
 
-function syncNavPanelPin($pin, $panel, $drawerIcon, storageKey) {
-    const isPinned = !isMobile() && accountStorage.getItem(storageKey) === 'true';
+function syncNavPanelPin($pin, $pinDiv, $panel, $drawerIcon, storageKey) {
+    const panelEl = $panel[0];
+    const canPin = canPanelStayPinned(panelEl, { isMobileDevice: isMobile() });
+    const wasPinned = $panel.hasClass('pinnedOpen');
+    const isPinned = canPin && accountStorage.getItem(storageKey) === 'true';
+
+    $pinDiv.toggleClass('displayNone', !canPin);
     $pin.prop('checked', isPinned);
     $panel.toggleClass('pinnedOpen', isPinned);
     $drawerIcon.toggleClass('drawerPinnedOpen', isPinned);
+
+    // When a pinned drawer loses pin eligibility due to entering a full-screen
+    // drawer layout while another drawer is also open, close it synchronously
+    // without overwriting the persisted desktop preference in accountStorage.
+    if (!canPin && wasPinned && $panel.hasClass('openDrawer') && $('.openDrawer').length > 1) {
+        $panel.removeClass('openDrawer').addClass('closedDrawer');
+        $drawerIcon.removeClass('openIcon').addClass('closedIcon');
+    }
+}
+
+function syncAllNavPanelPins() {
+    syncNavPanelPin($(RPanelPin), $(RPanelPinDiv), $(RightNavPanel), $(RightNavDrawerIcon), 'NavLockOn');
+    syncNavPanelPin($(LPanelPin), $(LPanelPinDiv), $(LeftNavPanel), $(LeftNavDrawerIcon), 'LNavLockOn');
+    syncNavPanelPin($(WIPanelPin), $(WIPanelPinDiv), $(WorldInfo), $(WIDrawerIcon), 'WINavLockOn');
 }
 
 function bindNavPanelPin($pin, $panel, $drawerIcon, storageKey, closeToggleSelector = null) {
     $pin.off('change.navPin').on('change.navPin', function () {
+        const canPin = canPanelStayPinned($panel[0], { isMobileDevice: isMobile() });
+        if (!canPin) {
+            $(this).prop('checked', false);
+            $panel.removeClass('pinnedOpen');
+            $drawerIcon.removeClass('drawerPinnedOpen');
+            return;
+        }
         const isPinned = $(this).prop('checked') === true;
         accountStorage.setItem(storageKey, String(isPinned));
         $panel.toggleClass('pinnedOpen', isPinned);
@@ -617,9 +653,7 @@ function bindNavPanelPin($pin, $panel, $drawerIcon, storageKey, closeToggleSelec
 }
 
 export function initNavPanelPins() {
-    syncNavPanelPin($(RPanelPin), $(RightNavPanel), $(RightNavDrawerIcon), 'NavLockOn');
-    syncNavPanelPin($(LPanelPin), $(LeftNavPanel), $(LeftNavDrawerIcon), 'LNavLockOn');
-    syncNavPanelPin($(WIPanelPin), $(WorldInfo), $(WIDrawerIcon), 'WINavLockOn');
+    syncAllNavPanelPins();
 
     if (navPanelPinsInitialized) {
         return;
@@ -628,6 +662,7 @@ export function initNavPanelPins() {
     bindNavPanelPin($(RPanelPin), $(RightNavPanel), $(RightNavDrawerIcon), 'NavLockOn', '#unimportantYes');
     bindNavPanelPin($(LPanelPin), $(LeftNavPanel), $(LeftNavDrawerIcon), 'LNavLockOn', '#ai-config-button>.drawer-toggle');
     bindNavPanelPin($(WIPanelPin), $(WorldInfo), $(WIDrawerIcon), 'WINavLockOn', '#WI-SP-button>.drawer-toggle');
+    subscribeNavPanelLayoutChanges(() => syncAllNavPanelPins());
     navPanelPinsInitialized = true;
 }
 

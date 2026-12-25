@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { event_types, eventSource } from '../events.js';
+import { collectClosableOpenDrawersAndIcons } from '../lib/nav-panel-layout.js';
 import { cleanupPopupChildOverlays } from '../lib/popup-dialog.js';
 import {
     main_api,
@@ -178,15 +179,19 @@ export function createShellDomBindings(host) {
                 }
             }
 
-            // This autocloses open drawers that are not pinned if a click happens inside the app which does not target them.
+            // This autocloses open drawers that are not pinned (or cannot stay pinned in the current layout) if a click happens inside the app which does not target them.
             const targetParentHasOpenDrawer = clickTarget.parents('.openDrawer').length;
             if (!clickTarget.hasClass('drawer-icon') && !clickTarget.hasClass('openDrawer')) {
-                const $openDrawers = $('.openDrawer').not('.pinnedOpen');
-                if ($openDrawers.length && targetParentHasOpenDrawer === 0) {
-                    $openDrawers.each((_, drawerEl) => cleanupPopupChildOverlays(drawerEl));
+                const { drawers: openDrawers, icons: openIcons } = collectClosableOpenDrawersAndIcons({
+                    isMobileDevice: Boolean(host.isMobile?.()),
+                });
+                if (openDrawers.length && targetParentHasOpenDrawer === 0) {
+                    for (const drawerEl of openDrawers) {
+                        cleanupPopupChildOverlays(drawerEl);
+                    }
                     // Toggle icon and drawer classes
-                    $('.openIcon').not('.drawerPinnedOpen').toggleClass('closedIcon openIcon');
-                    $openDrawers.toggleClass('closedDrawer openDrawer');
+                    $(openIcons).toggleClass('closedIcon openIcon');
+                    $(openDrawers).toggleClass('closedDrawer openDrawer');
                 }
             }
         });
