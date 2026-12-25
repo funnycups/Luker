@@ -69,6 +69,40 @@ export const CHAT_SOURCE_MODEL_FIELDS = Object.freeze({
 });
 
 /**
+ * Authoritative mapping from every `chat_completion_sources` value to the DOM
+ * control ID used by `/model` and connection profile switching.
+ * @type {Readonly<Record<string, string>>}
+ */
+export const CHAT_SOURCE_MODEL_CONTROL_IDS = Object.freeze({
+    [chat_completion_sources.OPENAI]: 'model_openai_select',
+    [chat_completion_sources.OPENAI_RESPONSES]: 'model_responses_select',
+    [chat_completion_sources.CLAUDE]: 'model_claude_select',
+    [chat_completion_sources.OPENROUTER]: 'model_openrouter_select',
+    [chat_completion_sources.AI21]: 'model_ai21_select',
+    [chat_completion_sources.MAKERSUITE]: 'model_google_select',
+    [chat_completion_sources.VERTEXAI]: 'model_vertexai_select',
+    [chat_completion_sources.MISTRALAI]: 'model_mistralai_select',
+    [chat_completion_sources.CUSTOM]: 'custom_model_id',
+    [chat_completion_sources.COHERE]: 'model_cohere_select',
+    [chat_completion_sources.PERPLEXITY]: 'model_perplexity_select',
+    [chat_completion_sources.GROQ]: 'model_groq_select',
+    [chat_completion_sources.CHUTES]: 'model_chutes_select',
+    [chat_completion_sources.SILICONFLOW]: 'model_siliconflow_select',
+    [chat_completion_sources.MINIMAX]: 'model_minimax_select',
+    [chat_completion_sources.ELECTRONHUB]: 'model_electronhub_select',
+    [chat_completion_sources.NANOGPT]: 'model_nanogpt_select',
+    [chat_completion_sources.DEEPSEEK]: 'model_deepseek_select',
+    [chat_completion_sources.AIMLAPI]: 'model_aimlapi_select',
+    [chat_completion_sources.XAI]: 'model_xai_select',
+    [chat_completion_sources.POLLINATIONS]: 'model_pollinations_select',
+    [chat_completion_sources.MOONSHOT]: 'model_moonshot_select',
+    [chat_completion_sources.FIREWORKS]: 'model_fireworks_select',
+    [chat_completion_sources.AZURE_OPENAI]: 'azure_openai_model',
+    [chat_completion_sources.ZAI]: 'model_zai_select',
+    [chat_completion_sources.WORKERS_AI]: 'model_workers_ai_select',
+});
+
+/**
  * Chat Completion sources that use dedicated URL fields instead of generic `base_url`
  * (`azure_base_url` for Azure OpenAI, `custom_url` for Custom, `responses_url` for OpenAI Responses).
  * @type {ReadonlySet<string>}

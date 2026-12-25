@@ -352,12 +352,23 @@ describe('unified connection field registry and profile resolution (1.2)', () =>
         expect(empty.matchedMode).toBe('');
     });
 
-    test('canonical registry covers every chat_completion_sources member with valid model and override resolvers', () => {
-        for (const source of Object.values(chat_completion_sources)) {
+    test('canonical registry covers every chat_completion_sources member with valid model, DOM control ID, and override resolvers', async () => {
+        const fs = await import('node:fs');
+        const indexHtml = fs.readFileSync(new URL('../../public/index.html', import.meta.url), 'utf8');
+        const allSources = Object.values(chat_completion_sources);
+        expect(Object.keys(registry.CHAT_SOURCE_MODEL_CONTROL_IDS).sort()).toEqual([...allSources].sort());
+        expect(registry.CHAT_SOURCE_MODEL_CONTROL_IDS[chat_completion_sources.AZURE_OPENAI]).toBe('azure_openai_model');
+
+        for (const source of allSources) {
             const modelKey = registry.CHAT_SOURCE_MODEL_FIELDS[source];
             expect(typeof modelKey).toBe('string');
             expect(modelKey.length).toBeGreaterThan(0);
             expect(isOpenAIConnectionPresetField(modelKey)).toBe(true);
+
+            const controlId = registry.CHAT_SOURCE_MODEL_CONTROL_IDS[source];
+            expect(typeof controlId).toBe('string');
+            expect(controlId.length).toBeGreaterThan(0);
+            expect(indexHtml).toContain(`id="${controlId}"`);
 
             const urlOverrides = registry.resolveApiUrlSettingsOverrides(source, '');
             expect(urlOverrides).toEqual(expect.any(Object));
