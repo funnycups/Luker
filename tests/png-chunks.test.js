@@ -3,9 +3,18 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 import legacyExtract from 'png-chunks-extract';
+import PNGtext from 'png-chunk-text';
 import encode from '../src/png/encode.js';
 import extract, { hasPngSignature, isValidPngBuffer } from '../src/png/extract.js';
-import { read, stripCharacterMetadata, write, writeWithMetadata } from '../src/character-card-parser.js';
+import {
+    projectCharacterCardToV2,
+    projectCharacterCardToV3,
+    read,
+    stripCharacterMetadata,
+    write,
+    writeWithMetadata,
+} from '../src/character-card-parser.js';
+import { TavernCardValidator } from '../src/validator/TavernCardValidator.js';
 
 const seedPath = fileURLToPath(new URL('../default/content/default_Seraphina.png', import.meta.url));
 const seedPng = fs.readFileSync(seedPath);
@@ -61,13 +70,26 @@ describe('PNG chunk extract, encode, and card metadata I/O', () => {
         expect(isValidPngBuffer(ihdrOnly)).toBe(false);
     });
 
-    test('writeWithMetadata writes chara and ccv3 without reparsing parsedData and returns canonical preferredData', () => {
+    function readCardTextChunks(pngBuffer) {
+        return new Map(
+            extract(pngBuffer)
+                .filter(c => c.name === 'tEXt')
+                .map(c => PNGtext.decode(c.data))
+                .filter(t => t.keyword === 'chara' || t.keyword === 'ccv3')
+                .map(t => [t.keyword, JSON.parse(Buffer.from(t.text, 'base64').toString('utf8'))]),
+        );
+    }
+
+    test('writeWithMetadata defaults to single ccv3 chunk without reparsing parsedData and returns canonical preferredData', () => {
         const card = {
             spec: 'chara_card_v2',
             spec_version: '2.0',
+            create_date: '2026-12-25T00:00:00.000Z',
             data: {
                 name: 'Seraphina',
                 description: 'A test card with Unicode 漢字 and emoji 🙂',
+                nickname: 'Sera',
+                group_only_greetings: ['Hello group'],
                 extensions: { custom: { values: [1, 2, 3] } },
             },
         };
@@ -81,6 +103,20 @@ describe('PNG chunk extract, encode, and card metadata I/O', () => {
             expect(preferredData).toBe(read(buffer));
             expect(write(seedPng, payload).equals(buffer)).toBe(true);
 
+            const cardChunks = readCardTextChunks(buffer);
+            expect([...cardChunks.keys()]).toEqual(['ccv3']);
+            expect(cardChunks.get('ccv3')).toMatchObject({
+                spec: 'chara_card_v3',
+                spec_version: '3.0',
+                create_date: '2026-12-25T00:00:00.000Z',
+                data: {
+                    name: 'Seraphina',
+                    nickname: 'Sera',
+                    group_only_greetings: ['Hello group'],
+                    extensions: { custom: { values: [1, 2, 3] } },
+                },
+            });
+
             const stripped = stripCharacterMetadata(buffer);
             expect(() => read(stripped)).toThrow(/No PNG metadata/);
         } finally {
@@ -88,9 +124,80 @@ describe('PNG chunk extract, encode, and card metadata I/O', () => {
         }
     });
 
-    test('writeWithMetadata falls back to chara payload when data is not a JSON object', () => {
-        const { buffer, preferredData } = writeWithMetadata(seedPng, 'plain-text-payload');
-        expect(preferredData).toBe('plain-text-payload');
-        expect(read(buffer)).toBe('plain-text-payload');
+    test('writeWithMetadata supports v3-compat dual-chunk and strict allowlisted v2 single-chunk modes', () => {
+        const card = {
+            spec: 'chara_card_v3',
+            spec_version: '3.0',
+            avatar: 'none',
+            create_date: '2026-12-25T00:00:00.000Z',
+            data: {
+                name: 'Seraphina',
+                description: 'A guardian.',
+                personality: 'Calm',
+                scenario: 'Tower',
+                first_mes: 'Welcome.',
+                mes_example: '<START>',
+                creator_notes: 'Notes',
+                system_prompt: 'System',
+                post_history_instructions: 'Post',
+                alternate_greetings: ['Hi'],
+                tags: ['fantasy'],
+                creator: 'Author',
+                character_version: '1.2',
+                extensions: { world: 'Glade', luker: { flag: true } },
+                character_book: { name: 'Glade', entries: [], extensions: {} },
+                // CCv3 & future fields that must be stripped in V2 projection
+                assets: [{ type: 'icon', uri: 'ccdefault:', name: 'main', ext: 'png' }],
+                nickname: 'Sera',
+                group_only_greetings: ['Group hi'],
+                creator_notes_multilingual: { en: 'Notes', zh: '备注' },
+                source: ['https://example.invalid/card'],
+                creation_date: 1700000000,
+                modification_date: 1700000100,
+                localizations: { zh: { name: '塞拉菲娜' } },
+            },
+        };
+        const payload = JSON.stringify(card);
+
+        const v3Only = writeWithMetadata(seedPng, payload, { parsedData: card, mode: 'v3' });
+        const compat = writeWithMetadata(seedPng, payload, { parsedData: card, mode: 'v3-compat' });
+        const v2Only = writeWithMetadata(seedPng, payload, { parsedData: card, mode: 'v2' });
+
+        expect(v3Only.buffer.length).toBeLessThan(compat.buffer.length);
+        expect(v2Only.buffer.length).toBeLessThan(compat.buffer.length);
+
+        const compatChunks = readCardTextChunks(compat.buffer);
+        expect([...compatChunks.keys()].sort()).toEqual(['ccv3', 'chara']);
+        expect(compat.preferredData).toBe(read(compat.buffer));
+        expect(JSON.parse(compat.preferredData).data.nickname).toBe('Sera');
+        expect(new TavernCardValidator(compatChunks.get('chara')).validateV2()).toBe(true);
+        expect(compatChunks.get('chara')).toEqual(projectCharacterCardToV2(card));
+
+        const v2Chunks = readCardTextChunks(v2Only.buffer);
+        expect([...v2Chunks.keys()]).toEqual(['chara']);
+        const v2Card = v2Chunks.get('chara');
+        expect(v2Only.preferredData).toBe(read(v2Only.buffer));
+        expect(new TavernCardValidator(v2Card).validateV2()).toBe(true);
+        expect(Object.keys(v2Card)).toEqual(['spec', 'spec_version', 'data']);
+        expect(v2Card.data.extensions).toEqual({ world: 'Glade', luker: { flag: true } });
+        expect(v2Card.data.character_book).toEqual({ name: 'Glade', entries: [], extensions: {} });
+        expect(v2Card.data.assets).toBeUndefined();
+        expect(v2Card.data.nickname).toBeUndefined();
+        expect(v2Card.data.group_only_greetings).toBeUndefined();
+        expect(v2Card.data.creator_notes_multilingual).toBeUndefined();
+        expect(v2Card.data.source).toBeUndefined();
+        expect(v2Card.data.creation_date).toBeUndefined();
+        expect(v2Card.data.modification_date).toBeUndefined();
+        expect(v2Card.data.localizations).toBeUndefined();
+
+        expect(projectCharacterCardToV3(card).spec).toBe('chara_card_v3');
+    });
+
+    test('writeWithMetadata rejects non-object payloads and unsupported modes', () => {
+        const validPayload = JSON.stringify({ spec: 'chara_card_v3', spec_version: '3.0', data: { name: 'A' } });
+        expect(() => writeWithMetadata(seedPng, 'plain-text-payload')).toThrow(TypeError);
+        expect(() => writeWithMetadata(seedPng, '[]')).toThrow(TypeError);
+        expect(() => writeWithMetadata(seedPng, validPayload, { parsedData: [] })).toThrow(TypeError);
+        expect(() => writeWithMetadata(seedPng, validPayload, { mode: 'v1' })).toThrow(RangeError);
     });
 });

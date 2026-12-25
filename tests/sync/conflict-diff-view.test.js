@@ -1,5 +1,8 @@
 import { describe, test, expect } from '@jest/globals';
+import PNGtext from 'png-chunk-text';
 
+import encodePng from '../../src/png/encode.js';
+import extractPng from '../../src/png/extract.js';
 import * as characterCard from '../../src/character-card-parser.js';
 import { buildConflictView, readConflictValue } from '../../src/sync/conflict-diff/index.js';
 
@@ -9,6 +12,11 @@ const card = (name, description) => Buffer.from(characterCard.write(transparentP
     spec: 'chara_card_v2',
     data: { name, description },
 })));
+const pngWithRawCardText = (keyword, rawText) => {
+    const chunks = extractPng(transparentPng);
+    chunks.splice(-1, 0, PNGtext.encode(keyword, Buffer.from(rawText, 'utf8').toString('base64')));
+    return Buffer.from(encodePng(chunks));
+};
 
 const viewOf = (path, left, right) => buildConflictView({ path, left: bytes(left), right: bytes(right) }).view;
 const find = (nodes, label) => {
@@ -68,8 +76,8 @@ describe('buildConflictView — kind detection', () => {
     });
 
     test('falls back to image when the card chunk is unreadable', () => {
-        const left = Buffer.from(characterCard.write(transparentPng, '{not json'));
-        const right = Buffer.from(characterCard.write(transparentPng, '{still not json'));
+        const left = pngWithRawCardText('ccv3', '{not json');
+        const right = pngWithRawCardText('ccv3', '{still not json');
         const view = buildConflictView({ path: 'characters/Alice.png', left, right }).view;
         expect(view).toMatchObject({ kind: 'image', imageDiffers: false, sections: [] });
     });

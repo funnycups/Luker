@@ -3,7 +3,7 @@ import extract from 'png-chunks-extract';
 import PNGtext from 'png-chunk-text';
 
 import encode from '../../png/encode.js';
-import { write as writeCardData } from '../../character-card-parser.js';
+import { projectCharacterCardToV2, write as writeCardData } from '../../character-card-parser.js';
 import { normalizeChatTimestampMs } from '../../chats/transforms.js';
 
 const isObject = value => !!value && typeof value === 'object' && !Array.isArray(value);
@@ -167,15 +167,14 @@ function without(card, fields) {
     return rest;
 }
 
-const withoutBookkeeping = card => without(card, CARD_BOOKKEEPING_FIELDS);
+const comparableCard = card => without(card, [...SPEC_FIELDS, ...CARD_BOOKKEEPING_FIELDS]);
 
 /**
- * The card JSON of a PNG, from the `chara` chunk `write` stores, and the
- * PNG without its card chunks. `write` derives the `ccv3` chunk from the
- * same JSON and `read` prefers `ccv3`, so a card whose `ccv3` chunk holds
- * anything apart from its spec and bookkeeping fields that `chara` lacks
- * gives null, as does a card without a `chara` chunk: rebuilding either
- * from `chara` would drop what `ccv3` holds.
+ * The canonical card JSON of a PNG (`ccv3` preferred, falling back to `chara`)
+ * and the PNG without its card chunks. When both `ccv3` and `chara` are present
+ * (legacy dual-write or `v3-compat`), `chara` must either match `ccv3` apart
+ * from spec and bookkeeping fields or match `ccv3`'s V2 projection; otherwise
+ * `null` is returned so independent edits in `chara` are never dropped on rebuild.
  *
  * @param {Buffer | null} bytes
  * @returns {{ card: object, image: Buffer } | null}
@@ -189,11 +188,17 @@ function splitCardPng(bytes) {
             const text = texts.find(t => t.keyword.toLowerCase() === keyword);
             return text ? JSON.parse(Buffer.from(text.text, 'base64').toString('utf8')) : undefined;
         };
-        const card = cardOf('chara');
-        if (!isObject(card)) return null;
         const v3 = cardOf('ccv3');
-        const comparable = value => without(value, [...SPEC_FIELDS, ...CARD_BOOKKEEPING_FIELDS]);
-        if (v3 !== undefined && !(isObject(v3) && isDeepStrictEqual(comparable(v3), comparable(card)))) return null;
+        const v2 = cardOf('chara');
+        const card = v3 !== undefined ? v3 : v2;
+        if (!isObject(card)) return null;
+        if (v3 !== undefined && v2 !== undefined) {
+            if (!isObject(v2)) return null;
+            const v2Comparable = comparableCard(v2);
+            const matchesV3 = isDeepStrictEqual(comparableCard(v3), v2Comparable);
+            const matchesProjectedV2 = isDeepStrictEqual(comparableCard(projectCharacterCardToV2(v3)), v2Comparable);
+            if (!matchesV3 && !matchesProjectedV2) return null;
+        }
         return { card, image: Buffer.from(encode(chunks.filter(chunk => !isCardChunk(chunk)))) };
     } catch {
         return null;
@@ -202,7 +207,7 @@ function splitCardPng(bytes) {
 
 /**
  * Three-way merge of a character card PNG. The image and the card apart
- * from its bookkeeping fields each take the side that changed them, or
+ * from its spec and bookkeeping fields each take the side that changed them, or
  * ours when both sides agree; when both sides changed either of them
  * differently the result keeps ours and is `conflicted`. Of the
  * bookkeeping fields, `date_last_chat` takes the later value and `chat`
@@ -228,7 +233,7 @@ export function mergeCharacterCards(baseBytes, oursBytes, theirsBytes) {
         return null;
     };
     const imageSide = sideOf((x, y) => x.equals(y), o.image, t.image, b?.image);
-    const restSide = sideOf(isDeepStrictEqual, withoutBookkeeping(o.card), withoutBookkeeping(t.card), b && withoutBookkeeping(b.card));
+    const restSide = sideOf(isDeepStrictEqual, comparableCard(o.card), comparableCard(t.card), b && comparableCard(b.card));
     const card = { ...(restSide ?? o).card };
     const later = sideByDate('date_last_chat', o.card, t.card, Math.max, -Infinity);
     const chat = pick3(valueOf(b?.card, 'chat'), valueOf(o.card, 'chat'), valueOf(t.card, 'chat'));

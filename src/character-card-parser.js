@@ -69,17 +69,149 @@ function encodeBase64TextChunk(keyword, base64Content) {
 }
 
 /**
- * Writes Character metadata (`chara` V2 and `ccv3` V3 when `data` is a JSON object)
- * to a PNG buffer and returns both the encoded PNG and the canonical payload that
- * `read(buffer)` will return.
+ * Closed set of CCv2 `data` fields defined by Character Card Spec V2.
+ * Application-specific metadata belongs under `data.extensions`.
+ */
+export const CCV2_DATA_FIELDS = Object.freeze([
+    'name',
+    'description',
+    'personality',
+    'scenario',
+    'first_mes',
+    'mes_example',
+    'creator_notes',
+    'system_prompt',
+    'post_history_instructions',
+    'alternate_greetings',
+    'tags',
+    'creator',
+    'character_version',
+    'extensions',
+    'character_book',
+]);
+
+const CCV2_STRING_DATA_FIELDS = Object.freeze([
+    'name',
+    'description',
+    'personality',
+    'scenario',
+    'first_mes',
+    'mes_example',
+    'creator_notes',
+    'system_prompt',
+    'post_history_instructions',
+    'creator',
+    'character_version',
+]);
+
+const CCV2_ARRAY_DATA_FIELDS = Object.freeze([
+    'alternate_greetings',
+    'tags',
+]);
+
+export const CARD_WRITE_MODES = Object.freeze(['v3', 'v3-compat', 'v2']);
+
+function isPlainObject(value) {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * Projects a character card object to a strict CCv2 envelope using the closed
+ * CCv2 `data` field allowlist while preserving `data.extensions` and optional
+ * `data.character_book`.
+ *
+ * @param {object} card Character card object
+ * @returns {{ spec: 'chara_card_v2', spec_version: '2.0', data: Record<string, any> }}
+ */
+export function projectCharacterCardToV2(card) {
+    if (!isPlainObject(card)) {
+        throw new TypeError('Character card must be a plain object.');
+    }
+
+    const sourceData = isPlainObject(card.data) ? card.data : {};
+    const v2Data = {};
+
+    for (const field of CCV2_STRING_DATA_FIELDS) {
+        const value = sourceData[field];
+        v2Data[field] = typeof value === 'string' ? value : '';
+    }
+
+    for (const field of CCV2_ARRAY_DATA_FIELDS) {
+        const value = sourceData[field];
+        v2Data[field] = Array.isArray(value) ? [...value] : [];
+    }
+
+    v2Data.extensions = isPlainObject(sourceData.extensions) ? { ...sourceData.extensions } : {};
+
+    if (sourceData.character_book !== undefined) {
+        v2Data.character_book = sourceData.character_book;
+    }
+
+    return {
+        spec: 'chara_card_v2',
+        spec_version: '2.0',
+        data: v2Data,
+    };
+}
+
+/**
+ * Projects a character card object to a CCv3 envelope without mutating the input.
+ *
+ * @param {object} card Character card object
+ * @returns {Record<string, any>}
+ */
+export function projectCharacterCardToV3(card) {
+    if (!isPlainObject(card)) {
+        throw new TypeError('Character card must be a plain object.');
+    }
+
+    return {
+        ...card,
+        spec: 'chara_card_v3',
+        spec_version: '3.0',
+    };
+}
+
+/**
+ * Writes Character metadata to a PNG buffer and returns both the encoded PNG
+ * and the canonical payload that `read(buffer)` will return.
+ *
+ * Modes:
+ * - `'v3'` (default): writes only the `ccv3` chunk with a CCv3 envelope.
+ * - `'v3-compat'`: writes a V2-allowlisted `chara` chunk plus the full `ccv3` chunk.
+ * - `'v2'`: writes only the `chara` chunk with a V2-allowlisted CCv2 envelope.
  *
  * @param {Buffer} image PNG image buffer
  * @param {string} data Character data JSON string to write
  * @param {object} [options]
  * @param {object} [options.parsedData] Optional pre-parsed object matching `data` to avoid reparsing
+ * @param {'v3'|'v3-compat'|'v2'} [options.mode='v3'] PNG metadata write mode
  * @returns {{ buffer: Buffer, preferredData: string }}
  */
-export const writeWithMetadata = (image, data, { parsedData } = {}) => {
+export const writeWithMetadata = (image, data, { parsedData, mode = 'v3' } = {}) => {
+    if (!CARD_WRITE_MODES.includes(mode)) {
+        throw new RangeError(`Unsupported character card write mode: ${String(mode)}`);
+    }
+
+    let cardObject;
+    if (parsedData !== undefined) {
+        if (!isPlainObject(parsedData)) {
+            throw new TypeError('Card metadata must be a plain object.');
+        }
+        cardObject = parsedData;
+    } else {
+        let parsed;
+        try {
+            parsed = JSON.parse(data);
+        } catch (error) {
+            throw new TypeError(`Card metadata must be valid JSON: ${error.message}`);
+        }
+        if (!isPlainObject(parsed)) {
+            throw new TypeError('Card metadata must be a JSON object.');
+        }
+        cardObject = parsed;
+    }
+
     const chunks = extract(image).filter((chunk) => {
         if (chunk.name !== 'tEXt') {
             return true;
@@ -88,31 +220,19 @@ export const writeWithMetadata = (image, data, { parsedData } = {}) => {
         return keyword !== 'chara' && keyword !== 'ccv3';
     });
 
-    // Add new v2 chunk before the IEND chunk
-    const base64V2 = Buffer.from(data, 'utf8').toString('base64');
-    chunks.splice(-1, 0, encodeBase64TextChunk('chara', base64V2));
+    let preferredData;
+    if (mode === 'v2' || mode === 'v3-compat') {
+        const v2Json = JSON.stringify(projectCharacterCardToV2(cardObject));
+        const base64V2 = Buffer.from(v2Json, 'utf8').toString('base64');
+        chunks.splice(-1, 0, encodeBase64TextChunk('chara', base64V2));
+        preferredData = v2Json;
+    }
 
-    // Try adding v3 chunk before the IEND chunk
-    let preferredData = data;
-    try {
-        let v3Data;
-        if (parsedData !== undefined) {
-            if (parsedData === null || typeof parsedData !== 'object' || Array.isArray(parsedData)) {
-                throw new TypeError('Card metadata must be a plain object for v3 chunk.');
-            }
-            v3Data = { ...parsedData, spec: 'chara_card_v3', spec_version: '3.0' };
-        } else {
-            v3Data = JSON.parse(data);
-            v3Data.spec = 'chara_card_v3';
-            v3Data.spec_version = '3.0';
-        }
-
-        const v3Json = JSON.stringify(v3Data);
+    if (mode === 'v3' || mode === 'v3-compat') {
+        const v3Json = JSON.stringify(projectCharacterCardToV3(cardObject));
         const base64V3 = Buffer.from(v3Json, 'utf8').toString('base64');
         chunks.splice(-1, 0, encodeBase64TextChunk('ccv3', base64V3));
         preferredData = v3Json;
-    } catch {
-        // Ignore errors when adding v3 chunk
     }
 
     return {
@@ -125,9 +245,10 @@ export const writeWithMetadata = (image, data, { parsedData } = {}) => {
  * Writes Character metadata to a PNG image buffer.
  * @param {Buffer} image PNG image buffer
  * @param {string} data Character data to write
+ * @param {object} [options] Optional write options forwarded to `writeWithMetadata`
  * @returns {Buffer} PNG image buffer with metadata
  */
-export const write = (image, data) => writeWithMetadata(image, data).buffer;
+export const write = (image, data, options) => writeWithMetadata(image, data, options).buffer;
 
 /**
  * Reads Character metadata from a PNG image buffer.

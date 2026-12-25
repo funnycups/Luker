@@ -149,11 +149,13 @@ describe('group document merge', () => {
 });
 
 describe('character card merge', () => {
-    const card = extra => ({ spec: 'chara_card_v2', spec_version: '2.0', name: 'Seraphina', data: { name: 'Seraphina', description: 'A guardian.', extensions: {} }, ...extra });
-    const png = (value, image = SEED_PNG) => writeCard(image, JSON.stringify(value));
+    const card = extra => ({ spec: 'chara_card_v3', spec_version: '3.0', name: 'Seraphina', data: { name: 'Seraphina', description: 'A guardian.', extensions: {} }, ...extra });
+    const png = (value, image = SEED_PNG, options) => writeCard(image, JSON.stringify(value), options);
+    const textChunksOf = bytes => extract(new Uint8Array(bytes)).filter(c => c.name === 'tEXt').map(c => PNGtext.decode(c.data));
     const cardOf = bytes => {
-        const chara = extract(new Uint8Array(bytes)).filter(c => c.name === 'tEXt').map(c => PNGtext.decode(c.data)).find(t => t.keyword === 'chara');
-        return JSON.parse(Buffer.from(chara.text, 'base64').toString('utf8'));
+        const cardChunks = textChunksOf(bytes).filter(t => t.keyword === 'ccv3' || t.keyword === 'chara');
+        expect(cardChunks.map(t => t.keyword)).toEqual(['ccv3']);
+        return JSON.parse(Buffer.from(cardChunks[0].text, 'base64').toString('utf8'));
     };
 
     test('cards that differ only in the last chat merge without a record', () => {
@@ -198,7 +200,7 @@ describe('character card merge', () => {
         const repainted = Buffer.from(encode(chunks));
         const merged = mergeCharacterCards(png(card()), png(card({ chat: 'A' })), png(card({ chat: 'B' }), repainted));
         expect(merged.conflicted).toBe(false);
-        const comments = extract(new Uint8Array(merged.bytes)).filter(c => c.name === 'tEXt').map(c => PNGtext.decode(c.data)).filter(t => t.keyword === 'Comment');
+        const comments = textChunksOf(merged.bytes).filter(t => t.keyword === 'Comment');
         expect(comments.map(t => t.text)).toEqual(['repainted']);
         expect(cardOf(merged.bytes).chat).toBe('A');
     });
@@ -212,26 +214,49 @@ describe('character card merge', () => {
         expect(mergeCharacterCards(png(card()), png(card(), variant('a')), png(card(), variant('b'))).conflicted).toBe(true);
     });
 
-    test('a card whose ccv3 chunk carries content its chara chunk lacks is not merged', () => {
-        const chunks = extract(new Uint8Array(png(card({ chat: 'A' }))));
-        const ccv3 = chunks.findIndex(c => c.name === 'tEXt' && PNGtext.decode(c.data).keyword === 'ccv3');
-        chunks[ccv3] = PNGtext.encode('ccv3', Buffer.from(JSON.stringify({ ...card({ chat: 'A' }), spec: 'chara_card_v3', spec_version: '3.0', data: { name: 'Seraphina', description: 'A guardian.', extensions: {}, group_only_greetings: ['Hello'] } })).toString('base64'));
+    test('merges legacy chara-only cards with ccv3-only cards without false spec conflicts', () => {
+        const legacyBase = png({ spec: 'chara_card_v2', spec_version: '2.0', data: { name: 'Seraphina', description: 'A guardian.', personality: '', scenario: '', first_mes: '', mes_example: '', creator_notes: '', system_prompt: '', post_history_instructions: '', alternate_greetings: [], tags: [], creator: '', character_version: '', extensions: {} } }, SEED_PNG, { mode: 'v2' });
+        const v3Ours = png({ spec: 'chara_card_v3', spec_version: '3.0', chat: 'Forest Path', data: { name: 'Seraphina', description: 'A guardian.', personality: '', scenario: '', first_mes: '', mes_example: '', creator_notes: '', system_prompt: '', post_history_instructions: '', alternate_greetings: [], tags: [], creator: '', character_version: '', extensions: {} } });
+        const legacyTheirs = png({ spec: 'chara_card_v2', spec_version: '2.0', data: { name: 'Seraphina', description: 'A guardian.', personality: '', scenario: '', first_mes: '', mes_example: '', creator_notes: '', system_prompt: '', post_history_instructions: '', alternate_greetings: [], tags: [], creator: '', character_version: '', extensions: {} } }, SEED_PNG, { mode: 'v2' });
+        const merged = mergeCharacterCards(legacyBase, v3Ours, legacyTheirs);
+        expect(merged.conflicted).toBe(false);
+        expect(cardOf(merged.bytes)).toMatchObject({ spec: 'chara_card_v3', spec_version: '3.0', chat: 'Forest Path' });
+    });
+
+    test('merges v3-compat dual-chunk cards while preserving V3 fields from ccv3', () => {
+        const baseCard = card({
+            data: { name: 'Seraphina', description: 'A guardian.', extensions: {}, group_only_greetings: ['Hello'] },
+        });
+        const compatOurs = png({ ...baseCard, chat: 'A' }, SEED_PNG, { mode: 'v3-compat' });
+        const v3Theirs = png({ ...baseCard, chat: 'B', date_last_chat: 2 });
+        const merged = mergeCharacterCards(png(baseCard), compatOurs, v3Theirs);
+        expect(merged.conflicted).toBe(false);
+        expect(cardOf(merged.bytes)).toMatchObject({
+            chat: 'B',
+            date_last_chat: 2,
+            data: { group_only_greetings: ['Hello'] },
+        });
+    });
+
+    test('a dual-chunk card whose chara chunk carries divergent edits not in ccv3 is not merged', () => {
+        const chunks = extract(new Uint8Array(png(card({ chat: 'A' }), SEED_PNG, { mode: 'v3-compat' })));
+        const charaIdx = chunks.findIndex(c => c.name === 'tEXt' && PNGtext.decode(c.data).keyword === 'chara');
+        chunks[charaIdx] = PNGtext.encode('chara', Buffer.from(JSON.stringify({
+            spec: 'chara_card_v2',
+            spec_version: '2.0',
+            data: { name: 'Seraphina', description: 'Edited only in chara.', extensions: {} },
+        })).toString('base64'));
         const mismatched = Buffer.from(encode(chunks));
         expect(mergeCharacterCards(png(card()), mismatched, png(card({ chat: 'B' })))).toBeNull();
         expect(mergeCharacterCards(png(card()), png(card({ chat: 'B' })), mismatched)).toBeNull();
     });
 
-    test('chunks that differ only in their spec and bookkeeping fields merge', () => {
+    test('legacy dual-chunk cards that differ only in spec and bookkeeping fields merge', () => {
         const chunks = extract(new Uint8Array(png(card({ chat: 'A' }))));
-        const ccv3 = chunks.findIndex(c => c.name === 'tEXt' && PNGtext.decode(c.data).keyword === 'ccv3');
-        chunks[ccv3] = PNGtext.encode('ccv3', Buffer.from(JSON.stringify({ ...card({ chat: 'stale' }), spec: 'chara_card_v3', spec_version: '3.0' })).toString('base64'));
+        chunks.splice(-1, 0, PNGtext.encode('chara', Buffer.from(JSON.stringify({ ...card({ chat: 'stale' }), spec: 'chara_card_v2', spec_version: '2.0' })).toString('base64')));
         const merged = mergeCharacterCards(png(card()), Buffer.from(encode(chunks)), png(card({ chat: 'B' })));
         expect(merged.conflicted).toBe(false);
-    });
-
-    test('a card without a chara chunk is not merged', () => {
-        const chunks = extract(new Uint8Array(png(card()))).filter(c => !(c.name === 'tEXt' && PNGtext.decode(c.data).keyword === 'chara'));
-        expect(mergeCharacterCards(png(card()), Buffer.from(encode(chunks)), png(card({ chat: 'B' })))).toBeNull();
+        expect(cardOf(merged.bytes).chat).toBe('A');
     });
 
     test('a non-numeric card date_last_chat makes a last chat both sides changed a conflict', () => {
