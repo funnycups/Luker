@@ -97,8 +97,9 @@ describe('DataPages backup download cancellation', () => {
         HTMLAnchorElement.prototype.click = origAnchorClick;
     });
 
-    test('renders a Cancel button while backup is running and aborts status polling without showing an error banner', async () => {
+    test('renders a Cancel button while backup is running, aborts status polling, and notifies the server cancel endpoint', async () => {
         const statusCalls = [];
+        const cancelCalls = [];
         const ticket = 'f'.repeat(64);
         globalThis.fetch = jest.fn((url, init = {}) => {
             if (url === '/api/users/backup/ticket') {
@@ -109,8 +110,20 @@ describe('DataPages backup download cancellation', () => {
                         ticket,
                         downloadUrl: `/api/users/backup/download/${ticket}`,
                         statusUrl: `/api/users/backup/ticket/${ticket}`,
+                        cancelUrl: `/api/users/backup/ticket/${ticket}/cancel`,
                         fileName: 'alice-2026.zip',
                     }),
+                    clone() {
+                        return this;
+                    },
+                });
+            }
+            if (url === `/api/users/backup/ticket/${ticket}/cancel`) {
+                cancelCalls.push({ url, init });
+                return Promise.resolve({
+                    ok: true,
+                    status: 200,
+                    json: async () => ({ status: 'aborted', bytesWritten: 0, fileName: 'alice-2026.zip', error: null }),
                     clone() {
                         return this;
                     },
@@ -157,6 +170,8 @@ describe('DataPages backup download cancellation', () => {
         await new Promise((resolve) => setTimeout(resolve, 10));
 
         expect(statusCalls[0].init.signal.aborted).toBe(true);
+        expect(cancelCalls).toHaveLength(1);
+        expect(cancelCalls[0].init.method).toBe('POST');
         expect(root.querySelector('[data-act="backup-cancel"]')).toBeNull();
         expect(root.querySelector('[data-act="backup-go"]').classList.contains('busy')).toBe(false);
         expect(root.querySelector('.dw-banner.error')).toBeNull();

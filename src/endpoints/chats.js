@@ -1001,6 +1001,7 @@ router.post('/export/ticket', validateAvatarUrlMiddleware, async function (reque
             ticket,
             downloadUrl: `/api/chats/export/download/${ticket}`,
             statusUrl: `/api/chats/export/ticket/${ticket}`,
+            cancelUrl: `/api/chats/export/ticket/${ticket}/cancel`,
             fileName: parsed.exportfilename,
         });
     } catch (error) {
@@ -1017,6 +1018,15 @@ router.get('/export/ticket/:ticket', function (request, response) {
         return response.status(lookup.status).json({ error: lookup.error });
     }
     return response.json(lookup.status);
+});
+
+router.post('/export/ticket/:ticket/cancel', function (request, response) {
+    response.setHeader('Cache-Control', 'no-store');
+    const result = chatExportTickets.cancel(request.params.ticket, request.user.profile.handle);
+    if (!result.ok) {
+        return response.status(result.status).json({ error: result.error });
+    }
+    return response.json(result.status);
 });
 
 router.head('/export/download/:ticket', async function (request, response) {
@@ -1060,10 +1070,29 @@ router.get('/export/download/:ticket', async function (request, response) {
         return;
     }
     const parsed = entry.payload;
+    let cancelledByClient = false;
+    let detachResponse = () => {};
+    const destroyExportResponse = (error) => {
+        if (response.destroyed || response.writableEnded) {
+            return;
+        }
+        if (typeof response.listenerCount === 'function' && response.listenerCount('error') === 0) {
+            response.once?.('error', () => {});
+        }
+        response.destroy(error instanceof Error ? error : new Error(String(error)));
+    };
+    const registered = chatExportTickets.setAbortHandler(entry.ticket, () => {
+        cancelledByClient = true;
+        detachResponse();
+        destroyExportResponse(new Error('Chat export download cancelled by client.'));
+    });
+    if (!registered || cancelledByClient) {
+        return;
+    }
 
     try {
         const exported = await exportChat(ownerFromRequest(request), parsed.target, parsed.format);
-        if (response.destroyed || response.closed || response.writableEnded) {
+        if (cancelledByClient || response.destroyed || response.closed || response.writableEnded) {
             chatExportTickets.markAborted(entry.ticket, 0);
             return;
         }
@@ -1084,6 +1113,7 @@ router.get('/export/download/:ticket', async function (request, response) {
             response.off?.('close', onClose);
             response.off?.('error', onError);
         };
+        detachResponse = detach;
         const onFinish = () => {
             detach();
             if (!settled) {
@@ -1109,6 +1139,11 @@ router.get('/export/download/:ticket', async function (request, response) {
         response.once?.('close', onClose);
         response.once?.('error', onError);
 
+        if (cancelledByClient) {
+            detach();
+            return;
+        }
+
         console.info(`Chat exported as ${entry.fileName}`);
         response.attachment(entry.fileName);
         response.setHeader('Content-Type', exported.contentType);
@@ -1116,6 +1151,10 @@ router.get('/export/download/:ticket', async function (request, response) {
         chatExportTickets.updateProgress(entry.ticket, payloadBuffer.byteLength);
         return response.status(200).send(payloadBuffer);
     } catch (error) {
+        if (cancelledByClient) {
+            chatExportTickets.markAborted(entry.ticket, 0);
+            return;
+        }
         const classified = classifyChatExportError(error);
         console.error('chat export download failed.', error);
         chatExportTickets.markError(entry.ticket, classified.error);
@@ -1124,12 +1163,7 @@ router.get('/export/download/:ticket', async function (request, response) {
             response.removeHeader?.('Content-Type');
             return response.status(classified.status).json({ error: classified.error });
         }
-        if (!response.destroyed && !response.writableEnded) {
-            if (typeof response.listenerCount === 'function' && response.listenerCount('error') === 0) {
-                response.once?.('error', () => {});
-            }
-            response.destroy(error instanceof Error ? error : new Error(String(error)));
-        }
+        destroyExportResponse(error);
     }
 });
 

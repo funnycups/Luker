@@ -175,4 +175,66 @@ describe('createDownloadTicketStore', () => {
             error: null,
         });
     });
+
+    test('cancels pending and streaming tickets, enforces owner isolation, and invokes abortHandler once', () => {
+        const store = makeStore();
+
+        // Pending ticket cancellation prevents subsequent claim.
+        const pending = store.create({ ownerHandle: 'alice', fileName: 'pending.zip', payload: {} });
+        expect(store.cancel(pending.ticket, 'bob')).toMatchObject({ ok: false, status: 403 });
+        expect(store.cancel(pending.ticket, 'alice')).toEqual({
+            ok: true,
+            status: {
+                status: 'aborted',
+                bytesWritten: 0,
+                fileName: 'pending.zip',
+                error: null,
+            },
+        });
+        expect(store.claim(pending.ticket, 'alice')).toMatchObject({ ok: false, status: 410 });
+
+        // Streaming ticket cancellation invokes the registered abortHandler exactly once.
+        const streaming = store.create({ ownerHandle: 'alice', fileName: 'stream.zip', payload: {} });
+        expect(store.claim(streaming.ticket, 'alice').ok).toBe(true);
+        let abortCount = 0;
+        expect(store.setAbortHandler(streaming.ticket, () => { abortCount += 1; })).toBe(true);
+        store.updateProgress(streaming.ticket, 2048);
+
+        expect(store.cancel(streaming.ticket, 'bob')).toMatchObject({ ok: false, status: 403 });
+        expect(abortCount).toBe(0);
+
+        expect(store.cancel(streaming.ticket, 'alice')).toEqual({
+            ok: true,
+            status: {
+                status: 'aborted',
+                bytesWritten: 2048,
+                fileName: 'stream.zip',
+                error: null,
+            },
+        });
+        expect(abortCount).toBe(1);
+
+        // Idempotent second cancel does not re-invoke abortHandler.
+        expect(store.cancel(streaming.ticket, 'alice').status.status).toBe('aborted');
+        expect(abortCount).toBe(1);
+
+        // Registering an abortHandler after cancellation invokes it immediately.
+        let lateAbortCount = 0;
+        expect(store.setAbortHandler(streaming.ticket, () => { lateAbortCount += 1; })).toBe(false);
+        expect(lateAbortCount).toBe(1);
+
+        // Done tickets keep their terminal state on late cancel.
+        const finished = store.create({ ownerHandle: 'alice', fileName: 'done.zip', payload: {} });
+        store.claim(finished.ticket, 'alice');
+        store.markDone(finished.ticket, 512);
+        expect(store.cancel(finished.ticket, 'alice')).toEqual({
+            ok: true,
+            status: {
+                status: 'done',
+                bytesWritten: 512,
+                fileName: 'done.zip',
+                error: null,
+            },
+        });
+    });
 });

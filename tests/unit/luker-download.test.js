@@ -307,4 +307,104 @@ describe('luker-download native streaming flow', () => {
             guard,
         ])).rejects.toThrow(/unexpected download ticket status/i);
     });
+
+    test('downloadFromServer posts to cancelUrl with caller headers when signal aborts during polling', async () => {
+        const abort = new AbortController();
+        const ticket = 'f'.repeat(64);
+        const cancelCalls = [];
+        globalThis.fetch = jest.fn(async (url, init = {}) => {
+            if (url === '/api/users/backup/ticket') {
+                return jsonResponse({
+                    ticket,
+                    downloadUrl: `/api/users/backup/download/${ticket}`,
+                    statusUrl: `/api/users/backup/ticket/${ticket}`,
+                    cancelUrl: `/api/users/backup/ticket/${ticket}/cancel`,
+                    fileName: 'alice-2026.zip',
+                });
+            }
+            if (url === `/api/users/backup/ticket/${ticket}/cancel`) {
+                cancelCalls.push({ url, init });
+                return jsonResponse({ status: 'aborted', bytesWritten: 1024, fileName: 'alice-2026.zip', error: null });
+            }
+            if (url === `/api/users/backup/ticket/${ticket}`) {
+                return new Promise((_resolve, reject) => {
+                    const onAbort = () => {
+                        const err = new Error('The operation was aborted.');
+                        err.name = 'AbortError';
+                        reject(err);
+                    };
+                    if (init.signal?.aborted) {
+                        onAbort();
+                        return;
+                    }
+                    init.signal?.addEventListener('abort', onAbort, { once: true });
+                    setTimeout(() => abort.abort(), 5);
+                });
+            }
+            throw new Error(`Unexpected fetch URL: ${url}`);
+        });
+
+        const headers = { 'Content-Type': 'application/json', 'X-CSRF-Token': 'csrf-123' };
+        await expect(downloadFromServer({
+            ticketUrl: '/api/users/backup/ticket',
+            mimeType: 'application/zip',
+            headers,
+            body: '{}',
+            signal: abort.signal,
+            pollIntervalMs: 1,
+        })).rejects.toMatchObject({ name: 'AbortError' });
+
+        expect(cancelCalls).toHaveLength(1);
+        expect(cancelCalls[0].url).toBe(`/api/users/backup/ticket/${ticket}/cancel`);
+        expect(cancelCalls[0].init.method).toBe('POST');
+        expect(cancelCalls[0].init.headers).toEqual(headers);
+        expect(cancelCalls[0].init.signal).toBeUndefined();
+    });
+
+    test('downloadFromServer cancels minted pending ticket if signal aborts before download starts', async () => {
+        const abort = new AbortController();
+        const ticket = '9'.repeat(64);
+        const cancelCalls = [];
+        globalThis.fetch = jest.fn(async (url, init = {}) => {
+            if (url === '/api/users/backup/ticket') {
+                return {
+                    ok: true,
+                    status: 200,
+                    statusText: 'OK',
+                    headers: new Headers({ 'content-type': 'application/json' }),
+                    async json() {
+                        abort.abort();
+                        return {
+                            ticket,
+                            downloadUrl: `/api/users/backup/download/${ticket}`,
+                            statusUrl: `/api/users/backup/ticket/${ticket}`,
+                            cancelUrl: `/api/users/backup/ticket/${ticket}/cancel`,
+                            fileName: 'alice-2026.zip',
+                        };
+                    },
+                    clone() {
+                        return this;
+                    },
+                };
+            }
+            if (url === `/api/users/backup/ticket/${ticket}/cancel`) {
+                cancelCalls.push({ url, init });
+                return jsonResponse({ status: 'aborted', bytesWritten: 0, fileName: 'alice-2026.zip', error: null });
+            }
+            throw new Error(`Unexpected fetch URL: ${url}`);
+        });
+
+        await expect(downloadFromServer({
+            ticketUrl: '/api/users/backup/ticket',
+            mimeType: 'application/zip',
+            headers: { 'X-CSRF-Token': 'tok' },
+            body: '{}',
+            signal: abort.signal,
+            pollIntervalMs: 1,
+        })).rejects.toMatchObject({ name: 'AbortError' });
+
+        expect(clickedAnchors).toEqual([]);
+        expect(cancelCalls).toHaveLength(1);
+        expect(cancelCalls[0].init.method).toBe('POST');
+    });
 });

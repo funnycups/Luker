@@ -790,4 +790,184 @@ describe('backup and chat export download tickets', () => {
             .expect(200);
         expect(statusRes.body.status).toBe('error');
     });
+
+    test('server-side cancel endpoint tears down an active backup download stream and enforces owner isolation', async () => {
+        const realEngine = storageIndex.getStorageEngine();
+        const prevKind = realEngine.kind;
+        const slowDumpStream = new PassThrough();
+
+        const server = http.createServer(app);
+        await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+        const addr = /** @type {import('node:net').AddressInfo} */ (server.address());
+        const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+        try {
+            // Pending backup ticket can be cancelled before redemption.
+            const pendingTicket = await request(app)
+                .post('/api/users/backup/ticket')
+                .send({ handle: 'alice', selection: { settings: true } })
+                .expect(200);
+            expect(pendingTicket.body.cancelUrl).toBe(`/api/users/backup/ticket/${pendingTicket.body.ticket}/cancel`);
+
+            await request(app)
+                .post(pendingTicket.body.cancelUrl)
+                .set('x-test-user', 'bob')
+                .expect(403);
+
+            const pendingCancel = await request(app)
+                .post(pendingTicket.body.cancelUrl)
+                .expect(200);
+            expect(pendingCancel.body.status).toBe('aborted');
+
+            const redeemAfterCancel = await binaryGet(app, pendingTicket.body.downloadUrl);
+            expect(redeemAfterCancel.status).toBe(410);
+
+            // Active streaming backup download is torn down server-side when cancelled.
+            realEngine.kind = 'sqlite';
+            let dumpStarted;
+            const dumpReady = new Promise((resolve) => { dumpStarted = resolve; });
+            jest.spyOn(realEngine, 'dumpUser').mockImplementation(async () => {
+                dumpStarted();
+                slowDumpStream.write(Buffer.from('partial-dump-chunk'));
+                return slowDumpStream;
+            });
+
+            const activeTicket = await request(app)
+                .post('/api/users/backup/ticket')
+                .send({ handle: 'alice', selection: { settings: true } })
+                .expect(200);
+
+            const downloadClosed = new Promise((resolve, reject) => {
+                const hangTimer = setTimeout(() => {
+                    reject(new Error('HTTP backup download did not terminate after server cancel'));
+                }, 1500);
+                const req = http.get(`${baseUrl}${activeTicket.body.downloadUrl}`, (res) => {
+                    res.resume();
+                    const finish = (reason) => {
+                        clearTimeout(hangTimer);
+                        resolve(reason);
+                    };
+                    res.on('aborted', () => finish('aborted'));
+                    res.on('error', () => finish('error'));
+                    res.on('close', () => {
+                        if (!res.complete) {
+                            finish('closed-incomplete');
+                        }
+                    });
+                });
+                req.on('error', () => {
+                    clearTimeout(hangTimer);
+                    resolve('request-error');
+                });
+            });
+
+            await dumpReady;
+            // Give archiver a tick to start piping the dump stream.
+            await new Promise((resolve) => setTimeout(resolve, 20));
+
+            await request(app)
+                .post(activeTicket.body.cancelUrl)
+                .set('x-test-user', 'bob')
+                .expect(403);
+            expect(slowDumpStream.destroyed).toBe(false);
+
+            const cancelRes = await request(app)
+                .post(activeTicket.body.cancelUrl)
+                .expect(200);
+            expect(cancelRes.body.status).toBe('aborted');
+
+            const outcome = await downloadClosed;
+            expect(['aborted', 'error', 'closed-incomplete', 'request-error']).toContain(outcome);
+            expect(slowDumpStream.destroyed).toBe(true);
+
+            const statusRes = await request(app)
+                .get(activeTicket.body.statusUrl)
+                .expect(200);
+            expect(statusRes.body.status).toBe('aborted');
+        } finally {
+            realEngine.kind = prevKind;
+            slowDumpStream.destroy();
+            server.closeAllConnections?.();
+            await new Promise((resolve) => server.close(() => resolve()));
+        }
+    });
+
+    test('server-side cancel endpoint aborts in-flight chat export tickets and enforces owner isolation', async () => {
+        await storageIndex.getChatRepo().save(
+            'alice',
+            'Heroine',
+            'cancel-me',
+            { user_name: 'User', character_name: 'Heroine' },
+            [{ name: 'Heroine', is_user: false, mes: 'Cancel test.' }],
+            null,
+        );
+
+        const server = http.createServer(app);
+        await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+        const addr = /** @type {import('node:net').AddressInfo} */ (server.address());
+        const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+        let chatGetSpy;
+        let releaseExport;
+        try {
+            const ticketRes = await request(app)
+                .post('/api/chats/export/ticket')
+                .send({
+                    is_group: false,
+                    avatar_url: 'Heroine.png',
+                    file: 'cancel-me.jsonl',
+                    format: 'jsonl',
+                })
+                .expect(200);
+            expect(ticketRes.body.cancelUrl).toBe(`/api/chats/export/ticket/${ticketRes.body.ticket}/cancel`);
+
+            const chatRepo = storageIndex.getChatRepo();
+            const origChatGet = chatRepo.get.bind(chatRepo);
+            let exportStarted;
+            const exportEntered = new Promise((resolve) => { exportStarted = resolve; });
+            const exportGate = new Promise((resolve) => { releaseExport = resolve; });
+            chatGetSpy = jest.spyOn(chatRepo, 'get').mockImplementation(async (...args) => {
+                exportStarted();
+                await exportGate;
+                return origChatGet(...args);
+            });
+
+            const reqTerminated = new Promise((resolve, reject) => {
+                const hangTimer = setTimeout(() => reject(new Error('chat export download did not abort on cancel')), 1500);
+                const req = http.get(`${baseUrl}${ticketRes.body.downloadUrl}`, (res) => {
+                    res.resume();
+                    res.on('close', () => { clearTimeout(hangTimer); resolve('res-close'); });
+                    res.on('error', () => { clearTimeout(hangTimer); resolve('res-error'); });
+                });
+                req.on('error', () => { clearTimeout(hangTimer); resolve('req-error'); });
+                req.on('close', () => { clearTimeout(hangTimer); resolve('req-close'); });
+            });
+
+            await exportEntered;
+
+            await request(app)
+                .post(ticketRes.body.cancelUrl)
+                .set('x-test-user', 'bob')
+                .expect(403);
+
+            const cancelRes = await request(app)
+                .post(ticketRes.body.cancelUrl)
+                .expect(200);
+            expect(cancelRes.body.status).toBe('aborted');
+
+            releaseExport();
+            const outcome = await reqTerminated;
+            expect(['res-close', 'res-error', 'req-error', 'req-close']).toContain(outcome);
+
+            const statusRes = await request(app)
+                .get(ticketRes.body.statusUrl)
+                .expect(200);
+            expect(statusRes.body.status).toBe('aborted');
+        } finally {
+            releaseExport?.();
+            chatGetSpy?.mockRestore();
+            server.closeAllConnections?.();
+            await new Promise((resolve) => server.close(() => resolve()));
+        }
+    });
 });

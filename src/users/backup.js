@@ -226,6 +226,7 @@ function getBackupArchivePath(rootPath, targetPath) {
  *   onComplete?: (bytesWritten: number) => void,
  *   onError?: (error: Error) => void,
  *   onAbort?: (bytesWritten: number) => void,
+ *   signal?: AbortSignal | null,
  * }} [options] Additional target options
  * @returns {Promise<void>} Promise that resolves when archive assembly has been queued
  */
@@ -238,8 +239,15 @@ export async function createBackupArchive(handle, response, selectionInput = und
         throw new Error('At least one backup category must be selected.');
     }
 
-    if (response.destroyed || response.closed || response.writableEnded) {
+    const externalSignal = options?.signal ?? null;
+    if (externalSignal?.aborted || response.destroyed || response.closed || response.writableEnded) {
         options?.onAbort?.(0);
+        if (externalSignal?.aborted && !response.destroyed && !response.writableEnded) {
+            if (typeof response.listenerCount === 'function' && response.listenerCount('error') === 0) {
+                response.once?.('error', () => {});
+            }
+            response.destroy(new Error('Backup download cancelled by client.'));
+        }
         return;
     }
 
@@ -262,6 +270,7 @@ export async function createBackupArchive(handle, response, selectionInput = und
         response.off?.('close', onResponseClose);
         response.off?.('finish', onResponseFinish);
         response.off?.('error', onStreamError);
+        externalSignal?.removeEventListener?.('abort', onExternalAbort);
     };
 
     const teardownStreams = () => {
@@ -317,6 +326,18 @@ export async function createBackupArchive(handle, response, selectionInput = und
         }
     };
 
+    const onExternalAbort = () => {
+        detachResponseListeners();
+        teardownStreams();
+        if (!settled) {
+            settled = true;
+            options?.onAbort?.(bytesWritten);
+        }
+        if (!response.destroyed && !response.writableEnded) {
+            destroyResponse(new Error('Backup download cancelled by client.'));
+        }
+    };
+
     const onStreamError = (err) => {
         const error = err instanceof Error ? err : new Error(String(err));
         detachResponseListeners();
@@ -352,6 +373,7 @@ export async function createBackupArchive(handle, response, selectionInput = und
 
     response.once?.('finish', onResponseFinish);
     response.once?.('close', onResponseClose);
+    externalSignal?.addEventListener?.('abort', onExternalAbort, { once: true });
 
     const attachmentName = (typeof options?.fileName === 'string' && options.fileName.trim())
         ? path.basename(options.fileName.trim())
@@ -386,12 +408,15 @@ export async function createBackupArchive(handle, response, selectionInput = und
                 if (dumpStream != null) {
                     activeDumpStream = dumpStream;
                     dumpStream.on?.('error', onStreamError);
-                    if (settled || response.destroyed || response.closed || response.writableEnded) {
+                    if (settled || externalSignal?.aborted || response.destroyed || response.closed || response.writableEnded) {
                         detachResponseListeners();
                         teardownStreams();
                         if (!settled) {
                             settled = true;
                             options?.onAbort?.(bytesWritten);
+                        }
+                        if (externalSignal?.aborted && !response.destroyed && !response.writableEnded) {
+                            destroyResponse(new Error('Backup download cancelled by client.'));
                         }
                         return;
                     }
@@ -456,12 +481,15 @@ export async function createBackupArchive(handle, response, selectionInput = und
             }
         }
 
-        if (settled || response.destroyed || response.closed || response.writableEnded) {
+        if (settled || externalSignal?.aborted || response.destroyed || response.closed || response.writableEnded) {
             detachResponseListeners();
             teardownStreams();
             if (!settled) {
                 settled = true;
                 options?.onAbort?.(bytesWritten);
+            }
+            if (externalSignal?.aborted && !response.destroyed && !response.writableEnded) {
+                destroyResponse(new Error('Backup download cancelled by client.'));
             }
             return;
         }

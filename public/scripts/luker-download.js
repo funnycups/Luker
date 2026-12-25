@@ -279,12 +279,31 @@ export async function downloadFromServer(opts) {
     }
 
     const ticketData = await ticketResponse.json();
-    if (signal?.aborted) {
-        throw createAbortError();
-    }
     const downloadUrl = String(ticketData?.downloadUrl || '');
     const statusUrl = String(ticketData?.statusUrl || '');
+    const cancelUrl = String(ticketData?.cancelUrl || '');
     const resolvedFileName = String(ticketData?.fileName || fileName || '');
+
+    let cancelRequested = false;
+    const cancelServerTicket = () => {
+        if (cancelRequested || !cancelUrl) {
+            return;
+        }
+        cancelRequested = true;
+        fetch(cancelUrl, {
+            method: 'POST',
+            headers,
+            cache: 'no-store',
+            keepalive: true,
+        }).catch((err) => {
+            console.error('[luker-download] failed to cancel server download ticket:', err);
+        });
+    };
+
+    if (signal?.aborted) {
+        cancelServerTicket();
+        throw createAbortError();
+    }
     if (!downloadUrl) {
         throw new Error('Server did not return a download URL.');
     }
@@ -299,15 +318,33 @@ export async function downloadFromServer(opts) {
         return { via: dispatch.via, fileName: resolvedFileName, size: 0 };
     }
 
-    const completed = await waitForTicketCompletion(statusUrl, {
-        fileName: resolvedFileName,
-        onProgress,
-        signal,
-        pollIntervalMs,
-    });
-    return {
-        via: dispatch.via,
-        fileName: completed.fileName || resolvedFileName,
-        size: completed.size,
+    const onSignalAbort = () => {
+        cancelServerTicket();
     };
+    signal?.addEventListener?.('abort', onSignalAbort, { once: true });
+
+    try {
+        if (signal?.aborted) {
+            cancelServerTicket();
+            throw createAbortError();
+        }
+        const completed = await waitForTicketCompletion(statusUrl, {
+            fileName: resolvedFileName,
+            onProgress,
+            signal,
+            pollIntervalMs,
+        });
+        return {
+            via: dispatch.via,
+            fileName: completed.fileName || resolvedFileName,
+            size: completed.size,
+        };
+    } catch (error) {
+        if (signal?.aborted || error?.name === 'AbortError') {
+            cancelServerTicket();
+        }
+        throw error;
+    } finally {
+        signal?.removeEventListener?.('abort', onSignalAbort);
+    }
 }

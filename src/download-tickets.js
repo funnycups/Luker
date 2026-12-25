@@ -54,6 +54,7 @@ export function createDownloadTicketStore({
      *   createdAt: number,
      *   updatedAt: number,
      *   completedAt: number | null,
+     *   abortHandler: (() => void) | null,
      * }>}
      */
     const entries = new Map();
@@ -97,6 +98,7 @@ export function createDownloadTicketStore({
             createdAt,
             updatedAt: createdAt,
             completedAt: null,
+            abortHandler: null,
         });
         return {
             ticket,
@@ -188,6 +190,78 @@ export function createDownloadTicketStore({
     }
 
     /**
+     * Registers a server-side abort callback for a claimed streaming ticket.
+     * If the ticket was already cancelled before registration completed, invokes
+     * `handler` immediately and returns `false`.
+     * @param {string} rawTicket
+     * @param {(() => void) | null} handler
+     * @returns {boolean}
+     */
+    function setAbortHandler(rawTicket, handler) {
+        const entry = entries.get(normalizeTicket(rawTicket));
+        if (!entry) {
+            return false;
+        }
+        if (entry.status === 'aborted') {
+            if (typeof handler === 'function') {
+                handler();
+            }
+            return false;
+        }
+        if (TERMINAL_STATES.has(entry.status)) {
+            return false;
+        }
+        entry.abortHandler = typeof handler === 'function' ? handler : null;
+        return true;
+    }
+
+    /**
+     * Cancels a pending or actively streaming ticket owned by `ownerHandle` and
+     * invokes any registered server-side stream abort callback.
+     * @param {string} rawTicket
+     * @param {string} ownerHandle
+     */
+    function cancel(rawTicket, ownerHandle) {
+        const lookup = getStatus(rawTicket, ownerHandle);
+        if (!lookup.ok) {
+            return lookup;
+        }
+        const entry = entries.get(normalizeTicket(rawTicket));
+        if (!entry) {
+            return { ok: false, status: 404, error: 'Download ticket not found.' };
+        }
+        if (TERMINAL_STATES.has(entry.status)) {
+            return {
+                ok: true,
+                status: {
+                    status: entry.status,
+                    bytesWritten: entry.bytesWritten,
+                    fileName: entry.fileName,
+                    error: entry.error,
+                },
+            };
+        }
+        const abortHandler = entry.abortHandler;
+        entry.abortHandler = null;
+        const completedAt = now();
+        entry.status = 'aborted';
+        entry.updatedAt = completedAt;
+        entry.completedAt = completedAt;
+        if (typeof abortHandler === 'function') {
+            abortHandler();
+        }
+        return {
+            ok: true,
+            status: {
+                status: entry.status,
+                bytesWritten: entry.bytesWritten,
+                fileName: entry.fileName,
+                error: entry.error,
+            },
+        };
+    }
+
+    /**
      * @param {string} rawTicket
      * @param {number} [bytesWritten]
      */
@@ -200,6 +274,7 @@ export function createDownloadTicketStore({
             entry.bytesWritten = Math.max(entry.bytesWritten, Math.floor(bytesWritten));
         }
         const completedAt = now();
+        entry.abortHandler = null;
         entry.status = 'done';
         entry.error = null;
         entry.updatedAt = completedAt;
@@ -216,6 +291,7 @@ export function createDownloadTicketStore({
             return;
         }
         const completedAt = now();
+        entry.abortHandler = null;
         entry.status = 'error';
         entry.error = String(errorMessage || 'Download failed.');
         entry.updatedAt = completedAt;
@@ -235,6 +311,7 @@ export function createDownloadTicketStore({
             entry.bytesWritten = Math.max(entry.bytesWritten, Math.floor(bytesWritten));
         }
         const completedAt = now();
+        entry.abortHandler = null;
         entry.status = 'aborted';
         entry.updatedAt = completedAt;
         entry.completedAt = completedAt;
@@ -244,6 +321,9 @@ export function createDownloadTicketStore({
         if (timer) {
             clearInterval(timer);
         }
+        for (const entry of entries.values()) {
+            entry.abortHandler = null;
+        }
         entries.clear();
     }
 
@@ -252,6 +332,8 @@ export function createDownloadTicketStore({
         peek,
         claim,
         getStatus,
+        setAbortHandler,
+        cancel,
         updateProgress,
         markDone,
         markError,

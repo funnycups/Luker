@@ -1773,6 +1773,7 @@ router.post('/backup/ticket', async (request, response) => {
             ticket,
             downloadUrl: `/api/users/backup/download/${ticket}`,
             statusUrl: `/api/users/backup/ticket/${ticket}`,
+            cancelUrl: `/api/users/backup/ticket/${ticket}/cancel`,
             fileName,
         });
     } catch (error) {
@@ -1788,6 +1789,15 @@ router.get('/backup/ticket/:ticket', (request, response) => {
         return response.status(lookup.status).json({ error: lookup.error });
     }
     return response.json(lookup.status);
+});
+
+router.post('/backup/ticket/:ticket/cancel', (request, response) => {
+    response.setHeader('Cache-Control', 'no-store');
+    const result = backupDownloadTickets.cancel(request.params.ticket, request.user.profile.handle);
+    if (!result.ok) {
+        return response.status(result.status).json({ error: result.error });
+    }
+    return response.json(result.status);
 });
 
 async function validateBackupTicketRedemption(request, entry) {
@@ -1852,9 +1862,17 @@ router.get('/backup/download/:ticket', async (request, response) => {
         backupDownloadTickets.markAborted(entry.ticket, 0);
         return;
     }
+    const abortController = new AbortController();
+    const registered = backupDownloadTickets.setAbortHandler(entry.ticket, () => {
+        abortController.abort();
+        destroyResponseSafely(response, new Error('Backup download cancelled by client.'));
+    });
+    if (!registered || abortController.signal.aborted) {
+        return;
+    }
     try {
         const auth = await validateBackupTicketRedemption(request, entry);
-        if (response.destroyed || response.closed || response.writableEnded) {
+        if (abortController.signal.aborted || response.destroyed || response.closed || response.writableEnded) {
             backupDownloadTickets.markAborted(entry.ticket, 0);
             return;
         }
@@ -1867,6 +1885,7 @@ router.get('/backup/download/:ticket', async (request, response) => {
         await createBackupArchive(auth.handle, response, auth.selection, {
             includeGlobalExtensions: auth.includeGlobalExtensions,
             fileName: entry.fileName,
+            signal: abortController.signal,
             onProgress: (bytesWritten) => backupDownloadTickets.updateProgress(entry.ticket, bytesWritten),
             onComplete: (bytesWritten) => backupDownloadTickets.markDone(entry.ticket, bytesWritten),
             onError: (err) => backupDownloadTickets.markError(entry.ticket, err?.message || 'Backup failed'),
