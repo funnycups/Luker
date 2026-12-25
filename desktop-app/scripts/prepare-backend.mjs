@@ -20,6 +20,7 @@ import {
     ASSET_MANIFEST_FILENAME,
     LEGACY_VENDOR_FILES,
     resolveLatestBundleOutputDir,
+    validateBundleOutputDir,
 } from '../../src/frontend-bundles/prebuilt.js';
 
 const SCRIPT_DIR = fileURLToPath(new URL('.', import.meta.url));
@@ -161,6 +162,16 @@ export function copyBackendTree({ repoRoot = REPO_ROOT, staging = STAGING_BACKEN
 }
 
 function findBundleOutput(repoRoot = REPO_ROOT) {
+    const prebuiltDir = path.join(repoRoot, 'dist', '_prebuilt-bundles');
+    if (fs.existsSync(prebuiltDir)) {
+        const validation = validateBundleOutputDir(prebuiltDir);
+        if (validation.valid) {
+            return prebuiltDir;
+        }
+        throw new Error(
+            `invalid prebuilt frontend bundle output under ${prebuiltDir}; expected ${ASSET_MANIFEST_FILENAME}, ${LEGACY_VENDOR_FILES.join(', ')}, and all manifest files: ${validation.error}`,
+        );
+    }
     const webpackRoot = path.join(repoRoot, 'dist', '_webpack');
     const { dir, errors } = resolveLatestBundleOutputDir(webpackRoot);
     if (dir) {

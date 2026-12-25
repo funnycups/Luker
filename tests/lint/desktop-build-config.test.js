@@ -277,3 +277,28 @@ test('stageBundles selects the newest valid cache dir by asset-manifest.json mti
         fs.rmSync(root, { recursive: true, force: true });
     }
 });
+
+test('stageBundles prefers validated dist/_prebuilt-bundles over dist/_webpack and rejects invalid dist/_prebuilt-bundles', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-desktop-prebuilt-pref-'));
+    const repoRoot = path.join(root, 'repo');
+    const bundleDir = path.join(root, 'staging', '_prebuilt-bundles');
+    const webpackOutput = path.join(repoRoot, 'dist', '_webpack', 'ffffbbbb', 'output');
+    const prebuiltDir = path.join(repoRoot, 'dist', '_prebuilt-bundles');
+    try {
+        writeValidBundleOutput(webpackOutput, { marker: 'lazy.webpack.222222222222.js' });
+        writeValidBundleOutput(prebuiltDir, { marker: 'lazy.prebuilt.111111111111.js' });
+        const olderTime = new Date('2026-01-01T00:00:00.000Z');
+        const newerTime = new Date('2026-01-05T00:00:00.000Z');
+        fs.utimesSync(path.join(prebuiltDir, 'asset-manifest.json'), olderTime, olderTime);
+        fs.utimesSync(path.join(webpackOutput, 'asset-manifest.json'), newerTime, newerTime);
+
+        stageBundles({ repoRoot, bundleDir });
+        expect(fs.existsSync(path.join(bundleDir, 'lazy.prebuilt.111111111111.js'))).toBe(true);
+        expect(fs.existsSync(path.join(bundleDir, 'lazy.webpack.222222222222.js'))).toBe(false);
+
+        fs.unlinkSync(path.join(prebuiltDir, 'lazy.prebuilt.111111111111.js'));
+        expect(() => stageBundles({ repoRoot, bundleDir })).toThrow(/lazy\.prebuilt\.111111111111\.js/);
+    } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+    }
+});

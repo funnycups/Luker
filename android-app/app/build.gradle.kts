@@ -65,6 +65,7 @@ val prebuildFrontendBundles by tasks.registering(Exec::class) {
     inputs.file(File(projectRootDir, "package.json"))
     inputs.file(File(projectRootDir, "package-lock.json"))
     outputs.dir(outputDir)
+    outputs.dir(File(projectRootDir, "dist/_prebuilt-bundles"))
     outputs.cacheIf { true }
 }
 
@@ -120,6 +121,7 @@ val prepareNodeProject by tasks.registering(Exec::class) {
         exclude("css/user.css")
     })
     inputs.dir(File(projectRootDir, "dist/_webpack"))
+    inputs.dir(File(projectRootDir, "dist/_prebuilt-bundles"))
     outputs.file(tarFile)
     outputs.file(tarSizeFile)
     outputs.file(versionFile)

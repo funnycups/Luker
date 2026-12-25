@@ -45,6 +45,16 @@ export function isShippableDocMarkdown(relativePath) {
 
 function resolvePrebuiltBundlesDir(repoRoot) {
     const distRoot = path.join(repoRoot, 'dist');
+    const prebuiltRoot = path.join(distRoot, '_prebuilt-bundles');
+    if (fs.existsSync(prebuiltRoot)) {
+        const prebuiltValidation = validateBundleOutputDir(prebuiltRoot);
+        if (prebuiltValidation.valid) {
+            return prebuiltRoot;
+        }
+        throw new Error(
+            `Invalid prebuilt frontend bundles under ${prebuiltRoot}; expected ${ASSET_MANIFEST_FILENAME}, ${LEGACY_VENDOR_FILES.join(', ')}, and all manifest files. ${prebuiltValidation.error}`,
+        );
+    }
     const webpackRoot = path.join(distRoot, '_webpack');
     const { dir, errors } = resolveLatestBundleOutputDir(webpackRoot);
     if (dir) {
@@ -527,7 +537,7 @@ export function writeDeterministicTar(sourceDir, tarFilePath) {
         const isDir = stat.isDirectory();
         const tarPath = isDir ? `${relPath}/` : relPath;
         const pathBytes = Buffer.byteLength(tarPath, 'utf8');
-        const mtimeSec = Math.floor(stat.mtimeMs / 1000) || 1700000000;
+        const mtimeSec = 1700000000;
         const mode = isDir ? 0o755 : (stat.mode & 0o111 ? 0o755 : 0o644);
         const size = isDir ? 0 : stat.size;
         const typeflag = isDir ? '5' : '0';

@@ -417,6 +417,14 @@ describe('stage-mobile-runtime', () => {
         execFileSync('tar', ['-xf', tarOut, '-C', extractDir]);
         expect(fs.readFileSync(path.join(extractDir, 'server.js'), 'utf8')).toBe('console.log("hello tar");\n');
         expect(fs.readFileSync(path.join(extractDir, deepRelFile), 'utf8')).toBe('export const deep = 42;\n');
+
+        // Rewriting mtimes on source files must not change a single byte of the archive.
+        const tarOutSecond = path.join(path.dirname(tarOut), 'runtime-bundle-second.tar');
+        const bumpedTime = new Date('2029-05-01T12:34:56.000Z');
+        fs.utimesSync(path.join(srcDir, 'server.js'), bumpedTime, bumpedTime);
+        fs.utimesSync(path.join(srcDir, deepRelFile), bumpedTime, bumpedTime);
+        writeDeterministicTar(srcDir, tarOutSecond);
+        expect(Buffer.compare(fs.readFileSync(tarOut), fs.readFileSync(tarOutSecond))).toBe(0);
     });
 
     test('stageMobileRuntime rejects legacy-only and incomplete bundle manifests', () => {
@@ -497,5 +505,39 @@ describe('stage-mobile-runtime', () => {
         const stagedBundlesDir = path.join(outputDir, '_prebuilt-bundles');
         expect(fs.existsSync(path.join(stagedBundlesDir, 'lazy.newer.222222222222.js'))).toBe(true);
         expect(fs.existsSync(path.join(stagedBundlesDir, 'lazy.older.111111111111.js'))).toBe(false);
+    });
+
+    test('stageMobileRuntime prefers validated dist/_prebuilt-bundles over dist/_webpack and fails if dist/_prebuilt-bundles is invalid', () => {
+        const repoRoot = makeTempDir('luker-stage-prebuilt-pref-');
+        const outputDir = makeTempDir('luker-stage-prebuilt-pref-out-');
+        tempDirs.push(repoRoot, outputDir);
+        const fakeGitExec = makeMinimalStageRepo(repoRoot);
+
+        const webpackOutput = path.join(repoRoot, 'dist', '_webpack', 'ffffbbbb', 'output');
+        const prebuiltDir = path.join(repoRoot, 'dist', '_prebuilt-bundles');
+        writeValidBundleOutput(webpackOutput, { marker: 'lazy.webpack.222222222222.js' });
+        writeValidBundleOutput(prebuiltDir, { marker: 'lazy.prebuilt.111111111111.js' });
+        const olderTime = new Date('2026-01-01T00:00:00.000Z');
+        const newerTime = new Date('2026-01-05T00:00:00.000Z');
+        fs.utimesSync(path.join(prebuiltDir, 'asset-manifest.json'), olderTime, olderTime);
+        fs.utimesSync(path.join(webpackOutput, 'asset-manifest.json'), newerTime, newerTime);
+
+        stageMobileRuntime({
+            repoRoot,
+            outputDir,
+            execFileSyncImpl: fakeGitExec,
+        });
+
+        const stagedBundlesDir = path.join(outputDir, '_prebuilt-bundles');
+        expect(fs.existsSync(path.join(stagedBundlesDir, 'lazy.prebuilt.111111111111.js'))).toBe(true);
+        expect(fs.existsSync(path.join(stagedBundlesDir, 'lazy.webpack.222222222222.js'))).toBe(false);
+
+        // A corrupt dist/_prebuilt-bundles must fail fast rather than silently falling back to dist/_webpack.
+        fs.unlinkSync(path.join(prebuiltDir, 'lazy.prebuilt.111111111111.js'));
+        expect(() => stageMobileRuntime({
+            repoRoot,
+            outputDir,
+            execFileSyncImpl: fakeGitExec,
+        })).toThrow(/lazy\.prebuilt\.111111111111\.js/);
     });
 });
