@@ -627,4 +627,70 @@ describe('character rename frontend cascade (gallery, group-chats, and end-to-en
         expect(globalThis.toastr.error).toHaveBeenCalledWith(expect.stringContaining('broken.jsonl'));
         expect(invalidatedAvatars).toEqual(['Alice_v2.png']);
     });
+
+    test('executeCharacterRename invalidates presetStateRequestCache for both oldAvatar and newAvatar when avatar changes', async () => {
+        const invalidatedStateTargets = [];
+        const invalidatedAvatars = [];
+        const chars = [{ avatar: 'OldHero.png', name: 'OldHero', chat: '' }];
+        const origFetch = globalThis.fetch;
+        globalThis.fetch = jest.fn(async (url) => {
+            if (url === '/api/characters/rename-atomic') {
+                return {
+                    ok: true,
+                    status: 200,
+                    json: async () => ({
+                        ok: true,
+                        oldAvatar: 'OldHero.png',
+                        newAvatar: 'NewHero.png',
+                        character: { avatar: 'NewHero.png', name: 'NewHero', chat: '', data: { name: 'NewHero' } },
+                        updatedGroups: [],
+                        settingsDelta: { operations: [] },
+                        failedChatFiles: [],
+                    }),
+                };
+            }
+            throw new Error(`Unexpected fetch: ${url}`);
+        });
+
+        try {
+            const newAvatar = await renameCharacterFlow.executeCharacterRename(
+                0,
+                'NewHero',
+                { silent: true, renameChats: false, deferSelection: true },
+                {
+                    characters: chars,
+                    getCharacterName: (c) => String(c?.data?.name ?? c?.name ?? ''),
+                    sanitizeDisplayName: (s) => s,
+                    getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
+                    flushPendingSettingsSave: async () => {},
+                    reconcileServerSettingsDelta: () => {},
+                    renameGroupMember: async () => {},
+                    accountStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+                    invalidateCharacterResource: async (avatar) => { invalidatedAvatars.push(avatar); },
+                    invalidatePresetStateCache: async (opts) => { invalidatedStateTargets.push(opts); },
+                    eventSource: mockEventSource,
+                    event_types: mockEventTypes,
+                    toastr: globalThis.toastr,
+                    Popup: { show: { confirm: async () => 1 } },
+                    POPUP_RESULT: { AFFIRMATIVE: 1 },
+                    t: (strings, ...vals) => strings.reduce((acc, s, i) => acc + s + (vals[i] ?? ''), ''),
+                    setCharacterId: () => {},
+                    printCharacters: async () => {},
+                    selectCharacterById: async () => {},
+                    updateSelectedChatPole: () => {},
+                    delay: async () => {},
+                    getThisChid: () => 0,
+                },
+            );
+
+            expect(newAvatar).toBe('NewHero.png');
+            expect(invalidatedAvatars).toEqual(['OldHero.png', 'NewHero.png']);
+            expect(invalidatedStateTargets).toEqual([
+                { target: { avatar: 'OldHero.png' } },
+                { target: { avatar: 'NewHero.png' } },
+            ]);
+        } finally {
+            globalThis.fetch = origFetch;
+        }
+    });
 });

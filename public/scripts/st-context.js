@@ -178,7 +178,10 @@ import { power_user, registerDebugFunction, performFuzzySearch, listThemes, getA
 import { getPresetManager } from './preset-manager.js';
 import { persistPreset } from './preset-persistence.js';
 import { deletePresetsBatch } from './presets/batch-delete-client.js';
-import { invalidateResourceReadsByPrefix } from './resource-read.js';
+import {
+    invalidatePresetListResourceReads,
+    invalidatePresetResourceReads,
+} from './lib/preset-resource-invalidation.js';
 import * as characterPresets from './character/presets.js';
 import { updateCharacterFields } from './character/update-fields.js';
 import { registerCardBindingSlot, listCardBindingSlots } from './character/card-binding-preservation.js';
@@ -906,10 +909,12 @@ async function savePresetBody(target, body, options = {}) {
             && selectedRef.origin?.kind !== 'character'
             && areLookupNamesEqual(selectedRef.name, ref.name),
         );
+    const isNewPreset = !manager || manager.findPreset?.(ref.name, { origin: 'global' }) === undefined;
     const saveResult = await persistPreset({
         apiId: ref.collection,
         name: ref.name,
         preset: presetBody,
+        invalidateList: isNewPreset,
     });
 
     if (!saveResult.ok) {
@@ -1170,7 +1175,10 @@ async function deletePresetBatch(names, options = {}) {
         getHeaders: getRequestHeaders,
         flushPendingSettingsSave,
         reconcileServerSettingsDelta,
-        invalidateResourceReadsByPrefix,
+        invalidateResourceReadsByPrefix: () => {
+            invalidatePresetResourceReads(collection, resolvedNames);
+            invalidatePresetListResourceReads(collection);
+        },
         idempotencyKey: options?.idempotencyKey,
     });
 
@@ -1179,6 +1187,9 @@ async function deletePresetBatch(names, options = {}) {
             && Boolean(selectedName)
             && outcome.deleted.some((name) => areLookupNamesEqual(name, selectedName));
         manager?._removeDeletedPresetsFromLocalState?.(outcome.deleted, { switchPresets });
+        for (const deletedName of outcome.deleted) {
+            await invalidatePresetStateCache({ target: { apiId: collection, name: deletedName } });
+        }
         if (options?.undoable === false || !outcome.undoToken) {
             for (const deletedName of outcome.deleted) {
                 await eventSource.emit(event_types.PRESET_DELETED, { apiId: collection, name: deletedName });
@@ -1234,7 +1245,13 @@ async function restoreDefaultPresetEntry(target = null, options = {}) {
         throw new Error('Invalid response from /api/presets/restore-default');
     }
 
-    invalidateResourceReadsByPrefix('/api/presets/');
+    invalidatePresetResourceReads(
+        ref.collection,
+        restoredName === ref.name ? [restoredName] : [ref.name, restoredName],
+    );
+    if (!manager || manager.findPreset?.(restoredName, { origin: 'global' }) === undefined) {
+        invalidatePresetListResourceReads(ref.collection);
+    }
     manager?.updateList?.(restoredName, restoredPreset, { select: false });
     if (shouldSelect) {
         const option = manager?.findPreset?.(restoredName, { origin: 'global' });

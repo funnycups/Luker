@@ -29,6 +29,7 @@ import { chat, chat_metadata } from '../state/chat-session-store.js';
 import { main_api } from '../state/generation-runtime-store.js';
 import { invalidateResourceReadsByPrefix, invalidateResourceReadsWhere } from '../resource-read.js';
 import { invalidateStateResources, normalizeStateNamespace, readStateEnvelope } from '../state-resource.js';
+import { getBoundPresetStateKeyPrefix } from '../lib/bound-preset-state-key.js';
 import { BULK_RESOURCE_READ_CONCURRENCY, mapWithConcurrency } from '../util/concurrent-map.js';
 import { applyPatch as applyJsonPatch, compare as compareJsonPatch } from '../util/fast-json-patch.js';
 import { cloneAsJsonWire } from '../util/json-clone.js';
@@ -388,6 +389,59 @@ export function createChatStateClient(host) {
         }
 
         if (hasExplicitTarget) {
+            if (typeof target === 'object' && target.avatar && !target.name) {
+                const prefix = getBoundPresetStateKeyPrefix(target.avatar);
+                const targetApiId = target.collection || target.apiId || target.type
+                    ? normalizePresetStateApiId(target.collection || target.apiId || target.type)
+                    : '';
+                const namespaceSet = normalizedNamespaces ? new Set(normalizedNamespaces) : null;
+                for (const cacheKey of new Set([...presetStateRequestCache.keys(), ...presetStateRequestGeneration.keys()])) {
+                    if (!cacheKey.startsWith('preset:')) {
+                        continue;
+                    }
+                    const sep = cacheKey.lastIndexOf('::');
+                    if (sep < 0) {
+                        continue;
+                    }
+                    const ns = cacheKey.slice(sep + 2);
+                    if (namespaceSet && !namespaceSet.has(ns)) {
+                        continue;
+                    }
+                    const head = cacheKey.slice('preset:'.length, sep);
+                    const colonIdx = head.indexOf(':');
+                    if (colonIdx < 0) {
+                        continue;
+                    }
+                    const keyApiId = head.slice(0, colonIdx);
+                    const keyName = head.slice(colonIdx + 1);
+                    if (targetApiId && keyApiId !== targetApiId) {
+                        continue;
+                    }
+                    if (!keyName.startsWith(prefix)) {
+                        continue;
+                    }
+                    presetStateRequestCache.delete(cacheKey);
+                    presetStateRequestGeneration.set(cacheKey, (presetStateRequestGeneration.get(cacheKey) || 0) + 1);
+                }
+                invalidateResourceReadsWhere((url) => {
+                    if (!url.startsWith('/api/presets/state/get?')) {
+                        return false;
+                    }
+                    const query = new URLSearchParams(url.slice('/api/presets/state/get?'.length));
+                    if (targetApiId && normalizePresetStateApiId(query.get('apiId') || '') !== targetApiId) {
+                        return false;
+                    }
+                    const queryName = String(query.get('name') || '').trim();
+                    if (!queryName.startsWith(prefix)) {
+                        return false;
+                    }
+                    if (namespaceSet && !namespaceSet.has(normalizeStateNamespace(query.get('namespace') || ''))) {
+                        return false;
+                    }
+                    return true;
+                });
+                return;
+            }
             const resolvedTarget = resolvePresetStateTarget(target);
             if (!resolvedTarget) {
                 return;

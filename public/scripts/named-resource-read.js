@@ -1,4 +1,9 @@
-import { getResourceResetEpoch, invalidateResourceReadsByPrefix, readResourceJson, readResourceText, resourceQuery } from './resource-read.js';
+import { getResourceResetEpoch, readResourceJson, readResourceText, resourceQuery } from './resource-read.js';
+import {
+    invalidatePresetListResourceReads,
+    invalidatePresetResourceReads,
+    invalidateThemeResourceReads,
+} from './lib/preset-resource-invalidation.js';
 import { BULK_RESOURCE_READ_CONCURRENCY, mapWithConcurrency } from './util/concurrent-map.js';
 import { findCanonicalNameInList } from './util/lookup-name.js';
 import { t } from './i18n.js';
@@ -515,9 +520,11 @@ export async function loadAllThemeDocuments(directory = null, { signal, concurre
         .sort((a, b) => a.name.localeCompare(b.name) || (a.source === 'user' ? -1 : 1));
 }
 
-export function invalidateThemeResourceReads() {
-    invalidateResourceReadsByPrefix('/api/themes/');
-}
+export {
+    invalidatePresetListResourceReads,
+    invalidatePresetResourceReads,
+    invalidateThemeResourceReads,
+};
 
 export async function listWorldInfoNames({ signal } = {}) {
     const query = await resourceQuery({}, { signal });

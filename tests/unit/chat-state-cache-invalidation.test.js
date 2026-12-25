@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
+import { encodeBoundPresetStateKey } from '../../public/scripts/lib/bound-preset-state-key.js';
 import { createChatStateClient } from '../../public/scripts/chats/state-client.js';
 import {
     createFloorStateWithDeps,
@@ -218,5 +219,41 @@ describe('chat state request cache invalidation and FloorState lifecycle', () =>
         await client.invalidatePresetStateCache();
         expect((await client.getPresetState('other_ns', { target: defaultTarget })).state).toEqual({ count: 20 });
         expect((await client.getPresetState('orchestrator', { target: otherTarget })).state).toEqual({ step: 50 });
+    });
+
+    test('invalidatePresetStateCache supports avatar-scoped eviction for character-bound preset states without touching other characters or globals', async () => {
+        const aliceSlot1 = encodeBoundPresetStateKey('Alice.png', 'Slot1');
+        const aliceSlot2 = encodeBoundPresetStateKey('Alice.png', 'Slot2');
+        const bobSlot1 = encodeBoundPresetStateKey('Bob.png', 'Slot1');
+        const serverStore = new Map([
+            [`preset:openai|${aliceSlot1}|orchestrator`, { v: 1 }],
+            [`preset:openai|${aliceSlot2}|memory`, { v: 10 }],
+            [`preset:openai|${bobSlot1}|orchestrator`, { v: 100 }],
+            ['preset:openai|GlobalPreset|orchestrator', { v: 1000 }],
+        ]);
+        const { client } = createClientWithServerStore(serverStore);
+
+        const tAlice1 = { apiId: 'openai', name: aliceSlot1 };
+        const tAlice2 = { apiId: 'openai', name: aliceSlot2 };
+        const tBob1 = { apiId: 'openai', name: bobSlot1 };
+        const tGlobal = { apiId: 'openai', name: 'GlobalPreset' };
+
+        expect((await client.getPresetState('orchestrator', { target: tAlice1 })).state).toEqual({ v: 1 });
+        expect((await client.getPresetState('memory', { target: tAlice2 })).state).toEqual({ v: 10 });
+        expect((await client.getPresetState('orchestrator', { target: tBob1 })).state).toEqual({ v: 100 });
+        expect((await client.getPresetState('orchestrator', { target: tGlobal })).state).toEqual({ v: 1000 });
+
+        serverStore.set(`preset:openai|${aliceSlot1}|orchestrator`, { v: 2 });
+        serverStore.set(`preset:openai|${aliceSlot2}|memory`, { v: 20 });
+        serverStore.set(`preset:openai|${bobSlot1}|orchestrator`, { v: 200 });
+        serverStore.set('preset:openai|GlobalPreset|orchestrator', { v: 2000 });
+
+        await client.invalidatePresetStateCache({ target: { avatar: 'Alice.png' } });
+
+        // Both Alice bound presets refresh, while Bob and global stay cached.
+        expect((await client.getPresetState('orchestrator', { target: tAlice1 })).state).toEqual({ v: 2 });
+        expect((await client.getPresetState('memory', { target: tAlice2 })).state).toEqual({ v: 20 });
+        expect((await client.getPresetState('orchestrator', { target: tBob1 })).state).toEqual({ v: 100 });
+        expect((await client.getPresetState('orchestrator', { target: tGlobal })).state).toEqual({ v: 1000 });
     });
 });

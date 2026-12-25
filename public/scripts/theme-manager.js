@@ -845,6 +845,7 @@ export function createThemeManager({
         clean.name = doc.name;
         const stored = stampDoc(cloneJson(clean), 'user');
         const entryKey = makeEntryKey(stored.name, 'user');
+        const wasExisting = directory.has(entryKey);
         directory.set(entryKey, { name: stored.name, source: 'user', builtin: false });
         docCache.set(entryKey, stored);
         if (activeThemeDoc && activeThemeDoc.name === stored.name && getDocSource(activeThemeDoc) === 'user') {
@@ -853,7 +854,7 @@ export function createThemeManager({
             sessionScalars = {};
             sessionPalettes = undefined;
         }
-        invalidateReads();
+        invalidateReads(stored.name, { includeList: !wasExisting });
         return stored;
     }
 
@@ -868,7 +869,7 @@ export function createThemeManager({
             sessionScalars = {};
             sessionPalettes = undefined;
         }
-        invalidateReads();
+        invalidateReads(name, { includeList: true });
     }
 
     function installPowerUserProxies(powerUserObj) {

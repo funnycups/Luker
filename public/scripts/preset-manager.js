@@ -8,6 +8,7 @@ import {
     eventSource,
     event_types,
     getRequestHeaders,
+    invalidatePresetStateCache,
     koboldai_setting_names,
     koboldai_settings,
     main_api,
@@ -43,7 +44,10 @@ import { getContext } from './st-context.js';
 import { persistPreset } from './preset-persistence.js';
 import { deletePresetsBatch } from './presets/batch-delete-client.js';
 import { readPresetDocument } from './named-resource-read.js';
-import { invalidateResourceReadsByPrefix } from './resource-read.js';
+import {
+    invalidatePresetListResourceReads,
+    invalidatePresetResourceReads,
+} from './lib/preset-resource-invalidation.js';
 import { createIdempotencyHeaders } from './lib/idempotency.js';
 import { commitTrashToken, restoreTrashToken } from './lib/trash-client.js';
 import { BULK_RESOURCE_READ_CONCURRENCY, mapWithConcurrency } from './util/concurrent-map.js';
@@ -1042,10 +1046,12 @@ class PresetManager {
             return;
         }
 
+        const isNewPreset = this.findPreset(name, { origin: 'global' }) === undefined;
         const saveResult = await persistPreset({
             apiId: this.apiId,
             name,
             preset,
+            invalidateList: isNewPreset,
         });
 
         if (!saveResult.ok) {
@@ -1122,7 +1128,12 @@ class PresetManager {
             clearPresetDeleted(this.apiId, canonicalNewName);
 
             reconcileServerSettingsDelta(result.settingsDelta?.operations || []);
-            invalidateResourceReadsByPrefix('/api/presets/');
+            invalidatePresetResourceReads(this.apiId, [canonicalOldName, canonicalNewName]);
+            invalidatePresetListResourceReads(this.apiId);
+            if (Number(result.renamedStates) > 0 && typeof invalidatePresetStateCache === 'function') {
+                await invalidatePresetStateCache({ target: { apiId: this.apiId, name: canonicalOldName } });
+                await invalidatePresetStateCache({ target: { apiId: this.apiId, name: canonicalNewName } });
+            }
 
             const { preset_names, presets, settings } = this.getPresetListRaw();
             const isAdvanced = this.isAdvancedFormatting();
@@ -1871,7 +1882,10 @@ class PresetManager {
             getHeaders: getRequestHeaders,
             flushPendingSettingsSave,
             reconcileServerSettingsDelta,
-            invalidateResourceReadsByPrefix,
+            invalidateResourceReadsByPrefix: () => {
+                invalidatePresetResourceReads(this.apiId, [nameToDelete]);
+                invalidatePresetListResourceReads(this.apiId);
+            },
         });
 
         if (!ok || !deletedNames.length) {
@@ -1911,7 +1925,10 @@ class PresetManager {
             getHeaders: getRequestHeaders,
             flushPendingSettingsSave,
             reconcileServerSettingsDelta,
-            invalidateResourceReadsByPrefix,
+            invalidateResourceReadsByPrefix: () => {
+                invalidatePresetResourceReads(this.apiId, resolvedNames);
+                invalidatePresetListResourceReads(this.apiId);
+            },
         });
 
         if (!ok) {
@@ -1965,12 +1982,13 @@ class PresetManager {
                     await flushPendingSettingsSave();
                     const restoreResult = await restoreTrashToken(undoToken, { getRequestHeaders });
                     reconcileServerSettingsDelta(restoreResult.settingsDelta?.operations || []);
-                    invalidateResourceReadsByPrefix('/api/presets/');
 
                     const restoredRecords = Array.isArray(restoreResult.restored?.repoRecords)
                         ? restoreResult.restored.repoRecords.filter((rec) => rec?.kind === 'preset' && rec?.name)
                         : deletedNames.map((name) => ({ name }));
                     const restoredNames = restoredRecords.map((rec) => rec.name);
+                    invalidatePresetResourceReads(this.apiId, restoredNames);
+                    invalidatePresetListResourceReads(this.apiId);
 
                     for (const restoredName of restoredNames) {
                         const restoredDoc = await readPresetDocument(this.apiId, restoredName);
@@ -2817,8 +2835,8 @@ export async function initPresetManager() {
         // When the openai preset selector currently shows a card-bound ghost
         // option (value encoded via preset-ref-codec), route rename through
         // the Layer 1 API `renameCharacterBoundPreset` which mutates only the
-        // card slot — no PRESET_RENAMED events, no `preset_groups` walk, no
-        // orphan file in `data/<user>/OpenAI Settings/`. Other apiIds
+        // card slot (emitting character-origin PRESET_RENAMED so regex auth
+        // migrates while global preset_groups and OpenAI Settings stay untouched).
         // (nai / textgenerationwebui / …) have no card-bound concept and
         // fall through to the original global path below.
         if (apiId === 'openai') {
@@ -3017,7 +3035,13 @@ export async function initPresetManager() {
             }
             const restoredName = restored.name;
             const restoredPreset = restored.preset;
-            invalidateResourceReadsByPrefix('/api/presets/');
+            invalidatePresetResourceReads(
+                presetManager.apiId,
+                restoredName === name ? [restoredName] : [name, restoredName],
+            );
+            if (presetManager.findPreset(restoredName, { origin: 'global' }) === undefined) {
+                invalidatePresetListResourceReads(presetManager.apiId);
+            }
             presetManager.updateList(restoredName, restoredPreset, { select: false });
             const option = presetManager.findPreset(restoredName, { origin: 'global' });
             await flushPendingSettingsSave();

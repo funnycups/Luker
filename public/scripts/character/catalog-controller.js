@@ -757,6 +757,7 @@ export function createCharacterCatalogController(host) {
                 renameGroupMember: host.renameGroupMember,
                 accountStorage: host.getAccountStorage(),
                 invalidateCharacterResource,
+                invalidatePresetStateCache: host.invalidatePresetStateCache,
                 eventSource,
                 event_types,
                 toastr: globalThis.toastr,

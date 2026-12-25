@@ -118,6 +118,7 @@ jest.unstable_mockModule('../public/script.js', async () => {
         eventSource: eventSourceMock,
         event_types,
         getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
+        invalidatePresetStateCache: jest.fn(async () => {}),
         koboldai_setting_names: {},
         koboldai_settings: [],
         main_api: 'openai',

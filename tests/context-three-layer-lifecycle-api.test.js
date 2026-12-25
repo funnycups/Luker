@@ -93,8 +93,11 @@ const reconcileServerSettingsDeltaSpy = jest.fn();
 const character = { avatar: 'Alice.png', name: 'Alice', data: { extensions: {} } };
 const charactersArray = [character];
 
+const invalidatePresetStateCacheSpy = jest.fn(async () => {});
+
 jest.unstable_mockModule('../public/script.js', () => ({
     ...Object.fromEntries([...SCRIPT_EXPORT_NAMES, ...EXTRA_SCRIPT_EXPORTS].map((name) => [name, () => {}])),
+    invalidatePresetStateCache: invalidatePresetStateCacheSpy,
     characters: charactersArray,
     this_chid: 0,
     animation_duration: 0,
@@ -506,6 +509,7 @@ describe('three-layer frontend lifecycle and UI API parity', () => {
         });
 
         const ctx = getContext();
+        invalidatePresetStateCacheSpy.mockClear();
         const delResult = await ctx.presets.deleteBatch(
             ['Alpha', { collection: 'openai', name: 'Beta' }, 'gui'],
             { collection: 'openai', undoable: true },
@@ -514,6 +518,10 @@ describe('three-layer frontend lifecycle and UI API parity', () => {
         expect(delResult.ok).toBe(true);
         expect(delResult.deleted).toEqual(['Alpha', 'Beta']);
         expect(delResult.undoToken).toBe('trash-preset-1');
+        // Undoable ctx.presets.deleteBatch does not display an Undo Toast or emit PRESET_DELETED,
+        // so it must immediately invalidate presetStateRequestCache for every deleted preset.
+        expect(invalidatePresetStateCacheSpy).toHaveBeenCalledWith({ target: { apiId: 'openai', name: 'Alpha' } });
+        expect(invalidatePresetStateCacheSpy).toHaveBeenCalledWith({ target: { apiId: 'openai', name: 'Beta' } });
         expect(flushPendingSettingsSaveSpy).toHaveBeenCalledTimes(1);
         expect(reconcileServerSettingsDeltaSpy).toHaveBeenCalledWith([{ op: 'replace', path: '/foo', value: 1 }]);
         expect(fetchCalls[0].url).toBe('/api/presets/delete-batch');

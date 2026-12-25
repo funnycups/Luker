@@ -111,7 +111,10 @@ import {
     isCurrentPresetSentinel,
 } from './lib/builtin-presets.js';
 import { readPresetDocument } from './named-resource-read.js';
-import { invalidateResourceReadsByPrefix } from './resource-read.js';
+import {
+    invalidatePresetListResourceReads,
+    invalidatePresetResourceReads,
+} from './lib/preset-resource-invalidation.js';
 import { deletePresetsBatch } from './presets/batch-delete-client.js';
 import { commitTrashToken, restoreTrashToken } from './lib/trash-client.js';
 import { peekPresetSlot, readPresetDocumentSync, setPresetSlotHydrated } from './util/lazy-preset-slots.js';
@@ -7938,10 +7941,12 @@ function mergeStoredOpenAIPreset(targetPreset, presetBody) {
  * @returns {Promise<void>}
  */
 async function saveOpenAIPresetBody(name, presetBody, triggerUi = true) {
+    const isNewPreset = !findCanonicalNameInList(Object.keys(openai_setting_names || {}), name);
     const saveResult = await persistPreset({
         apiId: 'openai',
         name,
         preset: presetBody,
+        invalidateList: isNewPreset,
     });
 
     if (!saveResult.ok) {
@@ -8351,7 +8356,10 @@ async function onDeletePresetClick() {
         getHeaders: getRequestHeaders,
         flushPendingSettingsSave,
         reconcileServerSettingsDelta,
-        invalidateResourceReadsByPrefix,
+        invalidateResourceReadsByPrefix: () => {
+            invalidatePresetResourceReads('openai', [nameToDelete]);
+            invalidatePresetListResourceReads('openai');
+        },
     });
 
     if (!ok) {
@@ -8415,7 +8423,8 @@ async function onDeletePresetClick() {
                     const restoreResult = await restoreTrashToken(undoToken, { getRequestHeaders });
                     reconcileServerSettingsDelta(restoreResult.settingsDelta?.operations || []);
                     clearPresetDeleted('openai', nameToDelete);
-                    invalidateResourceReadsByPrefix('/api/presets/');
+                    invalidatePresetResourceReads('openai', nameToDelete);
+                    invalidatePresetListResourceReads('openai');
 
                     const restoredDoc = await readPresetDocument('openai', nameToDelete);
                     if (restoredDoc) {

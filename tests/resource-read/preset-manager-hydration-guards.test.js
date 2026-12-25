@@ -113,6 +113,7 @@ jest.unstable_mockModule('../../public/script.js', () => ({
     eventSource: { emit: jest.fn(async () => {}), on: jest.fn() },
     event_types: { PRESET_CHANGED: 'preset_changed', CHAT_CHANGED: 'chat_id_changed' },
     getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
+    invalidatePresetStateCache: jest.fn(async () => {}),
     koboldai_setting_names: mockState.koboldNames,
     koboldai_settings: mockState.koboldSettings,
     main_api: 'openai',

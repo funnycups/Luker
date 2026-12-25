@@ -1639,6 +1639,7 @@ const characterCatalog = createCharacterCatalogController({
     saveMetadata: (...args) => saveMetadata(...args),
     flushPendingSettingsSave: (...args) => flushPendingSettingsSave(...args),
     reconcileServerSettingsDelta: (...args) => reconcileServerSettingsDelta(...args),
+    invalidatePresetStateCache: (...args) => invalidatePresetStateCache(...args),
     renameGroupMember,
     fetchMediaDeletionCandidates,
     promptMediaDeletion,

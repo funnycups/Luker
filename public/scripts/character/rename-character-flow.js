@@ -34,6 +34,7 @@ export async function executeCharacterRename(
         renameGroupMember,
         accountStorage,
         invalidateCharacterResource,
+        invalidatePresetStateCache,
         eventSource,
         event_types,
         toastr,
@@ -135,6 +136,10 @@ export async function executeCharacterRename(
     await invalidateCharacterResource(oldAvatar);
     if (newAvatar && newAvatar !== oldAvatar) {
         await invalidateCharacterResource(newAvatar);
+        if (typeof invalidatePresetStateCache === 'function') {
+            await invalidatePresetStateCache({ target: { avatar: oldAvatar } });
+            await invalidatePresetStateCache({ target: { avatar: newAvatar } });
+        }
     }
 
     await eventSource.emit(event_types.CHARACTER_RENAMED, oldAvatar, newAvatar);

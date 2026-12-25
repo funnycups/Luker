@@ -121,6 +121,8 @@ jest.unstable_mockModule('../public/scripts/utils.js', () => ({
     waitUntilCondition: jest.fn(),
 }));
 
+const invalidatePresetStateCacheMock = jest.fn(async () => {});
+
 jest.unstable_mockModule('../public/script.js', async () => {
     const { event_types } = await import('../public/scripts/events.js');
     return {
@@ -134,6 +136,7 @@ jest.unstable_mockModule('../public/script.js', async () => {
         event_types,
         flushPendingSettingsSave: flushPendingSettingsSaveMock,
         getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
+        invalidatePresetStateCache: invalidatePresetStateCacheMock,
         koboldai_setting_names: {},
         koboldai_settings: [],
         main_api: 'openai',
@@ -818,6 +821,7 @@ describe('PresetManager atomic rename, delete-batch & trash undo', () => {
                     json: async () => ({
                         oldName: payload.oldName,
                         newName: payload.newName,
+                        renamedStates: 2,
                         settingsDelta: { operations: [] },
                     }),
                 };
@@ -827,7 +831,10 @@ describe('PresetManager atomic rename, delete-batch & trash undo', () => {
 
         const oaiPm = getPresetManager('openai');
         eventSourceMock.emit.mockClear();
+        invalidatePresetStateCacheMock.mockClear();
         await oaiPm.renamePreset('NewOai', { oldName: 'OldOai' });
+        expect(invalidatePresetStateCacheMock).toHaveBeenCalledWith({ target: { apiId: 'openai', name: 'OldOai' } });
+        expect(invalidatePresetStateCacheMock).toHaveBeenCalledWith({ target: { apiId: 'openai', name: 'NewOai' } });
         expect(eventSourceMock.emit).toHaveBeenCalledWith(event_types.PRESET_RENAMED_BEFORE, { apiId: 'openai', oldName: 'OldOai', newName: 'NewOai' });
         expect(eventSourceMock.emit).toHaveBeenCalledWith(event_types.PRESET_RENAMED, { apiId: 'openai', oldName: 'OldOai', newName: 'NewOai' });
         expect(loadSync).not.toHaveBeenCalled();
