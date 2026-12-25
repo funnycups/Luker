@@ -74,6 +74,7 @@ export async function importFromUrl({ url, targetScope, repository, fetchImpl = 
         });
         if (res.status >= 300 && res.status < 400) {
             const location = res.headers?.get?.('location');
+            res.body?.destroy?.();
             if (!location) {
                 throw new Error(`fetch failed: HTTP ${res.status} redirect missing Location header`);
             }
@@ -86,7 +87,10 @@ export async function importFromUrl({ url, targetScope, repository, fetchImpl = 
         break;
     }
 
-    if (!res.ok) throw new Error(`fetch failed: HTTP ${res.status}`);
+    if (!res.ok) {
+        res.body?.destroy?.();
+        throw new Error(`fetch failed: HTTP ${res.status}`);
+    }
     const contentLengthHeader = res.headers?.get?.('content-length');
     if (contentLengthHeader) {
         const declared = Number(contentLengthHeader);

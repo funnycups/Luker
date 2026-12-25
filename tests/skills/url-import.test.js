@@ -1,4 +1,4 @@
-import { describe, test, expect, beforeEach, afterEach } from '@jest/globals';
+import { describe, test, expect, jest, beforeEach, afterEach } from '@jest/globals';
 import { importFromUrl } from '../../src/skills/url-import.js';
 import { createSkillRepository } from '../../src/skills/repository.js';
 import { promises as fs } from 'node:fs';
@@ -117,9 +117,11 @@ describe('url-import (body validation via fetch stub)', () => {
         expect('agent' in seenOptions).toBe(true);
     });
 
-    test('propagates non-2xx HTTP status', async () => {
+    test('propagates non-2xx HTTP status and destroys response body', async () => {
+        const destroyBody = jest.fn();
         const fetchImpl = async () => ({
             ok: false, status: 404,
+            body: { destroy: destroyBody },
             text: async () => 'not found',
         });
         await expect(importFromUrl({
@@ -128,6 +130,55 @@ describe('url-import (body validation via fetch stub)', () => {
             repository: repo,
             fetchImpl,
         })).rejects.toThrow(/HTTP 404/);
+        expect(destroyBody).toHaveBeenCalledTimes(1);
+    });
+
+    test('destroys redirect response bodies across 302 hops and on missing Location errors', async () => {
+        const firstHopDestroy = jest.fn();
+        const seenUrls = [];
+        const fetchImpl = async (reqUrl) => {
+            seenUrls.push(reqUrl);
+            if (seenUrls.length === 1) {
+                return {
+                    ok: false,
+                    status: 302,
+                    headers: new Map([['location', 'https://cdn.example.com/SKILL.md']]),
+                    body: { destroy: firstHopDestroy },
+                };
+            }
+            return {
+                ok: true,
+                status: 200,
+                text: async () => '---\nname: redirected-skill\ndescription: followed 302\n---\nbody\n',
+            };
+        };
+
+        const result = await importFromUrl({
+            url: 'https://example.com/latest/SKILL.md',
+            targetScope: { kind: 'global' },
+            repository: repo,
+            fetchImpl,
+        });
+        expect(result).toEqual({ name: 'redirected-skill', conflict: 'new' });
+        expect(seenUrls).toEqual([
+            'https://example.com/latest/SKILL.md',
+            'https://cdn.example.com/SKILL.md',
+        ]);
+        expect(firstHopDestroy).toHaveBeenCalledTimes(1);
+
+        const missingLocDestroy = jest.fn();
+        await expect(importFromUrl({
+            url: 'https://example.com/broken-redirect',
+            targetScope: { kind: 'global' },
+            repository: repo,
+            fetchImpl: async () => ({
+                ok: false,
+                status: 302,
+                headers: new Map(),
+                body: { destroy: missingLocDestroy },
+            }),
+        })).rejects.toThrow(/missing Location/);
+        expect(missingLocDestroy).toHaveBeenCalledTimes(1);
     });
 
     test('installs valid SKILL.md', async () => {
