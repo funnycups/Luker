@@ -431,6 +431,8 @@ async function RA_autoloadchat() {
     }
 }
 
+let lastHotswapSignature = null;
+
 export async function favsToHotswap() {
     const entities = getEntitiesList({ doFilter: false });
     const container = $('#right-nav-panel .hotswap');
@@ -442,9 +444,23 @@ export async function favsToHotswap() {
 
     //helpful instruction message if no characters are favorited
     if (favs.length == 0) {
-        container.html(`<small><span><i class="fa-solid fa-star"></i>&nbsp;${DOMPurify.sanitize(container.attr('no_favs'))}</span></small>`);
+        const emptyText = String(container.attr('no_favs') || '');
+        const emptySig = `empty:${emptyText}`;
+        if (lastHotswapSignature === emptySig && container.children().length > 0) {
+            return;
+        }
+        lastHotswapSignature = emptySig;
+        container.html(`<small><span><i class="fa-solid fa-star"></i>&nbsp;${DOMPurify.sanitize(emptyText)}</span></small>`);
         return;
     }
+
+    const nextSignature = favs
+        .map(x => `${x.type}:${x.id}:${x.item?.avatar ?? ''}:${x.item?.name ?? ''}`)
+        .join('|');
+    if (lastHotswapSignature === nextSignature && container.children().length === favs.length) {
+        return;
+    }
+    lastHotswapSignature = nextSignature;
 
     buildAvatarList(container, favs, { interactable: true, highlightFavs: false });
 }

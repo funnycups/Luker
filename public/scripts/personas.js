@@ -130,6 +130,15 @@ let cachedUserAvatars = null;
 /** @type {Promise<string[] | null> | null} */
 let inFlightUserAvatarsPromise = null;
 let userAvatarsCacheEpoch = 0;
+let personaListDirty = false;
+let pendingPersonaOpenPageAt = '';
+/** @type {MutationObserver | null} */
+let personaDrawerObserver = null;
+/** @type {HTMLElement | null} */
+let observedPersonaDrawer = null;
+let personaDrawerOpenFrame = null;
+let personaRenderGeneration = 0;
+const PERSONA_RENDER_FRAME_BUDGET_MS = 8;
 
 /** @type {function(string): void} */
 let navigateToAvatar = () => { };
@@ -140,6 +149,50 @@ let navigateToAvatar = () => { };
  */
 export function isPersonaPanelOpen() {
     return document.querySelector('#persona-management-button .drawer-content')?.classList.contains('openDrawer') ?? false;
+}
+
+function hasClosedPersonaDrawer() {
+    const drawer = document.querySelector('#persona-management-button .drawer-content');
+    return Boolean(drawer && !drawer.classList.contains('openDrawer'));
+}
+
+function ensurePersonaDrawerObserver() {
+    const drawer = document.querySelector('#persona-management-button .drawer-content');
+    if (!(drawer instanceof HTMLElement) || typeof MutationObserver !== 'function') {
+        return;
+    }
+    if (personaDrawerObserver && observedPersonaDrawer === drawer) {
+        return;
+    }
+    personaDrawerObserver?.disconnect();
+    observedPersonaDrawer = drawer;
+    const flushWhenOpened = () => {
+        if (!drawer.classList.contains('openDrawer') || !personaListDirty) {
+            return;
+        }
+        const runFlush = () => {
+            personaDrawerOpenFrame = null;
+            if (!drawer.classList.contains('openDrawer') || !personaListDirty) {
+                return;
+            }
+            const targetAvatar = pendingPersonaOpenPageAt || user_avatar;
+            void getUserAvatars(true, targetAvatar);
+        };
+        if (typeof globalThis.requestAnimationFrame === 'function') {
+            if (personaDrawerOpenFrame !== null && typeof globalThis.cancelAnimationFrame === 'function') {
+                globalThis.cancelAnimationFrame(personaDrawerOpenFrame);
+            }
+            personaDrawerOpenFrame = globalThis.requestAnimationFrame(runFlush);
+        } else {
+            runFlush();
+        }
+    };
+    personaDrawerObserver = new MutationObserver((mutations) => {
+        if (mutations.some(m => m.type === 'attributes' && m.attributeName === 'class')) {
+            flushWhenOpened();
+        }
+    });
+    personaDrawerObserver.observe(drawer, { attributes: true, attributeFilter: ['class'] });
 }
 
 function switchPersonaGridView() {
@@ -1190,7 +1243,6 @@ function getUserAvatarBlock(avatarId) {
         template.find('.ch_description').text(currentText + '\n\xa0\n\xa0');
     }
 
-    $('#user_avatar_block').append(template);
     return template;
 }
 
@@ -1251,6 +1303,17 @@ export async function getUserAvatars(doRender = true, openPageAt = '') {
             return allEntities;
         }
 
+        if (hasClosedPersonaDrawer()) {
+            personaListDirty = true;
+            if (openPageAt) {
+                pendingPersonaOpenPageAt = openPageAt;
+            }
+            ensurePersonaDrawerObserver();
+            return allEntities;
+        }
+        personaListDirty = false;
+        pendingPersonaOpenPageAt = '';
+
         // If any persona is missing from the power user settings, we add it
         await addMissingPersonas(allEntities);
         // Before printing the personas, we check if we should enable/disable search sorting
@@ -1269,13 +1332,20 @@ export async function getUserAvatars(doRender = true, openPageAt = '') {
         const listId = '#user_avatar_block';
         const perPage = Number(accountStorage.getItem(storageKey)) || 5;
         const sizeChangerOptions = [5, 10, 25, 50, 100, 250, 500, 1000];
+        let initialPage = savePersonasPage || 1;
+        if (openPageAt) {
+            const targetIndex = entities.indexOf(openPageAt);
+            if (targetIndex !== -1) {
+                initialPage = Math.floor(targetIndex / perPage) + 1;
+            }
+        }
 
         $('#persona_pagination_container').pagination({
             dataSource: entities,
             pageSize: perPage,
             sizeChangerOptions,
             pageRange: 1,
-            pageNumber: savePersonasPage || 1,
+            pageNumber: initialPage,
             position: 'top',
             showPageNumbers: false,
             showSizeChanger: true,
@@ -1285,12 +1355,60 @@ export async function getUserAvatars(doRender = true, openPageAt = '') {
             formatNavigator: PAGINATION_TEMPLATE,
             showNavigator: true,
             callback: function (data) {
-                $(listId).empty();
-                for (const item of data) {
-                    $(listId).append(getUserAvatarBlock(item));
+                const token = ++personaRenderGeneration;
+                const listEl = document.getElementById('user_avatar_block');
+                if (listEl) {
+                    listEl.textContent = '';
+                } else {
+                    $(listId).empty();
                 }
-                updatePersonaUIStates();
-                localizePagination($('#persona_pagination_container'));
+
+                const finishRender = () => {
+                    if (token !== personaRenderGeneration) return;
+                    updatePersonaUIStates();
+                    localizePagination($('#persona_pagination_container'));
+                };
+
+                if (!data.length) {
+                    finishRender();
+                    return;
+                }
+
+                let index = 0;
+                const now = () => (typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now());
+                const scheduleNextFrame = typeof globalThis.requestAnimationFrame === 'function'
+                    ? (cb) => globalThis.requestAnimationFrame(cb)
+                    : (cb) => setTimeout(cb, 0);
+
+                const pump = () => {
+                    if (token !== personaRenderGeneration) return;
+                    const start = now();
+                    const fragment = document.createDocumentFragment();
+                    while (index < data.length) {
+                        const block = getUserAvatarBlock(data[index]);
+                        index += 1;
+                        if (block && typeof block.each === 'function') {
+                            block.each((_, el) => fragment.appendChild(el));
+                        } else if (block instanceof Node) {
+                            fragment.appendChild(block);
+                        }
+                        if (index < data.length && (now() - start) >= PERSONA_RENDER_FRAME_BUDGET_MS) {
+                            break;
+                        }
+                    }
+                    if (listEl) {
+                        listEl.appendChild(fragment);
+                    } else {
+                        $(listId).append(fragment);
+                    }
+                    if (index < data.length) {
+                        scheduleNextFrame(pump);
+                    } else {
+                        finishRender();
+                    }
+                };
+
+                pump();
             },
             afterSizeSelectorChange: function (e, size) {
                 accountStorage.setItem(storageKey, e.target.value);
@@ -1312,8 +1430,6 @@ export async function getUserAvatars(doRender = true, openPageAt = '') {
                 $('#persona_pagination_container').pagination('go', page);
             }
         };
-
-        openPageAt && navigateToAvatar(openPageAt);
 
         return allEntities;
     }
@@ -4512,5 +4628,6 @@ export async function initPersonas() {
             updatePersonaUIStates();
         }
     });
+    ensurePersonaDrawerObserver();
     switchPersonaGridView();
 }

@@ -329,27 +329,37 @@ export function createCharacterCatalogController(host) {
             formatSizeChanger: host.renderPaginationDropdown(pageSize, sizeChangerOptions),
             showNavigator: true,
             callback: async function (data) {
-                $(listId).empty();
+                const $list = $(listId);
+                $list.empty();
+                const fragment = document.createDocumentFragment();
+                const appendToFragment = (node) => {
+                    if (!node) return;
+                    if (typeof node.each === 'function') {
+                        node.each((_, el) => fragment.appendChild(el));
+                    } else if (node instanceof Node) {
+                        fragment.appendChild(node);
+                    }
+                };
                 if (host.getPowerUser().bogus_folders && host.isBogusFolderOpen()) {
-                    $(listId).append(getBackBlock());
+                    appendToFragment(getBackBlock());
                 }
                 if (!data.length) {
                     const emptyBlock = await getEmptyBlock();
-                    $(listId).append(emptyBlock);
+                    appendToFragment(emptyBlock);
                 }
                 let displayCount = 0;
                 for (const i of data) {
                     switch (i.type) {
                         case 'character':
-                            $(listId).append(getCharacterBlock(i.item, i.id));
+                            appendToFragment(getCharacterBlock(i.item, i.id));
                             displayCount++;
                             break;
                         case 'group':
-                            $(listId).append(host.getGroupBlock(i.item));
+                            appendToFragment(host.getGroupBlock(i.item));
                             displayCount++;
                             break;
                         case 'tag':
-                            $(listId).append(host.getTagBlock(i.item, i.entities, i.hidden, i.isUseless));
+                            appendToFragment(host.getTagBlock(i.item, i.entities, i.hidden, i.isUseless));
                             break;
                     }
                 }
@@ -357,8 +367,9 @@ export function createCharacterCatalogController(host) {
                 const hidden = (characters.length + host.getGroups().length) - displayCount;
                 if (hidden > 0 && host.getEntitiesFilter().hasAnyFilter()) {
                     const hiddenBlock = await getHiddenBlock(hidden);
-                    $(listId).append(hiddenBlock);
+                    appendToFragment(hiddenBlock);
                 }
+                $list.append(fragment);
                 host.localizePagination($('#rm_print_characters_pagination'));
 
                 eventSource.emit(event_types.CHARACTER_PAGE_LOADED);
@@ -779,6 +790,7 @@ export function createCharacterCatalogController(host) {
             block.empty();
         }
 
+        const fragment = document.createDocumentFragment();
         for (const entity of entities) {
             const id = entity.id;
             const avatarTemplate = $(`#${templateId} .avatar`).clone();
@@ -819,8 +831,9 @@ export function createCharacterCatalogController(host) {
                 avatarTemplate.toggleClass('group_select', entity.type === 'group');
             }
 
-            block.append(avatarTemplate);
+            avatarTemplate.each((_, el) => fragment.appendChild(el));
         }
+        block.append(fragment);
     }
 
     async function unshallowCharacter(characterId) {

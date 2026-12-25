@@ -6885,7 +6885,6 @@ export async function doNavbarIconClick() {
 
         if (targetDrawerID === 'right-nav-panel') {
             favsToHotswap();
-            $('#rm_print_characters_block').trigger('scroll');
         }
 
         // Set the height of "autoSetHeight" textareas within the drawer to their scroll height
