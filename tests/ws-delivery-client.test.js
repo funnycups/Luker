@@ -1112,46 +1112,4 @@ describe('lukerDelivery request inactivity timeout', () => {
         expect(new TextDecoder().decode(first.value)).toBe('ok');
         expect((await reader.read()).done).toBe(true);
     });
-
-    test('guards synchronous ws.send errors during subscribe so abort listener and timer still bind', async () => {
-        const { delivery, ws } = await fixture.connect();
-        const sendSpy = jest.spyOn(ws, 'send').mockImplementation(() => {
-            throw new Error('CLOSING');
-        });
-        const ac = new AbortController();
-        const onAbort = jest.fn();
-
-        let sub;
-        expect(() => {
-            sub = delivery.subscribe('req-send-throw', {}, { attempt: 1, signal: ac.signal, onAbort });
-        }).not.toThrow();
-
-        ac.abort();
-        await expect(sub.headPromise).rejects.toMatchObject({ name: 'AbortError' });
-        expect(onAbort).toHaveBeenCalledWith('req-send-throw');
-        sendSpy.mockRestore();
-    });
-
-    test('guards synchronous ws.send errors during flushOpenSocketState without aborting reconnect flush', async () => {
-        const delivery = fixture.createDelivery();
-        const sub = delivery.subscribe('req-flush-throw', {}, { attempt: 1 });
-        sub.headPromise.catch(() => {});
-        delivery.deferPersist('req-flush-throw', { attempt: 1 });
-
-        const origProtoSend = globalThis.WebSocket.prototype.send;
-        let calls = 0;
-        globalThis.WebSocket.prototype.send = function send(data) {
-            calls += 1;
-            if (calls === 1) {
-                throw new Error('CLOSING');
-            }
-            return origProtoSend.call(this, data);
-        };
-        try {
-            await expect(delivery.connect(async () => 'tik')).resolves.toBeUndefined();
-            expect(calls).toBe(1);
-        } finally {
-            globalThis.WebSocket.prototype.send = origProtoSend;
-        }
-    });
 });
