@@ -224,7 +224,7 @@ router.post('/rename', async function (request, response, next) {
         }
         const safeOldBg = sanitize(rawOldBg);
         const safeNewBg = sanitize(rawNewBg);
-        if (!safeOldBg || !safeNewBg || rawOldBg !== safeOldBg || rawNewBg !== safeNewBg) {
+        if (!safeOldBg || !safeNewBg) {
             return response.status(400).send('Invalid background filename.');
         }
         const oldFileName = path.join(request.user.directories.backgrounds, safeOldBg);
@@ -268,14 +268,9 @@ router.post('/upload', async function (request, response, next) {
         assertWritable();
         if (!request.body || !request.file) return response.sendStatus(400);
 
-        const rawOriginalName = String(request.file.originalname ?? '');
-        const filename = sanitize(rawOriginalName);
-        if (!filename || filename !== rawOriginalName) {
+        const filename = sanitize(String(request.file.originalname ?? ''));
+        if (!filename) {
             return response.status(400).send('Invalid background filename.');
-        }
-        const mimeType = String(mime.lookup(filename) || '');
-        if (!mimeType.startsWith('image/') || mimeType === 'image/svg+xml') {
-            return response.status(400).send('Only raster image files are allowed.');
         }
         const destPath = path.join(request.user.directories.backgrounds, filename);
         writeFileAtomicSync(destPath, fs.readFileSync(img_path));

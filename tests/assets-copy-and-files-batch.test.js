@@ -365,6 +365,77 @@ describe('POST /api/avatars/copy, POST /api/backgrounds/copy, and safe /api/file
             expect((await request(app).post('/api/backgrounds/upload').send({})).status).toBe(503);
             expect(fs.existsSync(path.join(dirs.backgrounds, 'glade.png'))).toBe(true);
         });
+
+        test('/upload and /rename sanitize filenames with OS timestamp characters and allow SVG uploads', async () => {
+            const uploadsDir = path.join(tempRoot, 'uploads');
+            fs.mkdirSync(uploadsDir, { recursive: true });
+
+            const uploadApp = express();
+            uploadApp.use(express.json());
+            uploadApp.use((req, _res, next) => {
+                req.user = {
+                    profile: { handle: 'alice', admin: true },
+                    directories: dirs,
+                };
+                if (req.path === '/api/backgrounds/upload' && req.headers['x-test-upload-file']) {
+                    req.file = {
+                        destination: uploadsDir,
+                        filename: String(req.headers['x-test-upload-file']),
+                        originalname: String(req.headers['x-test-original-name'] || ''),
+                    };
+                }
+                next();
+            });
+            uploadApp.use('/api/backgrounds', backgroundsRouter);
+
+            // 1. Filename with colons (e.g. GNOME/macOS screenshot timestamp) is sanitized instead of 400-rejected
+            fs.writeFileSync(path.join(uploadsDir, 'tmp-shot'), SEED_PNG_BUFFER);
+            const shotRes = await request(uploadApp)
+                .post('/api/backgrounds/upload')
+                .set('x-test-upload-file', 'tmp-shot')
+                .set('x-test-original-name', 'Screenshot 2026-12-25 12:30:00.png')
+                .send({})
+                .expect(200);
+            expect(shotRes.text).toBe('Screenshot 2026-12-25 123000.png');
+            expect(fs.existsSync(path.join(dirs.backgrounds, 'Screenshot 2026-12-25 123000.png'))).toBe(true);
+
+            // 2. SVG image uploads are accepted
+            fs.writeFileSync(path.join(uploadsDir, 'tmp-svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>');
+            const svgRes = await request(uploadApp)
+                .post('/api/backgrounds/upload')
+                .set('x-test-upload-file', 'tmp-svg')
+                .set('x-test-original-name', 'scene.svg')
+                .send({})
+                .expect(200);
+            expect(svgRes.text).toBe('scene.svg');
+            expect(fs.existsSync(path.join(dirs.backgrounds, 'scene.svg'))).toBe(true);
+
+            // 3. Empty sanitized name still returns 400
+            fs.writeFileSync(path.join(uploadsDir, 'tmp-empty'), SEED_PNG_BUFFER);
+            await request(uploadApp)
+                .post('/api/backgrounds/upload')
+                .set('x-test-upload-file', 'tmp-empty')
+                .set('x-test-original-name', '///')
+                .send({})
+                .expect(400);
+
+            // 4. Rename sanitizes target name with colons rather than rejecting
+            await request(uploadApp)
+                .post('/api/backgrounds/rename')
+                .send({
+                    old_bg: 'Screenshot 2026-12-25 123000.png',
+                    new_bg: 'Night:Scene?.png',
+                })
+                .expect(200);
+            expect(fs.existsSync(path.join(dirs.backgrounds, 'NightScene.png'))).toBe(true);
+            expect(fs.existsSync(path.join(dirs.backgrounds, 'Screenshot 2026-12-25 123000.png'))).toBe(false);
+
+            // 5. Rename with empty sanitized name still returns 400
+            await request(uploadApp)
+                .post('/api/backgrounds/rename')
+                .send({ old_bg: 'NightScene.png', new_bg: ':::' })
+                .expect(400);
+        });
     });
 
     describe('POST /api/files/delete-batch & sibling-prefix traversal fixes', () => {

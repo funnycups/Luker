@@ -1755,6 +1755,7 @@ async function uploadBackground(formData) {
         highlightNewBackground(bg);
     } catch (error) {
         console.error('Error uploading background:', error);
+        toastr.error(t`Failed to upload image`);
     }
 }
 
