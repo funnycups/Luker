@@ -7801,15 +7801,20 @@ async function getStatusOpenInner({ preferActiveSecret = false } = {}) {
         data.custom_include_body = substituteParams(oai_settings.custom_include_body);
         data.custom_exclude_body = substituteParams(oai_settings.custom_exclude_body);
         data.custom_auth = customAuth;
+    } else {
+        const additionalParameters = getAdditionalParameters(oai_settings);
+        if (Object.values(additionalParameters).some(value => typeof value === 'string' && value.trim().length > 0)) {
+            data.additional_parameters = Object.fromEntries(
+                Object.entries(additionalParameters).map(([field, value]) => [field, substituteParams(value)]),
+            );
+        }
     }
 
     if (oai_settings.chat_completion_source === chat_completion_sources.OPENAI_RESPONSES) {
         data.responses_url = oai_settings.responses_url;
     }
 
-    if ([chat_completion_sources.CUSTOM, chat_completion_sources.DEEPSEEK, chat_completion_sources.CLAUDE, chat_completion_sources.OPENAI_RESPONSES].includes(oai_settings.chat_completion_source)) {
-        data.custom_include_headers = substituteParams(oai_settings.custom_include_headers);
-    }
+    data.custom_include_headers = substituteParams(oai_settings.custom_include_headers);
 
     if (oai_settings.chat_completion_source === chat_completion_sources.AZURE_OPENAI) {
         data.azure_base_url = oai_settings.azure_base_url;
@@ -9738,6 +9743,36 @@ function onReverseProxyInput() {
     saveSettingsDebounced();
 }
 
+const LEGACY_CREDENTIAL_HEADER_NAMES = /^(authorization|x-api-key|api-key|x-goog-api-key)$/i;
+
+function hasLegacySelfSuppliedAuthHeaders(settings = oai_settings) {
+    if (settings.chat_completion_source === chat_completion_sources.CUSTOM) {
+        return false;
+    }
+    if (Object.values(getAdditionalParameters(settings)).some(value => typeof value === 'string' && value.trim().length > 0)) {
+        return false;
+    }
+    const raw = substituteParams(settings.custom_include_headers);
+    if (typeof raw !== 'string' || !raw.trim() || typeof yaml?.parse !== 'function') {
+        return false;
+    }
+    let parsed;
+    try {
+        parsed = yaml.parse(raw);
+    } catch {
+        return false;
+    }
+    const mappings = Array.isArray(parsed) ? parsed : [parsed];
+    return mappings.some(item => item && typeof item === 'object' && !Array.isArray(item)
+        && Object.entries(item).some(([name, value]) => (
+            LEGACY_CREDENTIAL_HEADER_NAMES.test(name)
+            && value !== null
+            && value !== undefined
+            && typeof value !== 'object'
+            && String(value).trim().length > 0
+        )));
+}
+
 async function onConnectButtonClick(e) {
     e.stopPropagation();
     if (customConnectionTransition) return;
@@ -9782,9 +9817,11 @@ async function onConnectButtonClick(e) {
         || (oai_settings.chat_completion_source === chat_completion_sources.OPENAI_RESPONSES && String(oai_settings.responses_url || '').trim()),
     );
 
+    const hasSelfSuppliedCustomAuth = hasLegacySelfSuppliedAuthHeaders(oai_settings);
+
     // Vertex AI Full version - use service account
     if (oai_settings.chat_completion_source === chat_completion_sources.VERTEXAI && oai_settings.vertexai_auth_mode === 'full') {
-        if (!secret_state[SECRET_KEYS.VERTEXAI_SERVICE_ACCOUNT] && !hasCustomEndpoint) {
+        if (!secret_state[SECRET_KEYS.VERTEXAI_SERVICE_ACCOUNT] && !hasCustomEndpoint && !hasSelfSuppliedCustomAuth) {
             toastr.error(t`Service Account JSON is required for Vertex AI full version. Please validate and save your Service Account JSON.`);
             return;
         }
@@ -9813,7 +9850,7 @@ async function onConnectButtonClick(e) {
             }
         }
 
-        if (!secret_state[config.key] && (!config.proxy || !hasCustomEndpoint) && !config.keyless) {
+        if (!secret_state[config.key] && (!config.proxy || !hasCustomEndpoint) && !config.keyless && !hasSelfSuppliedCustomAuth) {
             console.log(`No secret key saved for ${oai_settings.chat_completion_source}`);
             return;
         }

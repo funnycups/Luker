@@ -26,6 +26,7 @@ import {
 import { NANOGPT_HOST } from '../../nanogpt-host.js';
 import { addClientNameHeaders } from '../../additional-headers.js';
 import {
+    getAdditionalHeaders,
     hasAdditionalParametersContent,
     mergeHeadersCaseInsensitive,
     mergeHeadersWithYamlCaseInsensitive,
@@ -312,6 +313,19 @@ router.post('/jobs/cancel', async function (request, response) {
 
 const PROBE_URL_FIELDS = ['reverse_proxy', 'base_url', 'custom_url', 'responses_url', 'azure_base_url'];
 
+function applyStatusAdditionalHeaders(target, body) {
+    if (body?.chat_completion_source === CHAT_COMPLETION_SOURCES.CUSTOM) {
+        mergeHeadersWithYamlCaseInsensitive(target, body?.custom_include_headers);
+        return target;
+    }
+    if (hasAdditionalParametersContent(body?.additional_parameters)) {
+        mergeHeadersCaseInsensitive(target, getAdditionalHeaders(body.additional_parameters));
+        return target;
+    }
+    mergeHeadersWithYamlCaseInsensitive(target, body?.custom_include_headers);
+    return target;
+}
+
 function resolveStatusApiKey(request, secretKey, {
     isDraftProbe,
     draftApiKey,
@@ -474,8 +488,6 @@ router.post('/status', async function (request, statusResponse) {
         }
 
         const source = request.body.chat_completion_source;
-        const canApplyLegacyCustomHeaders = source === CHAT_COMPLETION_SOURCES.CUSTOM
-            || !hasAdditionalParametersContent(request.body.additional_parameters);
         const hasSelfSuppliedAuth = !customAuth && shouldSuppressSavedSecretForCustomHeaders(request.body);
         let apiUrl = '';
         let apiKey = '';
@@ -637,9 +649,7 @@ router.post('/status', async function (request, statusResponse) {
             } else {
                 const modelsUrl = 'https://api.fireworks.ai/v1/accounts/fireworks/models?filter=supports_serverless%3Dtrue&pageSize=200';
                 apiKey = resolveProbeApiKey(SECRET_KEYS.FIREWORKS);
-                if (canApplyLegacyCustomHeaders) {
-                    mergeHeadersWithYamlCaseInsensitive(headers, request.body.custom_include_headers);
-                }
+                applyStatusAdditionalHeaders(headers, request.body);
                 if (isDraftProbe && !apiKey && !hasSelfSuppliedAuth) {
                     throw new ProbeError(400, 'missing_api_key', 'Fireworks API key is missing.');
                 }
@@ -729,9 +739,7 @@ router.post('/status', async function (request, statusResponse) {
             apiUrl = ep.apiUrl;
             apiKey = resolveProbeApiKey(SECRET_KEYS.CLAUDE, { endpointMode: ep.mode });
             headers = {};
-            if (canApplyLegacyCustomHeaders) {
-                mergeHeadersWithYamlCaseInsensitive(headers, request.body.custom_include_headers);
-            }
+            applyStatusAdditionalHeaders(headers, request.body);
 
             if (!apiKey && !hasSelfSuppliedAuth && !ep.hasCustomUrl) {
                 if (isDraftProbe) {
@@ -816,6 +824,8 @@ router.post('/status', async function (request, statusResponse) {
                         urlObj.searchParams.set('key', draftApiKey);
                         modelsUrl = urlObj.toString();
                     }
+                } else if (hasSelfSuppliedAuth && mode !== 'reverse_proxy') {
+                    modelsUrl = buildVertexModelsUrl({ region, origin });
                 } else {
                     let auth;
                     try {
@@ -831,6 +841,7 @@ router.post('/status', async function (request, statusResponse) {
                     }
                     ({ modelsUrl, headers: modelHeaders } = applyVertexModelsAuth({ mode, origin, region, auth }));
                 }
+                applyStatusAdditionalHeaders(modelHeaders, request.body);
                 const models = await fetchVertexModels(modelsUrl, {
                     headers: modelHeaders,
                     fetchImpl,
@@ -847,8 +858,16 @@ router.post('/status', async function (request, statusResponse) {
                     throw new Error('Vertex AI region is not valid.');
                 }
                 const { mode, origin } = resolveStatusVertexBaseUrl(request.body, region);
-                const auth = await getVertexAIAuth(request);
-                const { modelsUrl, headers: modelHeaders } = applyVertexModelsAuth({ mode, origin, region, auth });
+                let modelsUrl;
+                /** @type {Record<string, string>} */
+                let modelHeaders = {};
+                if (hasSelfSuppliedAuth && mode !== 'reverse_proxy') {
+                    modelsUrl = buildVertexModelsUrl({ region, origin });
+                } else {
+                    const auth = await getVertexAIAuth(request);
+                    ({ modelsUrl, headers: modelHeaders } = applyVertexModelsAuth({ mode, origin, region, auth }));
+                }
+                applyStatusAdditionalHeaders(modelHeaders, request.body);
 
                 const models = await fetchVertexModels(modelsUrl, { headers: modelHeaders, fetchImpl });
                 console.info('Available Vertex AI models:', models.map(m => m.id));
@@ -870,11 +889,10 @@ router.post('/status', async function (request, statusResponse) {
             apiUrl = ep.apiUrl;
             apiKey = resolveProbeApiKey(SECRET_KEYS.MAKERSUITE, {
                 endpointMode: ep.mode,
-                allowCustomHeaders: false,
             });
             const apiVersion = getConfigValue('gemini.apiVersion', 'v1beta');
 
-            if (!apiKey && !ep.hasCustomUrl) {
+            if (!apiKey && !hasSelfSuppliedAuth && !ep.hasCustomUrl) {
                 if (isDraftProbe) {
                     throw new ProbeError(400, 'missing_api_key', 'Google AI Studio API key is missing.');
                 }
@@ -882,12 +900,21 @@ router.post('/status', async function (request, statusResponse) {
                 return statusResponse.status(400).send({ error: true });
             }
 
+            headers = {};
+            applyStatusAdditionalHeaders(headers, request.body);
+            const googleFetch = Object.keys(headers).length > 0
+                ? (url, init = {}) => {
+                    const mergedHeaders = mergeHeadersCaseInsensitive({ ...(init?.headers || {}) }, headers);
+                    return fetchImpl(url, { ...init, headers: mergedHeaders });
+                }
+                : fetchImpl;
+
             if (isDraftProbe) {
                 const modelsUrlObj = new URL(`${apiUrl}/${apiVersion}/models`);
-                if (apiKey || ep.mode === 'official' || (ep.mode === 'reverse_proxy' && !draftNoAuth)) {
+                if (apiKey || (ep.mode === 'official' && !hasSelfSuppliedAuth) || (ep.mode === 'reverse_proxy' && !draftNoAuth && !hasSelfSuppliedAuth)) {
                     modelsUrlObj.searchParams.set('key', apiKey);
                 }
-                const models = await fetchGoogleModels(modelsUrlObj.toString(), fetchImpl, {
+                const models = await fetchGoogleModels(modelsUrlObj.toString(), googleFetch, {
                     signal: abortController.signal,
                     byteBudget,
                 });
@@ -895,12 +922,12 @@ router.post('/status', async function (request, statusResponse) {
                 return statusResponse.send({ data: models });
             }
 
-            const modelsUrl = ep.mode === 'base_url' && !apiKey
+            const modelsUrl = ((ep.mode === 'base_url' || hasSelfSuppliedAuth) && !apiKey)
                 ? `${apiUrl}/${apiVersion}/models`
                 : `${apiUrl}/${apiVersion}/models?key=${encodeURIComponent(apiKey)}`;
 
             try {
-                const models = await fetchGoogleModels(modelsUrl, fetchImpl);
+                const models = await fetchGoogleModels(modelsUrl, googleFetch);
                 console.info('Available Google AI Studio models:', models.map(m => m.id));
                 return statusResponse.send({ data: models });
             } catch (error) {
@@ -914,12 +941,10 @@ router.post('/status', async function (request, statusResponse) {
             }
         } else if (source === CHAT_COMPLETION_SOURCES.AZURE_OPENAI) {
             const { azure_base_url, azure_deployment_name, azure_api_version } = request.body;
-            apiKey = resolveProbeApiKey(SECRET_KEYS.AZURE_OPENAI, {
-                allowCustomHeaders: false,
-            });
+            apiKey = resolveProbeApiKey(SECRET_KEYS.AZURE_OPENAI);
 
             // 1) Validate configuration from the frontend
-            if (!apiKey || !azure_base_url || !azure_deployment_name || !azure_api_version) {
+            if ((!apiKey && !hasSelfSuppliedAuth) || !azure_base_url || !azure_deployment_name || !azure_api_version) {
                 if (isDraftProbe) {
                     throw new ProbeError(400, 'invalid_request', 'Azure configuration is incomplete.');
                 }
@@ -933,10 +958,23 @@ router.post('/status', async function (request, statusResponse) {
             const chatUrl = new URL(`/openai/deployments/${azure_deployment_name}/chat/completions`, azure_base_url);
             chatUrl.searchParams.set('api-version', azure_api_version);
 
+            const azureGetHeaders = {
+                ...(apiKey ? { 'api-key': apiKey } : {}),
+                'Accept': 'application/json',
+            };
+            applyStatusAdditionalHeaders(azureGetHeaders, request.body);
+
+            const azureChatHeaders = {
+                ...(apiKey ? { 'api-key': apiKey } : {}),
+                'Content-Type': 'application/json',
+                'Accept': 'application/json',
+            };
+            applyStatusAdditionalHeaders(azureChatHeaders, request.body);
+
             if (isDraftProbe) {
                 const apiConfigTest = await fetchImpl(modelsUrl, {
                     method: 'GET',
-                    headers: { 'api-key': apiKey, 'Accept': 'application/json' },
+                    headers: azureGetHeaders,
                     signal: abortController.signal,
                 });
                 if (!apiConfigTest.ok) {
@@ -952,7 +990,7 @@ router.post('/status', async function (request, statusResponse) {
                 };
                 const modelRequest = await fetchImpl(chatUrl, {
                     method: 'POST',
-                    headers: { 'api-key': apiKey, 'Content-Type': 'application/json', 'Accept': 'application/json' },
+                    headers: azureChatHeaders,
                     body: JSON.stringify(modelPayload),
                     signal: abortController.signal,
                 });
@@ -973,7 +1011,7 @@ router.post('/status', async function (request, statusResponse) {
                 // ---- A) GET /models: fast sanity check for endpoint + api key + api version ----
                 const apiConfigTest = await fetchImpl(modelsUrl, {
                     method: 'GET',
-                    headers: { 'api-key': apiKey, 'Accept': 'application/json' },
+                    headers: azureGetHeaders,
                 });
 
                 if (!apiConfigTest.ok) {
@@ -997,7 +1035,7 @@ router.post('/status', async function (request, statusResponse) {
 
                 const modelRequest = await fetchImpl(chatUrl, {
                     method: 'POST',
-                    headers: { 'api-key': apiKey, 'Content-Type': 'application/json', 'Accept': 'application/json' },
+                    headers: azureChatHeaders,
                     body: JSON.stringify(modelPayload),
                 });
 
@@ -1042,13 +1080,9 @@ router.post('/status', async function (request, statusResponse) {
                 apiKey = resolveProbeApiKey(SECRET_KEYS.WORKERS_AI, { endpointMode: ep.mode });
                 headers = {};
             } else {
-                apiKey = isDraftProbe && draftNoAuth
-                    ? ''
-                    : (isDraftProbe && draftApiKey
-                        ? draftApiKey
-                        : resolveRequestSecret(request, SECRET_KEYS.WORKERS_AI));
+                apiKey = resolveProbeApiKey(SECRET_KEYS.WORKERS_AI);
 
-                if (!apiKey) {
+                if (!apiKey && !hasSelfSuppliedAuth) {
                     if (isDraftProbe) {
                         throw new ProbeError(400, 'missing_api_key', 'Cloudflare Workers AI API key is missing.');
                     }
@@ -1069,12 +1103,15 @@ router.post('/status', async function (request, statusResponse) {
                 modelsUrl.searchParams.set('task', 'Text Generation');
                 modelsUrl.searchParams.set('per_page', '1000');
 
+                const workersAiHeaders = {
+                    ...(apiKey ? { 'Authorization': 'Bearer ' + apiKey } : {}),
+                };
+                applyStatusAdditionalHeaders(workersAiHeaders, request.body);
+
                 if (isDraftProbe) {
                     const response = await fetchImpl(modelsUrl, {
                         method: 'GET',
-                        headers: {
-                            'Authorization': 'Bearer ' + apiKey,
-                        },
+                        headers: workersAiHeaders,
                         signal: abortController.signal,
                     });
                     const data = await readProbeJsonResponse(response, byteBudget, abortController.signal);
@@ -1088,9 +1125,7 @@ router.post('/status', async function (request, statusResponse) {
                 try {
                     const response = await fetchImpl(modelsUrl, {
                         method: 'GET',
-                        headers: {
-                            'Authorization': 'Bearer ' + apiKey,
-                        },
+                        headers: workersAiHeaders,
                     });
 
                     if (response.ok) {
@@ -1119,8 +1154,8 @@ router.post('/status', async function (request, statusResponse) {
             return statusResponse.status(400).send({ error: true });
         }
 
-        if (source !== CHAT_COMPLETION_SOURCES.CUSTOM && canApplyLegacyCustomHeaders) {
-            mergeHeadersWithYamlCaseInsensitive(headers, request.body.custom_include_headers);
+        if (source !== CHAT_COMPLETION_SOURCES.CUSTOM) {
+            applyStatusAdditionalHeaders(headers, request.body);
         }
 
         if (!apiKey && !hasSelfSuppliedAuth && !hasCustomUrl && source !== CHAT_COMPLETION_SOURCES.CUSTOM && !(isDraftProbe && draftNoAuth && source === CHAT_COMPLETION_SOURCES.POLLINATIONS)) {

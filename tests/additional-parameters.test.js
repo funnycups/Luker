@@ -229,3 +229,207 @@ describe('through the generate endpoint', () => {
         expect(sent2.headers['x-api-key']).toBeUndefined();
     });
 });
+
+describe('through the status endpoint', () => {
+    let directory;
+    let server;
+    let base;
+
+    const postStatus = body => fetch(`${base}/chat/status`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+    });
+
+    const clearSecrets = () => {
+        const fp = path.join(directory, 'secrets.json');
+        if (fs.existsSync(fp)) fs.unlinkSync(fp);
+    };
+
+    const mockUpstreamOk = () => {
+        upstream.mockImplementation(async (url) => {
+            const urlStr = String(url);
+            if (urlStr.includes('/v1beta/models')) {
+                return new Response(JSON.stringify({
+                    models: [{ name: 'models/gemini-2.5-flash', supportedGenerationMethods: ['generateContent'] }],
+                }), { status: 200, headers: { 'content-type': 'application/json' } });
+            }
+            if (urlStr.includes('/publishers/google/models')) {
+                return new Response(JSON.stringify({
+                    publisherModels: [{ name: 'publishers/google/models/gemini-2.5-pro' }],
+                }), { status: 200, headers: { 'content-type': 'application/json' } });
+            }
+            if (urlStr.includes('api.fireworks.ai')) {
+                return new Response(JSON.stringify({
+                    models: [{ name: 'accounts/fireworks/models/test', displayName: 'Test', contextLength: 8192 }],
+                }), { status: 200, headers: { 'content-type': 'application/json' } });
+            }
+            if (urlStr.includes('/ai/models/search')) {
+                return new Response(JSON.stringify({
+                    result: [{ name: '@cf/meta/llama-3.3-70b-instruct-fp8-fast' }],
+                }), { status: 200, headers: { 'content-type': 'application/json' } });
+            }
+            if (urlStr.includes('/openai/deployments/')) {
+                return new Response(JSON.stringify({ model: 'gpt-4o-azure' }), {
+                    status: 200,
+                    headers: { 'content-type': 'application/json' },
+                });
+            }
+            return new Response(JSON.stringify({ data: [{ id: 'model-1' }] }), {
+                status: 200,
+                headers: { 'content-type': 'application/json' },
+            });
+        });
+    };
+
+    beforeAll(async () => {
+        const { initStorage } = await import('../src/storage/index.js');
+        directory = fs.mkdtempSync(path.join(os.tmpdir(), 'st-additional-status-'));
+        fs.writeFileSync(path.join(directory, 'settings.json'), JSON.stringify({}));
+        await initStorage({
+            mode: 'fs',
+            directoriesByHandle: () => ({ root: directory }),
+        });
+        const { default: express } = await import('express');
+        const { router: chat } = await import('../src/endpoints/backends/chat-completions.js');
+        const app = express();
+        app.use(express.json());
+        app.use((req, res, next) => { req.user = { directories: { root: directory }, profile: { handle: 'synthetic', name: 'Synthetic' } }; next(); });
+        app.use('/chat', chat);
+        server = app.listen(0, '127.0.0.1');
+        await new Promise(resolve => server.once('listening', resolve));
+        base = `http://127.0.0.1:${server.address().port}`;
+    });
+
+    afterAll(async () => {
+        if (server) await new Promise(resolve => server.close(resolve));
+        const { getStorageEngine } = await import('../src/storage/index.js');
+        const engine = getStorageEngine();
+        if (engine && typeof engine.close === 'function') {
+            await engine.close();
+        }
+        if (directory) fs.rmSync(directory, { recursive: true, force: true });
+    });
+
+    beforeEach(() => {
+        clearSecrets();
+        upstream.mockReset();
+        mockUpstreamOk();
+    });
+
+    test.each([
+        { source: 'openai', secretKey: SECRET_KEYS.OPENAI, expectedAuthHeader: ['Authorization', 'Bearer synthetic-key'] },
+        { source: 'mistralai', secretKey: SECRET_KEYS.MISTRALAI, expectedAuthHeader: ['Authorization', 'Bearer synthetic-key'] },
+        { source: 'xai', secretKey: SECRET_KEYS.XAI, expectedAuthHeader: ['Authorization', 'Bearer synthetic-key'] },
+        { source: 'moonshot', secretKey: SECRET_KEYS.MOONSHOT, expectedAuthHeader: ['Authorization', 'Bearer synthetic-key'] },
+        { source: 'openrouter', secretKey: SECRET_KEYS.OPENROUTER, expectedAuthHeader: ['Authorization', 'Bearer synthetic-key'] },
+        { source: 'deepseek', secretKey: SECRET_KEYS.DEEPSEEK, expectedAuthHeader: ['Authorization', 'Bearer synthetic-key'] },
+        { source: 'openai_responses', secretKey: SECRET_KEYS.OPENAI_RESPONSES, expectedAuthHeader: ['Authorization', 'Bearer synthetic-key'] },
+        { source: 'siliconflow', secretKey: SECRET_KEYS.SILICONFLOW, expectedAuthHeader: ['Authorization', 'Bearer synthetic-key'] },
+        { source: 'claude', secretKey: SECRET_KEYS.CLAUDE, expectedAuthHeader: ['x-api-key', 'synthetic-key'] },
+        { source: 'fireworks', secretKey: SECRET_KEYS.FIREWORKS, expectedAuthHeader: ['Authorization', 'Bearer synthetic-key'] },
+        { source: 'workers_ai', secretKey: SECRET_KEYS.WORKERS_AI, extraBody: { workers_ai_account_id: 'acct-1' }, expectedAuthHeader: ['Authorization', 'Bearer synthetic-key'] },
+        { source: 'azure_openai', secretKey: SECRET_KEYS.AZURE_OPENAI, extraBody: { azure_base_url: 'https://azure.test', azure_deployment_name: 'dep-1', azure_api_version: '2024-02-01' }, expectedAuthHeader: ['api-key', 'synthetic-key'] },
+    ])('/status merges non-reserved additional_parameters.include_headers and drops reserved credential overrides for $source', async ({ source, secretKey, extraBody = {}, expectedAuthHeader }) => {
+        const manager = new SecretManager({ root: directory });
+        manager.writeSecret(secretKey, 'synthetic-key', source);
+
+        const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            const res = await postStatus({
+                chat_completion_source: source,
+                ...extraBody,
+                additional_parameters: {
+                    include_headers: 'X-Probe-Tag: allowed\nAuthorization: Bearer hijack\nx-api-key: hijack\nx-goog-api-key: hijack\napi-key: hijack',
+                },
+            });
+            expect(res.status).toBe(200);
+            expect(upstream).toHaveBeenCalled();
+
+            const [, options] = upstream.mock.calls[0];
+            const [headerName, headerValue] = expectedAuthHeader;
+            expect(options.headers['X-Probe-Tag']).toBe('allowed');
+            expect(options.headers[headerName]).toBe(headerValue);
+        } finally {
+            warn.mockRestore();
+        }
+    });
+
+    test('/status merges non-reserved additional_parameters.include_headers and preserves query key auth for makersuite', async () => {
+        const manager = new SecretManager({ root: directory });
+        manager.writeSecret(SECRET_KEYS.MAKERSUITE, 'synthetic-key', 'makersuite');
+
+        const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            const res = await postStatus({
+                chat_completion_source: 'makersuite',
+                additional_parameters: {
+                    include_headers: 'X-Probe-Tag: allowed\nAuthorization: Bearer hijack\nx-api-key: hijack\nx-goog-api-key: hijack\napi-key: hijack',
+                },
+            });
+            expect(res.status).toBe(200);
+            expect(upstream).toHaveBeenCalled();
+
+            const [url, options] = upstream.mock.calls[0];
+            expect(String(url)).toContain('key=synthetic-key');
+            expect(options.headers['X-Probe-Tag']).toBe('allowed');
+            expect(options.headers['x-goog-api-key']).toBeUndefined();
+            expect(options.headers.Authorization).toBeUndefined();
+        } finally {
+            warn.mockRestore();
+        }
+    });
+
+    test.each([
+        { source: 'openai', extraBody: {} },
+        { source: 'makersuite', extraBody: {} },
+        { source: 'mistralai', extraBody: {} },
+        { source: 'xai', extraBody: {} },
+        { source: 'moonshot', extraBody: {} },
+        { source: 'claude', extraBody: {} },
+        { source: 'workers_ai', extraBody: { workers_ai_account_id: 'acct-1' } },
+        { source: 'azure_openai', extraBody: { azure_base_url: 'https://azure.test', azure_deployment_name: 'dep-1', azure_api_version: '2024-02-01' } },
+    ])('/status rejects missing key with 400 when only additional_parameters.include_headers carries reserved auth for $source', async ({ source, extraBody }) => {
+        const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            const res = await postStatus({
+                chat_completion_source: source,
+                ...extraBody,
+                additional_parameters: {
+                    include_headers: 'Authorization: Bearer disallowed\nx-api-key: disallowed\nx-goog-api-key: disallowed\napi-key: disallowed',
+                },
+            });
+            expect(res.status).toBe(400);
+            expect(upstream).not.toHaveBeenCalled();
+        } finally {
+            warn.mockRestore();
+        }
+    });
+
+    test.each([
+        { source: 'openai', authHeader: ['Authorization', 'Bearer self-oai'], extraBody: {} },
+        { source: 'makersuite', authHeader: ['x-goog-api-key', 'AIzaSelfMs'], extraBody: {}, expectNoKeyParam: true },
+        { source: 'mistralai', authHeader: ['Authorization', 'Bearer self-mistral'], extraBody: {} },
+        { source: 'xai', authHeader: ['Authorization', 'Bearer self-xai'], extraBody: {} },
+        { source: 'moonshot', authHeader: ['Authorization', 'Bearer self-moonshot'], extraBody: {} },
+        { source: 'claude', authHeader: ['x-api-key', 'sk-self-claude'], extraBody: {} },
+        { source: 'fireworks', authHeader: ['Authorization', 'Bearer self-fw'], extraBody: { draft_probe: true } },
+        { source: 'workers_ai', authHeader: ['Authorization', 'Bearer self-cf'], extraBody: { workers_ai_account_id: 'acct-1' } },
+        { source: 'vertexai', authHeader: ['Authorization', 'Bearer self-vx'], extraBody: { vertexai_region: 'us-central1' } },
+        { source: 'azure_openai', authHeader: ['api-key', 'self-azure-key'], extraBody: { azure_base_url: 'https://azure.test', azure_deployment_name: 'dep-1', azure_api_version: '2024-02-01' } },
+    ])('/status accepts legacy custom_include_headers self-supplied auth with zero saved secrets for $source', async ({ source, authHeader, extraBody, expectNoKeyParam = false }) => {
+        const [headerName, headerValue] = authHeader;
+        const res = await postStatus({
+            chat_completion_source: source,
+            ...extraBody,
+            custom_include_headers: `${headerName}: ${headerValue}\nX-Custom-Tag: ok`,
+        });
+        expect(res.status).toBe(200);
+        expect(upstream).toHaveBeenCalled();
+
+        const [url, options] = upstream.mock.calls[0];
+        expect(options.headers[headerName]).toBe(headerValue);
+        expect(options.headers['X-Custom-Tag']).toBe('ok');
+        expect(expectNoKeyParam && String(url).includes('key=')).toBe(false);
+    });
+});

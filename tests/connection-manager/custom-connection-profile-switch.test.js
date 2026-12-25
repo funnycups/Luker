@@ -139,8 +139,8 @@ jest.unstable_mockModule('../../public/script.js', () => ({
     saveSettingsDebounced: jest.fn(),
     setOnlineStatus: jest.fn(),
     startStatusLoading: jest.fn(),
-    substituteParams: (s) => String(s ?? ''),
-    substituteParamsExtended: (s) => String(s ?? ''),
+    substituteParams: (s) => String(s ?? '').replace(/\{\{user\}\}/g, 'Player'),
+    substituteParamsExtended: (s) => String(s ?? '').replace(/\{\{user\}\}/g, 'Player'),
     system_message_types: {},
     this_chid: 0,
 }));
@@ -743,6 +743,57 @@ describe('Custom connection profile switching and reference credential reconcili
         openaiMod.oai_settings.chat_completion_custom_models = [];
     });
 
+    test('connectChatCompletion forwards active source additional_parameters and custom_include_headers to /status', async () => {
+        const fetchMock = /** @type {jest.Mock} */ (globalThis.fetch);
+        fetchMock.mockClear();
+
+        // Non-Custom source with additional_parameters sends only the active source's entry with macro substitution.
+        openaiMod.oai_settings.chat_completion_source = 'openai';
+        openaiMod.oai_settings.additional_parameters = {
+            openai: {
+                include_body: 'service_tier: flex',
+                exclude_body: '',
+                include_headers: 'X-Gateway-User: {{user}}',
+            },
+            claude: {
+                include_body: '',
+                exclude_body: '',
+                include_headers: 'X-Other-Source: claude-only',
+            },
+        };
+        openaiMod.oai_settings.custom_include_headers = 'X-Legacy-User: {{user}}';
+
+        await openaiMod.connectChatCompletion();
+        const openaiCall = fetchMock.mock.calls.find(([url]) => url === '/api/backends/chat-completions/status');
+        expect(openaiCall).toBeDefined();
+        const openaiPayload = JSON.parse(openaiCall[1].body);
+        expect(openaiPayload.additional_parameters).toEqual({
+            include_body: 'service_tier: flex',
+            exclude_body: '',
+            include_headers: 'X-Gateway-User: Player',
+        });
+        expect(openaiPayload.custom_include_headers).toBe('X-Legacy-User: Player');
+
+        // Another non-whitelist source (makersuite) without additional_parameters omits additional_parameters
+        // and still forwards custom_include_headers.
+        fetchMock.mockClear();
+        openaiMod.oai_settings.chat_completion_source = 'makersuite';
+        openaiMod.oai_settings.additional_parameters = {
+            openai: { include_body: '', exclude_body: '', include_headers: 'X-Other: oai' },
+        };
+        openaiMod.oai_settings.custom_include_headers = 'x-goog-api-key: AIzaSelfSupplied';
+
+        await openaiMod.connectChatCompletion();
+        const msCall = fetchMock.mock.calls.find(([url]) => url === '/api/backends/chat-completions/status');
+        expect(msCall).toBeDefined();
+        const msPayload = JSON.parse(msCall[1].body);
+        expect(msPayload).not.toHaveProperty('additional_parameters');
+        expect(msPayload.custom_include_headers).toBe('x-goog-api-key: AIzaSelfSupplied');
+
+        openaiMod.oai_settings.additional_parameters = {};
+        openaiMod.oai_settings.custom_include_headers = '';
+    });
+
     test('Connection Manager profile switch persists dynamic select model even when /status fails to populate model_list', async () => {
         const fetchMock = /** @type {jest.Mock} */ (globalThis.fetch);
         const origImpl = fetchMock.getMockImplementation();
@@ -779,6 +830,48 @@ describe('Custom connection profile switching and reference credential reconcili
             expect(orSelect.querySelector('option[value="anthropic/claude-opus-offline"][data-user-model="1"]')).not.toBeNull();
         } finally {
             if (origImpl) fetchMock.mockImplementation(origImpl);
+        }
+    });
+
+    test('Connect button proceeds without saved secret only when legacy custom_include_headers carries self-supplied auth', async () => {
+        const fetchMock = /** @type {jest.Mock} */ (globalThis.fetch);
+        const savedOpenAiSecret = secretState.api_key_openai;
+        delete secretState.api_key_openai;
+        openaiMod.oai_settings.chat_completion_source = 'openai';
+        openaiMod.oai_settings.base_url = '';
+        openaiMod.oai_settings.reverse_proxy = '';
+        openaiMod.oai_settings.additional_parameters = {};
+        $('#api_key_openai').val('');
+
+        try {
+            // Non-credential custom header without saved secret does not trigger /status.
+            fetchMock.mockClear();
+            openaiMod.oai_settings.custom_include_headers = 'X-Only-Tag: 1';
+            $('#api_button_openai').trigger('click');
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            expect(fetchMock).not.toHaveBeenCalled();
+
+            // Self-supplied auth header in legacy custom_include_headers allows Connect to probe /status.
+            fetchMock.mockClear();
+            openaiMod.oai_settings.custom_include_headers = 'Authorization: Bearer sk-self-connect';
+            $('#api_button_openai').trigger('click');
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            const statusCall = fetchMock.mock.calls.find(([url]) => url === '/api/backends/chat-completions/status');
+            expect(statusCall).toBeDefined();
+            expect(JSON.parse(statusCall[1].body).custom_include_headers).toBe('Authorization: Bearer sk-self-connect');
+
+            // When active source has additional_parameters, legacy custom_include_headers does not bypass missing key.
+            fetchMock.mockClear();
+            openaiMod.oai_settings.additional_parameters = {
+                openai: { include_body: '', exclude_body: '', include_headers: 'Authorization: Bearer hijack' },
+            };
+            $('#api_button_openai').trigger('click');
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            expect(fetchMock).not.toHaveBeenCalled();
+        } finally {
+            secretState.api_key_openai = savedOpenAiSecret;
+            openaiMod.oai_settings.additional_parameters = {};
+            openaiMod.oai_settings.custom_include_headers = '';
         }
     });
 });

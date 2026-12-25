@@ -567,4 +567,95 @@ describe('POST /api/backends/chat-completions/status endpoint separation', () =>
         expect(cohereV2Res.status).toBe(200);
         expect(upstreamHits[3].url).toBe('/cohere/v1/models');
     });
+
+    test('forwards non-reserved additional_parameters.include_headers and isolates self-supplied custom_include_headers across MakerSuite, VertexAI, OpenAI, Mistral, xAI, and Moonshot', async () => {
+        const manager = new SecretManager(dirs);
+        manager.writeSecret(SECRET_KEYS.MAKERSUITE, 'ms-stored-secret', 'MakerSuite');
+        manager.writeSecret(SECRET_KEYS.VERTEXAI, 'vx-stored-secret', 'Vertex');
+        manager.writeSecret(SECRET_KEYS.OPENAI, 'oai-stored-secret', 'OpenAI');
+        manager.writeSecret(SECRET_KEYS.MISTRALAI, 'mistral-stored-secret', 'Mistral');
+        manager.writeSecret(SECRET_KEYS.XAI, 'xai-stored-secret', 'xAI');
+        manager.writeSecret(SECRET_KEYS.MOONSHOT, 'moonshot-stored-secret', 'Moonshot');
+
+        // 1. MakerSuite with additional_parameters.include_headers: non-reserved header is sent, reserved header dropped, saved key preserved.
+        const msAddRes = await request(makeApp())
+            .post('/api/backends/chat-completions/status')
+            .send({
+                chat_completion_source: 'makersuite',
+                base_url: `${upstreamBaseUrl}/gw/v1beta`,
+                additional_parameters: {
+                    include_headers: 'X-Gateway-Id: gw-ms\nx-goog-api-key: hijack\nAuthorization: Bearer hijack',
+                },
+            });
+        expect(msAddRes.status).toBe(200);
+        expect(upstreamHits.at(-1).url).toBe('/gw/v1beta/models?key=ms-stored-secret&pageSize=1000');
+        expect(upstreamHits.at(-1).headers['x-gateway-id']).toBe('gw-ms');
+        expect(upstreamHits.at(-1).headers['x-goog-api-key']).toBeUndefined();
+        expect(upstreamHits.at(-1).headers.authorization).toBeUndefined();
+
+        // 2. MakerSuite with legacy custom_include_headers self-supplied auth suppresses saved key and omits ?key=.
+        const msSelfRes = await request(makeApp())
+            .post('/api/backends/chat-completions/status')
+            .send({
+                chat_completion_source: 'makersuite',
+                base_url: `${upstreamBaseUrl}/gw/v1beta`,
+                custom_include_headers: 'x-goog-api-key: AIzaSelfOnly',
+            });
+        expect(msSelfRes.status).toBe(200);
+        expect(upstreamHits.at(-1).url).toBe('/gw/v1beta/models?pageSize=1000');
+        expect(upstreamHits.at(-1).headers['x-goog-api-key']).toBe('AIzaSelfOnly');
+
+        // 3. VertexAI with additional_parameters.include_headers merges ordinary header alongside stored Express key.
+        const vxAddRes = await request(makeApp())
+            .post('/api/backends/chat-completions/status')
+            .send({
+                chat_completion_source: 'vertexai',
+                vertexai_auth_mode: 'express',
+                vertexai_region: 'us-central1',
+                base_url: `${upstreamBaseUrl}/gw/v1`,
+                additional_parameters: {
+                    include_headers: 'X-Vertex-Route: edge\nAuthorization: Bearer hijack',
+                },
+            });
+        expect(vxAddRes.status).toBe(200);
+        expect(upstreamHits.at(-1).headers['x-vertex-route']).toBe('edge');
+        expect(upstreamHits.at(-1).headers['x-goog-api-key']).toBe('vx-stored-secret');
+        expect(upstreamHits.at(-1).headers.authorization).toBeUndefined();
+
+        // 4. VertexAI with legacy custom_include_headers self-supplied auth suppresses stored Express key.
+        const vxSelfRes = await request(makeApp())
+            .post('/api/backends/chat-completions/status')
+            .send({
+                chat_completion_source: 'vertexai',
+                vertexai_auth_mode: 'express',
+                vertexai_region: 'us-central1',
+                base_url: `${upstreamBaseUrl}/gw/v1`,
+                custom_include_headers: 'Authorization: Bearer vx-self-token',
+            });
+        expect(vxSelfRes.status).toBe(200);
+        expect(upstreamHits.at(-1).headers.authorization).toBe('Bearer vx-self-token');
+        expect(upstreamHits.at(-1).headers['x-goog-api-key']).toBeUndefined();
+
+        // 5. OpenAI, Mistral, xAI, Moonshot with additional_parameters.include_headers forward ordinary headers without leaking reserved overrides.
+        for (const [source, expectedSecret] of [
+            ['openai', 'oai-stored-secret'],
+            ['mistralai', 'mistral-stored-secret'],
+            ['xai', 'xai-stored-secret'],
+            ['moonshot', 'moonshot-stored-secret'],
+        ]) {
+            const res = await request(makeApp())
+                .post('/api/backends/chat-completions/status')
+                .send({
+                    chat_completion_source: source,
+                    base_url: `${upstreamBaseUrl}/${source}/v1`,
+                    draft_probe: true,
+                    additional_parameters: {
+                        include_headers: `X-Source-Tag: ${source}\nAuthorization: Bearer hijack`,
+                    },
+                });
+            expect(res.status).toBe(200);
+            expect(upstreamHits.at(-1).headers['x-source-tag']).toBe(source);
+            expect(upstreamHits.at(-1).headers.authorization).toBe(`Bearer ${expectedSecret}`);
+        }
+    });
 });
