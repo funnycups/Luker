@@ -11126,9 +11126,12 @@ function customConnectionEdited(field, previousValue) {
     if (customConnectionTransition) return;
     const endpointChanged = field === 'custom_url' && previousValue !== oai_settings.custom_url;
     const active = oai_settings.custom_provider_state?.active;
-    if (endpointChanged && active) {
-        active.credential = active.credential.mode === 'legacy-custom' && active.credential.id
-            ? { mode: 'unbound' } : reconcileCustomCredential(active.auth, active.credential, oai_settings.custom_url);
+    if (endpointChanged && active?.credential?.mode === 'reference') {
+        try {
+            active.credential.endpoint = normalizeCustomEndpoint(oai_settings.custom_url);
+        } catch {
+            // Keep the existing reference credential intact while custom_url is incomplete or empty.
+        }
     }
     customConnectionChanged('edit', { invalidateStatus: endpointChanged || field === 'custom_include_headers', clearModels: endpointChanged });
 }
@@ -11138,7 +11141,6 @@ export function restoreCustomConnection(snapshot, reason = 'profile restore') {
     const value = validateCustomSnapshot(snapshot);
     if (value.credential.mode === 'reference' && !secret_state[value.credential.key]?.some(item => item.id === value.credential.id)) throw new Error('The profile key no longer exists. Choose a stored key.');
     if (value.credential.mode === 'legacy-custom' && value.credential.id && !secret_state[SECRET_KEYS.CUSTOM]?.some(item => item.id === value.credential.id)) throw new Error('The captured Custom key no longer exists. Choose a stored key.');
-    if (value.credential.mode === 'reference' && value.credential.endpoint !== normalizeCustomEndpoint(value.settings.custom_url)) throw new Error('The profile key is not approved for this API root.');
     const oldProviderId = oai_settings.custom_provider_state?.active?.provider?.id ?? null;
     applyCustomSnapshot(oai_settings, value, currentCustomSecretId());
     customConnectionChanged(reason, { oldProviderId, invalidateStatus: true, clearModels: true, clearKey: true });

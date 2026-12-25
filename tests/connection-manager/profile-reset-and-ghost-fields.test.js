@@ -382,7 +382,7 @@ describe('ghost api-url cleanup and default resets on profile switch (1.3)', () 
         });
     });
 
-    test('normalizeConnectionProfile clears ghost api-url on cc sources that do not support api-url', () => {
+    test('normalizeConnectionProfile deletes ghost api-url on cc sources that do not support api-url', () => {
         const ghostProfile = {
             id: 'ghost-openai',
             mode: 'cc',
@@ -392,7 +392,7 @@ describe('ghost api-url cleanup and default resets on profile switch (1.3)', () 
         };
         const mutated = normalizeConnectionProfile(ghostProfile);
         expect(mutated).toBe(true);
-        expect(ghostProfile['api-url']).toBe('');
+        expect(ghostProfile['api-url']).toBeUndefined();
     });
 
     test('updating a custom profile after switching to openai deletes stale api-url and empty non-allow-empty fields', async () => {
@@ -502,5 +502,27 @@ describe('ghost api-url cleanup and default resets on profile switch (1.3)', () 
             exclude_body: '- temperature',
             include_headers: 'X-Legacy: 1',
         });
+    });
+
+    test('switching to a partial cc profile without api or api-url preserves active oai_settings.custom_url', async () => {
+        oai_settings.chat_completion_source = 'custom';
+        oai_settings.custom_url = 'https://active-custom.example/v1';
+
+        const partialProfile = {
+            id: 'prof-partial-cc',
+            name: 'Partial CC Model Only',
+            mode: 'cc',
+            model: 'gpt-5-mini',
+        };
+        extension_settings.connectionManager.profiles.push(partialProfile);
+        const selectEl = document.getElementById('connection_profiles');
+        selectEl.appendChild(new Option('Partial CC Model Only', 'prof-partial-cc'));
+
+        selectEl.value = 'prof-partial-cc';
+        await changeHandlers.get(selectEl).call(selectEl);
+
+        expect(oai_settings.custom_url).toBe('https://active-custom.example/v1');
+        expect(Object.hasOwn(partialProfile, 'api-url')).toBe(false);
+        expect(slashCommands['api-url'].callback).not.toHaveBeenCalled();
     });
 });

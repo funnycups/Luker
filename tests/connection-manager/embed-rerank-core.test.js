@@ -23,6 +23,8 @@ import {
     listEmbeddingSourceDefs,
     listRerankSourceDefs,
     compactProfile,
+    normalizeEmbedRerankProfile,
+    shouldRequireStrictSecretId,
     validateProfileFields,
 } from '../../public/scripts/extensions/connection-manager/embed-rerank-core.js';
 
@@ -502,5 +504,36 @@ describe('validateProfileFields — assembly + compaction', () => {
     test('takenNames omitted defaults to empty (no false positives)', () => {
         const result = validateProfileFields(EMBED_MODE, { name: 'New', source: 'openai' });
         expect(result.ok).toBe(true);
+    });
+
+    test('normalizeEmbedRerankProfile derives strict-secret-id for keyless custom-URL cloud profiles and strips it when credentials or official URL are used', () => {
+        const keylessCustom = normalizeEmbedRerankProfile(EMBED_MODE, {
+            name: 'Local Compat',
+            source: 'openai',
+            model: 'bge-m3',
+            'api-url': 'http://127.0.0.1:8080/v1',
+        }, { id: 'e-1' });
+        expect(keylessCustom).toEqual({
+            id: 'e-1',
+            mode: EMBED_MODE,
+            name: 'Local Compat',
+            source: 'openai',
+            model: 'bge-m3',
+            'api-url': 'http://127.0.0.1:8080/v1',
+            'strict-secret-id': true,
+        });
+        expect(shouldRequireStrictSecretId(keylessCustom, EMBED_MODE)).toBe(true);
+
+        const withProxyPw = normalizeEmbedRerankProfile(EMBED_MODE, { 'proxy-password': 'sk-1' }, keylessCustom);
+        expect(withProxyPw['strict-secret-id']).toBeUndefined();
+        expect(shouldRequireStrictSecretId(withProxyPw, EMBED_MODE)).toBe(false);
+
+        const ollamaLocal = normalizeEmbedRerankProfile(EMBED_MODE, {
+            name: 'Ollama',
+            source: 'ollama',
+            model: 'mxbai-embed-large',
+            'api-url': 'http://127.0.0.1:11434',
+        });
+        expect(ollamaLocal['strict-secret-id']).toBeUndefined();
     });
 });

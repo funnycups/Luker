@@ -24,8 +24,8 @@ const { resolveChatCompletionRequestProfile } = await import(
     '../../public/scripts/extensions/connection-manager/profile-resolver.js'
 );
 
-describe('CC profile normalization backfills canonical defaults and removes legacy exclude', () => {
-    test('backfills all canonical CC_PROFILE_DEFAULTS on minimal cc profiles so switching clears stale values', () => {
+describe('CC profile normalization avoids in-place default backfill while command execution applies canonical resets', () => {
+    test('does not mutate undeclared CC_PROFILE_DEFAULTS fields onto minimal cc profiles while resolveProfileCommandExecution computes canonical resets', () => {
         const legacyGeminiProfile = {
             id: 'legacy-gemini',
             name: 'Legacy Gemini',
@@ -36,13 +36,10 @@ describe('CC profile normalization backfills canonical defaults and removes lega
 
         const mutated = normalizeConnectionProfile(legacyGeminiProfile);
 
-        expect(mutated).toBe(true);
-        for (const [field, expectedDefault] of Object.entries(CC_PROFILE_DEFAULTS)) {
-            expect(legacyGeminiProfile[field]).toBe(expectedDefault);
+        expect(mutated).toBe(false);
+        for (const field of Object.keys(CC_PROFILE_DEFAULTS)) {
+            expect(Object.hasOwn(legacyGeminiProfile, field)).toBe(false);
         }
-        expect(legacyGeminiProfile['function-calling-plain-text']).toBe('false');
-        expect(legacyGeminiProfile['prompt-post-processing']).toBe('none');
-        expect(legacyGeminiProfile['openrouter-middleout']).toBe('on');
         expect(Object.hasOwn(legacyGeminiProfile, 'exclude')).toBe(false);
 
         for (const command of ['custom-include-body', 'custom-exclude-body', 'custom-include-headers']) {
@@ -64,12 +61,11 @@ describe('CC profile normalization backfills canonical defaults and removes lega
         });
     });
 
-    test('backfills nullish fields while preserving explicit values', () => {
+    test('preserves explicit values and skips api-url reset on partial cc profiles without api', () => {
         const profile = {
             id: 'partial-cc',
             name: 'Partial CC',
             mode: 'cc',
-            api: 'custom',
             'custom-models': '[]',
             'custom-include-body': 'top_k: 20',
             'custom-exclude-body': null,
@@ -80,15 +76,26 @@ describe('CC profile normalization backfills canonical defaults and removes lega
 
         const mutated = normalizeConnectionProfile(profile);
 
-        expect(mutated).toBe(true);
+        expect(mutated).toBe(false);
         expect(profile['custom-include-body']).toBe('top_k: 20');
-        expect(profile['custom-exclude-body']).toBe('');
-        expect(profile['custom-include-headers']).toBe('');
+        expect(profile['custom-exclude-body']).toBeNull();
+        expect(profile['custom-include-headers']).toBeUndefined();
         expect(profile['function-calling-plain-text']).toBe('true');
         expect(profile['prompt-post-processing']).toBe('merge');
+        expect(resolveProfileCommandExecution(profile, 'custom-exclude-body')).toEqual({
+            skip: false,
+            argument: '',
+            forceEmpty: true,
+        });
+        expect(resolveProfileCommandExecution(profile, 'custom-include-headers')).toEqual({
+            skip: false,
+            argument: '',
+            forceEmpty: true,
+        });
+        expect(resolveProfileCommandExecution(profile, 'api-url')).toEqual({ skip: true });
     });
 
-    test('strips legacy profile.exclude and backfills omitted fields instead of preserving exclusions', () => {
+    test('strips legacy profile.exclude without writing undeclared fields while execution still resets them', () => {
         const legacyExcludedProfile = {
             id: 'legacy-excluded-cc',
             name: 'Legacy Excluded',
@@ -102,8 +109,8 @@ describe('CC profile normalization backfills canonical defaults and removes lega
 
         expect(mutated).toBe(true);
         expect(Object.hasOwn(legacyExcludedProfile, 'exclude')).toBe(false);
-        expect(legacyExcludedProfile['custom-include-body']).toBe('');
-        expect(legacyExcludedProfile['function-calling-plain-text']).toBe('false');
+        expect(Object.hasOwn(legacyExcludedProfile, 'custom-include-body')).toBe(false);
+        expect(Object.hasOwn(legacyExcludedProfile, 'function-calling-plain-text')).toBe(false);
         expect(resolveProfileCommandExecution(legacyExcludedProfile, 'custom-include-body')).toEqual({
             skip: false,
             argument: '',

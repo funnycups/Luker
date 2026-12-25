@@ -482,30 +482,50 @@ describe('Custom connection profile switching and reference credential reconcili
         });
     });
 
-    test('/api-url setApiUrlCallback triggers input before mutating oai_settings.custom_url so active reference credential reconciles', async () => {
+    test('/api-url setApiUrlCallback updates reference credential endpoint when valid and keeps binding intact when cleared', async () => {
         const custom1 = makeCustomProfile('custom-1', 'Custom Relay 1', 'https://relay-one.example/v1', 'sec-custom-1');
         openaiMod.restoreCustomConnection(custom1['custom-connection']);
         expect(openaiMod.oai_settings.custom_provider_state?.active?.credential?.mode).toBe('reference');
 
         const apiUrlCmd = slashParserMod.SlashCommandParser.commands['api-url'];
-        await apiUrlCmd.callback({ connect: 'false', quiet: 'true', force: 'false' }, 'https://changed-relay.example/v1');
+        await apiUrlCmd.callback({ connect: 'false', quiet: 'true', force: 'false' }, 'https://changed-relay.example/v1/');
 
-        expect(openaiMod.oai_settings.custom_url).toBe('https://changed-relay.example/v1');
-        expect(openaiMod.oai_settings.custom_provider_state?.active?.credential).toEqual({ mode: 'unbound' });
+        expect(openaiMod.oai_settings.custom_url).toBe('https://changed-relay.example/v1/');
+        expect(openaiMod.oai_settings.custom_provider_state?.active?.credential).toEqual({
+            mode: 'reference',
+            key: 'api_key_custom',
+            id: 'sec-custom-1',
+            endpoint: 'https://changed-relay.example/v1',
+        });
         expect(() => openaiMod.captureCurrentCustomConnection()).not.toThrow();
 
-        // Forced empty reset via /api-url force=true also reconciles active reference credential to unbound.
-        openaiMod.restoreCustomConnection(custom1['custom-connection']);
+        // Forced empty reset via /api-url force=true preserves the reference credential without throwing on capture.
         await apiUrlCmd.callback({ connect: 'false', quiet: 'true', force: 'true' }, '');
         expect(openaiMod.oai_settings.custom_url).toBe('');
-        expect(openaiMod.oai_settings.custom_provider_state?.active?.credential).toEqual({ mode: 'unbound' });
+        expect(openaiMod.oai_settings.custom_provider_state?.active?.credential).toEqual({
+            mode: 'reference',
+            key: 'api_key_custom',
+            id: 'sec-custom-1',
+            endpoint: 'https://changed-relay.example/v1',
+        });
         expect(() => openaiMod.captureCurrentCustomConnection()).not.toThrow();
+
+        // restoreCustomConnection also accepts snapshots whose credential.endpoint differs from settings.custom_url.
+        const shiftedSnapshot = structuredClone(custom1['custom-connection']);
+        shiftedSnapshot.settings.custom_url = 'https://migrated-relay.example/v1';
+        expect(() => openaiMod.restoreCustomConnection(shiftedSnapshot)).not.toThrow();
+        expect(openaiMod.oai_settings.custom_url).toBe('https://migrated-relay.example/v1');
+        expect(openaiMod.oai_settings.custom_provider_state?.active?.credential).toMatchObject({
+            mode: 'reference',
+            key: 'api_key_custom',
+            id: 'sec-custom-1',
+        });
     });
 
-    test('loadOpenAISettings explicitly logs and reconciles persisted corrupted custom_provider_state so profile switching recovers after startup', async () => {
+    test('loadOpenAISettings clears stale non-custom custom_provider_state, preserves custom reference credentials, and repairs real policy corruption', async () => {
         const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
         try {
-            const corruptedPersistedSettings = {
+            const staleNonCustomSettings = {
                 ...structuredClone(openaiMod.oai_settings),
                 chat_completion_source: 'openai',
                 custom_url: '',
@@ -534,14 +554,14 @@ describe('Custom connection profile switching and reference credential reconcili
 
             openaiMod.loadOpenAISettings(
                 { openai_setting_names: { Default: 0 }, openai_settings: [{}] },
-                corruptedPersistedSettings,
+                staleNonCustomSettings,
             );
 
-            // Corruption must be surfaced explicitly in error logs, never silently swallowed.
-            expect(consoleErrorSpy).toHaveBeenCalledWith(expect.stringMatching(/stale-approved\.example\/v1/));
+            // Stale active binding on non-custom source is explicitly logged and cleared.
+            expect(consoleErrorSpy).toHaveBeenCalledWith(expect.stringMatching(/chat_completion_source is "openai"/));
             expect(openaiMod.oai_settings.custom_provider_state?.active).toBeNull();
 
-            // Switching to a Custom profile immediately after startup must now succeed.
+            // Switching to a Custom profile immediately after startup succeeds.
             const custom2 = makeCustomProfile('custom-2', 'Custom Relay 2', 'https://relay-two.example/v1', 'sec-custom-1');
             extensionSettings.connectionManager.profiles = [custom2];
             extensionSettings.connectionManager.selectedProfile = null;
@@ -551,21 +571,59 @@ describe('Custom connection profile switching and reference credential reconcili
             expect(extensionSettings.connectionManager.selectedProfile).toBe('custom-2');
             expect(openaiMod.oai_settings.custom_url).toBe('https://relay-two.example/v1');
 
-            // Also verify startup recovery when chat_completion_source itself was persisted as 'custom' with empty custom_url + reference credential.
+            // On custom source, a reference credential with a changed/empty custom_url is kept intact.
             consoleErrorSpy.mockClear();
             openaiMod.loadOpenAISettings(
                 { openai_setting_names: { Default: 0 }, openai_settings: [{}] },
                 {
-                    ...corruptedPersistedSettings,
+                    ...staleNonCustomSettings,
                     chat_completion_source: 'custom',
                 },
             );
-            expect(consoleErrorSpy).toHaveBeenCalledWith(expect.stringMatching(/stale-approved\.example\/v1/));
-            expect(openaiMod.oai_settings.custom_provider_state?.active?.credential).toEqual({ mode: 'unbound' });
-            expect($('#custom_provider_error').text()).toMatch(/Select a key again|API root/i);
+            expect(consoleErrorSpy).not.toHaveBeenCalled();
+            expect(openaiMod.oai_settings.custom_provider_state?.active?.credential).toEqual({
+                mode: 'reference',
+                key: 'api_key_custom',
+                id: 'sec-custom-1',
+                endpoint: 'https://stale-approved.example/v1',
+            });
+            expect(() => openaiMod.captureCurrentCustomConnection()).not.toThrow();
+
+            // Real policy corruption (auth.mode === 'none' carrying a reference credential) is still logged and reconciled.
+            consoleErrorSpy.mockClear();
+            openaiMod.loadOpenAISettings(
+                { openai_setting_names: { Default: 0 }, openai_settings: [{}] },
+                {
+                    ...staleNonCustomSettings,
+                    chat_completion_source: 'custom',
+                    custom_provider_state: {
+                        ...staleNonCustomSettings.custom_provider_state,
+                        active: {
+                            ...staleNonCustomSettings.custom_provider_state.active,
+                            auth: { mode: 'none' },
+                        },
+                    },
+                },
+            );
+            expect(consoleErrorSpy).toHaveBeenCalledWith(expect.stringMatching(/no-auth/i));
+            expect(openaiMod.oai_settings.custom_provider_state?.active?.credential).toEqual({ mode: 'none' });
+            expect($('#custom_provider_error').text()).toMatch(/no-auth/i);
             expect(() => openaiMod.captureCurrentCustomConnection()).not.toThrow();
         } finally {
             consoleErrorSpy.mockRestore();
         }
+    });
+
+    test('/model slash command supports AZURE_OPENAI via #azure_openai_model', async () => {
+        openaiMod.oai_settings.chat_completion_source = 'azure_openai';
+        const azureSelect = /** @type {HTMLSelectElement} */ (document.getElementById('azure_openai_model'));
+        azureSelect.innerHTML = '<option value="gpt-4o">gpt-4o</option><option value="gpt-4.1">gpt-4.1</option>';
+        azureSelect.value = 'gpt-4o';
+
+        const modelCmd = slashParserMod.SlashCommandParser.commands.model;
+        expect(await modelCmd.callback({ quiet: 'true' }, '')).toBe('gpt-4o');
+        expect(await modelCmd.callback({ quiet: 'true' }, 'gpt-4.1')).toBe('gpt-4.1');
+        expect(azureSelect.value).toBe('gpt-4.1');
+        expect(openaiMod.oai_settings.azure_openai_model).toBe('gpt-4.1');
     });
 });

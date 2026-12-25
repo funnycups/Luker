@@ -78,20 +78,64 @@ describe('resolved connection state', () => {
         snapshot.settings.custom_url = 'https://example.test/v1';
         expect(validateCustomSnapshot(snapshot).credential).toEqual(reconciled);
     });
-    test('root reconciliation keeps only exact normalized approval and isolated overrides share validation', () => {
+    test('reconcileCustomCredential enforces auth policy without downgrading reference credentials on URL edits', () => {
         expect(reconcileCustomCredential(policies[2], bindings[2], 'https://example.test/v1/')).toEqual(bindings[2]);
-        expect(reconcileCustomCredential(policies[1], bindings[2], 'https://example.test/other')).toEqual({ mode: 'unbound' });
-        expect(reconcileCustomCredential(policies[2], bindings[2], 'https://')).toEqual({ mode: 'unbound' });
+        expect(reconcileCustomCredential(policies[1], bindings[2], 'https://example.test/other/')).toEqual({
+            ...bindings[2],
+            endpoint: 'https://example.test/other',
+        });
+        // Incomplete or empty URL keeps the existing reference binding intact instead of downgrading to unbound.
+        expect(reconcileCustomCredential(policies[2], bindings[2], 'https://')).toEqual(bindings[2]);
+        expect(reconcileCustomCredential(policies[2], bindings[2], '')).toEqual(bindings[2]);
+        expect(reconcileCustomCredential({ mode: 'header', name: 'x-api-key', required: false }, bindings[4], 'https://example.test/v1')).toEqual({ mode: 'unbound' });
         const snapshot = { ...captureCustomConnection(manual()), auth: policies[2], credential: bindings[2] };
         snapshot.settings.custom_url = 'https://example.test/v1';
         expect(() => settingsForCustomRequest(manual(), snapshot, { custom_auth: { auth: policies[0], credential: bindings[2] } })).toThrow('no-auth');
+    });
+    test('validateCustomSnapshot and getCustomAuth accept reference credentials with different or omitted endpoint', () => {
+        const snapshot = captureCustomConnection(manual());
+        snapshot.settings.custom_url = 'https://new-root.test/v1';
+        snapshot.auth = { mode: 'bearer', required: true };
+        snapshot.credential = { mode: 'reference', key: 'api_key_openai', id: 'id', endpoint: 'https://old-root.test/v1/' };
+        const validated = validateCustomSnapshot(snapshot);
+        expect(validated.credential).toEqual({
+            mode: 'reference',
+            key: 'api_key_openai',
+            id: 'id',
+            endpoint: 'https://old-root.test/v1',
+        });
+
+        const noEndpointSnap = {
+            ...snapshot,
+            credential: { mode: 'reference', key: 'api_key_openai', id: 'id' },
+        };
+        expect(validateCustomSnapshot(noEndpointSnap).credential).toEqual({
+            mode: 'reference',
+            key: 'api_key_openai',
+            id: 'id',
+        });
+
+        const settings = {
+            ...validated.settings,
+            custom_provider_state: {
+                version: 1,
+                active: {
+                    provider: validated.provider,
+                    models: validated.models,
+                    auth: validated.auth,
+                    credential: validated.credential,
+                },
+                manual: null,
+                drafts: {},
+            },
+        };
+        expect(getCustomAuth(settings).credential).toEqual(validated.credential);
     });
     test.each([
         [{ mode: 'none' }, { mode: 'reference', key: 'api_key_openai', id: 'id', endpoint: 'https://example.test/v1' }],
         [{ mode: 'none' }, { mode: 'legacy-custom', id: 'id' }],
         [{ mode: 'bearer', required: true }, { mode: 'none' }],
         [{ mode: 'bearer', required: true }, { mode: 'legacy-custom', id: null }],
-        [{ mode: 'bearer', required: false }, { mode: 'reference', key: 'api_key_openai', id: 'id', endpoint: 'https://other.test/v1' }],
     ])('rejects incompatible authentication tuple %j / %j at capture and restoration', (auth, credential) => {
         const snapshot = captureCustomConnection(manual());
         snapshot.settings.custom_url = 'https://example.test/v1';
@@ -291,9 +335,9 @@ describe('resolved connection state', () => {
         expect(legacy.credential).toEqual(refSnapshot.credential);
         expect(legacy.settings.custom_include_headers).toBe('X-Manual: yes');
     });
-    test('reconcilePersistedCustomProviderState reports corruption and preserves manual and draft caches', () => {
+    test('reconcilePersistedCustomProviderState clears stale non-custom active state, preserves reference credentials across URL differences, and repairs real policy corruption', () => {
         const preservedManual = captureCustomConnection(manual());
-        const nonCustomCorrupted = {
+        const nonCustomStale = {
             chat_completion_source: 'claude',
             ...captureCustomFields({ custom_url: '' }),
             custom_provider_state: {
@@ -308,29 +352,71 @@ describe('resolved connection state', () => {
                 drafts: {},
             },
         };
-        const res1 = reconcilePersistedCustomProviderState(nonCustomCorrupted);
+        const res1 = reconcilePersistedCustomProviderState(nonCustomStale);
         expect(res1.reconciled).toBe(true);
-        expect(res1.logMessage).toMatch(/relay\.test\/v1/);
-        expect(nonCustomCorrupted.custom_provider_state.active).toBeNull();
-        expect(nonCustomCorrupted.custom_provider_state.manual).toEqual(preservedManual);
+        expect(res1.logMessage).toMatch(/chat_completion_source is "claude"/);
+        expect(nonCustomStale.custom_provider_state.active).toBeNull();
+        expect(nonCustomStale.custom_provider_state.manual).toEqual(preservedManual);
 
-        const customCorrupted = {
-            ...nonCustomCorrupted,
+        // On custom source, a reference credential with a different/empty custom_url is valid and kept intact.
+        const customUrlChanged = {
             chat_completion_source: 'custom',
+            ...captureCustomFields({ custom_url: 'https://different-relay.test/v1' }),
             custom_provider_state: {
-                ...nonCustomCorrupted.custom_provider_state,
+                version: 1,
                 active: {
                     provider: { id: 'ext:a', label: 'A' },
                     models: { mode: 'discover', suggestions: [] },
                     auth: { mode: 'bearer', required: true },
                     credential: { mode: 'reference', key: 'api_key_openai', id: 'ref-2', endpoint: 'https://relay.test/v1' },
                 },
+                manual: preservedManual,
+                drafts: {},
             },
         };
-        const res2 = reconcilePersistedCustomProviderState(customCorrupted);
-        expect(res2.reconciled).toBe(true);
-        expect(res2.uiMessage).toMatch(/Select a key again/);
-        expect(customCorrupted.custom_provider_state.active.credential).toEqual({ mode: 'unbound' });
-        expect(() => captureCustomConnection(customCorrupted)).not.toThrow();
+        const res2 = reconcilePersistedCustomProviderState(customUrlChanged);
+        expect(res2.reconciled).toBe(false);
+        expect(customUrlChanged.custom_provider_state.active.credential).toEqual({
+            mode: 'reference',
+            key: 'api_key_openai',
+            id: 'ref-2',
+            endpoint: 'https://relay.test/v1',
+        });
+
+        // Real policy corruption (auth.mode === 'none' carrying a reference credential) is still detected and reconciled.
+        const customPolicyCorrupted = {
+            chat_completion_source: 'custom',
+            ...captureCustomFields({ custom_url: 'https://relay.test/v1' }),
+            custom_provider_state: {
+                version: 1,
+                active: {
+                    provider: { id: 'ext:a', label: 'A' },
+                    models: { mode: 'discover', suggestions: [] },
+                    auth: { mode: 'none' },
+                    credential: { mode: 'reference', key: 'api_key_openai', id: 'ref-2', endpoint: 'https://relay.test/v1' },
+                },
+                manual: preservedManual,
+                drafts: {},
+            },
+        };
+        const res3 = reconcilePersistedCustomProviderState(customPolicyCorrupted);
+        expect(res3.reconciled).toBe(true);
+        expect(res3.uiMessage).toMatch(/no-auth/i);
+        expect(customPolicyCorrupted.custom_provider_state.active.credential).toEqual({ mode: 'none' });
+        expect(() => captureCustomConnection(customPolicyCorrupted)).not.toThrow();
+    });
+    test('legacy custom profile omitting api-url and custom-include-* retains preset and Manual baseline values', () => {
+        const settings = manual();
+        const a = registerCustomProvider(owner, 'a', definition());
+        switchCustomProvider(settings, a.id);
+        const legacy = resolveLegacyCustomConnection(
+            settings,
+            { api: 'custom', model: 'legacy-m' },
+            { custom_include_body: 'from_preset: 1' },
+        );
+        expect(legacy.settings.custom_url).toBe('http://localhost:1234/v1');
+        expect(legacy.settings.custom_include_headers).toBe('X-Manual: yes');
+        expect(legacy.settings.custom_include_body).toBe('from_preset: 1');
+        expect(legacy.settings.custom_model).toBe('legacy-m');
     });
 });

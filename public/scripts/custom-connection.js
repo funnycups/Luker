@@ -96,7 +96,9 @@ export function validateCustomSnapshot(value) {
     if (credential.mode === 'reference') {
         if (!CUSTOM_CREDENTIAL_KEYS.includes(credential.key)) throw new Error('Choose an eligible Chat Completion key.');
         text(credential.id, 'Secret ID', true);
-        credential.endpoint = normalizeCustomEndpoint(credential.endpoint);
+        if (credential.endpoint !== undefined && credential.endpoint !== '') {
+            credential.endpoint = normalizeCustomEndpoint(credential.endpoint);
+        }
     } else if (credential.mode === 'legacy-custom') {
         if (Object.keys(credential).some(key => !['mode', 'id'].includes(key))) throw new Error('Invalid captured Manual binding.');
         if (value.provider !== null || !(credential.id === null || typeof credential.id === 'string' && credential.id)) throw new Error('Legacy binding is only valid for a captured Manual connection.');
@@ -106,6 +108,5 @@ export function validateCustomSnapshot(value) {
     if (auth.mode === 'none' && credential.mode !== 'none') throw new Error('A no-auth connection cannot carry a credential.');
     if (auth.mode !== 'none' && auth.required && credential.mode === 'none') throw new Error('Required authentication must be bound or unbound.');
     if (credential.mode === 'legacy-custom' && (auth.mode !== 'bearer' || auth.required)) throw new Error('A captured Manual binding requires optional bearer authentication.');
-    if (credential.mode === 'reference' && credential.endpoint !== normalizeCustomEndpoint(settings.custom_url)) throw new Error('The key is not approved for this exact API root. Select it again.');
     return { version: 1, settings, provider: copy(value.provider), models, auth, credential };
 }

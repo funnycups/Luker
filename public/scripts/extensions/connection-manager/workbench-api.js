@@ -6,7 +6,7 @@ import {
     RERANK_MODE,
     EMBEDDING_SOURCE_DEFS,
     RERANK_SOURCE_DEFS,
-    compactProfile,
+    normalizeEmbedRerankProfile,
 } from './embed-rerank-core.js';
 import {
     CC_PROFILE_DEFAULTS,
@@ -1053,17 +1053,14 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
             secretId = secretRes.secretId;
         }
 
-        const profile = compactProfile({
-            id,
-            mode,
+        const profile = normalizeEmbedRerankProfile(mode, {
             name,
             source,
-            ...(model ? { model } : {}),
-            ...(apiUrl ? { 'api-url': apiUrl } : {}),
-            ...(apiUrl && apiKey ? { 'proxy-password': apiKey } : {}),
-            ...(secretId ? { 'secret-id': secretId } : {}),
-            ...(apiUrl && !apiKey && !secretId && provider.secretKey ? { 'strict-secret-id': true } : {}),
-        }, mode);
+            model,
+            'api-url': apiUrl,
+            'proxy-password': apiUrl && apiKey ? apiKey : '',
+            'secret-id': secretId,
+        }, { id });
 
         cm.profiles.push(profile);
         const saveOutcome = await trySaveSettings(saveSettings);
@@ -1313,23 +1310,9 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
                             endpoint: normalizedCustomEndpoint,
                         };
                     } else {
-                        let existingCredential;
-                        if (existingCustomSnapshot) {
-                            const prevCred = existingCustomSnapshot.credential;
-                            let prevUrlNormalized = '';
-                            try {
-                                prevUrlNormalized = normalizeCustomEndpoint(existingCustomSnapshot.settings.custom_url);
-                            } catch {
-                                prevUrlNormalized = '';
-                            }
-                            if (prevCred.mode === 'legacy-custom' && prevCred.id !== null && prevUrlNormalized !== normalizedCustomEndpoint) {
-                                existingCredential = { mode: 'unbound' };
-                            } else {
-                                existingCredential = prevCred;
-                            }
-                        } else {
-                            existingCredential = { mode: 'none' };
-                        }
+                        const existingCredential = existingCustomSnapshot
+                            ? existingCustomSnapshot.credential
+                            : { mode: 'none' };
                         nextCredential = reconcileCustomCredential(nextAuth, existingCredential, normalizedCustomEndpoint);
                     }
 
@@ -1492,33 +1475,14 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
             ? String(spec.model ?? '').trim()
             : String(target.model || '').trim();
 
-        const nextStrictSecretId = Boolean(
-            apiUrl
-            && !nextProxyPassword
-            && !nextSecretId
-            && provider.secretKey
-            && (
-                target['strict-secret-id'] === true
-                || target['strict-secret-id'] === 'true'
-                || existingProvider?.secretKey !== provider.secretKey
-                || !String(target['api-url'] || '').trim()
-            ),
-        );
-
-        const merged = {
-            ...target,
-            id: target.id,
-            mode,
+        const compacted = normalizeEmbedRerankProfile(mode, {
             name,
             source,
             model,
             'api-url': apiUrl,
             'proxy-password': nextProxyPassword,
             'secret-id': nextSecretId,
-            'strict-secret-id': nextStrictSecretId,
-        };
-        delete merged.exclude;
-        const compacted = compactProfile(merged, mode);
+        }, target);
         restoreObjectInPlace(target, compacted);
 
         const saveOutcome = await trySaveSettings(saveSettings);
@@ -1683,6 +1647,21 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
         }
 
         if (mode === 'chat') {
+            const rawNetworkProxy = Object.hasOwn(spec || {}, 'networkProxy')
+                ? String(spec.networkProxy ?? '').trim()
+                : String(matchedSavedProfile?.['network-proxy'] ?? '').trim();
+            let networkProxy = '';
+            if (rawNetworkProxy) {
+                try {
+                    networkProxy = normalizeNetworkProxyUrl(rawNetworkProxy);
+                } catch (error) {
+                    return {
+                        ok: false,
+                        code: 'invalid_request',
+                        message: String(error?.message || error),
+                    };
+                }
+            }
             const chatSpec = CHAT_QUICK_PROVIDER_SPECS.find((entry) => entry.id === source);
             const hasLegacyProxyForProbe = Boolean(matchedSavedProfile)
                 && chatSpec?.probeUrlField === 'base_url'
@@ -1722,6 +1701,7 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
                         ? { reverse_proxy: apiUrl }
                         : (chatSpec?.probeUrlField ? { [chatSpec.probeUrlField]: apiUrl } : {}))
                     : {}),
+                ...(networkProxy ? { network_proxy: networkProxy } : {}),
                 ...extraChatFields,
             };
 

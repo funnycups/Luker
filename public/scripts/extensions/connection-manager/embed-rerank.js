@@ -32,6 +32,7 @@ import {
     listEmbeddingSourceDefs,
     listRerankSourceDefs,
     compactProfile,
+    normalizeEmbedRerankProfile,
 } from './embed-rerank-core.js';
 
 export {
@@ -464,17 +465,11 @@ export function mountInlineProfileEditor(container, mode, profileId, opts = {}) 
             return;
         }
 
-        const next = { mode, name: newName, source: String(values.source || '').trim() };
-        const fields = ['model', 'api-url', 'proxy-password', 'secret-id'];
-        if (mode === EMBED_MODE) {
-            fields.push('jina-late-chunking', 'jina-dimensions', 'jina-task',
-                'ollama-keep', 'siliconflow-endpoint', 'workers-ai-account-id',
-                'vertexai-region', 'vertexai-auth-mode', 'vertexai-express-project-id');
-        }
-        for (const f of fields) {
-            if (Object.hasOwn(values, f)) next[f] = values[f];
-        }
-        compactProfile(next, mode);
+        const next = normalizeEmbedRerankProfile(mode, {
+            ...values,
+            name: newName,
+            source: String(values.source || '').trim(),
+        });
 
         const oldProfile = structuredClone(profile);
         if (!oldProfile.mode) oldProfile.mode = mode;

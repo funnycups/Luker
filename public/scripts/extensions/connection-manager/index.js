@@ -49,6 +49,7 @@ import {
 import {
     ALLOW_EMPTY,
     CC_COMMANDS,
+    CC_PROFILE_DEFAULTS,
     TC_COMMANDS,
     clampPlainTextRetryAttempts,
     clampRpmLimit,
@@ -817,7 +818,7 @@ async function applyConnectionProfile(profile, isCurrent = () => true, qualifyCo
         try {
             if (resolvedCustomConnection) {
                 await SlashCommandParser.commands.api.callback(getNamedArguments(), 'custom');
-            } else if (mode === 'cc' && !compositional && targetChatSource !== 'custom') {
+            } else if (mode === 'cc' && !compositional && targetChatSource && targetChatSource !== 'custom') {
                 if (deactivateCustomConnection(oai_settings)) {
                     refreshCustomConnection();
                 }
@@ -894,6 +895,9 @@ async function applyConnectionProfile(profile, isCurrent = () => true, qualifyCo
                 let deferredTargetApiUrlSpec = null;
                 let deferredTargetApiUrlValue = '';
                 if (command === 'api-url' && mode === 'cc') {
+                    if (!targetChatSource && (profile['api-url'] === undefined || profile['api-url'] === null)) {
+                        continue;
+                    }
                     const apiUrlOverrides = resolveApiUrlSettingsOverrides(targetChatSource, profile['api-url']);
                     for (const [sourceKey, spec] of Object.entries(CHAT_SOURCE_API_URL_FIELDS)) {
                         const resetValue = apiUrlOverrides[spec.settingKey];
@@ -934,14 +938,19 @@ async function applyConnectionProfile(profile, isCurrent = () => true, qualifyCo
                     forceEmpty = true;
                 } else if (command === 'prompt-post-processing') {
                     // Profiles saved before the fix may hold the getter's "none" instead of an empty value.
-                    const rawValue = profile[command];
+                    const rawValue = profile[command] !== undefined && profile[command] !== null
+                        ? profile[command]
+                        : (mode === 'cc' ? CC_PROFILE_DEFAULTS[command] : undefined);
                     argument = rawValue === 'none' ? '' : rawValue;
                     forceEmpty = ALLOW_EMPTY_COMMANDS.has(command);
                     if (!argument && !(forceEmpty && argument === '')) {
                         continue;
                     }
                 } else {
-                    const step = resolveProfileCommandExecution(profile, command);
+                    const step = resolveProfileCommandExecution(profile, command, {
+                        mode,
+                        hasApi: Boolean(targetChatSource),
+                    });
                     if (step.skip) {
                         continue;
                     }

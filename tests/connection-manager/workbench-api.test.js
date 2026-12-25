@@ -1085,19 +1085,24 @@ describe('connection-manager workbench API facade', () => {
                 },
             });
 
-            // 1b. Changing URL without supplying a new apiKey downgrades credential to unbound and clears unapproved target['secret-id'].
-            const unapprovedUrlRes = await h.api.updateQuickProfile({
+            // 1b. Changing URL while leaving apiKey blank preserves existing secret-id and reference credential with synced endpoint.
+            const changedUrlRes = await h.api.updateQuickProfile({
                 id: created.profile.id,
                 mode: 'chat',
                 name: 'Custom Relay',
                 source: 'custom',
-                apiUrl: 'https://relay-unapproved.example/v1',
+                apiUrl: 'https://relay-migrated.example/v1/',
                 apiKey: '',
                 model: 'model-v2',
             });
-            expect(unapprovedUrlRes.ok).toBe(true);
-            expect(unapprovedUrlRes.profile['secret-id']).toBeUndefined();
-            expect(getProfileCustomConnection(unapprovedUrlRes.profile).credential).toEqual({ mode: 'unbound' });
+            expect(changedUrlRes.ok).toBe(true);
+            expect(changedUrlRes.profile['secret-id']).toBe('sec-api_key_custom-1');
+            expect(getProfileCustomConnection(changedUrlRes.profile).credential).toEqual({
+                mode: 'reference',
+                key: 'api_key_custom',
+                id: 'sec-api_key_custom-1',
+                endpoint: 'https://relay-migrated.example/v1',
+            });
 
             // 1c. Updating URL, model, and supplying a new apiKey binds the new secret reference and resolves via resolveChatCompletionRequestProfile.
             const updatedRes = await h.api.updateQuickProfile({
@@ -1343,7 +1348,7 @@ describe('connection-manager workbench API facade', () => {
                 credential: { mode: 'legacy-custom', id: 'sec-legacy-1' },
             });
 
-            // 1b. Changing URL on that migrated legacy-custom profile without a new key downgrades credential to unbound while keeping parameters
+            // 1b. Changing URL on that migrated legacy-custom profile while leaving apiKey blank preserves secret-id and legacy-custom credential.
             const changedUrlNoKey = await h.api.updateQuickProfile({
                 id: 'p-legacy-custom-keyed',
                 mode: 'chat',
@@ -1354,7 +1359,7 @@ describe('connection-manager workbench API facade', () => {
                 model: 'legacy-m2',
             });
             expect(changedUrlNoKey.ok).toBe(true);
-            expect(changedUrlNoKey.profile['secret-id']).toBeUndefined();
+            expect(changedUrlNoKey.profile['secret-id']).toBe('sec-legacy-1');
             expect(getProfileCustomConnection(changedUrlNoKey.profile)).toMatchObject({
                 settings: {
                     custom_url: 'https://other-relay.example/v1',
@@ -1363,7 +1368,7 @@ describe('connection-manager workbench API facade', () => {
                     custom_exclude_body: '- frequency_penalty',
                     custom_prompt_post_processing: 'strict',
                 },
-                credential: { mode: 'unbound' },
+                credential: { mode: 'legacy-custom', id: 'sec-legacy-1' },
             });
 
             // 2. Keyless legacy Custom profile (with custom_url/custom_model & prompt-post-processing: "none"):
@@ -2238,6 +2243,74 @@ describe('connection-manager workbench API facade', () => {
                 draft_probe: true,
                 'proxy-password': 'pw-saved',
             });
+        });
+
+        test('forwards draft networkProxy or saved profile network-proxy as network_proxy on chat probes and validates proxy URL', async () => {
+            const h = createHarness({
+                profiles: [
+                    {
+                        id: 'chat-proxied',
+                        name: 'Proxied Chat',
+                        mode: 'cc',
+                        api: 'openai',
+                        'secret-id': 'sec-oai-1',
+                        'network-proxy': 'http://127.0.0.1:7890',
+                    },
+                ],
+            });
+            h.mocks.fetchMock.mockResolvedValue({
+                ok: true,
+                status: 200,
+                json: async () => ({ data: [{ id: 'gpt-5' }] }),
+            });
+
+            // 1. New draft with explicit networkProxy
+            await h.api.listModelsForDraft({
+                mode: 'chat',
+                source: 'openai',
+                apiKey: 'sk-draft',
+                networkProxy: 'socks5://127.0.0.1:1080',
+            });
+            expect(JSON.parse(h.mocks.fetchMock.mock.calls.at(-1)[1].body)).toMatchObject({
+                chat_completion_source: 'openai',
+                draft_probe: true,
+                draft_api_key: 'sk-draft',
+                network_proxy: 'socks5://127.0.0.1:1080',
+            });
+
+            // 2. Existing profile without explicit networkProxy inherits profile['network-proxy']
+            await h.api.listModelsForDraft({
+                mode: 'chat',
+                source: 'openai',
+                profileId: 'chat-proxied',
+            });
+            expect(JSON.parse(h.mocks.fetchMock.mock.calls.at(-1)[1].body)).toMatchObject({
+                chat_completion_source: 'openai',
+                draft_probe: true,
+                secret_id: 'sec-oai-1',
+                network_proxy: 'http://127.0.0.1:7890',
+            });
+
+            // 3. Explicit empty networkProxy overrides saved profile proxy
+            await h.api.listModelsForDraft({
+                mode: 'chat',
+                source: 'openai',
+                profileId: 'chat-proxied',
+                networkProxy: '',
+            });
+            expect(JSON.parse(h.mocks.fetchMock.mock.calls.at(-1)[1].body).network_proxy).toBeUndefined();
+
+            // 4. Invalid proxy scheme fails locally before fetch
+            const prevCount = h.mocks.fetchMock.mock.calls.length;
+            const bad = await h.api.listModelsForDraft({
+                mode: 'chat',
+                source: 'openai',
+                apiKey: 'sk-draft',
+                networkProxy: 'ftp://127.0.0.1:7890',
+            });
+            expect(bad.ok).toBe(false);
+            expect(bad.code).toBe('invalid_request');
+            expect(h.mocks.fetchMock.mock.calls.length).toBe(prevCount);
         });
     });
 

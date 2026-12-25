@@ -5,7 +5,7 @@ import { getTextGenServer, createTextGenGenerationData, setting_names, textgener
 import { extractReasoningFromData } from './reasoning.js';
 import { formatInstructModeChat, formatInstructModePrompt, getInstructStoppingSequences } from './instruct-mode.js';
 import { tryParseStreamingError, createGenerationParameters, isOpenAIConnectionPresetField, settingsToUpdate, oai_settings, applyOpenAITokenLimit } from './openai.js';
-import { settingsForCustomRequest } from './custom-providers.js';
+import { resolveLegacyCustomConnection, settingsForCustomRequest } from './custom-providers.js';
 import { createCompletionServices } from './custom-request-core.js';
 
 export { createCompletionServices };
@@ -33,6 +33,7 @@ const { TextCompletionService, ChatCompletionService } = createCompletionService
     getOpenAISettings: () => oai_settings,
     applyOpenAITokenLimit: (...args) => applyOpenAITokenLimit(...args),
     settingsForCustomRequest: (...args) => settingsForCustomRequest(...args),
+    resolveLegacyCustomConnection: (...args) => resolveLegacyCustomConnection(...args),
     substituteParams: (...args) => substituteParams(...args),
     flushPendingSettingsSave: (...args) => scriptModule.flushPendingSettingsSave?.(...args),
 });

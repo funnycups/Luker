@@ -49,7 +49,7 @@ export function resolveCustomAuth(directories, body, endpoint = body.custom_url)
         let key = '';
         if (credential.mode === 'unbound' || auth.mode !== 'none' && auth.required && credential.mode === 'none') throw new CustomAuthError('Choose a stored key before making this request.');
         if (credential.mode === 'reference') {
-            if (!CUSTOM_CREDENTIAL_KEYS.includes(credential.key) || credential.endpoint !== root) throw new CustomAuthError('The key is not approved for this exact API root. Select it again.');
+            if (!CUSTOM_CREDENTIAL_KEYS.includes(credential.key)) throw new CustomAuthError('Choose an eligible Chat Completion key.');
             if (auth.mode === 'none') throw new CustomAuthError('This connection does not accept a key.');
             key = readSecret(directories, credential.key, credential.id);
             if (!key) throw new CustomAuthError('The selected key no longer exists. Choose a stored key.');

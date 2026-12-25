@@ -6,6 +6,10 @@ import {
     API_URL_SETTING_FIELDS,
     CHAT_PROVIDER_CONNECTION_SETTING_KEYS,
 } from './lib/connection-field-registry.js';
+import {
+    resolveLegacyCustomConnection as defaultResolveLegacyCustomConnection,
+    settingsForCustomRequest as defaultSettingsForCustomRequest,
+} from './custom-providers.js';
 import { unescapeMacroBracesInRequestData } from './macros/util/escape.js';
 import EventSourceStream from './lib/event-source-stream.js';
 import {
@@ -113,7 +117,8 @@ export function createCompletionServices({
     getOpenAISettingsToUpdate,
     getOpenAISettings,
     applyOpenAITokenLimit = null,
-    settingsForCustomRequest = null,
+    settingsForCustomRequest = defaultSettingsForCustomRequest,
+    resolveLegacyCustomConnection = defaultResolveLegacyCustomConnection,
     substituteParams = (value) => value,
     flushPendingSettingsSave = null,
     getLukerResponseMeta = defaultGetLukerResponseMeta,
@@ -910,6 +915,14 @@ export function createCompletionServices({
             const effectiveOverridePayload = { ...overridePayload };
             const targetSource = String(effectiveOverridePayload.chat_completion_source || '').trim();
             const mainSource = String(oai_settings?.chat_completion_source || '').trim();
+            const effectiveTargetSource = targetSource || mainSource;
+            const hasExplicitCustomProviderState = Object.hasOwn(overridePayload, 'custom_provider_state');
+            const hasExplicitCustomUrl = Object.hasOwn(overridePayload, 'custom_url')
+                && overridePayload.custom_url !== undefined;
+            const hasExplicitCustomCredentialOverride = hasExplicitCustomUrl
+                || Object.hasOwn(overridePayload, 'secret_id')
+                || Object.hasOwn(overridePayload, 'secret-id')
+                || Object.hasOwn(overridePayload, 'secretId');
             const isCrossSourceOverride = Boolean(targetSource && targetSource !== mainSource);
             const hasIsolatedConnectionOverride = Boolean(
                 Object.hasOwn(effectiveOverridePayload, 'base_url')
@@ -971,11 +984,42 @@ export function createCompletionServices({
                 }
                 effectiveOverridePayload.model = settings.custom_model;
                 effectiveOverridePayload.chat_completion_source = 'custom';
-            } else if (effectiveOverridePayload.chat_completion_source) {
-                if (effectiveOverridePayload.chat_completion_source !== 'custom') {
-                    delete settings.custom_provider_state;
+            } else {
+                if (effectiveOverridePayload.chat_completion_source) {
+                    settings.chat_completion_source = effectiveOverridePayload.chat_completion_source;
                 }
-                settings.chat_completion_source = effectiveOverridePayload.chat_completion_source;
+                if (effectiveTargetSource !== 'custom') {
+                    delete settings.custom_provider_state;
+                } else if (hasExplicitCustomProviderState) {
+                    if (overridePayload.custom_provider_state && typeof overridePayload.custom_provider_state === 'object') {
+                        settings.custom_provider_state = structuredClone(overridePayload.custom_provider_state);
+                    } else {
+                        delete settings.custom_provider_state;
+                    }
+                } else if (hasExplicitCustomCredentialOverride) {
+                    delete settings.custom_provider_state;
+                } else if (
+                    mainSource !== 'custom'
+                    && oai_settings?.custom_provider_state
+                    && !oai_settings.custom_provider_state.active
+                ) {
+                    if (oai_settings.custom_provider_state.version !== 1) {
+                        throw new Error('Unsupported Custom provider state version.');
+                    }
+                    const parkedSnapshot = typeof resolveLegacyCustomConnection === 'function'
+                        ? resolveLegacyCustomConnection(oai_settings, { api: 'custom' })
+                        : undefined;
+                    if (parkedSnapshot && typeof settingsForCustomRequest === 'function') {
+                        settings = settingsForCustomRequest(settings, parkedSnapshot, effectiveOverridePayload);
+                        for (const field of ['custom_url', 'custom_include_headers', 'custom_include_body', 'custom_exclude_body', 'custom_prompt_post_processing', 'custom_auth', 'secret_id']) {
+                            delete effectiveOverridePayload[field];
+                        }
+                        effectiveOverridePayload.model = settings.custom_model;
+                        effectiveOverridePayload.chat_completion_source = 'custom';
+                    } else {
+                        delete settings.custom_provider_state;
+                    }
+                }
             }
 
             const data = await createGenerationParameters(settings, effectiveOverridePayload.model, 'quiet', effectiveOverridePayload.messages);

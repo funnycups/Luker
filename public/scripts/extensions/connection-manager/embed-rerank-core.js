@@ -66,8 +66,33 @@ export function listRerankSourceDefs() {
 }
 
 /**
- * Strip empty optional fields from the profile and remove provider-specific
- * fields that don't belong to the chosen source. Mutates and returns the input.
+ * Determine whether an embed/rerank profile targeting a custom `api-url` on a
+ * secret-backed source has no bound `proxy-password` or `secret-id` and must
+ * carry `strict-secret-id: true` so the backend never falls back to a global key.
+ * @param {Record<string, any> | null | undefined} profile
+ * @param {'embed'|'rerank'} mode
+ * @returns {boolean}
+ */
+export function shouldRequireStrictSecretId(profile, mode) {
+    if (!profile || typeof profile !== 'object') {
+        return false;
+    }
+    const def = mode === EMBED_MODE
+        ? getEmbeddingSourceDef(profile.source)
+        : getRerankSourceDef(profile.source);
+    if (!def?.secretKey) {
+        return false;
+    }
+    const hasApiUrl = Boolean(String(profile['api-url'] ?? '').trim());
+    const hasProxyPassword = Boolean(String(profile['proxy-password'] ?? '').trim());
+    const hasSecretId = Boolean(String(profile['secret-id'] ?? '').trim());
+    return hasApiUrl && !hasProxyPassword && !hasSecretId;
+}
+
+/**
+ * Strip empty optional fields from the profile, remove provider-specific
+ * fields that don't belong to the chosen source, and derive `strict-secret-id`.
+ * Mutates and returns the input.
  * @param {object} profile
  * @param {'embed'|'rerank'} mode
  * @returns {object}
@@ -84,14 +109,6 @@ export function compactProfile(profile, mode) {
     // Booleans: only keep when 'true'
     for (const k of ['jina-late-chunking', 'ollama-keep']) {
         if (profile[k] !== 'true') delete profile[k];
-    }
-    if ((profile['strict-secret-id'] === true || profile['strict-secret-id'] === 'true')
-        && Boolean(profile['api-url'])
-        && !profile['proxy-password']
-        && !profile['secret-id']) {
-        profile['strict-secret-id'] = true;
-    } else {
-        delete profile['strict-secret-id'];
     }
     // Strip provider-specific fields that don't belong to the chosen source
     if (def) {
@@ -118,7 +135,60 @@ export function compactProfile(profile, mode) {
             delete profile['vertexai-express-project-id'];
         }
     }
+    if (shouldRequireStrictSecretId(profile, mode)) {
+        profile['strict-secret-id'] = true;
+    } else {
+        delete profile['strict-secret-id'];
+    }
     return profile;
+}
+
+/**
+ * Assemble and compact an embed/rerank profile from raw field values plus an
+ * optional existing profile base, deriving `strict-secret-id` consistently
+ * across the drawer inline editor, Workbench quick-add/edit, and form validation.
+ *
+ * @param {'embed'|'rerank'} mode
+ * @param {Record<string, any>} values
+ * @param {Record<string, any> | null} [base]
+ * @returns {object}
+ */
+export function normalizeEmbedRerankProfile(mode, values, base = null) {
+    const srcValues = values && typeof values === 'object' ? values : {};
+    const srcBase = base && typeof base === 'object' ? base : {};
+    const name = String(Object.hasOwn(srcValues, 'name') ? (srcValues.name ?? '') : (srcBase.name ?? '')).trim();
+    const source = String(Object.hasOwn(srcValues, 'source') ? (srcValues.source ?? '') : (srcBase.source ?? '')).trim();
+
+    const profile = /** @type {any} */ ({
+        ...(srcBase.id ? { id: srcBase.id } : {}),
+        mode,
+        name,
+        source,
+    });
+
+    const fields = ['model', 'api-url', 'proxy-password', 'secret-id'];
+    if (mode === EMBED_MODE) {
+        fields.push(
+            'jina-late-chunking',
+            'jina-dimensions',
+            'jina-task',
+            'ollama-keep',
+            'siliconflow-endpoint',
+            'workers-ai-account-id',
+            'vertexai-region',
+            'vertexai-auth-mode',
+            'vertexai-express-project-id',
+        );
+    }
+    for (const f of fields) {
+        if (Object.hasOwn(srcValues, f)) {
+            profile[f] = srcValues[f];
+        } else if (Object.hasOwn(srcBase, f)) {
+            profile[f] = srcBase[f];
+        }
+    }
+
+    return compactProfile(profile, mode);
 }
 
 /**
@@ -156,21 +226,8 @@ export function validateProfileFields(mode, values, takenNames = []) {
         return { ok: false, error: 'Cloudflare Account ID is required.' };
     }
 
-    const profile = /** @type {any} */ ({
-        mode,
-        name,
-        source,
-    });
-
-    const fields = ['model', 'api-url', 'proxy-password', 'secret-id'];
-    if (mode === EMBED_MODE) {
-        fields.push('jina-late-chunking', 'jina-dimensions', 'jina-task',
-            'ollama-keep', 'siliconflow-endpoint', 'workers-ai-account-id',
-            'vertexai-region', 'vertexai-auth-mode', 'vertexai-express-project-id');
-    }
-    for (const f of fields) {
-        if (Object.hasOwn(values, f)) profile[f] = values[f];
-    }
-
-    return { ok: true, profile: compactProfile(profile, mode) };
+    return {
+        ok: true,
+        profile: normalizeEmbedRerankProfile(mode, { ...values, name, source }),
+    };
 }

@@ -542,9 +542,9 @@ export function normalizeConnectionProfile(profile, context = {}) {
         mutated = true;
     }
 
-    // Backfill missing per-profile cc fields to their canonical defaults so
-    // switching profiles resets oai_settings instead of retaining stale state
-    // from whichever profile was previously active.
+    // Clean up legacy empty stop-strings and ghost api-url values without
+    // writing undeclared CC_PROFILE_DEFAULTS fields onto persisted profiles.
+    // Profile-switch resets are computed at command execution time instead.
     if (nextMode === 'cc') {
         if (profile['stop-strings'] === '') {
             profile['stop-strings'] = '[]';
@@ -552,14 +552,8 @@ export function normalizeConnectionProfile(profile, context = {}) {
         }
         const chatSource = resolveChatSourceFromAlias(profile.api, { connectApiMap: context.connectApiMap });
         if (chatSource && !Object.hasOwn(CHAT_SOURCE_API_URL_FIELDS, chatSource) && String(profile['api-url'] ?? '').trim()) {
-            profile['api-url'] = '';
+            delete profile['api-url'];
             mutated = true;
-        }
-        for (const [field, defaultValue] of Object.entries(CC_PROFILE_DEFAULTS)) {
-            if (profile[field] === undefined || profile[field] === null) {
-                profile[field] = defaultValue;
-                mutated = true;
-            }
         }
     } else if (profile['stop-strings'] === '') {
         delete profile['stop-strings'];
@@ -596,12 +590,38 @@ export function normalizeConnectionProfile(profile, context = {}) {
 /**
  * Decide whether a slash-command field on `profile` should execute during
  * profile application, and with what argument / force flag.
+ * For `cc` profiles, omitted fields with a canonical reset default in
+ * `CC_PROFILE_DEFAULTS` resolve to that default at execution time instead of
+ * mutating persisted profile objects in place.
  * @param {any} profile
  * @param {string} command
+ * @param {{ mode?: string, hasApi?: boolean }} [options]
  * @returns {{ skip: true } | { skip: false, argument: any, forceEmpty: boolean }}
  */
-export function resolveProfileCommandExecution(profile, command) {
-    const argument = profile?.[command];
+export function resolveProfileCommandExecution(profile, command, { mode = '', hasApi = undefined } = {}) {
+    const resolvedMode = String(mode || profile?.mode || '').trim().toLowerCase();
+    const hasExplicitValue = profile != null
+        && typeof profile === 'object'
+        && profile[command] !== undefined
+        && profile[command] !== null;
+
+    let argument;
+    if (hasExplicitValue) {
+        argument = profile[command];
+    } else if (resolvedMode === 'cc' && Object.hasOwn(CC_PROFILE_DEFAULTS, command)) {
+        // Partial CC profiles that declare neither `api` nor `api-url` must not
+        // clear the active chat's provider API URL (such as `custom_url`).
+        const profileHasApi = hasApi !== undefined
+            ? Boolean(hasApi)
+            : Boolean(String(profile?.api || '').trim());
+        if (command === 'api-url' && !profileHasApi) {
+            return { skip: true };
+        }
+        argument = CC_PROFILE_DEFAULTS[command];
+    } else {
+        argument = undefined;
+    }
+
     const allowEmpty = ALLOW_EMPTY.includes(command);
     if (!argument && !(allowEmpty && argument === '')) {
         return { skip: true };

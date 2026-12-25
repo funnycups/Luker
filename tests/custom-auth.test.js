@@ -90,7 +90,6 @@ describe('exact per-account Custom credentials', () => {
         { mode: 'none' },
         { mode: 'reference', key: 'vertexai_service_account_json', id: 'id', endpoint },
         { mode: 'reference', key: SECRET_KEYS.OPENAI, id: 'deleted', endpoint },
-        { mode: 'reference', key: SECRET_KEYS.OPENAI, id: 'id', endpoint: 'https://provider.test/other/v1' },
     ])('invalid binding fails before upstream: $mode $key', async credential => {
         for (const route of ['/chat/status', '/chat/generate', '/openai/caption-image']) {
             const response = await post(route, { api: 'custom', chat_completion_source: 'custom', custom_url: endpoint, server_url: endpoint, custom_auth: envelope(credential), messages: [], model: 'model' });
@@ -98,6 +97,22 @@ describe('exact per-account Custom credentials', () => {
             expect((await response.json()).error.code).toBe('CUSTOM_AUTH');
         }
         expect(upstream).not.toHaveBeenCalled();
+    });
+    test('reference credential resolves regardless of changed or omitted credential.endpoint', async () => {
+        const differentEndpointCred = { mode: 'reference', key: SECRET_KEYS.OPENAI, id: selectedId, endpoint: 'https://old-root.test/v1' };
+        const omittedEndpointCred = { mode: 'reference', key: SECRET_KEYS.OPENAI, id: selectedId };
+        for (const credential of [differentEndpointCred, omittedEndpointCred]) {
+            const resolved = resolveCustomAuth({ root: directory }, { custom_url: endpoint, custom_auth: envelope(credential) });
+            expect(resolved.headers.Authorization).toBe('Bearer synthetic-selected');
+            expect(resolved.endpoint).toBe(endpoint);
+        }
+        const response = await post('/chat/status', {
+            chat_completion_source: 'custom',
+            custom_url: endpoint,
+            custom_auth: envelope(differentEndpointCred),
+        });
+        expect(response.status).toBe(200);
+        expect(upstream.mock.calls[0][1].headers.Authorization).toBe('Bearer synthetic-selected');
     });
     test.each(['/chat/status', '/chat/generate', '/openai/caption-image'])('actual route %s sends the exact chosen credential and strips local metadata', async route => {
         const response = await post(route, { api: 'custom', chat_completion_source: 'custom', custom_url: endpoint, server_url: endpoint, custom_auth: envelope(reference()), messages: [{ role: 'user', content: 'Synthetic' }], model: 'model', custom_include_headers: 'X-Marker: profile-a', custom_include_body: 'marker: profile-a\ntop_k: 9', custom_exclude_body: '[top_k]' });

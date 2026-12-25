@@ -267,4 +267,39 @@ describe('embed-rerank source switch secret isolation (1.1)', () => {
         expect(hookOrderSource).not.toMatch(/from\s+['"]\.\.\/\.\.\/\.\.\/script\.js['"]/);
         expect(hookOrderSource).not.toMatch(/from\s+['"]\.\.\/\.\.\/extensions\.js['"]/);
     });
+
+    test('drawer inline editor preserves and derives strict-secret-id for keyless custom-URL cloud profiles and clears it when credentials are added', () => {
+        const profile = {
+            id: 'embed-keyless-custom-url',
+            mode: 'embed',
+            name: 'Local OpenAI Compat',
+            source: 'openai',
+            model: 'bge-m3',
+            'api-url': 'http://127.0.0.1:8080/v1',
+            'strict-secret-id': true,
+        };
+        extension_settings.connectionManager.profiles = [profile];
+
+        const container = document.getElementById('editor');
+        mountInlineProfileEditor(container, 'embed', 'embed-keyless-custom-url');
+
+        // Editing model in drawer editor must NOT strip strict-secret-id
+        const modelInput = container.querySelector('[data-field="model"]');
+        modelInput.value = 'bge-large';
+        modelInput.dispatchEvent(new Event('change', { bubbles: true }));
+        expect(profile.model).toBe('bge-large');
+        expect(profile['strict-secret-id']).toBe(true);
+
+        // Adding proxy-password clears strict-secret-id; clearing it again re-derives strict-secret-id
+        const pwInput = container.querySelector('[data-field="proxy-password"]');
+        pwInput.value = 'sk-local';
+        pwInput.dispatchEvent(new Event('change', { bubbles: true }));
+        expect(profile['proxy-password']).toBe('sk-local');
+        expect(profile['strict-secret-id']).toBeUndefined();
+
+        pwInput.value = '';
+        pwInput.dispatchEvent(new Event('change', { bubbles: true }));
+        expect(profile['proxy-password']).toBeUndefined();
+        expect(profile['strict-secret-id']).toBe(true);
+    });
 });

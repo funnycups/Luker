@@ -26,11 +26,9 @@ const LOCAL_PROVIDER_IDS = new Set([
 const PROBE_ERROR_KEYS = {
     invalid_url: 'Server URL must be a valid http:// or https:// URL.',
     url_credentials_forbidden: 'Server URL must not contain embedded usernames or passwords.',
-    proxy_not_allowed: 'Per-request network proxy is disallowed by server policy.',
     invalid_proxy_url: 'Invalid network proxy URL.',
     auth_failed: 'Authentication failed. Check your API key and endpoint.',
     endpoint_not_found: 'Model list endpoint was not found at this URL.',
-    upstream_redirect: 'Model endpoint attempted a redirect, which is blocked for security.',
     response_too_large: 'Model list response exceeds the 10 MiB size limit.',
     invalid_json: 'Model endpoint did not return valid JSON.',
     connection_failed: 'Failed to connect to the model endpoint.',
@@ -218,6 +216,7 @@ export function createApiQuickAddForm(app, {
     let editingIsCatalog = true;
     let editingRawSource = '';
     let editingInitialProvider = '';
+    let editingInitialNetworkProxy = '';
     let advancedOpen = false;
     let submitting = false;
     let fetchingModels = false;
@@ -286,6 +285,7 @@ export function createApiQuickAddForm(app, {
         editingIsCatalog = true;
         editingRawSource = '';
         editingInitialProvider = '';
+        editingInitialNetworkProxy = '';
         advancedOpen = false;
         draft.mode = safeMode;
         draft.provider = first?.id || '';
@@ -322,6 +322,7 @@ export function createApiQuickAddForm(app, {
             ? (editingProfileMode !== 'tc' && inCatalog)
             : inCatalog;
         editingInitialProvider = editingIsCatalog ? rawSource : '';
+        editingInitialNetworkProxy = String(profile?.networkProxy || '').trim();
         advancedOpen = false;
 
         draft.mode = safeMode;
@@ -403,12 +404,16 @@ export function createApiQuickAddForm(app, {
         paint();
 
         try {
+            const draftNetworkProxy = String(draft.networkProxy || '').trim();
+            const includeDraftNetworkProxy = draft.mode === 'chat'
+                && (Boolean(draftNetworkProxy) || (forwardEditingProfile && Boolean(editingInitialNetworkProxy)));
             const res = await bridge.listModelsForDraft({
                 mode: draft.mode,
                 source: provider.id,
                 ...(draft.apiUrl.trim() ? { apiUrl: draft.apiUrl.trim() } : {}),
                 ...(draft.apiKey.trim() ? { apiKey: draft.apiKey.trim() } : {}),
                 ...(forwardEditingProfile ? { profileId: editingId } : {}),
+                ...(includeDraftNetworkProxy ? { networkProxy: draftNetworkProxy } : {}),
             }, { signal: controller.signal });
 
             if (destroyed || probeController !== controller || controller.signal.aborted) {

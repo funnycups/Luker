@@ -237,16 +237,21 @@ export function suspendCustomProviderOwner(owner) {
 export function resumeCustomProviderOwner(owner) { suspendedOwners.delete(owner); }
 
 
-/** Reconcile a deliberate policy/root edit; persisted snapshots are validated, never silently repaired. */
+/** Reconcile a deliberate auth-policy edit; persisted snapshots are validated, never silently repaired. */
 export function reconcileCustomCredential(auth, credential, endpoint) {
     const policy = normalizeAuth(auth);
     if (policy.mode === 'none') return { mode: 'none' };
     if (credential.mode === 'reference') {
-        try { if (credential.endpoint === normalizeCustomEndpoint(endpoint)) return copy(credential); } catch { /* An incomplete edited URL also loses its approval. */ }
-        return { mode: 'unbound' };
+        const next = copy(credential);
+        try {
+            next.endpoint = normalizeCustomEndpoint(endpoint);
+        } catch {
+            // Keep the existing reference binding intact while endpoint is incomplete or empty.
+        }
+        return next;
     }
     if (credential.mode === 'none' && policy.required) return { mode: 'unbound' };
-    if (credential.mode === 'legacy-custom' && policy.required) return { mode: 'unbound' };
+    if (credential.mode === 'legacy-custom' && (policy.mode !== 'bearer' || policy.required)) return { mode: 'unbound' };
     return copy(credential);
 }
 
@@ -303,17 +308,22 @@ export function reconcilePersistedCustomProviderState(settings) {
     if (!state || typeof state !== 'object' || state.version !== 1 || !state.active) {
         return { reconciled: false, logMessage: null, uiMessage: null };
     }
+    const isCustomSource = settings.chat_completion_source === 'custom';
     try {
         captureCustomConnection(settings);
+        if (!isCustomSource) {
+            state.active = null;
+            return {
+                reconciled: true,
+                logMessage: `Custom connection state stale on load while chat_completion_source is "${String(settings.chat_completion_source ?? '')}". Cleared stale active Custom provider binding.`,
+                uiMessage: null,
+            };
+        }
         return { reconciled: false, logMessage: null, uiMessage: null };
     } catch (error) {
         const active = state.active;
-        const isCustomSource = settings.chat_completion_source === 'custom';
-        const approvedEndpoint = active?.credential?.mode === 'reference' ? String(active.credential.endpoint ?? '') : '';
         const currentUrl = String(settings.custom_url ?? '');
-        const logMessage = approvedEndpoint
-            ? `Custom connection state corrupted on load: credential approved for "${approvedEndpoint}" does not match custom_url "${currentUrl}". ${isCustomSource ? 'Reconciled credential binding to unbound.' : 'Cleared stale active Custom provider binding.'}`
-            : `Custom connection state corrupted on load: ${error.message}`;
+        const logMessage = `Custom connection state corrupted on load: ${error.message}`;
 
         if (isCustomSource) {
             try {
@@ -333,9 +343,7 @@ export function reconcilePersistedCustomProviderState(settings) {
                 return {
                     reconciled: true,
                     logMessage,
-                    uiMessage: approvedEndpoint
-                        ? 'The API root changed. Select a key again to approve the new root.'
-                        : error.message,
+                    uiMessage: error.message,
                 };
             } catch {
                 state.active = null;
@@ -382,7 +390,7 @@ export function switchCustomProvider(settings, id, legacySecretId = null) {
     applyCustomSnapshot(settings, snapshot, legacySecretId);
 }
 
-/** Build the backend envelope; exact endpoint approval is checked on every request. */
+/** Build the backend envelope. */
 export function getCustomAuth(settings) {
     const state = settings.custom_provider_state;
     if (!state) return undefined;
@@ -391,7 +399,6 @@ export function getCustomAuth(settings) {
     const snapshot = captureCustomConnection(settings);
     const credential = snapshot.credential;
     if (credential.mode === 'unbound' || snapshot.auth.mode !== 'none' && snapshot.auth.required && credential.mode === 'none') throw new Error('Choose a stored key for this connection before connecting.');
-    if (credential.mode === 'reference' && credential.endpoint !== normalizeCustomEndpoint(snapshot.settings.custom_url)) throw new Error('The API root changed. Select a key again to approve the new root.');
     return { version: 1, auth: snapshot.auth, credential };
 }
 
@@ -427,9 +434,8 @@ export function resolveLegacyCustomConnection(settings, profile, preset = {}, le
         ? (state.active.provider ? state.manual ?? defaultManualConnection(legacySecretId) : captureCustomConnection(settings, legacySecretId))
         : state.manual;
     const snapshot = validateCustomSnapshot(baseline);
-    const excluded = profile.exclude ?? [];
     for (const field of CUSTOM_CONNECTION_FIELDS) {
-        if (preset[field] !== undefined && !excluded.includes('preset')) snapshot.settings[field] = text(preset[field], field);
+        if (preset[field] !== undefined) snapshot.settings[field] = text(preset[field], field);
     }
     for (const [command, field] of [
         ['api-url', 'custom_url'],
@@ -439,12 +445,12 @@ export function resolveLegacyCustomConnection(settings, profile, preset = {}, le
         ['custom-exclude-body', 'custom_exclude_body'],
         ['custom-include-headers', 'custom_include_headers'],
     ]) {
-        if (excluded.includes(command) || profile[command] === undefined) continue;
+        if (profile[command] === undefined || profile[command] === null) continue;
         // Older profiles hold "none" instead of an empty post-processing value
         const value = command === 'prompt-post-processing' && profile[command] === 'none' ? '' : profile[command];
         snapshot.settings[field] = text(value, command);
     }
-    if (!excluded.includes('secret-id') && profile['secret-id']) snapshot.credential = { mode: 'legacy-custom', id: profile['secret-id'] };
+    if (profile['secret-id']) snapshot.credential = { mode: 'legacy-custom', id: profile['secret-id'] };
     else if (snapshot.credential.mode === 'reference' || snapshot.credential.mode === 'legacy-custom' && snapshot.credential.id !== null) {
         let sameRoot = snapshot.settings.custom_url === baseline.settings.custom_url;
         try {

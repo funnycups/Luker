@@ -627,12 +627,12 @@ describe('workbench API settings page & quick-add', () => {
         await saveOpenAIPreset('NewClean', { temperature: 0.7 }, { select: true }, ctx);
         expect(savePresetMock).toHaveBeenCalledWith('NewClean', { temperature: 0.7 }, { select: false });
 
-        // Workbench clears only its own workbench.ai slots via lifecycle events; extension stores manage themselves
+        // Deleted profile names are preserved in workbench.ai so UI displays "(missing)" and calls fail fast.
         const delChat = await deleteApiProfile({ mode: 'chat', id: 'chat-2' }, ctx, reg);
         expect(delChat).toEqual({ ok: true, deletedId: 'chat-2', deletedName: 'Fast Aux' });
         expect(memoryStore.extractApiPresetName).toBe('Fast Aux');
-        expect(ctx.extensionSettings.workbench.ai.default.connection).toBe('');
-        expect(ctx.extensionSettings.workbench.ai.ask.connection).toBe('');
+        expect(ctx.extensionSettings.workbench.ai.default.connection).toBe('Fast Aux');
+        expect(ctx.extensionSettings.workbench.ai.ask.connection).toBe('chat-2');
 
         const delEmb = await deleteApiProfile({ mode: 'embed', id: 'emb-1' }, ctx, reg);
         expect(delEmb).toEqual({ ok: true, deletedId: 'emb-1', deletedName: 'Embed One' });
@@ -858,6 +858,17 @@ describe('workbench API settings page & quick-add', () => {
         const proxyInput = page.el.querySelector('[data-api-field="networkProxy"]');
         proxyInput.value = 'http://127.0.0.1:7890';
         proxyInput.dispatchEvent(new Event('input', { bubbles: true }));
+
+        // Probing models in chat mode forwards the draft networkProxy to listModelsForDraft.
+        page.el.querySelector('[data-api-fetch-models="true"]').click();
+        await flush();
+        expect(app.listModelsForDraft).toHaveBeenCalledWith(
+            expect.objectContaining({
+                mode: 'chat',
+                networkProxy: 'http://127.0.0.1:7890',
+            }),
+            expect.any(Object),
+        );
 
         const nameInput = page.el.querySelector('[data-api-field="name"]');
         nameInput.value = 'PT Relay';
@@ -1643,7 +1654,7 @@ describe('workbench API settings page & quick-add', () => {
         expect(listEmbeddingModels.mock.calls[0][0].profile).not.toHaveProperty('draft_no_auth');
     });
 
-    test('subscribeWorkbenchBindingLifecycle syncs workbench.ai (default, ask, targets) on connection and preset rename/delete without touching extension stores', async () => {
+    test('subscribeWorkbenchBindingLifecycle syncs workbench.ai (default, ask, targets) on connection and preset rename while preserving deleted names', async () => {
         const reg = createWorkbenchRegistry();
         const memoryStore = { extractApiPresetName: 'Legacy Chat', embeddingProfileId: 'emb-legacy' };
         reg.registerSettings({
@@ -1742,26 +1753,26 @@ describe('workbench API settings page & quick-add', () => {
         expect(ctx.extensionSettings.workbench.ai.default.connection).toBe('Legacy Chat v2');
         expect(memoryStore.embeddingProfileId).toBe('emb-legacy');
 
-        // Deleting chat profile clears workbench.ai connections only
+        // Deleting chat profile preserves workbench.ai connection names so UI shows "(missing)" and calls fail fast.
         await ctx.eventSource.emit(
             ctx.eventTypes.CONNECTION_PROFILE_DELETED,
             { id: 'chat-leg', mode: 'cc', name: 'Legacy Chat v2' },
         );
         expect(memoryStore.extractApiPresetName).toBe('Legacy Chat');
-        expect(ctx.extensionSettings.workbench.ai.default.connection).toBe('');
-        expect(ctx.extensionSettings.workbench.ai.ask.connection).toBe('');
-        expect(ctx.extensionSettings.workbench.ai.memory.connection).toBe('');
-        expect(ctx.extensionSettings.workbench.ai.targets.orch.connection).toBe('');
+        expect(ctx.extensionSettings.workbench.ai.default.connection).toBe('Legacy Chat v2');
+        expect(ctx.extensionSettings.workbench.ai.ask.connection).toBe('Legacy Chat v2');
+        expect(ctx.extensionSettings.workbench.ai.memory.connection).toBe('Legacy Chat v2');
+        expect(ctx.extensionSettings.workbench.ai.targets.orch.connection).toBe('Legacy Chat v2');
 
-        // Deleting OpenAI preset clears workbench.ai presets
+        // Deleting OpenAI preset preserves workbench.ai preset names as well.
         await ctx.eventSource.emit(
             ctx.eventTypes.PRESET_DELETED,
             { apiId: 'openai', name: 'CustomPreset v2' },
         );
-        expect(ctx.extensionSettings.workbench.ai.default.preset).toBe('');
-        expect(ctx.extensionSettings.workbench.ai.ask.preset).toBe('');
-        expect(ctx.extensionSettings.workbench.ai.memory.preset).toBe('');
-        expect(ctx.extensionSettings.workbench.ai.targets.orch.preset).toBe('');
+        expect(ctx.extensionSettings.workbench.ai.default.preset).toBe('CustomPreset v2');
+        expect(ctx.extensionSettings.workbench.ai.ask.preset).toBe('CustomPreset v2');
+        expect(ctx.extensionSettings.workbench.ai.memory.preset).toBe('CustomPreset v2');
+        expect(ctx.extensionSettings.workbench.ai.targets.orch.preset).toBe('CustomPreset v2');
 
         unsubBindings();
         unsubReg();

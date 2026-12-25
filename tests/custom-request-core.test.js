@@ -711,4 +711,117 @@ describe('ChatCompletionService SSE and error handling', () => {
         );
         expect(inheritedPayload.custom_url).toBe('https://main-chat-a.example/v1');
     });
+
+    test('presetToGeneratePayload clears inherited custom_provider_state on explicit custom_url/secret_id overrides and restores parked Manual snapshot when targeting custom without custom_url', async () => {
+        const capturedSettings = [];
+        let liveOaiSettings = {};
+        const { ChatCompletionService } = createCompletionServices({
+            getPresetManager: () => null,
+            extractJsonFromData: () => '{}',
+            extractMessageFromData: () => '',
+            getGenerateUrl: (type) => `/api/generate/${type}`,
+            getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
+            getName1: () => 'User',
+            getName2: () => 'Char',
+            getTextGenServer: () => '',
+            createTextGenGenerationData: () => ({}),
+            getTextGenSettingNames: () => [],
+            getTextGenSettings: () => ({}),
+            extractReasoningFromData: () => '',
+            formatInstructModeChat: (_n, content) => content,
+            formatInstructModePrompt: () => '',
+            getInstructStoppingSequences: () => [],
+            tryParseStreamingError: jest.fn(),
+            createGenerationParameters: async (settings, model) => {
+                capturedSettings.push(structuredClone(settings));
+                return {
+                    generate_data: {
+                        model,
+                        chat_completion_source: settings.chat_completion_source,
+                        custom_url: settings.custom_url,
+                        custom_include_headers: settings.custom_include_headers,
+                        secret_id: settings.secret_id,
+                    },
+                };
+            },
+            isOpenAIConnectionPresetField: () => false,
+            getOpenAISettingsToUpdate: () => ({}),
+            getOpenAISettings: () => liveOaiSettings,
+        });
+
+        // 1. Main chat is on active managed Custom; caller overrides custom_url/secret_id without custom_provider_state -> clears inherited custom_provider_state.
+        liveOaiSettings = {
+            chat_completion_source: 'custom',
+            custom_url: 'https://main-managed.example/v1',
+            custom_model: 'main-model',
+            custom_provider_state: {
+                version: 1,
+                active: {
+                    provider: null,
+                    models: { mode: 'discover', suggestions: [] },
+                    auth: { mode: 'bearer', required: true },
+                    credential: { mode: 'reference', key: 'api_key_custom', id: 'sec-main', endpoint: 'https://main-managed.example/v1' },
+                },
+                manual: null,
+                drafts: {},
+            },
+        };
+
+        await ChatCompletionService.presetToGeneratePayload({}, {}, {
+            chat_completion_source: 'custom',
+            custom_url: 'https://caller-override.example/v1',
+            secret_id: 'sec-caller',
+            model: 'caller-model',
+            messages: [{ role: 'user', content: 'hi' }],
+        });
+        expect(capturedSettings[0].custom_url).toBe('https://caller-override.example/v1');
+        expect(capturedSettings[0].secret_id).toBe('sec-caller');
+        expect(capturedSettings[0].custom_provider_state).toBeUndefined();
+
+        // 2. Main chat switched to openai (parked Custom state in manual, flat custom_url cleared); caller requests custom without custom_url -> restores parked Manual snapshot.
+        liveOaiSettings = {
+            chat_completion_source: 'openai',
+            custom_url: '',
+            custom_model: '',
+            custom_include_headers: '',
+            custom_include_body: '',
+            custom_exclude_body: '',
+            custom_prompt_post_processing: '',
+            custom_provider_state: {
+                version: 1,
+                active: null,
+                manual: {
+                    version: 1,
+                    provider: null,
+                    models: { mode: 'discover', suggestions: [] },
+                    auth: { mode: 'bearer', required: false },
+                    credential: { mode: 'reference', key: 'api_key_custom', id: 'sec-parked', endpoint: 'https://parked-manual.example/v1' },
+                    settings: {
+                        custom_url: 'https://parked-manual.example/v1',
+                        custom_model: 'parked-model',
+                        custom_include_headers: 'X-Parked: 1',
+                        custom_include_body: '',
+                        custom_exclude_body: '',
+                        custom_prompt_post_processing: '',
+                    },
+                },
+                drafts: {},
+            },
+        };
+
+        const parkedPayload = await ChatCompletionService.presetToGeneratePayload({}, {}, {
+            chat_completion_source: 'custom',
+            messages: [{ role: 'user', content: 'hi' }],
+        });
+        expect(capturedSettings[1].custom_url).toBe('https://parked-manual.example/v1');
+        expect(capturedSettings[1].custom_include_headers).toBe('X-Parked: 1');
+        expect(capturedSettings[1].custom_provider_state?.active?.credential).toEqual({
+            mode: 'reference',
+            key: 'api_key_custom',
+            id: 'sec-parked',
+            endpoint: 'https://parked-manual.example/v1',
+        });
+        expect(parkedPayload.custom_url).toBe('https://parked-manual.example/v1');
+        expect(parkedPayload.model).toBe('parked-model');
+    });
 });

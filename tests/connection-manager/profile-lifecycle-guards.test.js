@@ -3,7 +3,7 @@
  */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { jest, describe, test, expect, beforeEach } from '@jest/globals';
-import { CC_COMMANDS, normalizeConnectionProfile } from '../../public/scripts/extensions/connection-manager/profile-normalization.js';
+import { CC_COMMANDS, normalizeConnectionProfile, resolveProfileCommandExecution } from '../../public/scripts/extensions/connection-manager/profile-normalization.js';
 import { readFileSync } from 'node:fs';
 
 const settingsHtml = readFileSync(
@@ -537,7 +537,7 @@ describe('connection-manager extension API surface and rollback guards', () => {
         expect(Popup.show.confirm).not.toHaveBeenCalled();
         expect(extension_settings.connectionManager.profiles.some((p) => p.id === 'prof-aux')).toBe(false);
         expect(extension_settings.connectionManager.selectedProfile).toBeNull();
-        expect(extension_settings.connectionManager.auxiliaryProfile).toBe('');
+        expect(extension_settings.connectionManager.auxiliaryProfile).toBe('Aux Worker');
         expect(emittedEvents.some(([evt]) => evt === 'connection_profile_deleted')).toBe(true);
         expect(emittedEvents.some(([evt]) => evt === 'connection_profile_loaded')).toBe(true);
         expect(emittedEvents.some(([evt]) => evt === 'settings_updated')).toBe(true);
@@ -582,7 +582,11 @@ describe('connection-manager extension API surface and rollback guards', () => {
         const created = extension_settings.connectionManager.profiles.find((p) => p.name === 'Fresh Profile');
         expect(created).toBeTruthy();
         expect(Object.hasOwn(created, 'exclude')).toBe(false);
-        expect(created['function-calling-plain-text']).toBe('false');
+        expect(resolveProfileCommandExecution(created, 'function-calling-plain-text')).toEqual({
+            skip: false,
+            argument: 'false',
+            forceEmpty: false,
+        });
         expect(created['prompt-post-processing']).toBe('');
     });
 
