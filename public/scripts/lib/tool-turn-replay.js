@@ -258,6 +258,9 @@ export function formatOpenAIChatMessages(chat, {
         const media = item?.extra?.media;
         const mediaDisplay = getMediaDisplay(item);
         const mediaIndex = getMediaIndex(item);
+        const files = Array.isArray(item?.extra?.files) && item.extra.files.length > 0
+            ? item.extra.files
+            : null;
 
         const originApi = item?.extra?.api;
         const originModel = item?.extra?.model;
@@ -318,6 +321,7 @@ export function formatOpenAIChatMessages(chat, {
             media,
             mediaDisplay,
             mediaIndex,
+            ...(files ? { files } : {}),
             invocations,
             signature,
             reasoning,

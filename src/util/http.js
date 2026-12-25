@@ -166,6 +166,7 @@ const DOCUMENT_MIME_TYPES = new Set(['text/html', 'application/xhtml+xml', 'imag
  * @param {import('express').Response} response Response object
  */
 export function setUserFileHeaders(file, response) {
+    response.setHeader('X-Content-Type-Options', 'nosniff');
     if (DOCUMENT_MIME_TYPES.has(mime.lookup(file) || '')) {
         response.setHeader('Content-Security-Policy', 'sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads');
     }

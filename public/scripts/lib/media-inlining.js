@@ -47,6 +47,67 @@ const VIDEO_INLINING_SOURCES = OPENAI_CHAT_AND_GEMINI_MEDIA_SOURCES;
 
 const AUDIO_INLINING_SOURCES = OPENAI_CHAT_AND_GEMINI_MEDIA_SOURCES;
 
+const FILE_INLINING_PROTOCOLS = new Set([
+    WIRE_PROTOCOLS.OPENAI_CHAT,
+    WIRE_PROTOCOLS.OPENAI_RESPONSES,
+    WIRE_PROTOCOLS.CLAUDE,
+    WIRE_PROTOCOLS.GEMINI,
+]);
+
+export const SERVER_DOCUMENT_EXTENSIONS = Object.freeze([
+    'pdf',
+    'pptx',
+    'ppt',
+    'docx',
+    'doc',
+    'xlsx',
+    'xls',
+    'odt',
+    'odp',
+    'ods',
+    'rtf',
+    'epub',
+]);
+
+export const DOCUMENT_EXTENSION_TO_MIME = Object.freeze({
+    pdf: 'application/pdf',
+    pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    ppt: 'application/vnd.ms-powerpoint',
+    docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    doc: 'application/msword',
+    xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    xls: 'application/vnd.ms-excel',
+    odt: 'application/vnd.oasis.opendocument.text',
+    odp: 'application/vnd.oasis.opendocument.presentation',
+    ods: 'application/vnd.oasis.opendocument.spreadsheet',
+    rtf: 'application/rtf',
+    epub: 'application/epub+zip',
+});
+
+const DOCUMENT_MIME_TO_EXTENSION = Object.freeze({
+    'application/pdf': 'pdf',
+    'application/x-pdf': 'pdf',
+    'application/vnd.openxmlformats-officedocument.presentationml.presentation': 'pptx',
+    'application/vnd.ms-powerpoint': 'ppt',
+    'application/mspowerpoint': 'ppt',
+    'application/powerpoint': 'ppt',
+    'application/x-mspowerpoint': 'ppt',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
+    'application/msword': 'doc',
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx',
+    'application/vnd.ms-excel': 'xls',
+    'application/excel': 'xls',
+    'application/x-excel': 'xls',
+    'application/x-msexcel': 'xls',
+    'application/vnd.oasis.opendocument.text': 'odt',
+    'application/vnd.oasis.opendocument.presentation': 'odp',
+    'application/vnd.oasis.opendocument.spreadsheet': 'ods',
+    'application/rtf': 'rtf',
+    'text/rtf': 'rtf',
+    'application/x-rtf': 'rtf',
+    'application/epub+zip': 'epub',
+});
+
 export const SERVER_IMAGE_EXTENSIONS = Object.freeze([
     'bmp',
     'png',
@@ -190,6 +251,29 @@ export function isAudioInliningAllowed({ mainApi, settings }) {
 }
 
 /**
+ * Evaluates whether native file inlining is allowed for the active API and source.
+ * Controlled strictly by the preset `media_inlining` toggle and wire protocol support.
+ *
+ * @param {object} params
+ * @param {string} params.mainApi Active main API identifier
+ * @param {Record<string, any>} params.settings Chat completion settings (`oai_settings`)
+ * @returns {boolean}
+ */
+export function isFileInliningAllowed({ mainApi, settings }) {
+    if (mainApi !== 'openai' || !settings?.media_inlining) {
+        return false;
+    }
+
+    const source = settings.chat_completion_source;
+    if (!IMAGE_INLINING_SOURCES.has(source)) {
+        return false;
+    }
+
+    const protocol = resolveWireProtocol(source);
+    return protocol !== null && FILE_INLINING_PROTOCOLS.has(protocol);
+}
+
+/**
  * Percent-encodes each path segment of a local relative media path so characters
  * like `#`, `%`, spaces, and non-ASCII names are fetched and rendered reliably.
  * Passes through `data:`, `blob:`, `http://`, `https://`, and protocol-relative URLs untouched.
@@ -283,4 +367,152 @@ export function resolveAttachmentMedia(file) {
     }
 
     return { mediaType: null, extension: nameExt, needsImageConversion: false };
+}
+
+/**
+ * Extracts a lowercase extension from a URL path, ignoring query strings and fragments.
+ * @param {unknown} url
+ * @returns {string}
+ */
+function extractUrlExtension(url) {
+    if (typeof url !== 'string' || !url) {
+        return '';
+    }
+    const pathOnly = url.split(/[?#]/, 1)[0];
+    return extractLowerExtension(pathOnly);
+}
+
+/**
+ * Normalizes a MIME string by stripping optional parameters such as `; charset=...`.
+ * @param {unknown} mimeType
+ * @returns {string}
+ */
+function normalizeMimeType(mimeType) {
+    if (typeof mimeType !== 'string') {
+        return '';
+    }
+    return mimeType.split(';', 1)[0].trim().toLowerCase();
+}
+
+/**
+ * Classifies an uploaded attachment file against the native document whitelist.
+ * Checks normalized MIME type first, and falls back to filename extension when the
+ * browser reports an empty MIME type or `application/octet-stream`.
+ *
+ * @param {{ name?: string, type?: string } | null | undefined} file
+ * @returns {{ isDocument: boolean, mimeType: string, extension: string }}
+ */
+export function resolveAttachmentDocument(file) {
+    const rawMime = normalizeMimeType(file?.type);
+    const nameExt = extractLowerExtension(file?.name);
+
+    const mimeExt = rawMime ? DOCUMENT_MIME_TO_EXTENSION[rawMime] : '';
+    if (mimeExt) {
+        return {
+            isDocument: true,
+            mimeType: DOCUMENT_EXTENSION_TO_MIME[mimeExt],
+            extension: mimeExt,
+        };
+    }
+
+    if ((!rawMime || rawMime === 'application/octet-stream') && SERVER_DOCUMENT_EXTENSIONS.includes(nameExt)) {
+        return {
+            isDocument: true,
+            mimeType: DOCUMENT_EXTENSION_TO_MIME[nameExt],
+            extension: nameExt,
+        };
+    }
+
+    return {
+        isDocument: false,
+        mimeType: rawMime,
+        extension: nameExt,
+    };
+}
+
+/**
+ * Determines whether a persisted `message.extra.files` entry represents a binary
+ * native document attachment (rather than a plain-text or legacy pre-converted `.txt` file).
+ *
+ * @param {{ url?: string, name?: string, mimeType?: string, binary?: boolean } | null | undefined} fileMeta
+ * @returns {boolean}
+ */
+export function isBinaryDocumentAttachment(fileMeta) {
+    if (!fileMeta || typeof fileMeta !== 'object') {
+        return false;
+    }
+    if (fileMeta.binary === true) {
+        return true;
+    }
+    if (fileMeta.binary === false) {
+        return false;
+    }
+
+    const urlExt = extractUrlExtension(fileMeta.url);
+    if (urlExt === 'txt') {
+        return false;
+    }
+    if (SERVER_DOCUMENT_EXTENSIONS.includes(urlExt)) {
+        return true;
+    }
+
+    const resolvedMime = normalizeMimeType(fileMeta.mimeType);
+    if (resolvedMime && Boolean(DOCUMENT_MIME_TO_EXTENSION[resolvedMime])) {
+        return true;
+    }
+
+    return false;
+}
+
+/**
+ * Resolves the canonical MIME type for a persisted document attachment entry,
+ * restoring it from stored `mimeType`, URL extension, or original filename when needed.
+ *
+ * @param {{ url?: string, name?: string, mimeType?: string } | null | undefined} fileMeta
+ * @param {string} [fallbackMime='']
+ * @returns {string}
+ */
+export function resolvePersistedDocumentMime(fileMeta, fallbackMime = '') {
+    const candidates = [
+        { type: fileMeta?.mimeType, name: '' },
+        { type: fallbackMime, name: '' },
+        { type: '', name: fileMeta?.url ? fileMeta.url.split(/[?#]/, 1)[0] : '' },
+        { type: '', name: fileMeta?.name || '' },
+    ];
+    for (const candidate of candidates) {
+        const resolved = resolveAttachmentDocument(candidate);
+        if (resolved.isDocument) {
+            return resolved.mimeType;
+        }
+    }
+    const normalizedRecorded = normalizeMimeType(fileMeta?.mimeType);
+    if (normalizedRecorded && normalizedRecorded !== 'application/octet-stream') {
+        return normalizedRecorded;
+    }
+    const normalizedFallback = normalizeMimeType(fallbackMime);
+    if (normalizedFallback && normalizedFallback !== 'application/octet-stream') {
+        return normalizedFallback;
+    }
+    return 'application/octet-stream';
+}
+
+export const BUILT_IN_EXTRACTABLE_DOCUMENT_MIMES = Object.freeze([
+    'application/pdf',
+    'application/epub+zip',
+]);
+
+/**
+ * Returns true when a persisted binary document attachment has a built-in
+ * client-side text extractor (PDF or EPUB) that can run on demand when native
+ * file inlining is disabled or unsupported.
+ *
+ * @param {{ url?: string, name?: string, mimeType?: string, binary?: boolean } | null | undefined} fileMeta
+ * @returns {boolean}
+ */
+export function hasBuiltInDocumentExtractor(fileMeta) {
+    if (!isBinaryDocumentAttachment(fileMeta)) {
+        return false;
+    }
+    const mimeType = resolvePersistedDocumentMime(fileMeta);
+    return BUILT_IN_EXTRACTABLE_DOCUMENT_MIMES.includes(mimeType);
 }

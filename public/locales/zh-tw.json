@@ -9911,5 +9911,9 @@
     "Writes only a CCv2 chara chunk and strips V3-only fields.": "僅寫入 CCv2 規範的 chara 資料塊，並移除 V3 專屬欄位。",
     "Exports a Character Card V3 JSON file.": "匯出 Character Card V3 格式的 JSON 檔案。",
     "Exports a CCv2 JSON file and strips V3-only fields.": "匯出符合 CCv2 規範的 JSON 檔案，並移除 V3 專屬欄位。",
-    "Failed to export character card.": "匯出角色卡失敗。"
+    "Failed to export character card.": "匯出角色卡失敗。",
+    "Attached document was not sent because the current API source does not support native file attachments for this file type.": "由於當前 API 來源不支援此類型檔案的原生檔案附件，已附加的文件未隨請求傳送。",
+    "Attached document was not sent because \"Send inline media\" is disabled in the current preset.": "由於當前預設未啟用「傳送內聯媒體」，已附加的文件未隨請求傳送。",
+    "Failed to extract text from attached document (${0}): ${1}": "擷取附加文件文字失敗（${0}）：${1}",
+    "Failed to load attached file (${0}): ${1}": "載入附加檔案失敗（${0}）：${1}"
 }

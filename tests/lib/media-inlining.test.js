@@ -1,10 +1,18 @@
 import { describe, test, expect } from '@jest/globals';
 import {
+    BUILT_IN_EXTRACTABLE_DOCUMENT_MIMES,
+    DOCUMENT_EXTENSION_TO_MIME,
+    SERVER_DOCUMENT_EXTENSIONS,
     encodeRelativeMediaUrl,
+    hasBuiltInDocumentExtractor,
     isAudioInliningAllowed,
+    isBinaryDocumentAttachment,
+    isFileInliningAllowed,
     isImageInliningAllowed,
     isVideoInliningAllowed,
+    resolveAttachmentDocument,
     resolveAttachmentMedia,
+    resolvePersistedDocumentMime,
 } from '../../public/scripts/lib/media-inlining.js';
 import { chat_completion_sources } from '../../public/scripts/lib/openai-streaming-reply.js';
 
@@ -229,5 +237,249 @@ describe('resolveAttachmentMedia', () => {
             extension: 'pdf',
             needsImageConversion: false,
         });
+    });
+});
+
+describe('isFileInliningAllowed', () => {
+    test('returns false when mainApi is not openai or media_inlining is disabled', () => {
+        expect(isFileInliningAllowed({
+            mainApi: 'textgenerationwebui',
+            settings: makeSettings({ chat_completion_source: chat_completion_sources.OPENAI }),
+        })).toBe(false);
+
+        expect(isFileInliningAllowed({
+            mainApi: 'openai',
+            settings: makeSettings({
+                chat_completion_source: chat_completion_sources.CLAUDE,
+                media_inlining: false,
+            }),
+        })).toBe(false);
+
+        expect(isFileInliningAllowed({
+            mainApi: 'openai',
+            settings: null,
+        })).toBe(false);
+    });
+
+    test('allows all multimodal openai-chat, openai-responses, claude, and gemini sources regardless of model id', () => {
+        const unsupportedSources = new Set([
+            chat_completion_sources.COHERE,
+            chat_completion_sources.AI21,
+        ]);
+
+        for (const source of Object.values(chat_completion_sources)) {
+            const expected = !unsupportedSources.has(source);
+            expect(isFileInliningAllowed({
+                mainApi: 'openai',
+                settings: makeSettings({
+                    chat_completion_source: source,
+                    openai_model: 'unknown-custom-model',
+                    claude_model: 'claude-unlisted-model',
+                    google_model: 'gemini-unlisted-model',
+                }),
+            })).toBe(expected);
+        }
+    });
+
+    test('rejects unknown or empty chat completion sources', () => {
+        expect(isFileInliningAllowed({
+            mainApi: 'openai',
+            settings: makeSettings({ chat_completion_source: 'unknown_source' }),
+        })).toBe(false);
+
+        expect(isFileInliningAllowed({
+            mainApi: 'openai',
+            settings: makeSettings({ chat_completion_source: '' }),
+        })).toBe(false);
+    });
+});
+
+describe('resolveAttachmentDocument', () => {
+    test('exports frozen whitelist constants covering all supported document formats', () => {
+        expect(Object.isFrozen(SERVER_DOCUMENT_EXTENSIONS)).toBe(true);
+        expect(Object.isFrozen(DOCUMENT_EXTENSION_TO_MIME)).toBe(true);
+        expect(SERVER_DOCUMENT_EXTENSIONS).toEqual([
+            'pdf',
+            'pptx',
+            'ppt',
+            'docx',
+            'doc',
+            'xlsx',
+            'xls',
+            'odt',
+            'odp',
+            'ods',
+            'rtf',
+            'epub',
+        ]);
+        for (const ext of SERVER_DOCUMENT_EXTENSIONS) {
+            expect(typeof DOCUMENT_EXTENSION_TO_MIME[ext]).toBe('string');
+            expect(DOCUMENT_EXTENSION_TO_MIME[ext].length).toBeGreaterThan(0);
+        }
+    });
+
+    test('classifies documents by exact canonical MIME type including extensionless names', () => {
+        for (const [ext, mimeType] of Object.entries(DOCUMENT_EXTENSION_TO_MIME)) {
+            expect(resolveAttachmentDocument({ name: `sample.${ext}`, type: mimeType })).toEqual({
+                isDocument: true,
+                mimeType,
+                extension: ext,
+            });
+            expect(resolveAttachmentDocument({ name: 'untitled', type: mimeType })).toEqual({
+                isDocument: true,
+                mimeType,
+                extension: ext,
+            });
+        }
+    });
+
+    test('normalizes common MIME aliases and charset parameters', () => {
+        expect(resolveAttachmentDocument({ name: 'notes.rtf', type: 'text/rtf; charset=utf-8' })).toEqual({
+            isDocument: true,
+            mimeType: 'application/rtf',
+            extension: 'rtf',
+        });
+        expect(resolveAttachmentDocument({ name: 'deck.ppt', type: 'application/mspowerpoint' })).toEqual({
+            isDocument: true,
+            mimeType: 'application/vnd.ms-powerpoint',
+            extension: 'ppt',
+        });
+    });
+
+    test('infers document MIME and extension when browser MIME is empty or application/octet-stream', () => {
+        for (const [ext, mimeType] of Object.entries(DOCUMENT_EXTENSION_TO_MIME)) {
+            expect(resolveAttachmentDocument({ name: `deck.${ext.toUpperCase()}`, type: '' })).toEqual({
+                isDocument: true,
+                mimeType,
+                extension: ext,
+            });
+            expect(resolveAttachmentDocument({ name: `report.${ext}`, type: 'application/octet-stream' })).toEqual({
+                isDocument: true,
+                mimeType,
+                extension: ext,
+            });
+        }
+    });
+
+    test('rejects plain text, images, archives, and unknown binaries', () => {
+        expect(resolveAttachmentDocument({ name: 'notes.txt', type: 'text/plain' })).toEqual({
+            isDocument: false,
+            mimeType: 'text/plain',
+            extension: 'txt',
+        });
+        expect(resolveAttachmentDocument({ name: 'archive.zip', type: 'application/zip' })).toEqual({
+            isDocument: false,
+            mimeType: 'application/zip',
+            extension: 'zip',
+        });
+        expect(resolveAttachmentDocument({ name: 'archive.zip', type: '' })).toEqual({
+            isDocument: false,
+            mimeType: '',
+            extension: 'zip',
+        });
+        expect(resolveAttachmentDocument({ name: 'photo.png', type: 'image/png' })).toEqual({
+            isDocument: false,
+            mimeType: 'image/png',
+            extension: 'png',
+        });
+        expect(resolveAttachmentDocument({ name: 'macro.docm', type: 'application/octet-stream' })).toEqual({
+            isDocument: false,
+            mimeType: 'application/octet-stream',
+            extension: 'docm',
+        });
+    });
+});
+
+describe('isBinaryDocumentAttachment', () => {
+    test('returns true for explicit binary: true entries', () => {
+        expect(isBinaryDocumentAttachment({
+            url: '/user/files/123_abc.pdf',
+            name: 'manual.pdf',
+            mimeType: 'application/pdf',
+            binary: true,
+        })).toBe(true);
+    });
+
+    test('returns false for legacy pre-converted .txt entries even when original name ends in .pdf', () => {
+        expect(isBinaryDocumentAttachment({
+            url: '/user/files/123_abc.txt',
+            name: 'manual.pdf',
+        })).toBe(false);
+        expect(isBinaryDocumentAttachment({
+            url: '/user/files/123_abc.txt',
+            name: 'notes.txt',
+            binary: false,
+        })).toBe(false);
+    });
+
+    test('returns true when persisted URL or mimeType indicates a whitelisted binary document', () => {
+        expect(isBinaryDocumentAttachment({
+            url: '/user/files/123_abc.pptx',
+            name: 'slides.pptx',
+        })).toBe(true);
+        expect(isBinaryDocumentAttachment({
+            url: '/user/files/123_abc.pdf?v=1',
+            name: 'manual.pdf',
+        })).toBe(true);
+        expect(isBinaryDocumentAttachment({
+            url: '/user/files/123_abc',
+            name: 'book.epub',
+            mimeType: 'application/epub+zip',
+        })).toBe(true);
+    });
+
+    test('handles null and empty metadata safely', () => {
+        expect(isBinaryDocumentAttachment(null)).toBe(false);
+        expect(isBinaryDocumentAttachment(undefined)).toBe(false);
+        expect(isBinaryDocumentAttachment({})).toBe(false);
+    });
+});
+
+describe('resolvePersistedDocumentMime', () => {
+    test('restores canonical MIME from recorded mimeType, URL extension, or original filename', () => {
+        expect(resolvePersistedDocumentMime({
+            url: '/user/files/1_a.pptx',
+            name: 'deck.pptx',
+            mimeType: 'application/octet-stream',
+        }, 'application/octet-stream')).toBe('application/vnd.openxmlformats-officedocument.presentationml.presentation');
+
+        expect(resolvePersistedDocumentMime({
+            url: '/user/files/1_a',
+            name: 'notes.docx',
+        }, '')).toBe('application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+
+        expect(resolvePersistedDocumentMime({
+            url: '/user/files/1_a.pdf?v=2',
+            name: 'manual.pdf',
+            mimeType: 'application/pdf',
+        }, 'application/octet-stream')).toBe('application/pdf');
+    });
+});
+
+describe('hasBuiltInDocumentExtractor', () => {
+    test('returns true only for persisted binary PDF and EPUB attachments', () => {
+        expect(Object.isFrozen(BUILT_IN_EXTRACTABLE_DOCUMENT_MIMES)).toBe(true);
+        expect(hasBuiltInDocumentExtractor({
+            url: '/user/files/1_a.pdf',
+            name: 'manual.pdf',
+            mimeType: 'application/pdf',
+            binary: true,
+        })).toBe(true);
+        expect(hasBuiltInDocumentExtractor({
+            url: '/user/files/1_a.epub',
+            name: 'book.epub',
+            mimeType: 'application/epub+zip',
+            binary: true,
+        })).toBe(true);
+        expect(hasBuiltInDocumentExtractor({
+            url: '/user/files/1_a.pptx',
+            name: 'slides.pptx',
+            mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+            binary: true,
+        })).toBe(false);
+        expect(hasBuiltInDocumentExtractor({
+            url: '/user/files/1_a.txt',
+            name: 'legacy.pdf',
+        })).toBe(false);
     });
 });

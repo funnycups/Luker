@@ -124,6 +124,16 @@ function convertMessageContent(content, role = 'user') {
             && typeof part.data === 'string' && part.data.length > 0
             && typeof part.mimeType === 'string' && part.mimeType.length > 0) {
             parts.push({ type: 'input_image', image_url: `data:${part.mimeType};base64,${part.data}` });
+        } else if (part?.type === 'file') {
+            const fileData = typeof part.file?.file_data === 'string' ? part.file.file_data.trim() : '';
+            const filename = typeof part.file?.filename === 'string' ? part.file.filename.trim() : '';
+            if (fileData.length > 0) {
+                parts.push({
+                    type: 'input_file',
+                    ...(filename ? { filename } : {}),
+                    file_data: fileData,
+                });
+            }
         }
         // Other part types have no Responses equivalent here; drop them.
     }

@@ -19,7 +19,13 @@ import {
     renderExtensionTemplateAsync,
 } from '../../extensions.js';
 import { collapseNewlines, registerDebugFunction } from '../../power-user.js';
-import { getDataBankAttachments, getDataBankAttachmentsForSource, getFileAttachment } from '../../chats.js';
+import {
+    extractBinaryDocumentText,
+    getDataBankAttachments,
+    getDataBankAttachmentsForSource,
+    getFileAttachment,
+} from '../../chats.js';
+import { hasBuiltInDocumentExtractor, isBinaryDocumentAttachment } from '../../lib/media-inlining.js';
 import { debounce, getStringHash as calculateHash, waitUntilCondition, onlyUnique, splitRecursive, trimToStartSentence, trimToEndSentence, escapeHtml, isTrueBoolean, uuidv4 } from '../../utils.js';
 import { debounce_timeout } from '../../constants.js';
 import { getSortedEntries } from '../../world-info.js';
@@ -419,6 +425,27 @@ function getStringHash(str) {
     return hash;
 }
 
+/**
+ * Reads vectorizable text for an attached file, extracting text on demand for
+ * PDF/EPUB binary documents and skipping non-extractable binary files instead
+ * of embedding raw bytes as UTF-8 text.
+ *
+ * @param {object} file
+ * @returns {Promise<string>}
+ */
+async function readFileTextForVectorization(file) {
+    if (!file || typeof file !== 'object') {
+        return '';
+    }
+    if (isBinaryDocumentAttachment(file)) {
+        if (!hasBuiltInDocumentExtractor(file)) {
+            return '';
+        }
+        return await extractBinaryDocumentText(file);
+    }
+    return file.text || (await getFileAttachment(file.url)) || '';
+}
+
 async function processFiles(chat) {
     try {
         if (!settings.enabled_files) {
@@ -437,7 +464,12 @@ async function processFiles(chat) {
                 continue;
             }
 
-            const allFileText = String(message.mes || '').substring(0, message.extra.fileLength).trim();
+            const fileLength = Number(message.extra.fileLength);
+            if (!Number.isFinite(fileLength) || fileLength <= 0) {
+                continue;
+            }
+
+            const allFileText = String(message.mes || '').substring(0, fileLength).trim();
 
             const thresholdLength = settings.size_threshold * 1024;
 
@@ -446,19 +478,22 @@ async function processFiles(chat) {
             }
 
             const rawMessage = message.mes;
-            const trimmedMessage = rawMessage.substring(message.extra.fileLength);
+            const trimmedMessage = rawMessage.substring(fileLength);
 
             const allFileChunks = [];
             const queryText = await getQueryText(chat, 'file');
 
             for (const file of message.extra.files) {
+                if (isBinaryDocumentAttachment(file) && !hasBuiltInDocumentExtractor(file)) {
+                    continue;
+                }
                 const fileName = file.name;
                 const fileUrl = file.url;
                 const collectionId = getFileCollectionId(fileUrl);
                 const hashesInCollection = await getSavedHashes(collectionId);
 
                 if (!hashesInCollection.length) {
-                    const fileText = file.text || (await getFileAttachment(fileUrl));
+                    const fileText = await readFileTextForVectorization(file);
                     if (!fileText) {
                         continue;
                     }
@@ -1166,12 +1201,19 @@ async function onVectorizeAllFilesClick() {
         let allSuccess = true;
 
         for (const file of allFiles) {
-            const text = await getFileAttachment(file.url);
+            if (isBinaryDocumentAttachment(file) && !hasBuiltInDocumentExtractor(file)) {
+                continue;
+            }
             const collectionId = getFileCollectionId(file.url);
             const hashes = await getSavedHashes(collectionId);
 
             if (hashes.length) {
                 console.log(`Vectors: File ${file.name} is already vectorized`);
+                continue;
+            }
+
+            const text = await readFileTextForVectorization(file);
+            if (!text) {
                 continue;
             }
 

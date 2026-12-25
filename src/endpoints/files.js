@@ -5,12 +5,63 @@ import express from 'express';
 import sanitize from 'sanitize-filename';
 import { sync as writeFileSyncAtomic } from 'write-file-atomic';
 
-import { validateAssetFileName } from './assets.js';
+import { UNSAFE_EXTENSIONS } from '../constants.js';
+import { SERVER_DOCUMENT_EXTENSIONS } from '../../public/scripts/lib/media-inlining.js';
 import { StorageReadOnlyError } from '../storage/errors.js';
 import { assertWritable } from '../storage/read-only-mode.js';
 import { clientRelativePath, isPathUnderParent } from '../util.js';
 
 export const router = express.Router();
+
+/**
+ * Validates an uploaded chat file name under `/user/files/`.
+ * Enforces the same filename safety rules as asset uploads while allowing
+ * whitelisted native document extensions (PDF, Office, OpenDocument, RTF, EPUB)
+ * and continuing to reject executables, scripts, and macro-enabled office files.
+ *
+ * @param {unknown} inputFilename
+ * @returns {{ error: boolean, message?: string }}
+ */
+export function validateFileUploadName(inputFilename) {
+    if (typeof inputFilename !== 'string') {
+        return {
+            error: true,
+            message: 'Filename is required.',
+        };
+    }
+
+    if (!/^[a-zA-Z0-9_\-.]+$/.test(inputFilename)) {
+        return {
+            error: true,
+            message: 'Illegal character in filename; only alphanumeric, \'_\', \'-\' are accepted.',
+        };
+    }
+
+    if (inputFilename.startsWith('.')) {
+        return {
+            error: true,
+            message: 'Filename cannot start with \'.\'',
+        };
+    }
+
+    if (sanitize(inputFilename) !== inputFilename) {
+        return {
+            error: true,
+            message: 'Reserved or long filename.',
+        };
+    }
+
+    const inputExtension = path.extname(inputFilename).toLowerCase();
+    const extensionWithoutDot = inputExtension.startsWith('.') ? inputExtension.slice(1) : '';
+    if (!SERVER_DOCUMENT_EXTENSIONS.includes(extensionWithoutDot) && UNSAFE_EXTENSIONS.includes(inputExtension)) {
+        return {
+            error: true,
+            message: 'Forbidden file extension.',
+        };
+    }
+
+    return { error: false };
+}
 
 async function resolveFileTargetInFilesDir(filesDir, userRoot, rawPath) {
     if (typeof rawPath !== 'string') {
@@ -90,7 +141,7 @@ router.post('/upload', async (request, response, next) => {
         }
 
         // Validate filename
-        const validation = validateAssetFileName(request.body.name);
+        const validation = validateFileUploadName(request.body.name);
         if (validation.error)
             return response.status(400).send(validation.message);
 

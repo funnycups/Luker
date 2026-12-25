@@ -51,7 +51,14 @@ import {
     isSameFile,
     clamp,
 } from './utils.js';
-import { encodeRelativeMediaUrl, resolveAttachmentMedia } from './lib/media-inlining.js';
+import {
+    encodeRelativeMediaUrl,
+    hasBuiltInDocumentExtractor,
+    isBinaryDocumentAttachment,
+    resolveAttachmentDocument,
+    resolveAttachmentMedia,
+    resolvePersistedDocumentMime,
+} from './lib/media-inlining.js';
 import { extension_settings, renderExtensionTemplateAsync, saveMetadataDebounced } from './extensions.js';
 import { POPUP_RESULT, POPUP_TYPE, Popup, callGenericPopup } from './popup.js';
 import { ScraperManager } from './scrapers.js';
@@ -72,6 +79,8 @@ import { createZoomResetBadge } from './lib/image-lightbox.js';
  * @property {string} name File name
  * @property {number} created Timestamp
  * @property {string} [text] File text
+ * @property {string} [mimeType] Canonical MIME type for preserved binary documents
+ * @property {boolean} [binary] True when persisted file contains original binary bytes
  */
 
 /**
@@ -86,6 +95,68 @@ const ATTACHMENT_SOURCE = {
     CHARACTER: 'character',
     CHAT: 'chat',
 };
+
+const builtInDocumentExtractors = {
+    'application/pdf': extractTextFromPDF,
+    'application/epub+zip': extractTextFromEpub,
+};
+
+/** @type {Map<string, string>} */
+const extractedDocumentTextCache = new Map();
+
+/**
+ * Extracts text on demand from a persisted binary document attachment when a
+ * built-in client-side extractor exists (PDF or EPUB). Returns an empty string
+ * for binary documents without a built-in extractor without reading raw bytes
+ * as UTF-8 text. Caches extracted text in memory per file URL for the session.
+ *
+ * @param {FileAttachment} file
+ * @returns {Promise<string>}
+ */
+export async function extractBinaryDocumentText(file) {
+    if (!file || typeof file !== 'object') {
+        return '';
+    }
+    if (typeof file.text === 'string' && file.text.length > 0) {
+        return file.text;
+    }
+    if (!hasBuiltInDocumentExtractor(file) || !file.url) {
+        return '';
+    }
+    if (extractedDocumentTextCache.has(file.url)) {
+        return extractedDocumentTextCache.get(file.url);
+    }
+
+    const mimeType = resolvePersistedDocumentMime(file);
+    const extractor = builtInDocumentExtractors[mimeType];
+    if (!extractor) {
+        return '';
+    }
+
+    try {
+        const response = await fetch(encodeRelativeMediaUrl(file.url), {
+            method: 'GET',
+            cache: 'force-cache',
+            headers: getRequestHeaders({ omitContentType: true }),
+        });
+
+        if (!response.ok) {
+            const errorText = await response.text();
+            throw new Error(errorText || `HTTP ${response.status}`);
+        }
+
+        const blob = await response.blob();
+        const extractedText = await extractor(blob);
+        extractedDocumentTextCache.set(file.url, extractedText);
+        return extractedText;
+    } catch (error) {
+        const label = file.name || file.url;
+        const reason = error instanceof Error ? error.message : String(error);
+        console.error(`Failed to extract text from attached document (${label}):`, error);
+        toastr.error(t`Failed to extract text from attached document (${label}): ${reason}`, '', { preventDuplicates: true });
+        return '';
+    }
+}
 
 /**
  * @type {Record<string, ConverterFunction>} File converters
@@ -271,37 +342,62 @@ export async function populateFileAttachment(message, inputId = 'file_form_input
                 message.extra.media_index = message.extra.media.length - 1;
                 message.extra.inline_image = true;
             } else {
-                const fileBase64 = await getBase64Async(file);
-                let base64Data = fileBase64.split(',')[1];
-                const uniqueFileName = `${fileNamePrefix}.txt`;
+                const documentInfo = resolveAttachmentDocument(file);
+                if (documentInfo.isDocument) {
+                    const fileBase64 = await getBase64Async(file);
+                    const base64Data = fileBase64.split(',')[1];
+                    const uniqueFileName = `${fileNamePrefix}.${documentInfo.extension}`;
+                    const fileUrl = await uploadFileAttachment(uniqueFileName, base64Data);
 
-                if (isConvertible(file.type)) {
-                    try {
-                        const converter = getConverter(file.type);
-                        const fileText = await converter(file);
-                        base64Data = convertTextToBase64(fileText);
-                    } catch (error) {
-                        toastr.error(String(error), t`Could not convert file`);
-                        console.error('Could not convert file', error);
+                    if (!fileUrl) {
+                        continue;
                     }
+
+                    if (!Array.isArray(message.extra.files)) {
+                        message.extra.files = [];
+                    }
+
+                    message.extra.files.push({
+                        url: fileUrl,
+                        size: file.size,
+                        name: file.name,
+                        created: Date.now(),
+                        mimeType: documentInfo.mimeType,
+                        binary: true,
+                    });
+                } else {
+                    const fileBase64 = await getBase64Async(file);
+                    let base64Data = fileBase64.split(',')[1];
+                    const uniqueFileName = `${fileNamePrefix}.txt`;
+
+                    if (isConvertible(file.type)) {
+                        try {
+                            const converter = getConverter(file.type);
+                            const fileText = await converter(file);
+                            base64Data = convertTextToBase64(fileText);
+                        } catch (error) {
+                            toastr.error(String(error), t`Could not convert file`);
+                            console.error('Could not convert file', error);
+                        }
+                    }
+
+                    const fileUrl = await uploadFileAttachment(uniqueFileName, base64Data);
+
+                    if (!fileUrl) {
+                        continue;
+                    }
+
+                    if (!Array.isArray(message.extra.files)) {
+                        message.extra.files = [];
+                    }
+
+                    message.extra.files.push({
+                        url: fileUrl,
+                        size: file.size,
+                        name: file.name,
+                        created: Date.now(),
+                    });
                 }
-
-                const fileUrl = await uploadFileAttachment(uniqueFileName, base64Data);
-
-                if (!fileUrl) {
-                    continue;
-                }
-
-                if (!Array.isArray(message.extra.files)) {
-                    message.extra.files = [];
-                }
-
-                message.extra.files.push({
-                    url: fileUrl,
-                    size: file.size,
-                    name: file.name,
-                    created: Date.now(),
-                });
             }
         }
     } catch (error) {
@@ -349,7 +445,7 @@ export async function uploadFileAttachment(fileName, base64Data) {
  */
 export async function getFileAttachment(url) {
     try {
-        const result = await fetch(url, {
+        const result = await fetch(encodeRelativeMediaUrl(url), {
             method: 'GET',
             cache: 'force-cache',
             headers: getRequestHeaders(),
@@ -369,11 +465,13 @@ export async function getFileAttachment(url) {
 }
 
 /**
- * Validates file to make sure it is not binary or not image.
+ * Validates an attachment file for chat or Data Bank upload.
  * @param {File} file File object
+ * @param {object} [options]
+ * @param {boolean} [options.allowNativeDocuments=true] Allow whitelisted native binary documents without eager text conversion
  * @returns {Promise<boolean>} True if file is valid, false otherwise.
  */
-async function validateFile(file) {
+export async function validateFile(file, { allowNativeDocuments = true } = {}) {
     const { mediaType } = resolveAttachmentMedia(file);
     if (mediaType) {
         return true;
@@ -382,6 +480,10 @@ async function validateFile(file) {
     if (file.size > fileSizeLimit) {
         toastr.error(t`File is too big. Maximum size is ${humanFileSize(fileSizeLimit)}.`);
         return false;
+    }
+
+    if (allowNativeDocuments && resolveAttachmentDocument(file).isDocument) {
+        return true;
     }
 
     if (!isConvertible(file.type)) {
@@ -603,9 +705,12 @@ function embedMessageFile(messageId, messageBlock) {
  * Appends file content to the message text.
  * @param {ChatMessage} message Message object
  * @param {string} messageText Message text
+ * @param {object} [options]
+ * @param {boolean} [options.inlineNativeFiles=false] True when native binary documents will be attached as wire file parts
+ * @param {boolean} [options.notifyUnextractable=false] Warn user if a binary document cannot be inlined or extracted
  * @returns {Promise<string>} Message text with file content appended.
  */
-export async function appendFileContent(message, messageText) {
+export async function appendFileContent(message, messageText, { inlineNativeFiles = false, notifyUnextractable = false } = {}) {
     if (!message || !message.extra || typeof message.extra !== 'object') {
         return messageText;
     }
@@ -614,11 +719,33 @@ export async function appendFileContent(message, messageText) {
     }
     if (Array.isArray(message.extra?.files) && message.extra.files.length > 0) {
         const fileTexts = [];
+        let skippedUnextractable = false;
         for (const file of message.extra.files) {
+            if (isBinaryDocumentAttachment(file)) {
+                if (inlineNativeFiles) {
+                    continue;
+                }
+                if (hasBuiltInDocumentExtractor(file)) {
+                    const extractedText = await extractBinaryDocumentText(file);
+                    if (extractedText) {
+                        fileTexts.push(extractedText);
+                    }
+                } else {
+                    skippedUnextractable = true;
+                }
+                continue;
+            }
             const fileText = file.text || (await getFileAttachment(file.url));
             if (fileText) {
                 fileTexts.push(fileText);
             }
+        }
+        if (skippedUnextractable && notifyUnextractable) {
+            toastr.warning(
+                t`Attached document was not sent because the current API source does not support native file attachments for this file type.`,
+                '',
+                { preventDuplicates: true },
+            );
         }
         if (!fileTexts.length) {
             return messageText;
@@ -1359,6 +1486,7 @@ export async function deleteFileFromServer(url, silent = false) {
             return false;
         }
 
+        extractedDocumentTextCache.delete(url);
         await eventSource.emit(event_types.FILE_ATTACHMENT_DELETED, url);
         return true;
     } catch (error) {
@@ -1369,10 +1497,42 @@ export async function deleteFileFromServer(url, silent = false) {
 }
 
 /**
- * Opens file attachment in a modal.
+ * Triggers direct browser download for a persisted file attachment URL.
+ * @param {FileAttachment} attachment
+ */
+function triggerDirectFileDownload(attachment) {
+    const fileUrl = encodeRelativeMediaUrl(attachment?.url);
+    if (!fileUrl) {
+        return;
+    }
+    const a = document.createElement('a');
+    a.href = fileUrl;
+    a.download = attachment.name || '';
+    a.rel = 'noopener noreferrer';
+    a.click();
+}
+
+/**
+ * Opens file attachment in a modal, or opens/downloads original binary documents cleanly.
  * @param {FileAttachment} attachment File attachment
  */
-async function openFilePopup(attachment) {
+export async function openFilePopup(attachment) {
+    if (isBinaryDocumentAttachment(attachment)) {
+        const fileUrl = encodeRelativeMediaUrl(attachment.url);
+        if (!fileUrl) {
+            return;
+        }
+        if (resolvePersistedDocumentMime(attachment) === 'application/pdf') {
+            const opened = window.open(fileUrl, '_blank', 'noopener,noreferrer');
+            if (!opened) {
+                triggerDirectFileDownload(attachment);
+            }
+            return;
+        }
+        triggerDirectFileDownload(attachment);
+        return;
+    }
+
     const fileText = attachment.text || (await getFileAttachment(attachment.url));
 
     const modalTemplate = $('<div><pre><code></code></pre></div>');
@@ -1426,6 +1586,10 @@ async function editAttachment(attachment, source, callback) {
  * @param {FileAttachment} attachment Attachment to download
  */
 async function downloadAttachment(attachment) {
+    if (isBinaryDocumentAttachment(attachment)) {
+        triggerDirectFileDownload(attachment);
+        return;
+    }
     const fileText = attachment.text || (await getFileAttachment(attachment.url));
     const blob = new Blob([fileText], { type: 'text/plain' });
     const url = URL.createObjectURL(blob);
@@ -2021,7 +2185,7 @@ async function runScraper(scraperId, target, callback) {
  * @returns {Promise<string>} Path to the uploaded file
  */
 export async function uploadFileAttachmentToServer(file, target) {
-    const isValid = await validateFile(file);
+    const isValid = await validateFile(file, { allowNativeDocuments: false });
 
     if (!isValid) {
         return;

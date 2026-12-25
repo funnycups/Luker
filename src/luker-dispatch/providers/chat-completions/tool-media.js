@@ -72,6 +72,11 @@ export function hoistToolMediaToUserMessages(messages) {
                     mediaParts.push(toOpenAIContentPart(part));
                 } else if (part?.type === 'image_url') {
                     mediaParts.push(part);
+                } else if (part?.type === 'file') {
+                    if (typeof part.file?.file_data !== 'string' || part.file.file_data.trim().length === 0) {
+                        throw new TypeError('Invalid tool file content part: requires non-empty file.file_data');
+                    }
+                    mediaParts.push(part);
                 } else {
                     throw new TypeError(`Unsupported tool message content part type: ${String(part?.type)}`);
                 }

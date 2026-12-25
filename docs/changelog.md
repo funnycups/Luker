@@ -92,6 +92,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Unified chain-of-thought extraction and signature replay across OpenAI-compatible and OpenRouter models, and reconciled native protocol blocks after prompt hooks modify messages.
 - Lifted official-endpoint model capability and tool-calling restrictions when using custom Base URLs or reverse proxies, enabled plain-text function calling across all chat completion sources, and added tool-calling support for Perplexity.
 - Fixed fetched models in Embedding and Rerank connection profiles failing to expand from the model input and replaced the native suggestion list with a searchable dropdown picker.
+- Added native document attachment support for PDF, Office, OpenDocument, RTF, and EPUB files in main chat, sending original files directly across Claude, Gemini, OpenAI Responses, and OpenAI-compatible protocols when Send inline media is enabled.
 
 ### World Info
 

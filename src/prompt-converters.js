@@ -306,6 +306,44 @@ export function convertClaudeMessages(messages, prefillString, useSysPrompt, use
         return null;
     };
 
+    const convertFilePartToClaudeDocument = (fileField) => {
+        if (!fileField || typeof fileField !== 'object') return null;
+        const rawData = typeof fileField.file_data === 'string' ? fileField.file_data.trim() : '';
+        if (!rawData) return null;
+        const title = typeof fileField.filename === 'string' ? fileField.filename.trim() : '';
+        const titleFields = title ? { title } : {};
+        if (/^https?:\/\//i.test(rawData)) {
+            return {
+                type: 'document',
+                source: {
+                    type: 'url',
+                    url: rawData,
+                },
+                ...titleFields,
+            };
+        }
+        if (rawData.startsWith('data:')) {
+            const commaIdx = rawData.indexOf(',');
+            if (commaIdx !== -1) {
+                const header = rawData.slice(5, commaIdx);
+                const mimeType = header.split(';')[0]?.trim();
+                const base64Data = rawData.slice(commaIdx + 1).trim();
+                if (mimeType && base64Data) {
+                    return {
+                        type: 'document',
+                        source: {
+                            type: 'base64',
+                            media_type: mimeType,
+                            data: base64Data,
+                        },
+                        ...titleFields,
+                    };
+                }
+            }
+        }
+        return null;
+    };
+
     // Extract and sanitize thinking / redacted_thinking blocks that must be echoed
     // verbatim before tool_use blocks. Anthropic will 400 if the signature is missing
     // or blocks are reordered when Extended Thinking + tool_use is in effect.
@@ -474,8 +512,11 @@ export function convertClaudeMessages(messages, prefillString, useSysPrompt, use
                                 return converted;
                             }
                         }
+                        if (part?.type === 'file') {
+                            return convertFilePartToClaudeDocument(part.file);
+                        }
                         return part;
-                    })
+                    }).filter(Boolean)
                     : message.content,
             }];
         }
@@ -523,6 +564,10 @@ export function convertClaudeMessages(messages, prefillString, useSysPrompt, use
                     };
                 }
 
+                if (content.type === 'file') {
+                    return convertFilePartToClaudeDocument(content.file);
+                }
+
                 if (content.type === 'text') {
                     if (message.name) {
                         content.text = `${message.name}: ${content.text}`;
@@ -532,7 +577,7 @@ export function convertClaudeMessages(messages, prefillString, useSysPrompt, use
                 }
 
                 return content;
-            });
+            }).filter(Boolean);
         }
 
         // Prepend reasoning blocks so thinking / redacted_thinking precede tool_use
@@ -557,23 +602,24 @@ export function convertClaudeMessages(messages, prefillString, useSysPrompt, use
         delete message.responses_output_items;
     });
 
-    // Images in assistant messages should be moved to the next user message
+    // Images and documents in assistant messages should be moved to the next user message
+    const isClaudeUserOnlyMediaBlock = (block) => block?.type === 'image' || block?.type === 'document';
     for (let i = 0; i < messages.length; i++) {
-        if (messages[i].role === 'assistant' && messages[i].content.some(c => c.type === 'image')) {
+        if (messages[i].role === 'assistant' && messages[i].content.some(isClaudeUserOnlyMediaBlock)) {
             // Find the next user message
             let j = i + 1;
             while (j < messages.length && messages[j].role !== 'user') {
                 j++;
             }
 
-            // Move the images
+            // Move the media blocks
             if (j >= messages.length) {
                 // If there is no user message after the assistant message, add a new one
                 messages.splice(i + 1, 0, { role: 'user', content: [] });
             }
 
-            messages[j].content.push(...messages[i].content.filter(c => c.type === 'image'));
-            messages[i].content = messages[i].content.filter(c => c.type !== 'image');
+            messages[j].content.push(...messages[i].content.filter(isClaudeUserOnlyMediaBlock));
+            messages[i].content = messages[i].content.filter(c => !isClaudeUserOnlyMediaBlock(c));
         }
     }
 
@@ -1460,6 +1506,24 @@ export function convertGooglePrompt(messages, model, useSysPrompt, names) {
                             });
                         }
                     }
+                } else if (part?.type === 'file') {
+                    const url = typeof part.file?.file_data === 'string' ? part.file.file_data.trim() : '';
+                    if (url.startsWith('data:')) {
+                        const commaIdx = url.indexOf(',');
+                        if (commaIdx !== -1) {
+                            const header = url.slice(0, commaIdx);
+                            const base64Data = url.slice(commaIdx + 1).trim();
+                            const mimeType = header.match(/data:([^;]+)/)?.[1]?.trim() || 'application/pdf';
+                            if (base64Data) {
+                                mediaParts.push({
+                                    inlineData: {
+                                        mimeType,
+                                        data: base64Data,
+                                    },
+                                });
+                            }
+                        }
+                    }
                 }
             }
             if (mediaParts.length > 0) {
@@ -1498,9 +1562,17 @@ export function convertGooglePrompt(messages, model, useSysPrompt, names) {
         const parts = [];
         message.content.forEach((part) => {
             const addDataUrlPart = (/** @type {string} */ url, /** @type {string} */ defaultMimeType, /** @type {string?} */ detail = null) => {
-                if (url && url.startsWith('data:')) {
-                    const [header, base64Data] = url.split(',');
-                    const mimeType = header.match(/data:([^;]+)/)?.[1] || defaultMimeType;
+                if (typeof url === 'string' && url.startsWith('data:')) {
+                    const commaIdx = url.indexOf(',');
+                    if (commaIdx === -1) {
+                        return;
+                    }
+                    const header = url.slice(0, commaIdx);
+                    const base64Data = url.slice(commaIdx + 1).trim();
+                    if (!base64Data) {
+                        return;
+                    }
+                    const mimeType = header.match(/data:([^;]+)/)?.[1]?.trim() || defaultMimeType;
                     const mediaResolution = GEMINI_MEDIA_RESOLUTION[detail] || null;
 
                     const part = {
@@ -1569,6 +1641,9 @@ export function convertGooglePrompt(messages, model, useSysPrompt, names) {
             } else if (part.type === 'audio_url') {
                 const audioUrl = part.audio_url?.url;
                 addDataUrlPart(audioUrl, 'audio/mpeg');
+            } else if (part.type === 'file') {
+                const fileData = part.file?.file_data;
+                addDataUrlPart(fileData, 'application/pdf');
             }
         });
 
@@ -1890,7 +1965,7 @@ export function mergeMessages(messages, names, { strict = false, placeholders = 
                     return content.text;
                 }
                 // Could be extended with other non-text types
-                if (['image_url', 'video_url', 'audio_url'].includes(content.type)) {
+                if (['image_url', 'video_url', 'audio_url', 'file'].includes(content.type)) {
                     const token = crypto.randomBytes(32).toString('base64');
                     contentTokens.set(token, content);
                     return token;

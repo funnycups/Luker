@@ -13,6 +13,7 @@ import { settleMessageDeleted } from '../floor-state.js';
 import { t } from '../i18n.js';
 import { runIsolatedImpersonate } from '../impersonate.js';
 import { extractCitationsFromData } from '../lib/citations.js';
+import { isFileInliningAllowed } from '../lib/media-inlining.js';
 import { shouldSkipIntermediaryFinalizeForToolPreview } from '../lib/streaming-tool-reply.js';
 import {
     applyToolRoundReplayExtra,
@@ -940,13 +941,26 @@ export function createGenerationOrchestrator(host) {
         // records mid-task makes the model call the same tools again.
         const invocationOwnerBySummary = canUseTools ? resolveToolInvocationOwners(rawChat, coreChat) : null;
 
+        const inlineNativeFiles = isFileInliningAllowed({
+            mainApi: main_api,
+            settings: genCtx.effectiveOaiSettings,
+        });
+        const lastCoreChatItem = coreChat.at(-1);
+
         coreChat = await Promise.all(coreChat.map(async (chatItem, index) => {
             const message = chatItem.mes;
             const regexType = chatItem.is_user ? host.regex_placement.USER_INPUT : host.regex_placement.AI_OUTPUT;
             const options = { isPrompt: true, depth: (coreChat.length - index - (genCtx.isContinue ? 2 : 1)) };
 
             let regexedMessage = host.getRegexedString(message, regexType, options);
-            regexedMessage = await host.appendFileContent(chatItem, regexedMessage);
+            const notifyUnextractable = !genCtx.dryRun
+                && main_api !== 'openai'
+                && Boolean(chatItem.is_user)
+                && chatItem === lastCoreChatItem;
+            regexedMessage = await host.appendFileContent(chatItem, regexedMessage, {
+                inlineNativeFiles,
+                notifyUnextractable,
+            });
 
             const titles = [];
             if (chatItem?.extra?.append_title && chatItem?.extra?.title) {

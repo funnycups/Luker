@@ -429,6 +429,7 @@ export function startInspection(request) {
                     if (typeof part === 'string') return s + part.length;
                     if (part?.text) return s + String(part.text).length;
                     if (part?.type === 'image_url' || part?.type === 'image') return s + 100;
+                    if (part?.type === 'file' || part?.type === 'input_file' || part?.type === 'document') return s + 100;
                     return s;
                 }, 0);
             }
@@ -1628,6 +1629,8 @@ function entryMatchesQuery(entry, queryLower) {
                 for (const p of c) {
                     const partText = typeof p === 'string' ? p : p?.text;
                     if (stringIncludesLower(partText, queryLower)) return true;
+                    const fileLabel = p?.file?.filename || p?.filename || p?.title;
+                    if (stringIncludesLower(fileLabel, queryLower)) return true;
                 }
             }
         }

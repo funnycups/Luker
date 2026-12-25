@@ -95,9 +95,13 @@ import { prepareContentForTokenCount } from './lib/tool-result.js';
 import { hasNativePartsInlineImage, matchesNativePartsImageRef } from './lib/native-parts-media.js';
 import {
     encodeRelativeMediaUrl,
+    hasBuiltInDocumentExtractor,
     isAudioInliningAllowed,
+    isBinaryDocumentAttachment,
+    isFileInliningAllowed,
     isImageInliningAllowed,
     isVideoInliningAllowed,
+    resolvePersistedDocumentMime,
 } from './lib/media-inlining.js';
 import {
     ensureAllBuiltinPresetsLoaded,
@@ -1529,6 +1533,7 @@ async function populateChatHistory(messages, prompts, chatCompletion, type = nul
     const imageInlining = isImageInliningSupported(settings);
     const videoInlining = isVideoInliningSupported(settings);
     const audioInlining = isAudioInliningSupported(settings);
+    const fileInlining = getFileInlining(settings);
     const canUseTools = ToolManager.isToolCallingSupported(settings, getChatCompletionModel(settings));
     const includeSignature = isReasoningSignatureSupported(settings);
     const isToolReasoningProvider = interleaved_reasoning_providers.includes(settings.chat_completion_source);
@@ -1610,6 +1615,7 @@ async function populateChatHistory(messages, prompts, chatCompletion, type = nul
 
     const batchedMessages = await Message.createManyAsync(batchedMessageDefinitions);
     let skippedLatestUserMedia = false;
+    let skippedLatestUserFiles = false;
     for (const entry of chatEntries) {
         const chatMessage = batchedMessages[entry.chatMessageIndex];
         const isLatestUserMessage = entry.chatPrompt === lastNonInjectedMessage && entry.chatPrompt.role === 'user';
@@ -1687,12 +1693,37 @@ async function populateChatHistory(messages, prompts, chatCompletion, type = nul
             await inlineMediaAttachment(media);
         }
 
+        const activeFiles = Array.isArray(entry.chatPrompt.files)
+            ? entry.chatPrompt.files.filter(file => isBinaryDocumentAttachment(file) && Boolean(file?.url))
+            : [];
+
+        for (const file of activeFiles) {
+            if (fileInlining) {
+                const attached = await chatMessage.addFile(file, { dryRun });
+                if (attached) {
+                    chatMessage.native_parts = null;
+                    chatMessage.native_content_blocks = null;
+                    chatMessage.responses_output_items = null;
+                }
+            } else if (isLatestUserMessage && !hasBuiltInDocumentExtractor(file)) {
+                skippedLatestUserFiles = true;
+            }
+        }
+
         if (isLatestUserMessage && skippedLatestUserMedia && !dryRun) {
             const warning = !settings.media_inlining
                 ? t`Attached media was not sent because "Send inline media" is disabled in the current preset.`
                 : t`Attached media was not sent because the current API source does not support inline media for this attachment type.`;
             toastr.warning(warning, '', { preventDuplicates: true });
             skippedLatestUserMedia = false;
+        }
+
+        if (isLatestUserMessage && skippedLatestUserFiles && !dryRun) {
+            const warning = !settings.media_inlining
+                ? t`Attached document was not sent because "Send inline media" is disabled in the current preset.`
+                : t`Attached document was not sent because the current API source does not support native file attachments for this file type.`;
+            toastr.warning(warning, '', { preventDuplicates: true });
+            skippedLatestUserFiles = false;
         }
 
         if (canUseTools && Array.isArray(entry.chatPrompt.invocations) && entry.chatPrompt.invocations.length > 0) {
@@ -5902,6 +5933,88 @@ class Message {
     }
 
     /**
+     * Adds a native binary document file attachment to the message as a canonical
+     * `{ type: 'file', file: { filename, file_data } }` content part.
+     *
+     * @param {{ url?: string, file_data?: string, name?: string, filename?: string, mimeType?: string } | string} fileMeta
+     * @param {object} [options]
+     * @param {boolean} [options.dryRun=false] Suppress error toasts during dry-run token counting.
+     * @returns {Promise<boolean>} True if the file was attached to the message.
+     */
+    async addFile(fileMeta, { dryRun = false } = {}) {
+        const meta = typeof fileMeta === 'string' ? { url: fileMeta } : (fileMeta || {});
+        const rawUrl = String(meta.url || meta.file_data || '').trim();
+        if (!rawUrl) {
+            return false;
+        }
+
+        const isData = isDataURL(rawUrl);
+        let fileDataUrl = '';
+        if (isData) {
+            const commaIdx = rawUrl.indexOf(',');
+            if (commaIdx === -1) {
+                return false;
+            }
+            const header = rawUrl.slice(0, commaIdx);
+            const base64Data = rawUrl.slice(commaIdx + 1).trim();
+            if (!base64Data) {
+                return false;
+            }
+            const headerMime = header.match(/data:([^;]+)/i)?.[1]?.trim() || '';
+            const resolvedMime = resolvePersistedDocumentMime(meta, headerMime);
+            fileDataUrl = `data:${resolvedMime};base64,${base64Data}`;
+        } else {
+            try {
+                const fetchUrl = encodeRelativeMediaUrl(rawUrl);
+                const response = await fetch(fetchUrl, { method: 'GET', cache: 'force-cache' });
+                if (!response.ok) {
+                    throw new Error(`HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ''}`);
+                }
+                const blob = await response.blob();
+                const rawDataUrl = await getBase64Async(blob);
+                const commaIdx = rawDataUrl.indexOf(',');
+                const header = commaIdx !== -1 ? rawDataUrl.slice(0, commaIdx) : '';
+                const base64Data = commaIdx !== -1 ? rawDataUrl.slice(commaIdx + 1).trim() : '';
+                if (!base64Data) {
+                    throw new Error('Empty file payload');
+                }
+                const headerMime = header.match(/data:([^;]+)/i)?.[1]?.trim() || '';
+                const resolvedMime = resolvePersistedDocumentMime(meta, blob.type || headerMime);
+                fileDataUrl = `data:${resolvedMime};base64,${base64Data}`;
+            } catch (error) {
+                const reason = error instanceof Error ? error.message : String(error);
+                console.error(`Failed to load attached file (${rawUrl}):`, error);
+                if (!dryRun) {
+                    toastr.error(t`Failed to load attached file (${rawUrl}): ${reason}`, '', { preventDuplicates: true });
+                }
+                return false;
+            }
+        }
+
+        const explicitName = String(meta.name || meta.filename || '').trim();
+        let filename = explicitName;
+        if (!filename && !isData && !rawUrl.startsWith('blob:')) {
+            const pathOnly = rawUrl.split(/[?#]/, 1)[0];
+            const lastSegment = pathOnly.split('/').pop() || '';
+            try {
+                filename = decodeURIComponent(lastSegment);
+            } catch {
+                filename = lastSegment;
+            }
+        }
+
+        this.content = this.ensureContentIsArray();
+        this.content.push({
+            type: 'file',
+            file: {
+                ...(filename ? { filename } : {}),
+                file_data: fileDataUrl,
+            },
+        });
+        return true;
+    }
+
+    /**
      * Compress an image if it exceeds the size threshold for the current chat completion source.
      * @param {string} image Data URL of the image.
      * @returns {Promise<string>} Compressed image as a Data URL.
@@ -9989,6 +10102,27 @@ export function isAudioInliningSupported(settings = oai_settings) {
 }
 
 /**
+ * Check if the current API source supports native file inlining.
+ * @param {ChatCompletionSettings} [settings=oai_settings]
+ * @returns {boolean} True if native file inlining is allowed
+ */
+export function getFileInlining(settings = oai_settings) {
+    return isFileInliningAllowed({
+        mainApi: settings !== oai_settings ? 'openai' : main_api,
+        settings,
+    });
+}
+
+/**
+ * Alias for `getFileInlining` aligned with image/video/audio support helpers.
+ * @param {ChatCompletionSettings} [settings=oai_settings]
+ * @returns {boolean} True if native file inlining is allowed
+ */
+export function isFileInliningSupported(settings = oai_settings) {
+    return getFileInlining(settings);
+}
+
+/**
  * Gets the tool-call reasoning forwarding mode.
  * @param {ChatCompletionSettings} settings Settings object to use
  * @returns {string} Reasoning forwarding mode
@@ -10492,6 +10626,7 @@ function updateFeatureSupportFlags() {
         openai_image_inlining_supported: isImageInliningSupported(),
         openai_video_inlining_supported: isVideoInliningSupported(),
         openai_audio_inlining_supported: isAudioInliningSupported(),
+        openai_file_inlining_supported: isFileInliningSupported(),
     };
 
     for (const [key, value] of Object.entries(featureFlags)) {
