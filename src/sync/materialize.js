@@ -195,12 +195,30 @@ function writeChatJsonl(reuse, absPath, header, body) {
 
 function readChatJsonl(absPath) {
     const raw = fs.readFileSync(absPath, 'utf-8');
-    const lines = raw.split('\n').filter(l => l.length > 0);
-    if (lines.length === 0) return null;
-    const header = JSON.parse(lines[0]);
+    const lines = raw.split(/\r?\n/).filter(l => l.trim().length > 0);
+    if (lines.length === 0) {
+        console.warn(`[sync] skipping empty chat file ${absPath}`);
+        return null;
+    }
+    let header;
+    try {
+        header = JSON.parse(lines[0]);
+    } catch (error) {
+        console.warn(`[sync] skipping unreadable chat file ${absPath} (line 1): ${error.message}`);
+        return null;
+    }
+    if (!header || typeof header !== 'object' || Array.isArray(header)) {
+        console.warn(`[sync] skipping unreadable chat file ${absPath} (line 1): expected an object header`);
+        return null;
+    }
     const body = [];
     for (let i = 1; i < lines.length; i++) {
-        body.push(JSON.parse(lines[i]));
+        try {
+            body.push(JSON.parse(lines[i]));
+        } catch (error) {
+            console.warn(`[sync] skipping unreadable chat file ${absPath} (line ${i + 1}): ${error.message}`);
+            return null;
+        }
     }
     return { header, body };
 }

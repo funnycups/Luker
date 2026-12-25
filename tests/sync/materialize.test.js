@@ -1278,4 +1278,48 @@ describe('SQL chat timestamps written by sync materializer', () => {
             fs.rmSync(workdir, { recursive: true, force: true });
         }
     });
+
+    test('dematerializeWorkdirIntoUserData isolates empty and corrupt chat jsonl files with warnings without aborting valid sibling chats', async () => {
+        const harness = await makeTempSqliteEngineHarness();
+        const workdir = mkTmpWorkdir('luker-mat-corrupt-chat-');
+        const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            const chatRepo = new ChatRepo({ engine: harness.engine });
+            const charDir = path.join(workdir, 'chats', 'Alice');
+            const groupChatsDir = path.join(workdir, 'group chats');
+            fs.mkdirSync(charDir, { recursive: true });
+            fs.mkdirSync(groupChatsDir, { recursive: true });
+
+            const validLine = `${JSON.stringify({ user_name: 'U', chat_metadata: {} })}\n${JSON.stringify({ name: 'Alice', is_user: false, mes: 'hello' })}\n`;
+            fs.writeFileSync(path.join(charDir, 'good.jsonl'), validLine, 'utf8');
+            fs.writeFileSync(path.join(charDir, 'empty.jsonl'), '', 'utf8');
+            fs.writeFileSync(path.join(charDir, 'bad-header.jsonl'), '{corrupt-header\n', 'utf8');
+            fs.writeFileSync(path.join(charDir, 'bad-body.jsonl'), `${JSON.stringify({ user_name: 'U' })}\n{corrupt-msg\n`, 'utf8');
+            fs.writeFileSync(path.join(groupChatsDir, 'good-group.jsonl'), validLine, 'utf8');
+            fs.writeFileSync(path.join(groupChatsDir, 'bad-group.jsonl'), 'not-json\n', 'utf8');
+
+            const stats = await dematerializeWorkdirIntoUserData({
+                handle: harness.handle,
+                directories: harness.dirs,
+                categories: ['chats'],
+                workdir,
+                engine: harness.engine,
+            });
+
+            expect(stats.recordsWritten).toBe(2);
+            const goodSolo = await chatRepo.get(harness.handle, 'Alice', 'good');
+            const goodGroup = await chatRepo.get(harness.handle, null, 'good-group', { isGroup: true, groupId: 'good-group' });
+            expect(goodSolo?.body?.[0]?.mes).toBe('hello');
+            expect(goodGroup?.body?.[0]?.mes).toBe('hello');
+            expect(await chatRepo.get(harness.handle, 'Alice', 'empty')).toBeNull();
+            expect(await chatRepo.get(harness.handle, 'Alice', 'bad-header')).toBeNull();
+            expect(await chatRepo.get(harness.handle, 'Alice', 'bad-body')).toBeNull();
+            expect(await chatRepo.get(harness.handle, null, 'bad-group', { isGroup: true, groupId: 'bad-group' })).toBeNull();
+            expect(warnSpy).toHaveBeenCalledTimes(4);
+        } finally {
+            warnSpy.mockRestore();
+            await harness.cleanup();
+            fs.rmSync(workdir, { recursive: true, force: true });
+        }
+    });
 });
