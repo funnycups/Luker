@@ -277,4 +277,65 @@ describe('Caption multimodal model list endpoint parameters', () => {
             expect(JSON.parse(fetchMock.mock.calls.at(-1)[1].body)).toEqual({});
         }
     });
+
+    test('sets strict_secret_id only for active keyless custom profiles and does not send custom endpoint params to non-consuming routes', async () => {
+        // 1. Manual global base_url without an active keyless profile must NOT emit strict_secret_id: true
+        oaiSettings.chat_completion_source = 'mistralai';
+        oaiSettings.base_url = 'https://manual-mistral-gw.example/v1';
+        extensionSettings.connectionManager.selectedProfile = null;
+        extensionSettings.connectionManager.profiles = [];
+
+        await captionInit();
+        expect(JSON.parse(fetchMock.mock.calls.at(-1)[1].body)).toEqual({
+            base_url: 'https://manual-mistral-gw.example/v1',
+        });
+
+        // 2. Active keyless custom-endpoint profile MUST emit strict_secret_id: true
+        fetchMock.mockClear();
+        extensionSettings.connectionManager.selectedProfile = 'prof-mistral-keyless';
+        extensionSettings.connectionManager.profiles = [
+            {
+                id: 'prof-mistral-keyless',
+                mode: 'cc',
+                name: 'Keyless Mistral GW',
+                api: 'mistralai',
+                'base-url': 'https://manual-mistral-gw.example/v1',
+                'secret-id': '',
+            },
+        ];
+        window.jQuery('#caption_refresh_models').trigger('click');
+        await new Promise((r) => setTimeout(r, 0));
+        expect(JSON.parse(fetchMock.mock.calls.at(-1)[1].body)).toEqual({
+            base_url: 'https://manual-mistral-gw.example/v1',
+            strict_secret_id: true,
+        });
+
+        // 3. Routes that ignore custom endpoint params (e.g. openrouter, aimlapi) receive {}
+        fetchMock.mockClear();
+        oaiSettings.chat_completion_source = 'openrouter';
+        oaiSettings.reverse_proxy = 'https://or-proxy.example/v1';
+        oaiSettings.proxy_password = 'or-proxy-secret-must-not-be-sent';
+        window.jQuery('#caption_multimodal_api').val('openrouter').trigger('change');
+        await new Promise((r) => setTimeout(r, 0));
+        expect(fetchMock).toHaveBeenCalledWith(
+            '/api/openrouter/models/multimodal',
+            expect.objectContaining({ method: 'POST', body: '{}' }),
+        );
+
+        // 4. Secret-only routes (chutes, workers_ai) forward matching secret_id without reverse_proxy/proxy_password/base_url
+        fetchMock.mockClear();
+        oaiSettings.chat_completion_source = 'chutes';
+        oaiSettings.reverse_proxy = 'https://chutes-proxy.example/v1';
+        oaiSettings.proxy_password = 'chutes-proxy-secret';
+        oaiSettings.base_url = 'https://chutes-base.example/v1';
+        extensionSettings.connectionManager.selectedProfile = 'prof-chutes';
+        extensionSettings.connectionManager.profiles = [
+            { id: 'prof-chutes', mode: 'cc', name: 'Chutes Keyed', api: 'chutes', 'secret-id': 'sec-chutes-7' },
+        ];
+        window.jQuery('#caption_multimodal_api').val('chutes').trigger('change');
+        await new Promise((r) => setTimeout(r, 0));
+        expect(JSON.parse(fetchMock.mock.calls.at(-1)[1].body)).toEqual({
+            secret_id: 'sec-chutes-7',
+        });
+    });
 });

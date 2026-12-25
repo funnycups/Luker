@@ -14,7 +14,10 @@ import { callGenericPopup, Popup, POPUP_TYPE } from '../../popup.js';
 import { debounce_timeout, MEDIA_DISPLAY, MEDIA_SOURCE, MEDIA_TYPE, SCROLL_BEHAVIOR } from '../../constants.js';
 import { initializePromptDefaults, requireStoredPrompt } from '../../lib/prompt-values.js';
 import { resolveChatSourceFromAlias } from '../../lib/connection-field-registry.js';
-import { resolveActiveConnectionProfileSecretId } from '../../lib/openai-prompt-override.js';
+import {
+    isActiveConnectionProfileKeylessCustom,
+    resolveActiveConnectionProfileSecretId,
+} from '../../lib/openai-prompt-override.js';
 import { t } from '../../i18n.js';
 import { mountBehaviorSummary } from '../../lens-shared/behavior-summary.js';
 import { buildCaptionSummaryModel } from './behavior-summary-model.js';
@@ -544,6 +547,22 @@ export async function init() {
             || normalized;
     }
 
+    function buildMultimodalSecretParams(api) {
+        const chatSource = resolveCaptionChatCompletionSource(api);
+        const mainChatSource = resolveCaptionChatCompletionSource(oai_settings?.chat_completion_source);
+        const isSameProviderAsMainChat = Boolean(chatSource && mainChatSource && chatSource === mainChatSource);
+        if (!isSameProviderAsMainChat) {
+            return {};
+        }
+
+        const activeSecretId = resolveActiveConnectionProfileSecretId({
+            connectionManager: extension_settings?.connectionManager,
+            chatCompletionSource: chatSource,
+            resolveSourceFromAlias: resolveCaptionChatCompletionSource,
+        });
+        return activeSecretId ? { secret_id: activeSecretId } : {};
+    }
+
     function buildMultimodalEndpointParams(api) {
         const chatSource = resolveCaptionChatCompletionSource(api);
         const mainChatSource = resolveCaptionChatCompletionSource(oai_settings?.chat_completion_source);
@@ -564,6 +583,16 @@ export async function init() {
                 resolveSourceFromAlias: resolveCaptionChatCompletionSource,
             })
             : '';
+        const strictSecretId = Boolean(
+            useBaseUrl
+            && !useReverseProxy
+            && !activeSecretId
+            && isActiveConnectionProfileKeylessCustom({
+                connectionManager: extension_settings?.connectionManager,
+                chatCompletionSource: chatSource,
+                resolveSourceFromAlias: resolveCaptionChatCompletionSource,
+            }),
+        );
 
         return {
             ...(useReverseProxy ? {
@@ -572,7 +601,7 @@ export async function init() {
             } : {}),
             ...(useBaseUrl ? { base_url: baseUrl } : {}),
             ...(activeSecretId ? { secret_id: activeSecretId } : {}),
-            ...(useBaseUrl && !activeSecretId ? { strict_secret_id: true } : {}),
+            ...(strictSecretId ? { strict_secret_id: true } : {}),
         };
     }
 
@@ -609,17 +638,17 @@ export async function init() {
             }
         }
 
-        await processEndpoint('openrouter', '/api/openrouter/models/multimodal', buildMultimodalEndpointParams('openrouter'));
-        await processEndpoint('aimlapi', '/api/backends/chat-completions/multimodal-models/aimlapi', buildMultimodalEndpointParams('aimlapi'));
-        await processEndpoint('pollinations', '/api/backends/chat-completions/multimodal-models/pollinations', buildMultimodalEndpointParams('pollinations'));
-        await processEndpoint('nanogpt', '/api/backends/chat-completions/multimodal-models/nanogpt', buildMultimodalEndpointParams('nanogpt'));
-        await processEndpoint('chutes', '/api/backends/chat-completions/multimodal-models/chutes', buildMultimodalEndpointParams('chutes'));
-        await processEndpoint('electronhub', '/api/backends/chat-completions/multimodal-models/electronhub', buildMultimodalEndpointParams('electronhub'));
+        await processEndpoint('openrouter', '/api/openrouter/models/multimodal');
+        await processEndpoint('aimlapi', '/api/backends/chat-completions/multimodal-models/aimlapi');
+        await processEndpoint('pollinations', '/api/backends/chat-completions/multimodal-models/pollinations');
+        await processEndpoint('nanogpt', '/api/backends/chat-completions/multimodal-models/nanogpt');
+        await processEndpoint('chutes', '/api/backends/chat-completions/multimodal-models/chutes', buildMultimodalSecretParams('chutes'));
+        await processEndpoint('electronhub', '/api/backends/chat-completions/multimodal-models/electronhub');
         await processEndpoint('mistral', '/api/backends/chat-completions/multimodal-models/mistral', buildMultimodalEndpointParams('mistral'));
         await processEndpoint('xai', '/api/backends/chat-completions/multimodal-models/xai', buildMultimodalEndpointParams('xai'));
         await processEndpoint('moonshot', '/api/backends/chat-completions/multimodal-models/moonshot', buildMultimodalEndpointParams('moonshot'));
         await processEndpoint('workers_ai', '/api/backends/chat-completions/multimodal-models/workers_ai', {
-            ...buildMultimodalEndpointParams('workers_ai'),
+            ...buildMultimodalSecretParams('workers_ai'),
             workers_ai_account_id: oai_settings.workers_ai_account_id,
         });
     }
