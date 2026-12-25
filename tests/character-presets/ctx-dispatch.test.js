@@ -492,8 +492,9 @@ jest.unstable_mockModule('../../public/scripts/user.js', () => ({
     currentUser: null,
 }));
 
-const { getContext } = await import('../../public/scripts/st-context.js');
+const { getContext, getPresetSnapshot } = await import('../../public/scripts/st-context.js');
 const characterPresets = await import('../../public/scripts/character/presets.js');
+const { encodeCardBoundOptionValue } = await import('../../public/scripts/lib/preset-ref-codec.js');
 
 beforeEach(() => {
     // Reset fixture between tests to keep them independent.
@@ -707,4 +708,112 @@ test('ctx.openai.settings remains directly readable but is non-enumerable so con
     } finally {
         mockOpenAiSettings.length = 0;
     }
+});
+
+// -------------------- card-bound preset resolution & no silent fallback --------------------
+
+test('getStored resolves active character card-bound preset by plain name and encoded value without explicit origin', async () => {
+    const ctx = getContext();
+    const boundChar = ctx.characters[0];
+    await characterPresets.addCharacterBoundPreset(boundChar, 'CardOnly', {
+        temperature: 0.31,
+        openai_max_context: 64000,
+    });
+    await characterPresets.addCharacterBoundPreset(boundChar, 'GlobalA', {
+        temperature: 0.19,
+        openai_max_context: 48000,
+    });
+
+    const byName = ctx.presets.getStored({ collection: 'openai', name: 'CardOnly' });
+    expect(byName).not.toBeNull();
+    expect(byName.source).toBe('character');
+    expect(byName.ref).toEqual({
+        collection: 'openai',
+        name: 'CardOnly',
+        origin: { kind: 'character', avatar: 'Aqua.png' },
+    });
+    expect(byName.body.temperature).toBe(0.31);
+
+    const encoded = encodeCardBoundOptionValue('Aqua.png', 'CardOnly');
+    const byEncoded = ctx.presets.getStored({ collection: 'openai', name: encoded });
+    expect(byEncoded).not.toBeNull();
+    expect(byEncoded.source).toBe('character');
+    expect(byEncoded.ref.origin).toEqual({ kind: 'character', avatar: 'Aqua.png' });
+    expect(byEncoded.body.openai_max_context).toBe(64000);
+
+    // Same name without origin resolves card-first; explicit global origin stays isolated on global library.
+    const sharedImplicit = ctx.presets.getStored({ collection: 'openai', name: 'GlobalA' });
+    expect(sharedImplicit.source).toBe('character');
+    expect(sharedImplicit.ref.origin).toEqual({ kind: 'character', avatar: 'Aqua.png' });
+    expect(sharedImplicit.body.temperature).toBe(0.19);
+
+    const sharedGlobal = ctx.presets.getStored({
+        collection: 'openai',
+        name: 'GlobalA',
+        origin: { kind: 'global' },
+    });
+    expect(sharedGlobal.source).toBe('stored');
+    expect(sharedGlobal.ref.origin).toEqual({ kind: 'global' });
+    expect(sharedGlobal.body).toMatchObject({ __from: 'global:GlobalA' });
+});
+
+test('getPresetSnapshot and getActivePromptPresetEnvelope resolve card-bound presets and throw instead of falling back to live RP preset when missing', async () => {
+    const ctx = getContext();
+    const boundChar = ctx.characters[0];
+    await characterPresets.addCharacterBoundPreset(boundChar, 'CardOnly', {
+        temperature: 0.27,
+        prompts: [{ identifier: 'main', name: 'Main', role: 'system', content: 'Card Prompt Body' }],
+        prompt_order: [{ character_id: 100001, order: [{ identifier: 'main', enabled: true }] }],
+    });
+    await characterPresets.addCharacterBoundPreset(boundChar, 'GlobalA', {
+        temperature: 0.14,
+        prompts: [{ identifier: 'main', name: 'Main', role: 'system', content: 'Card Shadow Body' }],
+        prompt_order: [{ character_id: 100001, order: [{ identifier: 'main', enabled: true }] }],
+    });
+
+    // Plain card-bound name
+    const byName = getPresetSnapshot('openai', 'CardOnly');
+    expect(byName.name).toBe('CardOnly');
+    expect(byName.origin).toEqual({ kind: 'character', avatar: 'Aqua.png' });
+    expect(byName.settings.temperature).toBe(0.27);
+
+    // Encoded card-bound ref
+    const encoded = encodeCardBoundOptionValue('Aqua.png', 'CardOnly');
+    const byEncoded = getPresetSnapshot('openai', encoded);
+    expect(byEncoded.name).toBe('CardOnly');
+    expect(byEncoded.origin).toEqual({ kind: 'character', avatar: 'Aqua.png' });
+    expect(byEncoded.settings.prompts[0].content).toBe('Card Prompt Body');
+
+    // Explicit object ref (character vs global)
+    const byCardRef = ctx.getActivePromptPresetEnvelope({
+        api: 'openai',
+        promptPresetName: {
+            collection: 'openai',
+            name: 'CardOnly',
+            origin: { kind: 'character', avatar: 'Aqua.png' },
+        },
+    });
+    expect(byCardRef.presetRefs.completion).toBe('CardOnly');
+    expect(byCardRef.presetOrigins.completion).toEqual({ kind: 'character', avatar: 'Aqua.png' });
+    expect(byCardRef.promptCore.completion.prompts[0].content).toBe('Card Prompt Body');
+
+    const byGlobalRef = getPresetSnapshot('openai', {
+        collection: 'openai',
+        name: 'GlobalA',
+        origin: { kind: 'global' },
+    });
+    expect(byGlobalRef.origin).toEqual({ kind: 'global' });
+    expect(byGlobalRef.settings).toMatchObject({ __from: 'global:GlobalA' });
+
+    // Missing explicit preset throws in BOTH non-strict and strict modes — never falls back to live preset settings.
+    expect(() => getPresetSnapshot('openai', 'NonExistentPreset', { strict: false }))
+        .toThrow('Prompt preset "NonExistentPreset" was not found for "openai".');
+    expect(() => getPresetSnapshot('openai', 'NonExistentPreset', { strict: true }))
+        .toThrow('Prompt preset "NonExistentPreset" was not found for "openai".');
+    expect(() => ctx.getActivePromptPresetEnvelope({
+        api: 'openai',
+        promptPresetName: 'NonExistentPreset',
+    })).toThrow('Prompt preset "NonExistentPreset" was not found for "openai".');
+    expect(() => getPresetSnapshot('openai', encodeCardBoundOptionValue('Aqua.png', 'MissingSlot')))
+        .toThrow('Character-bound prompt preset "MissingSlot" was not found on "Aqua.png".');
 });

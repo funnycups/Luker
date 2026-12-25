@@ -483,21 +483,151 @@ function normalizePresetApi(api) {
     return String(api || main_api || 'openai');
 }
 
-function isPresetAvailable(manager, presetName) {
-    if (!manager || typeof manager.getAllPresets !== 'function') {
-        return false;
+function findCharacterByAvatar(avatar) {
+    const targetAvatar = cleanText(avatar);
+    if (!targetAvatar) {
+        return null;
     }
-    const names = manager.getAllPresets();
-    if (!Array.isArray(names)) {
-        return false;
-    }
-    return Boolean(findCanonicalNameInList(names, presetName));
+    const list = getContext().characters;
+    return Array.isArray(list)
+        ? list.find((c) => c && typeof c === 'object' && cleanText(c.avatar) === targetAvatar) || null
+        : null;
 }
 
-function getPresetSnapshot(apiId, presetName = '', { strict = false } = {}) {
-    const api = normalizePresetApi(apiId);
-    const effectiveInputName = isCurrentPresetSentinel(presetName) ? '' : String(presetName ?? '').trim();
-    if (api === 'openai' && isAnyBuiltinPresetRefSyntax(effectiveInputName)) {
+function getActiveCharacterForCardBoundPresets() {
+    if (selected_group) {
+        return null;
+    }
+    const ctx = getContext();
+    const character = ctx.characters?.[ctx.characterId];
+    return character && typeof character === 'object' && cleanText(character.avatar)
+        ? character
+        : null;
+}
+
+function findCardBoundPresetOnCharacter(character, name) {
+    const targetName = cleanText(name);
+    if (!character || typeof character !== 'object' || !targetName) {
+        return null;
+    }
+    const avatar = cleanText(character.avatar);
+    if (!avatar) {
+        return null;
+    }
+    let hit = characterPresets.getCharacterBoundPreset(character, targetName);
+    if (!hit) {
+        const listed = characterPresets.listCharacterBoundPresets(character);
+        const canonical = findCanonicalNameInList(listed.map((p) => p.name), targetName);
+        if (canonical) {
+            hit = characterPresets.getCharacterBoundPreset(character, canonical);
+        }
+    }
+    if (!hit || !isPlainObject(hit.preset)) {
+        return null;
+    }
+    return {
+        name: hit.name,
+        origin: { kind: 'character', avatar },
+        settings: hit.preset,
+    };
+}
+
+function resolveCardBoundPresetEntry(collection, targetOrName) {
+    if (normalizePresetApi(collection) !== 'openai') {
+        return null;
+    }
+
+    if (targetOrName && typeof targetOrName === 'object') {
+        if (targetOrName.origin?.kind !== 'character' || !cleanText(targetOrName.origin.avatar)) {
+            return null;
+        }
+        const character = findCharacterByAvatar(targetOrName.origin.avatar);
+        return findCardBoundPresetOnCharacter(character, targetOrName.name);
+    }
+
+    const rawName = cleanText(targetOrName);
+    if (!rawName) {
+        return null;
+    }
+
+    const decoded = decodeCardBoundOptionValue(rawName);
+    if (decoded) {
+        const character = findCharacterByAvatar(decoded.avatar);
+        return findCardBoundPresetOnCharacter(character, decoded.name);
+    }
+
+    const selectedCard = getSelectedCardBoundPresetRef('openai');
+    if (selectedCard && areLookupNamesEqual(selectedCard.name, rawName)) {
+        const character = findCharacterByAvatar(selectedCard.origin.avatar);
+        const hit = findCardBoundPresetOnCharacter(character, selectedCard.name);
+        if (hit) {
+            return hit;
+        }
+    }
+
+    const activeCharacter = getActiveCharacterForCardBoundPresets();
+    return findCardBoundPresetOnCharacter(activeCharacter, rawName);
+}
+
+function resolveSelectedCardBoundPresetEntry(collection, manager) {
+    if (normalizePresetApi(collection) !== 'openai') {
+        return null;
+    }
+    let selectedCard = getSelectedCardBoundPresetRef('openai');
+    if (!selectedCard) {
+        const managerOrigin = manager?.getSelectedPresetOrigin?.();
+        if (managerOrigin?.kind === 'character' && cleanText(managerOrigin.avatar)) {
+            const selectedName = cleanText(manager?.getSelectedPresetName?.());
+            if (selectedName) {
+                selectedCard = {
+                    collection: 'openai',
+                    name: selectedName,
+                    origin: { kind: 'character', avatar: cleanText(managerOrigin.avatar) },
+                };
+            }
+        }
+    }
+    if (!selectedCard) {
+        return null;
+    }
+    const character = findCharacterByAvatar(selectedCard.origin.avatar);
+    const hit = findCardBoundPresetOnCharacter(character, selectedCard.name);
+    if (!hit) {
+        throw new Error(`Character-bound prompt preset "${selectedCard.name}" was not found on "${selectedCard.origin.avatar}".`);
+    }
+    return hit;
+}
+
+function getGlobalPresetNamesForManager(api, manager) {
+    if (!manager) {
+        return [];
+    }
+    if (typeof manager.getPresetListRaw === 'function') {
+        const rawNames = manager.getPresetListRaw()?.preset_names;
+        if (Array.isArray(rawNames)) {
+            return [...rawNames];
+        }
+        if (isPlainObject(rawNames)) {
+            return Object.keys(rawNames);
+        }
+        return [];
+    }
+    const fallbackNames = manager.getAllPresets?.();
+    return Array.isArray(fallbackNames) ? [...fallbackNames] : [];
+}
+
+export function getPresetSnapshot(apiId, presetName = '', { strict = false } = {}) {
+    const isObjectRef = Boolean(presetName && typeof presetName === 'object' && !Array.isArray(presetName));
+    const api = normalizePresetApi(isObjectRef ? (presetName.collection || apiId) : apiId);
+    const rawName = isObjectRef ? presetName.name : presetName;
+    const effectiveInputName = isCurrentPresetSentinel(rawName) ? '' : cleanText(rawName);
+    const explicitOrigin = isObjectRef && presetName.origin && typeof presetName.origin === 'object'
+        ? (presetName.origin.kind === 'character' && cleanText(presetName.origin.avatar)
+            ? { kind: 'character', avatar: cleanText(presetName.origin.avatar) }
+            : { kind: 'global' })
+        : null;
+
+    if (api === 'openai' && !explicitOrigin && isAnyBuiltinPresetRefSyntax(effectiveInputName)) {
         const builtinSettings = getBuiltinPresetSync(effectiveInputName);
         if (!isPlainObject(builtinSettings)) {
             throw new Error(`Built-in preset "${effectiveInputName}" is not loaded.`);
@@ -505,52 +635,128 @@ function getPresetSnapshot(apiId, presetName = '', { strict = false } = {}) {
         return {
             apiId: api,
             name: effectiveInputName,
+            origin: { kind: 'builtin' },
             settings: JSON.parse(JSON.stringify(builtinSettings)),
         };
     }
+
+    if (explicitOrigin?.kind === 'character') {
+        if (api !== 'openai') {
+            throw new Error(`Character-bound prompt presets are only supported for "openai", not "${api}".`);
+        }
+        if (!effectiveInputName) {
+            throw new Error(`Prompt preset name is required for character-bound origin "${explicitOrigin.avatar}".`);
+        }
+        const cardHit = resolveCardBoundPresetEntry('openai', {
+            name: effectiveInputName,
+            origin: explicitOrigin,
+        });
+        if (!cardHit) {
+            throw new Error(`Character-bound prompt preset "${effectiveInputName}" was not found on "${explicitOrigin.avatar}".`);
+        }
+        return {
+            apiId: 'openai',
+            name: cardHit.name,
+            origin: cardHit.origin,
+            settings: JSON.parse(JSON.stringify(cardHit.settings)),
+        };
+    }
+
+    const decodedCardRef = api === 'openai' && !explicitOrigin && effectiveInputName
+        ? decodeCardBoundOptionValue(effectiveInputName)
+        : null;
+    if (decodedCardRef) {
+        const cardHit = resolveCardBoundPresetEntry('openai', {
+            name: decodedCardRef.name,
+            origin: { kind: 'character', avatar: decodedCardRef.avatar },
+        });
+        if (!cardHit) {
+            throw new Error(`Character-bound prompt preset "${decodedCardRef.name}" was not found on "${decodedCardRef.avatar}".`);
+        }
+        return {
+            apiId: 'openai',
+            name: cardHit.name,
+            origin: cardHit.origin,
+            settings: JSON.parse(JSON.stringify(cardHit.settings)),
+        };
+    }
+
     const manager = getPresetManager(api);
-    const selectedName = manager?.getSelectedPresetName?.() || '';
-    const requestedName = findCanonicalNameInList(manager?.getAllPresets?.() || [], effectiveInputName) || effectiveInputName;
-    const targetName = requestedName || String(selectedName || '');
-    if (strict) {
-        if (!manager) throw new Error(`Prompt preset manager "${api}" is not initialized.`);
-        if (effectiveInputName && !isPresetAvailable(manager, requestedName)) {
-            throw new Error(`Prompt preset "${effectiveInputName}" was not found for "${api}".`);
-        }
-        const settings = requestedName
-            ? manager.getStoredPreset(requestedName)
-            : manager.getPresetSettings(targetName);
-        if (!isPlainObject(settings)) throw new Error(`Prompt preset "${targetName}" has invalid settings.`);
-        return { apiId: api, name: targetName, settings: JSON.parse(JSON.stringify(settings)) };
-    }
 
-    let settings = {};
-    let resolvedName = targetName;
-
-    if (requestedName && manager && isPresetAvailable(manager, requestedName)) {
-        try {
-            settings = safeClone(manager?.getCompletionPresetByName?.(requestedName) || {}, {});
-            resolvedName = requestedName;
-        } catch {
-            settings = {};
-        }
-    }
-
-    if (!settings || typeof settings !== 'object' || Object.keys(settings).length === 0) {
-        try {
-            settings = safeClone(manager?.getPresetSettings?.(targetName || selectedName) || {}, {});
-            if (!resolvedName) {
-                resolvedName = String(selectedName || '');
+    // No explicit preset requested (empty or CURRENT_PRESET_SENTINEL): resolve active preset.
+    if (!effectiveInputName) {
+        if (api === 'openai' && !explicitOrigin) {
+            const activeCard = resolveSelectedCardBoundPresetEntry('openai', manager);
+            if (activeCard) {
+                return {
+                    apiId: 'openai',
+                    name: activeCard.name,
+                    origin: activeCard.origin,
+                    settings: JSON.parse(JSON.stringify(activeCard.settings)),
+                };
             }
-        } catch {
-            settings = {};
         }
+        const selectedName = cleanText(manager?.getSelectedPresetName?.());
+        if (strict) {
+            if (!manager) {
+                throw new Error(`Prompt preset manager "${api}" is not initialized.`);
+            }
+            const settings = manager.getPresetSettings(selectedName);
+            if (!isPlainObject(settings)) {
+                throw new Error(`Prompt preset "${selectedName}" has invalid settings.`);
+            }
+            return {
+                apiId: api,
+                name: selectedName,
+                origin: { kind: 'global' },
+                settings: JSON.parse(JSON.stringify(settings)),
+            };
+        }
+        const rawSettings = manager?.getPresetSettings?.(selectedName);
+        const settings = isPlainObject(rawSettings) ? safeClone(rawSettings, {}) : {};
+        return {
+            apiId: api,
+            name: selectedName,
+            origin: { kind: 'global' },
+            settings,
+        };
+    }
+
+    // Explicit preset name without explicit global origin: check card-bound presets first for OpenAI.
+    if (api === 'openai' && !explicitOrigin) {
+        const cardHit = resolveCardBoundPresetEntry('openai', effectiveInputName);
+        if (cardHit) {
+            return {
+                apiId: 'openai',
+                name: cardHit.name,
+                origin: cardHit.origin,
+                settings: JSON.parse(JSON.stringify(cardHit.settings)),
+            };
+        }
+    }
+
+    if (!manager) {
+        throw new Error(`Prompt preset manager "${api}" is not initialized.`);
+    }
+
+    const globalNames = getGlobalPresetNamesForManager(api, manager);
+    const canonicalGlobalName = findCanonicalNameInList(globalNames, effectiveInputName);
+    if (!canonicalGlobalName) {
+        throw new Error(`Prompt preset "${effectiveInputName}" was not found for "${api}".`);
+    }
+
+    const storedSettings = typeof manager.getStoredPreset === 'function'
+        ? manager.getStoredPreset(canonicalGlobalName)
+        : manager.getCompletionPresetByName?.(canonicalGlobalName);
+    if (!isPlainObject(storedSettings) || storedSettings._summary === true) {
+        throw new Error(`Prompt preset "${canonicalGlobalName}" has invalid settings.`);
     }
 
     return {
         apiId: api,
-        name: String(resolvedName || selectedName || ''),
-        settings,
+        name: canonicalGlobalName,
+        origin: { kind: 'global' },
+        settings: JSON.parse(JSON.stringify(storedSettings)),
     };
 }
 
@@ -634,13 +840,33 @@ function normalizePresetRef(target = null, options = {}) {
                 : null;
         }
 
-        const requestedName = cleanText(target.name);
+        const requestedName = isCurrentPresetSentinel(target.name) ? '' : cleanText(target.name);
         const selectedRef = getSelectedPresetRef(collection);
         if (!requestedName) {
             return selectedRef;
         }
+        if (collection === 'openai') {
+            const decoded = decodeCardBoundOptionValue(requestedName);
+            if (decoded && cleanText(decoded.avatar) && cleanText(decoded.name)) {
+                return {
+                    collection: 'openai',
+                    name: cleanText(decoded.name),
+                    origin: { kind: 'character', avatar: cleanText(decoded.avatar) },
+                };
+            }
+        }
         if (selectedRef?.origin?.kind === 'character' && areLookupNamesEqual(selectedRef.name, requestedName)) {
             return selectedRef;
+        }
+        if (!allowMissingName && collection === 'openai') {
+            const cardHit = resolveCardBoundPresetEntry('openai', requestedName);
+            if (cardHit) {
+                return {
+                    collection: 'openai',
+                    name: cardHit.name,
+                    origin: cardHit.origin,
+                };
+            }
         }
 
         const presetNames = getStoredPresetNames(collection);
@@ -1487,7 +1713,14 @@ function getActivePromptPresetEnvelope({
     const completionApi = normalizePresetApi(api);
     const requestedCompletionPreset = isCurrentPresetSentinel(promptPresetName)
         ? ''
-        : String(promptPresetName || (isCurrentPresetSentinel(completionPresetName) ? '' : completionPresetName) || '').trim();
+        : (promptPresetName && typeof promptPresetName === 'object'
+            ? promptPresetName
+            : (String(promptPresetName || '').trim()
+                || (isCurrentPresetSentinel(completionPresetName)
+                    ? ''
+                    : (completionPresetName && typeof completionPresetName === 'object'
+                        ? completionPresetName
+                        : String(completionPresetName || '').trim()))));
     const snapshotOptions = { strict: Boolean(capturedContext) };
     const completionPreset = getPresetSnapshot(completionApi, requestedCompletionPreset, snapshotOptions);
     const contextPreset = getPresetSnapshot('context', contextPresetName, snapshotOptions);
@@ -1521,6 +1754,9 @@ function getActivePromptPresetEnvelope({
             instruct: instructPreset.name || '',
             sysprompt: syspromptPreset.name || '',
             reasoning: reasoningPreset.name || '',
+        },
+        presetOrigins: {
+            completion: completionPreset.origin ?? { kind: 'global' },
         },
         promptCore: {
             sysprompt: {
@@ -2384,7 +2620,9 @@ function buildPresetAwarePromptMessages({
     const resolvedEnvelopeOptions = envelopeOptions && typeof envelopeOptions === 'object'
         ? { ...envelopeOptions }
         : {};
-    const selectedPromptPresetName = String(promptPresetName || '').trim();
+    const selectedPromptPresetName = promptPresetName && typeof promptPresetName === 'object'
+        ? promptPresetName
+        : String(promptPresetName || '').trim();
     if (selectedPromptPresetName && !resolvedEnvelopeOptions.promptPresetName && !resolvedEnvelopeOptions.completionPresetName) {
         resolvedEnvelopeOptions.promptPresetName = selectedPromptPresetName;
     }
@@ -2746,10 +2984,19 @@ export function getContext() {
         // signal; this exposure exists so callers that *do* want to render
         // tokens live (orchestrator's run-panel, etc.) can mirror the
         // user's preset choice instead of inventing a parallel toggle.
-        isStreamingPresetEnabled: (llmPresetName = '') => resolveOpenAiStreamFlag(
-            buildGenerateTaskSenders().getOpenAiRuntime?.() ?? null,
-            llmPresetName,
-        ),
+        isStreamingPresetEnabled: (llmPresetName = '') => {
+            const trimmed = isCurrentPresetSentinel(llmPresetName) ? '' : cleanText(llmPresetName);
+            if (trimmed && !isAnyBuiltinPresetRefSyntax(trimmed)) {
+                const cardHit = resolveCardBoundPresetEntry('openai', trimmed);
+                if (cardHit && Object.hasOwn(cardHit.settings, 'stream_openai')) {
+                    return Boolean(cardHit.settings.stream_openai);
+                }
+            }
+            return resolveOpenAiStreamFlag(
+                buildGenerateTaskSenders().getOpenAiRuntime?.() ?? null,
+                llmPresetName,
+            );
+        },
         createMessageEditorHandle,
         TakeoverError,
         /** @deprecated Use addMessages() instead */

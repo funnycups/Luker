@@ -475,10 +475,11 @@ jest.unstable_mockModule('../../public/scripts/user.js', () => ({
     currentUser: null,
 }));
 
-const { getContext } = await import('../../public/scripts/st-context.js');
+const { getContext, getPresetSnapshot } = await import('../../public/scripts/st-context.js');
 const characterPresets = await import('../../public/scripts/character/presets.js');
 const { encodeCardBoundOptionValue } = await import('../../public/scripts/lib/preset-ref-codec.js');
 const { encodeBoundPresetStateKey } = await import('../../public/scripts/lib/bound-preset-state-key.js');
+const { CURRENT_PRESET_SENTINEL } = await import('../../public/scripts/lib/builtin-presets.js');
 
 beforeEach(() => {
     character.data.extensions = {};
@@ -708,4 +709,36 @@ test('ctx.presets.readExtensions and writeExtensions dispatch strictly by ref.or
     await ctx.presets.writeExtensions({ collection: 'openai', name: 'GlobalA', origin: { kind: 'character', avatar: 'Aqua.png' } }, 'demo.val', 'card-next');
     expect(mockPresetManager.writePresetExtensionField).not.toHaveBeenCalled();
     expect(characterPresets.getCharacterBoundPreset(boundChar, 'GlobalA').preset.extensions.demo.val).toBe('card-next');
+});
+
+test('getPresetSnapshot and getActivePromptPresetEnvelope resolve active card-bound preset when input is empty or CURRENT_PRESET_SENTINEL', async () => {
+    const ctx = getContext();
+    const boundChar = ctx.characters[0];
+    await characterPresets.addCharacterBoundPreset(boundChar, 'CardOnly', {
+        temperature: 0.44,
+        prompts: [{ identifier: 'main', name: 'Main', role: 'system', content: 'Selected Card Prompt' }],
+        prompt_order: [{ character_id: 100001, order: [{ identifier: 'main', enabled: true }] }],
+    });
+
+    const select = document.querySelector('#settings_preset_openai');
+    const opt = document.createElement('option');
+    opt.value = encodeCardBoundOptionValue('Aqua.png', 'CardOnly');
+    opt.textContent = 'CardOnly';
+    select.appendChild(opt);
+    select.value = opt.value;
+
+    for (const input of ['', CURRENT_PRESET_SENTINEL]) {
+        const snap = getPresetSnapshot('openai', input, { strict: true });
+        expect(snap.name).toBe('CardOnly');
+        expect(snap.origin).toEqual({ kind: 'character', avatar: 'Aqua.png' });
+        expect(snap.settings.temperature).toBe(0.44);
+
+        const env = ctx.getActivePromptPresetEnvelope({
+            api: 'openai',
+            promptPresetName: input,
+        });
+        expect(env.presetRefs.completion).toBe('CardOnly');
+        expect(env.presetOrigins.completion).toEqual({ kind: 'character', avatar: 'Aqua.png' });
+        expect(env.promptCore.completion.prompts[0].content).toBe('Selected Card Prompt');
+    }
 });

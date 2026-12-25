@@ -15,11 +15,15 @@ import { inject_ids } from './constants.js';
 import { resolveProfile } from './generate-task.js';
 import {
     ensureBuiltinPresetLoaded,
-    getBuiltinPresetSync,
     isAnyBuiltinPresetRefSyntax,
     isCurrentPresetSentinel,
 } from './lib/builtin-presets.js';
-import { collectScriptInjectPromptFields, getContext, getPluginPromptOrderPreferredCharacterIds } from './st-context.js';
+import {
+    collectScriptInjectPromptFields,
+    getContext,
+    getPluginPromptOrderPreferredCharacterIds,
+    getPresetSnapshot,
+} from './st-context.js';
 
 const copy = value => JSON.parse(JSON.stringify(value));
 
@@ -126,9 +130,12 @@ export async function captureTaskPromptContext({ scope, llmPresetName = '', apiP
         : examples).join('');
     const isBuiltin = isAnyBuiltinPresetRefSyntax(effectiveLlmPresetName);
     const completionApi = (isBuiltin || effectiveLlmPresetName) ? 'openai' : profile.requestApi;
+    const resolvedInputRef = !isBuiltin && effectiveLlmPresetName
+        ? context.presets?.resolve?.({ collection: completionApi, name: effectiveLlmPresetName })
+        : null;
     if (isBuiltin) {
         await ensureBuiltinPresetLoaded(effectiveLlmPresetName);
-    } else if (effectiveLlmPresetName) {
+    } else if (effectiveLlmPresetName && resolvedInputRef?.origin?.kind !== 'character') {
         await context.getPresetManager(completionApi)?.ensurePresetHydrated?.(effectiveLlmPresetName);
     }
     const envelope = context.getActivePromptPresetEnvelope({
@@ -138,23 +145,16 @@ export async function captureTaskPromptContext({ scope, llmPresetName = '', apiP
         capturedContext: { fields, character: includeChat ? { name: macroEnv.names.char } : null, macroEnv },
     });
     const manager = context.getPresetManager(envelope.completionApi);
-    if (!isBuiltin && effectiveLlmPresetName && envelope.presetRefs.completion) {
+    const completionOrigin = envelope.presetOrigins?.completion ?? { kind: 'global' };
+    if (!isBuiltin && effectiveLlmPresetName && envelope.presetRefs.completion && completionOrigin.kind !== 'character') {
         await manager?.ensurePresetHydrated?.(envelope.presetRefs.completion);
     }
-    const selectedOrigin = !effectiveLlmPresetName
-        ? (context.presets?.getSelected?.(envelope.completionApi)?.origin
-            ?? manager?.getSelectedPresetOrigin?.()
-            ?? { kind: 'global' })
-        : { kind: 'global' };
+    const resolvedPreset = getPresetSnapshot(envelope.completionApi, effectiveLlmPresetName, { strict: true });
     const preset = {
-        apiId: envelope.completionApi,
-        name: envelope.presetRefs.completion,
-        origin: selectedOrigin,
-        settings: isBuiltin
-            ? getBuiltinPresetSync(effectiveLlmPresetName)
-            : (effectiveLlmPresetName
-                ? manager.getStoredPreset(envelope.presetRefs.completion)
-                : manager.getPresetSettings(envelope.presetRefs.completion)),
+        apiId: resolvedPreset.apiId,
+        name: resolvedPreset.name,
+        origin: resolvedPreset.origin,
+        settings: resolvedPreset.settings,
     };
     const regexScripts = captureRegexScripts({ includeCharacter: includeChat, preset });
     const applyRegex = (text, placement, options) => getRegexedString(text, placement, {
