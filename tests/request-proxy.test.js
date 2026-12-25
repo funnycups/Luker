@@ -79,9 +79,9 @@ describe('parseChromiumProxyDirective', () => {
         expect(parseChromiumProxyDirective('PROXY [::1]:7890; DIRECT')).toBe('http://[::1]:7890');
         expect(parseChromiumProxyDirective('HTTP 10.0.0.2:8080')).toBe('http://10.0.0.2:8080');
         expect(parseChromiumProxyDirective('HTTPS proxy.example.com:8443; DIRECT')).toBe('https://proxy.example.com:8443');
-        expect(parseChromiumProxyDirective('SOCKS 127.0.0.1:1080')).toBe('socks5://127.0.0.1:1080');
-        expect(parseChromiumProxyDirective('SOCKS5 127.0.0.1:1080')).toBe('socks5://127.0.0.1:1080');
-        expect(parseChromiumProxyDirective('SOCKS4 127.0.0.1:1080')).toBe('socks4://127.0.0.1:1080');
+        expect(parseChromiumProxyDirective('SOCKS 127.0.0.1:1080')).toBe('socks5h://127.0.0.1:1080');
+        expect(parseChromiumProxyDirective('SOCKS5 127.0.0.1:1080')).toBe('socks5h://127.0.0.1:1080');
+        expect(parseChromiumProxyDirective('SOCKS4 127.0.0.1:1080')).toBe('socks4a://127.0.0.1:1080');
         expect(parseChromiumProxyDirective('QUIC edge.example.com:443; PROXY 127.0.0.1:8080')).toBe('http://127.0.0.1:8080');
         expect(parseChromiumProxyDirective('')).toBe('');
     });
@@ -321,6 +321,8 @@ describe('initRequestProxy system proxy integration', () => {
             res.writeHead(200, { 'Content-Type': 'application/x-ns-proxy-autoconfig' });
             res.end(`function FindProxyForURL(url, host) {
                 if (host === 'direct.example') return 'DIRECT';
+                if (host === 'socks5.example') return 'SOCKS5 127.0.0.1:1080; DIRECT';
+                if (host === 'socks4.example') return 'SOCKS4 127.0.0.1:1081';
                 return 'PROXY 127.0.0.1:17890; DIRECT';
             }`);
         });
@@ -340,6 +342,8 @@ describe('initRequestProxy system proxy integration', () => {
 
             expect(await resolveProxyForUrl('https://github.com/org/repo')).toBe(`pac+${pacUrl}`);
             expect(await resolveConcreteProxyForUrl('https://github.com/org/repo')).toBe('http://127.0.0.1:17890');
+            expect(await resolveConcreteProxyForUrl('https://socks5.example/ok')).toBe('socks5h://127.0.0.1:1080');
+            expect(await resolveConcreteProxyForUrl('https://socks4.example/ok')).toBe('socks4a://127.0.0.1:1081');
             expect(await resolveConcreteProxyForUrl('https://direct.example/ok')).toBe('');
 
             const envForGitHub = await buildProxyEnvForUrl('https://github.com/org/repo');

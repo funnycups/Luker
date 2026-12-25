@@ -412,10 +412,10 @@ export function parseChromiumProxyDirective(directive) {
                 break;
             case 'SOCKS':
             case 'SOCKS5':
-                protocol = 'socks5';
+                protocol = 'socks5h';
                 break;
             case 'SOCKS4':
-                protocol = 'socks4';
+                protocol = 'socks4a';
                 break;
             default:
                 continue;

@@ -60,9 +60,23 @@ describe('system proxy parsers', () => {
         expect(perProtoCfg.http).toBe('http://127.0.0.1:7890');
         // WinINET https=host:port specifies an HTTP CONNECT proxy, not TLS-to-proxy.
         expect(perProtoCfg.https).toBe('http://127.0.0.1:7891');
-        expect(perProtoCfg.socks).toBe('socks5://127.0.0.1:7892');
+        expect(perProtoCfg.socks).toBe('socks5h://127.0.0.1:7892');
         expect(selectProxyFromOsConfig(perProtoCfg, 'https://api.github.com/repos')).toBe('http://127.0.0.1:7891');
         expect(selectProxyFromOsConfig(perProtoCfg, 'http://example.com/')).toBe('http://127.0.0.1:7890');
+
+        const socks4Output = [
+            'HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings',
+            '    ProxyEnable    REG_DWORD    0x1',
+            '    ProxyServer    REG_SZ    socks4=127.0.0.1:1080',
+        ].join('\r\n');
+        expect(parseWindowsInternetSettings(socks4Output).socks).toBe('socks4a://127.0.0.1:1080');
+
+        const explicitSocksOutput = [
+            'HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings',
+            '    ProxyEnable    REG_DWORD    0x1',
+            '    ProxyServer    REG_SZ    socks=socks5://127.0.0.1:1080',
+        ].join('\r\n');
+        expect(parseWindowsInternetSettings(explicitSocksOutput).socks).toBe('socks5://127.0.0.1:1080');
 
         const pacOnlyOutput = [
             'HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings',
@@ -102,7 +116,7 @@ describe('system proxy parsers', () => {
         expect(cfg).toEqual({
             http: 'http://127.0.0.1:7890',
             https: 'http://127.0.0.1:7891',
-            socks: 'socks5://[::1]:7892',
+            socks: 'socks5h://[::1]:7892',
             all: '',
             pac: 'pac+http://127.0.0.1:7890/pac',
             bypass: ['127.0.0.1', '192.168.0.0/16', '*.local', '<local>'],
@@ -192,9 +206,9 @@ describe('system proxy parsers', () => {
         const cfg = parseWindowsInternetSettings(output);
         expect(cfg.http).toBe('http://127.0.0.1:7890');
         expect(cfg.https).toBe('');
-        expect(cfg.socks).toBe('socks5://127.0.0.1:1080');
+        expect(cfg.socks).toBe('socks5h://127.0.0.1:1080');
         expect(selectProxyFromOsConfig(cfg, 'http://example.com/')).toBe('http://127.0.0.1:7890');
-        expect(selectProxyFromOsConfig(cfg, 'https://example.com/')).toBe('socks5://127.0.0.1:1080');
+        expect(selectProxyFromOsConfig(cfg, 'https://example.com/')).toBe('socks5h://127.0.0.1:1080');
     });
 
     test('parses Linux GNOME gsettings and KDE kioslaverc proxy configurations', () => {
@@ -216,7 +230,7 @@ describe('system proxy parsers', () => {
         expect(gnomeCfg).toEqual({
             http: 'http://alice:p%40ss@127.0.0.1:7890',
             https: 'http://127.0.0.1:7891',
-            socks: 'socks5://[::1]:1080',
+            socks: 'socks5h://[::1]:1080',
             all: '',
             pac: '',
             bypass: ['localhost', '127.0.0.0/8', '::1', '*.corp'],
@@ -247,6 +261,13 @@ describe('system proxy parsers', () => {
             bypass: ['localhost', '.internal'],
         });
 
+        const kdeBareSocks = [
+            '[Proxy Settings]',
+            'ProxyType=1',
+            'socksProxy=127.0.0.1 1080',
+        ].join('\n');
+        expect(parseKdeKioslavercProxy(kdeBareSocks).socks).toBe('socks5h://127.0.0.1:1080');
+
         const kdeReversed = [
             '[Proxy Settings]',
             'ProxyType=2',
@@ -254,14 +275,52 @@ describe('system proxy parsers', () => {
             'NoProxyFor=only-this.internal',
             'ReversedException=true',
         ].join('\n');
-        expect(parseKdeKioslavercProxy(kdeReversed)).toEqual({
+        const kdeReversedCfg = parseKdeKioslavercProxy(kdeReversed);
+        expect(kdeReversedCfg).toEqual({
             http: '',
             https: '',
             socks: '',
             all: '',
             pac: 'pac+http://127.0.0.1:7890/rules.pac',
-            bypass: [],
+            bypass: ['only-this.internal'],
+            reversedBypass: true,
         });
+        expect(selectProxyFromOsConfig(kdeReversedCfg, 'https://only-this.internal/docs')).toBe('pac+http://127.0.0.1:7890/rules.pac');
+        expect(selectProxyFromOsConfig(kdeReversedCfg, 'https://github.com/org/repo')).toBe('');
+        expect(selectProxyFromOsConfig(kdeReversedCfg, 'http://127.0.0.1:8000/')).toBe('');
+
+        const kdeReversedManual = [
+            '[Proxy Settings]',
+            'ProxyType=1',
+            'httpsProxy=127.0.0.1 7891',
+            'NoProxyFor=.corp.internal,10.0.0.0/8',
+            'ReversedException=true',
+        ].join('\n');
+        const kdeReversedManualCfg = parseKdeKioslavercProxy(kdeReversedManual);
+        expect(selectProxyFromOsConfig(kdeReversedManualCfg, 'https://git.corp.internal/repo')).toBe('http://127.0.0.1:7891');
+        expect(selectProxyFromOsConfig(kdeReversedManualCfg, 'https://10.1.2.3/api')).toBe('http://127.0.0.1:7891');
+        expect(selectProxyFromOsConfig(kdeReversedManualCfg, 'https://public.example/api')).toBe('');
+        expect(selectProxyFromOsConfig(kdeReversedManualCfg, 'http://localhost:8000/')).toBe('');
+
+        const kdeReversedEmpty = [
+            '[Proxy Settings]',
+            'ProxyType=1',
+            'httpsProxy=127.0.0.1 7891',
+            'NoProxyFor=',
+            'ReversedException=true',
+        ].join('\n');
+        const kdeReversedEmptyCfg = parseKdeKioslavercProxy(kdeReversedEmpty);
+        expect(kdeReversedEmptyCfg).toEqual({
+            http: '',
+            https: 'http://127.0.0.1:7891',
+            socks: '',
+            all: '',
+            pac: '',
+            bypass: [],
+            reversedBypass: true,
+        });
+        expect(selectProxyFromOsConfig(kdeReversedEmptyCfg, 'https://public.example/api')).toBe('');
+        expect(selectProxyFromOsConfig(kdeReversedEmptyCfg, 'https://internal.corp/api')).toBe('');
     });
 });
 
@@ -534,6 +593,21 @@ describe('createOsSystemProxyResolver', () => {
         });
         expect(await wildcardBypassResolver('https://github.com/org/repo')).toBe('');
         expect(await wildcardBypassResolver.hasActiveProxy()).toBe(false);
+
+        const kdeReversedEmptyResolver = createOsSystemProxyResolver({
+            platform: 'linux',
+            env: { XDG_CURRENT_DESKTOP: 'KDE', XDG_CONFIG_HOME: '/tmp/kde-config' },
+            execFileImpl: async () => {
+                throw Object.assign(new Error('not found'), { code: 'ENOENT' });
+            },
+            fsImpl: {
+                promises: {
+                    readFile: async () => '[Proxy Settings]\nProxyType=1\nhttpsProxy=127.0.0.1 7891\nNoProxyFor=\nReversedException=true\n',
+                },
+            },
+        });
+        expect(await kdeReversedEmptyResolver('https://github.com/org/repo')).toBe('');
+        expect(await kdeReversedEmptyResolver.hasActiveProxy()).toBe(false);
     });
 
     test('percent-encodes literal % in GNOME proxy credentials so proxy agents do not throw URIError', async () => {

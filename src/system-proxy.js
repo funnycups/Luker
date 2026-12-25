@@ -32,6 +32,7 @@ const DEFAULT_OS_PROXY_CACHE_TTL_MS = 2000;
  * @property {string} all
  * @property {string} pac
  * @property {string[]} bypass
+ * @property {boolean} [reversedBypass]
  */
 
 function createEmptyOsProxyConfig() {
@@ -234,9 +235,9 @@ export function parseWindowsInternetSettings(output) {
                     // WinINET `https=host:port` specifies an HTTP CONNECT proxy for HTTPS traffic.
                     config.https = normalizeProxyEndpoint(endpoint, 'http');
                 } else if (scheme === 'socks' || scheme === 'socks5') {
-                    config.socks = normalizeProxyEndpoint(endpoint, 'socks5');
+                    config.socks = normalizeProxyEndpoint(endpoint, 'socks5h');
                 } else if (scheme === 'socks4') {
-                    config.socks = normalizeProxyEndpoint(endpoint, 'socks4');
+                    config.socks = normalizeProxyEndpoint(endpoint, 'socks4a');
                 }
             }
         } else {
@@ -316,7 +317,7 @@ export function parseMacScutilProxy(output) {
         const host = entries.get('SOCKSProxy') ?? '';
         const port = entries.get('SOCKSPort') ?? '';
         if (host) {
-            config.socks = buildHostPortEndpoint(host, port, 'socks5');
+            config.socks = buildHostPortEndpoint(host, port, 'socks5h');
         }
     }
 
@@ -420,7 +421,7 @@ export function parseGnomeGsettingsProxy(output) {
 
     const socksHost = unquoteGVariantString(entries.get('org.gnome.system.proxy.socks host') ?? '');
     const socksPort = unquoteGVariantString(entries.get('org.gnome.system.proxy.socks port') ?? '');
-    config.socks = buildHostPortEndpoint(socksHost, socksPort, 'socks5');
+    config.socks = buildHostPortEndpoint(socksHost, socksPort, 'socks5h');
 
     return config;
 }
@@ -480,14 +481,17 @@ export function parseKdeKioslavercProxy(output) {
     const reversedRaw = (entries.get('reversedexception') ?? '').toLowerCase();
     const reversedException = reversedRaw === 'true' || reversedRaw === '1';
     const noProxyFor = entries.get('noproxyfor') ?? '';
-    if (noProxyFor && !reversedException) {
+    if (noProxyFor) {
         config.bypass = parseProxyBypassList(noProxyFor);
+    }
+    if (reversedException) {
+        config.reversedBypass = true;
     }
 
     if (proxyType === 1) {
         config.http = normalizeKdeProxyEndpoint(entries.get('httpproxy') ?? '', 'http');
         config.https = normalizeKdeProxyEndpoint(entries.get('httpsproxy') ?? '', 'http');
-        config.socks = normalizeKdeProxyEndpoint(entries.get('socksproxy') ?? '', 'socks5');
+        config.socks = normalizeKdeProxyEndpoint(entries.get('socksproxy') ?? '', 'socks5h');
     } else if (proxyType === 2) {
         const pacScript = entries.get('proxy config script') ?? '';
         if (pacScript) {
@@ -566,7 +570,15 @@ export function selectProxyFromOsConfig(config, targetUrl) {
         return '';
     }
 
-    if (shouldBypassProxy(targetUrl, config.bypass, { bypassLoopback: true })) {
+    if (config.reversedBypass) {
+        if (shouldBypassProxy(targetUrl, [], { bypassLoopback: true })) {
+            return '';
+        }
+        const matched = config.bypass.length > 0 && shouldBypassProxy(targetUrl, config.bypass, { bypassLoopback: false });
+        if (!matched) {
+            return '';
+        }
+    } else if (shouldBypassProxy(targetUrl, config.bypass, { bypassLoopback: true })) {
         return '';
     }
 
@@ -777,7 +789,11 @@ export function createOsSystemProxyResolver({
             return true;
         }
         const osConfig = await getOsConfig();
-        if (osConfig?.bypass?.includes('*')) {
+        if (osConfig?.reversedBypass) {
+            if (!osConfig.bypass?.length) {
+                return false;
+            }
+        } else if (osConfig?.bypass?.includes('*')) {
             return false;
         }
         return hasConfiguredOsProxy(osConfig);
