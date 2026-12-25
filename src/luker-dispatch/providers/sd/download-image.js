@@ -48,6 +48,10 @@ export async function fetchGeneratedMediaResponse(mediaUrl, endpointUrl, ctx = n
     const targetParsed = new URL(mediaUrl);
     const endpointParsed = isWebUrl(endpointUrl) ? new URL(endpointUrl) : null;
     const isSameHost = Boolean(endpointParsed && targetParsed.host === endpointParsed.host);
+    const isSameHostname = Boolean(
+        endpointParsed
+        && targetParsed.hostname.toLowerCase() === endpointParsed.hostname.toLowerCase(),
+    );
     const isTrustedCrossHostAuth = Boolean(
         endpointParsed
         && typeof options.isTrustedAuthHost === 'function'
@@ -60,7 +64,7 @@ export async function fetchGeneratedMediaResponse(mediaUrl, endpointUrl, ctx = n
         ? options.sameHostHeaders
         : undefined;
 
-    if (isSameHost || hasExplicitProfileProxy) {
+    if (isSameHostname || hasExplicitProfileProxy) {
         return await fetchFn(mediaUrl, {
             ...(method ? { method } : {}),
             ...(effectiveHeaders ? { headers: effectiveHeaders } : {}),

@@ -656,7 +656,8 @@ describe('Google Gemini native image and chat_image multimodal reference provide
             }));
         });
         await new Promise(resolve => redirectUpstream.listen(0, '127.0.0.1', resolve));
-        const redirectUpstreamUrl = `http://127.0.0.1:${redirectUpstream.address().port}/v1`;
+        // Use a distinct hostname ("localhost" vs "127.0.0.1") to exercise true cross-host blocking.
+        const redirectUpstreamUrl = `http://localhost:${redirectUpstream.address().port}/v1`;
 
         try {
             const oaiCtx = makeTestCtx({
