@@ -18,7 +18,7 @@ import {
 import { setReadOnly } from '../../src/storage/read-only-mode.js';
 import { reloadConfigCache } from '../../src/util.js';
 
-describe('secrets open safe key validation, state merging, and VoxSherpa key', () => {
+describe('secrets open safe key validation and state merging', () => {
     let userRoot;
     let backupsDir;
     let app;
@@ -55,20 +55,6 @@ describe('secrets open safe key validation, state merging, and VoxSherpa key', (
 
     afterAll(() => {
         fs.rmSync(userRoot, { recursive: true, force: true });
-    });
-
-    test('SECRET_KEYS.VOXSHERPA round-trips through /api/secrets/write and /read', async () => {
-        const writeRes = await request(app)
-            .post('/api/secrets/write')
-            .send({ key: SECRET_KEYS.VOXSHERPA, value: 'vs-token-123456', label: 'Vox' });
-        expect(writeRes.status).toBe(200);
-        expect(typeof writeRes.body.id).toBe('string');
-
-        const readRes = await request(app)
-            .post('/api/secrets/read')
-            .send({});
-        expect(readRes.status).toBe(200);
-        expect(readRes.body[SECRET_KEYS.VOXSHERPA]).toHaveLength(1);
     });
 
     test('supports full lifecycle for custom extension keys and merges them into getSecretState and readSecretState', async () => {
@@ -202,7 +188,6 @@ describe('secrets open safe key validation, state merging, and VoxSherpa key', (
 
         for (const validKey of [
             SECRET_KEYS.OPENAI,
-            SECRET_KEYS.VOXSHERPA,
             'api_key_unknown_custom',
             'my-extension.secret:v1',
             'api_key_host_example.com',
