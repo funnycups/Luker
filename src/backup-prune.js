@@ -1,7 +1,7 @@
 import { promises as fsPromises } from 'node:fs';
 import path from 'node:path';
 
-const CHAT_BACKUP_REGEX = /^chat_(.+)_(\d{8}-\d{6})\.jsonl$/;
+const CHAT_BACKUP_REGEX = /^chat_(?:pre_overwrite_)?(.+)_(\d{8}-\d{6})\.jsonl$/;
 const SETTINGS_TIMESTAMP_REGEX = /^(\d{8}-\d{6})\.json$/;
 
 /**
@@ -21,7 +21,8 @@ const SETTINGS_TIMESTAMP_REGEX = /^(\d{8}-\d{6})\.json$/;
  */
 
 /**
- * Parses a native SillyTavern chat backup filename (`chat_<key>_<YYYYMMDD-HHMMSS>.jsonl`).
+ * Parses a native SillyTavern chat backup filename (`chat_<key>_<YYYYMMDD-HHMMSS>.jsonl`
+ * or `chat_pre_overwrite_<key>_<YYYYMMDD-HHMMSS>.jsonl`).
  * Returns `null` for non-native or manually renamed files so pruning never touches them.
  *
  * @param {string} fileName File basename

@@ -42,6 +42,21 @@ describe('parseChatBackupFileName', () => {
         });
     });
 
+    test('merges chat_pre_overwrite_ snapshots into the same groupKey as regular chat backups', () => {
+        expect(parseChatBackupFileName('chat_pre_overwrite_seraphina_20260905-020515.jsonl')).toEqual({
+            groupKey: 'seraphina',
+            timestamp: '20260905-020515',
+        });
+        expect(parseChatBackupFileName('chat_pre_overwrite_default_seraphina_20260905-020515.jsonl')).toEqual({
+            groupKey: 'default_seraphina',
+            timestamp: '20260905-020515',
+        });
+        expect(parseChatBackupFileName('chat_pre_overwrite_____a1b2c3d4_20260905-020515.jsonl')).toEqual({
+            groupKey: '____a1b2c3d4',
+            timestamp: '20260905-020515',
+        });
+    });
+
     test('returns null for non-native or malformed filenames', () => {
         expect(parseChatBackupFileName('chat_custom.jsonl')).toBeNull();
         expect(parseChatBackupFileName('chat__20260905-020515.jsonl')).toBeNull();
@@ -243,5 +258,23 @@ describe('directory backup pruning', () => {
         });
         expect(fs.readdirSync(dirA)).toEqual(['chat_a_20260101-000002.jsonl']);
         expect(fs.readdirSync(dirB)).toEqual(['settings_u2_20260101-000002.json']);
+    });
+
+    test('pruneChatBackupsDirectory groups chat_pre_overwrite_ snapshots together with regular backups', async () => {
+        const backupsDir = path.join(caseDir, 'pre-overwrite-backups');
+        fs.mkdirSync(backupsDir, { recursive: true });
+
+        await writeTimedFile(backupsDir, 'chat_alice_20260101-100000.jsonl', 'reg-old', 1000);
+        await writeTimedFile(backupsDir, 'chat_pre_overwrite_alice_20260101-110000.jsonl', 'pre-mid', 2000);
+        await writeTimedFile(backupsDir, 'chat_alice_20260101-120000.jsonl', 'reg-new', 3000);
+
+        const result = await pruneChatBackupsDirectory(backupsDir, { keepPerGroup: 1, dryRun: false });
+        expect(result).toEqual({
+            dryRun: false,
+            deletedCount: 2,
+            freedBytes: Buffer.byteLength('reg-old') + Buffer.byteLength('pre-mid'),
+            keptCount: 1,
+        });
+        expect(fs.readdirSync(backupsDir)).toEqual(['chat_alice_20260101-120000.jsonl']);
     });
 });
