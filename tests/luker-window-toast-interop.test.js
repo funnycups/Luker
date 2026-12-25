@@ -96,6 +96,34 @@ describe('luker-window.js top-layer toast reparenting', () => {
         expect($task.attr('data-toast-state')).toBe('minimized');
     });
 
+    test('clears background document selection before opening dialog.dw-layer', () => {
+        const bgNode = document.createElement('div');
+        bgNode.textContent = 'Selected background text';
+        document.body.appendChild(bgNode);
+
+        const range = document.createRange();
+        range.selectNodeContents(bgNode);
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+        expect(sel.rangeCount).toBe(1);
+
+        const handle = mountLukerWindow({
+            label: 'Account',
+            create: () => ({
+                root: document.createElement('div'),
+                render: () => {},
+                destroy: () => {},
+                busyJob: null,
+                confirm: async () => true,
+            }),
+        });
+
+        expect(sel.rangeCount).toBe(0);
+        handle.close();
+        bgNode.remove();
+    });
+
     test('does not hijack Escape from IME composition or upper modal overlays even when target is document.body', async () => {
         const { openNativePopupDialog } = await import('../public/scripts/lib/popup-dialog.js');
         const { confirmDialog } = await import('../public/scripts/lens-shared/ui.js');

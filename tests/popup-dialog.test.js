@@ -5,6 +5,7 @@
 import { afterEach, describe, expect, jest, test } from '@jest/globals';
 
 import {
+    clearSelectionOutsideDialog,
     getTopmostNativePopupDialog,
     isAnyNativePopupOpen,
     openNativePopupDialog,
@@ -535,5 +536,43 @@ describe('openNativePopupDialog', () => {
         expect(await confirmPromise).toBe(false);
         expect(dlgHandle.isClosed()).toBe(false);
         dlgHandle.close();
+    });
+
+    test('clears background document selection before showModal while preserving selection inside the dialog', () => {
+        const bgText = document.createElement('p');
+        bgText.textContent = 'Background chat message';
+        document.body.appendChild(bgText);
+
+        const bgRange = document.createRange();
+        bgRange.selectNodeContents(bgText);
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(bgRange);
+        expect(sel.rangeCount).toBe(1);
+
+        const inner = document.createElement('div');
+        inner.textContent = 'Modal body text';
+        const handle = openNativePopupDialog({ content: inner });
+        expect(sel.rangeCount).toBe(0);
+
+        // Selection inside the dialog itself must be preserved.
+        const innerRange = document.createRange();
+        innerRange.selectNodeContents(inner);
+        sel.addRange(innerRange);
+        expect(sel.rangeCount).toBe(1);
+        clearSelectionOutsideDialog(handle.dlg);
+        expect(sel.rangeCount).toBe(1);
+
+        // Selection spanning outside and inside the dialog must be cleared.
+        const crossRange = document.createRange();
+        crossRange.setStart(bgText.firstChild, 0);
+        crossRange.setEnd(inner.firstChild, 5);
+        sel.removeAllRanges();
+        sel.addRange(crossRange);
+        expect(sel.rangeCount).toBe(1);
+        clearSelectionOutsideDialog(handle.dlg);
+        expect(sel.rangeCount).toBe(0);
+
+        handle.close();
     });
 });

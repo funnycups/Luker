@@ -3,6 +3,7 @@ import { event_types, eventSource } from './events.js';
 import {
     attachBackdropClickDismiss,
     cleanupPopupChildOverlays,
+    clearSelectionOutsideDialog,
     getTopmostNativePopupDialog,
     hasOpenPopupChildOverlay,
     installPopupTabTrap,
@@ -677,6 +678,7 @@ export class Popup {
             if (this.#isClosingPrevented) {
                 evt.preventDefault();
                 evt.stopPropagation();
+                clearSelectionOutsideDialog(this.dlg);
                 this.dlg.showModal();
             }
         };
@@ -755,6 +757,7 @@ export class Popup {
         // Run opening animation
         this.dlg.setAttribute('opening', '');
 
+        clearSelectionOutsideDialog(this.dlg);
         this.dlg.showModal();
         registerOpenPopupDialog(this.dlg);
         this.#detachTabTrap = installPopupTabTrap(document, this.dlg, {

@@ -6,6 +6,7 @@ import { syncToastContainerForDialogs } from './luker-toast.js';
 import { shouldBlockEscapeClose } from './lib/code-editor-core.js';
 import {
     cleanupPopupChildOverlays,
+    clearSelectionOutsideDialog,
     getTopmostNativePopupDialog,
     hasOpenPopupChildOverlay,
     registerOpenPopupDialog,
@@ -591,6 +592,7 @@ export function mountLukerWindow({ label, create, onClosed }) {
     document.addEventListener('keydown', onKey, true);
     makeDraggable(win, root);
     document.body.append(layer);
+    clearSelectionOutsideDialog(layer);
     layer.showModal();
     registerOpenPopupDialog(layer);
     syncToastContainerForDialogs();

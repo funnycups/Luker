@@ -126,6 +126,39 @@ function splitClasses(raw) {
 }
 
 /**
+ * Clears any document selection whose endpoints fall outside `dlg` before
+ * entering modal top-layer presentation. Leaving a selection anchored inside
+ * the newly inert background document forces Blink to recompute visible
+ * selection on every main-thread animation or style tick.
+ *
+ * @param {HTMLElement | null | undefined} dlg
+ * @param {Document} [doc]
+ */
+export function clearSelectionOutsideDialog(dlg, doc = dlg?.ownerDocument || globalThis.document) {
+    const selection = doc?.defaultView?.getSelection?.() ?? globalThis.getSelection?.();
+    if (!selection || selection.rangeCount === 0) return;
+
+    const isInsideDialog = (node) => Boolean(node && dlg && typeof dlg.contains === 'function' && dlg.contains(node));
+
+    if (selection.anchorNode && !isInsideDialog(selection.anchorNode)) {
+        selection.removeAllRanges();
+        return;
+    }
+    if (selection.focusNode && !isInsideDialog(selection.focusNode)) {
+        selection.removeAllRanges();
+        return;
+    }
+
+    for (let i = 0; i < selection.rangeCount; i++) {
+        const range = selection.getRangeAt(i);
+        if (!isInsideDialog(range.startContainer) || !isInsideDialog(range.endContainer)) {
+            selection.removeAllRanges();
+            return;
+        }
+    }
+}
+
+/**
  * Registers an open native popup `<dialog>` on the top-layer stack.
  * @param {HTMLDialogElement} dlg
  */
@@ -421,6 +454,7 @@ export function openNativePopupDialog({
 
     targetHost.appendChild(dlg);
     dlg.setAttribute('opening', '');
+    clearSelectionOutsideDialog(dlg, doc);
 
     if (typeof dlg.showModal === 'function') {
         try {
