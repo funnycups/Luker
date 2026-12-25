@@ -13,45 +13,51 @@ import { resolveConcreteProxyForUrl, wrapUntrustedAgentWithGlobalProxy } from '.
 
 const LOG_HEADER = '[Private Request Filter]';
 
-/** @type {import('ip-matching').IPMatch[]} */
-const privateIpRanges = [
+/** @type {ReadonlyArray<[import('ipaddr.js').IPv4 | import('ipaddr.js').IPv6, number]>} */
+const PRIVATE_IP_CIDRS = Object.freeze([
     // "This host on this network", reaches the local machine on most systems (IPv4)
-    ipMatch.getMatch('0.0.0.0/8'),
+    '0.0.0.0/8',
     // Loopback (IPv4)
-    ipMatch.getMatch('127.0.0.0/8'),
+    '127.0.0.0/8',
     // Class A private network
-    ipMatch.getMatch('10.0.0.0/8'),
+    '10.0.0.0/8',
     // Class B private network
-    ipMatch.getMatch('172.16.0.0/12'),
+    '172.16.0.0/12',
     // Class C private network
-    ipMatch.getMatch('192.168.0.0/16'),
+    '192.168.0.0/16',
     // Link-local address (IPv4)
-    ipMatch.getMatch('169.254.0.0/16'),
+    '169.254.0.0/16',
     // Shared address space, used by carrier-grade NAT and overlay networks
-    ipMatch.getMatch('100.64.0.0/10'),
+    '100.64.0.0/10',
     // Multicast (IPv4)
-    ipMatch.getMatch('224.0.0.0/4'),
+    '224.0.0.0/4',
     // Reserved for future use (IPv4)
-    ipMatch.getMatch('240.0.0.0/4'),
+    '240.0.0.0/4',
     // Limited broadcast (IPv4)
-    ipMatch.getMatch('255.255.255.255/32'),
+    '255.255.255.255/32',
     // Unspecified address, reaches the local machine on most systems (IPv6)
-    ipMatch.getMatch('::/128'),
+    '::/128',
     // Loopback (IPv6)
-    ipMatch.getMatch('::1/128'),
+    '::1/128',
     // IPv4-compatible IPv6 (deprecated)
-    ipMatch.getMatch('::/96'),
+    '::/96',
+    // IPv4-translated IPv6 (RFC 2765)
+    '::ffff:0:0:0/96',
     // RFC 8215 local-use NAT64
-    ipMatch.getMatch('64:ff9b:1::/48'),
+    '64:ff9b:1::/48',
+    // RFC 6666 discard-only prefix
+    '100::/64',
+    // RFC 4380 Teredo tunneling (can embed arbitrary IPv4)
+    '2001::/32',
     // 6to4 transition space (can embed private/loopback IPv4)
-    ipMatch.getMatch('2002::/16'),
+    '2002::/16',
     // Unique local address (IPv6)
-    ipMatch.getMatch('fc00::/7'),
+    'fc00::/7',
     // Link-local address (IPv6)
-    ipMatch.getMatch('fe80::/10'),
+    'fe80::/10',
     // Multicast (IPv6)
-    ipMatch.getMatch('ff00::/8'),
-];
+    'ff00::/8',
+].map(cidr => ipaddr.parseCIDR(cidr)));
 
 /**
  * Gets the address that a connection to the given IP address ends up at.
@@ -59,7 +65,7 @@ const privateIpRanges = [
  * @param {string} address The IP address to connect to.
  * @returns {string} The carried IPv4 address, or the address itself.
  */
-function getEffectiveAddress(address) {
+export function getEffectiveAddress(address) {
     try {
         const parsed = ipaddr.parse(address);
         if (parsed instanceof ipaddr.IPv6) {
@@ -69,13 +75,31 @@ function getEffectiveAddress(address) {
             // NAT64 well-known prefix, the IPv4 address is in the last 32 bits
             if (parsed.range() === 'rfc6052') {
                 const [high, low] = parsed.parts.slice(6);
-                return [high >> 8, high & 0xff, low >> 8, low & 0xff].join('.');
+                return [(high >> 8) & 0xff, high & 0xff, (low >> 8) & 0xff, low & 0xff].join('.');
             }
         }
     } catch {
         // Not parseable, check it as it is
     }
     return address;
+}
+
+/**
+ * Check if the given IP address (after unwrapping IPv4-mapped / well-known NAT64 IPv6 forms)
+ * falls into a private or non-public range.
+ * Intentionally excludes 198.18.0.0/15 so transparent proxy Fake-IP traffic continues to work.
+ * @param {string} address The IP address to check.
+ * @returns {boolean} Whether the address falls into a private or non-public range.
+ */
+export function isPrivateIpAddress(address) {
+    const effective = getEffectiveAddress(address);
+    let parsed;
+    try {
+        parsed = ipaddr.parse(effective);
+    } catch {
+        return false;
+    }
+    return PRIVATE_IP_CIDRS.some(([range, bits]) => range.kind() === parsed.kind() && parsed.match(range, bits));
 }
 
 /**
@@ -137,18 +161,9 @@ class PrivateRequestAgent extends Agent {
     isAddressAllowed(address) {
         // The checks look at where the connection ends up, the connection itself uses the address as given
         const effectiveAddress = getEffectiveAddress(address);
-        return !this.#isPrivateIp(effectiveAddress)
+        return !isPrivateIpAddress(effectiveAddress)
             || this.#isAllowedPrivateAddress(effectiveAddress)
             || this.#isAllowedPrivateAddress(address);
-    }
-
-    /**
-     * Check if the given address is a private IP address.
-     * @param {string} address The IP address to check.
-     * @returns {boolean} Whether the given address is a private IP address.
-     */
-    #isPrivateIp(address) {
-        return privateIpRanges.some(range => range.matches(address));
     }
 
     /**
@@ -202,7 +217,7 @@ class PrivateRequestAgent extends Agent {
          */
         const validateIpAddress = (ip) => {
             // Not a private IP address, allow the request
-            if (!this.#isPrivateIp(getEffectiveAddress(ip))) {
+            if (!isPrivateIpAddress(ip)) {
                 return connect(ip);
             }
 

@@ -40,6 +40,10 @@ let resolvePrivateRequestFilterState;
 let checkPrivateRequestUrl;
 /** @type {import('../src/private-request-filter.js').isPrivateRequestFilterEnabled} */
 let isPrivateRequestFilterEnabled;
+/** @type {import('../src/private-request-filter.js').getEffectiveAddress} */
+let getEffectiveAddress;
+/** @type {import('../src/private-request-filter.js').isPrivateIpAddress} */
+let isPrivateIpAddress;
 /** @type {import('../src/request-proxy.js').default} */
 let initRequestProxy;
 /** @type {import('../src/request-proxy.js').captureRequestProxyState} */
@@ -54,7 +58,7 @@ let originalHttpGlobalAgent;
 let originalHttpsGlobalAgent;
 
 beforeAll(async () => {
-    ({ default: initPrivateRequestFilter, getUntrustedRequestAgent, resolvePrivateRequestFilterState, checkPrivateRequestUrl, isPrivateRequestFilterEnabled } = await import('../src/private-request-filter.js'));
+    ({ default: initPrivateRequestFilter, getUntrustedRequestAgent, resolvePrivateRequestFilterState, checkPrivateRequestUrl, isPrivateRequestFilterEnabled, getEffectiveAddress, isPrivateIpAddress } = await import('../src/private-request-filter.js'));
     ({ default: initRequestProxy, captureRequestProxyState, restoreRequestProxyState } = await import('../src/request-proxy.js'));
     ({ default: http } = await import('node:http'));
     ({ default: https } = await import('node:https'));
@@ -115,7 +119,10 @@ describe('private request filter', () => {
         '100.64.0.1',
         '::7f00:1',
         '::127.0.0.1',
+        '::ffff:0:7f00:1',
         '64:ff9b:1::127.0.0.1',
+        '100::1',
+        '2001::1',
         '2002:7f00:1::1',
         '224.0.0.1',
         '240.0.0.1',
@@ -149,6 +156,21 @@ describe('private request filter', () => {
         await agent.connect({}, { host: address, secureEndpoint: false });
 
         expect(mockNetConnect).toHaveBeenCalledWith(expect.objectContaining({ host: address }));
+    });
+
+    test('exports getEffectiveAddress and isPrivateIpAddress as the single private-IP classifier', () => {
+        expect(getEffectiveAddress('::ffff:127.0.0.1')).toBe('127.0.0.1');
+        expect(getEffectiveAddress('64:ff9b::5db8:d822')).toBe('93.184.216.34');
+        expect(getEffectiveAddress('2001:4860:4860::8888')).toBe('2001:4860:4860::8888');
+
+        expect(isPrivateIpAddress('100::1')).toBe(true);
+        expect(isPrivateIpAddress('2001::1')).toBe(true);
+        expect(isPrivateIpAddress('::ffff:0:7f00:1')).toBe(true);
+        expect(isPrivateIpAddress('::ffff:10.0.0.1')).toBe(true);
+        expect(isPrivateIpAddress('198.18.0.1')).toBe(false);
+        expect(isPrivateIpAddress('198.19.255.254')).toBe(false);
+        expect(isPrivateIpAddress('::ffff:198.18.0.1')).toBe(false);
+        expect(isPrivateIpAddress('93.184.216.34')).toBe(false);
     });
 
     test('applies the whitelist to the IPv4 address carried by an IPv6 address', async () => {

@@ -3,33 +3,9 @@ import net from 'node:net';
 import tls from 'node:tls';
 import { Agent } from 'agent-base';
 import { proxies } from 'proxy-agent';
-import ipaddr from 'ipaddr.js';
+import { isPrivateIpAddress } from '../private-request-filter.js';
 import { evaluateProxyUrlForTarget, resolveProxyForUrl, validateSupportedProxyUrl } from '../request-proxy.js';
 import { redactError, redactText, sanitizeUrl } from '../util/redact.js';
-
-const PROHIBITED_CIDRS = [
-    '0.0.0.0/8',
-    '10.0.0.0/8',
-    '100.64.0.0/10',
-    '127.0.0.0/8',
-    '169.254.0.0/16',
-    '172.16.0.0/12',
-    '192.168.0.0/16',
-    '224.0.0.0/4',
-    '240.0.0.0/4',
-    '255.255.255.255/32',
-    '::/128',
-    '::1/128',
-    '::/96',
-    '::ffff:0:0:0/96',
-    '64:ff9b:1::/48',
-    '100::/64',
-    '2001::/32',
-    '2002::/16',
-    'fc00::/7',
-    'fe80::/10',
-    'ff00::/8',
-].map(cidr => ipaddr.parseCIDR(cidr));
 
 function defaultCreateError(code, message) {
     return Object.assign(new Error(message), { code });
@@ -83,23 +59,7 @@ export function isProhibitedAddress(address) {
         return true;
     }
     if (!net.isIP(address)) return true;
-    let parsed;
-    try {
-        parsed = ipaddr.parse(address);
-    } catch {
-        return true;
-    }
-    if (parsed.kind() === 'ipv6') {
-        if (parsed.isIPv4MappedAddress()) {
-            parsed = parsed.toIPv4Address();
-        } else if (parsed.range() === 'rfc6052') {
-            const [high, low] = parsed.parts.slice(6);
-            parsed = new ipaddr.IPv4([(high >> 8) & 0xff, high & 0xff, (low >> 8) & 0xff, low & 0xff]);
-        } else if (address.includes('.')) {
-            return true;
-        }
-    }
-    return PROHIBITED_CIDRS.some(([range, bits]) => range.kind() === parsed.kind() && parsed.match(range, bits));
+    return isPrivateIpAddress(address);
 }
 
 async function defaultResolveAll(hostname) {
