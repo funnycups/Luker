@@ -1045,7 +1045,11 @@ export function createFloorStateWithDeps(options, deps) {
                 await captureOrphansAndDeleteData(data, replay);
                 migrationDone = true;
             } catch (error) {
-                console.warn(`[floor-state:${namespace}] migration failed, marking done to avoid loop`, error);
+                if (error?.retryable) {
+                    console.warn(`[floor-state:${namespace}] migration failed retryably, will retry on next access`, error);
+                    return;
+                }
+                console.error(`[floor-state:${namespace}] migration failed, marking done to avoid loop`, error);
                 migrationDone = true;
             } finally {
                 migrationPromise = null;
@@ -1072,14 +1076,18 @@ export function createFloorStateWithDeps(options, deps) {
             );
             if (!backupResult.ok) {
                 console.warn(`[floor-state:${namespace}] migration: orphans backup write failed (${backupResult.reason}): ${backupResult.hint}; preserving legacy data, will retry next mount`);
-                throw new Error('migration backup failed');  // caller's catch leaves migrationDone=false
+                const retryErr = new Error('migration backup failed');
+                retryErr.retryable = true;
+                throw retryErr;
             }
         }
         if (typeof runtime.deleteChatState === 'function') {
             const deleteResult = await runtime.deleteChatState(namespace);
             if (!deleteResult.ok) {
                 console.warn(`[floor-state:${namespace}] migration: delete failed (${deleteResult.reason}): ${deleteResult.hint}; will retry next mount`);
-                throw new Error('migration delete failed');
+                const retryErr = new Error('migration delete failed');
+                retryErr.retryable = true;
+                throw retryErr;
             }
         }
     }

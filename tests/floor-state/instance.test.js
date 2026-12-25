@@ -2048,4 +2048,39 @@ describe('inactive tail pruning and active-timeline monotonicity', () => {
         const recoveredGet = await fs.get();
         expect(recoveredGet).toEqual({ ok: true, state: { hp: 100 } });
     });
+
+    test('retries legacy migration after a transient orphans backup write failure instead of latching migrationDone', async () => {
+        const chatRef = { value: [msg(0)] };
+        const base = makeDeps(chatRef);
+        base.store._raw.set('foo', { legacy: true, count: 7 });
+
+        let failOrphansWrite = true;
+        const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            const deps = {
+                ...base.deps,
+                updateChatState: async (ns, fn, opts) => {
+                    if (ns === 'foo__orphans' && failOrphansWrite) {
+                        return { ok: false, reason: 'HTTP_ERROR', hint: 'temporary storage failure' };
+                    }
+                    return base.deps.updateChatState(ns, fn, opts);
+                },
+            };
+
+            const fs = createFloorStateWithDeps({ namespace: 'foo' }, deps);
+            await fs.get();
+
+            // First attempt failed backing up orphans: legacy data must remain untouched and retryable.
+            expect(base.store._raw.has('foo')).toBe(true);
+            expect(base.store._raw.has('foo__orphans')).toBe(false);
+
+            // Second attempt succeeds after storage recovers.
+            failOrphansWrite = false;
+            await fs.get();
+            expect(base.store._raw.has('foo')).toBe(false);
+            expect(base.store._raw.get('foo__orphans')?.dataPayload).toEqual({ legacy: true, count: 7 });
+        } finally {
+            warn.mockRestore();
+        }
+    });
 });
