@@ -52,6 +52,11 @@ describe('search routes SSRF and global private request filter integration', () 
         upstreamHits = [];
         upstreamServer = http.createServer((req, res) => {
             upstreamHits.push({ method: req.method, url: req.url, headers: req.headers });
+            if (req.url === '/page') {
+                res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+                res.end('<html><head><title>Self-Hosted</title></head><body><img src="/hero.png" width="512" height="512" /></body></html>');
+                return;
+            }
             res.writeHead(200, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ results: [] }));
         });
@@ -166,7 +171,10 @@ describe('search routes SSRF and global private request filter integration', () 
 
             const hitsBeforeVisit = upstreamHits.length;
             const visitRes = await postJson('/api/search/visit', { url: `${baseUrl}/secret` });
-            expect(visitRes.status).toBe(400);
+            expect(visitRes.status).toBe(502);
+            expect(await visitRes.text()).toMatch(/Blocked request to private IP address/);
+            const pageImagesRes = await postJson('/api/search/page-images', { url: `${baseUrl}/page` });
+            expect(pageImagesRes.status).toBe(502);
             expect(upstreamHits).toHaveLength(hitsBeforeVisit);
         });
     });
@@ -243,11 +251,20 @@ describe('search routes SSRF and global private request filter integration', () 
             const koboldRes = await postJson('/api/search/koboldcpp', { url: baseUrl, query: 'hello' });
             expect(koboldRes.status).toBe(200);
 
-            expect(upstreamHits.length).toBeGreaterThanOrEqual(5);
+            const visitRes = await postJson('/api/search/visit', { url: `${baseUrl}/page` });
+            expect(visitRes.status).toBe(200);
+            expect(await visitRes.text()).toContain('Self-Hosted');
+
+            const pageImagesRes = await postJson('/api/search/page-images', { url: `${baseUrl}/page` });
+            expect(pageImagesRes.status).toBe(200);
+            const pageImagesPayload = await pageImagesRes.json();
+            expect(pageImagesPayload.pageTitle).toBe('Self-Hosted');
+
+            expect(upstreamHits.length).toBeGreaterThanOrEqual(7);
         });
     });
 
-    test('rejects URL credentials on /searxng and /koboldcpp with 4xx', async () => {
+    test('rejects URL credentials on /searxng, /koboldcpp, /visit, and /page-images with 400', async () => {
         await withAppServer({ admin: true }, async (postJson) => {
             const credUrl = `http://alice:pw@127.0.0.1:${upstreamPort}`;
             const searxRes = await postJson('/api/search/searxng', { baseUrl: credUrl, query: 'hello' });
@@ -255,6 +272,13 @@ describe('search routes SSRF and global private request filter integration', () 
 
             const koboldRes = await postJson('/api/search/koboldcpp', { url: credUrl, query: 'hello' });
             expect(koboldRes.status).toBe(400);
+
+            const visitRes = await postJson('/api/search/visit', { url: `${credUrl}/page` });
+            expect(visitRes.status).toBe(400);
+
+            const pageImagesRes = await postJson('/api/search/page-images', { url: `${credUrl}/page` });
+            expect(pageImagesRes.status).toBe(400);
+
             expect(upstreamHits).toHaveLength(0);
         });
     });

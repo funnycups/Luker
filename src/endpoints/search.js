@@ -1,7 +1,6 @@
 import fetch from 'node-fetch';
 import express from 'express';
 import { load } from 'cheerio';
-import ipRegex from 'ip-regex';
 
 import { decode } from 'html-entities';
 import { parseRequestedSecretId, resolveRequestSecret, SECRET_KEYS, SecretResolutionError } from './secrets.js';
@@ -733,27 +732,12 @@ function escapeHtml(text) {
 function validateVisitUrl(url) {
     const urlObj = new URL(url);
 
-    if (urlObj.protocol === null || urlObj.host === null) {
-        throw new Error('Invalid URL format');
-    }
-
     if (urlObj.protocol !== 'http:' && urlObj.protocol !== 'https:') {
         throw new Error('Invalid protocol');
     }
 
-    if (urlObj.port !== '') {
-        throw new Error('Invalid port');
-    }
-
-    // Reject IP addresses. A bracketed IPv6 literal keeps its brackets in URL.hostname.
-    const bareHostname = urlObj.hostname.replace(/^\[|\]$/g, '');
-    if (ipRegex.v4({ exact: true }).test(bareHostname) || ipRegex.v6({ exact: true }).test(bareHostname)) {
-        throw new Error('Invalid hostname');
-    }
-
-    // Reject localhost and .localhost domains to prevent SSRF bypass
-    if (urlObj.hostname === 'localhost' || urlObj.hostname.endsWith('.localhost')) {
-        throw new Error('Invalid hostname');
+    if (urlObj.username || urlObj.password) {
+        throw new Error('URLs containing embedded credentials are not allowed');
     }
 
     return urlObj;

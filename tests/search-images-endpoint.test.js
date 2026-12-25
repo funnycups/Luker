@@ -268,12 +268,35 @@ describe('POST /api/search/images', () => {
 });
 
 describe('POST /api/search/page-images', () => {
-    test('blocks private and localhost URLs before issuing any network request', async () => {
-        for (const badUrl of ['http://127.0.0.1/secret', 'http://localhost/admin', 'http://169.254.169.254/latest', 'file:///etc/passwd']) {
+    test('rejects non-HTTP(S) schemes and embedded URL credentials with 400 before issuing any network request', async () => {
+        for (const badUrl of [
+            'file:///etc/passwd',
+            'ftp://example.com/page.html',
+            'http://alice:secret@example.com/page',
+            'https://token@example.com/page',
+        ]) {
             const res = await postJson('/api/search/page-images', { url: badUrl });
             expect(res.status).toBe(400);
         }
         expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    test('allows non-default ports and delegates address filtering to the untrusted request agent', async () => {
+        fetchMock.mockResolvedValueOnce({
+            ok: true,
+            status: 200,
+            headers: { get: () => 'text/html; charset=utf-8' },
+            text: async () => '<html><head><title>Self-Hosted Wiki</title></head><body><img src="/art.png" width="512" height="512" /></body></html>',
+        });
+
+        const res = await postJson('/api/search/page-images', {
+            url: 'http://wiki.example.org:8080/characters/Astra',
+        });
+        expect(res.status).toBe(200);
+        expect(fetchMock).toHaveBeenCalledWith(
+            'http://wiki.example.org:8080/characters/Astra',
+            expect.objectContaining({ agent: getUntrustedRequestAgent() }),
+        );
     });
 
     test('extracts og:image, infobox full-res srcset, lazy-loaded data-src, and filters data: and <64px icons via untrusted agent', async () => {

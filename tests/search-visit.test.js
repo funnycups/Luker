@@ -58,18 +58,9 @@ describe('POST /api/search/visit URL validation', () => {
         ['relative url', '/etc/passwd'],
         ['ftp protocol', 'ftp://example.com/'],
         ['file protocol', 'file:///etc/passwd'],
-        ['non-standard port', 'http://example.com:8080/'],
-        ['literal IPv4 loopback', 'http://127.0.0.1/'],
-        ['literal IPv4 private', 'http://10.0.0.1/'],
-        ['literal IPv4 metadata service', 'http://169.254.169.254/'],
-        ['hex IPv4 form', 'http://0x7f000001/'],
-        ['octal IPv4 form', 'http://0177.0.0.1/'],
-        ['decimal IPv4 form', 'http://2130706433/'],
-        ['bracketed IPv6 loopback', 'http://[::1]/'],
-        ['bracketed IPv6 link-local', 'http://[fe80::1]/'],
-        ['localhost', 'http://localhost/'],
-        ['localhost subdomain', 'http://sub.localhost/'],
-        ['https localhost', 'https://localhost/'],
+        ['embedded username and password', 'http://user:pass@example.com/'],
+        ['embedded username only', 'https://token@example.com/'],
+        ['embedded password only', 'https://:secret@example.com/'],
     ];
 
     for (const [label, url] of rejectedUrls) {
@@ -83,6 +74,9 @@ describe('POST /api/search/visit URL validation', () => {
     const allowedUrls = [
         ['public http url', 'http://example.com/'],
         ['public https url', 'https://example.com/some/page?query=1'],
+        ['non-standard port url', 'http://example.com:8080/docs'],
+        ['literal public IPv4 url', 'http://93.184.216.34/'],
+        ['literal public IPv6 url', 'http://[2001:4860:4860::8888]/'],
     ];
 
     for (const [label, url] of allowedUrls) {

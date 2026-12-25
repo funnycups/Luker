@@ -116,13 +116,15 @@ describe('POST /api/sd/character-sources/search', () => {
         expect(body.formattedLines).toContain('https://lain.bgm.tv/pic/crt/l/42/01/4201.jpg');
     });
 
-    test('validates MediaWiki host against SSRF and extracts original pageimages', async () => {
-        const badRes = await postJson('/api/sd/character-sources/search', {
-            source: 'mediawiki',
-            query: 'Test',
-            wikiHost: '127.0.0.1',
-        });
-        expect(badRes.status).toBe(400);
+    test('validates MediaWiki host syntax and extracts original pageimages via untrusted request agent', async () => {
+        for (const badHost of ['user:pass@wiki.example', 'https://wiki.example/path', 'not a host', 'localhost']) {
+            const badRes = await postJson('/api/sd/character-sources/search', {
+                source: 'mediawiki',
+                query: 'Test',
+                wikiHost: badHost,
+            });
+            expect(badRes.status).toBe(400);
+        }
         expect(fetchMock).not.toHaveBeenCalled();
 
         fetchMock.mockResolvedValueOnce({
@@ -288,16 +290,16 @@ describe('POST /api/sd/character-sources/fetch-image and /promote-local-image', 
             arrayBuffer: async () => validPortraitPng,
         });
         const okRes = await postJson('/api/sd/character-sources/fetch-image', {
-            imageUrl: 'https://img.example.org/portrait.png',
-            refererUrl: 'https://wiki.example.org/Celeste',
+            imageUrl: 'https://img.example.org:8443/portrait.png',
+            refererUrl: 'https://wiki.example.org:8443/Celeste',
             profileId: 'char_celeste',
         });
         expect(okRes.status).toBe(200);
         expect(fetchMock).toHaveBeenLastCalledWith(
-            'https://img.example.org/portrait.png',
+            'https://img.example.org:8443/portrait.png',
             expect.objectContaining({
                 agent: getUntrustedRequestAgent(),
-                headers: expect.objectContaining({ Referer: 'https://wiki.example.org/Celeste' }),
+                headers: expect.objectContaining({ Referer: 'https://wiki.example.org:8443/Celeste' }),
             }),
         );
         const saved = await okRes.json();
@@ -306,6 +308,21 @@ describe('POST /api/sd/character-sources/fetch-image and /promote-local-image', 
         expect(saved.height).toBe(192);
         const diskFile = path.join(tempRoot, saved.imagePath.replace(/^\//, ''));
         expect(fs.existsSync(diskFile)).toBe(true);
+
+        // 4. Embedded URL credentials in imageUrl or refererUrl are rejected with 400 before fetch
+        fetchMock.mockClear();
+        const credImageRes = await postJson('/api/sd/character-sources/fetch-image', {
+            imageUrl: 'https://alice:secret@img.example.org/portrait.png',
+            profileId: 'char_celeste',
+        });
+        expect(credImageRes.status).toBe(400);
+        const credRefRes = await postJson('/api/sd/character-sources/fetch-image', {
+            imageUrl: 'https://img.example.org/portrait.png',
+            refererUrl: 'https://alice:secret@wiki.example.org/Celeste',
+            profileId: 'char_celeste',
+        });
+        expect(credRefRes.status).toBe(400);
+        expect(fetchMock).not.toHaveBeenCalled();
     });
 
     test('promote-local-image promotes managed studio draft to _references and rejects path traversal', async () => {
