@@ -1378,11 +1378,75 @@ describe.each([
         const duplicated = await duplicateCharacter(owner, { avatarUrl: 'Alice.png' });
         expect(duplicated).toEqual({ path: 'Alice_1.png' });
         expect(getCachedCharacterResourceView(handle, 'Alice_1.png')).toBeUndefined();
+        expect(fs.readdirSync(directories.characters).filter((name) => name.startsWith('.dup-'))).toEqual([]);
 
         const indexAfter = await getCharacterMetadataIndex(owner);
         expect(indexAfter.get('Alice_1.png')).toMatchObject({
             folderName: 'Alice',
             boundWorld: 'BoundRealm',
         });
+    });
+
+    test('duplicateCharacter works without relying on POSIX hard links (fs.linkSync)', async () => {
+        seedCardFile(directories.characters, 'HardlinkFree.png', {
+            spec: 'chara_card_v2',
+            spec_version: '2.0',
+            data: { name: 'HardlinkFree', description: 'portable fs copy', extensions: {} },
+        });
+        const linkSpy = jest.spyOn(fs, 'linkSync').mockImplementation(() => {
+            throw Object.assign(new Error('Operation not permitted'), { code: 'EPERM' });
+        });
+        try {
+            const duplicated = await duplicateCharacter(owner, { avatarUrl: 'HardlinkFree.png' });
+            expect(duplicated).toEqual({ path: 'HardlinkFree_1.png' });
+            expect(linkSpy).not.toHaveBeenCalled();
+            expect(fs.existsSync(path.join(directories.characters, 'HardlinkFree_1.png'))).toBe(true);
+            expect(fs.readdirSync(directories.characters).filter((name) => name.startsWith('.dup-'))).toEqual([]);
+        } finally {
+            linkSpy.mockRestore();
+        }
+    });
+
+    test('listCharacterChats skips unreadable chat files with a warning instead of failing the list', async () => {
+        seedCardFile(directories.characters, 'Reader.png', {
+            spec: 'chara_card_v2',
+            spec_version: '2.0',
+            data: { name: 'Reader', description: '', extensions: {} },
+        });
+        await getChatRepo().save(
+            handle,
+            'Reader',
+            'valid-chat',
+            { user_name: 'Tester', character_name: 'Reader', chat_metadata: {} },
+            [{ name: 'Reader', is_user: false, mes: 'readable reply' }],
+            null,
+        );
+        await getChatRepo().save(
+            handle,
+            'Reader',
+            'corrupt-chat',
+            { user_name: 'Tester', character_name: 'Reader', chat_metadata: {} },
+            [{ name: 'Reader', is_user: false, mes: 'to be corrupted' }],
+            null,
+        );
+        const engine = getStorageEngine();
+        if (engine.kind === 'sqlite') {
+            engine._dbFor(handle)
+                .prepare('UPDATE chats SET doc = ? WHERE handle = ? AND char_dir = ? AND name = ?')
+                .run(JSON.stringify({ header: 'not-an-object', body: 'not-an-array' }), handle, 'Reader', 'corrupt-chat');
+        } else {
+            const corruptPath = path.join(directories.chats, 'Reader', 'corrupt-chat.jsonl');
+            fs.mkdirSync(path.dirname(corruptPath), { recursive: true });
+            fs.writeFileSync(corruptPath, '{not-valid-jsonl\n', 'utf8');
+        }
+
+        const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            const chats = await listCharacterChats(owner, 'Reader.png');
+            expect(chats.map((c) => c.file_id)).toEqual(['valid-chat']);
+            expect(warnSpy).toHaveBeenCalled();
+        } finally {
+            warnSpy.mockRestore();
+        }
     });
 });

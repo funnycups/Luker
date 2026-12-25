@@ -639,18 +639,18 @@ export async function duplicateCharacter(owner, { avatarUrl, syncGate = true } =
                             return { retry: true };
                         }
                         const tempFilename = path.join(owner.directories.characters, `.dup-${process.pid}-${crypto.randomBytes(6).toString('hex')}.tmp`);
+                        let renamed = false;
                         try {
                             await fsPromises.writeFile(tempFilename, rawBuffer);
-                            try {
-                                fs.linkSync(tempFilename, newFilename);
-                            } catch (linkErr) {
-                                if (linkErr?.code === 'EEXIST') {
-                                    return { retry: true };
-                                }
-                                throw linkErr;
+                            if (fs.existsSync(newFilename)) {
+                                return { retry: true };
                             }
+                            fs.renameSync(tempFilename, newFilename);
+                            renamed = true;
                         } finally {
-                            fs.rmSync(tempFilename, { force: true });
+                            if (!renamed) {
+                                fs.rmSync(tempFilename, { force: true });
+                            }
                         }
                         const duplicateAvatar = path.parse(newFilename).base;
                         invalidateAllCharacterCaches(handle, {
