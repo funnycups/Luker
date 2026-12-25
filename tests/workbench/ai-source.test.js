@@ -7,6 +7,7 @@ import {
     aiRequest,
     aiTarget,
     listAiChoices,
+    loadSnapshot,
     readApiState,
     readSettings,
     writeSettings,
@@ -316,5 +317,44 @@ describe('workbench AI source resolution (3-tier chain)', () => {
             toolCallRetryMax: 5,
             rpmLimit: 12,
         });
+    });
+
+    test('loadSnapshot cardPart expands single string and multi-book array chatMetadata.world_info without joining into comma strings', async () => {
+        const makeCtx = ({ worldInfo, chatWorldNames = null }) => ({
+            characterId: 0,
+            groupId: null,
+            characters: [{
+                avatar: 'Alice.png',
+                name: 'Alice',
+                data: { extensions: { world: 'CharPrimary' } },
+            }],
+            chat: [],
+            getCurrentChatId: () => 'chat-1',
+            chatMetadata: worldInfo !== undefined ? { world_info: worldInfo } : {},
+            ...(chatWorldNames ? { chatWorldInfo: { getNames: () => chatWorldNames, globalSelection: [] } } : {}),
+        });
+
+        const emptyRegistry = { getAskProviders: () => [] };
+
+        // Single string chatMetadata.world_info
+        globalThis.Luker = { getContext: () => makeCtx({ worldInfo: 'SingleChatBook' }) };
+        const singleSnap = await loadSnapshot(emptyRegistry);
+        expect(singleSnap.card.books).toEqual(['CharPrimary', 'SingleChatBook']);
+
+        // Multi-book array chatMetadata.world_info
+        globalThis.Luker = { getContext: () => makeCtx({ worldInfo: ['BookA', '  BookB  ', '', 'BookA'] }) };
+        const arraySnap = await loadSnapshot(emptyRegistry);
+        expect(arraySnap.card.books).toEqual(['CharPrimary', 'BookA', 'BookB']);
+        expect(arraySnap.card.books).not.toContain('BookA,BookB');
+
+        // Prefers ctx.chatWorldInfo.getNames() when available
+        globalThis.Luker = {
+            getContext: () => makeCtx({
+                worldInfo: ['StaleBook'],
+                chatWorldNames: ['BookA', 'BookB'],
+            }),
+        };
+        const apiSnap = await loadSnapshot(emptyRegistry);
+        expect(apiSnap.card.books).toEqual(['CharPrimary', 'BookA', 'BookB']);
     });
 });

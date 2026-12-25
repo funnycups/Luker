@@ -266,9 +266,18 @@ function cardPart(ctx, chat) {
     if (!c) return { name: '', pending: 0 };
     const full = ctx.characters?.[c.index] || {};
     const books = new Set();
-    const main = full.data?.extensions?.world;
-    if (main) books.add(String(main));
-    for (const extra of ctx.chatMetadata?.world_info ? [ctx.chatMetadata.world_info] : []) books.add(String(extra));
+    const main = String(full.data?.extensions?.world ?? '').trim();
+    if (main) books.add(main);
+    const chatWorlds = typeof ctx.chatWorldInfo?.getNames === 'function'
+        ? ctx.chatWorldInfo.getNames()
+        : ctx.chatMetadata?.world_info;
+    const extraWorlds = Array.isArray(chatWorlds)
+        ? chatWorlds
+        : (chatWorlds ? [chatWorlds] : []);
+    for (const extra of extraWorlds) {
+        const name = String(extra ?? '').trim();
+        if (name) books.add(name);
+    }
     return { name: c.name, avatar: c.avatar, books: [...books], pending: 0 };
 }
 
