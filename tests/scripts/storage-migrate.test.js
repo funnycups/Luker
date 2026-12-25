@@ -39,11 +39,16 @@ const SCRIPT = path.resolve(
     path.dirname(fileURLToPath(import.meta.url)),
     '../../scripts/storage-migrate.js',
 );
+const AUDIT_SCRIPT = path.resolve(
+    path.dirname(fileURLToPath(import.meta.url)),
+    '../../scripts/audit-storage-names.js',
+);
 
-function runScript(args) {
+function runScript(args, { script = SCRIPT, cwd = undefined } = {}) {
     return new Promise((resolve) => {
-        const child = spawn('node', [SCRIPT, ...args], {
+        const child = spawn('node', [script, ...args], {
             stdio: ['ignore', 'pipe', 'pipe'],
+            ...(cwd ? { cwd } : {}),
         });
         let stdout = '';
         let stderr = '';
@@ -97,6 +102,76 @@ describe('scripts/storage-migrate.js', () => {
         const r = await runScript(['--unknown']);
         expect(r.code).not.toBe(0);
         expect(r.stderr).toContain('Unknown argument');
+    });
+
+    test('fails non-zero without creating config.yaml or ./data when --configPath is missing', async () => {
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-cli-missing-cfg-'));
+        try {
+            const missingCfg = path.join(tmpDir, 'nonexistent-config.yaml');
+            const r = await runScript(['--from', 'fs', '--to', 'sqlite', '--dry-run', '--configPath', missingCfg], { cwd: tmpDir });
+            expect(r.code).not.toBe(0);
+            expect(r.stderr).toContain('Config file not found');
+            expect(fs.existsSync(missingCfg)).toBe(false);
+            expect(fs.existsSync(path.join(tmpDir, 'config.yaml'))).toBe(false);
+            expect(fs.existsSync(path.join(tmpDir, 'data'))).toBe(false);
+        } finally {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+    });
+
+    test('--dry-run reads --configPath without mutating minimal config.yaml or creating default users', async () => {
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-cli-dryrun-ro-'));
+        try {
+            const dataDir = path.join(tmpDir, 'custom-data');
+            fs.mkdirSync(dataDir, { recursive: true });
+            const cfgPath = path.join(tmpDir, 'minimal.yaml');
+            const originalConfig = `dataRoot: ${JSON.stringify(dataDir)}\nstorage:\n  mode: fs\n`;
+            fs.writeFileSync(cfgPath, originalConfig, 'utf8');
+
+            const r = await runScript(['--from', 'fs', '--to', 'sqlite', '--dry-run', `--configPath=${cfgPath}`], { cwd: tmpDir });
+            expect(r.code).toBe(0);
+            expect(r.stdout).toContain('No users found');
+            expect(fs.readFileSync(cfgPath, 'utf8')).toBe(originalConfig);
+            expect(fs.existsSync(path.join(dataDir, '_storage'))).toBe(false);
+        } finally {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+    });
+});
+
+describe('scripts/audit-storage-names.js', () => {
+    test('fails non-zero without creating config.yaml or ./data when --configPath does not exist', async () => {
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-audit-missing-cfg-'));
+        try {
+            const missingCfg = path.join(tmpDir, 'missing.yaml');
+            const r = await runScript(['--configPath', missingCfg], { script: AUDIT_SCRIPT, cwd: tmpDir });
+            expect(r.code).not.toBe(0);
+            expect(r.stderr).toContain('Config file not found');
+            expect(fs.existsSync(missingCfg)).toBe(false);
+            expect(fs.existsSync(path.join(tmpDir, 'config.yaml'))).toBe(false);
+            expect(fs.existsSync(path.join(tmpDir, 'data'))).toBe(false);
+        } finally {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+    });
+
+    test('reads minimal --configPath without mutating config.yaml or creating _storage', async () => {
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-audit-ro-cfg-'));
+        try {
+            const dataDir = path.join(tmpDir, 'data-dir');
+            fs.mkdirSync(dataDir, { recursive: true });
+            const cfgPath = path.join(tmpDir, 'minimal.yaml');
+            const originalConfig = `dataRoot: ${JSON.stringify(dataDir)}\nstorage:\n  mode: fs\n`;
+            fs.writeFileSync(cfgPath, originalConfig, 'utf8');
+
+            const r = await runScript(['--configPath', cfgPath], { script: AUDIT_SCRIPT, cwd: tmpDir });
+            expect(r.code).toBe(0);
+            expect(r.stdout).toContain('No users found.');
+            expect(fs.readFileSync(cfgPath, 'utf8')).toBe(originalConfig);
+            expect(fs.existsSync(path.join(dataDir, '_storage'))).toBe(false);
+        } finally {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
     });
 });
 

@@ -14,9 +14,11 @@
 // operator edits `storage.mode` and restarts the server so the live engine
 // picks up the new backend.
 
+import fs from 'node:fs';
 import process from 'node:process';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { serverDirectory } from '../src/server-directory.js';
 
 // ---------------------------------------------------------------------------
 // Argument parsing — kept import-free + side-effect-free so `--help`, missing
@@ -31,6 +33,7 @@ function parseArgs(argv) {
         from: null,
         to: null,
         handle: null,
+        configPath: null,
         dryRun: false,
         help: false,
         mysqlUrl: null,
@@ -40,20 +43,72 @@ function parseArgs(argv) {
         fromZip: null,
         mode: null,
     };
+    const readValue = (flag, inlineValue, index) => {
+        if (inlineValue !== undefined) {
+            return { value: inlineValue, nextIndex: index };
+        }
+        const nextArg = argv[index + 1];
+        if (nextArg === undefined || nextArg.startsWith('-')) {
+            throw new Error(`Missing value for ${flag}`);
+        }
+        return { value: nextArg, nextIndex: index + 1 };
+    };
     for (let i = 2; i < argv.length; i++) {
         const arg = argv[i];
-        if (arg === '--help' || arg === '-h') args.help = true;
-        else if (arg === '--from') args.from = argv[++i];
-        else if (arg === '--to') args.to = argv[++i];
-        else if (arg === '--handle') args.handle = argv[++i];
-        else if (arg === '--dry-run') args.dryRun = true;
-        else if (arg === '--mysql-url') args.mysqlUrl = argv[++i];
-        else if (arg === '--mysql-pool-size') args.mysqlPoolSize = Number(argv[++i]);
-        else if (arg === '--postgres-url') args.postgresUrl = argv[++i];
-        else if (arg === '--postgres-pool-size') args.postgresPoolSize = Number(argv[++i]);
-        else if (arg === '--from-zip') args.fromZip = argv[++i];
-        else if (arg === '--mode') args.mode = argv[++i];
-        else throw new Error(`Unknown argument: ${arg}`);
+        if (arg === '--help' || arg === '-h') {
+            args.help = true;
+            continue;
+        }
+        if (arg === '--dry-run') {
+            args.dryRun = true;
+            continue;
+        }
+        const eqIndex = arg.indexOf('=');
+        const flag = eqIndex >= 0 ? arg.slice(0, eqIndex) : arg;
+        const inlineValue = eqIndex >= 0 ? arg.slice(eqIndex + 1) : undefined;
+        if (flag === '--from') {
+            const parsed = readValue('--from', inlineValue, i);
+            i = parsed.nextIndex;
+            args.from = parsed.value;
+        } else if (flag === '--to') {
+            const parsed = readValue('--to', inlineValue, i);
+            i = parsed.nextIndex;
+            args.to = parsed.value;
+        } else if (flag === '--handle') {
+            const parsed = readValue('--handle', inlineValue, i);
+            i = parsed.nextIndex;
+            args.handle = parsed.value;
+        } else if (flag === '--configPath') {
+            const parsed = readValue('--configPath', inlineValue, i);
+            i = parsed.nextIndex;
+            args.configPath = parsed.value;
+        } else if (flag === '--mysql-url') {
+            const parsed = readValue('--mysql-url', inlineValue, i);
+            i = parsed.nextIndex;
+            args.mysqlUrl = parsed.value;
+        } else if (flag === '--mysql-pool-size') {
+            const parsed = readValue('--mysql-pool-size', inlineValue, i);
+            i = parsed.nextIndex;
+            args.mysqlPoolSize = Number(parsed.value);
+        } else if (flag === '--postgres-url') {
+            const parsed = readValue('--postgres-url', inlineValue, i);
+            i = parsed.nextIndex;
+            args.postgresUrl = parsed.value;
+        } else if (flag === '--postgres-pool-size') {
+            const parsed = readValue('--postgres-pool-size', inlineValue, i);
+            i = parsed.nextIndex;
+            args.postgresPoolSize = Number(parsed.value);
+        } else if (flag === '--from-zip') {
+            const parsed = readValue('--from-zip', inlineValue, i);
+            i = parsed.nextIndex;
+            args.fromZip = parsed.value;
+        } else if (flag === '--mode') {
+            const parsed = readValue('--mode', inlineValue, i);
+            i = parsed.nextIndex;
+            args.mode = parsed.value;
+        } else {
+            throw new Error(`Unknown argument: ${arg}`);
+        }
     }
     return args;
 }
@@ -73,6 +128,7 @@ Modes:
 Options:
   --from <mode>          Source engine (required)
   --to <mode>            Destination engine (required)
+  --configPath <path>    Path to config.yaml (default: <repo>/config.yaml)
   --handle <handle>      Migrate only a specific user handle (default: all users)
   --dry-run              Enumerate + verify source data without writing destination or taking a backup
   --mysql-url <url>      MySQL connection string (required if --from=mysql or --to=mysql,
@@ -154,27 +210,47 @@ function validateArgs(args) {
 // Bootstrap helpers — invoked only after arg validation passes.
 // ---------------------------------------------------------------------------
 
-async function bootstrap() {
-    // Mirrors recover.js: standalone tools read ./config.yaml relative to CWD.
-    // We document this in --help so the operator knows to run from the repo
-    // root. `initConfig` calls setConfigFilePath() AND addMissingConfigValues()
-    // so getConfigValue() works against the freshly written file.
-    const { initConfig } = await import('../src/config-init.js');
-    const { getConfigValue } = await import('../src/util.js');
-    const configPath = './config.yaml';
-    initConfig(configPath);
+async function bootstrap({ configPath: configPathArg = null, dryRun = false } = {}) {
+    const resolvedConfigPath = configPathArg
+        ? path.resolve(configPathArg)
+        : path.resolve(serverDirectory, 'config.yaml');
+    if (!fs.existsSync(resolvedConfigPath) || !fs.statSync(resolvedConfigPath).isFile()) {
+        console.error(`Config file not found: ${resolvedConfigPath}`);
+        process.exit(2);
+    }
 
-    // server.js does globalThis.DATA_ROOT = cliArgs.dataRoot; cliArgs.dataRoot
-    // is filled from config.dataRoot when --dataRoot isn't passed. We don't
-    // support the standalone CommandLineParser here — too heavy, and most of
-    // its flags don't apply. So pull dataRoot straight from config (with the
-    // same './data' fallback the parser would have applied).
-    const dataRoot = getConfigValue('dataRoot', './data');
+    const { setConfigFilePath, getConfigValue } = await import('../src/util.js');
+    setConfigFilePath(resolvedConfigPath);
+
+    const rawDataRoot = getConfigValue('dataRoot', './data');
+    const dataRoot = path.resolve(path.dirname(resolvedConfigPath), rawDataRoot);
     globalThis.DATA_ROOT = dataRoot;
 
     const { initUserStorage, getAllUserHandles, getUserDirectories } = await import('../src/users.js');
-    await initUserStorage(dataRoot);
+    if (dryRun) {
+        if (!fs.existsSync(dataRoot) || !fs.statSync(dataRoot).isDirectory()) {
+            console.error(`Data root directory not found: ${dataRoot}`);
+            process.exit(2);
+        }
+        const storageDir = path.join(dataRoot, '_storage');
+        if (fs.existsSync(storageDir) && fs.statSync(storageDir).isDirectory()) {
+            const storage = (await import('node-persist')).default;
+            await storage.init({
+                dir: storageDir,
+                ttl: false,
+                expiredInterval: 0,
+            });
+            return { dataRoot, getAllUserHandles, getUserDirectories, getConfigValue };
+        }
+        return {
+            dataRoot,
+            getAllUserHandles: async () => [],
+            getUserDirectories,
+            getConfigValue,
+        };
+    }
 
+    await initUserStorage(dataRoot);
     return { dataRoot, getAllUserHandles, getUserDirectories, getConfigValue };
 }
 
@@ -249,7 +325,10 @@ async function main() {
     }
 
     // From here on we need a real config + data root + node-persist.
-    const { dataRoot, getAllUserHandles, getUserDirectories, getConfigValue } = await bootstrap();
+    const { dataRoot, getAllUserHandles, getUserDirectories, getConfigValue } = await bootstrap({
+        configPath: args.configPath,
+        dryRun: args.dryRun,
+    });
 
     // Branch: --from-zip uses the cross-mode-restore orchestrator instead of
     // the live-engine MigrationRunner path. The destination engine is the

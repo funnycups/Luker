@@ -109,7 +109,8 @@ describe('scripts/storage-migrate.js --from-zip', () => {
         const cwd = makeTempCwd();
         try {
             writeConfigYaml(cwd, 'fs');
-            const r = await runScript(['--from-zip', '/nonexistent/path.zip'], cwd);
+            const configPath = path.join(cwd, 'config.yaml');
+            const r = await runScript(['--configPath', configPath, '--from-zip', '/nonexistent/path.zip'], cwd);
             expect(r.code).toBe(2);
             expect(r.stderr).toMatch(/file not found/i);
         } finally {
@@ -141,7 +142,8 @@ describe('scripts/storage-migrate.js --from-zip', () => {
                 arc.append(JSON.stringify({ engineKind: 'fs', schemaVersion: 1, handle: 'alice' }), { name: ENGINE_META_ENTRY });
                 arc.finalize();
             });
-            const r = await runScript(['--from-zip', zipPath, '--handle', 'alice'], cwd);
+            const configPath = path.join(cwd, 'config.yaml');
+            const r = await runScript(['--configPath', configPath, '--from-zip', zipPath, '--handle', 'alice'], cwd);
             expect(r.code).toBe(2);
             expect(r.stderr).toMatch(/matches live engine/i);
         } finally {
@@ -165,7 +167,8 @@ describe('scripts/storage-migrate.js --from-zip', () => {
             const srcDir = path.join(cwd, 'src-dir');
             await buildSqliteSourceZip(zipPath, srcDir, 'alice');
 
-            const r = await runScript(['--from-zip', zipPath, '--handle', handle], cwd);
+            const configPath = path.join(cwd, 'config.yaml');
+            const r = await runScript(['--configPath', configPath, '--from-zip', zipPath, '--handle', handle], cwd);
             if (r.code !== 0) console.error('CLI FAILED:', r.stderr || r.stdout);
             expect(r.code).toBe(0);
             expect(r.stdout).toMatch(/Done\./);
