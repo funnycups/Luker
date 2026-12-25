@@ -606,67 +606,10 @@ export class Popup {
         });
 
         // Bind dialog listeners manually, so we can be sure context is preserved
-        const cancelListener = async (evt) => {
-            if (this.#isCompleting || this.#isClosed || this.dlg.hasAttribute('closing')) {
-                evt.preventDefault();
-                evt.stopPropagation();
-                return;
-            }
-            if (shouldBlockEscapeClose(document.activeElement) || hasOpenPopupChildOverlay(this.dlg, document)) {
-                evt.preventDefault();
-                evt.stopPropagation();
-                return;
-            }
-            if (!this.#allowEscapeClose) {
-                evt.preventDefault();
-                evt.stopPropagation();
-                // Set flag so closeListener also blocks the close event (browser may fire it after multiple Escape presses)
-                this.#isClosingPrevented = true;
-
-                // Check for double-escape within 500ms to allow force-closing
-                const now = Date.now();
-                const timeSinceLastEscape = now - this.#lastEscapePress;
-                this.#lastEscapePress = now;
-
-                if (timeSinceLastEscape < 500 && !this.#isShowingForceCloseConfirm) {
-                    this.#isShowingForceCloseConfirm = true;
-
-                    // Defer to next frame to escape the current event context,
-                    // allowing the confirmation popup to stack properly on top
-                    requestAnimationFrame(async () => {
-                        const confirmPopup = new Popup(
-                            PopupUtils.BuildTextWithHeader(
-                                t`Force-close Blocking Popup`, `
-                                <p>${t`This action is blocking and not meant to be closed manually.`}</p>
-                                <p>${t`Force-closing may leave the application in an inconsistent state.`}</p>
-                                <p><strong>${t`Are you sure you want to force-close?`}</strong></p>`),
-                            POPUP_TYPE.CONFIRM,
-                            '',
-                            { okButton: t`Force Close`, cancelButton: t`Cancel` });
-
-                        // If the the main popup closes while the force-close popup is still being displayed, we gracefully cancel that.
-                        const originalOnClose = this.onClose;
-                        this.onClose = async (x) => {
-                            if (typeof originalOnClose === 'function') await originalOnClose(x);
-                            await confirmPopup.completeCancelled();
-                        };
-
-
-                        const result = await confirmPopup.show();
-                        this.#isShowingForceCloseConfirm = false;
-                        if (result === POPUP_RESULT.AFFIRMATIVE) {
-                            // Force-close by bypassing the normal close prevention
-                            this.#isClosingPrevented = false;
-                            await this.complete(POPUP_RESULT.CANCELLED);
-                        }
-                    });
-                }
-                return;
-            }
-
+        const cancelListener = (evt) => {
             evt.preventDefault();
             evt.stopPropagation();
-            await this.complete(POPUP_RESULT.CANCELLED);
+            this.requestEscapeCancel();
         };
         this.dlg.addEventListener('cancel', cancelListener.bind(this));
 
@@ -759,7 +702,9 @@ export class Popup {
 
         clearSelectionOutsideDialog(this.dlg);
         this.dlg.showModal();
-        registerOpenPopupDialog(this.dlg);
+        registerOpenPopupDialog(this.dlg, {
+            onCancel: () => this.requestEscapeCancel(),
+        });
         this.#detachTabTrap = installPopupTabTrap(document, this.dlg, {
             isTopmost: () => getTopmostNativePopupDialog() === this.dlg,
         });
@@ -917,6 +862,67 @@ export class Popup {
     }
 
     /**
+     * Attempts to cancel this popup using the exact same guards as native `<dialog>` `cancel`
+     * (`#allowEscapeClose`, CodeMirror escape guard, and open child overlays).
+     *
+     * @returns {boolean} True when this popup handled (cancelled or explicitly blocked) the request.
+     */
+    requestEscapeCancel() {
+        if (this.#isCompleting || this.#isClosed || this.dlg.hasAttribute('closing') || !this.dlg.hasAttribute('open')) {
+            return false;
+        }
+        if (shouldBlockEscapeClose(document.activeElement) || hasOpenPopupChildOverlay(this.dlg, document)) {
+            return false;
+        }
+        if (!this.#allowEscapeClose) {
+            // Set flag so closeListener also blocks the close event (browser may fire it after multiple Escape presses)
+            this.#isClosingPrevented = true;
+
+            // Check for double-escape within 500ms to allow force-closing
+            const now = Date.now();
+            const timeSinceLastEscape = now - this.#lastEscapePress;
+            this.#lastEscapePress = now;
+
+            if (timeSinceLastEscape < 500 && !this.#isShowingForceCloseConfirm) {
+                this.#isShowingForceCloseConfirm = true;
+
+                // Defer to next frame to escape the current event context,
+                // allowing the confirmation popup to stack properly on top
+                requestAnimationFrame(async () => {
+                    const confirmPopup = new Popup(
+                        PopupUtils.BuildTextWithHeader(
+                            t`Force-close Blocking Popup`, `
+                            <p>${t`This action is blocking and not meant to be closed manually.`}</p>
+                            <p>${t`Force-closing may leave the application in an inconsistent state.`}</p>
+                            <p><strong>${t`Are you sure you want to force-close?`}</strong></p>`),
+                        POPUP_TYPE.CONFIRM,
+                        '',
+                        { okButton: t`Force Close`, cancelButton: t`Cancel` });
+
+                    // If the main popup closes while the force-close popup is still being displayed, we gracefully cancel that.
+                    const originalOnClose = this.onClose;
+                    this.onClose = async (x) => {
+                        if (typeof originalOnClose === 'function') await originalOnClose(x);
+                        await confirmPopup.completeCancelled();
+                    };
+
+                    const result = await confirmPopup.show();
+                    this.#isShowingForceCloseConfirm = false;
+                    if (result === POPUP_RESULT.AFFIRMATIVE) {
+                        // Force-close by bypassing the normal close prevention
+                        this.#isClosingPrevented = false;
+                        await this.complete(POPUP_RESULT.CANCELLED);
+                    }
+                });
+            }
+            return true;
+        }
+
+        void this.complete(POPUP_RESULT.CANCELLED);
+        return true;
+    }
+
+    /**
      * Hides the popup, using the internal resolver to return the value to the original show promise
      */
     #hide() {
@@ -998,6 +1004,19 @@ export class Popup {
          */
         getTopmostModalLayer() {
             return getTopmostModalLayer();
+        },
+
+        /**
+         * Attempts to cancel the topmost open `Popup` instance using its Escape / `#allowEscapeClose` guards.
+         *
+         * @returns {boolean} True when the topmost open dialog was a `Popup` that handled the cancel request.
+         */
+        cancelTopmostPopup() {
+            const topDialog = getTopmostNativePopupDialog();
+            if (!topDialog) return false;
+            const popup = Popup.util.popups.find(x => x.dlg === topDialog);
+            if (!popup) return false;
+            return popup.requestEscapeCancel();
         },
     };
 }

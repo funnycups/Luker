@@ -1,7 +1,25 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { t } from '../i18n.js';
+import { shouldBlockEscapeClose } from '../lib/code-editor-core.js';
+import { requestTopmostNativePopupCancel } from '../lib/popup-dialog.js';
 import { this_chid } from '../state/character-catalog-store.js';
+
+const NON_DIALOG_TOP_OVERLAY_SELECTOR = [
+    '.luker-select-ctx-menu',
+    '.luker-select-panel',
+    '.luker-tag-suggestions',
+    '.lw-att-lightbox',
+    '.lw-dialog-backdrop',
+    '.lw-ws-popup',
+].join(', ');
+
+function dispatchEscapeKeydown(target = document) {
+    target.dispatchEvent(new KeyboardEvent('keydown', {
+        key: 'Escape', code: 'Escape', keyCode: 27, which: 27,
+        bubbles: true, cancelable: true,
+    }));
+}
 
 export function isRunningInLukerAndroidApp(win = globalThis.window) {
     return typeof win !== 'undefined'
@@ -377,12 +395,41 @@ export function createNativeMobileShellController(host) {
                     return 'noop';
                 }
 
-                // Anything the existing Escape handler would react to: dispatch Escape and let it run.
-                // Mirrors the priority order in RossAscends-mods.js #handleEscape.
+                // 1. Registered top-layer <dialog> stack (Popup & openNativePopupDialog):
+                //    cancel directly through the dialog's own Escape guards instead of
+                //    synthesizing an untrusted KeyboardEvent that cannot trigger native
+                //    <dialog> cancel and would leak down to underlying drawers.
+                const nativeCancelOutcome = requestTopmostNativePopupCancel(document);
+                if (nativeCancelOutcome === 'handled') {
+                    return 'consumed';
+                }
+                if (nativeCancelOutcome === 'deferred') {
+                    const escapeTarget = shouldBlockEscapeClose(document.activeElement) && document.activeElement instanceof Element
+                        ? document.activeElement
+                        : document;
+                    dispatchEscapeKeydown(escapeTarget);
+                    return 'consumed';
+                }
+
+                // 2. Non-<dialog> top-level overlays (select menus, tag suggestions,
+                //    lightweight modals, image lightbox, workspace popups, CardApp Studio):
+                //    dismiss before drawers or chat-close fallback.
+                const hasNonDialogOverlay =
+                    Boolean(document.querySelector(NON_DIALOG_TOP_OVERLAY_SELECTOR))
+                    || Boolean(document.body?.classList?.contains('card-app-studio-active'));
+
+                if (hasNonDialogOverlay) {
+                    dispatchEscapeKeydown(document);
+                    return 'consumed';
+                }
+
+                // 3. Anything the existing Escape handler (or unregistered open <dialog>,
+                //    such as LukerWindow) would react to: dispatch Escape and let it run.
+                //    Mirrors the priority order in RossAscends-mods.js #handleEscape.
                 const escapeIsActionable =
                     jq('#curEditTextarea').is(':visible')
                     || jq('#mes_stop').is(':visible')
-                    || !!document.querySelector('dialog[open]')
+                    || Boolean(document.querySelector('dialog[open]:not([closing])'))
                     || jq('#dialogue_popup, #select_chat_popup, #character_popup, #dialogue_del_mes_cancel').is(':visible')
                     || jq('#logprobsViewer, #cfgConfig, #floatingPrompt, #WorldInfo').is(':visible')
                     || jq('#movingDivs > div:visible').length > 0
@@ -393,10 +440,7 @@ export function createNativeMobileShellController(host) {
                         .filter(':visible').length > 0;
 
                 if (escapeIsActionable) {
-                    document.dispatchEvent(new KeyboardEvent('keydown', {
-                        key: 'Escape', code: 'Escape', keyCode: 27, which: 27,
-                        bubbles: true, cancelable: true,
-                    }));
+                    dispatchEscapeKeydown(document);
                     return 'consumed';
                 }
 

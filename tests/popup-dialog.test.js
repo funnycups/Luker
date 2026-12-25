@@ -12,6 +12,9 @@ import {
     popupButton,
     popupIconButton,
     popupSelect,
+    registerOpenPopupDialog,
+    requestTopmostNativePopupCancel,
+    unregisterOpenPopupDialog,
 } from '../public/scripts/lib/popup-dialog.js';
 
 afterEach(() => {
@@ -574,5 +577,65 @@ describe('openNativePopupDialog', () => {
         expect(sel.rangeCount).toBe(0);
 
         handle.close();
+    });
+
+    test('requestTopmostNativePopupCancel invokes explicit cancel handler, skips closing dialogs, and defers to child overlays', async () => {
+        const { createLukerSelect } = await import('../public/scripts/lens-shared/select.js');
+        expect(requestTopmostNativePopupCancel(document)).toBe('none');
+
+        // Blocking openNativePopupDialog handles (swallows) cancel without closing
+        let allowClose = false;
+        const onDismiss = jest.fn();
+        const blocking = openNativePopupDialog({
+            content: document.createElement('div'),
+            canDismiss: () => allowClose,
+            onDismiss: () => {
+                onDismiss();
+                blocking.close();
+            },
+        });
+        expect(requestTopmostNativePopupCancel(document)).toBe('handled');
+        expect(onDismiss).not.toHaveBeenCalled();
+        expect(blocking.isClosed()).toBe(false);
+
+        // Registered <dialog> with explicit onCancel on top (mirrors Popup.show)
+        const customDlg = document.createElement('dialog');
+        customDlg.setAttribute('open', '');
+        const sel = createLukerSelect({
+            options: [{ value: 'a', label: 'Alpha' }, { value: 'b', label: 'Beta' }],
+            value: 'a',
+        });
+        customDlg.appendChild(sel);
+        document.body.appendChild(customDlg);
+        const onCustomCancel = jest.fn(() => {
+            customDlg.setAttribute('closing', '');
+            return true;
+        });
+        registerOpenPopupDialog(customDlg, { onCancel: onCustomCancel });
+
+        // Open child select defers cancel so child overlay handles Escape first
+        sel.trigger.click();
+        expect(requestTopmostNativePopupCancel(document)).toBe('deferred');
+        expect(onCustomCancel).not.toHaveBeenCalled();
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        expect(customDlg.querySelector('.luker-select-panel')).toBeNull();
+
+        // With no child overlay, custom cancel handler runs and marks dialog closing
+        expect(requestTopmostNativePopupCancel(document)).toBe('handled');
+        expect(onCustomCancel).toHaveBeenCalledTimes(1);
+
+        // While the top dialog is mid-closing animation, repeat cancel presses are swallowed without leaking
+        expect(getTopmostNativePopupDialog()).toBe(customDlg);
+        expect(requestTopmostNativePopupCancel(document)).toBe('handled');
+        expect(onCustomCancel).toHaveBeenCalledTimes(1);
+
+        // Once unregistered, the lower dialog becomes topmost and handles cancel
+        unregisterOpenPopupDialog(customDlg);
+        customDlg.remove();
+        expect(getTopmostNativePopupDialog()).toBe(blocking.dlg);
+        allowClose = true;
+        expect(requestTopmostNativePopupCancel(document)).toBe('handled');
+        expect(onDismiss).toHaveBeenCalledTimes(1);
+        expect(blocking.isClosed()).toBe(true);
     });
 });

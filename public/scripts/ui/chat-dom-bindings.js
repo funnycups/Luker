@@ -383,10 +383,6 @@ export function createChatDomBindings(host) {
             isOptionsMenuVisible = false;
         }
 
-        function isMouseOverButtonOrMenu() {
-            return menu.is(':hover, :focus-within') || button.is(':hover, :focus');
-        }
-
         button.on('click', function (event) {
             event.stopPropagation();
             if (isOptionsMenuVisible) {
@@ -410,9 +406,14 @@ export function createChatDomBindings(host) {
         document.addEventListener('fullscreenchange', () => { void host.onImmersiveFullscreenChanged(); });
         document.addEventListener('webkitfullscreenchange', () => { void host.onImmersiveFullscreenChanged(); });
         host.updateImmersiveModeUi();
-        $(document).on('click', function () {
+        $(document).on('click', function (event) {
             if (!isOptionsMenuVisible) return;
-            if (!isMouseOverButtonOrMenu()) { hideMenu(); }
+            const targetEl = event.target instanceof Element
+                ? event.target
+                : event.target?.parentElement ?? null;
+            if (!targetEl?.closest?.('#options, #options_button')) {
+                hideMenu();
+            }
         });
 
         ///////////// OPTIMIZED LISTENERS FOR LEFT SIDE OPTIONS POPUP MENU //////////////////////

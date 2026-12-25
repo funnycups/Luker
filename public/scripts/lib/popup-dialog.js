@@ -44,6 +44,9 @@ const DISMISSIBLE_CHILD_OVERLAY_SELECTOR = [
 /** @type {HTMLDialogElement[]} */
 const activeNativeDialogs = [];
 
+/** @type {WeakMap<HTMLDialogElement, () => boolean>} */
+const dialogCancelHandlers = new WeakMap();
+
 function isImeComposing(event) {
     return Boolean(event?.isComposing || event?.keyCode === 229);
 }
@@ -161,12 +164,16 @@ export function clearSelectionOutsideDialog(dlg, doc = dlg?.ownerDocument || glo
 /**
  * Registers an open native popup `<dialog>` on the top-layer stack.
  * @param {HTMLDialogElement} dlg
+ * @param {{ onCancel?: (() => boolean) | null }} [options]
  */
-export function registerOpenPopupDialog(dlg) {
+export function registerOpenPopupDialog(dlg, { onCancel = null } = {}) {
     if (!dlg) return;
     const idx = activeNativeDialogs.indexOf(dlg);
     if (idx !== -1) activeNativeDialogs.splice(idx, 1);
     activeNativeDialogs.push(dlg);
+    if (typeof onCancel === 'function') {
+        dialogCancelHandlers.set(dlg, onCancel);
+    }
 }
 
 /**
@@ -175,6 +182,7 @@ export function registerOpenPopupDialog(dlg) {
  */
 export function unregisterOpenPopupDialog(dlg) {
     if (!dlg) return;
+    dialogCancelHandlers.delete(dlg);
     const idx = activeNativeDialogs.lastIndexOf(dlg);
     if (idx !== -1) activeNativeDialogs.splice(idx, 1);
 }
@@ -187,6 +195,7 @@ export function isAnyNativePopupOpen() {
     for (let i = activeNativeDialogs.length - 1; i >= 0; i--) {
         const dlg = activeNativeDialogs[i];
         if (!dlg.isConnected || !dlg.hasAttribute('open')) {
+            dialogCancelHandlers.delete(dlg);
             activeNativeDialogs.splice(i, 1);
             continue;
         }
@@ -203,12 +212,42 @@ export function getTopmostNativePopupDialog() {
     for (let i = activeNativeDialogs.length - 1; i >= 0; i--) {
         const dlg = activeNativeDialogs[i];
         if (!dlg.isConnected || !dlg.hasAttribute('open')) {
+            dialogCancelHandlers.delete(dlg);
             activeNativeDialogs.splice(i, 1);
             continue;
         }
         return dlg;
     }
     return null;
+}
+
+/**
+ * Attempts to cancel the topmost registered native popup `<dialog>` through its
+ * explicit cancel handler without relying on synthetic untrusted keyboard events.
+ *
+ * Returns `'handled'` when the topmost dialog handled (dismissed, is already
+ * closing, or explicitly blocked) the cancel request, `'deferred'` when an open
+ * child overlay or active editor panel inside the dialog should consume Escape
+ * first, or `'none'` when no registered dialog with an explicit cancel handler
+ * is on top.
+ *
+ * @param {Document} [doc]
+ * @returns {'handled' | 'deferred' | 'none'}
+ */
+export function requestTopmostNativePopupCancel(doc = globalThis.document) {
+    const dlg = getTopmostNativePopupDialog();
+    if (!dlg) return 'none';
+    if (dlg.hasAttribute('closing')) {
+        return dialogCancelHandlers.has(dlg) ? 'handled' : 'none';
+    }
+    if (shouldBlockEscapeClose(doc?.activeElement) || hasOpenPopupChildOverlay(dlg, doc)) {
+        return 'deferred';
+    }
+    const onCancel = dialogCancelHandlers.get(dlg);
+    if (typeof onCancel !== 'function') {
+        return 'none';
+    }
+    return onCancel() ? 'handled' : 'deferred';
 }
 
 /**
@@ -466,7 +505,16 @@ export function openNativePopupDialog({
         dlg.setAttribute('open', '');
     }
 
-    registerOpenPopupDialog(dlg);
+    const handleRegisteredCancel = () => {
+        if (closed) return false;
+        if (shouldBlockEscapeClose(doc?.activeElement) || hasOpenPopupChildOverlay(dlg, doc)) {
+            return false;
+        }
+        requestDismiss();
+        return true;
+    };
+
+    registerOpenPopupDialog(dlg, { onCancel: handleRegisteredCancel });
     syncToastContainerForNativeDialogs(doc);
 
     openingTimer = setTimeout(() => {

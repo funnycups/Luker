@@ -318,4 +318,31 @@ describe('Popup customButtons keyboard Enter handling', () => {
         popup.dlg.dispatchEvent(new Event('cancel', { cancelable: true }));
         expect(await showPromise).toBe(POPUP_RESULT.CANCELLED);
     });
+
+    test('Popup.util.cancelTopmostPopup and requestTopmostNativePopupCancel obey allowEscapeClose, child overlay, and CodeMirror guards', async () => {
+        const { requestTopmostNativePopupCancel } = await import('../public/scripts/lib/popup-dialog.js');
+
+        // 1. Standard Popup cancels cleanly via requestTopmostNativePopupCancel / cancelTopmostPopup
+        const regular = new Popup('Dismissible', POPUP_TYPE.TEXT);
+        const regularPromise = regular.show();
+        expect(requestTopmostNativePopupCancel(document)).toBe('handled');
+        await expect(regularPromise).resolves.toBe(POPUP_RESULT.CANCELLED);
+
+        // 2. Blocking Popup (allowEscapeClose: false) handles cancel without dismissing on single call
+        const blocking = new Popup('Blocking', POPUP_TYPE.TEXT, '', { allowEscapeClose: false });
+        const blockingPromise = blocking.show();
+        expect(Popup.util.cancelTopmostPopup()).toBe(true);
+        expect(Popup.util.isPopupOpen()).toBe(true);
+
+        // Child overlay inside blocking popup defers cancel so child closes first
+        const childPanel = document.createElement('div');
+        childPanel.className = 'luker-select-panel';
+        blocking.content.appendChild(childPanel);
+        expect(requestTopmostNativePopupCancel(document)).toBe('deferred');
+        expect(Popup.util.cancelTopmostPopup()).toBe(false);
+        childPanel.remove();
+
+        await blocking.completeCancelled();
+        await expect(blockingPromise).resolves.toBe(POPUP_RESULT.CANCELLED);
+    });
 });

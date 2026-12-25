@@ -613,6 +613,31 @@ describe('chat DOM bindings', () => {
         expect(harness.host.openImpersonateSettingsPopup).toHaveBeenCalledTimes(1);
     });
 
+    test('Options menu closes on outside click via DOM containment even when trigger retains sticky hover/focus state', () => {
+        const origHover = $.expr.pseudos.hover;
+        const harness = createChatDomHarness({ animation_duration: 0 });
+        harness.bindings.bindChatDomHandlers();
+
+        try {
+            // Simulate sticky touch-WebView :hover and :focus remaining on #options_button
+            $.expr.pseudos.hover = (el) => el.id === 'options_button';
+            document.getElementById('options_button').focus();
+
+            $('#options_button').trigger('click');
+            expect($('#options').css('display')).not.toBe('none');
+
+            // Clicking inside #options (non-item container) keeps the menu open
+            $('#options').trigger('click');
+            expect($('#options').css('display')).not.toBe('none');
+
+            // Clicking outside #options and #options_button closes the menu despite sticky hover/focus
+            $('#chat').trigger('click');
+            expect($('#options').css('display')).toBe('none');
+        } finally {
+            $.expr.pseudos.hover = origHover;
+        }
+    });
+
     test('handleDeleteChat respects switch guard, delayed reopen, and slash command mode', async () => {
         jest.useFakeTimers();
         const harness = createChatDomHarness();

@@ -679,4 +679,153 @@ describe('native mobile shell controller', () => {
         delete window.jQuery;
         expect(window.__lukerHandleBack()).toBe('noop');
     });
+
+    test('__lukerHandleBack cancels registered popups directly without leaking synthetic Escape to drawers and protects non-dialog overlays before closing chat', async () => {
+        const {
+            openNativePopupDialog,
+            registerOpenPopupDialog,
+            unregisterOpenPopupDialog,
+        } = await import('../../public/scripts/lib/popup-dialog.js');
+        const { createLukerSelect } = await import('../../public/scripts/lens-shared/select.js');
+        const { confirmDialog } = await import('../../public/scripts/lens-shared/ui.js');
+        const { openImageLightbox } = await import('../../public/scripts/lens-shared/image-attachments.js');
+
+        document.body.innerHTML = `
+            <div id="left-nav-panel"></div>
+            <div id="right-nav-panel"></div>
+            <div id="ext_drawer" class="drawer-content openDrawer" style="display: block;"></div>
+        `;
+        // Ensure jQuery :visible sees the open drawer
+        const extDrawer = document.getElementById('ext_drawer');
+        Object.defineProperty(extDrawer, 'offsetWidth', { value: 300, configurable: true });
+        Object.defineProperty(extDrawer, 'offsetHeight', { value: 400, configurable: true });
+
+        const closeCurrentChat = jest.fn();
+        const shell = createNativeMobileShellController({
+            getPowerUser: () => ({ immersive_mode_keep_top_bar: false, immersive_mode_last_state: false }),
+            saveSettingsDebounced: jest.fn(),
+            syncNativeSystemBarsColor: jest.fn(),
+            getSelectedGroup: () => undefined,
+            closeCurrentChat,
+        });
+        shell.installWindowNativeHooks();
+        setThisChid('0');
+
+        const leakedEscapes = [];
+        const onLeak = (event) => {
+            if (event.key === 'Escape') leakedEscapes.push(event);
+        };
+        document.addEventListener('keydown', onLeak);
+
+        try {
+            // 1. Registered Popup-like dialog with onCancel closes directly without dispatching Escape to underlying drawer
+            const popupDlg = document.createElement('dialog');
+            popupDlg.setAttribute('open', '');
+            const innerSelect = createLukerSelect({
+                options: [{ value: '1', label: 'One' }, { value: '2', label: 'Two' }],
+                value: '1',
+            });
+            popupDlg.appendChild(innerSelect);
+            document.body.appendChild(popupDlg);
+
+            let popupCancelled = false;
+            registerOpenPopupDialog(popupDlg, {
+                onCancel: () => {
+                    popupCancelled = true;
+                    popupDlg.removeAttribute('open');
+                    unregisterOpenPopupDialog(popupDlg);
+                    popupDlg.remove();
+                    return true;
+                },
+            });
+
+            // Open child select inside popup: 1st back closes select, keeps popup open
+            innerSelect.trigger.click();
+            expect(popupDlg.querySelector('.luker-select-panel')).not.toBeNull();
+            expect(window.__lukerHandleBack()).toBe('consumed');
+            expect(popupDlg.querySelector('.luker-select-panel')).toBeNull();
+            expect(popupCancelled).toBe(false);
+
+            // 2nd back cancels popup directly without leaking synthetic Escape to document
+            leakedEscapes.length = 0;
+            expect(window.__lukerHandleBack()).toBe('consumed');
+            expect(popupCancelled).toBe(true);
+            expect(leakedEscapes).toHaveLength(0);
+
+            // 2. Blocking openNativePopupDialog consumes back press without closing or leaking
+            const blocking = openNativePopupDialog({
+                content: document.createElement('div'),
+                canDismiss: () => false,
+            });
+            expect(window.__lukerHandleBack()).toBe('consumed');
+            expect(blocking.isClosed()).toBe(false);
+            expect(leakedEscapes).toHaveLength(0);
+            expect(closeCurrentChat).not.toHaveBeenCalled();
+            blocking.close();
+
+            // Hide drawer so subsequent overlay checks verify we do NOT fall through to closeCurrentChat()
+            extDrawer.classList.remove('openDrawer');
+            extDrawer.style.display = 'none';
+
+            // 3. Non-<dialog> luker-select panel closes instead of closing chat
+            const bodySelect = createLukerSelect({
+                options: [{ value: 'a', label: 'A' }, { value: 'b', label: 'B' }],
+                value: 'a',
+            });
+            document.body.appendChild(bodySelect);
+            bodySelect.trigger.click();
+            expect(document.querySelector('.luker-select-panel')).not.toBeNull();
+            expect(window.__lukerHandleBack()).toBe('consumed');
+            expect(document.querySelector('.luker-select-panel')).toBeNull();
+            expect(closeCurrentChat).not.toHaveBeenCalled();
+
+            // 4. confirmDialog (.lw-dialog-backdrop) closes instead of closing chat
+            const confirmPromise = confirmDialog(document.body, { title: 'Confirm action' });
+            expect(document.querySelector('.lw-dialog-backdrop')).not.toBeNull();
+            expect(window.__lukerHandleBack()).toBe('consumed');
+            expect(await confirmPromise).toBe(false);
+            expect(document.querySelector('.lw-dialog-backdrop')).toBeNull();
+            expect(closeCurrentChat).not.toHaveBeenCalled();
+
+            // 5. Image attachment lightbox (.lw-att-lightbox) closes instead of closing chat
+            openImageLightbox('data:image/png;base64,AAAA');
+            expect(document.querySelector('.lw-att-lightbox')).not.toBeNull();
+            expect(window.__lukerHandleBack()).toBe('consumed');
+            expect(document.querySelector('.lw-att-lightbox')).toBeNull();
+            expect(closeCurrentChat).not.toHaveBeenCalled();
+
+            // 6. Tag suggestions, select context menu, and CardApp Studio consume back press instead of closing chat
+            for (const setup of [
+                () => {
+                    const el = document.createElement('div');
+                    el.className = 'luker-tag-suggestions';
+                    document.body.appendChild(el);
+                    return () => el.remove();
+                },
+                () => {
+                    const el = document.createElement('div');
+                    el.className = 'luker-select-ctx-menu';
+                    document.body.appendChild(el);
+                    return () => el.remove();
+                },
+                () => {
+                    document.body.classList.add('card-app-studio-active');
+                    return () => document.body.classList.remove('card-app-studio-active');
+                },
+            ]) {
+                const cleanup = setup();
+                leakedEscapes.length = 0;
+                expect(window.__lukerHandleBack()).toBe('consumed');
+                expect(leakedEscapes).toHaveLength(1);
+                expect(closeCurrentChat).not.toHaveBeenCalled();
+                cleanup();
+            }
+
+            // 7. Once all overlays are gone, back press closes current chat
+            expect(window.__lukerHandleBack()).toBe('consumed');
+            expect(closeCurrentChat).toHaveBeenCalledTimes(1);
+        } finally {
+            document.removeEventListener('keydown', onLeak);
+        }
+    });
 });
