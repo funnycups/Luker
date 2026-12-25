@@ -8824,6 +8824,8 @@ export async function deleteWorldInfo(worldInfoName, { expectedVersion, onlyIfUn
         saveSettingsDebounced();
     }
 
+    retargetDedicatedPersonaLorebooks(resolvedWorldInfoName, '');
+
     return true;
 }
 
@@ -8902,6 +8904,7 @@ export async function deleteWorldInfoWithUndo(worldInfoName) {
     const allSettingsDeltaOps = Array.isArray(result.settingsDelta?.operations)
         ? [...result.settingsDelta.operations]
         : [];
+    const updatedAvatars = new Set(Array.isArray(result.updatedAvatars) ? result.updatedAvatars.filter(Boolean) : []);
 
     if (unreadableNames.length) {
         const confirmedPermanent = await confirmPermanentDeleteWorlds(unreadableNames);
@@ -8921,6 +8924,11 @@ export async function deleteWorldInfoWithUndo(worldInfoName) {
                 if (Array.isArray(retryResult.settingsDelta?.operations)) {
                     allSettingsDeltaOps.push(...retryResult.settingsDelta.operations);
                 }
+                if (Array.isArray(retryResult.updatedAvatars)) {
+                    for (const avatar of retryResult.updatedAvatars) {
+                        if (avatar) updatedAvatars.add(avatar);
+                    }
+                }
             }
         } else {
             toastr.warning(unreadableNames.join(', '), t`Some World/Lorebooks could not be read and were not deleted`);
@@ -8935,10 +8943,21 @@ export async function deleteWorldInfoWithUndo(worldInfoName) {
     for (const deletedName of deletedNames) {
         worldInfoPersistence.recordWorldInfoDeleted(deletedName);
         selectedWorldInfoManagerNames.delete(deletedName);
+        retargetDedicatedPersonaLorebooks(deletedName, '');
     }
     invalidateWorldInfoResourceReads(deletedNames);
     invalidateWorldInfoListResourceReads();
     reconcileServerSettingsDelta(allSettingsDeltaOps);
+
+    if (updatedAvatars.size > 0) {
+        for (const avatar of updatedAvatars) {
+            try {
+                await getOneCharacter(avatar, { preserveChat: true });
+            } catch (e) {
+                console.error(`Failed to refresh character ${avatar} after world delete:`, e);
+            }
+        }
+    }
 
     const isLookupNameInBatch = (candidate) => deletedNames.some((name) => areLookupNamesEqual(candidate, name));
     const isLookupNameInUndoableBatch = (candidate) => undoableDeletedNames.some((name) => areLookupNamesEqual(candidate, name));
@@ -8979,6 +8998,24 @@ export async function deleteWorldInfoWithUndo(worldInfoName) {
                 await flushPendingSettingsSave();
                 const restoreResult = await restoreTrashToken(undoToken, { getRequestHeaders });
                 reconcileServerSettingsDelta(restoreResult.settingsDelta?.operations || []);
+                if (Array.isArray(restoreResult.updatedCharacters) && restoreResult.updatedCharacters.length > 0) {
+                    let activeCharacterRestored = false;
+                    for (const updatedChar of restoreResult.updatedCharacters) {
+                        const avatar = updatedChar?.avatar;
+                        if (!avatar) continue;
+                        try {
+                            await getOneCharacter(avatar, { preserveChat: true });
+                            if (this_chid !== undefined && characters[this_chid]?.avatar === avatar) {
+                                activeCharacterRestored = true;
+                            }
+                        } catch (e) {
+                            console.error(`Failed to refresh character ${avatar} after world restore:`, e);
+                        }
+                    }
+                    if (activeCharacterRestored) {
+                        setPersonaDescription();
+                    }
+                }
                 for (const restoredName of undoableDeletedNames) {
                     worldInfoPersistence.evictWorldInfoCache(restoredName);
                 }

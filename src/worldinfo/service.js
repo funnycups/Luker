@@ -946,14 +946,75 @@ export async function renameWorldInfo(owner, {
         }));
 }
 
+async function collectDedicatedPersonaAvatarsForWorldKeys(owner, targetIdentityKeys, resolveName) {
+    const matchingAvatars = [];
+    if (!targetIdentityKeys || targetIdentityKeys.size === 0) {
+        return matchingAvatars;
+    }
+    const metaIndex = await getCharacterMetadataIndex(owner);
+    for (const [avatar, entry] of metaIndex) {
+        if (!entry || entry.error) {
+            continue;
+        }
+        let matches = false;
+        for (const lorebook of entry.dedicatedPersonaLorebooks ?? []) {
+            const lorebookKey = await resolveWorldIdentityKey(resolveName, lorebook);
+            if (lorebookKey !== null && targetIdentityKeys.has(lorebookKey)) {
+                matches = true;
+                break;
+            }
+        }
+        if (matches) {
+            matchingAvatars.push(avatar);
+        }
+    }
+    return matchingAvatars;
+}
+
+async function buildDedicatedPersonaLorebookCleanupPlans(owner, avatars, targetIdentityKeys, resolveName) {
+    const plans = [];
+    for (const avatar of avatars) {
+        const currentDedicatedPersonas = await readCharacterDedicatedPersonas(owner, avatar);
+        let changed = false;
+        const nextDedicatedPersonas = [];
+        const rollbackEntries = [];
+        for (const entry of currentDedicatedPersonas) {
+            if (isPlainRecord(entry)
+                && typeof entry.lorebook === 'string'
+                && entry.lorebook.trim()) {
+                const entryKey = await resolveWorldIdentityKey(resolveName, entry.lorebook);
+                if (entryKey !== null && targetIdentityKeys.has(entryKey)) {
+                    changed = true;
+                    const personaAvatar = String(entry.avatar ?? '').trim();
+                    if (personaAvatar) {
+                        rollbackEntries.push({ avatar: personaAvatar, previousLorebook: entry.lorebook });
+                    }
+                    nextDedicatedPersonas.push({ ...entry, lorebook: '' });
+                    continue;
+                }
+            }
+            nextDedicatedPersonas.push(entry);
+        }
+        if (changed) {
+            plans.push({
+                avatar,
+                currentDedicatedPersonas,
+                nextDedicatedPersonas,
+                rollbackEntries,
+            });
+        }
+    }
+    return plans;
+}
+
 /**
  * Deletes a single World Info book with optional version precondition and
- * `onlyIfUnbound` ownership enforcement, cleaning dangling SettingsRepo references
- * inside the atomic composite world mutation lock.
+ * `onlyIfUnbound` ownership enforcement, cleaning dangling SettingsRepo and
+ * character dedicated persona references inside the atomic composite world mutation lock.
  * @param {{ handle: string, directories?: object }} owner
  * @param {string} name
  * @param {{ expectedVersion?: string, onlyIfUnbound?: boolean, syncGate?: boolean }} [options]
- * @returns {Promise<{ ok: true, deleted: true, name: string, settingsDelta: { operations: Array<object> } }>}
+ * @returns {Promise<{ ok: true, deleted: true, name: string, updatedAvatars?: string[], settingsDelta: { operations: Array<object> } }>}
  */
 export async function deleteWorldInfo(owner, name, { expectedVersion, onlyIfUnbound, syncGate = true } = {}) {
     const resolvedOwner = resolveOwner(owner);
@@ -972,63 +1033,160 @@ export async function deleteWorldInfo(owner, name, { expectedVersion, onlyIfUnbo
     const engine = getStorageEngine();
     const worldRepo = getWorldInfoRepo();
     const settingsRepo = getSettingsRepo();
+    const hasCharDir = typeof resolvedOwner.directories?.characters === 'string'
+        && resolvedOwner.directories.characters.length > 0;
 
     try {
         return await withOptionalSyncGate(resolvedOwner, syncGate, () =>
-            withWorldReferenceOperation(engine, handle, () =>
-                withCompositeWorldMutation(engine, handle, [name], async ({ resolveName }) => {
-                    let capturedSettings;
-                    let capturedResolveName = resolveName;
-
-                    const deleted = await worldRepo.delete(handle, name, {
-                        expectedVersion,
-                        beforeDelete: onlyIfUnbound
-                            ? async (deletionResolveName) => {
-                                capturedResolveName = deletionResolveName;
-                                capturedSettings = (await settingsRepo.get(handle)) ?? null;
-                                await assertWorldNotBound(
-                                    resolvedOwner.directories?.characters,
-                                    name,
-                                    undefined,
-                                    capturedSettings,
-                                    deletionResolveName,
-                                    { owner: resolvedOwner },
-                                );
-                            }
-                            : undefined,
-                    });
-
-                    if (!deleted) {
-                        throw new WorldInfoNotFoundError(`World Info '${name}' not found.`, {
-                            code: 'world_missing',
-                            details: { resourceState: 'missing' },
-                        });
-                    }
-
-                    const deletedIdentityKey = await resolveWorldIdentityKey(capturedResolveName, name);
-                    let settingsOps = [];
-                    if (deletedIdentityKey !== null) {
-                        const liveSettings = capturedSettings !== undefined
-                            ? capturedSettings
-                            : ((await settingsRepo.get(handle)) ?? null);
-                        const cleanupPlan = await buildWorldSettingsCleanupPlan({
-                            liveSettings,
-                            deletedWorldIdentityKeys: new Set([deletedIdentityKey]),
-                            resolveName: capturedResolveName,
-                        });
-                        settingsOps = cleanupPlan.operations;
-                        if (settingsOps.length > 0) {
-                            await settingsRepo.patch(handle, settingsOps);
+            withWorldReferenceOperation(engine, handle, async () => {
+                const lockedAvatarSet = new Set();
+                if (hasCharDir && !onlyIfUnbound) {
+                    const identityResolver = await worldRepo.captureIdentity(handle);
+                    const initialKey = await resolveWorldIdentityKey(identityResolver, name);
+                    if (initialKey !== null) {
+                        const initialMatches = await collectDedicatedPersonaAvatarsForWorldKeys(
+                            resolvedOwner,
+                            new Set([initialKey]),
+                            identityResolver,
+                        );
+                        for (const avatar of initialMatches) {
+                            lockedAvatarSet.add(avatar);
                         }
                     }
+                }
 
-                    return {
-                        ok: true,
-                        deleted: true,
-                        name,
-                        settingsDelta: { operations: settingsOps },
-                    };
-                })));
+                for (let attempt = 0; ; attempt += 1) {
+                    const lockPaths = hasCharDir
+                        ? [...lockedAvatarSet].map((avatar) => path.join(resolvedOwner.directories.characters, avatar)).sort()
+                        : [];
+
+                    const outcome = await withCharacterFileLocks(lockPaths, () =>
+                        withCompositeWorldMutation(engine, handle, [name], async ({ resolveName }) => {
+                            let capturedSettings;
+                            let capturedResolveName = resolveName;
+                            let dedicatedPlans = [];
+
+                            if (hasCharDir && !onlyIfUnbound) {
+                                const targetKey = await resolveWorldIdentityKey(resolveName, name);
+                                if (targetKey !== null) {
+                                    const targetKeys = new Set([targetKey]);
+                                    const matchingAvatars = await collectDedicatedPersonaAvatarsForWorldKeys(
+                                        resolvedOwner,
+                                        targetKeys,
+                                        resolveName,
+                                    );
+                                    const newlyBoundAvatars = matchingAvatars.filter((avatar) => !lockedAvatarSet.has(avatar));
+                                    if (newlyBoundAvatars.length > 0) {
+                                        return { retryAvatars: newlyBoundAvatars };
+                                    }
+                                    dedicatedPlans = await buildDedicatedPersonaLorebookCleanupPlans(
+                                        resolvedOwner,
+                                        matchingAvatars,
+                                        targetKeys,
+                                        resolveName,
+                                    );
+                                }
+                            }
+
+                            const deleted = await worldRepo.delete(handle, name, {
+                                expectedVersion,
+                                beforeDelete: onlyIfUnbound
+                                    ? async (deletionResolveName) => {
+                                        capturedResolveName = deletionResolveName;
+                                        capturedSettings = (await settingsRepo.get(handle)) ?? null;
+                                        await assertWorldNotBound(
+                                            resolvedOwner.directories?.characters,
+                                            name,
+                                            undefined,
+                                            capturedSettings,
+                                            deletionResolveName,
+                                            { owner: resolvedOwner },
+                                        );
+                                    }
+                                    : undefined,
+                            });
+
+                            if (!deleted) {
+                                throw new WorldInfoNotFoundError(`World Info '${name}' not found.`, {
+                                    code: 'world_missing',
+                                    details: { resourceState: 'missing' },
+                                });
+                            }
+
+                            const deletedIdentityKey = await resolveWorldIdentityKey(capturedResolveName, name);
+                            let settingsOps = [];
+                            if (deletedIdentityKey !== null) {
+                                const liveSettings = capturedSettings !== undefined
+                                    ? capturedSettings
+                                    : ((await settingsRepo.get(handle)) ?? null);
+                                const cleanupPlan = await buildWorldSettingsCleanupPlan({
+                                    liveSettings,
+                                    deletedWorldIdentityKeys: new Set([deletedIdentityKey]),
+                                    resolveName: capturedResolveName,
+                                });
+                                settingsOps = cleanupPlan.operations;
+                                if (settingsOps.length > 0) {
+                                    await settingsRepo.patch(handle, settingsOps);
+                                }
+                            }
+
+                            const updatedAvatars = [];
+                            const charRollbacks = [];
+                            try {
+                                for (const plan of dedicatedPlans) {
+                                    await mergeCharacterAttributes(resolvedOwner, {
+                                        update: {
+                                            avatar: plan.avatar,
+                                            data: { extensions: { luker: { dedicated_personas: plan.nextDedicatedPersonas } } },
+                                        },
+                                        syncGate: false,
+                                    });
+                                    charRollbacks.push(() => mergeCharacterAttributes(resolvedOwner, {
+                                        update: {
+                                            avatar: plan.avatar,
+                                            data: { extensions: { luker: { dedicated_personas: plan.currentDedicatedPersonas } } },
+                                        },
+                                        syncGate: false,
+                                    }));
+                                    updatedAvatars.push(plan.avatar);
+                                }
+                            } catch (err) {
+                                for (let i = charRollbacks.length - 1; i >= 0; i--) {
+                                    try {
+                                        await charRollbacks[i]();
+                                    } catch (rollbackErr) {
+                                        console.error('[worldinfo] failed to roll back character dedicated persona cleanup:', rollbackErr);
+                                    }
+                                }
+                                throw err;
+                            }
+
+                            return {
+                                done: {
+                                    ok: true,
+                                    deleted: true,
+                                    name,
+                                    ...(updatedAvatars.length > 0 ? { updatedAvatars } : {}),
+                                    settingsDelta: { operations: settingsOps },
+                                },
+                            };
+                        }),
+                    );
+
+                    if (outcome.done) {
+                        return outcome.done;
+                    }
+                    if (attempt >= MAX_LOCK_EXPANSION_RETRIES) {
+                        throw new WorldInfoConflictError('Concurrent character binding mutation prevented deletion.', {
+                            code: 'concurrent_character_binding_mutation',
+                            details: { name },
+                        });
+                    }
+                    for (const avatar of outcome.retryAvatars) {
+                        lockedAvatarSet.add(avatar);
+                    }
+                }
+            }));
     } catch (error) {
         if (error instanceof ConflictError) {
             throw wrapWorldConflict(error, `Conflict deleting World Info '${name}'.`);
@@ -1079,140 +1237,237 @@ export async function deleteWorldInfoBatch(owner, {
     const engine = getStorageEngine();
     const worldRepo = getWorldInfoRepo();
     const settingsRepo = getSettingsRepo();
+    const hasCharDir = typeof resolvedOwner.directories?.characters === 'string'
+        && resolvedOwner.directories.characters.length > 0;
 
     try {
         return await withOptionalSyncGate(resolvedOwner, syncGate, () =>
-            withWorldReferenceOperation(engine, handle, () =>
-                withCompositeWorldMutation(engine, handle, requestedNames, async ({ resolveName }) => {
-                    const resolvedWorlds = [];
-                    const failed = [];
-                    const seenCanonical = new Set();
-                    const deletedWorldIdentityKeys = new Set();
-
+            withWorldReferenceOperation(engine, handle, async () => {
+                const lockedAvatarSet = new Set();
+                if (hasCharDir && !onlyIfUnbound) {
+                    const identityResolver = await worldRepo.captureIdentity(handle);
+                    const initialKeys = new Set();
                     for (const name of requestedNames) {
-                        const readRes = await worldRepo.read(handle, name);
-                        if (!readRes.exists) {
-                            if (requestedNames.length === 1) {
-                                throw new WorldInfoNotFoundError(`World Info '${name}' not found.`, { details: { name } });
-                            }
-                            failed.push({ name, code: 'not_found', error: 'World Info does not exist.' });
-                            continue;
+                        const key = await resolveWorldIdentityKey(identityResolver, name);
+                        if (key !== null) {
+                            initialKeys.add(key);
                         }
-                        const canonicalName = readRes.canonical || name;
-                        if (seenCanonical.has(canonicalName)) {
-                            continue;
-                        }
-
-                        let normalizedDoc = null;
-                        let validBook = false;
-                        if (readRes.valid) {
-                            const { file: coerced } = normalizeWorldInfoFile(readRes.value);
-                            if (isPlainRecord(coerced) && isPlainRecord(coerced.entries)) {
-                                normalizedDoc = cloneJsonRecord(coerced);
-                                validBook = true;
-                            }
-                        }
-
-                        if (!validBook && undoable !== false) {
-                            failed.push({
-                                name: canonicalName,
-                                code: 'invalid_resource',
-                                error: readRes.detail || 'World Info is not a valid JSON object.',
-                            });
-                            continue;
-                        }
-
-                        seenCanonical.add(canonicalName);
-                        const identityKey = await resolveWorldIdentityKey(resolveName, canonicalName);
-                        if (identityKey !== null) {
-                            deletedWorldIdentityKeys.add(identityKey);
-                        }
-                        resolvedWorlds.push({ canonicalName, doc: normalizedDoc });
                     }
-
-                    if (resolvedWorlds.length === 0) {
-                        return {
-                            ok: true,
-                            undoToken: null,
-                            expiresAt: null,
-                            deleted: [],
-                            failed,
-                            settingsDelta: { operations: [] },
-                        };
+                    const initialMatches = await collectDedicatedPersonaAvatarsForWorldKeys(
+                        resolvedOwner,
+                        initialKeys,
+                        identityResolver,
+                    );
+                    for (const avatar of initialMatches) {
+                        lockedAvatarSet.add(avatar);
                     }
+                }
 
-                    const liveSettings = (await settingsRepo.get(handle)) ?? null;
-                    if (onlyIfUnbound) {
-                        for (const world of resolvedWorlds) {
-                            await assertWorldNotBound(
-                                resolvedOwner.directories?.characters,
-                                world.canonicalName,
-                                null,
+                for (let attempt = 0; ; attempt += 1) {
+                    const lockPaths = hasCharDir
+                        ? [...lockedAvatarSet].map((avatar) => path.join(resolvedOwner.directories.characters, avatar)).sort()
+                        : [];
+
+                    const outcome = await withCharacterFileLocks(lockPaths, () =>
+                        withCompositeWorldMutation(engine, handle, requestedNames, async ({ resolveName }) => {
+                            const resolvedWorlds = [];
+                            const failed = [];
+                            const seenCanonical = new Set();
+                            const deletedWorldIdentityKeys = new Set();
+
+                            for (const name of requestedNames) {
+                                const readRes = await worldRepo.read(handle, name);
+                                if (!readRes.exists) {
+                                    if (requestedNames.length === 1) {
+                                        throw new WorldInfoNotFoundError(`World Info '${name}' not found.`, { details: { name } });
+                                    }
+                                    failed.push({ name, code: 'not_found', error: 'World Info does not exist.' });
+                                    continue;
+                                }
+                                const canonicalName = readRes.canonical || name;
+                                if (seenCanonical.has(canonicalName)) {
+                                    continue;
+                                }
+
+                                let normalizedDoc = null;
+                                let validBook = false;
+                                if (readRes.valid) {
+                                    const { file: coerced } = normalizeWorldInfoFile(readRes.value);
+                                    if (isPlainRecord(coerced) && isPlainRecord(coerced.entries)) {
+                                        normalizedDoc = cloneJsonRecord(coerced);
+                                        validBook = true;
+                                    }
+                                }
+
+                                if (!validBook && undoable !== false) {
+                                    failed.push({
+                                        name: canonicalName,
+                                        code: 'invalid_resource',
+                                        error: readRes.detail || 'World Info is not a valid JSON object.',
+                                    });
+                                    continue;
+                                }
+
+                                seenCanonical.add(canonicalName);
+                                const identityKey = await resolveWorldIdentityKey(resolveName, canonicalName);
+                                if (identityKey !== null) {
+                                    deletedWorldIdentityKeys.add(identityKey);
+                                }
+                                resolvedWorlds.push({ canonicalName, doc: normalizedDoc });
+                            }
+
+                            if (resolvedWorlds.length === 0) {
+                                return {
+                                    done: {
+                                        ok: true,
+                                        undoToken: null,
+                                        expiresAt: null,
+                                        deleted: [],
+                                        failed,
+                                        settingsDelta: { operations: [] },
+                                    },
+                                };
+                            }
+
+                            const liveSettings = (await settingsRepo.get(handle)) ?? null;
+                            if (onlyIfUnbound) {
+                                for (const world of resolvedWorlds) {
+                                    await assertWorldNotBound(
+                                        resolvedOwner.directories?.characters,
+                                        world.canonicalName,
+                                        null,
+                                        liveSettings,
+                                        resolveName,
+                                        { owner: resolvedOwner },
+                                    );
+                                }
+                            }
+
+                            let dedicatedPlans = [];
+                            if (hasCharDir && !onlyIfUnbound && deletedWorldIdentityKeys.size > 0) {
+                                const matchingAvatars = await collectDedicatedPersonaAvatarsForWorldKeys(
+                                    resolvedOwner,
+                                    deletedWorldIdentityKeys,
+                                    resolveName,
+                                );
+                                const newlyBoundAvatars = matchingAvatars.filter((avatar) => !lockedAvatarSet.has(avatar));
+                                if (newlyBoundAvatars.length > 0) {
+                                    return { retryAvatars: newlyBoundAvatars };
+                                }
+                                dedicatedPlans = await buildDedicatedPersonaLorebookCleanupPlans(
+                                    resolvedOwner,
+                                    matchingAvatars,
+                                    deletedWorldIdentityKeys,
+                                    resolveName,
+                                );
+                            }
+
+                            const { operations: settingsOps, rollbackRules: settingsRollback } = await buildWorldSettingsCleanupPlan({
                                 liveSettings,
+                                deletedWorldIdentityKeys,
                                 resolveName,
-                                { owner: resolvedOwner },
-                            );
-                        }
+                            });
+
+                            const characterDedicatedPersonaLorebookRollback = dedicatedPlans
+                                .filter((plan) => plan.rollbackEntries.length > 0)
+                                .map((plan) => ({
+                                    avatarUrl: plan.avatar,
+                                    entries: plan.rollbackEntries,
+                                }));
+
+                            let staged = null;
+                            if (undoable !== false) {
+                                staged = await stageTrashEntry(resolvedOwner, {
+                                    kind: 'world_info',
+                                    repoRecords: resolvedWorlds.map((world) => ({
+                                        kind: 'world_info',
+                                        name: world.canonicalName,
+                                        doc: world.doc,
+                                    })),
+                                    ...(characterDedicatedPersonaLorebookRollback.length > 0
+                                        ? { characterDedicatedPersonaLorebookRollback }
+                                        : {}),
+                                    settingsRollback,
+                                    summary: { names: resolvedWorlds.map((w) => w.canonicalName) },
+                                });
+                            }
+
+                            const repoRollbacks = [];
+                            const updatedAvatars = [];
+                            try {
+                                // Delete worlds before patching settings so a fault on either step never
+                                // needs settingsRepo.save rollback inside the active composite deletion scope
+                                // (where deleted world references are rejected by assertReferences).
+                                for (const world of resolvedWorlds) {
+                                    await worldRepo.delete(handle, world.canonicalName);
+                                    if (world.doc) {
+                                        repoRollbacks.push(() => worldRepo.save(handle, world.canonicalName, world.doc));
+                                    }
+                                }
+
+                                for (const plan of dedicatedPlans) {
+                                    await mergeCharacterAttributes(resolvedOwner, {
+                                        update: {
+                                            avatar: plan.avatar,
+                                            data: { extensions: { luker: { dedicated_personas: plan.nextDedicatedPersonas } } },
+                                        },
+                                        syncGate: false,
+                                    });
+                                    repoRollbacks.push(() => mergeCharacterAttributes(resolvedOwner, {
+                                        update: {
+                                            avatar: plan.avatar,
+                                            data: { extensions: { luker: { dedicated_personas: plan.currentDedicatedPersonas } } },
+                                        },
+                                        syncGate: false,
+                                    }));
+                                    updatedAvatars.push(plan.avatar);
+                                }
+
+                                if (settingsOps.length > 0) {
+                                    await settingsRepo.patch(handle, settingsOps);
+                                }
+                            } catch (err) {
+                                for (let i = repoRollbacks.length - 1; i >= 0; i--) {
+                                    try {
+                                        await repoRollbacks[i]();
+                                    } catch (rollbackErr) {
+                                        console.error('[worldinfo] failed to roll back batch delete step:', rollbackErr);
+                                    }
+                                }
+                                if (staged) {
+                                    await rollbackStagedTrashEntry(resolvedOwner, staged);
+                                }
+                                throw err;
+                            }
+
+                            return {
+                                done: {
+                                    ok: true,
+                                    undoToken: staged?.tokenId ?? null,
+                                    expiresAt: staged?.expiresAt ?? null,
+                                    deleted: resolvedWorlds.map((w) => w.canonicalName),
+                                    failed,
+                                    ...(updatedAvatars.length > 0 ? { updatedAvatars } : {}),
+                                    settingsDelta: { operations: settingsOps },
+                                },
+                            };
+                        }),
+                    );
+
+                    if (outcome.done) {
+                        return outcome.done;
                     }
-
-                    const { operations: settingsOps, rollbackRules: settingsRollback } = await buildWorldSettingsCleanupPlan({
-                        liveSettings,
-                        deletedWorldIdentityKeys,
-                        resolveName,
-                    });
-
-                    let staged = null;
-                    if (undoable !== false) {
-                        staged = await stageTrashEntry(resolvedOwner, {
-                            kind: 'world_info',
-                            repoRecords: resolvedWorlds.map((world) => ({
-                                kind: 'world_info',
-                                name: world.canonicalName,
-                                doc: world.doc,
-                            })),
-                            settingsRollback,
-                            summary: { names: resolvedWorlds.map((w) => w.canonicalName) },
+                    if (attempt >= MAX_LOCK_EXPANSION_RETRIES) {
+                        throw new WorldInfoConflictError('Concurrent character binding mutation prevented batch deletion.', {
+                            code: 'concurrent_character_binding_mutation',
+                            details: { names: requestedNames },
                         });
                     }
-
-                    const repoRollbacks = [];
-                    try {
-                        // Delete worlds before patching settings so a fault on either step never
-                        // needs settingsRepo.save rollback inside the active composite deletion scope
-                        // (where deleted world references are rejected by assertReferences).
-                        for (const world of resolvedWorlds) {
-                            await worldRepo.delete(handle, world.canonicalName);
-                            if (world.doc) {
-                                repoRollbacks.push(() => worldRepo.save(handle, world.canonicalName, world.doc));
-                            }
-                        }
-
-                        if (settingsOps.length > 0) {
-                            await settingsRepo.patch(handle, settingsOps);
-                        }
-                    } catch (err) {
-                        for (let i = repoRollbacks.length - 1; i >= 0; i--) {
-                            try {
-                                await repoRollbacks[i]();
-                            } catch (rollbackErr) {
-                                console.error('[worldinfo] failed to roll back batch delete step:', rollbackErr);
-                            }
-                        }
-                        if (staged) {
-                            await rollbackStagedTrashEntry(resolvedOwner, staged);
-                        }
-                        throw err;
+                    for (const avatar of outcome.retryAvatars) {
+                        lockedAvatarSet.add(avatar);
                     }
-
-                    return {
-                        ok: true,
-                        undoToken: staged?.tokenId ?? null,
-                        expiresAt: staged?.expiresAt ?? null,
-                        deleted: resolvedWorlds.map((w) => w.canonicalName),
-                        failed,
-                        settingsDelta: { operations: settingsOps },
-                    };
-                })));
+                }
+            }));
     } catch (error) {
         if (error instanceof ConflictError) {
             throw wrapWorldConflict(error, 'Conflict during World Info batch delete.');

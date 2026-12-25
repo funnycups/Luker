@@ -13,7 +13,7 @@ import { getCharacter } from '../../src/characters/service.js';
 import { storageErrorHandler } from '../../src/middleware/storage-errors.js';
 import { getChatRepo, getSettingsRepo, getWorldInfoRepo, setReadOnly } from '../../src/storage/index.js';
 import { acquireWriter, getGateState, setDirtyListener, syncWriteGateMiddleware } from '../../src/sync/in-progress-gate.js';
-import { resolveUserTrashRoot } from '../../src/trash/service.js';
+import { resolveUserTrashRoot, restoreTrashEntry } from '../../src/trash/service.js';
 import * as worldInfoEndpoint from '../../src/endpoints/worldinfo.js';
 import {
     WorldInfoBoundError,
@@ -533,6 +533,57 @@ describe('worldinfo domain service', () => {
         expect(cleanedSettings.world_info_settings.world_info.globalSelect).toEqual([]);
         expect(cleanedSettings.world_info_settings.world_info.pinnedWorlds).toEqual([]);
         expect(cleanedSettings.power_user.persona_description_lorebook).toBe('');
+    });
+
+    testWithResources('deleteWorldInfo and deleteWorldInfoBatch clear character dedicated_personas lorebooks, roll back on fault, and restore on trash undo', async (scope) => {
+        const h = await makeEndpointHarness({ scope, mode: 'sqlite', mount: () => {} });
+        const owner = ownerOf(h);
+        const worldRepo = getWorldInfoRepo();
+
+        seedCard(h.dirs.characters, 'Alice.png', {
+            name: 'Alice',
+            world: 'KeepBook',
+            dedicatedPersonas: [
+                { avatar: 'alice-p1.png', name: 'Alice P1', lorebook: 'SingleDel' },
+                { avatar: 'alice-p2.png', name: 'Alice P2', lorebook: 'BatchDel' },
+                { avatar: 'alice-p3.png', name: 'Alice P3', lorebook: 'KeepBook' },
+            ],
+        });
+        seedCard(h.dirs.characters, 'Bob.png', {
+            name: 'Bob',
+            dedicatedPersonas: [
+                { avatar: 'bob-p1.png', name: 'Bob P1', lorebook: 'BatchDel' },
+            ],
+        });
+        await saveWorldInfo(owner, 'SingleDel', { entries: { '1': { uid: 1, content: 's' } } });
+        await saveWorldInfo(owner, 'BatchDel', { entries: { '2': { uid: 2, content: 'b' } } });
+        await saveWorldInfo(owner, 'KeepBook', { entries: { '3': { uid: 3, content: 'k' } } });
+
+        // onlyIfUnbound must reject deleting a book referenced only by a character's dedicated_personas
+        await expect(deleteWorldInfo(owner, 'SingleDel', { onlyIfUnbound: true })).rejects.toBeInstanceOf(WorldInfoBoundError);
+        await expect(deleteWorldInfoBatch(owner, { names: ['BatchDel'], onlyIfUnbound: true })).rejects.toBeInstanceOf(WorldInfoBoundError);
+
+        // Single delete clears matching dedicated_personas[].lorebook and leaves siblings untouched
+        const singleRes = await deleteWorldInfo(owner, 'SingleDel');
+        expect(singleRes.updatedAvatars).toEqual(['Alice.png']);
+        const aliceAfterSingle = await getCharacter(owner, 'Alice.png');
+        expect(aliceAfterSingle.data.extensions.luker.dedicated_personas.map((e) => e.lorebook)).toEqual(['', 'BatchDel', 'KeepBook']);
+
+        // Batch delete clears dedicated_personas[].lorebook across characters and stages undo rollback
+        const batchRes = await deleteWorldInfoBatch(owner, { names: ['BatchDel'], undoable: true });
+        expect(batchRes.ok).toBe(true);
+        expect([...batchRes.updatedAvatars].sort()).toEqual(['Alice.png', 'Bob.png']);
+        expect(typeof batchRes.undoToken).toBe('string');
+        expect((await getCharacter(owner, 'Alice.png')).data.extensions.luker.dedicated_personas.map((e) => e.lorebook)).toEqual(['', '', 'KeepBook']);
+        expect((await getCharacter(owner, 'Bob.png')).data.extensions.luker.dedicated_personas.map((e) => e.lorebook)).toEqual(['']);
+
+        // Undo via restoreTrashEntry restores the world book and character dedicated_personas[].lorebook links
+        const restored = await restoreTrashEntry(owner, batchRes.undoToken, { syncGate: false });
+        expect(restored.ok).toBe(true);
+        expect(await worldRepo.get(h.handle, 'BatchDel')).not.toBeNull();
+        expect(restored.updatedCharacters.map((c) => c.avatar).sort()).toEqual(['Alice.png', 'Bob.png']);
+        expect((await getCharacter(owner, 'Alice.png')).data.extensions.luker.dedicated_personas.map((e) => e.lorebook)).toEqual(['', 'BatchDel', 'KeepBook']);
+        expect((await getCharacter(owner, 'Bob.png')).data.extensions.luker.dedicated_personas.map((e) => e.lorebook)).toEqual(['BatchDel']);
     });
 
     testWithResources('HTTP POST /get and /get-batch handle whitespace names and errors without unhandled rejections', async (scope) => {

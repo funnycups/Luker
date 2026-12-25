@@ -6,7 +6,13 @@ import _ from 'lodash';
 import writeFileAtomic from 'write-file-atomic';
 
 import { invalidateAllCharacterCaches } from '../characters/cache.js';
-import { readCharacterChatPointer, resolveCharacterCardPath, writeCharacterChatPointer } from '../characters/chat-pointer.js';
+import {
+    readCharacterChatPointer,
+    readCharacterDedicatedPersonas,
+    resolveCharacterCardPath,
+    writeCharacterChatPointer,
+    writeCharacterDedicatedPersonas,
+} from '../characters/chat-pointer.js';
 import { withCharacterFileLocks } from '../characters/locks.js';
 import { invalidateRecentChatIndex } from '../chats/recent-index.js';
 import { invalidateSkillMemoryIndex } from '../skills/index-invalidation.js';
@@ -500,6 +506,37 @@ function normalizeCharacterPointerRollback(raw) {
             previousChat: entry.previousChat,
             ...(replacedChat !== undefined ? { replacedChat } : {}),
         };
+    });
+}
+
+function normalizeCharacterDedicatedPersonaLorebookRollback(raw) {
+    if (raw == null) {
+        return [];
+    }
+    const list = Array.isArray(raw) ? raw : [raw];
+    return list.map((item, index) => {
+        if (!isPlainObject(item)) {
+            throw new TrashValidationError(`characterDedicatedPersonaLorebookRollback[${index}] must be an object.`);
+        }
+        const avatarUrl = assertSafeRepoSegment(
+            String(item.avatarUrl ?? item.avatar ?? ''),
+            'characterDedicatedPersonaLorebookRollback.avatarUrl',
+        );
+        if (!Array.isArray(item.entries) || item.entries.length === 0) {
+            throw new TrashValidationError(`characterDedicatedPersonaLorebookRollback[${index}].entries must be a non-empty array.`);
+        }
+        const entries = item.entries.map((entry, entryIdx) => {
+            if (!isPlainObject(entry)) {
+                throw new TrashValidationError(`characterDedicatedPersonaLorebookRollback[${index}].entries[${entryIdx}] must be an object.`);
+            }
+            const avatar = String(entry.avatar ?? '').trim();
+            const previousLorebook = String(entry.previousLorebook ?? '').trim();
+            if (!avatar || !previousLorebook) {
+                throw new TrashValidationError(`characterDedicatedPersonaLorebookRollback[${index}].entries[${entryIdx}] requires avatar and previousLorebook.`);
+            }
+            return { avatar, previousLorebook };
+        });
+        return { avatarUrl, entries };
     });
 }
 
@@ -1068,6 +1105,11 @@ function collectCharacterPngPaths(owner, manifest) {
                 pngPaths.push(resolveCharacterCardPath(lockOwner, entry.avatarUrl));
             }
         }
+        for (const entry of manifest.characterDedicatedPersonaLorebookRollback || []) {
+            if (typeof entry?.avatarUrl === 'string' && entry.avatarUrl) {
+                pngPaths.push(resolveCharacterCardPath(lockOwner, entry.avatarUrl));
+            }
+        }
     }
     return pngPaths;
 }
@@ -1177,6 +1219,9 @@ export async function stageTrashEntry(owner, spec) {
     const repoRecords = rawRepoRecords.map((rec, idx) => normalizeRepoRecord(rec, idx));
     const groupMemberRollback = normalizeGroupMemberRollback(spec.groupMemberRollback);
     const characterPointerRollback = normalizeCharacterPointerRollback(spec.characterPointerRollback);
+    const characterDedicatedPersonaLorebookRollback = normalizeCharacterDedicatedPersonaLorebookRollback(
+        spec.characterDedicatedPersonaLorebookRollback,
+    );
     const settingsRollback = normalizeSettingsRollback(spec.settingsRollback);
 
     return withTrashTokenLock(handle, tokenId, async () => {
@@ -1214,6 +1259,7 @@ export async function stageTrashEntry(owner, spec) {
                 repoRecords,
                 groupMemberRollback,
                 ...(characterPointerRollback.length > 0 ? { characterPointerRollback } : {}),
+                ...(characterDedicatedPersonaLorebookRollback.length > 0 ? { characterDedicatedPersonaLorebookRollback } : {}),
                 settingsRollback,
             };
 
@@ -1309,12 +1355,16 @@ export async function restoreTrashEntry(owner, tokenId, { syncGate = true } = {}
                 .map((rec, idx) => normalizeRepoRecord(rec, idx));
             const normalizedGroupRollbacks = normalizeGroupMemberRollback(manifest.groupMemberRollback);
             const normalizedCharacterPointerRollbacks = normalizeCharacterPointerRollback(manifest.characterPointerRollback);
+            const normalizedCharacterDedicatedPersonaLorebookRollbacks = normalizeCharacterDedicatedPersonaLorebookRollback(
+                manifest.characterDedicatedPersonaLorebookRollback,
+            );
             const normalizedSettingsRollbacks = normalizeSettingsRollback(manifest.settingsRollback);
             const validatedManifest = {
                 ...manifest,
                 repoRecords: normalizedRepoRecords,
                 groupMemberRollback: normalizedGroupRollbacks,
                 characterPointerRollback: normalizedCharacterPointerRollbacks,
+                characterDedicatedPersonaLorebookRollback: normalizedCharacterDedicatedPersonaLorebookRollbacks,
                 settingsRollback: normalizedSettingsRollbacks,
             };
 
@@ -1504,6 +1554,43 @@ export async function restoreTrashEntry(owner, tokenId, { syncGate = true } = {}
                             if (updated) {
                                 rollbackActions.push(() => writeCharacterChatPointer(owner, ptrRollback.avatarUrl, livePtr.chat));
                                 updatedCharacters.push({ avatar: ptrRollback.avatarUrl, chat: ptrRollback.previousChat });
+                            }
+                        }
+                    }
+
+                    // 4b. Restore cleared dedicated persona lorebook links when still empty
+                    for (const personaRollback of validatedManifest.characterDedicatedPersonaLorebookRollback) {
+                        const live = await readCharacterDedicatedPersonas(owner, personaRollback.avatarUrl);
+                        if (!live.exists || live.entries.length === 0) {
+                            continue;
+                        }
+                        const restoreMap = new Map(personaRollback.entries.map((item) => [item.avatar, item.previousLorebook]));
+                        let changed = false;
+                        const nextEntries = live.entries.map((entry) => {
+                            if (!isPlainObject(entry)) {
+                                return entry;
+                            }
+                            const personaAvatar = String(entry.avatar ?? '').trim();
+                            const previousLorebook = restoreMap.get(personaAvatar);
+                            if (!previousLorebook) {
+                                return entry;
+                            }
+                            const currentLorebook = typeof entry.lorebook === 'string' ? entry.lorebook.trim() : '';
+                            if (currentLorebook) {
+                                return entry;
+                            }
+                            changed = true;
+                            return { ...entry, lorebook: previousLorebook };
+                        });
+                        if (changed) {
+                            const previousSnapshot = cloneJson(live.entries);
+                            const updated = await writeCharacterDedicatedPersonas(owner, personaRollback.avatarUrl, nextEntries);
+                            if (updated) {
+                                rollbackActions.push(() => writeCharacterDedicatedPersonas(owner, personaRollback.avatarUrl, previousSnapshot));
+                                updatedCharacters.push({
+                                    avatar: personaRollback.avatarUrl,
+                                    dedicatedPersonaLorebooksRestored: true,
+                                });
                             }
                         }
                     }

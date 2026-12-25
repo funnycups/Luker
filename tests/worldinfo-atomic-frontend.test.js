@@ -769,40 +769,127 @@ describe('WorldInfo atomic delete-batch and server trash undo frontend flow', ()
     });
 
     test('setWorldInfoSettings is idempotent across sync rehydrations without reviving deactivated global books or duplicating options/listeners', () => {
-        document.body.innerHTML = `
-            <select id="world_info" multiple></select>
-            <select id="world_editor_select"><option value="">--- Pick to Edit ---</option></select>
-            <div id="world_info_manager_list"></div>
-        `;
-        $('#world_info').off('change').on('change', () => worldInfoMod.onWorldInfoChange('__notSlashCommand__'));
-        mockEventSource.on.mockClear();
+        const previousBodyHtml = document.body.innerHTML;
+        try {
+            document.body.innerHTML = `
+                <select id="world_info" multiple></select>
+                <select id="world_editor_select"><option value="">--- Pick to Edit ---</option></select>
+                <div id="world_info_manager_list"></div>
+            `;
+            $('#world_info').off('change').on('change', () => worldInfoMod.onWorldInfoChange('__notSlashCommand__'));
+            mockEventSource.on.mockClear();
 
-        worldInfoMod.setWorldInfoSettings(
-            { world_info: { globalSelect: ['BookA', 'KeepBook'] } },
-            { world_names: ['BookA', 'KeepBook'], world_info_items: [] },
-        );
-        const firstListenerCount = mockEventSource.on.mock.calls.length;
-        expect(firstListenerCount).toBeGreaterThan(0);
-        expect(worldInfoMod.selected_world_info).toEqual(['BookA', 'KeepBook']);
-        expect($('#world_editor_select option').length).toBe(3);
+            worldInfoMod.setWorldInfoSettings(
+                { world_info: { globalSelect: ['BookA', 'KeepBook'] } },
+                { world_names: ['BookA', 'KeepBook'], world_info_items: [] },
+            );
+            const firstListenerCount = mockEventSource.on.mock.calls.length;
+            expect(firstListenerCount).toBeGreaterThan(0);
+            expect(worldInfoMod.selected_world_info).toEqual(['BookA', 'KeepBook']);
+            expect($('#world_editor_select option').length).toBe(3);
 
-        // Second hydration after remote sync deactivated BookA: must NOT revive BookA or double options/listeners
-        mockEventSource.on.mockClear();
-        worldInfoMod.setWorldInfoSettings(
-            { world_info: { globalSelect: ['KeepBook'] } },
-            { world_names: ['BookA', 'KeepBook'], world_info_items: [] },
-        );
-        expect(worldInfoMod.selected_world_info).toEqual(['KeepBook']);
-        expect($('#world_editor_select option').length).toBe(3);
-        expect(mockEventSource.on).not.toHaveBeenCalled();
+            // Second hydration after remote sync deactivated BookA: must NOT revive BookA or double options/listeners
+            mockEventSource.on.mockClear();
+            worldInfoMod.setWorldInfoSettings(
+                { world_info: { globalSelect: ['KeepBook'] } },
+                { world_names: ['BookA', 'KeepBook'], world_info_items: [] },
+            );
+            expect(worldInfoMod.selected_world_info).toEqual(['KeepBook']);
+            expect($('#world_editor_select option').length).toBe(3);
+            expect(mockEventSource.on).not.toHaveBeenCalled();
 
-        // Sync deleted all worldbooks: #world_info must also empty cleanly
-        worldInfoMod.setWorldInfoSettings(
-            { world_info: { globalSelect: [] } },
-            { world_names: [], world_info_items: [] },
-        );
-        expect(worldInfoMod.selected_world_info).toEqual([]);
-        expect($('#world_info option').length).toBe(0);
-        expect($('#world_editor_select option').length).toBe(1);
+            // Sync deleted all worldbooks: #world_info must also empty cleanly
+            worldInfoMod.setWorldInfoSettings(
+                { world_info: { globalSelect: [] } },
+                { world_names: [], world_info_items: [] },
+            );
+            expect(worldInfoMod.selected_world_info).toEqual([]);
+            expect($('#world_info option').length).toBe(0);
+            expect($('#world_editor_select option').length).toBe(1);
+        } finally {
+            document.body.innerHTML = previousBodyHtml;
+        }
+    });
+
+    test('deleteWorldInfoWithUndo clears dedicated_personas lorebooks, refreshes updatedAvatars, and restores on undo', async () => {
+        mockServerWorlds.clear();
+        mockServerWorlds.set('BookA', { entries: {} });
+        mockServerWorlds.set('KeepBook', { entries: {} });
+        mockCharacters.length = 0;
+        mockCharacters.push({
+            avatar: 'char.png',
+            data: {
+                name: 'Char',
+                extensions: {
+                    luker: {
+                        dedicated_personas: [
+                            { avatar: 'p1.png', name: 'P1', lorebook: 'BookA' },
+                            { avatar: 'p2.png', name: 'P2', lorebook: 'KeepBook' },
+                        ],
+                    },
+                },
+            },
+        });
+        showUndoToastMock.mockClear();
+
+        globalThis.fetch = jest.fn(async (url) => {
+            if (url === '/api/worldinfo/delete-batch') {
+                mockServerWorlds.delete('BookA');
+                return {
+                    ok: true,
+                    status: 200,
+                    json: async () => ({
+                        ok: true,
+                        undoToken: 'trash-wi-dp-1',
+                        deleted: ['BookA'],
+                        failed: [],
+                        updatedAvatars: ['char.png'],
+                        settingsDelta: { operations: [] },
+                    }),
+                };
+            }
+            if (url === '/api/trash/restore') {
+                mockServerWorlds.set('BookA', { entries: {} });
+                return {
+                    ok: true,
+                    status: 200,
+                    text: async () => JSON.stringify({
+                        ok: true,
+                        kind: 'world_info',
+                        updatedCharacters: [{ avatar: 'char.png', dedicatedPersonaLorebooksRestored: true }],
+                        settingsDelta: { operations: [] },
+                    }),
+                    json: async () => ({
+                        ok: true,
+                        kind: 'world_info',
+                        updatedCharacters: [{ avatar: 'char.png', dedicatedPersonaLorebooksRestored: true }],
+                        settingsDelta: { operations: [] },
+                    }),
+                };
+            }
+            if (url === '/api/worldinfo/list') {
+                return {
+                    ok: true,
+                    status: 200,
+                    json: async () => [...mockServerWorlds.keys()].map((name) => ({ file_id: name })),
+                };
+            }
+            throw new Error(`Unexpected fetch: ${url}`);
+        });
+
+        await worldInfoMod.updateWorldInfoList();
+        const deletedOk = await worldInfoMod.deleteWorldInfoWithUndo('BookA');
+        expect(deletedOk).toBe(true);
+        expect(mockCharacters[0].data.extensions.luker.dedicated_personas.map((e) => e.lorebook)).toEqual(['', 'KeepBook']);
+
+        const scriptMocks = await import('../public/script.js');
+        expect(scriptMocks.getOneCharacter).toHaveBeenCalledWith('char.png', { preserveChat: true });
+
+        scriptMocks.getOneCharacter.mockClear();
+        const personasMocks = await import('../public/scripts/personas.js');
+        personasMocks.setPersonaDescription.mockClear();
+        const toastArgs = showUndoToastMock.mock.calls[0][0];
+        await toastArgs.onUndo();
+        expect(scriptMocks.getOneCharacter).toHaveBeenCalledWith('char.png', { preserveChat: true });
     });
 });

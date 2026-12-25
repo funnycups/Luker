@@ -71,7 +71,9 @@ import { initAppEndpointControls } from './app-endpoint-controls.js';
 import { applyComposerDraftLayout, refreshComposerDraftLayout } from './composer-draft-layout.js';
 import {
     groups,
+    selected_group,
 } from './group-chats.js';
+import { getActiveCharacterForPersonas, getCharacterDedicatedPersonas } from './lib/active-personas.js';
 import {
     instruct_presets,
     loadInstructMode,
@@ -3955,11 +3957,22 @@ export function fuzzySearchWorldInfo(data, searchValue, fuzzySearchCaches = null
  * @returns {import('fuse.js').FuseResult<any>[]} Results as items with their score
  */
 export function fuzzySearchPersonas(data, searchValue, fuzzySearchCaches = null) {
-    const mappedData = data.map(x => ({
-        key: x,
-        name: power_user.personas[x] ?? '',
-        description: power_user.persona_descriptions[x]?.description ?? '',
-    }));
+    const activeCharacter = getActiveCharacterForPersonas({
+        characters,
+        thisChid: this_chid,
+        selectedGroup: selected_group,
+    });
+    const dedicatedByAvatar = new Map(
+        getCharacterDedicatedPersonas(activeCharacter).map((entry) => [entry.avatar, entry]),
+    );
+    const mappedData = data.map(x => {
+        const dedicated = dedicatedByAvatar.get(x);
+        return {
+            key: x,
+            name: dedicated ? dedicated.name : (power_user.personas[x] ?? ''),
+            description: dedicated ? dedicated.description : (power_user.persona_descriptions[x]?.description ?? ''),
+        };
+    });
 
     const keys = [
         { name: 'name', weight: 20 },

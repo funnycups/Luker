@@ -730,6 +730,56 @@ describe('chat DOM bindings', () => {
         expect(harness.state.is_delete_mode).toBe(true);
         setTimeoutSpy.mockRestore();
     });
+
+    test('clicking a user message avatar loads full-res persona image for active character dedicated_personas and falls back to thumbnail in group chats', () => {
+        const harness = createChatDomHarness({
+            animation_duration: 0,
+            this_chid: 0,
+            selected_group: null,
+            characters: [{
+                avatar: 'Alice.png',
+                name: 'Alice',
+                data: {
+                    extensions: {
+                        luker: {
+                            dedicated_personas: [
+                                { avatar: 'knight.png', name: 'Sir Roland', description: 'Paladin' },
+                            ],
+                        },
+                    },
+                },
+            }],
+            power_user: {
+                movingUI: false,
+                personas: { 'global.png': 'Global User' },
+                zoomed_avatar_magnification: false,
+            },
+            host: {
+                getUserAvatar: jest.fn((file) => `/User Avatars/${file}`),
+            },
+        });
+        document.body.insertAdjacentHTML('beforeend', `
+            <div id="zoomed_avatar_template" style="display:none">
+                <div class="zoomed_avatar"><div class="drag-grabber"></div><img src="" /></div>
+            </div>
+            <div class="mes" is_user="true" is_system="false">
+                <div class="avatar"><img src="/thumbnail?type=persona&file=knight.png" /></div>
+            </div>
+        `);
+        harness.bindings.bindChatDomHandlers();
+
+        $('.mes .avatar').trigger('click');
+        expect(harness.host.getUserAvatar).toHaveBeenCalledWith('knight.png');
+        expect($('.zoomed_avatar[forChar="knight"] img').attr('src')).toBe('/User Avatars/knight.png');
+
+        // Clean up and verify group chat does not treat solo character dedicated personas as active
+        $('.zoomed_avatar[forChar="knight"]').remove();
+        harness.host.getUserAvatar.mockClear();
+        harness.state.selected_group = 'group-1';
+        $('.mes .avatar').trigger('click');
+        expect(harness.host.getUserAvatar).not.toHaveBeenCalled();
+        expect($('.zoomed_avatar[forChar="knight"] img').attr('src')).toBe('/thumbnail?type=persona&file=knight.png');
+    });
 });
 
 function buildCharacterDomFixture() {

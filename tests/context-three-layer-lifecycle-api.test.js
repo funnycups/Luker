@@ -816,4 +816,40 @@ describe('three-layer frontend lifecycle and UI API parity', () => {
             defaultPreset: '',
         });
     });
+
+    test('fuzzySearchPersonas matches active character dedicated_personas by name and description', () => {
+        const prevPersonas = powerUserMod.power_user.personas;
+        const prevDescriptions = powerUserMod.power_user.persona_descriptions;
+        const prevLuker = character.data.extensions.luker;
+        try {
+            powerUserMod.power_user.personas = {
+                'global.png': 'Global Traveler',
+                'shared.png': 'Global Alias',
+            };
+            powerUserMod.power_user.persona_descriptions = {
+                'global.png': { description: 'Wanders far' },
+                'shared.png': { description: 'Global bio' },
+            };
+            character.data.extensions.luker = {
+                dedicated_personas: [
+                    { avatar: 'knight.png', name: 'Sir Roland', description: 'Silver paladin of Dawn' },
+                    { avatar: 'shared.png', name: 'Shadow Courier', description: 'Secret royal messenger' },
+                ],
+            };
+
+            const byName = powerUserMod.fuzzySearchPersonas(['global.png', 'knight.png', 'shared.png'], 'Roland');
+            expect(byName.map((r) => r.item.key)).toEqual(['knight.png']);
+
+            const byDesc = powerUserMod.fuzzySearchPersonas(['global.png', 'knight.png', 'shared.png'], 'paladin');
+            expect(byDesc.map((r) => r.item.key)).toEqual(['knight.png']);
+
+            // Dedicated entry overrides global entry with the same avatar
+            const byOverride = powerUserMod.fuzzySearchPersonas(['global.png', 'knight.png', 'shared.png'], 'Courier');
+            expect(byOverride.map((r) => r.item.key)).toEqual(['shared.png']);
+        } finally {
+            powerUserMod.power_user.personas = prevPersonas;
+            powerUserMod.power_user.persona_descriptions = prevDescriptions;
+            character.data.extensions.luker = prevLuker;
+        }
+    });
 });

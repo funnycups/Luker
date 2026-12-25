@@ -10,7 +10,7 @@
  * Returns normalized dedicated persona entries from a character card.
  *
  * @param {object | null | undefined} character
- * @returns {Array<{ avatar: string, name: string }>}
+ * @returns {Array<{ avatar: string, name: string, description: string }>}
  */
 export function getCharacterDedicatedPersonas(character) {
     const raw = character?.data?.extensions?.luker?.dedicated_personas;
@@ -29,7 +29,7 @@ export function getCharacterDedicatedPersonas(character) {
             continue;
         }
         seen.add(avatar);
-        out.push({ avatar, name });
+        out.push({ avatar, name, description: String(entry.description ?? '') });
     }
     return out;
 }

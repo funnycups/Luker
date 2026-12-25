@@ -102,3 +102,89 @@ export async function writeCharacterChatPointer(owner, avatarUrl, nextChat) {
         return true;
     });
 }
+
+/**
+ * Reads a character PNG's `data.extensions.luker.dedicated_personas` array without mutating the card.
+ * @param {{ handle?: string, directories?: { characters?: string } }} owner
+ * @param {string} avatarUrl
+ * @returns {Promise<{ exists: boolean, avatarPath: string, entries: Array<object> }>}
+ */
+export async function readCharacterDedicatedPersonas(owner, avatarUrl) {
+    const avatarPath = resolveCharacterCardPath(owner, avatarUrl);
+    if (!fs.existsSync(avatarPath)) {
+        return { exists: false, avatarPath, entries: [] };
+    }
+    const raw = await readCharacterData(avatarPath);
+    if (typeof raw !== 'string' || raw.length === 0) {
+        return { exists: true, avatarPath, entries: [] };
+    }
+    const parsed = JSON.parse(raw);
+    const entries = parsed?.data?.extensions?.luker?.dedicated_personas;
+    return {
+        exists: true,
+        avatarPath,
+        entries: Array.isArray(entries) ? entries : [],
+    };
+}
+
+/**
+ * Updates `data.extensions.luker.dedicated_personas` on an existing character PNG card
+ * while preserving all other card fields and refreshing card caches.
+ * @param {{ handle: string, directories?: { characters?: string } }} owner
+ * @param {string} avatarUrl
+ * @param {Array<object>} nextDedicatedPersonas
+ * @returns {Promise<boolean>} True when the card existed and was updated
+ */
+export async function writeCharacterDedicatedPersonas(owner, avatarUrl, nextDedicatedPersonas) {
+    assertWritable();
+    const handle = String(owner?.handle || '').trim();
+    const avatarPath = resolveCharacterCardPath(owner, avatarUrl);
+    return withCharacterFileLocks([avatarPath], async () => {
+        if (!fs.existsSync(avatarPath)) {
+            return false;
+        }
+        const rawBuffer = await fsPromises.readFile(avatarPath);
+        const rawCard = await readCharacterData(avatarPath);
+        if (typeof rawCard !== 'string' || rawCard.length === 0) {
+            return false;
+        }
+        const parsed = JSON.parse(rawCard);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            return false;
+        }
+
+        const currentData = (parsed.data && typeof parsed.data === 'object' && !Array.isArray(parsed.data))
+            ? parsed.data
+            : {};
+        const currentExtensions = (currentData.extensions && typeof currentData.extensions === 'object' && !Array.isArray(currentData.extensions))
+            ? currentData.extensions
+            : {};
+        const currentLuker = (currentExtensions.luker && typeof currentExtensions.luker === 'object' && !Array.isArray(currentExtensions.luker))
+            ? currentExtensions.luker
+            : {};
+        const nextCard = {
+            ...parsed,
+            data: {
+                ...currentData,
+                extensions: {
+                    ...currentExtensions,
+                    luker: {
+                        ...currentLuker,
+                        dedicated_personas: Array.isArray(nextDedicatedPersonas) ? nextDedicatedPersonas : [],
+                    },
+                },
+            },
+        };
+        const serialized = JSON.stringify(nextCard);
+        const { buffer: outputImage, preferredData } = writeWithMetadata(rawBuffer, serialized, { parsedData: nextCard });
+
+        invalidateCharacterCardMemoryCache([avatarPath]);
+        writeFileAtomicSync(avatarPath, outputImage);
+        invalidateAllCharacterCaches(handle, {
+            filePaths: [avatarPath],
+            avatars: [avatarUrl],
+        });
+        await primeCharacterCardCache(avatarPath, preferredData);
+        return true;
+    });
+}

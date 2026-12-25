@@ -13,6 +13,7 @@ import { DragAndDropHandler } from '../dragdrop.js';
 import { event_types, eventSource } from '../events.js';
 import { settleMessageDeleted } from '../floor-state.js';
 import { t } from '../i18n.js';
+import { isKnownActivePersonaAvatar } from '../lib/active-personas.js';
 import { isAnyNativePopupOpen } from '../lib/popup-dialog.js';
 import { SimpleMutex } from '../util/SimpleMutex.js';
 import { characters, this_chid } from '../state/character-catalog-store.js';
@@ -924,7 +925,12 @@ export function createChatDomBindings(host) {
                 const zoomedAvatarImgElement = $(`.zoomed_avatar[forChar="${charname}"] img`);
                 if (messageElement.attr('is_user') == 'true' || (messageElement.attr('is_system') == 'true' && !isValidCharacter)) {
                     //handle user and system avatars
-                    const isValidPersona = decodeURIComponent(targetAvatarImg) in powerUser.personas;
+                    const isValidPersona = isKnownActivePersonaAvatar(decodeURIComponent(targetAvatarImg), {
+                        powerUser,
+                        characters,
+                        thisChid: this_chid,
+                        selectedGroup: host.getSelectedGroup?.(),
+                    });
                     if (isValidPersona) {
                         const personaSrc = host.getUserAvatar(targetAvatarImg);
                         zoomedAvatarImgElement.attr('src', personaSrc);
