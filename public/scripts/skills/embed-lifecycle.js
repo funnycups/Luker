@@ -22,6 +22,7 @@
  *     scope. The character's `avatar` is the characterFile id.
  *   - PRESET_DELETED → cascade-delete every preset-scope skill keyed on the
  *     deleted preset's `name`.
+ *   - PRESET_RENAMED → migrate the per-preset prompt flag from old name to new name.
  *
  * Card-bound preset materialization to character scope: if a
  * character card embeds BOTH its own skills payload AND a card-bound preset
@@ -237,11 +238,38 @@ export async function onCharacterRenamedCascade(oldAvatar, newAvatar, { context 
  * @param {object} opts - { context }
  */
 export async function onPresetDeletedCascade(event, { context } = {}) {
+    if (event?.origin?.kind === 'character') return;
     const name = String(event?.name || '').trim();
     if (!name || !context) return;
     const accountStorage = context.accountStorage || globalThis.accountStorage;
     if (accountStorage && accountStorage.removeItem) {
         accountStorage.removeItem(PRESET_PROMPT_KEY(name));
+    }
+}
+
+/**
+ * Preset rename handler. Migrates the "prompted for this preset" memory
+ * synchronously after server-confirmed preset rename without issuing a
+ * redundant network scope rename (the server atomic preset rename already
+ * moves preset-scope skills and invalidates the skill memory index).
+ *
+ * @param {object} event - { oldName, newName, origin? }
+ * @param {{ context?: object }} [opts]
+ */
+export async function onPresetRenamedCascade(event, { context } = {}) {
+    if (event?.origin?.kind === 'character') return;
+    const from = String(event?.oldName || '').trim();
+    const to = String(event?.newName || '').trim();
+    if (!from || !to || from === to || !context) return;
+    const accountStorage = context.accountStorage || globalThis.accountStorage;
+    if (accountStorage && accountStorage.getItem && accountStorage.setItem && accountStorage.removeItem) {
+        const oldKey = PRESET_PROMPT_KEY(from);
+        const newKey = PRESET_PROMPT_KEY(to);
+        const existing = accountStorage.getItem(oldKey);
+        if (existing !== null) {
+            accountStorage.setItem(newKey, existing);
+            accountStorage.removeItem(oldKey);
+        }
     }
 }
 
@@ -388,6 +416,16 @@ export function registerSkillEmbedLifecycle({ context, t = (s) => s } = {}) {
             } catch (err) {
                 // eslint-disable-next-line no-console
                 console.warn('[skill-embed-lifecycle] PRESET_DELETED cascade failed:', err?.message || err);
+            }
+        });
+    }
+    if (et.PRESET_RENAMED) {
+        ev.on(et.PRESET_RENAMED, async (event) => {
+            try {
+                await onPresetRenamedCascade(event, { context });
+            } catch (err) {
+                // eslint-disable-next-line no-console
+                console.warn('[skill-embed-lifecycle] PRESET_RENAMED cascade failed:', err?.message || err);
             }
         });
     }

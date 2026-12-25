@@ -123,7 +123,18 @@ describe('binding-lifecycle helpers', () => {
         await eventSource.emit(eventTypes.CONNECTION_PROFILE_DELETED, { id: 'r1', mode: 'rerank', name: 'R' });
         await eventSource.emit(eventTypes.CONNECTION_PROFILE_DELETED, { id: 'c1', mode: 'cc', name: 'B' });
         await eventSource.emit(eventTypes.PRESET_RENAMED, { apiId: 'openai', oldName: 'P1', newName: 'P2' });
+        await eventSource.emit(eventTypes.PRESET_RENAMED, {
+            apiId: 'openai',
+            oldName: 'CardP1',
+            newName: 'CardP2',
+            origin: { kind: 'character', avatar: 'Alice.png' },
+        });
         await eventSource.emit(eventTypes.PRESET_DELETED, { apiId: 'openai', name: 'P2' });
+        await eventSource.emit(eventTypes.PRESET_DELETED, {
+            apiId: 'openai',
+            name: 'CardP2',
+            origin: { kind: 'character', avatar: 'Alice.png' },
+        });
 
         expect(calls).toEqual([
             ['chat-rename', 'A', 'B'],

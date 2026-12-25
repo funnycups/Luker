@@ -3433,7 +3433,10 @@ function onCharacterRenamed(oldAvatar, newAvatar) {
     }
 }
 
-function onPresetRenamed({ apiId, oldName, newName, origin = null }) {
+function onPresetRenamed({ apiId, oldName, newName, origin = null } = {}) {
+    if (!apiId || !oldName || !newName || oldName === newName) {
+        return;
+    }
     const oldCheckKey = getPresetAlertCheckKey(apiId, oldName, origin);
     const checkKey = getPresetAlertCheckKey(apiId, newName, origin);
     const value = accountStorage.getItem(oldCheckKey);
@@ -4426,7 +4429,7 @@ export async function init() {
     eventSource.on(event_types.CHAT_CHANGED, checkCharEmbeddedRegexScripts);
     eventSource.on(event_types.CHARACTER_DELETED, purgeEmbeddedRegexScripts);
     eventSource.on(event_types.CHARACTER_RENAMED, onCharacterRenamed);
-    eventSource.on(event_types.PRESET_RENAMED_BEFORE, onPresetRenamed);
+    eventSource.on(event_types.PRESET_RENAMED, onPresetRenamed);
     eventSource.on(event_types.PRESET_CHANGED, checkPresetEmbeddedRegexScripts);
     eventSource.on(event_types.PRESET_DELETED, purgePresetEmbeddedRegexScripts);
 

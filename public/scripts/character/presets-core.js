@@ -344,6 +344,17 @@ export function createCharacterPresetsApi({ getContext }) {
                 throw new Error(`Failed to rename preset state sidecars from '${oldTrim}' to '${newTrim}'`);
             }
         }
+
+        const avatar = String(character?.avatar || '').trim();
+        const eventName = context?.eventTypes?.PRESET_RENAMED;
+        if (avatar && eventName && typeof context?.eventSource?.emit === 'function') {
+            await context.eventSource.emit(eventName, {
+                apiId: 'openai',
+                oldName: oldTrim,
+                newName: newTrim,
+                origin: { kind: 'character', avatar },
+            });
+        }
     }
 
     async function clearAllCharacterBoundPresets(character) {

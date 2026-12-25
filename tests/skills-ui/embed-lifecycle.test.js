@@ -140,6 +140,7 @@ function makeContext({
             CHARACTER_DELETED: 'characterDeleted',
             CHARACTER_RENAMED: 'character_renamed',
             PRESET_DELETED: 'preset_deleted',
+            PRESET_RENAMED: 'preset_renamed',
         },
     };
 }
@@ -583,5 +584,33 @@ describe('embed-lifecycle — registerSkillEmbedLifecycle', () => {
         expect(ctx.accountStorage.getItem('AlertSkills_Plain v1.png')).toBeNull();
         expect(ctx.accountStorage.getItem('AlertSkills_Plain v2.png')).toBe('true');
         expect(api.renameScope).not.toHaveBeenCalled();
+    });
+
+    test('PRESET_RENAMED migrates AlertSkills_preset_ flag synchronously for global presets and ignores character-origin renames', async () => {
+        const mod = await import('../../public/scripts/skills/embed-lifecycle.js');
+        const { api } = await createRealSkillsAdapter();
+        const ctx = makeContext({ skills: api });
+        ctx.accountStorage.setItem('AlertSkills_preset_OldGlobal', 'true');
+        ctx.accountStorage.setItem('AlertSkills_preset_SharedName', 'true');
+        mod.registerSkillEmbedLifecycle({ context: ctx });
+
+        await ctx.eventSource.emit('preset_renamed', {
+            apiId: 'openai',
+            oldName: 'OldGlobal',
+            newName: 'NewGlobal',
+        });
+        expect(ctx.accountStorage.getItem('AlertSkills_preset_OldGlobal')).toBeNull();
+        expect(ctx.accountStorage.getItem('AlertSkills_preset_NewGlobal')).toBe('true');
+        expect(api.renameScope).not.toHaveBeenCalled();
+
+        // Card-bound preset rename must not touch global preset prompt memory.
+        await ctx.eventSource.emit('preset_renamed', {
+            apiId: 'openai',
+            oldName: 'SharedName',
+            newName: 'RenamedCard',
+            origin: { kind: 'character', avatar: 'Alice.png' },
+        });
+        expect(ctx.accountStorage.getItem('AlertSkills_preset_SharedName')).toBe('true');
+        expect(ctx.accountStorage.getItem('AlertSkills_preset_RenamedCard')).toBeNull();
     });
 });

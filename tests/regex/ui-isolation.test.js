@@ -81,6 +81,8 @@ let writePresetExtensionFieldImpl = async ({ value }) => {
 };
 let nextUuid = 1;
 const eventHandlers = new Map();
+const accountStorageMap = new Map();
+const saveSettingsDebouncedMock = jest.fn();
 
 const extensionSettings = {
     disabledExtensions: [],
@@ -113,6 +115,8 @@ jest.unstable_mockModule('../../public/script.js', () => ({
         MAIN_API_CHANGED: 'main_api_changed',
         CHAT_CHANGED: 'chat_changed',
         CHARACTER_DELETED: 'character_deleted',
+        CHARACTER_RENAMED: 'character_renamed',
+        PRESET_RENAMED: 'preset_renamed',
         PRESET_RENAMED_BEFORE: 'preset_renamed_before',
         PRESET_CHANGED: 'preset_changed',
         PRESET_DELETED: 'preset_deleted',
@@ -126,7 +130,7 @@ jest.unstable_mockModule('../../public/script.js', () => ({
     redisplayChat: async () => {},
     reloadCurrentChat: async () => {},
     saveSettings: (...args) => saveSettingsNowImpl(...args),
-    saveSettingsDebounced: jest.fn(),
+    saveSettingsDebounced: saveSettingsDebouncedMock,
     substituteParams: (s) => s,
     substituteParamsExtended: (s) => s,
     get this_chid() {
@@ -211,9 +215,9 @@ jest.unstable_mockModule('../../public/scripts/i18n.js', () => ({
 
 jest.unstable_mockModule('../../public/scripts/util/AccountStorage.js', () => ({
     accountStorage: {
-        getItem: () => null,
-        setItem: () => {},
-        removeItem: () => {},
+        getItem: (key) => (accountStorageMap.has(key) ? accountStorageMap.get(key) : null),
+        setItem: (key, value) => { accountStorageMap.set(key, String(value)); },
+        removeItem: (key) => { accountStorageMap.delete(key); },
     },
 }));
 
@@ -255,6 +259,8 @@ describe('regex UI write isolation with reference-preserving getScriptsByType', 
         nextUuid = 1;
         activeChid = 0;
         eventHandlers.clear();
+        accountStorageMap.clear();
+        saveSettingsDebouncedMock.mockClear();
         globalThis.toastr.error.mockClear();
         globalThis.toastr.warning.mockClear();
         globalThis.toastr.success.mockClear();
@@ -350,5 +356,56 @@ describe('regex UI write isolation with reference-preserving getScriptsByType', 
 
         expect(liveScoped.disabled).toBe(false);
         expect(livePreset.disabled).toBe(false);
+    });
+
+    test('binds preset regex authorization migration to PRESET_RENAMED (not PRESET_RENAMED_BEFORE) and migrates character-origin allowlist keys in isolation', async () => {
+        await initRegexExtension();
+
+        // Security invariant: PRESET_RENAMED_BEFORE must never register a listener
+        // so failed renames (409 collision / 503 read-only) cannot strip authorization
+        // from the source preset or grant execution permission to a colliding target.
+        expect(eventHandlers.get('preset_renamed_before') || []).toHaveLength(0);
+        const renamedHandlers = eventHandlers.get('preset_renamed') || [];
+        expect(renamedHandlers).toHaveLength(1);
+
+        extensionSettings.preset_allowed_regex = {
+            openai: [
+                'TrustedPreset',
+                'character::alice.png::CardOld',
+                'CardOld',
+            ],
+        };
+        accountStorageMap.set('AlertRegex_openai_TrustedPreset', 'true');
+        accountStorageMap.set('AlertRegex_openai_character::alice.png::CardOld', 'true');
+        accountStorageMap.set('AlertRegex_openai_CardOld', 'true');
+        saveSettingsDebouncedMock.mockClear();
+
+        // Global preset rename after server confirmation migrates only the global key
+        for (const handler of renamedHandlers) {
+            handler({ apiId: 'openai', oldName: 'TrustedPreset', newName: 'RenamedPreset' });
+        }
+        expect(extensionSettings.preset_allowed_regex.openai).toContain('RenamedPreset');
+        expect(extensionSettings.preset_allowed_regex.openai).not.toContain('TrustedPreset');
+        expect(accountStorageMap.get('AlertRegex_openai_TrustedPreset')).toBeUndefined();
+        expect(accountStorageMap.get('AlertRegex_openai_RenamedPreset')).toBe('true');
+        expect(saveSettingsDebouncedMock).toHaveBeenCalled();
+
+        // Card-bound preset rename migrates only the character-scoped allowlist & alert keys
+        // without touching a same-named global preset's authorization.
+        saveSettingsDebouncedMock.mockClear();
+        for (const handler of renamedHandlers) {
+            handler({
+                apiId: 'openai',
+                oldName: 'CardOld',
+                newName: 'CardNew',
+                origin: { kind: 'character', avatar: 'alice.png' },
+            });
+        }
+        expect(extensionSettings.preset_allowed_regex.openai).toContain('character::alice.png::CardNew');
+        expect(extensionSettings.preset_allowed_regex.openai).not.toContain('character::alice.png::CardOld');
+        expect(extensionSettings.preset_allowed_regex.openai).toContain('CardOld');
+        expect(accountStorageMap.get('AlertRegex_openai_character::alice.png::CardOld')).toBeUndefined();
+        expect(accountStorageMap.get('AlertRegex_openai_character::alice.png::CardNew')).toBe('true');
+        expect(accountStorageMap.get('AlertRegex_openai_CardOld')).toBe('true');
     });
 });

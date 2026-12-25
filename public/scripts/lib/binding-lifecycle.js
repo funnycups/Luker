@@ -72,6 +72,7 @@ function isMutableUserPresetName(name) {
  */
 export function parseOpenAiPresetRenamed(event) {
     if (!isOpenAiPresetEvent(event)) return null;
+    if (event?.origin?.kind === 'character') return null;
     const oldName = clean(event?.oldName);
     const newName = clean(event?.newName);
     if (!isMutableUserPresetName(oldName) || !newName || oldName === newName) return null;
@@ -86,6 +87,7 @@ export function parseOpenAiPresetRenamed(event) {
  */
 export function parseOpenAiPresetDeleted(event) {
     if (!isOpenAiPresetEvent(event)) return null;
+    if (event?.origin?.kind === 'character') return null;
     const name = clean(event?.name);
     if (!isMutableUserPresetName(name)) return null;
     return { name };

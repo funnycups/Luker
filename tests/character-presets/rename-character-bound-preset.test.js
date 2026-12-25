@@ -55,9 +55,12 @@ beforeEach(() => {
 test('case 1 — normal rename: X → Y, card slot 名改成 Y, body 保留原对象引用', async () => {
     const body = { temperature: 0.5, chat_completion_source: 'openai' };
     const character = makeCharacter([{ name: 'X', preset: body }], 'X');
+    const emit = jest.fn(async () => {});
     mockGetContext.mockReturnValue({
         characters: [character],
         writeExtensionField: mockWriteExtensionField,
+        eventSource: { emit },
+        eventTypes: { PRESET_RENAMED: 'preset_renamed' },
     });
 
     await renameCharacterBoundPreset(character, 'X', 'Y');
@@ -70,6 +73,13 @@ test('case 1 — normal rename: X → Y, card slot 名改成 Y, body 保留原�
     expect(state.defaultPresetName).toBe('Y');
     // 只 write 一次(原子)
     expect(mockWriteExtensionField).toHaveBeenCalledTimes(1);
+    // 成功后发出带 character origin 的 PRESET_RENAMED 以便正则授权键同步迁移
+    expect(emit).toHaveBeenCalledWith('preset_renamed', {
+        apiId: 'openai',
+        oldName: 'X',
+        newName: 'Y',
+        origin: { kind: 'character', avatar: 'aria.png' },
+    });
 });
 
 test('case 2 — no-op: trim 后 oldName === newName → 不调 persist', async () => {
