@@ -1,9 +1,7 @@
 import process from 'node:process';
-import { once } from 'node:events';
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
-import tls from 'node:tls';
 import { Agent } from 'agent-base';
 import ipaddr from 'ipaddr.js';
 import { ProxyAgent, proxies } from 'proxy-agent';
@@ -49,8 +47,6 @@ const retainedSnapshotAgents = new Map();
 const snapshotAgentSets = new WeakMap();
 /** @type {WeakMap<ProxyAgent, Map<import('node:http').Agent, ProxyAgent>>} */
 const untrustedProxyAgentWrappers = new WeakMap();
-/** @type {WeakMap<object, string>} */
-const capturedRawArrayHeaders = new WeakMap();
 
 function extractOriginRequestPath(rawPath) {
     const pathStr = typeof rawPath === 'string' ? rawPath : '/';
@@ -102,253 +98,12 @@ function resolveRequestTargetAuthority(req, opts) {
         return `${formattedHost}${portSuffix}`;
     }
 
-    const headerHost = readClientRequestHeader(req, 'host');
+    const headerHost = typeof req?.getHeader === 'function' ? req.getHeader('host') : undefined;
     if (typeof headerHost === 'string' && headerHost.trim()) {
         return headerHost.trim();
     }
     const fallbackPort = opts?.port && Number(opts.port) !== defaultPort ? `:${opts.port}` : '';
     return `localhost${fallbackPort}`;
-}
-
-function extractLeadingHeaderBlock(data) {
-    if (typeof data === 'string') {
-        const endOfHeaders = data.indexOf('\r\n\r\n');
-        return endOfHeaders !== -1 ? data.slice(0, endOfHeaders + 4) : null;
-    }
-    if (Buffer.isBuffer(data)) {
-        const endOfHeaders = data.indexOf('\r\n\r\n');
-        return endOfHeaders !== -1 ? data.subarray(0, endOfHeaders + 4).toString('latin1') : null;
-    }
-    return null;
-}
-
-function isFoldedHeaderContinuationLine(line) {
-    return line.startsWith(' ') || line.startsWith('\t');
-}
-
-function readClientRequestHeader(req, name) {
-    const direct = typeof req?.getHeader === 'function' ? req.getHeader(name) : undefined;
-    if (direct !== undefined) {
-        return direct;
-    }
-    const headerBlock = typeof req?._header === 'string'
-        ? req._header
-        : (
-            extractLeadingHeaderBlock(req?.outputData?.[0]?.data)
-            ?? ((req && typeof req === 'object') ? (capturedRawArrayHeaders.get(req) ?? null) : null)
-        );
-    if (!headerBlock) {
-        return undefined;
-    }
-    const targetLower = name.toLowerCase();
-    const lines = headerBlock.slice(0, -4).split('\r\n');
-    const matches = [];
-    let lastMatched = false;
-    for (let i = 1; i < lines.length; i += 1) {
-        const line = lines[i];
-        if (isFoldedHeaderContinuationLine(line)) {
-            if (lastMatched && matches.length > 0) {
-                const continuation = line.trim();
-                if (continuation) {
-                    matches[matches.length - 1] = `${matches[matches.length - 1]} ${continuation}`;
-                }
-            }
-            continue;
-        }
-        lastMatched = false;
-        const colonIdx = line.indexOf(':');
-        if (colonIdx <= 0) {
-            continue;
-        }
-        if (line.slice(0, colonIdx).trim().toLowerCase() === targetLower) {
-            matches.push(line.slice(colonIdx + 1).trim());
-            lastMatched = true;
-        }
-    }
-    if (matches.length === 0) {
-        return undefined;
-    }
-    return matches.length === 1 ? matches[0] : matches.join(', ');
-}
-
-function captureRawArrayHeaderBlock(req) {
-    if (!req || typeof req.getHeaderNames !== 'function' || req.getHeaderNames().length > 0) {
-        return null;
-    }
-    return typeof req._header === 'string'
-        ? req._header
-        : extractLeadingHeaderBlock(req.outputData?.[0]?.data);
-}
-
-function ensureCapturedRawArrayHeaderBlock(req) {
-    if (!req || typeof req !== 'object') {
-        return null;
-    }
-    const existing = capturedRawArrayHeaders.get(req);
-    if (typeof existing === 'string') {
-        return existing;
-    }
-    const captured = captureRawArrayHeaderBlock(req);
-    if (typeof captured === 'string') {
-        capturedRawArrayHeaders.set(req, captured);
-        return captured;
-    }
-    return null;
-}
-
-function rewriteSerializedHeaderBlock(rawHeaderBlock, req) {
-    const lines = rawHeaderBlock.slice(0, -4).split('\r\n');
-    const reqLineMatch = /^(\S+)\s+\S+\s+(HTTP\/\d+\.\d+)$/i.exec(lines[0] || '');
-    const requestLine = reqLineMatch
-        ? `${reqLineMatch[1]} ${req.path} ${reqLineMatch[2]}`
-        : `${req.method || 'GET'} ${req.path} HTTP/1.1`;
-
-    const rawNames = typeof req.getRawHeaderNames === 'function'
-        ? req.getRawHeaderNames()
-        : (typeof req.getHeaderNames === 'function' ? req.getHeaderNames() : []);
-    /** @type {Map<string, { name: string, value: unknown, emitted: boolean }>} */
-    const overrides = new Map();
-    for (const rawName of rawNames) {
-        const value = typeof req.getHeader === 'function' ? req.getHeader(rawName) : undefined;
-        if (value !== undefined) {
-            overrides.set(rawName.toLowerCase(), { name: rawName, value, emitted: false });
-        }
-    }
-
-    const outLines = [requestLine];
-    const pushFormattedHeader = (headerName, headerValue) => {
-        if (Array.isArray(headerValue)) {
-            for (const item of headerValue) {
-                outLines.push(`${headerName}: ${item}`);
-            }
-        } else {
-            outLines.push(`${headerName}: ${headerValue}`);
-        }
-    };
-
-    let skippingOverriddenContinuation = false;
-    for (let i = 1; i < lines.length; i += 1) {
-        const line = lines[i];
-        if (isFoldedHeaderContinuationLine(line)) {
-            if (!skippingOverriddenContinuation) {
-                outLines.push(line);
-            }
-            continue;
-        }
-        skippingOverriddenContinuation = false;
-        const colonIdx = line.indexOf(':');
-        if (colonIdx > 0) {
-            const lower = line.slice(0, colonIdx).trim().toLowerCase();
-            const override = overrides.get(lower);
-            if (override) {
-                if (!override.emitted) {
-                    pushFormattedHeader(override.name, override.value);
-                    override.emitted = true;
-                }
-                skippingOverriddenContinuation = true;
-                continue;
-            }
-        }
-        outLines.push(line);
-    }
-
-    for (const override of overrides.values()) {
-        if (!override.emitted) {
-            pushFormattedHeader(override.name, override.value);
-            override.emitted = true;
-        }
-    }
-
-    return `${outLines.join('\r\n')}\r\n\r\n`;
-}
-
-function hasSerializedRequestHeader(req) {
-    return Boolean(
-        req
-        && (
-            typeof req._header === 'string'
-            || req._headerSent
-            || (Array.isArray(req.outputData) && req.outputData.length > 0)
-        ),
-    );
-}
-
-function adjustRequestOutputSize(req, sizeDelta) {
-    if (sizeDelta === 0) {
-        return;
-    }
-    if (typeof req.outputSize === 'number') {
-        req.outputSize += sizeDelta;
-    }
-    if (typeof req._onPendingData === 'function') {
-        req._onPendingData(sizeDelta);
-    }
-}
-
-function patchQueuedLeadingHeaderChunk(req) {
-    if (!Array.isArray(req.outputData) || req.outputData.length === 0 || typeof req._header !== 'string') {
-        return;
-    }
-    const first = req.outputData[0]?.data;
-    if (typeof first === 'string') {
-        const endOfHeaders = first.indexOf('\r\n\r\n');
-        if (endOfHeaders !== -1) {
-            const updated = req._header + first.slice(endOfHeaders + 4);
-            req.outputData[0].data = updated;
-            adjustRequestOutputSize(req, updated.length - first.length);
-        }
-    } else if (Buffer.isBuffer(first)) {
-        const endOfHeaders = first.indexOf('\r\n\r\n');
-        if (endOfHeaders !== -1) {
-            const updated = Buffer.concat([
-                Buffer.from(req._header, 'latin1'),
-                first.subarray(endOfHeaders + 4),
-            ]);
-            req.outputData[0].data = updated;
-            adjustRequestOutputSize(req, updated.length - first.length);
-        }
-    }
-}
-
-function refreshSerializedRequestHeader(req, rawArrayHeaderBlock = null) {
-    if (!req) {
-        return;
-    }
-    const wasHeaderSent = Boolean(req._headerSent);
-    if (typeof rawArrayHeaderBlock === 'string') {
-        req._header = rewriteSerializedHeaderBlock(rawArrayHeaderBlock, req);
-        patchQueuedLeadingHeaderChunk(req);
-        req._headerSent = wasHeaderSent;
-        return;
-    }
-    if (typeof req._implicitHeader !== 'function') {
-        return;
-    }
-    const hasOutputQueue = Array.isArray(req.outputData);
-    const prevOutputLen = hasOutputQueue ? req.outputData.length : 0;
-    const prevOutputSize = typeof req.outputSize === 'number' ? req.outputSize : 0;
-
-    req._header = null;
-    req._implicitHeader();
-
-    // `_storeHeader()` invokes `this._send('')` when `Expect: 100-continue` is
-    // present; discard the duplicate entry when `outputData[0]` already exists.
-    if (hasOutputQueue && prevOutputLen > 0 && req.outputData.length > prevOutputLen) {
-        req.outputData.length = prevOutputLen;
-        if (typeof req.outputSize === 'number') {
-            const extraSize = req.outputSize - prevOutputSize;
-            req.outputSize = prevOutputSize;
-            if (extraSize !== 0 && typeof req._onPendingData === 'function') {
-                req._onPendingData(-extraSize);
-            }
-        }
-    }
-
-    patchQueuedLeadingHeaderChunk(req);
-
-    if (wasHeaderSent) {
-        req._headerSent = true;
-    }
 }
 
 // `http-proxy-agent` resolves `new URL(req.path, base)`, which interprets leading
@@ -380,21 +135,7 @@ function loadNormalizedHttpProxyAgent() {
                     }
                 }
 
-                addRequest(req, opts) {
-                    const hadSerializedHeader = hasSerializedRequestHeader(req);
-                    const rawArrayHeader = ensureCapturedRawArrayHeaderBlock(req);
-                    if (req) {
-                        req._header = null;
-                    }
-                    this.setRequestProps(req, opts);
-                    if (hadSerializedHeader) {
-                        refreshSerializedRequestHeader(req, rawArrayHeader);
-                    }
-                    return (/** @type {any} */ (Agent.prototype)).addRequest.call(this, req, opts);
-                }
-
                 setRequestProps(req, opts) {
-                    ensureCapturedRawArrayHeaderBlock(req);
                     const originPath = extractOriginRequestPath(req?.path);
                     const protocol = opts?.secureEndpoint ? 'https:' : 'http:';
                     const authority = resolveRequestTargetAuthority(req, opts);
@@ -422,8 +163,6 @@ function loadNormalizedHttpProxyAgent() {
                 }
 
                 async connect(req, opts) {
-                    const hadSerializedHeader = hasSerializedRequestHeader(req);
-                    const rawArrayHeader = ensureCapturedRawArrayHeaderBlock(req);
                     if (req && typeof req === 'object' && this.preparedRequests.has(req)) {
                         this.preparedRequests.delete(req);
                     } else if (typeof req?.path === 'string') {
@@ -431,14 +170,7 @@ function loadNormalizedHttpProxyAgent() {
                         this.setRequestProps(req, opts);
                         this.preparedRequests.delete(req);
                     }
-                    if (hadSerializedHeader || hasSerializedRequestHeader(req)) {
-                        refreshSerializedRequestHeader(req, rawArrayHeader);
-                    }
-                    const socket = this.proxy?.protocol === 'https:'
-                        ? tls.connect(this.connectOpts)
-                        : net.connect(this.connectOpts);
-                    await once(socket, 'connect');
-                    return socket;
+                    return super.connect(req, opts);
                 }
             }
         ));
@@ -483,15 +215,9 @@ for (const proto of ['socks', 'socks4', 'socks4a', 'socks5', 'socks5h']) {
 // when `req.path` starts with `//` or `Host` differs from the socket dial options.
 // Construct the target URL from the actual socket dial authority and normalized origin path.
 class NormalizedProxyAgent extends ProxyAgent {
-    addRequest(req, opts) {
-        ensureCapturedRawArrayHeaderBlock(req);
-        return super.addRequest(req, opts);
-    }
-
     async connect(req, opts) {
-        ensureCapturedRawArrayHeaderBlock(req);
         const { secureEndpoint } = opts;
-        const upgradeHeader = readClientRequestHeader(req, 'upgrade');
+        const upgradeHeader = typeof req?.getHeader === 'function' ? req.getHeader('upgrade') : undefined;
         const isWebSocket = typeof upgradeHeader === 'string' && upgradeHeader.toLowerCase() === 'websocket';
         const protocol = secureEndpoint
             ? (isWebSocket ? 'wss:' : 'https:')
