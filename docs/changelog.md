@@ -41,6 +41,10 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Fixed opening Image Generation in Workbench freezing the application or sending repeated ComfyUI workflow requests.
 - Fixed image generation failing or aborting when switching the app to the background before the result finishes returning.
 
+### TTS
+
+- Fixed the GPT-SoVITS-Adapter endpoint field failing to populate saved values or persist edits.
+
 ### Platform
 
 - Switched PNG character card storage to single-chunk Character Card V3 format and replaced the export menu with an export dialog supporting PNG and JSON formats, V3, V2-compatible V3, and V2 specifications, and optional character skill bundling.
