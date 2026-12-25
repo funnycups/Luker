@@ -640,4 +640,51 @@ describe('Quick Reply atomic rename, delete failure protection, and trash/item u
             jest.useRealTimers();
         }
     });
+
+    test('deleteQrSet prompts to permanently delete on 422 invalid_resource and retries with undoable: false upon confirmation', async () => {
+        const corruptSet = buildSet('CorruptQR');
+        const { ui } = await mountSettingsUiWithSets([corruptSet]);
+        ui.selectQrSet(corruptSet);
+
+        const requests = [];
+        globalThis.fetch = jest.fn(async (url, init = {}) => {
+            if (url === '/api/quick-replies/delete') {
+                const body = JSON.parse(init.body);
+                requests.push(body);
+                if (body.undoable === true) {
+                    return {
+                        ok: false,
+                        status: 422,
+                        text: async () => JSON.stringify({ code: 'invalid_resource', error: 'Quick Reply set is not a valid JSON object.' }),
+                    };
+                }
+                return {
+                    ok: true,
+                    status: 200,
+                    text: async () => 'OK',
+                };
+            }
+            throw new Error(`Unexpected fetch URL: ${url}`);
+        });
+
+        // First: user confirms initial delete, declines permanent delete -> set stays intact
+        mockPopupConfirm.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+        await ui.deleteQrSet();
+        expect(requests).toEqual([{ name: 'CorruptQR', undoable: true }]);
+        expect(corruptSet.isDeleted).toBe(false);
+        expect(QuickReplySet.get('CorruptQR')).toBe(corruptSet);
+        expect(activeToasts).toHaveLength(0);
+
+        // Second: user confirms initial delete AND confirms permanent delete -> retries with undoable: false
+        requests.length = 0;
+        mockPopupConfirm.mockResolvedValueOnce(true).mockResolvedValueOnce(true);
+        await ui.deleteQrSet();
+        expect(requests).toEqual([
+            { name: 'CorruptQR', undoable: true },
+            { name: 'CorruptQR', undoable: false },
+        ]);
+        expect(corruptSet.isDeleted).toBe(true);
+        expect(QuickReplySet.get('CorruptQR')).toBeUndefined();
+        expect(activeToasts).toHaveLength(0);
+    });
 });

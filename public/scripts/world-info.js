@@ -8844,37 +8844,90 @@ export async function deleteWorldInfoWithUndo(worldInfoName) {
     const prevCharacterWorld = String($('#character_world').val() || '');
 
     worldInfoPersistence.invalidateWorldInfoRequestCache(resolvedNames);
-    const headers = createIdempotencyHeaders(getRequestHeaders());
     await flushPendingSettingsSave();
 
-    const response = await fetch('/api/worldinfo/delete-batch', {
+    const postDeleteWorldBatch = (namesToDelete, undoable) => fetch('/api/worldinfo/delete-batch', {
         method: 'POST',
-        headers,
-        body: JSON.stringify({ names: resolvedNames, undoable: true }),
+        headers: createIdempotencyHeaders(getRequestHeaders()),
+        body: JSON.stringify({ names: namesToDelete, undoable }),
         cache: 'no-cache',
     });
 
+    const confirmPermanentDeleteWorlds = async (invalidNames) => Boolean(await Popup.show.confirm(
+        t`Permanently delete unreadable files?`,
+        `${t`The following World/Lorebooks contain unreadable data and cannot be moved to trash. Permanently delete them? This cannot be undone.`}<br><br>${buildBulkDeleteConfirmBody(invalidNames)}`,
+    ));
+
+    let response = await postDeleteWorldBatch(resolvedNames, true);
+    let retriedAsPermanent = false;
+
     if (!response.ok) {
-        const errPayload = await response.json().catch(() => null);
-        if (response.status === 503 || errPayload?.error === 'storage_read_only') {
-            toastr.error(t`Storage is currently read-only.`);
-        } else {
-            toastr.error(t`Failed to delete World/Lorebook.`);
+        let errPayload = await response.json().catch(() => null);
+        if (response.status === 422 && errPayload?.code === 'invalid_resource') {
+            const confirmedPermanent = await confirmPermanentDeleteWorlds(resolvedNames);
+            if (!confirmedPermanent) {
+                return false;
+            }
+            retriedAsPermanent = true;
+            response = await postDeleteWorldBatch(resolvedNames, false);
+            if (!response.ok) {
+                errPayload = await response.json().catch(() => null);
+            }
         }
-        return false;
+        if (!response.ok) {
+            if (response.status === 503 || errPayload?.error === 'storage_read_only') {
+                toastr.error(t`Storage is currently read-only.`);
+            } else {
+                toastr.error(t`Failed to delete World/Lorebook.`);
+            }
+            return false;
+        }
     }
 
     const result = await response.json();
     const failedItems = Array.isArray(result.failed) ? result.failed : [];
-    const unreadableNames = failedItems
-        .filter((item) => item?.code === 'invalid_resource')
-        .map((item) => item.name)
-        .filter(Boolean);
+    const unreadableNames = retriedAsPermanent
+        ? []
+        : failedItems
+            .filter((item) => item?.code === 'invalid_resource')
+            .map((item) => item.name)
+            .filter(Boolean);
+
+    const firstDeletedNames = Array.isArray(result.deleted) ? result.deleted : [];
+    const undoToken = !retriedAsPermanent && typeof result.undoToken === 'string' && result.undoToken
+        ? result.undoToken
+        : null;
+    const undoableDeletedNames = undoToken ? firstDeletedNames : [];
+    let permanentDeletedNames = undoToken ? [] : [...firstDeletedNames];
+    const allSettingsDeltaOps = Array.isArray(result.settingsDelta?.operations)
+        ? [...result.settingsDelta.operations]
+        : [];
+
     if (unreadableNames.length) {
-        toastr.warning(unreadableNames.join(', '), t`Some World/Lorebooks could not be read and were not deleted`);
+        const confirmedPermanent = await confirmPermanentDeleteWorlds(unreadableNames);
+        if (confirmedPermanent) {
+            const retryRes = await postDeleteWorldBatch(unreadableNames, false);
+            if (!retryRes.ok) {
+                const retryErr = await retryRes.json().catch(() => null);
+                if (retryRes.status === 503 || retryErr?.error === 'storage_read_only') {
+                    toastr.error(t`Storage is currently read-only.`);
+                } else {
+                    toastr.error(t`Failed to delete World/Lorebook.`);
+                }
+            } else {
+                const retryResult = await retryRes.json();
+                const retryDeleted = Array.isArray(retryResult.deleted) ? retryResult.deleted : [];
+                permanentDeletedNames = [...new Set([...permanentDeletedNames, ...retryDeleted])];
+                if (Array.isArray(retryResult.settingsDelta?.operations)) {
+                    allSettingsDeltaOps.push(...retryResult.settingsDelta.operations);
+                }
+            }
+        } else {
+            toastr.warning(unreadableNames.join(', '), t`Some World/Lorebooks could not be read and were not deleted`);
+        }
     }
 
-    const deletedNames = Array.isArray(result.deleted) ? result.deleted : [];
+    const deletedNames = [...new Set([...undoableDeletedNames, ...permanentDeletedNames])];
     if (!deletedNames.length) {
         return false;
     }
@@ -8885,9 +8938,10 @@ export async function deleteWorldInfoWithUndo(worldInfoName) {
     }
     invalidateWorldInfoResourceReads(deletedNames);
     invalidateWorldInfoListResourceReads();
-    reconcileServerSettingsDelta(result.settingsDelta?.operations || []);
+    reconcileServerSettingsDelta(allSettingsDeltaOps);
 
     const isLookupNameInBatch = (candidate) => deletedNames.some((name) => areLookupNamesEqual(candidate, name));
+    const isLookupNameInUndoableBatch = (candidate) => undoableDeletedNames.some((name) => areLookupNamesEqual(candidate, name));
     const editorIndexBefore = getWorldEditorSelectedIndex();
     const editorNameBefore = editorIndexBefore !== -1 ? world_names[editorIndexBefore] : '';
     await updateWorldInfoList();
@@ -8912,9 +8966,8 @@ export async function deleteWorldInfoWithUndo(worldInfoName) {
     renderWorldInfoManager();
 
     const toastMessage = deletedNames.length > 1 ? t`World/Lorebooks deleted.` : t`World/Lorebook deleted.`;
-    const undoToken = typeof result.undoToken === 'string' && result.undoToken ? result.undoToken : null;
 
-    if (!undoToken) {
+    if (!undoToken || !undoableDeletedNames.length) {
         toastr.success(toastMessage);
         return true;
     }
@@ -8926,10 +8979,10 @@ export async function deleteWorldInfoWithUndo(worldInfoName) {
                 await flushPendingSettingsSave();
                 const restoreResult = await restoreTrashToken(undoToken, { getRequestHeaders });
                 reconcileServerSettingsDelta(restoreResult.settingsDelta?.operations || []);
-                for (const restoredName of deletedNames) {
+                for (const restoredName of undoableDeletedNames) {
                     worldInfoPersistence.evictWorldInfoCache(restoredName);
                 }
-                invalidateWorldInfoResourceReads(deletedNames);
+                invalidateWorldInfoResourceReads(undoableDeletedNames);
                 invalidateWorldInfoListResourceReads();
                 await updateWorldInfoList();
 
@@ -8938,7 +8991,7 @@ export async function deleteWorldInfoWithUndo(worldInfoName) {
                 $('#persona_lore_button').toggleClass('world_set', Boolean(power_user.persona_description_lorebook));
                 await eventSource.emit(event_types.WORLDINFO_SETTINGS_UPDATED);
 
-                if (prevCharacterWorld && isLookupNameInBatch(prevCharacterWorld)) {
+                if (prevCharacterWorld && isLookupNameInUndoableBatch(prevCharacterWorld)) {
                     $('#character_world').val(prevCharacterWorld).trigger('change');
                     setWorldInfoButtonClass(undefined, true);
                     if (menu_type != 'create') {
@@ -8946,7 +8999,7 @@ export async function deleteWorldInfoWithUndo(worldInfoName) {
                     }
                 }
 
-                if (prevEditorName && isLookupNameInBatch(prevEditorName)) {
+                if (prevEditorName && isLookupNameInUndoableBatch(prevEditorName)) {
                     const restoredIndex = resolveWorldInfoIndex(prevEditorName);
                     if (restoredIndex !== -1) {
                         $('#world_editor_select').val(restoredIndex).trigger('change');

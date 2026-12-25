@@ -544,8 +544,10 @@ export class SettingsUi {
         const confirmed = await Popup.show.confirm(t`Delete Quick Reply Set`, t`Are you sure you want to delete the Quick Reply Set "${escapeHtml(this.currentQrSet.name)}"?`);
         if (confirmed) {
             try {
-                await this.doDeleteQrSet(this.currentQrSet, { undoable: true });
-                this.rerender();
+                const deleted = await this.doDeleteQrSet(this.currentQrSet, { undoable: true });
+                if (deleted) {
+                    this.rerender();
+                }
             } catch (error) {
                 if (!error?.notified && typeof toastr !== 'undefined') {
                     toastr.error(String(error?.message || error));
@@ -584,7 +586,25 @@ export class SettingsUi {
             }
         }
 
-        const deleteResult = await qrs.delete({ undoable });
+        let effectiveUndoable = undoable;
+        let deleteResult;
+        try {
+            deleteResult = await qrs.delete({ undoable: effectiveUndoable });
+        } catch (error) {
+            if (effectiveUndoable && error?.code === 'invalid_resource') {
+                const confirmedPermanent = await Popup.show.confirm(
+                    t`Permanently delete unreadable files?`,
+                    t`This Quick Reply Set contains unreadable data and cannot be moved to trash. Permanently delete it? This cannot be undone.`,
+                );
+                if (!confirmedPermanent) {
+                    return null;
+                }
+                effectiveUndoable = false;
+                deleteResult = await qrs.delete({ undoable: false });
+            } else {
+                throw error;
+            }
+        }
 
         for (const cfg of allConfigs) {
             if (!Array.isArray(cfg.setList)) {
@@ -599,7 +619,7 @@ export class SettingsUi {
         }
         this.settings.save();
 
-        if (undoable && deleteResult?.trashToken) {
+        if (effectiveUndoable && deleteResult?.trashToken) {
             const trashToken = deleteResult.trashToken;
             showUndoToast({
                 message: deletedName ? t`Deleted ${deletedName}` : t`Deleted`,

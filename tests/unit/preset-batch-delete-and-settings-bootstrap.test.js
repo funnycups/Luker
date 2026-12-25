@@ -346,6 +346,86 @@ describe('deletePresetsBatch', () => {
 
         expect(fetchImpl).not.toHaveBeenCalled();
     });
+
+    test('prompts and retries invalid_resource failed items with undoable: false when confirmed, and preserves failed when declined', async () => {
+        const reconcileServerSettingsDelta = jest.fn();
+        const invalidateResourceReadsByPrefix = jest.fn();
+        const requests = [];
+        const fetchImpl = jest.fn(async (_url, init) => {
+            const body = JSON.parse(init.body);
+            requests.push({ body, idempotencyKey: init.headers['X-Idempotency-Key'] });
+            if (body.undoable === true) {
+                return {
+                    ok: true,
+                    status: 200,
+                    json: async () => ({
+                        ok: true,
+                        apiId: 'openai',
+                        undoToken: 'trash-preset-1',
+                        expiresAt: 1700000000000,
+                        deleted: ['GoodPreset'],
+                        failed: [{ name: 'BrokenPreset', code: 'invalid_resource', error: 'Invalid JSON' }],
+                        settingsDelta: { operations: [{ op: 'replace', path: '/a', value: 1 }] },
+                    }),
+                };
+            }
+            return {
+                ok: true,
+                status: 200,
+                json: async () => ({
+                    ok: true,
+                    apiId: 'openai',
+                    undoToken: null,
+                    expiresAt: null,
+                    deleted: ['BrokenPreset'],
+                    failed: [],
+                    settingsDelta: { operations: [{ op: 'replace', path: '/b', value: 2 }] },
+                }),
+            };
+        });
+
+        const confirmYes = jest.fn(async () => true);
+        const confirmedOutcome = await deletePresetsBatch({
+            apiId: 'openai',
+            names: ['GoodPreset', 'BrokenPreset'],
+            undoable: true,
+            getHeaders: () => ({ 'Content-Type': 'application/json' }),
+            flushPendingSettingsSave: async () => {},
+            reconcileServerSettingsDelta,
+            invalidateResourceReadsByPrefix,
+            fetchImpl,
+            confirmPermanentDelete: confirmYes,
+        });
+
+        expect(confirmYes).toHaveBeenCalledWith(['BrokenPreset']);
+        expect(requests).toHaveLength(2);
+        expect(requests[0].body).toEqual({ apiId: 'openai', names: ['GoodPreset', 'BrokenPreset'], undoable: true });
+        expect(requests[1].body).toEqual({ apiId: 'openai', names: ['BrokenPreset'], undoable: false });
+        expect(requests[1].idempotencyKey).not.toBe(requests[0].idempotencyKey);
+        expect(confirmedOutcome.ok).toBe(true);
+        expect(confirmedOutcome.deleted).toEqual(['GoodPreset', 'BrokenPreset']);
+        expect(confirmedOutcome.failed).toEqual([]);
+        expect(confirmedOutcome.undoToken).toBe('trash-preset-1');
+        expect(reconcileServerSettingsDelta).toHaveBeenCalledTimes(2);
+
+        const confirmNo = jest.fn(async () => false);
+        requests.length = 0;
+        const declinedOutcome = await deletePresetsBatch({
+            apiId: 'openai',
+            names: ['GoodPreset', 'BrokenPreset'],
+            undoable: true,
+            getHeaders: () => ({ 'Content-Type': 'application/json' }),
+            flushPendingSettingsSave: async () => {},
+            reconcileServerSettingsDelta,
+            invalidateResourceReadsByPrefix,
+            fetchImpl,
+            confirmPermanentDelete: confirmNo,
+        });
+        expect(confirmNo).toHaveBeenCalledWith(['BrokenPreset']);
+        expect(requests).toHaveLength(1);
+        expect(declinedOutcome.deleted).toEqual(['GoodPreset']);
+        expect(declinedOutcome.failed).toEqual([{ name: 'BrokenPreset', code: 'invalid_resource', error: 'Invalid JSON' }]);
+    });
 });
 
 function createMinimalJQueryStub() {

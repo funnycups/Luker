@@ -9915,5 +9915,13 @@
     "Attached document was not sent because the current API source does not support native file attachments for this file type.": "由於當前 API 來源不支援此類型檔案的原生檔案附件，已附加的文件未隨請求傳送。",
     "Attached document was not sent because \"Send inline media\" is disabled in the current preset.": "由於當前預設未啟用「傳送內聯媒體」，已附加的文件未隨請求傳送。",
     "Failed to extract text from attached document (${0}): ${1}": "擷取附加文件文字失敗（${0}）：${1}",
-    "Failed to load attached file (${0}): ${1}": "載入附加檔案失敗（${0}）：${1}"
+    "Failed to load attached file (${0}): ${1}": "載入附加檔案失敗（${0}）：${1}",
+    "Permanently delete unreadable files?": "永久刪除損壞的檔案？",
+    "One or more characters contain unreadable data and cannot be moved to trash. Permanently delete them? This cannot be undone.": "所選角色包含損壞資料，無法移入回收桶。確定要永久刪除嗎？此操作無法撤銷。",
+    "This chat contains unreadable data and cannot be moved to trash. Permanently delete it? This cannot be undone.": "此聊天包含損壞資料，無法移入回收桶。確定要永久刪除嗎？此操作無法撤銷。",
+    "This group contains unreadable chat data and cannot be moved to trash. Permanently delete it? This cannot be undone.": "此群組包含損壞的聊天資料，無法移入回收桶。確定要永久刪除嗎？此操作無法撤銷。",
+    "The following World/Lorebooks contain unreadable data and cannot be moved to trash. Permanently delete them? This cannot be undone.": "以下世界書包含損壞資料，無法移入回收桶。確定要永久刪除嗎？此操作無法撤銷。",
+    "The following presets contain unreadable data and cannot be moved to trash. Permanently delete them? This cannot be undone.": "以下預設包含損壞資料，無法移入回收桶。確定要永久刪除嗎？此操作無法撤銷。",
+    "The following themes contain unreadable data and cannot be moved to trash. Permanently delete them? This cannot be undone.": "以下主題包含損壞資料，無法移入回收桶。確定要永久刪除嗎？此操作無法撤銷。",
+    "This Quick Reply Set contains unreadable data and cannot be moved to trash. Permanently delete it? This cannot be undone.": "此快速回覆集包含損壞資料，無法移入回收桶。確定要永久刪除嗎？此操作無法撤銷。"
 }

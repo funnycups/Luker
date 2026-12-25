@@ -14,6 +14,36 @@ function isReadOnlyPayload(payload) {
     return payload?.error === 'storage_read_only' || payload?.code === 'storage_read_only';
 }
 
+function escapeHtmlBasic(value) {
+    return String(value ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+async function defaultConfirmPermanentDeletePresets(invalidNames) {
+    if (typeof document === 'undefined') {
+        return false;
+    }
+    const [{ Popup }, { t }] = await Promise.all([
+        import('../popup.js'),
+        import('../i18n.js'),
+    ]);
+    if (typeof Popup?.show?.confirm !== 'function') {
+        return false;
+    }
+    const listItems = (Array.isArray(invalidNames) ? invalidNames : [])
+        .map((name) => `<li><code>${escapeHtmlBasic(name)}</code></li>`)
+        .join('');
+    const body = [
+        `<p>${t`The following presets contain unreadable data and cannot be moved to trash. Permanently delete them? This cannot be undone.`}</p>`,
+        listItems ? `<ul>${listItems}</ul>` : '',
+    ].join('');
+    return Boolean(await Popup.show.confirm(t`Permanently delete unreadable files?`, body));
+}
+
 function buildFailedOutcome(status, isReadOnly, result) {
     return {
         ok: false,
@@ -40,12 +70,13 @@ function buildFailedOutcome(status, isReadOnly, result) {
  * @param {(prefix: string) => void} [params.invalidateResourceReadsByPrefix]
  * @param {typeof globalThis.fetch} [params.fetchImpl=globalThis.fetch]
  * @param {string} [params.idempotencyKey]
+ * @param {(invalidNames: string[]) => Promise<boolean>|boolean} [params.confirmPermanentDelete]
  * @returns {Promise<{
  *   ok: boolean,
  *   status: number,
  *   isReadOnly: boolean,
  *   deleted: string[],
- *   failed: Array<{ name?: string, reason?: string, error?: string }>,
+ *   failed: Array<{ name?: string, code?: string, reason?: string, error?: string }>,
  *   undoToken: string|null,
  *   expiresAt: number|null,
  *   result: any,
@@ -61,24 +92,59 @@ export async function deletePresetsBatch({
     invalidateResourceReadsByPrefix,
     fetchImpl = globalThis.fetch,
     idempotencyKey,
+    confirmPermanentDelete,
 }) {
     if (typeof flushPendingSettingsSave === 'function') {
         await flushPendingSettingsSave();
     }
 
     const baseHeaders = typeof getHeaders === 'function' ? getHeaders() : undefined;
-    const headers = createIdempotencyHeaders(baseHeaders, idempotencyKey);
+    const confirmFn = typeof confirmPermanentDelete === 'function'
+        ? confirmPermanentDelete
+        : defaultConfirmPermanentDeletePresets;
 
-    const response = await fetchImpl('/api/presets/delete-batch', {
+    const sendDeleteRequest = (targetNames, targetUndoable, explicitKey) => fetchImpl('/api/presets/delete-batch', {
         method: 'POST',
-        headers,
-        body: JSON.stringify({ apiId, names, undoable }),
+        headers: createIdempotencyHeaders(baseHeaders, explicitKey),
+        body: JSON.stringify({ apiId, names: targetNames, undoable: targetUndoable }),
     });
 
+    const applyBatchSuccessSideEffects = (payload) => {
+        if (typeof reconcileServerSettingsDelta === 'function') {
+            const operations = Array.isArray(payload.settingsDelta?.operations)
+                ? payload.settingsDelta.operations
+                : [];
+            reconcileServerSettingsDelta(operations);
+        }
+        if (typeof invalidateResourceReadsByPrefix === 'function') {
+            invalidateResourceReadsByPrefix('/api/presets/');
+        }
+        const batchDeleted = Array.isArray(payload.deleted) ? payload.deleted : [];
+        for (const deletedName of batchDeleted) {
+            markPresetDeleted(apiId, deletedName);
+        }
+        return batchDeleted;
+    };
+
+    let response = await sendDeleteRequest(names, undoable, idempotencyKey);
+    let retriedWholeRequestAsPermanent = false;
+
     if (!response.ok) {
-        const errPayload = await response.json().catch(() => null);
-        const isReadOnly = response.status === 503 || isReadOnlyPayload(errPayload);
-        return buildFailedOutcome(response.status, isReadOnly, errPayload);
+        let errPayload = await response.json().catch(() => null);
+        if (undoable !== false && response.status === 422 && errPayload?.code === 'invalid_resource') {
+            const confirmed = await confirmFn(Array.isArray(names) ? names : []);
+            if (confirmed) {
+                retriedWholeRequestAsPermanent = true;
+                response = await sendDeleteRequest(names, false, undefined);
+                if (!response.ok) {
+                    errPayload = await response.json().catch(() => null);
+                }
+            }
+        }
+        if (!response.ok) {
+            const isReadOnly = response.status === 503 || isReadOnlyPayload(errPayload);
+            return buildFailedOutcome(response.status, isReadOnly, errPayload);
+        }
     }
 
     const result = await response.json().catch(() => null);
@@ -86,19 +152,44 @@ export async function deletePresetsBatch({
         return buildFailedOutcome(response.status, isReadOnlyPayload(result), result);
     }
 
-    if (typeof reconcileServerSettingsDelta === 'function') {
-        const operations = Array.isArray(result.settingsDelta?.operations)
-            ? result.settingsDelta.operations
-            : [];
-        reconcileServerSettingsDelta(operations);
-    }
-    if (typeof invalidateResourceReadsByPrefix === 'function') {
-        invalidateResourceReadsByPrefix('/api/presets/');
-    }
+    let deleted = applyBatchSuccessSideEffects(result);
+    let failed = Array.isArray(result.failed) ? result.failed : [];
+    const undoToken = !retriedWholeRequestAsPermanent && typeof result.undoToken === 'string' && result.undoToken
+        ? result.undoToken
+        : null;
+    const expiresAt = undoToken ? (result.expiresAt ?? null) : null;
 
-    const deleted = Array.isArray(result.deleted) ? result.deleted : [];
-    for (const deletedName of deleted) {
-        markPresetDeleted(apiId, deletedName);
+    if (undoable !== false && !retriedWholeRequestAsPermanent && failed.length > 0) {
+        const invalidNames = failed
+            .filter((item) => item?.code === 'invalid_resource' && item?.name)
+            .map((item) => item.name);
+        if (invalidNames.length > 0) {
+            const confirmed = await confirmFn(invalidNames);
+            if (confirmed) {
+                const retryResponse = await sendDeleteRequest(invalidNames, false, undefined);
+                if (retryResponse.ok) {
+                    const retryResult = await retryResponse.json().catch(() => null);
+                    if (retryResult && typeof retryResult === 'object' && !Array.isArray(retryResult) && retryResult.ok !== false) {
+                        const retryDeleted = applyBatchSuccessSideEffects(retryResult);
+                        const retryDeletedSet = new Set(retryDeleted);
+                        deleted = [...new Set([...deleted, ...retryDeleted])];
+                        const remainingInitialFailed = failed.filter(
+                            (item) => !(item?.code === 'invalid_resource' && retryDeletedSet.has(item.name)),
+                        );
+                        const retryFailed = Array.isArray(retryResult.failed) ? retryResult.failed : [];
+                        const retryFailedSeen = new Set(remainingInitialFailed.map((item) => `${item?.name}:${item?.code}`));
+                        failed = [...remainingInitialFailed];
+                        for (const item of retryFailed) {
+                            const key = `${item?.name}:${item?.code}`;
+                            if (!retryFailedSeen.has(key)) {
+                                retryFailedSeen.add(key);
+                                failed.push(item);
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     return {
@@ -106,9 +197,9 @@ export async function deletePresetsBatch({
         status: response.status,
         isReadOnly: false,
         deleted,
-        failed: Array.isArray(result.failed) ? result.failed : [],
-        undoToken: typeof result.undoToken === 'string' && result.undoToken ? result.undoToken : null,
-        expiresAt: result.expiresAt ?? null,
+        failed,
+        undoToken,
+        expiresAt,
         result,
     };
 }

@@ -4312,6 +4312,17 @@ async function renameThemeInteractive(targetName = undefined) {
     }
 }
 
+function isInvalidThemeDeleteItem(item) {
+    return item?.code === 'invalid_resource' || item?.error?.code === 'invalid_resource';
+}
+
+async function confirmPermanentDeleteThemes(invalidNames) {
+    return Boolean(await Popup.show.confirm(
+        t`Permanently delete unreadable files?`,
+        `${t`The following themes contain unreadable data and cannot be moved to trash. Permanently delete them? This cannot be undone.`}<br><br>${buildBulkDeleteConfirmBody(invalidNames)}`,
+    ));
+}
+
 async function deleteThemeInteractive(targetName = undefined) {
     let themeName;
     if (typeof targetName === 'string' && targetName) {
@@ -4342,16 +4353,40 @@ async function deleteThemeInteractive(targetName = undefined) {
     }
 
     let batch;
+    let shouldOfferPermanentDelete = false;
     try {
         batch = await themeLifecycle.deleteUserThemes([themeName], { undoable: true });
+        shouldOfferPermanentDelete = Array.isArray(batch?.failed) && batch.failed.some(isInvalidThemeDeleteItem);
     } catch (error) {
-        console.error('Failed to delete theme:', error);
-        if (error?.status === 503 || error?.code === 'storage_read_only') {
-            toastr.error(t`Storage is currently read-only.`);
+        if (error?.status === 422 && error?.code === 'invalid_resource') {
+            shouldOfferPermanentDelete = true;
         } else {
-            toastr.error(t`Failed to delete theme. Check the console for more information.`);
+            console.error('Failed to delete theme:', error);
+            if (error?.status === 503 || error?.code === 'storage_read_only') {
+                toastr.error(t`Storage is currently read-only.`);
+            } else {
+                toastr.error(t`Failed to delete theme. Check the console for more information.`);
+            }
+            return false;
         }
-        return false;
+    }
+
+    if (shouldOfferPermanentDelete) {
+        const confirmedPermanent = await confirmPermanentDeleteThemes([themeName]);
+        if (!confirmedPermanent) {
+            return false;
+        }
+        try {
+            batch = await themeLifecycle.deleteUserThemes([themeName], { undoable: false });
+        } catch (error) {
+            console.error('Failed to permanently delete theme:', error);
+            if (error?.status === 503 || error?.code === 'storage_read_only') {
+                toastr.error(t`Storage is currently read-only.`);
+            } else {
+                toastr.error(t`Failed to delete theme. Check the console for more information.`);
+            }
+            return false;
+        }
     }
 
     if (batch.fallbackError) {
@@ -4409,41 +4444,98 @@ async function deleteThemesInteractive(names) {
     }
 
     let batch;
+    let retriedWholeBatchAsPermanent = false;
     try {
         batch = await themeLifecycle.deleteUserThemes(resolvedNames, { undoable: true });
     } catch (error) {
-        console.error('Failed to delete themes:', error);
-        if (error?.status === 503 || error?.code === 'storage_read_only') {
-            toastr.error(t`Storage is currently read-only.`);
+        if (error?.status === 422 && error?.code === 'invalid_resource') {
+            const confirmedPermanent = await confirmPermanentDeleteThemes(resolvedNames);
+            if (!confirmedPermanent) {
+                return false;
+            }
+            retriedWholeBatchAsPermanent = true;
+            try {
+                batch = await themeLifecycle.deleteUserThemes(resolvedNames, { undoable: false });
+            } catch (retryError) {
+                console.error('Failed to permanently delete themes:', retryError);
+                if (retryError?.status === 503 || retryError?.code === 'storage_read_only') {
+                    toastr.error(t`Storage is currently read-only.`);
+                } else {
+                    toastr.error(t`Failed to delete theme. Check the console for more information.`);
+                }
+                return false;
+            }
         } else {
+            console.error('Failed to delete themes:', error);
+            if (error?.status === 503 || error?.code === 'storage_read_only') {
+                toastr.error(t`Storage is currently read-only.`);
+            } else {
+                toastr.error(t`Failed to delete theme. Check the console for more information.`);
+            }
+            return false;
+        }
+    }
+
+    const undoableRemoved = !retriedWholeBatchAsPermanent && batch.undoToken ? [...batch.removed] : [];
+    let totalRemoved = [...batch.removed];
+    let fallbackError = batch.fallbackError;
+    const invalidFailed = retriedWholeBatchAsPermanent
+        ? []
+        : (batch.failed || []).filter(isInvalidThemeDeleteItem);
+    let remainingFailed = retriedWholeBatchAsPermanent
+        ? [...(batch.failed || [])]
+        : (batch.failed || []).filter((item) => !isInvalidThemeDeleteItem(item));
+
+    if (invalidFailed.length) {
+        const invalidNames = invalidFailed.map((item) => item.name).filter(Boolean);
+        const confirmedPermanent = await confirmPermanentDeleteThemes(invalidNames);
+        if (confirmedPermanent) {
+            try {
+                const permBatch = await themeLifecycle.deleteUserThemes(invalidNames, { undoable: false });
+                totalRemoved = [...new Set([...totalRemoved, ...(permBatch.removed || [])])];
+                if (!fallbackError && permBatch.fallbackError) {
+                    fallbackError = permBatch.fallbackError;
+                }
+                if (Array.isArray(permBatch.failed) && permBatch.failed.length) {
+                    remainingFailed = [...remainingFailed, ...permBatch.failed];
+                }
+            } catch (retryError) {
+                console.error('Failed to permanently delete unreadable themes:', retryError);
+                if (retryError?.status === 503 || retryError?.code === 'storage_read_only') {
+                    toastr.error(t`Storage is currently read-only.`);
+                } else {
+                    toastr.error(t`Failed to delete theme. Check the console for more information.`);
+                }
+                remainingFailed = [...remainingFailed, ...invalidFailed];
+            }
+        } else {
+            remainingFailed = [...remainingFailed, ...invalidFailed];
+        }
+    }
+
+    if (remainingFailed.length) {
+        toastr.warning(remainingFailed.map((item) => item.name).join(', '), t`Some themes could not be deleted`);
+    }
+
+    if (fallbackError) {
+        toastr.error(String(fallbackError?.message || fallbackError), t`Failed to apply theme.`);
+    }
+
+    if (!totalRemoved.length) {
+        if (!remainingFailed.length) {
             toastr.error(t`Failed to delete theme. Check the console for more information.`);
         }
         return false;
     }
 
-    if (batch.failed.length) {
-        toastr.warning(batch.failed.map((item) => item.name).join(', '), t`Some themes could not be deleted`);
-    }
-
-    if (batch.fallbackError) {
-        toastr.error(String(batch.fallbackError?.message || batch.fallbackError), t`Failed to apply theme.`);
-    }
-
-    if (!batch.removed.length) {
-        if (!batch.failed.length) {
-            toastr.error(t`Failed to delete theme. Check the console for more information.`);
-        }
-        return false;
-    }
-
-    const successMessage = batch.removed.length === 1 ? t`Theme deleted.` : t`Themes deleted`;
-    if (batch.undoToken) {
+    const successMessage = totalRemoved.length === 1 ? t`Theme deleted.` : t`Themes deleted`;
+    if (batch.undoToken && undoableRemoved.length) {
         showUndoToast({
             message: successMessage,
             onUndo: async () => {
                 try {
                     await themeLifecycle.restoreDeletedThemes(batch.undoToken, {
-                        deletedNames: batch.removed,
+                        deletedNames: undoableRemoved,
                         wasActiveName: batch.wasActiveName,
                         localExtrasByName: batch.localExtrasByName,
                     });
@@ -4458,7 +4550,7 @@ async function deleteThemesInteractive(names) {
                 });
             },
         });
-    } else if (!batch.fallbackError) {
+    } else if (!fallbackError) {
         toastr.success(successMessage);
     }
 

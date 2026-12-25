@@ -459,10 +459,165 @@ export async function deleteCharactersBatch(
                         };
                     }
 
-                    const deletedAvatars = existingTargets.map((t) => t.avatar);
+                    // Pre-validate readability of chats, chat states, and character-bound preset states
+                    // per character before collecting fsMoves / groupUpdates / settingsOps so unreadable
+                    // items in multi-character batches are isolated into `failed[]` without aborting
+                    // valid siblings.
+                    const chatRepo = getChatRepo();
+                    const presetRepo = getPresetRepo();
+                    const deletableTargets = [];
+                    const repoRecords = [];
+                    const deletedChats = {};
+                    const capturedChatDirTargets = [];
+                    const boundPresetStateSnapshots = [];
+
+                    for (const target of existingTargets) {
+                        let invalidReason = null;
+                        const chatSnapshots = [];
+                        const chatNames = [];
+                        const targetChatRepoRecords = [];
+
+                        if (deleteChats === true) {
+                            const entries = await chatRepo.listForCharacter(handle, target.dirName);
+                            for (const entry of entries) {
+                                const chatName = entry?.key?.name;
+                                if (!chatName) {
+                                    continue;
+                                }
+                                let record;
+                                try {
+                                    record = await chatRepo.get(handle, target.dirName, chatName, { isGroup: false });
+                                } catch (err) {
+                                    if (err instanceof UnreadableResourceError) {
+                                        if (undoable === false) {
+                                            console.warn(`[characters] force-deleting unreadable chat "${chatName}" for ${target.avatar}`);
+                                            chatNames.push(chatName);
+                                            continue;
+                                        }
+                                        invalidReason = `Chat "${chatName}" is unreadable; retry with undoable: false to permanently delete it.`;
+                                        break;
+                                    }
+                                    throw err;
+                                }
+                                if (!record) {
+                                    continue;
+                                }
+                                const namespaces = await chatRepo.listStateNamespaces(handle, target.dirName, chatName, { isGroup: false });
+                                const states = {};
+                                if (namespaces.length > 0) {
+                                    try {
+                                        const batch = await chatRepo.getStateBatch(handle, target.dirName, chatName, namespaces, { isGroup: false });
+                                        for (const [ns, doc] of Object.entries(batch || {})) {
+                                            if (doc !== null && doc !== undefined) {
+                                                states[ns] = cloneJsonRecord(doc);
+                                            }
+                                        }
+                                    } catch (err) {
+                                        if (err instanceof UnreadableResourceError) {
+                                            if (undoable === false) {
+                                                console.warn(`[characters] force-deleting unreadable chat state for "${chatName}" (${target.avatar}):`, err.message);
+                                                for (const ns of namespaces) {
+                                                    try {
+                                                        const doc = await chatRepo.getState(handle, target.dirName, chatName, ns, { isGroup: false });
+                                                        if (doc !== null && doc !== undefined) {
+                                                            states[ns] = cloneJsonRecord(doc);
+                                                        }
+                                                    } catch (nsErr) {
+                                                        if (!(nsErr instanceof UnreadableResourceError)) {
+                                                            throw nsErr;
+                                                        }
+                                                    }
+                                                }
+                                            } else {
+                                                invalidReason = `Chat state for "${chatName}" is unreadable; retry with undoable: false to permanently delete it.`;
+                                                break;
+                                            }
+                                        } else {
+                                            throw err;
+                                        }
+                                    }
+                                }
+                                chatSnapshots.push({ name: chatName, record: cloneJsonRecord(record), states });
+                                chatNames.push(chatName);
+                                targetChatRepoRecords.push({
+                                    kind: 'chat',
+                                    charDir: target.dirName,
+                                    name: chatName,
+                                    record: cloneJsonRecord(record),
+                                    states,
+                                });
+                            }
+                        }
+
+                        let targetPresetSnapshots = [];
+                        if (!invalidReason) {
+                            try {
+                                targetPresetSnapshots = await collectCharacterBoundPresetStates(
+                                    presetRepo,
+                                    handle,
+                                    target.avatar,
+                                    { allowUnreadable: undoable === false },
+                                );
+                            } catch (err) {
+                                if (err?.code === 'PRESET_DOCUMENT_INVALID' || err instanceof UnreadableResourceError) {
+                                    invalidReason = `Bound preset state for "${target.avatar}" is unreadable; retry with undoable: false to permanently delete it.`;
+                                } else {
+                                    throw err;
+                                }
+                            }
+                        }
+
+                        if (invalidReason) {
+                            if (targets.length === 1) {
+                                throw new CharacterInvalidResourceError(invalidReason);
+                            }
+                            failed.push({
+                                avatar: target.avatar,
+                                code: 'invalid_resource',
+                                error: invalidReason,
+                            });
+                            continue;
+                        }
+
+                        deletableTargets.push(target);
+                        if (deleteChats === true) {
+                            if (chatNames.length > 0) {
+                                deletedChats[target.avatar] = chatNames;
+                            }
+                            capturedChatDirTargets.push({ dirName: target.dirName, chatSnapshots });
+                            repoRecords.push(...targetChatRepoRecords);
+                        }
+                        for (const snap of targetPresetSnapshots) {
+                            boundPresetStateSnapshots.push(snap);
+                            if (Object.keys(snap.states || {}).length > 0) {
+                                repoRecords.push({
+                                    kind: 'preset_state',
+                                    apiId: snap.apiId,
+                                    name: snap.name,
+                                    states: cloneJsonRecord(snap.states),
+                                });
+                            }
+                        }
+                    }
+
+                    if (deletableTargets.length === 0) {
+                        return {
+                            ok: true,
+                            undoToken: null,
+                            expiresAt: null,
+                            deleted: [],
+                            deletedChats: {},
+                            deletedMediaPaths: [],
+                            updatedGroups: [],
+                            failed,
+                            settingsDelta: { operations: [] },
+                        };
+                    }
+
+                    const deletedAvatars = deletableTargets.map((t) => t.avatar);
                     const deletedAvatarSet = new Set(deletedAvatars);
                     const deletedIdentifierSet = new Set();
-                    for (const target of existingTargets) {
+                    for (const target of deletableTargets) {
                         deletedIdentifierSet.add(target.avatar);
                         deletedIdentifierSet.add(target.dirName);
                     }
@@ -520,7 +675,7 @@ export async function deleteCharactersBatch(
 
                     const folderCandidates = new Set();
                     const resolvedCharsDir = path.resolve(requireCharactersDirectory(owner));
-                    for (const target of existingTargets) {
+                    for (const target of deletableTargets) {
                         const folderName = await readCharacterFolderName(target.avatarPath);
                         if (folderName) {
                             folderCandidates.add(folderName);
@@ -589,86 +744,12 @@ export async function deleteCharactersBatch(
                         }
                     }
 
-                    // Collect chat & world records + group/settings mutations before touching anything.
-                    const chatRepo = getChatRepo();
-                    const repoRecords = [];
-                    const deletedChats = {};
-                    const capturedChatDirTargets = [];
-                    if (deleteChats === true) {
-                        for (const target of existingTargets) {
-                            const entries = await chatRepo.listForCharacter(handle, target.dirName);
-                            const chatSnapshots = [];
-                            const chatNames = [];
-                            for (const entry of entries) {
-                                const chatName = entry?.key?.name;
-                                if (!chatName) {
-                                    continue;
-                                }
-                                let record;
-                                try {
-                                    record = await chatRepo.get(handle, target.dirName, chatName, { isGroup: false });
-                                } catch (err) {
-                                    if (err instanceof UnreadableResourceError) {
-                                        if (undoable === false) {
-                                            console.warn(`[characters] force-deleting unreadable chat "${chatName}" for ${target.avatar}`);
-                                            chatNames.push(chatName);
-                                            continue;
-                                        }
-                                        throw new CharacterInvalidResourceError(`Chat "${chatName}" is unreadable; retry with undoable: false to permanently delete it.`);
-                                    }
-                                    throw err;
-                                }
-                                if (!record) {
-                                    continue;
-                                }
-                                const namespaces = await chatRepo.listStateNamespaces(handle, target.dirName, chatName, { isGroup: false });
-                                const states = {};
-                                if (namespaces.length > 0) {
-                                    const batch = await chatRepo.getStateBatch(handle, target.dirName, chatName, namespaces, { isGroup: false });
-                                    for (const [ns, doc] of Object.entries(batch || {})) {
-                                        if (doc !== null && doc !== undefined) {
-                                            states[ns] = cloneJsonRecord(doc);
-                                        }
-                                    }
-                                }
-                                chatSnapshots.push({ name: chatName, record: cloneJsonRecord(record), states });
-                                chatNames.push(chatName);
-                                repoRecords.push({
-                                    kind: 'chat',
-                                    charDir: target.dirName,
-                                    name: chatName,
-                                    record: cloneJsonRecord(record),
-                                    states,
-                                });
-                            }
-                            if (chatNames.length > 0) {
-                                deletedChats[target.avatar] = chatNames;
-                            }
-                            capturedChatDirTargets.push({ dirName: target.dirName, chatSnapshots });
-                        }
-                    }
-
                     for (const world of resolvedLorebooks) {
                         repoRecords.push({
                             kind: 'world_info',
                             name: world.canonicalName,
                             doc: cloneJsonRecord(world.doc),
                         });
-                    }
-
-                    const presetRepo = getPresetRepo();
-                    const boundPresetStateSnapshots = [];
-                    for (const target of existingTargets) {
-                        const snapshots = await collectCharacterBoundPresetStates(presetRepo, handle, target.avatar);
-                        for (const snap of snapshots) {
-                            boundPresetStateSnapshots.push(snap);
-                            repoRecords.push({
-                                kind: 'preset_state',
-                                apiId: snap.apiId,
-                                name: snap.name,
-                                states: cloneJsonRecord(snap.states),
-                            });
-                        }
                     }
 
                     const groupRepo = getGroupRepo();
@@ -806,7 +887,7 @@ export async function deleteCharactersBatch(
                     // Clean up empty chat directories, avatar thumbnails, read caches, and skill index.
                     if (deleteChats === true) {
                         if (typeof owner.directories?.chats === 'string' && owner.directories.chats) {
-                            for (const target of existingTargets) {
+                            for (const target of deletableTargets) {
                                 const safeDirName = sanitize(target.dirName);
                                 if (!safeDirName) {
                                     continue;
@@ -826,7 +907,7 @@ export async function deleteCharactersBatch(
                         }
                     }
                     invalidateAllCharacterCaches(handle, {
-                        filePaths: existingTargets.map((t) => t.avatarPath),
+                        filePaths: deletableTargets.map((t) => t.avatarPath),
                         avatars: deletedAvatars,
                     });
                     invalidateSkillMemoryIndex(handle);

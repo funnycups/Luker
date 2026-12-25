@@ -3,6 +3,36 @@
 import { createIdempotencyHeaders } from '../lib/idempotency.js';
 import { commitTrashToken, restoreTrashToken } from '../lib/trash-client.js';
 
+function escapeHtmlBasic(value) {
+    return String(value ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+async function confirmPermanentDeleteCharacters(deps, avatars) {
+    if (typeof deps.confirmPermanentDelete === 'function') {
+        return Boolean(await deps.confirmPermanentDelete(avatars));
+    }
+    if (typeof document === 'undefined') {
+        return false;
+    }
+    const { Popup } = await import('../popup.js');
+    if (typeof Popup?.show?.confirm !== 'function') {
+        return false;
+    }
+    const listItems = (Array.isArray(avatars) ? avatars : [])
+        .map((avatar) => `<li><code>${escapeHtmlBasic(avatar)}</code></li>`)
+        .join('');
+    const body = [
+        `<p>${deps.t`One or more characters contain unreadable data and cannot be moved to trash. Permanently delete them? This cannot be undone.`}</p>`,
+        listItems ? `<ul>${listItems}</ul>` : '',
+    ].join('');
+    return Boolean(await Popup.show.confirm(deps.t`Permanently delete unreadable files?`, body));
+}
+
 /**
  * Deduplicates `boundLorebooks` (`chatBound` + `characterImported`) by canonical name.
  * Preserves encounter order and combines source flags so the user is prompted once.
@@ -277,56 +307,133 @@ export async function executeDeleteCharactersFlow(deps, characterKey, { deleteCh
         deps.cancelSaveCharacterDebounced();
         deps.setDeletionInProgress(true);
         try {
-            const deleteHeaders = createIdempotencyHeaders(deps.getRequestHeaders());
             await deps.flushPendingSettingsSave();
 
             const fetchFn = deps.fetch || globalThis.fetch;
-            const response = await fetchFn('/api/characters/delete-batch', {
+            const postDeleteBatch = (avatarsToDelete, { undoable, mediaPaths, lorebooks }) => fetchFn('/api/characters/delete-batch', {
                 method: 'POST',
-                headers: deleteHeaders,
+                headers: createIdempotencyHeaders(deps.getRequestHeaders()),
                 body: JSON.stringify({
-                    avatars: uniqueCharacterKeys,
+                    avatars: avatarsToDelete,
                     deleteChats: Boolean(deleteChats),
-                    mediaPaths: mediaPathsToDelete,
+                    mediaPaths,
                     skipAssetCascade: Boolean(mediaPrompt),
-                    deleteLorebooks,
+                    deleteLorebooks: lorebooks,
                     onlyIfUnboundLorebooks: true,
-                    undoable: true,
+                    undoable,
                 }),
                 cache: 'no-cache',
             });
 
-            if (!response.ok) {
-                const errPayload = await response.json().catch(() => null);
-                if (response.status === 409 && errPayload?.code === 'world_in_use') {
+            const notifyDeleteFailure = (status, statusText, errPayload) => {
+                if (status === 409 && errPayload?.code === 'world_in_use') {
                     const worldName = String(errPayload?.details?.name || '');
                     deps.toastr.error(
                         worldName
                             ? deps.t`Cannot delete lorebook "${worldName}" because another character still uses it.`
                             : deps.t`Lorebook could not be deleted.`,
                     );
-                    return false;
+                    return;
                 }
-                if (response.status === 503 || errPayload?.error === 'storage_read_only') {
+                if (status === 503 || errPayload?.error === 'storage_read_only') {
                     deps.toastr.error(deps.t`Storage is currently read-only.`);
-                    return false;
+                    return;
                 }
-                if (response.status === 404 || errPayload?.code === 'not_found') {
+                if (status === 404 || errPayload?.code === 'not_found') {
                     deps.toastr.error(deps.t`Character not found.`);
+                    return;
+                }
+                deps.toastr.error(`${status} ${statusText}`, deps.t`Failed to delete character`);
+            };
+
+            let response = await postDeleteBatch(uniqueCharacterKeys, {
+                undoable: true,
+                mediaPaths: mediaPathsToDelete,
+                lorebooks: deleteLorebooks,
+            });
+
+            let retriedAsPermanent = false;
+            if (!response.ok) {
+                const errPayload = await response.json().catch(() => null);
+                if (response.status === 422 && errPayload?.code === 'invalid_resource') {
+                    const confirmedPermanent = await confirmPermanentDeleteCharacters(deps, uniqueCharacterKeys);
+                    if (!confirmedPermanent) {
+                        return false;
+                    }
+                    retriedAsPermanent = true;
+                    response = await postDeleteBatch(uniqueCharacterKeys, {
+                        undoable: false,
+                        mediaPaths: mediaPathsToDelete,
+                        lorebooks: deleteLorebooks,
+                    });
+                    if (!response.ok) {
+                        const retryErrPayload = await response.json().catch(() => null);
+                        notifyDeleteFailure(response.status, response.statusText, retryErrPayload);
+                        return false;
+                    }
+                } else {
+                    notifyDeleteFailure(response.status, response.statusText, errPayload);
                     return false;
                 }
-                deps.toastr.error(`${response.status} ${response.statusText}`, deps.t`Failed to delete character`);
-                return false;
             }
 
             const result = await response.json();
-            for (const failedItem of result?.failed || []) {
+            const failedItems = Array.isArray(result?.failed) ? result.failed : [];
+            const invalidFailedItems = retriedAsPermanent
+                ? []
+                : failedItems.filter((item) => item?.code === 'invalid_resource' && item?.avatar);
+            const otherFailedItems = retriedAsPermanent
+                ? failedItems
+                : failedItems.filter((item) => item?.code !== 'invalid_resource');
+
+            for (const failedItem of otherFailedItems) {
                 if (failedItem?.avatar) {
                     deps.toastr.warning(deps.t`Character ${failedItem.avatar} not found. Skipping deletion.`);
                 }
             }
 
-            const deletedList = Array.isArray(result?.deleted) ? result.deleted : [];
+            const firstDeletedList = Array.isArray(result?.deleted) ? result.deleted : [];
+            const undoToken = !retriedAsPermanent && typeof result?.undoToken === 'string' && result.undoToken
+                ? result.undoToken
+                : null;
+            const undoableDeletedList = undoToken ? firstDeletedList : [];
+            const undoableDeletedChats = undoToken ? { ...(result?.deletedChats || {}) } : {};
+
+            let permanentDeletedList = undoToken ? [] : [...firstDeletedList];
+            const permanentDeletedChats = undoToken ? {} : { ...(result?.deletedChats || {}) };
+            const allUpdatedGroups = Array.isArray(result?.updatedGroups) ? [...result.updatedGroups] : [];
+            const allSettingsDeltaOps = Array.isArray(result?.settingsDelta?.operations)
+                ? [...result.settingsDelta.operations]
+                : [];
+
+            if (invalidFailedItems.length > 0) {
+                const invalidAvatars = invalidFailedItems.map((item) => item.avatar);
+                const confirmedPermanent = await confirmPermanentDeleteCharacters(deps, invalidAvatars);
+                if (confirmedPermanent) {
+                    const retryRes = await postDeleteBatch(invalidAvatars, {
+                        undoable: false,
+                        mediaPaths: firstDeletedList.length === 0 ? mediaPathsToDelete : [],
+                        lorebooks: firstDeletedList.length === 0 ? deleteLorebooks : [],
+                    });
+                    if (!retryRes.ok) {
+                        const retryErrPayload = await retryRes.json().catch(() => null);
+                        notifyDeleteFailure(retryRes.status, retryRes.statusText, retryErrPayload);
+                    } else {
+                        const retryResult = await retryRes.json();
+                        const retryDeleted = Array.isArray(retryResult?.deleted) ? retryResult.deleted : [];
+                        permanentDeletedList = [...new Set([...permanentDeletedList, ...retryDeleted])];
+                        Object.assign(permanentDeletedChats, retryResult?.deletedChats || {});
+                        if (Array.isArray(retryResult?.updatedGroups)) {
+                            allUpdatedGroups.push(...retryResult.updatedGroups);
+                        }
+                        if (Array.isArray(retryResult?.settingsDelta?.operations)) {
+                            allSettingsDeltaOps.push(...retryResult.settingsDelta.operations);
+                        }
+                    }
+                }
+            }
+
+            const deletedList = [...new Set([...undoableDeletedList, ...permanentDeletedList])];
             if (deletedList.length === 0) {
                 return false;
             }
@@ -338,8 +445,8 @@ export async function executeDeleteCharactersFlow(deps, characterKey, { deleteCh
                 deps.notifyInfoCharDelete(deps.getCharacterName(charObj) || avatar);
             }
 
-            applyUpdatedGroupsInPlace(deps.groups, result.updatedGroups);
-            deps.reconcileServerSettingsDelta(result.settingsDelta?.operations || []);
+            applyUpdatedGroupsInPlace(deps.groups, allUpdatedGroups);
+            deps.reconcileServerSettingsDelta(allSettingsDeltaOps);
             if (deleteLorebooks.length > 0) {
                 await deps.syncAfterLorebooksMutated?.();
             }
@@ -360,20 +467,21 @@ export async function executeDeleteCharactersFlow(deps, characterKey, { deleteCh
                     const shiftedIndex = deps.characters.findIndex((entry) => entry?.avatar === inspectedAvatarBeforeDelete);
                     deps.setCharacterId(shiftedIndex >= 0 ? shiftedIndex : undefined);
                 }
-                if (selectedGroupId && Array.isArray(result?.updatedGroups) && result.updatedGroups.some((g) => g?.id === selectedGroupId)) {
+                if (selectedGroupId && allUpdatedGroups.some((g) => g?.id === selectedGroupId)) {
                     await deps.refreshActiveGroupMembers?.(selectedGroupId);
                 }
                 await deps.printCharacters(false);
             }
 
-            const undoToken = typeof result?.undoToken === 'string' && result.undoToken ? result.undoToken : null;
-            const deletedChatsByAvatar = result?.deletedChats || {};
-            if (!undoToken) {
-                await emitLegacyDeletedEvents(deps, deletedList, deletedChatsByAvatar, capturedMetaByAvatar);
+            if (permanentDeletedList.length > 0) {
+                await emitLegacyDeletedEvents(deps, permanentDeletedList, permanentDeletedChats, capturedMetaByAvatar);
+            }
+
+            if (!undoToken || undoableDeletedList.length === 0) {
                 return true;
             }
 
-            const deletedCharacterCount = deletedList.length;
+            const deletedCharacterCount = undoableDeletedList.length;
             deps.showUndoToast({
                 message: deletedCharacterCount > 1 ? deps.t`Characters deleted.` : deps.t`Character deleted.`,
                 onUndo: async () => {
@@ -387,7 +495,7 @@ export async function executeDeleteCharactersFlow(deps, characterKey, { deleteCh
                         deps.reconcileServerSettingsDelta(restoreResult.settingsDelta?.operations || []);
                         applyUpdatedGroupsInPlace(deps.groups, restoreResult.updatedGroups);
 
-                        for (const avatar of deletedList) {
+                        for (const avatar of undoableDeletedList) {
                             restoreAccountFlags(deps.accountStorage, avatar, capturedMetaByAvatar.get(avatar)?.accountFlags);
                         }
 
@@ -402,7 +510,7 @@ export async function executeDeleteCharactersFlow(deps, characterKey, { deleteCh
                             ? String(deps.characters[deps.getThisChid()].avatar || '')
                             : '';
 
-                        const orderedTargets = deletedList
+                        const orderedTargets = undoableDeletedList
                             .map((avatar) => ({ avatar, meta: capturedMetaByAvatar.get(avatar) }))
                             .sort((a, b) => (a.meta?.id ?? Number.MAX_SAFE_INTEGER) - (b.meta?.id ?? Number.MAX_SAFE_INTEGER));
 
@@ -436,6 +544,7 @@ export async function executeDeleteCharactersFlow(deps, characterKey, { deleteCh
                         if (
                             isDeletingActiveCharacter
                         && activeAvatarBeforeDelete
+                        && undoableDeletedList.includes(activeAvatarBeforeDelete)
                         && deps.getThisChid() === undefined
                         && !deps.getSelectedGroup()
                         ) {
@@ -481,7 +590,7 @@ export async function executeDeleteCharactersFlow(deps, characterKey, { deleteCh
                             console.error(`Failed to commit character trash token${statusDetail}: ${error?.message || error}`, error);
                         }
                     }
-                    await emitLegacyDeletedEvents(deps, deletedList, deletedChatsByAvatar, capturedMetaByAvatar);
+                    await emitLegacyDeletedEvents(deps, undoableDeletedList, undoableDeletedChats, capturedMetaByAvatar);
                 },
             });
 

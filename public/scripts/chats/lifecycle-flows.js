@@ -4,6 +4,20 @@ import { deduplicateBoundLorebooks } from '../character/delete-character-flow.js
 import { createIdempotencyHeaders } from '../lib/idempotency.js';
 import { commitTrashToken, restoreTrashToken } from '../lib/trash-client.js';
 
+async function confirmPermanentDeleteResource(deps, message) {
+    if (typeof deps.confirmPermanentDelete === 'function') {
+        return Boolean(await deps.confirmPermanentDelete(message));
+    }
+    if (typeof document === 'undefined') {
+        return false;
+    }
+    const { Popup } = await import('../popup.js');
+    if (typeof Popup?.show?.confirm !== 'function') {
+        return false;
+    }
+    return Boolean(await Popup.show.confirm(deps.t`Permanently delete unreadable files?`, message));
+}
+
 function applyUpdatedGroupsInPlace(groups, updatedGroups) {
     if (!Array.isArray(groups) || !Array.isArray(updatedGroups)) {
         return;
@@ -158,34 +172,50 @@ export async function executeDeleteCharacterChatFlow(
         }
 
         const fetchFn = deps.fetch || globalThis.fetch;
-        const headers = createIdempotencyHeaders(deps.getRequestHeaders());
         await deps.flushPendingSettingsSave();
 
-        const response = await fetchFn('/api/chats/delete-atomic', {
+        const postDeleteChat = (undoable) => fetchFn('/api/chats/delete-atomic', {
             method: 'POST',
-            headers,
+            headers: createIdempotencyHeaders(deps.getRequestHeaders()),
             body: JSON.stringify({
                 avatarUrl: character.avatar,
                 chatFile: chatFileBase,
                 mediaPaths,
                 ...(deleteLorebooks.length > 0 ? { deleteLorebooks } : {}),
                 selectFallbackChat: deletedCurrentChat,
-                undoable: true,
+                undoable,
             }),
             cache: 'no-cache',
         });
 
+        let response = await postDeleteChat(true);
+
         if (!response.ok) {
-            const errPayload = await response.json().catch(() => null);
-            if (response.status === 503 || errPayload?.error === 'storage_read_only') {
-                deps.toastr.error(deps.t`Storage is currently read-only.`);
-            } else if (response.status === 404 || errPayload?.code === 'chat_not_found') {
-                deps.toastr.error(deps.t`This chat no longer exists. Reload the chat list and try again.`);
-            } else {
-                deps.toastr.error(deps.t`Failed to delete chat.`);
+            let errPayload = await response.json().catch(() => null);
+            if (response.status === 422 && errPayload?.code === 'invalid_resource') {
+                const confirmedPermanent = await confirmPermanentDeleteResource(
+                    deps,
+                    deps.t`This chat contains unreadable data and cannot be moved to trash. Permanently delete it? This cannot be undone.`,
+                );
+                if (!confirmedPermanent) {
+                    return false;
+                }
+                response = await postDeleteChat(false);
+                if (!response.ok) {
+                    errPayload = await response.json().catch(() => null);
+                }
             }
-            console.error('Failed to delete chat for character.');
-            return false;
+            if (!response.ok) {
+                if (response.status === 503 || errPayload?.error === 'storage_read_only') {
+                    deps.toastr.error(deps.t`Storage is currently read-only.`);
+                } else if (response.status === 404 || errPayload?.code === 'chat_not_found') {
+                    deps.toastr.error(deps.t`This chat no longer exists. Reload the chat list and try again.`);
+                } else {
+                    deps.toastr.error(deps.t`Failed to delete chat.`);
+                }
+                console.error('Failed to delete chat for character.');
+                return false;
+            }
         }
 
         const result = await response.json();
@@ -334,35 +364,51 @@ export async function executeDeleteGroupChatFlow(
         }
 
         const fetchFn = deps.fetch || globalThis.fetch;
-        const headers = createIdempotencyHeaders(deps.getRequestHeaders());
         await deps.flushPendingSettingsSave();
 
-        const response = await fetchFn('/api/chats/group/delete-atomic', {
+        const postDeleteGroupChat = (undoable) => fetchFn('/api/chats/group/delete-atomic', {
             method: 'POST',
-            headers,
+            headers: createIdempotencyHeaders(deps.getRequestHeaders()),
             body: JSON.stringify({
                 groupId,
                 chatFile: chatId,
                 mediaPaths,
                 ...(deleteLorebooks.length > 0 ? { deleteLorebooks } : {}),
                 selectFallbackChat: deletedCurrentChat,
-                undoable: true,
+                undoable,
             }),
             cache: 'no-cache',
         });
 
+        let response = await postDeleteGroupChat(true);
+
         if (!response.ok) {
-            const errPayload = await response.json().catch(() => null);
-            if (response.status === 503 || errPayload?.error === 'storage_read_only') {
-                deps.toastr.error(deps.t`Storage is currently read-only.`);
-            } else {
-                deps.toastr.error(
-                    deps.t`Check the server connection and reload the page to prevent data loss.`,
-                    deps.t`Group chat could not be deleted`,
+            let errPayload = await response.json().catch(() => null);
+            if (response.status === 422 && errPayload?.code === 'invalid_resource') {
+                const confirmedPermanent = await confirmPermanentDeleteResource(
+                    deps,
+                    deps.t`This chat contains unreadable data and cannot be moved to trash. Permanently delete it? This cannot be undone.`,
                 );
+                if (!confirmedPermanent) {
+                    return false;
+                }
+                response = await postDeleteGroupChat(false);
+                if (!response.ok) {
+                    errPayload = await response.json().catch(() => null);
+                }
             }
-            console.error('Group chat could not be deleted');
-            return false;
+            if (!response.ok) {
+                if (response.status === 503 || errPayload?.error === 'storage_read_only') {
+                    deps.toastr.error(deps.t`Storage is currently read-only.`);
+                } else {
+                    deps.toastr.error(
+                        deps.t`Check the server connection and reload the page to prevent data loss.`,
+                        deps.t`Group chat could not be deleted`,
+                    );
+                }
+                console.error('Group chat could not be deleted');
+                return false;
+            }
         }
 
         const result = await response.json();
@@ -479,26 +525,42 @@ export async function executeDeleteGroupFlow(deps, id) {
     const wasSelectedGroup = deps.getSelectedGroup() === id;
 
     const fetchFn = deps.fetch || globalThis.fetch;
-    const headers = createIdempotencyHeaders(deps.getRequestHeaders());
     await deps.flushPendingSettingsSave();
 
-    const response = await fetchFn('/api/groups/delete-atomic', {
+    const postDeleteGroup = (undoable) => fetchFn('/api/groups/delete-atomic', {
         method: 'POST',
-        headers,
-        body: JSON.stringify({ groupId: id, undoable: true }),
+        headers: createIdempotencyHeaders(deps.getRequestHeaders()),
+        body: JSON.stringify({ groupId: id, undoable }),
         cache: 'no-cache',
     });
 
+    let response = await postDeleteGroup(true);
+
     if (!response.ok) {
-        const errPayload = await response.json().catch(() => null);
-        if (response.status === 503 || errPayload?.error === 'storage_read_only') {
-            deps.toastr.error(deps.t`Storage is currently read-only.`);
-        } else if (response.status === 404 || errPayload?.code === 'group_not_found') {
-            deps.toastr.error(deps.t`Group not found.`);
-        } else {
-            deps.toastr.error(deps.t`Failed to delete group.`);
+        let errPayload = await response.json().catch(() => null);
+        if (response.status === 422 && errPayload?.code === 'invalid_resource') {
+            const confirmedPermanent = await confirmPermanentDeleteResource(
+                deps,
+                deps.t`This group contains unreadable chat data and cannot be moved to trash. Permanently delete it? This cannot be undone.`,
+            );
+            if (!confirmedPermanent) {
+                return false;
+            }
+            response = await postDeleteGroup(false);
+            if (!response.ok) {
+                errPayload = await response.json().catch(() => null);
+            }
         }
-        return false;
+        if (!response.ok) {
+            if (response.status === 503 || errPayload?.error === 'storage_read_only') {
+                deps.toastr.error(deps.t`Storage is currently read-only.`);
+            } else if (response.status === 404 || errPayload?.code === 'group_not_found') {
+                deps.toastr.error(deps.t`Group not found.`);
+            } else {
+                deps.toastr.error(deps.t`Failed to delete group.`);
+            }
+            return false;
+        }
     }
 
     const result = await response.json();

@@ -2,7 +2,7 @@ import {
     isBoundPresetStateKeyForAvatar,
     rewriteBoundPresetStateKeyAvatar,
 } from '../../public/scripts/lib/bound-preset-state-key.js';
-import { ConflictError } from '../storage/errors.js';
+import { ConflictError, UnreadableResourceError } from '../storage/errors.js';
 import { cloneJsonRecord } from '../storage/json-utils.js';
 import { PRESET_FOLDER_BY_API_ID } from '../storage/repositories/preset-repo.js';
 
@@ -26,9 +26,10 @@ const DISTINCT_PRESET_API_IDS = Object.freeze((() => {
  * @param {import('../storage/repositories/preset-repo.js').PresetRepo} presetRepo
  * @param {string} handle
  * @param {string} avatar
- * @returns {Promise<Array<{ apiId: string, name: string, states: Record<string, any> }>>}
+ * @param {{ allowUnreadable?: boolean }} [options]
+ * @returns {Promise<Array<{ apiId: string, name: string, states: Record<string, any>, hasUnreadable?: boolean }>>}
  */
-export async function collectCharacterBoundPresetStates(presetRepo, handle, avatar) {
+export async function collectCharacterBoundPresetStates(presetRepo, handle, avatar, { allowUnreadable = false } = {}) {
     const trimmedAvatar = String(avatar ?? '').trim();
     if (!trimmedAvatar) {
         return [];
@@ -56,14 +57,27 @@ export async function collectCharacterBoundPresetStates(presetRepo, handle, avat
 
         for (const [key, namespaces] of namespacesByKey.entries()) {
             const states = {};
+            let hasUnreadable = false;
             for (const ns of namespaces) {
-                const doc = await presetRepo.getState(handle, apiId, key, ns);
-                if (doc !== null && doc !== undefined) {
-                    states[ns] = cloneJsonRecord(doc);
+                try {
+                    const doc = await presetRepo.getState(handle, apiId, key, ns);
+                    if (doc !== null && doc !== undefined) {
+                        states[ns] = cloneJsonRecord(doc);
+                    }
+                } catch (err) {
+                    if (err?.code === 'PRESET_DOCUMENT_INVALID' || err instanceof UnreadableResourceError) {
+                        if (allowUnreadable) {
+                            console.warn(`[presets] skipping unreadable character-bound preset state ${apiId}/${key} [${ns}]:`, err.message);
+                            hasUnreadable = true;
+                            continue;
+                        }
+                        throw err;
+                    }
+                    throw err;
                 }
             }
-            if (Object.keys(states).length > 0) {
-                snapshots.push({ apiId, name: key, states });
+            if (Object.keys(states).length > 0 || hasUnreadable) {
+                snapshots.push({ apiId, name: key, states, ...(hasUnreadable ? { hasUnreadable: true } : {}) });
             }
         }
     }

@@ -145,11 +145,35 @@ async function captureChatAndStates(chatRepo, handle, charDir, chatName, repoOpt
     const namespaces = await chatRepo.listStateNamespaces(handle, charDir, chatName, repoOptions);
     const states = {};
     if (namespaces.length > 0) {
-        const batch = await chatRepo.getStateBatch(handle, charDir, chatName, namespaces, repoOptions);
-        for (const [ns, doc] of Object.entries(batch || {})) {
-            if (doc !== null && doc !== undefined) {
-                states[ns] = cloneJsonRecord(doc);
+        try {
+            const batch = await chatRepo.getStateBatch(handle, charDir, chatName, namespaces, repoOptions);
+            for (const [ns, doc] of Object.entries(batch || {})) {
+                if (doc !== null && doc !== undefined) {
+                    states[ns] = cloneJsonRecord(doc);
+                }
             }
+        } catch (err) {
+            if (err instanceof UnreadableResourceError) {
+                if (allowUnreadable) {
+                    console.warn(`[chats] force-deleting unreadable chat state for "${chatName}": ${err.message}`);
+                    for (const ns of namespaces) {
+                        try {
+                            const doc = await chatRepo.getState(handle, charDir, chatName, ns, repoOptions);
+                            if (doc !== null && doc !== undefined) {
+                                states[ns] = cloneJsonRecord(doc);
+                            }
+                        } catch (nsErr) {
+                            if (!(nsErr instanceof UnreadableResourceError)) {
+                                throw nsErr;
+                            }
+                            console.warn(`[chats] skipping unreadable chat state "${chatName}" [${ns}]: ${nsErr.message}`);
+                        }
+                    }
+                    return { unreadable: true, record: cloneJsonRecord(record), states };
+                }
+                throw new ChatValidationError('invalid_resource', 422);
+            }
+            throw err;
         }
     }
     return { record: cloneJsonRecord(record), states };
@@ -163,7 +187,16 @@ async function selectNewestRemainingSoloChat(chatRepo, handle, charDir, excludeN
     }
     const summaries = [];
     for (const entry of entries) {
-        const info = await chatRepo.getInfo(handle, charDir, entry.key.name, { isGroup: false });
+        let info;
+        try {
+            info = await chatRepo.getInfo(handle, charDir, entry.key.name, { isGroup: false });
+        } catch (err) {
+            if (!(err instanceof UnreadableResourceError)) {
+                throw err;
+            }
+            console.warn(`selectNewestRemainingSoloChat: skipping unreadable chat ${charDir}/${entry.key.name}`, err.message);
+            continue;
+        }
         if (!info) {
             continue;
         }
@@ -174,7 +207,7 @@ async function selectNewestRemainingSoloChat(chatRepo, handle, charDir, excludeN
         });
     }
     if (summaries.length === 0) {
-        return entries[0].key.name;
+        return null;
     }
     summaries.sort((a, b) => b.sortTime - a.sortTime);
     return summaries[0].name;
@@ -447,12 +480,14 @@ export async function deleteChatAtomic(
                     try {
                         if (captured) {
                             await chatRepo.delete(handle, resolved.charDir, resolved.name, resolved.repoOptions);
-                            rollbacks.push(async () => {
-                                await chatRepo.saveRaw(handle, resolved.charDir, resolved.name, captured.record, resolved.repoOptions);
-                                for (const [ns, stateDoc] of Object.entries(captured.states)) {
-                                    await chatRepo.setState(handle, resolved.charDir, resolved.name, ns, stateDoc, resolved.repoOptions);
-                                }
-                            });
+                            if (captured.record) {
+                                rollbacks.push(async () => {
+                                    await chatRepo.saveRaw(handle, resolved.charDir, resolved.name, captured.record, resolved.repoOptions);
+                                    for (const [ns, stateDoc] of Object.entries(captured.states)) {
+                                        await chatRepo.setState(handle, resolved.charDir, resolved.name, ns, stateDoc, resolved.repoOptions);
+                                    }
+                                });
+                            }
                         }
 
                         if (groupMode && !_.isEqual(prevGroupSnapshot, nextGroup)) {

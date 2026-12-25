@@ -38,6 +38,7 @@ const mockCharacters = [];
 const mockEventSource = { emit: jest.fn(async () => {}), on: jest.fn(), events: {} };
 const mockChatMetadata = {};
 let mockChatStateTarget = null;
+const popupConfirmMock = jest.fn(async () => 1);
 const popupInputMock = jest.fn();
 const applyIntegrityFromWritePayloadToTargetMock = jest.fn((payload, target, metadata) => {
     if (metadata && typeof payload?.integrity === 'string') {
@@ -137,7 +138,7 @@ jest.unstable_mockModule('../public/scripts/i18n.js', () => ({
 }));
 jest.unstable_mockModule('../public/scripts/popup.js', () => ({
     callGenericPopup: jest.fn(async () => 1),
-    Popup: { show: { confirm: jest.fn(async () => 1), input: popupInputMock } },
+    Popup: { show: { confirm: (...args) => popupConfirmMock(...args), input: popupInputMock } },
     POPUP_TYPE: { CONFIRM: 2 },
     POPUP_RESULT: { AFFIRMATIVE: 1, CUSTOM1: 100 },
 }));
@@ -315,7 +316,8 @@ afterEach(() => {
 });
 
 describe('WorldInfo atomic delete-batch and server trash undo frontend flow', () => {
-    test('deleteWorldInfoWithUndo sends single batch request with idempotency header, warns on invalid_resource, reconciles delta, restores and commits via trash token', async () => {
+    test('deleteWorldInfoWithUndo warns and keeps unreadable books when permanent delete is declined, while reconciling delta and supporting trash undo for valid books', async () => {
+        popupConfirmMock.mockResolvedValueOnce(0);
         const trashBucket = new Map();
         globalThis.fetch = jest.fn(async (url, init = {}) => {
             if (url === '/api/worldinfo/delete-batch') {
@@ -392,6 +394,7 @@ describe('WorldInfo atomic delete-batch and server trash undo frontend flow', ()
 
         const ok = await deleteWorldInfoWithUndo(['BookA', 'BadBook']);
         expect(ok).toBe(true);
+        expect(popupConfirmMock).toHaveBeenCalledTimes(1);
         expect(flushPendingSettingsSaveMock).toHaveBeenCalled();
         expect(toastrMock.warning).toHaveBeenCalledWith('BadBook', 'Some World/Lorebooks could not be read and were not deleted');
         expect(worldInfoMod.world_names).toEqual(['KeepBook', 'BadBook']);
@@ -411,6 +414,79 @@ describe('WorldInfo atomic delete-batch and server trash undo frontend flow', ()
         // Expired token or commit works cleanly
         await onCommit();
         expect(globalThis.fetch).toHaveBeenCalledWith('/api/trash/commit', expect.any(Object));
+    });
+
+    test('deleteWorldInfoWithUndo retries invalid_resource items with undoable: false upon confirmation and scopes undo to trash-staged books', async () => {
+        popupConfirmMock.mockResolvedValueOnce(1);
+        const deleteRequests = [];
+        globalThis.fetch = jest.fn(async (url, init = {}) => {
+            if (url === '/api/worldinfo/delete-batch') {
+                const body = JSON.parse(init.body);
+                deleteRequests.push({ body, idempotencyKey: init.headers['X-Idempotency-Key'] });
+                if (body.undoable === true) {
+                    mockServerWorlds.delete('BookA');
+                    return {
+                        ok: true,
+                        status: 200,
+                        json: async () => ({
+                            ok: true,
+                            undoToken: 'trash-wi-mixed',
+                            deleted: ['BookA'],
+                            failed: [{ name: 'BadBook', code: 'invalid_resource', error: 'Invalid JSON' }],
+                            settingsDelta: { operations: [] },
+                        }),
+                    };
+                }
+                mockServerWorlds.delete('BadBook');
+                return {
+                    ok: true,
+                    status: 200,
+                    json: async () => ({
+                        ok: true,
+                        undoToken: null,
+                        deleted: ['BadBook'],
+                        failed: [],
+                        settingsDelta: { operations: [] },
+                    }),
+                };
+            }
+            if (url === '/api/worldinfo/list') {
+                return {
+                    ok: true,
+                    status: 200,
+                    json: async () => [...mockServerWorlds.keys()].map((name) => ({ file_id: name })),
+                };
+            }
+            if (url === '/api/trash/restore') {
+                mockServerWorlds.set('BookA', { entries: { 0: { uid: 0, content: 'A' } } });
+                return {
+                    ok: true,
+                    status: 200,
+                    text: async () => JSON.stringify({
+                        ok: true,
+                        restored: { repoRecords: [{ kind: 'world_info', name: 'BookA' }] },
+                        settingsDelta: { operations: [] },
+                    }),
+                    json: async () => ({ ok: true }),
+                };
+            }
+            throw new Error(`Unexpected fetch URL: ${url}`);
+        });
+
+        const ok = await deleteWorldInfoWithUndo(['BookA', 'BadBook']);
+        expect(ok).toBe(true);
+        expect(popupConfirmMock).toHaveBeenCalledTimes(1);
+        expect(deleteRequests).toHaveLength(2);
+        expect(deleteRequests[0].body).toEqual({ names: ['BookA', 'BadBook'], undoable: true });
+        expect(deleteRequests[1].body).toEqual({ names: ['BadBook'], undoable: false });
+        expect(deleteRequests[1].idempotencyKey).not.toBe(deleteRequests[0].idempotencyKey);
+        expect(worldInfoMod.world_names).toEqual(['KeepBook']);
+        expect(toastrMock.warning).not.toHaveBeenCalled();
+        expect(showUndoToastMock).toHaveBeenCalledTimes(1);
+
+        const { onUndo } = showUndoToastMock.mock.calls[0][0];
+        await onUndo();
+        expect(worldInfoMod.world_names).toEqual(['KeepBook', 'BookA']);
     });
 
     test('deleteWorldInfoWithUndo handles 503 storage_read_only without clearing state, and restore surfaces 409 restore_collision', async () => {

@@ -8,6 +8,7 @@ import {
     NotFoundError,
     PatchMissingParentError,
     PatchTestFailedError,
+    UnreadableResourceError,
     UnsafePatchPathError,
     UnsupportedPatchOpError,
 } from '../storage/errors.js';
@@ -790,11 +791,32 @@ export async function deletePresetsBatch(owner, { apiId, names, undoable = true,
 
                 const namespaces = await presetRepo.listStateNamespaces(handle, validApiId, name);
                 const states = {};
+                let unreadableStateError = null;
                 for (const ns of namespaces) {
-                    const stateDoc = await presetRepo.getState(handle, validApiId, name, ns);
-                    if (stateDoc !== null && stateDoc !== undefined) {
-                        states[ns] = cloneJsonRecord(stateDoc);
+                    try {
+                        const stateDoc = await presetRepo.getState(handle, validApiId, name, ns);
+                        if (stateDoc !== null && stateDoc !== undefined) {
+                            states[ns] = cloneJsonRecord(stateDoc);
+                        }
+                    } catch (err) {
+                        if (err?.code === 'PRESET_DOCUMENT_INVALID' || err instanceof UnreadableResourceError) {
+                            if (undoable !== false) {
+                                unreadableStateError = err;
+                                break;
+                            }
+                            console.warn(`[presets] force-deleting unreadable preset state ${validApiId}/${name} [${ns}]:`, err.message);
+                            continue;
+                        }
+                        throw err;
                     }
+                }
+                if (unreadableStateError) {
+                    failed.push({
+                        name,
+                        code: 'invalid_resource',
+                        error: unreadableStateError.message || 'Preset state document is not valid JSON.',
+                    });
+                    continue;
                 }
 
                 const skillScope = await inspectUserSkillScope(userRoot, { kind: 'preset', name });
