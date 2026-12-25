@@ -560,18 +560,41 @@ describe('Data Maid SQLite orphan group chat hash parity', () => {
         expect(remaining.body[0].mes).toBe('message from chat B');
     });
 
-    test('skips corrupt preset state and chat rows throwing UnreadableResourceError during generateReport', async () => {
-        const { UnreadableResourceError } = await import('../../../src/storage/errors.js');
-        jest.spyOn(getPresetRepo(), 'listStateRecords').mockResolvedValueOnce([
-            { name: 'Default', namespace: 'corrupt-ns' },
-        ]);
-        jest.spyOn(getPresetRepo(), 'getState').mockRejectedValueOnce(new UnreadableResourceError('preset_state', 'corrupt'));
-        jest.spyOn(getChatRepo(), 'listAll').mockResolvedValueOnce([
-            { key: { charDir: 'Alice', name: 'bad-chat', isGroup: false } },
-        ]);
-        jest.spyOn(getChatRepo(), 'get').mockRejectedValueOnce(new UnreadableResourceError('chat', 'corrupt'));
+    test('skips genuinely corrupt preset state and chat records during generateReport while still protecting valid references', async () => {
+        const protectedImg = ensureFile(path.join(harness.dirs.userImages, 'Alice', 'good-ref.png'), 'img');
+        const orphanImg = ensureFile(path.join(harness.dirs.userImages, 'Alice', 'true-orphan.png'), 'img');
+        ensureFile(path.join(harness.dirs.characters, 'Alice.png'), 'png-stub');
+
+        await getChatRepo().save(
+            handle,
+            'Alice',
+            'valid-chat',
+            { user_name: 'Tester', character_name: 'Alice', chat_metadata: {} },
+            [{ name: 'Alice', is_user: false, mes: '<img src="/user/images/Alice/good-ref.png">' }],
+            null,
+        );
+        await getChatRepo().save(
+            handle,
+            'Alice',
+            'corrupt-chat',
+            { user_name: 'Tester', character_name: 'Alice', chat_metadata: {} },
+            [{ name: 'Alice', is_user: false, mes: 'will be corrupted' }],
+            null,
+        );
+        await getChatRepo().setState(handle, 'Alice', 'valid-chat', 'corrupt-chat-ns', { ok: true });
+        await getPresetRepo().save(handle, 'openai', 'Default', { temperature: 0.7 });
+        await getPresetRepo().setState(handle, 'openai', 'Default', 'corrupt-preset-ns', { ok: true });
+
+        const db = harness.engine._dbFor(handle);
+        db.prepare('UPDATE preset_states SET doc = ? WHERE handle = ? AND name = ? AND namespace = ?')
+            .run('{corrupt-preset-state', handle, 'Default', 'corrupt-preset-ns');
+        db.prepare('UPDATE chats SET doc = ? WHERE handle = ? AND char_dir = ? AND name = ?')
+            .run(JSON.stringify({ header: 'not-an-object', body: 'not-an-array' }), handle, 'Alice', 'corrupt-chat');
+        db.prepare('UPDATE chat_states SET doc = ? WHERE handle = ? AND char_dir = ? AND name = ? AND namespace = ?')
+            .run('{corrupt-chat-state', handle, 'Alice', 'valid-chat', 'corrupt-chat-ns');
 
         const report = await new DataMaidService(handle, harness.dirs).generateReport();
-        expect(Array.isArray(report.images)).toBe(true);
+        expect(report.images).not.toContain(protectedImg);
+        expect(report.images).toContain(orphanImg);
     });
 });

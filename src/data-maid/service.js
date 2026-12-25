@@ -453,7 +453,7 @@ export class DataMaidService {
                         const stateDoc = await presetRepo.getState(this.handle, apiId, record.name, record.namespace);
                         if (stateDoc) collectFromText(JSON.stringify(stateDoc));
                     } catch (err) {
-                        if (!(err instanceof UnreadableResourceError)) throw err;
+                        if (!(err instanceof UnreadableResourceError) && err?.code !== 'PRESET_DOCUMENT_INVALID') throw err;
                     }
                 }
             }
