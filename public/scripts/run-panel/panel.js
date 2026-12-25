@@ -21,6 +21,10 @@ const SIDEBAR_MIN_VIEWPORT_PX = 1024;
 // bound of the sidebar width in panel.css.
 const SIDEBAR_MIN_WIDTH_PX = 255;
 
+function readInlineSheldWidth() {
+    return document.documentElement?.style?.getPropertyValue('--sheldWidth').trim() || '';
+}
+
 /**
  * Width of the chat column in px, from the `--sheldWidth` var the Chat
  * Width setting writes (`${n}vw`). Null when the value is not a plain vw
@@ -87,6 +91,8 @@ export function createRunPanel(options = {}) {
     let unsubscribe = null;
     let pillTimer = null;
     let layoutObserver = null;
+    let lastLayoutWidth = null;
+    let lastSheldWidth = '';
 
     function buildShellHtml() {
         return `
@@ -151,9 +157,11 @@ export function createRunPanel(options = {}) {
 
         renderer = new PanelRenderer(root, rendererOptions);
 
-        window.addEventListener('resize', updateLayout);
+        lastLayoutWidth = window.innerWidth;
+        lastSheldWidth = readInlineSheldWidth();
+        window.addEventListener('resize', onWindowResize);
         // The Chat Width setting writes --sheldWidth on <html>.
-        layoutObserver = new MutationObserver(updateLayout);
+        layoutObserver = new MutationObserver(onRootStyleMutation);
         layoutObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['style'] });
 
         root.querySelector('[data-action="close"]').addEventListener('click', () => {
@@ -172,8 +180,24 @@ export function createRunPanel(options = {}) {
     }
 
     function updateLayout() {
+        lastLayoutWidth = window.innerWidth;
+        lastSheldWidth = readInlineSheldWidth();
         const root = document.getElementById(rootId);
-        if (root) root.dataset.layout = computeLayout().layout;
+        if (!root) return;
+        const nextLayout = computeLayout().layout;
+        if (root.dataset.layout !== nextLayout) {
+            root.dataset.layout = nextLayout;
+        }
+    }
+
+    function onWindowResize() {
+        if (window.innerWidth === lastLayoutWidth) return;
+        updateLayout();
+    }
+
+    function onRootStyleMutation() {
+        if (readInlineSheldWidth() === lastSheldWidth) return;
+        updateLayout();
     }
 
     function panelIsOpen() {
@@ -279,11 +303,13 @@ export function createRunPanel(options = {}) {
 
     function destroy() {
         if (unsubscribe) { unsubscribe(); unsubscribe = null; }
-        window.removeEventListener('resize', updateLayout);
+        window.removeEventListener('resize', onWindowResize);
         if (layoutObserver) {
             layoutObserver.disconnect();
             layoutObserver = null;
         }
+        lastLayoutWidth = null;
+        lastSheldWidth = '';
         if (renderer && typeof renderer.destroy === 'function') renderer.destroy();
         hidePill();
         if (pill) { pill.destroy(); pill = null; }

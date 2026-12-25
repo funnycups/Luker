@@ -48,6 +48,7 @@ import {
     NOTIFICATION_PERMISSION_STORAGE_KEY,
 } from './lib/settings-onboarding-state.js';
 import { getPipViewStatus, updatePipView } from './luker-pip-view.js';
+import { installNativeSystemBarsWatchers as createNativeSystemBarsWatchers } from './shell/native-system-bars-watcher.js';
 import { DEFAULT_IMPERSONATE_SETTINGS, normalizeImpersonateSettings } from './impersonate-core.js';
 import { initImpersonateSettingsUi, syncImpersonateSettingsUi } from './impersonate.js';
 import { isMobile, initMovingUI, favsToHotswap, shouldSendOnEnter, autoFitSendTextAreaDebounced } from './RossAscends-mods.js';
@@ -1351,7 +1352,7 @@ function sampleCompositeBarColor(selectors, fallbackCssColor) {
 
 const pendingNativeBarSyncStyleLinks = new WeakSet();
 const observedNativeBarSyncStyles = new WeakSet();
-let nativeSystemBarsWatchersInstalled = false;
+let nativeSystemBarsWatcher = null;
 
 function styleElementHasImportRule(style) {
     try {
@@ -1377,56 +1378,14 @@ function styleElementHasImportRule(style) {
     return /@import\b/i.test(style?.textContent || '');
 }
 
-function isHeadStyleMutation(records) {
-    for (const record of records) {
-        for (const node of record.addedNodes) {
-            if (node?.nodeType === 1 && (node.tagName === 'STYLE' || node.tagName === 'LINK')) {
-                return true;
-            }
-        }
-        for (const node of record.removedNodes) {
-            if (node?.nodeType === 1 && (node.tagName === 'STYLE' || node.tagName === 'LINK')) {
-                return true;
-            }
-        }
+function ensureNativeSystemBarsWatchers() {
+    if (nativeSystemBarsWatcher) {
+        return nativeSystemBarsWatcher;
     }
-    return false;
-}
-
-function installNativeSystemBarsWatchers() {
-    if (nativeSystemBarsWatchersInstalled) {
-        return;
-    }
-    nativeSystemBarsWatchersInstalled = true;
-
-    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
-        const colorSchemeQuery = window.matchMedia('(prefers-color-scheme: dark)');
-        if (typeof colorSchemeQuery.addEventListener === 'function') {
-            colorSchemeQuery.addEventListener('change', () => {
-                syncNativeSystemBarsColor();
-            });
-        }
-    }
-
-    if (typeof MutationObserver === 'function' && typeof document !== 'undefined') {
-        if (document.documentElement) {
-            const rootAttrObserver = new MutationObserver(() => {
-                syncNativeSystemBarsColor();
-            });
-            rootAttrObserver.observe(document.documentElement, {
-                attributes: true,
-                attributeFilter: ['class', 'style'],
-            });
-        }
-        if (document.head) {
-            const headStyleObserver = new MutationObserver((records) => {
-                if (isHeadStyleMutation(records)) {
-                    syncNativeSystemBarsColor();
-                }
-            });
-            headStyleObserver.observe(document.head, { childList: true });
-        }
-    }
+    nativeSystemBarsWatcher = createNativeSystemBarsWatchers({
+        onSync: () => syncNativeSystemBarsColor(),
+    });
+    return nativeSystemBarsWatcher;
 }
 
 function scheduleNativeSystemBarsSyncAfterPendingStylesheets() {
@@ -1499,7 +1458,7 @@ export function syncNativeSystemBarsColor() {
     if (!canUseNativeSystemBarsColorBridge()) {
         return;
     }
-    installNativeSystemBarsWatchers();
+    ensureNativeSystemBarsWatchers().markSynced();
     scheduleNativeSystemBarsSyncAfterPendingStylesheets();
     const colors = sampleNativeSystemBarColors();
     if (!colors) {

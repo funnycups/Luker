@@ -305,6 +305,42 @@ describe('createRunPanel', () => {
             expect(root.dataset.layout).toBe('drawer');
             panel.destroy();
         });
+
+        test('ignores unrelated root style mutations and height-only window resizes', async () => {
+            setViewport(1280, '50vw');
+            const store = createRunStore();
+            const panel = createRunPanel({ store, t, idPrefix: 'test-run-panel-resize-noop' });
+            panel.init();
+            store.startRun({ mode: 'search' });
+            const root = document.getElementById('test-run-panel-resize-noop');
+            expect(root.dataset.layout).toBe('sidebar');
+
+            const gcsSpy = jest.spyOn(window, 'getComputedStyle');
+            try {
+                // Soft-keyboard height resize mutates --doc-height, position, and fires window resize with unchanged innerWidth.
+                document.documentElement.style.setProperty('--doc-height', '461px');
+                document.documentElement.style.position = 'fixed';
+                window.dispatchEvent(new Event('resize'));
+                await new Promise((resolve) => setTimeout(resolve, 0));
+                document.documentElement.style.position = '';
+                document.documentElement.style.setProperty('--doc-height', '821px');
+                window.dispatchEvent(new Event('resize'));
+                await new Promise((resolve) => setTimeout(resolve, 0));
+
+                expect(gcsSpy).not.toHaveBeenCalled();
+                expect(root.dataset.layout).toBe('sidebar');
+
+                // Changing innerWidth still recomputes layout.
+                Object.defineProperty(window, 'innerWidth', { configurable: true, value: 800 });
+                window.dispatchEvent(new Event('resize'));
+                expect(root.dataset.layout).toBe('drawer');
+            } finally {
+                gcsSpy.mockRestore();
+                document.documentElement.style.removeProperty('--doc-height');
+                document.documentElement.style.removeProperty('position');
+                panel.destroy();
+            }
+        });
     });
 
     test('pillOnStart keeps a closed panel and exposes capsule state across run lifecycle', async () => {
