@@ -1008,7 +1008,7 @@ describe('sd connection binding and preset isolation', () => {
         expect(emitted.some(([k]) => k === 'error')).toBe(false);
     });
 
-    test('resolveSdSecret honors allowed custom secret_key with explicit secret_id while rejecting unsafe keys and preserving fallback scope', async () => {
+    test('resolveSdSecret honors allowlisted chat secret_key with explicit secret_id while ignoring arbitrary keys and preserving fallback scope', async () => {
         const { resolveSdSecret } = await import('../src/luker-dispatch/providers/sd/sd-auth.js');
         const { SecretManager } = await import('../src/secrets/manager.js');
 
@@ -1018,12 +1018,28 @@ describe('sd connection binding and preset isolation', () => {
             fs.mkdirSync(directories.backups, { recursive: true });
             const manager = new SecretManager(directories);
 
+            const openaiId = manager.writeSecret('api_key_openai', 'sk-openai-777', 'OpenAI Image Key');
             const extKeyName = 'ext:custom-img.token';
             const extId = manager.writeSecret(extKeyName, 'sk-ext-custom-777', 'Ext Image Key');
             const customId = manager.writeSecret('api_key_custom', 'sk-global-custom-111', 'Global Custom');
 
-            // Explicit secret_id + allowed custom secret_key resolves the exact custom bucket entry
+            // Explicit secret_id + allowlisted chat candidate secret_key resolves that exact bucket entry
             const resolved = resolveSdSecret(
+                {
+                    user: { directories },
+                    body: {
+                        secret_id: openaiId,
+                        secret_key: 'api_key_openai',
+                        strict_secret_id: true,
+                    },
+                },
+                ['api_key_custom_openai_sd'],
+                { allowEmpty: false },
+            );
+            expect(resolved).toBe('sk-openai-777');
+
+            // Non-allowlisted custom secret_key values are ignored and cannot probe arbitrary buckets
+            expect(() => resolveSdSecret(
                 {
                     user: { directories },
                     body: {
@@ -1034,8 +1050,7 @@ describe('sd connection binding and preset isolation', () => {
                 },
                 ['api_key_custom_openai_sd'],
                 { allowEmpty: false },
-            );
-            expect(resolved).toBe('sk-ext-custom-777');
+            )).toThrow(/not found/i);
 
             // Unsafe secret_key values are ignored and do not override primary lookup
             const resolvedWithBadKey = resolveSdSecret(
@@ -1052,12 +1067,12 @@ describe('sd connection binding and preset isolation', () => {
             );
             expect(resolvedWithBadKey).toBe('sk-global-custom-111');
 
-            // Without explicit secret_id, body.secret_key does not probe arbitrary custom buckets
+            // Without explicit secret_id, body.secret_key does not override primary lookup
             const resolvedWithoutId = resolveSdSecret(
                 {
                     user: { directories },
                     body: {
-                        secret_key: extKeyName,
+                        secret_key: 'api_key_openai',
                     },
                 },
                 ['api_key_custom_openai_sd'],

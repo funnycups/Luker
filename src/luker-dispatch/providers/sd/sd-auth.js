@@ -9,7 +9,6 @@ import { isAbortError } from '../../../endpoints/backends/model-list-probe-utils
 import { dispatchLog as console } from '../../logging.js';
 import { fetchGeneratedMediaResponse } from './download-image.js';
 import {
-    isAllowedSecretKey,
     parseRequestedSecretId,
     parseStrictSecretId,
     resolveRequestSecret,
@@ -160,9 +159,10 @@ export function resolveSdSecret(ctx, primaryKeys, { allowEmpty = false, includeA
         );
     }
 
-    const rawSecretKey = typeof ctx?.body?.secret_key === 'string' ? ctx.body.secret_key.trim() : '';
-    const requestedSecretKey = explicitSecretId && isAllowedSecretKey(rawSecretKey)
-        ? rawSecretKey
+    const requestedSecretKey = explicitSecretId
+        && typeof ctx?.body?.secret_key === 'string'
+        && CHAT_CANDIDATE_SECRET_KEYS.includes(ctx.body.secret_key.trim())
+        ? ctx.body.secret_key.trim()
         : '';
     const orderedKeys = requestedSecretKey
         ? [requestedSecretKey, ...keys.filter(k => k !== requestedSecretKey)]

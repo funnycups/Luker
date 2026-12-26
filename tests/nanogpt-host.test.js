@@ -42,7 +42,6 @@ const secretsMock = {
     SECRET_KEYS: { NANOGPT: 'api_key_nanogpt' },
     SECRETS_FILE: 'secrets.json',
     allowKeysExposure: false,
-    isAllowedSecretKey: (key) => typeof key === 'string' && key.length > 0,
     writeSecret: jest.fn(),
 };
 jest.unstable_mockModule('../src/endpoints/secrets.js', () => secretsMock);

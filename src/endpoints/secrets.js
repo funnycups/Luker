@@ -11,7 +11,6 @@ import {
     deleteSecret,
     getAllSecrets,
     getHostSecretKey,
-    isAllowedSecretKey,
     isKeysExposureAllowed,
     migrateFlatSecrets,
     parseRequestedSecretId,
@@ -36,7 +35,6 @@ export {
     deleteSecret,
     getAllSecrets,
     getHostSecretKey,
-    isAllowedSecretKey,
     isKeysExposureAllowed,
     migrateFlatSecrets,
     parseRequestedSecretId,
@@ -55,7 +53,7 @@ router.post('/write', (request, response) => {
     try {
         const { key, value, label, activate = true } = request.body || {};
 
-        if (!isAllowedSecretKey(key) || typeof value !== 'string' || typeof activate !== 'boolean'
+        if (typeof key !== 'string' || !key || typeof value !== 'string' || typeof activate !== 'boolean'
             || (label !== undefined && typeof label !== 'string')) {
             return response.status(400).send('Invalid key or value');
         }
@@ -108,7 +106,7 @@ router.post('/find', (request, response) => {
     try {
         const { key, id } = request.body || {};
 
-        if (!isAllowedSecretKey(key) || (id !== undefined && id !== null && typeof id !== 'string')) {
+        if (typeof key !== 'string' || !key || (id !== undefined && id !== null && typeof id !== 'string')) {
             return response.status(400).send('Key is required');
         }
 
@@ -136,7 +134,7 @@ router.post('/delete', (request, response) => {
     try {
         const { key, id } = request.body || {};
 
-        if (!isAllowedSecretKey(key) || (id !== undefined && id !== null && typeof id !== 'string')) {
+        if (typeof key !== 'string' || !key || (id !== undefined && id !== null && typeof id !== 'string')) {
             return response.status(400).send('Key and ID are required');
         }
 
@@ -157,7 +155,7 @@ router.post('/rotate', (request, response) => {
     try {
         const { key, id } = request.body || {};
 
-        if (!isAllowedSecretKey(key) || typeof id !== 'string' || !id.trim()) {
+        if (typeof key !== 'string' || !key || typeof id !== 'string' || !id.trim()) {
             return response.status(400).send('Key and ID are required');
         }
 
@@ -178,7 +176,7 @@ router.post('/rename', (request, response) => {
     try {
         const { key, id, label } = request.body || {};
 
-        if (!isAllowedSecretKey(key) || typeof id !== 'string' || !id.trim() || typeof label !== 'string' || !label.trim()) {
+        if (typeof key !== 'string' || !key || typeof id !== 'string' || !id.trim() || typeof label !== 'string' || !label.trim()) {
             return response.status(400).send('Key, ID, and label are required');
         }
 

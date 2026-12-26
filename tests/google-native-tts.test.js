@@ -27,7 +27,6 @@ const secretsMock = {
         }
     },
     SECRET_KEYS: { MAKERSUITE: 'makersuite', VERTEXAI: 'vertexai' },
-    isAllowedSecretKey: (key) => typeof key === 'string' && key.length > 0,
 };
 jest.unstable_mockModule('../src/endpoints/secrets.js', () => secretsMock);
 jest.unstable_mockModule('../src/secrets/manager.js', () => secretsMock);
