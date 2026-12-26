@@ -168,6 +168,20 @@ Configure the AI connection, generation preset, skills, custom tools, window beh
 - **Window** — choose **Workbench default size** (`Small window` / `Large window`), configure the shared **Run panel** auto-open toggle and **Run panel default size**, control **Background system notifications** for **AI Assistant** and **Image Studio** when **Generation Complete Notification** is enabled in User Settings while always showing in-app completion notices with one-click session jump-back, set the `Alt+W` shortcut, or reset both windows' desktop and mobile positions immediately.
 - **Suggestions** — enable or disable individual local check rules.
 
+## Automatic Performance Monitoring
+
+Luker monitors page responsiveness across browsers, desktop, Android, iOS, and HarmonyOS. It watches for event-handler blocking, sustained long frames, abnormal page node growth, critical system memory pressure, and recovered page renderer exits. After repeated renderer exits within a short window, automatic reloads pause.
+
+When an issue crosses alert thresholds, a single centered alert dialog opens with preliminary clues and action buttons:
+
+- **Investigate in Workbench** — captures a short performance snapshot when supported for live frontend lag alerts, with a **Skip sampling and continue** option, then opens a new **AI Assistant** session with the captured report. When an AI connection is ready, the investigation prompt sends immediately; when no connection is configured yet, **AI Assistant** opens with the prompt prefilled as a draft and prompts you to select a connection in **API & Presets** before sending.
+- **Export diagnostics bundle** — downloads a diagnostics bundle when Workbench is unavailable or after a renderer recovery event.
+- **View full performance summary** — expands the collected performance summary inside the alert dialog when Workbench is unavailable.
+- **Mute for this session** — silences further performance alerts until the next reload.
+- **Close** — dismisses the alert dialog.
+
+Inside **AI Assistant**, the investigation begins with read-only inspection of event hotspots, long frames, page node trends, slow regex statistics, short profiling samples, and native memory or renderer-exit records. **AI Assistant** presents the root cause and proposed fix for your confirmation before modifying extensions, scripts, presets, or settings. After you approve and apply a fix, **AI Assistant** captures a fresh performance snapshot to verify the result.
+
 ## Related pages
 
 - [Memory Graph](/features/memory-graph) — long-term memory extraction, recall, and structure

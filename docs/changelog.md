@@ -24,6 +24,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Fixed interface lag during frequent UI and settings updates while Workbench or confirmation dialogs are open.
 - Added file attachment support in AI Assistant alongside images, persisting uploaded files per session with branch copying and session cleanup, mounting them read-only in the virtual filesystem for on-demand inspection, and sending supported document files natively when enabled.
 - Added in-app completion notices with one-click session jump-back and optional background system notifications gated by User Settings Generation Complete Notification for AI Assistant and Image Studio.
+- Added automatic cross-platform page performance monitoring with a centered alert dialog for event blocking, sustained long frames, abnormal page node growth, critical memory pressure, and recovered renderer exits, routing directly into a new AI Assistant investigation session with read-only diagnostics, confirmation before edits, and post-fix verification.
 
 ### CardApp Studio
 
