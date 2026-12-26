@@ -6,8 +6,12 @@ import path from 'node:path';
 
 import { copyBackendTree } from '../desktop-app/scripts/prepare-backend.mjs';
 import { stageMobileRuntime } from '../scripts/stage-mobile-runtime.mjs';
-import { getVersion, resolveBuildMetadata } from '../src/util.js';
-import { formatLukerDisplayVersion } from '../public/scripts/util/version-display.js';
+import { getVersion, resolveBuildMetadata, resolveEnvGitMetadata } from '../src/util.js';
+import {
+    formatCompactVersion,
+    formatLukerDisplayVersion,
+    parseNpmDevVersion,
+} from '../public/scripts/util/version-display.js';
 
 const tempDirs = [];
 
@@ -325,5 +329,86 @@ describe('build commit metadata and extended version identity', () => {
             gitRevision: 'c609d9312',
             gitTag: null,
         })).toBe('Luker 2.9.0 (c609d9312)');
+    });
+});
+
+describe('version info contract', () => {
+    test('pkgVersion carries the compatibility version read from /version', async () => {
+        const version = await getVersion();
+
+        expect(version.pkgVersion).toBe(version.stCompatVersion);
+        expect(version.pkgVersion).toMatch(/^\d+\.\d+\.\d+(?:[-+].*)?$/);
+    });
+
+    test('the fork version stays available as lukerVersion', async () => {
+        const version = await getVersion();
+
+        expect(version.lukerVersion).toMatch(/^\d+\.\d+\.\d+(?:[-+].*)?$/);
+        expect(version.agent).toBe(`Luker:${version.lukerVersion}:Cohee#1207`);
+        expect(version.compatAgent).toBe(`Luker:${version.stCompatVersion}:Cohee#1207`);
+    });
+
+    test('resolveEnvGitMetadata normalizes 40-char SHA to 9 chars and trims branch', () => {
+        const fullSha = 'a8bd55a9e1234567890abcdef1234567890abcde';
+        expect(resolveEnvGitMetadata({
+            LUKER_GIT_REVISION: `  ${fullSha}  `,
+            LUKER_GIT_BRANCH: ' release ',
+        })).toEqual({
+            gitRevision: 'a8bd55a9e',
+            gitBranch: 'release',
+        });
+        expect(resolveEnvGitMetadata({
+            LUKER_GIT_REVISION: 'a8bd55a9e',
+            LUKER_GIT_BRANCH: '',
+        })).toEqual({
+            gitRevision: 'a8bd55a9e',
+            gitBranch: null,
+        });
+        expect(resolveEnvGitMetadata({})).toEqual({
+            gitRevision: null,
+            gitBranch: null,
+        });
+    });
+});
+
+describe('version display formatting', () => {
+    test('parseNpmDevVersion parses prerelease-based and stable-based npm @dev versions', () => {
+        expect(parseNpmDevVersion('2.9.0-rc.6.dev.20261128.42.ga3bc0ea')).toEqual({
+            baseVersion: '2.9.0-rc.6',
+            date: '20261128',
+            runNumber: '42',
+            sha: 'a3bc0ea',
+        });
+
+        expect(parseNpmDevVersion('2.9.1-0.dev.20261128.7.g0012345')).toEqual({
+            baseVersion: '2.9.1',
+            date: '20261128',
+            runNumber: '7',
+            sha: '0012345',
+        });
+
+        expect(parseNpmDevVersion('2.9.0')).toBeNull();
+        expect(parseNpmDevVersion('2.9.0-rc.6')).toBeNull();
+    });
+
+    test('formatLukerDisplayVersion formats npm @dev versions like git builds while leaving other builds unchanged', () => {
+        expect(formatLukerDisplayVersion('2.9.0-rc.6.dev.20261128.42.ga3bc0ea'))
+            .toBe('Luker 2.9.0-rc.6 \'dev\' (a3bc0ea)');
+
+        expect(formatLukerDisplayVersion('2.9.1-0.dev.20261128.7.g0012345'))
+            .toBe('Luker 2.9.1 \'dev\' (0012345)');
+
+        expect(formatLukerDisplayVersion('2.9.0'))
+            .toBe('Luker 2.9.0');
+
+        expect(formatLukerDisplayVersion('2.9.0-rc.6', { gitBranch: 'release', gitRevision: 'a3bc0ea' }))
+            .toBe('Luker 2.9.0-rc.6 \'release\' (a3bc0ea)');
+    });
+
+    test('formatCompactVersion shortens npm @dev versions and preserves regular versions', () => {
+        expect(formatCompactVersion('2.9.0-rc.6.dev.20261128.42.ga3bc0ea')).toBe('2.9.0-rc.6-dev (a3bc0ea)');
+        expect(formatCompactVersion('2.9.1-0.dev.20261128.7.g0012345')).toBe('2.9.1-dev (0012345)');
+        expect(formatCompactVersion('2.9.0-rc.6')).toBe('2.9.0-rc.6');
+        expect(formatCompactVersion('2.9.0')).toBe('2.9.0');
     });
 });

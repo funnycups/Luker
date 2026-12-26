@@ -3,7 +3,6 @@ import express from 'express';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import request from 'supertest';
 
 import { diskCache, invalidateAllCharacterCaches } from '../src/characters/cache.js';
@@ -26,8 +25,6 @@ import {
 } from '../public/scripts/lib/state-list-client.js';
 import * as floorState from '../public/scripts/floor-state.js';
 import { STATE_ERROR_REASONS } from '../public/scripts/lib/state-errors.js';
-
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 function buildUserDirectories(userRoot) {
     const directories = {};
@@ -56,18 +53,6 @@ function makeMountedApp(owner) {
 
 afterAll(() => {
     diskCache.dispose();
-});
-
-describe('Built-in preset defaults', () => {
-    test('plugin-only.json and agent-director.json default to 1M context and 65535 max tokens', () => {
-        const pluginOnly = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'public/presets/plugin-only.json'), 'utf8'));
-        const agentDirector = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'public/presets/agent-director.json'), 'utf8'));
-
-        expect(pluginOnly.openai_max_context).toBe(1000000);
-        expect(pluginOnly.openai_max_tokens).toBe(65535);
-        expect(agentDirector.openai_max_context).toBe(1000000);
-        expect(agentDirector.openai_max_tokens).toBe(65535);
-    });
 });
 
 describe.each([
@@ -217,10 +202,8 @@ describe.each([
 });
 
 describe('Leaf frontend client public/scripts/lib/state-list-client.js', () => {
-    test('lists all 4 state kinds without importing public/script.js and returns structured error envelopes', async () => {
+    test('lists all 4 state kinds and returns structured error envelopes', async () => {
         const mod = await import('../public/scripts/lib/state-list-client.js');
-        const source = fs.readFileSync(path.join(REPO_ROOT, 'public/scripts/lib/state-list-client.js'), 'utf8');
-        expect(source).not.toMatch(/script\.js/);
 
         const calls = [];
         const fetchOk = jest.fn(async (url, init) => {

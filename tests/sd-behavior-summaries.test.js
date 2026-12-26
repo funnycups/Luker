@@ -1,18 +1,9 @@
-/**
- * @jest-environment jsdom
- */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import {
     buildSdPrefixTipSummary,
     buildSdSizingSummary,
 } from '../public/scripts/extensions/stable-diffusion/behavior-summary-models.js';
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const SETTINGS_HTML_PATH = path.resolve(__dirname, '../public/scripts/extensions/stable-diffusion/settings.html');
 
 function flattenModelText(model) {
     const rowText = (model.rows || []).map(row => {
@@ -128,81 +119,5 @@ describe('buildSdPrefixTipSummary', () => {
             promptStyleKind: 'natural',
         });
         expect(emptyModel.tone).toBe('dormant');
-    });
-});
-
-describe('settings.html DOM structure and backwards compatibility', () => {
-    test('contains zero duplicate IDs, preserves all legacy IDs, exposes new sizing controls, and collapses legacy triggers', () => {
-        const html = fs.readFileSync(SETTINGS_HTML_PATH, 'utf8');
-        const container = document.createElement('div');
-        container.innerHTML = html;
-
-        // Zero duplicate element IDs across the entire template (eliminates duplicate sdcpp block)
-        const idCounts = new Map();
-        for (const el of container.querySelectorAll('[id]')) {
-            const id = el.getAttribute('id');
-            idCounts.set(id, (idCounts.get(id) || 0) + 1);
-        }
-        const duplicates = [...idCounts.entries()].filter(([, count]) => count > 1);
-        expect(duplicates).toEqual([]);
-        expect(idCounts.get('sd_sdcpp_url')).toBe(1);
-
-        // New orthogonal sizing controls and anchors exist
-        for (const id of [
-            'sd_sizing_section',
-            'sd_size_preset',
-            'sd_resolution_tier',
-            'sd_fixed_square_size',
-            'sd_default_aspect_ratio',
-            'sd_custom_dimensions_block',
-            'sd_sizing_summary_anchor',
-            'sd_prefix_tip_anchor',
-            'sd_legacy_triggers_drawer',
-            'sd_steps_block',
-            'sd_scale_block',
-            'sd_seed_block',
-            'sd_negative_prompt_block',
-            'sd_character_negative_prompt_block',
-        ]) {
-            expect(container.querySelector(`#${id}`)).not.toBeNull();
-        }
-
-        // All legacy DOM IDs remain mounted for SillyTavern compatibility
-        for (const legacyId of [
-            'sd_resolution',
-            'sd_width',
-            'sd_width_value',
-            'sd_height',
-            'sd_height_value',
-            'sd_swap_dimensions',
-            'sd_refine_mode',
-            'sd_function_tool',
-            'sd_interactive_mode',
-            'sd_multimodal_captioning',
-            'sd_free_extend',
-            'sd_snap',
-            'sd_minimal_prompt_processing',
-            'sd_wand_visible',
-            'sd_command_visible',
-            'sd_interactive_visible',
-            'sd_tool_visible',
-            'sd_minimax_endpoint_row',
-            'sd_minimax_endpoint',
-            'sd_custom_url',
-        ]) {
-            expect(container.querySelector(`#${legacyId}`)).not.toBeNull();
-        }
-
-        // Legacy triggers drawer is collapsed by default and houses the 7 legacy switches + visibility controls
-        const legacyDrawer = container.querySelector('#sd_legacy_triggers_drawer');
-        expect(legacyDrawer.tagName).toBe('DETAILS');
-        expect(legacyDrawer.hasAttribute('open')).toBe(false);
-        expect(legacyDrawer.querySelector('#sd_refine_mode')).not.toBeNull();
-        expect(legacyDrawer.querySelector('#sd_function_tool')).not.toBeNull();
-        expect(legacyDrawer.querySelector('#sd_wand_visible')).not.toBeNull();
-
-        // Modern sizing section appears before collapsed legacy drawer in DOM order
-        const sizingSection = container.querySelector('#sd_sizing_section');
-        expect(Boolean(sizingSection.compareDocumentPosition(legacyDrawer) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
     });
 });

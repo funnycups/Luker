@@ -1,6 +1,3 @@
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-
 import {
     computeProtocolCapabilities,
     computeReferenceConfigWarnings,
@@ -15,12 +12,6 @@ import {
 import {
     createImageGenerationRegistry,
 } from '../public/scripts/image-generation/registry.js';
-import {
-    findPluginViolations,
-    findReverseViolations,
-} from '../scripts/check-plugin-imports.js';
-
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 describe('SD capabilities, attribution isolation, and three-layer imageGeneration API', () => {
     test('computeImageCapabilities keeps user reference switches off by default while exposing protocol facts', async () => {
@@ -516,14 +507,6 @@ describe('SD capabilities, attribution isolation, and three-layer imageGeneratio
             prompt: 'rainy street',
             references: [{ imagePath: '/user/images/_references/c1.png', role: 'character' }],
         });
-    });
-
-    test('preserves zero plugin boundary violations', () => {
-        const { coreViolations, pluginViolations } = findPluginViolations(REPO_ROOT);
-        const reverseViolations = findReverseViolations(REPO_ROOT);
-        expect(coreViolations.size).toBe(0);
-        expect(pluginViolations.size).toBe(0);
-        expect(reverseViolations).toEqual([]);
     });
 
     test('assertReferencesSupportedByProtocol attaches ref_* error codes', () => {

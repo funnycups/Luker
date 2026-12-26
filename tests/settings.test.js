@@ -2,23 +2,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterEach, beforeAll, describe, expect, test } from '@jest/globals';
+import { afterEach, beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
 
-import { buildSettingsResponse } from '../src/endpoints/settings.js';
-import { initStorage } from '../src/storage/index.js';
+import { buildSettingsResponse, router } from '../src/endpoints/settings.js';
+import { getSettingsRepo, getStorageEngine, initStorage } from '../src/storage/index.js';
+import { setConfigFilePath } from '../src/util.js';
 
 const tempRoots = [];
 const directoriesByHandle = new Map();
-
-beforeAll(async () => {
-    await initStorage({
-        directoriesByHandle: (handle) => {
-            const dirs = directoriesByHandle.get(handle);
-            if (!dirs) throw new Error(`unknown handle ${handle}`);
-            return dirs;
-        },
-    });
-});
 
 function writeJson(filePath, value) {
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
@@ -70,14 +61,23 @@ function createRequestFixture() {
     };
 }
 
-afterEach(() => {
-    for (const root of tempRoots.splice(0, tempRoots.length)) {
-        fs.rmSync(root, { recursive: true, force: true });
-    }
-    directoriesByHandle.clear();
-});
-
 describe('buildSettingsResponse', () => {
+    beforeAll(async () => {
+        await initStorage({
+            directoriesByHandle: (handle) => {
+                const dirs = directoriesByHandle.get(handle);
+                if (!dirs) throw new Error(`unknown handle ${handle}`);
+                return dirs;
+            },
+        });
+    });
+
+    afterEach(() => {
+        for (const root of tempRoots.splice(0, tempRoots.length)) {
+            fs.rmSync(root, { recursive: true, force: true });
+        }
+        directoriesByHandle.clear();
+    });
     test('bootstrap keeps the complete stored settings separate from its partial preset inventory', async () => {
         const request = createRequestFixture();
         const { directories } = request.user;
@@ -129,5 +129,70 @@ describe('buildSettingsResponse', () => {
         expect(response.openai_settings).toHaveLength(1);
         expect(response.instruct).toHaveLength(1);
         expect(response.instruct[0]?.name).toBe('Guide');
+    });
+});
+
+describe('POST /restore-snapshot', () => {
+    let root;
+    let current;
+    let snapshot;
+    let restore;
+
+    beforeAll(() => {
+        setConfigFilePath(path.resolve('../default/config.yaml'));
+        restore = router.stack.find(layer => layer.route?.path === '/restore-snapshot').route.stack.at(-1).handle;
+    });
+
+    beforeEach(async () => {
+        root = fs.mkdtempSync(path.join(os.tmpdir(), 'st-settings-'));
+        current = path.join(root, 'settings.json');
+        snapshot = path.join(root, 'settings_alice_test.json');
+        fs.writeFileSync(current, '{"old":true}');
+        await initStorage({
+            mode: 'fs',
+            directoriesByHandle: () => ({ root, backups: root }),
+        });
+    });
+
+    afterEach(async () => {
+        jest.restoreAllMocks();
+        const engine = getStorageEngine();
+        if (engine && typeof engine.close === 'function') {
+            await engine.close();
+        }
+        fs.rmSync(root, { recursive: true, force: true });
+    });
+
+    async function restoreSnapshot(content) {
+        fs.writeFileSync(snapshot, content);
+        const user = { profile: { handle: 'alice' }, directories: { root, backups: root } };
+        let code;
+        const res = {
+            sendStatus: jest.fn(status => { code = status; }),
+            status: jest.fn(status => { code = status; return res; }),
+            send: jest.fn(),
+        };
+        await restore({ user, body: { name: path.basename(snapshot) } }, res);
+        return code;
+    }
+
+    test.each(['{"truncated":', 'null', '[]', '42'])('rejects invalid snapshot %s and keeps the current settings', async content => {
+        expect(await restoreSnapshot(content)).toBe(400);
+        expect(fs.readFileSync(current, 'utf8')).toBe('{"old":true}');
+    });
+
+    test('restores valid settings', async () => {
+        const content = '{"theme":"night", "extensions":{"x":false}}';
+        expect(await restoreSnapshot(content)).toBe(204);
+        expect(JSON.parse(fs.readFileSync(current, 'utf8'))).toEqual({ theme: 'night', extensions: { x: false } });
+    });
+
+    test('a failed replacement leaves both files intact', async () => {
+        jest.spyOn(console, 'error').mockImplementation(() => {});
+        const repo = getSettingsRepo();
+        jest.spyOn(repo, 'save').mockRejectedValueOnce(new Error('Simulated write failure'));
+        expect(await restoreSnapshot('{"new":true}')).toBe(500);
+        expect(fs.readFileSync(current, 'utf8')).toBe('{"old":true}');
+        expect(fs.readFileSync(snapshot, 'utf8')).toBe('{"new":true}');
     });
 });

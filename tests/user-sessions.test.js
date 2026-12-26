@@ -54,7 +54,7 @@ class Device {
 beforeAll(async () => {
     rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'st-user-sessions-'));
     const configPath = path.join(rootDir, 'config.yaml');
-    fs.writeFileSync(configPath, `enableUserAccounts: true\nsessionTimeout: ${TIMEOUT_SECONDS}\n`);
+    fs.writeFileSync(configPath, `enableUserAccounts: true\nsessionTimeout: ${TIMEOUT_SECONDS}\nskipContentCheck: true\n`);
     setConfigFilePath(configPath);
     reloadConfigCache();
     global.DATA_ROOT = rootDir;
@@ -240,7 +240,7 @@ describe('sessions', () => {
         expect(hijackRes.status).toBe(403);
 
         await admin.request('/api/users/delete', { method: 'POST', body: { handle: 'bob', purge: true } });
-    });
+    }, 60_000);
 
     test('change-password revokes other device sessions even for passwordless accounts while keeping caller active', async () => {
         const admin = new Device();

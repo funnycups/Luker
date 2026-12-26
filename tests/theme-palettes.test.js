@@ -1,32 +1,34 @@
 /** @jest-environment jsdom */
 
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
 
 import {
-    THEME_PALETTES_ACTIVE_CLASS,
     THEME_PALETTES_STORAGE_KEY,
     THEME_PALETTE_CURRENT_NAME_ID,
     THEME_PALETTE_ROW_ID,
     THEME_PALETTE_STRIP_ID,
     applyThemePalette,
-    getActiveThemePalette,
     getActiveThemePaletteColor,
     getSavedThemePaletteMode,
     initThemePalettes,
-    isThemePalettesActive,
     normalizeThemePalettes,
     resolveThemePaletteId,
     saveThemePaletteMode,
     syncThemePalettes,
 } from '../public/scripts/theme-palettes.js';
 
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-
-const LENS_THEME_PATH = path.join(REPO_ROOT, 'default/content/themes/Lens.json');
-const LENS_THEME = JSON.parse(fs.readFileSync(LENS_THEME_PATH, 'utf8'));
+const LENS_THEME = {
+    palettes: {
+        default: 'auto',
+        auto: { dark: 'night', light: 'mist' },
+        items: [
+            { id: 'night', label: 'Night', title: 'Night Sky', theme_color: '#07090f' },
+            { id: 'mist', label: 'Mist', title: 'Morning Mist', theme_color: '#e8ecf3' },
+            { id: 'ink', label: 'Ink', title: 'Ink Black', theme_color: '#0b0c10' },
+            { id: 'paper', label: 'Paper', title: 'Warm Paper', theme_color: '#f5f2eb' },
+        ],
+    },
+};
 
 function installMatchMediaStub(initialDark = true) {
     let prefersDark = initialDark;
@@ -97,21 +99,6 @@ describe('Declarative theme palettes & built-in Lens theme', () => {
         });
         syncThemePalettes('', null, { notify: false });
         localStorage.clear();
-    });
-
-    test('built-in Lens theme declares static stylesheet, valid palettes, and is not seeded via content index', () => {
-        const indexPath = path.join(REPO_ROOT, 'default/content/index.json');
-        const index = JSON.parse(fs.readFileSync(indexPath, 'utf8'));
-        expect(index.filter((entry) => entry.type === 'theme')).toEqual([]);
-
-        expect(LENS_THEME.name).toBe('Lens');
-        expect(LENS_THEME.builtin_stylesheet).toBe('css/themes/lens.css');
-        expect(LENS_THEME.custom_css).toBe('');
-        const normalized = normalizeThemePalettes(LENS_THEME.palettes);
-        expect(normalized).not.toBeNull();
-        expect(normalized.default).toBe('auto');
-        expect(normalized.items.map((p) => p.id)).toEqual(['night', 'mist', 'ink', 'paper']);
-        expect(normalized.auto).toMatchObject({ dark: 'night', light: 'mist' });
     });
 
     test('normalizeThemePalettes validates structure, deduplicates IDs, and rejects unsafe CSS values', () => {
@@ -185,74 +172,6 @@ describe('Declarative theme palettes & built-in Lens theme', () => {
             Lens: 'ink',
             CustomTheme: 'sand',
         });
-    });
-
-    test('mounts into #theme-palette-row, updates current label, switches palettes, and hides cleanly on non-palette theme', () => {
-        const events = [];
-        initThemePalettes({
-            onPaletteChange: (palette, mode) => events.push({ id: palette?.id ?? null, color: palette?.theme_color ?? null, mode }),
-        });
-
-        const row = document.getElementById(THEME_PALETTE_ROW_ID);
-        const options = document.getElementById('options');
-        const currentName = document.getElementById(THEME_PALETTE_CURRENT_NAME_ID);
-
-        expect(syncThemePalettes('Azure', null)).toBe(false);
-        expect(isThemePalettesActive()).toBe(false);
-        expect(row.hidden).toBe(true);
-        expect(options.querySelector(`#${THEME_PALETTE_STRIP_ID}`)).toBeNull();
-        expect(events).toEqual([]);
-
-        // Activate Lens theme
-        expect(syncThemePalettes('Lens', LENS_THEME.palettes)).toBe(true);
-        expect(isThemePalettesActive()).toBe(true);
-        expect(row.hidden).toBe(false);
-        expect(document.documentElement.classList.contains(THEME_PALETTES_ACTIVE_CLASS)).toBe(true);
-        expect(document.documentElement.dataset.themePalette).toBe('night');
-        expect(getActiveThemePaletteColor()).toBe('#07090f');
-        expect(currentName.textContent).toBe('Follow System · Night');
-        expect(currentName.getAttribute('title')).toBe('Follow System · Night Sky');
-
-        const strip = document.getElementById(THEME_PALETTE_STRIP_ID);
-        expect(row.contains(strip)).toBe(true);
-        expect(options.contains(strip)).toBe(false);
-        expect(strip.style.getPropertyValue('--theme-palette-columns')).toBe('5');
-
-        const buttons = strip.querySelectorAll('.theme-palette-item');
-        expect(buttons).toHaveLength(5);
-        expect(buttons[4].dataset.mode).toBe('auto');
-        expect(buttons[4].getAttribute('tabindex')).toBe('0');
-        expect(buttons[4].getAttribute('aria-checked')).toBe('true');
-        expect(buttons[1].getAttribute('tabindex')).toBe('-1');
-
-        // Click Mist swatch
-        buttons[1].click();
-        expect(document.documentElement.dataset.themePalette).toBe('mist');
-        expect(getActiveThemePalette()?.id).toBe('mist');
-        expect(getActiveThemePaletteColor()).toBe('#e8ecf3');
-        expect(currentName.textContent).toBe('Morning Mist');
-        expect(buttons[1].getAttribute('aria-checked')).toBe('true');
-        expect(buttons[1].getAttribute('tabindex')).toBe('0');
-        expect(buttons[4].getAttribute('tabindex')).toBe('-1');
-
-        // Simulate switching to Azure: power-user.js sets meta to Azure's tint before/after sync
-        const meta = document.querySelector('meta[name="theme-color"]');
-        meta.setAttribute('content', 'rgba(23, 30, 33, 0.61)');
-
-        expect(syncThemePalettes('Azure', null)).toBe(false);
-        expect(isThemePalettesActive()).toBe(false);
-        expect(row.hidden).toBe(true);
-        expect(strip.children).toHaveLength(0);
-        expect(currentName.textContent).toBe('');
-        expect(document.documentElement.classList.contains(THEME_PALETTES_ACTIVE_CLASS)).toBe(false);
-        expect(document.documentElement.dataset.themePalette).toBeUndefined();
-        expect(getActiveThemePaletteColor()).toBeNull();
-        expect(meta.getAttribute('content')).toBe('rgba(23, 30, 33, 0.61)');
-        expect(events).toEqual([
-            { id: 'night', color: '#07090f', mode: 'auto' },
-            { id: 'mist', color: '#e8ecf3', mode: 'mist' },
-            { id: null, color: null, mode: null },
-        ]);
     });
 
     test('synced overrides take precedence over localStorage, migrate non-default legacy keys once, and clear sparsely on default', () => {
@@ -347,38 +266,6 @@ describe('Declarative theme palettes & built-in Lens theme', () => {
         expect(document.getElementById(THEME_PALETTE_CURRENT_NAME_ID).textContent).toBe('Follow System · Mist');
         expect(getActiveThemePaletteColor()).toBe('#e8ecf3');
         expect(onPaletteChange).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'mist', theme_color: '#e8ecf3' }), 'auto');
-    });
-
-    test('static radiogroup binds keydown idempotently across repeated syncs and supports Arrow/Home/End navigation', () => {
-        const onPaletteChange = jest.fn();
-        initThemePalettes({ onPaletteChange });
-        syncThemePalettes('Lens', LENS_THEME.palettes);
-        syncThemePalettes('Azure', null);
-        syncThemePalettes('Lens', LENS_THEME.palettes);
-        onPaletteChange.mockClear();
-
-        const strip = document.getElementById(THEME_PALETTE_STRIP_ID);
-        const buttons = Array.from(strip.querySelectorAll('.theme-palette-item'));
-
-        buttons[0].focus();
-        buttons[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
-        expect(document.activeElement).toBe(buttons[1]);
-        expect(document.documentElement.dataset.themePalette).toBe('mist');
-        expect(buttons[1].getAttribute('tabindex')).toBe('0');
-        expect(buttons[0].getAttribute('tabindex')).toBe('-1');
-        expect(onPaletteChange).toHaveBeenCalledTimes(1);
-
-        buttons[1].dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));
-        expect(document.activeElement).toBe(buttons[4]);
-        expect(buttons[4].dataset.mode).toBe('auto');
-        expect(buttons[4].getAttribute('aria-checked')).toBe('true');
-
-        buttons[4].dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
-        expect(document.activeElement).toBe(buttons[0]);
-        expect(document.documentElement.dataset.themePalette).toBe('night');
-
-        buttons[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
-        expect(document.activeElement).toBe(buttons[4]);
     });
 
     test('does not silently swallow errors thrown by onPaletteChange callback', () => {

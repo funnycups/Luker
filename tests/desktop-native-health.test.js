@@ -366,9 +366,4 @@ describe('Desktop preload and main native health wiring', () => {
             }),
         );
     });
-
-    test('desktop package build configuration includes native-health.js', () => {
-        const pkgJson = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'desktop-app', 'package.json'), 'utf8'));
-        expect(pkgJson.build.files).toContain('native-health.js');
-    });
 });

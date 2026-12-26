@@ -1,5 +1,8 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
+import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
 import { ensureRun, trackScope } from './harness/jest-run.js';
 import { currentScopeForResources } from './harness/storage-scope.js';
 
@@ -7,9 +10,12 @@ import cookieSession from 'cookie-session';
 import express from 'express';
 import storage from 'node-persist';
 
+import * as constants from '../src/constants.js';
 import {
+    cleanUploads,
     getCookieSecret,
     getCookieSessionName,
+    getMigrationBackupDirectory,
     getPasswordHash,
     getPasswordSalt,
     initUserStorage,
@@ -300,5 +306,52 @@ describe('createUserAccountReaders prefix filtering', () => {
         expect(allUsers).toEqual(expect.arrayContaining([alice, bob]));
         expect(allUsers).toHaveLength(2);
         expect(enabledUsers.map(u => u.handle)).toEqual(['alice']);
+    });
+});
+
+describe('getMigrationBackupDirectory', () => {
+    const initialBackupsDirectory = constants.PUBLIC_DIRECTORIES.backups;
+
+    afterEach(() => {
+        constants.setBackupsDirectory(initialBackupsDirectory);
+    });
+
+    test('defaults to the relative backups directory under the server directory', () => {
+        expect(getMigrationBackupDirectory(new Date('2026-10-19')))
+            .toBe(path.join('backups/', '_migration', '2026-10-19'));
+    });
+
+    test('keeps an absolute backups directory absolute instead of prefixing the cwd', () => {
+        constants.setBackupsDirectory('/abs/backups');
+        const backupDirectory = getMigrationBackupDirectory(new Date('2026-10-19'));
+        expect(backupDirectory).toBe(path.join('/abs/backups', '_migration', '2026-10-19'));
+        expect(backupDirectory.startsWith(process.cwd())).toBe(false);
+    });
+});
+
+describe('cleanUploads', () => {
+    let dataRoot;
+    let previousDataRoot;
+
+    beforeEach(() => {
+        previousDataRoot = globalThis.DATA_ROOT;
+        dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'clean-uploads-'));
+        globalThis.DATA_ROOT = dataRoot;
+    });
+
+    afterEach(() => {
+        globalThis.DATA_ROOT = previousDataRoot;
+        fs.rmSync(dataRoot, { recursive: true, force: true });
+    });
+
+    test('removes flat upload files and restore session directories', () => {
+        const uploads = path.join(dataRoot, '_uploads');
+        fs.mkdirSync(path.join(uploads, 'restore-sessions', 'a'.repeat(32), 'chunks'), { recursive: true });
+        fs.writeFileSync(path.join(uploads, 'flat.tmp'), 'x');
+        fs.writeFileSync(path.join(uploads, 'restore-sessions', 'a'.repeat(32), 'chunks', '0.chunk'), 'y');
+
+        cleanUploads();
+
+        expect(fs.readdirSync(uploads)).toEqual([]);
     });
 });

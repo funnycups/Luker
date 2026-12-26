@@ -31,6 +31,7 @@ jest.unstable_mockModule('fflate', () => require('fflate'));
 
 const EXTRA_SCRIPT_EXPORTS = [
     'completeOnboardingPrompt',
+    'getPerformanceWatchdog',
     'handleBeforeUnload',
     'isChatTransitionInProgress',
     'isRunningInLukerAndroidApp',

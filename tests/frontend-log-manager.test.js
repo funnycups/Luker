@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { describe, test, expect, beforeEach, afterEach, jest } from '@jest/globals';
+import vm from 'node:vm';
+import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import {
     FRONTEND_LOG_BYTE_BUDGET_BYTES,
     clearFrontendLogs,
@@ -9,14 +10,107 @@ import {
 } from '../public/scripts/frontend-log-manager.js';
 import { installLazyPresetSlots } from '../public/scripts/util/lazy-preset-slots.js';
 
+function ensureTestWindow() {
+    if (!globalThis.window) {
+        globalThis.window = {
+            location: { href: 'http://127.0.0.1:8000/', origin: 'http://127.0.0.1:8000' },
+            addEventListener: () => {},
+        };
+    }
+}
+
+describe('frontend-log-manager byte budget', () => {
+    beforeEach(() => {
+        ensureTestWindow();
+        installFrontendLogCapture();
+        clearFrontendLogs();
+    });
+
+    test('evicts oldest oversized entries once the byte budget is exceeded', () => {
+        const chunk = 'x'.repeat(3 * 1024 * 1024);
+        for (let i = 0; i < 6; i++) {
+            console.log(`entry-${i}`, chunk);
+        }
+
+        const { entries } = getFrontendLogsSnapshot({ limit: Infinity });
+        expect(entries.length).toBeLessThan(6);
+        expect(entries.length).toBeGreaterThanOrEqual(1);
+        expect(entries[entries.length - 1].message.startsWith('entry-5 ')).toBe(true);
+        const retainedChars = entries.reduce((sum, e) => sum + e.message.length, 0);
+        expect(retainedChars * 2).toBeLessThanOrEqual(FRONTEND_LOG_BYTE_BUDGET_BYTES);
+    });
+
+    test('preserves the newest entry even when a single entry exceeds the whole budget', () => {
+        console.log('earlier-entry', 'small');
+        const huge = 'y'.repeat(Math.ceil(FRONTEND_LOG_BYTE_BUDGET_BYTES / 2) + 1024);
+        console.log('giant-entry', huge);
+
+        const { entries } = getFrontendLogsSnapshot({ limit: Infinity });
+        expect(entries).toHaveLength(1);
+        expect(entries[0].message.startsWith('giant-entry ')).toBe(true);
+    });
+
+    test('clearFrontendLogs resets byte accounting so subsequent small logs are retained', () => {
+        const chunk = 'z'.repeat(3 * 1024 * 1024);
+        for (let i = 0; i < 4; i++) {
+            console.log(`fill-${i}`, chunk);
+        }
+        clearFrontendLogs();
+
+        console.log('fresh-1');
+        console.log('fresh-2');
+
+        const { entries } = getFrontendLogsSnapshot({ limit: Infinity });
+        expect(entries.map((e) => e.message)).toEqual(['fresh-1', 'fresh-2']);
+    });
+});
+
+describe('frontend-log-manager cross-realm error serialization', () => {
+    beforeEach(() => {
+        ensureTestWindow();
+        installFrontendLogCapture();
+        clearFrontendLogs();
+    });
+
+    test('serializes cross-realm Error instances instead of collapsing to empty braces', () => {
+        const crossRealmError = vm.runInNewContext('new TypeError("cross-realm helper is not a function")');
+        expect(crossRealmError instanceof Error).toBe(false);
+
+        console.error('Unexpected error while preparing prompts', crossRealmError);
+
+        const { entries } = getFrontendLogsSnapshot();
+        const entry = entries.find((item) => item.message.startsWith('Unexpected error while preparing prompts'));
+        expect(entry).toBeDefined();
+        expect(entry.level).toBe('error');
+        expect(entry.message).toContain('TypeError: cross-realm helper is not a function');
+        expect(entry.message).not.toBe('Unexpected error while preparing prompts {}');
+    });
+
+    test('serializes cross-realm Error instances nested inside plain objects', () => {
+        const crossRealmError = vm.runInNewContext('new RangeError("index out of bounds")');
+        expect(crossRealmError instanceof Error).toBe(false);
+
+        console.error('Nested failure', { detail: crossRealmError });
+
+        const { entries } = getFrontendLogsSnapshot();
+        const entry = entries.find((item) => item.message.startsWith('Nested failure'));
+        expect(entry).toBeDefined();
+        expect(entry.message).toContain('RangeError: index out of bounds');
+    });
+
+    test('keeps plain objects with name and message properties serialized as JSON', () => {
+        console.error('Plain payload', { name: 'TypeError', message: 'plain object payload' });
+
+        const { entries } = getFrontendLogsSnapshot();
+        const entry = entries.find((item) => item.message.startsWith('Plain payload'));
+        expect(entry).toBeDefined();
+        expect(entry.message).toBe('Plain payload {"name":"TypeError","message":"plain object payload"}');
+    });
+});
+
 describe('frontend-log-manager safe serialization', () => {
     beforeEach(() => {
-        if (!globalThis.window) {
-            globalThis.window = {
-                location: { href: 'http://127.0.0.1:8000/', origin: 'http://127.0.0.1:8000' },
-                addEventListener: () => {},
-            };
-        }
+        ensureTestWindow();
         installFrontendLogCapture();
         setFrontendConsoleDebugLoggingEnabled(false, { announce: false });
         clearFrontendLogs();
@@ -226,7 +320,6 @@ describe('frontend-log-manager safe serialization', () => {
 
     test('aborts serialization early when an object exceeds the ring buffer byte budget and preserves prior logs', () => {
         console.log('earlier-entry', 'keep-me');
-        // Each chunk is 1M ASCII chars (~2 MB UTF-16); 10 chunks exceed the 16 MB buffer budget.
         const chunk = 'a'.repeat(1024 * 1024);
         const hugePayload = {
             tag: 'oversized',
@@ -261,5 +354,111 @@ describe('frontend-log-manager safe serialization', () => {
         expect(parsed.pattern).toBe('/abc/gi');
         expect(parsed.big).toBe('123n');
         expect(parsed.err).toContain('Error: boom');
+    });
+});
+
+describe('frontend-log-manager Android WebView console serialization', () => {
+    let originalConsole;
+
+    beforeEach(() => {
+        jest.resetModules();
+        originalConsole = {
+            trace: console.trace,
+            debug: console.debug,
+            log: console.log,
+            info: console.info,
+            warn: console.warn,
+            error: console.error,
+        };
+        delete globalThis.window;
+    });
+
+    afterEach(() => {
+        Object.assign(console, originalConsole);
+        delete globalThis.window;
+    });
+
+    test('serializes object and Error arguments for base console when running inside Android WebView', async () => {
+        const baseError = jest.fn();
+        const baseDebug = jest.fn();
+        console.error = baseError;
+        console.debug = baseDebug;
+
+        globalThis.window = {
+            location: { href: 'http://127.0.0.1:8000/', origin: 'http://127.0.0.1:8000' },
+            addEventListener: jest.fn(),
+            LukerAndroid: { pushDebugTrail: jest.fn() },
+        };
+
+        const mod = await import('../public/scripts/frontend-log-manager.js');
+        mod.installFrontendLogCapture();
+        mod.setFrontendConsoleDebugLoggingEnabled(true, { announce: false });
+
+        console.debug('[FrontendFetch]', { kind: 'request', method: 'POST', path: '/api/worldinfo/get' });
+        console.error('[init] failed', new TypeError('boom'), { step: 'extensions' });
+
+        expect(baseDebug).toHaveBeenCalledTimes(1);
+        const debugArgs = baseDebug.mock.calls[0];
+        expect(debugArgs.every((arg) => typeof arg === 'string')).toBe(true);
+        expect(debugArgs.join(' ')).toContain('[FrontendFetch]');
+        expect(debugArgs.join(' ')).toContain('"path":"/api/worldinfo/get"');
+        expect(debugArgs.join(' ')).not.toContain('[object Object]');
+
+        expect(baseError).toHaveBeenCalledTimes(1);
+        const errorArgs = baseError.mock.calls[0];
+        expect(errorArgs.every((arg) => typeof arg === 'string')).toBe(true);
+        expect(errorArgs.join(' ')).toContain('TypeError: boom');
+        expect(errorArgs.join(' ')).toContain('"step":"extensions"');
+    });
+
+    test('preserves raw object arguments for DevTools when not running inside Android WebView', async () => {
+        const baseDebug = jest.fn();
+        console.debug = baseDebug;
+
+        globalThis.window = {
+            location: { href: 'http://127.0.0.1:8000/', origin: 'http://127.0.0.1:8000' },
+            addEventListener: jest.fn(),
+        };
+
+        const mod = await import('../public/scripts/frontend-log-manager.js');
+        mod.installFrontendLogCapture();
+        mod.setFrontendConsoleDebugLoggingEnabled(true, { announce: false });
+
+        const payload = { kind: 'request', method: 'GET', path: '/api/settings/get' };
+        console.debug('[FrontendFetch]', payload);
+
+        expect(baseDebug).toHaveBeenCalledTimes(1);
+        expect(baseDebug.mock.calls[0][2]).toBe(payload);
+    });
+
+    test('serializes each object argument only once per console call in Android WebView', async () => {
+        const baseDebug = jest.fn();
+        console.debug = baseDebug;
+
+        globalThis.window = {
+            location: { href: 'http://127.0.0.1:8000/', origin: 'http://127.0.0.1:8000' },
+            addEventListener: jest.fn(),
+            LukerAndroid: { pushDebugTrail: jest.fn() },
+        };
+
+        const mod = await import('../public/scripts/frontend-log-manager.js');
+        mod.installFrontendLogCapture();
+        mod.setFrontendConsoleDebugLoggingEnabled(true, { announce: false });
+        mod.clearFrontendLogs();
+
+        let ownKeysCount = 0;
+        const tracked = new Proxy({ kind: 'probe', ok: true }, {
+            ownKeys(target) {
+                ownKeysCount += 1;
+                return Reflect.ownKeys(target);
+            },
+        });
+
+        console.debug('android-once', tracked);
+
+        expect(ownKeysCount).toBe(1);
+        expect(baseDebug).toHaveBeenCalledTimes(1);
+        expect(baseDebug.mock.calls[0][2]).toBe('{"kind":"probe","ok":true}');
+        expect(mod.getFrontendLogsSnapshot().entries[0].message).toBe('android-once {"kind":"probe","ok":true}');
     });
 });

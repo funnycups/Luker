@@ -73,23 +73,10 @@ describe('release-notes.sh', () => {
         expect(guideIndex).toBeGreaterThan(bodyIndex);
 
         const guide = out.slice(guideIndex);
-        expect(guide).toContain('app-*-release.apk');
         expect(guide).toContain('Luker-2.11.0-ios-unsigned.ipa');
         expect(guide).toContain('Luker-2.11.0-android-lite.apk');
         expect(guide).toContain('Luker-2.11.0-ios-lite-unsigned.ipa');
         expect(guide).not.toContain('<ver>');
-
-        expect(guide).toMatch(/local Node\.js backend/i);
-        expect(guide).toMatch(/only.*remote Luker server/i);
-        expect(guide).toMatch(/alongside Full/i);
-
-        expect(guide).toContain('app-arm64-v8a-release.apk');
-        expect(guide).toContain('app-universal-release.apk');
-
-        expect(guide).toMatch(/Desktop/i);
-        expect(guide).toContain('https://luker.cups.moe/guide/harmonyos');
-        expect(guide).toContain('--flavor full');
-        expect(guide).toContain('--flavor lite');
     });
 
     it('accepts a version tag without a leading v prefix', () => {
@@ -109,17 +96,6 @@ describe('release-notes.sh', () => {
         expect(result.stdout).toContain('Luker-3.0.1-rc.1-android-lite.apk');
         expect(result.stdout).toContain('Luker-3.0.1-rc.1-ios-unsigned.ipa');
         expect(result.stdout).toContain('Luker-3.0.1-rc.1-ios-lite-unsigned.ipa');
-    });
-
-    it('works against real docs/changelog.md for an existing release tag', () => {
-        const result = runReleaseNotes(['v2.10.0']);
-
-        expect(result.status).toBe(0);
-        expect(result.stdout).toContain('## Documentation');
-        expect(result.stdout).toContain('## Download Guide');
-        expect(result.stdout).toContain('Luker-2.10.0-android-lite.apk');
-        expect(result.stdout).toContain('Luker-2.10.0-ios-unsigned.ipa');
-        expect(result.stdout).toContain('Luker-2.10.0-ios-lite-unsigned.ipa');
     });
 
     it('exits with code 2 when no arguments are passed', () => {

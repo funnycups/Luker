@@ -1,6 +1,5 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 import { afterAll, afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import request from 'supertest';
@@ -33,8 +32,10 @@ import { ChatRepo } from '../src/storage/repositories/chat-repo.js';
 
 const { fetchMediaDeletionCandidates } = await import('../public/scripts/media-deletion-dialog.js');
 
-const SEED_PNG = fileURLToPath(new URL('../default/content/default_Seraphina.png', import.meta.url));
-const SEED_BUFFER = fs.readFileSync(SEED_PNG);
+const SEED_BUFFER = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+    'base64',
+);
 
 function writeCard(dir, avatarFile, { name, world = '', characterBook = undefined } = {}) {
     fs.mkdirSync(dir, { recursive: true });

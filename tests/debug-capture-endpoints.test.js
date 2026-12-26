@@ -6,6 +6,8 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { Readable } from 'node:stream';
+import v8 from 'node:v8';
 import request from 'supertest';
 
 let dataRoot;
@@ -35,6 +37,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+    jest.restoreAllMocks();
     delete globalThis.DATA_ROOT;
     rmSync(dataRoot, { recursive: true, force: true });
 });
@@ -72,12 +75,14 @@ describe('debug capture endpoints', () => {
 
     test('captures a backend Node heap snapshot artifact in captureDir and deletes it after download', async () => {
         expect(nodeHeap.captureDir()).toBe(path.join(dataRoot, 'renderer-capture'));
+        const fakeSnapshot = '{"snapshot":{"meta":{}},"nodes":[],"edges":[]}\n';
+        jest.spyOn(v8, 'getHeapSnapshot').mockReturnValue(Readable.from([fakeSnapshot]));
 
         const captured = await request(adminApp).post('/api/debug/capture/node-heap');
 
         expect(captured.status).toBe(200);
         expect(captured.body.name).toMatch(/^luker-node-heap-.*\.heapsnapshot$/);
-        expect(captured.body.bytes).toBeGreaterThan(0);
+        expect(captured.body.bytes).toBe(Buffer.byteLength(fakeSnapshot));
         const expectedPath = nodeHeap.artifactPath(captured.body.name);
         expect(expectedPath).toBe(path.join(nodeHeap.captureDir(), captured.body.name));
         expect(existsSync(expectedPath)).toBe(true);

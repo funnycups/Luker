@@ -2,9 +2,32 @@
 
 import { afterAll, beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
 
-describe('CardApp context editMessage and stopGeneration', () => {
-    const origLuker = globalThis.Luker;
+const origLuker = globalThis.Luker;
+let currentContextProvider = () => ({
+    swipe: { right: () => {} },
+    worldInfoEntry: { create: () => ({}), delete: () => {} },
+    chatWorldInfo: { getNames: () => [], setSelection: () => {} },
+    presets: { listDocuments: () => [], readDocument: async () => null },
+    uuidv4: () => 'test-uuid',
+});
+let buildContext;
 
+beforeAll(async () => {
+    globalThis.Luker = {
+        getContext: () => currentContextProvider(),
+    };
+    ({ buildContext } = await import('../public/scripts/extensions/card-app/context.js'));
+});
+
+afterAll(() => {
+    if (origLuker === undefined) {
+        delete globalThis.Luker;
+    } else {
+        globalThis.Luker = origLuker;
+    }
+});
+
+describe('CardApp context editMessage and stopGeneration', () => {
     let chat;
     let chatMetadata;
     let updateMessagesMock;
@@ -16,9 +39,8 @@ describe('CardApp context editMessage and stopGeneration', () => {
     let chatInputSendMock;
     let generateQuietPromptMock;
     let emittedEvents;
-    let buildContext;
 
-    beforeAll(async () => {
+    beforeAll(() => {
         chat = [];
         chatMetadata = { tainted: false };
         updateMessageBlockCalls = [];
@@ -49,7 +71,9 @@ describe('CardApp context editMessage and stopGeneration', () => {
                 patchOperationsCalls.push(operations);
             }
         });
+    });
 
+    beforeEach(() => {
         const eventSource = {
             on() {},
             removeListener() {},
@@ -58,35 +82,29 @@ describe('CardApp context editMessage and stopGeneration', () => {
             },
         };
 
-        globalThis.Luker = {
-            getContext: () => ({
-                chat,
-                chatMetadata,
-                characterId: 0,
-                characters: [{ name: 'Char 1', avatar: 'char-1.png', data: { extensions: {} } }],
-                extensionSettings: {},
-                eventSource,
-                eventTypes: {
-                    MESSAGE_EDITED: 'message_edited',
-                },
-                updateMessages: updateMessagesMock,
-                saveChat: saveChatMock,
-                stopGeneration: stopGenerationMock,
-                isGenerating: isGeneratingMock,
-                chatInput: { send: chatInputSendMock },
-                generateQuietPrompt: generateQuietPromptMock,
-                swipe: { right: () => {} },
-                worldInfoEntry: { create: () => ({}), delete: () => {} },
-                chatWorldInfo: { getNames: () => [], setSelection: () => {} },
-                presets: { listDocuments: () => [], readDocument: async () => null },
-                uuidv4: () => 'test-uuid',
-            }),
-        };
+        currentContextProvider = () => ({
+            chat,
+            chatMetadata,
+            characterId: 0,
+            characters: [{ name: 'Char 1', avatar: 'char-1.png', data: { extensions: {} } }],
+            extensionSettings: {},
+            eventSource,
+            eventTypes: {
+                MESSAGE_EDITED: 'message_edited',
+            },
+            updateMessages: updateMessagesMock,
+            saveChat: saveChatMock,
+            stopGeneration: stopGenerationMock,
+            isGenerating: isGeneratingMock,
+            chatInput: { send: chatInputSendMock },
+            generateQuietPrompt: generateQuietPromptMock,
+            swipe: { right: () => {} },
+            worldInfoEntry: { create: () => ({}), delete: () => {} },
+            chatWorldInfo: { getNames: () => [], setSelection: () => {} },
+            presets: { listDocuments: () => [], readDocument: async () => null },
+            uuidv4: () => 'test-uuid',
+        });
 
-        ({ buildContext } = await import('../public/scripts/extensions/card-app/context.js'));
-    });
-
-    beforeEach(() => {
         chat.length = 0;
         chatMetadata.tainted = false;
         updateMessageBlockCalls.length = 0;
@@ -98,14 +116,6 @@ describe('CardApp context editMessage and stopGeneration', () => {
         isGeneratingMock.mockReset().mockReturnValue(false);
         chatInputSendMock.mockClear();
         generateQuietPromptMock.mockClear();
-    });
-
-    afterAll(() => {
-        if (origLuker === undefined) {
-            delete globalThis.Luker;
-        } else {
-            globalThis.Luker = origLuker;
-        }
     });
 
     test('stopGeneration delegates directly to getContext().stopGeneration() and returns its result', () => {
@@ -198,5 +208,96 @@ describe('CardApp context editMessage and stopGeneration', () => {
         expect(saveChatMock).not.toHaveBeenCalled();
         expect(emittedEvents).toEqual([]);
         expect(chat[0].mes).toBe('Updated user text');
+    });
+});
+
+describe('CardApp regex helpers plugin lanes', () => {
+    const store = [];
+
+    function getPluginLanes(script) {
+        if (Array.isArray(script?.pluginLanes)) {
+            return [...new Set(script.pluginLanes.filter(lane => lane === 'request' || lane === 'reply'))];
+        }
+        return script?.pluginOnly ? ['request', 'reply'] : [];
+    }
+
+    function omitLegacyPluginScope(script) {
+        if (!script || typeof script !== 'object') {
+            return script;
+        }
+        const rest = { ...script };
+        delete rest.pluginOnly;
+        return rest;
+    }
+
+    function normalizePluginScriptRecord(script) {
+        if (!script || typeof script !== 'object') {
+            return script;
+        }
+        return { ...omitLegacyPluginScope(script), pluginLanes: getPluginLanes(script) };
+    }
+
+    beforeEach(() => {
+        store.length = 0;
+        currentContextProvider = () => ({
+            characterId: 0,
+            characters: [{ name: 'Char 1', avatar: 'char-1.png', data: { extensions: {} } }],
+            uuidv4: () => 'generated-id',
+            extensionSettings: { regex: [] },
+            swipe: { right: () => {} },
+            worldInfoEntry: { create: () => ({}), delete: () => {} },
+            chatWorldInfo: { getNames: () => [], setSelection: () => {} },
+            presets: { listDocuments: () => [], readDocument: async () => null },
+            regex: {
+                SCRIPT_TYPES: { SCOPED: 'scoped', GLOBAL: 'global', PRESET: 'preset' },
+                getScriptsByType: () => store,
+                saveScriptsByType: async (scripts) => {
+                    store.splice(0, store.length, ...scripts);
+                },
+                getPluginLanes,
+                omitLegacyPluginScope,
+                normalizePluginScriptRecord,
+            },
+        });
+    });
+
+    test('getRegexScripts normalizes legacy records and omits the old field', () => {
+        store.push({ id: 'legacy', scriptName: 'Legacy rule', pluginOnly: true, placement: [1] });
+        const ctx = buildContext({}, 'char-1', {});
+
+        const scripts = ctx.getRegexScripts('character');
+
+        expect(scripts[0]).toEqual({
+            id: 'legacy',
+            scriptName: 'Legacy rule',
+            placement: [1],
+            pluginLanes: ['request', 'reply'],
+        });
+        expect(scripts[0]).not.toHaveProperty('pluginOnly');
+    });
+
+    test('createRegexScript drops a caller-supplied old field and writes pluginLanes', async () => {
+        const ctx = buildContext({}, 'char-1', {});
+
+        await ctx.createRegexScript({ scriptName: 'New rule', placement: [1], pluginOnly: true });
+
+        expect(store).toHaveLength(1);
+        expect(store[0]).toMatchObject({ scriptName: 'New rule', placement: [1], pluginLanes: [] });
+        expect(store[0]).not.toHaveProperty('pluginOnly');
+    });
+
+    test('updateRegexScript migrates a legacy record and drops the old field', async () => {
+        store.push({ id: 'legacy', scriptName: 'Old name', pluginOnly: true, placement: [1] });
+        const ctx = buildContext({}, 'char-1', {});
+
+        await ctx.updateRegexScript('legacy', { scriptName: 'Renamed', pluginOnly: true });
+
+        expect(store[0]).toMatchObject({
+            id: 'legacy',
+            scriptName: 'Renamed',
+            placement: [1],
+            pluginLanes: ['request', 'reply'],
+        });
+        expect(store[0]).not.toHaveProperty('pluginOnly');
     });
 });

@@ -1,19 +1,7 @@
-/**
- * @jest-environment jsdom
- */
 import fs from 'node:fs';
 import path from 'node:path';
-import { TextDecoder, TextEncoder } from 'node:util';
-import { fileURLToPath } from 'node:url';
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
-
-globalThis.TextEncoder ??= TextEncoder;
-globalThis.TextDecoder ??= TextDecoder;
-if (typeof globalThis.fetch !== 'function') {
-    const nodeFetch = (await import('node-fetch')).default;
-    globalThis.fetch = nodeFetch;
-}
 
 const { ENDPOINT_HARNESSES, makeEndpointHarness } = await import('./storage/harness/endpoint-harness.js');
 const { router: chatsRouter } = await import('../src/endpoints/chats.js');
@@ -39,8 +27,10 @@ const {
     fetchGroupChatList,
 } = await import('../public/scripts/chats/lifecycle-flows.js');
 
-const SEED_PNG = fileURLToPath(new URL('../default/content/default_Seraphina.png', import.meta.url));
-const SEED_BUFFER = fs.readFileSync(SEED_PNG);
+const SEED_BUFFER = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+    'base64',
+);
 
 function seedCard(charsDir, avatarFile, { name, chat = '' } = {}) {
     fs.mkdirSync(charsDir, { recursive: true });
@@ -69,45 +59,10 @@ const mockIdentity = (strings, ...vals) => (
         : String(strings)
 );
 
-// Minimal boundary mocks solely so chat-merge-split.js can be imported without loading
-// the monolithic public/script.js entry bundle into jsdom.
-jest.unstable_mockModule('../public/script.js', () => ({
-    characters: [],
-    confirmChatSwitchGuard: jest.fn(async () => true),
-    getCurrentChatId: jest.fn(() => ''),
-    getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
-    openCharacterChat: jest.fn(async () => {}),
-    saveChatConditional: jest.fn(async () => {}),
-    this_chid: undefined,
-}));
-jest.unstable_mockModule('../public/scripts/events.js', () => ({
-    eventSource: { emit: jest.fn(async () => {}) },
-    event_types: { CHAT_MERGED: 'chat_merged', CHAT_SPLIT: 'chat_split' },
-}));
-jest.unstable_mockModule('../public/scripts/i18n.js', () => ({
-    t: mockIdentity,
-}));
-jest.unstable_mockModule('../public/scripts/popup.js', () => ({
-    callGenericPopup: jest.fn(),
-    Popup: { show: { confirm: jest.fn(async () => 1) } },
-    POPUP_TYPE: { CONFIRM: 2 },
-    POPUP_RESULT: { AFFIRMATIVE: 1 },
-}));
-jest.unstable_mockModule('../public/scripts/st-context.js', () => ({
-    getContext: () => ({ groups: [] }),
-}));
-jest.unstable_mockModule('../public/scripts/group-chats.js', () => ({
-    groups: [],
-    openGroupChat: jest.fn(async () => {}),
-    selected_group: null,
-}));
-
-let fetchChatListForContext;
 let origFetch;
 
-beforeAll(async () => {
+beforeAll(() => {
     origFetch = globalThis.fetch;
-    ({ fetchChatListForContext } = await import('../public/scripts/chat-merge-split.js'));
 });
 
 afterAll(() => {
@@ -664,7 +619,7 @@ describe.each(ENDPOINT_HARNESSES)('atomic chat and group frontend lifecycle flow
         expect(events).toHaveLength(2);
     });
 
-    test('fetchGroupChatList and chat-merge-split fetchChatListForContext load group chat summaries in one batch call', async () => {
+    test('fetchGroupChatList loads group chat summaries in one batch call', async () => {
         const chatRepo = getChatRepo();
         const groupRepo = getGroupRepo();
 
@@ -706,13 +661,7 @@ describe.each(ENDPOINT_HARNESSES)('atomic chat and group frontend lifecycle flow
         expect(pastChats.map((c) => c.file_name)).toEqual(['c1.jsonl', 'c2.jsonl']);
         expect(pastChats.map((c) => c.chat_items)).toEqual([2, 1]);
 
-        const mergeItems = await fetchChatListForContext({ isGroup: true, groupId: 'g-list' });
-        expect(mergeItems).toEqual([
-            { file_name: 'c1', messageCount: 2 },
-            { file_name: 'c2', messageCount: 1 },
-        ]);
-
-        expect(fetchCalls.filter((c) => c.url === '/api/chats/group/list')).toHaveLength(2);
+        expect(fetchCalls.filter((c) => c.url === '/api/chats/group/list')).toHaveLength(1);
         expect(fetchCalls.some((c) => c.url === '/api/chats/group/info' || c.url === '/api/chats/group/get')).toBe(false);
     });
 
