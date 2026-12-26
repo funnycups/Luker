@@ -143,6 +143,8 @@ Theme documents are managed through the following authenticated server routes; f
 - `POST /api/themes/delete` — deletes a single user theme document.
 - `POST /api/themes/delete-batch` — atomically deletes one or more user themes with optional trash staging and override cleanup.
 
+Custom uploaded and sanitized online fonts live under `<userRoot>/user/fonts/` (synchronized by default via the `fonts` sync category), serve uploaded binaries at `/user/fonts/*`, and expose `Luker.getContext().fonts` alongside authenticated routes `GET /api/fonts/list`, `POST /api/fonts/upload`, `POST /api/fonts/import-url`, `POST /api/fonts/rename`, and `POST /api/fonts/delete`.
+
 ::: tip Related pages
 [Themes](/features/themes) · [Card Developer Guide](/development/card-developers) · [Frontend Plugin Development](/development/frontend-plugin)
 :::

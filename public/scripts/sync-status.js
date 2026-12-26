@@ -13,6 +13,7 @@ import { invalidateFloorStateCache } from './floor-state.js';
 import { getGroups, groups, openGroupById, openGroupChat, selected_group } from './group-chats.js';
 import { t } from './i18n.js';
 import { invalidateThemeResourceReads } from './lib/preset-resource-invalidation.js';
+import { isUserFontsLoaded, refreshUserFonts } from './font-library.js';
 import { invalidateResourceReadsByPrefix, invalidateResourceReadsWhere } from './resource-read.js';
 import {
     isGenerationInFlight,
@@ -28,6 +29,7 @@ import { initializeSyncActivity } from './sync-activity.js';
  */
 const PATH_CATEGORIES = [
     ['user/files/', 'user-files'],
+    ['user/fonts/', 'fonts'],
     ['user/workflows/', 'comfy-workflows'],
     ['user/images/', 'user-images'],
     ['characters/', 'characters'],
@@ -180,6 +182,7 @@ async function runSyncDomainRehydration(effectiveCategories) {
     const needsCharacters = !effectiveCategories || [...effectiveCategories].some(cat => CHARACTER_REHYDRATE_CATEGORIES.has(cat));
     const needsGroups = !effectiveCategories || [...effectiveCategories].some(cat => GROUPS_REHYDRATE_CATEGORIES.has(cat));
     const needsChats = !effectiveCategories || [...effectiveCategories].some(cat => CHAT_REHYDRATE_CATEGORIES.has(cat));
+    const needsFonts = effectiveCategories ? effectiveCategories.has('fonts') : isUserFontsLoaded();
 
     if (needsSettings && typeof scriptModule.getSettings === 'function') {
         try {
@@ -221,6 +224,14 @@ async function runSyncDomainRehydration(effectiveCategories) {
             } catch (error) {
                 console.error('[sync] failed to reload current chat after sync write', error);
             }
+        }
+    }
+
+    if (needsFonts) {
+        try {
+            await refreshUserFonts();
+        } catch (error) {
+            console.error('[sync] failed to refresh custom fonts after sync write', error);
         }
     }
 }
@@ -296,6 +307,9 @@ function invalidateResourceReadsForSyncCategories(effectiveCategories) {
 
     if (effectiveCategories.has('themes')) {
         invalidateThemeResourceReads();
+    }
+    if (effectiveCategories.has('fonts')) {
+        invalidateResourceReadsByPrefix('/api/fonts/');
     }
     if (effectiveCategories.has('quickreplies')) {
         invalidateResourceReadsByPrefix('/api/quick-replies');

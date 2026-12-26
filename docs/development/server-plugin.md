@@ -278,6 +278,7 @@ export async function init(router, context) {
 | `context.worldInfo` | World Info domain service and `errors` with reference locking, atomic rename, batch undo, and settings cleanup |
 | `context.presets` | Preset domain service and `errors` with default template lookup/restore, state management, skill-scope cascade, and atomic rename/batch delete |
 | `context.themes` | Theme domain service and `errors` with built-in read-only protection, atomic rename, settings assembly, and batch undo |
+| `context.fonts` | Synced custom font library domain service and `errors` supporting local font binary uploads, sanitized online `@font-face` imports, rename, and safe ID cleanup |
 | `context.settings` | Curated settings domain service and `errors` covering read/init/save/patch/reset, response assembly, and snapshot operations |
 | `context.groups` | Group domain service and `errors` with atomic chat registration, group chat import, conversion, and undoable deletion |
 | `context.storage` | Lazy, sync-gated repositories (`worldInfo`, `groups`, `presets`, `settings`, `namedDocs`, `pluginState`, `listGlobalStateNamespaces`, `errors`) |
@@ -350,6 +351,10 @@ All five namespaces expose request-free domain services accepting a `PluginUserO
   - Methods: `getThemeDirectory`, `listThemes`, `getTheme`, `loadThemesForSettings`, `saveTheme`, `patchTheme`, `renameTheme`, `deleteTheme`, `deleteThemesBatch`.
   - Behavior: Protects built-in themes with `ThemeReadOnlyError`, strips server-managed internal fields from user theme writes, runs legacy migration cleanly, atomically renames user themes via `renameTheme` while cascading `power_user.theme`, `power_user.theme_overrides`, and UI or character theme bindings and rejecting collisions with `ThemeConflictError`, and removes matching `power_user.theme_overrides` entries during batch deletion.
   - `errors`: `ThemeDomainError`, `ThemeValidationError`, `ThemeNotFoundError`, `ThemeReadOnlyError`, `ThemeConflictError`.
+- `context.fonts`:
+  - Methods: `listFonts`, `uploadFont`, `importRemoteFont`, `renameFont`, `deleteFont`.
+  - Behavior: Stores per-font manifests and local binaries under `user/fonts/` synchronized via the `fonts` sync category; `uploadFont` validates `.woff2`, `.woff`, `.ttf`, and `.otf` extensions against binary magic bytes; `importRemoteFont` probes direct font URLs and fetches CSS stylesheets through `getUntrustedRequestAgent()`, keeping only whitelisted `@font-face` descriptors and discarding arbitrary selectors or private-IP URLs; `listFonts` reports corrupt manifests or missing local binaries as `valid: false` entries with actionable `error` strings without failing the listing, and `deleteFont` cleans up entries strictly by validated ID without requiring JSON parsing.
+  - `errors`: `FontDomainError`, `FontValidationError`, `FontNotFoundError`, `FontImportError`.
 - `context.settings`:
   - Methods: `getSettings`, `loadOrInitializeSettings`, `saveSettings`, `patchSettings`, `resetSettings`, `buildSettingsResponse`, `listSettingsSnapshots`, `makeSettingsSnapshot`, `loadSettingsSnapshot`, `restoreSettingsSnapshot`.
   - Behavior: Seeds missing settings documents under the sync write gate on `loadOrInitializeSettings` and `patchSettings`, schedules debounced backups on saves and patches, resets settings to canonical defaults across every storage engine, and manages disk-persisted snapshots. Server-lifecycle and internal HTTP helpers (`initSettingsBackups`, `flushSettingsBackups`, `getSettingsBackupFilePrefix`, `getRequestCompressionConfig`, `loadOrInitializeSettingsReadEntry`) are intentionally omitted from plugin context.

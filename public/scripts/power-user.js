@@ -125,6 +125,8 @@ import {
     refreshTypographySizeReadout,
     syncThemeAppearance,
 } from './theme-appearance.js';
+import { initFontLibrary, loadUserFonts } from './font-library.js';
+import { openFontManagerPopup } from './font-manager-popup.js';
 import {
     CUSTOM_STYLE_ID,
     RETIRED_THEME_PREFERENCE_KEYS,
@@ -3144,6 +3146,9 @@ export function applyPowerUserSettings() {
     applyCustomCSS();
     syncThemePalettes(activeThemeKey, power_user.palettes, { legacyThemeName: activeThemeName, notify: false });
     syncThemeAppearance(activeThemeKey);
+    void loadUserFonts().catch((error) => {
+        console.error('[Fonts] Failed to load custom font library:', error);
+    });
     syncThemeChromeColors();
     switchMovingUI();
     switchHotswap();
@@ -5508,10 +5513,14 @@ jQuery(() => {
             syncThemeChromeColors();
         },
     });
+    initFontLibrary({ getRequestHeaders });
     initThemeAppearance({
         translate,
         getOverride: getThemeOverride,
         patchOverride: patchThemeOverride,
+        openFontManager: () => {
+            void openFontManagerPopup();
+        },
         onUiFontChange: () => {
             refreshComposerDraftLayout();
         },

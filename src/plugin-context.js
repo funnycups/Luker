@@ -182,6 +182,19 @@ import { BUCKET_TO_DIR } from './storage/repositories/named-doc-repo.js';
 import { PRESET_FOLDER_BY_API_ID } from './storage/repositories/preset-repo.js';
 import { runGatedWrite } from './sync/in-progress-gate.js';
 import {
+    FontDomainError,
+    FontImportError,
+    FontNotFoundError,
+    FontValidationError,
+} from './fonts/errors.js';
+import {
+    deleteFont,
+    importRemoteFont,
+    listFonts,
+    renameFont,
+    uploadFont,
+} from './fonts/service.js';
+import {
     ThemeConflictError,
     ThemeDomainError,
     ThemeNotFoundError,
@@ -375,6 +388,13 @@ const THEME_ERRORS = Object.freeze({
     ThemeConflictError,
 });
 
+const FONT_ERRORS = Object.freeze({
+    FontDomainError,
+    FontValidationError,
+    FontNotFoundError,
+    FontImportError,
+});
+
 const SETTINGS_ERRORS = Object.freeze({
     SettingsDomainError,
     SettingsValidationError,
@@ -516,6 +536,15 @@ const THEMES_API = Object.freeze({
     deleteTheme,
     deleteThemesBatch,
     errors: THEME_ERRORS,
+});
+
+const FONTS_API = Object.freeze({
+    listFonts,
+    uploadFont,
+    importRemoteFont,
+    renameFont,
+    deleteFont,
+    errors: FONT_ERRORS,
 });
 
 const SETTINGS_API = Object.freeze({
@@ -1010,6 +1039,7 @@ export function createPluginContext({ host, pluginInfo, pluginDir = null, regist
         worldInfo: WORLD_INFO_API,
         presets: PRESETS_API,
         themes: THEMES_API,
+        fonts: FONTS_API,
         settings: SETTINGS_API,
         groups: GROUPS_API,
         storage,

@@ -42,10 +42,11 @@ Creating an editable copy or exporting a theme bakes the active **Chat Style** a
 
 Open **User Settings → Appearance & Reading → Theme & Typography → Reading & Appearance** to adjust fonts and chat reading layout for the active theme. A dot next to the drawer title indicates active overrides for the current theme.
 
-- **Interface Font** — defaults to **Follow Theme**. Choose from **System Fonts**, **Built-in Fonts**, or **Custom Local Font** to type the name of an installed font on your device.
+- **Interface Font** — defaults to **Follow Theme**. Choose from **Custom Fonts**, **System Fonts**, **Built-in Fonts**, or **Custom Local Font** to type the name of an installed font on your device.
 - **Reading Font** — defaults to **Follow UI Font**. Select an independent font applied specifically to chat message bodies and reasoning blocks, keeping interface chrome and code blocks on their own fonts.
+- **Manage Fonts** — click **Manage Fonts** in the **Fonts** header to upload local `.woff2`, `.woff`, `.ttf`, or `.otf` font files, or import an online font from a Google Fonts, webfont CSS, or direct font file link. Uploaded files and sanitized online font manifests synchronize across devices under the `fonts` sync category and appear under **Custom Fonts** in both font selectors.
 
-Available font options include **System Sans**, **System Serif**, **System Kai**, **System Mono**, **Noto Sans (Built-in)**, **Noto Sans Mono (Built-in)**, and **Custom Local Font**.
+Available font options include your synced **Custom Fonts**, **System Sans**, **System Serif**, **System Kai**, **System Mono**, **Noto Sans (Built-in)**, **Noto Sans Mono (Built-in)**, and **Custom Local Font**.
 
 ### Reading typography
 

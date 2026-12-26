@@ -236,6 +236,15 @@ export const SYNC_CATEGORIES = [
         warnings: [],
     },
     {
+        id: 'fonts',
+        displayKey: 'sync.category.fonts',
+        descriptionKey: 'sync.category.fonts.desc',
+        paths: [directory(d => d.fonts)],
+        conflictMode: 'file',
+        syncDefault: 'on',
+        warnings: [],
+    },
+    {
         id: 'movingUI',
         displayKey: 'sync.category.movingUI',
         descriptionKey: 'sync.category.movingUI.desc',

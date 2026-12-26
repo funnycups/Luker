@@ -12,6 +12,7 @@ import {
     THEME_APPEARANCE_DRAWER_ID,
     THEME_APPEARANCE_PANEL_ID,
     THEME_APPEARANCE_RESET_BTN_ID,
+    THEME_MANAGE_FONTS_BTN_ID,
     THEME_READING_ROLE_RESET_BTN_ID,
     hasActiveAppearanceOverride,
     initThemeAppearance,
@@ -24,6 +25,11 @@ import {
     sanitizeCustomFontName,
     syncThemeAppearance,
 } from '../public/scripts/theme-appearance.js';
+import {
+    initFontLibrary,
+    loadUserFonts,
+    resetFontLibraryForTests,
+} from '../public/scripts/font-library.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -64,11 +70,13 @@ function createOverrideStore(initial = {}) {
 
 describe('Per-theme UI font, reading font, and reading typography overrides', () => {
     beforeEach(() => {
+        resetFontLibraryForTests();
         initThemeAppearance({
             getOverride: null,
             patchOverride: null,
             onUiFontChange: null,
             translate: null,
+            openFontManager: null,
         });
         syncThemeAppearance('');
         document.documentElement.style.cssText = '';
@@ -76,11 +84,13 @@ describe('Per-theme UI font, reading font, and reading typography overrides', ()
     });
 
     afterEach(() => {
+        resetFontLibraryForTests();
         initThemeAppearance({
             getOverride: null,
             patchOverride: null,
             onUiFontChange: null,
             translate: null,
+            openFontManager: null,
         });
         syncThemeAppearance('');
         document.documentElement.style.cssText = '';
@@ -487,5 +497,78 @@ describe('Per-theme UI font, reading font, and reading typography overrides', ()
 
         // Non-Lens base line-height scales relative to .mes_text font-size (1em) rather than fixed --mainFontSize
         expect(styleCss).toMatch(/\.mes_text,\s*\.mes_reasoning\s*\{[^}]*line-height:\s*calc\(1em \+ 0\.5rem\);/);
+    });
+
+    test('retains persisted user-font:<id> overrides across async load, populates Custom Fonts optgroup, surfaces broken/missing fonts, and opens Manage Fonts', async () => {
+        const { store, getOverride, patchOverride } = createOverrideStore({
+            Lens: {
+                reading_roles: {
+                    assistant: {
+                        reading_font: { preset: 'user-font:f_111111111111' },
+                    },
+                },
+            },
+        });
+        const openFontManager = jest.fn();
+        initThemeAppearance({ getOverride, patchOverride, openFontManager });
+
+        // Boot before loadUserFonts resolves: override stays retained without injecting broken CSS
+        syncThemeAppearance('Lens');
+        expect(store.Lens.reading_roles.assistant.reading_font).toEqual({ preset: 'user-font:f_111111111111' });
+        expect(document.documentElement.hasAttribute('data-assistant-reading-font')).toBe(false);
+
+        const manageBtn = document.getElementById(THEME_MANAGE_FONTS_BTN_ID);
+        expect(manageBtn).not.toBeNull();
+        manageBtn.click();
+        expect(openFontManager).toHaveBeenCalledTimes(1);
+
+        // Once custom fonts finish loading, assistant CSS var applies immediately and optgroup populates
+        initFontLibrary({
+            fetchImpl: async () => ({
+                ok: true,
+                status: 200,
+                json: async () => ({
+                    fonts: [
+                        {
+                            valid: true,
+                            id: 'f_111111111111',
+                            name: 'LXGW WenKai',
+                            family: 'LukerFont_f_111111111111',
+                            source: 'local',
+                            url: '/user/fonts/f_111111111111.woff2',
+                            cssFormat: 'woff2',
+                        },
+                        {
+                            valid: false,
+                            id: 'f_222222222222',
+                            name: 'Corrupt Font',
+                            source: 'local',
+                            error: 'Missing font binary file: f_222222222222.woff2',
+                        },
+                    ],
+                }),
+            }),
+        });
+        await loadUserFonts({ force: true });
+
+        expect(document.documentElement.getAttribute('data-assistant-reading-font')).toBe('custom');
+        expect(document.documentElement.style.getPropertyValue('--luker-assistant-reading-font')).toContain('"LukerFont_f_111111111111"');
+
+        const panel = document.getElementById(THEME_APPEARANCE_PANEL_ID);
+        const uiSelect = /** @type {HTMLSelectElement} */ (document.getElementById('theme_ui_font_preset'));
+        const userOptgroup = uiSelect.querySelector('optgroup[data-font-group="user-fonts"]');
+        expect(userOptgroup).not.toBeNull();
+        expect(Array.from(userOptgroup.querySelectorAll('option')).map(o => o.value)).toEqual(['user-font:f_111111111111']);
+
+        // Selecting a corrupt entry in persisted settings shows actionable warning and injects zero CSS
+        store.Azure = {
+            reading_font: { preset: 'user-font:f_222222222222' },
+        };
+        syncThemeAppearance('Azure');
+        expect(document.documentElement.hasAttribute('data-reading-font')).toBe(false);
+        const statusEl = panel.querySelector('#theme_reading_font_status');
+        expect(statusEl.hidden).toBe(false);
+        expect(statusEl.dataset.status).toBe('warn');
+        expect(statusEl.textContent).toContain('f_222222222222.woff2');
     });
 });

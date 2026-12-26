@@ -202,6 +202,190 @@ html:not(.theme-palettes-active) #theme-palette-row {
     margin: 0;
 }
 
+.theme-appearance-header-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+}
+
+#theme-appearance-panel .theme-manage-fonts-btn {
+    padding: 0 8px;
+    height: var(--us-control-height, 28px);
+    flex: none;
+    font-size: 11px;
+    line-height: 1;
+    gap: 5px;
+    margin: 0;
+}
+
+/* Manage Fonts popup */
+.luker-font-manager {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    text-align: left;
+}
+
+.luker-font-manager-title {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 600;
+}
+
+.luker-font-manager-feedback[hidden] {
+    display: none !important;
+}
+
+.luker-font-manager-feedback {
+    font-size: 12px;
+    line-height: 1.4;
+    padding: 6px 10px;
+    border-radius: var(--lt-radius-sm, 7px);
+    border: 1px solid var(--SmartThemeBorderColor);
+    background-color: color-mix(in srgb, var(--SmartThemeBodyColor) 5%, transparent);
+}
+
+.luker-font-manager-feedback[data-status="ok"] {
+    border-color: color-mix(in srgb, #2fae7a 45%, var(--SmartThemeBorderColor));
+    background-color: color-mix(in srgb, #2fae7a 12%, transparent);
+}
+
+.luker-font-manager-feedback[data-status="error"] {
+    border-color: color-mix(in srgb, #e0604f 50%, var(--SmartThemeBorderColor));
+    background-color: color-mix(in srgb, #e0604f 13%, transparent);
+}
+
+.luker-font-manager-card {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px;
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: var(--lt-radius-sm, 8px);
+    background-color: color-mix(in srgb, var(--SmartThemeBodyColor) 3%, transparent);
+}
+
+.luker-font-manager-card-title {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--SmartThemeBodyColor);
+}
+
+.luker-font-manager-card-desc {
+    font-size: 11.5px;
+    color: var(--SmartThemeEmColor, var(--SmartThemeBodyColor));
+    opacity: 0.85;
+}
+
+.luker-font-manager-form-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+
+.luker-font-manager-file-input {
+    font-size: 12px;
+    max-width: 100%;
+    min-width: 0;
+    flex: 1 1 180px;
+}
+
+.luker-font-manager-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.luker-font-manager-empty {
+    font-size: 12px;
+    color: var(--SmartThemeEmColor, var(--SmartThemeBodyColor));
+    opacity: 0.78;
+    padding: 6px 2px;
+}
+
+.luker-font-manager-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 10px;
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: var(--lt-radius-sm, 7px);
+    background-color: color-mix(in srgb, var(--SmartThemeBodyColor) 3%, transparent);
+}
+
+.luker-font-manager-item.is-invalid {
+    border-color: color-mix(in srgb, #d99026 48%, var(--SmartThemeBorderColor));
+    background-color: color-mix(in srgb, #d99026 10%, transparent);
+}
+
+.luker-font-manager-item-info {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+    flex: 1;
+}
+
+.luker-font-manager-item-head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.luker-font-manager-item-name {
+    font-size: 13px;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+}
+
+.luker-font-manager-item-badge {
+    font-size: 11px;
+    padding: 1px 6px;
+    border-radius: 999px;
+    border: 1px solid var(--SmartThemeBorderColor);
+    color: var(--SmartThemeEmColor, var(--SmartThemeBodyColor));
+}
+
+.luker-font-manager-sample {
+    font-size: 14px;
+    line-height: 1.5;
+    color: var(--SmartThemeBodyColor);
+    overflow-wrap: anywhere;
+}
+
+.luker-font-manager-item-error {
+    font-size: 11.5px;
+    color: #e0604f;
+    overflow-wrap: anywhere;
+}
+
+.luker-font-manager-item-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+}
+
+@media (max-width: 720px) {
+    .luker-font-manager-form-row {
+        flex-direction: column;
+        align-items: stretch;
+    }
+
+    .luker-font-manager-item {
+        flex-direction: column;
+        align-items: stretch;
+    }
+
+    .luker-font-manager-item-actions {
+        justify-content: flex-end;
+    }
+}
+
 .theme-appearance-reset-btn:disabled {
     opacity: 0.38;
     cursor: default;

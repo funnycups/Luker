@@ -68,6 +68,7 @@ export interface PluginUserDirectories {
     assets: string;
     comfyWorkflows: string;
     files: string;
+    fonts: string;
     vectors: string;
     backups: string;
     sysprompt: string;
@@ -2404,6 +2405,96 @@ export interface ServerPluginThemesErrors {
     readonly ThemeConflictError: typeof ThemeConflictError;
 }
 
+export declare class FontDomainError extends Error {
+    code: string | undefined;
+    status: number | undefined;
+    details: unknown;
+    constructor(name: string, message?: string, options?: { code?: string; status?: number; details?: unknown });
+}
+
+export declare class FontValidationError extends FontDomainError {
+    constructor(message: string, options?: { code?: string; status?: number; details?: unknown });
+}
+
+export declare class FontNotFoundError extends FontDomainError {
+    constructor(message?: string, options?: { code?: string; details?: unknown });
+}
+
+export declare class FontImportError extends FontDomainError {
+    constructor(message: string, options?: { code?: string; status?: number; details?: unknown });
+}
+
+/**
+ * Error constructors exposed at `context.fonts.errors`.
+ */
+export interface ServerPluginFontsErrors {
+    readonly FontDomainError: typeof FontDomainError;
+    readonly FontValidationError: typeof FontValidationError;
+    readonly FontNotFoundError: typeof FontNotFoundError;
+    readonly FontImportError: typeof FontImportError;
+}
+
+export interface FontFaceSourceItem {
+    url: string;
+    format?: string;
+}
+
+export interface SanitizedFontFaceDescriptor {
+    src: FontFaceSourceItem[];
+    display?: string;
+    weight?: string;
+    style?: string;
+    stretch?: string;
+    unicodeRange?: string;
+}
+
+export interface CustomFontEntry {
+    valid: boolean;
+    id: string;
+    name: string;
+    source: 'local' | 'remote-css' | 'remote-file' | 'unknown';
+    family?: string;
+    file?: string;
+    format?: string;
+    cssFormat?: string | null;
+    url?: string;
+    sizeBytes?: number;
+    sourceUrl?: string;
+    originalFamily?: string;
+    faces?: SanitizedFontFaceDescriptor[];
+    createdAt?: number;
+    error?: string;
+}
+
+/**
+ * Domain service API for synced custom local and online fonts (`context.fonts`).
+ */
+export interface ServerPluginFontsServiceApi {
+    listFonts(owner: PluginUserOwner): Promise<CustomFontEntry[]>;
+    uploadFont(
+        owner: PluginUserOwner,
+        payload: { filePath?: string; buffer?: Uint8Array; originalName?: string; name?: string },
+        options?: { syncGate?: boolean },
+    ): Promise<CustomFontEntry>;
+    importRemoteFont(
+        owner: PluginUserOwner,
+        payload: { url: string; name?: string; signal?: AbortSignal },
+        options?: { syncGate?: boolean; fetchImpl?: (...args: unknown[]) => Promise<unknown> },
+    ): Promise<{ fonts: CustomFontEntry[] }>;
+    renameFont(
+        owner: PluginUserOwner,
+        id: string,
+        name: string,
+        options?: { syncGate?: boolean },
+    ): Promise<CustomFontEntry>;
+    deleteFont(
+        owner: PluginUserOwner,
+        id: string,
+        options?: { syncGate?: boolean },
+    ): Promise<{ deleted: true; id: string }>;
+    readonly errors: ServerPluginFontsErrors;
+}
+
 export interface ThemeDirectoryListing {
     names: string[];
     builtin: string[];
@@ -2900,6 +2991,7 @@ export interface ServerPluginContext {
     readonly worldInfo: ServerPluginWorldInfoServiceApi;
     readonly presets: ServerPluginPresetsServiceApi;
     readonly themes: ServerPluginThemesServiceApi;
+    readonly fonts: ServerPluginFontsServiceApi;
     readonly settings: ServerPluginSettingsServiceApi;
     readonly groups: ServerPluginGroupsServiceApi;
     readonly storage: ServerPluginStorageApi;

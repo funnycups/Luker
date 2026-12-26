@@ -50,6 +50,8 @@ export const QUOTA_ENFORCED_PATH_PREFIXES = Object.freeze([
     '/api/reasoning/save',
     '/api/themes/save',
     '/api/themes/patch',
+    '/api/fonts/upload',
+    '/api/fonts/import-url',
     '/api/quick-replies/save',
     '/api/moving-ui/save',
     '/api/settings/save',

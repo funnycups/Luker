@@ -1,4 +1,11 @@
 import {
+    deleteUserFont,
+    importRemoteFont,
+    loadUserFonts,
+    renameUserFont,
+    uploadUserFont,
+} from './font-library.js';
+import {
     activateSendButtons,
     addOneMessage,
     appendMediaToMessage,
@@ -3243,6 +3250,13 @@ export function getContext() {
             rename: (oldName, newName) => renameUserTheme(oldName, newName),
             deleteBatch: (names, options) => deleteUserThemes(names, options),
             restore: (tokenId, context) => restoreDeletedThemes(tokenId, context),
+        },
+        fonts: {
+            list: (options) => loadUserFonts(options),
+            upload: (file, options) => uploadUserFont(file, options),
+            importUrl: (url, options) => importRemoteFont(url, options),
+            rename: (id, name) => renameUserFont(id, name),
+            delete: (id) => deleteUserFont(id),
         },
         getCharacters,
         getOneCharacter,

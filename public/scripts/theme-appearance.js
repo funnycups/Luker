@@ -8,11 +8,22 @@
  * CSS variable are omitted entirely.
  */
 
+import {
+    extractUserFontId,
+    getUserFontById,
+    getUserFontCssStack,
+    getUserFonts,
+    isUserFontPresetId,
+    isUserFontsLoaded,
+    onUserFontsChanged,
+} from './font-library.js';
+
 export const THEME_APPEARANCE_DRAWER_ID = 'theme-appearance-drawer';
 export const THEME_APPEARANCE_BADGE_ID = 'theme-appearance-badge';
 export const THEME_APPEARANCE_PANEL_ID = 'theme-appearance-panel';
 export const THEME_APPEARANCE_RESET_BTN_ID = 'theme-appearance-reset-btn';
 export const THEME_READING_ROLE_RESET_BTN_ID = 'theme-reading-role-reset-btn';
+export const THEME_MANAGE_FONTS_BTN_ID = 'theme-manage-fonts-btn';
 
 export const READING_ROLES = Object.freeze(['all', 'assistant', 'user']);
 
@@ -198,6 +209,7 @@ let getOverrideCallback = null;
 let patchOverrideCallback = null;
 let onUiFontChangeCallback = null;
 let translateCallback = null;
+let openFontManagerCallback = null;
 
 /** @type {WeakSet<Element>} */
 let boundPanels = new WeakSet();
@@ -303,6 +315,9 @@ export function normalizeFontOverride(rawFont, defaultPreset = 'theme', { allowU
     if (allowUiOptOut && rawPreset === 'ui') {
         return { preset: 'ui', custom_family: '' };
     }
+    if (isUserFontPresetId(rawPreset)) {
+        return { preset: rawPreset, custom_family: '' };
+    }
     if (!FONT_PRESET_MAP.has(rawPreset)) {
         return { preset: defaultPreset, custom_family: '' };
     }
@@ -319,6 +334,9 @@ function resolveFontStack(fontConfig, defaultPreset, { allowUiOptOut = false } =
     if (allowUiOptOut && fontConfig.preset === 'ui') {
         return UI_FONT_FALLBACK_STACK;
     }
+    if (isUserFontPresetId(fontConfig.preset)) {
+        return getUserFontCssStack(extractUserFontId(fontConfig.preset));
+    }
     if (fontConfig.preset === 'custom-local') {
         const clean = sanitizeCustomFontName(fontConfig.custom_family);
         return clean ? buildCustomFontStack(clean) : null;
@@ -332,6 +350,9 @@ function serializeFontOverride(fontConfig, defaultPreset, { allowUiOptOut = fals
     }
     if (allowUiOptOut && fontConfig.preset === 'ui') {
         return { preset: 'ui' };
+    }
+    if (isUserFontPresetId(fontConfig.preset)) {
+        return { preset: fontConfig.preset };
     }
     if (fontConfig.preset === 'custom-local') {
         const clean = sanitizeCustomFontName(fontConfig.custom_family);
@@ -688,6 +709,31 @@ function updateCustomFontStatus(statusId, presetId, rawInput) {
     if (typeof document === 'undefined') return;
     const statusEl = document.getElementById(statusId);
     if (!statusEl) return;
+    if (isUserFontPresetId(presetId)) {
+        if (!isUserFontsLoaded()) {
+            statusEl.hidden = true;
+            statusEl.textContent = '';
+            delete statusEl.dataset.status;
+            return;
+        }
+        const entry = getUserFontById(extractUserFontId(presetId));
+        if (!entry) {
+            statusEl.hidden = false;
+            statusEl.dataset.status = 'warn';
+            statusEl.textContent = tr('Selected custom font is unavailable');
+            return;
+        }
+        if (entry.valid !== true) {
+            statusEl.hidden = false;
+            statusEl.dataset.status = 'warn';
+            statusEl.textContent = entry.error || tr('Selected custom font is unavailable');
+            return;
+        }
+        statusEl.hidden = true;
+        statusEl.textContent = '';
+        delete statusEl.dataset.status;
+        return;
+    }
     if (presetId !== 'custom-local') {
         statusEl.hidden = true;
         statusEl.textContent = '';
@@ -816,6 +862,69 @@ function updateRangeControlUi(key, role = activeReadingRole) {
     }
 }
 
+function syncUserFontOptgroupInSelect(select, selectedPreset) {
+    if (!select) return;
+    let group = select.querySelector('optgroup[data-font-group="user-fonts"]');
+    const validFonts = getUserFonts().filter((entry) => entry && entry.valid === true);
+    const hasMissingSelected = isUserFontPresetId(selectedPreset)
+        && !validFonts.some((entry) => `user-font:${entry.id}` === selectedPreset);
+
+    if (validFonts.length === 0 && !hasMissingSelected) {
+        if (group) group.remove();
+        return;
+    }
+
+    if (!group) {
+        group = document.createElement('optgroup');
+        group.dataset.fontGroup = 'user-fonts';
+        group.label = tr('Custom Fonts');
+        group.setAttribute('data-i18n', '[label]Custom Fonts');
+        const firstOptgroup = select.querySelector('optgroup');
+        if (firstOptgroup) {
+            select.insertBefore(group, firstOptgroup);
+        } else {
+            select.appendChild(group);
+        }
+    } else {
+        group.label = tr('Custom Fonts');
+    }
+
+    group.replaceChildren();
+    for (const entry of validFonts) {
+        const option = document.createElement('option');
+        option.value = `user-font:${entry.id}`;
+        option.textContent = entry.name || entry.id;
+        group.appendChild(option);
+    }
+
+    if (hasMissingSelected) {
+        const missingId = extractUserFontId(selectedPreset);
+        const existingBroken = getUserFontById(missingId);
+        const option = document.createElement('option');
+        option.value = selectedPreset;
+        const labelBase = existingBroken?.name || missingId;
+        option.textContent = `${labelBase} (${tr('Unavailable')})`;
+        group.appendChild(option);
+    }
+}
+
+function syncUserFontOptionsAndDom() {
+    if (!activeThemeKey) return;
+    applyUiFontDom(activeUiFont);
+    applyAllReadingDom();
+
+    if (typeof document !== 'undefined') {
+        const uiSelect = /** @type {HTMLSelectElement|null} */ (document.getElementById(UI_FONT_SELECT_ID));
+        if (uiSelect) {
+            syncUserFontOptgroupInSelect(uiSelect, activeUiFont.preset);
+            uiSelect.value = activeUiFont.preset;
+        }
+        updateCustomFontStatus(UI_FONT_STATUS_ID, activeUiFont.preset, activeUiFont.custom_family);
+        syncActiveRoleControlsUi();
+    }
+    updateBadgeAndResetUi();
+}
+
 function syncActiveRoleControlsUi() {
     if (typeof document === 'undefined') return;
     const role = activeReadingRole;
@@ -825,7 +934,10 @@ function syncActiveRoleControlsUi() {
 
     const readingSelect = /** @type {HTMLSelectElement|null} */ (document.getElementById(READING_FONT_SELECT_ID));
     const readingCustom = /** @type {HTMLInputElement|null} */ (document.getElementById(READING_FONT_CUSTOM_ID));
-    if (readingSelect) readingSelect.value = roleState.reading_font.preset;
+    if (readingSelect) {
+        syncUserFontOptgroupInSelect(readingSelect, roleState.reading_font.preset);
+        readingSelect.value = roleState.reading_font.preset;
+    }
     if (readingCustom) {
         const isCustom = roleState.reading_font.preset === 'custom-local';
         readingCustom.hidden = !isCustom;
@@ -1074,6 +1186,7 @@ function handleFontSlotSelectChange(slot, selectEl, customInputEl) {
     const preset = (
         rawValue === defaultPreset
         || (allowUiOptOut && rawValue === 'ui')
+        || isUserFontPresetId(rawValue)
         || FONT_PRESET_MAP.has(rawValue)
     ) ? rawValue : defaultPreset;
     const isCustom = preset === 'custom-local';
@@ -1171,6 +1284,29 @@ function ensurePanelRendered() {
         fontsTitle.setAttribute('data-i18n', 'Fonts');
         fontsTitle.textContent = tr('Fonts');
 
+        const headerActions = document.createElement('div');
+        headerActions.className = 'theme-appearance-header-actions';
+
+        const manageFontsBtn = document.createElement('button');
+        manageFontsBtn.type = 'button';
+        manageFontsBtn.id = THEME_MANAGE_FONTS_BTN_ID;
+        manageFontsBtn.className = 'menu_button menu_button_icon theme-manage-fonts-btn';
+        manageFontsBtn.setAttribute('title', tr('Manage Fonts'));
+        manageFontsBtn.setAttribute('aria-label', tr('Manage Fonts'));
+        manageFontsBtn.setAttribute('data-i18n', '[title]Manage Fonts;[aria-label]Manage Fonts');
+
+        const manageFontsIcon = document.createElement('i');
+        manageFontsIcon.className = 'fa-solid fa-font';
+        manageFontsIcon.setAttribute('aria-hidden', 'true');
+        const manageFontsLabel = document.createElement('span');
+        manageFontsLabel.setAttribute('data-i18n', 'Manage Fonts');
+        manageFontsLabel.textContent = tr('Manage Fonts');
+        manageFontsBtn.append(manageFontsIcon, manageFontsLabel);
+        manageFontsBtn.addEventListener('click', (e) => {
+            e.preventDefault();
+            openFontManagerCallback?.();
+        });
+
         const resetBtn = document.createElement('button');
         resetBtn.type = 'button';
         resetBtn.id = THEME_APPEARANCE_RESET_BTN_ID;
@@ -1188,7 +1324,8 @@ function ensurePanelRendered() {
             resetThemeAppearance();
         });
 
-        topHeader.append(fontsTitle, resetBtn);
+        headerActions.append(manageFontsBtn, resetBtn);
+        topHeader.append(fontsTitle, headerActions);
 
         // UI Font section
         const fontsSection = document.createElement('section');
@@ -1469,6 +1606,7 @@ export function initThemeAppearance({
     patchOverride,
     onUiFontChange,
     translate,
+    openFontManager,
 } = {}) {
     if (getOverride !== undefined) {
         getOverrideCallback = typeof getOverride === 'function' ? getOverride : null;
@@ -1482,6 +1620,10 @@ export function initThemeAppearance({
     if (translate !== undefined) {
         translateCallback = typeof translate === 'function' ? translate : null;
     }
+    if (openFontManager !== undefined) {
+        openFontManagerCallback = typeof openFontManager === 'function' ? openFontManager : null;
+    }
+    onUserFontsChanged(syncUserFontOptionsAndDom);
 }
 
 /**
@@ -1530,7 +1672,10 @@ export function syncThemeAppearance(themeKey) {
     if (typeof document !== 'undefined') {
         const uiSelect = /** @type {HTMLSelectElement|null} */ (document.getElementById(UI_FONT_SELECT_ID));
         const uiCustom = /** @type {HTMLInputElement|null} */ (document.getElementById(UI_FONT_CUSTOM_ID));
-        if (uiSelect) uiSelect.value = activeUiFont.preset;
+        if (uiSelect) {
+            syncUserFontOptgroupInSelect(uiSelect, activeUiFont.preset);
+            uiSelect.value = activeUiFont.preset;
+        }
         if (uiCustom) {
             const isCustom = activeUiFont.preset === 'custom-local';
             uiCustom.hidden = !isCustom;

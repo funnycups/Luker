@@ -278,6 +278,7 @@ export async function init(router, context) {
 | `context.worldInfo` | 世界书领域服务与 `errors`，支持引用锁、原子重命名、批量删除撤销与设置引用清理 |
 | `context.presets` | 预设领域服务与 `errors`，支持默认模板查询与原地恢复、状态管理、技能作用域联动与原子重命名或批量删除 |
 | `context.themes` | 主题领域服务与 `errors`，支持内置主题只读保护、原子重命名、设置装配与批量删除撤销 |
+| `context.fonts` | 跨设备同步自定义字体库领域服务与 `errors`，支持本地字体上传、白名单 `@font-face` 在线导入、重命名与损坏条目清理 |
 | `context.settings` | 筛选后的设置领域服务与 `errors`，涵盖读取、初始化、保存、补丁、重置、响应装配与快照管理 |
 | `context.groups` | 群组领域服务与 `errors`，支持群聊原子注册、导入、转换与可撤销删除 |
 | `context.storage` | 延迟解析、带同步写锁的仓储接口，包含 `worldInfo`、`groups`、`presets`、`settings`、`namedDocs`、`pluginState`、`listGlobalStateNamespaces` 与 `errors` |
@@ -350,6 +351,10 @@ export async function init(router, context) {
   - 方法：`getThemeDirectory`、`listThemes`、`getTheme`、`loadThemesForSettings`、`saveTheme`、`patchTheme`、`renameTheme`、`deleteTheme`、`deleteThemesBatch`。
   - 行为：使用 `ThemeReadOnlyError` 保护内置主题，在写入用户主题前剔除服务端内部管理字段并自动执行旧版主题迁移；`renameTheme` 原子重命名用户主题并级联更新 `power_user.theme`、`power_user.theme_overrides` 以及界面与角色主题绑定，遇到目标名称冲突时报错 `ThemeConflictError` 并在中途失败时回滚；`deleteThemesBatch` 在批量删除时清理对应的 `power_user.theme_overrides` 项。
   - `errors`：`ThemeDomainError`、`ThemeValidationError`、`ThemeNotFoundError`、`ThemeReadOnlyError`、`ThemeConflictError`。
+- `context.fonts`：
+  - 方法：`listFonts`、`uploadFont`、`importRemoteFont`、`renameFont`、`deleteFont`。
+  - 行为：将字体清单与本地二进制存放在 `user/fonts/` 并通过 `fonts` 同步分类跨设备同步；`uploadFont` 校验 `.woff2`、`.woff`、`.ttf` 与 `.otf` 扩展名与文件魔数；`importRemoteFont` 经 `getUntrustedRequestAgent()` 探测直链字体或拉取在线样式表，仅白名单提取 `@font-face` 描述符并剔除普通选择器与内网地址；`listFonts` 将损坏清单或缺失二进制标记为 `valid: false` 并附带明确错误信息，`deleteFont` 按安全 ID 直接清理且不依赖清单解析。
+  - `errors`：`FontDomainError`、`FontValidationError`、`FontNotFoundError`、`FontImportError`。
 - `context.settings`：
   - 方法：`getSettings`、`loadOrInitializeSettings`、`saveSettings`、`patchSettings`、`resetSettings`、`buildSettingsResponse`、`listSettingsSnapshots`、`makeSettingsSnapshot`、`loadSettingsSnapshot`、`restoreSettingsSnapshot`。
   - 行为：`loadOrInitializeSettings` 与 `patchSettings` 在同步写锁内为缺失设置的账户自动初始化文档，保存与补丁会调度防抖备份，`resetSettings` 在所有存储引擎上统一重置为默认设置，并提供磁盘快照管理。进程生命周期与内部 HTTP 辅助函数 `initSettingsBackups`、`flushSettingsBackups`、`getSettingsBackupFilePrefix`、`getRequestCompressionConfig` 与 `loadOrInitializeSettingsReadEntry` 不暴露于插件上下文。

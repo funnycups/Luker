@@ -57,6 +57,7 @@ import { createQuotaMiddleware } from './users/quota-middleware.js';
  * @property {string} assets - The directory where the assets are stored
  * @property {string} comfyWorkflows - The directory where the ComfyUI workflows are stored
  * @property {string} files - The directory where the uploaded files are stored
+ * @property {string} fonts - The directory where the custom fonts are stored
  * @property {string} vectors - The directory where the vectors are stored
  * @property {string} backups - The directory where the backups are stored
  * @property {string} sysprompt - The directory where the system prompt data is stored

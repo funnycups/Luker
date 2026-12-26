@@ -143,6 +143,8 @@ Luker 在 `<head>` 中維護固定的樣式表載入順序：
 - `POST /api/themes/delete` —— 刪除單一使用者主題文件。
 - `POST /api/themes/delete-batch` —— 原子批次刪除使用者主題，支援資源回收筒暫存與覆寫設定清理。
 
+使用者上傳的本機字體與清洗後的線上字體清單存放於 `<userRoot>/user/fonts/` 並預設隨 `fonts` 同步分類跨裝置同步，透過 `/user/fonts/*` 提供靜態存取，前端外掛可透過 `Luker.getContext().fonts` 呼叫，底層驗證介面為 `GET /api/fonts/list`、`POST /api/fonts/upload`、`POST /api/fonts/import-url`、`POST /api/fonts/rename` 與 `POST /api/fonts/delete`。
+
 ::: tip 相關頁面
 [主題系統](/zh-TW/features/themes) · [角色卡開發者指南](/zh-TW/development/card-developers) · [前端外掛開發](/zh-TW/development/frontend-plugin)
 :::

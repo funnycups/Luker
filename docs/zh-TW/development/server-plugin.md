@@ -278,6 +278,7 @@ export async function init(router, context) {
 | `context.worldInfo` | 世界書領域服務與 `errors`，支援引用鎖、原子重新命名、批次刪除復原與設定引用清理 |
 | `context.presets` | 預設領域服務與 `errors`，支援預設範本查詢與原地恢復、狀態管理、技能作用域連動與原子重新命名或批次刪除 |
 | `context.themes` | 主題領域服務與 `errors`，支援內建主題唯讀保護、原子重新命名、設定裝配與批次刪除復原 |
+| `context.fonts` | 跨裝置同步自訂字體庫領域服務與 `errors`，支援本機字體上傳、白名單 `@font-face` 線上匯入、重新命名與損毀項目清理 |
 | `context.settings` | 篩選後的設定領域服務與 `errors`，涵蓋讀取、初始化、儲存、修補、重置、回應裝配與快照管理 |
 | `context.groups` | 群組領域服務與 `errors`，支援群聊原子註冊、匯入、轉換與可復原刪除 |
 | `context.storage` | 延遲解析、帶同步寫鎖的儲存庫介面，包含 `worldInfo`、`groups`、`presets`、`settings`、`namedDocs`、`pluginState`、`listGlobalStateNamespaces` 與 `errors` |
@@ -350,6 +351,10 @@ export async function init(router, context) {
   - 方法：`getThemeDirectory`、`listThemes`、`getTheme`、`loadThemesForSettings`、`saveTheme`、`patchTheme`、`renameTheme`、`deleteTheme`、`deleteThemesBatch`。
   - 行為：使用 `ThemeReadOnlyError` 保護內建主題，在寫入使用者主題前剔除伺服端內部管理欄位並自動執行舊版主題遷移；`renameTheme` 原子重新命名使用者主題並級聯更新 `power_user.theme`、`power_user.theme_overrides` 以及介面與角色主題綁定，遇到目標名稱衝突時報錯 `ThemeConflictError` 並在中途失敗時回滾；`deleteThemesBatch` 在批次刪除時清理對應的 `power_user.theme_overrides` 項目。
   - `errors`：`ThemeDomainError`、`ThemeValidationError`、`ThemeNotFoundError`、`ThemeReadOnlyError`、`ThemeConflictError`。
+- `context.fonts`：
+  - 方法：`listFonts`、`uploadFont`、`importRemoteFont`、`renameFont`、`deleteFont`。
+  - 行為：將字體清單與本機二進位存放於 `user/fonts/` 並透過 `fonts` 同步分類跨裝置同步；`uploadFont` 校驗 `.woff2`、`.woff`、`.ttf` 與 `.otf` 副檔名與檔案魔數；`importRemoteFont` 經 `getUntrustedRequestAgent()` 探測直鏈字體或抓取線上樣式表，僅白名單擷取 `@font-face` 描述符並剔除一般選擇器與內網位址；`listFonts` 將損毀清單或缺失二進位標記為 `valid: false` 並附帶明確錯誤訊息，`deleteFont` 依安全 ID 直接清理且不依賴清單解析。
+  - `errors`：`FontDomainError`、`FontValidationError`、`FontNotFoundError`、`FontImportError`。
 - `context.settings`：
   - 方法：`getSettings`、`loadOrInitializeSettings`、`saveSettings`、`patchSettings`、`resetSettings`、`buildSettingsResponse`、`listSettingsSnapshots`、`makeSettingsSnapshot`、`loadSettingsSnapshot`、`restoreSettingsSnapshot`。
   - 行為：`loadOrInitializeSettings` 與 `patchSettings` 在同步寫鎖內為缺失設定的帳戶自動初始化文件，儲存與修補會排程防抖備份，`resetSettings` 在所有儲存引擎上統一重置為預設設定，並提供磁碟快照管理。行程生命週期與內部 HTTP 輔助函式 `initSettingsBackups`、`flushSettingsBackups`、`getSettingsBackupFilePrefix`、`getRequestCompressionConfig` 與 `loadOrInitializeSettingsReadEntry` 不暴露於外掛上下文。

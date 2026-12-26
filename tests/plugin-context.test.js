@@ -12,6 +12,8 @@ import { invalidateRecentChatIndex } from '../src/chats/recent-index.js';
 import * as chatService from '../src/chats/service.js';
 import { USER_DIRECTORY_TEMPLATE } from '../src/constants.js';
 import { SECRET_KEYS, SECRETS_FILE } from '../src/endpoints/secrets.js';
+import * as fontErrors from '../src/fonts/errors.js';
+import * as fontService from '../src/fonts/service.js';
 import * as groupErrors from '../src/groups/errors.js';
 import * as groupService from '../src/groups/service.js';
 import { createHostDescriptor, createPluginContext, SERVER_PLUGIN_API_VERSION } from '../src/plugin-context.js';
@@ -348,6 +350,8 @@ describe('createHostDescriptor & createPluginContext without storage or DATA_ROO
                 context.presets.errors,
                 context.themes,
                 context.themes.errors,
+                context.fonts,
+                context.fonts.errors,
                 context.settings,
                 context.settings.errors,
                 context.groups,
@@ -1545,6 +1549,38 @@ describe.each([
         const { StorageReadOnlyError } = context.storage.errors;
         setReadOnly(true);
         await expect(context.themes.saveTheme(owner, { name: 'RoTheme' })).rejects.toBeInstanceOf(StorageReadOnlyError);
+    });
+
+    test('fonts exposes 1:1 service API and errors with local upload, rename, delete, syncGate, and read-only guard', async () => {
+        const expectedMethods = ['listFonts', 'uploadFont', 'importRemoteFont', 'renameFont', 'deleteFont'];
+        const expectedErrors = ['FontDomainError', 'FontValidationError', 'FontNotFoundError', 'FontImportError'];
+        for (const fnName of expectedMethods) {
+            expect(typeof context.fonts[fnName]).toBe('function');
+        }
+        expect(Object.keys(context.fonts).filter(k => k !== 'errors').sort()).toEqual(Object.keys(fontService).sort());
+        expect(Object.keys(context.fonts.errors).sort()).toEqual(Object.keys(fontErrors).sort());
+        expect(Object.keys(context.fonts.errors).sort()).toEqual([...expectedErrors].sort());
+
+        const woff2Bytes = Buffer.concat([Buffer.from('wOF2', 'ascii'), Buffer.alloc(32, 0x11)]);
+        const dirtyBefore = dirtyEvents.length;
+        const created = await context.fonts.uploadFont(owner, { buffer: woff2Bytes, originalName: 'PluginFont.woff2', name: 'Plugin Font' });
+        expect(created.valid).toBe(true);
+        expect(created.name).toBe('Plugin Font');
+        expect(dirtyEvents.length).toBe(dirtyBefore + 1);
+
+        const listed = await context.fonts.listFonts(owner);
+        expect(listed.map(f => f.id)).toContain(created.id);
+
+        const renamed = await context.fonts.renameFont(owner, created.id, 'Plugin Font v2', { syncGate: false });
+        expect(renamed.name).toBe('Plugin Font v2');
+        expect(dirtyEvents.length).toBe(dirtyBefore + 1);
+
+        await context.fonts.deleteFont(owner, created.id);
+        expect((await context.fonts.listFonts(owner)).map(f => f.id)).not.toContain(created.id);
+
+        const { StorageReadOnlyError } = context.storage.errors;
+        setReadOnly(true);
+        await expect(context.fonts.uploadFont(owner, { buffer: woff2Bytes, originalName: 'RoFont.woff2' })).rejects.toBeInstanceOf(StorageReadOnlyError);
     });
 
     test('settings exposes curated domain API and errors with auto-seed, snapshots, reset, syncGate, and read-only guard', async () => {

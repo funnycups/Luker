@@ -128,6 +128,9 @@ export function getUserBackupTargets(directories, selection, options = {}) {
         selectedDirectories.add(directories.context);
         selectedDirectories.add(directories.quickreplies);
         selectedDirectories.add(directories.themes);
+        if (directories.fonts) {
+            selectedDirectories.add(directories.fonts);
+        }
         selectedDirectories.add(directories.movingUI);
         selectedDirectories.add(directories.sysprompt);
         selectedDirectories.add(directories.reasoning);

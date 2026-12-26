@@ -10,6 +10,7 @@ import { router as quickRepliesRouter } from '../endpoints/quick-replies.js';
 import { router as resourcesRouter } from '../endpoints/resources.js';
 import { router as avatarsRouter } from '../endpoints/avatars.js';
 import { router as themesRouter } from '../endpoints/themes.js';
+import { router as fontsRouter } from '../endpoints/fonts.js';
 import { router as openAiRouter } from '../endpoints/openai.js';
 import { router as googleRouter } from '../endpoints/google.js';
 import { router as anthropicRouter } from '../endpoints/anthropic.js';
@@ -108,6 +109,7 @@ export function setupPrivateEndpoints(app) {
     app.use('/api/resources', resourcesRouter);
     app.use('/api/avatars', avatarsRouter);
     app.use('/api/themes', themesRouter);
+    app.use('/api/fonts', fontsRouter);
     app.use('/api/openai', openAiRouter);
     app.use('/api/google', googleRouter);
     app.use('/api/anthropic', anthropicRouter);

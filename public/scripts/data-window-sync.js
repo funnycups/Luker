@@ -54,7 +54,7 @@ import {
 const CATEGORY_GROUPS = [
     [() => t`Characters & chats`, ['characters', 'chats', 'worlds', 'card-apps', 'skills']],
     [() => t`Presets`, ['openai-presets', 'novelai-presets', 'koboldai-presets', 'textgen-presets', 'instruct', 'context', 'sysprompt', 'reasoning']],
-    [() => t`Appearance`, ['themes', 'movingUI', 'quickreplies', 'backgrounds', 'avatars']],
+    [() => t`Appearance`, ['themes', 'fonts', 'movingUI', 'quickreplies', 'backgrounds', 'avatars']],
     [() => t`Files`, ['assets', 'user-files', 'comfy-workflows', 'user-images', 'image-metadata', 'vectors', 'stats']],
     [() => t`System`, ['settings', 'global-states', 'extensions', 'secrets']],
 ];

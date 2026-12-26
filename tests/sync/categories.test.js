@@ -63,6 +63,7 @@ describe('SYNC_CATEGORIES registry', () => {
             backgrounds: '/tmp/fake-user/backgrounds',
             avatars: '/tmp/fake-user/User Avatars',
             files: '/tmp/fake-user/user/files',
+            fonts: '/tmp/fake-user/user/fonts',
             userImages: '/tmp/fake-user/user/images',
             comfyWorkflows: '/tmp/fake-user/user/workflows',
             vectors: '/tmp/fake-user/vectors',

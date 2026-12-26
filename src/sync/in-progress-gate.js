@@ -82,6 +82,7 @@ export const GATED_ROUTES = Object.freeze([
     route(/^\/api\/presets\/(save|patch|restore-default|state\/patch|state\/delete|state\/delete-all|state\/rename)$/i, PRESET_CATEGORY_IDS),
     route(/^\/api\/themes\/(rename|delete-batch)$/i, ['themes', 'settings']),
     route(/^\/api\/themes\/(save|patch|delete)$/i, ['themes']),
+    route(/^\/api\/fonts\/(upload|import-url|rename|delete)$/i, ['fonts']),
     route(/^\/api\/quick-replies\/(rename|delete)$/i, ['quickreplies', 'settings']),
     route(/^\/api\/quick-replies\/save$/i, ['quickreplies']),
     route(/^\/api\/moving-ui\/save$/i, ['movingUI']),

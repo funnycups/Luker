@@ -19,6 +19,7 @@ const KNOWN_OTHER_PREFIXES = [
     ['skills/', 'skills'],
     ['assets/', 'assets'],
     ['user/files/', 'user-files'],
+    ['user/fonts/', 'fonts'],
     ['user/workflows/', 'comfy-workflows'],
     ['user/images/', 'user-images'],
     ['vectors/', 'vectors'],
