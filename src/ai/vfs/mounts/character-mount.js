@@ -269,6 +269,7 @@ export async function writeCharLoreDirect(ctx, nextCharLore, { skipLedger = fals
     if (!Array.isArray(nextCharLore)) {
         throw vfsError('EINVAL', 'charLore must be an array');
     }
+    await ctx.beforeSettingsWrite?.();
     const beforeSnapshot = await readCharLoreSnapshot(ctx.owner);
     await withVfsPersistentWrite(ctx.owner, async () => {
         await withWorldReferenceOperation(getStorageEngine(), ctx.owner.handle, async () => {

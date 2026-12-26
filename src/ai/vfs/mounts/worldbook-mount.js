@@ -437,6 +437,7 @@ export async function deleteWorldBookDirect(ctx, bookName, { skipLedger = false,
     if (!prevBook) {
         throw vfsError('ENOENT', `Worldbook not found: /worldbooks/all/${bookName}`);
     }
+    await ctx.beforeSettingsWrite?.();
     const prevSettings = (await getSettings(ctx.owner)) || {};
     const prevGlobalSelect = readGlobalWorldSelectSlice(prevSettings);
     const prevCharLore = getCharLoreArray(prevSettings);

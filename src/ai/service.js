@@ -524,16 +524,26 @@ export function createAiService({
         const mutations = [];
 
         let preSettingsSnapshot = null;
-        if (trackMutations) {
-            try {
-                const existingSettings = await getSettings(owner);
-                if (existingSettings && typeof existingSettings === 'object') {
-                    preSettingsSnapshot = cloneJson(existingSettings);
-                }
-            } catch {
-                // Storage may not be initialized in pure /scratch or unit-test invocations
+        let preSettingsCaptured = false;
+        let preSettingsPromise = null;
+
+        const beforeSettingsWrite = trackMutations
+            ? () => {
+                if (preSettingsCaptured) return preSettingsPromise;
+                preSettingsCaptured = true;
+                preSettingsPromise = (async () => {
+                    try {
+                        const existingSettings = await getSettings(owner);
+                        if (existingSettings && typeof existingSettings === 'object') {
+                            preSettingsSnapshot = cloneJson(existingSettings);
+                        }
+                    } catch {
+                        // Storage may not be initialized in pure /scratch or unit-test invocations
+                    }
+                })();
+                return preSettingsPromise;
             }
-        }
+            : null;
 
         const pageRpc = activeTabContext
             ? createNormalizedPageRpc(owner, { tabId: activeTabContext.tabId, signal })
@@ -549,6 +559,7 @@ export function createAiService({
             scratchFs,
             attachments: mountedAttachments,
             pageRpc,
+            beforeSettingsWrite,
             onMutated: (event) => {
                 if (event) mutations.push(event);
             },

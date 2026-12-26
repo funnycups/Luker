@@ -211,6 +211,7 @@ export async function deleteGlobalPresetDirect(ctx, apiId, name, { skipLedger = 
     }
     const capturedSkills = await capturePresetScopeSkills(ctx.owner, name);
 
+    await ctx.beforeSettingsWrite?.();
     const prevSettings = (await getSettings(ctx.owner)) || {};
     const prevOaiSettings = isPlainObject(prevSettings.oai_settings) ? cloneJson(prevSettings.oai_settings) : {};
     const prevPowerUser = isPlainObject(prevSettings.power_user) ? cloneJson(prevSettings.power_user) : {};
@@ -348,6 +349,7 @@ export async function renameGlobalPresetDirect(ctx, apiId, oldName, newName, { s
     }
     const capturedSkills = await capturePresetScopeSkills(ctx.owner, oldName);
 
+    await ctx.beforeSettingsWrite?.();
     const prevSettings = (await getSettings(ctx.owner)) || {};
     const prevOaiSettings = isPlainObject(prevSettings.oai_settings) ? cloneJson(prevSettings.oai_settings) : {};
     const prevPowerUser = isPlainObject(prevSettings.power_user) ? cloneJson(prevSettings.power_user) : {};

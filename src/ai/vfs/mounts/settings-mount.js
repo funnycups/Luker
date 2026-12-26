@@ -86,6 +86,7 @@ export function readGlobalWorldSelectSlice(settings) {
 }
 
 async function updateSettingsSection(ctx, { resourceId, path, label, domain, target, readSlice, applySlice, nextValue, skipLedger = false, skipGate = false }) {
+    await ctx.beforeSettingsWrite?.();
     const prevSettings = await readSettingsDoc(ctx.owner);
     const beforeSnapshot = { existed: true, kind: 'json', value: cloneJson(readSlice(prevSettings)) };
 
@@ -139,6 +140,7 @@ async function writeConnectionsDecomposed(ctx, nextValue, { skipLedger = false, 
     if (!isPlainObject(nextValue)) {
         throw vfsError('EINVAL', 'connections.json must be a JSON object');
     }
+    await ctx.beforeSettingsWrite?.();
     const prevSettings = await readSettingsDoc(ctx.owner);
     const prevMainApi = prevSettings.main_api ?? 'openai';
     const hadConnMgr = isPlainObject(prevSettings.extension_settings)
@@ -219,6 +221,7 @@ async function writeRegexAllowlistDecomposed(ctx, nextValue, { skipLedger = fals
     if (!isPlainObject(nextValue)) {
         throw vfsError('EINVAL', 'regex allowlist.json must be a JSON object');
     }
+    await ctx.beforeSettingsWrite?.();
     const prevSettings = await readSettingsDoc(ctx.owner);
     const prevExt = isPlainObject(prevSettings.extension_settings) ? prevSettings.extension_settings : {};
     const hadChar = Object.prototype.hasOwnProperty.call(prevExt, 'character_allowed_regex');
@@ -400,6 +403,7 @@ export async function writeExtensionSettingsDirect(
     nextValue,
     { skipLedger = false, skipGate = false, eventDomain = 'ext_settings' } = {},
 ) {
+    await ctx.beforeSettingsWrite?.();
     const beforeSnapshot = await readExtensionSettingsSnapshot(ctx.owner, extKey);
     await withVfsPersistentWrite(ctx.owner, async () => {
         const live = cloneJson((await loadOrInitializeSettings(ctx.owner, { syncGate: false })) || {});
@@ -425,6 +429,7 @@ export async function deleteExtensionSettingsDirect(ctx, extKey, { skipLedger = 
     if (!beforeSnapshot.existed) {
         throw vfsError('ENOENT', `Extension settings not found: /settings/extensions/${extKey}.json`);
     }
+    await ctx.beforeSettingsWrite?.();
     await withVfsPersistentWrite(ctx.owner, async () => {
         const live = cloneJson((await loadOrInitializeSettings(ctx.owner, { syncGate: false })) || {});
         if (isPlainObject(live.extension_settings)) {
