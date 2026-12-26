@@ -5514,14 +5514,12 @@ function populateWorldEntryHeaderBlock(root, name, data, entry, {
         depthInput.value = entry.depth ?? '';
     }
 
-    if (entry.position === undefined) {
-        entry.position = 0;
-    }
-    const isAtDepth = Number(entry.position) === world_info_position.atDepth;
+    const effectivePosition = entry.position ?? 0;
+    const isAtDepth = Number(effectivePosition) === world_info_position.atDepth;
     const roleValue = isAtDepth ? String(entry.role ?? extension_prompt_roles.SYSTEM) : '';
     const positionSelect = /** @type {HTMLSelectElement | null} */ (root.querySelector('select[name="position"]'));
     if (positionSelect) {
-        const posStr = String(entry.position);
+        const posStr = String(effectivePosition);
         for (const opt of positionSelect.options) {
             if (opt.value === posStr && (opt.dataset.role ?? '') === roleValue) {
                 opt.selected = true;
@@ -5534,13 +5532,9 @@ function populateWorldEntryHeaderBlock(root, name, data, entry, {
         if (isAtDepth) {
             depthInput.disabled = false;
             depthInput.style.visibility = 'visible';
-            if (entry.role === undefined || entry.role === null) {
-                entry.role = extension_prompt_roles.SYSTEM;
-            }
         } else {
             depthInput.disabled = true;
             depthInput.style.visibility = 'hidden';
-            entry.role = null;
         }
     }
 
@@ -5762,13 +5756,17 @@ function ensureWorldEntriesListDelegation(worldEntriesList) {
         if (!hit) return;
         const { name, data, entry } = hit.ctx;
         const uid = entry.uid;
-        const value = Number($(this).val());
+        const raw = String($(this).val() ?? '').trim();
+        const value = raw === '' ? NaN : Number(raw);
         data.entries[uid].probability = !isNaN(value) ? value : null;
         if (data.entries[uid].probability !== null) {
             // downstream-limit(protocol): World Info trigger probability is a percentage in [0, 100] evaluated against 0..100 random roll
             data.entries[uid].probability = Math.min(100, Math.max(0, data.entries[uid].probability));
             if (data.entries[uid].probability !== value) {
                 $(this).val(data.entries[uid].probability);
+            }
+            if (!noSave && !data.entries[uid].useProbability) {
+                data.entries[uid].useProbability = true;
             }
         }
         refreshEntryHeaderSignature(hit.ctx);
@@ -5780,7 +5778,8 @@ function ensureWorldEntriesListDelegation(worldEntriesList) {
         if (!hit) return;
         const { name, data, entry } = hit.ctx;
         const uid = entry.uid;
-        const value = Number($(this).val());
+        const raw = String($(this).val() ?? '').trim();
+        const value = raw === '' ? NaN : Number(raw);
         data.entries[uid].depth = !isNaN(value) ? value : null;
         refreshEntryHeaderSignature(hit.ctx);
         if (!noSave) await saveWorldInfo(name, data);
@@ -6908,6 +6907,9 @@ function enableKeysInputHelper({ template, entry, entryPropName, name, data }) {
             onChange: async (values) => {
                 const uid = input.data('uid');
                 data.entries[uid][entryPropName] = values;
+                if (entryPropName === 'keysecondary' && values.length > 0 && !data.entries[uid].selective) {
+                    data.entries[uid].selective = true;
+                }
                 await saveWorldInfo(name, data);
                 if (entryPropName === 'key') {
                     const commentInput = input.closest('.world_entry_form').find('textarea[name="comment"]');
@@ -6930,7 +6932,11 @@ function enableKeysInputHelper({ template, entry, entryPropName, name, data }) {
             const noSave = arg?.noSave ?? false;
             if (!skipReset) await resetScrollHeight(this);
             if (!noSave) {
-                data.entries[uid][entryPropName] = splitKeywordsAndRegexes(value);
+                const parsed = splitKeywordsAndRegexes(value);
+                data.entries[uid][entryPropName] = parsed;
+                if (entryPropName === 'keysecondary' && parsed.length > 0 && !data.entries[uid].selective) {
+                    data.entries[uid].selective = true;
+                }
                 await saveWorldInfo(name, data);
                 $(this).toggleClass('empty', !data.entries[uid][entryPropName].length);
             }
@@ -6940,7 +6946,9 @@ function enableKeysInputHelper({ template, entry, entryPropName, name, data }) {
                 setCommentPlaceholder(value, commentInput);
             }
         });
-        input.val(entry[entryPropName].join(', ')).trigger('input', { skipReset: true });
+        const initialKeys = Array.isArray(entry[entryPropName]) ? entry[entryPropName] : [];
+        input.val(initialKeys.join(', '));
+        input.toggleClass('empty', !initialKeys.length);
     }
     return { isFancy: isFancyInput, control: input };
 }
@@ -6963,7 +6971,7 @@ function handleMatchCheckboxHelper({ template, entry, fieldName, data, name }) {
         data.entries[uid][fieldName] = value;
         !noSave && await saveWorldInfo(name, data);
     });
-    checkBoxElem.prop('checked', !!entry[fieldName]).trigger('input', { noSave: true });
+    checkBoxElem.prop('checked', Boolean(entry[fieldName]));
 }
 
 /**
@@ -7319,7 +7327,8 @@ function handleProbabilityInputHelper({ probabilityInput, data, entry, name }) {
     probabilityInput.data('uid', entry.uid);
     probabilityInput.on('input', async function (_, { noSave = false } = {}) {
         const uid = $(this).data('uid');
-        const value = Number($(this).val());
+        const raw = String($(this).val() ?? '').trim();
+        const value = raw === '' ? NaN : Number(raw);
         data.entries[uid].probability = !isNaN(value) ? value : null;
         if (data.entries[uid].probability !== null) {
             // downstream-limit(protocol): World Info trigger probability is a percentage in [0, 100] evaluated against 0..100 random roll
@@ -7327,10 +7336,13 @@ function handleProbabilityInputHelper({ probabilityInput, data, entry, name }) {
             if (data.entries[uid].probability !== value) {
                 $(this).val(data.entries[uid].probability);
             }
+            if (!noSave && !data.entries[uid].useProbability) {
+                data.entries[uid].useProbability = true;
+            }
         }
         !noSave && await saveWorldInfo(name, data);
     });
-    probabilityInput.val(entry.probability).trigger('input', { noSave: true });
+    probabilityInput.val(entry.probability ?? '');
     probabilityInput.css('width', 'calc(3em + 15px)');
 }
 
@@ -7358,10 +7370,11 @@ function handleProbabilityToggleHelper({ probabilityToggle, data, entry, name, p
         if (!value) {
             data.entries[uid].probability = null;
         }
-        probabilityInput.val(data.entries[uid].probability).trigger('input', { noSave });
+        probabilityInput.val(data.entries[uid].probability ?? '').trigger('input', { noSave });
     });
-    probabilityToggle.prop('checked', true).trigger('input', { noSave: true });
+    probabilityToggle.prop('checked', Boolean(entry.useProbability));
     probabilityToggle.parent().hide();
+    probabilityInput.closest('.probabilityContainer').show();
 }
 
 /**
@@ -7381,7 +7394,7 @@ function handleBooleanSelectHelper({ selectElem, entry, entryKey, data, name }) 
         data.entries[uid][entryKey] = value === 'null' ? null : value === 'true';
         !noSave && await saveWorldInfo(name, data);
     });
-    selectElem.val((entry[entryKey] === null || entry[entryKey] === undefined) ? 'null' : entry[entryKey] ? 'true' : 'false').trigger('input', { noSave: true });
+    selectElem.val((entry[entryKey] === null || entry[entryKey] === undefined) ? 'null' : entry[entryKey] ? 'true' : 'false');
 }
 
 /**
@@ -7400,9 +7413,15 @@ function handleNumberInputHelper({ inputElem, entry, entryKey, data, name, min, 
     inputElem.data('uid', entry.uid);
     inputElem.on('input', async function (_, { noSave = false } = {}) {
         const uid = $(this).data('uid');
-        let value = Number($(this).val());
+        const raw = String($(this).val() ?? '').trim();
+        if (raw === '' && !clamp) {
+            data.entries[uid][entryKey] = null;
+            !noSave && await saveWorldInfo(name, data);
+            return;
+        }
+        let value = raw === '' ? NaN : Number(raw);
         if (clamp) {
-            if (value < min) {
+            if (isNaN(value) || value < min) {
                 value = min;
                 $(this).val(min);
             } else if (value > max) {
@@ -7413,7 +7432,7 @@ function handleNumberInputHelper({ inputElem, entry, entryKey, data, name, min, 
         data.entries[uid][entryKey] = !isNaN(value) ? value : null;
         !noSave && await saveWorldInfo(name, data);
     });
-    inputElem.val(entry[entryKey] ?? (clamp ? min : '')).trigger('input', { noSave: true });
+    inputElem.val(entry[entryKey] ?? (clamp ? min : ''));
 }
 
 /**
@@ -7449,7 +7468,7 @@ function handleEntryStateSelectorHelper({ entryStateSelector, entry, data, name 
         !noSave && await saveWorldInfo(name, data);
     });
     const entryState = () => entry.constant === true ? 'constant' : entry.vectorized === true ? 'vectorized' : 'normal';
-    entryStateSelector.find(`option[value=${entryState()}]`).prop('selected', true).trigger('input', { noSave: true });
+    entryStateSelector.val(entryState());
 }
 
 /**
@@ -7631,8 +7650,9 @@ function buildEntryEditorDrawerContent({ name, data, entry, headerTemplate, edit
         !noSave && await saveWorldInfo(name, data);
         value ? commentContainer.show() : commentContainer.hide();
     });
-    commentToggle.prop('checked', true).trigger('input', { noSave: true });
+    commentToggle.prop('checked', Boolean(entry.addMemo));
     commentToggle.parent().hide();
+    headerTemplate.find('.commentContainer').show();
 
     // Logic AND/NOT
     const selectiveLogicDropdown = editTemplate.find('select[name="entryLogicType"]');
@@ -7644,7 +7664,7 @@ function buildEntryEditorDrawerContent({ name, data, entry, headerTemplate, edit
         data.entries[uid].selectiveLogic = !isNaN(value) ? value : world_info_logic.AND_ANY;
         !noSave && await saveWorldInfo(name, data);
     });
-    editTemplate.find(`select[name="entryLogicType"] option[value=${entry.selectiveLogic}]`).prop('selected', true).trigger('input', { noSave: true });
+    selectiveLogicDropdown.val(String(entry.selectiveLogic ?? world_info_logic.AND_ANY));
 
     // Selective
     const selectiveInput = editTemplate.find('input[name="selective"]');
@@ -7661,8 +7681,9 @@ function buildEntryEditorDrawerContent({ name, data, entry, headerTemplate, edit
         keysecondarytextpole.css('height', keyprimaryHeight + 'px');
         value ? keysecondary.show() : keysecondary.hide();
     });
-    selectiveInput.prop('checked', true).trigger('input', { noSave: true });
+    selectiveInput.prop('checked', Boolean(entry.selective));
     selectiveInput.parent().hide();
+    editTemplate.find('.keysecondary').show();
 
     // Character filter
     const characterFilter = editTemplate.find('select[name="characterFilter"]');
@@ -7719,7 +7740,7 @@ function buildEntryEditorDrawerContent({ name, data, entry, headerTemplate, edit
         !noSave && await saveWorldInfo(name, data);
         if (!skipCount) countTokensDebounced(counter, value);
     });
-    contentInput.val(entry.content).trigger('input', { skipCount: true, noSave: true });
+    contentInput.val(entry.content ?? '');
     editTemplate.find('.editor_maximize').attr('data-for', contentInputId);
 
     // Outlet name
@@ -7731,7 +7752,7 @@ function buildEntryEditorDrawerContent({ name, data, entry, headerTemplate, edit
         data.entries[uid].outletName = value;
         !noSave && await saveWorldInfo(name, data);
     });
-    outletNameInput.val(entry.outletName ?? '').trigger('input', { noSave: true });
+    outletNameInput.val(entry.outletName ?? '');
     setTimeout(() => createEntryInputAutocomplete(outletNameInput, getOutletNameCallback(data), { allowMultiple: true }), 1);
 
     // Scan depth
@@ -7754,7 +7775,7 @@ function buildEntryEditorDrawerContent({ name, data, entry, headerTemplate, edit
         data.entries[uid].scanDepth = !isEmpty && !isNaN(value) && value >= 0 && value <= MAX_SCAN_DEPTH ? Math.floor(value) : null;
         !noSave && await saveWorldInfo(name, data);
     });
-    scanDepthInput.val(entry.scanDepth ?? null).trigger('input', { noSave: true });
+    scanDepthInput.val(entry.scanDepth ?? '');
 
     // Group
     const groupInput = editTemplate.find('input[name="group"]');
@@ -7765,7 +7786,7 @@ function buildEntryEditorDrawerContent({ name, data, entry, headerTemplate, edit
         data.entries[uid].group = value;
         !noSave && await saveWorldInfo(name, data);
     });
-    groupInput.val(entry.group ?? '').trigger('input', { noSave: true });
+    groupInput.val(entry.group ?? '');
     setTimeout(() => createEntryInputAutocomplete(groupInput, getInclusionGroupCallback(data), { allowMultiple: true }), 1);
 
     // Inclusion priority
@@ -7777,7 +7798,7 @@ function buildEntryEditorDrawerContent({ name, data, entry, headerTemplate, edit
         data.entries[uid].groupOverride = value;
         !noSave && await saveWorldInfo(name, data);
     });
-    groupOverrideInput.prop('checked', entry.groupOverride).trigger('input', { noSave: true });
+    groupOverrideInput.prop('checked', Boolean(entry.groupOverride));
 
     // Group weight
     handleNumberInputHelper({
@@ -7816,7 +7837,7 @@ function buildEntryEditorDrawerContent({ name, data, entry, headerTemplate, edit
         data.entries[uid].delayUntilRecursion = value;
         !noSave && await saveWorldInfo(name, data);
     });
-    delayUntilRecursionInput.prop('checked', entry.delayUntilRecursion).trigger('input', { noSave: true });
+    delayUntilRecursionInput.prop('checked', Boolean(entry.delayUntilRecursion));
     delayUntilRecursionLevelInput.on('input', async function (_, { noSave = false } = {}) {
         const uid = $(this).data('uid');
         const content = $(this).val();
@@ -7827,7 +7848,11 @@ function buildEntryEditorDrawerContent({ name, data, entry, headerTemplate, edit
         data.entries[uid].delayUntilRecursion = value;
         !noSave && await saveWorldInfo(name, data);
     });
-    delayUntilRecursionLevelInput.val(['number', 'string'].includes(typeof entry.delayUntilRecursion) ? entry.delayUntilRecursion : '').trigger('input', { noSave: true });
+    delayUntilRecursionLevelInput.val(
+        (['number', 'string'].includes(typeof entry.delayUntilRecursion) && Number(entry.delayUntilRecursion) > 0)
+            ? entry.delayUntilRecursion
+            : '',
+    );
 
     // Boolean selects
     handleBooleanSelectHelper({ selectElem: editTemplate.find('select[name="caseSensitive"]'), entry, entryKey: 'caseSensitive', data, name });
@@ -7851,7 +7876,7 @@ function buildEntryEditorDrawerContent({ name, data, entry, headerTemplate, edit
         data.entries[uid].automationId = value;
         !noSave && await saveWorldInfo(name, data);
     });
-    automationIdInput.val(entry.automationId ?? '').trigger('input', { noSave: true });
+    automationIdInput.val(entry.automationId ?? '');
     setTimeout(() => createEntryInputAutocomplete(automationIdInput, getAutomationIdCallback(data)), 1);
 
     // Generation Type Triggers
@@ -7863,6 +7888,7 @@ function buildEntryEditorDrawerContent({ name, data, entry, headerTemplate, edit
         data.entries[uid].triggers = Array.isArray(value) ? value : [];
         !noSave && await saveWorldInfo(name, data);
     });
+    generationTypeTriggers.val(Array.isArray(entry.triggers) ? entry.triggers : []);
     const triggersSelectEl = generationTypeTriggers[0];
     if (triggersSelectEl instanceof HTMLSelectElement) {
         enhanceLukerSelect(triggersSelectEl, {
@@ -7870,10 +7896,8 @@ function buildEntryEditorDrawerContent({ name, data, entry, headerTemplate, edit
             closeOnSelect: false,
             allowClear: true,
         });
+        syncLukerSelect(triggersSelectEl);
     }
-    generationTypeTriggers
-        .val(Array.isArray(entry.triggers) ? entry.triggers : [])
-        .trigger('change', { noSave: true });
 
     // Ignore budget
     const ignoreBudgetInput = editTemplate.find('input[name="ignoreBudget"]');
@@ -7884,7 +7908,7 @@ function buildEntryEditorDrawerContent({ name, data, entry, headerTemplate, edit
         data.entries[uid].ignoreBudget = value;
         !noSave && await saveWorldInfo(name, data);
     });
-    ignoreBudgetInput.prop('checked', entry.ignoreBudget ?? false).trigger('input', { noSave: true });
+    ignoreBudgetInput.prop('checked', Boolean(entry.ignoreBudget));
 
     countTokensDebounced(counter, contentInput.val());
 

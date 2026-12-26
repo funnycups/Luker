@@ -77,6 +77,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Fixed generation requests bypassing WebSocket delivery when extensions or scripts intercept network requests during startup or through hidden frames.
 - Fixed diagnostics exports truncating browser frontend logs.
 - Fixed World Info books storing duplicate original character-book snapshots on import and read.
+- Fixed opening and editing a World Info entry overwriting untouched selective, memo, probability, role, and timed-effect fields.
 
 ### Connections & Models
 

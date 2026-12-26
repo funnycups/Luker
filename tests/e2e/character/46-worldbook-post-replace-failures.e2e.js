@@ -34,7 +34,7 @@ const IMPORTED_BOOK = { entries: { '9': {
 } } };
 const EDITED_CONTENT = 'The external editor retained the winter ledger.';
 const EDITED_BOOK = {
-    entries: { '9': { ...IMPORTED_BOOK.entries['9'], content: EDITED_CONTENT, addMemo: true, selective: true, role: null, sticky: 0, cooldown: 0, delay: 0 } },
+    entries: { '9': { ...IMPORTED_BOOK.entries['9'], content: EDITED_CONTENT } },
 };
 const EXT = { world: '', fav: false, talkativeness: 0.5, depth_prompt: { prompt: '', depth: 4, role: 'system' }, retained: { source: 'replacement', ledger: ['keep'] } };
 const OTHER_EXT = { world: '', retained: { source: 'other', ledger: ['untouched'] } };
