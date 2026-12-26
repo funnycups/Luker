@@ -62,6 +62,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Bundled built-in frontend scripts and static assets for cached reuse, consolidated extension discovery, parallelized extension asset prefetching, and deferred legacy selector compatibility assets to on-demand loading while preserving extension load order.
 - Unified native popup styling with Workbench and migrated What's New, Update Center, onboarding, and Web Search confirmation modals onto the native popup.
 - Added continuous pinch-to-zoom, wheel zoom, and zoomed panning to chat image and AI illustration previews, and opened run-panel images in a viewport-fitted in-page zoomable viewer.
+- Updated the Chat Completion preset panel so the preset selector spans a full row with action buttons placed below.
 - Fixed pressing Enter during IME composition confirming tag or input widgets prematurely, Escape closing parent modals ahead of top-layer popovers, and closed dialogs leaving orphaned autocomplete menus.
 - Fixed hidden and collapsed extension settings panels triggering synchronous DOM refreshes and layout reflows when switching API connections or presets.
 - Fixed frame drops when opening the Character Management drawer and deferred background and persona thumbnail list rendering until their panels open.

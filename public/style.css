@@ -6509,25 +6509,30 @@ body:not(.movingUI) .drawer-content.maximized {
 #openai_api-presets .preset_manager_select_row {
     align-items: center;
     flex-wrap: wrap;
-    row-gap: 6px;
+    gap: 6px;
     min-width: 0;
 }
 
 #openai_api-presets .preset_manager_select_row > select,
 #openai_api-presets .preset_manager_select_row > .luker-select {
-    flex: 1 1 16rem;
-    min-width: min(100%, 16rem);
-    width: auto;
+    flex: 1 0 100%;
+    min-width: 0;
+    width: 100%;
 }
 
-#openai_api-presets .preset_manager_select_row > .luker-char-bound-preset-badge,
-#openai_api-presets .preset_manager_select_actions {
-    flex: 0 0 auto;
+#openai_api-presets .preset_manager_select_row > .luker-char-bound-preset-badge {
+    flex: 0 1 auto;
+    margin-left: 0;
+    max-width: 100%;
 }
 
 #openai_api-presets .preset_manager_select_actions {
     align-items: center;
+    flex: 0 1 auto;
+    flex-wrap: wrap;
+    justify-content: flex-end;
     margin-left: auto;
+    max-width: 100%;
 }
 
 .openai_restorable .right_menu_button img {
@@ -6536,27 +6541,6 @@ body:not(.movingUI) .drawer-content.maximized {
 
 #openai_api-presets {
     flex-direction: column;
-    container-type: inline-size;
-}
-
-@container (max-width: 27rem) {
-    #openai_api-presets .preset_manager_select_row > select,
-    #openai_api-presets .preset_manager_select_row > .luker-select {
-        flex-basis: 100%;
-        width: 100%;
-    }
-
-    #openai_api-presets .preset_manager_select_row > .luker-char-bound-preset-badge {
-        margin-left: 0;
-        max-width: 100%;
-    }
-
-    #openai_api-presets .preset_manager_select_actions {
-        flex: 0 0 100%;
-        flex-wrap: wrap;
-        justify-content: flex-end;
-        margin-left: 0;
-    }
 }
 
 #ReverseProxyWarningMessage {
