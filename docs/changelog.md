@@ -129,6 +129,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 - Added All, Assistant, and User reading tabs under User Settings → Appearance & Reading → Reading & Appearance for per-role reading font and typography overrides, strengthened chat reading override precedence, and fixed base line height compression when enlarging reading font size.
 - Added Manage Fonts under Reading & Appearance for uploading local WOFF2, WOFF, TTF, and OTF font files and importing sanitized online font stylesheets or direct font links with automatic cross-device sync.
+- Added a live dual-message reading preview card in Reading & Appearance that updates user and assistant font and typography overrides in real time.
 
 ### Request Inspector
 

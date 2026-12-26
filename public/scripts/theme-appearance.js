@@ -24,6 +24,7 @@ export const THEME_APPEARANCE_PANEL_ID = 'theme-appearance-panel';
 export const THEME_APPEARANCE_RESET_BTN_ID = 'theme-appearance-reset-btn';
 export const THEME_READING_ROLE_RESET_BTN_ID = 'theme-reading-role-reset-btn';
 export const THEME_MANAGE_FONTS_BTN_ID = 'theme-manage-fonts-btn';
+export const THEME_READING_PREVIEW_ID = 'theme-reading-preview';
 
 export const READING_ROLES = Object.freeze(['all', 'assistant', 'user']);
 
@@ -688,6 +689,10 @@ function updateRoleTabsUi() {
         roleResetBtn.disabled = !hasCurrent;
         roleResetBtn.setAttribute('aria-disabled', String(!hasCurrent));
     }
+    const previewEl = document.getElementById(THEME_READING_PREVIEW_ID);
+    if (previewEl) {
+        previewEl.dataset.activeRole = activeReadingRole;
+    }
 }
 
 function updateBadgeAndResetUi() {
@@ -1035,6 +1040,90 @@ function setTypographyValue(key, rawValue, { persist = true, role = activeReadin
     else updateBadgeAndResetUi();
 }
 
+function buildReadingPreviewCard() {
+    const preview = document.createElement('div');
+    preview.id = THEME_READING_PREVIEW_ID;
+    preview.className = 'theme-reading-preview';
+    preview.dataset.activeRole = activeReadingRole;
+    preview.setAttribute('aria-label', tr('Reading Preview'));
+    preview.setAttribute('data-i18n', '[aria-label]Reading Preview');
+
+    const bindPreviewRoleSwitch = (el, role) => {
+        el.setAttribute('role', 'button');
+        el.setAttribute('tabindex', '0');
+        el.addEventListener('click', () => setActiveReadingRole(role));
+        el.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                setActiveReadingRole(role);
+            }
+        });
+    };
+
+    // User sample message
+    const userMsg = document.createElement('div');
+    userMsg.className = 'theme-preview-msg';
+    userMsg.dataset.previewRole = 'user';
+    bindPreviewRoleSwitch(userMsg, 'user');
+
+    const userLabel = document.createElement('div');
+    userLabel.className = 'theme-preview-role-label';
+    userLabel.setAttribute('data-i18n', 'User');
+    userLabel.textContent = tr('User');
+
+    const userText = document.createElement('div');
+    userText.className = 'theme-preview-text';
+    const userP = document.createElement('p');
+    const userLineKey = 'reading_preview_user_line';
+    userP.setAttribute('data-i18n', userLineKey);
+    userP.textContent = tr('The evening breeze is getting chilly — put this coat on.', userLineKey);
+    userText.appendChild(userP);
+    userMsg.append(userLabel, userText);
+
+    // Assistant sample message (2 paragraphs with narration, emphasis, and dialogue quote)
+    const assistantMsg = document.createElement('div');
+    assistantMsg.className = 'theme-preview-msg';
+    assistantMsg.dataset.previewRole = 'assistant';
+    bindPreviewRoleSwitch(assistantMsg, 'assistant');
+
+    const assistantLabel = document.createElement('div');
+    assistantLabel.className = 'theme-preview-role-label';
+    assistantLabel.setAttribute('data-i18n', 'Assistant');
+    assistantLabel.textContent = tr('Assistant');
+
+    const assistantText = document.createElement('div');
+    assistantText.className = 'theme-preview-text';
+
+    const assistantP1 = document.createElement('p');
+    const narrSpan = document.createElement('span');
+    const narrKey = 'reading_preview_assistant_narration';
+    narrSpan.setAttribute('data-i18n', narrKey);
+    narrSpan.textContent = tr('She drapes the coat over her shoulders, ', narrKey);
+
+    const emEl = document.createElement('em');
+    const emKey = 'reading_preview_assistant_em';
+    emEl.setAttribute('data-i18n', emKey);
+    emEl.textContent = tr('her fingertips lightly brushing the collar.', emKey);
+
+    const quoteEl = document.createElement('q');
+    const quoteKey = 'reading_preview_assistant_quote';
+    quoteEl.setAttribute('data-i18n', quoteKey);
+    quoteEl.textContent = tr('Thank you — it is much warmer than I expected.', quoteKey);
+
+    assistantP1.append(narrSpan, emEl, ' ', quoteEl);
+
+    const assistantP2 = document.createElement('p');
+    const p2Key = 'reading_preview_assistant_p2';
+    assistantP2.setAttribute('data-i18n', p2Key);
+    assistantP2.textContent = tr('Streetlamps soften into quiet halos along the stone lane as the two of you walk slowly home.', p2Key);
+
+    assistantText.append(assistantP1, assistantP2);
+    assistantMsg.append(assistantLabel, assistantText);
+
+    preview.append(userMsg, assistantMsg);
+    return preview;
+}
+
 function buildFontSelect(selectId, defaultPreset, defaultLabelKey) {
     const select = document.createElement('select');
     select.id = selectId;
@@ -1373,6 +1462,9 @@ function ensurePanelRendered() {
 
         typoHeader.append(typoTitle, roleResetBtn);
         typoSection.appendChild(typoHeader);
+
+        // Live dual-message reading preview card
+        typoSection.appendChild(buildReadingPreviewCard());
 
         // Role tablist
         const roleTabs = document.createElement('div');

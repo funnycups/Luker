@@ -50,7 +50,7 @@ Available font options include your synced **Custom Fonts**, **System Sans**, **
 
 ### Reading typography
 
-Use the **All**, **Assistant**, and **User** tabs inside **Reading & Appearance** to adjust chat body text globally or independently for assistant replies and user messages. A dot on a tab indicates active overrides for that scope.
+A live dual-message preview at the top of **Reading Typography** reflects the active theme palette alongside user and assistant reading overrides in real time. Clicking either sample message switches directly to its tab. Use the **All**, **Assistant**, and **User** tabs inside **Reading & Appearance** to adjust chat body text globally or independently for assistant replies and user messages. A dot on a tab indicates active overrides for that scope.
 
 - **Reading Font** — defaults to **Follow UI Font** on **All** and inherits **All** on **Assistant** and **User**; when **All** overrides the reading font, **Assistant** and **User** also provide **Follow UI Font** to opt back out.
 - **Font Weight** — choose **Default**, **Light**, **Regular**, or **Medium** for chat body text.

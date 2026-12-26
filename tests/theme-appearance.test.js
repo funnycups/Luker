@@ -13,6 +13,7 @@ import {
     THEME_APPEARANCE_PANEL_ID,
     THEME_APPEARANCE_RESET_BTN_ID,
     THEME_MANAGE_FONTS_BTN_ID,
+    THEME_READING_PREVIEW_ID,
     THEME_READING_ROLE_RESET_BTN_ID,
     hasActiveAppearanceOverride,
     initThemeAppearance,
@@ -570,5 +571,46 @@ describe('Per-theme UI font, reading font, and reading typography overrides', ()
         expect(statusEl.hidden).toBe(false);
         expect(statusEl.dataset.status).toBe('warn');
         expect(statusEl.textContent).toContain('f_222222222222.woff2');
+    });
+
+    test('renders live dual-message reading preview synced with role tabs and mirrored in theme-overrides.css', () => {
+        const { getOverride, patchOverride } = createOverrideStore();
+        initThemeAppearance({ getOverride, patchOverride });
+        syncThemeAppearance('Lens');
+
+        const panel = document.getElementById(THEME_APPEARANCE_PANEL_ID);
+        const preview = document.getElementById(THEME_READING_PREVIEW_ID);
+        expect(preview).not.toBeNull();
+        expect(preview.dataset.activeRole).toBe('all');
+
+        const userMsg = preview.querySelector('.theme-preview-msg[data-preview-role="user"]');
+        const assistantMsg = preview.querySelector('.theme-preview-msg[data-preview-role="assistant"]');
+        expect(userMsg).not.toBeNull();
+        expect(assistantMsg).not.toBeNull();
+        expect(assistantMsg.querySelectorAll('.theme-preview-text > p')).toHaveLength(2);
+        expect(assistantMsg.querySelector('.theme-preview-text em')).not.toBeNull();
+        expect(assistantMsg.querySelector('.theme-preview-text q')).not.toBeNull();
+
+        // Clicking assistant preview card switches active tab and updates data-active-role
+        assistantMsg.click();
+        expect(preview.dataset.activeRole).toBe('assistant');
+        expect(panel.querySelector('.theme-role-tab[data-reading-role="assistant"]').getAttribute('aria-selected')).toBe('true');
+
+        // Keyboard Enter on user preview card switches active tab to user
+        userMsg.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+        expect(preview.dataset.activeRole).toBe('user');
+        expect(panel.querySelector('.theme-role-tab[data-reading-role="user"]').getAttribute('aria-selected')).toBe('true');
+
+        // Switching back to All tab syncs preview data-active-role
+        panel.querySelector('.theme-role-tab[data-reading-role="all"]').click();
+        expect(preview.dataset.activeRole).toBe('all');
+
+        // Verify CSS cascade mirrors all/assistant/user variables onto #theme-reading-preview without !important
+        const overridesCss = fs.readFileSync(path.join(REPO_ROOT, 'public/css/theme-overrides.css'), 'utf8');
+        const overridesNoComments = overridesCss.replace(/\/\*[\s\S]*?\*\//g, '');
+        expect(overridesNoComments).not.toMatch(/!important/i);
+        expect(overridesNoComments).toContain('#theme-reading-preview .theme-preview-msg .theme-preview-text');
+        expect(overridesNoComments).toContain('#theme-reading-preview .theme-preview-msg[data-preview-role="assistant"] .theme-preview-text');
+        expect(overridesNoComments).toContain('#theme-reading-preview .theme-preview-msg[data-preview-role="user"] .theme-preview-text');
     });
 });

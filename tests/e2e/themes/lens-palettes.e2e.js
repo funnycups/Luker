@@ -765,11 +765,19 @@ test('Reading & Appearance applies per-theme UI font, reading font, and typograp
     const roleApplied = await page.evaluate(() => {
         const userText = document.querySelector('#chat .mes[mesid="9998"] .mes_text');
         const botText = document.querySelector('#chat .mes[mesid="9999"] .mes_text');
+        const preview = document.getElementById('theme-reading-preview');
+        const previewUserText = preview?.querySelector('.theme-preview-msg[data-preview-role="user"] .theme-preview-text');
+        const previewBotText = preview?.querySelector('.theme-preview-msg[data-preview-role="assistant"] .theme-preview-text');
         return {
             userFont: getComputedStyle(userText).fontFamily,
             userSize: parseFloat(getComputedStyle(userText).fontSize),
             botFont: getComputedStyle(botText).fontFamily,
             botSize: parseFloat(getComputedStyle(botText).fontSize),
+            previewActiveRole: preview?.dataset.activeRole ?? null,
+            previewUserFont: previewUserText ? getComputedStyle(previewUserText).fontFamily : '',
+            previewUserSize: previewUserText ? parseFloat(getComputedStyle(previewUserText).fontSize) : 0,
+            previewBotFont: previewBotText ? getComputedStyle(previewBotText).fontFamily : '',
+            previewBotSize: previewBotText ? parseFloat(getComputedStyle(previewBotText).fontSize) : 0,
         };
     });
 
@@ -777,6 +785,11 @@ test('Reading & Appearance applies per-theme UI font, reading font, and typograp
     expect(roleApplied.userSize).toBeCloseTo(roleBaseline.userSize, 1);
     expect(roleApplied.botFont.toLowerCase()).toContain('serif');
     expect(roleApplied.botSize).toBeCloseTo(roleBaseline.botSize + 4, 1);
+    expect(roleApplied.previewActiveRole).toBe('assistant');
+    expect(roleApplied.previewUserFont).toBe(roleBaseline.userFont);
+    expect(roleApplied.previewUserSize).toBeCloseTo(roleBaseline.userSize, 1);
+    expect(roleApplied.previewBotFont.toLowerCase()).toContain('serif');
+    expect(roleApplied.previewBotSize).toBeCloseTo(roleBaseline.botSize + 4, 1);
 
     await expect.poll(() => {
         const persisted = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
