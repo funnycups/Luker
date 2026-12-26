@@ -19,7 +19,6 @@ export {
     appendMessages,
     patchMessages,
     patchMetadata,
-    registerMetadataIntegrityRotationListener,
     saveChat,
     updateMetadata,
 } from './mutations.js';

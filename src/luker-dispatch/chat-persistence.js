@@ -4,7 +4,8 @@
 import path from 'node:path';
 import sanitize from 'sanitize-filename';
 
-import { appendMessages, registerMetadataIntegrityRotationListener } from '../chats/service.js';
+import { appendMessages } from '../chats/service.js';
+import { registerMetadataIntegrityRotationListener } from '../chats/mutations.js';
 import { resolveAvatarDirectoryName } from '../chats/transforms.js';
 import { getConfigValue } from '../util.js';
 import { stripJsonlExt } from '../storage/name-validation.js';
