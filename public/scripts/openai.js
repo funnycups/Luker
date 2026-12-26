@@ -6702,7 +6702,7 @@ function loadOpenAISettings(data, settings) {
     getOrderedPresetNames(openai_setting_names).forEach(function (item) {
         const option = document.createElement('option');
         option.value = String(openai_setting_names[item]);
-        option.text = item;
+        option.textContent = item;
         $('#settings_preset_openai').append(option);
     });
 

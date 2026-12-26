@@ -140,8 +140,8 @@ export function isObject(item) {
 export function buildPresetNameIndexMap(presetNames) {
     if (Array.isArray(presetNames)) {
         return presetNames.reduce((acc, name, index) => {
-            const presetName = String(name ?? '').trim();
-            if (presetName) {
+            const presetName = String(name ?? '');
+            if (presetName.trim()) {
                 acc[presetName] = index;
             }
             return acc;
@@ -150,9 +150,9 @@ export function buildPresetNameIndexMap(presetNames) {
 
     if (presetNames && typeof presetNames === 'object') {
         return Object.entries(presetNames).reduce((acc, [name, index]) => {
-            const presetName = String(name ?? '').trim();
+            const presetName = String(name ?? '');
             const presetIndex = Number(index);
-            if (presetName && Number.isInteger(presetIndex) && presetIndex >= 0) {
+            if (presetName.trim() && Number.isInteger(presetIndex) && presetIndex >= 0) {
                 acc[presetName] = presetIndex;
             }
             return acc;
@@ -170,8 +170,8 @@ export function buildPresetNameIndexMap(presetNames) {
 export function getOrderedPresetNames(presetNames) {
     if (Array.isArray(presetNames)) {
         return presetNames
-            .map((name) => String(name ?? '').trim())
-            .filter((name) => name.length > 0);
+            .map((name) => String(name ?? ''))
+            .filter((name) => name.trim().length > 0);
     }
 
     return Object.entries(buildPresetNameIndexMap(presetNames))
