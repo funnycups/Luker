@@ -7016,10 +7016,6 @@ async function syncOpenAIPresetUiAfterApply() {
         }
     }
 
-    if (promptManager) {
-        promptManager.render(false);
-    }
-
     $('#openai_logit_bias_preset').trigger('change');
 }
 

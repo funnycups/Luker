@@ -6,7 +6,8 @@ import { event_types, eventSource, is_send_press, main_api, substituteParams } f
 import { is_group_generating } from './group-chats.js';
 import { Message, MessageCollection, TokenHandler } from './openai.js';
 import { power_user } from './power-user.js';
-import { debounce, waitUntilCondition, escapeHtml, includesIgnoreCaseAndAccents, resetScrollHeight, toggleDrawer, uuidv4 } from './utils.js';
+import { cancelDebounce, debounce, waitUntilCondition, escapeHtml, includesIgnoreCaseAndAccents, resetScrollHeight, toggleDrawer, uuidv4 } from './utils.js';
+import { isElementInHiddenContainer } from './lens-shared/deferred-ui-refresh.js';
 import { debounce_timeout } from './constants.js';
 import { renderTemplateAsync } from './templates.js';
 import { Popup } from './popup.js';
@@ -16,6 +17,58 @@ import { estimateTotalTokensFromCache } from './util/prompt-token-estimate.js';
 import { INJECTION_POSITION, getPromptInjectionPosition } from './prompt-injections.js';
 import { createSingleFlightCoalescer } from './lib/prompt-dry-run-coalescer.js';
 import { applyFilteredPromptDrag } from './lib/prompt-order-drag.js';
+
+const SORTABLE_HANDLE_BATCH_PATCHED = Symbol('lukerSortableHandleBatchPatched');
+
+/**
+ * Patches jQuery UI Sortable's `_setHandleClassName` once so handle class
+ * tracking adds all handles in a single batch instead of invoking
+ * `this._addClass` per item (which calls `jQuery.uniqueSort` /
+ * `compareDocumentPosition` O(n^2 log n) times and runs twice inside `_create`).
+ */
+function ensureSortableHandleClassBatching() {
+    const $fn = globalThis.jQuery ?? (typeof $ === 'function' ? $ : null);
+    const sortableProto = $fn?.ui?.sortable?.prototype;
+    if (!sortableProto || sortableProto[SORTABLE_HANDLE_BATCH_PATCHED]) {
+        return;
+    }
+    sortableProto[SORTABLE_HANDLE_BATCH_PATCHED] = true;
+    sortableProto._setHandleClassName = function batchedSetHandleClassName() {
+        const handles = [];
+        const seen = new Set();
+        for (let i = 0; i < this.items.length; i += 1) {
+            const entry = this.items[i];
+            const handleSelector = entry.instance?.options?.handle;
+            const matched = handleSelector ? entry.item.find(handleSelector) : entry.item;
+            for (let j = 0; j < matched.length; j += 1) {
+                const node = matched[j];
+                if (node && !seen.has(node)) {
+                    seen.add(node);
+                    handles.push(node);
+                }
+            }
+        }
+        const existing = this.element.find('.ui-sortable-handle');
+        if (existing.length === handles.length) {
+            let identical = true;
+            for (let i = 0; i < handles.length; i += 1) {
+                if (existing[i] !== handles[i]) {
+                    identical = false;
+                    break;
+                }
+            }
+            if (identical) {
+                return;
+            }
+        }
+        if (existing.length > 0) {
+            this._removeClass(existing, 'ui-sortable-handle');
+        }
+        if (handles.length > 0) {
+            this._addClass($fn(handles), 'ui-sortable-handle');
+        }
+    };
+}
 
 function debouncePromise(func, delay) {
     let timeoutId;
@@ -1136,7 +1189,8 @@ class PromptManager {
 
             this.hidePopup();
             this.clearEditForm();
-            this.renderDebounced();
+            cancelDebounce(this.renderDebounced);
+            this.render(true);
         });
 
         // Re-render prompt manager on world settings update
@@ -1473,6 +1527,9 @@ class PromptManager {
      */
     #getScrollContainer() {
         let cur = document.getElementById(this.configuration.prefix + 'prompt_manager');
+        if (!cur || isElementInHiddenContainer(cur)) {
+            return null;
+        }
         while (cur instanceof HTMLElement) {
             try {
                 const oy = window.getComputedStyle(cur).overflowY;
@@ -1497,10 +1554,14 @@ class PromptManager {
     /**
      * Set the scroll position of the prompt manager
      * @param {number} scrollPosition - The scroll position to set
+     * @param {HTMLElement | null} [scrollContainer] - Previously resolved scroll container
      */
-    #setScrollPosition(scrollPosition) {
-        if (scrollPosition === undefined || scrollPosition === null) return;
-        this.#getScrollContainer()?.scrollTo(0, scrollPosition);
+    #setScrollPosition(scrollPosition, scrollContainer = null) {
+        if (scrollPosition === undefined || scrollPosition === null || scrollPosition <= 0) return;
+        const container = (scrollContainer instanceof HTMLElement && scrollContainer.isConnected)
+            ? scrollContainer
+            : this.#getScrollContainer();
+        container?.scrollTo(0, scrollPosition);
     }
 
     /**
@@ -1539,7 +1600,8 @@ class PromptManager {
 
             const renderProfileId = `prompt-manager-render-${requestId}`;
             this.profileStart(renderProfileId);
-            const scrollPosition = this.#getScrollPosition();
+            const scrollContainer = this.#getScrollContainer();
+            const scrollPosition = scrollContainer ? scrollContainer.scrollTop : null;
             const rendered = await this.renderPromptManager(requestId, afterTryGenerate);
             if (!rendered || requestId !== this.renderRequestId) {
                 this.profileEnd(renderProfileId);
@@ -1552,8 +1614,8 @@ class PromptManager {
                     return;
                 }
             }
-            this.makeDraggable();
-            this.#setScrollPosition(scrollPosition);
+            this.makeDraggable({ defer: true });
+            this.#setScrollPosition(scrollPosition, scrollContainer);
             this.profileEnd(renderProfileId);
 
             if (true === afterTryGenerate) {
@@ -5118,6 +5180,12 @@ class PromptManager {
     }
 
     _teardownDeferredDraggable() {
+        if (this._deferredDraggableFrame !== null && this._deferredDraggableFrame !== undefined) {
+            if (typeof globalThis.cancelAnimationFrame === 'function') {
+                globalThis.cancelAnimationFrame(this._deferredDraggableFrame);
+            }
+            this._deferredDraggableFrame = null;
+        }
         if (this._draggableVisibilityObserver) {
             this._draggableVisibilityObserver.disconnect();
             this._draggableVisibilityObserver = null;
@@ -5135,7 +5203,7 @@ class PromptManager {
         this._isDragging = false;
     }
 
-    makeDraggable() {
+    makeDraggable({ defer = false } = {}) {
         this._teardownDeferredDraggable();
 
         // Don't enable drag in group edit mode
@@ -5159,18 +5227,23 @@ class PromptManager {
 
         // Defer Sortable initialization while the list is inside a closed
         // drawer (`display: none` -> zero client rects) to avoid synchronous
-        // layout and O(n^2) document-position scans during hidden renders.
-        if (listNode.getClientRects().length === 0) {
+        // layout and handle scans during hidden renders. When `defer` is set,
+        // skip `getClientRects()` on the fresh DOM frame so layout happens once
+        // on paint before Sortable initializes on the next animation frame.
+        const isHidden = isElementInHiddenContainer(listNode)
+            || (!defer && listNode.getClientRects().length === 0);
+        if (isHidden) {
             this._draggableDeferred = true;
             const activateIfVisible = () => {
                 if (!this._draggableDeferred || this._groupEditMode) return;
-                if (!listNode.isConnected || listNode.getClientRects().length === 0) return;
+                if (!listNode.isConnected || isElementInHiddenContainer(listNode)) return;
+                if (listNode.getClientRects().length === 0) return;
                 this.makeDraggable();
             };
 
             if (typeof ResizeObserver === 'function') {
                 this._draggableVisibilityObserver = new ResizeObserver(() => {
-                    if (listNode.getClientRects().length > 0) {
+                    if (!isElementInHiddenContainer(listNode) && listNode.getClientRects().length > 0) {
                         activateIfVisible();
                     }
                 });
@@ -5188,6 +5261,34 @@ class PromptManager {
             }
             return;
         }
+
+        if (defer && typeof globalThis.requestAnimationFrame === 'function') {
+            this._draggableDeferred = true;
+            const activateNow = () => {
+                if (!this._draggableDeferred || this._groupEditMode) return;
+                if (!listNode.isConnected) {
+                    this._teardownDeferredDraggable();
+                    return;
+                }
+                this.makeDraggable();
+            };
+            const abortController = new AbortController();
+            this._deferredDraggableAbort = abortController;
+            for (const eventName of ['pointerenter', 'mousedown', 'touchstart']) {
+                listNode.addEventListener(eventName, activateNow, {
+                    capture: true,
+                    passive: true,
+                    signal: abortController.signal,
+                });
+            }
+            this._deferredDraggableFrame = globalThis.requestAnimationFrame(() => {
+                this._deferredDraggableFrame = null;
+                activateNow();
+            });
+            return;
+        }
+
+        ensureSortableHandleClassBatching();
 
         // Track which groups we auto-expanded during a drag so the drag can
         // hit-test into their (previously display:none) children. Restored
