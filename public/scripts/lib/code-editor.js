@@ -456,6 +456,33 @@ export async function createCodeEditor(container, options = {}) {
         cm.crosshairCursor(),
         cm.highlightActiveLine(),
         cm.highlightSelectionMatches(),
+        cm.EditorView.domEventHandlers({
+            beforeinput(event, view) {
+                if (
+                    view.state.readOnly
+                    || event.isComposing
+                    || !event.cancelable
+                    || event.inputType !== 'insertText'
+                    || typeof event.data !== 'string'
+                    || !/[\r\n]/.test(event.data)
+                ) {
+                    return false;
+                }
+                event.preventDefault();
+                const text = view.state.toText(event.data);
+                view.dispatch(view.state.replaceSelection(text), {
+                    userEvent: 'input',
+                    scrollIntoView: true,
+                });
+                return true;
+            },
+            input(event) {
+                // Keep internal contenteditable input events from bubbling to
+                // document-level delegated form handlers; callers observe edits via onChange.
+                event.stopPropagation();
+                return false;
+            },
+        }),
         cm.keymap.of(keyBindings),
         languageCompartment.of(buildLanguageExtension(cm, initialLangId)),
         themeCompartment.of(buildThemeExtensions(cm, currentMode)),
