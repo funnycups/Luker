@@ -115,11 +115,12 @@ Luker 在 `<head>` 中維護固定的樣式表載入順序：
 | 控制項 | 根節點屬性 | 根節點 CSS 變數 | 作用選擇器 |
 |--------|------------|-----------------|------------|
 | 介面字體 | `data-ui-font="custom"` | `--luker-ui-font` | 在 `html` 上設定 `--mainFontFamily` 與 `--lt-font`，並對 `body` 設定 `font-family` |
-| 閱讀字體 | `data-reading-font="custom"` | `--luker-reading-font` | `.mes_text`、`.mes_reasoning` |
-| 正文字號 | `data-reading-size="custom"` | `--luker-reading-size` | `.mes_text`，值為 `clamp(11px, calc(var(--mainFontSize) ± Npx), 28px)` |
-| 正文字重 | `data-reading-weight="custom"` | `--luker-reading-weight` | `.mes_text`、`.mes_reasoning` |
-| 正文行距 | `data-reading-line-height="custom"` | `--luker-reading-line-height` | `.mes_text`、`.mes_reasoning`、`.mes_text > p`、`.mes_reasoning > p` |
-| 段落間距 | `data-reading-para-spacing="custom"` | `--luker-reading-para-spacing` | `.mes_text > p:not(:last-child)`、`.mes_reasoning > p:not(:last-child)` |
+| 閱讀字體（全部） | `data-reading-font="custom"` | `--luker-reading-font` | `#chat .mes .mes_text`、`#chat .mes .mes_reasoning` |
+| 正文字號（全部） | `data-reading-size="custom"` | `--luker-reading-size` | `#chat .mes .mes_text`，值為 `clamp(11px, calc(var(--mainFontSize) ± Npx), 28px)` |
+| 正文字重（全部） | `data-reading-weight="custom"` | `--luker-reading-weight` | `#chat .mes .mes_text`、`#chat .mes .mes_reasoning` |
+| 正文行距（全部） | `data-reading-line-height="custom"` | `--luker-reading-line-height` | `#chat .mes .mes_text`、`#chat .mes .mes_reasoning`、`#chat .mes .mes_text > p`、`#chat .mes .mes_reasoning > p` |
+| 段落間距（全部） | `data-reading-para-spacing="custom"` | `--luker-reading-para-spacing` | `#chat .mes .mes_text > p:not(:last-child)`、`#chat .mes .mes_reasoning > p:not(:last-child)` |
+| 角色覆寫（助手 / 使用者） | `data-<role>-reading-*="custom"` | `--luker-<role>-reading-*` | 對應屬性作用於 `#chat .mes[is_user="false"]:not(.smallSysMes)` 或 `#chat .mes[is_user="true"]` |
 
 ### 主題編寫建議
 
@@ -130,7 +131,7 @@ Luker 在 `<head>` 中維護固定的樣式表載入順序：
 
 ## 主題儲存與 HTTP 介面
 
-使用者為單一主題設定的 `palette`、`ui_font`、`reading_font`、`typography`、`chat_display` 與 `avatar_style` 覆寫項目，以稀疏結構儲存在使用者設定的 `power_user.theme_overrides[themeKey]` 中。內建主題與同名使用者主題共存時，內建主題的 `themeKey` 為 `builtin:<name>`，其餘情境直接使用 `<name>`。派生主題副本或匯出主題時，目前生效的 `chat_display` 與 `avatar_style` 烘焙進目標主題 JSON 基準，並從派生副本繼承的 `theme_overrides` 條目中剔除已烘焙的對應鍵。
+使用者為單一主題設定的 `palette`、`ui_font`、`reading_font`、`typography`、`reading_roles`、`chat_display` 與 `avatar_style` 覆寫項目，以稀疏結構儲存在使用者設定的 `power_user.theme_overrides[themeKey]` 中。內建主題與同名使用者主題共存時，內建主題的 `themeKey` 為 `builtin:<name>`，其餘情境直接使用 `<name>`。派生主題副本或匯出主題時，目前生效的 `chat_display` 與 `avatar_style` 烘焙進目標主題 JSON 基準，並從派生副本繼承的 `theme_overrides` 條目中剔除已烘焙的對應鍵。
 
 前端外掛優先使用 [`Luker.getContext().themes`](/zh-TW/development/extension-api/ui-and-popups#主題) 管理主題，以保持用戶端快取、主題樣式草稿、覆寫設定與主題選擇器同步。底層主題文件透過以下驗證介面進行管理：
 

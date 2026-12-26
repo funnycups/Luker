@@ -1,22 +1,33 @@
 /** @jest-environment jsdom */
 
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
 
 import {
     FONT_PRESETS,
+    READING_ROLES,
     THEME_APPEARANCE_BADGE_ID,
     THEME_APPEARANCE_DRAWER_ID,
     THEME_APPEARANCE_PANEL_ID,
     THEME_APPEARANCE_RESET_BTN_ID,
+    THEME_READING_ROLE_RESET_BTN_ID,
     hasActiveAppearanceOverride,
     initThemeAppearance,
     normalizeFontOverride,
+    normalizeReadingRoleOverride,
     normalizeTypographyOverride,
     refreshTypographySizeReadout,
+    resetReadingRoleAppearance,
     resetThemeAppearance,
     sanitizeCustomFontName,
     syncThemeAppearance,
 } from '../public/scripts/theme-appearance.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const REPO_ROOT = path.resolve(__dirname, '..');
 
 function mountAppearanceDrawer() {
     document.body.innerHTML = `
@@ -302,5 +313,179 @@ describe('Per-theme UI font, reading font, and reading typography overrides', ()
         expect(document.documentElement.hasAttribute('data-reading-para-spacing')).toBe(false);
         expect(store.Azure).toBeUndefined();
         expect(hasActiveAppearanceOverride('Azure')).toBe(false);
+    });
+
+    test('supports per-role reading overrides (all, assistant, user) with explicit 0 size offset and UI font opt-out', () => {
+        expect(READING_ROLES).toEqual(['all', 'assistant', 'user']);
+
+        // Normalizer preserves explicit 0 size offset and ui opt-out for role overrides only
+        expect(normalizeFontOverride({ preset: 'ui' }, 'inherit')).toEqual({ preset: 'inherit', custom_family: '' });
+        expect(normalizeFontOverride({ preset: 'ui' }, 'inherit', { allowUiOptOut: true })).toEqual({ preset: 'ui', custom_family: '' });
+        expect(normalizeTypographyOverride({ font_size_offset: 0 }, { allowZeroSizeOffset: true })).toEqual({
+            font_size_offset: 0,
+            font_weight: null,
+            line_height: null,
+            para_spacing: null,
+        });
+        expect(normalizeReadingRoleOverride({
+            reading_font: { preset: 'ui' },
+            typography: { font_size_offset: 0, font_weight: 400 },
+        })).toEqual({
+            reading_font: { preset: 'ui', custom_family: '' },
+            typography: {
+                font_size_offset: 0,
+                font_weight: 400,
+                line_height: null,
+                para_spacing: null,
+            },
+        });
+
+        const { store, getOverride, patchOverride } = createOverrideStore();
+        initThemeAppearance({ getOverride, patchOverride });
+        document.documentElement.style.setProperty('--mainFontSize', '15px');
+        syncThemeAppearance('Lens');
+
+        const panel = document.getElementById(THEME_APPEARANCE_PANEL_ID);
+        const tabs = Array.from(panel.querySelectorAll('.theme-role-tab'));
+        expect(tabs.map((t) => t.dataset.readingRole)).toEqual(['all', 'assistant', 'user']);
+        expect(tabs[0].getAttribute('aria-selected')).toBe('true');
+
+        // Keyboard navigation: ArrowRight from All -> Assistant
+        tabs[0].focus();
+        tabs[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+        expect(document.activeElement).toBe(tabs[1]);
+        expect(tabs[1].getAttribute('aria-selected')).toBe('true');
+
+        const readingSelect = /** @type {HTMLSelectElement} */ (document.getElementById('theme_reading_font_preset'));
+        const sizeSlider = /** @type {HTMLInputElement} */ (panel.querySelector('input[data-typography-key="font_size_offset"]'));
+        const sizeReadout = panel.querySelector('[data-typography-readout="font_size_offset"]');
+        const lineSlider = /** @type {HTMLInputElement} */ (panel.querySelector('input[data-typography-key="line_height"]'));
+        const paraSlider = /** @type {HTMLInputElement} */ (panel.querySelector('input[data-typography-key="para_spacing"]'));
+        const roleResetBtn = /** @type {HTMLButtonElement} */ (document.getElementById(THEME_READING_ROLE_RESET_BTN_ID));
+
+        expect(roleResetBtn.disabled).toBe(true);
+
+        // Configure assistant-only reading font, size (+3), weight (400), line height (2.1), para spacing (1.1)
+        readingSelect.value = 'sys-kaiti';
+        readingSelect.dispatchEvent(new Event('change'));
+        sizeSlider.value = '3';
+        sizeSlider.dispatchEvent(new Event('change', { bubbles: true }));
+        panel.querySelector('.theme-weight-item[data-weight="400"]').click();
+        lineSlider.value = '2.1';
+        lineSlider.dispatchEvent(new Event('change', { bubbles: true }));
+        paraSlider.value = '1.1';
+        paraSlider.dispatchEvent(new Event('change', { bubbles: true }));
+
+        // Assistant attributes set; All and User remain zero-injection
+        expect(document.documentElement.getAttribute('data-assistant-reading-font')).toBe('custom');
+        expect(document.documentElement.style.getPropertyValue('--luker-assistant-reading-font')).toContain('Kaiti');
+        expect(document.documentElement.getAttribute('data-assistant-reading-size')).toBe('custom');
+        expect(document.documentElement.style.getPropertyValue('--luker-assistant-reading-size')).toBe('clamp(11px, calc(var(--mainFontSize) + 3px), 28px)');
+        expect(document.documentElement.getAttribute('data-assistant-reading-weight')).toBe('custom');
+        expect(document.documentElement.style.getPropertyValue('--luker-assistant-reading-weight')).toBe('400');
+        expect(document.documentElement.getAttribute('data-assistant-reading-line-height')).toBe('custom');
+        expect(document.documentElement.style.getPropertyValue('--luker-assistant-reading-line-height')).toBe('2.1');
+        expect(document.documentElement.getAttribute('data-assistant-reading-para-spacing')).toBe('custom');
+        expect(document.documentElement.style.getPropertyValue('--luker-assistant-reading-para-spacing')).toBe('1.1em');
+
+        expect(document.documentElement.hasAttribute('data-reading-font')).toBe(false);
+        expect(document.documentElement.hasAttribute('data-reading-size')).toBe(false);
+        expect(document.documentElement.hasAttribute('data-user-reading-font')).toBe(false);
+        expect(document.documentElement.hasAttribute('data-user-reading-size')).toBe(false);
+
+        // Only assistant tab dot is visible; badge & role reset enabled
+        expect(tabs[0].querySelector('.theme-role-tab-dot').hidden).toBe(true);
+        expect(tabs[1].querySelector('.theme-role-tab-dot').hidden).toBe(false);
+        expect(tabs[2].querySelector('.theme-role-tab-dot').hidden).toBe(true);
+        expect(roleResetBtn.disabled).toBe(false);
+        expect(hasActiveAppearanceOverride('Lens')).toBe(true);
+        expect(store.Lens).toEqual({
+            reading_roles: {
+                assistant: {
+                    reading_font: { preset: 'sys-kaiti' },
+                    typography: {
+                        font_size_offset: 3,
+                        font_weight: 400,
+                        line_height: 2.1,
+                        para_spacing: 1.1,
+                    },
+                },
+            },
+        });
+
+        // Set All font + size (+2), then switch to User and pin User back to UI font & +0px
+        tabs[0].click();
+        readingSelect.value = 'sys-serif';
+        readingSelect.dispatchEvent(new Event('change'));
+        sizeSlider.value = '2';
+        sizeSlider.dispatchEvent(new Event('change', { bubbles: true }));
+
+        tabs[2].click();
+        expect(sizeReadout.textContent).toBe('17px · Follow All');
+        expect(readingSelect.querySelector('option[value="ui"]')).not.toBeNull();
+
+        readingSelect.value = 'ui';
+        readingSelect.dispatchEvent(new Event('change'));
+        sizeSlider.value = '0';
+        sizeSlider.dispatchEvent(new Event('change', { bubbles: true }));
+
+        expect(document.documentElement.getAttribute('data-user-reading-font')).toBe('custom');
+        expect(document.documentElement.style.getPropertyValue('--luker-user-reading-font')).toBe('var(--luker-ui-font, var(--mainFontFamily))');
+        expect(document.documentElement.getAttribute('data-user-reading-size')).toBe('custom');
+        expect(document.documentElement.style.getPropertyValue('--luker-user-reading-size')).toBe('clamp(11px, var(--mainFontSize), 28px)');
+        expect(sizeReadout.textContent).toBe('15px (+0)');
+        expect(store.Lens.reading_roles.user).toEqual({
+            reading_font: { preset: 'ui' },
+            typography: { font_size_offset: 0 },
+        });
+
+        // Clearing User size via clear button reverts to Follow All
+        const sizeClearBtn = /** @type {HTMLButtonElement} */ (panel.querySelector('button[data-typography-clear="font_size_offset"]'));
+        expect(sizeClearBtn.hidden).toBe(false);
+        sizeClearBtn.click();
+        expect(document.documentElement.hasAttribute('data-user-reading-size')).toBe(false);
+        expect(sizeReadout.textContent).toBe('17px · Follow All');
+
+        // Per-role reset clears only the active role (user), keeping all and assistant intact
+        expect(resetReadingRoleAppearance('user')).toBe(true);
+        expect(document.documentElement.hasAttribute('data-user-reading-font')).toBe(false);
+        expect(document.documentElement.getAttribute('data-assistant-reading-font')).toBe('custom');
+        expect(document.documentElement.getAttribute('data-reading-font')).toBe('custom');
+        expect(store.Lens.reading_roles.user).toBeUndefined();
+        expect(store.Lens.reading_roles.assistant).toBeDefined();
+
+        // Theme switch clears all role attributes & vars with zero residue, and restores cleanly on switch back
+        syncThemeAppearance('Azure');
+        expect(document.documentElement.hasAttribute('data-assistant-reading-font')).toBe(false);
+        expect(document.documentElement.hasAttribute('data-assistant-reading-size')).toBe(false);
+        expect(document.documentElement.style.getPropertyValue('--luker-assistant-reading-font')).toBe('');
+        expect(document.documentElement.style.getPropertyValue('--luker-assistant-reading-size')).toBe('');
+
+        syncThemeAppearance('Lens');
+        expect(document.documentElement.getAttribute('data-assistant-reading-font')).toBe('custom');
+        expect(document.documentElement.getAttribute('data-assistant-reading-size')).toBe('custom');
+
+        // Full reset clears All and every role sparsely
+        expect(resetThemeAppearance()).toBe(true);
+        expect(document.documentElement.hasAttribute('data-assistant-reading-font')).toBe(false);
+        expect(document.documentElement.hasAttribute('data-reading-font')).toBe(false);
+        expect(store.Lens).toBeUndefined();
+        expect(hasActiveAppearanceOverride('Lens')).toBe(false);
+    });
+
+    test('theme-overrides.css scopes chat rules under #chat without !important and style.css scales base line-height with em', () => {
+        const overridesCss = fs.readFileSync(path.join(REPO_ROOT, 'public/css/theme-overrides.css'), 'utf8');
+        const overridesNoComments = overridesCss.replace(/\/\*[\s\S]*?\*\//g, '');
+        const styleCss = fs.readFileSync(path.join(REPO_ROOT, 'public/style.css'), 'utf8');
+
+        expect(overridesNoComments).not.toMatch(/!important/i);
+        expect(overridesCss).toContain('html[data-reading-font="custom"] #chat .mes .mes_text');
+        expect(overridesCss).toContain('html[data-assistant-reading-font="custom"] #chat .mes[is_user="false"]:not(.smallSysMes) .mes_text');
+        expect(overridesCss).toContain('html[data-user-reading-font="custom"] #chat .mes[is_user="true"] .mes_text');
+        expect(overridesCss).toContain('html[data-assistant-reading-size="custom"] #chat .mes[is_user="false"]:not(.smallSysMes) .mes_text');
+        expect(overridesCss).toContain('html[data-user-reading-size="custom"] #chat .mes[is_user="true"] .mes_text');
+
+        // Non-Lens base line-height scales relative to .mes_text font-size (1em) rather than fixed --mainFontSize
+        expect(styleCss).toMatch(/\.mes_text,\s*\.mes_reasoning\s*\{[^}]*line-height:\s*calc\(1em \+ 0\.5rem\);/);
     });
 });

@@ -49,12 +49,15 @@ Available font options include **System Sans**, **System Serif**, **System Kai**
 
 ### Reading typography
 
+Use the **All**, **Assistant**, and **User** tabs inside **Reading & Appearance** to adjust chat body text globally or independently for assistant replies and user messages. A dot on a tab indicates active overrides for that scope.
+
+- **Reading Font** — defaults to **Follow UI Font** on **All** and inherits **All** on **Assistant** and **User**; when **All** overrides the reading font, **Assistant** and **User** also provide **Follow UI Font** to opt back out.
 - **Font Weight** — choose **Default**, **Light**, **Regular**, or **Medium** for chat body text.
 - **Reading Font Size** — adjust chat text size relative to the global **Font Scale** base.
 - **Line Height** — adjust line spacing for chat message paragraphs.
 - **Paragraph Spacing** — adjust spacing between chat message paragraphs while keeping code blocks and custom HTML status cards intact.
 
-Every slider provides an individual clear button to return that parameter to the theme default. Click **Reset to theme defaults** inside **Reading & Appearance** to clear all font and reading typography overrides for the current theme at once.
+Every slider provides an individual clear button to return that parameter to its inherited default. Click the reset button beside **Reading Typography** to clear only the active tab, or click **Reset to theme defaults** at the top of **Reading & Appearance** to clear all font and reading typography overrides for the current theme at once.
 
 All per-theme overrides synchronize across devices with your settings. When you create an editable copy of a theme, the new copy inherits its current font, reading typography, and palette overrides.
 

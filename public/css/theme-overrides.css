@@ -18,31 +18,83 @@ html[data-ui-font="custom"] body {
     font-family: var(--luker-ui-font);
 }
 
-/* 2. Reading font override (scoped to chat message and reasoning body containers) */
-html[data-reading-font="custom"] .mes_text,
-html[data-reading-font="custom"] .mes_reasoning {
+/* 2. All-messages base reading overrides (scoped under #chat for clean precedence over themes) */
+html[data-reading-font="custom"] #chat .mes .mes_text,
+html[data-reading-font="custom"] #chat .mes .mes_reasoning {
     font-family: var(--luker-reading-font);
 }
 
-/* 3. Reading typography overrides (container inheritance + direct child paragraphs only
- *    so nested status-bar cards inside .mes_text are not disrupted) */
-html[data-reading-size="custom"] .mes_text {
+html[data-reading-size="custom"] #chat .mes .mes_text {
     font-size: var(--luker-reading-size);
 }
 
-html[data-reading-weight="custom"] .mes_text,
-html[data-reading-weight="custom"] .mes_reasoning {
+html[data-reading-weight="custom"] #chat .mes .mes_text,
+html[data-reading-weight="custom"] #chat .mes .mes_reasoning {
     font-weight: var(--luker-reading-weight);
 }
 
-html[data-reading-line-height="custom"] .mes_text,
-html[data-reading-line-height="custom"] .mes_reasoning,
-html[data-reading-line-height="custom"] .mes_text > p,
-html[data-reading-line-height="custom"] .mes_reasoning > p {
+html[data-reading-line-height="custom"] #chat .mes .mes_text,
+html[data-reading-line-height="custom"] #chat .mes .mes_reasoning,
+html[data-reading-line-height="custom"] #chat .mes .mes_text > p,
+html[data-reading-line-height="custom"] #chat .mes .mes_reasoning > p {
     line-height: var(--luker-reading-line-height);
 }
 
-html[data-reading-para-spacing="custom"] .mes_text > p:not(:last-child),
-html[data-reading-para-spacing="custom"] .mes_reasoning > p:not(:last-child) {
+html[data-reading-para-spacing="custom"] #chat .mes .mes_text > p:not(:last-child),
+html[data-reading-para-spacing="custom"] #chat .mes .mes_reasoning > p:not(:last-child) {
     margin-bottom: var(--luker-reading-para-spacing);
+}
+
+/* 3. Assistant-only reading overrides (excludes .smallSysMes system banners; keeps hidden assistant turns styled) */
+html[data-assistant-reading-font="custom"] #chat .mes[is_user="false"]:not(.smallSysMes) .mes_text,
+html[data-assistant-reading-font="custom"] #chat .mes[is_user="false"]:not(.smallSysMes) .mes_reasoning {
+    font-family: var(--luker-assistant-reading-font);
+}
+
+html[data-assistant-reading-size="custom"] #chat .mes[is_user="false"]:not(.smallSysMes) .mes_text {
+    font-size: var(--luker-assistant-reading-size);
+}
+
+html[data-assistant-reading-weight="custom"] #chat .mes[is_user="false"]:not(.smallSysMes) .mes_text,
+html[data-assistant-reading-weight="custom"] #chat .mes[is_user="false"]:not(.smallSysMes) .mes_reasoning {
+    font-weight: var(--luker-assistant-reading-weight);
+}
+
+html[data-assistant-reading-line-height="custom"] #chat .mes[is_user="false"]:not(.smallSysMes) .mes_text,
+html[data-assistant-reading-line-height="custom"] #chat .mes[is_user="false"]:not(.smallSysMes) .mes_reasoning,
+html[data-assistant-reading-line-height="custom"] #chat .mes[is_user="false"]:not(.smallSysMes) .mes_text > p,
+html[data-assistant-reading-line-height="custom"] #chat .mes[is_user="false"]:not(.smallSysMes) .mes_reasoning > p {
+    line-height: var(--luker-assistant-reading-line-height);
+}
+
+html[data-assistant-reading-para-spacing="custom"] #chat .mes[is_user="false"]:not(.smallSysMes) .mes_text > p:not(:last-child),
+html[data-assistant-reading-para-spacing="custom"] #chat .mes[is_user="false"]:not(.smallSysMes) .mes_reasoning > p:not(:last-child) {
+    margin-bottom: var(--luker-assistant-reading-para-spacing);
+}
+
+/* 4. User-only reading overrides */
+html[data-user-reading-font="custom"] #chat .mes[is_user="true"] .mes_text,
+html[data-user-reading-font="custom"] #chat .mes[is_user="true"] .mes_reasoning {
+    font-family: var(--luker-user-reading-font);
+}
+
+html[data-user-reading-size="custom"] #chat .mes[is_user="true"] .mes_text {
+    font-size: var(--luker-user-reading-size);
+}
+
+html[data-user-reading-weight="custom"] #chat .mes[is_user="true"] .mes_text,
+html[data-user-reading-weight="custom"] #chat .mes[is_user="true"] .mes_reasoning {
+    font-weight: var(--luker-user-reading-weight);
+}
+
+html[data-user-reading-line-height="custom"] #chat .mes[is_user="true"] .mes_text,
+html[data-user-reading-line-height="custom"] #chat .mes[is_user="true"] .mes_reasoning,
+html[data-user-reading-line-height="custom"] #chat .mes[is_user="true"] .mes_text > p,
+html[data-user-reading-line-height="custom"] #chat .mes[is_user="true"] .mes_reasoning > p {
+    line-height: var(--luker-user-reading-line-height);
+}
+
+html[data-user-reading-para-spacing="custom"] #chat .mes[is_user="true"] .mes_text > p:not(:last-child),
+html[data-user-reading-para-spacing="custom"] #chat .mes[is_user="true"] .mes_reasoning > p:not(:last-child) {
+    margin-bottom: var(--luker-user-reading-para-spacing);
 }

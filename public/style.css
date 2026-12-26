@@ -1844,7 +1844,7 @@ body.hideAllSwipeButtons :is(.swipe_left, .swipe_right),
 .mes_text,
 .mes_reasoning {
     font-weight: 500;
-    line-height: calc(var(--mainFontSize) + .5rem);
+    line-height: calc(1em + 0.5rem);
     max-width: 100%;
     overflow-wrap: anywhere;
 }

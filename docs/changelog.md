@@ -125,6 +125,10 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Fixed character-bound preset states using storage-incompatible keys and leaving orphaned records when presets or characters are renamed or deleted.
 - Fixed lazy-loaded presets issuing repeated synchronous requests and non-OpenAI background preloading desynchronizing preset dropdown values or restoring deleted presets.
 
+### Themes
+
+- Added All, Assistant, and User reading tabs under User Settings → Appearance & Reading → Reading & Appearance for per-role reading font and typography overrides, strengthened chat reading override precedence, and fixed base line height compression when enlarging reading font size.
+
 ### Request Inspector
 
 - Fixed Request Inspector live updates, abort refreshes, and back navigation resetting list and detail scroll positions, expanded sections, and view states.

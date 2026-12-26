@@ -115,11 +115,12 @@ Luker 在 `<head>` 中维护固定的样式表加载顺序：
 | 控制项 | 根节点属性 | 根节点 CSS 变量 | 作用选择器 |
 |--------|------------|-----------------|------------|
 | 界面字体 | `data-ui-font="custom"` | `--luker-ui-font` | 在 `html` 上设置 `--mainFontFamily` 与 `--lt-font`，并对 `body` 设置 `font-family` |
-| 阅读字体 | `data-reading-font="custom"` | `--luker-reading-font` | `.mes_text`、`.mes_reasoning` |
-| 正文字号 | `data-reading-size="custom"` | `--luker-reading-size` | `.mes_text`，值为 `clamp(11px, calc(var(--mainFontSize) ± Npx), 28px)` |
-| 正文字重 | `data-reading-weight="custom"` | `--luker-reading-weight` | `.mes_text`、`.mes_reasoning` |
-| 正文行距 | `data-reading-line-height="custom"` | `--luker-reading-line-height` | `.mes_text`、`.mes_reasoning`、`.mes_text > p`、`.mes_reasoning > p` |
-| 段落间距 | `data-reading-para-spacing="custom"` | `--luker-reading-para-spacing` | `.mes_text > p:not(:last-child)`、`.mes_reasoning > p:not(:last-child)` |
+| 阅读字体（全部） | `data-reading-font="custom"` | `--luker-reading-font` | `#chat .mes .mes_text`、`#chat .mes .mes_reasoning` |
+| 正文字号（全部） | `data-reading-size="custom"` | `--luker-reading-size` | `#chat .mes .mes_text`，值为 `clamp(11px, calc(var(--mainFontSize) ± Npx), 28px)` |
+| 正文字重（全部） | `data-reading-weight="custom"` | `--luker-reading-weight` | `#chat .mes .mes_text`、`#chat .mes .mes_reasoning` |
+| 正文行距（全部） | `data-reading-line-height="custom"` | `--luker-reading-line-height` | `#chat .mes .mes_text`、`#chat .mes .mes_reasoning`、`#chat .mes .mes_text > p`、`#chat .mes .mes_reasoning > p` |
+| 段落间距（全部） | `data-reading-para-spacing="custom"` | `--luker-reading-para-spacing` | `#chat .mes .mes_text > p:not(:last-child)`、`#chat .mes .mes_reasoning > p:not(:last-child)` |
+| 角色覆盖（助手 / 用户） | `data-<role>-reading-*="custom"` | `--luker-<role>-reading-*` | 对应属性作用于 `#chat .mes[is_user="false"]:not(.smallSysMes)` 或 `#chat .mes[is_user="true"]` |
 
 ### 主题编写建议
 
@@ -130,7 +131,7 @@ Luker 在 `<head>` 中维护固定的样式表加载顺序：
 
 ## 主题存储与 HTTP 接口
 
-用户为单个主题设置的 `palette`、`ui_font`、`reading_font`、`typography`、`chat_display` 与 `avatar_style` 覆盖项，以稀疏结构保存在用户设置的 `power_user.theme_overrides[themeKey]` 中。内置主题与同名用户主题共存时，内置主题的 `themeKey` 为 `builtin:<name>`，其余场景直接使用 `<name>`。派生主题副本或导出主题时，当前生效的 `chat_display` 与 `avatar_style` 烘焙进目标主题 JSON 基准，并从派生副本继承的 `theme_overrides` 条目中剔除已烘焙的对应键。
+用户为单个主题设置的 `palette`、`ui_font`、`reading_font`、`typography`、`reading_roles`、`chat_display` 与 `avatar_style` 覆盖项，以稀疏结构保存在用户设置的 `power_user.theme_overrides[themeKey]` 中。内置主题与同名用户主题共存时，内置主题的 `themeKey` 为 `builtin:<name>`，其余场景直接使用 `<name>`。派生主题副本或导出主题时，当前生效的 `chat_display` 与 `avatar_style` 烘焙进目标主题 JSON 基准，并从派生副本继承的 `theme_overrides` 条目中剔除已烘焙的对应键。
 
 前端扩展优先使用 [`Luker.getContext().themes`](/zh-CN/development/extension-api/ui-and-popups#主题) 管理主题，以保持客户端缓存、主题样式草稿、覆盖配置与主题选择器同步。底层主题文档通过以下鉴权接口进行管理：
 

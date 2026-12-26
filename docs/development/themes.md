@@ -115,11 +115,12 @@ Luker maintains a fixed stylesheet order inside `<head>`:
 | Control | Root attribute | Root CSS variable | Target selectors |
 |---------|----------------|-------------------|------------------|
 | Interface Font | `data-ui-font="custom"` | `--luker-ui-font` | Sets `--mainFontFamily` and `--lt-font` on `html`, and `font-family` on `body` |
-| Reading Font | `data-reading-font="custom"` | `--luker-reading-font` | `.mes_text`, `.mes_reasoning` |
-| Reading Font Size | `data-reading-size="custom"` | `--luker-reading-size` | `.mes_text` (`clamp(11px, calc(var(--mainFontSize) ± Npx), 28px)`) |
-| Font Weight | `data-reading-weight="custom"` | `--luker-reading-weight` | `.mes_text`, `.mes_reasoning` |
-| Line Height | `data-reading-line-height="custom"` | `--luker-reading-line-height` | `.mes_text`, `.mes_reasoning`, `.mes_text > p`, `.mes_reasoning > p` |
-| Paragraph Spacing | `data-reading-para-spacing="custom"` | `--luker-reading-para-spacing` | `.mes_text > p:not(:last-child)`, `.mes_reasoning > p:not(:last-child)` |
+| Reading Font (`All`) | `data-reading-font="custom"` | `--luker-reading-font` | `#chat .mes .mes_text`, `#chat .mes .mes_reasoning` |
+| Reading Font Size (`All`) | `data-reading-size="custom"` | `--luker-reading-size` | `#chat .mes .mes_text` (`clamp(11px, calc(var(--mainFontSize) ± Npx), 28px)`) |
+| Font Weight (`All`) | `data-reading-weight="custom"` | `--luker-reading-weight` | `#chat .mes .mes_text`, `#chat .mes .mes_reasoning` |
+| Line Height (`All`) | `data-reading-line-height="custom"` | `--luker-reading-line-height` | `#chat .mes .mes_text`, `#chat .mes .mes_reasoning`, `#chat .mes .mes_text > p`, `#chat .mes .mes_reasoning > p` |
+| Paragraph Spacing (`All`) | `data-reading-para-spacing="custom"` | `--luker-reading-para-spacing` | `#chat .mes .mes_text > p:not(:last-child)`, `#chat .mes .mes_reasoning > p:not(:last-child)` |
+| Role overrides (`Assistant` / `User`) | `data-<role>-reading-*="custom"` | `--luker-<role>-reading-*` | Same properties scoped to `#chat .mes[is_user="false"]:not(.smallSysMes)` (`assistant`) or `#chat .mes[is_user="true"]` (`user`) |
 
 ### Guidelines for theme authors
 
@@ -130,7 +131,7 @@ Luker maintains a fixed stylesheet order inside `<head>`:
 
 ## Theme storage and HTTP endpoints
 
-Per-theme user overrides `palette`, `ui_font`, `reading_font`, `typography`, `chat_display`, and `avatar_style` are stored sparsely under `power_user.theme_overrides[themeKey]` in user settings, where `themeKey` is `builtin:<name>` when a built-in theme shares a name with a user theme and `<name>` otherwise. Creating a derived copy or exporting a theme bakes the effective `chat_display` and `avatar_style` values into the exported or derived theme JSON baseline and omits redundant `chat_display` and `avatar_style` keys from the derived copy's inherited `theme_overrides` entry.
+Per-theme user overrides `palette`, `ui_font`, `reading_font`, `typography`, `reading_roles`, `chat_display`, and `avatar_style` are stored sparsely under `power_user.theme_overrides[themeKey]` in user settings, where `themeKey` is `builtin:<name>` when a built-in theme shares a name with a user theme and `<name>` otherwise. Creating a derived copy or exporting a theme bakes the effective `chat_display` and `avatar_style` values into the exported or derived theme JSON baseline and omits redundant `chat_display` and `avatar_style` keys from the derived copy's inherited `theme_overrides` entry.
 
 Theme documents are managed through the following authenticated server routes; frontend extensions should use [`Luker.getContext().themes`](/development/extension-api/ui-and-popups#themes) to keep client caches, style drafts, overrides, and the selector UI synchronized:
 

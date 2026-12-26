@@ -725,4 +725,66 @@ test('Reading & Appearance applies per-theme UI font, reading font, and typograp
         const persisted = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
         return persisted.power_user?.theme_overrides?.Lens ?? null;
     }, { timeout: 5000 }).toBeNull();
+
+    // Verify per-role assistant-only override styles assistant replies without changing user messages
+    await page.evaluate(() => {
+        const chat = document.getElementById('chat');
+        const userMes = document.createElement('div');
+        userMes.className = 'mes';
+        userMes.setAttribute('mesid', '9998');
+        userMes.setAttribute('is_user', 'true');
+        userMes.setAttribute('is_system', 'false');
+        userMes.innerHTML = '<div class="mes_block"><div class="mes_text"><p>User baseline line.</p></div></div>';
+        chat.appendChild(userMes);
+
+        const botMes = document.createElement('div');
+        botMes.className = 'mes';
+        botMes.setAttribute('mesid', '9999');
+        botMes.setAttribute('is_user', 'false');
+        botMes.setAttribute('is_system', 'false');
+        botMes.innerHTML = '<div class="mes_block"><div class="mes_text"><p>Assistant reply paragraph one.</p><p>Assistant reply paragraph two.</p></div></div>';
+        chat.appendChild(botMes);
+    });
+
+    const roleBaseline = await page.evaluate(() => {
+        const userText = document.querySelector('#chat .mes[mesid="9998"] .mes_text');
+        const botText = document.querySelector('#chat .mes[mesid="9999"] .mes_text');
+        return {
+            userFont: getComputedStyle(userText).fontFamily,
+            userSize: parseFloat(getComputedStyle(userText).fontSize),
+            botFont: getComputedStyle(botText).fontFamily,
+            botSize: parseFloat(getComputedStyle(botText).fontSize),
+        };
+    });
+
+    await drawerAfterReload.locator('.theme-role-tab[data-reading-role="assistant"]').click();
+    await page.locator('#theme_reading_font_preset').selectOption('sys-serif');
+    await page.locator('#theme_typo_font_size_offset').fill('4');
+    await page.locator('#theme_typo_font_size_offset').dispatchEvent('change');
+
+    const roleApplied = await page.evaluate(() => {
+        const userText = document.querySelector('#chat .mes[mesid="9998"] .mes_text');
+        const botText = document.querySelector('#chat .mes[mesid="9999"] .mes_text');
+        return {
+            userFont: getComputedStyle(userText).fontFamily,
+            userSize: parseFloat(getComputedStyle(userText).fontSize),
+            botFont: getComputedStyle(botText).fontFamily,
+            botSize: parseFloat(getComputedStyle(botText).fontSize),
+        };
+    });
+
+    expect(roleApplied.userFont).toBe(roleBaseline.userFont);
+    expect(roleApplied.userSize).toBeCloseTo(roleBaseline.userSize, 1);
+    expect(roleApplied.botFont.toLowerCase()).toContain('serif');
+    expect(roleApplied.botSize).toBeCloseTo(roleBaseline.botSize + 4, 1);
+
+    await expect.poll(() => {
+        const persisted = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+        return persisted.power_user?.theme_overrides?.Lens?.reading_roles ?? null;
+    }, { timeout: 5000 }).toEqual({
+        assistant: {
+            reading_font: { preset: 'sys-serif' },
+            typography: { font_size_offset: 4 },
+        },
+    });
 });
