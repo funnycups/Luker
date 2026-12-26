@@ -166,6 +166,11 @@ class MainActivity : AppCompatActivity() {
     private var backgroundKeepAliveEnabled: Boolean = false
     @Volatile
     private var activityForeground: Boolean = false
+    @Volatile
+    private var pendingReloadAfterBackgroundRendererExit: Boolean = false
+    private val memoryPressureListener: (JSONObject) -> Unit = { detail ->
+        dispatchNativeHealthEvent(detail)
+    }
     private val diagnosticsExportInFlight = AtomicBoolean(false)
     private val forceWebViewVisibleRunnable = Runnable {
         if (!backgroundKeepAliveEnabled || isFinishing || isDestroyed) return@Runnable
@@ -677,16 +682,29 @@ class MainActivity : AppCompatActivity() {
                 }
                 val url = runCatching { view?.url }.getOrNull()
                 val foregroundAtExit = activityForeground
-                val memoryAtExit = LukerDiagnosticsExporter.collectProcessMemorySummary(applicationContext)
-                val compactMemoryAtExit = LukerDiagnosticsExporter.collectCompactMemoryLine(applicationContext)
-                Log.w(tag, "WebView render process gone (didCrash=$crashed, priority=$rendererPriority, foreground=$foregroundAtExit, url=$url)")
+                val memorySnapshot = LukerDiagnosticsExporter.collectMemorySnapshot(applicationContext)
+                val memoryAtExit = memorySnapshot.toSummaryText()
+                val compactMemoryAtExit = memorySnapshot.toCompactLine()
+                val processMemoryJson = memorySnapshot.toProcessMemoryJson()
+                val systemMemoryJson = memorySnapshot.toSystemMemoryJson()
+                val cdpSeries = LukerCdpCollector.recentMetricsSeriesJson()
+                val recoveryDecision = LukerNativeHealthStore.shared.recordRendererExit(
+                    didCrash = crashed,
+                    foreground = foregroundAtExit,
+                    rendererPriorityAtExit = rendererPriority,
+                    memorySummary = compactMemoryAtExit,
+                    cdpSeriesJson = cdpSeries,
+                    processMemory = processMemoryJson,
+                    systemMemory = systemMemoryJson,
+                )
+                Log.w(tag, "WebView render process gone (didCrash=$crashed, priority=$rendererPriority, foreground=$foregroundAtExit, recovery=$recoveryDecision, url=$url)")
                 runCatching {
                     (view?.parent as? ViewGroup)?.removeView(view)
                     view?.destroy()
                 }
                 LukerDebugTrail.append(
                     "native",
-                    "renderProcessGone didCrash=$crashed priority=${rendererPriority ?: -1} foreground=$foregroundAtExit url=$url $compactMemoryAtExit",
+                    "renderProcessGone didCrash=$crashed priority=${rendererPriority ?: -1} foreground=$foregroundAtExit recovery=$recoveryDecision url=$url $compactMemoryAtExit",
                 )
                 startCaptureThread("luker-webview-crash") {
                     val savedTrace = LukerCdpCapture.finalizeTrace()
@@ -714,7 +732,17 @@ class MainActivity : AppCompatActivity() {
                         if (isFinishing || isDestroyed) {
                             return@post
                         }
-                        showWebViewCrashDialog(enriched.report, enriched.reportFile)
+                        if (recoveryDecision == LukerNativeHealthStore.RecoveryDecision.AUTO_RELOAD) {
+                            if (!foregroundAtExit && !crashed && !activityForeground) {
+                                pendingReloadAfterBackgroundRendererExit = true
+                                LukerDebugTrail.append("native", "renderProcessGone deferred-reload reason=background-reclaim")
+                            } else {
+                                pendingReloadAfterBackgroundRendererExit = false
+                                recreate()
+                            }
+                        } else {
+                            showWebViewCrashDialog(enriched.report, enriched.reportFile)
+                        }
                     }
                 }
                 return true
@@ -1179,34 +1207,35 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun setDebugRecordingEnabled(enabled: Boolean): Boolean {
-            val wasEnabled = LukerAndroidDebugConfig.isEnabled(applicationContext)
             LukerAndroidDebugConfig.setEnabled(applicationContext, enabled)
             LukerLogcatTail.setEnabled(applicationContext, enabled)
             LukerDebugTrail.append("native", "debug-recording $enabled")
 
-            // Chromium's WebView debugging switch is process-global and
-            // unreversible — once armed we can't tear it down for this
-            // process. So we honor the user's *intent*: on enable, arm
-            // right now so the CDP collector is running for any future
-            // renderer; on disable, we can only stop the logcat tail
-            // and let the debug switch stay hot until the next cold
-            // start (LukerApplication.initDebugRecording reads the pref
-            // again then).
-            //
-            // Returns true iff the caller needs to prompt the user to
-            // restart the app for the change to fully take effect against
-            // the currently loaded WebView. That is: the enable path,
-            // because the current renderer was created before the
-            // devtools server was up and Chromium will not retrofit
-            // attach it. Toggling off never has a "restart to take
-            // effect" story that helps the user, so we return false.
-            return if (enabled && !wasEnabled) {
-                val app = application as? LukerApplication
-                app?.armWebViewCdp()
-                true
+            val targetMode = if (enabled) {
+                LukerCdpCollector.Mode.FULL_RECORDING
             } else {
-                false
+                LukerCdpCollector.Mode.METRICS_ONLY
             }
+            if (!LukerCdpCollector.started) {
+                return if (enabled) {
+                    (application as? LukerApplication)?.armWebViewCdp(targetMode)
+                    true
+                } else {
+                    false
+                }
+            }
+            val hotSwitched = LukerCdpCollector.setMode(targetMode)
+            return !hotSwitched
+        }
+
+        @JavascriptInterface
+        fun getNativeHealthSnapshot(): String {
+            return LukerNativeHealthStore.shared.buildHealthSnapshotJson(applicationContext)
+        }
+
+        @JavascriptInterface
+        fun consumePendingRendererExit(): String? {
+            return LukerNativeHealthStore.shared.consumePendingRendererExitJson()
         }
 
         // Frontend reads this on load to reflect the *native-side* truth
@@ -1381,6 +1410,16 @@ class MainActivity : AppCompatActivity() {
      * UI thread, so the call is posted there; the page may have navigated away
      * in the meantime, hence the `window.LukerDebugCapture &&` guard.
      */
+    private fun dispatchNativeHealthEvent(detail: JSONObject) {
+        if (!this::webView.isInitialized || isDestroyed) return
+        val script = "window.dispatchEvent(new CustomEvent('luker:native-health', { detail: $detail }));"
+        webView.post {
+            if (!isDestroyed && !isFinishing && this::webView.isInitialized) {
+                webView.evaluateJavascript(script, null)
+            }
+        }
+    }
+
     private fun notifyDebugCapture(fn: String, kind: String? = null, message: String? = null) {
         if (!this::webView.isInitialized || isDestroyed) return
         val args = when {
@@ -1671,18 +1710,30 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         activityForeground = true
+        if (pendingReloadAfterBackgroundRendererExit) {
+            pendingReloadAfterBackgroundRendererExit = false
+            LukerDebugTrail.append("native", "lifecycle onResume reload-after-background-renderer-exit")
+            recreate()
+            return
+        }
+        LukerCdpCollector.setForeground(true)
+        (application as? LukerApplication)?.setMemoryPressureListener(memoryPressureListener)
         LukerDebugTrail.append("native", "lifecycle onResume")
     }
 
     override fun onPause() {
         super.onPause()
         activityForeground = false
+        LukerCdpCollector.setForeground(false)
+        (application as? LukerApplication)?.clearMemoryPressureListener(memoryPressureListener)
         LukerDebugTrail.append("native", "lifecycle onPause")
         scheduleForceWebViewVisible()
     }
 
     override fun onStop() {
         super.onStop()
+        LukerCdpCollector.setForeground(false)
+        (application as? LukerApplication)?.clearMemoryPressureListener(memoryPressureListener)
         LukerDebugTrail.append("native", "lifecycle onStop")
         scheduleForceWebViewVisible()
     }
@@ -3593,6 +3644,7 @@ class MainActivity : AppCompatActivity() {
             dataLocationCoordinator.dismissDialogs(tearingDown = true)
         }
         LukerCdpCapture.setOnTraceStateChanged(null)
+        (application as? LukerApplication)?.clearMemoryPressureListener(memoryPressureListener)
         if (this::webView.isInitialized) {
             webView.removeCallbacks(forceWebViewVisibleRunnable)
         }

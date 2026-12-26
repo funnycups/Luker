@@ -56,11 +56,27 @@ class LukerCdpWriter(
 
     override fun run() {
         try {
-            openWriter()
+            synchronized(rotateLock) {
+                if (stopping) return
+                openWriter()
+            }
             while (!stopping) {
-                val entry = queue.poll(500, TimeUnit.MILLISECONDS) ?: continue
+                val entry = try {
+                    queue.poll(500, TimeUnit.MILLISECONDS)
+                } catch (_: InterruptedException) {
+                    if (stopping) break
+                    continue
+                } ?: continue
                 writeEntry(entry)
                 maybeLogBackpressure()
+            }
+            // Flush events enqueued before mode downgrade switched stopping on.
+            while (true) {
+                val remaining = queue.poll() ?: break
+                writeEntry(remaining)
+            }
+            synchronized(rotateLock) {
+                flushAndCloseUnderLock()
             }
         } catch (t: Throwable) {
             // Set the sticky drain-crashed flag FIRST so any concurrent
@@ -76,6 +92,11 @@ class LukerCdpWriter(
             runCatching { writer?.close() }
             writer = null
         }
+    }
+
+    fun requestStop() {
+        stopping = true
+        interrupt()
     }
 
     private fun openWriter() {
@@ -165,12 +186,12 @@ class LukerCdpWriter(
     fun hasWriter(): Boolean = writer != null
 
     /**
-     * True until run()'s outer catch flips drainCrashed. Independent of
-     * the writer field, so mid-harvest (writer field momentarily null
-     * between flushAndCloseUnderLock and reopenUnderLock) still reports
-     * true — which is what harvestForCrash and enqueueEvent actually
-     * want to know before deciding to skip a reopen or short-circuit an
-     * enqueue.
+     * True until run()'s outer catch flips drainCrashed or requestStop()
+     * marks the writer as shutting down. Independent of the writer field, so
+     * mid-harvest (writer field momentarily null between flushAndCloseUnderLock
+     * and reopenUnderLock) still reports true.
      */
-    fun isDrainAlive(): Boolean = !drainCrashed
+    fun isDrainAlive(): Boolean = !drainCrashed && !stopping
+
+    fun isStopRequested(): Boolean = stopping
 }

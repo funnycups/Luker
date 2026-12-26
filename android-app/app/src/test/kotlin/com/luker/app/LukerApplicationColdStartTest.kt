@@ -6,7 +6,9 @@ package com.luker.app
 import android.content.ComponentCallbacks2
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import org.json.JSONObject
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -17,13 +19,9 @@ import java.io.File
 
 /**
  * Robolectric builds the manifest's application before `@Before` runs, so the
- * instance under test is already attached; each case resets the trail and
- * invokes `onCreate()` again to replay the cold-start path against the pref
- * value the case just set.
- *
- * Assertions read [LukerDebugTrail], never [LukerCdpCollector.started]: that
- * flag is a process-wide singleton which never resets, so it would leak
- * between the two cases.
+ * instance under test is already attached; each case resets the trail,
+ * collector, and native health store and invokes `onCreate()` again to replay
+ * the cold-start path against the pref value the case just set.
  */
 @RunWith(RobolectricTestRunner::class)
 class LukerApplicationColdStartTest {
@@ -33,6 +31,8 @@ class LukerApplicationColdStartTest {
 
     @Before
     fun setUp() {
+        LukerCdpCollector.resetForTest()
+        LukerNativeHealthStore.shared.resetForTest()
         LukerDebugTrail.resetForTest()
         LukerAndroidDebugConfig.setEnabled(context, false)
     }
@@ -40,25 +40,31 @@ class LukerApplicationColdStartTest {
     @After
     fun tearDown() {
         LukerAndroidDebugConfig.setEnabled(context, false)
+        LukerCdpCollector.resetForTest()
+        LukerNativeHealthStore.shared.resetForTest()
         LukerDebugTrail.resetForTest()
     }
 
     @Test
-    fun cold_start_arms_the_debug_switch_without_the_collector() {
+    fun cold_start_arms_debug_switch_and_starts_metrics_only_collector() {
         app.onCreate()
 
         val trail = LukerDebugTrail.dumpAll()
         assertTrue(trail, trail.contains("state=arm debug-enabled=true"))
-        assertFalse(trail, trail.contains("cdp-collector state=start"))
+        assertTrue(trail, trail.contains("cdp-collector state=start mode=METRICS_ONLY"))
+        assertFalse(trail, trail.contains("mode=FULL_RECORDING"))
+        assertEquals(LukerCdpCollector.Mode.METRICS_ONLY, LukerCdpCollector.currentMode())
     }
 
     @Test
-    fun cold_start_with_the_pref_on_also_starts_the_collector() {
+    fun cold_start_with_the_pref_on_starts_full_recording_collector() {
         LukerAndroidDebugConfig.setEnabled(context, true)
 
         app.onCreate()
 
-        assertTrue(LukerDebugTrail.dumpAll().contains("cdp-collector state=start"))
+        val trail = LukerDebugTrail.dumpAll()
+        assertTrue(trail, trail.contains("cdp-collector state=start mode=FULL_RECORDING"))
+        assertEquals(LukerCdpCollector.Mode.FULL_RECORDING, LukerCdpCollector.currentMode())
     }
 
     @Test
@@ -75,11 +81,18 @@ class LukerApplicationColdStartTest {
     }
 
     @Test
-    fun trim_memory_and_low_memory_record_pressure_markers_in_debug_trail() {
+    fun trim_memory_and_low_memory_record_pressure_markers_and_notify_listener() {
+        val events = mutableListOf<JSONObject>()
+        val listener: (JSONObject) -> Unit = { events.add(it) }
         app.onCreate()
-
-        app.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
-        app.onLowMemory()
+        app.setMemoryPressureListener(listener)
+        try {
+            app.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
+            app.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
+            app.onLowMemory()
+        } finally {
+            app.clearMemoryPressureListener(listener)
+        }
 
         val trail = LukerDebugTrail.dumpAll()
         assertTrue(
@@ -90,6 +103,13 @@ class LukerApplicationColdStartTest {
             "expected lowMemory marker in trail, got:\n$trail",
             trail.contains("native lowMemory "),
         )
+        assertEquals(
+            listOf("TRIM_MEMORY_RUNNING_CRITICAL", "TRIM_MEMORY_COMPLETE", "ON_LOW_MEMORY"),
+            events.map { it.getString("reason") },
+        )
+        assertTrue(events.all { it.getString("kind") == "memory_pressure" && it.getString("severity") == "critical" && it.getBoolean("shouldPrompt") })
+        val snapshot = JSONObject(LukerNativeHealthStore.shared.buildHealthSnapshotJson(context))
+        assertEquals(3, snapshot.getJSONArray("recentPressureEvents").length())
     }
 
     @Test

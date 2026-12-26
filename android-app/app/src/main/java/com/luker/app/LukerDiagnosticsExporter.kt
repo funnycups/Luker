@@ -12,6 +12,7 @@ import android.os.Debug
 import android.webkit.CookieManager
 import androidx.core.content.FileProvider
 import androidx.webkit.WebViewCompat
+import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -31,6 +32,86 @@ object LukerDiagnosticsExporter {
     data class ExportResult(val zip: File, val shareUri: Uri, val intent: Intent)
 
     internal data class NodeMemoryFetchResult(val bytes: ByteArray?, val error: String?)
+
+    internal data class MemorySnapshot(
+        val pssTotalKb: Int?,
+        val pssDalvikKb: Int?,
+        val pssNativeKb: Int?,
+        val pssOtherKb: Int?,
+        val pssError: String?,
+        val jvmUsedBytes: Long?,
+        val jvmTotalBytes: Long?,
+        val jvmMaxBytes: Long?,
+        val sysAvailBytes: Long?,
+        val sysTotalBytes: Long?,
+        val sysThresholdBytes: Long?,
+        val sysLowMemory: Boolean?,
+        val systemError: String?,
+    ) {
+        fun toSummaryText(): String {
+            if (pssError != null) {
+                return "processMemory=<error: $pssError>\n"
+            }
+            val sb = StringBuilder()
+            sb.append("pssKb=total:").append(pssTotalKb)
+                .append(", dalvik:").append(pssDalvikKb)
+                .append(", native:").append(pssNativeKb)
+                .append(", other:").append(pssOtherKb).append('\n')
+            sb.append("jvmHeapBytes=used:").append(jvmUsedBytes)
+                .append(", total:").append(jvmTotalBytes)
+                .append(", max:").append(jvmMaxBytes).append('\n')
+            if (sysAvailBytes != null && sysTotalBytes != null && sysThresholdBytes != null && sysLowMemory != null) {
+                sb.append("systemMemoryBytes=avail:").append(sysAvailBytes)
+                    .append(", total:").append(sysTotalBytes)
+                    .append(", threshold:").append(sysThresholdBytes)
+                    .append(", lowMemory:").append(sysLowMemory).append('\n')
+            } else if (systemError != null) {
+                sb.append("systemMemory=<error: ").append(systemError).append(">\n")
+            }
+            return sb.toString()
+        }
+
+        fun toCompactLine(): String {
+            if (pssError != null) {
+                return "mem=<error: $pssError>"
+            }
+            val sysPart = if (sysAvailBytes != null && sysLowMemory != null) {
+                " sysAvailBytes=$sysAvailBytes lowMem=$sysLowMemory"
+            } else {
+                ""
+            }
+            return "pssKb=total:$pssTotalKb,native:$pssNativeKb,other:$pssOtherKb$sysPart"
+        }
+
+        fun toProcessMemoryJson(): JSONObject? {
+            if (pssError != null) {
+                return null
+            }
+            val pssKb = JSONObject()
+                .put("total", pssTotalKb)
+                .put("dalvik", pssDalvikKb)
+                .put("native", pssNativeKb)
+                .put("other", pssOtherKb)
+            val jvmHeapBytes = JSONObject()
+                .put("used", jvmUsedBytes)
+                .put("total", jvmTotalBytes)
+                .put("max", jvmMaxBytes)
+            return JSONObject()
+                .put("pssKb", pssKb)
+                .put("jvmHeapBytes", jvmHeapBytes)
+        }
+
+        fun toSystemMemoryJson(): JSONObject? {
+            if (sysAvailBytes == null || sysTotalBytes == null || sysThresholdBytes == null || sysLowMemory == null) {
+                return null
+            }
+            return JSONObject()
+                .put("avail", sysAvailBytes)
+                .put("total", sysTotalBytes)
+                .put("threshold", sysThresholdBytes)
+                .put("lowMemory", sysLowMemory)
+        }
+    }
 
     /**
      * Bundles every diagnostic artifact Luker knows how to find into one zip
@@ -199,51 +280,72 @@ object LukerDiagnosticsExporter {
         return sb.toString()
     }
 
-    internal fun collectProcessMemorySummary(context: Context): String {
-        val sb = StringBuilder()
+    internal fun collectMemorySnapshot(context: Context): MemorySnapshot {
+        var pssTotalKb: Int? = null
+        var pssDalvikKb: Int? = null
+        var pssNativeKb: Int? = null
+        var pssOtherKb: Int? = null
+        var pssError: String? = null
+        var jvmUsedBytes: Long? = null
+        var jvmTotalBytes: Long? = null
+        var jvmMaxBytes: Long? = null
         runCatching {
             val memInfo = Debug.MemoryInfo()
             Debug.getMemoryInfo(memInfo)
-            sb.append("pssKb=total:").append(memInfo.totalPss)
-                .append(", dalvik:").append(memInfo.dalvikPss)
-                .append(", native:").append(memInfo.nativePss)
-                .append(", other:").append(memInfo.otherPss).append('\n')
+            pssTotalKb = memInfo.totalPss
+            pssDalvikKb = memInfo.dalvikPss
+            pssNativeKb = memInfo.nativePss
+            pssOtherKb = memInfo.otherPss
             val rt = Runtime.getRuntime()
-            sb.append("jvmHeapBytes=used:").append(rt.totalMemory() - rt.freeMemory())
-                .append(", total:").append(rt.totalMemory())
-                .append(", max:").append(rt.maxMemory()).append('\n')
-            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-            if (am != null) {
-                val sysMem = ActivityManager.MemoryInfo()
-                am.getMemoryInfo(sysMem)
-                sb.append("systemMemoryBytes=avail:").append(sysMem.availMem)
-                    .append(", total:").append(sysMem.totalMem)
-                    .append(", threshold:").append(sysMem.threshold)
-                    .append(", lowMemory:").append(sysMem.lowMemory).append('\n')
-            }
-        }.onFailure {
-            sb.append("processMemory=<error: ").append(it.message ?: it.javaClass.simpleName).append(">\n")
+            jvmTotalBytes = rt.totalMemory()
+            jvmUsedBytes = jvmTotalBytes!! - rt.freeMemory()
+            jvmMaxBytes = rt.maxMemory()
+        }.onFailure { t ->
+            pssError = t.message ?: t.javaClass.simpleName
+            LukerDebugTrail.append("native", "native-health process-mem-collect-fail err=$pssError")
         }
-        return sb.toString()
+
+        var sysAvailBytes: Long? = null
+        var sysTotalBytes: Long? = null
+        var sysThresholdBytes: Long? = null
+        var sysLowMemory: Boolean? = null
+        var systemError: String? = null
+        runCatching {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                ?: return@runCatching
+            val sysMem = ActivityManager.MemoryInfo()
+            am.getMemoryInfo(sysMem)
+            sysAvailBytes = sysMem.availMem
+            sysTotalBytes = sysMem.totalMem
+            sysThresholdBytes = sysMem.threshold
+            sysLowMemory = sysMem.lowMemory
+        }.onFailure { t ->
+            systemError = t.message ?: t.javaClass.simpleName
+            LukerDebugTrail.append("native", "native-health system-mem-collect-fail err=$systemError")
+        }
+
+        return MemorySnapshot(
+            pssTotalKb = pssTotalKb,
+            pssDalvikKb = pssDalvikKb,
+            pssNativeKb = pssNativeKb,
+            pssOtherKb = pssOtherKb,
+            pssError = pssError,
+            jvmUsedBytes = jvmUsedBytes,
+            jvmTotalBytes = jvmTotalBytes,
+            jvmMaxBytes = jvmMaxBytes,
+            sysAvailBytes = sysAvailBytes,
+            sysTotalBytes = sysTotalBytes,
+            sysThresholdBytes = sysThresholdBytes,
+            sysLowMemory = sysLowMemory,
+            systemError = systemError,
+        )
     }
 
-    internal fun collectCompactMemoryLine(context: Context): String {
-        return runCatching {
-            val memInfo = Debug.MemoryInfo()
-            Debug.getMemoryInfo(memInfo)
-            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-            val sysPart = if (am != null) {
-                val sysMem = ActivityManager.MemoryInfo()
-                am.getMemoryInfo(sysMem)
-                " sysAvailBytes=${sysMem.availMem} lowMem=${sysMem.lowMemory}"
-            } else {
-                ""
-            }
-            "pssKb=total:${memInfo.totalPss},native:${memInfo.nativePss},other:${memInfo.otherPss}$sysPart"
-        }.getOrElse {
-            "mem=<error: ${it.message ?: it.javaClass.simpleName}>"
-        }
-    }
+    internal fun collectProcessMemorySummary(context: Context): String =
+        collectMemorySnapshot(context).toSummaryText()
+
+    internal fun collectCompactMemoryLine(context: Context): String =
+        collectMemorySnapshot(context).toCompactLine()
 
     private fun collectCrashReportsFromFilesDir(context: Context): List<File> {
         val candidates = listOf(

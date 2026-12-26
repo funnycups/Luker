@@ -4,35 +4,59 @@
 package com.luker.app
 
 import android.content.Context
+import androidx.annotation.VisibleForTesting
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Owns the three CDP daemon threads. Started once from
- * LukerApplication.onCreate when the "Android debug recording" pref is on
- * (after WebView.setWebContentsDebuggingEnabled(true) has been called).
- * Has no stop() — the process-global static setWebContentsDebuggingEnabled
- * is not reversible, so a running collector matches the WebView state.
+ * Owns the CDP daemon threads and two-tier collection mode.
+ * Started in LukerApplication.onCreate once WebView.setWebContentsDebuggingEnabled(true)
+ * succeeds:
+ * - METRICS_ONLY (default): polls Performance.getMetrics in the foreground into an
+ *   in-memory trend ring with zero disk writer or console/runtime domain streaming.
+ * - FULL_RECORDING (opt-in): additionally enables Log/Runtime/Inspector and streams
+ *   all CDP messages to the rotating JSONL ring on disk.
  *
  * All internal failures write to LukerDebugTrail; nothing here is allowed
  * to propagate up into the WebView main path.
  */
 object LukerCdpCollector {
+    enum class Mode {
+        METRICS_ONLY,
+        FULL_RECORDING,
+    }
+
     private const val TAG = "LukerCdpCollector"
     private const val MAX_CLIENTS = 32
     private const val FAIL_THRESHOLD = 3
+    // Sliding trend window: 60 samples at 5 s polling covers 5 minutes of renderer metrics.
+    internal const val METRICS_RING_CAPACITY = 60
     const val CDP_DIR_NAME = "cdp"
     const val CRASH_SNAPSHOT_FILE_NAME = "luker-last-crash-cdp.jsonl"
 
     private val startedFlag = AtomicBoolean(false)
     val started: Boolean get() = startedFlag.get()
 
+    private val armedBeforeWebView = AtomicBoolean(false)
+    private val foregroundFlag = AtomicBoolean(false)
+
+    @Volatile
+    private var mode: Mode = Mode.METRICS_ONLY
+
     private val clients = ConcurrentHashMap<Int, LukerCdpClient>()
     private val failedPids = ConcurrentHashMap<Int, Int>()
+    private val modeLock = Any()
+    private val writerLock = Any()
+    private val metricsLock = Any()
+    private val metricsRing = ArrayDeque<JSONObject>(METRICS_RING_CAPACITY)
     private var discovery: LukerCdpDiscovery? = null
+    @Volatile
     private var writer: LukerCdpWriter? = null
+    private var retiringWriter: LukerCdpWriter? = null
     private lateinit var cdpDir: File
     private val lastDropLogAtMs = AtomicLong(0L)
 
@@ -42,6 +66,22 @@ object LukerCdpCollector {
     val rotateLock: Any = Any()
 
     fun currentAllowedOrigin(): String = allowedOrigin
+
+    fun currentMode(): Mode = mode
+
+    fun isForeground(): Boolean = foregroundFlag.get()
+
+    fun markArmedBeforeWebView() {
+        armedBeforeWebView.set(true)
+    }
+
+    fun setForeground(foreground: Boolean) {
+        if (foregroundFlag.getAndSet(foreground) == foreground) return
+        for (client in clients.values) {
+            client.notifyForegroundChanged()
+        }
+        LukerDebugTrail.append("native", "cdp-collector state=foreground value=$foreground")
+    }
 
     fun updateAllowedOrigin(origin: String) {
         val normalized = LukerExternalLinkPolicy.originOf(origin)
@@ -58,20 +98,124 @@ object LukerCdpCollector {
         )
     }
 
-    fun start(context: Context) {
+    fun start(context: Context, initialMode: Mode = Mode.METRICS_ONLY) {
         if (!startedFlag.compareAndSet(false, true)) return
         try {
+            mode = initialMode
             allowedOrigin = LukerExternalLinkPolicy.originOf(
                 LukerEndpointConfig.load(context).resolveBaseUrlOrNull(),
             )
-            cdpDir = File(context.filesDir, CDP_DIR_NAME).also { it.mkdirs() }
-            val w = LukerCdpWriter(cdpDir, rotateLock).also { it.start() }
-            writer = w
+            cdpDir = File(context.filesDir, CDP_DIR_NAME)
+            if (initialMode == Mode.FULL_RECORDING) {
+                ensureWriterStarted()
+            }
             val d = LukerCdpDiscovery(this).also { it.start() }
             discovery = d
-            LukerDebugTrail.append("native", "cdp-collector state=start origin=$allowedOrigin")
+            LukerDebugTrail.append("native", "cdp-collector state=start mode=$initialMode origin=$allowedOrigin")
         } catch (t: Throwable) {
             LukerDebugTrail.append("native", "cdp-collector state=abort-cdp-start err=${t.message ?: t.javaClass.simpleName}")
+        }
+    }
+
+    /**
+     * Switches collection mode live across active CDP clients and lazily starts
+     * or stops the disk writer. Returns true iff the transition succeeded without
+     * requiring an app restart (collector started, no client write failure, and
+     * either at least one live client switched or debugging was armed before the
+     * WebView was created).
+     */
+    fun setMode(targetMode: Mode): Boolean = synchronized(modeLock) {
+        if (!startedFlag.get()) return@synchronized false
+        if (targetMode == Mode.FULL_RECORDING) {
+            if (!ensureWriterStarted()) {
+                return@synchronized false
+            }
+            mode = Mode.FULL_RECORDING
+        } else {
+            mode = Mode.METRICS_ONLY
+        }
+        // Snapshot clients after publishing the volatile mode so any client
+        // inserted concurrently without entering this snapshot observes targetMode.
+        val activeClients = clients.values.toList()
+
+        var anyApplied = false
+        var anyFailed = false
+        for (client in activeClients) {
+            when (client.applyMode(targetMode)) {
+                LukerCdpClient.ApplyModeResult.APPLIED -> anyApplied = true
+                LukerCdpClient.ApplyModeResult.FAILED -> anyFailed = true
+                LukerCdpClient.ApplyModeResult.NOT_CONNECTED -> Unit
+            }
+        }
+
+        if (targetMode == Mode.METRICS_ONLY) {
+            stopWriter()
+        }
+
+        val hotSwitched = !anyFailed && (anyApplied || armedBeforeWebView.get())
+        LukerDebugTrail.append(
+            "native",
+            "cdp-collector state=mode-switch to=$targetMode hotSwitched=$hotSwitched clients=${activeClients.size}",
+        )
+        hotSwitched
+    }
+
+    private fun ensureWriterStarted(): Boolean {
+        if (!::cdpDir.isInitialized) {
+            LukerDebugTrail.append("native", "cdp-collector state=writer-start-skip reason=dir-uninitialized")
+            return false
+        }
+        return runCatching {
+            synchronized(writerLock) {
+                val existing = writer
+                if (existing != null && existing.isDrainAlive()) return@synchronized true
+                val prev = retiringWriter
+                if (prev != null && prev.isAlive) {
+                    prev.join()
+                }
+                retiringWriter = null
+                cdpDir.mkdirs()
+                writer = LukerCdpWriter(cdpDir, rotateLock).also { it.start() }
+                true
+            }
+        }.getOrElse { t ->
+            LukerDebugTrail.append(
+                "native",
+                "cdp-collector state=writer-start-fail err=${t.message ?: t.javaClass.simpleName}",
+            )
+            false
+        }
+    }
+
+    private fun stopWriter() {
+        val toStop = synchronized(writerLock) {
+            val w = writer ?: return
+            writer = null
+            retiringWriter = w
+            w
+        }
+        toStop.requestStop()
+    }
+
+    internal fun recordMetricsSample(sample: JSONObject) {
+        val copy = JSONObject(sample.toString())
+        synchronized(metricsLock) {
+            if (metricsRing.size >= METRICS_RING_CAPACITY) {
+                metricsRing.removeFirst()
+            }
+            metricsRing.addLast(copy)
+        }
+    }
+
+    fun latestMetricsJson(): JSONObject? = synchronized(metricsLock) {
+        metricsRing.lastOrNull()?.let { JSONObject(it.toString()) }
+    }
+
+    fun recentMetricsSeriesJson(): JSONArray = synchronized(metricsLock) {
+        JSONArray().apply {
+            for (item in metricsRing) {
+                put(JSONObject(item.toString()))
+            }
         }
     }
 
@@ -115,6 +259,7 @@ object LukerCdpCollector {
     }
 
     fun enqueueEvent(entry: LukerCdpWriter.Entry) {
+        if (mode != Mode.FULL_RECORDING) return
         val w = writer ?: return
         // Short-circuit if the drain thread crashed. Without this the queue
         // would fill to capacity and then queue.put would have blocked the
@@ -184,7 +329,8 @@ object LukerCdpCollector {
                 if (w.isDrainAlive()) {
                     w.reopenUnderLock()
                 } else {
-                    LukerDebugTrail.append("native", "cdp-collector state=harvest skip-reopen reason=drain-dead")
+                    val reason = if (w.isStopRequested()) "stopped" else "drain-dead"
+                    LukerDebugTrail.append("native", "cdp-collector state=harvest skip-reopen reason=$reason")
                 }
                 LukerDebugTrail.append("native", "cdp-collector state=harvest saved=${finalFile?.name ?: "<none>"}")
                 finalFile
@@ -195,7 +341,8 @@ object LukerCdpCollector {
                         LukerDebugTrail.append("native", "cdp-collector state=harvest-reopen-fail err=${it.message ?: it.javaClass.simpleName}")
                     }
                 } else {
-                    LukerDebugTrail.append("native", "cdp-collector state=harvest skip-reopen reason=drain-dead")
+                    val reason = if (w.isStopRequested()) "stopped" else "drain-dead"
+                    LukerDebugTrail.append("native", "cdp-collector state=harvest skip-reopen reason=$reason")
                 }
                 null
             }
@@ -226,4 +373,40 @@ object LukerCdpCollector {
     fun currentRingFile(): File? = if (::cdpDir.isInitialized) File(cdpDir, LukerCdpWriter.CURRENT_NAME) else null
     fun lastRingFile(): File? = if (::cdpDir.isInitialized) File(cdpDir, LukerCdpWriter.LAST_NAME) else null
     fun ringDir(): File? = if (::cdpDir.isInitialized) cdpDir else null
+
+    @VisibleForTesting
+    internal fun resetForTest() {
+        discovery?.let {
+            it.stopping = true
+            it.interrupt()
+            runCatching { it.join(1_000L) }
+        }
+        discovery = null
+        for (client in clients.values.toList()) {
+            client.requestStop()
+            client.interrupt()
+        }
+        clients.clear()
+        failedPids.clear()
+        val toStop = synchronized(writerLock) {
+            val active = writer
+            val retiring = retiringWriter
+            writer = null
+            retiringWriter = null
+            listOfNotNull(active, retiring)
+        }
+        for (w in toStop) {
+            w.requestStop()
+            runCatching { w.join(1_000L) }
+        }
+        synchronized(metricsLock) {
+            metricsRing.clear()
+        }
+        startedFlag.set(false)
+        armedBeforeWebView.set(false)
+        foregroundFlag.set(false)
+        mode = Mode.METRICS_ONLY
+        allowedOrigin = ""
+        lastDropLogAtMs.set(0L)
+    }
 }
