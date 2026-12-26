@@ -170,11 +170,19 @@ final class ViewController: UIViewController {
             object: nil
         )
         configureConstraints()
+        LukerNativeHealthMonitor.shared.start { [weak self] payload in
+            guard let self,
+                  UIApplication.shared.applicationState == .active,
+                  let webView = self.webView,
+                  !webView.isHidden else { return }
+            self.bridge.notifyNativeHealth(payload, in: webView)
+        }
         setBootState(.startingRuntime)
         startRuntime()
     }
 
     deinit {
+        LukerNativeHealthMonitor.shared.stop()
         foregroundRecovery.cancel()
         viewportSyncWorkItem?.cancel()
         externalModalWatchWorkItem?.cancel()
@@ -2115,11 +2123,25 @@ extension ViewController: WKNavigationDelegate {
         }
         let url = webView.url?.absoluteString
         let crash = LukerDiagnosticsCenter.shared.recordWebViewCrash(url: url, didCrash: false)
+        let wasActive = UIApplication.shared.applicationState == .active
+        let decision = LukerNativeHealthMonitor.shared.recordWebContentTermination(
+            url: url,
+            wasActive: wasActive
+        )
+        LukerDebugTrail.shared.append(
+            category: "native",
+            text: "webViewContentProcessDidTerminate wasActive=\(wasActive) decision=\(decision)"
+        )
 
-        // Recover cleanly when iOS reclaims WebContent in the background or
-        // while a modal sheet is open instead of stranding an invisible alert.
-        if UIApplication.shared.applicationState != .active {
+        // Recover cleanly when iOS reclaims WebContent in the background
+        // instead of stranding an invisible alert.
+        if !wasActive {
             needsReloadAfterBackgroundTermination = true
+            return
+        }
+
+        if decision == .autoReload {
+            loadCurrentEndpoint()
             return
         }
 

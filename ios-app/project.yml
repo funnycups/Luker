@@ -269,6 +269,7 @@ targets:
       - path: Luker/LukerSafeAreaLayout.swift
       - path: Luker/LukerMediaPermissionPolicy.swift
       - path: Luker/LukerDataDirectoryMigration.swift
+      - path: Luker/LukerNativeHealthMonitor.swift
       - path: Tests
 
 schemes:

@@ -95,6 +95,20 @@ final class LukerBridge: NSObject {
         )
     }
 
+    /// Dispatches a native memory-pressure or health payload onto `window` as
+    /// `luker:native-health` using JSON serialization.
+    func notifyNativeHealth(_ payload: [String: Any], in webView: WKWebView?) {
+        guard let webView else { return }
+        guard JSONSerialization.isValidJSONObject(payload),
+              let data = try? JSONSerialization.data(withJSONObject: payload, options: []),
+              let json = String(data: data, encoding: .utf8) else {
+            LukerDebugTrail.shared.append(category: "native", text: "notifyNativeHealth skipped invalid JSON payload")
+            return
+        }
+        let js = "window.dispatchEvent(new CustomEvent('luker:native-health', { detail: \(json) }));"
+        webView.evaluateJavaScript(js, completionHandler: nil)
+    }
+
     func setWebBackgroundState(_ inBackground: Bool, in webView: WKWebView?) {
         guard let webView else { return }
         let flag = inBackground ? "true" : "false"
@@ -298,6 +312,16 @@ final class LukerBridge: NSObject {
                 self?.presenter?.exportDiagnosticsBundle()
             }
             reply(nil, nil)
+
+        case "getNativeHealthSnapshot":
+            reply(LukerNativeHealthMonitor.shared.currentHealthSnapshot(), nil)
+
+        case "consumePendingRendererExit":
+            if let pending = LukerNativeHealthMonitor.shared.consumePendingRendererExit() {
+                reply(pending, nil)
+            } else {
+                reply(NSNull(), nil)
+            }
 
         case "setSystemBarsColor":
             guard let rawTop = (body["topColor"] as? String) ?? (body["color"] as? String),
@@ -509,6 +533,12 @@ final class LukerBridge: NSObject {
             },
             exportDiagnosticsBundle() {
                 post({ method: 'exportDiagnosticsBundle' });
+            },
+            getNativeHealthSnapshot() {
+                return handler.postMessage({ method: 'getNativeHealthSnapshot' });
+            },
+            consumePendingRendererExit() {
+                return handler.postMessage({ method: 'consumePendingRendererExit' });
             },
         };
     })();

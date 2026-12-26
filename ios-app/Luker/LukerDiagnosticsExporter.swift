@@ -315,7 +315,15 @@ final class LukerDiagnosticsExporter {
         return captured
     }
 
-    private static func processMemorySummary() -> String {
+    private struct ProcessMemorySample {
+        let kernResult: kern_return_t
+        let physFootprint: UInt64
+        let resident: UInt64
+        let virtualSize: UInt64
+        let osProcAvailable: Int
+    }
+
+    private static func readProcessMemorySample() -> ProcessMemorySample {
         var info = task_vm_info_data_t()
         var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size) / 4
         let kr = withUnsafeMutablePointer(to: &info) { ptr -> kern_return_t in
@@ -323,11 +331,40 @@ final class LukerDiagnosticsExporter {
                 task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), intPtr, &count)
             }
         }
-        let availableBytes = os_proc_available_memory()
-        if kr == KERN_SUCCESS {
-            return "physFootprint=\(info.phys_footprint), resident=\(info.resident_size), virtual=\(info.virtual_size), procAvailable=\(availableBytes)"
+        return ProcessMemorySample(
+            kernResult: kr,
+            physFootprint: info.phys_footprint,
+            resident: info.resident_size,
+            virtualSize: info.virtual_size,
+            osProcAvailable: os_proc_available_memory()
+        )
+    }
+
+    /// Returns current process and device memory metrics shared by diagnostics
+    /// exports and the `LukerIOS` native health bridge.
+    static func collectProcessMemoryMetrics() -> [String: Any] {
+        let sample = readProcessMemorySample()
+        var metrics: [String: Any] = [
+            "osProcAvailableBytes": sample.osProcAvailable,
+            "physicalMemoryBytes": ProcessInfo.processInfo.physicalMemory,
+        ]
+        if sample.kernResult == KERN_SUCCESS {
+            metrics["physFootprintBytes"] = sample.physFootprint
+            metrics["residentBytes"] = sample.resident
+        } else {
+            metrics["physFootprintBytes"] = NSNull()
+            metrics["residentBytes"] = NSNull()
+            metrics["taskInfoError"] = sample.kernResult
         }
-        return "task_info_error=\(kr), procAvailable=\(availableBytes)"
+        return metrics
+    }
+
+    private static func processMemorySummary() -> String {
+        let sample = readProcessMemorySample()
+        if sample.kernResult == KERN_SUCCESS {
+            return "physFootprint=\(sample.physFootprint), resident=\(sample.resident), virtual=\(sample.virtualSize), procAvailable=\(sample.osProcAvailable)"
+        }
+        return "task_info_error=\(sample.kernResult), procAvailable=\(sample.osProcAvailable)"
     }
 
     private static let fileStamp: DateFormatter = {
