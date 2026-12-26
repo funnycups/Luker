@@ -161,16 +161,16 @@ export async function getVersion({ baseDir = serverDirectory, env = process.env,
         // suppress exception
     }
 
-    if (!gitRevision || !gitBranch) {
-        const envMeta = resolveEnvGitMetadata(env);
-        if (!gitRevision) gitRevision = envMeta.gitRevision;
-        if (!gitBranch) gitBranch = envMeta.gitBranch;
-    }
-
     if (!isGitRepo && (!gitRevision || !gitBranch)) {
         const buildMeta = resolveBuildMetadata(baseDir);
         if (!gitRevision) gitRevision = buildMeta.gitRevision;
         if (!gitBranch) gitBranch = buildMeta.gitBranch;
+    }
+
+    if (!gitRevision || !gitBranch) {
+        const envMeta = resolveEnvGitMetadata(env);
+        if (!gitRevision) gitRevision = envMeta.gitRevision;
+        if (!gitBranch) gitBranch = envMeta.gitBranch;
     }
 
     if (!isGitRepo && (!gitRevision || !gitBranch)) {

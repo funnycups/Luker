@@ -14,12 +14,6 @@ RUN chown node:node ${APP_HOME}
 # Set NODE_ENV to production
 ENV NODE_ENV=production
 
-# Optional git metadata injected at container build time (since .git is excluded)
-ARG LUKER_GIT_REVISION=""
-ARG LUKER_GIT_BRANCH=""
-ENV LUKER_GIT_REVISION=${LUKER_GIT_REVISION} \
-    LUKER_GIT_BRANCH=${LUKER_GIT_BRANCH}
-
 # Bundle app source and set ownership
 COPY --chown=node:node . ./
 
@@ -40,6 +34,16 @@ RUN \
   mkdir -p config data plugins public/scripts/extensions/third-party backups && \
   chown -R node:node config data plugins public/scripts/extensions/third-party backups && \
   ln -s "./config/config.yaml" "config.yaml"
+
+# Bake git build metadata into the image filesystem before bundling so container
+# upgrades that preserve prior Config.Env cannot pin stale git revisions.
+ARG LUKER_GIT_REVISION=""
+ARG LUKER_GIT_BRANCH=""
+RUN \
+  LUKER_GIT_REVISION="${LUKER_GIT_REVISION}" \
+  LUKER_GIT_BRANCH="${LUKER_GIT_BRANCH}" \
+  node --input-type=module -e "import { resolveGitBuildMeta, writeBuildMetaFile } from './scripts/build-meta.mjs'; writeBuildMetaFile('.', resolveGitBuildMeta(null, process.env));" && \
+  chown node:node .luker-build-meta.json
 
 # Pre-compile public libraries and stage prebuilt bundle directory
 RUN \

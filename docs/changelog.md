@@ -79,6 +79,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Fixed World Info books storing duplicate original character-book snapshots on import and read.
 - Fixed opening and editing a World Info entry overwriting untouched selective, memo, probability, role, and timed-effect fields.
 - Fixed severe mobile UI freezes and repeated layout reflows during window resizing, hidden run-panel timers, and active status pill updates.
+- Fixed Docker container upgrades retaining stale Git build metadata and reporting outdated commits.
 
 ### Connections & Models
 
