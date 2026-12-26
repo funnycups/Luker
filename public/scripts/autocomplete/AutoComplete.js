@@ -56,6 +56,43 @@ function rafThrottle(fn) {
 /** @type {Set<AutoComplete>} */
 const liveAutoCompletes = new Set();
 
+/** @type {Set<AutoComplete>} */
+const resizeAutoCompletes = new Set();
+
+let sharedResizeListenerAttached = false;
+
+function releaseSharedResizeListenerIfIdle() {
+    if (resizeAutoCompletes.size === 0 && sharedResizeListenerAttached && typeof window !== 'undefined') {
+        window.removeEventListener('resize', onSharedWindowResize);
+        sharedResizeListenerAttached = false;
+    }
+}
+
+function onSharedWindowResize() {
+    for (const ac of [...resizeAutoCompletes]) {
+        if (ac._destroyed) {
+            resizeAutoCompletes.delete(ac);
+            continue;
+        }
+        if (!ac.textarea?.isConnected) {
+            ac.destroy();
+            continue;
+        }
+        if (ac.isActive) {
+            ac.updatePositionDebounced();
+        }
+    }
+    releaseSharedResizeListenerIfIdle();
+}
+
+function registerSharedResizeListener(ac) {
+    resizeAutoCompletes.add(ac);
+    if (!sharedResizeListenerAttached && typeof window !== 'undefined') {
+        window.addEventListener('resize', onSharedWindowResize);
+        sharedResizeListenerAttached = true;
+    }
+}
+
 /** @type {MutationObserver | null} */
 let disconnectObserver = null;
 
@@ -192,17 +229,8 @@ export class AutoComplete {
             }, { signal });
         }
 
-        this._onWindowResize = () => {
-            if (this._destroyed) return;
-            if (!this.textarea?.isConnected) {
-                this.destroy();
-                return;
-            }
-            if (this.isActive) {
-                this.updatePositionDebounced();
-            }
-        };
-        window.addEventListener('resize', this._onWindowResize);
+        this._onWindowResize = onSharedWindowResize;
+        registerSharedResizeListener(this);
 
         const hostDialog = textarea.closest?.('dialog');
         if (hostDialog) {
@@ -230,9 +258,10 @@ export class AutoComplete {
         this.updateDetailsPositionDebounced?.cancel?.();
         this.updateFloatingPositionDebounced?.cancel?.();
         this.hide();
+        resizeAutoCompletes.delete(this);
         if (this._onWindowResize) {
-            window.removeEventListener('resize', this._onWindowResize);
             this._onWindowResize = null;
+            releaseSharedResizeListenerIfIdle();
         }
         if (this._cursorCloneObserver) {
             this._cursorCloneObserver.disconnect();

@@ -102,6 +102,8 @@ function applyBrowserFixes() {
     }
 
     if (isMobile()) {
+        let fixRafId = 0;
+        let resetRafId = 0;
         const fixFunkyPositioning = () => {
             if (isFirefox()) {
                 const active = document.activeElement;
@@ -111,9 +113,19 @@ function applyBrowserFixes() {
                     return;
                 }
             }
-            console.debug('[Mobile] Device viewport change detected.');
-            document.documentElement.style.position = 'fixed';
-            requestAnimationFrame(() => document.documentElement.style.position = '');
+            if (fixRafId) return;
+            // Defer root style mutation out of the synchronous resize handler queue
+            // so sibling resize listeners do not pay forced synchronous reflows.
+            fixRafId = requestAnimationFrame(() => {
+                fixRafId = 0;
+                console.debug('[Mobile] Device viewport change detected.');
+                document.documentElement.style.position = 'fixed';
+                if (resetRafId) cancelAnimationFrame(resetRafId);
+                resetRafId = requestAnimationFrame(() => {
+                    resetRafId = 0;
+                    document.documentElement.style.position = '';
+                });
+            });
         };
         let previousViewportWidth = window.innerWidth;
         window.addEventListener('resize', () => {

@@ -9382,15 +9382,24 @@
             // so WebKit pans the composer upward a second time. Android still
             // needs the measured height for its WebView dvh reflow workaround.
             const useNativeViewportHeight = CSS.supports('-webkit-touch-callout', 'none');
-            const documentHeight = () => {
-                const doc = document.documentElement;
-                doc.style.setProperty('--doc-height', useNativeViewportHeight ? '100dvh' : `${window.innerHeight}px`);
+            let lastDocHeight = '';
+            let docHeightRaf = 0;
+            const applyDocumentHeight = () => {
+                docHeightRaf = 0;
+                const next = useNativeViewportHeight ? '100dvh' : `${window.innerHeight}px`;
+                if (next === lastDocHeight) return;
+                lastDocHeight = next;
+                document.documentElement.style.setProperty('--doc-height', next);
             };
-            window.addEventListener('resize', documentHeight);
+            const scheduleDocumentHeight = () => {
+                if (useNativeViewportHeight || docHeightRaf) return;
+                docHeightRaf = requestAnimationFrame(applyDocumentHeight);
+            };
+            window.addEventListener('resize', scheduleDocumentHeight);
             if (window.visualViewport) {
-                window.visualViewport.addEventListener('resize', documentHeight);
+                window.visualViewport.addEventListener('resize', scheduleDocumentHeight);
             }
-            documentHeight();
+            applyDocumentHeight();
         })();
     </script>
 </body>
