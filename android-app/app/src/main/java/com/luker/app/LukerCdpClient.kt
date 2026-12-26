@@ -6,6 +6,7 @@ package com.luker.app
 import android.net.LocalSocket
 import android.net.LocalSocketAddress
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * One per detected renderer pid. Talks HTTP GET /json/list over
@@ -77,6 +78,8 @@ class LukerCdpClient(
             runCatching { sock.close() }
             return
         }
+        var poller: Thread? = null
+        val pollerStopped = AtomicBoolean(false)
         try {
             val ws = LukerWebSocketClient(sock.inputStream, sock.outputStream)
             ws.handshake(wsPath)
@@ -85,14 +88,41 @@ class LukerCdpClient(
             ws.sendText("""{"id":1,"method":"Log.enable"}""")
             ws.sendText("""{"id":2,"method":"Runtime.enable"}""")
             ws.sendText("""{"id":3,"method":"Inspector.enable"}""")
+            ws.sendText("""{"id":4,"method":"Performance.enable"}""")
+            // Poll Chromium's real-time Performance.getMetrics (JSHeapUsedSize,
+            // Nodes, Documents, JSEventListeners) because performance.memory is
+            // quantized and cached for 20 minutes.
+            poller = Thread({
+                var nextId = METRICS_REQUEST_ID_BASE
+                while (!stopping && !pollerStopped.get()) {
+                    try {
+                        ws.sendText("""{"id":${nextId++},"method":"Performance.getMetrics"}""")
+                        Thread.sleep(METRICS_POLL_INTERVAL_MS)
+                    } catch (_: InterruptedException) {
+                        break
+                    } catch (_: IOException) {
+                        break
+                    }
+                }
+            }, "luker-cdp-metrics-$pid").apply {
+                isDaemon = true
+                start()
+            }
             while (!stopping) {
                 val msg = ws.readMessage()
                 val entry = LukerCdpWriter.Entry(pid, System.currentTimeMillis(), msg)
                 collector.enqueueEvent(entry)
             }
         } finally {
+            pollerStopped.set(true)
+            poller?.interrupt()
             socket = null
             runCatching { sock.close() }
         }
+    }
+
+    companion object {
+        private const val METRICS_REQUEST_ID_BASE = 100
+        private const val METRICS_POLL_INTERVAL_MS = 5_000L
     }
 }
