@@ -309,17 +309,18 @@ describe('secret inputs runtime behavior', () => {
             expect(createdId).toBe('written-first-id');
             expect(fetchCalls.some(c => c.route === '/api/secrets/write' && c.body?.key === secretsMod.SECRET_KEYS.OPENAI)).toBe(true);
 
-            // 1b. /secret-write accepts third-party extension custom keys and rejects unsafe keys
-            const customWrittenId = await writeCmd.callback({ key: 'ext_custom_api_key', label: 'Ext Key', quiet: 'true' }, 'sk-ext-789');
-            expect(customWrittenId).toBe('written-first-id');
-            expect(fetchCalls.some(c => c.route === '/api/secrets/write' && c.body?.key === 'ext_custom_api_key')).toBe(true);
+            // 1b. /secret-write accepts host secret keys and rejects unknown or unsafe keys
+            const hostKey = secretsMod.getHostSecretKey('api.example.com');
+            const hostWrittenId = await writeCmd.callback({ key: hostKey, label: 'Host Key', quiet: 'true' }, 'sk-host-789');
+            expect(hostWrittenId).toBe('written-first-id');
+            expect(fetchCalls.some(c => c.route === '/api/secrets/write' && c.body?.key === hostKey)).toBe(true);
 
-            const writeCountBeforeUnsafe = fetchCalls.filter(c => c.route === '/api/secrets/write').length;
-            for (const badKey of ['_migrated', '__proto__', 'constructor', 'prototype', '../evil', 'api_key_host_']) {
+            const writeCountBeforeInvalid = fetchCalls.filter(c => c.route === '/api/secrets/write').length;
+            for (const badKey of ['unknown_secret_key', '_migrated', '__proto__', 'constructor', 'prototype', '../evil', 'api_key_host_']) {
                 const badRes = await writeCmd.callback({ key: badKey, quiet: 'true' }, 'sk-bad');
                 expect(badRes).toBe('');
             }
-            expect(fetchCalls.filter(c => c.route === '/api/secrets/write')).toHaveLength(writeCountBeforeUnsafe);
+            expect(fetchCalls.filter(c => c.route === '/api/secrets/write')).toHaveLength(writeCountBeforeInvalid);
 
             // 2. Seed custom secret and run /secret-delete: must call /api/secrets/delete (not bindCustomCredential) and reject unknown explicit ID
             secretsMod.primeSecretStateSnapshot({
