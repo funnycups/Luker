@@ -12,6 +12,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import java.io.File
 
 /**
  * Robolectric builds the manifest's application before `@Before` runs, so the
@@ -57,5 +58,18 @@ class LukerApplicationColdStartTest {
         app.onCreate()
 
         assertTrue(LukerDebugTrail.dumpAll().contains("cdp-collector state=start"))
+    }
+
+    @Test
+    fun cold_start_persists_arm_marker_to_debug_trail_file() {
+        File(context.filesDir, "debug-trail.log").delete()
+
+        app.onCreate()
+
+        val persisted = LukerDebugTrail.readPersisted()
+        assertTrue(
+            "expected state=arm in persisted debug-trail.log, got:\n$persisted",
+            persisted.contains("cdp-collector state=arm debug-enabled=true"),
+        )
     }
 }

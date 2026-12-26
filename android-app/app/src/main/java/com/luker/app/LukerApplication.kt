@@ -25,7 +25,6 @@ class LukerApplication : Application() {
             return
         }
         installUncaughtExceptionHandler()
-        enableWebViewDebugging()
         initDebugRecording()
         warmUpWebViewProvider()
     }
@@ -78,10 +77,13 @@ class LukerApplication : Application() {
                 "native",
                 "process onCreate pid=${android.os.Process.myPid()} uid=${android.os.Process.myUid()}",
             )
+            val armed = enableWebViewDebugging()
             val enabled = LukerAndroidDebugConfig.isEnabled(this)
             if (enabled) {
                 LukerLogcatTail.setEnabled(this, true)
-                armWebViewCdp()
+                if (armed) {
+                    LukerCdpCollector.start(this)
+                }
             }
         }.onFailure {
             Log.w(TAG, "Debug recording init failed", it)
