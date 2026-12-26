@@ -6,6 +6,7 @@ import { Bash } from 'just-bash';
 
 import { StorageReadOnlyError } from '../storage/errors.js';
 import { assertWritable } from '../storage/read-only-mode.js';
+import { computeBashExecutionLimits } from './memory-limits.js';
 import { normalizeVfsPath } from './vfs/path-utils.js';
 
 // downstream-limit(protocol): model context window single-tool spillover byte ceiling (32 KiB)
@@ -152,6 +153,7 @@ function wrapVfsForReadOnlyPropagation(vfs) {
  *   cwd?: string,
  *   callId?: string,
  *   signal?: AbortSignal | null,
+ *   executionLimits?: import('just-bash').ExecutionLimits | null,
  * }} options
  * @returns {Promise<{
  *   exitCode: number,
@@ -169,6 +171,7 @@ export async function executeVfsBash({
     cwd = '/',
     callId,
     signal = null,
+    executionLimits = null,
 } = {}) {
     if (!vfs || typeof vfs.readFile !== 'function') {
         throw new TypeError('executeVfsBash: vfs implementing IFileSystem is required');
@@ -179,6 +182,10 @@ export async function executeVfsBash({
 
     const effectiveCwd = typeof cwd === 'string' && cwd.trim() ? cwd.trim() : '/';
     const { proxy, getCapturedReadOnlyError } = wrapVfsForReadOnlyPropagation(vfs);
+    const derivedLimits = computeBashExecutionLimits();
+    const resolvedExecutionLimits = executionLimits && typeof executionLimits === 'object'
+        ? { ...derivedLimits, ...executionLimits }
+        : derivedLimits;
 
     // Intentionally omit `network`, `fetch`, `python`, and `javascript` so
     // network tools (`curl`, `wget`) and secondary runtimes stay unregistered.
@@ -188,6 +195,7 @@ export async function executeVfsBash({
         fs: proxy,
         cwd: effectiveCwd,
         defenseInDepth: false,
+        executionLimits: resolvedExecutionLimits,
     });
 
     const execOptions = { cwd: effectiveCwd };
