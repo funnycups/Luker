@@ -170,6 +170,21 @@ html {
     }
 }
 
+/* Override the UA stylesheet's `if(media(overflow-block: paged): avoid;)` rule
+   on table headers and footers so screen style recalcs do not evaluate a
+   functional media query on every pass. */
+thead,
+tfoot {
+    break-inside: auto;
+}
+
+@media print {
+    thead,
+    tfoot {
+        break-inside: avoid;
+    }
+}
+
 body {
     margin: 0;
     padding: 0;
