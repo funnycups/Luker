@@ -25,6 +25,7 @@ export const BUILTIN_AGENT_TOOL_NAMES = Object.freeze([
     'wb_app_interact',
     'wb_app_capture',
     'wb_app_evaluate',
+    'wb_perf_report',
 ]);
 
 const BUILTIN_AGENT_TOOL_NAME_SET = new Set(BUILTIN_AGENT_TOOL_NAMES);

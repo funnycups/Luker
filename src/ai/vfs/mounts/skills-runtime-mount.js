@@ -618,6 +618,17 @@ function formatServerLog() {
     return `${entries.map(e => `[${new Date(e.timestamp).toISOString()}] [${String(e.level || 'info').toUpperCase()}] ${e.message}`).join('\n')}\n`;
 }
 
+async function readPerfReport(ctx) {
+    if (typeof ctx.pageRpc !== 'function') {
+        throw vfsError('EIO', 'Page bridge unavailable for /runtime/perf/report.json');
+    }
+    const report = await ctx.pageRpc('read_perf_report', {});
+    if (!report || typeof report !== 'object' || Array.isArray(report)) {
+        throw vfsError('EIO', 'Invalid performance report returned by page bridge');
+    }
+    return report;
+}
+
 export function createRuntimeMount(ctx) {
     const docsDir = ctx.docsDir;
     const scriptsDir = ctx.scriptsDir;
@@ -683,6 +694,15 @@ export function createRuntimeMount(ctx) {
                 throw vfsError('ENOENT', `Not found: /runtime/${segs.join('/')}`);
             }
 
+            if (segs[0] === 'perf') {
+                if (segs.length === 1) return makeDirStat();
+                if (segs.length === 2 && segs[1] === 'report.json') {
+                    const report = await readPerfReport(ctx);
+                    return makeFileStat(Buffer.byteLength(formatJson(report), 'utf8'));
+                }
+                throw vfsError('ENOENT', `Not found: /runtime/${segs.join('/')}`);
+            }
+
             if (segs[0] === 'docs') {
                 const sub = segs.slice(1);
                 if (sub.length === 0) return makeDirStat();
@@ -733,6 +753,7 @@ export function createRuntimeMount(ctx) {
                     makeDirent('requests', 'directory'),
                     makeDirent('logs', 'directory'),
                     makeDirent('prompt', 'directory'),
+                    makeDirent('perf', 'directory'),
                     makeDirent('docs', 'directory'),
                     makeDirent('code', 'directory'),
                 ];
@@ -771,6 +792,11 @@ export function createRuntimeMount(ctx) {
                 return [
                     makeDirent('last-budget.json', 'file'),
                     makeDirent('world-info-trace.jsonl', 'file'),
+                ];
+            }
+            if (segs.length === 1 && segs[0] === 'perf') {
+                return [
+                    makeDirent('report.json', 'file'),
                 ];
             }
             if (segs[0] === 'docs') {
@@ -844,6 +870,10 @@ export function createRuntimeMount(ctx) {
                 if (segs[1] === 'world-info-trace.jsonl') {
                     return typeof ctx.pageRpc === 'function' ? String((await ctx.pageRpc('read_world_info_trace', {})) || '') : '';
                 }
+            }
+            if (segs[0] === 'perf' && segs.length === 2 && segs[1] === 'report.json') {
+                const report = await readPerfReport(ctx);
+                return formatJson(report);
             }
             if (segs[0] === 'docs') {
                 const sub = segs.slice(1);

@@ -51,6 +51,17 @@ function normalizePageRpcResult(action, res) {
             return res?.ok ? (res.budget ?? { available: false }) : {};
         case 'read_plugin_regex':
             return Array.isArray(res) ? res : (Array.isArray(res?.scripts) ? res.scripts : []);
+        case 'read_perf_report': {
+            if (!res || res.ok !== true || !res.report || typeof res.report !== 'object' || Array.isArray(res.report)) {
+                const detail = res?.error || res?.code || 'invalid response';
+                const err = new Error(`read_perf_report failed: ${detail}`);
+                if (typeof res?.code === 'string' && res.code) {
+                    err.code = res.code;
+                }
+                throw err;
+            }
+            return res.report;
+        }
         default:
             return res;
     }

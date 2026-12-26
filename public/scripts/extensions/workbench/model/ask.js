@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// Unified Workbench Agent loop: 10 orthogonal tools backed by server LukerVfs
+// Unified Workbench Agent loop: 11 orthogonal tools backed by server LukerVfs
 // (`/api/ai/vfs/*`), browser Page Bridge (`/api/ai/page/action`), explicit turn
 // ledger (`/api/ai/turns/{begin,finalize,revert}`), and proactive/reactive
 // context compaction. Pure module (no DOM dependencies).
@@ -186,6 +186,7 @@ const PAGE_TOOL_TO_ACTION = Object.freeze({
     wb_app_interact: 'app_interact',
     wb_app_capture: 'app_capture',
     wb_app_evaluate: 'app_evaluate',
+    wb_perf_report: 'perf_report',
 });
 
 const fn = (name, description, properties = {}, required = []) => ({
@@ -244,7 +245,7 @@ function resolveExtraToolMap({ customTools = null, extensionTools = null } = {})
 }
 
 /**
- * Generates the 10-tool unified schema (9 when `acceptsImages === false`,
+ * Generates the 11-tool unified schema (10 when `acceptsImages === false`,
  * omitting `wb_app_capture`), optionally merged with enabled user custom tools
  * and extension-registered tools. Built-in `wb_*` always win; user custom tools
  * override extension tools of the same name.
@@ -332,6 +333,11 @@ export function askTools({ acceptsImages = true, customTools = [], extensionTool
         code: { type: 'string', description: 'Async JavaScript function body returning JSON-serializable data.' },
     }, ['code']));
 
+    list.push(fn('wb_perf_report', 'Read the live performance watchdog report or run an on-demand short Self-Profiler pass with DOM and long-frame diffs. Use mode="snapshot" to inspect current evidence without extra sampling, and mode="profile" to re-verify after user-approved fixes.', {
+        mode: { type: 'string', enum: ['snapshot', 'profile'], description: 'Report mode: "snapshot" reads current watchdog data; "profile" runs a short Self-Profiler window and captures DOM and event diffs.' },
+        duration_ms: { type: 'number', description: 'Sampling duration in milliseconds when mode is "profile" (default 3000).' },
+    }));
+
     if ((Array.isArray(customTools) && customTools.length > 0) || (Array.isArray(extensionTools) && extensionTools.length > 0)) {
         const extraMap = resolveExtraToolMap({ customTools, extensionTools });
         for (const entry of extraMap.values()) {
@@ -359,6 +365,7 @@ const DEFAULT_ASK_SYSTEM_PROMPT = [
     '- Reserve `wb_app_snapshot`, `wb_app_interact`, `wb_app_capture`, and `wb_app_evaluate` for live DOM/runtime inspection, visual checks, UI workflows, or imperative actions with no VFS file.',
     '- CardApp boundary: when a character card has `data.extensions.card_app.enabled === true`, never modify `system_prompt` or `post_history_instructions`; keep AI-facing content in bound world books.',
     '- When the user explicitly asks to fix, edit, create, toggle, or clean something concrete, inspect and apply the change directly, then report what changed concisely.',
+    '- For performance alerts or lag investigations, inspect `/runtime/perf/report.json` (or call `wb_perf_report` with `mode: "snapshot"`) first, present evidence-backed findings and options, and obtain explicit user confirmation before disabling extensions, pausing scripts, or changing configuration. After an approved fix takes effect, re-verify with `wb_perf_report` (`mode: "profile"`, `duration_ms: 3000`).',
     '- When the user only asks "why" or a change entails major design trade-offs or sweeping restructuring, present the evidence-backed diagnosis and proposed plan before mutating.',
     '- After authoring or editing regex scripts, verify behavior with `wb_regex_test`.',
     '- User-configured or extension tools (e.g. `web_search`) may also be available; use them for web research or custom workflows.',
@@ -373,7 +380,7 @@ const DEFAULT_ASK_SYSTEM_PROMPT = [
     '- `/settings/` [RW]: `power_user.json`, `chat_completion.json`, `connections.json`, `global_variables.json`, `world_info_char_lore.json`, `comfy-workflows/<name>.json`, `quick_replies/<name>.json`, `regex/{allowlist,global,character,preset,plugin}.json`, `extensions/<ext_key>.json`, `global-state/<ns>.json`.',
     '- `/memory-graph/` [RW]: `overview.json` [RO], `nodes/<id>.json`, `edges.json`.',
     '- `/skills/` [RW]: `{workbench,global,preset/<name>,orch-preset/<mode>/<name>,character/<avatar>}/<name>/...` (managed via Skill Manager).',
-    '- `/runtime/` [RO]: `requests/{index.jsonl,latest,<id>/*}`, `logs/{server.log,frontend.log}`, `prompt/{last-budget.json,world-info-trace.jsonl}`, `docs/`, `code/{scripts,user-extensions}/`.',
+    '- `/runtime/` [RO]: `requests/{index.jsonl,latest,<id>/*}`, `logs/{server.log,frontend.log}`, `prompt/{last-budget.json,world-info-trace.jsonl}`, `perf/report.json`, `docs/`, `code/{scripts,user-extensions}/`.',
     '- `/attachments/` [RO]: files and images attached by the user in this session (inspect text, JSON, logs, or code via `wb_read` or `wb_bash`).',
     '- `/scratch/` (and `/tmp`) [RW, ephemeral]: per-session scratchpad excluded from Undo.',
 ].join('\n');
@@ -1098,6 +1105,7 @@ const READ_LABEL_KEYS = {
     wb_app_interact: 'Operate UI',
     wb_app_capture: 'Capture screenshot',
     wb_app_evaluate: 'Run page script',
+    wb_perf_report: 'Inspect performance',
 };
 
 export function readLabel(name) {

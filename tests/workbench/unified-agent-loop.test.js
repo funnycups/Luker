@@ -60,7 +60,7 @@ describe('Unified Workbench Agent loop, tools, turn lifecycle, and inline diff/u
         jest.restoreAllMocks();
     });
 
-    test('askTools exposes the exact 10 unified tools and gates wb_app_capture on acceptsImages', () => {
+    test('askTools exposes the exact 11 unified tools and gates wb_app_capture on acceptsImages', () => {
         const fullTools = askTools({ acceptsImages: true });
         const fullNames = fullTools.map(t => t.function.name);
         expect(fullNames).toEqual([
@@ -74,12 +74,13 @@ describe('Unified Workbench Agent loop, tools, turn lifecycle, and inline diff/u
             'wb_app_interact',
             'wb_app_capture',
             'wb_app_evaluate',
+            'wb_perf_report',
         ]);
         expect(fullNames).toEqual(UNIFIED_ASK_TOOL_NAMES);
 
         const textOnlyTools = askTools({ acceptsImages: false });
         const textOnlyNames = textOnlyTools.map(t => t.function.name);
-        expect(textOnlyNames).toHaveLength(9);
+        expect(textOnlyNames).toHaveLength(10);
         expect(textOnlyNames).not.toContain('wb_app_capture');
     });
 

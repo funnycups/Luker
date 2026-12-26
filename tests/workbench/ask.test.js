@@ -124,7 +124,7 @@ describe('workbench unified Ask model & request attribution', () => {
         expect(choices.errors?.connections).toContain('Connection resolver failed');
     });
 
-    test('askSystemPrompt returns non-empty prompt and readLabel maps all 10 unified tools', () => {
+    test('askSystemPrompt returns non-empty prompt and readLabel maps all 11 unified tools', () => {
         const prompt = askSystemPrompt();
         expect(typeof prompt).toBe('string');
         expect(prompt.trim().length).toBeGreaterThan(0);

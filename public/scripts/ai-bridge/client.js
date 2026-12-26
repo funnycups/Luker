@@ -102,6 +102,14 @@ async function defaultDispatchRpc(action, params = {}, { signal = null, getConte
             const { handleReadPluginRegex } = await import('./app-use/simulate.js');
             return await handleReadPluginRegex(params, { getContext });
         }
+        case 'read_perf_report': {
+            const { handleReadPerfReport } = await import('./app-use/perf.js');
+            return await handleReadPerfReport(params, { getContext });
+        }
+        case 'perf_report': {
+            const { handlePerfReport } = await import('./app-use/perf.js');
+            return await handlePerfReport(params, { signal, getContext });
+        }
         default: {
             const err = new Error(`Unsupported Page Bridge RPC action: "${action}"`);
             err.code = 'unknown_action';

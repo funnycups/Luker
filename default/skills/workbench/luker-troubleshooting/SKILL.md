@@ -1,6 +1,6 @@
 ---
 name: luker-troubleshooting
-description: Evidence-first diagnostic decision trees for failed or cut-off replies, non-triggering World Info, broken or paused regexes, variable and floor-state drift, Memory Graph, Orchestrator, third-party extensions, mobile WebView paint limits, and LAN sync issues.
+description: Evidence-first diagnostic decision trees for failed or cut-off replies, non-triggering World Info, broken or paused regexes, variable and floor-state drift, Memory Graph, Orchestrator, third-party extensions, mobile WebView paint limits, LAN sync issues, and page performance or renderer exits.
 ---
 
 # Luker Troubleshooting Playbook
@@ -57,6 +57,15 @@ Collect volatile evidence first before changing any configuration or asking the 
 - **Broken custom UI / message iframes**: call `wb_app_snapshot` (drill into same-origin iframes via `root: ref`), inspect console errors in `/runtime/logs/frontend.log`, and use `wb_app_capture` (when image input is enabled) or `wb_app_evaluate` for read-only DOM/state verification.
 - **Mobile WebView blanking / missing cards**: single scrollable GPU layers cap around ~8192 px and `color-mix` transparency can drop during scroll; prefer collapsed cards and `content-visibility: auto`.
 - **Read-only / LAN sync locks**: `503` / `storage_read_only` errors indicate an active sync/maintenance read-only lock or storage guard; inspect `/env.json` and `/runtime/logs/server.log` before retrying writes.
+
+### 7. Page Lag, DOM Growth, Memory Pressure & Renderer Termination
+1. Read `/runtime/perf/report.json` (or call `wb_perf_report` with `mode: "snapshot"`) first and classify the fault pattern:
+   - Event-triggered stall: inspect `eventHotspots` and `longFrames[].recentEvents`.
+   - Background leak or sustained DOM growth: inspect `domTrend.iframes`, `longFrames[].scripts`, and `selfProfile.hotFunctions`.
+   - Native memory pressure or renderer exit: inspect `nativeHealth.pendingOrLastRendererExit`, `nativeHealth.cdpMetricsSeries`, and `nodeMemory`.
+2. When evidence points to an installed extension, read `/settings/extensions/<ext_key>.json` and `/runtime/code/user-extensions/` to verify its source. When evidence points to an `about:srcdoc` iframe or injected script, use `wb_app_evaluate` for read-only inspection of the iframe host container, enabled global or character scripts managed by script-runner extensions, and `/runtime/logs/frontend.log`.
+3. Present an evidence-backed conclusion naming the offending extension, script, character card, regex, or world book with measured numbers and remediation options. Wait for explicit user confirmation before disabling extensions, pausing scripts, or editing configuration.
+4. After an approved change takes effect, call `wb_perf_report` with `mode: "profile"` and `duration_ms: 3000` to re-verify and report before/after metrics.
 
 ## Avoid
 
