@@ -240,7 +240,13 @@ export function createAskPage(app) {
     let counts = null;
     let undoingKey = '';
     let historySelectControl = null;
-    let liveStatusTextEl = null;
+    let renderedSessionId = '';
+    let renderedLocaleSig = '';
+    let renderedForkedFrom = '';
+    let emptyNode = null;
+    let forkNoteNode = null;
+    let renderedTurns = [];
+    let liveState = null;
     const diffCardErrors = new Map();
     const localUndoneTurnIds = new Set();
 
@@ -822,12 +828,61 @@ export function createAskPage(app) {
         return steps.length ? i18nFormat('Running ${0}…', readsSummary(steps)) : i18n('Thinking it over…');
     }
 
+    function currentBodyLocaleSig() {
+        return [
+            i18n('Copy'),
+            i18n('Copied'),
+            i18n('Edit and ask'),
+            i18n('Answer again'),
+            i18n('Branch from here'),
+            translate('Undo', 'wb_undo'),
+            i18n('Undone'),
+            i18n('Stop answering'),
+            i18n('Ask whatever you want to know'),
+        ].join('\0');
+    }
+
+    function turnContentSignature(t, index) {
+        if (t?.role === 'compaction') {
+            return `compaction:${index}:${t.at || ''}:${Number(t.beforeTokens) || 0}:${Number(t.afterTokens) || 0}:${String(t.summaryText || '')}`;
+        }
+        if (t?.role === 'user') {
+            return `user:${index}:${t.at || ''}:${String(t.text || '')}:${JSON.stringify(t.attachments || [])}`;
+        }
+        return `ai:${index}:${String(t?.turnId || '')}:${String(t?.historyId || '')}:${t?.at || ''}:${String(t?.error || '')}:${aiDisplayText(t)}:${readsSummary(t?.reads)}:${JSON.stringify(t?.requestIds || [])}:${JSON.stringify(t?.changes || [])}`;
+    }
+
+    function syncActionButtonsDisabled(actsNode, busy) {
+        if (!actsNode) return;
+        for (let b = 1; b < actsNode.children.length; b += 1) {
+            actsNode.children[b].disabled = busy;
+        }
+    }
+
+    function resetRenderedBody() {
+        clear(body);
+        emptyNode = null;
+        forkNoteNode = null;
+        renderedTurns = [];
+        liveState = null;
+        renderedSessionId = '';
+        renderedLocaleSig = '';
+        renderedForkedFrom = '';
+    }
+
     function updateLiveStatus() {
         const busy = currentBusy();
         const run = session?.id ? activeRunForSession(session.id) : null;
-        if (busy && !compacting && liveStatusTextEl?.isConnected && body.contains(liveStatusTextEl)) {
+        if (
+            busy
+            && !compacting
+            && liveState
+            && liveState.runRef === run
+            && liveState.textEl?.isConnected
+            && body.contains(liveState.textEl)
+        ) {
             bodyScroll.paint(() => {
-                liveStatusTextEl.textContent = formatLiveStatusText(run?.steps || []);
+                liveState.textEl.textContent = formatLiveStatusText(run?.steps || []);
             }, { scroll: 'follow' });
             return;
         }
@@ -838,50 +893,204 @@ export function createAskPage(app) {
         const busy = currentBusy();
         const run = session?.id ? activeRunForSession(session.id) : null;
         const turns = session?.turns || [];
-        const visibleTurns = turns.filter(t => !isHiddenUserTurn(t));
-        bodyScroll.paint(() => {
-            liveStatusTextEl = null;
-            clear(body);
-            if (!visibleTurns.length && !busy) {
-                put(body, h('div', { class: 'wb-empty' },
-                    icon('ask', { size: 28 }),
-                    h('b', { text: i18n('Ask whatever you want to know') }),
-                    h('div', { text: i18n('For example: "why did this reply take so long", "why did she forget yesterday\'s promise", "which extension uses the most tokens". Ask looks through requests, logs, character cards and the memory graph by itself.') })));
-            }
-            if (session?.forkedFrom) put(body, h('div', { class: 'wb-fork-note', text: i18nFormat('Branched from "${0}"', session.forkedFrom) }));
-            turns.forEach((t, i) => {
-                if (t?.role === 'compaction') {
-                    put(body, renderCompactionDivider(t));
-                } else if (t?.role === 'user') {
-                    if (!isHiddenUserTurn(t)) put(body, userBlock(t, i, busy));
-                } else {
-                    put(body, answerBlock(t, i, busy));
-                }
+        const nextSessionId = session?.id || '';
+        const nextLocaleSig = currentBodyLocaleSig();
+        const nextForkedFrom = String(session?.forkedFrom || '');
+
+        const nextEntries = [];
+        turns.forEach((t, i) => {
+            if (t?.role === 'user' && isHiddenUserTurn(t)) return;
+            const role = t?.role === 'compaction' ? 'compaction' : (t?.role === 'user' ? 'user' : 'ai');
+            const diffState = role === 'ai' ? getDiffCardState(t) : null;
+            nextEntries.push({
+                turn: t,
+                index: i,
+                role,
+                contentSig: turnContentSignature(t, i),
+                diffSig: diffState ? diffState.sig : '',
+                isLast: i === turns.length - 1,
             });
-            if (busy && !compacting) {
-                const liveSteps = run?.steps || [];
-                liveStatusTextEl = h('span', { text: formatLiveStatusText(liveSteps) });
-                put(body, h('div', { class: 'wb-msg-ai' },
-                    h('div', { class: 'wb-reads is-live' }, h('span', { class: 'wb-spinner', 'aria-hidden': 'true' }), liveStatusTextEl),
-                    run ? button(i18n('Stop answering'), () => run.abort?.abort(), { iconName: 'stop', className: 'is-ghost is-sm' }) : null));
+        });
+
+        const wantEmpty = nextEntries.length === 0 && !busy;
+        const wantLive = busy && !compacting;
+        const liveText = wantLive ? formatLiveStatusText(run?.steps || []) : '';
+
+        bodyScroll.paint(() => {
+            const localeChanged = renderedLocaleSig !== nextLocaleSig;
+            const sessionSwitched = renderedSessionId !== nextSessionId;
+            if (localeChanged || (sessionSwitched && renderedTurns.length > 0)) {
+                resetRenderedBody();
             }
+
+            if (wantEmpty) {
+                if (!emptyNode || !emptyNode.isConnected || !body.contains(emptyNode)) {
+                    emptyNode = h('div', { class: 'wb-empty' },
+                        icon('ask', { size: 28 }),
+                        h('b', { text: i18n('Ask whatever you want to know') }),
+                        h('div', { text: i18n('For example: "why did this reply take so long", "why did she forget yesterday\'s promise", "which extension uses the most tokens". Ask looks through requests, logs, character cards and the memory graph by itself.') }));
+                    body.insertBefore(emptyNode, body.firstChild);
+                }
+            } else if (emptyNode) {
+                emptyNode.remove();
+                emptyNode = null;
+            }
+
+            if (nextForkedFrom) {
+                if (!forkNoteNode || !forkNoteNode.isConnected || !body.contains(forkNoteNode) || renderedForkedFrom !== nextForkedFrom) {
+                    if (forkNoteNode) forkNoteNode.remove();
+                    forkNoteNode = h('div', { class: 'wb-fork-note', text: i18nFormat('Branched from "${0}"', nextForkedFrom) });
+                    const beforeNode = renderedTurns[0]?.node || liveState?.node || null;
+                    body.insertBefore(forkNoteNode, beforeNode);
+                }
+            } else if (forkNoteNode) {
+                forkNoteNode.remove();
+                forkNoteNode = null;
+            }
+
+            let matchLen = 0;
+            const maxLen = Math.min(renderedTurns.length, nextEntries.length);
+            while (
+                matchLen < maxLen
+                && renderedTurns[matchLen].node.isConnected
+                && body.contains(renderedTurns[matchLen].node)
+                && renderedTurns[matchLen].index === nextEntries[matchLen].index
+                && renderedTurns[matchLen].role === nextEntries[matchLen].role
+                && renderedTurns[matchLen].contentSig === nextEntries[matchLen].contentSig
+            ) {
+                matchLen += 1;
+            }
+
+            for (let k = matchLen; k < renderedTurns.length; k += 1) {
+                renderedTurns[k].node.remove();
+            }
+            renderedTurns.length = matchLen;
+
+            for (let k = 0; k < matchLen; k += 1) {
+                const rec = renderedTurns[k];
+                const entry = nextEntries[k];
+                if (rec.role === 'user') {
+                    if (rec.busy !== busy) {
+                        syncActionButtonsDisabled(rec.actsNode, busy);
+                        rec.busy = busy;
+                    }
+                } else if (rec.role === 'ai') {
+                    if (rec.diffSig !== entry.diffSig) {
+                        const nextDiff = renderDiffCard(entry.turn);
+                        if (rec.diffNode && nextDiff) {
+                            rec.diffNode.replaceWith(nextDiff);
+                        } else if (rec.diffNode) {
+                            rec.diffNode.remove();
+                        } else if (nextDiff) {
+                            rec.node.insertBefore(nextDiff, rec.actsNode);
+                        }
+                        rec.diffNode = nextDiff;
+                        rec.diffSig = entry.diffSig;
+                    }
+                    if (rec.isLast !== entry.isLast) {
+                        const nextActs = buildAnswerActions(entry.turn, entry.index, busy, entry.isLast);
+                        rec.actsNode.replaceWith(nextActs);
+                        rec.actsNode = nextActs;
+                        rec.isLast = entry.isLast;
+                        rec.busy = busy;
+                    } else if (rec.busy !== busy) {
+                        syncActionButtonsDisabled(rec.actsNode, busy);
+                        rec.busy = busy;
+                    }
+                }
+            }
+
+            const insertBeforeNode = liveState?.node && liveState.node.isConnected && body.contains(liveState.node)
+                ? liveState.node
+                : null;
+            for (let k = matchLen; k < nextEntries.length; k += 1) {
+                const entry = nextEntries[k];
+                let rec;
+                if (entry.role === 'compaction') {
+                    rec = {
+                        index: entry.index,
+                        role: entry.role,
+                        contentSig: entry.contentSig,
+                        diffSig: '',
+                        isLast: entry.isLast,
+                        busy,
+                        node: renderCompactionDivider(entry.turn),
+                        actsNode: null,
+                        diffNode: null,
+                    };
+                } else if (entry.role === 'user') {
+                    const built = userBlock(entry.turn, entry.index, busy);
+                    rec = {
+                        index: entry.index,
+                        role: entry.role,
+                        contentSig: entry.contentSig,
+                        diffSig: '',
+                        isLast: entry.isLast,
+                        busy,
+                        node: built.node,
+                        actsNode: built.actsNode,
+                        diffNode: null,
+                    };
+                } else {
+                    const built = answerBlock(entry.turn, entry.index, busy, entry.isLast);
+                    rec = {
+                        index: entry.index,
+                        role: entry.role,
+                        contentSig: entry.contentSig,
+                        diffSig: entry.diffSig,
+                        isLast: entry.isLast,
+                        busy,
+                        node: built.node,
+                        actsNode: built.actsNode,
+                        diffNode: built.diffNode,
+                    };
+                }
+                body.insertBefore(rec.node, insertBeforeNode);
+                renderedTurns.push(rec);
+            }
+
+            if (wantLive) {
+                if (
+                    liveState
+                    && liveState.runRef === run
+                    && liveState.node.isConnected
+                    && body.contains(liveState.node)
+                ) {
+                    liveState.textEl.textContent = liveText;
+                } else {
+                    if (liveState) liveState.node.remove();
+                    const textEl = h('span', { text: liveText });
+                    const node = h('div', { class: 'wb-msg-ai' },
+                        h('div', { class: 'wb-reads is-live' }, h('span', { class: 'wb-spinner', 'aria-hidden': 'true' }), textEl),
+                        run ? button(i18n('Stop answering'), () => run.abort?.abort(), { iconName: 'stop', className: 'is-ghost is-sm' }) : null);
+                    body.appendChild(node);
+                    liveState = { node, textEl, runRef: run };
+                }
+            } else if (liveState) {
+                liveState.node.remove();
+                liveState = null;
+            }
+
+            renderedSessionId = nextSessionId;
+            renderedLocaleSig = nextLocaleSig;
+            renderedForkedFrom = nextForkedFrom;
         }, { scroll });
         paintOpts();
     }
 
     // ----- message actions ------------------------------------------------
-    const isLast = (i) => i === (session?.turns?.length || 0) - 1;
-
     function userBlock(t, i, busy) {
         const attGrid = renderMessageAttachments(t.attachments);
-        return h('div', { class: 'wb-msg-turn' },
+        const actsNode = msgActions([
+            { iconName: 'copy', label: i18n('Copy'), done: i18n('Copied'), disabled: !t.text, onClick: () => copyText(t.text) },
+            { iconName: 'edit', label: i18n('Edit and ask'), title: i18n('Edit this question in a new branch — the original chat stays as it is'), disabled: busy, onClick: () => editQuestion(i) },
+        ]);
+        const node = h('div', { class: 'wb-msg-turn' },
             h('div', { class: 'wb-msg-me' },
                 t.text ? h('div', { text: t.text }) : null,
                 attGrid),
-            msgActions([
-                { iconName: 'copy', label: i18n('Copy'), done: i18n('Copied'), disabled: !t.text, onClick: () => copyText(t.text) },
-                { iconName: 'edit', label: i18n('Edit and ask'), title: i18n('Edit this question in a new branch — the original chat stays as it is'), disabled: busy, onClick: () => editQuestion(i) },
-            ]));
+            actsNode);
+        return { node, actsNode };
     }
 
     function answerText(t) {
@@ -945,7 +1154,7 @@ export function createAskPage(app) {
         }
     }
 
-    function renderDiffCard(t) {
+    function getDiffCardState(t) {
         const changes = Array.isArray(t?.changes) ? t.changes : [];
         if (!changes.length) return null;
 
@@ -958,6 +1167,14 @@ export function createAskPage(app) {
         const canUndo = !isUndone && Boolean((histId && app.history?.canUndo?.(histId)) || turnId);
         const isUndoing = Boolean(key && (undoingKey === key || (histId && app.history?.isUndoing?.(histId))));
         const errState = key ? diffCardErrors.get(key) : null;
+        const sig = `${isUndone ? 1 : 0}:${canUndo ? 1 : 0}:${isUndoing ? 1 : 0}:${errState ? `${errState.message}|${JSON.stringify(errState.conflicts || [])}` : ''}`;
+        return { changes, isUndone, canUndo, isUndoing, errState, sig };
+    }
+
+    function renderDiffCard(t) {
+        const state = getDiffCardState(t);
+        if (!state) return null;
+        const { changes, isUndone, canUndo, isUndoing, errState } = state;
 
         const items = changes.map((chg) => {
             const action = String(chg?.action || 'modify');
@@ -1164,11 +1381,10 @@ export function createAskPage(app) {
         }
     }
 
-    function answerBlock(t, i, busy) {
-        const reads = readsSummary(t.reads);
-        const acts = msgActions([
+    function buildAnswerActions(t, i, busy, last) {
+        return msgActions([
             { iconName: 'copy', label: i18n('Copy'), done: i18n('Copied'), disabled: !answerText(t), onClick: () => copyText(answerText(t)) },
-            isLast(i) ? { iconName: 'refresh', label: i18n('Answer again'), disabled: busy, onClick: () => regenerate() } : null,
+            last ? { iconName: 'refresh', label: i18n('Answer again'), disabled: busy, onClick: () => regenerate() } : null,
             { iconName: 'fork', label: i18n('Branch from here'), title: i18n('Copy up to this message into a new chat and continue there'), disabled: busy, onClick: async () => {
                 const forked = await forkAt(i + 1);
                 if (forked) {
@@ -1177,6 +1393,11 @@ export function createAskPage(app) {
                 }
             } },
         ]);
+    }
+
+    function answerBlock(t, i, busy, last) {
+        const reads = readsSummary(t.reads);
+        const actsNode = buildAnswerActions(t, i, busy, last);
         const reqIds = Array.isArray(t.requestIds) ? [...new Set(t.requestIds.map(String).filter(Boolean))] : [];
         const openReq = async (reqId) => {
             if (typeof app.source.openRequestInspector === 'function') {
@@ -1193,7 +1414,8 @@ export function createAskPage(app) {
             app.toast(i18n('Request ID copied'));
         };
 
-        return h('div', { class: 'wb-msg-ai' },
+        const diffNode = renderDiffCard(t);
+        const node = h('div', { class: 'wb-msg-ai' },
             reads ? h('div', { class: 'wb-reads' }, icon('eye', { size: 12 }), h('span', { text: i18nFormat('Used ${0}', reads) })) : null,
             t.error ? h('div', { class: 'wb-msg-error', text: t.error }) : renderMarkdown(aiDisplayText(t)),
             reqIds.length ? h('div', { class: 'wb-req-links' },
@@ -1203,8 +1425,9 @@ export function createAskPage(app) {
                     title: i18nFormat('Inspect request ${0}', id),
                     onClick: () => void openReq(id),
                 }, icon('eye', { size: 11 }), h('span', { class: 'wb-req-link-id', text: id })))) : null,
-            renderDiffCard(t),
-            acts);
+            diffNode,
+            actsNode);
+        return { node, diffNode, actsNode };
     }
 
     function paintOpts() {
@@ -1509,7 +1732,14 @@ export function createAskPage(app) {
 
     const isVisible = () => Boolean(el.isConnected && app.isOpen?.() !== false);
     const unsubHistory = app.history?.subscribe?.(() => {
-        if (isVisible()) paintBody({ scroll: 'preserve' });
+        if (!isVisible()) return;
+        const turns = session?.turns || [];
+        const hasDiffChange = renderedTurns.some((rec) => {
+            if (rec.role !== 'ai') return false;
+            const nextDiffSig = getDiffCardState(turns[rec.index])?.sig || '';
+            return nextDiffSig !== rec.diffSig;
+        });
+        if (hasDiffChange) paintBody({ scroll: 'preserve' });
     }) || (() => {});
 
     async function syncScopeChange({ fetchRecent = true } = {}) {
@@ -1642,7 +1872,7 @@ export function createAskPage(app) {
         },
         destroy() {
             lastHeadSig = '';
-            liveStatusTextEl = null;
+            resetRenderedBody();
             historySelectControl?.destroy?.();
             historySelectControl = null;
             unsubHistory();

@@ -413,4 +413,147 @@ test.describe('Mobile Workbench IME & Memory Graph layout', () => {
         ).toBe(0);
         await expect(win.locator('.wb-chat-body .wb-msg-me').first()).toBeInViewport();
     });
+
+    test('AI Assistant stays at bottom across mid-flight tool calls and preserves slight scroll-up across tools and final reply without jumping to the first reply', async ({ page }) => {
+        await awaitMainUI(page, server.baseURL);
+        await selectCharacterByName(page, 'Ash the Cartographer');
+        await expect.poll(() => page.evaluate(() => Boolean(window.Luker?.getContext?.()?.aiBridge?.getTabId?.())), { timeout: 15_000 }).toBe(true);
+        await page.setViewportSize({ width: 1100, height: 760 });
+
+        const win = await openWorkbench(page, { via: 'wand' });
+        await switchWorkbenchTab(page, 'ask');
+
+        const firstLongReply = Array.from({ length: 28 }, (_, idx) => (
+            `### First Reply Section ${idx + 1}\n`
+            + 'Harbor sounding ledger entry detailing northern shoal depths and lantern visibility across tide windows.'
+        )).join('\n\n');
+
+        // Turn 1: produce a long first reply that overflows .wb-chat-body.
+        mock.scriptCompletion(() => ({ text: firstLongReply, toolCalls: [] }));
+        try {
+            await win.locator('.wb-chat .wb-input').fill('Summarize the harbor sounding ledger.');
+            await win.locator('.wb-chat .wb-send').click({ timeout: 10_000 });
+            await expect(win.locator('.wb-chat-body .wb-msg-ai')).toHaveCount(1, { timeout: 20_000 });
+            await expect(win.locator('.wb-reads.is-live')).toHaveCount(0, { timeout: 20_000 });
+        } finally {
+            mock.clearScriptedCompletion();
+        }
+
+        // Verify Turn 1 settled at the bottom (not stuck near top).
+        await expect.poll(async () => page.evaluate(() => {
+            const bodyEl = document.querySelector('.wbench .wb-chat-body');
+            return Math.round(bodyEl.scrollHeight - bodyEl.clientHeight - bodyEl.scrollTop);
+        }), { timeout: 5_000 }).toBeLessThanOrEqual(2);
+
+        const afterTurn1 = await page.evaluate(() => {
+            const bodyEl = document.querySelector('.wbench .wb-chat-body');
+            const firstAi = bodyEl.querySelector('.wb-msg-ai');
+            firstAi.dataset.testFirstReplyNode = 'keep';
+            return {
+                scrollTop: Math.round(bodyEl.scrollTop),
+                maxScroll: Math.round(bodyEl.scrollHeight - bodyEl.clientHeight),
+                dist: Math.round(bodyEl.scrollHeight - bodyEl.clientHeight - bodyEl.scrollTop),
+            };
+        });
+        expect(afterTurn1.maxScroll).toBeGreaterThan(500);
+        expect(afterTurn1.dist).toBeLessThanOrEqual(2);
+
+        // Turn 2: script round 0 via scriptCompletion (returns wb_read), then let rounds 1 & 2
+        // fall through to mock.holdNextQueuedRequest() so we can inspect DOM/scroll right after
+        // each tool step updates the live status indicator.
+        const holdAfterTool1 = mock.holdNextQueuedRequest();
+        const holdAfterTool2 = mock.holdNextQueuedRequest();
+
+        mock.scriptCompletion(({ turn }) => {
+            if (turn === 0) {
+                return {
+                    toolCalls: [{
+                        name: 'wb_read',
+                        arguments: { path: '/env.json', offset: 1, limit: 40 },
+                    }],
+                };
+            }
+            return null;
+        });
+
+        try {
+            await win.locator('.wb-chat .wb-input').fill('Inspect the active environment and workspace.');
+            await win.locator('.wb-chat .wb-send').click({ timeout: 10_000 });
+
+            // Wait until tool 1 finished and round 1 is parked at the mock LLM.
+            await holdAfterTool1.requested;
+            await expect(win.locator('.wb-reads.is-live')).toContainText(/Read file|读取文件/i, { timeout: 15_000 });
+            await page.evaluate(() => new Promise((r) => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(r)), 200)));
+
+            const afterTool1 = await page.evaluate(() => {
+                const bodyEl = document.querySelector('.wbench .wb-chat-body');
+                const firstAi = bodyEl.querySelector('.wb-msg-ai');
+                return {
+                    scrollTop: Math.round(bodyEl.scrollTop),
+                    dist: Math.round(bodyEl.scrollHeight - bodyEl.clientHeight - bodyEl.scrollTop),
+                    keptFirstReplyNode: firstAi?.dataset?.testFirstReplyNode || '',
+                };
+            });
+            expect(afterTool1.keptFirstReplyNode).toBe('keep');
+            expect(afterTool1.scrollTop).toBeGreaterThan(400);
+            expect(afterTool1.dist).toBeLessThanOrEqual(2);
+            await expect(win.locator('.wb-reads.is-live')).toBeInViewport();
+
+            // Nudge slightly upward with real mouse wheel while watching "Running …",
+            // then run tool 2 and complete the final reply: scroll must stay put (never jump to 0).
+            const bodyBox = await win.locator('.wb-chat-body').boundingBox();
+            expect(bodyBox).toBeTruthy();
+            await page.mouse.move(bodyBox.x + bodyBox.width / 2, bodyBox.y + bodyBox.height / 2);
+            await page.mouse.wheel(0, -140);
+            await expect.poll(
+                () => page.evaluate(() => Math.round(document.querySelector('.wbench .wb-chat-body').scrollTop)),
+                { timeout: 5_000 },
+            ).toBeLessThan(afterTool1.scrollTop - 40);
+
+            const nudgedTop = await page.evaluate(() => Math.round(document.querySelector('.wbench .wb-chat-body').scrollTop));
+
+            mock.scriptToolCall({ name: 'wb_bash', arguments: { command: 'ls /' } });
+            holdAfterTool1.release();
+
+            await holdAfterTool2.requested;
+            await expect(win.locator('.wb-reads.is-live')).toContainText(/Run command|执行命令/i, { timeout: 15_000 });
+            await page.evaluate(() => new Promise((r) => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(r)), 200)));
+
+            const afterTool2 = await page.evaluate(() => {
+                const bodyEl = document.querySelector('.wbench .wb-chat-body');
+                const firstAi = bodyEl.querySelector('.wb-msg-ai');
+                return {
+                    scrollTop: Math.round(bodyEl.scrollTop),
+                    keptFirstReplyNode: firstAi?.dataset?.testFirstReplyNode || '',
+                };
+            });
+            expect(afterTool2.keptFirstReplyNode).toBe('keep');
+            expect(Math.abs(afterTool2.scrollTop - nudgedTop)).toBeLessThanOrEqual(2);
+
+            // Release final response and verify scrolled-up position AND Turn 1 DOM stay completely intact.
+            mock.scriptReply('Checked environment and workspace root cleanly.');
+            holdAfterTool2.release();
+
+            await expect(win.locator('.wb-reads.is-live')).toHaveCount(0, { timeout: 20_000 });
+            await expect(win.locator('.wb-chat-body .wb-msg-ai')).toHaveCount(2, { timeout: 20_000 });
+            await expect(win.locator('.wb-chat-body .wb-msg-ai').nth(1)).toContainText(/Read file|读取文件/i);
+            await expect(win.locator('.wb-chat-body .wb-msg-ai').nth(1)).toContainText(/Run command|执行命令/i);
+            await page.evaluate(() => new Promise((r) => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(r)), 200)));
+
+            const afterFinal = await page.evaluate(() => {
+                const bodyEl = document.querySelector('.wbench .wb-chat-body');
+                const firstAi = bodyEl.querySelector('.wb-msg-ai');
+                return {
+                    scrollTop: Math.round(bodyEl.scrollTop),
+                    keptFirstReplyNode: firstAi?.dataset?.testFirstReplyNode || '',
+                };
+            });
+            expect(afterFinal.keptFirstReplyNode).toBe('keep');
+            expect(Math.abs(afterFinal.scrollTop - nudgedTop)).toBeLessThanOrEqual(2);
+        } finally {
+            holdAfterTool1.release();
+            holdAfterTool2.release();
+            mock.clearScriptedCompletion();
+        }
+    });
 });
