@@ -4,16 +4,19 @@
 // connection profile routing, and preset export/import embedded skills tests.
 
 import { test, expect } from '../../harness/playwright.js';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { promises as fs } from 'node:fs';
 import path, { resolve } from 'node:path';
 import { startServer } from '../../harness/server.js';
 import { startMockLLM } from '../_lib/mockLLM.js';
 import { bootstrapCustomBackend, appendConnectionProfile, markOnboarded } from '../_lib/fixtures.js';
 import { awaitMainUI, selectCharacterByName, sendMessageAndAwaitReply } from '../_lib/page.js';
+import { selectGroupedPresetOption } from '../_lib/ui-grouped-preset-select.js';
 import {
     enableOrchestratorMode,
     installMinimalDirectorProfile,
+    openOrchestratorSkillManager,
+    saveOrchDrafts,
     setOrchestratorDefaultApiProfile,
 } from '../_lib/ui-orchestrator.js';
 import {
@@ -75,6 +78,22 @@ async function deleteActivePresetViaSetup(lens) {
 
 function setupExportButton(lens) {
     return lens.locator('.ol-setup-bar button').filter({ hasText: /^(Export|导出|導出)$/i }).first();
+}
+
+function bundledSkillsByScope() {
+    const out = {};
+    for (const kind of ['global', 'workbench']) {
+        const root = resolve(import.meta.dirname, '../../../default/skills', kind);
+        out[kind] = existsSync(root)
+            ? readdirSync(root, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name)
+            : [];
+    }
+    return out;
+}
+
+function isDirectorMainRequest(record) {
+    const tools = Array.isArray(record.body?.tools) ? record.body.tools : [];
+    return tools.some(t => t?.function?.name === 'finalize');
 }
 
 test.describe('Orchestrator skills, preset runtime selection, profile routing, and export/import', () => {
@@ -539,6 +558,186 @@ test.describe('Orchestrator skills, preset runtime selection, profile routing, a
             });
             expect(await readStored()).toEqual(storedBefore);
             expect(JSON.parse(await fs.readFile(exportPath, 'utf8'))).toEqual(importedSource);
+        }
+    });
+
+    test('skill manager: Installed lists seeded skill, Browse bundled installs a shipped skill, Move to... moves scopes on disk', async ({ page, resources }) => {
+        const SKILL = 'lantern-log';
+        const SKILL_MD = [
+            '---',
+            `name: ${SKILL}`,
+            'description: Keep the lantern log for the headland watch.',
+            '---',
+            '',
+            'Note the hour each time the lantern is trimmed, and mark fog with a cross.',
+            '',
+        ].join('\n');
+
+        const mock = await startMockLLM({});
+        try {
+            const server = await startServer({
+                scope: resources,
+                batchKey: 'orchestrator',
+                scenarioId: '91-skill-manager-move-scope',
+                extraConfig: { storage: { mode: 'fs' } },
+            });
+            markOnboarded({ dataRoot: server.dataRoot });
+            bootstrapCustomBackend({ dataRoot: server.dataRoot, baseURL: mock.baseURL });
+            appendConnectionProfile({ dataRoot: server.dataRoot, baseURL: mock.baseURL });
+            const avatar = writeEmbeddedCharacter({ dataRoot: server.dataRoot });
+            const skillsRoot = resolve(server.dataRoot, 'default-user', 'skills');
+            mkdirSync(resolve(skillsRoot, 'global', SKILL), { recursive: true });
+            writeFileSync(resolve(skillsRoot, 'global', SKILL, 'SKILL.md'), SKILL_MD);
+
+            const moveSkillTo = async (popup, pick) => {
+                await popup.locator(`.luker_skill_row[data-skill-name="${SKILL}"] [data-skill-action="move"]`).click();
+                const picker = page.locator('dialog.popup[open]', { has: page.locator('.luker_skill_scope_picker') });
+                await expect(picker).toBeVisible();
+                await pick(picker);
+                await picker.locator('.popup-button-ok').click();
+                await expect(picker).toBeHidden();
+            };
+
+            await awaitMainUI(page, server.baseURL);
+            const popup = await openOrchestratorSkillManager(page);
+            const row = popup.locator(`.luker_skill_row[data-skill-name="${SKILL}"]`);
+            await expect(row).toBeVisible({ timeout: 15_000 });
+            await expect(row).toHaveAttribute('data-skill-scope', JSON.stringify({ kind: 'global' }));
+
+            await popup.locator('[data-skill-tab="bundled"]').click();
+            const bundledRows = popup.locator('[data-bundled-row]');
+            await expect(bundledRows.first()).toBeVisible({ timeout: 15_000 });
+            const shipped = bundledSkillsByScope();
+            expect(shipped.global.length).toBeGreaterThan(0);
+            expect(shipped.workbench.length).toBeGreaterThan(0);
+            await expect(bundledRows).toHaveCount(shipped.global.length + shipped.workbench.length);
+            for (const name of shipped.global) {
+                await expect(popup.locator(`[data-bundled-row][data-bundled-scope="global"][data-bundled-name="${name}"]`))
+                    .toHaveAttribute('data-bundled-state', 'not_installed');
+            }
+            for (const name of shipped.workbench) {
+                await expect(popup.locator(`[data-bundled-row][data-bundled-scope="workbench"][data-bundled-name="${name}"]`))
+                    .toHaveAttribute('data-bundled-state', 'installed_match');
+            }
+            const [bundledPick] = shipped.global;
+            await popup.locator(`[data-bundled-action="install"][data-bundled-scope="global"][data-bundled-name="${bundledPick}"]`).click();
+            await expect(popup.locator(`[data-bundled-row][data-bundled-scope="global"][data-bundled-name="${bundledPick}"]`))
+                .toHaveAttribute('data-bundled-state', 'installed_match', { timeout: 15_000 });
+            expect(readFileSync(resolve(skillsRoot, 'global', bundledPick, 'SKILL.md'), 'utf8'))
+                .toBe(readFileSync(resolve(import.meta.dirname, '../../../default/skills/global', bundledPick, 'SKILL.md'), 'utf8'));
+
+            await popup.locator('[data-skill-tab="installed"]').click();
+            await expect(row).toBeVisible();
+            await expect(popup.locator(`.luker_skill_row[data-skill-name="${bundledPick}"]`)).toBeVisible();
+
+            await moveSkillTo(popup, async (picker) => {
+                await picker.locator('input[name="luker_skill_scope_kind"][value="preset"]').check();
+                await selectGroupedPresetOption(page, picker.locator('[data-skill-scope-preset]'), 'Default');
+            });
+            await expect(row).toHaveAttribute('data-skill-scope', JSON.stringify({ kind: 'preset', name: 'Default' }), { timeout: 15_000 });
+            expect(existsSync(resolve(skillsRoot, 'global', SKILL))).toBe(false);
+            expect(readFileSync(resolve(skillsRoot, 'preset', 'Default', SKILL, 'SKILL.md'), 'utf8')).toBe(SKILL_MD);
+
+            await moveSkillTo(popup, async (picker) => {
+                await picker.locator('input[name="luker_skill_scope_kind"][value="character"]').check();
+                await picker.locator('[data-skill-scope-character]').selectOption(avatar);
+            });
+            await expect(row).toHaveAttribute('data-skill-scope', JSON.stringify({ kind: 'character', characterFile: avatar }), { timeout: 15_000 });
+            expect(existsSync(resolve(skillsRoot, 'preset', 'Default', SKILL))).toBe(false);
+            expect(readFileSync(resolve(skillsRoot, 'character', avatar, SKILL, 'SKILL.md'), 'utf8')).toBe(SKILL_MD);
+        } finally {
+            await mock?.stop();
+        }
+    });
+
+    test('chip-attached skill is listed to the director main agent and skill_read returns its body', async ({ page, resources }) => {
+        const SKILL = 'lantern-log';
+        const SKILL_BODY = 'Trim the wick at slack water and enter the hour in the log before the bell rings twice.';
+        const SKILL_MD = [
+            '---',
+            `name: ${SKILL}`,
+            'description: Keep the lantern log for the headland watch.',
+            '---',
+            '',
+            SKILL_BODY,
+            '',
+        ].join('\n');
+        const FINAL_TEXT = '*Seraphina trims the wick, then writes the hour into the lantern log in a small, careful hand.* "Two bells. The light holds."';
+
+        const mock = await startMockLLM({});
+        try {
+            const server = await startServer({
+                scope: resources,
+                batchKey: 'orchestrator',
+                scenarioId: '92-director-skill-chip-skill-read',
+                extraConfig: { storage: { mode: 'fs' } },
+            });
+            markOnboarded({ dataRoot: server.dataRoot });
+            bootstrapCustomBackend({ dataRoot: server.dataRoot, baseURL: mock.baseURL });
+            appendConnectionProfile({ dataRoot: server.dataRoot, baseURL: mock.baseURL });
+            const skillDir = resolve(server.dataRoot, 'default-user', 'skills', 'global', SKILL);
+            mkdirSync(skillDir, { recursive: true });
+            writeFileSync(resolve(skillDir, 'SKILL.md'), SKILL_MD);
+
+            const readActiveDirectorEntry = () => {
+                const orch = readSettingsJson(server.dataRoot)?.extension_settings?.orchestrator;
+                const activeId = orch?.activePresetIds?.director || '';
+                return activeId ? (orch?.presetLibraries?.director?.[activeId] || null) : null;
+            };
+
+            await awaitMainUI(page, server.baseURL);
+            await selectCharacterByName(page, 'Seraphina');
+            await installMinimalDirectorProfile(page, {
+                modeSkills: { visible: [], deny: [] },
+                agentSkills: { visible: ['+'], deny: [] },
+            });
+
+            const lens = await openOrchWorkspace(page, 'setup');
+            const skillsSection = lens.locator('section.ol-setup-section').filter({
+                has: page.locator('.lw-sec-title', { hasText: /^(Skills|技能)$/i }),
+            }).first();
+            const modeChips = skillsSection.locator('.ol-setup-chips').first();
+            const addSelect = modeChips.locator('[data-skill-chip-add-select]');
+            await expect(addSelect).toBeVisible({ timeout: 15_000 });
+            await addSelect.selectOption(SKILL);
+            await expect(modeChips.locator(`.luker_skill_chip[data-skill-chip-name="${SKILL}"]`)).toBeVisible();
+
+            await saveOrchDrafts(page, { closeAfter: true });
+            await expect.poll(() => readActiveDirectorEntry()?.skills?.visible || [], { timeout: 15_000 }).toEqual([SKILL]);
+
+            const requestStart = mock.requests.length;
+            mock.scriptDirectorRun({
+                route: ({ role, turn }) => {
+                    if (role !== 'director-main') return null;
+                    if (turn === 0) return { tool: 'skill_read', arguments: { name: SKILL } };
+                    if (turn === 1) return { tool: 'write_message', arguments: { text: FINAL_TEXT, mode: 'replace' } };
+                    if (turn === 2) return { tool: 'finalize', arguments: {} };
+                    return null;
+                },
+            });
+
+            await sendMessageAndAwaitReply(page, '*She glances at the guttering lantern.* "Is it time to log the hour?"', { timeoutMs: 60_000 });
+            await expect(page.locator('#chat .mes').last().locator('.mes_text')).toContainText('The light holds.', { timeout: 30_000 });
+
+            const mainRequests = mock.requests.slice(requestStart)
+                .filter(r => /chat\/completions/.test(String(r.url || '')) && isDirectorMainRequest(r));
+            expect(mainRequests.length).toBeGreaterThanOrEqual(2);
+
+            const first = mainRequests[0].body;
+            const firstMessages = first.messages.map(m => String(typeof m.content === 'string' ? m.content : JSON.stringify(m.content))).join('\n');
+            const catalogStart = firstMessages.indexOf('<available_skills>');
+            expect(catalogStart, `main agent request carries <available_skills>; roles: ${first.messages.map(m => m.role).join(',')}`).toBeGreaterThanOrEqual(0);
+            const catalog = firstMessages.slice(catalogStart, firstMessages.indexOf('</available_skills>', catalogStart));
+            expect(catalog).toContain(SKILL);
+            expect(first.tools.map(t => t.function.name)).toContain('skill_read');
+
+            const toolResults = mainRequests[1].body.messages.filter(m => m.role === 'tool').map(m => String(m.content));
+            expect(
+                toolResults.some(c => c.includes(SKILL_BODY)),
+                `expected skill_read tool result to include SKILL_BODY; got toolResults=${JSON.stringify(toolResults)}`,
+            ).toBe(true);
+        } finally {
+            await mock?.stop();
         }
     });
 });
