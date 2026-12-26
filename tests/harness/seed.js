@@ -129,7 +129,13 @@ export async function materializeSeed(scope, options = {}) {
     const configPath = path.join(owned.path, 'config.yaml');
     const manifestPath = path.join(owned.path, 'seed-manifest.json');
     configDocument.setIn(['dataRoot'], dataRoot);
+    let globalExtensionsPath = configChanges.globalExtensionsPath;
+    if (globalExtensionsPath === undefined) {
+        globalExtensionsPath = path.join(owned.path, 'global-extensions');
+        fs.mkdirSync(globalExtensionsPath, { recursive: true });
+        configDocument.setIn(['globalExtensionsPath'], globalExtensionsPath);
+    }
     fs.writeFileSync(configPath, configDocument.toString());
-    fs.writeFileSync(manifestPath, JSON.stringify({ format: 'test-seed-v1', fixture: fixture.kind, dataRoot, configPath }, null, 2) + '\n');
-    return { dataRoot, configPath, manifestPath, owner: owned, dataOwner };
+    fs.writeFileSync(manifestPath, JSON.stringify({ format: 'test-seed-v1', fixture: fixture.kind, dataRoot, configPath, globalExtensionsPath }, null, 2) + '\n');
+    return { dataRoot, configPath, manifestPath, globalExtensionsPath, owner: owned, dataOwner };
 }
