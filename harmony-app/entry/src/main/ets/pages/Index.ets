@@ -15,6 +15,14 @@ import {
 } from 'libnode_ctl.so';
 import { BackendManager } from '../BackendManager';
 import { launchInProcessEarly } from '../BackendLauncher';
+import { sampleProcessMemoryBytes } from '../ProcessMemory';
+import {
+  MemoryPressureEvent,
+  ProcessMemoryMetrics,
+  RendererRecoveryAction,
+  setMemoryPressureListener,
+  sharedNativeHealthStore,
+} from '../NativeHealthStore';
 import { promptAction } from '@kit.ArkUI';
 import { listPending, acknowledge, StoredReport } from '../crash/CrashReportStore';
 import { buildCrashSummary, isArkWebCrashReason } from '../crash/CrashSummary';
@@ -155,6 +163,14 @@ struct Index {
     this.bridge.onStartPerformanceTrace = () => this.handleStartPerformanceTrace();
     this.bridge.onStopPerformanceTrace = () => this.handleStopPerformanceTrace();
     this.bridge.onIsPerformanceTraceRecording = () => this.handleIsPerformanceTraceRecording();
+    this.bridge.onGetNativeHealthSnapshot = () => this.handleGetNativeHealthSnapshot();
+    this.bridge.onConsumePendingRendererExit = () => sharedNativeHealthStore.consumePendingRendererExitJson();
+    this.bridge.onExportDiagnosticsBundle = () => {
+      this.doExport();
+    };
+    setMemoryPressureListener((event: MemoryPressureEvent) => {
+      this.pushNativeHealthEvent(event);
+    });
     setTraceStateListener((_savedPath: string) => {
       if (this.isPageLive()) {
         this.notifyDebugCapture('onCaptureStateChanged');
@@ -192,6 +208,7 @@ struct Index {
 
   aboutToDisappear(): void {
     this.pageDisappeared = true;
+    setMemoryPressureListener(null);
     setTraceStateListener(null);
   }
 
@@ -372,6 +389,27 @@ struct Index {
 
   private handleIsPerformanceTraceRecording(): boolean {
     return isPerformanceTraceRecording();
+  }
+
+  private handleGetNativeHealthSnapshot(): string {
+    const memory: ProcessMemoryMetrics = sampleProcessMemoryBytes();
+    return sharedNativeHealthStore.buildSnapshotJson(memory.pssBytes, memory.vssBytes);
+  }
+
+  private pushNativeHealthEvent(event: MemoryPressureEvent): void {
+    if (!this.isPageLive() || !this.pageShown) {
+      return;
+    }
+    const detailJson: string = JSON.stringify(event);
+    const script: string =
+      `(function(){try{window.dispatchEvent(new CustomEvent('luker:native-health',{detail:${detailJson}}));}catch(e){}})();`;
+    try {
+      this.controller.runJavaScript(script).catch((err: BusinessError) => {
+        hilog.warn(DOMAIN, TAG, 'pushNativeHealthEvent failed: %{public}s', JSON.stringify(err));
+      });
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'pushNativeHealthEvent threw: %{public}s', JSON.stringify(e));
+    }
   }
 
   private async doExport(): Promise<void> {
@@ -1247,6 +1285,9 @@ struct Index {
                 'startPerformanceTrace',
                 'stopPerformanceTrace',
                 'isPerformanceTraceRecording',
+                'getNativeHealthSnapshot',
+                'consumePendingRendererExit',
+                'exportDiagnosticsBundle',
               ],
               controller: this.controller
             })
@@ -1343,6 +1384,16 @@ struct Index {
               this.applyRecoverySnapshot(onRendererExitedState(this.recoverySnapshot(), reason));
               if (event && isArkWebCrashReason(reason)) {
                 writeArkWebExit(this.crashFilesDir(), reason);
+              }
+              const memory: ProcessMemoryMetrics = sampleProcessMemoryBytes();
+              const action: RendererRecoveryAction = sharedNativeHealthStore.recordRendererExit(
+                reason,
+                memory.pssBytes,
+                memory.vssBytes,
+                Date.now(),
+              );
+              if (action === 'auto_reload') {
+                this.reloadWeb();
               }
             })
             .onFullScreenEnter((event) => {

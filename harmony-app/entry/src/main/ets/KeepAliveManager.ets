@@ -266,6 +266,9 @@ export class LukerHarmonyBridge {
   onStartPerformanceTrace: (() => boolean) | null = null;
   onStopPerformanceTrace: (() => boolean) | null = null;
   onIsPerformanceTraceRecording: (() => boolean) | null = null;
+  onGetNativeHealthSnapshot: (() => string) | null = null;
+  onConsumePendingRendererExit: (() => string) | null = null;
+  onExportDiagnosticsBundle: (() => void) | null = null;
 
   setGenerationActive(active: boolean): void {
     KeepAliveManager.setGenerationActive(active === true);
@@ -348,5 +351,17 @@ export class LukerHarmonyBridge {
 
   isPerformanceTraceRecording(): boolean {
     return this.onIsPerformanceTraceRecording !== null ? this.onIsPerformanceTraceRecording() : false;
+  }
+
+  getNativeHealthSnapshot(): string {
+    return this.onGetNativeHealthSnapshot !== null ? this.onGetNativeHealthSnapshot() : '';
+  }
+
+  consumePendingRendererExit(): string {
+    return this.onConsumePendingRendererExit !== null ? this.onConsumePendingRendererExit() : '';
+  }
+
+  exportDiagnosticsBundle(): void {
+    this.onExportDiagnosticsBundle?.();
   }
 }
