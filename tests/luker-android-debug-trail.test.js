@@ -54,6 +54,37 @@ describe('luker-android-debug-trail', () => {
         expect(pushDebugTrail).toHaveBeenCalledWith('webheap', 'used=1 total=2 limit=3');
     });
 
+    test('heap sampler skips duplicate snapshots and pushes again when values change', async () => {
+        const setIntervalSpy = jest.fn(() => 99);
+        const pushDebugTrail = jest.fn();
+        const mem = { usedJSHeapSize: 100, totalJSHeapSize: 200, jsHeapSizeLimit: 300 };
+        globalThis.window = {
+            addEventListener: jest.fn(),
+            setInterval: setIntervalSpy,
+            LukerAndroid: { pushDebugTrail, setDebugRecordingEnabled: jest.fn() },
+        };
+        globalThis.performance = { memory: mem };
+        globalThis.setInterval = setIntervalSpy;
+
+        const mod = await import('../public/scripts/luker-android-debug-trail.js');
+        mod.initAndroidDebugTrail();
+
+        const heapTick = setIntervalSpy.mock.calls[0][0];
+        heapTick();
+        heapTick();
+        heapTick();
+        expect(pushDebugTrail).toHaveBeenCalledTimes(1);
+        expect(pushDebugTrail).toHaveBeenLastCalledWith('webheap', 'used=100 total=200 limit=300');
+
+        mem.usedJSHeapSize = 150;
+        heapTick();
+        expect(pushDebugTrail).toHaveBeenCalledTimes(2);
+        expect(pushDebugTrail).toHaveBeenLastCalledWith('webheap', 'used=150 total=200 limit=300');
+
+        heapTick();
+        expect(pushDebugTrail).toHaveBeenCalledTimes(2);
+    });
+
     test('setAndroidDebugRecordingEnabled with bridge forwards boolean', async () => {
         const setDebugRecordingEnabled = jest.fn();
         globalThis.window = {

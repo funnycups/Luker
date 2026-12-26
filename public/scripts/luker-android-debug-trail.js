@@ -8,6 +8,7 @@
 // and unhandledrejection bridged here), and native (Kotlin-side markers).
 
 let heapSamplerId = null;
+let lastHeapSnapshot = null;
 
 function getBridge() {
     if (typeof window === 'undefined') return null;
@@ -51,7 +52,12 @@ function startHeapSampler() {
     heapSamplerId = intervalFn(() => {
         try {
             const m = performance.memory;
-            push('webheap', `used=${m.usedJSHeapSize} total=${m.totalJSHeapSize} limit=${m.jsHeapSizeLimit}`);
+            const snapshot = `used=${m.usedJSHeapSize} total=${m.totalJSHeapSize} limit=${m.jsHeapSizeLimit}`;
+            // Chromium caches quantized performance.memory buckets for ~20 min;
+            // skip unchanged readings so duplicates do not rotate out real events.
+            if (snapshot === lastHeapSnapshot) return;
+            lastHeapSnapshot = snapshot;
+            push('webheap', snapshot);
         } catch (_) {
             // performance.memory access can occasionally throw under DevTools throttling.
         }
