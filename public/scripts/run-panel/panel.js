@@ -135,6 +135,7 @@ export function createRunPanel(options = {}) {
     function setState(state) {
         const root = document.getElementById(rootId);
         if (root) root.dataset.state = state;
+        renderer?.setVisible(state === 'open');
     }
 
     function mountOnce() {

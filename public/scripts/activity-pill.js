@@ -11,7 +11,22 @@ let host = null;
 let stylesheet = null;
 let layoutObserver = null;
 let layoutFrame = 0;
+let lastTop = '';
+let lastHeight = '';
 const owners = new Set();
+
+function setTextInPlace(element, value) {
+    const text = String(value ?? '');
+    if (element.childNodes.length === 1 && element.firstChild.nodeType === Node.TEXT_NODE) {
+        if (element.firstChild.nodeValue !== text) {
+            element.firstChild.nodeValue = text;
+        }
+        return;
+    }
+    if (element.textContent !== text) {
+        element.textContent = text;
+    }
+}
 
 function topBarElement() {
     return document.querySelector('#top-settings-holder') || document.querySelector('#top-bar');
@@ -21,11 +36,17 @@ function applyPlacement() {
     layoutFrame = 0;
     if (!host || host.hidden) return;
     const rect = topBarElement()?.getBoundingClientRect?.();
-    const top = rect && Number.isFinite(rect.bottom) ? Math.max(0, rect.bottom + 4) : 0;
-    const height = host.getBoundingClientRect?.().height || host.offsetHeight || 32;
+    const top = `${rect && Number.isFinite(rect.bottom) ? Math.max(0, rect.bottom + 4) : 0}px`;
+    const height = `${host.getBoundingClientRect?.().height || host.offsetHeight || 32}px`;
     const root = document.documentElement;
-    root.style.setProperty('--activity-pill-top', `${top}px`);
-    root.style.setProperty('--activity-pill-host-height', `${height}px`);
+    if (top !== lastTop) {
+        lastTop = top;
+        root.style.setProperty('--activity-pill-top', top);
+    }
+    if (height !== lastHeight) {
+        lastHeight = height;
+        root.style.setProperty('--activity-pill-host-height', height);
+    }
 }
 
 function schedulePlacement() {
@@ -55,16 +76,22 @@ function releaseLayout() {
     const root = document.documentElement;
     root.style.removeProperty('--activity-pill-top');
     root.style.removeProperty('--activity-pill-host-height');
+    lastTop = '';
+    lastHeight = '';
 }
 
 function updateHost() {
     if (!host) return;
+    const wasVisible = !host.hidden;
     const visible = [...owners].some(element => !element.hidden);
-    host.hidden = !visible;
-    document.body?.classList.toggle('activity-pill-visible', visible);
+    if (wasVisible !== visible) {
+        host.hidden = !visible;
+        document.body?.classList.toggle('activity-pill-visible', visible);
+    }
     if (!visible) return;
-    applyPlacement();
-    schedulePlacement();
+    if (!wasVisible) {
+        schedulePlacement();
+    }
 }
 
 export function createActivityPill({ id, className = '', onOpen, onError }) {
@@ -127,21 +154,24 @@ export function createActivityPill({ id, className = '', onOpen, onError }) {
 
     function update({ visible, text, tone, loading, detail = '' }) {
         if (destroyed) return;
-        element.hidden = !visible;
-        label.textContent = text;
-        meta.textContent = detail;
-        meta.hidden = !detail;
-        element.title = text;
-        element.setAttribute('aria-label', text);
-        element.dataset.tone = tone;
+        const nextHidden = !visible;
+        if (element.hidden !== nextHidden) element.hidden = nextHidden;
+        setTextInPlace(label, text);
+        setTextInPlace(meta, detail);
+        const nextMetaHidden = !detail;
+        if (meta.hidden !== nextMetaHidden) meta.hidden = nextMetaHidden;
+        if (element.title !== text) element.title = text;
+        if (element.getAttribute('aria-label') !== text) element.setAttribute('aria-label', text);
+        if (element.dataset.tone !== tone) element.dataset.tone = tone;
         const iconName = loading ? 'loading' : ICONS[tone] ? tone : 'done';
         if (icon.dataset.name !== iconName) {
             icon.dataset.name = iconName;
             icon.innerHTML = ICONS[iconName];
         }
         icon.classList.toggle('activity-pill-spin', Boolean(loading));
-        progress.hidden = !loading;
-        progress.setAttribute('aria-label', text);
+        const nextProgressHidden = !loading;
+        if (progress.hidden !== nextProgressHidden) progress.hidden = nextProgressHidden;
+        if (progress.getAttribute('aria-label') !== text) progress.setAttribute('aria-label', text);
         updateHost();
     }
 

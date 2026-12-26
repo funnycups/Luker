@@ -53,6 +53,7 @@
 /* Tone icon */
 .activity-pill-icon {
     flex: none;
+    display: block;
     width: 16px;
     height: 16px;
     fill: none;
@@ -61,7 +62,10 @@
     stroke-linecap: round;
     stroke-linejoin: round;
 }
-.activity-pill-spin { animation: activity-pill-spin 1s linear infinite; }
+.activity-pill-spin {
+    animation: activity-pill-spin 1s linear infinite;
+    will-change: transform;
+}
 @keyframes activity-pill-spin { to { transform: rotate(360deg); } }
 
 .activity-pill-progress {
@@ -80,6 +84,7 @@
     height: 100%;
     background: var(--activity-accent);
     animation: activity-pill-loading 1.4s ease-in-out infinite;
+    will-change: transform;
 }
 
 @keyframes activity-pill-loading {

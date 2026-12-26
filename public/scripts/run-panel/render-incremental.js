@@ -25,6 +25,20 @@ export const DEFAULT_KIND_ICONS = Object.freeze({
     messages_dump: '📦',
 });
 
+function setTextInPlace(el, value) {
+    if (!el) return;
+    const text = String(value ?? '');
+    if (el.childNodes.length === 1 && el.firstChild.nodeType === Node.TEXT_NODE) {
+        if (el.firstChild.nodeValue !== text) {
+            el.firstChild.nodeValue = text;
+        }
+        return;
+    }
+    if (el.textContent !== text) {
+        el.textContent = text;
+    }
+}
+
 export class PanelRenderer {
     constructor(rootEl, options = {}) {
         this.root = rootEl;
@@ -58,7 +72,8 @@ export class PanelRenderer {
         this._scrollPinned = true;
         this._manualToggles = new Set();
         this._elapsedTimer = null;
-        this._roundTimers = new Map();
+        this._activeRoundElapsedEls = new Map();
+        this._visible = rootEl?.dataset?.state === 'open';
 
         this._bindScrollPin();
     }
@@ -76,17 +91,71 @@ export class PanelRenderer {
         return `${m}m ${String(s).padStart(2, '0')}s`;
     }
 
-    _stopRoundTimer(roundId) {
-        const t = this._roundTimers.get(roundId);
-        if (t != null) {
-            clearInterval(t);
-            this._roundTimers.delete(roundId);
+    _stopElapsedTimer() {
+        if (this._elapsedTimer != null) {
+            clearInterval(this._elapsedTimer);
+            this._elapsedTimer = null;
         }
     }
 
-    _sweepRoundTimers() {
-        for (const t of this._roundTimers.values()) clearInterval(t);
-        this._roundTimers.clear();
+    _hasLiveElapsedWork() {
+        const run = this._run();
+        if (!run) return false;
+        return run.endedAt == null || this._activeRoundElapsedEls.size > 0;
+    }
+
+    _tickElapsed() {
+        const run = this._run();
+        if (!run) {
+            this._activeRoundElapsedEls.clear();
+            this._stopElapsedTimer();
+            return;
+        }
+        const now = performance.now();
+        if (this.elapsedEl) {
+            const end = run.endedAt ?? now;
+            setTextInPlace(this.elapsedEl, `${((end - run.startedAt) / 1000).toFixed(1)}s`);
+        }
+        for (const [roundId, elapsedSpan] of this._activeRoundElapsedEls) {
+            const rd = run.rounds.find(x => x.id === roundId);
+            if (!rd || !elapsedSpan.isConnected) {
+                this._activeRoundElapsedEls.delete(roundId);
+                continue;
+            }
+            const end = rd.endedAt ?? now;
+            setTextInPlace(elapsedSpan, this._formatElapsed(end - rd.startedAt));
+            if (rd.endedAt != null) {
+                this._activeRoundElapsedEls.delete(roundId);
+            }
+        }
+        if (!this._hasLiveElapsedWork()) {
+            this._stopElapsedTimer();
+        }
+    }
+
+    _syncElapsedTimer() {
+        if (!this._visible || !this._hasLiveElapsedWork()) {
+            this._stopElapsedTimer();
+            return;
+        }
+        if (this._elapsedTimer == null) {
+            this._elapsedTimer = setInterval(() => this._tickElapsed(), 200);
+        }
+    }
+
+    setVisible(visible) {
+        const nextVisible = Boolean(visible);
+        if (this._visible === nextVisible) {
+            this._syncElapsedTimer();
+            return;
+        }
+        this._visible = nextVisible;
+        if (this._visible) {
+            this._tickElapsed();
+            this._syncElapsedTimer();
+        } else {
+            this._stopElapsedTimer();
+        }
     }
 
     _setDetailsOpen(detailsEl, open) {
@@ -149,7 +218,8 @@ export class PanelRenderer {
         this._pendingAppends.clear();
         this.roundsListEl.innerHTML = '';
         this._manualToggles.clear();
-        this._sweepRoundTimers();
+        this._activeRoundElapsedEls.clear();
+        this._stopElapsedTimer();
         const empty = this.bodyEl.querySelector(':scope > .empty-state');
         if (empty) empty.remove();
         if (this.finalOutputEl) this.finalOutputEl.hidden = true;
@@ -158,30 +228,19 @@ export class PanelRenderer {
         this.headerStatusEl.dataset.status = run.status;
         this.stopBtnEl.hidden = false;
         this.stopBtnEl.disabled = false;
-        this._startElapsedTimer();
+        if (this.elapsedEl) {
+            const end = run.endedAt ?? performance.now();
+            setTextInPlace(this.elapsedEl, `${((end - run.startedAt) / 1000).toFixed(1)}s`);
+        }
+        this._syncElapsedTimer();
         this._renderHeader();
-    }
-
-    _startElapsedTimer() {
-        if (this._elapsedTimer) clearInterval(this._elapsedTimer);
-        const run = this._run();
-        if (!run) return;
-        const tick = () => {
-            const r = this._run();
-            if (!r) return;
-            const end = r.endedAt ?? performance.now();
-            const sec = ((end - r.startedAt) / 1000).toFixed(1);
-            this.elapsedEl.textContent = `${sec}s`;
-        };
-        tick();
-        this._elapsedTimer = setInterval(tick, 200);
     }
 
     _renderHeader() {
         const run = this._run();
         if (!run) return;
         if (this.summaryFormatter) {
-            this.summaryEl.textContent = String(this.summaryFormatter(run, this.t) ?? '');
+            setTextInPlace(this.summaryEl, String(this.summaryFormatter(run, this.t) ?? ''));
             return;
         }
         const numRounds = run.rounds.length;
@@ -192,8 +251,8 @@ export class PanelRenderer {
         const tokensFmt = typeof tokens === 'number'
             ? (tokens > 999 ? `${(tokens / 1000).toFixed(1)}k` : String(tokens))
             : tokens;
-        this.summaryEl.textContent = this.t('${0} rounds · ${1} tool calls · ${2} tokens',
-            numRounds, numToolCalls, tokensFmt);
+        setTextInPlace(this.summaryEl, this.t('${0} rounds · ${1} tool calls · ${2} tokens',
+            numRounds, numToolCalls, tokensFmt));
     }
 
     _renderRoundAppended(roundId) {
@@ -240,19 +299,11 @@ export class PanelRenderer {
         this.roundsListEl.appendChild(li);
 
         if (round.endedAt != null) {
-            elapsedSpan.textContent = this._formatElapsed(round.endedAt - round.startedAt);
+            setTextInPlace(elapsedSpan, this._formatElapsed(round.endedAt - round.startedAt));
         } else {
-            this._stopRoundTimer(roundId);
-            const tick = () => {
-                const r = this._run();
-                const rd = r?.rounds.find(x => x.id === roundId);
-                if (!rd) { this._stopRoundTimer(roundId); return; }
-                const end = rd.endedAt ?? performance.now();
-                elapsedSpan.textContent = this._formatElapsed(end - rd.startedAt);
-                if (rd.endedAt != null) this._stopRoundTimer(roundId);
-            };
-            tick();
-            this._roundTimers.set(roundId, setInterval(tick, 200));
+            setTextInPlace(elapsedSpan, this._formatElapsed(performance.now() - round.startedAt));
+            this._activeRoundElapsedEls.set(roundId, elapsedSpan);
+            this._syncElapsedTimer();
         }
 
         this._renderHeader();
@@ -401,18 +452,19 @@ export class PanelRenderer {
         const summary = li.querySelector(':scope > details > summary');
         if (summary) {
             const statusSpan = summary.querySelector('.round-status');
-            if (statusSpan) statusSpan.textContent = status;
+            if (statusSpan) setTextInPlace(statusSpan, status);
             if (status === 'done' || status === 'failed' || status === 'aborted') {
                 const run = this._run();
                 const round = run?.rounds.find(r => r.id === roundId);
                 const elapsedSpan = summary.querySelector('.round-elapsed');
                 if (round && elapsedSpan && round.endedAt != null) {
-                    elapsedSpan.textContent = this._formatElapsed(round.endedAt - round.startedAt);
+                    setTextInPlace(elapsedSpan, this._formatElapsed(round.endedAt - round.startedAt));
                 }
             }
         }
         if (status === 'done' || status === 'failed' || status === 'aborted') {
-            this._stopRoundTimer(roundId);
+            this._activeRoundElapsedEls.delete(roundId);
+            this._syncElapsedTimer();
             if (!this.autoCollapseRounds || this._manualToggles.has(`round:${roundId}`)) return;
             const details = li.querySelector(':scope > details');
             this._setDetailsOpen(details, false);
@@ -421,12 +473,12 @@ export class PanelRenderer {
 
     _renderRunFinished(status) {
         const run = this._run();
-        if (this._elapsedTimer) { clearInterval(this._elapsedTimer); this._elapsedTimer = null; }
-        this._sweepRoundTimers();
+        this._stopElapsedTimer();
+        this._activeRoundElapsedEls.clear();
         if (run && this.elapsedEl) {
             const end = run.endedAt ?? performance.now();
             const sec = ((end - run.startedAt) / 1000).toFixed(1);
-            this.elapsedEl.textContent = `${sec}s`;
+            setTextInPlace(this.elapsedEl, `${sec}s`);
         }
         if (run) {
             for (const round of run.rounds) {
@@ -434,7 +486,7 @@ export class PanelRenderer {
                 const elapsedSpan = li?.querySelector(':scope > details > summary > .round-elapsed');
                 if (!elapsedSpan) continue;
                 const end = round.endedAt ?? run.endedAt ?? performance.now();
-                elapsedSpan.textContent = this._formatElapsed(end - round.startedAt);
+                setTextInPlace(elapsedSpan, this._formatElapsed(end - round.startedAt));
             }
         }
         this.headerStatusEl.dataset.status = status;
@@ -465,13 +517,14 @@ export class PanelRenderer {
     }
 
     _renderCleared() {
-        if (this._elapsedTimer) { clearInterval(this._elapsedTimer); this._elapsedTimer = null; }
-        this._sweepRoundTimers();
+        this._stopElapsedTimer();
+        this._activeRoundElapsedEls.clear();
         this._pendingAppends.clear();
         this.roundsListEl.innerHTML = '';
         this._manualToggles.clear();
         if (this.finalOutputEl) this.finalOutputEl.hidden = true;
         this.root.dataset.state = 'closed';
+        this._visible = false;
     }
 
     async _copySection(roundId, sectionId, btn) {
@@ -528,8 +581,8 @@ export class PanelRenderer {
             return;
         }
         if (this.stopBtnEl) this.stopBtnEl.disabled = true;
-        if (this._elapsedTimer) { clearInterval(this._elapsedTimer); this._elapsedTimer = null; }
-        this._sweepRoundTimers();
+        this._stopElapsedTimer();
+        this._activeRoundElapsedEls.clear();
         if (this.headerStatusEl) this.headerStatusEl.dataset.status = 'stopping';
         try {
             if (run.stopFn) {
@@ -541,8 +594,9 @@ export class PanelRenderer {
     }
 
     destroy() {
-        if (this._elapsedTimer) { clearInterval(this._elapsedTimer); this._elapsedTimer = null; }
-        this._sweepRoundTimers();
+        this._stopElapsedTimer();
+        this._activeRoundElapsedEls.clear();
+        this._visible = false;
         this._pendingAppends.clear();
         this._rafScheduled = false;
     }
