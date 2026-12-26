@@ -1301,7 +1301,11 @@ describe('director integration — scripted main agent', () => {
         };
 
         const updateChatState = jest.fn(async () => ({ ok: true }));
-        const stContext = { updateChatState };
+        // Mirror Luker.getContext(), where `chat` is a getter-only accessor on the prototype.
+        const stContext = {
+            get chat() { return []; },
+            updateChatState,
+        };
         const notesCtx = Object.create(stContext);
         notesCtx.__floorStateForNotes = {
             appendForFloor: async () => 'n1',
@@ -1356,7 +1360,85 @@ describe('director integration — scripted main agent', () => {
             },
         });
 
+        expect(seenToolCtx).toHaveLength(1);
+        expect(seenToolCtx[0].chat).toBe(chat);
         expect(seenToolCtx[0].updateChatState).toBe(updateChatState);
+    });
+
+    test('sub-agent executeLoopTool ctx shadows getter-only chat on contextForNotes prototype', async () => {
+        const { chat, handle } = makeHandle();
+        const ev = {
+            type: 'normal',
+            placeholderMessageId: 0,
+            finalPrompt: '',
+            generateData: {},
+            takeoverHandle: handle,
+            abortSignal: new AbortController().signal,
+        };
+
+        const updateChatState = jest.fn(async () => ({ ok: true }));
+        const stContext = {
+            get chat() { return []; },
+            updateChatState,
+        };
+        const notesCtx = Object.create(stContext);
+        notesCtx.__floorStateForNotes = {
+            appendForFloor: async () => 'n1',
+            listAcrossFloors: async () => [],
+            updateStatusById: async () => ({ ok: true }),
+        };
+
+        const seenSubToolCtx = [];
+        const executeLoopTool = jest.fn(async (_name, _args, ctx) => {
+            seenSubToolCtx.push(ctx);
+            return { ok: true, hit: 'ok' };
+        });
+
+        const mainRounds = [
+            [{ id: 'd1', name: 'dispatch_subagent', args: { subagentId: 'scout', task: 'check notes' } }],
+            [{ id: 'a1', name: 'await_subagents', args: { handles: ['subagent-0'] } }],
+            [{ id: 'f1', name: 'finalize', args: {} }],
+        ];
+        let mainIdx = 0;
+        const fakeStream = jest.fn(async () => ({
+            assistantText: '',
+            toolCalls: mainRounds[mainIdx++] || [],
+            reasoning: null,
+            finishReason: 'tool_calls',
+            usage: null,
+            raw: null,
+        }));
+
+        const subRounds = [
+            { assistantText: '', toolCalls: [{ id: 's1', name: 'chat_read_range', args: { start: 0, end: 1 } }], finishReason: 'tool_calls' },
+            { assistantText: 'Scout finished.', toolCalls: [], finishReason: 'stop' },
+        ];
+        let subIdx = 0;
+        const fakeGenerateTask = jest.fn(async () => subRounds[subIdx++] || { assistantText: '', toolCalls: [], finishReason: 'stop' });
+
+        handle.setText('placeholder');
+        await runMainAgentLoop({
+            handle,
+            profile: {
+                mode: 'director',
+                mainAgent: {},
+                subAgents: [{ id: 'scout', description: 'scout', systemPrompt: 'scout', tools: { chat: { read_range: true } } }],
+                maxRounds: 4,
+                tools: { collab: { dispatch_subagent: true } },
+            },
+            eventData: ev,
+            deps: {
+                generateTaskStreamForMainAgent: fakeStream,
+                generateTask: fakeGenerateTask,
+                chat,
+                executeLoopTool,
+                contextForNotes: notesCtx,
+            },
+        });
+
+        expect(seenSubToolCtx).toHaveLength(1);
+        expect(seenSubToolCtx[0].chat).toBe(chat);
+        expect(seenSubToolCtx[0].updateChatState).toBe(updateChatState);
     });
 
     test('tool_call / tool_result sections carry full args + result in body, plus source meta', async () => {
