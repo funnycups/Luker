@@ -180,6 +180,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Enabled viewport fitting and pinch-to-zoom for popup windows in the Android app.
 - Fixed new-window requests and sign-in popups replacing the main view in the iOS app by opening them in an in-app popup window.
 - Fixed file downloads in the iOS app failing on HTTP-authenticated servers, clearing saved HTTP authentication credentials on subsequent requests, opening downloadable attachments in place of the page, saving error responses as files, or overwriting concurrent downloads with identical filenames.
+- Strengthened Android background keep-alive during active generations and background tasks with non-intrusive silent audio playback, CPU and Wi-Fi wake locks, persistent renderer priority, and paused background animations.
 
 ## v2.11.0-beta.1 (2026-12-15)
 

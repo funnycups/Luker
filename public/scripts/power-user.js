@@ -63,6 +63,7 @@ import {
     onKeepAliveStateChanged,
     primePipKeepAlive,
     releasePipKeepAlive,
+    setAndroidGenerationActive,
     setKeepAliveMode,
     setPipPrimingEnabled,
     updateIOSGenerationStatus,
@@ -1554,6 +1555,7 @@ const mobileKeepAliveController = createMobileKeepAliveController({
     setPipPrimingEnabled: (...args) => setPipPrimingEnabled(...args),
     getPipViewStatus: (...args) => getPipViewStatus(...args),
     updatePipView: (...args) => updatePipView(...args),
+    setAndroidGenerationActive: (...args) => setAndroidGenerationActive(...args),
     updateIOSGenerationStatus: (...args) => updateIOSGenerationStatus(...args),
     hasActiveSource: (...args) => hasActiveSource(...args),
     hasKeepAliveHold: (...args) => hasKeepAliveHold(...args),
@@ -1669,6 +1671,7 @@ const settingsPreferenceAppliers = createSettingsPreferenceAppliers({
     syncMobileKeepAliveUiControls: () => {
         syncMobileKeepAliveCheckbox();
         syncPipReopenBanner();
+        mobileKeepAliveController.syncAndroidGenerationKeepAlive();
     },
     cancelScopedKeepAliveDeactivateTimer: () => cancelScopedKeepAliveDeactivateTimer(),
     setKeepAliveMode: (...args) => setKeepAliveMode(...args),

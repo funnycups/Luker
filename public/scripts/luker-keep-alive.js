@@ -13,6 +13,7 @@ let platform = 'unsupported';
 /** @type {KeepAliveMode} */
 let activeMode = 'off';
 let stateChangeCallback = null;
+let androidGenerationActive = false;
 let iosStatusActive = false;
 let originalWebAudioSessionType = null;
 let hasCapturedWebAudioSessionType = false;
@@ -42,7 +43,34 @@ let pageLifecycleListenersAttached = false;
 function hasAndroidKeepAliveBridge() {
     return typeof window !== 'undefined'
         && typeof window.LukerAndroid === 'object'
+        && window.LukerAndroid !== null
         && typeof window.LukerAndroid.setBackgroundKeepAliveEnabled === 'function';
+}
+
+function hasAndroidGenerationBridge() {
+    return typeof window !== 'undefined'
+        && typeof window.LukerAndroid === 'object'
+        && window.LukerAndroid !== null
+        && typeof window.LukerAndroid.setGenerationActive === 'function';
+}
+
+export function setAndroidGenerationActive(active) {
+    const nextActive = Boolean(active);
+    if (!hasAndroidGenerationBridge()) {
+        androidGenerationActive = false;
+        return false;
+    }
+    if (!nextActive && !androidGenerationActive) {
+        return true;
+    }
+    androidGenerationActive = nextActive;
+    try {
+        window.LukerAndroid.setGenerationActive(nextActive);
+        return true;
+    } catch (error) {
+        console.warn('[Luker] Failed to update Android generation keep-alive', error);
+        return false;
+    }
 }
 
 // The HarmonyOS shell holds a dataTransfer continuous task only while the page
@@ -598,11 +626,14 @@ export async function setKeepAliveMode(desired) {
     if (activeMode === 'audio' && target !== 'audio') {
         await exitAudio();
     }
-    if (activeMode === 'android' && target !== 'android') {
-        try {
-            window.LukerAndroid.setBackgroundKeepAliveEnabled(false);
-        } catch (error) {
-            console.warn('[Luker] Failed to disable Android background keep-alive', error);
+    if ((activeMode === 'android' || (platform === 'android' && target === 'off' && androidGenerationActive)) && target !== 'android') {
+        setAndroidGenerationActive(false);
+        if (activeMode === 'android') {
+            try {
+                window.LukerAndroid.setBackgroundKeepAliveEnabled(false);
+            } catch (error) {
+                console.warn('[Luker] Failed to disable Android background keep-alive', error);
+            }
         }
     }
     if (activeMode === 'harmony' && target !== 'harmony') {

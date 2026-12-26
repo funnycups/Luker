@@ -50,6 +50,7 @@ export function createMobileKeepAliveController({
     setPipPrimingEnabled,
     getPipViewStatus,
     updatePipView,
+    setAndroidGenerationActive = () => false,
     updateIOSGenerationStatus = () => false,
     hasActiveSource,
     hasKeepAliveHold,
@@ -62,6 +63,8 @@ export function createMobileKeepAliveController({
     getToastr = () => globalThis.toastr,
 }) {
     let scopedKeepAliveDeactivateTimer = null;
+    let androidDeactivateTimer = null;
+    let androidGenerationActive = false;
     let pipReopenBanner = null;
     let pipGenerationStopped = false;
     let iosGenerationStatus = 'idle';
@@ -118,11 +121,52 @@ export function createMobileKeepAliveController({
         }
     }
 
+    function isAndroidKeepAliveEnabled() {
+        const power_user = getPowerUser();
+        return getKeepAlivePlatform() === 'android' && !!power_user?.luker_mobile_keep_alive_android_enabled;
+    }
+
+    function clearAndroidDeactivateTimer() {
+        if (androidDeactivateTimer) {
+            clearTimeout(androidDeactivateTimer);
+            androidDeactivateTimer = null;
+        }
+    }
+
+    function syncAndroidGenerationKeepAlive() {
+        if (!isAndroidKeepAliveEnabled()) {
+            clearAndroidDeactivateTimer();
+            if (androidGenerationActive) {
+                androidGenerationActive = false;
+                setAndroidGenerationActive(false);
+            }
+            return;
+        }
+
+        if (scopedKeepAliveShouldHold()) {
+            clearAndroidDeactivateTimer();
+            if (!androidGenerationActive) {
+                androidGenerationActive = true;
+                setAndroidGenerationActive(true);
+            }
+        } else if (androidGenerationActive && !androidDeactivateTimer) {
+            androidDeactivateTimer = setTimeout(() => {
+                androidDeactivateTimer = null;
+                if (isAndroidKeepAliveEnabled() && scopedKeepAliveShouldHold()) return;
+                if (androidGenerationActive) {
+                    androidGenerationActive = false;
+                    setAndroidGenerationActive(false);
+                }
+            }, SCOPED_KEEP_ALIVE_DEACTIVATE_GRACE_MS);
+        }
+    }
+
     function cancelScopedKeepAliveDeactivateTimer() {
         if (scopedKeepAliveDeactivateTimer) {
             clearTimeout(scopedKeepAliveDeactivateTimer);
             scopedKeepAliveDeactivateTimer = null;
         }
+        clearAndroidDeactivateTimer();
         clearIOSStatusThrottleTimer();
     }
 
@@ -287,6 +331,7 @@ export function createMobileKeepAliveController({
 
     function onActivityGuardChanged() {
         scopedKeepAliveActivationSync();
+        syncAndroidGenerationKeepAlive();
         if (!hasActiveSource('core:generation') && !hasActiveSource('core:group-generation') && !pipGenerationStopped && getPipViewStatus() === 'generating') {
             updatePipView({ status: 'done' });
         }
@@ -440,6 +485,7 @@ export function createMobileKeepAliveController({
                 if (platform === 'android') {
                     power_user.luker_mobile_keep_alive_android_enabled = active === 'android';
                     saveSettingsDebounced();
+                    syncAndroidGenerationKeepAlive();
                 }
                 syncMobileKeepAliveCheckbox();
                 syncPipReopenBanner();
@@ -465,16 +511,22 @@ export function createMobileKeepAliveController({
             && getActiveKeepAliveMode() !== 'android'
         ) {
             setKeepAliveMode('android')
-                .then(syncMobileKeepAliveCheckbox)
+                .then(() => {
+                    syncMobileKeepAliveCheckbox();
+                    syncAndroidGenerationKeepAlive();
+                })
                 .catch((error) => {
                     console.warn('[Luker] Failed to restore Android background keep-alive', error);
                 });
+        } else {
+            syncAndroidGenerationKeepAlive();
         }
     }
 
     return {
         scopedKeepAliveShouldHold,
         scopedKeepAliveActivationSync,
+        syncAndroidGenerationKeepAlive,
         cancelScopedKeepAliveDeactivateTimer,
         syncPipReopenBanner,
         syncMobileKeepAliveUi,

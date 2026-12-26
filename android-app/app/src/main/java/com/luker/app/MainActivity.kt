@@ -165,6 +165,10 @@ class MainActivity : AppCompatActivity() {
     @Volatile
     private var backgroundKeepAliveEnabled: Boolean = false
     @Volatile
+    private var generationActive: Boolean = false
+    @Volatile
+    private var localGenerationServiceElevated: Boolean = false
+    @Volatile
     private var activityForeground: Boolean = false
     @Volatile
     private var pendingReloadAfterBackgroundRendererExit: Boolean = false
@@ -173,13 +177,10 @@ class MainActivity : AppCompatActivity() {
     }
     private val diagnosticsExportInFlight = AtomicBoolean(false)
     private val forceWebViewVisibleRunnable = Runnable {
-        if (!backgroundKeepAliveEnabled || isFinishing || isDestroyed) return@Runnable
-        if (!this::webView.isInitialized) return@Runnable
-        try {
-            webView.dispatchWindowVisibilityChanged(View.VISIBLE)
-        } catch (t: Throwable) {
-            Log.w(tag, "Failed to force WebView VISIBLE for background keep-alive", t)
-        }
+        applyForcedWebViewVisible()
+    }
+    private val forceWebViewVisibleRetryRunnable = Runnable {
+        applyForcedWebViewVisible()
     }
     private val bootstrapSequence = AtomicInteger(0)
     private val recentHttpAuthAttempts = mutableMapOf<Pair<String, String>, LukerHttpAuthStore.Credentials>()
@@ -600,6 +601,10 @@ class MainActivity : AppCompatActivity() {
                     pendingPopupWebView?.let { discardPopupWebView(it) }
                 }
                 currentWebViewUrl = url
+                if (generationActive) {
+                    generationActive = false
+                    syncKeepAliveService()
+                }
                 if (!LukerEndpointConfig.load(applicationContext).needsEndpointSetup) {
                     LukerCdpCollector.updateAllowedOrigin(resolveCurrentCaptureOrigin())
                 }
@@ -698,6 +703,10 @@ class MainActivity : AppCompatActivity() {
                     systemMemory = systemMemoryJson,
                 )
                 Log.w(tag, "WebView render process gone (didCrash=$crashed, priority=$rendererPriority, foreground=$foregroundAtExit, recovery=$recoveryDecision, url=$url)")
+                if (generationActive) {
+                    generationActive = false
+                    syncKeepAliveService()
+                }
                 runCatching {
                     (view?.parent as? ViewGroup)?.removeView(view)
                     view?.destroy()
@@ -1206,6 +1215,13 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun setGenerationActive(active: Boolean) {
+            runOnUiThread {
+                applyGenerationActive(active)
+            }
+        }
+
+        @JavascriptInterface
         fun setDebugRecordingEnabled(enabled: Boolean): Boolean {
             LukerAndroidDebugConfig.setEnabled(applicationContext, enabled)
             LukerLogcatTail.setEnabled(applicationContext, enabled)
@@ -1438,16 +1454,37 @@ class MainActivity : AppCompatActivity() {
     private var lastAppliedStatusBarColor: Int? = null
     private var lastAppliedNavigationBarColor: Int? = null
 
+    private fun isGenerationKeepAliveHeld(): Boolean {
+        return backgroundKeepAliveEnabled && generationActive
+    }
+
     private fun applyBackgroundKeepAlive(enabled: Boolean) {
-        if (backgroundKeepAliveEnabled == enabled) {
-            syncRemoteKeepAliveService()
+        val changed = backgroundKeepAliveEnabled != enabled
+        backgroundKeepAliveEnabled = enabled
+        if (!enabled) {
+            generationActive = false
+            cancelForceWebViewVisibleCallbacks()
+            setWebBackgroundState(false)
+        }
+        if (changed) {
+            LukerDebugTrail.append("native", "keepalive enabled=$enabled")
+        }
+        syncWebViewRendererPriority()
+        syncKeepAliveService()
+    }
+
+    private fun applyGenerationActive(active: Boolean) {
+        if (generationActive == active) {
             return
         }
-        backgroundKeepAliveEnabled = enabled
-        syncRemoteKeepAliveService()
-        if (!this::webView.isInitialized) return
-        if (!enabled) {
-            webView.removeCallbacks(forceWebViewVisibleRunnable)
+        generationActive = active
+        LukerDebugTrail.append(
+            "native",
+            "keepalive generationActive=$active enabled=$backgroundKeepAliveEnabled",
+        )
+        syncKeepAliveService()
+        if (!activityForeground && isGenerationKeepAliveHeld()) {
+            scheduleForceWebViewVisible()
         }
     }
 
@@ -1469,27 +1506,114 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
-    private fun syncRemoteKeepAliveService(
+    private fun syncKeepAliveService(
         selection: LukerEndpointConfig.Selection = LukerEndpointConfig.load(applicationContext),
     ) {
+        val holdGeneration = isGenerationKeepAliveHeld()
         if (selection.usesDefaultLocalRuntime) {
             LukerEndpointStatusNotification.clear(applicationContext)
+            if (holdGeneration) {
+                localGenerationServiceElevated = true
+                LukerRuntimeForegroundService.start(
+                    applicationContext,
+                    remoteMode = false,
+                    generationActive = true,
+                )
+            } else if (localGenerationServiceElevated) {
+                localGenerationServiceElevated = false
+                LukerRuntimeForegroundService.start(
+                    applicationContext,
+                    remoteMode = false,
+                    generationActive = false,
+                )
+            }
             return
         }
+        localGenerationServiceElevated = false
         if (isRemoteKeepAliveActive(selection)) {
             LukerEndpointStatusNotification.clear(applicationContext)
-            LukerRuntimeForegroundService.start(applicationContext, remoteMode = true)
+            LukerRuntimeForegroundService.start(
+                applicationContext,
+                remoteMode = true,
+                generationActive = holdGeneration,
+            )
         } else {
             LukerRuntimeForegroundService.stop(applicationContext)
             LukerEndpointStatusNotification.sync(applicationContext, selection)
         }
     }
 
+    private fun syncWebViewRendererPriority() {
+        if (!this::webView.isInitialized) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val waivedWhenNotVisible = !backgroundKeepAliveEnabled
+            runCatching {
+                webView.setRendererPriorityPolicy(
+                    WebView.RENDERER_PRIORITY_IMPORTANT,
+                    waivedWhenNotVisible,
+                )
+            }.onFailure { t ->
+                Log.w(tag, "Failed to update WebView renderer priority policy", t)
+            }
+        }
+    }
+
+    private fun applyForcedWebViewVisible() {
+        if (!backgroundKeepAliveEnabled || activityForeground || isFinishing || isDestroyed) return
+        if (!this::webView.isInitialized) return
+        try {
+            webView.dispatchWindowVisibilityChanged(View.VISIBLE)
+        } catch (t: Throwable) {
+            Log.w(tag, "Failed to force WebView VISIBLE for background keep-alive", t)
+        }
+    }
+
+    private fun cancelForceWebViewVisibleCallbacks() {
+        if (!this::webView.isInitialized) return
+        webView.removeCallbacks(forceWebViewVisibleRunnable)
+        webView.removeCallbacks(forceWebViewVisibleRetryRunnable)
+    }
+
     private fun scheduleForceWebViewVisible() {
         if (!backgroundKeepAliveEnabled) return
         if (!this::webView.isInitialized) return
-        webView.removeCallbacks(forceWebViewVisibleRunnable)
-        webView.postDelayed(forceWebViewVisibleRunnable, 1000L)
+        cancelForceWebViewVisibleCallbacks()
+        // Dispatch early before OS freezer grace windows elapse, then re-assert
+        // after ViewRootImpl finishes asynchronous window-hide traversal.
+        webView.postDelayed(forceWebViewVisibleRunnable, 300L)
+        webView.postDelayed(forceWebViewVisibleRetryRunnable, 1000L)
+    }
+
+    private fun setWebBackgroundState(inBackground: Boolean) {
+        if (!this::webView.isInitialized || isDestroyed) return
+        val flag = if (inBackground) "true" else "false"
+        val script = """
+            (function() {
+                try {
+                    var styleId = 'luker-android-background-style';
+                    if ($flag && !document.getElementById(styleId)) {
+                        var parent = document.head || document.documentElement;
+                        if (parent) {
+                            var style = document.createElement('style');
+                            style.id = styleId;
+                            style.textContent =
+                                'html.luker-android-background *, html.luker-android-background *::before, html.luker-android-background *::after {' +
+                                ' animation-play-state: paused !important; transition-duration: 0s !important; }' +
+                                ' html.luker-android-background * { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }';
+                            parent.appendChild(style);
+                        }
+                    }
+                    if (document.documentElement) {
+                        document.documentElement.classList.toggle('luker-android-background', $flag);
+                    }
+                } catch (_) {}
+            })();
+        """.trimIndent()
+        webView.post {
+            if (!isDestroyed && this::webView.isInitialized) {
+                webView.evaluateJavascript(script, null)
+            }
+        }
     }
 
     private fun applySystemBarsColor(statusBarColor: Int?, navigationBarColor: Int?) {
@@ -1710,6 +1834,8 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         activityForeground = true
+        cancelForceWebViewVisibleCallbacks()
+        setWebBackgroundState(false)
         if (pendingReloadAfterBackgroundRendererExit) {
             pendingReloadAfterBackgroundRendererExit = false
             LukerDebugTrail.append("native", "lifecycle onResume reload-after-background-renderer-exit")
@@ -1735,6 +1861,9 @@ class MainActivity : AppCompatActivity() {
         LukerCdpCollector.setForeground(false)
         (application as? LukerApplication)?.clearMemoryPressureListener(memoryPressureListener)
         LukerDebugTrail.append("native", "lifecycle onStop")
+        if (backgroundKeepAliveEnabled) {
+            setWebBackgroundState(true)
+        }
         scheduleForceWebViewVisible()
     }
 
@@ -3037,7 +3166,10 @@ class MainActivity : AppCompatActivity() {
             }
             currentWebViewUrl = null
             backgroundKeepAliveEnabled = false
-            webView.removeCallbacks(forceWebViewVisibleRunnable)
+            generationActive = false
+            localGenerationServiceElevated = false
+            cancelForceWebViewVisibleCallbacks()
+            syncWebViewRendererPriority()
             LukerRuntimeForegroundService.stop(applicationContext)
             LukerEndpointStatusNotification.clear(applicationContext)
             LukerCdpCollector.updateAllowedOrigin("")
@@ -3065,7 +3197,7 @@ class MainActivity : AppCompatActivity() {
                 dataLocationCoordinator.hideAllOverlays()
             }
             val baseUrl = selection.resolveBaseUrlOrNull() ?: return
-            syncRemoteKeepAliveService(selection)
+            syncKeepAliveService(selection)
             loadingText.text = getString(R.string.loading_custom_endpoint, baseUrl)
             webView.stopLoading()
             webView.loadUrl(baseUrl)
@@ -3337,6 +3469,9 @@ class MainActivity : AppCompatActivity() {
                 }
                 LukerEndpointConfig.saveCustom(applicationContext, normalizedEndpoint)
                 backgroundKeepAliveEnabled = false
+                generationActive = false
+                localGenerationServiceElevated = false
+                syncWebViewRendererPriority()
                 Toast.makeText(
                     this,
                     getString(R.string.endpoint_saved, normalizedEndpoint),
@@ -3350,6 +3485,9 @@ class MainActivity : AppCompatActivity() {
                 if (selection.isLite) {
                     LukerEndpointConfig.clear(applicationContext)
                     backgroundKeepAliveEnabled = false
+                    generationActive = false
+                    localGenerationServiceElevated = false
+                    syncWebViewRendererPriority()
                     Toast.makeText(
                         this,
                         getString(R.string.endpoint_lite_cleared),
@@ -3358,9 +3496,10 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     LukerEndpointConfig.resetToDefault(applicationContext)
                     backgroundKeepAliveEnabled = false
-                    if (this::webView.isInitialized) {
-                        webView.removeCallbacks(forceWebViewVisibleRunnable)
-                    }
+                    generationActive = false
+                    localGenerationServiceElevated = false
+                    cancelForceWebViewVisibleCallbacks()
+                    syncWebViewRendererPriority()
                     LukerRuntimeForegroundService.stop(applicationContext)
                     LukerEndpointStatusNotification.clear(applicationContext)
                     Toast.makeText(
@@ -3645,13 +3784,22 @@ class MainActivity : AppCompatActivity() {
         }
         LukerCdpCapture.setOnTraceStateChanged(null)
         (application as? LukerApplication)?.clearMemoryPressureListener(memoryPressureListener)
-        if (this::webView.isInitialized) {
-            webView.removeCallbacks(forceWebViewVisibleRunnable)
-        }
+        cancelForceWebViewVisibleCallbacks()
         backgroundKeepAliveEnabled = false
-        if (isFinishing && !LukerEndpointConfig.load(applicationContext).usesDefaultLocalRuntime) {
-            LukerRuntimeForegroundService.stop(applicationContext)
-            LukerEndpointStatusNotification.clear(applicationContext)
+        generationActive = false
+        val wasLocalElevated = localGenerationServiceElevated
+        localGenerationServiceElevated = false
+        if (isFinishing) {
+            if (!LukerEndpointConfig.load(applicationContext).usesDefaultLocalRuntime) {
+                LukerRuntimeForegroundService.stop(applicationContext)
+                LukerEndpointStatusNotification.clear(applicationContext)
+            } else if (wasLocalElevated) {
+                LukerRuntimeForegroundService.start(
+                    applicationContext,
+                    remoteMode = false,
+                    generationActive = false,
+                )
+            }
         }
         endpointDialog?.dismiss()
         endpointDialog = null
