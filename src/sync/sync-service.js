@@ -5,11 +5,13 @@ import { getStorageEngine } from '../storage/index.js';
 import { getAllUserHandles, getUserDirectories, toKey } from '../users.js';
 import { LanBackend } from './backends/lan/client.js';
 import { S3Backend } from './backends/s3/backend.js';
+import { clearS3VerificationCache } from './backends/s3/packs.js';
 import { IncomingRefBackend } from './backends/lan/incoming.js';
 import { selfCallback } from './backends/lan/callback.js';
 import { syncError } from './errors.js';
 import { isPrivateSyncPermitted } from './net-guard.js';
 import { createScheduler } from './pipeline/scheduler.js';
+import { getShadowPaths } from './shadow.js';
 import { resolveDeviceLabel } from './state.js';
 
 /** @typedef {import('./pipeline/sync-hooks.js').SyncOwner} SyncOwner */
@@ -95,12 +97,14 @@ export const syncService = createScheduler({
     listOwners,
     getEngine: getStorageEngine,
     canAutoTrigger: (_id, entry) => entry.kind !== 'lan' || Boolean(entry.lan?.peerBaseUrl && entry.lan?.syncSecret),
-    onBackendRemoved: async (_owner, backendId) => {
+    onBackendRemoved: async (owner, backendId) => {
+        clearS3VerificationCache(getShadowPaths({ userRoot: owner.userRoot, peerId: backendId }).gitDir);
         await managedLanListener.releasePairingHold(backendId);
         await managedLanListener.reconcile();
     },
-    onOwnerUnregistered: async ({ backendIds }) => {
+    onOwnerUnregistered: async ({ userRoot, backendIds }) => {
         for (const backendId of backendIds) {
+            clearS3VerificationCache(getShadowPaths({ userRoot, peerId: backendId }).gitDir);
             await managedLanListener.releasePairingHold(backendId);
         }
         await managedLanListener.reconcile();

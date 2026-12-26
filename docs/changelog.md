@@ -164,6 +164,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Fixed administrator backup restores and LAN migrations locking and triggering sync on the administrator account instead of the target account, and isolated full account resets from concurrent reads and sync cycles.
 - Fixed LAN sync failing to resolve local network interfaces when VPN or virtual tunnel routes override default routing, closing temporary outbound listeners prematurely, and marking unaccepted pending pairings as failed during scheduled sync runs.
 - Fixed large user backups and chat exports exhausting renderer memory and crashing the page during in-page buffering.
+- Fixed S3 sync status polling and background sync cycles repeatedly re-verifying the entire local sync repository on the main thread and freezing the desktop interface.
 
 ### Extension API
 

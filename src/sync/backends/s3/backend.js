@@ -5,10 +5,10 @@ import git from 'isomorphic-git';
 import { createS3Client } from './client.js';
 import { validateStoredKey, validateStoredKeyId, validateKeyinfo, verifyStoredKey, encryptObject, decryptObject } from './crypto.js';
 import { normalizeS3Settings, decodeHead, encodeHead, newPackName } from './layout.js';
-import { fetchAndIndexPacks, prepareLocalPackStore } from './packs.js';
+import { fetchAndIndexPacks, prepareLocalPackStore, verifyCommitClosures } from './packs.js';
+import { runS3VerifyTask } from './verify-runner.js';
 import { getShadowPaths } from '../../shadow.js';
 import { assertSafeProjectionPath } from '../../materialize.js';
-import { hasCompleteClosure, listObjectsChildrenFirst } from '../../objects.js';
 import { atomicFs } from '../../pipeline/atomic-fs.js';
 import { syncError } from '../../errors.js';
 
@@ -80,31 +80,40 @@ export class S3Backend {
         if (observation.head) await this.#fetch(observation.head);
     }
 
+    async #collectRefCommitOids() {
+        if (!fs.existsSync(path.join(this.paths.gitDir, 'HEAD'))) return null;
+        const names = new Set(['refs/heads/main']);
+        const refs = await fs.promises.readdir(path.join(this.paths.gitDir, 'refs'), { recursive: true, withFileTypes: true });
+        const boundary = path.resolve(this.paths.syncRoot, '..');
+        for (const ref of refs) {
+            assertSafeProjectionPath(path.join(ref.parentPath, ref.name), boundary);
+            if (!ref.isFile()) continue;
+            names.add(path.relative(this.paths.gitDir, path.join(ref.parentPath, ref.name)));
+        }
+        const oids = [];
+        for (const ref of names) {
+            let oid;
+            try { oid = await git.resolveRef({ fs: atomicFs, gitdir: this.paths.gitDir, ref }); } catch (error) {
+                if (error.code === 'NotFoundError') continue;
+                throw error;
+            }
+            oids.push(oid);
+        }
+        return oids;
+    }
+
     /** Independent pack validation precedes any Git lookup of this existing shadow. */
     async prepareLocal() {
-        await prepareLocalPackStore({ paths: this.paths, withLocal: fn => this.lease.withLocal(fn) });
-        const complete = () => this.lease.withLocal(async () => {
-            if (!fs.existsSync(path.join(this.paths.gitDir, 'HEAD'))) return true;
-            const names = new Set(['refs/heads/main']);
-            const refs = await fs.promises.readdir(path.join(this.paths.gitDir, 'refs'), { recursive: true, withFileTypes: true });
-            for (const ref of refs) {
-                assertSafeProjectionPath(path.join(ref.parentPath, ref.name), path.resolve(this.paths.syncRoot, '..'));
-                if (!ref.isFile()) continue;
-                names.add(path.relative(this.paths.gitDir, path.join(ref.parentPath, ref.name)));
-            }
-            for (const ref of names) {
-                let oid;
-                try { oid = await git.resolveRef({ fs: atomicFs, gitdir: this.paths.gitDir, ref }); } catch (error) {
-                    if (error.code === 'NotFoundError') continue;
-                    throw error;
-                }
-                if (!await hasCompleteClosure({ dir: this.paths.workdir, gitdir: this.paths.gitDir, oid, verify: true })) return false;
-            }
-            return true;
+        const verifyRefs = store => this.lease.withLocal(async () => {
+            const oids = await this.#collectRefCommitOids();
+            if (oids === null) return true;
+            return verifyCommitClosures({ paths: this.paths, oids, store });
         });
-        if (await complete()) return;
+        const store = await prepareLocalPackStore({ paths: this.paths, withLocal: fn => this.lease.withLocal(fn) });
+        if (await verifyRefs(store)) return;
         await this.recoverLocalPacks();
-        if (!await complete()) fail('S3_INCOMPLETE_OBJECTS');
+        const recoveredStore = await prepareLocalPackStore({ paths: this.paths, withLocal: fn => this.lease.withLocal(fn) });
+        if (!await verifyRefs(recoveredStore)) fail('S3_INCOMPLETE_OBJECTS');
     }
 
     async pushObjects(oid, remoteOid) {
@@ -114,19 +123,29 @@ export class S3Backend {
         let stage;
         try {
             const prepared = await this.lease.withLocal(async () => {
-                const { workdir: dir, gitDir: gitdir } = this.paths;
-                const skip = new Set(remoteOid ? await listObjectsChildrenFirst({ dir, gitdir, headOid: remoteOid, skip: new Set() }) : []);
-                const oids = await listObjectsChildrenFirst({ dir, gitdir, headOid: oid, skip });
+                const { workdir: dir, gitDir } = this.paths;
                 const packs = [...(observation.head?.packs ?? [])];
-                if (!oids.length) return { head: { v: 1, commit: oid, packs, compactedFrom: [] } };
-                const { packfile } = await git.packObjects({ fs: atomicFs, dir, gitdir, oids, write: false });
                 const name = newPackName();
-                const bytes = encryptObject({ key: this.key, keyId: this.keyId, context: this.settings, domain: 'pack', relativeKey: `packs/${name}`, plaintext: Buffer.from(packfile) });
-                stage = path.join(this.paths.peerDir, `.luker-staging-s3-${process.pid}-${randomBytes(16).toString('hex')}`);
-                assertSafeProjectionPath(stage, path.resolve(this.paths.syncRoot, '..'));
+                const candidateStage = path.join(this.paths.peerDir, `.luker-staging-s3-${process.pid}-${randomBytes(16).toString('hex')}`);
+                assertSafeProjectionPath(candidateStage, path.resolve(this.paths.syncRoot, '..'));
                 await this.lease.assertAlive();
-                await fs.promises.writeFile(stage, bytes, { flag: 'wx', mode: 0o600 });
-                return { name, size: bytes.length, head: { v: 1, commit: oid, packs: [...packs, { name, size: bytes.length }], compactedFrom: [] } };
+                stage = candidateStage;
+                const packed = await runS3VerifyTask('packAndEncryptObjects', {
+                    dir,
+                    gitDir,
+                    oid,
+                    remoteOid,
+                    key: this.key,
+                    keyId: this.keyId,
+                    context: this.settings,
+                    relativeKey: `packs/${name}`,
+                    stagePath: candidateStage,
+                });
+                if (packed.empty) {
+                    stage = undefined;
+                    return { head: { v: 1, commit: oid, packs, compactedFrom: [] } };
+                }
+                return { name, size: packed.size, head: { v: 1, commit: oid, packs: [...packs, { name, size: packed.size }], compactedFrom: [] } };
             });
             if (stage) {
                 await this.lease.assertAlive();

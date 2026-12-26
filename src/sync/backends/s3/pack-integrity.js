@@ -167,7 +167,7 @@ export async function readPackObjectAtOffset(pack, offset, { readExternalObject,
 }
 
 /** Bind every IDX row to independently decoded PACK bytes, not merely to a valid offset. */
-export function validatePackIndex({ pack, index, inspection }) {
+export function validatePackIndex({ pack, index, inspection, packChecksumVerified = false }) {
     if (!Buffer.isBuffer(index) || index.length < 1072 || index.readUInt32BE(0) !== 0xff744f63 || index.readUInt32BE(4) !== 2) invalid();
     const count = index.readUInt32BE(1028);
     if (count !== pack.readUInt32BE(8) || count !== inspection.objects.length) invalid();
@@ -181,7 +181,8 @@ export function validatePackIndex({ pack, index, inspection }) {
     }
     if (index.length !== offsetStart + count * 4 + 40 || !sha(index.subarray(0, -20)).equals(index.subarray(-20))
         || index.subarray(-40, -20).toString('hex') !== inspection.checksum
-        || !sha(pack.subarray(0, -20)).equals(pack.subarray(-20)) || pack.subarray(-20).toString('hex') !== inspection.checksum) invalid();
+        || (!packChecksumVerified && !sha(pack.subarray(0, -20)).equals(pack.subarray(-20)))
+        || pack.subarray(-20).toString('hex') !== inspection.checksum) invalid();
     const offsets = new Map(inspection.objects.map(object => [object.offset, object]));
     const distribution = Array(256).fill(0);
     let previous = '';
