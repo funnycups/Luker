@@ -1,18 +1,94 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import crypto from 'node:crypto';
-import { InMemoryFs } from 'just-bash';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import process from 'node:process';
+import { InMemoryFs, ReadWriteFs } from 'just-bash';
 
 import { compare as diffJsonPatch } from '../../public/scripts/util/fast-json-patch.js';
 import { getSettings } from '../settings/service.js';
 import { InvalidArgumentError } from '../storage/errors.js';
 import { executeVfsBash } from './bash-runner.js';
 import { editVfsFile, readVfsLines, writeVfsFile } from './file-ops.js';
+import { computeBashExecutionLimits } from './memory-limits.js';
 import { defaultAiPageBridgeHub } from './page-bridge.js';
 import { createTurnLedgerManager } from './turn-ledger.js';
 import { createLukerVfs } from './vfs/index.js';
 import { normalizeSessionAttachments, toPublicAttachmentManifest } from './vfs/mounts/attachments-mount.js';
 import { cloneJson, normalizeVfsOwner } from './vfs/path-utils.js';
+
+const SCRATCH_ROOT_PREFIX = 'luker-ai-scratch-';
+const SCRATCH_ROOT_PATTERN = /^luker-ai-scratch-(\d+)-/;
+/** @type {Set<string>} */
+const ownedScratchRoots = new Set();
+let processExitHookInstalled = false;
+
+function removeScratchDirSafe(dirPath) {
+    if (!dirPath) return;
+    try {
+        fs.rmSync(dirPath, { recursive: true, force: true });
+    } catch (err) {
+        console.error(`[ai-service] Failed to remove scratch directory "${dirPath}":`, err?.message || err);
+    }
+}
+
+function registerOwnedScratchRoot(rootPath) {
+    ownedScratchRoots.add(rootPath);
+    if (!processExitHookInstalled) {
+        processExitHookInstalled = true;
+        process.once('exit', () => {
+            for (const dir of ownedScratchRoots) {
+                removeScratchDirSafe(dir);
+            }
+            ownedScratchRoots.clear();
+        });
+    }
+}
+
+function isPidAlive(pid) {
+    if (!Number.isInteger(pid) || pid <= 0) return false;
+    try {
+        process.kill(pid, 0);
+        return true;
+    } catch (err) {
+        return err?.code === 'EPERM';
+    }
+}
+
+/**
+ * Remove orphaned `luker-ai-scratch-<pid>-*` directories left behind by prior
+ * processes that terminated abnormally (e.g. SIGKILL / OOMKill). Live PIDs and
+ * the current process are left untouched.
+ *
+ * @param {string} [baseDir]
+ * @returns {number} Number of stale scratch root directories removed
+ */
+export function cleanupStaleScratchDirs(baseDir = os.tmpdir()) {
+    let entries;
+    try {
+        entries = fs.readdirSync(baseDir, { withFileTypes: true });
+    } catch (err) {
+        if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') return 0;
+        throw err;
+    }
+    let removed = 0;
+    for (const entry of entries) {
+        if (!entry.isDirectory()) continue;
+        const match = SCRATCH_ROOT_PATTERN.exec(entry.name);
+        if (!match) continue;
+        const pid = Number(match[1]);
+        if (pid === process.pid || isPidAlive(pid)) continue;
+        try {
+            fs.rmSync(path.join(baseDir, entry.name), { recursive: true, force: true });
+            removed += 1;
+        } catch (err) {
+            console.error(`[ai-service] Failed to remove stale scratch dir "${entry.name}":`, err?.message || err);
+        }
+    }
+    return removed;
+}
 
 function assertOwner(owner) {
     if (!owner || typeof owner.handle !== 'string' || !owner.handle.trim()) {
@@ -277,16 +353,40 @@ function coalesceMutations(rawMutations, settingsDeltaOps) {
  * @param {{
  *   pageBridgeHub?: ReturnType<import('./page-bridge.js').createAiPageBridgeHub>,
  *   turnLedger?: ReturnType<typeof createTurnLedgerManager>,
+ *   scratchBaseDir?: string | null,
  * }} [deps]
  */
 export function createAiService({
     pageBridgeHub = defaultAiPageBridgeHub,
     turnLedger = createTurnLedgerManager(),
+    scratchBaseDir = null,
 } = {}) {
-    /** @type {Map<string, { handle: string, fs: InMemoryFs }>} */
+    /** @type {Map<string, { handle: string, dir: string, fs: ReadWriteFs }>} */
     const sessionScratches = new Map();
     /** @type {Map<string, { handle: string, entries: Array<object> }>} */
     const sessionAttachments = new Map();
+
+    let ownedScratchRoot = null;
+
+    function cleanupOwnedScratchRoot() {
+        if (!ownedScratchRoot) return;
+        const target = ownedScratchRoot;
+        ownedScratchRoot = null;
+        ownedScratchRoots.delete(target);
+        removeScratchDirSafe(target);
+    }
+
+    function ensureScratchRoot() {
+        if (typeof scratchBaseDir === 'string' && scratchBaseDir.trim()) {
+            fs.mkdirSync(scratchBaseDir, { recursive: true });
+            return scratchBaseDir;
+        }
+        if (!ownedScratchRoot) {
+            ownedScratchRoot = fs.mkdtempSync(path.join(os.tmpdir(), `${SCRATCH_ROOT_PREFIX}${process.pid}-`));
+            registerOwnedScratchRoot(ownedScratchRoot);
+        }
+        return ownedScratchRoot;
+    }
 
     if (typeof pageBridgeHub?.addDisconnectListener === 'function' && typeof turnLedger?.evictTabActiveTurns === 'function') {
         pageBridgeHub.addDisconnectListener(({ handle, tabId }) => {
@@ -296,6 +396,10 @@ export function createAiService({
 
     function scratchKey(handle, sessionId) {
         return `${handle}\0${sessionId}`;
+    }
+
+    function sessionScratchDirName(handle, sessionId) {
+        return crypto.createHash('sha256').update(`${handle}\0${sessionId}`).digest('hex').slice(0, 32);
     }
 
     function getOrCreateSessionScratchFs(handle, sessionId) {
@@ -308,8 +412,15 @@ export function createAiService({
         if (existing) {
             return existing.fs;
         }
-        const scratchFs = new InMemoryFs();
-        sessionScratches.set(key, { handle, fs: scratchFs });
+        const root = ensureScratchRoot();
+        const sessionDir = path.join(root, sessionScratchDirName(handle, sid));
+        fs.mkdirSync(sessionDir, { recursive: true });
+        const scratchFs = new ReadWriteFs({
+            root: sessionDir,
+            allowSymlinks: true,
+            maxFileReadSize: computeBashExecutionLimits().maxInputBytes,
+        });
+        sessionScratches.set(key, { handle, dir: sessionDir, fs: scratchFs });
         return scratchFs;
     }
 
@@ -335,7 +446,11 @@ export function createAiService({
             throw new InvalidArgumentError('ai-service: sessionId must be a non-empty string');
         }
         const key = scratchKey(owner.handle, sid);
+        const existingScratch = sessionScratches.get(key);
         const deletedScratch = sessionScratches.delete(key);
+        if (existingScratch?.dir) {
+            removeScratchDirSafe(existingScratch.dir);
+        }
         const deletedAttachments = sessionAttachments.delete(key);
         if (typeof turnLedger?.evictSessionActiveTurns === 'function') {
             turnLedger.evictSessionActiveTurns(owner.handle, sid);
@@ -344,7 +459,7 @@ export function createAiService({
     }
 
     /**
-     * Evict all in-memory AI session state (scratchpads, active turns) and
+     * Evict all AI session state (disk scratchpads, active turns) and
      * disconnect all `/api/ai/ws-bridge` WebSocket connections for `handle`.
      *
      * @param {string} handle
@@ -358,6 +473,7 @@ export function createAiService({
         for (const [key, entry] of sessionScratches.entries()) {
             if (entry.handle === handle) {
                 sessionScratches.delete(key);
+                removeScratchDirSafe(entry.dir);
                 evictedScratches += 1;
             }
         }
@@ -373,6 +489,15 @@ export function createAiService({
             ? pageBridgeHub.disconnectUser(handle)
             : 0;
         return { evictedScratches, evictedTurns, disconnectedSockets };
+    }
+
+    function dispose() {
+        for (const entry of sessionScratches.values()) {
+            removeScratchDirSafe(entry.dir);
+        }
+        sessionScratches.clear();
+        sessionAttachments.clear();
+        cleanupOwnedScratchRoot();
     }
 
     function createNormalizedPageRpc(owner, { tabId, signal } = {}) {
@@ -573,6 +698,7 @@ export function createAiService({
         getActivePageContext,
         deleteSession,
         evictUser,
+        dispose,
         getOrCreateSessionScratchFs,
     };
 }

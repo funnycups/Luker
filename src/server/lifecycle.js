@@ -48,6 +48,7 @@ import { installHostWakeupListener } from '../listener-recovery.js';
 import { verifyWsTicket } from '../ws-ticket-router.js';
 import { createDeliveryServer } from '../ws-delivery.js';
 import { attachAiPageBridgeServer, defaultAiPageBridgeHub } from '../ai/page-bridge.js';
+import { cleanupStaleScratchDirs, defaultAiService } from '../ai/service.js';
 import { diskCache } from '../characters/cache.js';
 import { migrateFlatSecrets } from '../secrets/manager.js';
 import { migrateGroupChatsMetadataFormat } from '../groups/migration.js';
@@ -146,6 +147,8 @@ export function createServerLifecycle({
     const createDeliveryServerFn = deps.createDeliveryServer ?? createDeliveryServer;
     const attachAiPageBridgeServerFn = deps.attachAiPageBridgeServer ?? attachAiPageBridgeServer;
     const aiPageBridgeHub = deps.aiPageBridgeHub ?? defaultAiPageBridgeHub;
+    const aiServiceImpl = deps.aiService ?? defaultAiService;
+    const cleanupStaleScratchDirsFn = deps.cleanupStaleScratchDirs ?? cleanupStaleScratchDirs;
     const verifyWsTicketFn = deps.verifyWsTicket ?? verifyWsTicket;
     const maybeLaunchBrowserFn = deps.maybeLaunchBrowser ?? maybeLaunchBrowser;
     const getAccessLogPathFn = deps.getAccessLogPath ?? getAccessLogPath;
@@ -190,6 +193,7 @@ export function createServerLifecycle({
         }
         webpackMiddleware.dispose();
         diskCacheImpl.dispose();
+        aiServiceImpl?.dispose?.();
         setWindowTitleFn(consoleTitle);
         exit();
     }
@@ -212,6 +216,11 @@ export function createServerLifecycle({
         console.log();
         if (!HAS_WASM) {
             console.log(color.yellow('Runtime: WebAssembly unavailable (JITless). HTTP uses node-fetch; local inference, AVIF/WebP images, and non-OpenAI exact tokenization are degraded.'));
+        }
+        try {
+            cleanupStaleScratchDirsFn();
+        } catch (error) {
+            console.warn('Failed to clean up stale AI scratch directories:', error);
         }
 
         // Configure private request filter and outbound proxy before any startup

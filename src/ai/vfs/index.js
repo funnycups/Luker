@@ -1314,7 +1314,17 @@ export function createLukerVfs({
             const resolved = await resolveSymlinks(linkPath, { followFinal: false, allowMissingFinal: true });
             const segs = splitVfsPath(resolved);
             if (segs[0] === 'scratch' && segs.length > 1) {
-                await scratch.symlink(target, toScratchSubPath(segs.slice(1)));
+                let effectiveTarget = String(target ?? '');
+                if (effectiveTarget.startsWith('/')) {
+                    const targetSegs = splitVfsPath(effectiveTarget);
+                    if (targetSegs[0] === 'scratch' || targetSegs[0] === 'tmp') {
+                        const canonicalTarget = targetSegs.length > 1
+                            ? `/scratch/${targetSegs.slice(1).join('/')}`
+                            : '/scratch';
+                        effectiveTarget = path.posix.relative(dirnameVfs(resolved), canonicalTarget) || '.';
+                    }
+                }
+                await scratch.symlink(effectiveTarget, toScratchSubPath(segs.slice(1)));
                 return;
             }
             throw vfsError('EROFS', `symlink is only supported under /scratch: ${resolved}`);
