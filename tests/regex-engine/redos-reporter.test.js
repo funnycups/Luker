@@ -274,4 +274,23 @@ describe('regex slow-script reporter', () => {
             window.removeEventListener(reporter.REGEX_AI_FIX_SCRIPT_EVENT, onAiFix);
         }
     });
+
+    test('getAllRegexScriptStats returns cloned summary entries without raw lastSample text', () => {
+        const script = { id: 'stats-1', scriptName: 'Heavy', findRegex: '/(a+)+/', allowSlow: true };
+        reporter.recordRegexExecution(script, HARD + 12, 'very long raw chat text');
+        const all = reporter.getAllRegexScriptStats();
+        expect(all).toEqual([
+            {
+                id: 'stats-1',
+                name: 'Heavy',
+                hits: 1,
+                totalMs: HARD + 12,
+                peakMs: HARD + 12,
+                pattern: '/(a+)+/',
+            },
+        ]);
+        expect('lastSample' in all[0]).toBe(false);
+        all[0].hits = 999;
+        expect(reporter.getRegexScriptStats('stats-1')?.hits).toBe(1);
+    });
 });

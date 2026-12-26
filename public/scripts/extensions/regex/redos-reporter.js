@@ -137,6 +137,23 @@ export function getRegexScriptStats(scriptId) {
 }
 
 /**
+ * Returns cloned summary statistics for every recorded regex script, omitting
+ * raw message samples so performance reports stay compact.
+ *
+ * @returns {Array<{ id: string, name: string, hits: number, totalMs: number, peakMs: number, pattern: string }>}
+ */
+export function getAllRegexScriptStats() {
+    return Array.from(stats.entries()).map(([id, entry]) => ({
+        id,
+        name: entry.name,
+        hits: entry.hits,
+        totalMs: entry.totalMs,
+        peakMs: entry.peakMs,
+        pattern: entry.pattern,
+    }));
+}
+
+/**
  * Records a single regex execution. If the elapsed time crosses the hard threshold,
  * the script is auto-paused and the user is notified via popup (once per session).
  *

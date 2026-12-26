@@ -1,5 +1,5 @@
 import { characters, chatElement, eventSource, event_types, getCurrentChatId, messageFormatting, redisplayChat, reloadCurrentChat, saveSettings as saveSettingsNow, saveSettingsDebounced, this_chid, unshallowCharacter } from '../../../script.js';
-import { extension_settings, renderExtensionTemplateAsync } from '../../extensions.js';
+import { extension_settings, getContext, renderExtensionTemplateAsync } from '../../extensions.js';
 import { selected_group } from '../../group-chats.js';
 import { callGenericPopup, POPUP_RESULT, Popup, POPUP_TYPE } from '../../popup.js';
 import { SlashCommand } from '../../slash-commands/SlashCommand.js';
@@ -10,7 +10,7 @@ import { SlashCommandParser } from '../../slash-commands/SlashCommandParser.js';
 import { download, equalsIgnoreCaseAndAccents, escapeHtml, getFileText, getSortableDelay, isFalseBoolean, isTrueBoolean, regexFromString, setInfoBlock, uuidv4 } from '../../utils.js';
 import { allowPresetScripts, allowScopedScripts, captureRegexTarget, disallowPresetScripts, disallowScopedScripts, getCurrentPresetAPI, getCurrentPresetName, getCurrentPresetOrigin, getPluginLanes, getRegexScripts, getRuntimeRegexScripts, getScriptsByType, isPresetScriptsAllowed, isScopedScriptsAllowed, regex_placement, RegexProvider, REGEX_RUNTIME_SCRIPTS_CHANGED_EVENT, registerPanelRefresher, runRegexScript, saveScriptsByType, SCRIPT_TYPE_UNKNOWN, SCRIPT_TYPES, substitute_find_regex, updateScopedRegexScripts } from './engine.js';
 import { getCharacterPresetRegexAllowPrefix, getPresetRegexAllowKey } from '../../lib/preset-ref-codec.js';
-import { getRegexScriptStats, REGEX_AI_FIX_SCRIPT_EVENT, REGEX_ALLOW_SLOW_SCRIPT_EVENT, REGEX_HARD_THRESHOLD_MS, REGEX_OPEN_SCRIPT_EVENT, resetAllRegexScriptState, resetRegexScriptState } from './redos-reporter.js';
+import { getAllRegexScriptStats, getRegexScriptStats, REGEX_AI_FIX_SCRIPT_EVENT, REGEX_ALLOW_SLOW_SCRIPT_EVENT, REGEX_HARD_THRESHOLD_MS, REGEX_OPEN_SCRIPT_EVENT, resetAllRegexScriptState, resetRegexScriptState } from './redos-reporter.js';
 import { applyRegexScriptPatch, extractErrorMessage, locateRegexScriptById, mountRegexAiFixPanel, renderRegexAiFixErrorState } from './redos-ai-fixer.js';
 import { getCurrentLocale, t, translate } from '../../i18n.js';
 import { accountStorage } from '../../util/AccountStorage.js';
@@ -3587,6 +3587,8 @@ export async function init() {
     if (extension_settings.disabledExtensions.includes('regex')) {
         return;
     }
+
+    getContext().getPerformanceWatchdog()?.registerSignalProvider('slowRegexStats', getAllRegexScriptStats);
 
     migrateSettings();
 

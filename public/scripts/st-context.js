@@ -19,6 +19,7 @@ import {
     generateQuietPrompt,
     getCharacters,
     getCurrentChatId,
+    getPerformanceWatchdog,
     getRequestHeaders,
     getThumbnailUrl,
     main_api,
@@ -3486,6 +3487,8 @@ export function getContext() {
         },
         /** Snapshot of the captured browser console (same shape as the debug export). */
         getFrontendLogsSnapshot: (options = {}) => getFrontendLogsSnapshot(options),
+        /** Coordinator for frontend performance monitoring and on-demand profiling. */
+        getPerformanceWatchdog: () => getPerformanceWatchdog(),
         /** Prompt itemization parameters of the latest generation, or null when none was recorded. */
         getLastItemizedPromptParams: async () => {
             const { itemizedParams, itemizedPrompts } = await import('./itemized-prompts.js');

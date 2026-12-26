@@ -341,7 +341,7 @@ import {
 import { extension_prompt_roles, extension_prompt_types, GENERATION_TYPE_TRIGGERS, IGNORE_SYMBOL, inject_ids, MEDIA_SOURCE, MEDIA_TYPE, SCROLL_BEHAVIOR, SWIPE_STATE } from './scripts/constants.js';
 import { downloadFromServer } from './scripts/luker-download.js';
 
-import { bootstrapExtensions, cancelDebouncedMetadataSave, doDailyExtensionUpdatesCheck, extension_settings, initExtensions, primeExtensionSettings, runGenerationInterceptors, saveMetadataDebounced } from './scripts/extensions.js';
+import { bootstrapExtensions, cancelDebouncedMetadataSave, doDailyExtensionUpdatesCheck, extensionNames, extension_settings, initExtensions, primeExtensionSettings, runGenerationInterceptors, saveMetadataDebounced } from './scripts/extensions.js';
 import { COMMENT_NAME_DEFAULT, CONNECT_API_MAP, consumeEphemeralScriptInjectsForMainGeneration, executeSlashCommandsOnChatInput, initDefaultSlashCommands, initSlashCommandAutoComplete, isExecutingCommandsFromChatInput, pauseScriptExecution, processChatSlashCommands, stopScriptExecution, UNIQUE_APIS } from './scripts/slash-commands.js';
 import {
     tag_map,
@@ -495,6 +495,7 @@ import { onboardingExperimentalMacroEngine } from './scripts/macros/engine/Macro
 import { compressRequest, setRequestCompressionConfig } from './scripts/request-compression.js';
 import { canJumpToSwipeForMessage, canOpenSwipePickerForMessage, initSwipePicker } from './scripts/swipe-picker.js';
 import { bootSelfProfilerFromStorage } from './scripts/self-profiler.js';
+import { createPerformanceWatchdog } from './scripts/performance/watchdog.js';
 import { createLukerDelivery, installFetchProxy, installFetchProxyForAllIframes, installLifecycleHooks } from './scripts/ws-delivery.js';
 import { createGenerationOrchestrator } from './scripts/generation/orchestrator.js';
 import {
@@ -542,6 +543,24 @@ import { peekPresetSlot } from './scripts/util/lazy-preset-slots.js';
 installFrontendLogCapture();
 initAndroidDebugTrail();
 bootSelfProfilerFromStorage();
+
+const performanceWatchdog = createPerformanceWatchdog({
+    eventSource,
+    getRequestHeaders,
+    getEnvironmentContext: () => ({
+        activeCharacter: !selected_group && this_chid !== undefined ? (characters?.[this_chid]?.name || '') : '',
+        chatFloors: Array.isArray(chat) ? chat.length : 0,
+        enabledExtensions: Array.isArray(extensionNames)
+            ? extensionNames.filter((name) => !extension_settings?.disabledExtensions?.includes(name))
+            : [],
+    }),
+});
+performanceWatchdog.start();
+eventSource.on(event_types.APP_READY, () => performanceWatchdog.onAppReady());
+
+export function getPerformanceWatchdog() {
+    return performanceWatchdog;
+}
 
 // Server-initiated abort from the request inspector. Only the tab that
 // owns the main generation should run the user-stop path; quiet requests

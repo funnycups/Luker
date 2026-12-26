@@ -1,0 +1,196 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+
+.perf-watchdog-popup {
+    max-width: min(640px, 94vw);
+    width: 100%;
+    background-color: var(--SmartThemeBlurTintColor, #242425);
+    color: var(--SmartThemeBodyColor, #e8eaed);
+}
+
+.perf-watchdog-popup.is-sampling .popup-controls {
+    display: none;
+}
+
+.perf-watchdog-dialog {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    text-align: left;
+    min-width: 0;
+}
+
+.perf-watchdog-dialog__header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.perf-watchdog-dialog__title {
+    margin: 0;
+    font-size: 1.1em;
+    font-weight: 700;
+    overflow-wrap: anywhere;
+}
+
+.perf-watchdog-dialog__badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 10px;
+    border-radius: 999px;
+    font-size: 0.78em;
+    font-weight: 600;
+    background-color: #463a22;
+    color: #ffd580;
+    border: 1px solid #8a6d33;
+    white-space: nowrap;
+}
+
+.perf-watchdog-dialog__badge--renderer_recovered,
+.perf-watchdog-dialog__badge--memory_pressure {
+    background-color: #4b2626;
+    color: #ffb3b3;
+    border-color: #9e4747;
+}
+
+.perf-watchdog-dialog__summary {
+    margin: 0;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+
+.perf-watchdog-dialog__clues {
+    background-color: var(--SmartThemeChatTintColor, #1f2124);
+    color: var(--SmartThemeBodyColor, #e8eaed);
+    border: 1px solid var(--SmartThemeBorderColor, #4a4d55);
+    border-radius: 8px;
+    padding: 10px 12px;
+    min-width: 0;
+}
+
+.perf-watchdog-dialog__section-title {
+    font-size: 0.85em;
+    font-weight: 700;
+    margin-bottom: 6px;
+}
+
+.perf-watchdog-dialog__clue-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.perf-watchdog-dialog__clue-item {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    flex-wrap: wrap;
+    min-width: 0;
+}
+
+.perf-watchdog-dialog__clue-label {
+    font-size: 0.82em;
+    font-weight: 600;
+    color: var(--SmartThemeQuoteColor, #9db4d8);
+    flex-shrink: 0;
+}
+
+.perf-watchdog-dialog__clue-value {
+    font-size: 0.9em;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.perf-watchdog-dialog__details {
+    background-color: var(--SmartThemeChatTintColor, #1f2124);
+    color: var(--SmartThemeBodyColor, #e8eaed);
+    border: 1px solid var(--SmartThemeBorderColor, #4a4d55);
+    border-radius: 8px;
+    padding: 8px 12px;
+    min-width: 0;
+}
+
+.perf-watchdog-dialog__details-summary {
+    cursor: pointer;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+}
+
+.perf-watchdog-dialog__summary-pre {
+    margin: 8px 0 0;
+    padding: 10px;
+    border-radius: 6px;
+    background-color: #16181b;
+    color: #e6e8ec;
+    border: 1px solid var(--SmartThemeBorderColor, #4a4d55);
+    font-size: 0.82em;
+    line-height: 1.45;
+    max-height: 280px;
+    overflow: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    content-visibility: auto;
+    contain-intrinsic-size: auto 180px;
+}
+
+.perf-watchdog-dialog__sampling {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 10px 12px;
+    border-radius: 8px;
+    background-color: var(--SmartThemeChatTintColor, #1f2124);
+    color: var(--SmartThemeBodyColor, #e8eaed);
+    border: 1px solid var(--SmartThemeBorderColor, #4a4d55);
+}
+
+.perf-watchdog-dialog__sampling[hidden] {
+    display: none;
+}
+
+.perf-watchdog-dialog__sampling-text {
+    font-weight: 600;
+    overflow-wrap: anywhere;
+}
+
+.perf-watchdog-dialog__error {
+    padding: 8px 12px;
+    border-radius: 8px;
+    background-color: #4b2626;
+    color: #ffd6d6;
+    border: 1px solid #9e4747;
+    overflow-wrap: anywhere;
+}
+
+.perf-watchdog-dialog__error[hidden] {
+    display: none;
+}
+
+@media (max-width: 720px) {
+    .perf-watchdog-popup .popup-controls {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 8px;
+    }
+
+    .perf-watchdog-popup .popup-controls .menu_button {
+        width: 100%;
+        justify-content: center;
+    }
+
+    .perf-watchdog-dialog__sampling {
+        flex-direction: column;
+        align-items: stretch;
+    }
+
+    .perf-watchdog-dialog__skip-btn {
+        width: 100%;
+        justify-content: center;
+    }
+}

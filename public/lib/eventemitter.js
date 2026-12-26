@@ -28,6 +28,12 @@ if (typeof Array.prototype.indexOf === 'function') {
  * Creates an event emitter.
  * @param {string[]} autoFireAfterEmit Auto-fire event names
  */
+function defaultEmitNow() {
+    return typeof performance !== 'undefined' && typeof performance.now === 'function'
+        ? performance.now()
+        : Date.now();
+}
+
 var EventEmitter = function (autoFireAfterEmit = []) {
     this.events = {};
     this.autoFireLastArgs = new Map();
@@ -36,6 +42,9 @@ var EventEmitter = function (autoFireAfterEmit = []) {
     this.listenerCounter = 0;
     this.listenerMinOrder = 0;
     this.listenerMaxOrder = 0;
+    this._emitObserver = null;
+    this._emitClock = defaultEmitNow;
+    this._emitStack = [];
 };
 
 const LEGACY_EXTENSION_FRAME_RE = /\/scripts\/extensions\/(third-party\/[^/\s:()]+|[^/\s:()]+)\//;
@@ -304,32 +313,121 @@ EventEmitter.prototype.removeListener = function (event, listener) {
     }
 };
 
+EventEmitter.prototype.setEmitObserver = function (observer, options = {}) {
+    if (observer !== null && observer !== undefined && typeof observer !== 'function') {
+        throw new TypeError('EventEmitter.setEmitObserver: observer must be a function or null');
+    }
+    this._emitObserver = typeof observer === 'function' ? observer : null;
+    this._emitClock = options && typeof options.now === 'function' ? options.now : defaultEmitNow;
+};
+
+EventEmitter.prototype._notifyEmitObserver = function (observer, sample) {
+    try {
+        observer(sample);
+    } catch (err) {
+        console.error('Error in EventEmitter emit observer', err);
+    }
+};
+
 /**
  * Emits an event with optional arguments.
  * @param {string} event Event name
  */
+function isEventTracingEnabled() {
+    return typeof localStorage !== 'undefined'
+        && typeof localStorage.getItem === 'function'
+        && localStorage.getItem('eventTracing') === 'true';
+}
+
 EventEmitter.prototype.emit = async function (event) {
     let args = [].slice.call(arguments, 1);
-    if (localStorage.getItem('eventTracing') === 'true') {
+    if (isEventTracingEnabled()) {
         console.trace('Event emitted: ' + event, args);
     } else {
         console.debug('Event emitted: ' + event);
     }
 
-    let i, listeners, length;
+    const observer = this._emitObserver;
+    const clock = observer ? (this._emitClock || defaultEmitNow) : null;
+    let i, listeners, length = 0;
 
     if (typeof this.events[event] === 'object') {
         listeners = this._sortListeners(event, this.events[event]);
         length = listeners.length;
+    }
 
+    if (observer) {
+        this._notifyEmitObserver(observer, {
+            kind: 'event',
+            event,
+            listenerCount: length,
+            at: clock(),
+        });
+    }
+
+    if (length > 0) {
         for (i = 0; i < length; i++) {
+            if (!observer) {
+                try {
+                    await listeners[i].listener.apply(this, args);
+                }
+                catch (err) {
+                    console.error(err);
+                    console.trace('Error in event listener');
+                }
+                continue;
+            }
+
+            const record = listeners[i];
+            const frame = { childSyncMs: 0 };
+            this._emitStack.push(frame);
+            const syncStart = clock();
+            let syncEnd = syncStart;
+            let ret;
+            let threw = false;
+
             try {
-                await listeners[i].listener.apply(this, args);
+                ret = record.listener.apply(this, args);
             }
             catch (err) {
+                threw = true;
                 console.error(err);
                 console.trace('Error in event listener');
             }
+            finally {
+                syncEnd = clock();
+                this._emitStack.pop();
+            }
+
+            const syncMs = Math.max(0, syncEnd - syncStart);
+            const selfSyncMs = Math.max(0, syncMs - frame.childSyncMs);
+            if (this._emitStack.length > 0) {
+                this._emitStack[this._emitStack.length - 1].childSyncMs += syncMs;
+            }
+
+            if (!threw) {
+                try {
+                    await ret;
+                }
+                catch (err) {
+                    threw = true;
+                    console.error(err);
+                    console.trace('Error in event listener');
+                }
+            }
+
+            const totalMs = Math.max(syncMs, clock() - syncStart);
+            this._notifyEmitObserver(observer, {
+                kind: 'listener',
+                event,
+                pluginId: record.pluginId || '',
+                listenerName: record.listener?.name || '',
+                source: record.source || '',
+                syncMs,
+                selfSyncMs,
+                totalMs,
+                threw,
+            });
         }
     }
 
@@ -340,26 +438,80 @@ EventEmitter.prototype.emit = async function (event) {
 
 EventEmitter.prototype.emitAndWait = function (event) {
     let args = [].slice.call(arguments, 1);
-    if (localStorage.getItem('eventTracing') === 'true') {
+    if (isEventTracingEnabled()) {
         console.trace('Event emitted: ' + event, args);
     } else {
         console.debug('Event emitted: ' + event);
     }
 
-    let i, listeners, length;
+    const observer = this._emitObserver;
+    const clock = observer ? (this._emitClock || defaultEmitNow) : null;
+    let i, listeners, length = 0;
 
     if (typeof this.events[event] === 'object') {
         listeners = this._sortListeners(event, this.events[event]);
         length = listeners.length;
+    }
 
+    if (observer) {
+        this._notifyEmitObserver(observer, {
+            kind: 'event',
+            event,
+            listenerCount: length,
+            at: clock(),
+        });
+    }
+
+    if (length > 0) {
         for (i = 0; i < length; i++) {
+            if (!observer) {
+                try {
+                    listeners[i].listener.apply(this, args);
+                }
+                catch (err) {
+                    console.error(err);
+                    console.trace('Error in event listener');
+                }
+                continue;
+            }
+
+            const record = listeners[i];
+            const frame = { childSyncMs: 0 };
+            this._emitStack.push(frame);
+            const syncStart = clock();
+            let syncEnd = syncStart;
+            let threw = false;
+
             try {
-                listeners[i].listener.apply(this, args);
+                record.listener.apply(this, args);
             }
             catch (err) {
+                threw = true;
                 console.error(err);
                 console.trace('Error in event listener');
             }
+            finally {
+                syncEnd = clock();
+                this._emitStack.pop();
+            }
+
+            const syncMs = Math.max(0, syncEnd - syncStart);
+            const selfSyncMs = Math.max(0, syncMs - frame.childSyncMs);
+            if (this._emitStack.length > 0) {
+                this._emitStack[this._emitStack.length - 1].childSyncMs += syncMs;
+            }
+
+            this._notifyEmitObserver(observer, {
+                kind: 'listener',
+                event,
+                pluginId: record.pluginId || '',
+                listenerName: record.listener?.name || '',
+                source: record.source || '',
+                syncMs,
+                selfSyncMs,
+                totalMs: syncMs,
+                threw,
+            });
         }
     }
 

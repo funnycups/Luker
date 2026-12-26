@@ -102,4 +102,30 @@ describe('debug-export bridge routing and startup diagnostics', () => {
         }));
         expect(click).toHaveBeenCalledTimes(1);
     });
+
+    test('downloadDebugBundle routes to LukerHarmony.exportDiagnosticsBundle when present', async () => {
+        const exportDiagnosticsBundle = jest.fn();
+        globalThis.window = {
+            LukerHarmony: { exportDiagnosticsBundle },
+        };
+        globalThis.toastr = { success: jest.fn(), error: jest.fn() };
+        globalThis.fetch = jest.fn(() => { throw new Error('should not call fetch'); });
+
+        jest.unstable_mockModule('../public/script.js', () => ({
+            getRequestHeaders: () => ({}),
+        }));
+        jest.unstable_mockModule('../public/scripts/i18n.js', () => ({
+            t: (strings) => strings[0],
+        }));
+        jest.unstable_mockModule('../public/scripts/frontend-log-manager.js', () => ({
+            getFrontendLogsSnapshot: () => ({ entries: [], latestId: 0 }),
+        }));
+
+        const mod = await import('../public/scripts/debug-export.js');
+        await mod.downloadDebugBundle();
+
+        expect(exportDiagnosticsBundle).toHaveBeenCalledTimes(1);
+        expect(globalThis.toastr.success).toHaveBeenCalled();
+        expect(globalThis.fetch).not.toHaveBeenCalled();
+    });
 });
