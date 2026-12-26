@@ -1318,7 +1318,12 @@ export function createSubagentDispatcher({
                                 // See director-runtime.js's main-agent
                                 // path for the matching pattern.
                                 const toolCtx = Object.create(contextForNotes || null);
-                                toolCtx.chat = chat;
+                                Object.defineProperty(toolCtx, 'chat', {
+                                    value: chat,
+                                    configurable: true,
+                                    enumerable: true,
+                                    writable: true,
+                                });
                                 toolCtx.__customToolRegistry = customToolRegistry;
                                 // Mirror director-runtime.js main-agent path:
                                 // thread per-run lorebookFilter into the sub-

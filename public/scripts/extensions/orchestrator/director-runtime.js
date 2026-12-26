@@ -850,7 +850,12 @@ export async function runMainAgentLoop({ handle, profile, eventData, deps }) {
                     // per-call notes adapter, chat slice, and custom-tool
                     // registry.
                     const toolCtx = Object.create(deps?.contextForNotes || null);
-                    toolCtx.chat = deps.chat;
+                    Object.defineProperty(toolCtx, 'chat', {
+                        value: deps.chat,
+                        configurable: true,
+                        enumerable: true,
+                        writable: true,
+                    });
                     toolCtx.__customToolRegistry = customToolRegistry;
                     // Thread the per-run lorebookFilter onto every tool
                     // call. Director runs in the takeover handler that
