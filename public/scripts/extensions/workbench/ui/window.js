@@ -89,6 +89,7 @@ export function createWindow({
     defaultSize = null,
     startCollapsed = false,
     pillVisible = () => true,
+    hasActiveOverlay = () => false,
     uiMode = () => 'simple',
     onUiModeChange = null,
     onExpand = null,
@@ -874,7 +875,7 @@ export function createWindow({
         cancelCornerResize?.();
     }
 
-    const isSurfaceActive = () => !collapsed || pillVisible() || Boolean(winAnim);
+    const isSurfaceActive = () => !collapsed || pillVisible() || Boolean(winAnim) || Boolean(hasActiveOverlay());
 
     const onViewportChange = () => {
         if (destroyed) return;

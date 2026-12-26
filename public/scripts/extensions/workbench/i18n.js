@@ -1080,6 +1080,14 @@ export const ZH_CN = {
     'Open automatically on run': '运行时自动打开',
     'Run panel default size': '运行面板默认大小',
     'Preset name cannot be empty.': '预设名称不能为空。',
+    'Background notifications': '后台通知',
+    'Background system notifications': '后台系统通知',
+    'Notify in background': '后台时发送系统通知',
+    'Open User Settings': '前往用户设置开启',
+    'Send a system notification when AI Assistant or Image Studio finishes while Luker is in the background. In-app notices always remain active.': '当 Luker 处于后台且 AI 问问或画室运行完成时发送系统通知。界面内提醒始终保持开启。',
+    'Enable "Generation Complete Notification" in User Settings first to allow system notifications. In-app notices always remain active.': '需先在用户设置中开启「回复完成通知」才能发送系统通知。界面内提醒始终保持开启。',
+    'AI Assistant reply is ready': 'AI 问问回复已完成',
+    'AI Assistant request failed': 'AI 问问请求失败',
 };
 
 export const ZH_TW = {
@@ -2156,6 +2164,14 @@ export const ZH_TW = {
     'Open automatically on run': '執行時自動開啟',
     'Run panel default size': '執行面板預設大小',
     'Preset name cannot be empty.': '預設名稱不能為空。',
+    'Background notifications': '背景通知',
+    'Background system notifications': '背景系統通知',
+    'Notify in background': '背景時傳送系統通知',
+    'Open User Settings': '前往使用者設定開啟',
+    'Send a system notification when AI Assistant or Image Studio finishes while Luker is in the background. In-app notices always remain active.': '當 Luker 處於背景且 AI 問問或畫室執行完成時傳送系統通知。介面內提醒始終保持開啟。',
+    'Enable "Generation Complete Notification" in User Settings first to allow system notifications. In-app notices always remain active.': '需先在使用者設定中開啟「回覆完成通知」才能傳送系統通知。介面內提醒始終保持開啟。',
+    'AI Assistant reply is ready': 'AI 問問回覆已完成',
+    'AI Assistant request failed': 'AI 問問請求失敗',
 };
 
 const PLUGIN_I18N = createPluginI18n({ 'zh-cn': ZH_CN, 'zh-tw': ZH_TW });

@@ -15,6 +15,7 @@ import { normalizeToolCallRetryMax } from '../../lib/iter-tool-calling.js';
 import { subscribeBindingLifecycle, syncNamedBinding } from '../../lib/binding-lifecycle.js';
 import { accountLocalStorage } from '../../lens-shared/current-account.js';
 import { normalizeRequestId } from '../../lib/request-inspector-tools.js';
+import { readGlobalNotificationSettings } from '../../lib/system-notification.js';
 import { i18n, i18nFormat } from './i18n.js';
 import {
     WORKBENCH_AGENT_REQUEST_SOURCE,
@@ -135,6 +136,7 @@ export const DEFAULT_SETTINGS = {
     seededDefaultCustomTools: false,
     hotkey: 'alt+w',
     defaultSize: 'small',
+    backgroundSystemNotification: true,
 };
 
 const clone = (value) => (value == null ? value : JSON.parse(JSON.stringify(value)));
@@ -203,6 +205,7 @@ export function readSettings(ctx = getContext()) {
     merged.seededDefaultCustomTools = seededInfo.seededDefaultCustomTools;
     merged.uiMode = resolveUiMode(ctx);
     merged.entryMode = normalizeEntryModeFromRaw(finalRaw);
+    merged.backgroundSystemNotification = finalRaw?.backgroundSystemNotification !== false;
     delete merged.pill;
     if (merged.ask && Object.hasOwn(merged.ask, 'allowEdits')) {
         delete merged.ask.allowEdits;
@@ -221,6 +224,7 @@ export function writeSettings(next, ctx = getContext()) {
     copy.seededDefaultCustomTools = copy.seededDefaultCustomTools === true || copy.customTools.length > 0;
     copy.uiMode = copy.uiMode === 'simple' ? 'simple' : 'advanced';
     copy.entryMode = normalizeEntryModeFromRaw(copy);
+    copy.backgroundSystemNotification = copy.backgroundSystemNotification !== false;
     delete copy.pill;
     delete ctx.extensionSettings[LEGACY_SETTINGS_KEY];
     ctx.extensionSettings[SETTINGS_KEY] = copy;
@@ -968,6 +972,36 @@ export function openConnectionManagerDrawer(mode = 'chat') {
     return Boolean(iconEl || target);
 }
 
+/** Opens the User Settings drawer on the Notifications tab and focuses the global notification switch. */
+export function openUserSettingsNotificationControl(doc = globalThis.document) {
+    if (!doc) return false;
+    const panel = doc.getElementById('user-settings-block');
+    const drawerIcon = doc.querySelector('#user-settings-button .drawer-icon');
+    if (drawerIcon && (!panel || !panel.classList.contains('openDrawer'))) {
+        drawerIcon.click();
+    }
+    const tabBtn = doc.getElementById('us_tab_notifications');
+    const notifPanel = doc.getElementById('us_panel_notifications');
+    if (tabBtn && (tabBtn.getAttribute('aria-selected') !== 'true' || notifPanel?.hidden)) {
+        tabBtn.click();
+    }
+    const target = doc.getElementById('message_complete_notification');
+    if (target) {
+        const focusAndScroll = () => {
+            if (typeof target.scrollIntoView === 'function') {
+                target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+            }
+            target.focus?.({ preventScroll: true });
+        };
+        if (typeof globalThis.requestAnimationFrame === 'function') {
+            globalThis.requestAnimationFrame(focusAndScroll);
+        } else {
+            focusAndScroll();
+        }
+    }
+    return Boolean(drawerIcon || tabBtn || target);
+}
+
 /** 读取简易版主页所需的实时快捷状态（函数调用开关、全局后台辅助模型与预设）。 */
 export function readSimpleControls(ctx = getContext()) {
     const cmState = getConnectionManagerApi(ctx)?.getState?.() || {};
@@ -1215,6 +1249,8 @@ export function createLukerSource(registry = defaultRegistry) {
         hasEnabledRunPanelProducer: () => hasEnabledRunPanelProducer(registry),
         openConnectionManagerDrawer: (mode) => openConnectionManagerDrawer(mode),
         openPlugDrawer: (mode, profileId) => openPlugDrawer(mode, profileId),
+        openUserSettingsNotifications: () => openUserSettingsNotificationControl(),
+        readGlobalNotificationSettings: () => readGlobalNotificationSettings(getContext()),
         readApiState: () => readApiState(),
         getQuickProviderCatalog: (mode) => getQuickProviderCatalog(mode),
         selectMainApiProfile: (id) => selectMainApiProfile(id, getContext(), registry),

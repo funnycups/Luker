@@ -9923,5 +9923,9 @@
     "The following World/Lorebooks contain unreadable data and cannot be moved to trash. Permanently delete them? This cannot be undone.": "以下世界書包含損壞資料，無法移入回收桶。確定要永久刪除嗎？此操作無法撤銷。",
     "The following presets contain unreadable data and cannot be moved to trash. Permanently delete them? This cannot be undone.": "以下預設包含損壞資料，無法移入回收桶。確定要永久刪除嗎？此操作無法撤銷。",
     "The following themes contain unreadable data and cannot be moved to trash. Permanently delete them? This cannot be undone.": "以下主題包含損壞資料，無法移入回收桶。確定要永久刪除嗎？此操作無法撤銷。",
-    "This Quick Reply Set contains unreadable data and cannot be moved to trash. Permanently delete it? This cannot be undone.": "此快速回覆集包含損壞資料，無法移入回收桶。確定要永久刪除嗎？此操作無法撤銷。"
+    "This Quick Reply Set contains unreadable data and cannot be moved to trash. Permanently delete it? This cannot be undone.": "此快速回覆集包含損壞資料，無法移入回收桶。確定要永久刪除嗎？此操作無法撤銷。",
+    "Image Studio generated ${0} image(s)": "畫室已生成 ${0} 張圖片",
+    "Image Studio reply is ready": "畫室回覆已完成",
+    "Image Studio request failed": "畫室請求失敗",
+    "Image Studio finished regenerating image": "畫室圖片已重新生成"
 }

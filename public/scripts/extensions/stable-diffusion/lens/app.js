@@ -89,6 +89,30 @@ export function mountSdLens({
             renderTopBar();
             hostApp?.refreshBadges?.();
         },
+        isHostOpen() {
+            return hostApp?.isOpen?.() !== false;
+        },
+        openStudioSession(sessionId) {
+            const targetId = String(sessionId || '').trim();
+            if (typeof hostApp?.open === 'function') {
+                return hostApp.open({
+                    ws: 'sd',
+                    subview: 'studio',
+                    ...(targetId ? { sessionId: targetId } : {}),
+                });
+            }
+            app.switchView('studio', targetId ? { sessionId: targetId } : {});
+            return { opened: true };
+        },
+        hasBackgroundNotifier() {
+            return typeof hostApp?.notifyBackgroundResult === 'function';
+        },
+        notifyBackgroundResult(payload) {
+            return hostApp?.notifyBackgroundResult?.(payload);
+        },
+        dismissBackgroundNotification(id) {
+            hostApp?.dismissBackgroundNotification?.(id);
+        },
     };
 
     const views = {

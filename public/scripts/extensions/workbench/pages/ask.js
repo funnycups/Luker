@@ -37,6 +37,7 @@ import {
 } from '../model/compaction.js';
 import { titleFrom, toSessionSummary } from '../model/sessions.js';
 import { withActivityLease } from '../model/activity.js';
+import { isPageForeground } from '../../../lib/system-notification.js';
 import {
     createImageAttachmentTray,
     renderMessageAttachments,
@@ -227,6 +228,8 @@ export function createAskPage(app) {
 
     let session = null;
     let pendingSessionId = '';
+    let pinnedForeignSessionId = '';
+    let pinnedFromContextKey = '';
     let recentSessions = [];
     const sessionScopes = new Map();
     let selectionVersion = 0;
@@ -242,6 +245,8 @@ export function createAskPage(app) {
     let historySelectControl = null;
     const diffCardErrors = new Map();
     const localUndoneTurnIds = new Set();
+
+    const getCtx = () => app.source?.getContext?.() ?? globalThis.Luker?.getContext?.() ?? globalThis.lukerContext ?? null;
 
     function validChatTarget(t) {
         if (!t || typeof t !== 'object') return null;
@@ -259,8 +264,8 @@ export function createAskPage(app) {
 
     function currentScope() {
         const snap = app.snapshot?.();
-        const ctx = globalThis.Luker?.getContext?.() ?? globalThis.lukerContext ?? null;
-        const resolved = validChatTarget(snap?.chat?.target) || validChatTarget(ctx?.resolveChatStateTarget?.());
+        const ctx = getCtx();
+        const resolved = validChatTarget(ctx?.resolveChatStateTarget?.()) || validChatTarget(snap?.chat?.target);
         if (resolved) return { scope: 'chat', target: resolved };
         if (ctx?.groupId && Array.isArray(ctx.groups)) {
             const g = ctx.groups.find(x => String(x.id) === String(ctx.groupId));
@@ -279,7 +284,7 @@ export function createAskPage(app) {
     }
 
     function currentCharAvatar() {
-        const ctx = globalThis.Luker?.getContext?.() ?? globalThis.lukerContext ?? null;
+        const ctx = getCtx();
         if (ctx) {
             if (ctx.groupId) return '';
             const fromCtx = String(ctx.characters?.[ctx.characterId]?.avatar || '').trim();
@@ -291,7 +296,7 @@ export function createAskPage(app) {
     }
 
     function currentPresetRef() {
-        const ctx = globalThis.Luker?.getContext?.() ?? globalThis.lukerContext ?? null;
+        const ctx = getCtx();
         if (ctx?.presets?.getSelected) {
             const selected = ctx.presets.getSelected('openai');
             if (selected?.name) return JSON.parse(JSON.stringify(selected));
@@ -357,8 +362,6 @@ export function createAskPage(app) {
             || (!session && pendingNewSelection === selectionVersion),
         );
     }
-
-    const getCtx = () => app.source?.getContext?.() ?? globalThis.Luker?.getContext?.() ?? globalThis.lukerContext ?? null;
 
     function getBudgetConfig() {
         const raw = app.source?.resolveAskBudget?.();
@@ -721,6 +724,8 @@ export function createAskPage(app) {
             button(i18n('New conversation'), () => {
                 selectionVersion++;
                 pendingSessionId = '';
+                pinnedForeignSessionId = '';
+                pinnedFromContextKey = '';
                 session = null;
                 paintHead();
                 paintBody({ scroll: 'bottom' });
@@ -751,6 +756,8 @@ export function createAskPage(app) {
             if (session?.id === id) {
                 selectionVersion++;
                 session = null;
+                pinnedForeignSessionId = '';
+                pinnedFromContextKey = '';
             }
             paintHead();
             paintBody({ scroll: 'bottom' });
@@ -779,6 +786,8 @@ export function createAskPage(app) {
             async (pickedId) => {
                 const version = ++selectionVersion;
                 pendingSessionId = '';
+                pinnedForeignSessionId = '';
+                pinnedFromContextKey = '';
                 if (!pickedId) {
                     session = null;
                     paintHead();
@@ -788,6 +797,7 @@ export function createAskPage(app) {
                 const cached = recentSessions.find(s => s.id === pickedId) || null;
                 if (cached && Array.isArray(cached.turns)) {
                     session = cached;
+                    if (isVisible()) app.dismissBackgroundNotification?.(`ask:${cached.id}`);
                     paintBody({ scroll: 'bottom' });
                 }
                 if (!store) return;
@@ -796,6 +806,7 @@ export function createAskPage(app) {
                     const loaded = await store.get(pickedId, targetScope);
                     if (version !== selectionVersion) return;
                     session = loaded || (Array.isArray(cached?.turns) ? cached : null);
+                    if (session?.id && isVisible()) app.dismissBackgroundNotification?.(`ask:${session.id}`);
                     paintHead();
                     paintBody({ scroll: 'bottom' });
                 } catch (err) {
@@ -1017,6 +1028,8 @@ export function createAskPage(app) {
             const created = await store.create({ kind: 'ask', title: i18nFormat('${0} (branch)', src.title), forkedFrom: src.title, turns }, targetScope);
             sessionScopes.set(created.id, { kind: created.kind || 'ask', scopeOpts: targetScope });
             selectionVersion++;
+            pinnedForeignSessionId = '';
+            pinnedFromContextKey = '';
             session = created;
             await refreshRecent();
             paintHead();
@@ -1241,6 +1254,7 @@ export function createAskPage(app) {
         let turnPersisted = false;
         let aiTurnSaved = false;
         let capturedPathsToGuard = [];
+        let completionNotice = null;
         const ctx = getCtx();
         try {
             let attachments = [];
@@ -1412,6 +1426,17 @@ export function createAskPage(app) {
                     sent: result.sent,
                     at: Date.now(),
                 };
+                if (!controller.signal.aborted) {
+                    completionNotice = {
+                        id: `ask:${ownerId}`,
+                        kind: 'ask',
+                        title: translate('AI Assistant', 'wb_ai_assistant'),
+                        statusText: i18n('AI Assistant reply is ready'),
+                        previewText: turn.answer,
+                        error: false,
+                        tag: `luker-workbench-ask-${ownerId}`,
+                    };
+                }
             } catch (err) {
                 const partialChanges = Array.isArray(err?.changes) ? err.changes : [];
                 const historyId = partialChanges.length > 0 && err?.turnId
@@ -1427,6 +1452,17 @@ export function createAskPage(app) {
                     reads: Array.isArray(err?.reads) ? err.reads : run.steps.slice(),
                     at: Date.now(),
                 };
+                if (!controller.signal.aborted) {
+                    completionNotice = {
+                        id: `ask:${ownerId}`,
+                        kind: 'ask',
+                        title: translate('AI Assistant', 'wb_ai_assistant'),
+                        statusText: i18n('AI Assistant request failed'),
+                        previewText: turn.error,
+                        error: true,
+                        tag: `luker-workbench-ask-${ownerId}`,
+                    };
+                }
             }
 
             const finished = await store.get(ownerId, ownerScope);
@@ -1452,7 +1488,30 @@ export function createAskPage(app) {
             }
             return { persisted: turnPersisted };
         } catch (err) {
-            app.toast(String(err?.message || err), { error: true });
+            const errMsg = String(err?.message || err);
+            const inViewNow = Boolean(isVisible() && ownerId && session?.id === ownerId);
+            const foregroundNow = isPageForeground(el.ownerDocument || globalThis.document);
+            if (ownerId && turnPersisted && !controller?.signal?.aborted) {
+                if (inViewNow) {
+                    app.toast(errMsg, { error: true });
+                }
+                if (!inViewNow || !foregroundNow) {
+                    completionNotice = {
+                        id: `ask:${ownerId}`,
+                        kind: 'ask',
+                        title: translate('AI Assistant', 'wb_ai_assistant'),
+                        statusText: i18n('AI Assistant request failed'),
+                        previewText: errMsg,
+                        error: true,
+                        tag: `luker-workbench-ask-${ownerId}`,
+                    };
+                } else {
+                    completionNotice = null;
+                }
+            } else {
+                completionNotice = null;
+                app.toast(errMsg, { error: true });
+            }
             return { persisted: turnPersisted };
         } finally {
             if (!turnPersisted && newlyCreatedAttachmentPaths.length > 0) {
@@ -1486,6 +1545,17 @@ export function createAskPage(app) {
             } else {
                 paintOpts();
             }
+            if (completionNotice && ownerId && (aiTurnSaved || completionNotice.error)) {
+                const targetSessionId = ownerId;
+                const inView = Boolean(isVisible() && session?.id === targetSessionId);
+                app.notifyBackgroundResult?.({
+                    ...completionNotice,
+                    inView,
+                    onOpen: () => {
+                        void app.open({ page: 'ask', sessionId: targetSessionId });
+                    },
+                });
+            }
         }
     }
 
@@ -1496,8 +1566,24 @@ export function createAskPage(app) {
 
     async function syncScopeChange({ fetchRecent = true } = {}) {
         const nextKey = activeContextKey();
+        const isPinnedInSameContext = Boolean(
+            session
+            && session.id === pinnedForeignSessionId
+            && pinnedFromContextKey
+            && nextKey === pinnedFromContextKey,
+        );
         if (nextKey === activeScopeKey) return;
         activeScopeKey = nextKey;
+        if (isPinnedInSameContext) {
+            recentSessions = [];
+            if (!fetchRecent) return;
+            paintHead();
+            await refreshRecent();
+            if (activeScopeKey === nextKey) paintHead();
+            return;
+        }
+        pinnedForeignSessionId = '';
+        pinnedFromContextKey = '';
         selectionVersion++;
         if (session && !isScopeInCurrentContext(scopeOf(session))) {
             session = null;
@@ -1545,28 +1631,57 @@ export function createAskPage(app) {
             const prevKey = activeScopeKey;
             const nextKey = activeContextKey();
             activeScopeKey = nextKey;
-            if ((prevKey && prevKey !== nextKey) || (session && !isScopeInCurrentContext(scopeOf(session)))) {
+            const hasExplicitSessionId = typeof o.sessionId === 'string' && o.sessionId.trim().length > 0;
+            const keepPinnedForeign = Boolean(
+                session
+                && session.id === pinnedForeignSessionId
+                && pinnedFromContextKey
+                && nextKey === pinnedFromContextKey,
+            );
+            if (
+                !hasExplicitSessionId
+                && !keepPinnedForeign
+                && ((prevKey && prevKey !== nextKey) || (session && !isScopeInCurrentContext(scopeOf(session))))
+            ) {
                 selectionVersion++;
                 session = null;
                 pendingSessionId = '';
+                pinnedForeignSessionId = '';
+                pinnedFromContextKey = '';
                 recentSessions = [];
             }
             if (o.newSession) {
                 selectionVersion++;
                 session = null;
-                pendingSessionId = typeof o.sessionId === 'string' ? o.sessionId.trim() : '';
-            } else if (typeof o.sessionId === 'string' && o.sessionId.trim()) {
+                pendingSessionId = hasExplicitSessionId ? o.sessionId.trim() : '';
+                pinnedForeignSessionId = '';
+                pinnedFromContextKey = '';
+            } else if (hasExplicitSessionId) {
                 const requestedId = o.sessionId.trim();
                 const loaded = await loadSessionAcrossContext(requestedId);
                 if (loaded) {
                     selectionVersion++;
                     session = loaded;
                     pendingSessionId = '';
+                    const liveKeyAfterLoad = activeContextKey();
+                    activeScopeKey = liveKeyAfterLoad;
+                    if (isScopeInCurrentContext(scopeOf(loaded))) {
+                        pinnedForeignSessionId = '';
+                        pinnedFromContextKey = '';
+                    } else {
+                        pinnedForeignSessionId = loaded.id;
+                        pinnedFromContextKey = liveKeyAfterLoad;
+                    }
                 } else {
                     selectionVersion++;
                     session = null;
                     pendingSessionId = requestedId;
+                    pinnedForeignSessionId = '';
+                    pinnedFromContextKey = '';
                 }
+            }
+            if (session?.id && isVisible()) {
+                app.dismissBackgroundNotification?.(`ask:${session.id}`);
             }
             syncInputPlaceholder();
             paintChips();

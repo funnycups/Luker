@@ -5,6 +5,12 @@
 
 import { resolvePublicAssetUrl } from '../../lib/asset-url.js';
 import { cleanupPopupChildOverlays, hasOpenPopupChildOverlay } from '../../lib/popup-dialog.js';
+import {
+    formatNotificationBody,
+    isPageForeground,
+    readGlobalNotificationSettings,
+    sendSystemNotification,
+} from '../../lib/system-notification.js';
 import { i18n, i18nFormat, translate } from './i18n.js';
 import { h, put, clear, debounce, formatTokens, scrollChildIntoView } from '../../lens-shared/util.js';
 import { emptyState } from '../../lens-shared/ui.js';
@@ -245,6 +251,12 @@ export function mountWorkbench({
         }
     }
 
+    const NOTICE_DISPLAY_MS = 10000;
+    const activeNotices = new Map();
+    const pendingNotices = new Map();
+    let noticeSeq = 0;
+    let toast = null;
+
     const win = createWindow({
         title: i18n('Workbench'),
         theme: () => theme,
@@ -252,6 +264,7 @@ export function mountWorkbench({
         onThemeToggle: () => { theme = theme === 'dark' ? 'light' : 'dark'; savePrefs({ theme }); },
         startCollapsed,
         pillVisible: () => resolvePillVisible(),
+        hasActiveOverlay: () => activeNotices.size > 0 || Boolean(toast && !toast.hidden),
         uiMode: () => registry.getUiMode(),
         onUiModeChange: (next) => {
             void app.setUiMode(next).catch((err) => {
@@ -296,8 +309,145 @@ export function mountWorkbench({
     const rail = h('nav', { class: 'wb-rail', role: 'tablist', 'aria-label': i18n('Workbench') });
     const main = h('main', { class: 'wb-main' });
     put(win.body, simpleNavHost, rail, main);
-    const toast = h('div', { class: 'wb-toast', role: 'status', 'aria-live': 'polite', hidden: true });
-    put(win.layer, toast);
+    toast = h('div', { class: 'wb-toast', role: 'status', 'aria-live': 'polite', hidden: true });
+    const toastStack = h('div', { class: 'wb-toast-stack', role: 'region', 'aria-label': i18n('Background notifications') }, toast);
+    put(win.layer, toastStack);
+
+    function dismissBackgroundNotification(rawId) {
+        const id = String(rawId || '').trim();
+        if (!id) return;
+        pendingNotices.delete(id);
+        const active = activeNotices.get(id);
+        if (!active) return;
+        clearTimeout(active.timer);
+        active.el.remove();
+        activeNotices.delete(id);
+    }
+
+    function renderNoticeCard(entry) {
+        if (destroyed) return;
+        const prev = activeNotices.get(entry.id);
+        if (prev) {
+            clearTimeout(prev.timer);
+            prev.el.remove();
+            activeNotices.delete(entry.id);
+        }
+        const openBtn = typeof entry.onOpen === 'function'
+            ? h('button', {
+                type: 'button',
+                class: 'wb-toast-btn wb-notice-open',
+                dataset: { wbNoticeAction: 'open' },
+                onClick: () => {
+                    dismissBackgroundNotification(entry.id);
+                    try {
+                        entry.onOpen();
+                    } catch (err) {
+                        console.error('[workbench] background notice onOpen failed:', err);
+                    }
+                },
+            }, icon('eye', { size: 13 }), h('span', { text: entry.actionLabel || i18n('View') }))
+            : null;
+        const closeBtn = h('button', {
+            type: 'button',
+            class: 'wb-notice-close',
+            dataset: { wbNoticeAction: 'dismiss' },
+            'aria-label': i18n('Dismiss'),
+            title: i18n('Dismiss'),
+            onClick: () => dismissBackgroundNotification(entry.id),
+        }, icon('x', { size: 13 }));
+        const subText = entry.statusText && entry.statusText !== entry.title ? entry.statusText : '';
+        const card = h('div', {
+            class: `wb-notice ${entry.error ? 'is-error' : ''}`.trim(),
+            role: entry.error ? 'alert' : 'status',
+            'aria-live': entry.error ? 'assertive' : 'polite',
+            dataset: { noticeId: entry.id, ...(entry.kind ? { noticeKind: entry.kind } : {}) },
+        },
+        icon(entry.error ? 'alert' : 'check', { size: 15, className: 'wb-notice-icon' }),
+        h('div', { class: 'wb-notice-main' },
+            entry.title ? h('div', { class: 'wb-notice-title', text: entry.title }) : null,
+            subText ? h('div', { class: 'wb-notice-sub', text: subText }) : null),
+        h('div', { class: 'wb-notice-acts' }, openBtn, closeBtn));
+
+        toastStack.insertBefore(card, toast);
+        const timer = setTimeout(() => {
+            dismissBackgroundNotification(entry.id);
+        }, NOTICE_DISPLAY_MS);
+        activeNotices.set(entry.id, { el: card, timer });
+        win.refresh({ immediate: true });
+    }
+
+    const hostDocForNotices = container?.ownerDocument || globalThis.document;
+    const hostWinForNotices = hostDocForNotices?.defaultView || globalThis.window;
+
+    function flushPendingNotices() {
+        if (destroyed || pendingNotices.size === 0) return;
+        if (!isPageForeground(hostDocForNotices)) return;
+        const queued = [...pendingNotices.values()];
+        pendingNotices.clear();
+        for (const entry of queued) {
+            renderNoticeCard(entry);
+        }
+    }
+
+    hostDocForNotices?.addEventListener?.('visibilitychange', flushPendingNotices);
+    hostWinForNotices?.addEventListener?.('focus', flushPendingNotices);
+
+    function notifyBackgroundResult(payload = {}) {
+        if (destroyed || !payload || typeof payload !== 'object') {
+            return { inApp: 'skipped', system: { sent: false, channel: 'none' } };
+        }
+        const id = String(payload.id || '').trim() || `wb_notice_${++noticeSeq}`;
+        const title = String(payload.title || i18n('Workbench')).trim();
+        const statusText = String(payload.statusText || '').trim();
+        const previewText = String(payload.previewText || '').trim();
+        const error = Boolean(payload.error);
+        const inView = Boolean(payload.inView);
+        const onOpen = typeof payload.onOpen === 'function' ? payload.onOpen : null;
+        const actionLabel = String(payload.actionLabel || '').trim();
+        const kind = String(payload.kind || '').trim();
+        const tag = String(payload.tag || `luker-workbench-${id}`).trim();
+
+        const doc = win.layer.ownerDocument || hostDocForNotices;
+        const hostWin = doc?.defaultView || hostWinForNotices;
+        const pageForeground = isPageForeground(doc);
+
+        let inApp = 'skipped';
+        if (!inView) {
+            const entry = { id, kind, title, statusText, error, onOpen, actionLabel };
+            if (pageForeground) {
+                pendingNotices.delete(id);
+                renderNoticeCard(entry);
+                inApp = 'shown';
+            } else {
+                dismissBackgroundNotification(id);
+                pendingNotices.set(id, entry);
+                inApp = 'deferred';
+            }
+        }
+
+        let system = { sent: false, channel: 'none' };
+        const globalNotif = app.globalNotificationSettings();
+        const systemAllowed = Boolean(globalNotif?.enabled && settings?.backgroundSystemNotification !== false);
+        if (!pageForeground && systemAllowed) {
+            const body = formatNotificationBody({
+                statusText: statusText || title,
+                previewText,
+                detailMode: globalNotif.detailMode,
+            });
+            system = sendSystemNotification({
+                title,
+                body,
+                tag,
+                win: hostWin,
+                onClick: () => {
+                    dismissBackgroundNotification(id);
+                    onOpen?.();
+                },
+            });
+        }
+
+        return { inApp, system };
+    }
 
     function refreshSurface({ reload = true } = {}) {
         const fresh = activeSource.readSettings?.();
@@ -529,6 +679,11 @@ export function mountWorkbench({
             win.collapse();
             return activeSource.openPlugDrawer?.(mode, profileId) ?? activeSource.openConnectionManagerDrawer?.(mode) ?? false;
         },
+        openUserSettingsNotifications: () => {
+            win.collapse();
+            return activeSource.openUserSettingsNotifications?.() ?? false;
+        },
+        globalNotificationSettings: () => activeSource.readGlobalNotificationSettings?.() ?? readGlobalNotificationSettings(liveContext()),
         readApiState: () => activeSource.readApiState?.() ?? {
             available: false,
             selectedProfileId: '',
@@ -698,6 +853,8 @@ export function mountWorkbench({
             win.refresh();
         },
         toast: showToast,
+        notifyBackgroundResult,
+        dismissBackgroundNotification,
         refresh: () => refreshSurface({ reload: true }),
         reload: () => load(),
         collapse: () => win.collapse(),
@@ -1061,7 +1218,7 @@ export function mountWorkbench({
         return next.show?.(opts);
     }
 
-    function showToast(text, { action = '', onAction = null, error = false, warn = false, duration = 3500 } = {}) {
+    function showToast(text, { action = '', actionIcon = 'undo', onAction = null, error = false, warn = false, duration = 3500 } = {}) {
         clearTimeout(toastTimer);
         clear(toast);
         toast.classList.toggle('is-error', Boolean(error));
@@ -1071,10 +1228,11 @@ export function mountWorkbench({
             icon(error || warn ? 'alert' : 'check', { size: 15 }),
             h('span', { text }),
             action
-                ? h('button', { type: 'button', class: 'wb-toast-btn', onClick: () => { toast.hidden = true; onAction?.(); } }, icon('undo', { size: 13 }), h('span', { text: action }))
+                ? h('button', { type: 'button', class: 'wb-toast-btn', onClick: () => { toast.hidden = true; onAction?.(); } }, actionIcon ? icon(actionIcon, { size: 13 }) : null, h('span', { text: action }))
                 : null,
         );
         toast.hidden = false;
+        win.refresh({ immediate: true });
         toastTimer = setTimeout(() => { toast.hidden = true; }, action ? Math.max(duration, 10000) : duration);
     }
 
@@ -1197,6 +1355,14 @@ export function mountWorkbench({
         activePresetPackModal = null;
         closeFloatingDialogs();
         clearTimeout(toastTimer);
+        hostDocForNotices?.removeEventListener?.('visibilitychange', flushPendingNotices);
+        hostWinForNotices?.removeEventListener?.('focus', flushPendingNotices);
+        pendingNotices.clear();
+        for (const active of activeNotices.values()) {
+            clearTimeout(active.timer);
+            active.el.remove();
+        }
+        activeNotices.clear();
         cancelRailScrollRaf();
         unsubscribeSource();
         unsubscribeRegistry();

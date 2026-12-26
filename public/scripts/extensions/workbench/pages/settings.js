@@ -58,6 +58,18 @@ export function createSettingsPage(app) {
     const unsubDockPrefs = subscribeRunDockPrefs(() => {
         if (el.isConnected) paint();
     });
+    let lastGlobalNotifEnabled = null;
+    const readGlobalNotif = () => app.globalNotificationSettings?.() ?? { enabled: false, detailMode: 'content' };
+    const onGlobalNotificationControlEvent = (event) => {
+        if (event?.target?.id !== 'message_complete_notification') return;
+        queueMicrotask(() => {
+            if (!el.isConnected || isLukerSelectActive(el)) return;
+            paint();
+        });
+    };
+    const hostDoc = globalThis.document;
+    hostDoc?.addEventListener?.('change', onGlobalNotificationControlEvent);
+    hostDoc?.addEventListener?.('input', onGlobalNotificationControlEvent);
 
     function activeRows() {
         return knownRoles();
@@ -717,6 +729,34 @@ export function createSettingsPage(app) {
                     setRow(i18n('Workbench default size'), null, select([{ value: 'small', label: i18n('Small window') }, { value: 'large', label: i18n('Large window') }], s.defaultSize === 'large' ? 'large' : 'small', (v) => { const next = v === 'large' ? 'large' : 'small'; edit(n => { n.defaultSize = next; }); app.setWindowSize?.(next); paint(); }, { ariaLabel: i18n('Workbench default size') })),
                     setRow(i18n('Run panel'), null, checkRow({ checked: getRunDockPrefs().autoOpen !== false, label: i18n('Open automatically on run'), onChange: (v) => { setRunDockPrefs({ autoOpen: Boolean(v) }); paint(); } })),
                     setRow(i18n('Run panel default size'), null, select([{ value: 'small', label: i18n('Small window') }, { value: 'large', label: i18n('Large window') }], getRunDockPrefs().defaultSize === 'large' ? 'large' : 'small', (v) => { setRunDockPrefs({ defaultSize: v === 'large' ? 'large' : 'small' }); paint(); }, { ariaLabel: i18n('Run panel default size') })),
+                    (() => {
+                        const globalNotif = readGlobalNotif();
+                        lastGlobalNotifEnabled = Boolean(globalNotif.enabled);
+                        const checked = s.backgroundSystemNotification !== false;
+                        const toggle = checkRow({
+                            checked,
+                            disabled: !globalNotif.enabled,
+                            label: i18n('Notify in background'),
+                            onChange: (v) => {
+                                edit(n => { n.backgroundSystemNotification = Boolean(v); });
+                                paint();
+                            },
+                        });
+                        toggle.dataset.wbSetting = 'background-system-notification';
+                        const noteContent = globalNotif.enabled
+                            ? i18n('Send a system notification when AI Assistant or Image Studio finishes while Luker is in the background. In-app notices always remain active.')
+                            : (() => {
+                                const guideLink = link(i18n('Open User Settings'), () => {
+                                    app.openUserSettingsNotifications?.();
+                                });
+                                guideLink.dataset.wbAction = 'open-user-settings-notifications';
+                                return h('span', null,
+                                    i18n('Enable "Generation Complete Notification" in User Settings first to allow system notifications. In-app notices always remain active.'),
+                                    ' ',
+                                    guideLink);
+                            })();
+                        return setRow(i18n('Background system notifications'), noteContent, toggle);
+                    })(),
                     setRow(i18n('Shortcut'), i18n('Can also be opened from the wand menu'), select([{ value: 'alt+w', label: 'Alt + W' }, { value: '', label: i18n('No shortcut') }], s.hotkey ?? 'alt+w', (v) => edit(n => { n.hotkey = v; }), { ariaLabel: i18n('Shortcut') })),
                     setRow(i18n('Window and entry position'), i18n('Drag the title bar to move, the bottom-right corner to resize, double-click the title bar to maximize'), button(i18n('Reset position'), () => { app.resetWindowPosition?.(); resetRunDockPosition(); app.toast(i18n('Window position restored')); }, { className: 'is-sm' })))),
             rulesSection());
@@ -774,7 +814,10 @@ export function createSettingsPage(app) {
     }
 
     function setRow(name, note, control) {
-        return h('div', { class: 'wb-setrow' }, h('div', null, h('div', { class: 'wb-setrow-name', text: name }), note ? h('div', { class: 'wb-note', text: note }) : null), control);
+        const noteEl = note instanceof Node
+            ? h('div', { class: 'wb-note' }, note)
+            : (note ? h('div', { class: 'wb-note', text: note }) : null);
+        return h('div', { class: 'wb-setrow' }, h('div', null, h('div', { class: 'wb-setrow-name', text: name }), noteEl), control);
     }
 
     return {
@@ -802,6 +845,10 @@ export function createSettingsPage(app) {
             choicesVersion++;
             choices = null;
             if (el.isConnected) {
+                const nextGlobalNotifEnabled = Boolean(readGlobalNotif().enabled);
+                if (lastGlobalNotifEnabled !== nextGlobalNotifEnabled) {
+                    paint();
+                }
                 void ensureChoices();
             }
         },
@@ -829,6 +876,8 @@ export function createSettingsPage(app) {
             paint();
         },
         destroy() {
+            hostDoc?.removeEventListener?.('change', onGlobalNotificationControlEvent);
+            hostDoc?.removeEventListener?.('input', onGlobalNotificationControlEvent);
             destroyLukerSelectsIn(el);
             unsubDockPrefs?.();
             aiSummary.destroy();
