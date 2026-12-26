@@ -121,6 +121,7 @@ import { commitTrashToken, restoreTrashToken } from './lib/trash-client.js';
 import { peekPresetSlot, readPresetDocumentSync, setPresetSlotHydrated } from './util/lazy-preset-slots.js';
 import { clearPresetDeleted, hydrateIndexedPresetEntries } from './util/preset-hydration.js';
 import { enhanceLukerSelect, refreshOpenLukerSelect, syncLukerSelect, syncLukerSelectsIn } from './lens-shared/select.js';
+import { isElementInHiddenContainer, setElementVisible } from './lens-shared/deferred-ui-refresh.js';
 import {
     areLookupNamesEqual,
     compareIgnoreCaseAndAccents,
@@ -142,6 +143,7 @@ import {
     isValidUrl,
     parseJsonFile,
     resetScrollHeight,
+    resetScrollHeights,
     stringFormat,
     toggleDrawer,
     uuidv4,
@@ -6992,28 +6994,24 @@ async function syncOpenAIPresetUiAfterApply() {
     syncReasoningEffortUI();
 
     if (!CSS.supports('field-sizing', 'content')) {
-        const autoHeightSelectors = [
-            '#send_if_empty_textarea',
-            '#newchat_prompt_textarea',
-            '#newgroupchat_prompt_textarea',
-            '#newexamplechat_prompt_textarea',
-            '#continue_nudge_prompt_textarea',
-            '#wi_format_textarea',
-            '#scenario_format_textarea',
-            '#personality_format_textarea',
-            '#group_nudge_prompt_textarea',
-            '#claude_assistant_prefill',
-            '#kimi_partial_content',
-            '#continue_postifx',
+        const autoHeightIds = [
+            'send_if_empty_textarea',
+            'newchat_prompt_textarea',
+            'newgroupchat_prompt_textarea',
+            'newexamplechat_prompt_textarea',
+            'continue_nudge_prompt_textarea',
+            'wi_format_textarea',
+            'scenario_format_textarea',
+            'personality_format_textarea',
+            'group_nudge_prompt_textarea',
+            'claude_assistant_prefill',
+            'kimi_partial_content',
+            'continue_postifx',
         ];
-
-        for (const selector of autoHeightSelectors) {
-            const element = $(selector);
-            if (!element.length) {
-                continue;
-            }
-            await resetScrollHeight(element);
-        }
+        const visibleTextareas = autoHeightIds
+            .map((id) => document.getElementById(id))
+            .filter((el) => el instanceof HTMLElement && !isElementInHiddenContainer(el));
+        resetScrollHeights(visibleTextareas);
     }
 
     $('#openai_logit_bias_preset').trigger('change');
@@ -7694,7 +7692,10 @@ function syncReasoningEffortUI() {
     const $effort = $('#openai_reasoning_effort');
     const $thoughts = $('#openai_show_thoughts');
 
-    $('#openai_show_thoughts_block').toggle(supportsReasoningOutput(source, { isCustomEndpoint }));
+    setElementVisible(
+        document.getElementById('openai_show_thoughts_block'),
+        supportsReasoningOutput(source, { isCustomEndpoint }),
+    );
 
     if (options.length > 0) {
         const stored = normalizeReasoningToken(oai_settings.reasoning_effort_by_source?.[source] ?? 'auto');
@@ -7709,7 +7710,11 @@ function syncReasoningEffortUI() {
 
     const hint = getReasoningHint(source);
     const hintText = hint ? translate(REASONING_HINT_TEXT[hint] ?? '') : '';
-    $('#openai_reasoning_effort_hint').toggle(Boolean(hintText)).text(hintText);
+    const hintEl = document.getElementById('openai_reasoning_effort_hint');
+    if (hintEl) {
+        hintEl.textContent = hintText;
+        setElementVisible(hintEl, Boolean(hintText));
+    }
 
     const thinkingOff = $effort.val() === 'off';
     $thoughts.prop('disabled', thinkingOff);
@@ -8551,9 +8556,9 @@ function getComparableOpenAIPresetBody(presetBody, fallbackSettings = oai_settin
         }
 
         if (normalizedPresetBody[presetKey] !== undefined) {
-            comparable[presetKey] = structuredClone(normalizedPresetBody[presetKey]);
+            comparable[presetKey] = normalizedPresetBody[presetKey];
         } else {
-            comparable[presetKey] = structuredClone(fallbackSettings?.[settingKey]);
+            comparable[presetKey] = fallbackSettings?.[settingKey];
         }
     }
 
@@ -8663,14 +8668,15 @@ function normalizePromptOrderForUnsavedCheck(promptOrder) {
 }
 
 function normalizeComparableOpenAIPresetBodyTypes(body) {
-    const normalized = body && typeof body === 'object' ? structuredClone(body) : {};
+    const source = body && typeof body === 'object' ? body : {};
+    const normalized = {};
 
     for (const [presetKey, [, settingKey, isCheckbox]] of Object.entries(settingsToUpdate)) {
-        if (!(presetKey in normalized)) {
+        if (!(presetKey in source)) {
             continue;
         }
 
-        const value = normalized[presetKey];
+        const value = source[presetKey];
         if (presetKey === 'prompts') {
             normalized[presetKey] = normalizePromptsForUnsavedCheck(value);
             continue;
@@ -8687,15 +8693,16 @@ function normalizeComparableOpenAIPresetBodyTypes(body) {
         const currentValue = oai_settings?.[settingKey];
         if (typeof currentValue === 'number') {
             const numericValue = Number(value);
-            if (Number.isFinite(numericValue)) {
-                normalized[presetKey] = numericValue;
-            }
+            normalized[presetKey] = Number.isFinite(numericValue) ? numericValue : value;
             continue;
         }
 
         if (typeof currentValue === 'string' && value !== null && value !== undefined && typeof value !== 'string') {
             normalized[presetKey] = String(value);
+            continue;
         }
+
+        normalized[presetKey] = value;
     }
 
     return normalized;
