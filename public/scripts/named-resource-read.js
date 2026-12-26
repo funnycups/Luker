@@ -276,11 +276,11 @@ function resolveRequestedNamesWithoutFallback(names, rawSelected) {
     const matched = [];
     const seen = new Set();
     for (const candidate of rawList) {
-        const trimmed = typeof candidate === 'string' ? candidate.trim() : '';
-        if (!trimmed) {
+        const rawCandidate = typeof candidate === 'string' ? candidate : '';
+        if (!rawCandidate.trim()) {
             continue;
         }
-        const canonical = findCanonicalNameInList(names, trimmed, { caseInsensitive: true });
+        const canonical = findCanonicalNameInList(names, rawCandidate, { caseInsensitive: true });
         if (canonical && !seen.has(canonical)) {
             seen.add(canonical);
             matched.push(canonical);

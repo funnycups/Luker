@@ -26,6 +26,7 @@ import {
 import { getEventSourceStream } from './sse-stream.js';
 import { onLukerResponseMeta } from './ws-delivery.js';
 import { attachStreamingResponseMeta } from './lib/response-meta-subscription.js';
+import { findCanonicalNameInList } from './util/lookup-name.js';
 import { peekPresetSlot, readPresetDocumentSync } from './util/lazy-preset-slots.js';
 import { hydrateIndexedPresetEntries, syncIndexedPresetSelectOptionValues, trackPresetApplication } from './util/preset-hydration.js';
 import { getOrderedPresetNames, getSortableDelay, versionCompare } from './utils.js';
@@ -129,10 +130,14 @@ export function hydrateKoboldPresetData(data = {}, options = {}) {
 }
 
 export async function ensureKoboldPresetHydrated(name, { signal } = {}) {
-    const presetName = String(name ?? '').trim();
-    if (!presetName || presetName === 'gui') {
+    const rawName = String(name ?? '');
+    const trimmed = rawName.trim();
+    if (!trimmed || trimmed === 'gui') {
         return null;
     }
+    const presetName = (koboldai_setting_names && Object.prototype.hasOwnProperty.call(koboldai_setting_names, rawName))
+        ? rawName
+        : (findCanonicalNameInList(Object.keys(koboldai_setting_names || {}), rawName) || rawName);
     const existingIdx = koboldai_setting_names?.[presetName];
     const existing = Number.isInteger(existingIdx) ? peekPresetSlot(koboldai_settings, existingIdx) : null;
     if (existing && typeof existing === 'object' && !Array.isArray(existing)) {

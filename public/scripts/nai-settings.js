@@ -17,6 +17,7 @@ import { getEventSourceStream } from './sse-stream.js';
 import { onLukerResponseMeta } from './ws-delivery.js';
 import { syncLukerSelect } from './lens-shared/select.js';
 import { attachStreamingResponseMeta } from './lib/response-meta-subscription.js';
+import { findCanonicalNameInList } from './util/lookup-name.js';
 import { peekPresetSlot, readPresetDocumentSync } from './util/lazy-preset-slots.js';
 import { hydrateIndexedPresetEntries, syncIndexedPresetSelectOptionValues, trackPresetApplication } from './util/preset-hydration.js';
 import {
@@ -242,10 +243,13 @@ export function hydrateNovelPresetData(data = {}, options = {}) {
 }
 
 export async function ensureNovelPresetHydrated(name, { signal } = {}) {
-    const presetName = String(name ?? '').trim();
-    if (!presetName) {
+    const rawName = String(name ?? '');
+    if (!rawName.trim()) {
         return null;
     }
+    const presetName = (novelai_setting_names && Object.prototype.hasOwnProperty.call(novelai_setting_names, rawName))
+        ? rawName
+        : (findCanonicalNameInList(Object.keys(novelai_setting_names || {}), rawName) || rawName);
     const existingIdx = novelai_setting_names?.[presetName];
     const existing = Number.isInteger(existingIdx) ? peekPresetSlot(novelai_settings, existingIdx) : null;
     if (existing && typeof existing === 'object' && !Array.isArray(existing)) {

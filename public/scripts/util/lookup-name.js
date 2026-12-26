@@ -56,9 +56,15 @@ export function areLookupNamesEqual(a, b, { caseInsensitive = false } = {}) {
  * @returns {string}
  */
 export function findCanonicalNameInList(list, name, { caseInsensitive = false } = {}) {
-    const requested = String(name ?? '').trim();
+    const rawRequested = String(name ?? '');
+    const requested = rawRequested.trim();
     if (!requested || !Array.isArray(list)) {
         return '';
+    }
+
+    const exactRawMatch = list.find(item => String(item ?? '') === rawRequested);
+    if (exactRawMatch) {
+        return exactRawMatch;
     }
 
     const exactMatch = list.find(item => String(item ?? '').trim() === requested);

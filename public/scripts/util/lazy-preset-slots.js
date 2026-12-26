@@ -96,8 +96,8 @@ export function readPresetDocumentSync(apiId, name, {
     getAccount = getCachedResourceAccount,
     XMLHttpRequestCtor = globalThis.XMLHttpRequest,
 } = {}) {
-    const presetName = String(name ?? '').trim();
-    if (!presetName || !apiId) {
+    const presetName = String(name ?? '');
+    if (!presetName.trim() || !apiId) {
         return null;
     }
     const account = typeof getAccount === 'function' ? getAccount() : null;
@@ -186,8 +186,8 @@ export function installLazyPresetSlots(bodies, {
         if (bodies[index] !== null && bodies[index] !== undefined) {
             continue;
         }
-        const presetName = String(nameForIndex(index) ?? '').trim();
-        if (!presetName) {
+        const presetName = String(nameForIndex(index) ?? '');
+        if (!presetName.trim()) {
             continue;
         }
         defineLazySlot(bodies, meta, index, presetName);
@@ -250,8 +250,8 @@ export function renameLazyPresetSlot(bodies, index, nextName) {
     if (!Array.isArray(bodies) || !Number.isInteger(index) || index < 0 || index >= bodies.length) {
         return false;
     }
-    const normalizedName = String(nextName ?? '').trim();
-    if (!normalizedName) {
+    const normalizedName = String(nextName ?? '');
+    if (!normalizedName.trim()) {
         return false;
     }
     const meta = lazyArrayMeta.get(bodies);

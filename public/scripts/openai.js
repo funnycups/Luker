@@ -6634,26 +6634,37 @@ function syncOpenAIPresetSelectOptionValues() {
     if ($select.length === 0) {
         return;
     }
+    const resolveOptionPresetName = (el) => {
+        const rawText = String(el?.textContent || '');
+        if (openai_setting_names && Object.prototype.hasOwnProperty.call(openai_setting_names, rawText)) {
+            return rawText;
+        }
+        return rawText.replace(/^[\u00A0]+/, '').trim();
+    };
     const wasCardBoundSelected = isCharacterBoundPresetOptionSelected();
-    const selectedTextBefore = wasCardBoundSelected
-        ? ''
-        : String($select.find('option:selected').text() || '').replace(/^[\u00A0]+/, '').trim();
+    const selectedOptionEl = wasCardBoundSelected ? null : $select.find('option:selected')[0];
+    const selectedTextBefore = selectedOptionEl ? resolveOptionPresetName(selectedOptionEl) : '';
     $select.find('option').each(function () {
         const el = /** @type {HTMLOptionElement} */ (this);
         if (el.getAttribute('data-luker-char-bound') === '1') {
             return;
         }
-        const optionName = String(el.textContent || '').replace(/^[\u00A0]+/, '').trim();
+        const optionName = resolveOptionPresetName(el);
         const nextIndex = openai_setting_names?.[optionName];
         if (Number.isInteger(nextIndex)) {
-            el.value = String(nextIndex);
+            const nextValue = String(nextIndex);
+            if (el.value !== nextValue) {
+                el.value = nextValue;
+            }
         }
     });
     if (!wasCardBoundSelected && selectedTextBefore) {
         const updatedSelectedIndex = openai_setting_names?.[selectedTextBefore];
         if (Number.isInteger(updatedSelectedIndex)) {
             const nextSelectVal = String(updatedSelectedIndex);
-            $select.val(nextSelectVal);
+            if (String($select.val() ?? '') !== nextSelectVal) {
+                $select.val(nextSelectVal);
+            }
             lastOpenAIPresetSelectValue = nextSelectVal;
         }
     }
@@ -7052,7 +7063,11 @@ function getSelectedNonCharacterBoundPresetName() {
     if (selected.attr('data-luker-char-bound') === '1') {
         return '';
     }
-    return String(selected.text() || '').trim();
+    const rawText = String(selected.text() || '');
+    if (openai_setting_names && Object.prototype.hasOwnProperty.call(openai_setting_names, rawText)) {
+        return rawText;
+    }
+    return rawText.trim();
 }
 
 function resolveExistingOpenAIPresetName(name = '') {
@@ -7061,7 +7076,11 @@ function resolveExistingOpenAIPresetName(name = '') {
 }
 
 function getStoredGlobalOpenAIPresetName() {
-    return String(oai_settings.global_preset_settings_openai || oai_settings.preset_settings_openai || '').trim();
+    const raw = String(oai_settings.global_preset_settings_openai || oai_settings.preset_settings_openai || '');
+    if (openai_setting_names && Object.prototype.hasOwnProperty.call(openai_setting_names, raw)) {
+        return raw;
+    }
+    return raw.trim();
 }
 
 function resolveOpenAIPresetRestoreTarget(preferredName = '') {
@@ -8746,7 +8765,10 @@ export function getPresetApplicationPromise() {
 }
 
 function getCachedOpenAIPresetClone(presetName) {
-    const canonical = resolveExistingOpenAIPresetName(presetName) || String(presetName ?? '').trim();
+    const rawName = String(presetName ?? '');
+    const canonical = (openai_setting_names && Object.prototype.hasOwnProperty.call(openai_setting_names, rawName))
+        ? rawName
+        : (resolveExistingOpenAIPresetName(rawName) || rawName);
     const idx = openai_setting_names?.[canonical];
     const entry = Number.isInteger(idx) ? peekPresetSlot(openai_settings, idx) : null;
     if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
@@ -8756,7 +8778,8 @@ function getCachedOpenAIPresetClone(presetName) {
 }
 
 export async function ensureOpenAIPresetHydrated(presetName, { signal } = {}) {
-    const requested = String(presetName ?? '').trim();
+    const rawName = String(presetName ?? '');
+    const requested = rawName.trim();
     if (!requested || isCurrentPresetSentinel(requested)) {
         return null;
     }
@@ -8764,7 +8787,9 @@ export async function ensureOpenAIPresetHydrated(presetName, { signal } = {}) {
         return await ensureBuiltinPresetLoaded(requested, { signal });
     }
 
-    const canonicalBefore = resolveExistingOpenAIPresetName(requested) || requested;
+    const canonicalBefore = (openai_setting_names && Object.prototype.hasOwnProperty.call(openai_setting_names, rawName))
+        ? rawName
+        : (resolveExistingOpenAIPresetName(rawName) || rawName);
     const existingIdx = openai_setting_names?.[canonicalBefore];
     const existingBody = Number.isInteger(existingIdx) ? peekPresetSlot(openai_settings, existingIdx) : null;
     if (existingBody && typeof existingBody === 'object' && !Array.isArray(existingBody)) {
@@ -8776,7 +8801,9 @@ export async function ensureOpenAIPresetHydrated(presetName, { signal } = {}) {
         throw new Error(`Preset "${canonicalBefore}" payload is not a JSON object`);
     }
 
-    const canonicalAfter = resolveExistingOpenAIPresetName(canonicalBefore) || canonicalBefore;
+    const canonicalAfter = (openai_setting_names && Object.prototype.hasOwnProperty.call(openai_setting_names, canonicalBefore))
+        ? canonicalBefore
+        : (resolveExistingOpenAIPresetName(canonicalBefore) || canonicalBefore);
     let idx = openai_setting_names?.[canonicalAfter];
     if (!Number.isInteger(idx)) {
         openai_settings.push(structuredClone(fetched));
@@ -8815,7 +8842,16 @@ function onSettingsPresetChange(event) {
     const requestedSelectValue = String($('#settings_preset_openai').val() ?? '');
     const requestedOption = $('#settings_preset_openai').find(':selected');
     const requestedUsingCharacterBound = requestedOption.attr('data-luker-char-bound') === '1';
-    const requestedPresetName = String(requestedOption.text() || '').replace(/^[\u00A0]+/, '');
+    const rawRequestedOptionText = String(requestedOption.text() || '');
+    const requestedPresetName = (!requestedUsingCharacterBound
+        && openai_setting_names
+        && Object.prototype.hasOwnProperty.call(openai_setting_names, rawRequestedOptionText))
+        ? rawRequestedOptionText
+        : rawRequestedOptionText.replace(/^[\u00A0]+/, '');
+
+    if (!requestedUsingCharacterBound && !requestedPresetName.trim()) {
+        return presetApplicationPromise;
+    }
 
     // If an earlier preset switch is still in flight, keep the DOM <select>
     // aligned with the currently committed preset until this queued switch's

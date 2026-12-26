@@ -21,8 +21,8 @@ function normalizeTrackedPresetApiId(apiId) {
  */
 export function markPresetDeleted(apiId, name) {
     const key = normalizeTrackedPresetApiId(apiId);
-    const presetName = String(name ?? '').trim();
-    if (!key || !presetName) {
+    const presetName = String(name ?? '');
+    if (!key || !presetName.trim()) {
         return;
     }
     let set = deletedPresetTombstonesByApi.get(key);
@@ -42,8 +42,8 @@ export function markPresetDeleted(apiId, name) {
  */
 export function clearPresetDeleted(apiId, name) {
     const key = normalizeTrackedPresetApiId(apiId);
-    const presetName = String(name ?? '').trim();
-    if (!key || !presetName) {
+    const presetName = String(name ?? '');
+    if (!key || !presetName.trim()) {
         return;
     }
     const set = deletedPresetTombstonesByApi.get(key);
@@ -101,9 +101,9 @@ function buildEffectiveDeletedSet(apiId, currentNameSet, explicitDeletedNames) {
     }
     if (explicitDeletedNames) {
         for (const name of explicitDeletedNames) {
-            const trimmed = String(name ?? '').trim();
-            if (trimmed) {
-                effective.add(trimmed);
+            const raw = String(name ?? '');
+            if (raw.trim()) {
+                effective.add(raw);
             }
         }
     }
@@ -151,11 +151,19 @@ export function syncIndexedPresetSelectOptionValues(selectElement, nameIndexMap,
         || (typeof skipOption === 'function' && skipOption(opt)),
     );
 
+    const resolveOptionPresetName = (opt) => {
+        const rawText = String(opt?.textContent || '');
+        if (Object.prototype.hasOwnProperty.call(nameIndexMap, rawText)) {
+            return rawText;
+        }
+        return rawText.replace(/^[\u00A0]+/, '').trim();
+    };
+
     const selectedOption = selectElement.selectedOptions?.[0]
         ?? options.find((opt) => opt.selected)
         ?? null;
     const selectedNameBefore = (!skipSelectedRestore && selectedOption && !isSkipped(selectedOption))
-        ? String(selectedOption.textContent || '').replace(/^[\u00A0]+/, '').trim()
+        ? resolveOptionPresetName(selectedOption)
         : '';
 
     let remappedSelectedOption = null;
@@ -163,10 +171,13 @@ export function syncIndexedPresetSelectOptionValues(selectElement, nameIndexMap,
         if (isSkipped(option)) {
             continue;
         }
-        const optionName = String(option.textContent || '').replace(/^[\u00A0]+/, '').trim();
+        const optionName = resolveOptionPresetName(option);
         const nextIndex = nameIndexMap[optionName];
         if (Number.isInteger(nextIndex)) {
-            option.value = String(nextIndex);
+            const nextValue = String(nextIndex);
+            if (option.value !== nextValue) {
+                option.value = nextValue;
+            }
             if (selectedNameBefore && optionName === selectedNameBefore) {
                 remappedSelectedOption = option;
             }
@@ -177,8 +188,10 @@ export function syncIndexedPresetSelectOptionValues(selectElement, nameIndexMap,
         const updatedIndex = nameIndexMap[selectedNameBefore];
         if (Number.isInteger(updatedIndex)) {
             const nextValue = String(updatedIndex);
-            selectElement.value = nextValue;
-            if (remappedSelectedOption) {
+            if (selectElement.value !== nextValue) {
+                selectElement.value = nextValue;
+            }
+            if (remappedSelectedOption && !remappedSelectedOption.selected) {
                 remappedSelectedOption.selected = true;
             }
             return nextValue;
@@ -290,8 +303,8 @@ export async function hydrateSummaryTemplateList(
 export function normalizePresetNameIndexMap(presetNames) {
     if (Array.isArray(presetNames)) {
         return presetNames.reduce((acc, name, index) => {
-            const presetName = String(name ?? '').trim();
-            if (presetName) {
+            const presetName = String(name ?? '');
+            if (presetName.trim()) {
                 acc[presetName] = index;
             }
             return acc;
@@ -300,9 +313,9 @@ export function normalizePresetNameIndexMap(presetNames) {
 
     if (presetNames && typeof presetNames === 'object') {
         return Object.entries(presetNames).reduce((acc, [name, index]) => {
-            const presetName = String(name ?? '').trim();
+            const presetName = String(name ?? '');
             const presetIndex = Number(index);
-            if (presetName && Number.isInteger(presetIndex) && presetIndex >= 0) {
+            if (presetName.trim() && Number.isInteger(presetIndex) && presetIndex >= 0) {
                 acc[presetName] = presetIndex;
             }
             return acc;
@@ -346,17 +359,17 @@ export function hydrateIndexedPresetEntries({
     const existingByName = new Map();
     if (preserveExisting && currentNames && typeof currentNames === 'object' && Array.isArray(currentBodies)) {
         const currentSorted = Object.entries(currentNames)
-            .map(([rawName, rawIdx]) => [String(rawName ?? '').trim(), Number(rawIdx)])
-            .filter(([trimmedName, idx]) => Boolean(trimmedName) && Number.isInteger(idx) && idx >= 0)
+            .map(([rawName, rawIdx]) => [String(rawName ?? ''), Number(rawIdx)])
+            .filter(([name, idx]) => Boolean(name.trim()) && Number.isInteger(idx) && idx >= 0)
             .sort((a, b) => a[1] - b[1]);
-        for (const [trimmedName, index] of currentSorted) {
-            if (!currentNameSet.has(trimmedName)) {
-                currentNameSet.add(trimmedName);
-                currentOrderedNames.push(trimmedName);
+        for (const [name, index] of currentSorted) {
+            if (!currentNameSet.has(name)) {
+                currentNameSet.add(name);
+                currentOrderedNames.push(name);
             }
             const existing = peekPresetSlot(currentBodies, index);
             if (existing && typeof existing === 'object') {
-                existingByName.set(trimmedName, existing);
+                existingByName.set(name, existing);
             }
         }
     }
@@ -388,7 +401,7 @@ export function hydrateIndexedPresetEntries({
         for (let index = 0; index < nextBodiesInput.length; index += 1) {
             if (preserveExisting) {
                 const candidate = Array.isArray(nextNamesInput)
-                    ? String(nextNamesInput[index] ?? '').trim()
+                    ? String(nextNamesInput[index] ?? '')
                     : nameAtIndex.get(index);
                 if (candidate && existingByName.has(candidate)) {
                     bodies.push(existingByName.get(candidate));
@@ -482,12 +495,11 @@ export function hydrateOrderedPresetEntries({
     if (preserveExisting && Array.isArray(currentNames) && Array.isArray(currentBodies)) {
         for (let index = 0; index < currentNames.length; index += 1) {
             const name = currentNames[index];
-            const trimmedName = typeof name === 'string' ? name.trim() : '';
-            if (!trimmedName) {
+            if (typeof name !== 'string' || !name.trim()) {
                 continue;
             }
-            if (!currentNameSet.has(trimmedName)) {
-                currentNameSet.add(trimmedName);
+            if (!currentNameSet.has(name)) {
+                currentNameSet.add(name);
                 currentOrderedNames.push(name);
             }
             const existing = peekPresetSlot(currentBodies, index);
@@ -505,7 +517,7 @@ export function hydrateOrderedPresetEntries({
     const rawNameSet = new Set(rawNames);
     const hasBodiesInput = Array.isArray(nextBodiesInput);
     const hasPreservedMissingNames = preserveExisting && currentOrderedNames.some(
-        (name) => !deletedSet.has(name.trim()) && !rawNameSet.has(name),
+        (name) => !deletedSet.has(name) && !rawNameSet.has(name),
     );
     const shouldPopulateBodies = hasBodiesInput || (preserveExisting && (existingByName.size > 0 || (hasPreservedMissingNames && Array.isArray(currentBodies) && currentBodies.length > 0)));
     const names = [];
@@ -513,8 +525,7 @@ export function hydrateOrderedPresetEntries({
 
     for (let index = 0; index < rawNames.length; index += 1) {
         const name = rawNames[index];
-        const trimmedName = typeof name === 'string' ? name.trim() : '';
-        if (trimmedName && deletedSet.has(trimmedName)) {
+        if (typeof name === 'string' && name.trim() && deletedSet.has(name)) {
             continue;
         }
         names.push(name);
@@ -532,7 +543,7 @@ export function hydrateOrderedPresetEntries({
     if (preserveExisting) {
         const presentNames = new Set(names);
         for (const name of currentOrderedNames) {
-            if (deletedSet.has(name.trim()) || presentNames.has(name)) {
+            if (deletedSet.has(name) || presentNames.has(name)) {
                 continue;
             }
             names.push(name);

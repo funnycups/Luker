@@ -34,6 +34,7 @@ import { attachStreamingResponseMeta } from './lib/response-meta-subscription.js
 import { getCurrentDreamGenModelTokenizer, getCurrentOpenRouterModelTokenizer, loadAphroditeModels, loadDreamGenModels, loadFeatherlessModels, loadGenericModels, loadInfermaticAIModels, loadLlamaCppModels, loadMancerModels, loadOllamaModels, loadOpenRouterModels, loadTabbyModels, loadTogetherAIModels, loadVllmModels, updateOpenRouterProvidersWarning } from './textgen-models.js';
 import { TOKENIZER_SUPPORTED_KEY, getEncodingTokenizerType, getTextTokens, getTokenizerBestMatch, tokenizers } from './tokenizers.js';
 import { AbortReason } from './util/AbortReason.js';
+import { findCanonicalNameInList } from './util/lookup-name.js';
 import { peekPresetSlot, readPresetDocumentSync } from './util/lazy-preset-slots.js';
 import { hydrateOrderedPresetEntries, trackPresetApplication } from './util/preset-hydration.js';
 import { getSortableDelay, onlyUnique, arraysEqual, isObject } from './utils.js';
@@ -394,10 +395,13 @@ export function getTextGenServer(type = null, settings = textgenerationwebui_set
 let textGenPresetSelectionToken = 0;
 
 export async function ensureTextGenPresetHydrated(name, { signal } = {}) {
-    const presetName = String(name ?? '').trim();
-    if (!presetName) {
+    const rawName = String(name ?? '');
+    if (!rawName.trim()) {
         return null;
     }
+    const presetName = (Array.isArray(textgenerationwebui_preset_names) && textgenerationwebui_preset_names.includes(rawName))
+        ? rawName
+        : (findCanonicalNameInList(textgenerationwebui_preset_names || [], rawName) || rawName);
     const existingIdx = Array.isArray(textgenerationwebui_preset_names)
         ? textgenerationwebui_preset_names.indexOf(presetName)
         : -1;

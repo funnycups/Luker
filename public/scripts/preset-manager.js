@@ -728,10 +728,23 @@ class PresetManager {
      * @returns {string[]} List of preset names
      */
     getAllPresets() {
+        const raw = this.getPresetListRaw();
+        const rawNames = raw?.preset_names;
+        const hasExactRawName = (value) => (
+            Array.isArray(rawNames)
+                ? rawNames.includes(value)
+                : Boolean(rawNames && Object.prototype.hasOwnProperty.call(rawNames, value))
+        );
         return Array.from(new Set(
             $(this.select)
                 .find('option')
-                .map((_, el) => String(el.text ?? '').replace(/^[\u00A0]+/, ''))
+                .map((_, el) => {
+                    const rawText = String(el.textContent ?? el.text ?? '');
+                    if (hasExactRawName(rawText)) {
+                        return rawText;
+                    }
+                    return rawText.replace(/^[\u00A0]+/, '');
+                })
                 .toArray()
                 .filter(Boolean),
         ));
@@ -777,6 +790,16 @@ class PresetManager {
             }
             return true;
         });
+
+        const rawRequested = String(name ?? '');
+        if (rawRequested.trim()) {
+            const exactOption = matchingOptions.filter(function () {
+                return String(this.textContent ?? '') === rawRequested;
+            }).get(0) ?? null;
+            if (exactOption) {
+                return exactOption;
+            }
+        }
 
         const optionNames = matchingOptions
             .map((_, el) => String(el.textContent ?? '').replace(/^[\u00A0]+/, '').trim())
