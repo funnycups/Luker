@@ -8064,6 +8064,28 @@ async function saveOpenAIPreset(name, settings, triggerUi = true) {
     await saveOpenAIPresetBody(name, presetBody, triggerUi);
 }
 
+function initLogitBiasListSortable(list, preset) {
+    if (list.sortable('instance') !== undefined) {
+        list.sortable('destroy');
+    }
+    if (!Array.isArray(preset) || preset.length === 0) {
+        return;
+    }
+    list.sortable({
+        delay: getSortableDelay(),
+        handle: '.drag-handle',
+        stop: function () {
+            const order = [];
+            list.children().each(function () {
+                order.unshift($(this).data('id'));
+            });
+            preset.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+            console.log('Logit bias reordered:', preset);
+            saveSettingsDebounced();
+        },
+    });
+}
+
 function onLogitBiasPresetChange() {
     const value = String($('#openai_logit_bias_preset').find(':selected').val());
     const preset = oai_settings.bias_presets[value];
@@ -8083,26 +8105,7 @@ function onLogitBiasPresetChange() {
         }
     }
 
-    // Check if a sortable instance exists
-    if (list.sortable('instance') !== undefined) {
-        // Destroy the instance
-        list.sortable('destroy');
-    }
-
-    // Make the list sortable
-    list.sortable({
-        delay: getSortableDelay(),
-        handle: '.drag-handle',
-        stop: function () {
-            const order = [];
-            list.children().each(function () {
-                order.unshift($(this).data('id'));
-            });
-            preset.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
-            console.log('Logit bias reordered:', preset);
-            saveSettingsDebounced();
-        },
-    });
+    initLogitBiasListSortable(list, preset);
 
     biasCache = undefined;
     saveSettingsDebounced();
@@ -8110,10 +8113,15 @@ function onLogitBiasPresetChange() {
 
 
 function createNewLogitBiasEntry() {
+    const preset = oai_settings.bias_presets[oai_settings.bias_preset_selected];
     const entry = { id: uuidv4(), text: '', value: 0 };
-    oai_settings.bias_presets[oai_settings.bias_preset_selected].push(entry);
+    preset.push(entry);
     biasCache = undefined;
     createLogitBiasListItem(entry);
+    const list = $('.openai_logit_bias_list');
+    if (list.sortable('instance') === undefined) {
+        initLogitBiasListSortable(list, preset);
+    }
     saveSettingsDebounced();
 }
 
