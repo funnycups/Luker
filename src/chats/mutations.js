@@ -38,6 +38,56 @@ import {
     stripLukerGenerationIdFromMessage,
 } from './transforms.js';
 
+const metadataIntegrityRotationListeners = new Set();
+
+/**
+ * Registers a listener invoked whenever a metadata-only chat write (`updateMetadata`
+ * or `patchMetadata`) rotates an existing chat's integrity without changing its body.
+ * @param {(event: {
+ *   handle: string,
+ *   isGroup: boolean,
+ *   charDir: string,
+ *   name: string,
+ *   groupId: string | undefined,
+ *   previousIntegrity: string,
+ *   nextIntegrity: string,
+ * }) => void} listener
+ * @returns {() => void}
+ */
+export function registerMetadataIntegrityRotationListener(listener) {
+    if (typeof listener !== 'function') {
+        return () => {};
+    }
+    metadataIntegrityRotationListeners.add(listener);
+    return () => {
+        metadataIntegrityRotationListeners.delete(listener);
+    };
+}
+
+function notifyMetadataIntegrityRotation(resolved, previousIntegrity, nextIntegrity) {
+    const prev = typeof previousIntegrity === 'string' ? previousIntegrity.trim() : '';
+    const next = typeof nextIntegrity === 'string' ? nextIntegrity.trim() : '';
+    if (!prev || !next || prev === next || metadataIntegrityRotationListeners.size === 0) {
+        return;
+    }
+    const event = {
+        handle: resolved.handle,
+        isGroup: resolved.isGroup,
+        charDir: resolved.charDir,
+        name: resolved.name,
+        groupId: resolved.groupId,
+        previousIntegrity: prev,
+        nextIntegrity: next,
+    };
+    for (const listener of [...metadataIntegrityRotationListeners]) {
+        try {
+            listener(event);
+        } catch (error) {
+            console.error('[chats/mutations] metadata integrity rotation listener failed:', error);
+        }
+    }
+}
+
 /**
  * Saves a full chat payload with integrity checking, backup scheduling, and index refresh.
  * @param {{ handle: string, directories?: object }} owner
@@ -557,6 +607,7 @@ export async function updateMetadata(
             };
         }
 
+        const previousIntegrity = typeof existing.integrity === 'string' ? existing.integrity : '';
         const expected = (!force && slugRaw) ? slugRaw : null;
         let result;
         try {
@@ -571,6 +622,8 @@ export async function updateMetadata(
         } catch (err) {
             throwIfIntegrityConflict(err, expected ?? '');
         }
+
+        notifyMetadataIntegrityRotation(resolved, previousIntegrity, result.integrity);
 
         const mergedHeader = {
             ...(existing.header ?? {}),
@@ -668,6 +721,7 @@ export async function patchMetadata(
             };
         }
 
+        const previousIntegrity = typeof existing.integrity === 'string' ? existing.integrity : '';
         const expected = !force ? (slugRaw || existing.integrity || null) : null;
         const newHeader = { ...(existing.header ?? {}), chat_metadata: nextMetadata };
         const body = Array.isArray(existing.body) ? existing.body : [];
@@ -685,6 +739,8 @@ export async function patchMetadata(
         } catch (err) {
             throwIfIntegrityConflict(err, expected ?? '');
         }
+
+        notifyMetadataIntegrityRotation(resolved, previousIntegrity, result.integrity);
 
         await afterChatWrite(owner, resolved, {
             header: newHeader,

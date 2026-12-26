@@ -16,7 +16,9 @@ import {
 import {
     appendMessages,
     getChat,
+    patchMetadata,
     saveChat,
+    updateMetadata,
 } from '../../src/chats/service.js';
 import {
     acknowledgePersistedTasksById,
@@ -721,6 +723,164 @@ describe('Layer 2 chat-persistence', () => {
             expect(inFlightTask.error).toBe('');
             expect(inFlightTask.persisted).toBe(false);
             expect(inFlightTask.acked).toBe(true);
+        } finally {
+            flushChatBackups(backupsDir);
+        }
+    });
+
+    test('metadata-only integrity rotations advance active persisted tasks without masking body divergence', async () => {
+        const tempRoot = (await currentScopeForResources().directory('cp-meta-rotate')).path;
+        const chatsDir = path.join(tempRoot, 'chats');
+        const groupChatsDir = path.join(tempRoot, 'group_chats');
+        const backupsDir = path.join(tempRoot, 'backups');
+        await fs.mkdir(path.join(chatsDir, 'Seraphina'), { recursive: true });
+        await fs.mkdir(groupChatsDir, { recursive: true });
+        await fs.mkdir(backupsDir, { recursive: true });
+        await initStorage({
+            mode: 'fs',
+            directoriesByHandle: () => ({ root: tempRoot, chats: chatsDir, groupChats: groupChatsDir, backups: backupsDir }),
+        });
+
+        const owner = {
+            handle: 'cp-meta-alice',
+            directories: { root: tempRoot, chats: chatsDir, groupChats: groupChatsDir, backups: backupsDir },
+        };
+        const req = {
+            user: {
+                profile: { handle: owner.handle },
+                directories: owner.directories,
+            },
+            body: { model: 'mock-gpt-4o', chat_completion_source: 'custom' },
+        };
+
+        try {
+            // 1) Solo chat: reopened tab patches chat_metadata (variables, note_*, last_user_persona)
+            // while a generation is active. Server persistence must rebase onto the new metadata-only
+            // integrity, append the reply, and preserve the patched metadata.
+            await saveChat(
+                owner,
+                { isGroup: false, charDir: 'Seraphina', avatarUrl: 'Seraphina.png', name: 'solo-meta' },
+                { chatData: [{ chat_metadata: {} }, { name: 'User', is_user: true, mes: 'Please stream slowly.' }], force: true },
+            );
+            const soloInitial = await getChat(owner, { isGroup: false, charDir: 'Seraphina', avatarUrl: 'Seraphina.png', name: 'solo-meta' });
+
+            const soloTask = createDeliveryTask(req, { taskId: 'cp-meta-solo-1', endpoint: 'chat-completions' });
+            attachChatPersistence(soloTask, {
+                request: req,
+                persistTarget: {
+                    kind: 'character',
+                    avatar_url: 'Seraphina.PNG',
+                    file_name: 'solo-meta.jsonl',
+                    char_name: 'Seraphina',
+                    integrity: soloInitial.integrity,
+                },
+            });
+
+            const patchRes = await patchMetadata(
+                owner,
+                { isGroup: false, charDir: 'Seraphina', avatarUrl: 'Seraphina.png', name: 'solo-meta' },
+                {
+                    operations: [
+                        { op: 'add', path: '/variables', value: {} },
+                        { op: 'add', path: '/last_user_persona', value: { avatar: 'user-default.png', name: 'User' } },
+                    ],
+                    integrity: soloInitial.integrity,
+                },
+            );
+            expect(patchRes.integrity).not.toBe(soloInitial.integrity);
+
+            const updateRes = await updateMetadata(
+                owner,
+                { isGroup: false, charDir: 'Seraphina', avatarUrl: 'Seraphina.png', name: 'solo-meta' },
+                {
+                    chatMetadata: { note_prompt: 'Keep watch.' },
+                    integrity: patchRes.integrity,
+                },
+            );
+            expect(updateRes.integrity).not.toBe(patchRes.integrity);
+
+            await completePersistedTask(soloTask, { text: 'chunk01 chunk20', modelName: 'mock-gpt-4o' });
+            expect(await persistTaskIfUnacked(soloTask)).toBe(true);
+            expect(soloTask.status).toBe('completed');
+            expect(soloTask.persisted).toBe(true);
+
+            const soloAfter = await getChat(owner, { isGroup: false, charDir: 'Seraphina', avatarUrl: 'Seraphina.png', name: 'solo-meta' });
+            expect(soloAfter.body.at(-1).mes).toBe('chunk01 chunk20');
+            expect(soloAfter.header.chat_metadata.note_prompt).toBe('Keep watch.');
+            expect(soloAfter.header.chat_metadata.last_user_persona).toEqual({ avatar: 'user-default.png', name: 'User' });
+
+            // 2) Group chat: patchMetadata rotates integrity while task is active -> persistence still succeeds.
+            await saveChat(
+                owner,
+                { isGroup: true, groupId: 'grp-meta' },
+                { chatData: [{ chat_metadata: {} }, { name: 'User', is_user: true, mes: 'Hello group' }], force: true },
+            );
+            const groupInitial = await getChat(owner, { isGroup: true, groupId: 'grp-meta' });
+
+            const groupTask = createDeliveryTask(req, { taskId: 'cp-meta-group-1', endpoint: 'chat-completions' });
+            attachChatPersistence(groupTask, {
+                request: req,
+                persistTarget: {
+                    kind: 'group',
+                    id: 'grp-meta',
+                    char_name: 'Seraphina',
+                    integrity: groupInitial.integrity,
+                },
+            });
+
+            await patchMetadata(
+                owner,
+                { isGroup: true, groupId: 'grp-meta' },
+                {
+                    operations: [{ op: 'add', path: '/note_depth', value: 4 }],
+                    integrity: groupInitial.integrity,
+                },
+            );
+            await completePersistedTask(groupTask, { text: 'group recovered reply', modelName: 'mock-gpt-4o' });
+            expect(await persistTaskIfUnacked(groupTask)).toBe(true);
+            expect(groupTask.status).toBe('completed');
+            const groupAfter = await getChat(owner, { isGroup: true, groupId: 'grp-meta' });
+            expect(groupAfter.body.at(-1).mes).toBe('group recovered reply');
+            expect(groupAfter.header.chat_metadata.note_depth).toBe(4);
+
+            // 3) Security/invariant check: if a body write diverged the chat first (I1 -> I2)
+            // and THEN a metadata patch rotated I2 -> I3, a stale task pinned at I1 MUST NOT
+            // be rebased to I3 and MUST still fail with integrity conflict.
+            const baseBeforeBody = await getChat(owner, { isGroup: false, charDir: 'Seraphina', avatarUrl: 'Seraphina.png', name: 'solo-meta' });
+            const staleTask = createDeliveryTask(req, { taskId: 'cp-meta-diverged-body', endpoint: 'chat-completions' });
+            attachChatPersistence(staleTask, {
+                request: req,
+                persistTarget: {
+                    kind: 'character',
+                    avatar_url: 'Seraphina.png',
+                    file_name: 'solo-meta.jsonl',
+                    char_name: 'Seraphina',
+                    integrity: baseBeforeBody.integrity,
+                },
+            });
+            await completePersistedTask(staleTask, { text: 'stale diverged reply', modelName: 'mock-gpt-4o' });
+
+            const bodyWrite = await appendMessages(
+                owner,
+                { isGroup: false, charDir: 'Seraphina', avatarUrl: 'Seraphina.png', name: 'solo-meta' },
+                {
+                    messages: [{ name: 'User', is_user: true, mes: 'Different branch turn' }],
+                    integrity: baseBeforeBody.integrity,
+                },
+            );
+            await patchMetadata(
+                owner,
+                { isGroup: false, charDir: 'Seraphina', avatarUrl: 'Seraphina.png', name: 'solo-meta' },
+                {
+                    operations: [{ op: 'add', path: '/note_interval', value: 2 }],
+                    integrity: bodyWrite.integrity,
+                },
+            );
+
+            expect(await persistTaskIfUnacked(staleTask)).toBe(false);
+            expect(staleTask.status).toBe('failed');
+            expect(staleTask.persisted).toBe(false);
+            expect(staleTask.error).toMatch(/integrity conflict/i);
         } finally {
             flushChatBackups(backupsDir);
         }

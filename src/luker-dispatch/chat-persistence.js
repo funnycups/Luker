@@ -4,7 +4,7 @@
 import path from 'node:path';
 import sanitize from 'sanitize-filename';
 
-import { appendMessages } from '../chats/service.js';
+import { appendMessages, registerMetadataIntegrityRotationListener } from '../chats/service.js';
 import { resolveAvatarDirectoryName } from '../chats/transforms.js';
 import { getConfigValue } from '../util.js';
 import { stripJsonlExt } from '../storage/name-validation.js';
@@ -152,6 +152,90 @@ export function getPersistChatKey(persistTarget) {
     }
     return `char:${avatar}:${stripJsonlExt(fileName)}`;
 }
+
+function getNormalizedPersistTargetKey(persistTarget) {
+    if (!persistTarget || typeof persistTarget !== 'object') {
+        return '';
+    }
+    if (persistTarget.kind === 'group') {
+        const groupId = stripJsonlExt(persistTarget.id);
+        return groupId ? `group:${groupId}` : '';
+    }
+    const avatar = normalizePersistAvatarDirectory(persistTarget.avatar_url);
+    const fileName = normalizePersistJsonlFileName(persistTarget.file_name);
+    const baseName = stripJsonlExt(fileName);
+    if (!avatar || !baseName) {
+        return '';
+    }
+    return `char:${avatar}:${baseName}`;
+}
+
+function getNormalizedResolvedTargetKey({ isGroup, charDir, name, groupId } = {}) {
+    if (isGroup) {
+        const cleanGroupId = stripJsonlExt(groupId || name);
+        return cleanGroupId ? `group:${cleanGroupId}` : '';
+    }
+    const cleanCharDir = sanitize(String(charDir || '').trim());
+    const cleanBaseName = stripJsonlExt(normalizePersistJsonlFileName(name));
+    if (!cleanCharDir || !cleanBaseName) {
+        return '';
+    }
+    return `char:${cleanCharDir}:${cleanBaseName}`;
+}
+
+/**
+ * Rebase active persisted generation tasks whose pinned chat integrity matched
+ * the pre-write token of a metadata-only chat write (which left the message
+ * body unchanged). Tasks whose integrity had already diverged due to a body
+ * mutation do not match `previousIntegrity` and remain protected.
+ */
+export function advancePersistedTasksIntegrityOnMetadataRotation({
+    handle,
+    isGroup,
+    charDir,
+    name,
+    groupId,
+    previousIntegrity,
+    nextIntegrity,
+} = {}) {
+    const ownerHandle = String(handle || '').trim();
+    const prev = String(previousIntegrity || '').trim();
+    const next = String(nextIntegrity || '').trim();
+    if (!ownerHandle || !prev || !next || prev === next) {
+        return 0;
+    }
+    const targetKey = getNormalizedResolvedTargetKey({ isGroup, charDir, name, groupId });
+    if (!targetKey) {
+        return 0;
+    }
+
+    let updated = 0;
+    for (const task of persistedTasksById.values()) {
+        if (!task || task.owner !== ownerHandle) {
+            continue;
+        }
+        const status = String(task.status || '');
+        if (TERMINAL_DELIVERY_STATUSES.has(status) || task.persisted || task.acked) {
+            continue;
+        }
+        const state = getChatPersistenceState(task);
+        if (!state || getNormalizedPersistTargetKey(state.persistTarget) !== targetKey) {
+            continue;
+        }
+        const currentIntegrity = String(state.persistTarget?.integrity || '').trim();
+        if (currentIntegrity !== prev) {
+            continue;
+        }
+        state.persistTarget = {
+            ...state.persistTarget,
+            integrity: next,
+        };
+        updated += 1;
+    }
+    return updated;
+}
+
+registerMetadataIntegrityRotationListener(advancePersistedTasksIntegrityOnMetadataRotation);
 
 export function getChatPersistenceState(task) {
     if (!task || typeof task !== 'object') {
@@ -572,7 +656,29 @@ export async function persistTaskIfUnacked(task) {
 
     const run = (async () => {
         try {
-            const outcome = await persistGeneratedReply(task, state, persistableText, task.id, state.modelName);
+            let outcome;
+            while (true) {
+                const attemptedIntegrity = String(state.persistTarget?.integrity || '').trim();
+                try {
+                    outcome = await persistGeneratedReply(task, state, persistableText, task.id, state.modelName);
+                    break;
+                } catch (error) {
+                    const rebasedIntegrity = String(state.persistTarget?.integrity || '').trim();
+                    if (
+                        isIntegrityConflictError(error)
+                        && attemptedIntegrity
+                        && rebasedIntegrity
+                        && rebasedIntegrity !== attemptedIntegrity
+                        && getChatPersistenceState(task) === state
+                        && task.status !== 'cancelled'
+                        && !task.cancelledByUser
+                        && state.pendingExternalAckAt === null
+                    ) {
+                        continue;
+                    }
+                    throw error;
+                }
+            }
             state.parsedTurn = null;
             if (getChatPersistenceState(task) !== state || task.status === 'cancelled' || task.cancelledByUser) {
                 return false;

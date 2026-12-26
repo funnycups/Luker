@@ -420,3 +420,289 @@ test.describe('generation-basic: ws-delivery streaming, abort, reconnect, and pe
         }
     });
 });
+
+const RECOVERY_CHUNKS = Array.from({ length: 20 }, (_, i) => `chunk${String(i + 1).padStart(2, '0')}`);
+const RECOVERY_SCRIPTED_REPLY = RECOVERY_CHUNKS.join(' ');
+const RECOVERY_CHUNK_DELAY_MS = 500;
+
+async function startRecoveryStreamAndCloseTab(browser, server, { runBeforeUnload = false } = {}) {
+    const contextA = await browser.newContext();
+    const pageA = await contextA.newPage();
+    await awaitMainUI(pageA, server.baseURL);
+    await selectCharacterByName(pageA, 'Seraphina');
+    await pageA.waitForFunction(() => document.querySelectorAll('#chat .mes').length >= 1, { timeout: 10_000 }).catch(() => {});
+
+    await pageA.locator('#send_textarea').fill('Please stream slowly.');
+    await pageA.locator('#send_but:not(.displayNone)').waitFor({ state: 'visible', timeout: 30_000 });
+    await pageA.evaluate(() => document.querySelector('#send_but').click());
+
+    await pageA.waitForFunction(() => {
+        const bubbles = document.querySelectorAll('#chat .mes:not([is_user="true"])');
+        for (const b of bubbles) {
+            if ((b.querySelector('.mes_text')?.innerText || '').includes('chunk01')) return true;
+        }
+        return false;
+    }, { timeout: 20_000 });
+
+    const chatPath = await resolveChatPath(pageA, server.dataRoot);
+    const persistTarget = await pageA.evaluate(() => {
+        const ctx = window.Luker.getContext();
+        const c = ctx.characters[ctx.characterId];
+        return { avatar_url: c?.avatar || '', file_name: c?.chat || '' };
+    });
+
+    await pageA.close(runBeforeUnload ? { runBeforeUnload: true } : undefined);
+    await contextA.close();
+
+    // Give the upstream a few chunks of headless streaming with zero clients.
+    await new Promise(r => setTimeout(r, 3000));
+    return { chatPath, persistTarget };
+}
+
+test.describe('generation-basic: close-tab, beforeunload, and completion-event recovery', () => {
+    test('closed tab mid-stream → complete reply lands in chat.jsonl with no client ever acking', async ({ resources, browser }) => {
+        const { server, mock } = await bootGenerationScenario(resources, {
+            scenarioId: 'close-tab-silent-persist',
+            mockOptions: {
+                scriptedReplies: [RECOVERY_SCRIPTED_REPLY],
+                streamChunkDelayMs: RECOVERY_CHUNK_DELAY_MS,
+            },
+        });
+        try {
+            const { chatPath } = await startRecoveryStreamAndCloseTab(browser, server);
+            expect(existsSync(chatPath), `chat file expected at ${chatPath}`).toBe(true);
+
+            let asstLine = null;
+            let lastLines = [];
+            const deadline = Date.now() + 45_000;
+            while (Date.now() < deadline) {
+                try {
+                    lastLines = readFileSync(chatPath, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l));
+                    asstLine = lastLines.find(o => !o.is_user && String(o.mes || '').includes('chunk20'));
+                    if (asstLine) break;
+                } catch { /* file may not exist yet */ }
+                await new Promise(r => setTimeout(r, 500));
+            }
+
+            expect(asstLine, `server-side auto-persist must write the assistant turn; lines=${JSON.stringify(lastLines.map(l => ({ is_user: l.is_user, mes: String(l.mes || '').slice(0, 60) })))}`).toBeTruthy();
+            expect(asstLine.mes, 'persisted mes must equal the full streamed reply verbatim').toBe(RECOVERY_SCRIPTED_REPLY);
+            expect(asstLine.extra?.luker_server_persisted, 'assistant turn must carry the server-persisted marker').toBe(true);
+            expect(asstLine.is_user).toBe(false);
+        } finally {
+            await mock.stop();
+        }
+    });
+
+    test('fresh tab shows the recovery preview streaming, then the persisted message', async ({ resources, browser }) => {
+        const { server, mock } = await bootGenerationScenario(resources, {
+            scenarioId: 'close-tab-ui-resume',
+            mockOptions: {
+                scriptedReplies: [RECOVERY_SCRIPTED_REPLY],
+                streamChunkDelayMs: RECOVERY_CHUNK_DELAY_MS,
+            },
+        });
+        try {
+            await startRecoveryStreamAndCloseTab(browser, server);
+
+            const contextB = await browser.newContext();
+            const pageB = await contextB.newPage();
+            try {
+                await awaitMainUI(pageB, server.baseURL);
+                await selectCharacterByName(pageB, 'Seraphina');
+
+                await pageB.waitForFunction(() => Boolean(document.querySelector('#luker_generation_recovery_preview')), { timeout: 20_000 });
+
+                let prevLen = -1;
+                let grew = false;
+                const growthDeadline = Date.now() + 20_000;
+                while (Date.now() < growthDeadline) {
+                    const len = await pageB.evaluate(() =>
+                        (document.querySelector('#luker_generation_recovery_preview .luker_preview_text')?.innerText || '').length,
+                    ).catch(() => -1);
+                    if (len < 0) break;
+                    if (prevLen >= 0 && len > prevLen) { grew = true; break; }
+                    prevLen = len;
+                    await new Promise(r => setTimeout(r, 400));
+                }
+                expect(grew, `preview text must grow live during the recovered stream; last sampled length=${prevLen}`).toBe(true);
+
+                await pageB.waitForFunction(() => {
+                    const t = document.querySelector('#luker_generation_recovery_preview .luker_preview_text')?.innerText || '';
+                    return t.includes('chunk20');
+                }, { timeout: 30_000 });
+
+                await pageB.waitForFunction(() => !document.querySelector('#luker_generation_recovery_preview'), { timeout: 45_000 });
+                await pageB.waitForFunction(() => {
+                    const bubbles = document.querySelectorAll('#chat .mes:not([is_user="true"])');
+                    for (const b of bubbles) {
+                        if ((b.querySelector('.mes_text')?.innerText || '').includes('chunk20')) return true;
+                    }
+                    return false;
+                }, { timeout: 20_000 });
+
+                const chatPath = await resolveChatPath(pageB, server.dataRoot);
+                let asstLine = null;
+                const deadline = Date.now() + 30_000;
+                while (Date.now() < deadline) {
+                    try {
+                        const lines = readFileSync(chatPath, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l));
+                        asstLine = lines.find(o => !o.is_user && String(o.mes || '') === RECOVERY_SCRIPTED_REPLY);
+                        if (asstLine) break;
+                    } catch { /* not written yet */ }
+                    await new Promise(r => setTimeout(r, 500));
+                }
+                expect(asstLine, 'persisted chat.jsonl must contain the verbatim streamed reply').toBeTruthy();
+            } finally {
+                await contextB.close();
+            }
+        } finally {
+            await mock.stop();
+        }
+    });
+
+    test('real beforeunload close leaves job running; reopened tab recovers the full reply', async ({ resources, browser }) => {
+        const { server, mock } = await bootGenerationScenario(resources, {
+            scenarioId: 'beforeunload-recovery',
+            mockOptions: {
+                scriptedReplies: [RECOVERY_SCRIPTED_REPLY],
+                streamChunkDelayMs: RECOVERY_CHUNK_DELAY_MS,
+            },
+        });
+        try {
+            const { chatPath, persistTarget } = await startRecoveryStreamAndCloseTab(browser, server, { runBeforeUnload: true });
+
+            const contextB = await browser.newContext();
+            const pageB = await contextB.newPage();
+            try {
+                await awaitMainUI(pageB, server.baseURL);
+
+                const activeResult = await pageB.evaluate(async ({ avatar_url, file_name }) => {
+                    const qs = new URLSearchParams({ avatar_url, file_name }).toString();
+                    const resp = await fetch(`/api/generation/active?${qs}`, { method: 'GET', credentials: 'same-origin' });
+                    return { status: resp.status, body: await resp.json() };
+                }, persistTarget);
+                expect(activeResult.status).toBe(200);
+                expect(Array.isArray(activeResult.body?.jobs), `jobs array expected; body=${JSON.stringify(activeResult.body).slice(0, 300)}`).toBe(true);
+                expect(activeResult.body.jobs.length, `job must survive a beforeunload tab close; got ${JSON.stringify(activeResult.body.jobs.map(j => ({ id: j.id, status: j.status })))}`).toBeGreaterThan(0);
+                const job = activeResult.body.jobs[0];
+                expect(['running', 'queued', 'awaiting_ack', 'persisting'], `job status must be non-terminal; got ${job.status}`).toContain(String(job.status));
+                expect(String(job.text || ''), 'accumulated job.text must hold the streamed prefix').toContain('chunk');
+
+                await selectCharacterByName(pageB, 'Seraphina');
+                await pageB.waitForFunction(() => Boolean(document.querySelector('#luker_generation_recovery_preview')), { timeout: 20_000 });
+
+                await pageB.waitForFunction(() => !document.querySelector('#luker_generation_recovery_preview'), { timeout: 45_000 });
+                await pageB.waitForFunction(() => {
+                    const bubbles = document.querySelectorAll('#chat .mes:not([is_user="true"])');
+                    for (const b of bubbles) {
+                        if ((b.querySelector('.mes_text')?.innerText || '').includes('chunk20')) return true;
+                    }
+                    return false;
+                }, { timeout: 20_000 });
+
+                let asstLine = null;
+                const deadline = Date.now() + 30_000;
+                while (Date.now() < deadline) {
+                    try {
+                        const lines = readFileSync(chatPath, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l));
+                        asstLine = lines.find(o => !o.is_user && String(o.mes || '') === RECOVERY_SCRIPTED_REPLY);
+                        if (asstLine) break;
+                    } catch { /* not written yet */ }
+                    await new Promise(r => setTimeout(r, 500));
+                }
+                expect(asstLine, 'persisted chat.jsonl must contain the verbatim streamed reply after beforeunload recovery').toBeTruthy();
+            } finally {
+                await contextB.close();
+            }
+        } finally {
+            await mock.stop();
+        }
+    });
+
+    test('recovered reply fires GENERATION_ENDED → MESSAGE_RECEIVED → CHARACTER_MESSAGE_RENDERED', async ({ resources, browser }) => {
+        const replyWithMacro = `${RECOVERY_SCRIPTED_REPLY} {{setvar::reef_mood::restless}}`;
+        const { server, mock } = await bootGenerationScenario(resources, {
+            scenarioId: 'close-tab-events',
+            mockOptions: {
+                scriptedReplies: [replyWithMacro],
+                streamChunkDelayMs: RECOVERY_CHUNK_DELAY_MS,
+            },
+        });
+        try {
+            await startRecoveryStreamAndCloseTab(browser, server);
+
+            const contextB = await browser.newContext();
+            const pageB = await contextB.newPage();
+            try {
+                await awaitMainUI(pageB, server.baseURL);
+                await selectCharacterByName(pageB, 'Seraphina');
+
+                await pageB.waitForFunction(() => Boolean(document.querySelector('#luker_generation_recovery_preview')), { timeout: 20_000 });
+
+                await pageB.evaluate(() => {
+                    const ctx = window.Luker.getContext();
+                    window.__recoveryEvents = [];
+                    const record = (name) => (...args) => {
+                        window.__recoveryEvents.push({ name, args: JSON.parse(JSON.stringify(args)) });
+                    };
+                    ctx.eventSource.on(ctx.eventTypes.GENERATION_ENDED, record('generation_ended'));
+                    ctx.eventSource.on(ctx.eventTypes.MESSAGE_RECEIVED, record('message_received'));
+                    ctx.eventSource.on(ctx.eventTypes.CHARACTER_MESSAGE_RENDERED, record('character_message_rendered'));
+                });
+
+                await pageB.waitForFunction(() => {
+                    const evts = window.__recoveryEvents || [];
+                    return evts.some(e => e.name === 'character_message_rendered');
+                }, { timeout: 60_000 });
+
+                const state = await pageB.evaluate(() => {
+                    const ctx = window.Luker.getContext();
+                    return {
+                        events: window.__recoveryEvents,
+                        chatLength: ctx.chat.length,
+                        chat: ctx.chat.map(m => ({
+                            is_user: !!m.is_user,
+                            mes: String(m.mes || ''),
+                            varOps: Array.isArray(m.extra?.var_ops) ? m.extra.var_ops : null,
+                        })),
+                        variables: ctx.chatMetadata?.variables || {},
+                    };
+                });
+
+                const genEnded = state.events.find(e => e.name === 'generation_ended');
+                const msgReceived = state.events.find(e => e.name === 'message_received');
+                const charRendered = state.events.find(e => e.name === 'character_message_rendered');
+                expect(genEnded, 'GENERATION_ENDED must fire for the recovered reply').toBeTruthy();
+                expect(msgReceived, 'MESSAGE_RECEIVED must fire for the recovered reply').toBeTruthy();
+                expect(charRendered, 'CHARACTER_MESSAGE_RENDERED must fire for the recovered reply').toBeTruthy();
+
+                const idxGen = state.events.indexOf(genEnded);
+                const idxMsg = state.events.indexOf(msgReceived);
+                const idxChar = state.events.indexOf(charRendered);
+                expect(idxGen).toBeLessThan(idxMsg);
+                expect(idxMsg).toBeLessThan(idxChar);
+
+                const replyId = msgReceived.args[0];
+                expect(replyId).toBe(state.chatLength - 1);
+                expect(genEnded.args[0]).toBe(state.chatLength);
+                expect(msgReceived.args[1]).toBe('normal');
+                expect(charRendered.args[0]).toBe(replyId);
+
+                const reply = state.chat[replyId];
+                expect(reply.mes).toContain('chunk20');
+                expect(reply.mes, 'side-effect macro must be stripped from the recovered reply').not.toContain('{{setvar');
+                expect(reply.varOps?.some(op => op.op === 'setvar' && op.key === 'reef_mood' && op.value === 'restless'),
+                    'extracted var_ops must record the setvar op').toBe(true);
+                expect(state.variables.reef_mood).toBe('restless');
+
+                const rendered = await pageB.locator(`.mes[mesid="${replyId}"] .mes_text`).first().innerText({ timeout: 10_000 });
+                expect(rendered).toContain('chunk20');
+                expect(rendered).not.toContain('{{setvar');
+            } finally {
+                await contextB.close();
+            }
+        } finally {
+            await mock.stop();
+        }
+    });
+});
