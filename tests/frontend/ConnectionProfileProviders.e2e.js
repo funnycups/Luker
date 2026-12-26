@@ -47,7 +47,9 @@ test('connection profiles restore independent OpenRouter provider selections', a
             await commands.api.callback({ quiet: 'true' }, 'deepseek');
             const otherName = `PROVIDER_TEST_${crypto.randomUUID()}_OTHER`;
             await commands['profile-create'].callback({}, otherName);
-            const otherProviders = profiles.find(p => p.name === otherName)['openrouter-providers'];
+            const otherProfile = profiles.find(p => p.name === otherName);
+            const otherHasProviders = Object.hasOwn(otherProfile, 'openrouter-providers');
+            const otherProviders = otherProfile['openrouter-providers'];
 
             service.processRequest = async payload => payload;
             const saved = profiles.find(p => p.name === names[1]);
@@ -55,7 +57,7 @@ test('connection profiles restore independent OpenRouter provider selections', a
             const payload = await ConnectionManagerRequestService.sendRequest(saved.id, 'Test', 1);
             delete saved['openrouter-providers'];
             const legacyPayload = await ConnectionManagerRequestService.sendRequest(saved.id, 'Test', 1);
-            return { stored, restored, updated, otherProviders, provider: payload.provider, legacyProvider: legacyPayload.provider };
+            return { stored, restored, updated, otherHasProviders, otherProviders, provider: payload.provider, legacyProvider: legacyPayload.provider };
         } finally {
             service.processRequest = originalProcess;
             profiles.splice(0, profiles.length, ...originalProfiles);
@@ -68,7 +70,8 @@ test('connection profiles restore independent OpenRouter provider selections', a
     expect(result.restored).toEqual([['Novita'], ['OpenInference'], []]);
     expect(result.stored).toEqual(['["Novita"]', '["OpenInference"]', '[]']);
     expect(result.updated).toEqual(['OpenInference']);
-    expect(result.otherProviders).toBe('[]');
+    expect(result.otherHasProviders).toBe(false);
+    expect(result.otherProviders).toBeUndefined();
     expect(result.provider).toEqual(['OpenInference']);
     expect(result.legacyProvider).toEqual([]);
 });
