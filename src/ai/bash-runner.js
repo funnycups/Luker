@@ -203,7 +203,9 @@ export async function executeVfsBash({
         execOptions.signal = signal;
     }
 
-    const execResult = await bash.exec(command, execOptions);
+    const execResult = typeof vfs.withReadCacheScope === 'function'
+        ? await vfs.withReadCacheScope(() => bash.exec(command, execOptions))
+        : await bash.exec(command, execOptions);
 
     const readOnlyErr = getCapturedReadOnlyError();
     if (readOnlyErr) {

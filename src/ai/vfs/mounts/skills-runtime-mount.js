@@ -11,6 +11,7 @@ import { createSkillRepository } from '../../../skills/repository.js';
 import { decodeScopePath, encodeScopePath } from '../../../skills/scope.js';
 import { getConfigValue, isGitMetadataSegment, resolvePathWithinParent } from '../../../util.js';
 import {
+    cachedVfsRead,
     decodeResourceSeg,
     encodeResourceSeg,
     formatJson,
@@ -431,11 +432,11 @@ export function createSkillsMount(ctx) {
         const handle = ctx.owner?.handle;
         const userRoot = normalizeVfsOwner(ctx.owner)?.directories?.root;
         if (!handle || !userRoot) return;
-        await tryEnsureBundledSkillsPopulated({
+        await cachedVfsRead(ctx, 'skills:populated', () => tryEnsureBundledSkillsPopulated({
             handle,
             userRoot,
             defaultRoot: ctx.defaultRoot ?? null,
-        });
+        }));
     }
 
     return {
@@ -641,6 +642,28 @@ export function createRuntimeMount(ctx) {
         return resolveSafeHostPath(thirdPartyExtensionsDir, subSegs);
     }
 
+    function readFrontendLogsCached() {
+        return cachedVfsRead(ctx, 'runtime:frontend_log', async () => (
+            typeof ctx.pageRpc === 'function' ? String((await ctx.pageRpc('read_frontend_logs', {})) || '') : ''
+        ));
+    }
+
+    function readLastBudgetCached() {
+        return cachedVfsRead(ctx, 'runtime:last_budget', async () => (
+            typeof ctx.pageRpc === 'function' ? ((await ctx.pageRpc('read_last_budget', {})) ?? {}) : {}
+        ));
+    }
+
+    function readWorldInfoTraceCached() {
+        return cachedVfsRead(ctx, 'runtime:wi_trace', async () => (
+            typeof ctx.pageRpc === 'function' ? String((await ctx.pageRpc('read_world_info_trace', {})) || '') : ''
+        ));
+    }
+
+    function readPerfReportCached() {
+        return cachedVfsRead(ctx, 'runtime:perf_report', () => readPerfReport(ctx));
+    }
+
     return {
         async lstat(segs) {
             if (segs.length === 0) return makeDirStat();
@@ -675,7 +698,7 @@ export function createRuntimeMount(ctx) {
                     return makeFileStat(Buffer.byteLength(formatServerLog(), 'utf8'));
                 }
                 if (segs.length === 2 && segs[1] === 'frontend.log') {
-                    const text = typeof ctx.pageRpc === 'function' ? String((await ctx.pageRpc('read_frontend_logs', {})) || '') : '';
+                    const text = await readFrontendLogsCached();
                     return makeFileStat(Buffer.byteLength(text, 'utf8'));
                 }
                 throw vfsError('ENOENT', `Not found: /runtime/${segs.join('/')}`);
@@ -684,11 +707,11 @@ export function createRuntimeMount(ctx) {
             if (segs[0] === 'prompt') {
                 if (segs.length === 1) return makeDirStat();
                 if (segs.length === 2 && segs[1] === 'last-budget.json') {
-                    const data = typeof ctx.pageRpc === 'function' ? ((await ctx.pageRpc('read_last_budget', {})) ?? {}) : {};
+                    const data = await readLastBudgetCached();
                     return makeFileStat(Buffer.byteLength(formatJson(data), 'utf8'));
                 }
                 if (segs.length === 2 && segs[1] === 'world-info-trace.jsonl') {
-                    const data = typeof ctx.pageRpc === 'function' ? String((await ctx.pageRpc('read_world_info_trace', {})) || '') : '';
+                    const data = await readWorldInfoTraceCached();
                     return makeFileStat(Buffer.byteLength(data, 'utf8'));
                 }
                 throw vfsError('ENOENT', `Not found: /runtime/${segs.join('/')}`);
@@ -697,7 +720,7 @@ export function createRuntimeMount(ctx) {
             if (segs[0] === 'perf') {
                 if (segs.length === 1) return makeDirStat();
                 if (segs.length === 2 && segs[1] === 'report.json') {
-                    const report = await readPerfReport(ctx);
+                    const report = await readPerfReportCached();
                     return makeFileStat(Buffer.byteLength(formatJson(report), 'utf8'));
                 }
                 throw vfsError('ENOENT', `Not found: /runtime/${segs.join('/')}`);
@@ -859,20 +882,20 @@ export function createRuntimeMount(ctx) {
                     return formatServerLog();
                 }
                 if (segs[1] === 'frontend.log') {
-                    return typeof ctx.pageRpc === 'function' ? String((await ctx.pageRpc('read_frontend_logs', {})) || '') : '';
+                    return await readFrontendLogsCached();
                 }
             }
             if (segs[0] === 'prompt' && segs.length === 2) {
                 if (segs[1] === 'last-budget.json') {
-                    const data = typeof ctx.pageRpc === 'function' ? ((await ctx.pageRpc('read_last_budget', {})) ?? {}) : {};
+                    const data = await readLastBudgetCached();
                     return formatJson(data);
                 }
                 if (segs[1] === 'world-info-trace.jsonl') {
-                    return typeof ctx.pageRpc === 'function' ? String((await ctx.pageRpc('read_world_info_trace', {})) || '') : '';
+                    return await readWorldInfoTraceCached();
                 }
             }
             if (segs[0] === 'perf' && segs.length === 2 && segs[1] === 'report.json') {
-                const report = await readPerfReport(ctx);
+                const report = await readPerfReportCached();
                 return formatJson(report);
             }
             if (segs[0] === 'docs') {

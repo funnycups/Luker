@@ -17,6 +17,7 @@ import { createSkillRepository } from '../../../skills/repository.js';
 import { encodeScopePath } from '../../../skills/scope.js';
 import { isAllowedSkillRelPath } from './skills-runtime-mount.js';
 import {
+    cachedVfsRead,
     cloneJson,
     encodeResourceSeg,
     formatJson,
@@ -82,15 +83,43 @@ export async function resolveCurrentPresetSymlinkTarget(ctx) {
         return `/preset/${apiId}/${name}.json`;
     }
 
-    const settings = await getSettings(ctx.owner);
+    const settings = await cachedVfsRead(ctx, 'settings', () => getSettings(ctx.owner));
     const fallbackName = settings?.oai_settings?.preset_settings_openai;
     if (typeof fallbackName === 'string' && fallbackName.trim()) {
-        const exists = await readGlobalPresetSnapshot(ctx.owner, 'openai', fallbackName.trim());
+        const exists = await readGlobalPresetCached(ctx, 'openai', fallbackName.trim());
         if (exists.existed) {
             return `/preset/openai/${fallbackName.trim()}.json`;
         }
     }
     return null;
+}
+
+function readGlobalPresetCached(ctx, apiId, name) {
+    return cachedVfsRead(ctx, `preset:doc\0${apiId}\0${name}`, () => readGlobalPresetSnapshot(ctx.owner, apiId, name));
+}
+
+function readGlobalPresetStateCached(ctx, apiId, name, namespace) {
+    return cachedVfsRead(
+        ctx,
+        `preset:state\0${apiId}\0${name}\0${namespace}`,
+        () => readGlobalPresetStateSnapshot(ctx.owner, apiId, name, namespace),
+    );
+}
+
+function listGlobalPresetNamesCached(ctx, apiId) {
+    return cachedVfsRead(ctx, `preset:list\0${apiId}`, () => listGlobalPresetNames(ctx.owner, apiId));
+}
+
+function listPresetStateNamespacesCached(ctx, apiId, name) {
+    return cachedVfsRead(
+        ctx,
+        `preset:state_ns\0${apiId}\0${name}`,
+        () => listPresetStateNamespaces(ctx.owner, apiId, name),
+    );
+}
+
+function resolveCurrentPresetSymlinkTargetCached(ctx) {
+    return cachedVfsRead(ctx, 'preset:current_target', () => resolveCurrentPresetSymlinkTarget(ctx));
 }
 
 export async function readGlobalPresetSnapshot(owner, apiId, name) {
@@ -550,7 +579,7 @@ export function createPresetMount(ctx) {
         async lstat(segs) {
             if (segs.length === 0) return makeDirStat();
             if (segs.length === 1 && segs[0] === 'current.json') {
-                const target = await resolveCurrentPresetSymlinkTarget(ctx);
+                const target = await resolveCurrentPresetSymlinkTargetCached(ctx);
                 if (!target) throw vfsError('ENOENT', 'No active preset');
                 return makeSymlinkStat(target);
             }
@@ -561,8 +590,8 @@ export function createPresetMount(ctx) {
                 const presetName = segs[2];
                 assertNotBoundKey(presetName, `/preset/${segs.join('/')}`);
                 if (segs.length === 3) {
-                    const names = await listGlobalPresetNames(ctx.owner, apiId);
-                    const namespaces = await listPresetStateNamespaces(ctx.owner, apiId, presetName);
+                    const names = await listGlobalPresetNamesCached(ctx, apiId);
+                    const namespaces = await listPresetStateNamespacesCached(ctx, apiId, presetName);
                     if (!names.includes(presetName) && namespaces.length === 0) {
                         throw vfsError('ENOENT', `Preset state directory not found: /preset/${segs.join('/')}`);
                     }
@@ -571,7 +600,7 @@ export function createPresetMount(ctx) {
                 if (segs.length === 4) {
                     const ns = stripJsonSuffix(segs[3]);
                     if (!ns) throw vfsError('ENOENT', `Not found: /preset/${segs.join('/')}`);
-                    const snap = await readGlobalPresetStateSnapshot(ctx.owner, apiId, presetName, ns);
+                    const snap = await readGlobalPresetStateCached(ctx, apiId, presetName, ns);
                     if (!snap.existed) throw vfsError('ENOENT', `Not found: /preset/${segs.join('/')}`);
                     return makeFileStat(Buffer.byteLength(formatJson(snap.value), 'utf8'));
                 }
@@ -584,7 +613,7 @@ export function createPresetMount(ctx) {
                 const name = stripJsonSuffix(segs[1]);
                 if (!name) throw vfsError('ENOENT', `Not found: /preset/${segs.join('/')}`);
                 assertNotBoundKey(name, `/preset/${segs.join('/')}`);
-                const snap = await readGlobalPresetSnapshot(ctx.owner, apiId, name);
+                const snap = await readGlobalPresetCached(ctx, apiId, name);
                 if (!snap.existed) throw vfsError('ENOENT', `Not found: /preset/${segs.join('/')}`);
                 return makeFileStat(Buffer.byteLength(formatJson(snap.value), 'utf8'));
             }
@@ -593,7 +622,7 @@ export function createPresetMount(ctx) {
 
         async readlink(segs) {
             if (segs.length === 1 && segs[0] === 'current.json') {
-                const target = await resolveCurrentPresetSymlinkTarget(ctx);
+                const target = await resolveCurrentPresetSymlinkTargetCached(ctx);
                 if (!target) throw vfsError('ENOENT', 'No active preset');
                 return target;
             }
@@ -603,7 +632,7 @@ export function createPresetMount(ctx) {
         async readdir(segs) {
             if (segs.length === 0) {
                 const entries = [];
-                const target = await resolveCurrentPresetSymlinkTarget(ctx);
+                const target = await resolveCurrentPresetSymlinkTargetCached(ctx);
                 if (target) entries.push(makeDirent('current.json', 'symlink'));
                 entries.push(makeDirent('state', 'directory'));
                 for (const apiId of CANONICAL_PRESET_API_IDS) {
@@ -617,13 +646,13 @@ export function createPresetMount(ctx) {
                 }
                 const apiId = assertValidApiId(segs[1]);
                 if (segs.length === 2) {
-                    const names = await listGlobalPresetNames(ctx.owner, apiId);
+                    const names = await listGlobalPresetNamesCached(ctx, apiId);
                     return names.map(name => makeDirent(name, 'directory'));
                 }
                 if (segs.length === 3) {
                     const presetName = segs[2];
                     assertNotBoundKey(presetName, `/preset/${segs.join('/')}`);
-                    const namespaces = await listPresetStateNamespaces(ctx.owner, apiId, presetName);
+                    const namespaces = await listPresetStateNamespacesCached(ctx, apiId, presetName);
                     return namespaces.map(ns => makeDirent(`${ns}.json`, 'file'));
                 }
                 throw vfsError('ENOTDIR', `Not a directory: /preset/${segs.join('/')}`);
@@ -631,7 +660,7 @@ export function createPresetMount(ctx) {
 
             const apiId = assertValidApiId(segs[0]);
             if (segs.length === 1) {
-                const names = await listGlobalPresetNames(ctx.owner, apiId);
+                const names = await listGlobalPresetNamesCached(ctx, apiId);
                 return names.map(name => makeDirent(`${name}.json`, 'file'));
             }
             throw vfsError('ENOTDIR', `Not a directory: /preset/${segs.join('/')}`);
@@ -644,7 +673,7 @@ export function createPresetMount(ctx) {
                 assertNotBoundKey(presetName, `/preset/${segs.join('/')}`);
                 const ns = stripJsonSuffix(segs[3]);
                 if (!ns) throw vfsError('ENOENT', `Not found: /preset/${segs.join('/')}`);
-                const snap = await readGlobalPresetStateSnapshot(ctx.owner, apiId, presetName, ns);
+                const snap = await readGlobalPresetStateCached(ctx, apiId, presetName, ns);
                 if (!snap.existed) throw vfsError('ENOENT', `Not found: /preset/${segs.join('/')}`);
                 return formatJson(snap.value);
             }
@@ -652,7 +681,7 @@ export function createPresetMount(ctx) {
                 const name = stripJsonSuffix(segs[1]);
                 if (!name) throw vfsError('ENOENT', `Not found: /preset/${segs.join('/')}`);
                 assertNotBoundKey(name, `/preset/${segs.join('/')}`);
-                const snap = await readGlobalPresetSnapshot(ctx.owner, segs[0], name);
+                const snap = await readGlobalPresetCached(ctx, segs[0], name);
                 if (!snap.existed) throw vfsError('ENOENT', `Not found: /preset/${segs.join('/')}`);
                 return formatJson(snap.value);
             }

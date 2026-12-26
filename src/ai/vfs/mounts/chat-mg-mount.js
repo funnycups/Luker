@@ -20,6 +20,7 @@ import { getActivePersistedTasks } from '../../../luker-dispatch/chat-persistenc
 import { getSettings } from '../../../settings/service.js';
 import { ConflictError } from '../../../storage/errors.js';
 import {
+    cachedVfsRead,
     cloneJson,
     encodeResourceSeg,
     formatJson,
@@ -742,30 +743,84 @@ export async function writeMgEdgesDirect(ctx, target, chatKey, rawEdges, { skipL
     });
 }
 
-async function buildMgOverview(ctx, target) {
-    const chat = await getChat(ctx.owner, target);
-    const { payload, meta } = await readMgStore(ctx.owner, target, chat?.body || []);
-    const countsByType = {};
-    for (const node of Object.values(payload.nodes)) {
-        const t = String(node?.type || 'unknown');
-        countsByType[t] = (countsByType[t] || 0) + 1;
+function getChatCached(ctx, target, chatKey) {
+    return cachedVfsRead(ctx, `chat:doc:${chatKey}`, () => getChat(ctx.owner, target));
+}
+
+async function loadChatDocCached(ctx, target, chatKey, vfsPath) {
+    const chat = await getChatCached(ctx, target, chatKey);
+    if (!chat) {
+        throw vfsError('ENOENT', `Chat not found for ${vfsPath}`);
     }
-    const settings = (await getSettings(ctx.owner)) || {};
-    const maxDist = Number(settings?.extension_settings?.memory_graph?.persistentInjectionMaxSeqDistance || 0);
-    const persistentInjectionCutoff = maxDist > 0
-        ? Math.max(0, payload.seqCounter - maxDist + 1)
-        : 0;
-    return {
-        nodeCount: Object.keys(payload.nodes).length,
-        edgeCount: payload.edges.length,
-        countsByType,
-        nodeSeq: payload.nodeSeq,
-        seqCounter: payload.seqCounter,
-        appliedSeqTo: payload.appliedSeqTo,
-        loggedSeqTo: payload.loggedSeqTo,
-        persistentInjectionCutoff,
-        meta,
-    };
+    return chat;
+}
+
+function readGroupMetadataCached(ctx, groupId) {
+    return cachedVfsRead(ctx, `chat:group:${groupId}`, () => readGroupMetadataSnapshot(ctx.owner, groupId));
+}
+
+function listChatStateNamespacesCached(ctx, binding) {
+    return cachedVfsRead(ctx, `chat:state_ns:${binding.chatKey}`, () => listChatStateNamespaces(ctx.owner, binding.target));
+}
+
+function readPlainChatStateCached(ctx, binding, namespace) {
+    return cachedVfsRead(
+        ctx,
+        `chat:state\0${binding.chatKey}\0${namespace}`,
+        () => readPlainChatStateSnapshot(ctx.owner, binding.target, namespace),
+    );
+}
+
+function readFloorStateCached(ctx, binding, namespace) {
+    return cachedVfsRead(ctx, `chat:floor_state\0${binding.chatKey}\0${namespace}`, async () => {
+        const chat = await getChatCached(ctx, binding.target, binding.chatKey);
+        const replayed = await replayFloorState(ctx.owner, binding.target, namespace, chat?.body || []);
+        if (!replayed.existed) {
+            return { existed: false, kind: 'json', value: null };
+        }
+        return { existed: true, kind: 'json', value: replayed.state };
+    });
+}
+
+function readMgStoreCached(ctx, binding) {
+    return cachedVfsRead(ctx, `chat:mg_store:${binding.chatKey}`, async () => {
+        const chat = await getChatCached(ctx, binding.target, binding.chatKey);
+        return await readMgStore(ctx.owner, binding.target, chat?.body || []);
+    });
+}
+
+function readFloorsJsonlCached(ctx, binding) {
+    return cachedVfsRead(ctx, `chat:floors_jsonl:${binding.chatKey}`, async () => {
+        const chat = await loadChatDocCached(ctx, binding.target, binding.chatKey, '/chat/floors.jsonl');
+        return formatFloorsJsonl(chat.body);
+    });
+}
+
+async function buildMgOverview(ctx, binding) {
+    return cachedVfsRead(ctx, `chat:mg_overview:${binding.chatKey}`, async () => {
+        const { payload, meta } = await readMgStoreCached(ctx, binding);
+        const countsByType = {};
+        for (const node of Object.values(payload.nodes)) {
+            const t = String(node?.type || 'unknown');
+            countsByType[t] = (countsByType[t] || 0) + 1;
+        }
+        const settings = (await cachedVfsRead(ctx, 'settings', () => getSettings(ctx.owner))) || {};
+        const maxDist = Number(settings?.extension_settings?.memory_graph?.persistentInjectionMaxSeqDistance || 0);
+        const persistentInjectionCutoff = maxDist > 0
+            ? Math.max(0, payload.seqCounter - maxDist + 1)
+            : 0;
+        return {
+            nodeCount: Object.keys(payload.nodes).length,
+            edgeCount: payload.edges.length,
+            countsByType,
+            nodeSeq: payload.nodeSeq,
+            seqCounter: payload.seqCounter,
+            appliedSeqTo: payload.appliedSeqTo,
+            loggedSeqTo: payload.loggedSeqTo,
+            persistentInjectionCutoff,
+            meta,
+        };
+    });
 }
 
 // ────────────────────────── Mount Factories ──────────────────────────
@@ -782,12 +837,12 @@ export function createChatMount(ctx) {
             if (segs.length === 1 && segs[0] === 'group.json') {
                 const groupId = resolveActiveGroupId(ctx);
                 if (!groupId) throw vfsError('ENOENT', 'No active group bound for /chat/group.json');
-                const snap = await readGroupMetadataSnapshot(ctx.owner, groupId);
+                const snap = await readGroupMetadataCached(ctx, groupId);
                 if (!snap.existed) throw vfsError('ENOENT', `Group not found: ${groupId}`);
                 return makeFileStat(Buffer.byteLength(formatJson(snap.value), 'utf8'));
             }
             const binding = requireActiveChatBinding(ctx, `/chat/${segs.join('/')}`);
-            const chat = await loadChatDoc(ctx.owner, binding.target, `/chat/${segs.join('/')}`);
+            const chat = await loadChatDocCached(ctx, binding.target, binding.chatKey, `/chat/${segs.join('/')}`);
 
             if (segs.length === 1) {
                 if (segs[0] === 'metadata.json') {
@@ -795,7 +850,7 @@ export function createChatMount(ctx) {
                     return makeFileStat(Buffer.byteLength(formatJson(meta), 'utf8'));
                 }
                 if (segs[0] === 'floors.jsonl') {
-                    return makeFileStat(Buffer.byteLength(formatFloorsJsonl(chat.body), 'utf8'));
+                    return makeFileStat(Buffer.byteLength(await readFloorsJsonlCached(ctx, binding), 'utf8'));
                 }
                 if (segs[0] === 'floors' || segs[0] === 'state' || segs[0] === 'floor-state') {
                     return makeDirStat();
@@ -814,7 +869,7 @@ export function createChatMount(ctx) {
                 if (!ns || ns.endsWith(FLOOR_LOG_SUFFIX)) {
                     throw vfsError('ENOENT', `Not found: /chat/${segs.join('/')}`);
                 }
-                const snap = await readPlainChatStateSnapshot(ctx.owner, binding.target, ns);
+                const snap = await readPlainChatStateCached(ctx, binding, ns);
                 if (!snap.existed) throw vfsError('ENOENT', `Not found: /chat/${segs.join('/')}`);
                 return makeFileStat(Buffer.byteLength(formatJson(snap.value), 'utf8'));
             }
@@ -823,7 +878,7 @@ export function createChatMount(ctx) {
                 if (!ns || ns.endsWith(FLOOR_LOG_SUFFIX)) {
                     throw vfsError('ENOENT', `Not found: /chat/${segs.join('/')}`);
                 }
-                const snap = await readFloorStateSnapshotForVfs(ctx.owner, binding.target, ns);
+                const snap = await readFloorStateCached(ctx, binding, ns);
                 if (!snap.existed) throw vfsError('ENOENT', `Not found: /chat/${segs.join('/')}`);
                 return makeFileStat(Buffer.byteLength(formatJson(snap.value), 'utf8'));
             }
@@ -835,17 +890,17 @@ export function createChatMount(ctx) {
             const binding = resolveActiveChatBinding(ctx);
             if (!binding) {
                 if (segs.length === 0) {
-                    if (groupId && (await readGroupMetadataSnapshot(ctx.owner, groupId)).existed) {
+                    if (groupId && (await readGroupMetadataCached(ctx, groupId)).existed) {
                         return [makeDirent('group.json', 'file')];
                     }
                     return [];
                 }
                 throw vfsError('ENOENT', `No active chat bound for /chat/${segs.join('/')}`);
             }
-            const chat = await getChat(ctx.owner, binding.target);
+            const chat = await getChatCached(ctx, binding.target, binding.chatKey);
             if (!chat) {
                 if (segs.length === 0) {
-                    if (groupId && (await readGroupMetadataSnapshot(ctx.owner, groupId)).existed) {
+                    if (groupId && (await readGroupMetadataCached(ctx, groupId)).existed) {
                         return [makeDirent('group.json', 'file')];
                     }
                     return [];
@@ -860,7 +915,7 @@ export function createChatMount(ctx) {
                     makeDirent('state', 'directory'),
                     makeDirent('floor-state', 'directory'),
                 ];
-                if (groupId && (await readGroupMetadataSnapshot(ctx.owner, groupId)).existed) {
+                if (groupId && (await readGroupMetadataCached(ctx, groupId)).existed) {
                     entries.unshift(makeDirent('group.json', 'file'));
                 }
                 return entries;
@@ -870,13 +925,13 @@ export function createChatMount(ctx) {
                 return body.map((_, i) => makeDirent(`${i}.json`, 'file'));
             }
             if (segs.length === 1 && segs[0] === 'state') {
-                const all = await listChatStateNamespaces(ctx.owner, binding.target);
+                const all = await listChatStateNamespacesCached(ctx, binding);
                 return all
                     .filter(ns => !ns.endsWith(FLOOR_LOG_SUFFIX))
                     .map(ns => makeDirent(`${ns}.json`, 'file'));
             }
             if (segs.length === 1 && segs[0] === 'floor-state') {
-                const all = await listChatStateNamespaces(ctx.owner, binding.target);
+                const all = await listChatStateNamespacesCached(ctx, binding);
                 return all
                     .filter(ns => ns.endsWith(FLOOR_LOG_SUFFIX))
                     .map(ns => makeDirent(`${ns.slice(0, -FLOOR_LOG_SUFFIX.length)}.json`, 'file'));
@@ -889,17 +944,17 @@ export function createChatMount(ctx) {
             if (segs.length === 1 && segs[0] === 'group.json') {
                 const groupId = resolveActiveGroupId(ctx);
                 if (!groupId) throw vfsError('ENOENT', 'No active group bound for /chat/group.json');
-                const snap = await readGroupMetadataSnapshot(ctx.owner, groupId);
+                const snap = await readGroupMetadataCached(ctx, groupId);
                 if (!snap.existed) throw vfsError('ENOENT', `Group not found: ${groupId}`);
                 return formatJson(snap.value);
             }
             const binding = requireActiveChatBinding(ctx, fullPath);
-            const chat = await loadChatDoc(ctx.owner, binding.target, fullPath);
+            const chat = await loadChatDocCached(ctx, binding.target, binding.chatKey, fullPath);
             if (segs.length === 1 && segs[0] === 'metadata.json') {
                 return formatJson(isPlainObject(chat.header?.chat_metadata) ? chat.header.chat_metadata : {});
             }
             if (segs.length === 1 && segs[0] === 'floors.jsonl') {
-                return formatFloorsJsonl(chat.body);
+                return await readFloorsJsonlCached(ctx, binding);
             }
             if (segs.length === 2 && segs[0] === 'floors') {
                 const stem = stripJsonSuffix(segs[1]);
@@ -912,14 +967,14 @@ export function createChatMount(ctx) {
             if (segs.length === 2 && segs[0] === 'state') {
                 const ns = stripJsonSuffix(segs[1]);
                 if (!ns || ns.endsWith(FLOOR_LOG_SUFFIX)) throw vfsError('ENOENT', `Not found: ${fullPath}`);
-                const snap = await readPlainChatStateSnapshot(ctx.owner, binding.target, ns);
+                const snap = await readPlainChatStateCached(ctx, binding, ns);
                 if (!snap.existed) throw vfsError('ENOENT', `Not found: ${fullPath}`);
                 return formatJson(snap.value);
             }
             if (segs.length === 2 && segs[0] === 'floor-state') {
                 const ns = stripJsonSuffix(segs[1]);
                 if (!ns || ns.endsWith(FLOOR_LOG_SUFFIX)) throw vfsError('ENOENT', `Not found: ${fullPath}`);
-                const snap = await readFloorStateSnapshotForVfs(ctx.owner, binding.target, ns);
+                const snap = await readFloorStateCached(ctx, binding, ns);
                 if (!snap.existed) throw vfsError('ENOENT', `Not found: ${fullPath}`);
                 return formatJson(snap.value);
             }
@@ -1033,12 +1088,11 @@ export function createMemoryGraphMount(ctx) {
             const binding = requireActiveChatBinding(ctx, `/memory-graph/${segs.join('/')}`);
             if (segs.length === 1) {
                 if (segs[0] === 'overview.json') {
-                    const overview = await buildMgOverview(ctx, binding.target);
+                    const overview = await buildMgOverview(ctx, binding);
                     return makeFileStat(Buffer.byteLength(formatJson(overview), 'utf8'));
                 }
                 if (segs[0] === 'edges.json') {
-                    const chat = await getChat(ctx.owner, binding.target);
-                    const { payload } = await readMgStore(ctx.owner, binding.target, chat?.body || []);
+                    const { payload } = await readMgStoreCached(ctx, binding);
                     return makeFileStat(Buffer.byteLength(formatJson(payload.edges), 'utf8'));
                 }
                 if (segs[0] === 'nodes') return makeDirStat();
@@ -1046,9 +1100,10 @@ export function createMemoryGraphMount(ctx) {
             if (segs.length === 2 && segs[0] === 'nodes') {
                 const nodeId = stripJsonSuffix(segs[1]);
                 if (!nodeId) throw vfsError('ENOENT', `Not found: /memory-graph/${segs.join('/')}`);
-                const snap = await readMgNodeSnapshot(ctx.owner, binding.target, nodeId);
-                if (!snap.existed) throw vfsError('ENOENT', `Not found: /memory-graph/${segs.join('/')}`);
-                return makeFileStat(Buffer.byteLength(formatJson(snap.value), 'utf8'));
+                const { payload } = await readMgStoreCached(ctx, binding);
+                const node = payload.nodes[nodeId];
+                if (!node) throw vfsError('ENOENT', `Not found: /memory-graph/${segs.join('/')}`);
+                return makeFileStat(Buffer.byteLength(formatJson(node), 'utf8'));
             }
             throw vfsError('ENOENT', `Not found: /memory-graph/${segs.join('/')}`);
         },
@@ -1067,8 +1122,7 @@ export function createMemoryGraphMount(ctx) {
                 ];
             }
             if (segs.length === 1 && segs[0] === 'nodes') {
-                const chat = await getChat(ctx.owner, binding.target);
-                const { payload } = await readMgStore(ctx.owner, binding.target, chat?.body || []);
+                const { payload } = await readMgStoreCached(ctx, binding);
                 return Object.keys(payload.nodes)
                     .sort((a, b) => a.localeCompare(b))
                     .map(id => makeDirent(`${id}.json`, 'file'));
@@ -1080,19 +1134,19 @@ export function createMemoryGraphMount(ctx) {
             const fullPath = `/memory-graph/${segs.join('/')}`;
             const binding = requireActiveChatBinding(ctx, fullPath);
             if (segs.length === 1 && segs[0] === 'overview.json') {
-                return formatJson(await buildMgOverview(ctx, binding.target));
+                return formatJson(await buildMgOverview(ctx, binding));
             }
             if (segs.length === 1 && segs[0] === 'edges.json') {
-                const chat = await getChat(ctx.owner, binding.target);
-                const { payload } = await readMgStore(ctx.owner, binding.target, chat?.body || []);
+                const { payload } = await readMgStoreCached(ctx, binding);
                 return formatJson(payload.edges);
             }
             if (segs.length === 2 && segs[0] === 'nodes') {
                 const nodeId = stripJsonSuffix(segs[1]);
                 if (!nodeId) throw vfsError('ENOENT', `Not found: ${fullPath}`);
-                const snap = await readMgNodeSnapshot(ctx.owner, binding.target, nodeId);
-                if (!snap.existed) throw vfsError('ENOENT', `Not found: ${fullPath}`);
-                return formatJson(snap.value);
+                const { payload } = await readMgStoreCached(ctx, binding);
+                const node = payload.nodes[nodeId];
+                if (!node) throw vfsError('ENOENT', `Not found: ${fullPath}`);
+                return formatJson(node);
             }
             throw vfsError('ENOENT', `File not found: ${fullPath}`);
         },

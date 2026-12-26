@@ -435,7 +435,7 @@ export function createAiService({
         }
 
         try {
-            return await fn(vfs, scratchFs);
+            return await vfs.withReadCacheScope(() => fn(vfs, scratchFs));
         } finally {
             if (hasTurnOp && typeof turnLedger?.endTurnOperation === 'function') {
                 turnLedger.endTurnOperation(owner.handle, turnId, {

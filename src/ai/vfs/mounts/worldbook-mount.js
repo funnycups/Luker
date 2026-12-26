@@ -14,6 +14,7 @@ import { getCharLoreArray, readBoundPresetSnapshot } from './character-mount.js'
 import { readGlobalPresetSnapshot } from './preset-mount.js';
 import { readGlobalWorldSelectSlice } from './settings-mount.js';
 import {
+    cachedVfsRead,
     cloneJson,
     encodeResourceSeg,
     formatJson,
@@ -182,13 +183,25 @@ function extractChatWorldBookNames(chatMetadata) {
     return result;
 }
 
+function listWorldInfoCached(ctx) {
+    return cachedVfsRead(ctx, 'wb:list', () => listWorldInfo(ctx.owner));
+}
+
+function getWorldInfoCached(ctx, bookName) {
+    return cachedVfsRead(ctx, `wb:book:${bookName}`, () => getWorldInfo(ctx.owner, bookName, { syncGate: false }));
+}
+
+function resolveBoundWorldBooksCached(ctx) {
+    return cachedVfsRead(ctx, 'wb:bound', () => resolveBoundWorldBooks(ctx));
+}
+
 /**
  * Resolve ordered bound worldbooks for the active session.
  * @param {object} ctx
  */
 export async function resolveBoundWorldBooks(ctx) {
-    const existingNames = new Set(await listWorldInfo(ctx.owner));
-    const settings = (await getSettings(ctx.owner)) || {};
+    const existingNames = new Set(await listWorldInfoCached(ctx));
+    const settings = (await cachedVfsRead(ctx, 'settings', () => getSettings(ctx.owner))) || {};
     const globalBooks = readGlobalWorldSelectSlice(settings)
         .filter(n => typeof n === 'string' && n.trim());
 
@@ -579,13 +592,13 @@ export function createWorldbookMount(ctx) {
         async lstat(segs) {
             if (segs.length === 0) return makeDirStat();
             if (segs.length === 1 && segs[0] === 'bound.json') {
-                const bound = await resolveBoundWorldBooks(ctx);
+                const bound = await resolveBoundWorldBooksCached(ctx);
                 return makeFileStat(Buffer.byteLength(formatJson(bound), 'utf8'));
             }
             if (segs[0] === 'bound') {
                 if (segs.length === 1) return makeDirStat();
                 if (segs.length === 2) {
-                    const bound = await resolveBoundWorldBooks(ctx);
+                    const bound = await resolveBoundWorldBooksCached(ctx);
                     if (!bound.ordered.includes(segs[1])) {
                         throw vfsError('ENOENT', `Bound worldbook not found: /worldbooks/bound/${segs[1]}`);
                     }
@@ -596,7 +609,7 @@ export function createWorldbookMount(ctx) {
             if (segs[0] === 'all') {
                 if (segs.length === 1) return makeDirStat();
                 const bookName = segs[1];
-                const book = await getWorldInfo(ctx.owner, bookName, { syncGate: false });
+                const book = await getWorldInfoCached(ctx, bookName);
                 if (!book) throw vfsError('ENOENT', `Worldbook not found: /worldbooks/all/${bookName}`);
                 if (segs.length === 2) return makeDirStat();
                 if (segs.length === 3 && segs[2] === 'book.json') {
@@ -621,7 +634,7 @@ export function createWorldbookMount(ctx) {
 
         async readlink(segs) {
             if (segs.length === 2 && segs[0] === 'bound') {
-                const bound = await resolveBoundWorldBooks(ctx);
+                const bound = await resolveBoundWorldBooksCached(ctx);
                 if (!bound.ordered.includes(segs[1])) {
                     throw vfsError('ENOENT', `Bound worldbook not found: /worldbooks/bound/${segs[1]}`);
                 }
@@ -639,16 +652,16 @@ export function createWorldbookMount(ctx) {
                 ];
             }
             if (segs.length === 1 && segs[0] === 'bound') {
-                const bound = await resolveBoundWorldBooks(ctx);
+                const bound = await resolveBoundWorldBooksCached(ctx);
                 return bound.ordered.map(name => makeDirent(name, 'symlink'));
             }
             if (segs[0] === 'all') {
                 if (segs.length === 1) {
-                    const names = await listWorldInfo(ctx.owner);
+                    const names = await listWorldInfoCached(ctx);
                     return [...names].sort((a, b) => a.localeCompare(b)).map(name => makeDirent(name, 'directory'));
                 }
                 const bookName = segs[1];
-                const book = await getWorldInfo(ctx.owner, bookName, { syncGate: false });
+                const book = await getWorldInfoCached(ctx, bookName);
                 if (!book) throw vfsError('ENOENT', `Worldbook not found: /worldbooks/all/${bookName}`);
                 if (segs.length === 2) {
                     return [
@@ -667,12 +680,12 @@ export function createWorldbookMount(ctx) {
 
         async readFile(segs) {
             if (segs.length === 1 && segs[0] === 'bound.json') {
-                const bound = await resolveBoundWorldBooks(ctx);
+                const bound = await resolveBoundWorldBooksCached(ctx);
                 return formatJson(bound);
             }
             if (segs[0] === 'all' && segs.length >= 3) {
                 const bookName = segs[1];
-                const book = await getWorldInfo(ctx.owner, bookName, { syncGate: false });
+                const book = await getWorldInfoCached(ctx, bookName);
                 if (!book) throw vfsError('ENOENT', `Worldbook not found: /worldbooks/all/${bookName}`);
                 if (segs.length === 3 && segs[2] === 'book.json') {
                     return formatJson(book);

@@ -34,6 +34,7 @@ import { getSettings, loadOrInitializeSettings, saveSettings } from '../../../se
 import { getStorageEngine } from '../../../storage/index.js';
 import { withWorldReferenceOperation } from '../../../storage/world-reference-coordination.js';
 import {
+    cachedVfsRead,
     cloneJson,
     encodeResourceSeg,
     formatJson,
@@ -361,15 +362,6 @@ export async function readBoundPresetSnapshot(owner, avatar, presetName) {
         return { existed: false, kind: 'json', value: null };
     }
     return { existed: true, kind: 'json', value: cloneJson(stripOpenAIConnectionFieldsFromPreset(found.preset)) };
-}
-
-async function listBoundPresetNames(owner, avatar) {
-    const char = await getCharacter(owner, avatar);
-    const bound = readCharacterBoundStateRaw(char);
-    return bound.presets
-        .map(p => String(p?.name || '').trim())
-        .filter(Boolean)
-        .sort((a, b) => a.localeCompare(b));
 }
 
 async function saveBoundPresetsOnCard(owner, avatar, mutateFn) {
@@ -796,12 +788,76 @@ function getActiveCharacterAvatar(ctx) {
     return avatar;
 }
 
+function getCharacterCached(ctx, avatar) {
+    return cachedVfsRead(ctx, `char:raw:${avatar}`, () => getCharacter(ctx.owner, avatar));
+}
+
+function readCharacterCardCached(ctx, avatar) {
+    return cachedVfsRead(ctx, `char:card:${avatar}`, async () => {
+        if (!characterExists(ctx.owner, avatar)) {
+            return { existed: false, kind: 'json', value: null };
+        }
+        const char = await getCharacterCached(ctx, avatar);
+        return {
+            existed: true,
+            kind: 'json',
+            value: stripTransientCardFields(char, avatar),
+        };
+    });
+}
+
+function listBoundPresetNamesCached(ctx, avatar) {
+    return cachedVfsRead(ctx, `char:bp_names:${avatar}`, async () => {
+        const char = await getCharacterCached(ctx, avatar);
+        const bound = readCharacterBoundStateRaw(char);
+        return bound.presets
+            .map(p => String(p?.name || '').trim())
+            .filter(Boolean)
+            .sort((a, b) => a.localeCompare(b));
+    });
+}
+
+function readBoundPresetCached(ctx, avatar, presetName) {
+    return cachedVfsRead(ctx, `char:bp\0${avatar}\0${presetName}`, async () => {
+        if (!characterExists(ctx.owner, avatar)) {
+            return { existed: false, kind: 'json', value: null };
+        }
+        const char = await getCharacterCached(ctx, avatar);
+        const bound = readCharacterBoundStateRaw(char);
+        const found = bound.presets.find(p => p && p.name === presetName);
+        if (!found || !isPlainObject(found.preset)) {
+            return { existed: false, kind: 'json', value: null };
+        }
+        return { existed: true, kind: 'json', value: cloneJson(stripOpenAIConnectionFieldsFromPreset(found.preset)) };
+    });
+}
+
+function readBoundPresetStateCached(ctx, avatar, presetName, namespace) {
+    return cachedVfsRead(
+        ctx,
+        `char:bp_state\0${avatar}\0${presetName}\0${namespace}`,
+        () => readBoundPresetStateSnapshot(ctx.owner, avatar, presetName, namespace),
+    );
+}
+
+function readCharacterStateCached(ctx, avatar, namespace) {
+    return cachedVfsRead(
+        ctx,
+        `char:state\0${avatar}\0${namespace}`,
+        () => readCharacterStateSnapshot(ctx.owner, avatar, namespace),
+    );
+}
+
+function buildCatalogCached(ctx) {
+    return cachedVfsRead(ctx, 'char:catalog', () => buildCatalog(ctx.owner));
+}
+
 export function createCharacterMount(ctx) {
     return {
         async lstat(segs) {
             if (segs.length === 0) return makeDirStat();
             if (segs.length === 1 && segs[0] === 'catalog.json') {
-                const catalog = await buildCatalog(ctx.owner);
+                const catalog = await buildCatalogCached(ctx);
                 return makeFileStat(Buffer.byteLength(formatJson(catalog), 'utf8'));
             }
             if (segs.length === 1 && segs[0] === 'current') {
@@ -818,11 +874,11 @@ export function createCharacterMount(ctx) {
                 if (segs.length === 2) return makeDirStat();
                 if (segs.length === 3) {
                     if (segs[2] === 'card.json') {
-                        const snap = await readCharacterCardSnapshot(ctx.owner, avatar);
+                        const snap = await readCharacterCardCached(ctx, avatar);
                         return makeFileStat(Buffer.byteLength(formatJson(snap.value), 'utf8'));
                     }
                     if (segs[2] === 'aux_worlds.json') {
-                        const settings = (await getSettings(ctx.owner)) || {};
+                        const settings = (await cachedVfsRead(ctx, 'settings', () => getSettings(ctx.owner))) || {};
                         return makeFileStat(Buffer.byteLength(formatJson(getAuxWorldsForAvatar(settings, avatar)), 'utf8'));
                     }
                     if (segs[2] === 'bound-presets' || segs[2] === 'bound-preset-state' || segs[2] === 'state') {
@@ -832,16 +888,20 @@ export function createCharacterMount(ctx) {
                 if (segs.length === 4 && segs[2] === 'bound-presets') {
                     const name = stripJsonSuffix(segs[3]);
                     if (!name) throw vfsError('ENOENT', `Not found: /character/${segs.join('/')}`);
-                    const snap = await readBoundPresetSnapshot(ctx.owner, avatar, name);
+                    const snap = await readBoundPresetCached(ctx, avatar, name);
                     if (!snap.existed) throw vfsError('ENOENT', `Not found: /character/${segs.join('/')}`);
                     return makeFileStat(Buffer.byteLength(formatJson(snap.value), 'utf8'));
                 }
                 if (segs[2] === 'bound-preset-state') {
                     const presetName = segs[3];
                     if (segs.length === 4) {
-                        const names = await listBoundPresetNames(ctx.owner, avatar);
+                        const names = await listBoundPresetNamesCached(ctx, avatar);
                         const encodedKey = encodeBoundPresetStateKey(avatar, presetName);
-                        const namespaces = await listPresetStateNamespaces(ctx.owner, 'openai', encodedKey);
+                        const namespaces = await cachedVfsRead(
+                            ctx,
+                            `char:bp_state_ns\0${avatar}\0${presetName}`,
+                            () => listPresetStateNamespaces(ctx.owner, 'openai', encodedKey),
+                        );
                         if (!names.includes(presetName) && namespaces.length === 0) {
                             throw vfsError('ENOENT', `Not found: /character/${segs.join('/')}`);
                         }
@@ -850,7 +910,7 @@ export function createCharacterMount(ctx) {
                     if (segs.length === 5) {
                         const ns = stripJsonSuffix(segs[4]);
                         if (!ns) throw vfsError('ENOENT', `Not found: /character/${segs.join('/')}`);
-                        const snap = await readBoundPresetStateSnapshot(ctx.owner, avatar, presetName, ns);
+                        const snap = await readBoundPresetStateCached(ctx, avatar, presetName, ns);
                         if (!snap.existed) throw vfsError('ENOENT', `Not found: /character/${segs.join('/')}`);
                         return makeFileStat(Buffer.byteLength(formatJson(snap.value), 'utf8'));
                     }
@@ -858,7 +918,7 @@ export function createCharacterMount(ctx) {
                 if (segs.length === 4 && segs[2] === 'state') {
                     const ns = stripJsonSuffix(segs[3]);
                     if (!ns) throw vfsError('ENOENT', `Not found: /character/${segs.join('/')}`);
-                    const snap = await readCharacterStateSnapshot(ctx.owner, avatar, ns);
+                    const snap = await readCharacterStateCached(ctx, avatar, ns);
                     if (!snap.existed) throw vfsError('ENOENT', `Not found: /character/${segs.join('/')}`);
                     return makeFileStat(Buffer.byteLength(formatJson(snap.value), 'utf8'));
                 }
@@ -904,20 +964,28 @@ export function createCharacterMount(ctx) {
                     ];
                 }
                 if (segs.length === 3 && segs[2] === 'bound-presets') {
-                    const names = await listBoundPresetNames(ctx.owner, avatar);
+                    const names = await listBoundPresetNamesCached(ctx, avatar);
                     return names.map(name => makeDirent(`${name}.json`, 'file'));
                 }
                 if (segs.length === 3 && segs[2] === 'bound-preset-state') {
-                    const names = await listBoundPresetNames(ctx.owner, avatar);
+                    const names = await listBoundPresetNamesCached(ctx, avatar);
                     return names.map(name => makeDirent(name, 'directory'));
                 }
                 if (segs.length === 4 && segs[2] === 'bound-preset-state') {
                     const encodedKey = encodeBoundPresetStateKey(avatar, segs[3]);
-                    const namespaces = await listPresetStateNamespaces(ctx.owner, 'openai', encodedKey);
+                    const namespaces = await cachedVfsRead(
+                        ctx,
+                        `char:bp_state_ns\0${avatar}\0${segs[3]}`,
+                        () => listPresetStateNamespaces(ctx.owner, 'openai', encodedKey),
+                    );
                     return namespaces.map(ns => makeDirent(`${ns}.json`, 'file'));
                 }
                 if (segs.length === 3 && segs[2] === 'state') {
-                    const namespaces = await listCharacterStateNamespaces(ctx.owner, { avatarUrl: avatar });
+                    const namespaces = await cachedVfsRead(
+                        ctx,
+                        `char:state_ns:${avatar}`,
+                        () => listCharacterStateNamespaces(ctx.owner, { avatarUrl: avatar }),
+                    );
                     return namespaces.map(ns => makeDirent(`${ns}.json`, 'file'));
                 }
             }
@@ -926,7 +994,7 @@ export function createCharacterMount(ctx) {
 
         async readFile(segs) {
             if (segs.length === 1 && segs[0] === 'catalog.json') {
-                return formatJson(await buildCatalog(ctx.owner));
+                return formatJson(await buildCatalogCached(ctx));
             }
             if (segs[0] === 'by-avatar' && segs.length >= 3) {
                 const avatar = segs[1];
@@ -934,31 +1002,31 @@ export function createCharacterMount(ctx) {
                     throw vfsError('ENOENT', `Character not found: /character/by-avatar/${avatar}`);
                 }
                 if (segs.length === 3 && segs[2] === 'card.json') {
-                    const snap = await readCharacterCardSnapshot(ctx.owner, avatar);
+                    const snap = await readCharacterCardCached(ctx, avatar);
                     return formatJson(snap.value);
                 }
                 if (segs.length === 3 && segs[2] === 'aux_worlds.json') {
-                    const settings = (await getSettings(ctx.owner)) || {};
+                    const settings = (await cachedVfsRead(ctx, 'settings', () => getSettings(ctx.owner))) || {};
                     return formatJson(getAuxWorldsForAvatar(settings, avatar));
                 }
                 if (segs.length === 4 && segs[2] === 'bound-presets') {
                     const name = stripJsonSuffix(segs[3]);
                     if (!name) throw vfsError('ENOENT', `Not found: /character/${segs.join('/')}`);
-                    const snap = await readBoundPresetSnapshot(ctx.owner, avatar, name);
+                    const snap = await readBoundPresetCached(ctx, avatar, name);
                     if (!snap.existed) throw vfsError('ENOENT', `Not found: /character/${segs.join('/')}`);
                     return formatJson(snap.value);
                 }
                 if (segs.length === 5 && segs[2] === 'bound-preset-state') {
                     const ns = stripJsonSuffix(segs[4]);
                     if (!ns) throw vfsError('ENOENT', `Not found: /character/${segs.join('/')}`);
-                    const snap = await readBoundPresetStateSnapshot(ctx.owner, avatar, segs[3], ns);
+                    const snap = await readBoundPresetStateCached(ctx, avatar, segs[3], ns);
                     if (!snap.existed) throw vfsError('ENOENT', `Not found: /character/${segs.join('/')}`);
                     return formatJson(snap.value);
                 }
                 if (segs.length === 4 && segs[2] === 'state') {
                     const ns = stripJsonSuffix(segs[3]);
                     if (!ns) throw vfsError('ENOENT', `Not found: /character/${segs.join('/')}`);
-                    const snap = await readCharacterStateSnapshot(ctx.owner, avatar, ns);
+                    const snap = await readCharacterStateCached(ctx, avatar, ns);
                     if (!snap.existed) throw vfsError('ENOENT', `Not found: /character/${segs.join('/')}`);
                     return formatJson(snap.value);
                 }

@@ -7,7 +7,6 @@ import { getNamedDocRepo } from '../../../storage/index.js';
 import { isGitMetadataSegment, resolvePathWithinParent } from '../../../util.js';
 import {
     readBoundPresetSnapshot,
-    readCharLoreSnapshot,
     readCharacterCardSnapshot,
     writeBoundPresetDirect,
     writeCharLoreDirect,
@@ -18,6 +17,7 @@ import {
     writeGlobalPresetDirect,
 } from './preset-mount.js';
 import {
+    cachedVfsRead,
     cloneJson,
     encodeResourceSeg,
     formatJson,
@@ -795,18 +795,96 @@ const TOP_LEVEL_FILES = Object.freeze({
     'world_info_global_select.json': 'world_info_global_select',
 });
 
+async function readSettingsDocCached(ctx) {
+    return (await cachedVfsRead(ctx, 'settings', () => getSettings(ctx.owner))) || {};
+}
+
+function readSettingsSliceView(settings, sliceName) {
+    switch (sliceName) {
+        case 'power_user':
+            return settings.power_user || {};
+        case 'chat_completion':
+            return settings.oai_settings || {};
+        case 'connections':
+            return {
+                main_api: settings.main_api ?? 'openai',
+                connectionManager: isPlainObject(settings.extension_settings?.connectionManager)
+                    ? settings.extension_settings.connectionManager
+                    : {},
+                workbench: isPlainObject(settings.extension_settings?.workbench)
+                    ? settings.extension_settings.workbench
+                    : {},
+            };
+        case 'main_api':
+            return { main_api: settings.main_api ?? 'openai' };
+        case 'global_variables':
+            return isPlainObject(settings?.extension_settings?.variables?.global)
+                ? settings.extension_settings.variables.global
+                : {};
+        case 'regex_allowlist':
+            return {
+                character_allowed_regex: Array.isArray(settings.extension_settings?.character_allowed_regex)
+                    ? settings.extension_settings.character_allowed_regex
+                    : [],
+                preset_allowed_regex: isPlainObject(settings.extension_settings?.preset_allowed_regex)
+                    ? settings.extension_settings.preset_allowed_regex
+                    : {},
+            };
+        case 'regex_global':
+            return Array.isArray(settings.extension_settings?.regex) ? settings.extension_settings.regex : [];
+        case 'world_info_global_select': {
+            const modern = settings?.world_info_settings?.world_info?.globalSelect;
+            if (Array.isArray(modern)) return modern;
+            const legacy = settings?.world_info?.globalSelect;
+            return Array.isArray(legacy) ? legacy : [];
+        }
+        case 'world_info_char_lore': {
+            const modern = settings?.world_info_settings?.world_info?.charLore;
+            if (Array.isArray(modern)) return modern;
+            const legacy = settings?.world_info?.charLore;
+            return Array.isArray(legacy) ? legacy : [];
+        }
+        default:
+            return null;
+    }
+}
+
+function readComfyWorkflowCached(ctx, name) {
+    return cachedVfsRead(ctx, `settings:comfy:${name}`, () => readComfyWorkflowSnapshot(ctx.owner, name));
+}
+
+function readQuickReplyCached(ctx, name) {
+    return cachedVfsRead(ctx, `settings:qr:${name}`, () => readQuickReplySnapshot(ctx.owner, name));
+}
+
+function readGlobalStateCached(ctx, ns) {
+    return cachedVfsRead(ctx, `settings:gs:${ns}`, () => readGlobalStateSnapshot(ctx.owner, ns));
+}
+
+function readCharacterRegexScriptsCached(ctx) {
+    return cachedVfsRead(ctx, 'settings:regex:character', () => readCharacterRegexScripts(ctx));
+}
+
+function readActivePresetRegexScriptsCached(ctx) {
+    return cachedVfsRead(ctx, 'settings:regex:preset', () => readActivePresetRegexScripts(ctx));
+}
+
+function readPluginRegexCached(ctx) {
+    return cachedVfsRead(ctx, 'settings:regex:plugin', () => readPluginRegex(ctx));
+}
+
 export function createSettingsMount(ctx) {
     return {
         async lstat(segs) {
             if (segs.length === 0) return makeDirStat();
             if (segs.length === 1) {
                 if (Object.prototype.hasOwnProperty.call(TOP_LEVEL_FILES, segs[0])) {
-                    const snap = await readSettingsSliceSnapshot(ctx.owner, TOP_LEVEL_FILES[segs[0]]);
-                    return makeFileStat(Buffer.byteLength(formatJson(snap.value), 'utf8'));
+                    const settings = await readSettingsDocCached(ctx);
+                    return makeFileStat(Buffer.byteLength(formatJson(readSettingsSliceView(settings, TOP_LEVEL_FILES[segs[0]])), 'utf8'));
                 }
                 if (segs[0] === 'world_info_char_lore.json') {
-                    const snap = await readCharLoreSnapshot(ctx.owner);
-                    return makeFileStat(Buffer.byteLength(formatJson(snap.value), 'utf8'));
+                    const settings = await readSettingsDocCached(ctx);
+                    return makeFileStat(Buffer.byteLength(formatJson(readSettingsSliceView(settings, 'world_info_char_lore')), 'utf8'));
                 }
                 if (
                     segs[0] === 'quick_replies'
@@ -825,7 +903,7 @@ export function createSettingsMount(ctx) {
                 if (!name || !isSafeComfyWorkflowStem(name)) {
                     throw vfsError('ENOENT', `Not found: /settings/${segs.join('/')}`);
                 }
-                const snap = await readComfyWorkflowSnapshot(ctx.owner, name);
+                const snap = await readComfyWorkflowCached(ctx, name);
                 if (!snap.existed) throw vfsError('ENOENT', `Not found: /settings/${segs.join('/')}`);
                 return makeFileStat(Buffer.byteLength(formatJson(snap.value), 'utf8'));
             }
@@ -833,7 +911,7 @@ export function createSettingsMount(ctx) {
             if (segs[0] === 'quick_replies' && segs.length === 2) {
                 const name = stripJsonSuffix(segs[1]);
                 if (!name) throw vfsError('ENOENT', `Not found: /settings/${segs.join('/')}`);
-                const snap = await readQuickReplySnapshot(ctx.owner, name);
+                const snap = await readQuickReplyCached(ctx, name);
                 if (!snap.existed) throw vfsError('ENOENT', `Not found: /settings/${segs.join('/')}`);
                 return makeFileStat(Buffer.byteLength(formatJson(snap.value), 'utf8'));
             }
@@ -841,9 +919,12 @@ export function createSettingsMount(ctx) {
             if (segs[0] === 'extensions' && segs.length === 2) {
                 const extKey = stripJsonSuffix(segs[1]);
                 if (!extKey) throw vfsError('ENOENT', `Not found: /settings/${segs.join('/')}`);
-                const snap = await readExtensionSettingsSnapshot(ctx.owner, extKey);
-                if (!snap.existed) throw vfsError('ENOENT', `Not found: /settings/${segs.join('/')}`);
-                return makeFileStat(Buffer.byteLength(formatJson(snap.value), 'utf8'));
+                const settings = await readSettingsDocCached(ctx);
+                const map = settings.extension_settings;
+                if (!isPlainObject(map) || !Object.prototype.hasOwnProperty.call(map, extKey)) {
+                    throw vfsError('ENOENT', `Not found: /settings/${segs.join('/')}`);
+                }
+                return makeFileStat(Buffer.byteLength(formatJson(map[extKey]), 'utf8'));
             }
 
             if (segs[0] === 'global-state' && segs.length === 2) {
@@ -851,7 +932,7 @@ export function createSettingsMount(ctx) {
                 if (!ns || isReservedLedgerNamespace(ns)) {
                     throw vfsError('ENOENT', `Not found: /settings/${segs.join('/')}`);
                 }
-                const snap = await readGlobalStateSnapshot(ctx.owner, ns);
+                const snap = await readGlobalStateCached(ctx, ns);
                 if (!snap.existed) throw vfsError('ENOENT', `Not found: /settings/${segs.join('/')}`);
                 return makeFileStat(Buffer.byteLength(formatJson(snap.value), 'utf8'));
             }
@@ -859,23 +940,23 @@ export function createSettingsMount(ctx) {
             if (segs[0] === 'regex') {
                 if (segs.length === 2) {
                     if (segs[1] === 'allowlist.json') {
-                        const snap = await readSettingsSliceSnapshot(ctx.owner, 'regex_allowlist');
-                        return makeFileStat(Buffer.byteLength(formatJson(snap.value), 'utf8'));
+                        const settings = await readSettingsDocCached(ctx);
+                        return makeFileStat(Buffer.byteLength(formatJson(readSettingsSliceView(settings, 'regex_allowlist')), 'utf8'));
                     }
                     if (segs[1] === 'global.json') {
-                        const snap = await readSettingsSliceSnapshot(ctx.owner, 'regex_global');
-                        return makeFileStat(Buffer.byteLength(formatJson(snap.value), 'utf8'));
+                        const settings = await readSettingsDocCached(ctx);
+                        return makeFileStat(Buffer.byteLength(formatJson(readSettingsSliceView(settings, 'regex_global')), 'utf8'));
                     }
                     if (segs[1] === 'character.json') {
-                        const { scripts } = await readCharacterRegexScripts(ctx);
+                        const { scripts } = await readCharacterRegexScriptsCached(ctx);
                         return makeFileStat(Buffer.byteLength(formatJson(scripts), 'utf8'));
                     }
                     if (segs[1] === 'preset.json') {
-                        const { scripts } = await readActivePresetRegexScripts(ctx);
+                        const { scripts } = await readActivePresetRegexScriptsCached(ctx);
                         return makeFileStat(Buffer.byteLength(formatJson(scripts), 'utf8'));
                     }
                     if (segs[1] === 'plugin.json') {
-                        const scripts = await readPluginRegex(ctx);
+                        const scripts = await readPluginRegexCached(ctx);
                         return makeFileStat(Buffer.byteLength(formatJson(scripts), 'utf8'));
                     }
                     if (segs[1] === 'global' || segs[1] === 'character' || segs[1] === 'preset') {
@@ -886,10 +967,10 @@ export function createSettingsMount(ctx) {
                     const id = stripJsonSuffix(segs[2]);
                     if (!id) throw vfsError('ENOENT', `Not found: /settings/${segs.join('/')}`);
                     const scripts = segs[1] === 'global'
-                        ? (await readSettingsSliceSnapshot(ctx.owner, 'regex_global')).value
+                        ? readSettingsSliceView(await readSettingsDocCached(ctx), 'regex_global')
                         : segs[1] === 'character'
-                            ? (await readCharacterRegexScripts(ctx)).scripts
-                            : (await readActivePresetRegexScripts(ctx)).scripts;
+                            ? (await readCharacterRegexScriptsCached(ctx)).scripts
+                            : (await readActivePresetRegexScriptsCached(ctx)).scripts;
                     const found = scripts.find(s => s && String(s.id) === id);
                     if (!found) throw vfsError('ENOENT', `Not found: /settings/${segs.join('/')}`);
                     return makeFileStat(Buffer.byteLength(formatJson(found), 'utf8'));
@@ -916,11 +997,11 @@ export function createSettingsMount(ctx) {
                 ];
             }
             if (segs.length === 1 && segs[0] === 'comfy-workflows') {
-                const stems = await listComfyWorkflowStems(ctx.owner);
+                const stems = await cachedVfsRead(ctx, 'settings:comfy_list', () => listComfyWorkflowStems(ctx.owner));
                 return stems.map(name => makeDirent(`${name}.json`, 'file'));
             }
             if (segs.length === 1 && segs[0] === 'quick_replies') {
-                const list = await getNamedDocRepo().list(ctx.owner.handle, QUICK_REPLIES_BUCKET);
+                const list = await cachedVfsRead(ctx, 'settings:qr_list', () => getNamedDocRepo().list(ctx.owner.handle, QUICK_REPLIES_BUCKET));
                 return list
                     .map(entry => (typeof entry === 'string' ? entry : entry?.key?.name || entry?.name))
                     .filter(Boolean)
@@ -928,14 +1009,14 @@ export function createSettingsMount(ctx) {
                     .map(name => makeDirent(`${name}.json`, 'file'));
             }
             if (segs.length === 1 && segs[0] === 'extensions') {
-                const settings = await readSettingsDoc(ctx.owner);
+                const settings = await readSettingsDocCached(ctx);
                 const ext = isPlainObject(settings.extension_settings) ? settings.extension_settings : {};
                 return Object.keys(ext)
                     .sort((a, b) => a.localeCompare(b))
                     .map(key => makeDirent(`${key}.json`, 'file'));
             }
             if (segs.length === 1 && segs[0] === 'global-state') {
-                const list = await getNamedDocRepo().list(ctx.owner.handle, GLOBAL_STATE_BUCKET);
+                const list = await cachedVfsRead(ctx, 'settings:gs_list', () => getNamedDocRepo().list(ctx.owner.handle, GLOBAL_STATE_BUCKET));
                 return list
                     .map(entry => (typeof entry === 'string' ? entry : entry?.key?.name || entry?.name))
                     .filter(ns => typeof ns === 'string' && ns.length > 0 && !isReservedLedgerNamespace(ns))
@@ -956,12 +1037,12 @@ export function createSettingsMount(ctx) {
                     ];
                 }
                 if (segs.length === 2 && segs[1] === 'global') {
-                    const scripts = (await readSettingsSliceSnapshot(ctx.owner, 'regex_global')).value;
+                    const scripts = readSettingsSliceView(await readSettingsDocCached(ctx), 'regex_global');
                     return scripts.filter(s => s?.id).map(s => makeDirent(`${s.id}.json`, 'file'));
                 }
                 if (segs.length === 2 && segs[1] === 'character') {
                     try {
-                        const { scripts } = await readCharacterRegexScripts(ctx);
+                        const { scripts } = await readCharacterRegexScriptsCached(ctx);
                         return scripts.filter(s => s?.id).map(s => makeDirent(`${s.id}.json`, 'file'));
                     } catch (err) {
                         if (err?.code === 'ENOENT') return [];
@@ -970,7 +1051,7 @@ export function createSettingsMount(ctx) {
                 }
                 if (segs.length === 2 && segs[1] === 'preset') {
                     try {
-                        const { scripts } = await readActivePresetRegexScripts(ctx);
+                        const { scripts } = await readActivePresetRegexScriptsCached(ctx);
                         return scripts.filter(s => s?.id).map(s => makeDirent(`${s.id}.json`, 'file'));
                     } catch (err) {
                         if (err?.code === 'ENOENT') return [];
@@ -984,67 +1065,70 @@ export function createSettingsMount(ctx) {
         async readFile(segs) {
             const fullPath = `/settings/${segs.join('/')}`;
             if (segs.length === 1 && Object.prototype.hasOwnProperty.call(TOP_LEVEL_FILES, segs[0])) {
-                const snap = await readSettingsSliceSnapshot(ctx.owner, TOP_LEVEL_FILES[segs[0]]);
-                return formatJson(snap.value);
+                const settings = await readSettingsDocCached(ctx);
+                return formatJson(readSettingsSliceView(settings, TOP_LEVEL_FILES[segs[0]]));
             }
             if (segs.length === 1 && segs[0] === 'world_info_char_lore.json') {
-                const snap = await readCharLoreSnapshot(ctx.owner);
-                return formatJson(snap.value);
+                const settings = await readSettingsDocCached(ctx);
+                return formatJson(readSettingsSliceView(settings, 'world_info_char_lore'));
             }
             if (segs[0] === 'comfy-workflows' && segs.length === 2) {
                 const name = stripJsonSuffix(segs[1]);
                 if (!name || !isSafeComfyWorkflowStem(name)) throw vfsError('ENOENT', `Not found: ${fullPath}`);
-                const snap = await readComfyWorkflowSnapshot(ctx.owner, name);
+                const snap = await readComfyWorkflowCached(ctx, name);
                 if (!snap.existed) throw vfsError('ENOENT', `Not found: ${fullPath}`);
                 return formatJson(snap.value);
             }
             if (segs[0] === 'quick_replies' && segs.length === 2) {
                 const name = stripJsonSuffix(segs[1]);
                 if (!name) throw vfsError('ENOENT', `Not found: ${fullPath}`);
-                const snap = await readQuickReplySnapshot(ctx.owner, name);
+                const snap = await readQuickReplyCached(ctx, name);
                 if (!snap.existed) throw vfsError('ENOENT', `Not found: ${fullPath}`);
                 return formatJson(snap.value);
             }
             if (segs[0] === 'extensions' && segs.length === 2) {
                 const extKey = stripJsonSuffix(segs[1]);
                 if (!extKey) throw vfsError('ENOENT', `Not found: ${fullPath}`);
-                const snap = await readExtensionSettingsSnapshot(ctx.owner, extKey);
-                if (!snap.existed) throw vfsError('ENOENT', `Not found: ${fullPath}`);
-                return formatJson(snap.value);
+                const settings = await readSettingsDocCached(ctx);
+                const map = settings.extension_settings;
+                if (!isPlainObject(map) || !Object.prototype.hasOwnProperty.call(map, extKey)) {
+                    throw vfsError('ENOENT', `Not found: ${fullPath}`);
+                }
+                return formatJson(map[extKey]);
             }
             if (segs[0] === 'global-state' && segs.length === 2) {
                 const ns = stripJsonSuffix(segs[1]);
                 if (!ns || isReservedLedgerNamespace(ns)) throw vfsError('ENOENT', `Not found: ${fullPath}`);
-                const snap = await readGlobalStateSnapshot(ctx.owner, ns);
+                const snap = await readGlobalStateCached(ctx, ns);
                 if (!snap.existed) throw vfsError('ENOENT', `Not found: ${fullPath}`);
                 return formatJson(snap.value);
             }
             if (segs[0] === 'regex') {
                 if (segs.length === 2) {
                     if (segs[1] === 'allowlist.json') {
-                        return formatJson((await readSettingsSliceSnapshot(ctx.owner, 'regex_allowlist')).value);
+                        return formatJson(readSettingsSliceView(await readSettingsDocCached(ctx), 'regex_allowlist'));
                     }
                     if (segs[1] === 'global.json') {
-                        return formatJson((await readSettingsSliceSnapshot(ctx.owner, 'regex_global')).value);
+                        return formatJson(readSettingsSliceView(await readSettingsDocCached(ctx), 'regex_global'));
                     }
                     if (segs[1] === 'character.json') {
-                        return formatJson((await readCharacterRegexScripts(ctx)).scripts);
+                        return formatJson((await readCharacterRegexScriptsCached(ctx)).scripts);
                     }
                     if (segs[1] === 'preset.json') {
-                        return formatJson((await readActivePresetRegexScripts(ctx)).scripts);
+                        return formatJson((await readActivePresetRegexScriptsCached(ctx)).scripts);
                     }
                     if (segs[1] === 'plugin.json') {
-                        return formatJson(await readPluginRegex(ctx));
+                        return formatJson(await readPluginRegexCached(ctx));
                     }
                 }
                 if (segs.length === 3 && (segs[1] === 'global' || segs[1] === 'character' || segs[1] === 'preset')) {
                     const id = stripJsonSuffix(segs[2]);
                     if (!id) throw vfsError('ENOENT', `Not found: ${fullPath}`);
                     const scripts = segs[1] === 'global'
-                        ? (await readSettingsSliceSnapshot(ctx.owner, 'regex_global')).value
+                        ? readSettingsSliceView(await readSettingsDocCached(ctx), 'regex_global')
                         : segs[1] === 'character'
-                            ? (await readCharacterRegexScripts(ctx)).scripts
-                            : (await readActivePresetRegexScripts(ctx)).scripts;
+                            ? (await readCharacterRegexScriptsCached(ctx)).scripts
+                            : (await readActivePresetRegexScriptsCached(ctx)).scripts;
                     const found = scripts.find(s => s && String(s.id) === id);
                     if (!found) throw vfsError('ENOENT', `Not found: ${fullPath}`);
                     return formatJson(found);

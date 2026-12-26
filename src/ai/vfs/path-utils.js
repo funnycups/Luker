@@ -4,6 +4,8 @@ import { Buffer } from 'node:buffer';
 import { assertWritable } from '../../storage/read-only-mode.js';
 import { runGatedWrite } from '../../sync/in-progress-gate.js';
 import { resolveOwnerDirectories, resolveOwnerUserRoot } from '../../trash/service.js';
+import { ByteBoundedLruMap } from '../../util/byte-budget.js';
+import { computeBashExecutionLimits } from '../memory-limits.js';
 
 /**
  * Hydrate omitted `owner.directories` from storage/user directory resolution while
@@ -22,6 +24,90 @@ export function normalizeVfsOwner(owner) {
 const DEFAULT_EPOCH = new Date(0);
 const ownerWriteQueues = new Map();
 const heldOwnerWriteLocks = new AsyncLocalStorage();
+
+/**
+ * Create a per-operation read cache with in-flight Promise coalescing and
+ * memory-bounded LRU retention. Deduplicates concurrent reads of the same
+ * backing resource within one `createLukerVfs` instance (e.g. `rg`/`grep`
+ * scanning virtual entries of one chat, worldbook, or settings doc) and
+ * invalidates immediately on any persistent mutation.
+ *
+ * @param {{ budgetBytes?: number }} [options]
+ */
+export function createVfsReadCache({ budgetBytes = computeBashExecutionLimits().maxLiveBytes } = {}) {
+    const resolved = new ByteBoundedLruMap(budgetBytes);
+    /** @type {Map<string, Promise<any>>} */
+    const inflight = new Map();
+    let generation = 0;
+    let activeScopes = 0;
+
+    return {
+        getOrLoad(key, loader) {
+            if (activeScopes > 0 && resolved.has(key)) {
+                return Promise.resolve(resolved.get(key));
+            }
+            const existing = inflight.get(key);
+            if (existing) {
+                return existing;
+            }
+            const loadGen = generation;
+            const pending = Promise.resolve()
+                .then(loader)
+                .then((value) => {
+                    if (inflight.get(key) === pending) {
+                        inflight.delete(key);
+                    }
+                    if (activeScopes > 0 && loadGen === generation) {
+                        resolved.set(key, value);
+                    }
+                    return value;
+                }, (err) => {
+                    if (inflight.get(key) === pending) {
+                        inflight.delete(key);
+                    }
+                    throw err;
+                });
+            inflight.set(key, pending);
+            return pending;
+        },
+
+        async withScope(fn) {
+            activeScopes += 1;
+            try {
+                return await fn();
+            } finally {
+                activeScopes = Math.max(0, activeScopes - 1);
+                if (activeScopes === 0) {
+                    generation += 1;
+                    resolved.clear();
+                }
+            }
+        },
+
+        clear() {
+            generation += 1;
+            resolved.clear();
+            inflight.clear();
+        },
+    };
+}
+
+/**
+ * Load a read-only resource through `ctx.readCache` when present, falling back
+ * to a direct `loader()` invocation when called without a VFS read cache.
+ *
+ * @template T
+ * @param {object | null | undefined} ctx
+ * @param {string} key
+ * @param {() => Promise<T> | T} loader
+ * @returns {Promise<T>}
+ */
+export function cachedVfsRead(ctx, key, loader) {
+    if (ctx?.readCache && typeof ctx.readCache.getOrLoad === 'function') {
+        return ctx.readCache.getOrLoad(key, loader);
+    }
+    return Promise.resolve().then(loader);
+}
 
 /**
  * Create a POSIX-style Error recognizable by just-bash commands.
@@ -379,6 +465,7 @@ export async function recordVfsMutation(ctx, {
     event = null,
     skipLedger = false,
 }) {
+    ctx?.readCache?.clear?.();
     if (!skipLedger && ctx?.turnLedger && ctx?.turnId) {
         ctx.turnLedger.recordMutation(ctx.owner, {
             turnId: ctx.turnId,

@@ -98,6 +98,8 @@ import {
 } from './mounts/worldbook-mount.js';
 import { createAttachmentsMount } from './mounts/attachments-mount.js';
 import {
+    cachedVfsRead,
+    createVfsReadCache,
     decodeResourceSeg,
     dirnameVfs,
     encodeResourceSeg,
@@ -196,7 +198,7 @@ function normalizeExtKeyForMatch(name) {
 }
 
 async function buildEnvDoc(ctx) {
-    const settings = (await getSettings(ctx.owner)) || {};
+    const settings = (await cachedVfsRead(ctx, 'settings', () => getSettings(ctx.owner))) || {};
     let storageEngine = 'unknown';
     try {
         storageEngine = getStorageEngine()?.constructor?.name || 'unknown';
@@ -238,6 +240,7 @@ async function buildEnvDoc(ctx) {
  *   scratchFs?: import('just-bash').IFileSystem | null,
  *   pageRpc?: ((action: string, payload?: any) => Promise<any>) | null,
  *   onMutated?: ((event: any) => Promise<void> | void) | null,
+ *   readCacheBudgetBytes?: number,
  *   repoRoot?: string,
  *   docsDir?: string,
  *   scriptsDir?: string,
@@ -255,6 +258,7 @@ export function createLukerVfs({
     attachments = [],
     pageRpc = null,
     onMutated = null,
+    readCacheBudgetBytes = undefined,
     repoRoot = DEFAULT_REPO_ROOT,
     defaultRoot = null,
     docsDir = path.join(repoRoot, 'docs'),
@@ -268,6 +272,9 @@ export function createLukerVfs({
     }
 
     const scratch = scratchFs || new InMemoryFs();
+    const readCache = createVfsReadCache(
+        readCacheBudgetBytes !== undefined ? { budgetBytes: readCacheBudgetBytes } : {},
+    );
 
     const ctx = {
         owner,
@@ -278,6 +285,7 @@ export function createLukerVfs({
         attachments: Array.isArray(attachments) ? attachments : [],
         pageRpc: pageRpc ?? null,
         onMutated: onMutated ?? null,
+        readCache,
         defaultRoot,
         docsDir,
         scriptsDir,
@@ -777,6 +785,15 @@ export function createLukerVfs({
     }
 
     async function applyResourceState({ resourceId, action, nextValue } = {}) {
+        readCache.clear();
+        try {
+            return await applyResourceStateInner({ resourceId, action, nextValue });
+        } finally {
+            readCache.clear();
+        }
+    }
+
+    async function applyResourceStateInner({ resourceId, action, nextValue } = {}) {
         const id = String(resourceId || '');
         const opts = { skipLedger: true, skipGate: true };
         const isDelete = action === 'delete';
@@ -1056,7 +1073,12 @@ export function createLukerVfs({
                 }
                 const mount = mounts[segs[0]];
                 if (!mount) throw vfsError('EROFS', `Cannot write outside mounted roots: ${resolved}`);
-                return await mount.writeFile(segs.slice(1), content, options);
+                readCache.clear();
+                try {
+                    return await mount.writeFile(segs.slice(1), content, options);
+                } finally {
+                    readCache.clear();
+                }
             });
         },
 
@@ -1174,11 +1196,14 @@ export function createLukerVfs({
                     if (options.force) return;
                     throw vfsError('ENOENT', `No such file or directory: ${resolved}`);
                 }
+                readCache.clear();
                 try {
                     await mount.rm(segs.slice(1), options);
                 } catch (err) {
                     if (options.force && isEnoentError(err)) return;
                     throw err;
+                } finally {
+                    readCache.clear();
                 }
             });
         },
@@ -1243,8 +1268,13 @@ export function createLukerVfs({
                 if (srcSegs.length >= 1 && srcSegs[0] === dstSegs[0]) {
                     const mount = mounts[srcSegs[0]];
                     if (mount && typeof mount.mv === 'function') {
-                        const handled = await mount.mv(srcSegs.slice(1), dstSegs.slice(1));
-                        if (handled) return;
+                        readCache.clear();
+                        try {
+                            const handled = await mount.mv(srcSegs.slice(1), dstSegs.slice(1));
+                            if (handled) return;
+                        } finally {
+                            readCache.clear();
+                        }
                     }
                 }
 
@@ -1314,13 +1344,24 @@ export function createLukerVfs({
 
         // ────────────────────────── TurnLedger & Concurrency Helpers ──────────────────────────
 
+        async withReadCacheScope(fn) {
+            return await readCache.withScope(fn);
+        },
+
         async withPersistentWriteLock(rawPath, fn) {
             const preResolved = await resolveSymlinks(rawPath, { followFinal: true, allowMissingFinal: true });
             const preSegs = splitVfsPath(preResolved);
             if (preSegs[0] === 'scratch') {
                 return await fn();
             }
-            return await withOwnerVfsWriteLock(owner, fn);
+            return await withOwnerVfsWriteLock(owner, async () => {
+                readCache.clear();
+                try {
+                    return await fn();
+                } finally {
+                    readCache.clear();
+                }
+            });
         },
 
         readResourceState,
