@@ -6,8 +6,8 @@
 
 ### 文件
 
-- 改寫了[工作台](/zh-TW/features/workbench)文件以介紹統一的「AI 問問」能力，將 [CardApp Studio](/zh-TW/features/cardapp/studio) 與從零實戰教學遷至 CardApp 欄位下，更新了[技能](/zh-TW/features/skills/management)與實戰指南，並在[後端外掛開發](/zh-TW/development/server-plugin)與[擴充 API 參考](/zh-TW/development/extension-api/)中補充了狀態命名空間列舉、工作台技能作用域、伺服端 AI 虛擬檔案系統與工作台 agent 工具介面說明。
-- 新增了[AI 扮演](/zh-TW/improvements/impersonate)文件，介紹獨立設定、工具化起草與多候選草稿選擇。
+- 改寫了[工作台](/zh-TW/advanced/workbench/)文件以介紹統一的「AI 問問」能力，將 [CardApp Studio](/zh-TW/advanced/cardapp/studio) 與從零實戰教學遷至 CardApp 欄位下，更新了[技能](/zh-TW/advanced/skills/management)與實戰指南，並在[後端外掛開發](/zh-TW/development/server-plugin)與[擴充 API 參考](/zh-TW/development/extension-api/)中補充了狀態命名空間列舉、工作台技能作用域、伺服端 AI 虛擬檔案系統與工作台 agent 工具介面說明。
+- 新增了[AI 扮演](/zh-TW/core/chat/impersonate)文件，介紹獨立設定、工具化起草與多候選草稿選擇。
 - 更新了[後端外掛開發](/zh-TW/development/server-plugin)文件，補充世界書、預設、主題、設定與群組領域服務介面、主題原子重新命名、嚴格金鑰解析、技能檢查與 TypeScript 型別宣告。
 - 更新了[擴充 API 參考](/zh-TW/development/extension-api/)文件，補充預設、角色卡、世界書、聊天與主題原子生命週期介面以及下拉選擇器、標籤輸入框、撤銷提示與任務模型指派原語說明。
 
@@ -192,10 +192,10 @@
 
 ### 文件
 
-- 新增了[預設包協定規範](/zh-TW/development/extension-api/preset-pack-spec)文件，並更新了[工作台](/zh-TW/features/workbench)指南與[工作台 API](/zh-TW/development/extension-api/workbench)參考，涵蓋宣告式擴充套件設定、簡易版快速設定、首次啟動引導、問問待確認修改、API 與預設頁面、預設包、設定快照備份以及連線管理器與編排接管介面。
-- 新增了[主題系統](/zh-TW/features/themes)與[主題開發指南](/zh-TW/development/themes)文件，介紹內建主題、宣告式配色、依主題字體與閱讀排版覆寫、自訂 CSS 樣式草稿管理以及主題管理介面。
-- 更新了[快速開始](/zh-TW/guide/getting-started)、[Android App](/zh-TW/guide/android)、[iOS](/zh-TW/guide/ios)、[HarmonyOS App](/zh-TW/guide/harmonyos)與[使用者設定新增功能](/zh-TW/features/user-settings-additions)文件，補充用戶端完整版與 Lite 輕量版安裝設定、應用內伺服器位址設定、iPad 多尺寸視窗以及 iOS 鎖定畫面與動態島即時動態說明。
-- 更新了[區域網路同步](/zh-TW/improvements/lan-sync)文件，補充自動區域網路協定監聽、網路介面優先順序與配對疑難排解說明。
+- 新增了[預設包協定規範](/zh-TW/development/extension-api/preset-pack-spec)文件，並更新了[工作台](/zh-TW/advanced/workbench/)指南與[工作台 API](/zh-TW/development/extension-api/workbench)參考，涵蓋宣告式擴充套件設定、簡易版快速設定、首次啟動引導、問問待確認修改、API 與預設頁面、預設包、設定快照備份以及連線管理器與編排接管介面。
+- 新增了[主題系統](/zh-TW/core/settings/themes)與[主題開發指南](/zh-TW/development/themes)文件，介紹內建主題、宣告式配色、依主題字體與閱讀排版覆寫、自訂 CSS 樣式草稿管理以及主題管理介面。
+- 更新了[快速開始](/zh-TW/getting-started/quick-start)、[Android App](/zh-TW/getting-started/clients/android)、[iOS](/zh-TW/getting-started/clients/ios)、[HarmonyOS App](/zh-TW/getting-started/clients/harmonyos)與[使用者設定新增功能](/zh-TW/core/settings/user-settings)文件，補充用戶端完整版與 Lite 輕量版安裝設定、應用內伺服器位址設定、iPad 多尺寸視窗以及 iOS 鎖定畫面與動態島即時動態說明。
+- 更新了[區域網路同步](/zh-TW/operations/sync/lan-sync)文件，補充自動區域網路協定監聽、網路介面優先順序與配對疑難排解說明。
 - 更新了[預設與提示詞](/zh-TW/development/extension-api/presets-and-prompts)、[生成請求](/zh-TW/development/extension-api/generation)、[訊息接管](/zh-TW/development/extension-api/message-takeover)、[外掛整合](/zh-TW/development/extension-api/plugin-integration)、[迭代工具函式庫](/zh-TW/development/extension-api/iteration-studio)、[UI 與彈窗](/zh-TW/development/extension-api/ui-and-popups)與[角色卡開發者指南](/zh-TW/development/card-developers)參考，補充內建預設、預設分組、單次唯讀預設覆寫、單輪工具呼叫原語、任務模型解析、前端日誌快照與主題介面說明。
 
 ### 工作台
@@ -484,7 +484,7 @@
 
 ### 文件
 
-- 新增[工作台指南](/zh-TW/features/workbench)、[圖像生成與 AI 插圖指南](/zh-TW/features/image-generation)、[伺服端外掛指南](/zh-TW/guide/server-plugins)、[iOS 指南](/zh-TW/guide/ios)、[鴻蒙應用程式指南](/zh-TW/guide/harmonyos)、[桌面端應用程式指南](/zh-TW/guide/desktop)、[S3 同步指南](/zh-TW/improvements/s3-sync)、[工作台 API 參考](/zh-TW/development/extension-api/workbench)、[圖像生成 API 參考](/zh-TW/development/extension-api/image-generation)與[執行面板 API 參考](/zh-TW/development/extension-api/run-panel)。
+- 新增[工作台指南](/zh-TW/advanced/workbench/)、[圖像生成與 AI 插圖指南](/zh-TW/extensions/image-generation)、[伺服端外掛指南](/zh-TW/getting-started/deployment/server-plugins)、[iOS 指南](/zh-TW/getting-started/clients/ios)、[鴻蒙應用程式指南](/zh-TW/getting-started/clients/harmonyos)、[桌面端應用程式指南](/zh-TW/getting-started/clients/desktop)、[S3 同步指南](/zh-TW/operations/sync/s3-sync)、[工作台 API 參考](/zh-TW/development/extension-api/workbench)、[圖像生成 API 參考](/zh-TW/development/extension-api/image-generation)與[執行面板 API 參考](/zh-TW/development/extension-api/run-panel)。
 - 更新了快速開始、記憶圖、多 agent 編排、搜尋工具、聊天補全預設助手、角色卡編輯助手、技能、狀態系統與迭代工具函式庫文件以符合目前安裝方式、入口、工具與介面，並刪去了未實作功能與介面的說明。
 
 ### 工作台
@@ -556,7 +556,7 @@
 
 ### 儲存與同步
 
-- 新增加密 [S3 同步](/zh-TW/improvements/s3-sync)與統一的[同步面板](/zh-TW/improvements/sync)，支援[自動同步](/zh-TW/improvements/sync#自動同步與排程)、同步排程、[待處理的選擇](/zh-TW/improvements/sync#待處理的選擇)、[聊天分支與還原的聊天](/zh-TW/improvements/sync#聊天分支與還原的聊天)、附帶密鑰遮蔽的變更樹衝突預覽、來源裝置標籤保留、跨裝置「撤銷上次同步」以及[同步私有位址管理選項](/zh-TW/guide/configuration#sync-private-addresses)。
+- 新增加密 [S3 同步](/zh-TW/operations/sync/s3-sync)與統一的[同步面板](/zh-TW/operations/sync/)，支援[自動同步](/zh-TW/operations/sync/#自動同步與排程)、同步排程、[待處理的選擇](/zh-TW/operations/sync/#待處理的選擇)、[聊天分支與還原的聊天](/zh-TW/operations/sync/#聊天分支與還原的聊天)、附帶密鑰遮蔽的變更樹衝突預覽、來源裝置標籤保留、跨裝置「撤銷上次同步」以及[同步私有位址管理選項](/zh-TW/getting-started/deployment/configuration#sync-private-addresses)。
 - 新增依命名空間隔離的全域狀態儲存並納入配額、備份、遷移與同步，在帳號視窗新增即時生效的管理員「備份設定」頁面，並擴充「清理」工具掃描狀態資料且依展開延遲渲染。
 - 支援跨裝置自動合併角色統計、群組與角色卡最近聊天中繼資料，在區域網路配對連結中嵌入本機區域網路位址並在配對前驗證反向連線，同步失敗時彈出通知並寫入除錯日誌。
 - 在使用者備份封存中排除 `.git` 中繼資料條目，並在備份還原、跨儲存模式還原、全域擴充功能壓縮包匯入與同步走訪中攔截 `.git` 路徑與符號連結。
@@ -569,7 +569,7 @@
 
 ### 用戶端應用程式
 
-- 新增原生 [iOS](/zh-TW/guide/ios)、[鴻蒙](/zh-TW/guide/harmonyos)以及 Windows、macOS 與 Linux [桌面端應用程式](/zh-TW/guide/desktop)，支援 Windows 與 macOS 關閉視窗背景常駐、系統匣選單、自訂資料目錄遷移、自訂端點原生復原彈窗、外部連結使用系統瀏覽器開啟以及「檢查測試版本更新」開關。
+- 新增原生 [iOS](/zh-TW/getting-started/clients/ios)、[鴻蒙](/zh-TW/getting-started/clients/harmonyos)以及 Windows、macOS 與 Linux [桌面端應用程式](/zh-TW/getting-started/clients/desktop)，支援 Windows 與 macOS 關閉視窗背景常駐、系統匣選單、自訂資料目錄遷移、自訂端點原生復原彈窗、外部連結使用系統瀏覽器開啟以及「檢查測試版本更新」開關。
 - 拆分了 Android 分架構與通用安裝包並依架構匹配應用程式內更新，壓縮 Android 內建執行環境並最佳化首次啟動速度與儲存空間佔用，同時在 Android 與鴻蒙診斷壓縮包中新增渲染程序堆積快照與效能追蹤擷取。
 - 將用戶端應用程式的「重新整理」與「端點」按鈕移至使用者設定頂部操作列。
 - 修復了 Android 應用程式啟動時重新編譯前端產物、本地服務準備中斷後無法啟動、更新檢查始終不提示新版本、異常結束後不顯示崩潰報告以及彈出已存金鑰自動建議的問題。

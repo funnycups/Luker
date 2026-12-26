@@ -127,7 +127,7 @@ if (globalThis?.Luker?.searchTools) {
 }
 ```
 
-完整签名参见[搜索插件](/zh-CN/features/search-tools)与[图像生成 API](/zh-CN/development/extension-api/image-generation)。
+完整签名参见[搜索插件](/zh-CN/extensions/search-tools)与[图像生成 API](/zh-CN/development/extension-api/image-generation)。
 
 ## 扩展间通信
 

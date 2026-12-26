@@ -472,7 +472,7 @@ if (myPluginApi) {
 
 ### Frontend Log Manager
 
-Luker includes a built-in frontend log manager that intercepts `console` output and `fetch` requests. Use `getFrontendLogsSnapshot()` to obtain log snapshots, with support for filtering by time range and ID. See [Logging System](/features/logging) for details.
+Luker includes a built-in frontend log manager that intercepts `console` output and `fetch` requests. Use `getFrontendLogsSnapshot()` to obtain log snapshots, with support for filtering by time range and ID. See [Logging System](/operations/diagnostics/logging) for details.
 
 ### Common Troubleshooting
 

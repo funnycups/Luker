@@ -6,8 +6,8 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 ### Documentation
 
-- Rewrote the [Workbench](/features/workbench) guide around unified AI Assistant, relocated [CardApp Studio](/features/cardapp/studio) and walkthrough guides under CardApp, updated [Skills](/features/skills/management) and recipe walkthroughs, and added state namespace enumeration, Workbench skill scope, server-side AI virtual filesystem, and Workbench agent tool documentation to [Server Plugin Development](/development/server-plugin) and [Extension API Reference](/development/extension-api/).
-- Added the [Impersonate](/improvements/impersonate) guide covering isolated settings, tool-based reply submission, and multi-draft selection.
+- Rewrote the [Workbench](/advanced/workbench/) guide around unified AI Assistant, relocated [CardApp Studio](/advanced/cardapp/studio) and walkthrough guides under CardApp, updated [Skills](/advanced/skills/management) and recipe walkthroughs, and added state namespace enumeration, Workbench skill scope, server-side AI virtual filesystem, and Workbench agent tool documentation to [Server Plugin Development](/development/server-plugin) and [Extension API Reference](/development/extension-api/).
+- Added the [Impersonate](/core/chat/impersonate) guide covering isolated settings, tool-based reply submission, and multi-draft selection.
 - Updated the [Server Plugin Development](/development/server-plugin) guide with World Info, presets, themes, settings, and groups domain service APIs, atomic theme rename, strict secret resolution helpers, skill inspection, and TypeScript declarations.
 - Updated the [Extension API Reference](/development/extension-api/) guides with atomic lifecycle methods for presets, characters, World Info, chats, and themes alongside selector, tag input, undo toast, and task AI assignment primitives.
 
@@ -192,10 +192,10 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 ### Documentation
 
-- Added the [Preset Pack Protocol](/development/extension-api/preset-pack-spec) reference and updated the [Workbench](/features/workbench) guide and [Workbench API](/development/extension-api/workbench) reference for declarative extension settings, Easy mode Quick Setup, first-launch onboarding, Q&A staged modification proposals, the API & Presets page, Preset Packs, Config snapshot backups, Connection Manager APIs, and orchestration handoff hooks.
-- Added the [Themes](/features/themes) guide and [Theme Authoring Guide](/development/themes) covering built-in themes, declarative palettes, per-theme font and reading typography overrides, Custom CSS drafts, and theme management APIs.
-- Updated the [Getting Started](/guide/getting-started), [Android App](/guide/android), [iOS](/guide/ios), [HarmonyOS App](/guide/harmonyos), and [User Settings Additions](/features/user-settings-additions) guides for Full and Lite client editions, in-app server address configuration, iPad multi-size windows, and iOS Lock Screen and Dynamic Island Live Activities.
-- Updated the [LAN Sync](/improvements/lan-sync) guide with automatic LAN protocol listening, network interface priority, and pairing troubleshooting.
+- Added the [Preset Pack Protocol](/development/extension-api/preset-pack-spec) reference and updated the [Workbench](/advanced/workbench/) guide and [Workbench API](/development/extension-api/workbench) reference for declarative extension settings, Easy mode Quick Setup, first-launch onboarding, Q&A staged modification proposals, the API & Presets page, Preset Packs, Config snapshot backups, Connection Manager APIs, and orchestration handoff hooks.
+- Added the [Themes](/core/settings/themes) guide and [Theme Authoring Guide](/development/themes) covering built-in themes, declarative palettes, per-theme font and reading typography overrides, Custom CSS drafts, and theme management APIs.
+- Updated the [Getting Started](/getting-started/quick-start), [Android App](/getting-started/clients/android), [iOS](/getting-started/clients/ios), [HarmonyOS App](/getting-started/clients/harmonyos), and [User Settings Additions](/core/settings/user-settings) guides for Full and Lite client editions, in-app server address configuration, iPad multi-size windows, and iOS Lock Screen and Dynamic Island Live Activities.
+- Updated the [LAN Sync](/operations/sync/lan-sync) guide with automatic LAN protocol listening, network interface priority, and pairing troubleshooting.
 - Updated the [Presets & Prompts](/development/extension-api/presets-and-prompts), [Generation](/development/extension-api/generation), [Message Takeover](/development/extension-api/message-takeover), [Plugin Integration](/development/extension-api/plugin-integration), [Iteration Library](/development/extension-api/iteration-studio), [UI & Popups](/development/extension-api/ui-and-popups), and [Character Card Developer Guide](/development/card-developers) references for built-in presets, preset groups, per-generation preset overrides, single-turn tool-calling primitives, task model resolution, frontend log snapshots, and theme APIs.
 
 ### Workbench
@@ -484,7 +484,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 ### Documentation
 
-- Added the [Workbench guide](/features/workbench), [Image Generation & AI Illustration guide](/features/image-generation), [Server Plugins guide](/guide/server-plugins), [iOS guide](/guide/ios), [HarmonyOS guide](/guide/harmonyos), [Desktop app guide](/guide/desktop), [S3 Sync guide](/improvements/s3-sync), [Workbench API reference](/development/extension-api/workbench), [Image Generation API reference](/development/extension-api/image-generation), and [Run Panel API reference](/development/extension-api/run-panel).
+- Added the [Workbench guide](/advanced/workbench/), [Image Generation & AI Illustration guide](/extensions/image-generation), [Server Plugins guide](/getting-started/deployment/server-plugins), [iOS guide](/getting-started/clients/ios), [HarmonyOS guide](/getting-started/clients/harmonyos), [Desktop app guide](/getting-started/clients/desktop), [S3 Sync guide](/operations/sync/s3-sync), [Workbench API reference](/development/extension-api/workbench), [Image Generation API reference](/development/extension-api/image-generation), and [Run Panel API reference](/development/extension-api/run-panel).
 - Updated the Getting Started, Memory Graph, Multi-Agent Orchestrator, Search Tools, Completion Preset Assistant, Character Editor Assistant, Skills, State System, and Iteration Library guides to match current installation methods, entry points, tools, and interfaces, and removed descriptions of unimplemented APIs and features.
 
 ### Workbench
@@ -556,7 +556,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 ### Storage & Sync
 
-- Added encrypted [S3 Sync](/improvements/s3-sync) and a unified [Sync panel](/improvements/sync) with [automatic sync](/improvements/sync#automatic-sync-and-schedule), schedule settings, [pending sync decisions](/improvements/sync#pending-decisions), [chat branches and restoration notices](/improvements/sync#chat-branches-and-restored-chats), change-tree conflict previews with secret masking, device label retention, cross-device **Undo last sync**, and [administrator private-address controls](/guide/configuration#sync-private-addresses).
+- Added encrypted [S3 Sync](/operations/sync/s3-sync) and a unified [Sync panel](/operations/sync/) with [automatic sync](/operations/sync/#automatic-sync-and-schedule), schedule settings, [pending sync decisions](/operations/sync/#pending-decisions), [chat branches and restoration notices](/operations/sync/#chat-branches-and-restored-chats), change-tree conflict previews with secret masking, device label retention, cross-device **Undo last sync**, and [administrator private-address controls](/getting-started/deployment/configuration#sync-private-addresses).
 - Added per-namespace global state storage across quotas, backups, migrations, and sync, added an admin **Backup Settings** page in the Account window with immediate runtime reload, and extended the **Clean-Up** tool to scan state data while rendering categories lazily on expansion.
 - Automated merging of character stats, group files, and character-card recent-chat metadata across synced devices, embedded detected LAN addresses in pairing links, verified reverse connections before pairing, and surfaced LAN sync errors via notifications and debug logs.
 - Excluded `.git` metadata entries from user backup archives and rejected `.git` paths and symbolic links across backup restores, cross-mode restores, global extension archive imports, and sync directory walks.
@@ -569,7 +569,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 ### Client Apps
 
-- Added native [iOS](/guide/ios), [HarmonyOS](/guide/harmonyos), and Windows, macOS, and Linux [Desktop](/guide/desktop) apps with background keep-running on Windows and macOS, tray menus, custom data directory migration, native endpoint recovery dialogs, external-link system browser handling, and a **Check for pre-release updates** setting.
+- Added native [iOS](/getting-started/clients/ios), [HarmonyOS](/getting-started/clients/harmonyos), and Windows, macOS, and Linux [Desktop](/getting-started/clients/desktop) apps with background keep-running on Windows and macOS, tray menus, custom data directory migration, native endpoint recovery dialogs, external-link system browser handling, and a **Check for pre-release updates** setting.
 - Split Android builds into per-architecture and universal APKs with architecture-matched in-app updates, compressed the bundled Android runtime, optimized first-launch startup and storage usage, and added renderer heap snapshot and performance trace capture to Android and HarmonyOS diagnostics bundles.
 - Moved client app **Refresh** and **Endpoint** actions to the top bar of User Settings.
 - Fixed the Android app compiling frontend bundles at startup instead of using packaged assets, fixed Android startup failures after interrupted local service preparation, fixed Android update checks never reporting new versions, fixed Android crash reports not appearing after abnormal exits, and prevented the saved-key autosuggest popup from firing in the Android app.

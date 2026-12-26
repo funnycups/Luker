@@ -326,7 +326,7 @@ import { renderLukerTabs } from '/scripts/lib/luker-tabs.js';
 const { renderLukerTabs } = lukerContext;
 
 // Layer 3 — getContext
-const { renderLukerTabs } = SillyTavern.getContext();
+const { renderLukerTabs } = Luker.getContext();
 ```
 
 | 欄位 | 型別 | 說明 |
@@ -374,7 +374,7 @@ import { renderFieldHelpButton } from '/scripts/lib/field-help.js';
 const { renderFieldHelpButton } = lukerContext;
 
 // Layer 3 — getContext
-const { renderFieldHelpButton } = SillyTavern.getContext();
+const { renderFieldHelpButton } = Luker.getContext();
 ```
 
 | 欄位 | 型別 | 說明 |

@@ -2,10 +2,10 @@
 
 `context.skills.*` 是用于安装、读取、编辑、打包 Skills 的 JavaScript 接口。扩展通过 `Luker.getContext()` 拿到它；CardApp 在自己的 `ctx.skills` 上拿到同样的形状。
 
-Skill 是编排器与工作台 **AI 问问**使用的[知识包](/zh-CN/features/skills/)；这套 API 是支撑 Skill 管理子面板、内嵌编辑器与工作台技能读写的传输层。
+Skill 是编排器与工作台 **AI 问问**使用的[知识包](/zh-CN/advanced/skills/)；这套 API 是支撑 Skill 管理子面板、内嵌编辑器与工作台技能读写的传输层。
 
 ::: tip 请先读用户文档
-关于概念模型 —— 作用域、可见性策略、嵌入生命周期 —— 从 [Skills 概览](/zh-CN/features/skills/) 开始。本页是 API 参考。
+关于概念模型 —— 作用域、可见性策略、嵌入生命周期 —— 从 [Skills 概览](/zh-CN/advanced/skills/) 开始。本页是 API 参考。
 :::
 
 ## 入口
@@ -472,8 +472,8 @@ async function init(ctx) {
 
 ## 相关
 
-- [Skills 概览](/zh-CN/features/skills/) —— 什么是 Skill、作用域
-- [创作 Skill](/zh-CN/features/skills/authoring) —— frontmatter + 正文约定
-- [Skill 管理](/zh-CN/features/skills/management) —— 同等操作的 UI 接口
-- [编排器集成](/zh-CN/features/skills/orchestrator-integration) —— 运行时如何按 `skills.visible` / `deny` 过滤
+- [Skills 概览](/zh-CN/advanced/skills/) —— 什么是 Skill、作用域
+- [创作 Skill](/zh-CN/advanced/skills/authoring) —— frontmatter + 正文约定
+- [Skill 管理](/zh-CN/advanced/skills/management) —— 同等操作的 UI 接口
+- [编排器集成](/zh-CN/advanced/skills/orchestrator-integration) —— 运行时如何按 `skills.visible` / `deny` 过滤
 - [扩展 API 概览](/zh-CN/development/extension-api/) —— `context.*` 上的其它命名空间

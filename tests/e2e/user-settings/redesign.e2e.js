@@ -67,7 +67,7 @@ test.describe('User Settings drawer redesign', () => {
         await openUserSettingsDrawer(page);
 
         const docsLink = page.locator('#user_settings_docs_link');
-        await expect(docsLink).toHaveAttribute('href', 'https://luker.cups.moe/features/user-settings-additions.html');
+        await expect(docsLink).toHaveAttribute('href', 'https://luker.cups.moe/core/settings/user-settings.html');
         await expect(docsLink).toHaveAttribute('target', '_blank');
 
         for (const category of USER_SETTINGS_CATEGORIES) {
@@ -106,7 +106,7 @@ test.describe('User Settings drawer redesign', () => {
         await openUserSettingsDrawer(page);
         await expect(page.locator('#user_settings_docs_link')).toHaveAttribute(
             'href',
-            'https://luker.cups.moe/zh-CN/features/user-settings-additions.html',
+            'https://luker.cups.moe/zh-CN/core/settings/user-settings.html',
         );
     });
 

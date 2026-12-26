@@ -114,7 +114,7 @@ A rule selects message targets and ephemerality independently.
 
 Plugin lanes, `promptOnly`, and `markdownOnly` are independent; each selected option adds only its own pass.
 
-For the user-facing picture, see [Regex rule scope](/features/regex-scope).
+For the user-facing picture, see [Regex rule scope](/extensions/regex/scope).
 
 ## Messages API
 
@@ -420,7 +420,7 @@ Use `getContext().createFloorState({ namespace })` from a plugin or CardApp. Eac
 All instance methods that perform writes (`update`, `patch`, `reset`, `destroy({ purge: true })`) and reads (`get`) return a result object — they never throw. Inspect `result.ok` and switch on `result.reason` for the failure modes listed in [Error reasons](#error-reasons-1).
 
 ```js
-const ctx = SillyTavern.getContext();
+const ctx = Luker.getContext();
 const fs = await ctx.createFloorState({ namespace: 'my-plugin' });
 
 // Recommended: reducer-style writes. The reducer receives the current state

@@ -6,8 +6,8 @@
 
 ### 文档
 
-- 改写了[工作台](/zh-CN/features/workbench)文档以介绍统一的「AI 问问」能力，将 [CardApp Studio](/zh-CN/features/cardapp/studio) 与从零实战教程迁至 CardApp 栏目下，更新了[技能](/zh-CN/features/skills/management)与实战指南，并在[后端插件开发](/zh-CN/development/server-plugin)与[扩展 API 参考](/zh-CN/development/extension-api/)中补充了状态命名空间枚举、工作台技能作用域、服务端 AI 虚拟文件系统与工作台 agent 工具接口说明。
-- 新增了[AI 帮答](/zh-CN/improvements/impersonate)文档，介绍独立配置、工具化起草与多候选草稿选择。
+- 改写了[工作台](/zh-CN/advanced/workbench/)文档以介绍统一的「AI 问问」能力，将 [CardApp Studio](/zh-CN/advanced/cardapp/studio) 与从零实战教程迁至 CardApp 栏目下，更新了[技能](/zh-CN/advanced/skills/management)与实战指南，并在[后端插件开发](/zh-CN/development/server-plugin)与[扩展 API 参考](/zh-CN/development/extension-api/)中补充了状态命名空间枚举、工作台技能作用域、服务端 AI 虚拟文件系统与工作台 agent 工具接口说明。
+- 新增了[AI 帮答](/zh-CN/core/chat/impersonate)文档，介绍独立配置、工具化起草与多候选草稿选择。
 - 更新了[后端插件开发](/zh-CN/development/server-plugin)文档，补充世界书、预设、主题、设置与群组领域服务接口、主题原子重命名、严格密钥解析、技能检查与 TypeScript 类型声明。
 - 更新了[扩展 API 参考](/zh-CN/development/extension-api/)文档，补充预设、角色卡、世界书、聊天与主题原子生命周期接口以及下拉选择器、标签输入框、撤销提示与任务模型分配原语说明。
 
@@ -192,10 +192,10 @@
 
 ### 文档
 
-- 新增了[预设包协议规范](/zh-CN/development/extension-api/preset-pack-spec)文档，并更新了[工作台](/zh-CN/features/workbench)指南与[工作台 API](/zh-CN/development/extension-api/workbench)参考，涵盖声明式扩展设置、简易版快速向导、首次启动引导、问问待确认修改、API 与预设页面、预设包、配置快照备份以及连接管理器与编排接管接口。
-- 新增了[主题系统](/zh-CN/features/themes)与[主题开发指南](/zh-CN/development/themes)文档，介绍内置主题、声明式配色、按主题字体与阅读排版覆盖、自定义 CSS 草稿管理以及主题管理接口。
-- 更新了[快速开始](/zh-CN/guide/getting-started)、[Android App](/zh-CN/guide/android)、[iOS](/zh-CN/guide/ios)、[HarmonyOS App](/zh-CN/guide/harmonyos)与[用户设置新增功能](/zh-CN/features/user-settings-additions)文档，补充客户端完整版与 Lite 轻量版安装配置、应用内服务器地址设置、iPad 多尺寸窗口以及 iOS 锁屏与灵动岛实时活动说明。
-- 更新了[局域网同步](/zh-CN/improvements/lan-sync)文档，补充自动局域网协议监听、网卡优先级与配对故障排查说明。
+- 新增了[预设包协议规范](/zh-CN/development/extension-api/preset-pack-spec)文档，并更新了[工作台](/zh-CN/advanced/workbench/)指南与[工作台 API](/zh-CN/development/extension-api/workbench)参考，涵盖声明式扩展设置、简易版快速向导、首次启动引导、问问待确认修改、API 与预设页面、预设包、配置快照备份以及连接管理器与编排接管接口。
+- 新增了[主题系统](/zh-CN/core/settings/themes)与[主题开发指南](/zh-CN/development/themes)文档，介绍内置主题、声明式配色、按主题字体与阅读排版覆盖、自定义 CSS 草稿管理以及主题管理接口。
+- 更新了[快速开始](/zh-CN/getting-started/quick-start)、[Android App](/zh-CN/getting-started/clients/android)、[iOS](/zh-CN/getting-started/clients/ios)、[HarmonyOS App](/zh-CN/getting-started/clients/harmonyos)与[用户设置新增功能](/zh-CN/core/settings/user-settings)文档，补充客户端完整版与 Lite 轻量版安装配置、应用内服务器地址设置、iPad 多尺寸窗口以及 iOS 锁屏与灵动岛实时活动说明。
+- 更新了[局域网同步](/zh-CN/operations/sync/lan-sync)文档，补充自动局域网协议监听、网卡优先级与配对故障排查说明。
 - 更新了[预设与提示词](/zh-CN/development/extension-api/presets-and-prompts)、[生成请求](/zh-CN/development/extension-api/generation)、[消息接管](/zh-CN/development/extension-api/message-takeover)、[插件集成](/zh-CN/development/extension-api/plugin-integration)、[迭代工具库](/zh-CN/development/extension-api/iteration-studio)、[UI 与弹窗](/zh-CN/development/extension-api/ui-and-popups)与[角色卡开发者指南](/zh-CN/development/card-developers)参考，补充内置预设、预设分组、单次只读预设覆盖、单轮工具调用原语、任务模型解析、前端日志快照与主题接口说明。
 
 ### 工作台
@@ -484,7 +484,7 @@
 
 ### 文档
 
-- 新增[工作台指南](/zh-CN/features/workbench)、[图像生成与 AI 插图指南](/zh-CN/features/image-generation)、[服务端插件指南](/zh-CN/guide/server-plugins)、[iOS 指南](/zh-CN/guide/ios)、[鸿蒙应用指南](/zh-CN/guide/harmonyos)、[桌面端应用指南](/zh-CN/guide/desktop)、[S3 同步指南](/zh-CN/improvements/s3-sync)、[工作台 API 参考](/zh-CN/development/extension-api/workbench)、[图像生成 API 参考](/zh-CN/development/extension-api/image-generation)与[运行面板 API 参考](/zh-CN/development/extension-api/run-panel)。
+- 新增[工作台指南](/zh-CN/advanced/workbench/)、[图像生成与 AI 插图指南](/zh-CN/extensions/image-generation)、[服务端插件指南](/zh-CN/getting-started/deployment/server-plugins)、[iOS 指南](/zh-CN/getting-started/clients/ios)、[鸿蒙应用指南](/zh-CN/getting-started/clients/harmonyos)、[桌面端应用指南](/zh-CN/getting-started/clients/desktop)、[S3 同步指南](/zh-CN/operations/sync/s3-sync)、[工作台 API 参考](/zh-CN/development/extension-api/workbench)、[图像生成 API 参考](/zh-CN/development/extension-api/image-generation)与[运行面板 API 参考](/zh-CN/development/extension-api/run-panel)。
 - 更新了快速开始、记忆图、多 agent 编排、搜索工具、聊天补全预设助手、角色卡编辑助手、技能、状态系统与迭代工具库文档以匹配当前安装方式、入口、工具与接口，并删去了未实现功能与接口的说明。
 
 ### 工作台
@@ -556,7 +556,7 @@
 
 ### 存储与同步
 
-- 新增加密 [S3 同步](/zh-CN/improvements/s3-sync)与统一的[同步面板](/zh-CN/improvements/sync)，支持[自动同步](/zh-CN/improvements/sync#自动同步与计划)、同步计划、[待处理选择](/zh-CN/improvements/sync#待处理的选择)、[聊天分支与恢复通知](/zh-CN/improvements/sync#聊天分支与恢复的聊天)、附带密钥遮蔽的变更树冲突预览、来源设备标签保留、跨设备「撤销上次同步」以及[同步私有地址管理选项](/zh-CN/guide/configuration#sync-private-addresses)。
+- 新增加密 [S3 同步](/zh-CN/operations/sync/s3-sync)与统一的[同步面板](/zh-CN/operations/sync/)，支持[自动同步](/zh-CN/operations/sync/#自动同步与计划)、同步计划、[待处理选择](/zh-CN/operations/sync/#待处理的选择)、[聊天分支与恢复通知](/zh-CN/operations/sync/#聊天分支与恢复的聊天)、附带密钥遮蔽的变更树冲突预览、来源设备标签保留、跨设备「撤销上次同步」以及[同步私有地址管理选项](/zh-CN/getting-started/deployment/configuration#sync-private-addresses)。
 - 新增按命名空间隔离的全局状态存储并纳入配额、备份、迁移与同步，在账户窗口新增即时生效的管理员「备份设置」页面，并扩展「清理」工具扫描状态数据且按展开惰性渲染。
 - 支持跨设备自动合并角色统计、群组与角色卡最近聊天元数据，在局域网配对链接中嵌入本机局域网地址并在配对前校验反向连接，同步失败时弹出通知并写入调试日志。
 - 在用户备份打包中排除 `.git` 元数据条目，并在备份恢复、跨存储模式还原、全局扩展压缩包导入与同步遍历中拦截 `.git` 路径与符号链接。
@@ -569,7 +569,7 @@
 
 ### 客户端应用
 
-- 新增原生 [iOS](/zh-CN/guide/ios)、[鸿蒙](/zh-CN/guide/harmonyos)以及 Windows、macOS 与 Linux [桌面端应用](/zh-CN/guide/desktop)，支持 Windows 与 macOS 关闭窗口后台常驻、托盘菜单、自定义数据目录迁移、自定义端点原生恢复弹窗、外部链接使用系统浏览器打开以及「检查测试版本更新」开关。
+- 新增原生 [iOS](/zh-CN/getting-started/clients/ios)、[鸿蒙](/zh-CN/getting-started/clients/harmonyos)以及 Windows、macOS 与 Linux [桌面端应用](/zh-CN/getting-started/clients/desktop)，支持 Windows 与 macOS 关闭窗口后台常驻、托盘菜单、自定义数据目录迁移、自定义端点原生恢复弹窗、外部链接使用系统浏览器打开以及「检查测试版本更新」开关。
 - 拆分了 Android 分架构与通用安装包并按架构匹配应用内更新，压缩 Android 内置运行时并优化首次启动速度与存储占用，同时在 Android 与鸿蒙诊断包中新增渲染进程堆快照与性能追踪采集。
 - 将客户端应用的「刷新」与「端点」按钮移至用户设置顶部操作栏。
 - 修复了 Android 应用启动时重新编译前端产物、本地服务准备中断后无法启动、更新检查始终不提示新版本、异常退出后不显示崩溃报告以及弹出已存密钥自动建议的问题。

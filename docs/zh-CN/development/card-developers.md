@@ -68,7 +68,7 @@ Luker 支持在角色卡中绑定推荐的生成预设和用户人设。当用�
 
 ## 配置编排工作流
 
-[编排器](/zh-CN/features/orchestrator/)允许角色卡创作者定义复杂的提示词编排工作流。通过编排器，你可以：
+[编排器](/zh-CN/advanced/orchestrator/)允许角色卡创作者定义复杂的提示词编排工作流。通过编排器，你可以：
 
 - 定义多步骤的提示词处理管线
 - 在生成前后插入自定义逻辑
@@ -78,7 +78,7 @@ Luker 支持在角色卡中绑定推荐的生成预设和用户人设。当用�
 
 ## 自定义记忆图 Schema
 
-[记忆图](/zh-CN/features/memory-graph)支持角色卡级别的节点类型 schema 自定义。通过在角色卡的扩展数据中定义 `data.extensions.memory_graph.schemaOverride`，你可以为角色定制专属的记忆结构。
+[记忆图](/zh-CN/advanced/memory-graph)支持角色卡级别的节点类型 schema 自定义。通过在角色卡的扩展数据中定义 `data.extensions.memory_graph.schemaOverride`，你可以为角色定制专属的记忆结构。
 
 例如，一个奇幻世界的角色卡可以定义如下 schema：
 
@@ -106,7 +106,7 @@ Luker 支持在角色卡中绑定推荐的生成预设和用户人设。当用�
 
 ## CardApp 开发
 
-[CardApp](/zh-CN/features/cardapp) 是 Luker 的角色卡内嵌应用系统，允许你在角色卡中嵌入交互式 JavaScript 应用。
+[CardApp](/zh-CN/advanced/cardapp/) 是 Luker 的角色卡内嵌应用系统，允许你在角色卡中嵌入交互式 JavaScript 应用。
 
 ### 适用场景
 
@@ -288,7 +288,7 @@ CardApp 运行在受限环境中：
 
 ### CardApp Studio
 
-[CardApp Studio](/zh-CN/features/cardapp/studio) 是开发 CardApp 的完整环境，提供基于 CodeMirror 6 的代码编辑器、实时预览、AI 辅助和 Git 版本历史。建议通过 Studio 开发 CardApp，而非手动编辑 JSON。
+[CardApp Studio](/zh-CN/advanced/cardapp/studio) 是开发 CardApp 的完整环境，提供基于 CodeMirror 6 的代码编辑器、实时预览、AI 辅助和 Git 版本历史。建议通过 Studio 开发 CardApp，而非手动编辑 JSON。
 
 ### CardApp 创作约定
 
@@ -310,7 +310,7 @@ Luker 支持将世界书绑定到预设。当用户切换预设时，关联的�
 
 ### 3. 搜索工具与世界书集成
 
-[搜索工具](/zh-CN/features/search-tools)的搜索 agent 可以将搜索结果自动写入世界书条目，实现实时信息注入。创作者可以利用这一机制为角色提供实时知识更新能力。
+[搜索工具](/zh-CN/extensions/search-tools)的搜索 agent 可以将搜索结果自动写入世界书条目，实现实时信息注入。创作者可以利用这一机制为角色提供实时知识更新能力。
 
 ### 4. 控制注入深度和顺序
 
@@ -339,9 +339,9 @@ Luker 支持将世界书绑定到预设。当用户切换预设时，关联的�
 
 ## 相关页面
 
-- [CardApp Studio](/zh-CN/features/cardapp/studio) —— CardApp 的完整开发环境
-- [工作台](/zh-CN/features/workbench#ai-问问) —— 统一 AI 问问，支持角色卡与世界书编辑
-- [记忆图](/zh-CN/features/memory-graph) —— 长期记忆系统
-- [编排器](/zh-CN/features/orchestrator/) —— 提示词编排工作流
-- [CardApp](/zh-CN/features/cardapp) —— 角色卡内嵌应用详细说明
+- [CardApp Studio](/zh-CN/advanced/cardapp/studio) —— CardApp 的完整开发环境
+- [AI 问问](/zh-CN/advanced/workbench/ai-assistant) —— 统一 AI 问问，支持角色卡与世界书编辑
+- [记忆图](/zh-CN/advanced/memory-graph) —— 长期记忆系统
+- [编排器](/zh-CN/advanced/orchestrator/) —— 提示词编排工作流
+- [CardApp](/zh-CN/advanced/cardapp/) —— 角色卡内嵌应用详细说明
 - [扩展 API 参考](/zh-CN/development/extension-api/) —— API 详细文档

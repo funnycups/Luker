@@ -140,6 +140,6 @@ if (searchApi) {
 
 ## 相关页面
 
-- [图像生成与 AI 插图](/zh-CN/features/image-generation) —— 生图后端、全局角色库与工作台画室使用说明
+- [图像生成与 AI 插图](/zh-CN/extensions/image-generation) —— 生图后端、全局角色库与工作台画室使用说明
 - [工作台 API](/zh-CN/development/extension-api/workbench) —— 嵌入式工作区与工作台 agent 工具注册参考
 - [插件集成](/zh-CN/development/extension-api/plugin-integration) —— `registerExtensionApi` 与运行时正则注册参考

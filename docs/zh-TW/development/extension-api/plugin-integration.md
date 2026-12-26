@@ -127,7 +127,7 @@ if (globalThis?.Luker?.searchTools) {
 }
 ```
 
-完整簽章參見[搜尋外掛](/zh-TW/features/search-tools)與[圖像生成 API](/zh-TW/development/extension-api/image-generation)。
+完整簽章參見[搜尋外掛](/zh-TW/extensions/search-tools)與[圖像生成 API](/zh-TW/development/extension-api/image-generation)。
 
 ## 擴充功能間通訊
 

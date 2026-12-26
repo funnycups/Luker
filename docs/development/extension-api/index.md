@@ -99,5 +99,5 @@ Luker is built on SillyTavern but has the following major API-level differences:
 
 - [Frontend Plugin Development](/development/frontend-plugin) — Plugin structure, event system, UI integration
 - [Character Card Development](/development/card-developers) — Character Card extension fields and CardApp
-- [Incremental Sync](/improvements/incremental-sync) — Technical details of incremental saving
-- [Preset Decoupling](/improvements/preset-decoupling) — Mechanism for decoupling presets from API selection
+- [Incremental Sync](/operations/architecture/incremental-sync) — Technical details of incremental saving
+- [Preset Decoupling](/operations/architecture/preset-decoupling) — Mechanism for decoupling presets from API selection

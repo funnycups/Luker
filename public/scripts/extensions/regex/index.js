@@ -48,12 +48,12 @@ const REGEX_SCOPE_DOC_BASE = 'https://luker.cups.moe';
 function getRegexScopeDocUrl() {
     const locale = String(typeof getCurrentLocale === 'function' ? getCurrentLocale() : '').toLowerCase();
     if (locale.startsWith('zh-cn')) {
-        return `${REGEX_SCOPE_DOC_BASE}/zh-CN/features/regex-scope.html`;
+        return `${REGEX_SCOPE_DOC_BASE}/zh-CN/extensions/regex/scope.html`;
     }
     if (locale.startsWith('zh-tw') || locale.startsWith('zh-hk') || locale.startsWith('zh-mo')) {
-        return `${REGEX_SCOPE_DOC_BASE}/zh-TW/features/regex-scope.html`;
+        return `${REGEX_SCOPE_DOC_BASE}/zh-TW/extensions/regex/scope.html`;
     }
-    return `${REGEX_SCOPE_DOC_BASE}/features/regex-scope.html`;
+    return `${REGEX_SCOPE_DOC_BASE}/extensions/regex/scope.html`;
 }
 
 $(document).on('click', '.regex-scope-help-link', function (event) {

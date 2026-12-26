@@ -114,7 +114,7 @@ const result = await ctx.generateTask({ taskMessages });
 
 插件应用点、`promptOnly` 与 `markdownOnly` 互相独立，每个已选择的选项仅增加自己对应的处理。
 
-面向用户的说明见[正则规则作用范围](/zh-CN/features/regex-scope)。
+面向用户的说明见[正则规则作用范围](/zh-CN/extensions/regex/scope)。
 
 ## 消息 API
 
@@ -420,7 +420,7 @@ createFloorState(options: { namespace: string }): Promise<FloorStateInstance>
 所有执行写入的实例方法（`update`、`patch`、`reset`、`destroy({ purge: true })`）和读取方法（`get`）均返回一个结果对象 —— 它们永不抛出。检查 `result.ok` 并根据 `result.reason` 切换处理失败模式，见[错误原因](#错误原因-1)。
 
 ```js
-const ctx = SillyTavern.getContext();
+const ctx = Luker.getContext();
 const fs = await ctx.createFloorState({ namespace: 'my-plugin' });
 
 // 推荐：reducer 风格写入。reducer 收到当前状态、返回下一份状态，差异自动算完并提交。

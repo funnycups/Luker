@@ -43,8 +43,8 @@ lukerContext.edits.applyEdits(...);
 lukerContext.edits.showConflictResolution(...);
 
 // getContext
-SillyTavern.getContext().edits.applyEdits(...);
-SillyTavern.getContext().edits.showConflictResolution(...);
+Luker.getContext().edits.applyEdits(...);
+Luker.getContext().edits.showConflictResolution(...);
 ```
 
 `showConflictResolution` is also re-exported from `/scripts/lib/edits/conflict-ui.js`
@@ -93,60 +93,76 @@ naming for custom ops (e.g. `node.add`, `entry.update`).
 ### Built-in op reference
 
 #### `set`
+
 ```js
 { op: 'set', path, oldValue, newValue }
 ```
+
 Replace the value at a lodash path. Conflict when current is neither
 `oldValue` nor `newValue`. Already-done when current equals `newValue`.
 
 #### `unset`
+
 ```js
 { op: 'unset', path, expected_value? }
 ```
+
 Delete a key (vs setting to undefined). Already-done when path absent.
 Conflict when `expected_value` is set and current deep-unequals it.
 
 #### `str_replace`
+
 ```js
 { op: 'str_replace', path, find, replace, expected_count? }
 ```
+
 Replace all occurrences of `find` in the string at `path`. `expected_count`
 defaults to 1 — set explicitly when the AI wants to replace multiple
 occurrences. Conflicts: `anchor_missing` (count 0), `anchor_ambiguous`
 (count ≠ expected).
 
 #### `str_insert`
+
 ```js
 { op: 'str_insert', path, after_text, insert_text }
 ```
+
 Insert `insert_text` after the unique occurrence of `after_text`.
 Conflicts: anchor missing or ambiguous.
 
 #### `str_delete`
+
 ```js
 { op: 'str_delete', path, find }
 ```
+
 Delete unique `find` from the string. Captures surrounding context at
 apply time so the inverse `str_insert` can find the right position.
 
 #### `list_insert`
+
 ```js
 { op: 'list_insert', path, anchor: { before_index|after_index|after_value }, value }
 ```
+
 Insert `value` into an array. `after_value` is the most drift-resistant
 anchor (survives reorderings as long as the value is still unique).
 
 #### `list_remove`
+
 ```js
 { op: 'list_remove', path, index, expected_value? }
 ```
+
 Splice out element at `index`. `expected_value` guards against external
 shifts.
 
 #### `list_move`
+
 ```js
 { op: 'list_move', path, from_index, to_index, expected_value? }
 ```
+
 Move an element. No-op when `from === to`.
 
 ## Conflict UI

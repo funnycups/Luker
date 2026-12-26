@@ -169,6 +169,6 @@ export function registerMemoryGraphOrchestrationTools() {
 
 ## Related
 
-- [Custom Tools (user docs)](/features/orchestrator/custom-tools) — what users see and how the channels (extension / SillyTavern bridge / handwritten) are presented under **Workbench → Orchestration → Setup**
+- [Custom Tools (user docs)](/advanced/orchestrator/custom-tools) — what users see and how the channels (extension / SillyTavern bridge / handwritten) are presented under **Workbench → Orchestration → Setup**
 - [Plugin Integration](./plugin-integration.md) — the broader extension API registry that publishes `'orchestrator'` alongside other extension entry points
 - [Memory Graph Extension API](./memory-graph.md) — reference consumer of this API

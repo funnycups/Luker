@@ -190,6 +190,12 @@
   line-height: 1.75;
 }
 
+/* Prevent VitePress's negative margin on adjacent code blocks from overlapping
+   bare text nodes inside tight list items (CSS `+` ignores text nodes). */
+.vp-doc li div[class*='language-'] + div[class*='language-'] {
+  margin-top: 12px;
+}
+
 /* ===== Tables ===== */
 .vp-doc table {
   border-radius: 4px;
@@ -358,4 +364,245 @@ html {
 .medium-zoom-image--opened {
   z-index: 101;
   cursor: zoom-out;
+}
+
+/* ===== Dual Reading Mode visibility gating ===== */
+/* Keep non-dual pages 100% visible in quick mode; zero-FOUC via :has() + explicit flag. */
+html[data-reading-mode="quick"]:not([data-page-mode-override="full"]) .vp-doc:has([data-doc-mode="quick"]) .luker-doc-view--full {
+  display: none;
+}
+
+html[data-has-dual-mode="true"][data-reading-mode="quick"]:not([data-page-mode-override="full"]) .luker-doc-view--full {
+  display: none;
+}
+
+html:not([data-reading-mode="quick"]):not([data-page-mode-override="quick"]) .luker-doc-view--quick,
+html[data-page-mode-override="full"] .luker-doc-view--quick {
+  display: none;
+}
+
+html[data-page-mode-override="quick"] .vp-doc:has([data-doc-mode="quick"]) .luker-doc-view--full {
+  display: none;
+}
+
+html[data-has-dual-mode="true"][data-page-mode-override="quick"] .luker-doc-view--full {
+  display: none;
+}
+
+/* Outline filtering for inactive view */
+.luker-outline-hidden {
+  display: none !important;
+}
+
+.VPDocAsideOutline.luker-outline-empty {
+  display: none !important;
+}
+
+/* ===== Reading Mode Switch (Navbar & Mobile Nav Screen) ===== */
+.luker-reading-mode-switch--navbar {
+  display: none;
+  align-items: center;
+  flex-shrink: 0;
+  margin-left: 12px;
+  padding-left: 12px;
+  border-left: 1px solid var(--vp-c-divider);
+}
+
+@media (min-width: 768px) {
+  .luker-reading-mode-switch--navbar {
+    display: inline-flex;
+  }
+}
+
+.luker-reading-mode-switch--screen {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 20px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  background-color: var(--vp-c-bg-soft);
+  border: 1px solid var(--vp-c-divider);
+}
+
+.luker-reading-mode-switch__label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--vp-c-text-2);
+}
+
+.luker-reading-mode-switch__track {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 6px;
+  background-color: var(--vp-c-bg-soft);
+  border: 1px solid var(--vp-c-divider);
+  gap: 2px;
+}
+
+.luker-reading-mode-switch--screen .luker-reading-mode-switch__track {
+  background-color: var(--vp-c-bg);
+}
+
+.luker-reading-mode-switch__btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--vp-c-text-2);
+  font-family: var(--vp-font-family-base);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+  padding: 4px 10px;
+  border-radius: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.luker-reading-mode-switch__btn:hover {
+  color: var(--vp-c-text-1);
+}
+
+.luker-reading-mode-switch__btn.is-active {
+  background-color: var(--vp-c-brand-1);
+  color: #ffffff;
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+
+.dark .luker-reading-mode-switch__btn.is-active {
+  color: #111827;
+}
+
+/* ===== Reading Mode Banner (doc-before) ===== */
+.luker-reading-mode-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  margin-bottom: 20px;
+  padding: 10px 14px;
+  border-radius: 6px;
+  border: 1px solid var(--vp-c-divider);
+  background-color: var(--vp-c-bg-soft);
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--vp-c-text-2);
+}
+
+.luker-reading-mode-banner--dual-quick {
+  border-left: 3px solid var(--vp-c-brand-1);
+  background-color: var(--vp-c-brand-soft);
+}
+
+.luker-reading-mode-banner--dual-full {
+  border-left: 3px solid var(--vp-c-divider);
+}
+
+.luker-reading-mode-banner--override {
+  border-left: 3px solid var(--luker-accent);
+  background-color: var(--luker-accent-soft);
+  color: var(--vp-c-text-1);
+}
+
+.luker-reading-mode-banner--full-only {
+  padding: 7px 12px;
+  font-size: 12.5px;
+  color: var(--vp-c-text-2);
+  background-color: var(--vp-c-bg-soft);
+}
+
+.luker-reading-mode-banner__body {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.luker-reading-mode-banner__badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+
+.luker-reading-mode-banner__badge--quick {
+  background-color: var(--vp-c-brand-1);
+  color: #ffffff;
+}
+
+.dark .luker-reading-mode-banner__badge--quick {
+  color: #111827;
+}
+
+.luker-reading-mode-banner__badge--full {
+  background-color: var(--vp-c-bg-mute);
+  color: var(--vp-c-text-1);
+  border: 1px solid var(--vp-c-divider);
+}
+
+.luker-reading-mode-banner__text {
+  color: inherit;
+}
+
+.luker-reading-mode-banner__actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.luker-reading-mode-banner__btn {
+  appearance: none;
+  border: 1px solid var(--vp-c-divider);
+  background-color: var(--vp-c-bg);
+  color: var(--vp-c-text-1);
+  font-family: var(--vp-font-family-base);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+  padding: 4px 10px;
+  border-radius: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
+}
+
+.luker-reading-mode-banner__btn:hover {
+  border-color: var(--vp-c-brand-1);
+  color: var(--vp-c-brand-1);
+}
+
+.luker-reading-mode-banner__btn--primary {
+  border-color: var(--vp-c-brand-1);
+  color: var(--vp-c-brand-1);
+  font-weight: 600;
+}
+
+.luker-reading-mode-banner--override .luker-reading-mode-banner__btn--primary {
+  border-color: var(--luker-accent);
+  color: var(--luker-accent);
+}
+
+.luker-reading-mode-banner--override .luker-reading-mode-banner__btn:hover {
+  border-color: var(--luker-accent);
+  color: var(--luker-accent);
+}
+
+@media (max-width: 640px) {
+  .luker-reading-mode-banner {
+    padding: 9px 12px;
+  }
+
+  .luker-reading-mode-banner__actions {
+    width: 100%;
+  }
 }

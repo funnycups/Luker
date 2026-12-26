@@ -167,6 +167,6 @@ export function registerMemoryGraphOrchestrationTools() {
 
 ## 相关页面
 
-- [自定义工具（用户文档）](/zh-CN/features/orchestrator/custom-tools) —— 用户视角下多条通道（扩展 / SillyTavern 桥接 / 手写）在**工作台 → 编排 → 准备阶段**的呈现方式
+- [自定义工具（用户文档）](/zh-CN/advanced/orchestrator/custom-tools) —— 用户视角下多条通道（扩展 / SillyTavern 桥接 / 手写）在**工作台 → 编排 → 准备阶段**的呈现方式
 - [插件集成](./plugin-integration.md) —— 注册 `'orchestrator'` 与其他扩展入口的扩展 API 注册表全貌
 - [记忆图扩展 API](./memory-graph.md) —— 本 API 的参考消费者

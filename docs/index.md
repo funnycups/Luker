@@ -7,8 +7,11 @@ hero:
   tagline: Early story details quoted accurately, an agent team that explores the context and drafts the reply, and cards you edit through conversation with an AI
   actions:
     - theme: brand
-      text: Quick Start
-      link: /guide/getting-started
+      text: Quick Start Mode
+      link: /getting-started/quick-start?mode=quick&persist=1
+    - theme: alt
+      text: Full Guide
+      link: /getting-started/what-is-luker?mode=full&persist=1
     - theme: alt
       text: GitHub
       link: https://github.com/funnycups/Luker

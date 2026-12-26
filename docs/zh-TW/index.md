@@ -7,8 +7,11 @@ hero:
   tagline: 早期劇情的細節在回覆時準確引用、探索上下文並創作正文的 agent 團隊、透過對話即可修改的角色卡
   actions:
     - theme: brand
-      text: 快速開始
-      link: /zh-TW/guide/getting-started
+      text: 快速上手模式
+      link: /zh-TW/getting-started/quick-start?mode=quick&persist=1
+    - theme: alt
+      text: 完整文件
+      link: /zh-TW/getting-started/what-is-luker?mode=full&persist=1
     - theme: alt
       text: GitHub
       link: https://github.com/funnycups/Luker

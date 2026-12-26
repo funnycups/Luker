@@ -146,5 +146,5 @@ Luker 在 `<head>` 中维护固定的样式表加载顺序：
 用户上传的本地字体与清洗后的在线字体清单存放在 `<userRoot>/user/fonts/` 并默认随 `fonts` 同步分类跨设备同步，通过 `/user/fonts/*` 提供静态访问，前端扩展可通过 `Luker.getContext().fonts` 调用，底层鉴权接口为 `GET /api/fonts/list`、`POST /api/fonts/upload`、`POST /api/fonts/import-url`、`POST /api/fonts/rename` 与 `POST /api/fonts/delete`。
 
 ::: tip 相关页面
-[主题系统](/zh-CN/features/themes) · [角色卡开发者指南](/zh-CN/development/card-developers) · [前端插件开发](/zh-CN/development/frontend-plugin)
+[主题系统](/zh-CN/core/settings/themes) · [角色卡开发者指南](/zh-CN/development/card-developers) · [前端插件开发](/zh-CN/development/frontend-plugin)
 :::

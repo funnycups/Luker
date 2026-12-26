@@ -472,7 +472,7 @@ if (myPluginApi) {
 
 ### 前端日誌管理器
 
-Luker 內建了前端日誌管理器，會攔截 `console` 輸出和 `fetch` 請求。透過 `getFrontendLogsSnapshot()` 取得日誌快照，支援按時間範圍和 ID 過濾。詳見[日誌系統](/zh-TW/features/logging)。
+Luker 內建了前端日誌管理器，會攔截 `console` 輸出和 `fetch` 請求。透過 `getFrontendLogsSnapshot()` 取得日誌快照，支援按時間範圍和 ID 過濾。詳見[日誌系統](/zh-TW/operations/diagnostics/logging)。
 
 ### 常見問題排查
 

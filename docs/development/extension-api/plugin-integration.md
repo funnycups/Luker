@@ -127,7 +127,7 @@ if (globalThis?.Luker?.searchTools) {
 }
 ```
 
-See [Search Tools](/features/search-tools) and [Image Generation API](/development/extension-api/image-generation) for full method signatures.
+See [Search Tools](/extensions/search-tools) and [Image Generation API](/development/extension-api/image-generation) for full method signatures.
 
 ## Inter-Extension Communication
 

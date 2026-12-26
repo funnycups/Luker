@@ -15,6 +15,7 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { createMarkdownRenderer } from 'vitepress';
+import { registerDocModeContainers } from '../.vitepress/doc-mode-markdown.mjs';
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DOCS_DIR = path.resolve(SCRIPT_DIR, '..');
@@ -67,7 +68,11 @@ async function main() {
     if (!DRY_RUN) {
         fs.mkdirSync(DIAGRAMS_DIR, { recursive: true });
     }
-    const md = await createMarkdownRenderer(DOCS_DIR);
+    const md = await createMarkdownRenderer(DOCS_DIR, {
+        config(mdInstance) {
+            registerDocModeContainers(mdInstance);
+        },
+    });
     let total = 0, rendered = 0, skipped = 0;
     const dryRunRows = [];
 

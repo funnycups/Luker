@@ -68,7 +68,7 @@ These bindings are configured in the character card settings panel or through **
 
 ## Configuring Orchestration Workflows
 
-The [Orchestrator](/features/orchestrator/) allows character card creators to define complex prompt orchestration workflows. With the orchestrator, you can:
+The [Orchestrator](/advanced/orchestrator/) allows character card creators to define complex prompt orchestration workflows. With the orchestrator, you can:
 
 - Define multi-step prompt processing pipelines
 - Insert custom logic before and after generation
@@ -78,7 +78,7 @@ Orchestration workflows can be bound to character cards and automatically activa
 
 ## Custom Memory Graph Schema
 
-The [Memory Graph](/features/memory-graph) supports character card-level node type schema customization. By defining `data.extensions.memory_graph.schemaOverride` in the card's extension data, you can create a memory structure tailored to your character.
+The [Memory Graph](/advanced/memory-graph) supports character card-level node type schema customization. By defining `data.extensions.memory_graph.schemaOverride` in the card's extension data, you can create a memory structure tailored to your character.
 
 For example, a fantasy world character card might define the following schema:
 
@@ -106,7 +106,7 @@ Custom schemas override the default node type set, making Memory Graph extractio
 
 ## CardApp Development
 
-[CardApp](/features/cardapp) is Luker's character card embedded application system, allowing you to embed interactive JavaScript applications within character cards.
+[CardApp](/advanced/cardapp/) is Luker's character card embedded application system, allowing you to embed interactive JavaScript applications within character cards.
 
 ### Use Cases
 
@@ -288,7 +288,7 @@ When developing CardApp, follow these best practices:
 
 ### CardApp Studio
 
-[CardApp Studio](/features/cardapp/studio) is the full environment for developing CardApps, featuring a CodeMirror 6-based code editor, live preview, AI assistance, and Git version history. It is recommended to use Studio for CardApp development rather than manually editing JSON.
+[CardApp Studio](/advanced/cardapp/studio) is the full environment for developing CardApps, featuring a CodeMirror 6-based code editor, live preview, AI assistance, and Git version history. It is recommended to use Studio for CardApp development rather than manually editing JSON.
 
 ### CardApp Authoring Convention
 
@@ -310,7 +310,7 @@ Luker supports binding World Info to presets. When users switch presets, the ass
 
 ### 3. Search Tools and World Info Integration
 
-The [Search Tools](/features/search-tools) search agent can automatically write search results into World Info entries, enabling real-time information injection. Creators can leverage this mechanism to provide characters with real-time knowledge updates.
+The [Search Tools](/extensions/search-tools) search agent can automatically write search results into World Info entries, enabling real-time information injection. Creators can leverage this mechanism to provide characters with real-time knowledge updates.
 
 ### 4. Control Injection Depth and Order
 
@@ -339,9 +339,9 @@ World Info provides static world settings, while Memory Graph provides dynamic c
 
 ## Related Pages
 
-- [CardApp Studio](/features/cardapp/studio) — Full environment for CardApp development
-- [Workbench](/features/workbench#ai-assistant) — Unified AI Assistant for character cards and world books
-- [Memory Graph](/features/memory-graph) — Long-term memory system
-- [Orchestrator](/features/orchestrator/) — Prompt orchestration workflows
-- [CardApp](/features/cardapp) — Detailed CardApp documentation
+- [CardApp Studio](/advanced/cardapp/studio) — Full environment for CardApp development
+- [AI Assistant](/advanced/workbench/ai-assistant) — Unified AI Assistant for character cards and world books
+- [Memory Graph](/advanced/memory-graph) — Long-term memory system
+- [Orchestrator](/advanced/orchestrator/) — Prompt orchestration workflows
+- [CardApp](/advanced/cardapp/) — Detailed CardApp documentation
 - [Extension API Reference](/development/extension-api/) — Detailed API documentation

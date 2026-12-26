@@ -140,6 +140,6 @@ if (searchApi) {
 
 ## Related Pages
 
-- [Image Generation & AI Illustration](/features/image-generation) — user guide for backends, character archive, and Workbench Studio
+- [Image Generation & AI Illustration](/extensions/image-generation) — user guide for backends, character archive, and Workbench Studio
 - [Workbench API](/development/extension-api/workbench) — embedded workspace and Workbench Agent tool registration
 - [Plugin Integration](/development/extension-api/plugin-integration) — `registerExtensionApi` and runtime regex providers

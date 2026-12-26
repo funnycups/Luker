@@ -42,8 +42,8 @@ lukerContext.edits.applyEdits(...);
 lukerContext.edits.showConflictResolution(...);
 
 // getContext
-SillyTavern.getContext().edits.applyEdits(...);
-SillyTavern.getContext().edits.showConflictResolution(...);
+Luker.getContext().edits.applyEdits(...);
+Luker.getContext().edits.showConflictResolution(...);
 ```
 
 `showConflictResolution` 同時也從 `/scripts/lib/edits/conflict-ui.js`
@@ -91,58 +91,74 @@ re-export 出來以保持向後相容，但新程式碼應從 `index.js` 匯入�
 ### 內建 op 參考
 
 #### `set`
+
 ```js
 { op: 'set', path, oldValue, newValue }
 ```
+
 取代 lodash path 處的值。目前值既不是 `oldValue` 也不是 `newValue`
 時為衝突；目前值等於 `newValue` 時視為已完成。
 
 #### `unset`
+
 ```js
 { op: 'unset', path, expected_value? }
 ```
+
 刪除某個鍵（差別於將其設為 undefined）。path 不存在時視為已完成。
 設定了 `expected_value` 且目前值與之深度不等時為衝突。
 
 #### `str_replace`
+
 ```js
 { op: 'str_replace', path, find, replace, expected_count? }
 ```
+
 取代 `path` 處字串中所有出現的 `find`。`expected_count` 預設為 1
 —— 當 AI 想要取代多處時需要明確設定。衝突：`anchor_missing`
 （計數為 0）、`anchor_ambiguous`（計數 ≠ 預期）。
 
 #### `str_insert`
+
 ```js
 { op: 'str_insert', path, after_text, insert_text }
 ```
+
 在 `after_text` 的唯一出現之後插入 `insert_text`。衝突：錨點缺失
 或不唯一。
 
 #### `str_delete`
+
 ```js
 { op: 'str_delete', path, find }
 ```
+
 從字串中刪除唯一的 `find`。在 apply 時擷取周邊上下文，以便反向
 的 `str_insert` 能找回正確的位置。
 
 #### `list_insert`
+
 ```js
 { op: 'list_insert', path, anchor: { before_index|after_index|after_value }, value }
 ```
+
 將 `value` 插入陣列。`after_value` 是最抗漂移的錨點（只要該值仍然
 唯一，即使發生了重新排序也能保留）。
 
 #### `list_remove`
+
 ```js
 { op: 'list_remove', path, index, expected_value? }
 ```
+
 splice 掉 `index` 處的元素。`expected_value` 用於防範外部的偏移。
 
 #### `list_move`
+
 ```js
 { op: 'list_move', path, from_index, to_index, expected_value? }
 ```
+
 移動一個元素。`from === to` 時為無操作。
 
 ## 衝突 UI

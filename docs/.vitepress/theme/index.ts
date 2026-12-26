@@ -1,11 +1,18 @@
 import DefaultTheme from 'vitepress/theme'
+import type { Theme } from 'vitepress'
 import { onMounted, watch, nextTick } from 'vue'
 import { useRoute } from 'vitepress'
 import mediumZoom from 'medium-zoom'
+import Layout from './Layout.vue'
+import RegexScopeSimulator from './components/RegexScopeSimulator.vue'
 import './custom.css'
 
-export default {
+const theme: Theme = {
   extends: DefaultTheme,
+  Layout,
+  enhanceApp({ app }) {
+    app.component('RegexScopeSimulator', RegexScopeSimulator)
+  },
   setup() {
     const route = useRoute()
     const initZoom = () => {
@@ -23,3 +30,5 @@ export default {
     )
   },
 }
+
+export default theme

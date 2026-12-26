@@ -9,7 +9,7 @@ export const USER_SETTINGS_CATEGORIES = Object.freeze([
 export const DEFAULT_USER_SETTINGS_CATEGORY = 'appearance';
 
 const DOCS_ORIGIN = 'https://luker.cups.moe';
-const DOCS_PATH = 'features/user-settings-additions.html';
+const DOCS_PATH = 'core/settings/user-settings.html';
 const NARROW_VIEWPORT_QUERY = '(max-width: 1000px)';
 const HOVER_POINTER_QUERY = '(hover: hover)';
 
