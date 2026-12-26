@@ -40,6 +40,7 @@
       "http-auth-preload.js",
       "install-flavour.js",
       "media-permission.js",
+      "native-health.js",
       "startup-config.js",
       "window-behaviour.js",
       "preload.js",

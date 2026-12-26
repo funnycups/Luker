@@ -31,6 +31,7 @@ import {
     isAllowedSessionPermission,
     resolvePermissionRequestUrl,
 } from './media-permission.js';
+import { createDesktopNativeHealthController } from './native-health.js';
 import {
     cleanBootLog,
     isSameFileUrl,
@@ -238,6 +239,22 @@ ipcMain.handle('luker:get-data-directory', (event) => {
 ipcMain.handle('luker:external-link-policy', (event, enabled) => {
     assertAppFrame(event, 'The external link setting');
     openExternalLinksInBrowser = enabled !== false;
+});
+
+ipcMain.handle('luker:get-native-health-snapshot', (event) => {
+    assertAppFrame(event, 'The native health snapshot');
+    if (!nativeHealth) {
+        throw new Error('The native health monitor is not initialized.');
+    }
+    return nativeHealth.getSnapshot();
+});
+
+ipcMain.handle('luker:consume-pending-renderer-exit', (event) => {
+    assertAppFrame(event, 'The pending renderer exit record');
+    if (!nativeHealth) {
+        throw new Error('The native health monitor is not initialized.');
+    }
+    return nativeHealth.consumePendingRendererExit();
 });
 
 ipcMain.handle('luker:install-update', async (event, payload) => {
@@ -691,6 +708,11 @@ const SHELL_STRINGS = {
         unloadConfirmTitle: 'Leave this page?',
         unloadConfirmMessage: 'Changes you made will be lost if you leave.',
         unloadConfirmLeave: 'Leave',
+        rendererCrashTitle: 'Luker stopped responding',
+        rendererCrashMessage: 'The page process exited repeatedly (%s). Automatic reload was paused.',
+        rendererCrashDetail: 'Exit code: %s. You can reload the page or quit Luker.',
+        rendererCrashReload: 'Reload',
+        rendererCrashQuit: 'Quit',
         contextMenuCopyImage: 'Copy Image',
         contextMenuSaveImageAs: 'Save Image As…',
         contextMenuCopyImageAddress: 'Copy Image Address',
@@ -750,6 +772,11 @@ const SHELL_STRINGS = {
         unloadConfirmTitle: '离开此页面？',
         unloadConfirmMessage: '未保存的更改将在离开后丢失。',
         unloadConfirmLeave: '离开',
+        rendererCrashTitle: 'Luker 页面进程反复退出',
+        rendererCrashMessage: '页面进程短时间内连续退出，已暂停自动重载。原因：%s',
+        rendererCrashDetail: '退出码：%s。您可以重新加载页面或退出 Luker。',
+        rendererCrashReload: '重新加载',
+        rendererCrashQuit: '退出',
         contextMenuCopyImage: '复制图片',
         contextMenuSaveImageAs: '图片另存为……',
         contextMenuCopyImageAddress: '复制图片地址',
@@ -809,6 +836,11 @@ const SHELL_STRINGS = {
         unloadConfirmTitle: '離開此頁面？',
         unloadConfirmMessage: '未儲存的變更將在離開後遺失。',
         unloadConfirmLeave: '離開',
+        rendererCrashTitle: 'Luker 頁面程序反覆退出',
+        rendererCrashMessage: '頁面程序短時間內連續退出，已暫停自動重新載入。原因：%s',
+        rendererCrashDetail: '退出碼：%s。您可以重新載入頁面或結束 Luker。',
+        rendererCrashReload: '重新載入',
+        rendererCrashQuit: '結束',
         contextMenuCopyImage: '複製圖片',
         contextMenuSaveImageAs: '圖片另存新檔……',
         contextMenuCopyImageAddress: '複製圖片網址',
@@ -1523,6 +1555,8 @@ async function runMigrationSession(current, strings, locale) {
 // window with no way back leaves the app running and unreachable.
 let quitting = false;
 let mainWindow = null;
+let nativeHealth = null;
+let fallbackDialogOpen = false;
 let tray = null;
 let disposeTrayThemeSync = null;
 let trayHintShown = false;
@@ -1719,6 +1753,98 @@ if (hasSingleInstanceLock) {
             },
         });
         mainWindow = win;
+        if (nativeHealth) {
+            nativeHealth.dispose();
+        }
+        const controller = createDesktopNativeHealthController({
+            getAppMetrics: () => app.getAppMetrics(),
+            getSystemMemoryInfo: () => process.getSystemMemoryInfo(),
+        });
+        nativeHealth = controller;
+        controller.sampleNow();
+        controller.setVisible(win.isVisible() && !win.isMinimized());
+
+        const pauseNativeHealth = () => {
+            if (nativeHealth === controller) {
+                controller.setVisible(false);
+            }
+        };
+        const syncNativeHealthOnShow = () => {
+            if (nativeHealth !== controller || win.isDestroyed()) {
+                return;
+            }
+            controller.setVisible(!win.isMinimized());
+        };
+        const syncNativeHealthOnRestore = () => {
+            if (nativeHealth !== controller || win.isDestroyed()) {
+                return;
+            }
+            controller.setVisible(win.isVisible());
+        };
+        win.on('hide', pauseNativeHealth);
+        win.on('minimize', pauseNativeHealth);
+        win.on('show', syncNativeHealthOnShow);
+        win.on('restore', syncNativeHealthOnRestore);
+        win.on('closed', () => {
+            if (nativeHealth === controller) {
+                controller.dispose();
+                nativeHealth = null;
+            }
+        });
+        win.webContents.on('render-process-gone', (_event, details) => {
+            if (quitting || !nativeHealth) {
+                return;
+            }
+            const outcome = nativeHealth.recordRenderProcessGone(details);
+            if (outcome.action === 'ignore') {
+                return;
+            }
+            if (outcome.action === 'auto-reload') {
+                if (!win.isDestroyed() && backendOrigin) {
+                    win.loadURL(backendOrigin).catch((error) => {
+                        console.error('Failed to reload renderer after exit:', error);
+                    });
+                } else if (!win.isDestroyed()) {
+                    console.error('Cannot reload renderer before backend origin is ready.');
+                }
+                return;
+            }
+            if (outcome.action === 'fallback-dialog' && !win.isDestroyed() && !fallbackDialogOpen) {
+                fallbackDialogOpen = true;
+                if (!win.isVisible() || win.isMinimized()) {
+                    showMainWindow(win);
+                }
+                const currentStrings = pickShellStrings(app.getLocale());
+                const reason = String(details?.reason || 'unknown');
+                const exitCode = Number.isFinite(details?.exitCode) ? String(details.exitCode) : 'unknown';
+                dialog.showMessageBox(win, {
+                    type: 'error',
+                    title: currentStrings.rendererCrashTitle,
+                    message: currentStrings.rendererCrashMessage.replace('%s', reason),
+                    detail: currentStrings.rendererCrashDetail.replace('%s', exitCode),
+                    buttons: [currentStrings.rendererCrashReload, currentStrings.rendererCrashQuit],
+                    defaultId: 0,
+                    cancelId: 1,
+                    noLink: true,
+                }).then((result) => {
+                    if (result.response === 0) {
+                        if (!win.isDestroyed() && backendOrigin) {
+                            win.loadURL(backendOrigin).catch((error) => {
+                                console.error('Failed to reload renderer from recovery dialog:', error);
+                            });
+                        } else if (!win.isDestroyed()) {
+                            console.error('Cannot reload renderer before backend origin is ready.');
+                        }
+                    } else {
+                        app.quit();
+                    }
+                }).catch((error) => {
+                    console.error('Failed to display renderer recovery dialog:', error);
+                }).finally(() => {
+                    fallbackDialogOpen = false;
+                });
+            }
+        });
         routeExternalNavigation(win);
 
         startLogTee();
@@ -1907,11 +2033,19 @@ app.on('web-contents-created', (_event, contents) => {
     });
 });
 
+app.on('child-process-gone', (_event, details) => {
+    nativeHealth?.recordChildProcessGone(details);
+});
+
 app.on('before-quit', () => {
     // Lets the window's close handler through, so a real quit destroys the
     // window and the process can exit.
     quitting = true;
     backendStarting = false;
+    if (nativeHealth) {
+        nativeHealth.dispose();
+        nativeHealth = null;
+    }
     stopWatchingStartup();
     stopTeeingLogs();
 });

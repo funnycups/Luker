@@ -31,6 +31,8 @@ contextBridge.exposeInMainWorld('LukerDesktop', {
     getStartupFailure: () => ipcRenderer.invoke('luker:get-startup-failure'),
     retryStartup: (options) => ipcRenderer.invoke('luker:retry-startup', options),
     openStartupDataDirectory: () => ipcRenderer.invoke('luker:open-startup-data-directory'),
+    getNativeHealthSnapshot: () => ipcRenderer.invoke('luker:get-native-health-snapshot'),
+    consumePendingRendererExit: () => ipcRenderer.invoke('luker:consume-pending-renderer-exit'),
     installUpdateFromUrl: (url, name) => ipcRenderer.invoke('luker:install-update', { url, name }),
     setOpenExternalLinksInBrowser: (enabled) => ipcRenderer.invoke('luker:external-link-policy', Boolean(enabled)),
     onUpdateProgress: (callback) => {
@@ -38,5 +40,22 @@ contextBridge.exposeInMainWorld('LukerDesktop', {
     },
     onDataMoveProgress: (callback) => {
         moveProgressCallback = callback;
+    },
+    onNativeHealth: (callback) => {
+        if (typeof callback !== 'function') {
+            throw new TypeError('onNativeHealth callback must be a function');
+        }
+        const listener = (_event, detail) => {
+            callback(detail);
+        };
+        ipcRenderer.on('luker:native-health', listener);
+        let unsubscribed = false;
+        return () => {
+            if (unsubscribed) {
+                return;
+            }
+            unsubscribed = true;
+            ipcRenderer.removeListener('luker:native-health', listener);
+        };
     },
 });
