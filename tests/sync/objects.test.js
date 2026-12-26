@@ -11,7 +11,13 @@ import {
     writeObjectFromWireStream,
     fetchMissingObjects,
     hasObjectLocally,
+    childOidsOfWireObject,
+    listObjectsChildrenFirst,
+    hasCompleteClosure,
 } from '../../src/sync/objects.js';
+import { readCommitFiles } from '../../src/sync/pipeline/git-tree.js';
+import { atomicFs } from '../../src/sync/pipeline/atomic-fs.js';
+import { commitFiles, writeBlob, writeRawTree } from './_lib/commits.js';
 
 describe('object wire transfer', () => {
     let aRoot, bRoot;
@@ -217,5 +223,202 @@ describe('object wire transfer', () => {
         const incoming = path.join(b.gitDir, 'objects', 'incoming');
         const leftover = fs.existsSync(incoming) ? fs.readdirSync(incoming) : [];
         expect(leftover).toEqual([]);
+    });
+});
+
+async function closureIsPresent(shadow, oid) {
+    const stack = [oid];
+    const seen = new Set();
+    while (stack.length > 0) {
+        const next = stack.pop();
+        if (seen.has(next)) continue;
+        seen.add(next);
+        if (!(await hasObjectLocally({ dir: shadow.workdir, gitdir: shadow.gitDir, oid: next }))) return false;
+        const obj = await readObjectForWire({ dir: shadow.workdir, gitdir: shadow.gitDir, oid: next });
+        stack.push(...childOidsOfWireObject(obj.type, obj.body));
+    }
+    return true;
+}
+
+describe('children-first object transfer & closure checks', () => {
+    let tmp;
+    let source;
+    let head;
+    let roots;
+    beforeEach(async () => {
+        tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-closure-'));
+        roots = 0;
+        source = await ensureShadowRepo({ userRoot: path.join(tmp, 'source'), peerId: 'p' });
+        const c1 = await commitFiles(source.gitDir, { 'characters/a.png': 'A', 'worlds/w.json': '{}' });
+        const c2 = await commitFiles(source.gitDir, { 'characters/a.png': 'A2', 'characters/sub/b.png': 'B', 'worlds/w.json': '{}' }, [c1]);
+        head = await commitFiles(source.gitDir, { 'characters/a.png': 'A3', 'characters/sub/b.png': 'B', 'chats/x/c.jsonl': '{}' }, [c2]);
+    });
+    afterEach(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+    const freshTarget = () => ensureShadowRepo({ userRoot: path.join(tmp, `target-${roots++}`), peerId: 'p' });
+    const fromSource = oid => readObjectForWire({ dir: source.workdir, gitdir: source.gitDir, oid });
+
+    test('childOidsOfWireObject parses commits/trees and rejects malformed tree entries', async () => {
+        const commit = await fromSource(head);
+        const children = childOidsOfWireObject(commit.type, commit.body);
+        expect(children).toHaveLength(2);
+        const tree = await fromSource(children[0]);
+        expect(tree.type).toBe('tree');
+        expect(childOidsOfWireObject(tree.type, tree.body)).toHaveLength(2);
+        expect(childOidsOfWireObject('blob', Buffer.from('x'))).toEqual([]);
+
+        const oid = Buffer.alloc(20, 1);
+        const malformed = Buffer.concat([Buffer.from('100644\0'), oid, Buffer.from('100644 x\0'), oid]);
+        expect(() => childOidsOfWireObject('tree', malformed)).toThrow('malformed tree object');
+    });
+
+    test('listObjectsChildrenFirst and fetchMissingObjects write children before parents', async () => {
+        const order = await listObjectsChildrenFirst({ dir: source.workdir, gitdir: source.gitDir, headOid: head, skip: new Set() });
+        const position = new Map(order.map((oid, index) => [oid, index]));
+        expect(new Set(order).size).toBe(order.length);
+        for (const oid of order) {
+            const obj = await fromSource(oid);
+            for (const child of childOidsOfWireObject(obj.type, obj.body)) expect(position.get(child)).toBeLessThan(position.get(oid));
+        }
+        expect(order[order.length - 1]).toBe(head);
+
+        const target = await freshTarget();
+        const written = await fetchMissingObjects({ dir: target.workdir, gitdir: target.gitDir, headOid: head, fetchObject: fromSource });
+        const writtenPos = new Map(written.map((oid, index) => [oid, index]));
+        for (const oid of written) {
+            const obj = await fromSource(oid);
+            for (const child of childOidsOfWireObject(obj.type, obj.body)) expect(writtenPos.get(child)).toBeLessThan(writtenPos.get(oid));
+        }
+    });
+
+    test('interrupted fetch never leaves an object without its closure and resumes cleanly', async () => {
+        const all = await listObjectsChildrenFirst({ dir: source.workdir, gitdir: source.gitDir, headOid: head, skip: new Set() });
+        for (let failAt = 0; failAt < all.length; failAt++) {
+            const target = await freshTarget();
+            let calls = 0;
+            const flaky = async (oid) => {
+                if (calls++ === failAt) throw new Error('transport dropped');
+                return fromSource(oid);
+            };
+            await expect(fetchMissingObjects({ dir: target.workdir, gitdir: target.gitDir, headOid: head, fetchObject: flaky })).rejects.toThrow('transport dropped');
+            const incomplete = [];
+            for (const oid of all) {
+                if (await hasObjectLocally({ dir: target.workdir, gitdir: target.gitDir, oid }) && !(await closureIsPresent(target, oid))) incomplete.push(oid);
+            }
+            expect(incomplete).toEqual([]);
+            await fetchMissingObjects({ dir: target.workdir, gitdir: target.gitDir, headOid: head, fetchObject: fromSource });
+            expect(await closureIsPresent(target, head)).toBe(true);
+        }
+    }, 60_000);
+
+    test('hasCompleteClosure scans an unscanned repository before answering', async () => {
+        const target = await freshTarget();
+        const gitdir = target.gitDir;
+        const blob = await git.writeBlob({ fs: atomicFs, gitdir, blob: Buffer.from('x') });
+        const tree = await git.writeTree({ fs: atomicFs, gitdir, tree: [{ mode: '100644', path: 'x', oid: blob, type: 'blob' }] });
+        const parentFirst = await git.writeObject({
+            fs: atomicFs, gitdir, type: 'commit', format: 'content',
+            object: Buffer.from(`tree ${'f'.repeat(40)}\nauthor t <t@t> 0 +0000\ncommitter t <t@t> 0 +0000\n\nm\n`),
+        });
+        const complete = await git.commit({ fs: atomicFs, gitdir, message: 'm', author: { name: 't', email: 't@t' }, tree, noUpdateBranch: true });
+        expect(await hasCompleteClosure({ dir: gitdir, gitdir, oid: parentFirst })).toBe(false);
+        expect(await hasCompleteClosure({ dir: gitdir, gitdir, oid: complete })).toBe(true);
+        expect(await hasCompleteClosure({ dir: gitdir, gitdir, oid: 'e'.repeat(40) })).toBe(false);
+    });
+});
+
+describe('legacy closure repair & loose object scan', () => {
+    let tmp;
+    let source;
+    let target;
+    let c1;
+    let head;
+    const fromSource = oid => readObjectForWire({ dir: source.workdir, gitdir: source.gitDir, oid });
+    const copyToTarget = async (oid) => {
+        const obj = await fromSource(oid);
+        await writeObjectFromWire({ dir: target.workdir, gitdir: target.gitDir, oid, type: obj.type, body: obj.body });
+        return obj;
+    };
+    const has = oid => hasObjectLocally({ dir: target.workdir, gitdir: target.gitDir, oid });
+    const fetchHead = (fetchObject = fromSource) => fetchMissingObjects({ dir: target.workdir, gitdir: target.gitDir, headOid: head, fetchObject });
+    const isMarkedSuspect = oid => fs.existsSync(path.join(target.gitDir, 'luker-closure', 'suspect', oid));
+
+    beforeEach(async () => {
+        tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-legacy-closure-'));
+        source = await ensureShadowRepo({ userRoot: path.join(tmp, 'source'), peerId: 'p' });
+        target = await ensureShadowRepo({ userRoot: path.join(tmp, 'target'), peerId: 'p' });
+        c1 = await commitFiles(source.gitDir, { 'characters/a.png': 'A', 'worlds/w.json': '{}' });
+        head = await commitFiles(source.gitDir, { 'characters/a.png': 'A2', 'worlds/w.json': '{}' }, [c1]);
+    });
+    afterEach(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+    test('repairs missing tree on head commit, missing parent tree, streamed incomplete commit, and skips complete history', async () => {
+        const commit = await copyToTarget(head);
+        const [treeOid] = childOidsOfWireObject(commit.type, commit.body);
+        expect(await has(treeOid)).toBe(false);
+        await fetchHead();
+        expect(await has(treeOid)).toBe(true);
+        expect(await closureIsPresent(target, head)).toBe(true);
+        expect([...(await readCommitFiles({ gitdir: target.gitDir, commitOid: head })).keys()].sort())
+            .toEqual(['characters/a.png', 'worlds/w.json']);
+
+        const requested = [];
+        expect(await fetchHead(async (oid) => { requested.push(oid); return fromSource(oid); })).toEqual([]);
+        expect(requested).toEqual([]);
+    });
+
+    test('repairs a complete head whose parent lacks its tree', async () => {
+        const headObj = await fromSource(head);
+        const [headTree] = childOidsOfWireObject(headObj.type, headObj.body);
+        const order = [];
+        const walk = async (oid) => {
+            const obj = await fromSource(oid);
+            for (const child of childOidsOfWireObject(obj.type, obj.body)) await walk(child);
+            order.push(oid);
+        };
+        await walk(headTree);
+        for (const oid of order) await copyToTarget(oid);
+        await copyToTarget(c1);
+        await copyToTarget(head);
+
+        await fetchHead();
+        expect(await closureIsPresent(target, head)).toBe(true);
+        expect((await readCommitFiles({ gitdir: target.gitDir, commitOid: c1 })).size).toBe(2);
+    });
+
+    test('repairs a commit received via wire stream without its tree after initial fetch', async () => {
+        await fetchMissingObjects({ dir: target.workdir, gitdir: target.gitDir, headOid: c1, fetchObject: fromSource });
+        const commit = await fromSource(head);
+        await writeObjectFromWireStream({ dir: target.workdir, gitdir: target.gitDir, oid: head, type: commit.type, stream: Readable.from([commit.body]) });
+
+        await fetchHead();
+        expect(await closureIsPresent(target, head)).toBe(true);
+    });
+
+    test('scans large root trees missing a blob and tolerates corrupt loose objects', async () => {
+        const entries = await Promise.all(Array.from({ length: 300 }, async (_, i) => {
+            const content = `entry ${i}`;
+            const oid = await writeBlob(source.gitDir, content);
+            if (i !== 150) await writeBlob(target.gitDir, content);
+            return { mode: '100644', name: `file-${String(i).padStart(3, '0')}.json`, oid };
+        }));
+        const treeOid = await writeRawTree(source.gitDir, entries);
+        expect(await writeRawTree(target.gitDir, entries)).toBe(treeOid);
+
+        await fetchMissingObjects({ dir: target.workdir, gitdir: target.gitDir, headOid: treeOid, fetchObject: fromSource });
+        expect(await has(entries[150].oid)).toBe(true);
+        expect(isMarkedSuspect(treeOid)).toBe(false);
+
+        const freshTarget = await ensureShadowRepo({ userRoot: path.join(tmp, 'target-corrupt'), peerId: 'p' });
+        const corrupt = 'ab'.padEnd(40, '0');
+        fs.mkdirSync(path.join(freshTarget.gitDir, 'objects', 'ab'), { recursive: true });
+        fs.writeFileSync(path.join(freshTarget.gitDir, 'objects', 'ab', corrupt.slice(2)), 'not a zlib stream');
+        const commit = await fromSource(head);
+        await git.writeObject({ fs: atomicFs, gitdir: freshTarget.gitDir, type: 'commit', object: commit.body, format: 'content' });
+
+        await fetchMissingObjects({ dir: freshTarget.workdir, gitdir: freshTarget.gitDir, headOid: head, fetchObject: fromSource });
+        expect(fs.existsSync(path.join(freshTarget.gitDir, 'luker-closure', 'scanned'))).toBe(true);
+        expect(fs.existsSync(path.join(freshTarget.gitDir, 'luker-closure', 'suspect', corrupt))).toBe(true);
+        expect((await readCommitFiles({ gitdir: freshTarget.gitDir, commitOid: head })).size).toBe(2);
     });
 });

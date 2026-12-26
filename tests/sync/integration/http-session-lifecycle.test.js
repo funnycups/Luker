@@ -1,21 +1,10 @@
-/**
- * `/session/offer` and `/session/close` endpoints.
- *
- * Exercises the session-bootstrap flow that turns an authenticated offer
- * from a registered LAN backend into a multi-use bearer token for the rest
- * of `/api/sync/v1/session/*`. Each test runs end-to-end over a real
- * loopback listener against the real router, real session cache, real
- * registry and a real fs engine — no mocks.
- *
- * Coverage:
- *   - happy path: offer issues a 64-hex token that unlocks `/session/manifest`
- *   - missing peerId → 400
- *   - the offer body categories are ignored
- *   - close: subsequent `/session/manifest` with the same token → 401
- *   - close with no/invalid bearer → 401 from `requireSyncToken`
- */
 import { describe, test, expect, beforeEach, afterEach } from '@jest/globals';
+import request from 'supertest';
 
+import { makeEndpointHarness } from '../../storage/harness/endpoint-harness.js';
+import { router as syncRouter } from '../../../src/endpoints/sync.js';
+import { isBasicAuthExemptRequest } from '../../../src/middleware/basicAuth.js';
+import { createSyncSession } from '../../../src/sync/session.js';
 import { startLanDevice } from '../_lib/lan-devices.js';
 import { readRegistry, upsertLanBackend } from '../../../src/sync/state.js';
 import { ensureShadowRepo } from '../../../src/sync/shadow.js';
@@ -24,7 +13,7 @@ import { readCommitFiles } from '../../../src/sync/pipeline/git-tree.js';
 const SECRET = 'c'.repeat(64);
 const PEER = 'u@0a1b2c3d';
 
-describe('sync session lifecycle', () => {
+describe('sync session lifecycle, health & auth exemptions', () => {
     let device;
 
     beforeEach(async () => {
@@ -39,7 +28,18 @@ describe('sync session lifecycle', () => {
     const offer = (extra = {}) => device.offer({ peerId: PEER, label: 'p', protocol: 2, ...extra }, { secret: SECRET });
     const bearer = token => ({ headers: { Authorization: `Bearer ${token}` } });
 
-    test('POST /session/offer issues a usable bearer token', async () => {
+    test('GET /health reports protocol 2 + features and basic-auth exemptions match contract', async () => {
+        expect(await device.call('GET', '/health')).toEqual({
+            status: 200,
+            body: { ok: true, protocol: 2, features: ['short-pair-token', 'multi-candidate'] },
+        });
+        expect(isBasicAuthExemptRequest({ path: '/api/sync/v1/health', method: 'GET', headers: {} })).toBe(true);
+        expect(isBasicAuthExemptRequest({ path: '/api/sync/v1/session/offer', method: 'POST', headers: { 'x-sync-peer-secret': 'a'.repeat(64) } })).toBe(true);
+        expect(isBasicAuthExemptRequest({ path: '/api/sync/v1/session/offer', method: 'POST', headers: {} })).toBe(false);
+        expect(isBasicAuthExemptRequest({ path: '/api/sync/v1/backends', method: 'GET', headers: {} })).toBe(false);
+    });
+
+    test('POST /session/offer issues a usable bearer token and rejects missing/blank peerId', async () => {
         const r = await offer();
         expect(r.status).toBe(200);
         expect(r.body.token).toMatch(/^[a-f0-9]{64}$/);
@@ -48,15 +48,10 @@ describe('sync session lifecycle', () => {
         expect(r.body.peerId).toBe(PEER);
         expect(r.body.protocol).toBe(2);
 
-        // The token must unlock the manifest route. This is the actual
-        // contract the peer relies on: not just "we got a token back" but
-        // "the token works on the rest of /session/*".
         const m = await device.call('GET', '/session/manifest', bearer(r.body.token));
         expect(m.status).toBe(200);
         expect(m.body).toEqual(expect.objectContaining({ peerId: PEER, handle: device.handle }));
-    });
 
-    test('POST /session/offer rejects when peerId is missing or blank', async () => {
         const noPeer = await device.offer({ label: 'no peerId', protocol: 2 }, { secret: SECRET });
         expect(noPeer.status).toBe(400);
         expect(noPeer.body.error).toMatch(/peerId/i);
@@ -78,24 +73,48 @@ describe('sync session lifecycle', () => {
         expect([...files.keys()]).toEqual(['worlds/w.json']);
     });
 
-    test('POST /session/close invalidates the bearer token', async () => {
-        const r = await offer();
-        expect(r.status).toBe(200);
-        const token = r.body.token;
-
-        // Confirm the token works before close, so a failure on the
-        // after-close request unambiguously means close did its job.
-        expect((await device.call('GET', '/session/manifest', bearer(token))).status).toBe(200);
-
-        const close = await device.call('POST', '/session/close', bearer(token));
-        expect(close).toEqual({ status: 200, body: { ok: true } });
-
-        expect((await device.call('GET', '/session/manifest', bearer(token))).status).toBe(401);
-    });
-
-    test('POST /session/close itself requires a valid bearer', async () => {
+    test('POST /session/close invalidates the bearer token and requires a valid bearer', async () => {
         expect((await device.call('POST', '/session/close')).status).toBe(401);
         expect((await device.call('POST', '/session/close', bearer('not-hex'))).status).toBe(401);
         expect((await device.call('POST', '/session/close', bearer('a'.repeat(64)))).status).toBe(401);
+
+        const r = await offer();
+        expect(r.status).toBe(200);
+        const token = r.body.token;
+        expect((await device.call('GET', '/session/manifest', bearer(token))).status).toBe(200);
+        expect(await device.call('POST', '/session/close', bearer(token))).toEqual({ status: 200, body: { ok: true } });
+        expect((await device.call('GET', '/session/manifest', bearer(token))).status).toBe(401);
+    });
+});
+
+describe('sync router bearer-token validation on mounted Express app (FS)', () => {
+    let harness;
+
+    beforeEach(async () => {
+        harness = await makeEndpointHarness({
+            mode: 'fs',
+            mount: app => app.use('/api/sync/v1', syncRouter),
+        });
+    });
+
+    test('GET /session/manifest accepts issued session tokens and rejects missing, malformed, or unknown tokens', async () => {
+        await upsertLanBackend({ userRoot: harness.dirs.root, backendId: 'alice@phone', label: 'Phone', categories: [] });
+        await ensureShadowRepo({ userRoot: harness.dirs.root, peerId: 'alice@phone' });
+        const { token, expiresAt } = createSyncSession({
+            handle: 'alice',
+            peerId: 'alice@phone',
+            userRoot: harness.dirs.root,
+        });
+
+        const ok = await request(harness.server)
+            .get('/api/sync/v1/session/manifest')
+            .set('Authorization', `Bearer ${token}`);
+        expect(ok.status).toBe(200);
+        expect(ok.body).toEqual({ handle: 'alice', peerId: 'alice@phone', expiresAt, headOid: null, incomingOid: null });
+
+        await request(harness.server).get('/api/sync/v1/session/manifest').expect(401);
+        await request(harness.server).get('/api/sync/v1/session/manifest').set('Authorization', 'Bearer not-hex').expect(401);
+        await request(harness.server).get('/api/sync/v1/session/manifest').set('Authorization', `Bearer ${'z'.repeat(64)}`).expect(401);
+        await request(harness.server).get('/api/sync/v1/session/manifest').set('Authorization', `Bearer ${'a'.repeat(64)}`).expect(401);
     });
 });

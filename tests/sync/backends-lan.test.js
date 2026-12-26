@@ -9,7 +9,9 @@ import { startLanDevice } from './_lib/lan-devices.js';
 import { makeUserDirs } from './_lib/user-dirs.js';
 import { commitFiles } from './_lib/commits.js';
 import { LanBackend, peerErrorCode } from '../../src/sync/backends/lan/client.js';
-import { incomingRefFor } from '../../src/sync/backends/lan/incoming.js';
+import { checkPairCallback, pickCallbackBaseUrl, selfCallback } from '../../src/sync/backends/lan/callback.js';
+import { IncomingRefBackend, incomingRefFor } from '../../src/sync/backends/lan/incoming.js';
+import { assertRemoteBackend } from '../../src/sync/backends/contract.js';
 import { runSyncCycle } from '../../src/sync/pipeline/cycle.js';
 import { readRegistry, upsertLanBackend, removeBackendCompletely } from '../../src/sync/state.js';
 import { ensureShadowRepo } from '../../src/sync/shadow.js';
@@ -376,5 +378,104 @@ describe('LanBackend against a real peer router', () => {
             await backend.close();
             await new Promise(resolve => stub.close(resolve));
         }
+    });
+});
+
+describe('LAN callback address & reachability', () => {
+    test('pickCallbackBaseUrl picks matching caller address, builds fallback, rejects spoofing and malformed inputs', () => {
+        expect(pickCallbackBaseUrl({
+            callback: { scheme: 'http', port: 8000, baseUrls: ['http://127.0.0.1:8000', 'http://192.168.1.5:8000/'] },
+            remoteAddress: '::ffff:192.168.1.5',
+        })).toBe('http://192.168.1.5:8000');
+
+        expect(pickCallbackBaseUrl({
+            callback: { scheme: 'https', port: 8443, baseUrls: ['http://10.9.9.9:1'] },
+            remoteAddress: '192.168.1.7',
+        })).toBe('https://192.168.1.7:8443');
+        expect(pickCallbackBaseUrl({
+            callback: { scheme: 'http', port: 8000, baseUrls: [] },
+            remoteAddress: 'fe80::1',
+        })).toBe('http://[fe80::1]:8000');
+
+        const picked = pickCallbackBaseUrl({
+            callback: { scheme: 'http', port: 80, baseUrls: ['http://evil.example', 'javascript:alert(1)'] },
+            remoteAddress: '10.0.0.2',
+        });
+        expect(new URL(picked).hostname).toBe('10.0.0.2');
+
+        for (const callback of [null, 'x', { scheme: 'ftp', port: 21 }, { scheme: 'http', port: 0 }, { scheme: 'http', port: 70000 }]) {
+            expect(pickCallbackBaseUrl({ callback, remoteAddress: '10.0.0.2' })).toBeNull();
+        }
+        expect(pickCallbackBaseUrl({ callback: { scheme: 'http', port: 8000 }, remoteAddress: '' })).toBeNull();
+    });
+
+    test('selfCallback derives scheme/port and deduplicates managedBaseUrls', () => {
+        expect(selfCallback({ port: 8000, ssl: false, listen: false }))
+            .toEqual({ scheme: 'http', port: 8000, baseUrls: ['http://127.0.0.1:8000'] });
+        expect(selfCallback({ port: 8443, ssl: true, listen: false }).scheme).toBe('https');
+        expect(selfCallback({})).toBeNull();
+        expect(selfCallback(
+            { port: 8000, ssl: false, listen: false },
+            { managedBaseUrls: ['http://192.168.43.1:8000', 'http://127.0.0.1:8000', 'http://192.168.43.1:8000'] },
+        )).toEqual({
+            scheme: 'http',
+            port: 8000,
+            baseUrls: ['http://127.0.0.1:8000', 'http://192.168.43.1:8000'],
+        });
+    });
+
+    test('checkPairCallback reports host:port detail on HTTP 403 HTML and unreachable peers', async () => {
+        const stub = http.createServer((_req, res) => {
+            res.writeHead(403, { 'Content-Type': 'text/html' });
+            res.end('<html><body>403 Forbidden</body></html>');
+        });
+        await new Promise(resolve => stub.listen(0, '127.0.0.1', resolve));
+        const { port } = stub.address();
+        const owner = { getCurrentProfile: async () => ({ enabled: true, admin: true }) };
+        try {
+            await expect(checkPairCallback({ owner, baseUrl: `http://127.0.0.1:${port}` })).rejects.toMatchObject({
+                code: 'PEER_CALLBACK_FORBIDDEN',
+                detail: `127.0.0.1:${port}`,
+            });
+        } finally {
+            await new Promise(resolve => stub.close(resolve));
+        }
+
+        const closed = http.createServer();
+        await new Promise(resolve => closed.listen(0, '127.0.0.1', resolve));
+        const closedPort = closed.address().port;
+        await new Promise(resolve => closed.close(resolve));
+        await expect(checkPairCallback({ owner, baseUrl: `http://127.0.0.1:${closedPort}` })).rejects.toMatchObject({
+            code: 'PEER_CALLBACK_UNREACHABLE',
+            detail: `127.0.0.1:${closedPort}`,
+        });
+    });
+});
+
+describe('IncomingRefBackend', () => {
+    let userRoot;
+    beforeEach(() => { userRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-incoming-')); });
+    afterEach(() => fs.rmSync(userRoot, { recursive: true, force: true }));
+
+    test('reads local incoming ref as remote head and reconciles incoming commits into live data', async () => {
+        const backend = assertRemoteBackend(new IncomingRefBackend({ id: 'u@aa', userRoot }));
+        const { gitDir } = await ensureShadowRepo({ userRoot, peerId: 'u@aa' });
+        expect(await backend.readHead()).toBeNull();
+
+        const commit = await commitFiles(gitDir, { 'worlds/w.json': '{"w":1}' });
+        await git.writeRef({ fs: atomicFs, gitdir: gitDir, ref: incomingRefFor('u@aa'), value: commit, force: true });
+        expect(await backend.readHead()).toEqual({ oid: commit, etag: commit });
+        expect(await backend.casHead(commit, commit)).toEqual({ ok: true });
+        expect(backend.kind).toBe('lan');
+        expect(backend.isLocal).toBe(true);
+
+        const directories = makeUserDirs(userRoot);
+        const outcome = await runSyncCycle({
+            userRoot, handle: 'u', directories, backendId: 'u@aa', categories: ['worlds'],
+            engine: new FsEngine({ directoriesByHandle: () => directories }),
+            backend: new IncomingRefBackend({ id: 'u@aa', userRoot }),
+        });
+        expect(outcome.status).toBe('synced');
+        expect(fs.readFileSync(path.join(directories.worlds, 'w.json'), 'utf8')).toBe('{"w":1}');
     });
 });

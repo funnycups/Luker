@@ -1,4 +1,4 @@
-import { expect, test } from '@jest/globals';
+import { describe, expect, test } from '@jest/globals';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,7 +7,8 @@ import zlib from 'node:zlib';
 import { hasCompleteClosure } from '../../src/sync/objects.js';
 import { ensureShadowRepo, getShadowPaths } from '../../src/sync/shadow.js';
 import { prepareLocalPackStore, readIndexedPacks } from '../../src/sync/backends/s3/packs.js';
-import { buildPackFixture, highBitPackSignature, refDelta, objectOid, hash } from './_lib/s3-pack-fixtures.js';
+import { inspectPack, readPackObjectAtOffset, validatePackIndex } from '../../src/sync/backends/s3/pack-integrity.js';
+import { buildPackFixture, entryHeader, rawPack, refDelta, objectOid, seal, highBitPackSignature, hash } from './_lib/s3-pack-fixtures.js';
 
 test('pre-snapshot preparation quarantines a high-bit signature pair with valid checksums and removes its ledger record', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 's3-signature-'));
@@ -204,4 +205,122 @@ test('pre-snapshot preparation resolves cross-pack REF_DELTA bases on demand wit
         const installed = (await fs.readdir(packdir)).sort();
         expect(installed).toEqual([`${nameA}.idx`, `${nameA}.pack`, `${nameB}.idx`, `${nameB}.pack`].sort());
     } finally { await fs.rm(root, { recursive: true, force: true }); }
+});
+
+describe('S3 pack & IDX binary integrity validation', () => {
+    const body = Buffer.from('hello');
+
+    test('rejects high-bit PACK signature with valid recalculated pack and index checksums', async () => {
+        const fixture = highBitPackSignature(await buildPackFixture({ objects: [{ body }] }));
+        expect(hash(fixture.pack.subarray(0, -20))).toEqual(fixture.pack.subarray(-20));
+        expect(hash(fixture.index.subarray(0, -20))).toEqual(fixture.index.subarray(-20));
+        expect(fixture.index.subarray(-40, -20)).toEqual(fixture.pack.subarray(-20));
+        await expect(inspectPack(fixture.pack)).rejects.toMatchObject({ code: 'S3_PACK_INVALID' });
+    });
+
+    test('independent inspection hashes objects, supports includeBodies:false, and validates swapped offsets', async () => {
+        const fixture = await buildPackFixture({ objects: [{ body }, { body: Buffer.from('world') }] });
+        const inspection = await inspectPack(fixture.pack);
+        expect(inspection.objects.map(object => object.body.toString())).toEqual(['hello', 'world']);
+        expect(inspection.objects[0].oid).toBe('b6fc4c620b67d95f953a5c1c1230aaab5db5a1b0');
+        expect(() => validatePackIndex({ ...fixture, inspection })).not.toThrow();
+
+        const light = await inspectPack(fixture.pack, { includeBodies: false });
+        expect(light.objects).toHaveLength(2);
+        for (const object of light.objects) {
+            expect(object.body).toBeUndefined();
+            expect(object.oid).toMatch(/^[a-f0-9]{40}$/);
+            expect(typeof object.offset).toBe('number');
+        }
+        expect(() => validatePackIndex({ ...fixture, inspection: light })).not.toThrow();
+
+        const index = Buffer.from(fixture.index);
+        const offsets = 8 + 1024 + 2 * 24;
+        const a = index.readUInt32BE(offsets), b = index.readUInt32BE(offsets + 4);
+        index.writeUInt32BE(b, offsets); index.writeUInt32BE(a, offsets + 4);
+        const crc = offsets - 8;
+        const c = index.readUInt32BE(crc), d = index.readUInt32BE(crc + 4);
+        index.writeUInt32BE(d, crc); index.writeUInt32BE(c, crc + 4);
+        expect(() => validatePackIndex({ pack: fixture.pack, index: seal(index.subarray(0, -20)), inspection })).toThrow();
+    });
+
+    test.each(['trailer', 'count', 'termination', 'length', 'zlib'])('rejects invalid PACK %s independently of indexPack', async kind => {
+        let pack = rawPack([Buffer.concat([entryHeader(3, body.length), zlib.deflateSync(body)])]);
+        if (kind === 'trailer') pack[pack.length - 1] ^= 1;
+        if (kind === 'count') { const payload = Buffer.from(pack.subarray(0, -20)); payload.writeUInt32BE(2, 8); pack = seal(payload); }
+        if (kind === 'termination') pack = seal(Buffer.concat([pack.subarray(0, -20), Buffer.from([0])]));
+        if (kind === 'length') pack = rawPack([Buffer.concat([entryHeader(3, 6), zlib.deflateSync(body)])]);
+        if (kind === 'zlib') pack = rawPack([Buffer.concat([entryHeader(3, 5), zlib.deflateSync(body).subarray(0, -1)])]);
+        await expect(inspectPack(pack)).rejects.toMatchObject({ code: 'S3_PACK_INVALID' });
+    });
+
+    test('REF_DELTA, OFS_DELTA, forward chains, cycles, and readPackObjectAtOffset', async () => {
+        const oid = objectOid('blob', body);
+        const delta = Buffer.from([5, 6, 0x90, 5, 1, 33]);
+        const same = rawPack([refDelta(oid, delta), Buffer.concat([entryHeader(3, 5), zlib.deflateSync(body)])]);
+        expect((await inspectPack(same)).objects[0].body.toString()).toBe('hello!');
+        const external = rawPack([refDelta(oid, delta)]);
+        expect((await inspectPack(external, { readExternalObject: async requested => {
+            expect(requested).toBe(oid); return { type: 'blob', body };
+        } })).objects[0].body.toString()).toBe('hello!');
+        await expect(inspectPack(external)).rejects.toMatchObject({ code: 'S3_PACK_INVALID' });
+        await expect(inspectPack(external, { readExternalObject: async () => ({ type: 'tree', body }) })).rejects.toMatchObject({ code: 'S3_PACK_INVALID' });
+
+        const base = Buffer.concat([entryHeader(3, 5), zlib.deflateSync(body)]);
+        const entry = distance => Buffer.concat([entryHeader(6, delta.length), Buffer.from([distance]), zlib.deflateSync(delta)]);
+        const ofsPack = rawPack([base, entry(base.length)]);
+        expect((await inspectPack(ofsPack)).objects[1].body.toString()).toBe('hello!');
+        await expect(inspectPack(rawPack([base, entry(base.length - 1)]))).rejects.toMatchObject({ code: 'S3_PACK_INVALID' });
+        await expect(inspectPack(rawPack([base, entry(0)]))).rejects.toMatchObject({ code: 'S3_PACK_INVALID' });
+
+        const other = objectOid('blob', Buffer.from('world'));
+        const cyclic = rawPack([refDelta(other, Buffer.from([5, 5, 5, ...body])), refDelta(oid, Buffer.from([5, 5, 5, ...Buffer.from('world')]))]);
+        await expect(inspectPack(cyclic)).rejects.toMatchObject({ code: 'S3_PACK_INVALID' });
+
+        const intermediate = objectOid('blob', Buffer.from('hello!'));
+        const chain = rawPack([
+            refDelta(intermediate, Buffer.from([6, 7, 0x90, 6, 1, 33])),
+            refDelta(oid, Buffer.from([5, 6, 0x90, 5, 1, 33])),
+        ]);
+        const chainRes = await inspectPack(chain, {
+            readExternalObject: async requested => {
+                if (requested !== oid) throw new Error('not installed');
+                return { type: 'blob', body };
+            },
+        });
+        expect(chainRes.objects.map(object => object.body.toString())).toEqual(['hello!!', 'hello!']);
+
+        const ofsInspection = await inspectPack(ofsPack, { includeBodies: false });
+        expect(await readPackObjectAtOffset(ofsPack, ofsInspection.objects[0].offset)).toEqual({ type: 'blob', body: Buffer.from('hello') });
+        expect(await readPackObjectAtOffset(ofsPack, ofsInspection.objects[1].offset)).toEqual({ type: 'blob', body: Buffer.from('hello!') });
+
+        const refInspection = await inspectPack(external, { includeBodies: false, readExternalObject: async () => ({ type: 'blob', body }) });
+        expect(await readPackObjectAtOffset(external, refInspection.objects[0].offset, { readExternalObject: async () => ({ type: 'blob', body }) }))
+            .toEqual({ type: 'blob', body: Buffer.from('hello!') });
+    });
+
+    test.each([[5, 1, 0], [5, 6, 0x91, 4, 5], [4, 5, 0x90, 5], [5, 6, 0x90, 5]].map(bytes => [bytes]))('rejects delta opcode/size violations %j', async bytes => {
+        await expect(inspectPack(rawPack([refDelta(objectOid('blob', body), Buffer.from(bytes))]), {
+            readExternalObject: async () => ({ type: 'blob', body }),
+        })).rejects.toMatchObject({ code: 'S3_PACK_INVALID' });
+    });
+
+    test.each(['fanout', 'sort', 'crc', 'boundary', 'pack-sha', 'index-sha', 'count', 'extra', 'large-offset'])('IDX %s corruption is rejected', async kind => {
+        const fixture = await buildPackFixture({ objects: [{ body }, { body: Buffer.from('world') }] });
+        const inspection = await inspectPack(fixture.pack);
+        let index = Buffer.from(fixture.index);
+        if (kind === 'fanout') index.writeUInt32BE(1, 8);
+        if (kind === 'sort') index.copy(index, 1032 + 20, 1032, 1032 + 20);
+        if (kind === 'crc') index[1032 + 40] ^= 1;
+        if (kind === 'boundary') index.writeUInt32BE(13, 1032 + 48);
+        if (kind === 'pack-sha') index[index.length - 40] ^= 1;
+        if (kind === 'count') index.writeUInt32BE(1, 1028);
+        if (kind === 'large-offset') index.writeUInt32BE(0x80000000, 1032 + 48);
+        if (kind === 'extra') index = Buffer.concat([index.subarray(0, -20), Buffer.alloc(8), index.subarray(-20)]);
+        index = seal(index.subarray(0, -20));
+        if (kind === 'index-sha') index[index.length - 1] ^= 1;
+        let failure;
+        try { validatePackIndex({ pack: fixture.pack, index, inspection }); } catch (error) { failure = error; }
+        expect(failure?.code).toBe(kind === 'large-offset' ? 'S3_GIT_FORMAT_UNSUPPORTED' : 'S3_PACK_INVALID');
+    });
 });

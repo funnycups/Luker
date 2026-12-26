@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { ChatRepo } from '../../../src/storage/repositories/chat-repo.js';
 import { ConflictError, NotFoundError } from '../../../src/storage/errors.js';
-import { CONTRACT_HARNESSES, makeTempFsEngineHarness, makeTempSqliteEngineHarness } from '../harness/contract-harness.js';
+import { ALL_CONTRACT_HARNESSES as CONTRACT_HARNESSES, makeTempFsEngineHarness, makeTempSqliteEngineHarness } from '../harness/contract-harness.js';
 import { groupOptions as opts, seed, seedNative, ADMITTED_HEADERS, NATIVE_STATE_SPELLINGS, sameNativeEntry, capture, expectMoved, disk, rawResources, chatPath, statePath, corruptDocument, onAsyncEntry, recordPayload, HEADER, MESSAGES, STATES } from '../harness/group-rename-fixtures.js';
 import { createRealFilesystemFixture } from '../../sync/_lib/real-filesystems.js';
 

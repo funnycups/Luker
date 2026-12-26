@@ -232,6 +232,17 @@ describe.each(CONTRACT_HARNESSES)('WorldInfoRepo on $name — list and resolveNa
         expect(file).not.toBeNull();
         expect(file.entries['0'].content).toBe('x');
     });
+
+    test('listNames returns empty, sorted names, and reflects deletes', async () => {
+        expect(await repo.listNames(h.handle)).toEqual([]);
+        await repo.save(h.handle, 'Zeta', { entries: {} });
+        await repo.save(h.handle, 'Alpha', { entries: {} });
+        await repo.save(h.handle, 'Mid', { entries: {} });
+        expect(await repo.listNames(h.handle)).toEqual(['Alpha', 'Mid', 'Zeta']);
+
+        await repo.delete(h.handle, 'Alpha');
+        expect(await repo.listNames(h.handle)).toEqual(['Mid', 'Zeta']);
+    });
 });
 
 // Exercise the read-path normalization: legacy disk state where `entries` was

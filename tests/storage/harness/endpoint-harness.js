@@ -417,15 +417,24 @@ export async function makeEndpointHarness({ scope = currentScopeForResources(), 
 //   describe.each(ENDPOINT_HARNESSES)('XYZ on $name', ({ mode }) => { ... });
 // then build their own harness in beforeEach with makeEndpointHarness({mode}).
 const allEntries = [
-    { name: 'fs',       mode: 'fs' },
-    { name: 'sqlite',   mode: 'sqlite' },
-    { name: 'mysql',    mode: 'mysql',    disableEnv: 'LUKER_DISABLE_MYSQL_TESTS' },
-    { name: 'postgres', mode: 'postgres', disableEnv: 'LUKER_DISABLE_POSTGRES_TESTS' },
+    { name: 'fs',       mode: 'fs',       local: true },
+    { name: 'sqlite',   mode: 'sqlite',   local: true },
+    { name: 'mysql',    mode: 'mysql',    local: false, disableEnv: 'LUKER_DISABLE_MYSQL_TESTS' },
+    { name: 'postgres', mode: 'postgres', local: false, disableEnv: 'LUKER_DISABLE_POSTGRES_TESTS' },
 ];
 
-export const ENDPOINT_HARNESSES = allEntries.filter(
+const enabledEntries = allEntries.filter(
     (e) => !e.disableEnv || !process.env[e.disableEnv],
 );
+
+// Full enabled matrix (always includes fs + sqlite even when
+// LUKER_SKIP_LOCAL_HARNESSES=1 — used by SQL-only suites excluded from storage-local).
+export const ALL_ENDPOINT_HARNESSES = enabledEntries.map(({ name, mode }) => ({ name, mode }));
+
+const skipLocal = process.env.LUKER_SKIP_LOCAL_HARNESSES === '1';
+export const ENDPOINT_HARNESSES = enabledEntries
+    .filter((e) => !skipLocal || !e.local)
+    .map(({ name, mode }) => ({ name, mode }));
 
 export const DB_ONLY_HARNESSES = ENDPOINT_HARNESSES.filter((e) => e.mode !== 'fs');
 

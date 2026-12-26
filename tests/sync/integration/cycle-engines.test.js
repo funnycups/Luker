@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { CONTRACT_HARNESSES } from '../_lib/required-engines.js';
+import { startLanDevice } from '../_lib/lan-devices.js';
+import { upsertLanBackend } from '../../../src/sync/state.js';
 import { WorldInfoRepo } from '../../../src/storage/repositories/world-info-repo.js';
 import { runSyncCycle } from '../../../src/sync/pipeline/cycle.js';
 import { readSqlRecordValue, writeSqlRecordValue } from '../../../src/sync/materialize.js';
@@ -116,4 +118,33 @@ describe.each(CONTRACT_HARNESSES.filter(h => h.name !== 'FsEngine'))('state comp
         expect(outcome).toMatchObject({ status: 'synced', mergeCase: 'merged' });
         expect(await B.h.engine.withTransaction(B.h.handle, tx => readSqlRecordValue(tx, B.h.handle, { kind: 'chat', charDir: 'Seraphina', name: 'c1', isGroup: false }))).not.toBeNull();
     }, 60_000);
+});
+
+describe.each(CONTRACT_HARNESSES)('sync HTTP routes storage-gate parity — $name', ({ make }) => {
+    const SECRET = 'd'.repeat(64);
+    const PEER = 'u@0a1b2c3d';
+    let device;
+    let harness;
+
+    beforeEach(async () => {
+        device = await startLanDevice({
+            makeEngine: async () => {
+                harness = await make();
+                return harness.engine;
+            },
+        });
+        await upsertLanBackend({ userRoot: device.userRoot, backendId: PEER, label: 'p', categories: [], syncSecret: SECRET });
+    });
+
+    afterEach(async () => {
+        await device.close();
+        await harness.cleanup();
+    });
+
+    test('/availability reports available and /session/offer issues a token', async () => {
+        expect(await device.call('GET', '/availability')).toEqual({ status: 200, body: { available: true } });
+        const r = await device.offer({ peerId: PEER, label: 'p', protocol: 2 }, { secret: SECRET });
+        expect(r.status).toBe(200);
+        expect(r.body.token).toMatch(/^[a-f0-9]{64}$/);
+    });
 });

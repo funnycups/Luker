@@ -246,4 +246,22 @@ describe.each(CONTRACT_HARNESSES)('PresetRepo on $name — renameStates', ({ mak
         const entries = await repo.list(h.handle, 'openai');
         expect(entries.map((e) => e.key.name)).toEqual(['Apex', 'Beta', 'amber', 'zeta']);
     });
+
+    test('listWithDocs returns sorted name + full doc scoped to apiId and rejects invalid apiId', async () => {
+        expect(await repo.listWithDocs(h.handle, 'openai')).toEqual([]);
+        await repo.save(h.handle, 'openai', 'Zeta', { marker: 'z', temperature: 0.5 });
+        await repo.save(h.handle, 'openai', 'Alpha', { marker: 'a', temperature: 0.1 });
+        await repo.save(h.handle, 'openai', 'Mid', { marker: 'm', temperature: 0.3 });
+        await repo.save(h.handle, 'novel', 'Alpha', { marker: 'novel-side' });
+
+        const oa = await repo.listWithDocs(h.handle, 'openai');
+        expect(oa.map((e) => e.name)).toEqual(['Alpha', 'Mid', 'Zeta']);
+        expect(oa[0].doc).toEqual({ marker: 'a', temperature: 0.1 });
+        expect(oa[2].doc).toEqual({ marker: 'z', temperature: 0.5 });
+
+        const nv = await repo.listWithDocs(h.handle, 'novel');
+        expect(nv).toEqual([{ name: 'Alpha', doc: { marker: 'novel-side' } }]);
+
+        await expect(repo.listWithDocs(h.handle, 'not-an-api')).rejects.toThrow(/invalid apiId/);
+    });
 });

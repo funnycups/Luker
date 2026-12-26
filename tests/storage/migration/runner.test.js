@@ -12,7 +12,7 @@ import { NamedDocRepo } from '../../../src/storage/repositories/named-doc-repo.j
 import { GroupRepo } from '../../../src/storage/repositories/group-repo.js';
 import { StatsRepo } from '../../../src/storage/repositories/stats-repo.js';
 import { isReadOnly, setReadOnly } from '../../../src/storage/read-only-mode.js';
-import { CONTRACT_HARNESSES, makeMultiHandleFsEngine } from '../harness/contract-harness.js';
+import { makeTempFsEngineHarness, makeMultiHandleFsEngine } from '../harness/contract-harness.js';
 
 // Bind a full RepoSet to the given engine — used by tests that only need a
 // MigrationRunner instance to inspect constructor wiring (no Repo I/O).
@@ -546,7 +546,7 @@ describe('MigrationRunner: constructor validation', () => {
     });
 
     test('constructor accepts categories option with all-true default', async () => {
-        const harness = await CONTRACT_HARNESSES[0].make(); // fs harness
+        const harness = await makeTempFsEngineHarness(); // fs harness
         try {
             const repos = buildReposForTest(harness.engine);
             const runner = new MigrationRunner({
@@ -564,7 +564,7 @@ describe('MigrationRunner: constructor validation', () => {
     });
 
     test('constructor accepts categories option with explicit values', async () => {
-        const harness = await CONTRACT_HARNESSES[0].make();
+        const harness = await makeTempFsEngineHarness();
         try {
             const repos = buildReposForTest(harness.engine);
             const runner = new MigrationRunner({
@@ -586,7 +586,7 @@ describe('MigrationRunner: constructor validation', () => {
         // against the canonical DEFAULT_CATEGORIES shape, so a typo like
         // `chts: true` is dropped rather than enabling a non-existent
         // section. Without this guard a typo silently turns a section off.
-        const harness = await CONTRACT_HARNESSES[0].make();
+        const harness = await makeTempFsEngineHarness();
         try {
             const repos = buildReposForTest(harness.engine);
             const runner = new MigrationRunner({
@@ -610,8 +610,8 @@ describe('MigrationRunner: constructor validation', () => {
 
 describe('MigrationRunner: categories filter', () => {
     test('chats:true only copies chats, skips others', async () => {
-        const srcHarness = await CONTRACT_HARNESSES[0].make();
-        const dstHarness = await CONTRACT_HARNESSES[0].make();
+        const srcHarness = await makeTempFsEngineHarness();
+        const dstHarness = await makeTempFsEngineHarness();
         try {
             const srcRepos = buildReposForTest(srcHarness.engine);
             const dstRepos = buildReposForTest(dstHarness.engine);
@@ -657,8 +657,8 @@ describe('MigrationRunner: categories filter', () => {
     });
 
     test('presets:false ALSO skips preset_states', async () => {
-        const srcHarness = await CONTRACT_HARNESSES[0].make();
-        const dstHarness = await CONTRACT_HARNESSES[0].make();
+        const srcHarness = await makeTempFsEngineHarness();
+        const dstHarness = await makeTempFsEngineHarness();
         try {
             const srcRepos = buildReposForTest(srcHarness.engine);
             const dstRepos = buildReposForTest(dstHarness.engine);
@@ -681,9 +681,9 @@ describe('MigrationRunner: categories filter', () => {
     });
 
     test('settings category gates globalStates independently of namedDocs', async () => {
-        const srcHarness = await CONTRACT_HARNESSES[0].make();
-        const dstSettingsOnly = await CONTRACT_HARNESSES[0].make();
-        const dstPresetsOnly = await CONTRACT_HARNESSES[0].make();
+        const srcHarness = await makeTempFsEngineHarness();
+        const dstSettingsOnly = await makeTempFsEngineHarness();
+        const dstPresetsOnly = await makeTempFsEngineHarness();
         try {
             const srcRepos = buildReposForTest(srcHarness.engine);
             const dstSettingsRepos = buildReposForTest(dstSettingsOnly.engine);
@@ -768,8 +768,8 @@ describe('MigrationRunner: destHandle', () => {
     });
 
     test('omitted destHandle defaults to srcHandle (backward compat)', async () => {
-        const srcHarness = await CONTRACT_HARNESSES[0].make();
-        const dstHarness = await CONTRACT_HARNESSES[0].make();
+        const srcHarness = await makeTempFsEngineHarness();
+        const dstHarness = await makeTempFsEngineHarness();
         try {
             const srcRepos = buildReposForTest(srcHarness.engine);
             const dstRepos = buildReposForTest(dstHarness.engine);

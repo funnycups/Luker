@@ -275,19 +275,86 @@ describe.each(ENDPOINT_HARNESSES)('chat read endpoints on $name', ({ mode }) => 
         expect(res.body).toEqual({ error: 'invalid_target' });
     });
 
-    // --- /api/chats/recent ---
+    // --- /api/chats/get probe ---
 
-    test('REGRESSION: /api/chats/recent surfaces Repo-resident chats with their latest mtime', async () => {
-        await getChatRepo().save(harness.handle, 'Alice', 'older', SAMPLE_HEADER, SAMPLE_MESSAGES, null);
-        await getChatRepo().save(harness.handle, 'Alice', 'newer', SAMPLE_HEADER, SAMPLE_MESSAGES, null);
+    test('REGRESSION: /api/chats/get probe returns saved chat when only the engine has it', async () => {
+        await getChatRepo().save(harness.handle, 'Alice', 'c1', SAMPLE_HEADER, SAMPLE_MESSAGES, null);
 
         const res = await request(harness.server)
-            .post('/api/chats/recent')
-            .send({})
+            .post('/api/chats/get')
+            .send({ avatar_url: 'Alice.png', file_name: 'c1' })
             .expect(200);
         expect(Array.isArray(res.body)).toBe(true);
-        const ids = res.body.map((r) => r.file_id);
-        expect(ids).toEqual(expect.arrayContaining(['older', 'newer']));
+        expect(res.body.length).toBe(SAMPLE_MESSAGES.length + 1);
+        expect(res.body[1].mes).toBe(SAMPLE_MESSAGES[0].mes);
+
+        const missingName = await request(harness.server)
+            .post('/api/chats/get')
+            .send({ avatar_url: 'Alice.png', file_name: 'does-not-exist' })
+            .expect(200);
+        expect(missingName.body.new_chat).toBe(true);
+
+        const emptyChar = await request(harness.server)
+            .post('/api/chats/get')
+            .send({ avatar_url: 'NewChar.png' })
+            .expect(200);
+        expect(emptyChar.body.new_chat).toBe(true);
+    });
+
+    // --- /api/chats/recent + index refresh ---
+
+    test('REGRESSION: /api/chats/recent surfaces solo chats, updates on /append, and resolves Repo-resident groups', async () => {
+        await getChatRepo().save(harness.handle, 'Alice', 'older', SAMPLE_HEADER, SAMPLE_MESSAGES, null);
+        await getChatRepo().save(harness.handle, 'Alice', 'recent-chat-1', SAMPLE_HEADER, [
+            { name: 'User', is_user: true, mes: 'first message' },
+        ], null);
+
+        const groupId = 'grp-1';
+        const chatId = 'chat-of-grp-1';
+        await getGroupRepo().save(harness.handle, groupId, {
+            id: groupId,
+            name: 'Test Group',
+            chats: [chatId],
+            chat_id: chatId,
+        });
+        await getChatRepo().save(
+            harness.handle, '', chatId,
+            { user_name: 'tester', character_name: '', chat_metadata: { is_group_chat: true } },
+            [{ name: 'User', is_user: true, mes: 'group hi' }],
+            null,
+            { isGroup: true, groupId: chatId },
+        );
+
+        // Prime the recent-chat index cache
+        const initial = await request(harness.server)
+            .post('/api/chats/recent')
+            .send({ limit: 20 })
+            .expect(200);
+        expect(initial.body.map((r) => r.file_id)).toEqual(expect.arrayContaining(['older', 'recent-chat-1']));
+        const groupEntry = initial.body.find((e) => e.file_id === chatId);
+        expect(groupEntry).toBeDefined();
+        expect(groupEntry.group).toBe(groupId);
+
+        // Append triggers refreshRecentChatIndexEntry
+        const fetched = await getChatRepo().get(harness.handle, 'Alice', 'recent-chat-1');
+        await request(harness.server)
+            .post('/api/chats/append')
+            .send({
+                avatar_url: 'Alice.png',
+                file_name: 'recent-chat-1',
+                integrity: fetched.integrity,
+                messages: [{ name: 'Alice', is_user: false, mes: 'reply' }],
+            })
+            .expect(200);
+
+        const refreshed = await request(harness.server)
+            .post('/api/chats/recent')
+            .send({ limit: 20 })
+            .expect(200);
+        const updatedEntry = refreshed.body.find((e) => e.file_id === 'recent-chat-1');
+        expect(updatedEntry).toBeDefined();
+        expect(updatedEntry.chat_items).toBe(2);
+        expect(updatedEntry.avatar).toBe('Alice.png');
     });
 
     // --- /api/chats/meta + /meta/patch ---

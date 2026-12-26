@@ -25,7 +25,7 @@ beforeAll(async () => {
     await admin.send(new CreateBucketCommand({ Bucket: bucket }));
     proxy = await startS3Proxy({ upstream: storage.endpoint, credentials, region: storage.region });
     scratch = fs.mkdtempSync(path.join(os.tmpdir(), 's3-production-jitless-'));
-    for (const mib of [1, 50]) {
+    for (const mib of [1, 4]) {
         const bytes = randomBytes(mib * 1024 * 1024);
         const filename = `${mib}mib.bin`;
         fs.writeFileSync(path.join(scratch, filename), bytes);

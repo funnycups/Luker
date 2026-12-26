@@ -58,6 +58,30 @@ describe.each(CONTRACT_HARNESSES)('NamedDocRepo on $name', ({ make }) => {
         await expect(repo.list(h.handle, 'invalid')).rejects.toThrow(/invalid bucket/);
     });
 
+    test('listWithDocs returns empty array when nothing saved', async () => {
+        expect(await repo.listWithDocs(h.handle, 'themes')).toEqual([]);
+    });
+
+    test('listWithDocs returns name + doc sorted ASC and scoped to bucket', async () => {
+        await repo.save(h.handle, 'themes', 'Dark', { bg: '#000' });
+        await repo.save(h.handle, 'themes', 'Aqua', { bg: '#0ff' });
+        await repo.save(h.handle, 'themes', 'Sand', { bg: '#fc0' });
+        await repo.save(h.handle, 'movingUI', 'Dark', { bg: '#fff' });
+
+        const themes = await repo.listWithDocs(h.handle, 'themes');
+        expect(themes.map((e) => e.name)).toEqual(['Aqua', 'Dark', 'Sand']);
+        expect(themes[0].doc.bg).toBe('#0ff');
+        expect(themes[1].doc.bg).toBe('#000');
+
+        const moving = await repo.listWithDocs(h.handle, 'movingUI');
+        expect(moving).toHaveLength(1);
+        expect(moving[0].doc.bg).toBe('#fff');
+    });
+
+    test('listWithDocs throws on invalid bucket', async () => {
+        await expect(repo.listWithDocs(h.handle, 'bogus')).rejects.toThrow(/invalid bucket/);
+    });
+
     test.each(['', '.', '..', 'foo/bar', 'foo\\bar', 'foo\0bar'])('rejects unsafe name %j on get/delete consistently across engines', async (badName) => {
         await repo.save(h.handle, 'themes', 'foobar', { bg: '#111' });
         await expect(repo.get(h.handle, 'themes', badName)).rejects.toBeInstanceOf(InvalidArgumentError);

@@ -62,6 +62,7 @@ const FULL_SELECTION = {
 
 const SKIP_MYSQL = !!process.env.LUKER_DISABLE_MYSQL_TESTS;
 const SKIP_PG = !!process.env.LUKER_DISABLE_POSTGRES_TESTS;
+const SKIP_LOCAL = process.env.LUKER_SKIP_LOCAL_HARNESSES === '1';
 
 const MODES = ['fs', 'sqlite', 'mysql', 'postgres'];
 
@@ -79,6 +80,7 @@ function pairs() {
 function maybeSkip({ src, dst }) {
     if ((src === 'mysql' || dst === 'mysql') && SKIP_MYSQL) return true;
     if ((src === 'postgres' || dst === 'postgres') && SKIP_PG) return true;
+    if (SKIP_LOCAL && !['mysql', 'postgres'].includes(src) && !['mysql', 'postgres'].includes(dst)) return true;
     return false;
 }
 

@@ -1,4 +1,4 @@
-import { CONTRACT_HARNESSES } from '../../storage/harness/contract-harness.js';
+import { ALL_CONTRACT_HARNESSES as CONTRACT_HARNESSES } from '../../storage/harness/contract-harness.js';
 
 const requirements = [
     ['FsEngine', 'filesystem fixture'], ['SqliteEngine', 'SQLite fixture'],

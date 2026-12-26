@@ -183,6 +183,24 @@ describe.each(CONTRACT_HARNESSES)('Repo writes respect read-only mode on $name',
         await expect(repo.save(h.handle, { timestamp: Date.now() }))
             .rejects.toBeInstanceOf(StorageReadOnlyError);
     });
+
+    test('in-flight write started before read-only flip completes while concurrent post-flip writes all reject', async () => {
+        const repo = new SettingsRepo({ engine: h.engine });
+
+        const inFlight = repo.save(h.handle, { x: 1 });
+        setReadOnly(true);
+        await inFlight;
+        expect(await repo.get(h.handle)).toEqual({ x: 1 });
+
+        const results = await Promise.allSettled(
+            Array.from({ length: 10 }, (_, i) => repo.save(h.handle, { x: i + 2 })),
+        );
+        for (const r of results) {
+            expect(r.status).toBe('rejected');
+            expect(r.reason).toBeInstanceOf(StorageReadOnlyError);
+        }
+        expect(await repo.get(h.handle)).toEqual({ x: 1 });
+    });
 });
 
 describe.each(ENDPOINT_HARNESSES)('worldinfo read-only error mapping on $name', ({ mode }) => {

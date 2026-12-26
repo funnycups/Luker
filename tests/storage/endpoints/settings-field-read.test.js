@@ -152,113 +152,123 @@ describe.each(ENDPOINT_HARNESSES)('settings field resources on $name', ({ mode }
             .expect(403);
         expect(mismatchedField.body.code).toBe('forbidden');
     });
+});
 
-    test('reports a corrupt settings document without replacing it', async () => {
-        if (mode !== 'fs') {
-            return;
-        }
-        fs.writeFileSync(path.join(harness.dirs.root, 'settings.json'), '{not json');
-        const response = await request(harness.server)
-            .get('/api/settings/fields')
-            .query({ account: harness.handle })
-            .expect(422);
-        expect(response.body.code).toBe('invalid_resource');
-        expect(fs.readFileSync(path.join(harness.dirs.root, 'settings.json'), 'utf8')).toBe('{not json');
-    });
+if (process.env.LUKER_SKIP_LOCAL_HARNESSES !== '1') {
+    describe('settings field resources — FS caching & corruption', () => {
+        let harness;
 
-    test('reuses cached representations between /fields and /field without re-reading or re-hashing unchanged fs settings', async () => {
-        if (mode !== 'fs') {
-            return;
-        }
-        const directory = await request(harness.server)
-            .get('/api/settings/fields')
-            .query({ account: harness.handle })
-            .expect(200);
+        beforeEach(async () => {
+            harness = await makeEndpointHarness({
+                mode: 'fs',
+                mount: (app) => {
+                    app.use('/api/settings', settingsRouter);
+                },
+            });
+            await getSettingsRepo().save(harness.handle, DOCUMENT);
+        });
 
-        const readFileSpy = jest.spyOn(fs, 'readFileSync');
-        const hashSpy = jest.spyOn(crypto, 'createHash');
-        try {
-            readFileSpy.mockClear();
-            hashSpy.mockClear();
+        afterEach(async () => {
+            if (harness) await harness.cleanup();
+        });
 
-            const field = await request(harness.server)
-                .get('/api/settings/field')
-                .query({ account: harness.handle, path: '/extension_settings/example' })
-                .expect(200);
-            expect(field.body).toEqual(DOCUMENT.extension_settings.example);
-
-            await request(harness.server)
+        test('reports a corrupt settings document without replacing it', async () => {
+            fs.writeFileSync(path.join(harness.dirs.root, 'settings.json'), '{not json');
+            const response = await request(harness.server)
                 .get('/api/settings/fields')
                 .query({ account: harness.handle })
-                .set('If-None-Match', directory.headers.etag)
-                .expect(304);
-            await request(harness.server)
-                .get('/api/settings/field')
-                .query({ account: harness.handle, path: '/extension_settings/example' })
-                .set('If-None-Match', field.headers.etag)
-                .expect(304);
+                .expect(422);
+            expect(response.body.code).toBe('invalid_resource');
+            expect(fs.readFileSync(path.join(harness.dirs.root, 'settings.json'), 'utf8')).toBe('{not json');
+        });
 
-            expect(readFileSpy).not.toHaveBeenCalled();
-            expect(hashSpy).not.toHaveBeenCalled();
-        } finally {
-            readFileSpy.mockRestore();
-            hashSpy.mockRestore();
-        }
-    });
-
-    test('serves field 200 and 304 responses without retaining serialized large field payloads or re-reading fs settings', async () => {
-        if (mode !== 'fs') {
-            return;
-        }
-        const largeDocument = {
-            ...DOCUMENT,
-            large_section: { payload: 'x'.repeat(200_000) },
-        };
-        await getSettingsRepo().save(harness.handle, largeDocument);
-
-        const directory = await request(harness.server)
-            .get('/api/settings/fields')
-            .query({ account: harness.handle })
-            .expect(200);
-        const etags = Object.fromEntries(directory.body.fields.map(f => [f.path, f.etag]));
-
-        const settingsPath = path.resolve(harness.dirs.root, 'settings.json');
-        const readFileSpy = jest.spyOn(fs, 'readFileSync');
-        const hashSpy = jest.spyOn(crypto, 'createHash');
-        const stringifySpy = jest.spyOn(JSON, 'stringify');
-        try {
-            readFileSpy.mockClear();
-            hashSpy.mockClear();
-
-            const field200 = await request(harness.server)
-                .get('/api/settings/field')
-                .query({ account: harness.handle, path: '/large_section' })
+        test('reuses cached representations between /fields and /field without re-reading or re-hashing unchanged fs settings', async () => {
+            const directory = await request(harness.server)
+                .get('/api/settings/fields')
+                .query({ account: harness.handle })
                 .expect(200);
-            expect(field200.body).toEqual(largeDocument.large_section);
-            expect(field200.headers.etag).toBe(etags['/large_section']);
-            expect(hashSpy).not.toHaveBeenCalled();
 
-            stringifySpy.mockClear();
-            await request(harness.server)
-                .get('/api/settings/field')
-                .query({ account: harness.handle, path: '/large_section' })
-                .set('If-None-Match', field200.headers.etag)
-                .expect(304);
-            expect(stringifySpy).not.toHaveBeenCalled();
+            const readFileSpy = jest.spyOn(fs, 'readFileSync');
+            const hashSpy = jest.spyOn(crypto, 'createHash');
+            try {
+                readFileSpy.mockClear();
+                hashSpy.mockClear();
 
-            const settingsReads = readFileSpy.mock.calls.filter(
-                ([target]) => typeof target === 'string' && path.resolve(target) === settingsPath,
-            );
-            expect(settingsReads).toHaveLength(0);
-            expect(hashSpy).not.toHaveBeenCalled();
+                const field = await request(harness.server)
+                    .get('/api/settings/field')
+                    .query({ account: harness.handle, path: '/extension_settings/example' })
+                    .expect(200);
+                expect(field.body).toEqual(DOCUMENT.extension_settings.example);
 
-            const readResult = await getSettingsRepo().read(harness.handle);
-            // Derived cache stores lightweight validators + directory, not a full 400KB+ UTF-16 copy of large_section.
-            expect(readResult.cacheEntry.derived.estimatedBytes).toBeLessThan(64 * 1024);
-        } finally {
-            readFileSpy.mockRestore();
-            hashSpy.mockRestore();
-            stringifySpy.mockRestore();
-        }
+                await request(harness.server)
+                    .get('/api/settings/fields')
+                    .query({ account: harness.handle })
+                    .set('If-None-Match', directory.headers.etag)
+                    .expect(304);
+                await request(harness.server)
+                    .get('/api/settings/field')
+                    .query({ account: harness.handle, path: '/extension_settings/example' })
+                    .set('If-None-Match', field.headers.etag)
+                    .expect(304);
+
+                expect(readFileSpy).not.toHaveBeenCalled();
+                expect(hashSpy).not.toHaveBeenCalled();
+            } finally {
+                readFileSpy.mockRestore();
+                hashSpy.mockRestore();
+            }
+        });
+
+        test('serves field 200 and 304 responses without retaining serialized large field payloads or re-reading fs settings', async () => {
+            const largeDocument = {
+                ...DOCUMENT,
+                large_section: { payload: 'x'.repeat(200_000) },
+            };
+            await getSettingsRepo().save(harness.handle, largeDocument);
+
+            const directory = await request(harness.server)
+                .get('/api/settings/fields')
+                .query({ account: harness.handle })
+                .expect(200);
+            const etags = Object.fromEntries(directory.body.fields.map(f => [f.path, f.etag]));
+
+            const settingsPath = path.resolve(harness.dirs.root, 'settings.json');
+            const readFileSpy = jest.spyOn(fs, 'readFileSync');
+            const hashSpy = jest.spyOn(crypto, 'createHash');
+            const stringifySpy = jest.spyOn(JSON, 'stringify');
+            try {
+                readFileSpy.mockClear();
+                hashSpy.mockClear();
+
+                const field200 = await request(harness.server)
+                    .get('/api/settings/field')
+                    .query({ account: harness.handle, path: '/large_section' })
+                    .expect(200);
+                expect(field200.body).toEqual(largeDocument.large_section);
+                expect(field200.headers.etag).toBe(etags['/large_section']);
+                expect(hashSpy).not.toHaveBeenCalled();
+
+                stringifySpy.mockClear();
+                await request(harness.server)
+                    .get('/api/settings/field')
+                    .query({ account: harness.handle, path: '/large_section' })
+                    .set('If-None-Match', field200.headers.etag)
+                    .expect(304);
+                expect(stringifySpy).not.toHaveBeenCalled();
+
+                const settingsReads = readFileSpy.mock.calls.filter(
+                    ([target]) => typeof target === 'string' && path.resolve(target) === settingsPath,
+                );
+                expect(settingsReads).toHaveLength(0);
+                expect(hashSpy).not.toHaveBeenCalled();
+
+                const readResult = await getSettingsRepo().read(harness.handle);
+                expect(readResult.cacheEntry.derived.estimatedBytes).toBeLessThan(64 * 1024);
+            } finally {
+                readFileSpy.mockRestore();
+                hashSpy.mockRestore();
+                stringifySpy.mockRestore();
+            }
+        });
     });
-});
+}

@@ -9,10 +9,11 @@ import { promisify } from 'node:util';
 const execFileAsync = promisify(execFile);
 const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
 
-// User-account enablement is captured when users.js is imported. A fresh
-// process loads the fixture config before the real authentication and quota
-// middleware, without sharing the Jest worker's config or account storage.
-async function exerciseProtection({ repoRoot, dataRoot, configPath, scenario }) {
+// User-account enablement is captured when users.js is imported. A single fresh
+// child process loads the fixture config before the real authentication and
+// quota middleware, then executes all protection scenarios with isolated
+// accounts without paying 5x cold-boot cost.
+async function exerciseAllProtections({ repoRoot, dataRoot, configPath, scenarios }) {
     const { default: assert } = await import('node:assert/strict');
     const { default: fs } = await import('node:fs');
     const { default: http } = await import('node:http');
@@ -48,10 +49,7 @@ async function exerciseProtection({ repoRoot, dataRoot, configPath, scenario }) 
     await initUserStorage(dataRoot);
     await initStorage({ mode: 'fs', directoriesByHandle: getUserDirectories });
 
-    const handle = 'patch-owner';
-    const directories = getUserDirectories(handle);
-    const avatar = 'Patch Protection.png';
-    const avatarPath = path.join(directories.characters, avatar);
+    const seedPng = fs.readFileSync(path.join(repoRoot, 'default/content/default_Seraphina.png'));
     const card = {
         spec: 'chara_card_v3',
         spec_version: '3.0',
@@ -62,27 +60,9 @@ async function exerciseProtection({ repoRoot, dataRoot, configPath, scenario }) 
             extensions: { protection_fixture: { keep: true } },
         },
     };
-    const original = write(fs.readFileSync(path.join(repoRoot, 'default/content/default_Seraphina.png')), JSON.stringify(card));
-    fs.mkdirSync(directories.characters, { recursive: true });
-    fs.writeFileSync(avatarPath, original);
-    const payload = {
-        avatar_url: avatar,
-        operations: [{ op: 'add', path: scenario.rejected ? '/outside' : '/data/description', value: 'After the edit.' }],
-    };
-    // The allowed account has room for its PNG plus the actual request body.
-    const quotaBytes = scenario.overQuota ? 0 : original.length + Buffer.byteLength(JSON.stringify(payload));
+    const original = write(seedPng, JSON.stringify(card));
+    const avatar = 'Patch Protection.png';
     const password = 'fixture-password';
-    const salt = getPasswordSalt();
-    await accounts.setItem(toKey(handle), {
-        handle,
-        name: 'Patch Owner',
-        created: 0,
-        enabled: true,
-        admin: scenario.admin === true,
-        salt,
-        password: getPasswordHash(password, salt),
-        storageQuotaBytes: quotaBytes,
-    });
 
     const dirty = [];
     setDirtyListener(info => dirty.push(info));
@@ -103,64 +83,108 @@ async function exerciseProtection({ repoRoot, dataRoot, configPath, scenario }) 
     app.use(syncWriteGateMiddleware());
     app.use('/api/characters', charactersRouter);
     const server = http.createServer(app);
-    let release;
-    let pending;
 
     try {
         await new Promise((resolve, reject) => {
             server.once('error', reject);
             server.listen(0, '127.0.0.1', resolve);
         });
-        await request(server).post('/api/characters/patch').send(payload).expect(403);
-        const agent = request.agent(server);
-        const login = await agent.post('/api/users/login').send({ handle, password }).expect(200);
-        assert.equal(login.body.handle, handle);
 
-        if (scenario.holdWriter) {
-            release = await acquireWriter(directories.root);
-        }
-        let settled = false;
-        pending = agent.post('/api/characters/patch').send(payload).then(response => {
-            settled = true;
-            return response;
-        });
-        if (scenario.holdWriter) {
-            // Observe admission or an escaped response, not an elapsed delay.
-            while (getGateState(directories.root).waitingReaders === 0 && !settled) {
-                await new Promise(resolve => setImmediate(resolve));
-            }
-            assert.equal(settled, false, 'the character patch must wait behind the sync writer');
-            assert.equal(getGateState(directories.root).waitingReaders, 1);
-            assert.deepEqual(fs.readFileSync(avatarPath), original, 'a waiting patch must not mutate the PNG');
-            assert.deepEqual(dirty, []);
-            release();
-        }
+        // Unauthenticated requests are rejected with 403.
+        await request(server).post('/api/characters/patch').send({
+            avatar_url: avatar,
+            operations: [{ op: 'add', path: '/data/description', value: 'After the edit.' }],
+        }).expect(403);
 
-        const response = await pending;
-        assert.equal(response.status, scenario.status, response.text);
-        const saved = fs.readFileSync(avatarPath);
-        if (scenario.status === 200) {
-            assert.deepEqual(response.body, { ok: true });
-            assert.notDeepEqual(saved, original);
-            const parsed = JSON.parse(read(saved));
-            assert.equal(parsed.data.description, 'After the edit.');
-            assert.deepEqual(parsed.data.extensions, card.data.extensions);
-            assert.deepEqual(dirty, [{ handle, userRoot: directories.root }]);
-        } else {
-            assert.deepEqual(saved, original, 'a refused patch must leave the PNG byte-identical');
-            assert.deepEqual(dirty, []);
-            if (scenario.status === 413) {
-                assert.equal(response.body.quotaBytes, 0);
-                assert.ok(response.body.usedBytes >= original.length);
+        const results = [];
+        for (let i = 0; i < scenarios.length; i++) {
+            const { name, scenario } = scenarios[i];
+            dirty.length = 0;
+            const handle = `patch-owner-${i}`;
+            const directories = getUserDirectories(handle);
+            const avatarPath = path.join(directories.characters, avatar);
+            fs.mkdirSync(directories.characters, { recursive: true });
+            fs.writeFileSync(avatarPath, original);
+
+            const payload = {
+                avatar_url: avatar,
+                operations: [{ op: 'add', path: scenario.rejected ? '/outside' : '/data/description', value: 'After the edit.' }],
+            };
+            const quotaBytes = scenario.overQuota ? 0 : original.length + Buffer.byteLength(JSON.stringify(payload));
+            const salt = getPasswordSalt();
+            await accounts.setItem(toKey(handle), {
+                handle,
+                name: 'Patch Owner',
+                created: 0,
+                enabled: true,
+                admin: scenario.admin === true,
+                salt,
+                password: getPasswordHash(password, salt),
+                storageQuotaBytes: quotaBytes,
+            });
+
+            const agent = request.agent(server);
+            const login = await agent.post('/api/users/login').send({ handle, password }).expect(200);
+            assert.equal(login.body.handle, handle);
+
+            let release;
+            let pending;
+            try {
+                if (scenario.holdWriter) {
+                    release = await acquireWriter(directories.root);
+                }
+                let settled = false;
+                pending = agent.post('/api/characters/patch').send(payload).then(response => {
+                    settled = true;
+                    return response;
+                });
+                if (scenario.holdWriter) {
+                    while (getGateState(directories.root).waitingReaders === 0 && !settled) {
+                        await new Promise(resolve => setImmediate(resolve));
+                    }
+                    assert.equal(settled, false, 'the character patch must wait behind the sync writer');
+                    assert.equal(getGateState(directories.root).waitingReaders, 1);
+                    assert.deepEqual(fs.readFileSync(avatarPath), original, 'a waiting patch must not mutate the PNG');
+                    assert.deepEqual(dirty, []);
+                    release();
+                    release = null;
+                }
+
+                const response = await pending;
+                pending = null;
+                assert.equal(response.status, scenario.status, `${name}: ${response.text}`);
+                const saved = fs.readFileSync(avatarPath);
+                if (scenario.status === 200) {
+                    assert.deepEqual(response.body, { ok: true });
+                    assert.notDeepEqual(saved, original);
+                    const parsed = JSON.parse(read(saved));
+                    assert.equal(parsed.data.description, 'After the edit.');
+                    assert.deepEqual(parsed.data.extensions, card.data.extensions);
+                    assert.deepEqual(dirty, [{ handle, userRoot: directories.root }]);
+                } else {
+                    assert.deepEqual(saved, original, 'a refused patch must leave the PNG byte-identical');
+                    assert.deepEqual(dirty, []);
+                    if (scenario.status === 413) {
+                        assert.equal(response.body.quotaBytes, 0);
+                        assert.ok(response.body.usedBytes >= original.length);
+                    }
+                }
+                assert.deepEqual(getGateState(directories.root), {
+                    readers: 0, writerHeld: false, waitingReaders: 0, waitingWriters: 0,
+                });
+                results.push({
+                    name,
+                    status: response.status,
+                    description: JSON.parse(read(saved)).data.description,
+                    dirty: dirty.length,
+                });
+            } finally {
+                release?.();
+                if (pending) await pending;
             }
         }
-        assert.deepEqual(getGateState(directories.root), {
-            readers: 0, writerHeld: false, waitingReaders: 0, waitingWriters: 0,
-        });
-        return { status: response.status, description: JSON.parse(read(saved)).data.description, dirty: dirty.length };
+        return results;
     } finally {
-        release?.();
-        if (pending) await pending;
         await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
         diskCache.dispose();
         setDirtyListener(null);
@@ -168,28 +192,30 @@ async function exerciseProtection({ repoRoot, dataRoot, configPath, scenario }) 
     }
 }
 
-test.each([
-    ['waits for the sync writer before changing the PNG and marking dirty', { holdWriter: true, status: 200 }],
-    ['rejects an over-quota authenticated non-admin without changing the PNG', { overQuota: true, status: 413 }],
-    ['persists an under-quota authenticated non-admin edit and marks dirty', { status: 200 }],
-    ['preserves the admin quota exemption and marks successful edits dirty', { admin: true, overQuota: true, status: 200 }],
-    ['does not change the PNG or mark dirty for a rejected patch', { rejected: true, status: 400 }],
-])('character patch protection %s', async (_name, scenario) => {
+test('character patch enforces auth, sync write gate, quota, admin exemption, and invalid-patch rejection', async () => {
+    const scenarios = [
+        { name: 'waits for sync writer', scenario: { holdWriter: true, status: 200 } },
+        { name: 'rejects over-quota non-admin', scenario: { overQuota: true, status: 413 } },
+        { name: 'persists under-quota non-admin', scenario: { status: 200 } },
+        { name: 'preserves admin quota exemption', scenario: { admin: true, overQuota: true, status: 200 } },
+        { name: 'rejects invalid patch cleanly', scenario: { rejected: true, status: 400 } },
+    ];
     const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-character-patch-protection-'));
     const configPath = path.join(dataRoot, 'config.yaml');
     fs.writeFileSync(configPath, 'enableUserAccounts: true\n');
     try {
         const { stdout } = await execFileAsync(process.execPath, [
             '--input-type=module',
-            '--eval', `console.log(JSON.stringify(await (${exerciseProtection.toString()})(${JSON.stringify({ repoRoot, dataRoot, configPath, scenario })})));`,
+            '--eval', `console.log(JSON.stringify(await (${exerciseAllProtections.toString()})(${JSON.stringify({ repoRoot, dataRoot, configPath, scenarios })})));`,
         ], { cwd: repoRoot }).catch(error => {
             throw new Error(`Character patch protection process failed (${error.code}).\n${error.stdout}${error.stderr}`);
         });
-        expect(JSON.parse(stdout.trim().split('\n').pop())).toEqual({
+        expect(JSON.parse(stdout.trim().split('\n').pop())).toEqual(scenarios.map(({ name, scenario }) => ({
+            name,
             status: scenario.status,
             description: scenario.status === 200 ? 'After the edit.' : 'Before the edit.',
             dirty: scenario.status === 200 ? 1 : 0,
-        });
+        })));
     } finally {
         fs.rmSync(dataRoot, { recursive: true, force: true });
     }

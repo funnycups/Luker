@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { CONTRACT_HARNESSES } from '../harness/contract-harness.js';
+import { makeTempFsEngineHarness as makeFs, makeTempSqliteEngineHarness as makeSqlite } from '../harness/contract-harness.js';
 import { MigrationRunner } from '../../../src/storage/migration/runner.js';
 import { ChatRepo } from '../../../src/storage/repositories/chat-repo.js';
 import { SettingsRepo } from '../../../src/storage/repositories/settings-repo.js';
@@ -17,8 +17,6 @@ import { NamedDocRepo } from '../../../src/storage/repositories/named-doc-repo.j
 import { GroupRepo } from '../../../src/storage/repositories/group-repo.js';
 import { StatsRepo } from '../../../src/storage/repositories/stats-repo.js';
 import { setReadOnly } from '../../../src/storage/read-only-mode.js';
-
-const [{ make: makeFs }, { make: makeSqlite }] = CONTRACT_HARNESSES;
 
 function buildRepos(engine) {
     return {

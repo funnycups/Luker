@@ -3,7 +3,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import git from 'isomorphic-git';
-import { ensureShadowRepo, snapshotLiveToShadow } from '../../src/sync/shadow.js';
+import { getShadowPaths, ensureShadowRepo, snapshotLiveToShadow } from '../../src/sync/shadow.js';
+import { atomicFs } from '../../src/sync/pipeline/atomic-fs.js';
+import { readCommitFiles, blobOidOf } from '../../src/sync/pipeline/git-tree.js';
+import { commitFiles, commitTree, writeBlob, writeRawTree } from './_lib/commits.js';
+import { makeUserDirs } from './_lib/user-dirs.js';
 
 function fakeDirsAt(root) {
     return {
@@ -442,5 +446,196 @@ describe('snapshotLiveToShadow', () => {
         const headOid = await git.resolveRef({ fs, dir: paths.workdir, gitdir: paths.gitDir, ref: 'HEAD' });
         const files = await git.listFiles({ fs, dir: paths.workdir, gitdir: paths.gitDir, ref: headOid });
         expect(files).toEqual(['characters/real.png']);
+    });
+});
+
+describe('shadow repo paths and init', () => {
+    let userRoot;
+
+    beforeEach(() => { userRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-sync-shadow-')); });
+    afterEach(() => { fs.rmSync(userRoot, { recursive: true, force: true }); });
+
+    test('getShadowPaths derives peer-scoped paths and rejects traversal peerIds', () => {
+        const p = getShadowPaths({ userRoot, peerId: 'alice@phone' });
+        expect(p.syncRoot).toBe(path.join(userRoot, '.sync'));
+        expect(p.peerDir).toBe(path.join(userRoot, '.sync', 'alice@phone'));
+        expect(p.gitDir).toBe(path.join(userRoot, '.sync', 'alice@phone', 'repo.git'));
+        expect(p.workdir).toBe(path.join(userRoot, '.sync', 'alice@phone', 'workdir'));
+        expect(p.statePath).toBe(path.join(userRoot, '.sync', 'state.json'));
+
+        for (const bad of ['..', '.', '...', 'a/b', '', null]) {
+            expect(() => getShadowPaths({ userRoot, peerId: bad })).toThrow();
+        }
+    });
+
+    test('ensureShadowRepo creates a usable git repo idempotently', async () => {
+        const p = await ensureShadowRepo({ userRoot, peerId: 'alice@phone' });
+        expect(fs.existsSync(p.gitDir)).toBe(true);
+        expect(fs.existsSync(p.workdir)).toBe(true);
+        await git.statusMatrix({ fs, dir: p.workdir, gitdir: p.gitDir });
+
+        await git.setConfig({ fs, dir: p.workdir, gitdir: p.gitDir, path: 'user.name', value: 'SENTINEL' });
+        await ensureShadowRepo({ userRoot, peerId: 'alice@phone' });
+        expect(await git.getConfig({ fs, dir: p.workdir, gitdir: p.gitDir, path: 'user.name' })).toBe('SENTINEL');
+    });
+
+    test.each(['workdir', 'gitDir', '.sync'])('shadow initialization refuses a legacy %s symlink before writing', async name => {
+        const outside = path.join(userRoot, 'outside');
+        fs.mkdirSync(outside);
+        const paths = getShadowPaths({ userRoot, peerId: 'p' });
+        const target = name === '.sync' ? path.join(userRoot, '.sync') : paths[name];
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        fs.symlinkSync(outside, target);
+        await expect(ensureShadowRepo({ userRoot, peerId: 'p' })).rejects.toMatchObject({ code: 'UNSAFE_WORKDIR_PATH' });
+        await expect(snapshotLiveToShadow({ userRoot, peerId: 'p', directories: { root: userRoot }, enabledCategoryIds: [], deviceLabel: 'Must not commit' })).rejects.toMatchObject({ code: 'UNSAFE_WORKDIR_PATH' });
+        expect(fs.readdirSync(outside)).toEqual([]);
+        expect(fs.existsSync(path.join(paths.gitDir, 'objects'))).toBe(false);
+    });
+});
+
+async function headBlobText(paths, filepath) {
+    const oid = await git.resolveRef({ fs, dir: paths.workdir, gitdir: paths.gitDir, ref: 'HEAD' });
+    const { blob } = await git.readBlob({ fs, dir: paths.workdir, gitdir: paths.gitDir, oid, filepath });
+    return Buffer.from(blob).toString('utf8');
+}
+
+describe('snapshotLiveToShadow same-size edits', () => {
+    let userRoot, liveRoot;
+
+    beforeEach(() => {
+        userRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-sync-samesize-shadow-'));
+        liveRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-sync-samesize-live-'));
+        fs.mkdirSync(path.join(liveRoot, 'worlds'), { recursive: true });
+    });
+    afterEach(() => {
+        fs.rmSync(userRoot, { recursive: true, force: true });
+        fs.rmSync(liveRoot, { recursive: true, force: true });
+    });
+
+    test('commits immediate and identical-mtime same-size live rewrites', async () => {
+        const live = path.join(liveRoot, 'worlds', 'w.json');
+        const fixed = new Date('2026-01-01T00:00:00Z');
+        fs.writeFileSync(live, '{"v":"A"}');
+        fs.utimesSync(live, fixed, fixed);
+        const args = { userRoot, peerId: 'p', directories: fakeDirsAt(liveRoot), enabledCategoryIds: ['worlds'] };
+        expect((await snapshotLiveToShadow(args)).committed).toBe(true);
+
+        fs.writeFileSync(live, '{"v":"B"}');
+        fs.utimesSync(live, fixed, fixed);
+        const second = await snapshotLiveToShadow(args);
+        const paths = await ensureShadowRepo({ userRoot, peerId: 'p' });
+        expect(second.committed).toBe(true);
+        expect(await headBlobText(paths, 'worlds/w.json')).toBe('{"v":"B"}');
+
+        fs.writeFileSync(live, '{"v":"C"}');
+        const third = await snapshotLiveToShadow(args);
+        expect(third.committed).toBe(true);
+        expect(await headBlobText(paths, 'worlds/w.json')).toBe('{"v":"C"}');
+    });
+
+    test('commits a same-size rewrite written directly into the workdir with liveRoot set to workdir', async () => {
+        const paths = await ensureShadowRepo({ userRoot, peerId: 'p' });
+        const dirs = fakeDirsAt(paths.workdir);
+        fs.mkdirSync(dirs.worlds, { recursive: true });
+        const staged = path.join(dirs.worlds, 'w.json');
+        const args = { userRoot, peerId: 'p', directories: dirs, liveRoot: paths.workdir, enabledCategoryIds: ['worlds'] };
+
+        fs.writeFileSync(staged, '{"v":"A"}');
+        await snapshotLiveToShadow(args);
+        fs.writeFileSync(staged, '{"v":"B"}');
+        const second = await snapshotLiveToShadow(args);
+
+        expect(second.committed).toBe(true);
+        expect(await headBlobText(paths, 'worlds/w.json')).toBe('{"v":"B"}');
+    });
+});
+
+describe('snapshot keeps HEAD paths outside enabled categories', () => {
+    let root;
+    let dirs;
+    let shadow;
+    const snapshot = categories => snapshotLiveToShadow({ userRoot: root, peerId: 'p', directories: dirs, enabledCategoryIds: categories });
+    const tree = async oid => Object.fromEntries([...(await readCommitFiles({ gitdir: shadow.gitDir, commitOid: oid }))].map(([p, f]) => [p, f.oid]));
+
+    beforeEach(async () => {
+        root = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-carry-'));
+        dirs = makeUserDirs(root);
+        shadow = await ensureShadowRepo({ userRoot: root, peerId: 'p' });
+    });
+    afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
+
+    test('sync metadata and disabled categories survive a snapshot and prune when dropped from HEAD', async () => {
+        fs.writeFileSync(path.join(dirs.characters, 'a.png'), 'A');
+        const first = await snapshot(['characters']);
+        const withExtra = await commitFiles(shadow.gitDir, {
+            'characters/a.png': 'A',
+            '.luker-sync/conflicts.json': '{"entries":{}}',
+            'worlds/remote.json': '{}',
+        }, [first.oid]);
+        await git.writeRef({ fs: atomicFs, gitdir: shadow.gitDir, ref: 'refs/heads/main', value: withExtra, force: true });
+
+        expect(await snapshot(['characters'])).toEqual({ committed: false, oid: withExtra });
+        expect(fs.existsSync(path.join(shadow.workdir, 'worlds/remote.json'))).toBe(true);
+
+        fs.writeFileSync(path.join(dirs.characters, 'b.png'), 'B');
+        const next = await snapshot(['characters']);
+        expect(next.committed).toBe(true);
+        expect(await tree(next.oid)).toEqual({
+            'characters/a.png': blobOidOf(Buffer.from('A')),
+            'characters/b.png': blobOidOf(Buffer.from('B')),
+            '.luker-sync/conflicts.json': blobOidOf(Buffer.from('{"entries":{}}')),
+            'worlds/remote.json': blobOidOf(Buffer.from('{}')),
+        });
+        expect(fs.existsSync(path.join(root, '.luker-sync'))).toBe(false);
+        expect(fs.existsSync(path.join(dirs.worlds, 'remote.json'))).toBe(false);
+
+        fs.unlinkSync(path.join(dirs.characters, 'b.png'));
+        await git.writeRef({ fs: atomicFs, gitdir: shadow.gitDir, ref: 'refs/heads/main', value: first.oid, force: true });
+        expect(await snapshot(['characters'])).toEqual({ committed: false, oid: first.oid });
+        expect(fs.existsSync(path.join(shadow.workdir, 'worlds/remote.json'))).toBe(false);
+    });
+
+    test('refuses symlink/submodule HEAD entries, symlinked workdir dirs, and path-traversal HEAD entries', async () => {
+        fs.writeFileSync(path.join(dirs.characters, 'a.png'), 'A');
+        const first = await snapshot(['characters']);
+        const linkBlob = await writeBlob(shadow.gitDir, '../../../settings.json');
+        const worlds = await writeRawTree(shadow.gitDir, [
+            { mode: '120000', name: 'link.json', oid: linkBlob },
+            { mode: '160000', name: 'module', oid: first.oid },
+        ]);
+        const aBlob = await writeBlob(shadow.gitDir, 'A');
+        const characters = await writeRawTree(shadow.gitDir, [{ mode: '100644', name: 'a.png', oid: aBlob }]);
+        const rootTree = await writeRawTree(shadow.gitDir, [{ mode: '40000', name: 'characters', oid: characters }, { mode: '40000', name: 'worlds', oid: worlds }]);
+        const withRefused = await commitTree(shadow.gitDir, rootTree, [first.oid]);
+        await git.writeRef({ fs: atomicFs, gitdir: shadow.gitDir, ref: 'refs/heads/main', value: withRefused, force: true });
+        await snapshot(['characters']);
+        expect(fs.existsSync(path.join(shadow.workdir, 'worlds'))).toBe(false);
+
+        const withExtra = await commitFiles(shadow.gitDir, { 'characters/a.png': 'A', 'worlds/remote.json': '{}' }, [first.oid]);
+        await git.writeRef({ fs: atomicFs, gitdir: shadow.gitDir, ref: 'refs/heads/main', value: withExtra, force: true });
+        const outsideWorlds = path.join(root, 'outside-worlds');
+        const outsideCharacters = path.join(root, 'outside-characters');
+        fs.mkdirSync(outsideWorlds);
+        fs.mkdirSync(outsideCharacters);
+        fs.rmSync(path.join(shadow.workdir, 'characters'), { recursive: true, force: true });
+        fs.symlinkSync(outsideWorlds, path.join(shadow.workdir, 'worlds'), 'dir');
+        fs.symlinkSync(outsideCharacters, path.join(shadow.workdir, 'characters'), 'dir');
+        const symlinkRes = await snapshot(['characters']);
+        expect(fs.readdirSync(outsideWorlds)).toEqual([]);
+        expect(fs.readdirSync(outsideCharacters)).toEqual([]);
+        expect(fs.lstatSync(path.join(shadow.workdir, 'worlds')).isSymbolicLink()).toBe(false);
+        expect(fs.lstatSync(path.join(shadow.workdir, 'characters')).isSymbolicLink()).toBe(false);
+        expect(symlinkRes).toEqual({ committed: false, oid: withExtra });
+
+        const stolenBlob = await writeBlob(shadow.gitDir, '{"stolen":true}');
+        let badTree = await writeRawTree(shadow.gitDir, [{ mode: '100644', name: 'settings.json', oid: stolenBlob }]);
+        for (let depth = 0; depth < 3; depth++) badTree = await writeRawTree(shadow.gitDir, [{ mode: '40000', name: '..', oid: badTree }]);
+        const hostileRoot = await writeRawTree(shadow.gitDir, [{ mode: '40000', name: '..', oid: badTree }, { mode: '40000', name: 'characters', oid: characters }]);
+        const hostile = await commitTree(shadow.gitDir, hostileRoot, [first.oid]);
+        await git.writeRef({ fs: atomicFs, gitdir: shadow.gitDir, ref: 'refs/heads/main', value: hostile, force: true });
+        await snapshot(['characters']);
+        expect(fs.existsSync(path.join(root, 'settings.json'))).toBe(false);
+        expect(fs.existsSync(path.join(shadow.peerDir, 'settings.json'))).toBe(false);
+        expect(fs.existsSync(path.join(root, '.sync', 'settings.json'))).toBe(false);
     });
 });

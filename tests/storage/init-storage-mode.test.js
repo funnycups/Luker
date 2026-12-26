@@ -1,7 +1,9 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import mysql from 'mysql2/promise';
 import pg from 'pg';
 import { initStorage, getStorageEngine } from '../../src/storage/index.js';
@@ -16,8 +18,11 @@ const MYSQL_ROOT_URL = process.env.LUKER_TEST_MYSQL_ROOT_URL || 'mysql://root:ro
 const PG_ROOT_URL = process.env.LUKER_TEST_POSTGRES_URL || 'postgresql://luker:postgres@127.0.0.1:55432/luker_test';
 const skipMysql = !!process.env.LUKER_DISABLE_MYSQL_TESTS;
 const skipPostgres = !!process.env.LUKER_DISABLE_POSTGRES_TESTS;
+const skipLocal = process.env.LUKER_SKIP_LOCAL_HARNESSES === '1';
 
-describe('initStorage mode switch', () => {
+const describeLocal = skipLocal ? () => {} : describe;
+
+describeLocal('initStorage mode switch', () => {
     let tmpDir;
     beforeEach(() => {
         tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-init-mode-'));
@@ -77,6 +82,33 @@ describe('initStorage mode switch', () => {
             directoriesByHandle: () => ({ root: tmpDir }),
             postgres: {},
         })).rejects.toThrow(/mode=postgres requires storage\.postgres\.url/);
+    });
+});
+
+describeLocal('storage barrel lazy SQLite loading', () => {
+    const storageIndex = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../src/storage/index.js');
+
+    function countSqliteModules(body) {
+        const script = `
+import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
+const mod = await import(${JSON.stringify(storageIndex)});
+${body}
+const n = Object.keys(require.cache).filter(k => /better-sqlite3/.test(k)).length;
+console.log(JSON.stringify({ n }));
+`;
+        const out = execFileSync('node', ['--input-type=module', '-e', script], { encoding: 'utf8' });
+        return JSON.parse(out.trim().split('\n').pop()).n;
+    }
+
+    test('importing the storage barrel does not load better-sqlite3', () => {
+        expect(countSqliteModules('')).toBe(0);
+    });
+
+    test('initStorage({ mode: "sqlite" }) loads better-sqlite3', () => {
+        expect(countSqliteModules(
+            'await mod.initStorage({ mode: "sqlite", directoriesByHandle: () => ({ root: "/tmp" }) });',
+        )).toBeGreaterThan(0);
     });
 });
 

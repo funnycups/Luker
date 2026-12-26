@@ -224,7 +224,10 @@ describe.each(CONTRACT_HARNESSES)('captured conditional identity controls on $na
     });
 });
 
-describe.each(CONTRACT_HARNESSES.filter(h => h.name === 'FsEngine'))('captured filenames on $name', ({ make }) => {
+const fsOnly = CONTRACT_HARNESSES.filter(h => h.name === 'FsEngine');
+const describeFs = fsOnly.length ? describe.each(fsOnly) : () => {};
+
+describeFs('captured filenames on $name', ({ make }) => {
     test('conditional deletion retains the actual legacy extension spelling', async () => {
         const h = await make();
         try {

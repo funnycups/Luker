@@ -30,15 +30,11 @@ describe.each(ENDPOINT_HARNESSES)('chat incremental backup on $name', ({ mode })
             mode,
             mount: (app) => { app.use('/api/chats', chatsRouter); },
         });
-        // The harness already pre-creates backups/, but be explicit:
-        // some endpoints check for the directory before writing.
         fs.mkdirSync(harness.dirs.backups, { recursive: true });
-        // Pre-seed a solo chat so /append, /patch, /meta/patch, and /state/patch
-        // (solo branch) have something to mutate.
-        await getChatRepo().save(harness.handle, 'Alice', 'c1', HEADER, MESSAGES, null);
     });
 
     test('fixture cleanup writes the latest pending backup before releasing its data root', async () => {
+        await getChatRepo().save(harness.handle, 'Alice', 'c1', HEADER, MESSAGES, null);
         const directory = await currentScopeForResources().directory('retained chat backup observation');
         harness.dirs.backups = directory.path;
         for (const message of ['leading lifecycle reply', 'pending lifecycle reply']) {
@@ -56,129 +52,74 @@ describe.each(ENDPOINT_HARNESSES)('chat incremental backup on $name', ({ mode })
         expect(fs.existsSync(harness.dataRoot)).toBe(false);
     });
 
-    test('REGRESSION: solo /append triggers chat backup', async () => {
-        const fetched = await getChatRepo().get(harness.handle, 'Alice', 'c1');
-        const res = await request(harness.server)
+    test('REGRESSION: solo /append, /patch, /meta/patch, and /state/patch each trigger chat backup', async () => {
+        for (const charName of ['SoloAppend', 'SoloPatch', 'SoloMeta', 'SoloState']) {
+            await getChatRepo().save(harness.handle, charName, 'c1', { ...HEADER, character_name: charName }, MESSAGES, null);
+        }
+
+        const cAppend = await getChatRepo().get(harness.handle, 'SoloAppend', 'c1');
+        await request(harness.server)
             .post('/api/chats/append')
-            .send({
-                avatar_url: 'Alice.png',
-                file_name: 'c1',
-                integrity: fetched.integrity,
-                messages: [{ name: 'Alice', mes: 'a fresh reply' }],
-            });
-        expect(res.status).toBe(200);
-        expect(listBackupFiles(harness, 'alice').length).toBeGreaterThan(0);
-    });
+            .send({ avatar_url: 'SoloAppend.png', file_name: 'c1', integrity: cAppend.integrity, messages: [{ name: 'Alice', mes: 'a fresh reply' }] })
+            .expect(200);
+        expect(listBackupFiles(harness, 'soloappend').length).toBeGreaterThan(0);
 
-    test('REGRESSION: solo /patch triggers chat backup', async () => {
-        const fetched = await getChatRepo().get(harness.handle, 'Alice', 'c1');
-        const res = await request(harness.server)
+        const cPatch = await getChatRepo().get(harness.handle, 'SoloPatch', 'c1');
+        await request(harness.server)
             .post('/api/chats/patch')
-            .send({
-                avatar_url: 'Alice.png',
-                file_name: 'c1',
-                integrity: fetched.integrity,
-                operations: [{ op: 'replace', path: '/0/mes', value: 'edited via patch' }],
-            });
-        expect(res.status).toBe(200);
-        expect(listBackupFiles(harness, 'alice').length).toBeGreaterThan(0);
-    });
+            .send({ avatar_url: 'SoloPatch.png', file_name: 'c1', integrity: cPatch.integrity, operations: [{ op: 'replace', path: '/0/mes', value: 'edited via patch' }] })
+            .expect(200);
+        expect(listBackupFiles(harness, 'solopatch').length).toBeGreaterThan(0);
 
-    test('REGRESSION: solo /meta/patch triggers chat backup', async () => {
-        const fetched = await getChatRepo().get(harness.handle, 'Alice', 'c1');
-        const res = await request(harness.server)
+        const cMeta = await getChatRepo().get(harness.handle, 'SoloMeta', 'c1');
+        await request(harness.server)
             .post('/api/chats/meta/patch')
-            .send({
-                avatar_url: 'Alice.png',
-                file_name: 'c1',
-                integrity: fetched.integrity,
-                operations: [{ op: 'add', path: '/theme', value: 'noir' }],
-            });
-        expect(res.status).toBe(200);
-        expect(listBackupFiles(harness, 'alice').length).toBeGreaterThan(0);
-    });
+            .send({ avatar_url: 'SoloMeta.png', file_name: 'c1', integrity: cMeta.integrity, operations: [{ op: 'add', path: '/theme', value: 'noir' }] })
+            .expect(200);
+        expect(listBackupFiles(harness, 'solometa').length).toBeGreaterThan(0);
 
-    test('REGRESSION: solo /state/patch triggers chat backup', async () => {
-        const res = await request(harness.server)
+        await request(harness.server)
             .post('/api/chats/state/patch')
-            .send({
-                avatar_url: 'Alice.png',
-                file_name: 'c1',
-                namespace: 'demo',
-                operations: [{ op: 'add', path: '/k', value: 'v' }],
-            });
-        expect(res.status).toBe(200);
-        expect(listBackupFiles(harness, 'alice').length).toBeGreaterThan(0);
+            .send({ avatar_url: 'SoloState.png', file_name: 'c1', namespace: 'demo', operations: [{ op: 'add', path: '/k', value: 'v' }] })
+            .expect(200);
+        expect(listBackupFiles(harness, 'solostate').length).toBeGreaterThan(0);
     });
 
-    test('REGRESSION: group /save triggers chat backup', async () => {
-        const gid = 'gsave';
-        const res = await request(harness.server)
+    test('REGRESSION: group /save, /append, /patch, /meta/patch, and /state/patch each trigger chat backup', async () => {
+        await request(harness.server)
             .post('/api/chats/group/save')
-            .send({
-                id: gid,
-                chat: [HEADER, ...MESSAGES],
-            });
-        expect(res.status).toBe(200);
+            .send({ id: 'gsave', chat: [HEADER, ...MESSAGES] })
+            .expect(200);
         expect(listBackupFiles(harness, 'gsave').length).toBeGreaterThan(0);
-    });
 
-    test('REGRESSION: group /append triggers chat backup', async () => {
-        const gid = 'gappend';
-        await getChatRepo().save(harness.handle, '', gid, HEADER, MESSAGES, null,
-            { isGroup: true, groupId: gid });
-        const res = await request(harness.server)
+        for (const gid of ['gappend', 'gpatch', 'gmeta', 'gstate']) {
+            await getChatRepo().save(harness.handle, '', gid, HEADER, MESSAGES, null, { isGroup: true, groupId: gid });
+        }
+
+        await request(harness.server)
             .post('/api/chats/group/append')
-            .send({ id: gid, messages: [{ name: 'Bot', mes: 'group reply' }] });
-        expect(res.status).toBe(200);
+            .send({ id: 'gappend', messages: [{ name: 'Bot', mes: 'group reply' }] })
+            .expect(200);
         expect(listBackupFiles(harness, 'gappend').length).toBeGreaterThan(0);
-    });
 
-    test('REGRESSION: group /patch triggers chat backup', async () => {
-        const gid = 'gpatch';
-        await getChatRepo().save(harness.handle, '', gid, HEADER, MESSAGES, null,
-            { isGroup: true, groupId: gid });
-        const fetched = await getChatRepo().get(harness.handle, '', gid, { isGroup: true, groupId: gid });
-        const res = await request(harness.server)
+        const gPatch = await getChatRepo().get(harness.handle, '', 'gpatch', { isGroup: true, groupId: 'gpatch' });
+        await request(harness.server)
             .post('/api/chats/group/patch')
-            .send({
-                id: gid,
-                integrity: fetched.integrity,
-                operations: [{ op: 'replace', path: '/body/0/mes', value: 'group edit' }],
-            });
-        expect(res.status).toBe(200);
+            .send({ id: 'gpatch', integrity: gPatch.integrity, operations: [{ op: 'replace', path: '/body/0/mes', value: 'group edit' }] })
+            .expect(200);
         expect(listBackupFiles(harness, 'gpatch').length).toBeGreaterThan(0);
-    });
 
-    test('REGRESSION: group /meta/patch triggers chat backup', async () => {
-        const gid = 'gmeta';
-        await getChatRepo().save(harness.handle, '', gid, HEADER, MESSAGES, null,
-            { isGroup: true, groupId: gid });
-        const fetched = await getChatRepo().get(harness.handle, '', gid, { isGroup: true, groupId: gid });
-        const res = await request(harness.server)
+        const gMeta = await getChatRepo().get(harness.handle, '', 'gmeta', { isGroup: true, groupId: 'gmeta' });
+        await request(harness.server)
             .post('/api/chats/group/meta/patch')
-            .send({
-                id: gid,
-                integrity: fetched.integrity,
-                operations: [{ op: 'add', path: '/theme', value: 'sunset' }],
-            });
-        expect(res.status).toBe(200);
+            .send({ id: 'gmeta', integrity: gMeta.integrity, operations: [{ op: 'add', path: '/theme', value: 'sunset' }] })
+            .expect(200);
         expect(listBackupFiles(harness, 'gmeta').length).toBeGreaterThan(0);
-    });
 
-    test('REGRESSION: group /state/patch triggers chat backup', async () => {
-        const gid = 'gstate';
-        await getChatRepo().save(harness.handle, '', gid, HEADER, MESSAGES, null,
-            { isGroup: true, groupId: gid });
-        const res = await request(harness.server)
+        await request(harness.server)
             .post('/api/chats/state/patch')
-            .send({
-                is_group: true,
-                id: gid,
-                namespace: 'demo',
-                operations: [{ op: 'add', path: '/k', value: 'v' }],
-            });
-        expect(res.status).toBe(200);
+            .send({ is_group: true, id: 'gstate', namespace: 'demo', operations: [{ op: 'add', path: '/k', value: 'v' }] })
+            .expect(200);
         expect(listBackupFiles(harness, 'gstate').length).toBeGreaterThan(0);
     });
 });

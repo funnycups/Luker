@@ -127,7 +127,9 @@ async function buildDbSourceZip(zipPath, { handle, engine, kind }) {
     });
 }
 
-describe('materializeTransientSource — fs', () => {
+const describeLocal = process.env.LUKER_SKIP_LOCAL_HARNESSES === '1' ? () => {} : describe;
+
+describeLocal('materializeTransientSource — fs', () => {
     let dataRoot;
     beforeEach(() => { dataRoot = makeTempDataRoot(); });
     afterEach(() => fs.rmSync(dataRoot, { recursive: true, force: true }));
@@ -237,7 +239,7 @@ describe('materializeTransientSource — fs', () => {
     });
 });
 
-describe('materializeTransientSource — sqlite', () => {
+describeLocal('materializeTransientSource — sqlite', () => {
     let dataRoot;
     beforeEach(() => { dataRoot = makeTempDataRoot(); });
     afterEach(() => fs.rmSync(dataRoot, { recursive: true, force: true }));

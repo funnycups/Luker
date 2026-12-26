@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import request from 'supertest';
 import { randomUUID } from 'node:crypto';
-import { ENDPOINT_HARNESSES, makeEndpointHarness } from '../harness/endpoint-harness.js';
+import { ALL_ENDPOINT_HARNESSES as ENDPOINT_HARNESSES, makeEndpointHarness } from '../harness/endpoint-harness.js';
 import { router as chatsRouter } from '../../../src/endpoints/chats.js';
 import { invalidateRecentChatIndex } from '../../../src/chats/recent-index.js';
 import { router as groupsRouter } from '../../../src/endpoints/groups.js';

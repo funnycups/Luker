@@ -158,18 +158,27 @@ export function makeMultiHandleFsEngine({ root }) {
 // Parameterize Repo contract tests via `describe.each(CONTRACT_HARNESSES)`.
 // Each entry exposes `name` (engine label for the test description) and
 // `make` (async factory returning the harness object).
-const harnesses = [
-    { name: 'FsEngine', make: makeTempFsEngineHarness },
-    { name: 'SqliteEngine', make: makeTempSqliteEngineHarness },
+const allHarnesses = [
+    { name: 'FsEngine', make: makeTempFsEngineHarness, local: true },
+    { name: 'SqliteEngine', make: makeTempSqliteEngineHarness, local: true },
 ];
 // MysqlEngine: include unless explicitly disabled. The local dev container at
 // 127.0.0.1:53306 is the default; CI / non-DB envs set the disable flag.
 if (!process.env.LUKER_DISABLE_MYSQL_TESTS) {
-    harnesses.push({ name: 'MysqlEngine', make: makeTempMysqlEngineHarness });
+    allHarnesses.push({ name: 'MysqlEngine', make: makeTempMysqlEngineHarness, local: false });
 }
 // PgEngine: include unless explicitly disabled. The local dev container at
 // 127.0.0.1:55432 is the default; CI / non-DB envs set the disable flag.
 if (!process.env.LUKER_DISABLE_POSTGRES_TESTS) {
-    harnesses.push({ name: 'PgEngine', make: makeTempPgEngineHarness });
+    allHarnesses.push({ name: 'PgEngine', make: makeTempPgEngineHarness, local: false });
 }
-export const CONTRACT_HARNESSES = harnesses;
+
+// Full enabled matrix (always retains FsEngine + SqliteEngine even when
+// LUKER_SKIP_LOCAL_HARNESSES=1 — used by SQL-only cross-engine matrix suites
+// that are excluded from storage-local).
+export const ALL_CONTRACT_HARNESSES = allHarnesses.map(({ name, make }) => ({ name, make }));
+
+const skipLocal = process.env.LUKER_SKIP_LOCAL_HARNESSES === '1';
+export const CONTRACT_HARNESSES = allHarnesses
+    .filter((entry) => !skipLocal || !entry.local)
+    .map(({ name, make }) => ({ name, make }));

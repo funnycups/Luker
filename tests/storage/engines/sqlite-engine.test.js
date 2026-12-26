@@ -1,7 +1,9 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import Database from 'better-sqlite3';
 import { SqliteEngine } from '../../../src/storage/engines/sqlite-engine.js';
+import { initSchema } from '../../../src/storage/engines/sqlite-schema.js';
 
 describe('SqliteEngine scaffolding', () => {
     let tmpDir, dbPath, engine;
@@ -245,5 +247,80 @@ describe('SqliteEngine scaffolding', () => {
 
         const usage = await engine.getUserStorageUsage(handle);
         expect(usage.totalBytes).toBeGreaterThan(0);
+    });
+});
+
+describe('SqliteEngine.closeHandle', () => {
+    let tmpDir, engine, dbPath;
+    const handle = 'a';
+
+    beforeEach(() => {
+        tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-sqlite-close-handle-'));
+        engine = new SqliteEngine({
+            directoriesByHandle: () => ({ root: path.join(tmpDir, handle) }),
+        });
+        dbPath = path.join(tmpDir, handle, 'luker-storage.sqlite');
+    });
+
+    afterEach(() => {
+        try { engine.close(); } catch { /* may already be torn down */ }
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    });
+
+    test('next access after closeHandle reopens against the post-rename inode', async () => {
+        await engine.withTransaction(handle, async (tx) => {
+            await tx.putResource({ kind: 'settings', handle }, { doc: { marker: 'OLD' } });
+        });
+        expect(fs.existsSync(dbPath)).toBe(true);
+        expect(engine._dbs.has(handle)).toBe(true);
+
+        const replacementPath = path.join(tmpDir, 'replacement.sqlite');
+        const replacement = new Database(replacementPath);
+        replacement.pragma('journal_mode = WAL');
+        initSchema(replacement);
+        replacement.prepare('INSERT INTO settings (handle, doc, updated_at) VALUES (?, ?, ?)')
+            .run(handle, JSON.stringify({ marker: 'NEW' }), Date.now());
+        replacement.close();
+
+        for (const suffix of ['-wal', '-shm']) {
+            const p = dbPath + suffix;
+            if (fs.existsSync(p)) fs.unlinkSync(p);
+        }
+        fs.renameSync(replacementPath, dbPath);
+
+        const stale = await engine.withTransaction(handle, async (tx) =>
+            tx.getResource({ kind: 'settings', handle }));
+        expect(stale).toEqual({ marker: 'OLD' });
+
+        engine.closeHandle(handle);
+        expect(engine._dbs.has(handle)).toBe(false);
+
+        const fresh = await engine.withTransaction(handle, async (tx) =>
+            tx.getResource({ kind: 'settings', handle }));
+        expect(fresh).toEqual({ marker: 'NEW' });
+    });
+
+    test('closeHandle on an unopened handle is a no-op', () => {
+        expect(() => engine.closeHandle('never-opened')).not.toThrow();
+        expect(engine._dbs.has('never-opened')).toBe(false);
+    });
+
+    test('closeHandle only drops the target handle, leaving siblings open', async () => {
+        await engine.withTransaction(handle, async (tx) => {
+            await tx.putResource({ kind: 'settings', handle }, { doc: { marker: 'A' } });
+        });
+        await engine.withTransaction('other', async (tx) => {
+            await tx.putResource({ kind: 'settings', handle: 'other' }, { doc: { marker: 'B' } });
+        });
+        expect(engine._dbs.has(handle)).toBe(true);
+        expect(engine._dbs.has('other')).toBe(true);
+
+        engine.closeHandle(handle);
+
+        expect(engine._dbs.has(handle)).toBe(false);
+        expect(engine._dbs.has('other')).toBe(true);
+        const otherStill = await engine.withTransaction('other', async (tx) =>
+            tx.getResource({ kind: 'settings', handle: 'other' }));
+        expect(otherStill).toEqual({ marker: 'B' });
     });
 });

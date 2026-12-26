@@ -10,7 +10,7 @@ import { getGateState, setDirtyListener } from '../../../src/sync/in-progress-ga
 import { IncomingRefBackend } from '../../../src/sync/backends/lan/incoming.js';
 import { syncError } from '../../../src/sync/errors.js';
 import { getShadowPaths } from '../../../src/sync/shadow.js';
-import { CONTRACT_HARNESSES } from '../../storage/harness/contract-harness.js';
+import { makeTempSqliteEngineHarness } from '../../storage/harness/contract-harness.js';
 import { withNestedDirs } from '../_lib/nested-dirs.js';
 import { DirectoryBackend } from '../_lib/directory-backend.js';
 import { makeDevice, makeRemote, remoteHead } from '../_lib/devices.js';
@@ -152,8 +152,7 @@ describe('sync scheduler', () => {
     });
 
     test('a skip that never changes stops as stalled', async () => {
-        const sqlite = CONTRACT_HARNESSES.find(h => h.name === 'SqliteEngine');
-        const h = withNestedDirs(await sqlite.make());
+        const h = withNestedDirs(await makeTempSqliteEngineHarness());
         cleanups.push(() => h.cleanup());
         fs.mkdirSync(h.dirs.chats, { recursive: true });
         const orphan = await commitFiles(remotes.r1, { 'chats/Seraphina/c1.luker-state.mg.json': '{"v":1}' });

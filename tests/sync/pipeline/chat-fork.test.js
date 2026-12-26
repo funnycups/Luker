@@ -5,6 +5,7 @@ import path from 'node:path';
 
 import { ensureShadowRepo } from '../../../src/sync/shadow.js';
 import { readBlobBytes } from '../../../src/sync/pipeline/git-tree.js';
+import { normalizeDeviceLabel, MAX_DEVICE_LABEL_CHARS } from '../../../src/sync/device-label.js';
 import { formatForkTimestamp, branchChatBaseName, classifyChatPath, forkChat, listChatOnOwningGroup, MAX_CHAT_NAME_BYTES, MAX_CHAT_NAME_CHARS, MAX_FILE_NAME_BYTES } from '../../../src/sync/pipeline/chat-fork.js';
 import { writeBlob } from '../_lib/commits.js';
 
@@ -216,5 +217,19 @@ describe('forkChat', () => {
         const files = new Map([['chats/S/c - Sync conflict Phone 2026-10-13 09.05.luker-state.mg.json', await blobFile('{}')]]);
         const result = await fork(files, new Map([['chats/S/c.jsonl', await blobFile(header)]]), 'chats/S/c.jsonl');
         expect(result.branchPath).toBe('chats/S/c - Sync conflict Phone 2026-10-13 09.05 (2).jsonl');
+    });
+});
+
+describe('normalizeDeviceLabel', () => {
+    test('strips control characters, collapses whitespace, caps length, and handles empty values', () => {
+        expect(normalizeDeviceLabel('  Desk\u0000\u0007\n\r\tPhone\u001b[31m  \u2028x ')).toBe('Desk Phone[31m x');
+        expect(MAX_DEVICE_LABEL_CHARS).toBe(MAX_FILE_NAME_BYTES);
+        const label = normalizeDeviceLabel(`${'x'.repeat(10_000)}\n`);
+        expect([...label]).toHaveLength(MAX_DEVICE_LABEL_CHARS);
+        expect(normalizeDeviceLabel(`${'a'.repeat(MAX_DEVICE_LABEL_CHARS - 1)} b`)).toBe('a'.repeat(MAX_DEVICE_LABEL_CHARS - 1));
+        expect([...normalizeDeviceLabel('😀'.repeat(10_000))]).toHaveLength(MAX_DEVICE_LABEL_CHARS);
+        for (const value of [undefined, null, 5, {}, '', ' \n\t ', '\u0000\u0001']) {
+            expect(normalizeDeviceLabel(value)).toBe('');
+        }
     });
 });
