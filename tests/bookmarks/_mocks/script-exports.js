@@ -168,6 +168,7 @@ export const SCRIPT_EXPORT_NAMES = Object.freeze([
   "getOverswipeBehavior",
   "getPastCharacterChats",
   "getPendingFileAttachments",
+  "getPerformanceWatchdog",
   "getPresetState",
   "getPresetStateBatch",
   "getRequestHeaders",

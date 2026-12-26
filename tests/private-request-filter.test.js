@@ -15,6 +15,7 @@ jest.unstable_mockModule('node:tls', () => ({
 
 jest.unstable_mockModule('node:dns', () => ({
     default: { promises: { lookup: mockLookup } },
+    promises: { lookup: mockLookup },
 }));
 
 jest.unstable_mockModule('../src/util.js', () => ({

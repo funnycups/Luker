@@ -80,7 +80,6 @@ module.exports = {
             // of the repo formatting rules.
             files: [
                 'bookmarks/_mocks/script-exports.js',
-                'bookmarks/_mocks/group-chats-exports.js',
             ],
             rules: {
                 'indent': ['error', 2],
