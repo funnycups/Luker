@@ -14,13 +14,24 @@ import { randomUUID } from 'node:crypto';
 import { findNameMatch } from '../../util.js';
 
 export class SqliteTransaction {
-    constructor({ db, handle, directoriesByHandle, settingsCache = null, getSettingsWriteEpoch = null }) {
+    constructor({
+        db,
+        handle,
+        directoriesByHandle,
+        settingsCache = null,
+        getSettingsWriteEpoch = null,
+        presetCache = null,
+        getPresetWriteEpoch = null,
+    }) {
         this._db = db;
         this._handle = handle;
         this._directoriesByHandle = directoriesByHandle;
         this._settingsCache = settingsCache;
         this._getSettingsWriteEpoch = getSettingsWriteEpoch;
         this._settingsMutated = false;
+        this._presetCache = presetCache;
+        this._getPresetWriteEpoch = getPresetWriteEpoch;
+        this._mutatedPresetKeys = new Set();
         this._handlers = new Map();
         registerChatHandler(this);
         registerSettingsHandler(this);
@@ -380,6 +391,10 @@ function presetKeyToParams(key) {
     return { handle: key.handle, dir_key: key.dirKey, name: key.name };
 }
 
+function presetCacheKey(p) {
+    return `${p.handle}\0${p.dir_key}\0${p.name}`;
+}
+
 export function registerPresetHandler(tx) {
     const db = tx._db;
     const stmt = {
@@ -396,6 +411,46 @@ export function registerPresetHandler(tx) {
         delSidecar: db.prepare('DELETE FROM preset_states WHERE handle=? AND dir_key=? AND name=? AND namespace=?'),
         listSidecars: db.prepare('SELECT namespace FROM preset_states WHERE handle=? AND dir_key=? AND name=?'),
     };
+    function readPresetCacheEntry(p) {
+        const cacheKey = presetCacheKey(p);
+        if (!tx._presetCache || tx._mutatedPresetKeys.has(cacheKey)) {
+            const row = stmt.get.get(p.handle, p.dir_key, p.name);
+            if (!row) return { exists: false };
+            try {
+                const parsed = JSON.parse(row.doc);
+                if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                    return { exists: true, valid: true, value: parsed, cacheEntry: null };
+                }
+                return { exists: true, valid: false, detail: 'Preset document is not valid JSON.' };
+            } catch {
+                return { exists: true, valid: false, detail: 'Preset document is not valid JSON.' };
+            }
+        }
+        const dataVersion = db.pragma('data_version', { simple: true });
+        const writeEpoch = tx._getPresetWriteEpoch ? tx._getPresetWriteEpoch() : 0;
+        const cached = tx._presetCache.get(cacheKey);
+        if (cached && cached.dataVersion === dataVersion && cached.writeEpoch === writeEpoch) {
+            return { exists: true, valid: true, value: cached.value, cacheEntry: cached.cacheEntry };
+        }
+        const row = stmt.get.get(p.handle, p.dir_key, p.name);
+        if (!row) {
+            tx._presetCache.delete(cacheKey);
+            return { exists: false };
+        }
+        let parsed;
+        try {
+            parsed = JSON.parse(row.doc);
+        } catch {
+            tx._presetCache.delete(cacheKey);
+            return { exists: true, valid: false, detail: 'Preset document is not valid JSON.' };
+        }
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            tx._presetCache.delete(cacheKey);
+            return { exists: true, valid: false, detail: 'Preset document is not valid JSON.' };
+        }
+        const stored = tx._presetCache.store(cacheKey, { dataVersion, writeEpoch, value: parsed });
+        return { exists: true, valid: true, value: stored.value, cacheEntry: stored.cacheEntry };
+    }
     tx._handlers.set('preset', {
         get(key) {
             const p = presetKeyToParams(key);
@@ -419,29 +474,22 @@ export function registerPresetHandler(tx) {
             return parsed;
         },
         read(key) {
-            const p = presetKeyToParams(key);
-            const row = stmt.get.get(p.handle, p.dir_key, p.name);
-            if (!row) return { exists: false };
-            try {
-                const parsed = JSON.parse(row.doc);
-                if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-                    return { exists: true, valid: true, value: parsed };
-                }
-                return { exists: true, valid: false, detail: 'Preset document is not valid JSON.' };
-            } catch {
-                return { exists: true, valid: false, detail: 'Preset document is not valid JSON.' };
-            }
+            return readPresetCacheEntry(presetKeyToParams(key));
         },
         put(key, record) {
             assertSafeRepoNameShape(key.name, { field: 'preset.name' });
             const p = presetKeyToParams(key);
             stmt.upsert.run(p.handle, p.dir_key, p.name, JSON.stringify(record.doc), Date.now());
+            tx._mutatedPresetKeys.add(presetCacheKey(p));
         },
         delete(key) {
             const p = presetKeyToParams(key);
             // Cascade sidecars manually (no FK).
             stmt.delSidecarsForPreset.run(p.handle, p.dir_key, p.name);
             const result = stmt.del.run(p.handle, p.dir_key, p.name);
+            if (result.changes > 0) {
+                tx._mutatedPresetKeys.add(presetCacheKey(p));
+            }
             return result.changes > 0;
         },
         list(filter) {

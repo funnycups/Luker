@@ -222,24 +222,24 @@ export function rewriteSqliteHandle(filePath, handle) {
     }
 }
 
-function estimateSettingsEntryBytes(entry) {
+function estimateDocumentEntryBytes(entry) {
     return entry._baseBytes + entry.cacheEntry.derived.estimatedBytes;
 }
 
 /**
- * Creates a byte-bounded LRU cache for per-handle parsed settings documents and
- * their lazily attached derived metadata, mirroring the FS JSON-file cache:
- * entries exceeding `budgetBytes` keep at most a single pinned slot without
- * evicting smaller LRU entries.
+ * Creates a byte-bounded LRU cache for parsed SQLite JSON documents and their
+ * lazily attached derived metadata, mirroring the FS JSON-file cache: entries
+ * exceeding `budgetBytes` keep at most a single pinned slot without evicting
+ * smaller LRU entries.
  * @param {number} [budgetBytes]
  */
-function createSettingsReadCache(budgetBytes = resolveDefaultJsonFileCacheBytes()) {
-    const lru = new ByteBoundedLruMap(budgetBytes, { sizeOf: estimateSettingsEntryBytes });
+function createDocumentReadCache(budgetBytes = resolveDefaultJsonFileCacheBytes()) {
+    const lru = new ByteBoundedLruMap(budgetBytes, { sizeOf: estimateDocumentEntryBytes });
     /** @type {{ key: string, entry: any } | null} */
     let pinnedOversized = null;
 
-    function clearPinnedIfMatches(handle) {
-        if (pinnedOversized?.key === handle) {
+    function clearPinnedIfMatches(key) {
+        if (pinnedOversized?.key === key) {
             pinnedOversized = null;
         }
     }
@@ -248,43 +248,53 @@ function createSettingsReadCache(budgetBytes = resolveDefaultJsonFileCacheBytes(
         get size() { return lru.size; },
         get totalBytes() { return lru.totalBytes; },
         get budgetBytes() { return lru.budgetBytes; },
-        get(handle) {
-            const cached = lru.get(handle);
+        get(key) {
+            const cached = lru.get(key);
             if (cached !== undefined) {
                 return cached;
             }
-            if (pinnedOversized?.key === handle) {
+            if (pinnedOversized?.key === key) {
                 return pinnedOversized.entry;
             }
             return undefined;
         },
-        store(handle, { dataVersion, writeEpoch, value }) {
+        store(key, { dataVersion, writeEpoch, value }) {
             const entry = {
                 dataVersion,
                 writeEpoch,
                 value,
                 cacheEntry: {
                     derived: createTrackedDerivedMap(() => {
-                        if (lru.peek(handle) === entry) {
-                            const retained = lru.updateSize(handle);
+                        if (lru.peek(key) === entry) {
+                            const retained = lru.updateSize(key);
                             if (!retained) {
-                                pinnedOversized = { key: handle, entry };
+                                pinnedOversized = { key, entry };
                             }
                         }
                     }),
                 },
                 _baseBytes: estimateHeapBytes(value) + 128,
             };
-            if (lru.set(handle, entry)) {
-                clearPinnedIfMatches(handle);
+            if (lru.set(key, entry)) {
+                clearPinnedIfMatches(key);
             } else {
-                pinnedOversized = { key: handle, entry };
+                pinnedOversized = { key, entry };
             }
             return entry;
         },
-        delete(handle) {
-            lru.delete(handle);
-            clearPinnedIfMatches(handle);
+        delete(key) {
+            lru.delete(key);
+            clearPinnedIfMatches(key);
+        },
+        deleteByPrefix(prefix) {
+            for (const key of [...lru.keys()]) {
+                if (typeof key === 'string' && key.startsWith(prefix)) {
+                    lru.delete(key);
+                }
+            }
+            if (pinnedOversized && typeof pinnedOversized.key === 'string' && pinnedOversized.key.startsWith(prefix)) {
+                pinnedOversized = null;
+            }
         },
         clear() {
             lru.clear();
@@ -294,7 +304,11 @@ function createSettingsReadCache(budgetBytes = resolveDefaultJsonFileCacheBytes(
 }
 
 export class SqliteEngine {
-    constructor({ directoriesByHandle, settingsCacheBudgetBytes = resolveDefaultJsonFileCacheBytes() }) {
+    constructor({
+        directoriesByHandle,
+        settingsCacheBudgetBytes = resolveDefaultJsonFileCacheBytes(),
+        presetCacheBudgetBytes = resolveDefaultJsonFileCacheBytes(),
+    }) {
         if (typeof directoriesByHandle !== 'function') {
             throw new TypeError('SqliteEngine requires { directoriesByHandle: (handle) => dirs }');
         }
@@ -311,8 +325,12 @@ export class SqliteEngine {
         // Per-handle parsed settings cache validated by (PRAGMA data_version, writeEpoch).
         // `value` is treated as read-only by `read` / `getResourceField` callers;
         // `get` still parses fresh so mutating callers cannot corrupt cached objects.
-        this._settingsReadCache = createSettingsReadCache(settingsCacheBudgetBytes);
+        this._settingsReadCache = createDocumentReadCache(settingsCacheBudgetBytes);
         this._settingsWriteEpoch = new Map();
+        // Per-(handle, dirKey, name) parsed preset cache validated by
+        // (PRAGMA data_version, presetWriteEpoch) and evicted per-key on commit.
+        this._presetReadCache = createDocumentReadCache(presetCacheBudgetBytes);
+        this._presetWriteEpoch = new Map();
         this._closed = false;
     }
 
@@ -325,6 +343,22 @@ export class SqliteEngine {
     _invalidateSettingsCache(handle) {
         this._settingsReadCache.delete(handle);
         this._settingsWriteEpoch.set(handle, (this._settingsWriteEpoch.get(handle) || 0) + 1);
+    }
+
+    _invalidatePresetCache(handle) {
+        this._presetReadCache.deleteByPrefix(`${handle}\0`);
+        this._presetWriteEpoch.set(handle, (this._presetWriteEpoch.get(handle) || 0) + 1);
+    }
+
+    _invalidatePresetKeys(keys) {
+        for (const cacheKey of keys) {
+            this._presetReadCache.delete(cacheKey);
+        }
+    }
+
+    _invalidateHandleCaches(handle) {
+        this._invalidateSettingsCache(handle);
+        this._invalidatePresetCache(handle);
     }
 
     _dbFor(handle) {
@@ -371,7 +405,7 @@ export class SqliteEngine {
      */
     async deleteUser(handle) {
         this._assertOpen();
-        this._invalidateSettingsCache(handle);
+        this._invalidateHandleCaches(handle);
         const existing = this._dbs.get(handle);
         if (existing) {
             try { existing.close(); } catch { /* db may already be closed */ }
@@ -413,12 +447,12 @@ export class SqliteEngine {
                     ).run(handle);
                 }
                 db.exec('COMMIT');
-                this._invalidateSettingsCache(handle);
+                this._invalidateHandleCaches(handle);
             } catch (err) {
                 if (db.inTransaction !== false) {
                     try {
                         db.exec('ROLLBACK');
-                        this._invalidateSettingsCache(handle);
+                        this._invalidateHandleCaches(handle);
                     } catch (rollbackErr) {
                         this._evictWedgedDb(handle, db, 'after ROLLBACK failure');
                         throw new TransactionOutcomeUnknownError('ROLLBACK', err, rollbackErr);
@@ -550,7 +584,7 @@ export class SqliteEngine {
                             );
                         }
                         this._dbs.delete(handle);
-                        this._invalidateSettingsCache(handle);
+                        this._invalidateHandleCaches(handle);
                     }
                     // Drop any leftover WAL/SHM sidecars from the replaced DB before
                     // swapping the main file so stale frames never replay onto the
@@ -560,7 +594,7 @@ export class SqliteEngine {
                         fsPromises.rm(`${finalPath}-shm`, { force: true }),
                     ]);
                     await fsPromises.rename(tmpPath, finalPath);
-                    this._invalidateSettingsCache(handle);
+                    this._invalidateHandleCaches(handle);
                     return;
                 }
 
@@ -655,17 +689,17 @@ export class SqliteEngine {
                     }
                 }
                 liveDb.exec('COMMIT');
-                this._invalidateSettingsCache(handle);
+                this._invalidateHandleCaches(handle);
             } catch (err) {
                 if (liveDb.inTransaction !== false) {
                     try {
                         liveDb.exec('ROLLBACK');
-                        this._invalidateSettingsCache(handle);
+                        this._invalidateHandleCaches(handle);
                     } catch (rollbackErr) {
                         if (this._dbs.get(handle) === liveDb) {
                             this._dbs.delete(handle);
                         }
-                        this._invalidateSettingsCache(handle);
+                        this._invalidateHandleCaches(handle);
                         try {
                             if (liveDb.open !== false) liveDb.close();
                         } catch (closeErr) {
@@ -677,7 +711,7 @@ export class SqliteEngine {
                         if (this._dbs.get(handle) === liveDb) {
                             this._dbs.delete(handle);
                         }
-                        this._invalidateSettingsCache(handle);
+                        this._invalidateHandleCaches(handle);
                         try {
                             if (liveDb.open !== false) liveDb.close();
                         } catch (closeErr) {
@@ -810,7 +844,7 @@ export class SqliteEngine {
         if (this._dbs.get(handle) === db) {
             this._dbs.delete(handle);
         }
-        this._invalidateSettingsCache(handle);
+        this._invalidateHandleCaches(handle);
         try {
             if (db.open !== false) db.close();
         } catch (closeErr) {
@@ -833,6 +867,8 @@ export class SqliteEngine {
                 directoriesByHandle: this._directoriesByHandle,
                 settingsCache: this._settingsReadCache,
                 getSettingsWriteEpoch: () => this._settingsWriteEpoch.get(handle) || 0,
+                presetCache: this._presetReadCache,
+                getPresetWriteEpoch: () => this._presetWriteEpoch.get(handle) || 0,
             });
             // better-sqlite3 `db.transaction()` only wraps sync functions; we need to
             // await an async closure, so drive BEGIN/COMMIT/ROLLBACK manually.
@@ -843,19 +879,22 @@ export class SqliteEngine {
                 if (tx._settingsMutated) {
                     this._invalidateSettingsCache(handle);
                 }
+                if (tx._mutatedPresetKeys.size > 0) {
+                    this._invalidatePresetKeys(tx._mutatedPresetKeys);
+                }
                 return result;
             } catch (err) {
                 if (db.inTransaction !== false) {
                     try {
                         db.exec('ROLLBACK');
-                        this._invalidateSettingsCache(handle);
+                        this._invalidateHandleCaches(handle);
                     } catch (rollbackErr) {
                         // Connection may remain wedged in an open transaction; evict and
                         // close it so subsequent transactions open a fresh handle.
                         if (this._dbs.get(handle) === db) {
                             this._dbs.delete(handle);
                         }
-                        this._invalidateSettingsCache(handle);
+                        this._invalidateHandleCaches(handle);
                         try {
                             if (db.open !== false) db.close();
                         } catch (closeErr) {
@@ -867,15 +906,20 @@ export class SqliteEngine {
                         if (this._dbs.get(handle) === db) {
                             this._dbs.delete(handle);
                         }
-                        this._invalidateSettingsCache(handle);
+                        this._invalidateHandleCaches(handle);
                         try {
                             if (db.open !== false) db.close();
                         } catch (closeErr) {
                             console.error(`Failed to close SQLite database still in transaction for handle "${handle}":`, closeErr);
                         }
                     }
-                } else if (tx._settingsMutated) {
-                    this._invalidateSettingsCache(handle);
+                } else {
+                    if (tx._settingsMutated) {
+                        this._invalidateSettingsCache(handle);
+                    }
+                    if (tx._mutatedPresetKeys.size > 0) {
+                        this._invalidatePresetKeys(tx._mutatedPresetKeys);
+                    }
                 }
                 throw err;
             }
@@ -901,6 +945,8 @@ export class SqliteEngine {
         this._txTail.clear();
         this._settingsReadCache.clear();
         this._settingsWriteEpoch.clear();
+        this._presetReadCache.clear();
+        this._presetWriteEpoch.clear();
     }
 
     /**
@@ -931,7 +977,7 @@ export class SqliteEngine {
             db.close();
             this._dbs.delete(handle);
         }
-        this._invalidateSettingsCache(handle);
+        this._invalidateHandleCaches(handle);
         // Drop the per-handle tx tail too; any in-flight transaction
         // should already be drained by the caller's serialization, and a
         // dangling tail would keep the chained promise pinned in memory.
