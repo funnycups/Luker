@@ -97,7 +97,14 @@ describe('group generation controller activity lease, epoch fencing, and delete 
         endChatTransitionMock = jest.fn((expectedEpoch) => expectedEpoch === undefined || expectedEpoch === epoch);
         onReplayPersistedSettledMock = jest.fn(async () => {});
         editGroupMock = jest.fn(async () => {});
-        getGroupChatMock = jest.fn(async () => {});
+        getGroupChatMock = jest.fn(async (_groupId, _reload = false, { loadSequence: claimedLoadSequence = null } = {}) => {
+            const hasClaimedSequence = Number.isInteger(claimedLoadSequence);
+            if (hasClaimedSequence && claimedLoadSequence !== groupChatLoadSequence) {
+                return false;
+            }
+            const loadSequence = hasClaimedSequence ? claimedLoadSequence : ++groupChatLoadSequence;
+            return loadSequence === groupChatLoadSequence;
+        });
         sendMessageAsUserMock = jest.fn(async () => {});
         saveChatConditionalMock = jest.fn(async () => true);
         shouldAutoContinueMock = jest.fn(() => false);
@@ -130,9 +137,13 @@ describe('group generation controller activity lease, epoch fencing, and delete 
             if (!group || selectedGroup !== groupId) return null;
             const originatingChatId = group.chat_id;
             const loadSequence = peek ? groupChatLoadSequence : ++groupChatLoadSequence;
-            return (chatId = originatingChatId) => loadSequence === groupChatLoadSequence
+            const ownsChat = (chatId = originatingChatId) => loadSequence === groupChatLoadSequence
                 && selectedGroup === groupId
                 && groups.find(x => x.id === groupId)?.chat_id === chatId;
+            if (!peek) {
+                ownsChat.loadSequence = loadSequence;
+            }
+            return ownsChat;
         };
 
         controller = createGroupGenerationController({
@@ -513,6 +524,35 @@ describe('group generation controller activity lease, epoch fencing, and delete 
         expect(editGroupMock).not.toHaveBeenCalled();
         expect(endChatTransitionMock).toHaveBeenCalledTimes(1);
         expect(endChatTransitionMock).toHaveBeenCalledWith(epoch);
+    });
+
+    test('openGroupChat coordinates sequence ownership with getGroupChat and still aborts on mid-load preemption', async () => {
+        editGroupMock.mockClear();
+        getGroupChatMock.mockClear();
+        const sequenceBefore = groupChatLoadSequence;
+
+        await expect(controller.openGroupChat('grp-1', 'grp-chat-2', { skipSwitchGuard: true })).resolves.toBe(true);
+        expect(groupChatLoadSequence).toBe(sequenceBefore + 1);
+        expect(getGroupChatMock).toHaveBeenCalledWith('grp-1', false, { loadSequence: sequenceBefore + 1 });
+        expect(editGroupMock).toHaveBeenCalledTimes(1);
+        expect(editGroupMock).toHaveBeenCalledWith('grp-1', true, false);
+
+        // A concurrent standalone reload (which bumps groupChatLoadSequence) mid-load
+        // must still preempt openGroupChat so it returns false and skips editGroup.
+        editGroupMock.mockClear();
+        const loadGate = deferred();
+        getGroupChatMock.mockImplementationOnce(async (_groupId, _reload, { loadSequence: claimedLoadSequence = null } = {}) => {
+            await loadGate.promise;
+            return claimedLoadSequence === groupChatLoadSequence;
+        });
+
+        const preemptedOpen = controller.openGroupChat('grp-1', 'grp-chat-1', { skipSwitchGuard: true });
+        await new Promise((r) => setTimeout(r, 10));
+        groupChatLoadSequence += 1;
+        loadGate.resolve();
+
+        await expect(preemptedOpen).resolves.toBe(false);
+        expect(editGroupMock).not.toHaveBeenCalled();
     });
 
     test('replay_persisted stops remaining group members and drains recovery only after group generation unlocks', async () => {

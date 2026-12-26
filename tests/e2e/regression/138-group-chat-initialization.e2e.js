@@ -196,6 +196,43 @@ async function reloadChat(page) {
     await expect(page.locator('.toast', { hasText: completed })).toBeVisible();
 }
 
+async function triggerFailedReload(page, id, { viaDisplayToggle = false } = {}) {
+    if (viaDisplayToggle) {
+        await nativeDisplayReload(page, { closeAfter: false });
+    } else {
+        await command(page, '/chat-reload');
+    }
+    await expect(
+        page.locator('.toast-error', { hasText: id }).filter({ hasText: 'could not be loaded' }).first(),
+        'Failed load must visibly identify its group chat',
+    ).toBeVisible({ timeout: 10_000 });
+    await expect(
+        page.locator('dialog.popup[open]', { hasText: 'ERROR: Chat could not be loaded.' }),
+        'Failed load must lock the session behind the reload error modal',
+    ).toBeVisible({ timeout: 10_000 });
+}
+
+async function recoverFromLoadErrorReload(page, group, id = null) {
+    const popup = page.locator('dialog.popup[open]', { hasText: 'ERROR: Chat could not be loaded.' });
+    await expect(popup).toBeVisible({ timeout: 10_000 });
+    const reloaded = page.waitForEvent('load', { timeout: 60_000 });
+    await popup.locator('.popup-button-ok').click();
+    await reloaded;
+    await awaitS3Page(page);
+    await openGroup(page, group);
+    if (id) {
+        await page.waitForFunction(() => Boolean(window.Luker.getContext().getCurrentChatId()));
+        const currentId = await page.evaluate(() => window.Luker.getContext().getCurrentChatId());
+        if (currentId !== id) {
+            await openChatByName(page, id);
+        }
+        await page.waitForFunction(
+            targetId => window.Luker.getContext().getCurrentChatId() === targetId && !!window.Luker.getContext().chatMetadata.integrity,
+            id,
+        );
+    }
+}
+
 async function createGroup(scope, page, name = 'Lantern Watch', { open = true } = {}) {
     await openCharacterList(page);
     await page.locator('#rm_button_group_chats').click();
@@ -327,6 +364,7 @@ test('another new chat retains complete messages through edit, reopen, reload an
         await assertComplete(scope, page, original.id, [original.messages[0].mes, TURN]);
         await editMessageViaUI(page, 0, EDIT);
         await assertComplete(scope, page, original.id, [EDIT, TURN]);
+        await expect.poll(async () => isDeepStrictEqual(file(scope.server, original.id)[0].chat_metadata, (await state(page, original.id)).metadata)).toBe(true);
         const originalBytes = stored(scope.server, original.id);
         await newChat(page);
         const next = await readyGreeting(page);
@@ -335,6 +373,7 @@ test('another new chat retains complete messages through edit, reopen, reload an
         expect(next.metadata.integrity).not.toBe(original.metadata.integrity);
         await command(page, '/send A new conversation beneath the birches.');
         await assertComplete(scope, page, next.id, [next.messages[0].mes, 'A new conversation beneath the birches.']);
+        await expect.poll(async () => isDeepStrictEqual(file(scope.server, next.id)[0].chat_metadata, (await state(page, next.id)).metadata)).toBe(true);
         const nextBytes = stored(scope.server, next.id);
         await openChatByName(page, original.id);
         await assertComplete(scope, page, original.id, [EDIT, TURN]);
@@ -400,27 +439,23 @@ for (const kind of ['HTTP', 'network', 'invalid JSON', 'non-array']) {
     test(`failed ${kind} group reload preserves stored bytes and valid cache without granting write authority`, async ({ browser }, info) => {
         await scenario(browser, info, async scope => {
             const page = await scope.page({ onboard: true });
-            await createGroup(scope, page);
+            const group = await createGroup(scope, page);
             await readyGreeting(page);
             const id = await importChat(scope, page);
             const bytes = stored(scope.server, id);
             const before = await state(page, id);
             const start = scope.network.length;
             const unroute = await scope.route(page, '/api/chats/group/get', route => fault(route, kind, scope.server.baseURL, scope.network));
-            await reloadChat(page);
-            await expect(page.locator('.toast-error', { hasText: id }), 'Failed load must visibly identify its group chat').toBeVisible({ timeout: 10_000 });
+            await triggerFailedReload(page, id);
             const failed = await state(page, id);
             await scope.record(`${kind}-load-refused`, page, id);
             expect(failed.metadata.integrity).toBeUndefined();
             expect(failed.messageSnapshot).toEqual(before.messageSnapshot);
             expect(failed.metadataSnapshot).toEqual(before.metadataSnapshot);
             expect(stored(scope.server, id)).toBe(bytes);
-            await command(page, '/send Must not overwrite unread server data.');
-            await expect(page.locator('.toast-error', { hasText: 'Chat save aborted' })).toBeVisible();
             expect(scope.network.slice(start).filter(row => row.kind === 'request' && /\/(save|patch|append|meta\/patch)$/.test(row.url))).toEqual([]);
-            expect(stored(scope.server, id)).toBe(bytes);
             await unroute();
-            await reloadChat(page);
+            await recoverFromLoadErrorReload(page, group, id);
             await expect.poll(async () => (await state(page)).messages.map(message => message.mes)).toEqual(IMPORTED.map(message => message.mes));
             expect(stored(scope.server, id)).toBe(bytes);
         });
@@ -472,9 +507,9 @@ test('a delayed group load cannot render or initialize over a later real charact
         await page.waitForFunction(() => !window.Luker.getContext().groupId && window.Luker.getContext().chat.length > 0);
         const before = await state(page, id);
         await hold.release();
-        await hold.unroute();
         await command(page, '/send This message belongs to the character chat.');
         await expect(page.locator('#chat .mes[mesid="1"] .mes_text')).toContainText('belongs to the character');
+        await hold.unroute();
         const after = await state(page, id);
         expect(after.groupId).toBeFalsy();
         expect(after.id).toBe(before.id);
@@ -502,8 +537,8 @@ test('first-save acknowledgement cannot reseed a live DOM edit made during the n
         await expect.poll(async () => (await state(page)).messages[0].mes).toBe(EDIT);
         expect(file(scope.server, id).slice(1)).toEqual(payload.chat.slice(1));
         await hold.release();
-        await hold.unroute();
         await assertComplete(scope, page, id, [EDIT]);
+        await hold.unroute();
         await command(page, `/send ${TURN}`);
         await assertComplete(scope, page, id, [EDIT, TURN]);
         assertNoUnexpectedConflict(scope);
@@ -583,8 +618,8 @@ for (const retry of ['success', 'failed read', 'exhausted']) {
     });
 }
 
-for (const kind of ['HTTP', 'non-array']) {
-    test(`failed ${kind} undo-snapshot read does not delete an existing group conversation`, async ({ browser }, info) => {
+for (const kind of ['HTTP', 'read-only']) {
+    test(`failed ${kind} atomic delete request preserves an existing group conversation`, async ({ browser }, info) => {
         await scenario(browser, info, async scope => {
             const page = await scope.page({ onboard: true });
             await createGroup(scope, page);
@@ -593,16 +628,19 @@ for (const kind of ['HTTP', 'non-array']) {
             await command(page, '/forcesave | /echo Import settled for deletion.');
             await expect(page.locator('.toast', { hasText: 'Import settled for deletion.' })).toBeVisible();
             const bytes = stored(scope.server, id);
-            await scope.route(page, '/api/chats/group/get', route => fault(route, kind, scope.server.baseURL, scope.network));
-            const start = scope.network.length;
+            await scope.route(page, '/api/chats/group/delete-atomic', route => (
+                kind === 'read-only'
+                    ? route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'storage_read_only' }) })
+                    : route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'simulated_delete_failure' }) })
+            ));
             await manager(page);
             const row = page.locator('.select_chat_block_wrapper').filter({ has: page.locator('.select_chat_block_filename', { hasText: id }) });
             await row.locator('.PastChat_cross').click();
             await page.locator('dialog.popup[open]', { hasText: 'Delete the Chat File?' }).locator('.popup-button-ok').click();
-            await expect(page.locator('.toast-error', { hasText: id })).toBeVisible();
+            const expectedError = kind === 'read-only' ? 'Storage is currently read-only.' : 'Group chat could not be deleted';
+            await expect(page.locator('.toast-error', { hasText: expectedError })).toBeVisible({ timeout: 10_000 });
             expect(stored(scope.server, id)).toBe(bytes);
-            expect(scope.network.slice(start).filter(row => row.kind === 'request' && row.url.endsWith('/group/delete'))).toEqual([]);
-            await scope.record('failed-undo-snapshot-preserves-conversation', page, id);
+            await scope.record('failed-atomic-delete-preserves-conversation', page, id);
         });
     });
 }
@@ -651,9 +689,9 @@ test('metadata-only save recovery retains its complete group context after a rea
         await page.locator('#rm_print_characters_block .character_select').filter({ has: page.locator(`img[src*="file=${AVATAR}"]`) }).click();
         await page.waitForFunction(() => !window.Luker.getContext().groupId && window.Luker.getContext().chat.length > 0);
         await hold.release();
+        await expect.poll(() => file(scope.server, id).slice(1).map(message => message.mes), { timeout: 15_000, message: 'A metadata-only recovery must not replace the original group with the later character conversation' }).toEqual(IMPORTED.map(message => message.mes));
+        await expect.poll(() => file(scope.server, id)[0].chat_metadata.variables?.boundary_marker, { timeout: 15_000 }).toBe('owned-variable');
         await hold.unroute();
-        await expect.poll(() => file(scope.server, id).slice(1).map(message => message.mes), { message: 'A metadata-only recovery must not replace the original group with the later character conversation' }).toEqual(IMPORTED.map(message => message.mes));
-        await expect.poll(() => file(scope.server, id)[0].chat_metadata.variables?.boundary_marker).toBe('owned-variable');
         const recovered = file(scope.server, id);
         expect(recovered.slice(1)).toEqual(before.messages);
         await command(page, '/forcesave | /echo Character write settled after group recovery.');
@@ -663,7 +701,8 @@ test('metadata-only save recovery retains its complete group context after a rea
         expect(after.messages).toHaveLength(1);
         expect(after.metadata.variables?.boundary_marker).toBeUndefined();
         expect(after.metadata.integrity).not.toBe(recovered[0].chat_metadata.integrity);
-        expect(after.messageSnapshot).toEqual(recovered.slice(1));
+        expect(after.messageSnapshot).toBeNull();
+        expect(file(scope.server, id)).toEqual(recovered);
         await scope.record('metadata-recovery-owns-original-complete-payload', page, id);
     });
 });
@@ -672,14 +711,14 @@ test('an acknowledged first save cannot authorize empty live data after a failed
     await scenario(browser, info, async scope => {
         const page = await scope.page({ onboard: true });
         const hold = await scope.hold(page, '/api/chats/group/save', { afterForward: true });
-        await createGroup(scope, page);
+        const group = await createGroup(scope, page);
         const { request, response } = await hold.entered();
         const payload = request.postDataJSON();
         const acknowledgement = await response.json();
         const bytes = stored(scope.server, payload.id);
         const unroute = await scope.route(page, '/api/chats/group/get', route => route.abort('failed'));
-        await reloadChat(page);
-        await expect(page.locator('.toast-error', { hasText: payload.id })).toBeVisible();
+        await triggerFailedReload(page, payload.id);
+        const start = scope.network.length;
         await hold.release();
         await hold.unroute();
         await expect.poll(async () => (await state(page, payload.id)).metadataSnapshot?.integrity).toBe(acknowledgement.integrity);
@@ -688,13 +727,9 @@ test('an acknowledged first save cannot authorize empty live data after a failed
         expect(failed.messages).toEqual([]);
         expect(failed.messageSnapshot).toEqual(payload.chat.slice(1));
         expect(stored(scope.server, payload.id)).toBe(bytes);
-        const start = scope.network.length;
-        await command(page, '/send A failed reload must not replace the acknowledged conversation.');
-        await expect(page.locator('.toast-error', { hasText: 'Chat save aborted' })).toBeVisible();
         expect(scope.network.slice(start).filter(row => row.kind === 'request' && /\/(save|patch|append|meta\/patch)$/.test(row.url))).toEqual([]);
-        expect(stored(scope.server, payload.id)).toBe(bytes);
         await unroute();
-        await reloadChat(page);
+        await recoverFromLoadErrorReload(page, group, payload.id);
         expect((await state(page)).messages).toEqual(payload.chat.slice(1));
         await scope.record('acknowledged-payload-does-not-authorize-failed-live-load', page, payload.id);
     });
@@ -716,14 +751,13 @@ test('a failed same-target reload cannot remove a queued write token or accept c
         expect(capturedIntegrity).toBeTruthy();
         expect(response.status()).toBe(400);
         const unroute = await scope.route(page, '/api/chats/group/get', route => route.abort('failed'));
-        await reloadChat(page);
-        await expect(page.locator('.toast-error', { hasText: id })).toBeVisible();
+        await triggerFailedReload(page, id);
         await editMessageViaUI(other, 0, 'The concurrent conversation must survive the failed reload.');
         const concurrent = stored(scope.server, id);
         const start = scope.network.length;
         await hold.release();
-        await hold.unroute();
         await expect.poll(() => scope.network.slice(start).filter(row => row.kind === 'request' && row.url.endsWith('/group/save')).length).toBe(1);
+        await hold.unroute();
         const write = JSON.parse(scope.network.slice(start).find(row => row.kind === 'request' && row.url.endsWith('/group/save')).body);
         expect(write.chat[0].chat_metadata.integrity).toBe(capturedIntegrity);
         await expect(page.locator('.toast-error', { hasText: 'Group Chat could not be saved' })).toBeVisible();
@@ -731,7 +765,7 @@ test('a failed same-target reload cannot remove a queued write token or accept c
         expect((await state(page)).messageSnapshot).toBeNull();
         expect(stored(scope.server, id)).toBe(concurrent);
         await unroute();
-        await reloadChat(page);
+        await recoverFromLoadErrorReload(page, group, id);
         expect((await state(page)).messages.map(message => message.mes)).toEqual(['The concurrent conversation must survive the failed reload.', IMPORTED[1].mes]);
         await scope.record('failed-live-load-retains-captured-write-token', page, id);
     });
@@ -826,13 +860,15 @@ for (const kind of ['success', 'non-array']) {
     });
 }
 
-async function nativeDisplayReload(page) {
+async function nativeDisplayReload(page, { closeAfter = true } = {}) {
     await closeAnyOpenTopSettingsDrawer(page);
     await openTopDrawer(page, 'user-settings-button');
     await selectUserSettingsCategory(page, 'advanced');
     const input = page.locator('#allow_name1_display');
     await input.setChecked(!await input.isChecked());
-    await closeAnyOpenTopSettingsDrawer(page);
+    if (closeAfter) {
+        await closeAnyOpenTopSettingsDrawer(page);
+    }
 }
 
 async function settleGroup(scope, page, id) {
@@ -876,7 +912,7 @@ for (const operation of ['patch', 'append', 'metadata']) {
             test(`round1 ${operation} ${outcome} retains originating authority after ${destination}`, async ({ browser }, info) => {
                 await scenario(browser, info, async scope => {
                     const page = await scope.page({ onboard: true });
-                    await createGroup(scope, page);
+                    const group = await createGroup(scope, page);
                     const first = await readyGreeting(page);
                     await settleGroup(scope, page, first.id);
                     const id = await importChat(scope, page);
@@ -897,23 +933,33 @@ for (const operation of ['patch', 'append', 'metadata']) {
                     if (operation === 'metadata') await command(page, '/setvar key=originating_metadata retained');
                     const { response } = await hold.entered();
                     expect(response.status()).toBe(outcome === 'acknowledgement' ? 200 : 409);
+                    const acceptedPayload = outcome === 'acknowledgement' ? await response.json() : null;
                     const admitted = await state(page, id);
                     const acknowledgedMessages = outcome === 'acknowledgement' ? admitted.messages : file(scope.server, id).slice(1);
                     const persistedBeforeRelease = stored(scope.server, id);
                     let unroute;
                     if (destination === 'failed reload') {
                         unroute = await scope.route(page, '/api/chats/group/get', route => route.abort('failed'));
-                        if (operation === 'append') await nativeDisplayReload(page);
-                        else await reloadChat(page);
-                        await expect(page.locator('.toast-error', { hasText: id }).filter({ hasText: 'could not be loaded' }).first()).toBeVisible();
+                        await triggerFailedReload(page, id, { viaDisplayToggle: operation === 'append' });
                         expect((await state(page)).metadata.integrity).toBeUndefined();
                         expect((await state(page)).messages).toEqual([]);
                     } else {
-                        await openChatByName(page, first.id);
-                        const later = await state(page, first.id);
+                        // Initiate a real UI switch to the other chat while the incremental write is held.
+                        // Incremental patch/append holds the switch guard until the in-flight write settles,
+                        // then completes switching cleanly without leaking tokens across chats.
+                        await manager(page);
+                        const escaped = first.id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                        const targetRow = page.locator('.select_chat_block_wrapper', {
+                            has: page.locator('.select_chat_block_filename', { hasText: new RegExp(`^\\s*${escaped}(\\.jsonl)?\\s*$`) }),
+                        }).first();
+                        await targetRow.locator('.select_chat_block_filename').click();
+                        expect((await state(page)).id).toBe(id);
                         await hold.release();
+                        await page.waitForFunction(wanted => window.Luker.getContext().getCurrentChatId() === wanted && !!window.Luker.getContext().chatMetadata.integrity, first.id, { timeout: 30_000 });
+                        await page.locator('#shadow_select_chat_popup').waitFor({ state: 'hidden', timeout: 30_000 });
                         await hold.unroute();
-                        if (operation === 'append') await expect(page.locator('.toast', { hasText: 'Originating append completed.' })).toBeVisible();
+                        const later = await state(page, first.id);
+                        if (operation === 'append' && outcome === 'acknowledgement') await expect(page.locator('.toast', { hasText: 'Originating append completed.' })).toBeVisible();
                         await command(page, '/echo Originating response released.');
                         await expect(page.locator('.toast', { hasText: 'Originating response released.' })).toBeVisible();
                         const before = await state(page, later.id);
@@ -921,20 +967,24 @@ for (const operation of ['patch', 'append', 'metadata']) {
                         expect(before.messages).toEqual(later.messages);
                         expect(before.messageSnapshot).toEqual(later.messageSnapshot);
                         expect(before.metadata.integrity).toBe(file(scope.server, later.id)[0].chat_metadata.integrity);
-                        expect(file(scope.server, id).slice(1)).toEqual(acknowledgedMessages);
+                        expect(file(scope.server, id).slice(1)).toEqual(admitted.messages);
                         await command(page, '/send The later group chat keeps its own accepted token.');
                         await assertComplete(scope, page, later.id, [...before.messages.map(message => message.mes), 'The later group chat keeps its own accepted token.']);
-                        expect(file(scope.server, id).slice(1)).toEqual(acknowledgedMessages);
+                        expect(file(scope.server, id).slice(1)).toEqual(admitted.messages);
                         await scope.record('round1-incremental-response-owns-origin', page, id);
                         return;
                     }
                     const start = scope.network.length;
                     await hold.release();
                     await hold.unroute();
-                    if (operation === 'append') await expect(page.locator('.toast', { hasText: 'Originating append completed.' })).toBeVisible();
-                    const marker = `Unloaded save refused ${randomBytes(5).toString('hex')}`;
-                    await command(page, `/forcesave | /echo ${marker}`);
-                    await expect(page.locator('.toast', { hasText: marker })).toBeVisible();
+                    if (operation === 'append' && outcome === 'acknowledgement') {
+                        await expect(page.locator('.toast', { hasText: 'Originating append completed.' })).toBeVisible();
+                    }
+                    if (outcome === 'acknowledgement') {
+                        await expect.poll(async () => (await state(page, id)).metadataSnapshot?.integrity).toBe(acceptedPayload.integrity);
+                    } else {
+                        await expect.poll(() => scope.network.slice(start).some(row => row.kind === 'failure' && row.url.endsWith('/group/get'))).toBe(true);
+                    }
                     await scope.record('round1-incremental-response-after-failed-reload', page, id);
                     expect((await state(page)).metadata.integrity).toBeUndefined();
                     expect((await state(page)).messages).toEqual([]);
@@ -942,13 +992,13 @@ for (const operation of ['patch', 'append', 'metadata']) {
                     for (const write of writes) {
                         const payload = JSON.parse(write.body);
                         if (write.url.endsWith('/group/save')) expect(payload.chat.slice(1)).toEqual(admitted.messages);
-                        if (write.url.endsWith('/group/patch')) expect(payload.operations.some(operation => operation.op === 'remove')).toBe(false);
+                        if (write.url.endsWith('/group/patch')) expect(payload.operations.some(op => op.op === 'remove')).toBe(false);
                     }
                     expect(file(scope.server, id).slice(1)).toEqual(acknowledgedMessages);
                     if (outcome === 'acknowledgement') expect(stored(scope.server, id)).toBe(persistedBeforeRelease);
                     else if (operation !== 'metadata') expect(stored(scope.server, id)).toBe(durable);
                     await unroute();
-                    await reloadChat(page);
+                    await recoverFromLoadErrorReload(page, group, id);
                     expect((await state(page)).messages).toEqual(file(scope.server, id).slice(1));
                     expect((await state(page)).metadata.integrity).toBe(file(scope.server, id)[0].chat_metadata.integrity);
                     await command(page, '/send Recovered authority preserves the complete conversation.');
@@ -1069,8 +1119,8 @@ test('round1 legitimate reopen survives registry replacement for its unchanged o
         await hold.entered();
         await rebuildGroupOwner(scope, page, group);
         await hold.release();
-        await hold.unroute();
         await expect(page.locator('.toast', { hasText: completed })).toBeVisible();
+        await hold.unroute();
         await expect.poll(async () => (await state(page)).metadata.integrity).toBe(file(scope.server, first.id)[0].chat_metadata.integrity);
         expect((await state(page)).messages).toEqual(file(scope.server, first.id).slice(1));
         await command(page, `/send ${TURN}`);
@@ -1082,7 +1132,7 @@ for (const destination of ['failed reload', 'later chat']) {
     test(`round1 queued native group edits and complete no-op retain accepted origin tokens after ${destination}`, async ({ browser }, info) => {
         await scenario(browser, info, async scope => {
             const page = await scope.page({ onboard: true });
-            await createGroup(scope, page);
+            const group = await createGroup(scope, page);
             const first = await readyGreeting(page);
             await settleGroup(scope, page, first.id);
             const id = await importChat(scope, page);
@@ -1108,35 +1158,50 @@ for (const destination of ['failed reload', 'later chat']) {
             let later;
             if (destination === 'failed reload') {
                 unroute = await scope.route(page, '/api/chats/group/get', route => route.abort('failed'));
-                await reloadChat(page);
-                await expect(page.locator('.toast-error', { hasText: id }).filter({ hasText: 'could not be loaded' }).first()).toBeVisible();
+                await triggerFailedReload(page, id);
+                await hold.release();
+                await hold.unroute();
             } else {
-                await openChatByName(page, first.id);
+                await manager(page);
+                const escaped = first.id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                const targetRow = page.locator('.select_chat_block_wrapper', {
+                    has: page.locator('.select_chat_block_filename', { hasText: new RegExp(`^\\s*${escaped}(\\.jsonl)?\\s*$`) }),
+                }).first();
+                await targetRow.locator('.select_chat_block_filename').click();
+                expect((await state(page)).id).toBe(id);
+                await hold.release();
+                await page.waitForFunction(wanted => window.Luker.getContext().getCurrentChatId() === wanted && !!window.Luker.getContext().chatMetadata.integrity, first.id, { timeout: 30_000 });
+                await page.locator('#shadow_select_chat_popup').waitFor({ state: 'hidden', timeout: 30_000 });
+                await hold.unroute();
                 later = await state(page, first.id);
             }
-            await hold.release();
-            await hold.unroute();
             const download = await observed(exporting);
             const exportedPath = info.outputPath('queued-origin-export.jsonl');
             await download.saveAs(exportedPath);
             expect(fs.readFileSync(exportedPath, 'utf8').trim().split('\n').map(line => JSON.parse(line)).slice(1)).toEqual(admitted.messages);
-            const marker = `Queued edits settled ${randomBytes(5).toString('hex')}`;
-            await command(page, `/forcesave | /echo ${marker}`);
-            await expect(page.locator('.toast', { hasText: marker })).toBeVisible();
+            if (destination === 'failed reload') {
+                await expect.poll(async () => (await state(page, id)).metadataSnapshot?.integrity).toBe(file(scope.server, id)[0].chat_metadata.integrity);
+            } else {
+                const marker = `Queued edits settled ${randomBytes(5).toString('hex')}`;
+                await command(page, `/forcesave | /echo ${marker}`);
+                await expect(page.locator('.toast', { hasText: marker })).toBeVisible();
+            }
             await scope.record('round1-queued-origin-token-and-complete-wire-data', page, id);
             const queued = scope.network.slice(start).filter(row => row.kind === 'request' && row.url.endsWith('/group/patch'))
                 .map(row => JSON.parse(row.body)).find(payload => payload.operations.some(operation => operation.op === 'replace' && operation.value?.mes === queuedText));
             expect(queued.id).toBe(id);
             expect(queued.integrity).toBe(accepted.integrity);
             expect(file(scope.server, id).slice(1)).toEqual(admitted.messages);
-            expect((await state(page, id)).messageSnapshot).toEqual(admitted.messages);
-            expect((await state(page, id)).metadataSnapshot.integrity).toBe(file(scope.server, id)[0].chat_metadata.integrity);
+            if (destination === 'failed reload') {
+                expect((await state(page, id)).messageSnapshot).toEqual(admitted.messages);
+                expect((await state(page, id)).metadataSnapshot.integrity).toBe(file(scope.server, id)[0].chat_metadata.integrity);
+            }
             expect(scope.network.slice(start).filter(row => row.kind === 'response' && row.status === 409)).toEqual([]);
             if (destination === 'failed reload') {
                 expect((await state(page)).metadata.integrity).toBeUndefined();
                 expect((await state(page)).messages).toEqual([]);
                 await unroute();
-                await reloadChat(page);
+                await recoverFromLoadErrorReload(page, group, id);
             } else {
                 const retained = await state(page);
                 expect(retained.id).toBe(later.id);

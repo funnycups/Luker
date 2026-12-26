@@ -319,9 +319,11 @@ async function validateGroup(group) {
  * Loads the chat messages for a specific group.
  * @param {string} groupId - The ID of the group to load chat messages for.
  * @param {boolean} reload - Whether to reload the group chat after loading.
- * @returns {Promise<void>} A promise that resolves when the chat messages have been loaded.
+ * @param {object} [options] - Load ownership coordination options.
+ * @param {number|null} [options.loadSequence=null] - Load sequence already claimed by the caller.
+ * @returns {Promise<boolean>} Whether the group chat finished loading while still owning the active target.
  */
-export async function getGroupChat(groupId, reload = false) {
+export async function getGroupChat(groupId, reload = false, { loadSequence: claimedLoadSequence = null } = {}) {
     const group = groups.find((x) => x.id === groupId);
     if (!group) {
         console.warn('Group not found', groupId);
@@ -332,9 +334,14 @@ export async function getGroupChat(groupId, reload = false) {
     }
     if (selected_group !== groupId) return false;
 
+    const hasClaimedSequence = Number.isInteger(claimedLoadSequence);
+    if (hasClaimedSequence && claimedLoadSequence !== groupChatLoadSequence) {
+        return false;
+    }
+
     const isOpenOutdated = watchChatOpens();
     let expectedChatId = group.chat_id;
-    const loadSequence = ++groupChatLoadSequence;
+    const loadSequence = hasClaimedSequence ? claimedLoadSequence : ++groupChatLoadSequence;
     const loadEpoch = ensureChatTransition();
     const ownsChat = () => {
         if (
@@ -479,8 +486,9 @@ export async function getGroupChat(groupId, reload = false) {
         await settleChatChanged();
         if (!ownsChat()) return false;
         await eventSource.emit(event_types.CHAT_CHANGED, getCurrentChatId());
-        if (initialized && ownsChat()) await eventSource.emit(event_types.GROUP_CHAT_CREATED);
-        return true;
+        if (!ownsChat()) return false;
+        if (initialized) await eventSource.emit(event_types.GROUP_CHAT_CREATED);
+        return ownsChat();
     } finally {
         finishTransition();
     }
@@ -2275,13 +2283,17 @@ function captureGroupChatEntryOwnership(groupId, { peek = false } = {}) {
     if (!group || selected_group !== groupId) return null;
     const originatingChatId = group.chat_id;
     const loadSequence = peek ? groupChatLoadSequence : ++groupChatLoadSequence;
-    return (chatId = originatingChatId) => {
+    const ownsChat = (chatId = originatingChatId) => {
         if (loadSequence !== groupChatLoadSequence || selected_group !== groupId) {
             return false;
         }
         const currentGroup = groups.find(x => x.id === groupId);
         return Boolean(currentGroup) && currentGroup.chat_id === chatId;
     };
+    if (!peek) {
+        ownsChat.loadSequence = loadSequence;
+    }
+    return ownsChat;
 }
 
 /**
@@ -2318,7 +2330,7 @@ export async function createNewGroupChat(groupId) {
             return false;
         }
         enteredGetGroupChat = true;
-        const loaded = await getGroupChat(group.id);
+        const loaded = await getGroupChat(group.id, false, { loadSequence: ownsChat.loadSequence });
         if (loaded === false || chatLoadFailed || !isCurrentOpen(newChatName)) {
             return false;
         }

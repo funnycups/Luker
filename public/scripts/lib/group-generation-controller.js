@@ -431,7 +431,7 @@ export function createGroupGenerationController({
 
             // Save the group after the chat loads, so that a chat that can't be loaded doesn't become the group's chat.
             enteredGetGroupChat = true;
-            const loaded = await getGroupChat(groupId);
+            const loaded = await getGroupChat(groupId, false, { loadSequence: ownsChat.loadSequence });
             if (loaded === false || isChatLoadFailed?.() || !isCurrentOpen(chatId)) {
                 return false;
             }
