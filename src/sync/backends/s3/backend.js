@@ -12,6 +12,9 @@ import { hasCompleteClosure, listObjectsChildrenFirst } from '../../objects.js';
 import { atomicFs } from '../../pipeline/atomic-fs.js';
 import { syncError } from '../../errors.js';
 
+/** Fingerprint of the last shadow store that passed full verification in this process, by git directory. */
+const verifiedStores = new Map();
+
 const fail = code => { throw syncError(code, code); };
 async function consume(result) {
     try { return Buffer.from(await result.body.transformToByteArray()); } catch { fail('UNREACHABLE'); } finally { result.body.destroy(); }
@@ -80,8 +83,47 @@ export class S3Backend {
         if (observation.head) await this.#fetch(observation.head);
     }
 
-    /** Independent pack validation precedes any Git lookup of this existing shadow. */
-    async prepareLocal() {
+    /** Identity of every pack artifact and ref, from file metadata only. */
+    #storeFingerprint() {
+        return this.lease.withLocal(async () => {
+            const boundary = path.resolve(this.paths.syncRoot, '..');
+            const files = [];
+            for (const dir of [path.join(this.paths.gitDir, 'objects', 'pack'), path.join(this.paths.gitDir, 'refs')]) {
+                assertSafeProjectionPath(dir, boundary);
+                const entries = await fs.promises.readdir(dir, { recursive: true, withFileTypes: true }).catch(error => {
+                    if (error.code === 'ENOENT') return [];
+                    throw error;
+                });
+                for (const entry of entries) {
+                    if (entry.isDirectory()) continue;
+                    const file = path.join(entry.parentPath, entry.name);
+                    assertSafeProjectionPath(file, boundary);
+                    const stat = await fs.promises.lstat(file, { bigint: true });
+                    files.push(`${file}\0${stat.size}\0${stat.mtimeNs}\0${stat.ctimeNs}`);
+                }
+            }
+            return files.sort().join('\n');
+        });
+    }
+
+    /**
+     * Independent pack validation precedes any Git lookup of this existing shadow.
+     *
+     * @param {{ reuseVerified?: boolean }} [options] `reuseVerified` skips the
+     *   validation while packs and refs are unchanged since it last passed. Only
+     *   for reads: sync cycles and mutations validate the bytes every time.
+     */
+    async prepareLocal({ reuseVerified = false } = {}) {
+        const { gitDir } = this.paths;
+        const fingerprint = await this.#storeFingerprint();
+        if (reuseVerified && verifiedStores.get(gitDir) === fingerprint) return;
+        verifiedStores.delete(gitDir);
+        await this.#verifyLocal();
+        // A store that changed meanwhile, repairs included, is verified again by the next read.
+        if (await this.#storeFingerprint() === fingerprint) verifiedStores.set(gitDir, fingerprint);
+    }
+
+    async #verifyLocal() {
         await prepareLocalPackStore({ paths: this.paths, withLocal: fn => this.lease.withLocal(fn) });
         const complete = () => this.lease.withLocal(async () => {
             if (!fs.existsSync(path.join(this.paths.gitDir, 'HEAD'))) return true;

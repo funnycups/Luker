@@ -98,6 +98,22 @@ test('status prepares corrupt unrelated indexes before pending reads even when l
     expect(fs.readdirSync(path.join(paths.gitDir, 'objects/pack')).some(n => n.startsWith(`pack-${'e'.repeat(40)}`))).toBe(false);
     expect(fs.readdirSync(paths.peerDir).some(n => n.startsWith('.s3-invalid-'))).toBe(true);
 });
+test('repeated status reads verify an unchanged store once and a changed store again', async () => {
+    const d = await device(); d.write('worlds/one.json', '{}'); const id = await create(d);
+    const packdir = path.join(getShadowPaths({ userRoot: d.userRoot, peerId: id }).gitDir, 'objects/pack');
+    expect(await d.call('GET', '/status')).toMatchObject({ status: 200, body: { ok: true } });
+    const reads = [], originalRead = fs.promises.readFile;
+    fs.promises.readFile = (file, ...args) => { if (path.dirname(String(file)) === packdir) reads.push(String(file)); return originalRead(file, ...args); };
+    try {
+        expect(await d.call('GET', '/status')).toMatchObject({ status: 200, body: { ok: true } });
+        expect(reads.filter(file => file.endsWith('.pack'))).toEqual([]);
+        await syncService.trigger(d.owner, id, 'manual');
+        expect(reads.filter(file => file.endsWith('.pack')).length).toBeGreaterThan(0);
+    } finally { fs.promises.readFile = originalRead; }
+    fs.writeFileSync(path.join(packdir, `pack-${'e'.repeat(40)}.idx`), 'corrupt unrelated index');
+    expect(await d.call('GET', '/status')).toMatchObject({ status: 200, body: { ok: true } });
+    expect(fs.readdirSync(packdir).some(n => n.startsWith(`pack-${'e'.repeat(40)}`))).toBe(false);
+});
 test('S3 malformed pending records retain readable LAN rows and grouped application errors; pending count never becomes zero', async () => {
     const d = await device(); d.write('worlds/one.json', '{}'); const id = await create(d);
     await commitLocalEdit(await syncService.contextFor(d.owner, id), async ({ gitdir, files }) => ({
