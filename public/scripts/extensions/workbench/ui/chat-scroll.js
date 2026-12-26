@@ -17,8 +17,11 @@ export function createChatScrollController(body) {
     let pendingRaf = 0;
     let lastWrittenScrollTop = null;
     let destroyed = false;
+    let resizeObserver = null;
 
     const isAtBottom = () => (body.scrollHeight - body.clientHeight - body.scrollTop) <= SUBPIXEL_BOTTOM_EPSILON;
+    const isStillAtWrittenTop = () => lastWrittenScrollTop !== null
+        && Math.abs(body.scrollTop - lastWrittenScrollTop) <= SUBPIXEL_BOTTOM_EPSILON;
 
     function cancelPending() {
         if (!pendingRaf) return;
@@ -28,18 +31,52 @@ export function createChatScrollController(body) {
         pendingRaf = 0;
     }
 
+    function stopObservingChildren() {
+        if (resizeObserver) {
+            resizeObserver.disconnect();
+        }
+    }
+
+    function scrollToBottomNow() {
+        body.scrollTop = body.scrollHeight;
+        lastWrittenScrollTop = body.scrollTop;
+    }
+
+    function observeChildren() {
+        if (typeof globalThis.ResizeObserver !== 'function') return;
+        if (!resizeObserver) {
+            resizeObserver = new globalThis.ResizeObserver(() => {
+                if (destroyed || !pinnedBottom) {
+                    stopObservingChildren();
+                    return;
+                }
+                if (!isAtBottom()) {
+                    scrollToBottomNow();
+                    scheduleScrollToBottom();
+                }
+            });
+        }
+        resizeObserver.disconnect();
+        for (const child of body.children) {
+            resizeObserver.observe(child);
+        }
+    }
+
     function onUserInteract() {
         cancelPending();
         lastWrittenScrollTop = null;
     }
 
     function onScroll() {
-        if (pendingRaf && lastWrittenScrollTop !== null && Math.abs(body.scrollTop - lastWrittenScrollTop) <= SUBPIXEL_BOTTOM_EPSILON) {
+        if (isStillAtWrittenTop()) {
             return;
         }
         cancelPending();
         lastWrittenScrollTop = null;
         pinnedBottom = isAtBottom();
+        if (!pinnedBottom) {
+            stopObservingChildren();
+        }
     }
 
     body.addEventListener('scroll', onScroll, { passive: true });
@@ -53,8 +90,7 @@ export function createChatScrollController(body) {
         const commit = () => {
             pendingRaf = 0;
             if (destroyed || !pinnedBottom) return;
-            body.scrollTop = body.scrollHeight;
-            lastWrittenScrollTop = body.scrollTop;
+            scrollToBottomNow();
         };
         pendingRaf = typeof raf === 'function' ? raf(commit) : setTimeout(commit, 0);
     }
@@ -70,14 +106,15 @@ export function createChatScrollController(body) {
      */
     function paint(renderFn, { scroll = 'follow' } = {}) {
         const shouldPinBottom = scroll === 'bottom'
-            || (scroll === 'follow' && pinnedBottom && isAtBottom());
+            || (scroll === 'follow' && pinnedBottom && (isAtBottom() || isStillAtWrittenTop()));
         const prevTop = body.scrollTop;
         cancelPending();
+        stopObservingChildren();
         renderFn();
         if (shouldPinBottom) {
             pinnedBottom = true;
-            body.scrollTop = body.scrollHeight;
-            lastWrittenScrollTop = body.scrollTop;
+            scrollToBottomNow();
+            observeChildren();
             scheduleScrollToBottom();
         } else {
             body.scrollTop = prevTop;
@@ -89,6 +126,8 @@ export function createChatScrollController(body) {
     function destroy() {
         destroyed = true;
         cancelPending();
+        stopObservingChildren();
+        resizeObserver = null;
         body.removeEventListener('scroll', onScroll);
         body.removeEventListener('touchstart', onUserInteract);
         body.removeEventListener('wheel', onUserInteract);

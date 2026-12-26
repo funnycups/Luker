@@ -240,6 +240,7 @@ export function createAskPage(app) {
     let counts = null;
     let undoingKey = '';
     let historySelectControl = null;
+    let liveStatusTextEl = null;
     const diffCardErrors = new Map();
     const localUndoneTurnIds = new Set();
 
@@ -817,12 +818,29 @@ export function createAskPage(app) {
             h('div', { class: 'wb-compact-summary', text: String(t?.summaryText || '') }));
     }
 
+    function formatLiveStatusText(steps) {
+        return steps.length ? i18nFormat('Running ${0}…', readsSummary(steps)) : i18n('Thinking it over…');
+    }
+
+    function updateLiveStatus() {
+        const busy = currentBusy();
+        const run = session?.id ? activeRunForSession(session.id) : null;
+        if (busy && !compacting && liveStatusTextEl?.isConnected && body.contains(liveStatusTextEl)) {
+            bodyScroll.paint(() => {
+                liveStatusTextEl.textContent = formatLiveStatusText(run?.steps || []);
+            }, { scroll: 'follow' });
+            return;
+        }
+        paintBody({ scroll: 'follow' });
+    }
+
     function paintBody({ scroll = 'follow' } = {}) {
         const busy = currentBusy();
         const run = session?.id ? activeRunForSession(session.id) : null;
         const turns = session?.turns || [];
         const visibleTurns = turns.filter(t => !isHiddenUserTurn(t));
         bodyScroll.paint(() => {
+            liveStatusTextEl = null;
             clear(body);
             if (!visibleTurns.length && !busy) {
                 put(body, h('div', { class: 'wb-empty' },
@@ -842,9 +860,9 @@ export function createAskPage(app) {
             });
             if (busy && !compacting) {
                 const liveSteps = run?.steps || [];
+                liveStatusTextEl = h('span', { text: formatLiveStatusText(liveSteps) });
                 put(body, h('div', { class: 'wb-msg-ai' },
-                    h('div', { class: 'wb-reads is-live' }, h('span', { class: 'wb-spinner', 'aria-hidden': 'true' }),
-                        h('span', { text: liveSteps.length ? i18nFormat('Running ${0}…', readsSummary(liveSteps)) : i18n('Thinking it over…') })),
+                    h('div', { class: 'wb-reads is-live' }, h('span', { class: 'wb-spinner', 'aria-hidden': 'true' }), liveStatusTextEl),
                     run ? button(i18n('Stop answering'), () => run.abort?.abort(), { iconName: 'stop', className: 'is-ghost is-sm' }) : null));
             }
         }, { scroll });
@@ -1362,7 +1380,7 @@ export function createAskPage(app) {
                     }),
                     onStep: (step) => {
                         run.steps.push(step);
-                        if (session?.id === ownerId) paintBody({ scroll: 'follow' });
+                        if (session?.id === ownerId) updateLiveStatus();
                     },
                     onUsage: (info) => {
                         run.estimatedTokens = Number(info?.estimatedTokens) || 0;
@@ -1624,6 +1642,7 @@ export function createAskPage(app) {
         },
         destroy() {
             lastHeadSig = '';
+            liveStatusTextEl = null;
             historySelectControl?.destroy?.();
             historySelectControl = null;
             unsubHistory();
