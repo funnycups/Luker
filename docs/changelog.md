@@ -118,6 +118,8 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 - Fixed dragging a prompt while filtering in Prompt Manager removing unmatched prompt entries and clearing prompt groups.
 - Fixed Prompt Manager batch edit hiding the search bar while still applying active search filters and automatically selecting hidden entries between non-contiguous matches.
+- Fixed presets with leading, trailing, or repeated spaces in their names failing to load and preset reads failing when interrupted by concurrent cache invalidation.
+- Fixed UI lag when switching presets by eliminating duplicate Prompt Manager renders, synchronous layout reflows, and hidden Regex panel refreshes while optimizing drag initialization and caching SQLite preset reads.
 - Fixed background Prompt Manager refreshes cancelling drag gestures during the press-and-hold delay before dragging starts.
 - Updated default preset restoration to overwrite only the preset document atomically while preserving preset states, preset skills, and preset group assignments.
 - Updated the built-in plugin-only and agent-director presets to default to a 1,000,000-token context limit and a 65,535-token maximum response length.
