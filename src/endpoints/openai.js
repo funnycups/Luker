@@ -29,6 +29,18 @@ import { resolveSdSecret } from '../luker-dispatch/providers/sd/sd-auth.js';
 
 export const router = express.Router();
 
+const DEFAULT_VIDEO_POLL_INTERVAL_MS = 5000;
+let videoPollIntervalMs = DEFAULT_VIDEO_POLL_INTERVAL_MS;
+
+/**
+ * Override the polling interval used by `/generate-video`. Passing undefined
+ * restores the default interval.
+ * @param {number} [ms]
+ */
+export function setVideoPollIntervalMs(ms = DEFAULT_VIDEO_POLL_INTERVAL_MS) {
+    videoPollIntervalMs = ms;
+}
+
 const CLOUD_CAPTION_APIS = {
     openai: {
         source: 'openai',
@@ -713,7 +725,7 @@ router.post('/generate-video', async (request, response) => {
         // Poll until upstream reaches a terminal state or the caller disconnects.
         let attempt = 0;
         while (true) {
-            await abortableDelay(5000, controller.signal);
+            await abortableDelay(videoPollIntervalMs, controller.signal);
             attempt += 1;
             console.debug(`Polling OpenAI video job ${videoJob.id}, attempt ${attempt}`);
 

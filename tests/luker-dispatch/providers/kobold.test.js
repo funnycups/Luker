@@ -125,7 +125,7 @@ describe('dispatchKobold', () => {
             });
         });
         const ctx = fakeCtx({ onFetch: fetchMock });
-        await dispatchKobold(ctx);
+        await dispatchKobold(ctx, { retryDelayMs: 0 });
 
         expect(fetchMock).toHaveBeenCalledTimes(3);
         const chunk = ctx._emitted.find(e => e.kind === 'chunk');
@@ -138,7 +138,7 @@ describe('dispatchKobold', () => {
         const heads = ctx._emitted.filter(e => e.kind === 'head');
         expect(heads).toHaveLength(1);
         expect(heads[0].data.status).toBe(200);
-    }, 30000);
+    });
 
     test('retry on resolved 503 Response: retries up to success', async () => {
         let calls = 0;
@@ -155,10 +155,10 @@ describe('dispatchKobold', () => {
             });
         });
         const ctx = fakeCtx({ onFetch: fetchMock });
-        await dispatchKobold(ctx);
+        await dispatchKobold(ctx, { retryDelayMs: 0 });
         expect(fetchMock).toHaveBeenCalledTimes(2);
         expect(ctx._emitted.filter(e => e.kind === 'chunk')).toHaveLength(1);
-    }, 30000);
+    });
 
     test('fetch rejection with .status=403 does NOT retry (rejections carry no HTTP status)', async () => {
         // fetch() rejections in the real runtime never carry a `.status`

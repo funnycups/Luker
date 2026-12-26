@@ -70,9 +70,10 @@ function getClosestAspectRatio(width, height) {
 
 /**
  * @param {object} ctx DispatchContext
+ * @param {{ pollIntervalMs?: number }} [options]
  * @returns {Promise<void>}
  */
-export async function dispatchSdBfl(ctx) {
+export async function dispatchSdBfl(ctx, { pollIntervalMs = POLL_INTERVAL_MS } = {}) {
     const body = ctx.body || {};
     ctx.inspection.startImage(extractImageMeta('bfl', body));
 
@@ -167,7 +168,7 @@ export async function dispatchSdBfl(ctx) {
         const pollingUrl = taskData.polling_url ?? `${baseUrl}/get_result?id=${id}`;
 
         while (true) {
-            await abortableDelay(POLL_INTERVAL_MS, ctx.signal);
+            await abortableDelay(pollIntervalMs, ctx.signal);
 
             // The bfl.ai API requires authentication on the polling request as well;
             // scope auth headers to same-host or official *.bfl.ai regional hosts and guard cross-host SSRF.

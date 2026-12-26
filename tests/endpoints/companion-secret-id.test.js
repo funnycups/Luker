@@ -39,7 +39,7 @@ jest.unstable_mockModule('node-fetch', () => ({
 const { router: openrouterRouter } = await import('../../src/endpoints/openrouter.js');
 const { router: nanogptRouter } = await import('../../src/endpoints/nanogpt.js');
 const { router: chatCompletionsRouter } = await import('../../src/endpoints/backends/chat-completions.js');
-const { router: openaiRouter } = await import('../../src/endpoints/openai.js');
+const { router: openaiRouter, setVideoPollIntervalMs } = await import('../../src/endpoints/openai.js');
 const { router: anthropicRouter } = await import('../../src/endpoints/anthropic.js');
 const { SECRET_KEYS, SecretManager } = await import('../../src/endpoints/secrets.js');
 const { initStorage } = await import('../../src/storage/index.js');
@@ -457,26 +457,31 @@ describe('Companion, model-listing, caption, video, and transcribe secret_id res
     });
 
     test('POST /api/openai/generate-video accepts bound SECRET_KEYS.CUSTOM secret_id and rejects deleted secret_id', async () => {
-        const manager = new SecretManager(dirs);
-        const idCustom = manager.writeSecret(SECRET_KEYS.CUSTOM, 'custom-video-key', 'Custom Video', { activate: false });
+        setVideoPollIntervalMs(0);
+        try {
+            const manager = new SecretManager(dirs);
+            const idCustom = manager.writeSecret(SECRET_KEYS.CUSTOM, 'custom-video-key', 'Custom Video', { activate: false });
 
-        const okRes = await request(makeApp())
-            .post('/api/openai/generate-video')
-            .send({ prompt: 'A serene lake', secret_id: idCustom });
+            const okRes = await request(makeApp())
+                .post('/api/openai/generate-video')
+                .send({ prompt: 'A serene lake', secret_id: idCustom });
 
-        expect(okRes.status).toBe(200);
-        expect(okRes.body).toEqual({ format: 'mp4', data: Buffer.from('fake-mp4').toString('base64') });
-        expect(upstreamHits).toHaveLength(3);
-        expect(upstreamHits.every(hit => hit.headers.authorization === 'Bearer custom-video-key')).toBe(true);
+            expect(okRes.status).toBe(200);
+            expect(okRes.body).toEqual({ format: 'mp4', data: Buffer.from('fake-mp4').toString('base64') });
+            expect(upstreamHits).toHaveLength(3);
+            expect(upstreamHits.every(hit => hit.headers.authorization === 'Bearer custom-video-key')).toBe(true);
 
-        const missingRes = await request(makeApp())
-            .post('/api/openai/generate-video')
-            .send({ prompt: 'A serene lake', secret_id: 'deleted-video-id' });
+            const missingRes = await request(makeApp())
+                .post('/api/openai/generate-video')
+                .send({ prompt: 'A serene lake', secret_id: 'deleted-video-id' });
 
-        expect(missingRes.status).toBe(400);
-        expect(missingRes.body).toHaveProperty('error');
-        expect(upstreamHits).toHaveLength(3);
-    }, 15000);
+            expect(missingRes.status).toBe(400);
+            expect(missingRes.body).toHaveProperty('error');
+            expect(upstreamHits).toHaveLength(3);
+        } finally {
+            setVideoPollIntervalMs();
+        }
+    });
 
     test('POST /api/openai/transcribe-audio rejects nonexistent secret_id with 400, zero upstream calls, and unlinks uploaded temp file', async () => {
         const manager = new SecretManager(dirs);

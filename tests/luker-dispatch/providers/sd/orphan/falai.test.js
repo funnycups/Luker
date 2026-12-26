@@ -29,6 +29,7 @@ function fakeCtx({ body = {}, onFetch, onUntrustedFetch, secret = 'falai-key', s
 }
 
 const chunkToStr = (c) => Buffer.from(c.data).toString('utf8');
+const FAST_POLL = { pollIntervalMs: 0 };
 
 describe('dispatchSdFalai', () => {
     test('happy path: submit → COMPLETED → emit {image}, uses Key auth scheme', async () => {
@@ -50,7 +51,7 @@ describe('dispatchSdFalai', () => {
         });
         const untrustedFetch = jest.fn(async () => new Response(Buffer.from([7, 8, 9]), { status: 200 }));
         const ctx = fakeCtx({ onFetch: fetchMock, onUntrustedFetch: untrustedFetch });
-        await dispatchSdFalai(ctx);
+        await dispatchSdFalai(ctx, FAST_POLL);
         const chunks = ctx._emitted.filter(e => e.kind === 'chunk');
         expect(chunks).toHaveLength(1);
         const payload = JSON.parse(chunkToStr(chunks[0]));
@@ -61,7 +62,7 @@ describe('dispatchSdFalai', () => {
         expect(untrustedFetch).toHaveBeenCalledTimes(1);
         expect(untrustedFetch.mock.calls[0][1].agent).toBeDefined();
         expect(untrustedFetch.mock.calls[0][1].headers?.Authorization).toBeUndefined();
-    }, 15000);
+    });
 
     test('multi-attempt: IN_QUEUE → IN_PROGRESS → COMPLETED', async () => {
         let statusCount = 0;
@@ -83,12 +84,12 @@ describe('dispatchSdFalai', () => {
         });
         const untrustedFetch = jest.fn(async () => new Response(Buffer.from([1]), { status: 200 }));
         const ctx = fakeCtx({ onFetch: fetchMock, onUntrustedFetch: untrustedFetch });
-        await dispatchSdFalai(ctx);
+        await dispatchSdFalai(ctx, FAST_POLL);
         expect(statusCount).toBeGreaterThanOrEqual(3);
         expect(ctx._emitted.filter(e => e.kind === 'chunk')).toHaveLength(1);
         expect(untrustedFetch).toHaveBeenCalledTimes(1);
         expect(untrustedFetch.mock.calls[0][1].headers?.Authorization).toBeUndefined();
-    }, 15000);
+    });
 
     test('missing API key → emit.error, no fetch', async () => {
         const fetchMock = jest.fn();
@@ -149,11 +150,11 @@ describe('dispatchSdFalai', () => {
             return new Response(Buffer.from([1, 2]), { status: 200 });
         });
         const ctx = fakeCtx({ body: { base_url: 'https://fal-gw.example/fal-ai' }, secret: '', onFetch: fetchMock });
-        await dispatchSdFalai(ctx);
+        await dispatchSdFalai(ctx, FAST_POLL);
         expect(String(fetchMock.mock.calls[0][0])).toBe('https://fal-gw.example/fal-ai/flux/schnell');
         expect(fetchMock.mock.calls[0][1].headers.Authorization).toBeUndefined();
         expect(ctx._emitted.filter(e => e.kind === 'chunk')).toHaveLength(1);
-    }, 15000);
+    });
 
     test('blocks cross-host private-network image URLs and never leaks Authorization header cross-host', async () => {
         let privateHits = 0;
@@ -179,7 +180,7 @@ describe('dispatchSdFalai', () => {
                 );
             });
             const ctx = fakeCtx({ onFetch: fetchMock });
-            await dispatchSdFalai(ctx);
+            await dispatchSdFalai(ctx, FAST_POLL);
             expect(ctx._emitted.filter(e => e.kind === 'chunk')).toHaveLength(0);
             expect(ctx._emitted.filter(e => e.kind === 'error').length).toBeGreaterThan(0);
             expect(privateHits).toBe(0);
@@ -187,7 +188,7 @@ describe('dispatchSdFalai', () => {
             privateServer.closeAllConnections?.();
             await new Promise(resolve => privateServer.close(resolve));
         }
-    }, 15000);
+    });
 
     test('strips Authorization header and attaches untrusted agent when status_url or response_url points to a third-party host', async () => {
         const fetchMock = jest.fn(async () => new Response(
@@ -211,11 +212,11 @@ describe('dispatchSdFalai', () => {
             return new Response(Buffer.from([5, 6]), { status: 200 });
         });
         const ctx = fakeCtx({ onFetch: fetchMock, onUntrustedFetch: untrustedFetch });
-        await dispatchSdFalai(ctx);
+        await dispatchSdFalai(ctx, FAST_POLL);
         expect(untrustedFetch).toHaveBeenCalledTimes(3);
         for (const [, init] of untrustedFetch.mock.calls) {
             expect(init.agent).toBeDefined();
             expect(init.headers?.Authorization).toBeUndefined();
         }
-    }, 15000);
+    });
 });

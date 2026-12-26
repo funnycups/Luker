@@ -47,9 +47,10 @@ const DEFAULT_FALAI_BASE_URL = 'https://queue.fal.run/fal-ai';
 
 /**
  * @param {object} ctx DispatchContext
+ * @param {{ pollIntervalMs?: number }} [options]
  * @returns {Promise<void>}
  */
-export async function dispatchSdFalai(ctx) {
+export async function dispatchSdFalai(ctx, { pollIntervalMs = POLL_INTERVAL_MS } = {}) {
     const body = ctx.body || {};
     ctx.inspection.startImage(extractImageMeta('falai', body));
 
@@ -127,7 +128,7 @@ export async function dispatchSdFalai(ctx) {
         const { status_url } = taskData;
 
         while (true) {
-            await abortableDelay(POLL_INTERVAL_MS, ctx.signal);
+            await abortableDelay(pollIntervalMs, ctx.signal);
 
             const statusResult = await fetchGeneratedMediaResponse(status_url, falaiUrl, ctx, {
                 sameHostHeaders: authHeaders,

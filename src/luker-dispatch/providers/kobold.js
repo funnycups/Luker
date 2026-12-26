@@ -120,9 +120,10 @@ function buildKoboldHeaders(apiServer) {
  * event bus.
  *
  * @param {object} ctx DispatchContext (see src/luker-dispatch/context.js)
+ * @param {{ retryDelayMs?: number }} [options]
  * @returns {Promise<void>}
  */
-export async function dispatchKobold(ctx) {
+export async function dispatchKobold(ctx, { retryDelayMs = RETRY_DELAY_MS } = {}) {
     const body = ctx.body || {};
     ctx.inspection.start();
 
@@ -186,7 +187,7 @@ export async function dispatchKobold(ctx) {
                 if (!resp.ok && (resp.status === 403 || resp.status === 503)) {
                     if (attempt < MAX_RETRIES - 1) {
                         console.warn(`KoboldAI is busy. Retry attempt ${attempt + 1} of ${MAX_RETRIES}...`);
-                        await abortableDelay(RETRY_DELAY_MS, ctx.signal);
+                        await abortableDelay(retryDelayMs, ctx.signal);
                         continue;
                     }
                 }
