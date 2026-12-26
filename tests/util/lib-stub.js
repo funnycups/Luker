@@ -8,42 +8,122 @@
  * branch based on whether `document` exists), so we redirect `public/lib.js`
  * through `moduleNameMapper` to this file instead.
  *
- * Re-exports the same surface as public/lib.js but pulls each library
- * directly from npm and omits the DOM-only ones (SVGInject is the only
- * outright unsafe one; the rest are pulled in transitively but never
- * actually evaluate their UMD initialiser without `document`).
+ * Re-exports the same surface as public/lib.js while lazily requiring each
+ * npm package on first property access or call so tests that only touch one
+ * symbol do not pay the cold-load and heap cost of parsing all 20+ libraries
+ * inside every Jest VM context.
  *
  * Tests that need a specific export tweaked can still
  * `jest.unstable_mockModule('../../public/lib.js', ...)` to override.
  */
 
-import lodash from 'lodash';
-import Fuse from 'fuse.js';
-import DOMPurifyFactory from 'dompurify';
-import hljs from 'highlight.js';
-import localforage from 'localforage';
-import Handlebars from 'handlebars';
-import css from '@adobe/css-tools';
-import Bowser from 'bowser';
-import DiffMatchPatch from 'diff-match-patch';
-import showdown from 'showdown';
-import moment from 'moment';
-import seedrandom from 'seedrandom';
-import * as Popper from '@popperjs/core';
-import droll from 'droll';
-import chalk from 'chalk';
-import yaml from 'yaml';
-import * as chevrotain from 'chevrotain';
 import { createRequire } from 'node:module';
-import { sha256 } from 'js-sha256';
-import qrcode from 'qrcode-generator';
-import jsQR from 'jsqr';
+import DOMPurifyFactory from 'dompurify';
+
+const require = createRequire(import.meta.url);
+// Jest's sandboxed createRequire rejects pure ESM packages (e.g. chevrotain,
+// chalk). Node 24's native createRequire loads them synchronously via require(esm).
+const nativeModule = typeof process.getBuiltinModule === 'function'
+    ? process.getBuiltinModule('node:module')
+    : null;
+const nativeRequire = nativeModule ? nativeModule.createRequire(import.meta.url) : require;
+
+function createLazyProxy(base, load) {
+    let loaded;
+    const getTarget = () => {
+        if (loaded === undefined) {
+            loaded = load();
+        }
+        return loaded;
+    };
+    const proxy = new Proxy(base, {
+        apply(_target, thisArg, args) {
+            return Reflect.apply(getTarget(), thisArg, args);
+        },
+        construct(_target, args, newTarget) {
+            const real = getTarget();
+            return Reflect.construct(real, args, newTarget === proxy ? real : newTarget);
+        },
+        get(_target, prop) {
+            const real = getTarget();
+            return Reflect.get(real, prop, real);
+        },
+        set(_target, prop, value) {
+            const real = getTarget();
+            return Reflect.set(real, prop, value, real);
+        },
+        has(_target, prop) {
+            return Reflect.has(getTarget(), prop);
+        },
+        ownKeys(target) {
+            const keys = new Set(Reflect.ownKeys(getTarget()));
+            for (const key of Reflect.ownKeys(target)) {
+                keys.add(key);
+            }
+            return [...keys];
+        },
+        getOwnPropertyDescriptor(target, prop) {
+            const descriptor = Reflect.getOwnPropertyDescriptor(getTarget(), prop);
+            if (!descriptor) return undefined;
+            const own = Reflect.getOwnPropertyDescriptor(target, prop);
+            if (own && own.configurable === false) return own;
+            return { ...descriptor, configurable: true };
+        },
+        defineProperty(target, prop, descriptor) {
+            const ok = Reflect.defineProperty(getTarget(), prop, descriptor);
+            if (ok && descriptor.configurable === false) {
+                Reflect.defineProperty(target, prop, descriptor);
+            }
+            return ok;
+        },
+        deleteProperty(_target, prop) {
+            return Reflect.deleteProperty(getTarget(), prop);
+        },
+        getPrototypeOf() {
+            return Reflect.getPrototypeOf(getTarget());
+        },
+    });
+    return proxy;
+}
+
+const lazyObject = (load) => createLazyProxy({}, load);
+const lazyFunction = (load) => createLazyProxy(function () {}, load);
+
+let fflateModule;
+const loadFflate = () => (fflateModule ??= require('fflate'));
+
+const lodash = lazyFunction(() => require('lodash'));
+const Fuse = lazyFunction(() => require('fuse.js'));
+const hljs = lazyObject(() => require('highlight.js'));
+const localforage = lazyObject(() => require('localforage'));
+const Handlebars = lazyObject(() => require('handlebars'));
+const css = lazyObject(() => {
+    const mod = require('@adobe/css-tools');
+    return mod.default ?? mod;
+});
+const Bowser = lazyFunction(() => require('bowser'));
+const DiffMatchPatch = lazyFunction(() => require('diff-match-patch'));
+const showdown = lazyObject(() => require('showdown'));
+const moment = lazyFunction(() => require('moment'));
+const seedrandom = lazyFunction(() => require('seedrandom'));
+const Popper = lazyObject(() => require('@popperjs/core'));
+const droll = lazyObject(() => require('droll'));
+const chalk = lazyFunction(() => {
+    const mod = nativeRequire('chalk');
+    return mod.default ?? mod;
+});
+const yaml = lazyObject(() => require('yaml'));
+const chevrotain = lazyObject(() => nativeRequire('chevrotain'));
+const sha256 = lazyFunction(() => require('js-sha256').sha256);
+const qrcode = lazyFunction(() => require('qrcode-generator'));
+const jsQR = lazyFunction(() => require('jsqr'));
 
 // Under `@jest-environment jsdom`, ESM `import ... from 'fflate'` resolves the
 // package's `"browser": "esm/browser.js"` field which Jest cannot parse without
 // Babel transforms; loading via Node CJS gives the real fflate implementation
 // identically across node and jsdom test environments.
-const { gzipSync, gzip } = createRequire(import.meta.url)('fflate');
+const gzipSync = (...args) => loadFflate().gzipSync(...args);
+const gzip = (...args) => loadFflate().gzip(...args);
 
 // In browsers `import DOMPurify from 'dompurify'` returns a pre-bound
 // sanitizer (window is already there). In node it returns a factory the
@@ -69,10 +149,19 @@ const SVGInject = () => {};
 const slideToggle = () => {};
 const morphdom = (from, to) => to;
 
+// Mirror lib.js's async optional-bundle helpers; nothing in tests exercises
+// these, but we keep the signature so anything that grabs the reference
+// at module load doesn't crash.
+export async function getReadability() { return { Readability: null, isProbablyReaderable: () => false }; }
+export async function getDiff2Html() { return () => ''; }
+export async function getQrTools() { return { qrcode, jsQR }; }
+export function initLibraryShims() {}
+
 const libBundle = {
     lodash, Fuse, DOMPurify, hljs, localforage, Handlebars, css, Bowser,
     DiffMatchPatch, SVGInject, showdown, moment, seedrandom, Popper, droll,
     morphdom, slideToggle, chalk, yaml, chevrotain, gzipSync, gzip, sha256,
+    getReadability, getDiff2Html, getQrTools,
     initialized: true,
 };
 
@@ -84,11 +173,3 @@ export {
 };
 
 export default libBundle;
-
-// Mirror lib.js's async optional-bundle helpers; nothing in tests exercises
-// these, but we keep the signature so anything that grabs the reference
-// at module load doesn't crash.
-export async function getReadability() { return { Readability: null, isProbablyReaderable: () => false }; }
-export async function getDiff2Html() { return () => ''; }
-export async function getQrTools() { return { qrcode, jsQR }; }
-export function initLibraryShims() {}

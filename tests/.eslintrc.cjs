@@ -65,7 +65,6 @@ module.exports = {
                 'e2e/_lib/**/*.js',
                 'frontend/**/*.e2e.js',
                 'frontend/**/*.test.js',
-                'sample.e2e.js',
             ],
             plugins: [
                 'playwright',

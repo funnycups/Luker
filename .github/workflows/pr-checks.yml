@@ -90,7 +90,7 @@ jobs:
           MYSQL_ROOT_PASSWORD: root
           MYSQL_ROOT_HOST: '%'
         ports:
-          - 53306:3306
+          - 3306/tcp
         options: >-
           --tmpfs /var/lib/mysql:rw,size=1g
           --health-cmd="mysqladmin ping -h 127.0.0.1 -proot"
@@ -105,7 +105,7 @@ jobs:
           POSTGRES_DB: luker_test
           POSTGRES_INITDB_ARGS: '--nosync'
         ports:
-          - 55432:5432
+          - 5432/tcp
         options: >-
           --tmpfs /var/lib/postgresql/data:rw,size=512m
           --health-cmd="pg_isready -h 127.0.0.1 -U luker -d luker_test"
@@ -118,12 +118,7 @@ jobs:
           RUSTFS_ACCESS_KEY: luker-test
           RUSTFS_SECRET_KEY: luker-test-secret
         ports:
-          - 19000:9000
-
-    env:
-      LUKER_TEST_MYSQL_ROOT_URL: mysql://root:root@127.0.0.1:53306
-      LUKER_TEST_POSTGRES_URL: postgresql://luker:postgres@127.0.0.1:55432/luker_test
-      LUKER_TEST_RUSTFS_ENDPOINT: http://127.0.0.1:19000
+          - 9000/tcp
 
     steps:
       - name: Checkout Repository
@@ -148,6 +143,8 @@ jobs:
         run: npm run storage:install-sqlite
 
       - name: Wait for RustFS service
+        env:
+          LUKER_TEST_RUSTFS_ENDPOINT: http://127.0.0.1:${{ job.services.rustfs.ports['9000'] }}
         run: |
           node -e '
             const deadline = Date.now() + 60_000;
@@ -167,4 +164,8 @@ jobs:
       - name: Run managed SQL storage tests with database preflight
         # The DB fixtures share one MySQL/Postgres service; tmpfs keeps DDL in
         # memory, while bounding workers avoids connection/lock spikes.
+        env:
+          LUKER_TEST_MYSQL_ROOT_URL: mysql://root:root@127.0.0.1:${{ job.services.mysql.ports['3306'] }}
+          LUKER_TEST_POSTGRES_URL: postgresql://luker:postgres@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/luker_test
+          LUKER_TEST_RUSTFS_ENDPOINT: http://127.0.0.1:${{ job.services.rustfs.ports['9000'] }}
         run: npm run test:storage:sql --prefix tests
