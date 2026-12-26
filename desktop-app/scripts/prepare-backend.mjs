@@ -17,6 +17,11 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { resolveGitBuildMeta, writeBuildMetaFile } from '../../scripts/build-meta.mjs';
 import {
+    collectDevOnlyNodeModulePrefixes,
+    collectDuplicateOnnxWasmEntries,
+    shouldPruneNodeModulesEntry,
+} from '../../scripts/stage-mobile-runtime.mjs';
+import {
     ASSET_MANIFEST_FILENAME,
     LEGACY_VENDOR_FILES,
     resolveLatestBundleOutputDir,
@@ -40,7 +45,6 @@ const BACKEND_ENTRIES = [
     'package-lock.json',
     'plugins.js',
     'src',
-    'node_modules',
 ];
 
 // `public/`, `default/` and `plugins/` mix the shipped application with
@@ -109,6 +113,60 @@ function compileFrontendBundles() {
     }
 }
 
+function copyPrunedNodeModules(repoRoot, destination) {
+    const nodeModulesSrc = path.join(repoRoot, 'node_modules');
+    if (!fs.existsSync(nodeModulesSrc)) {
+        throw new Error('backend entry missing from the checkout: node_modules');
+    }
+
+    const devPrefixes = collectDevOnlyNodeModulePrefixes(repoRoot);
+    const duplicateOnnxWasmPaths = collectDuplicateOnnxWasmEntries(nodeModulesSrc);
+    fs.mkdirSync(destination, { recursive: true });
+
+    function walk(currentSrc, currentDst, relPrefix) {
+        for (const entry of fs.readdirSync(currentSrc, { withFileTypes: true })) {
+            if (relPrefix === '' && (entry.name === '.bin' || entry.name === '.package-lock.json')) {
+                continue;
+            }
+
+            const relPath = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+            if (devPrefixes.has(relPath)) {
+                continue;
+            }
+
+            const fullSrc = path.join(currentSrc, entry.name);
+            let stat;
+            try {
+                // Follow symlinks so dereferenced package files stage cleanly.
+                stat = fs.statSync(fullSrc);
+            } catch (err) {
+                if (err?.code === 'ENOENT' || err?.code === 'ELOOP') {
+                    continue;
+                }
+                throw err;
+            }
+
+            const isDir = stat.isDirectory();
+            if (shouldPruneNodeModulesEntry(relPath, isDir)) {
+                continue;
+            }
+            if (!isDir && duplicateOnnxWasmPaths.has(relPath)) {
+                continue;
+            }
+
+            const fullDst = path.join(currentDst, entry.name);
+            if (isDir) {
+                walk(fullSrc, fullDst, relPath);
+            } else if (stat.isFile()) {
+                fs.mkdirSync(path.dirname(fullDst), { recursive: true });
+                fs.copyFileSync(fullSrc, fullDst);
+            }
+        }
+    }
+
+    walk(nodeModulesSrc, destination, '');
+}
+
 export function copyBackendTree({ repoRoot = REPO_ROOT, staging = STAGING_BACKEND, env = process.env } = {}) {
     // Resolved first: an unusable checkout has to fail before anything is
     // written, not after a partial tree has been staged.
@@ -141,6 +199,8 @@ export function copyBackendTree({ repoRoot = REPO_ROOT, staging = STAGING_BACKEN
             filter: entryPath => keep(entryPath, source),
         });
     }
+
+    copyPrunedNodeModules(repoRoot, path.join(staging, 'node_modules'));
 
     for (const { files } of shippable) {
         for (const relative of files) {

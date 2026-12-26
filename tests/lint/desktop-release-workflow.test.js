@@ -90,7 +90,7 @@ test('only the desktop install lets lifecycle scripts run', () => {
         expect(step['working-directory']).toBe('desktop-app');
     }
 
-    const rootInstalls = installs.filter(step => step.run.trim() === 'npm ci');
+    const rootInstalls = installs.filter(step => step.run.trim() === 'npm ci --omit=dev');
     expect(rootInstalls.length).toBe(3);
     for (const step of rootInstalls) {
         expect(step['working-directory']).toBeUndefined();

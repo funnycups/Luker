@@ -51,7 +51,7 @@ jobs:
           cache: "npm"
 
       - name: Install server dependencies
-        run: npm ci
+        run: npm ci --omit=dev
 
       - name: Install desktop dependencies
         working-directory: desktop-app
@@ -104,7 +104,7 @@ jobs:
           cache: "npm"
 
       - name: Install server dependencies
-        run: npm ci
+        run: npm ci --omit=dev
 
       - name: Install desktop dependencies
         working-directory: desktop-app
@@ -157,7 +157,7 @@ jobs:
           cache: "npm"
 
       - name: Install server dependencies
-        run: npm ci
+        run: npm ci --omit=dev
 
       - name: Install desktop dependencies
         working-directory: desktop-app
