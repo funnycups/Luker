@@ -155,9 +155,9 @@ export function createScheduler({ makeBackend, makeIncomingBackend, listOwners, 
                     return fn();
                 });
             },
-            context: async () => {
+            context: async (options) => {
                 await assertAlive();
-                loaded ??= loadContext(owner, backendId, lease);
+                loaded ??= loadContext(owner, backendId, lease, options);
                 return (await loaded).ctx;
             },
         };
@@ -270,13 +270,13 @@ export function createScheduler({ makeBackend, makeIncomingBackend, listOwners, 
         return run;
     }
 
-    async function loadContext(owner, backendId, lease = null) {
+    async function loadContext(owner, backendId, lease = null, { reuseVerified = false } = {}) {
         const registry = await readRegistry({ userRoot: owner.userRoot });
         const entry = registry.backends[backendId];
         if (!entry) throw syncError('UNKNOWN_BACKEND', `No sync backend ${backendId}`);
         if (entry.kind === 's3' && lease) {
             const backend = makeBackend(owner, backendId, entry, registry, { lease });
-            try { await backend.prepareLocal(); } finally { await backend.close(); }
+            try { await backend.prepareLocal({ reuseVerified }); } finally { await backend.close(); }
         }
         const ctx = {
             userRoot: owner.userRoot, handle: owner.handle, directories: owner.directories, backendId,
@@ -284,7 +284,7 @@ export function createScheduler({ makeBackend, makeIncomingBackend, listOwners, 
             lockShadow: fn => lease ? lease.withLocal(fn) : withBackendOperation(owner, backendId, 'local-mutation', admitted => admitted.withLocal(fn)),
             lease,
             withRead: fn => lease ? lease.withLocal(fn) : withBackendOperation(owner, backendId, 'local-mutation', async admitted => {
-                await admitted.context();
+                await admitted.context({ reuseVerified: true });
                 return admitted.withLocal(fn);
             }),
             withMutation: async fn => {
