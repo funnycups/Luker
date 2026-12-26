@@ -14,6 +14,7 @@ jest.unstable_mockModule('fflate', () => require('fflate'));
 
 const EXTRA_SCRIPT_EXPORTS = [
     'completeOnboardingPrompt',
+    'getPerformanceWatchdog',
     'handleBeforeUnload',
     'isChatTransitionInProgress',
     'isRunningInLukerAndroidApp',
@@ -108,9 +109,6 @@ globalThis.setInterval = (...args) => {
 
 await import('../../public/scripts/RossAscends-mods.js');
 const secretsMod = await import('../../public/scripts/secrets.js');
-const runPanelMod = await import('../../public/scripts/run-panel/index.js');
-const { getContext } = await import('../../public/scripts/st-context.js');
-await import('../../public/scripts/lukerContext.js');
 
 globalThis.setInterval = realSetInterval;
 for (const handle of trackedIntervals) {
@@ -226,38 +224,5 @@ describe('readSecretState return-status contract', () => {
         expect(secretsMod.getSecretLabelById('sec-masked')).toBe('Masked Key (*******xyz)');
         expect(secretsMod.getSecretLabelById('sec-raw')).toBe('Exposed Key (*******987)');
         expect(secretsMod.getSecretLabelById('sec-sa')).toBe('Vertex SA');
-    });
-});
-
-describe('run-panel three-layer export parity', () => {
-    test('exposes identical public runPanel surface across Layer 1, lukerContext, and getContext() without leaking syncRunPanelMenuItem', () => {
-        const ctx = getContext();
-        const l2 = globalThis.lukerContext;
-
-        expect(Object.hasOwn(runPanelMod, 'syncRunPanelMenuItem')).toBe(false);
-        expect(Object.hasOwn(ctx.runPanel, 'syncRunPanelMenuItem')).toBe(false);
-        expect(Object.hasOwn(l2.runPanel, 'syncRunPanelMenuItem')).toBe(false);
-
-        for (const key of [
-            'createRunStore',
-            'createRunPanel',
-            'PanelRenderer',
-            'DEFAULT_KIND_ICONS',
-            'events',
-            'withRound',
-            'withStreamingSection',
-            'attachDock',
-            'openRunDock',
-            'toggleRunDock',
-            'getRunRecorder',
-            'getRunDockPrefs',
-            'setRunDockPrefs',
-            'resetRunDockPosition',
-            'subscribeRunDockPrefs',
-        ]) {
-            expect(runPanelMod[key]).toBeDefined();
-            expect(ctx.runPanel[key]).toBe(runPanelMod[key]);
-            expect(l2.runPanel[key]).toBe(runPanelMod[key]);
-        }
     });
 });

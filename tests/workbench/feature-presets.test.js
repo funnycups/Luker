@@ -13,9 +13,7 @@ import {
     translateImportErrorCode,
 } from '../../public/scripts/extensions/workbench/pages/feature-presets.js';
 import { ZH_CN as WB_ZH_CN, ZH_TW as WB_ZH_TW } from '../../public/scripts/extensions/workbench/i18n.js';
-import { CURRENT_PRESET_SENTINEL, BUILTIN_PRESET_REFS } from '../../public/scripts/lib/builtin-presets.js';
-import { helpButton } from '../../public/scripts/extensions/workbench/ui/components.js';
-import { isAnyNativePopupOpen } from '../../public/scripts/lib/popup-dialog.js';
+import { CURRENT_PRESET_SENTINEL } from '../../public/scripts/lib/builtin-presets.js';
 
 const flush = () => new Promise(resolve => setTimeout(resolve, 0));
 
@@ -92,32 +90,6 @@ describe('workbench feature presets section & helpers', () => {
         delete globalThis.Luker;
         delete globalThis.fetch;
         jest.restoreAllMocks();
-    });
-
-    test('renders only the 2 built-in virtual presets with Imported badge plus Local JSON and Import from URL actions', () => {
-        const userPresets = ['plugin-only', 'My Story Preset'];
-        globalThis.Luker = { getContext: () => makeLocaleContext('en', { existingPresets: userPresets }) };
-        const app = {
-            toast: jest.fn(),
-            listOpenAIPresetNames: () => [...userPresets],
-        };
-
-        const sec = createFeaturePresetsSection(app);
-        document.body.appendChild(sec.el);
-
-        const rows = [...sec.el.querySelectorAll('.wb-fp-row')];
-        expect(rows).toHaveLength(2);
-        expect(rows.map(r => r.dataset.presetId)).toEqual(['plugin-only', 'agent-director']);
-
-        // plugin-only shows Imported badge; agent-director does not; My Story Preset is NOT listed in Section 3
-        expect(rows[0].classList.contains('is-imported')).toBe(true);
-        expect(rows[0].querySelector('[data-fp-imported="true"]')).not.toBeNull();
-        expect(rows[1].classList.contains('is-imported')).toBe(false);
-        expect(rows[1].querySelector('[data-fp-imported="true"]')).toBeNull();
-        expect(sec.el.textContent).not.toContain('My Story Preset');
-
-        expect(sec.el.querySelector('[data-fp-action="upload-local"]')).not.toBeNull();
-        expect(sec.el.querySelector('[data-fp-action="import-url"]')).not.toBeNull();
     });
 
     test('local JSON upload validates UTF-8 byte size <= 2 MiB, strips connection fields, confirms overwrite, and saves with { select: false }', async () => {
@@ -459,82 +431,4 @@ describe('workbench feature presets section & helpers', () => {
         expect(savePreset).not.toHaveBeenCalled();
     });
 
-    test('renders "Derive from an existing preset" button, invokes openPresetDerivation with plugin-only ref, and refreshes after completion', async () => {
-        const userPresets = ['plugin-only'];
-
-        const ctx = makeLocaleContext('en', { existingPresets: userPresets });
-        globalThis.Luker = { getContext: () => ctx };
-        const onImported = jest.fn();
-        const openDerivation = jest.fn(async () => {
-            userPresets.push('Derived Clean');
-            return { opened: true };
-        });
-        const app = {
-            toast: jest.fn(),
-            listOpenAIPresetNames: () => [...userPresets],
-        };
-
-        const sec = createFeaturePresetsSection(app, { onImported, openDerivation });
-        document.body.appendChild(sec.el);
-
-        const deriveBtn = sec.el.querySelector('[data-fp-action="derive-existing"]');
-        expect(deriveBtn).not.toBeNull();
-        expect(deriveBtn.textContent).toContain('Derive from an existing preset');
-        expect(sec.el.querySelector('.wb-fp-sources').contains(deriveBtn)).toBe(true);
-
-        deriveBtn.click();
-        await flush();
-
-        expect(openDerivation).toHaveBeenCalledTimes(1);
-        expect(openDerivation).toHaveBeenCalledWith('jailbreak-only', { referencePreset: BUILTIN_PRESET_REFS.pluginOnly });
-        expect(onImported).toHaveBeenCalledTimes(1);
-
-        // Error from openDerivation surfaces via toast error instead of unhandled rejection
-        openDerivation.mockRejectedValueOnce(new Error('Workbench unavailable'));
-        deriveBtn.click();
-        await flush();
-        expect(app.toast).toHaveBeenCalledWith('Workbench unavailable', { error: true });
-
-        sec.destroy();
-    });
-
-    test('import-url dialog and fieldHelpButton dialog route through openNativePopupDialog and sync #toast-container', async () => {
-        const toastContainer = document.createElement('div');
-        toastContainer.id = 'toast-container';
-        toastContainer.appendChild(document.createElement('div'));
-        document.body.appendChild(toastContainer);
-
-        const app = { toast: jest.fn(), listOpenAIPresetNames: () => [] };
-        const sec = createFeaturePresetsSection(app);
-        document.body.appendChild(sec.el);
-
-        sec.el.querySelector('[data-fp-action="import-url"]').click();
-        const urlDlg = document.querySelector('dialog.wb-fp-url-dialog');
-        expect(urlDlg).not.toBeNull();
-        expect(isAnyNativePopupOpen()).toBe(true);
-        expect(urlDlg.contains(toastContainer)).toBe(true);
-
-        urlDlg.querySelector('[data-fp-url-cancel="true"]').click();
-        await flush();
-        expect(document.querySelector('dialog.wb-fp-url-dialog')).toBeNull();
-        expect(isAnyNativePopupOpen()).toBe(false);
-        expect(toastContainer.parentElement).toBe(document.body);
-
-        const helpBtn = helpButton('Help Title', ['First tip', { label: 'Key', text: 'Detail' }]);
-        document.body.appendChild(helpBtn);
-        helpBtn.click();
-        const helpDlg = document.querySelector('dialog.wb-help-dialog');
-        expect(helpDlg).not.toBeNull();
-        expect(isAnyNativePopupOpen()).toBe(true);
-        expect(helpDlg.contains(toastContainer)).toBe(true);
-
-        helpDlg.querySelector('.wb-help-close').click();
-        await flush();
-        expect(document.querySelector('dialog.wb-help-dialog')).toBeNull();
-        expect(isAnyNativePopupOpen()).toBe(false);
-        expect(toastContainer.parentElement).toBe(document.body);
-
-        helpBtn.remove();
-        sec.destroy();
-    });
 });

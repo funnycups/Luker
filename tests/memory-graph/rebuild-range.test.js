@@ -376,4 +376,72 @@ describe('runRebuildFromFloor and runRebuildRecent', () => {
         expect(summaries).not.toContain('Initial batch 3');
         expect(summaries).toContain('Recent batch 1');
     });
+
+    test('batch 2 of runRebuildGraph provides thread_edit, keeps event create-only, and persists thread status update', async () => {
+        const parseGraphData = (taskMessages) => {
+            const tail = taskMessages[taskMessages.length - 1]?.content || '';
+            const match = tail.match(/<graph_data>\s*([\s\S]*?)\s*<\/graph_data>/);
+            return match ? JSON.parse(match[1]) : null;
+        };
+        const seenToolsByBatch = [];
+        let batchIndex = 0;
+        const { context, committedPayloads } = createHarness([
+            { is_user: true, name: 'User', mes: 'Let us search for the missing cellar key.' },
+            { is_user: false, name: 'Guide', mes: 'I promise to help find the cellar key before nightfall.' },
+            { is_user: true, name: 'User', mes: 'Look under the loose stone.' },
+            { is_user: false, name: 'Guide', mes: 'We found the cellar key and unlocked the door.' },
+        ], (opts) => {
+            batchIndex += 1;
+            seenToolsByBatch.push((opts.tools || []).map(t => t.function.name));
+            if (batchIndex === 1) {
+                return {
+                    toolCalls: [
+                        { name: 'luker_rpg_extract_thread_create', args: { ref: 't1', title: 'Find cellar key', status: 'active', note: 'Need key.' } },
+                        {
+                            name: 'luker_rpg_extract_event_create',
+                            args: {
+                                summary: '时间: Day 1 10:00\n地点: Courtyard\n\nAgreed to search for the cellar key.',
+                                links: [{ target_ref: 't1', relation: 'advances', direction: 'outgoing' }],
+                            },
+                        },
+                        { name: 'luker_rpg_extract_done', args: {} },
+                    ],
+                };
+            }
+            const graphData = parseGraphData(opts.taskMessages);
+            const threadNode = graphData?.nodes?.find(n => n.type === 'thread');
+            expect(threadNode).toBeTruthy();
+            return {
+                toolCalls: [
+                    { name: 'luker_rpg_extract_thread_edit', args: { node_id: threadNode.id, set_fields: { status: 'resolved', note: 'Cellar key found.' } } },
+                    {
+                        name: 'luker_rpg_extract_event_create',
+                        args: {
+                            summary: '时间: Day 1 11:00\n地点: Courtyard\n\nFound the cellar key.',
+                            links: [{ target_node_id: threadNode.id, relation: 'advances', direction: 'outgoing' }],
+                        },
+                    },
+                    { name: 'luker_rpg_extract_done', args: {} },
+                ],
+            };
+        });
+
+        await ensureMemoryStoreLoaded(context, { force: true });
+        await runRebuildGraph(context, extensionSettingsMock.memory_graph);
+
+        expect(toastrErrors).toEqual([]);
+        expect(seenToolsByBatch).toHaveLength(2);
+        for (const toolNames of seenToolsByBatch) {
+            expect(toolNames).toContain('luker_rpg_extract_thread_edit');
+            expect(toolNames).toContain('luker_rpg_extract_thread_delete');
+            expect(toolNames).toContain('luker_rpg_extract_character_sheet_edit');
+            expect(toolNames).toContain('luker_rpg_extract_location_state_edit');
+            expect(toolNames).not.toContain('luker_rpg_extract_event_edit');
+            expect(toolNames).not.toContain('luker_rpg_extract_event_delete');
+        }
+        const threads = Object.values(committedPayloads.at(-1).nodes || {}).filter(n => n.type === 'thread');
+        expect(threads).toHaveLength(1);
+        expect(threads[0].fields.status).toBe('resolved');
+        expect(threads[0].fields.note).toBe('Cellar key found.');
+    });
 });

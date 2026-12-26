@@ -217,3 +217,32 @@ describe('readLukerDoc', () => {
         expect(out.error).toMatch(/404.*not found/);
     });
 });
+
+describe('ctx-and-docs-discovery boot order', () => {
+    test('module evaluates cleanly when global Luker is missing at import time and defers lookup until invoked', async () => {
+        const prior = globalThis.Luker;
+        delete globalThis.Luker;
+        let freshMod;
+        try {
+            await jest.isolateModulesAsync(async () => {
+                freshMod = await import('../../public/scripts/iteration-library/tools/ctx-and-docs-discovery.js');
+            });
+            expect(typeof freshMod.listCtxKeys).toBe('function');
+            expect(typeof freshMod.describeCtxPath).toBe('function');
+            expect(typeof freshMod.listLukerDocs).toBe('function');
+            expect(typeof freshMod.readLukerDoc).toBe('function');
+
+            globalThis.Luker = {
+                getContext: () => ({
+                    chat: [],
+                    getRequestHeaders: () => ({}),
+                }),
+            };
+            const out = await freshMod.listCtxKeys({});
+            expect(out.ok).toBe(true);
+        } finally {
+            if (prior !== undefined) globalThis.Luker = prior;
+            else delete globalThis.Luker;
+        }
+    });
+});

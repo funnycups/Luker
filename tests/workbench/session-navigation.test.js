@@ -951,4 +951,100 @@ describe('Ask page runId isolation across session switch & history cleanup', () 
             else globalThis.Luker = prevLuker;
         }
     });
+
+    test('Ask page show() resets stale session when character or chat changed while hidden', async () => {
+        const origFetch = globalThis.fetch;
+        globalThis.fetch = jest.fn(async (url, init = {}) => {
+            const body = init.body ? JSON.parse(init.body) : {};
+            if (url === '/api/ai/turns/begin') return { ok: true, status: 200, json: async () => ({ ok: true, turnId: body.turnId }) };
+            if (url === '/api/ai/turns/finalize') return { ok: true, status: 200, json: async () => ({ ok: true, turnId: body.turnId, changes: [] }) };
+            return { ok: true, status: 200, json: async () => ({ ok: true }) };
+        });
+        try {
+            const flush = async () => {
+                for (let i = 0; i < 6; i++) await Promise.resolve();
+                await new Promise((r) => setTimeout(r, 10));
+            };
+            let activeAvatar = 'alice.png';
+            let activeChatFile = 'alice-chat-1';
+            const byScope = new Map();
+            const scopeKeyOf = (opts) => JSON.stringify(opts || {});
+
+            const page = createAskPage({
+                sessions: {
+                    list: jest.fn(async (_kind, opts) => (byScope.get(scopeKeyOf(opts)) || []).map(s => JSON.parse(JSON.stringify(s)))),
+                    get: jest.fn(async (id, opts) => {
+                        const found = (byScope.get(scopeKeyOf(opts)) || []).find(s => s.id === id);
+                        return found ? JSON.parse(JSON.stringify(found)) : null;
+                    }),
+                    create: jest.fn(async (fields, opts) => {
+                        const k = scopeKeyOf(opts);
+                        const arr = byScope.get(k) || [];
+                        const created = { id: `ask_${arr.length + 1}_${activeAvatar}`, turns: [], updatedAt: Date.now(), ...JSON.parse(JSON.stringify(fields)) };
+                        arr.push(created);
+                        byScope.set(k, arr);
+                        return JSON.parse(JSON.stringify(created));
+                    }),
+                    update: jest.fn(async (id, patch, opts) => {
+                        const k = scopeKeyOf(opts);
+                        const arr = byScope.get(k) || [];
+                        const idx = arr.findIndex(s => s.id === id);
+                        if (idx < 0) return null;
+                        arr[idx] = { ...arr[idx], ...JSON.parse(JSON.stringify(patch)), updatedAt: Date.now() };
+                        return JSON.parse(JSON.stringify(arr[idx]));
+                    }),
+                },
+                source: {
+                    listRequests: async () => [],
+                    frontendLogCount: () => 0,
+                    debugLoggingOn: () => true,
+                    askOverview: async () => ({ text: 'overview', lines: [] }),
+                    chatMessages: () => [],
+                    askReaders: () => ({}),
+                    aiRequest: jest.fn(async () => ({
+                        text: `Answer for ${activeAvatar}`,
+                        calls: [],
+                    })),
+                },
+                snapshot: () => ({
+                    chat: {
+                        chatId: activeChatFile,
+                        label: activeAvatar,
+                        floors: 2,
+                        character: { avatar: activeAvatar, name: activeAvatar },
+                        target: { is_group: false, avatar_url: activeAvatar, file_name: activeChatFile },
+                    },
+                    card: { avatar: activeAvatar, name: activeAvatar },
+                }),
+                settings: () => ({ ask: { sources: { inspector: true, frontLogs: true, serverLogs: true, content: true, plugins: true }, floors: 2, redact: true } }),
+                saveSettings: () => {},
+                isOpen: () => true,
+                uiMode: () => 'advanced',
+                askProviders: () => [],
+                iterateTargets: () => [],
+                suggestions: () => [],
+                go: () => {},
+                open: () => {},
+                toast: () => {},
+            });
+            document.body.appendChild(page.el);
+
+            await page.show({});
+            await flush();
+            page.el.querySelector('textarea.wb-input').value = 'Question on Alice';
+            page.el.querySelector('button.wb-send').click();
+            await flush();
+            expect(page.el.textContent).toContain('Answer for alice.png');
+
+            activeAvatar = 'bob.png';
+            activeChatFile = 'bob-chat-1';
+            await page.show({});
+            await flush();
+
+            expect(page.el.textContent).not.toContain('Answer for alice.png');
+            page.destroy();
+        } finally {
+            globalThis.fetch = origFetch;
+        }
+    });
 });

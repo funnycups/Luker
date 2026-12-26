@@ -80,13 +80,6 @@ const fakeCreateCodeEditor = jest.fn(async (container, opts = {}) => {
     return handle;
 });
 
-let openCustomToolEditor;
-let createSettingsPage;
-
-function flushMicrotasks() {
-    return new Promise(resolve => setTimeout(resolve, 0));
-}
-
 function makeFakeContext(overrides = {}) {
     const extSettings = overrides.extensionSettings || {};
     return {
@@ -123,15 +116,10 @@ function makeTurnFetch({ onWrite = null } = {}) {
     });
 }
 
-beforeAll(async () => {
+beforeAll(() => {
     if (!globalThis.requestAnimationFrame) {
         globalThis.requestAnimationFrame = (cb) => setTimeout(cb, 0);
     }
-    jest.unstable_mockModule('../../public/scripts/lib/code-editor.js', () => ({
-        createCodeEditor: fakeCreateCodeEditor,
-    }));
-    ({ openCustomToolEditor } = await import('../../public/scripts/extensions/workbench/ui/custom-tool-editor.js'));
-    ({ createSettingsPage } = await import('../../public/scripts/extensions/workbench/pages/settings.js'));
 });
 
 beforeEach(() => {
@@ -778,139 +766,5 @@ describe('Config backups untrusted-import customTools hygiene', () => {
             },
         }, { registry })).rejects.toThrow(/Failed to save the settings/i);
         expect(Object.hasOwn(failingCtx.extensionSettings, 'workbench')).toBe(false);
-    });
-});
-
-describe('Workbench Settings Custom Tools UI & CodeMirror modal validation', () => {
-    test('renders Custom Tools list, toggles enabled, deletes without re-seeding, and restores built-in example tools', async () => {
-        let storedSettings = {
-            ai: { default: {} },
-            ask: { systemPrompt: '' },
-            rules: {},
-            dismissed: {},
-            seededDefaultCustomTools: true,
-            customTools: DEFAULT_WORKBENCH_CUSTOM_TOOLS.map(t => JSON.parse(JSON.stringify(t))),
-        };
-        const ctx = makeFakeContext({ extensionSettings: { workbench: storedSettings } });
-        globalThis.Luker = { getContext: () => ctx };
-
-        const app = {
-            settings: () => storedSettings,
-            saveSettings: jest.fn((next) => {
-                storedSettings = JSON.parse(JSON.stringify(next));
-                ctx.extensionSettings.workbench = storedSettings;
-            }),
-            toast: jest.fn(),
-            iterateTargets: () => [],
-            suggestRuleProviders: () => [],
-            source: {
-                getContext: () => ctx,
-                listAiChoices: jest.fn(async () => ({ connections: [], presets: [], auxiliary: {}, errors: {} })),
-                promptInfo: jest.fn(async () => ({ from: 'built-in', custom: false, text: 'prompt' })),
-            },
-        };
-
-        const page = createSettingsPage(app);
-        document.body.appendChild(page.el);
-        page.show();
-        await flushMicrotasks();
-
-        expect(page.el.textContent).toContain('web_search');
-        expect(page.el.textContent).toContain('Web Search & Page Reader');
-
-        // Toggle enabled off
-        const toggle = page.el.querySelector('[data-wb-ct-toggle="web_search"]');
-        expect(toggle).not.toBeNull();
-        toggle.click();
-        await flushMicrotasks();
-        expect(storedSettings.customTools[0].enabled).toBe(false);
-        expect(ctx.saveSettings).toHaveBeenCalled();
-
-        // Delete web_search
-        const delBtn = page.el.querySelector('[data-wb-ct-delete="web_search"]');
-        expect(delBtn).not.toBeNull();
-        delBtn.click();
-        await flushMicrotasks();
-        expect(storedSettings.customTools).toEqual([]);
-        expect(storedSettings.seededDefaultCustomTools).toBe(true);
-
-        // Restore built-in example tools
-        const restoreBtn = page.el.querySelector('[data-wb-ct-restore="true"]');
-        expect(restoreBtn).not.toBeNull();
-        restoreBtn.click();
-        await flushMicrotasks();
-        expect(storedSettings.customTools.map(t => t.name)).toEqual(['web_search']);
-        expect(storedSettings.customTools[0].enabled).toBe(true);
-    });
-
-    test('openCustomToolEditor validates name pattern, built-in collision, JSON Schema, and JS SyntaxError before closing', async () => {
-        const ctx = makeFakeContext();
-        globalThis.Luker = { getContext: () => ctx };
-
-        const promise = openCustomToolEditor({
-            initial: null,
-            nameInUse: (n) => n === 'taken_tool',
-            context: ctx,
-        });
-        await flushMicrotasks();
-
-        expect(popupInstances).toHaveLength(1);
-        const popup = popupInstances[0];
-        expect(mockEditors).toHaveLength(2);
-        const [paramsEditor, bodyEditor] = mockEditors;
-
-        const nameInput = popup.dlg.querySelector('[data-wb-ct-name]');
-        const displayInput = popup.dlg.querySelector('[data-wb-ct-displayname]');
-        const descInput = popup.dlg.querySelector('[data-wb-ct-description]');
-        const valMsg = popup.dlg.querySelector('[data-wb-ct-validation]');
-
-        // 1. Invalid name pattern
-        nameInput.value = '123-invalid';
-        expect(await popup.attemptClose(ctx.POPUP_RESULT.AFFIRMATIVE)).toBe(false);
-        expect(valMsg.hidden).toBe(false);
-
-        // 2. Duplicate name
-        nameInput.value = 'taken_tool';
-        expect(await popup.attemptClose(ctx.POPUP_RESULT.AFFIRMATIVE)).toBe(false);
-        expect(valMsg.hidden).toBe(false);
-
-        // 3. Built-in wb_* collision
-        nameInput.value = 'wb_bash';
-        expect(await popup.attemptClose(ctx.POPUP_RESULT.AFFIRMATIVE)).toBe(false);
-        expect(valMsg.hidden).toBe(false);
-
-        // 4. Invalid JSON Schema
-        nameInput.value = 'lore_helper';
-        paramsEditor.setValue('{ invalid json');
-        expect(await popup.attemptClose(ctx.POPUP_RESULT.AFFIRMATIVE)).toBe(false);
-        expect(valMsg.hidden).toBe(false);
-
-        paramsEditor.setValue('[]');
-        expect(await popup.attemptClose(ctx.POPUP_RESULT.AFFIRMATIVE)).toBe(false);
-        expect(valMsg.hidden).toBe(false);
-
-        // 5. JS SyntaxError
-        paramsEditor.setValue(JSON.stringify({ type: 'object', properties: { q: { type: 'string' } } }));
-        bodyEditor.setValue('return {{{');
-        expect(await popup.attemptClose(ctx.POPUP_RESULT.AFFIRMATIVE)).toBe(false);
-        expect(valMsg.hidden).toBe(false);
-
-        // 6. Valid input succeeds and destroys CodeMirror handles
-        displayInput.value = 'Lore Helper';
-        descInput.value = 'Looks up lore';
-        bodyEditor.setValue('return { ok: true, q: args.q };');
-        expect(await popup.attemptClose(ctx.POPUP_RESULT.AFFIRMATIVE)).toBe(true);
-
-        const saved = await promise;
-        expect(saved).toEqual({
-            name: 'lore_helper',
-            displayName: 'Lore Helper',
-            description: 'Looks up lore',
-            enabled: true,
-            parameters: { type: 'object', properties: { q: { type: 'string' } } },
-            body: 'return { ok: true, q: args.q };',
-        });
-        expect(paramsEditor.destroyed).toBe(true);
-        expect(bodyEditor.destroyed).toBe(true);
     });
 });

@@ -16,44 +16,6 @@ function flushMicrotasks() {
     return new Promise(resolve => setTimeout(resolve, 0));
 }
 
-function flushFrame() {
-    return new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
-}
-
-function buildUserSettingsDom() {
-    const holder = document.createElement('div');
-    holder.innerHTML = `
-        <div id="user-settings-button" class="drawer">
-            <div class="drawer-toggle">
-                <div class="drawer-icon closedIcon"></div>
-            </div>
-            <div id="user-settings-block" class="drawer-content closedDrawer">
-                <button id="us_tab_notifications" type="button" aria-selected="false"></button>
-                <section id="us_panel_notifications" hidden>
-                    <input id="message_complete_notification" type="checkbox" />
-                </section>
-            </div>
-        </div>
-    `;
-    document.body.appendChild(holder);
-    const drawerIcon = holder.querySelector('.drawer-icon');
-    const drawerContent = holder.querySelector('#user-settings-block');
-    const tabBtn = holder.querySelector('#us_tab_notifications');
-    const panel = holder.querySelector('#us_panel_notifications');
-    const checkbox = holder.querySelector('#message_complete_notification');
-    checkbox.scrollIntoView = jest.fn();
-    checkbox.focus = jest.fn();
-    drawerIcon.addEventListener('click', () => {
-        drawerContent.classList.add('openDrawer');
-        drawerContent.classList.remove('closedDrawer');
-    });
-    tabBtn.addEventListener('click', () => {
-        tabBtn.setAttribute('aria-selected', 'true');
-        panel.hidden = false;
-    });
-    return { drawerIcon, drawerContent, tabBtn, panel, checkbox };
-}
-
 function createFakeSource(initialSettings = {}, globalNotif = { enabled: false, detailMode: 'content' }) {
     let settings = {
         uiMode: 'advanced',
@@ -134,78 +96,6 @@ describe('workbench background system notification setting and prerequisite guid
         expect(updated.backgroundSystemNotification).toBe(false);
     });
 
-    test('renders checked and disabled with User Settings guide when global notification is off, and unlocks live when turned on', async () => {
-        const dom = buildUserSettingsDom();
-        const registry = createWorkbenchRegistry({ uiMode: 'advanced', entryMode: 'topbar' });
-        const source = createFakeSource({}, { enabled: false, detailMode: 'content' });
-        const wb = mountWorkbench({ source, registry, container: document.body, startCollapsed: false });
-
-        try {
-            await wb.open({ page: 'settings' });
-            await flushMicrotasks();
-
-            const toggle = document.querySelector('[data-wb-setting="background-system-notification"]');
-            const guideBtn = document.querySelector('[data-wb-action="open-user-settings-notifications"]');
-            expect(toggle).not.toBeNull();
-            expect(toggle.getAttribute('aria-checked')).toBe('true');
-            expect(toggle.disabled).toBe(true);
-            expect(guideBtn).not.toBeNull();
-
-            // Clicking the guide button collapses Workbench and opens/reveals User Settings notification toggle
-            guideBtn.click();
-            await flushFrame();
-            expect(wb.isCollapsed()).toBe(true);
-            expect(dom.drawerContent.classList.contains('openDrawer')).toBe(true);
-            expect(dom.tabBtn.getAttribute('aria-selected')).toBe('true');
-            expect(dom.panel.hidden).toBe(false);
-            expect(dom.checkbox.scrollIntoView).toHaveBeenCalled();
-
-            // User enables global notification; reopening Workbench updates the setting live without reload
-            source.setGlobalNotificationState({ enabled: true });
-            dom.checkbox.checked = true;
-            dom.checkbox.dispatchEvent(new Event('change', { bubbles: true }));
-            await wb.open({ page: 'settings' });
-            await flushMicrotasks();
-
-            const unlockedToggle = document.querySelector('[data-wb-setting="background-system-notification"]');
-            expect(unlockedToggle.getAttribute('aria-checked')).toBe('true');
-            expect(unlockedToggle.disabled).toBe(false);
-            expect(document.querySelector('[data-wb-action="open-user-settings-notifications"]')).toBeNull();
-
-            // User can now disable Workbench background system notification independently
-            unlockedToggle.click();
-            await flushMicrotasks();
-            expect(source.readSettings().backgroundSystemNotification).toBe(false);
-            const afterToggle = document.querySelector('[data-wb-setting="background-system-notification"]');
-            expect(afterToggle.getAttribute('aria-checked')).toBe('false');
-            expect(afterToggle.disabled).toBe(false);
-        } finally {
-            wb.close();
-        }
-    });
-
-    test('refreshes prerequisite disabled state live while Settings page stays open when #message_complete_notification changes', async () => {
-        const dom = buildUserSettingsDom();
-        const registry = createWorkbenchRegistry({ uiMode: 'advanced', entryMode: 'topbar' });
-        const source = createFakeSource({}, { enabled: false, detailMode: 'content' });
-        const wb = mountWorkbench({ source, registry, container: document.body, startCollapsed: false });
-
-        try {
-            await wb.open({ page: 'settings' });
-            await flushMicrotasks();
-
-            expect(document.querySelector('[data-wb-setting="background-system-notification"]').disabled).toBe(true);
-
-            source.setGlobalNotificationState({ enabled: true });
-            dom.checkbox.checked = true;
-            dom.checkbox.dispatchEvent(new Event('input', { bubbles: true }));
-            await flushMicrotasks();
-
-            expect(document.querySelector('[data-wb-setting="background-system-notification"]').disabled).toBe(false);
-        } finally {
-            wb.close();
-        }
-    });
 });
 
 function setPageVisibility(state, focused) {
@@ -382,45 +272,6 @@ describe('workbench stacked in-app notices and background notification center', 
         }
     });
 
-    test('stacks multiple concurrent in-app notices without clobbering each other or transient toasts', () => {
-        const { wb, app } = mountWithCapturedApp({ globalNotif: { enabled: false, detailMode: 'content' } });
-        setPageVisibility('visible', true);
-
-        try {
-            app.toast('Saved setting');
-            app.notifyBackgroundResult({
-                id: 'ask:1',
-                title: 'AI Assistant',
-                statusText: 'AI Assistant reply is ready',
-                inView: false,
-                onOpen: jest.fn(),
-            });
-            app.notifyBackgroundResult({
-                id: 'sd-studio:2',
-                title: 'Image Studio',
-                statusText: 'Image Studio reply is ready',
-                error: true,
-                inView: false,
-                onOpen: jest.fn(),
-            });
-
-            expect(document.querySelectorAll('.wb-notice')).toHaveLength(2);
-            expect(document.querySelector('.wb-toast')?.hidden).toBe(false);
-            expect(document.querySelector('.wb-notice[data-notice-id="sd-studio:2"]')?.classList.contains('is-error')).toBe(true);
-
-            // Dismissing via close button removes only that entry
-            document.querySelector('.wb-notice[data-notice-id="ask:1"] [data-wb-notice-action="dismiss"]').click();
-            expect(document.querySelectorAll('.wb-notice')).toHaveLength(1);
-            expect(document.querySelector('.wb-notice')?.dataset.noticeId).toBe('sd-studio:2');
-
-            // Programmatic dismiss removes the remaining entry
-            app.dismissBackgroundNotification('sd-studio:2');
-            expect(document.querySelectorAll('.wb-notice')).toHaveLength(0);
-        } finally {
-            wb.close();
-        }
-    });
-
     test('enforces global prerequisite and Workbench toggle for system notifications while keeping in-app notices active', () => {
         const { instances } = installMockBrowserNotification('granted');
         setPageVisibility('hidden', false);
@@ -461,41 +312,6 @@ describe('workbench stacked in-app notices and background notification center', 
         }
     });
 
-    test('hidden floating entry (entryMode === "menu") still displays clickable in-app notices when collapsed without showing the pill', () => {
-        setPageVisibility('visible', true);
-        const { wb, app } = mountWithCapturedApp({
-            entryMode: 'menu',
-            startCollapsed: true,
-            globalNotif: { enabled: false, detailMode: 'content' },
-        });
-
-        try {
-            expect(wb.isCollapsed()).toBe(true);
-            const pill = document.querySelector('.wb-pill');
-            expect(pill.hidden).toBe(true);
-
-            const onOpen = jest.fn(() => { void wb.open({ ws: 'probe' }); });
-            app.notifyBackgroundResult({
-                id: 'ask:hidden-entry',
-                title: 'AI Assistant',
-                statusText: 'AI Assistant reply is ready',
-                inView: false,
-                onOpen,
-            });
-
-            const notice = document.querySelector('.wb-notice[data-notice-id="ask:hidden-entry"]');
-            expect(notice).not.toBeNull();
-            expect(notice.closest('.wbench')).not.toBeNull();
-            expect(pill.hidden).toBe(true);
-
-            notice.querySelector('[data-wb-notice-action="open"]').click();
-            expect(onOpen).toHaveBeenCalledTimes(1);
-            expect(wb.isCollapsed()).toBe(false);
-        } finally {
-            wb.close();
-        }
-    });
-
     test('I4: does not flush deferred notices while visible but unfocused, and flushes once window regains focus', () => {
         jest.useFakeTimers();
         installMockBrowserNotification('granted');
@@ -526,54 +342,6 @@ describe('workbench stacked in-app notices and background notification center', 
         }
     });
 
-    test('I3: hidden floating entry refreshes .wbench viewport dimensions when displaying a notice after resize', async () => {
-        setPageVisibility('visible', true);
-        const origInnerW = Object.getOwnPropertyDescriptor(window, 'innerWidth');
-        const origInnerH = Object.getOwnPropertyDescriptor(window, 'innerHeight');
-        let curW = 1280;
-        let curH = 800;
-        Object.defineProperty(window, 'innerWidth', { configurable: true, get: () => curW });
-        Object.defineProperty(window, 'innerHeight', { configurable: true, get: () => curH });
-
-        const { wb, app } = mountWithCapturedApp({
-            entryMode: 'menu',
-            startCollapsed: true,
-            globalNotif: { enabled: false, detailMode: 'content' },
-        });
-        const layer = document.querySelector('.wbench');
-        try {
-            // Simulate viewport resize while collapsed with entryMode='menu'
-            curW = 900;
-            curH = 620;
-            window.dispatchEvent(new Event('resize'));
-            await flushFrame();
-
-            app.notifyBackgroundResult({
-                id: 'ask:resized',
-                title: 'AI Assistant',
-                statusText: 'AI Assistant reply is ready',
-                inView: false,
-                onOpen: jest.fn(),
-            });
-            await flushFrame();
-
-            // Layer inline viewport dimensions must refresh to match resized viewport even with entryMode='menu'
-            expect(layer.style.width).toBe('900px');
-            expect(layer.style.height).toBe('620px');
-
-            curW = 480;
-            curH = 740;
-            window.dispatchEvent(new Event('resize'));
-            await flushFrame();
-            expect(layer.style.width).toBe('480px');
-            expect(layer.style.height).toBe('740px');
-            expect(layer.classList.contains('is-compact')).toBe(true);
-        } finally {
-            wb.close();
-            if (origInnerW) Object.defineProperty(window, 'innerWidth', origInnerW);
-            if (origInnerH) Object.defineProperty(window, 'innerHeight', origInnerH);
-        }
-    });
 });
 
 function createMemorySessionStore() {
@@ -921,4 +689,3 @@ describe('workbench AI Assistant background notifications', () => {
         }
     });
 });
-

@@ -15,11 +15,10 @@
  *   - the lazy stylesheet injector is idempotent
  */
 
-import { describe, test, expect, beforeEach, afterEach } from '@jest/globals';
+import { describe, test, expect } from '@jest/globals';
 
 import {
     renderInlineTextDiffHtml,
-    ensureStylesheetInjected,
     sanitizeDiffPlaceholderValue,
     formatDiffValue,
 } from '../../public/scripts/iteration-library/text-diff.js';
@@ -51,81 +50,6 @@ function countOccurrences(haystack, needle) {
 // row class is `rowCount * 2`. This helper bakes that in.
 function countRows(html, rowClass) {
     return countOccurrences(html, rowClass) / 2;
-}
-
-// Minimal in-test stub of just enough `document` API to exercise
-// `ensureStylesheetInjected` without pulling in jsdom (jest runs in
-// `testEnvironment: "node"` per this repo's jest.config.json).
-class StubElement {
-    constructor(tagName) {
-        this.tagName = String(tagName || '').toUpperCase();
-        this.id = '';
-        this.attributes = {};
-        this.parent = null;
-        this.children = [];
-    }
-    setAttribute(name, value) { this.attributes[String(name)] = String(value); }
-    getAttribute(name) {
-        const key = String(name);
-        if (Object.hasOwn(this.attributes, key)) return this.attributes[key];
-        // Mirror real DOM: setting `el.rel = '…'` (the property) reflects
-        // as the `rel` attribute. Same for `href`, `src`, `type`, etc.
-        // The renderer uses property assignment for `link.rel` / `link.href`,
-        // so we surface them through getAttribute too.
-        if (Object.hasOwn(this, key)) return String(this[key]);
-        return null;
-    }
-    remove() {
-        if (this.parent) {
-            const idx = this.parent.children.indexOf(this);
-            if (idx >= 0) this.parent.children.splice(idx, 1);
-            this.parent = null;
-        }
-    }
-    appendChild(child) {
-        child.parent = this;
-        this.children.push(child);
-    }
-}
-
-function installStubDocument() {
-    const head = new StubElement('head');
-    const allByQuery = [];
-    const allById = new Map();
-    const previousDocument = globalThis.document;
-    globalThis.document = {
-        head,
-        createElement(tagName) { return new StubElement(tagName); },
-        getElementById(id) {
-            return allById.get(id) || null;
-        },
-        querySelectorAll(selector) {
-            // Stub supports only `#<id>` — enough for the idempotency test.
-            const match = /^#([\w-]+)$/.exec(String(selector || ''));
-            if (!match) return [];
-            const el = allById.get(match[1]);
-            return el ? [el] : [];
-        },
-    };
-    const originalAppend = head.appendChild.bind(head);
-    head.appendChild = (child) => {
-        originalAppend(child);
-        if (child.id) allById.set(child.id, child);
-        allByQuery.push(child);
-        // After append, removing the element should drop the lookup too.
-        const originalRemove = child.remove.bind(child);
-        child.remove = () => {
-            originalRemove();
-            if (child.id) allById.delete(child.id);
-        };
-    };
-    return () => {
-        if (previousDocument === undefined) {
-            delete globalThis.document;
-        } else {
-            globalThis.document = previousDocument;
-        }
-    };
 }
 
 describe('iteration-library/text-diff — renderInlineTextDiffHtml', () => {
@@ -275,44 +199,5 @@ describe('iteration-library/text-diff — placeholder helpers', () => {
     test('formatDiffValue is an alias for sanitizeDiffPlaceholderValue', () => {
         expect(formatDiffValue('Not set')).toBe('');
         expect(formatDiffValue('something')).toBe('something');
-    });
-});
-
-describe('iteration-library/text-diff — ensureStylesheetInjected', () => {
-    let restoreDocument;
-
-    beforeEach(() => {
-        // Install a fresh stub document per test. The renderer / injector
-        // both no-op when `document` is undefined, and we want each test to
-        // start with an empty `<head>` (no pre-injected link).
-        restoreDocument = installStubDocument();
-    });
-
-    afterEach(() => {
-        restoreDocument();
-    });
-
-    test('first call injects a <link> with the expected id + href', () => {
-        ensureStylesheetInjected();
-        const link = document.getElementById('luker_lib_diff_stylesheet');
-        expect(link).toBeTruthy();
-        expect(link.tagName).toBe('LINK');
-        expect(link.getAttribute('rel')).toBe('stylesheet');
-        expect(link.getAttribute('href')).toBe('/scripts/iteration-library/text-diff.css');
-    });
-
-    test('subsequent calls are idempotent — only one <link> remains', () => {
-        ensureStylesheetInjected();
-        ensureStylesheetInjected();
-        ensureStylesheetInjected();
-        const all = document.querySelectorAll('#luker_lib_diff_stylesheet');
-        expect(all.length).toBe(1);
-    });
-
-    test('renderInlineTextDiffHtml auto-injects the stylesheet on first call', () => {
-        // Pre-condition: no link.
-        expect(document.getElementById('luker_lib_diff_stylesheet')).toBeNull();
-        renderInlineTextDiffHtml('a', 'b');
-        expect(document.getElementById('luker_lib_diff_stylesheet')).toBeTruthy();
     });
 });

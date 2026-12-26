@@ -148,3 +148,169 @@ describe('requestToolCallsWithRetry — reasoning propagation', () => {
         expect(returned.reasoningDetails).toBeNull();
     });
 });
+
+describe('requestToolCallsWithRetry — per-round observer callbacks', () => {
+    const makeTool = (name) => ({
+        type: 'function',
+        function: { name, description: `Fixture ${name}`, parameters: { type: 'object', additionalProperties: true } },
+    });
+    const TOOLS = ['do_a', 'do_b', 'do_c', 'ctrl_continue', 'ctrl_finalize', 'continue', 'finalize_step'].map(makeTool);
+    const SETTINGS = { toolCallRetryMax: 0, rpmLimit: 0 };
+    const makeCtx = (result) => ({
+        generateTask: jest.fn(async () => result),
+        generateTaskStream: jest.fn(() => ({ result: Promise.resolve(result) })),
+    });
+
+    test('preserves return shape without callbacks and fires onAssistantText/onToolCall/onControlCall', async () => {
+        const plain = await runner.requestToolCallsWithRetry(
+            makeCtx({ toolCalls: [{ name: 'do_a', args: { x: 1 } }], assistantText: 'hello' }),
+            SETTINGS,
+            { tools: TOOLS },
+        );
+        expect(plain).toHaveLength(1);
+        expect(plain[0]).toMatchObject({ name: 'do_a', args: { x: 1 } });
+
+        const onAssistantText = jest.fn();
+        const onToolCall = jest.fn();
+        const onControlCall = jest.fn();
+        await runner.requestToolCallsWithRetry(
+            makeCtx({
+                toolCalls: [
+                    { name: 'do_a', args: { i: 1 } },
+                    { name: 'ctrl_continue', args: {} },
+                    { name: 'ctrl_finalize', args: {} },
+                ],
+                assistantText: 'thinking out loud',
+            }),
+            SETTINGS,
+            {
+                tools: TOOLS,
+                onAssistantText,
+                onToolCall,
+                onControlCall,
+                isControlCall: (tc) => tc.name === 'ctrl_continue' || tc.name === 'ctrl_finalize',
+            },
+        );
+        expect(onAssistantText).toHaveBeenCalledWith('thinking out loud');
+        expect(onToolCall.mock.calls.map(c => c[0].name)).toEqual(['do_a']);
+        expect(onControlCall.mock.calls.map(c => c[0].name)).toEqual(['ctrl_continue', 'ctrl_finalize']);
+
+        const onTextEmpty = jest.fn();
+        const onAllTool = jest.fn();
+        const onNoCtrl = jest.fn();
+        await runner.requestToolCallsWithRetry(
+            makeCtx({ toolCalls: [{ name: 'do_a', args: {} }, { name: 'continue', args: {} }], assistantText: '' }),
+            SETTINGS,
+            { tools: TOOLS, onAssistantText: onTextEmpty, onToolCall: onAllTool, onControlCall: onNoCtrl },
+        );
+        expect(onTextEmpty).not.toHaveBeenCalled();
+        expect(onAllTool).toHaveBeenCalledTimes(2);
+        expect(onNoCtrl).not.toHaveBeenCalled();
+    });
+
+    test('throwing observer callbacks do not derail the runner', async () => {
+        const onAssistantText = jest.fn(() => { throw new Error('boom1'); });
+        const onToolCall = jest.fn(() => { throw new Error('boom2'); });
+        const onControlCall = jest.fn(() => { throw new Error('boom3'); });
+        const result = await runner.requestToolCallsWithRetry(
+            makeCtx({
+                toolCalls: [{ name: 'do_a', args: { ok: true } }, { name: 'ctrl_continue', args: {} }],
+                assistantText: 'pondering',
+            }),
+            SETTINGS,
+            {
+                tools: TOOLS,
+                onAssistantText,
+                onToolCall,
+                onControlCall,
+                isControlCall: (tc) => tc.name === 'ctrl_continue',
+            },
+        );
+        expect(result).toHaveLength(2);
+        expect(onAssistantText).toHaveBeenCalledTimes(1);
+        expect(onToolCall).toHaveBeenCalledTimes(1);
+        expect(onControlCall).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('requestToolCallsWithRetry — onFirstChunk callback', () => {
+    const dummyTools = [{
+        type: 'function',
+        function: {
+            name: 'noop',
+            description: 'Stub tool.',
+            parameters: { type: 'object', properties: {}, additionalProperties: false },
+        },
+    }];
+
+    const makeStreamingContext = (chunks, terminalResult, streamEnabled = true) => ({
+        generateTask: jest.fn().mockRejectedValue(new Error('should not be called when streaming')),
+        isStreamingPresetEnabled: jest.fn(() => streamEnabled),
+        generateTaskStream: jest.fn(() => {
+            const stream = (async function* () {
+                for (const c of chunks) yield c;
+            })();
+            return { stream, result: Promise.resolve(terminalResult) };
+        }),
+    });
+
+    test('fires once on first text or reasoning chunk, and stream path matches non-stream return shape', async () => {
+        const blocks = [{ type: 'thinking', text: 'think', signature: 's' }];
+        const details = [{ type: 'reasoning.summary', summary: [{ type: 'text', text: 't' }] }];
+        const onFirstChunk = jest.fn();
+        const returned = await runner.requestToolCallsWithRetry(
+            makeStreamingContext(
+                [{ type: 'reasoning', delta: 'think' }, { type: 'text', delta: 'hi' }],
+                { assistantText: 'hi', toolCalls: [], reasoning: 'think', reasoningBlocks: blocks, reasoningDetails: details },
+            ),
+            { rpmLimit: 0 },
+            { tools: dummyTools, allowNoToolCalls: true, includeAssistantText: true, onFirstChunk },
+        );
+        expect(onFirstChunk).toHaveBeenCalledTimes(1);
+        expect(returned).toEqual({
+            toolCalls: [],
+            assistantText: 'hi',
+            rawAssistantText: 'hi',
+            reasoning: 'think',
+            reasoningBlocks: blocks,
+            reasoningDetails: details,
+        });
+    });
+
+    test('does not fire on non-streaming or disabled-stream paths, and swallows callback errors', async () => {
+        const onFirstChunk = jest.fn();
+        await runner.requestToolCallsWithRetry(
+            { generateTask: jest.fn().mockResolvedValue({ assistantText: 'a', toolCalls: [] }) },
+            { rpmLimit: 0 },
+            { tools: dummyTools, allowNoToolCalls: true, includeAssistantText: true, onFirstChunk },
+        );
+        expect(onFirstChunk).not.toHaveBeenCalled();
+
+        const disabledCtx = {
+            isStreamingPresetEnabled: jest.fn(() => false),
+            generateTaskStream: jest.fn(() => { throw new Error('should not be called'); }),
+            generateTask: jest.fn().mockResolvedValue({ assistantText: 'x', toolCalls: [] }),
+        };
+        await runner.requestToolCallsWithRetry(
+            disabledCtx,
+            { rpmLimit: 0 },
+            { tools: dummyTools, allowNoToolCalls: true, includeAssistantText: true, onFirstChunk, llmPresetName: 'p' },
+        );
+        expect(onFirstChunk).not.toHaveBeenCalled();
+        expect(disabledCtx.generateTask).toHaveBeenCalledTimes(1);
+
+        const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            const throwing = jest.fn(() => { throw new Error('boom'); });
+            const res = await runner.requestToolCallsWithRetry(
+                makeStreamingContext([{ type: 'text', delta: 'x' }], { assistantText: 'x', toolCalls: [] }),
+                { rpmLimit: 0 },
+                { tools: dummyTools, allowNoToolCalls: true, includeAssistantText: true, onFirstChunk: throwing },
+            );
+            expect(res.assistantText).toBe('x');
+            expect(throwing).toHaveBeenCalledTimes(1);
+        } finally {
+            warnSpy.mockRestore();
+        }
+    });
+});

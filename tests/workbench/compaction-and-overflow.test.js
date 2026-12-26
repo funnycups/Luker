@@ -469,8 +469,8 @@ describe('Workbench Agent context compaction & upstream overflow recovery', () =
             if (url === '/api/ai/turns/finalize') return { ok: true, status: 200, json: async () => ({ ok: true, turnId: body.turnId, changes: [] }) };
             if (url === '/api/ai/vfs/bash') {
                 const tag = body.command.includes('round1')
-                    ? `PRE_COMPACT_ROUND1_${'X'.repeat(8000)}`
-                    : (body.command.includes('round2') ? `SURVIVING_ROUND2_OUTPUT_${'Y'.repeat(1000)}` : 'ROUND3_OUTPUT');
+                    ? `PRE_COMPACT_ROUND1_${'X'.repeat(11000)}`
+                    : (body.command.includes('round2') ? `SURVIVING_ROUND2_OUTPUT_${'Y'.repeat(2500)}` : 'ROUND3_OUTPUT');
                 return { ok: true, status: 200, json: async () => ({ exitCode: 0, stdout: tag, stderr: '', totalBytes: tag.length, totalLines: 1 }) };
             }
             return { ok: true, status: 200, json: async () => ({ ok: true }) };
@@ -501,7 +501,8 @@ describe('Workbench Agent context compaction & upstream overflow recovery', () =
             sessions,
             history: { list: () => [], subscribe: () => () => {} },
             snapshot: () => ({ chat: { label: 'Alice', floors: 2 }, card: { name: 'Alice', books: [] }, preset: { name: 'Default' } }),
-            settings: () => ({ ask: {} }),
+            // Explicit concise systemPrompt keeps Round 1 below threshold (3686) so proactive compaction fires before Round 3 regardless of DEFAULT_ASK_SYSTEM_PROMPT changes.
+            settings: () => ({ ask: { systemPrompt: 'You are a concise Workbench assistant.' } }),
             suggestions: () => [],
             toast: jest.fn(),
             go: jest.fn(),

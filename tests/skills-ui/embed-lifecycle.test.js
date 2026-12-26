@@ -614,3 +614,109 @@ describe('embed-lifecycle — registerSkillEmbedLifecycle', () => {
         expect(ctx.accountStorage.getItem('AlertSkills_preset_RenamedCard')).toBeNull();
     });
 });
+
+describe('orch-preset embedded skill lifecycle', () => {
+    let origToastr;
+
+    beforeEach(() => {
+        origToastr = global.toastr;
+        global.toastr = { info: jest.fn(), success: jest.fn(), error: jest.fn() };
+    });
+
+    afterEach(() => {
+        global.toastr = origToastr;
+    });
+
+    test('onOrchPresetDeletedCascade deletes the real orch-preset scope directory on disk and clears prompt key', async () => {
+        const mod = await import('../../public/scripts/skills/embed-lifecycle.js');
+        const { repo, api, seed } = await createRealSkillsAdapter();
+        const ctx = makeContext({ skills: api });
+        const scope = { kind: 'orch-preset', mode: 'director', name: 'RP4' };
+        await seed(scope, ['director-skill']);
+        expect((await repo.list({ scope })).map(s => s.name)).toEqual(['director-skill']);
+        ctx.accountStorage.setItem('AlertSkills_orch_preset_director_RP4', 'true');
+
+        await mod.onOrchPresetDeletedCascade({ mode: 'director', name: 'RP4' }, { context: ctx });
+
+        expect(await repo.list({ scope })).toEqual([]);
+        expect(ctx.accountStorage.getItem('AlertSkills_orch_preset_director_RP4')).toBeNull();
+    });
+
+    test('onOrchPresetDeletedCascade is a no-op when name is missing', async () => {
+        const mod = await import('../../public/scripts/skills/embed-lifecycle.js');
+        const { api } = await createRealSkillsAdapter();
+        const ctx = makeContext({ skills: api });
+        ctx.accountStorage.setItem('AlertSkills_orch_preset_director_RP4', 'true');
+
+        await mod.onOrchPresetDeletedCascade({ mode: 'director' }, { context: ctx });
+
+        expect(ctx.skills.deleteScope).not.toHaveBeenCalled();
+        expect(ctx.accountStorage.getItem('AlertSkills_orch_preset_director_RP4')).toBe('true');
+    });
+
+    test('checkOrchPresetEmbeddedSkills materializes embedded skills into real orch-preset scope on disk', async () => {
+        const mod = await import('../../public/scripts/skills/embed-lifecycle.js');
+        const { repo, api } = await createRealSkillsAdapter();
+        const ctx = makeContext({ skills: api });
+        const embeddedPayload = {
+            version: 1,
+            items: [{
+                bundleFormat: 'inline-files-v1',
+                name: 'skill-a',
+                files: [{ path: 'SKILL.md', encoding: 'utf8', content: '---\nname: skill-a\ndescription: "Description for skill-a"\n---\n\nDirector skill body.\n' }],
+            }],
+        };
+        const importedData = { name: 'RP5', extensions: { luker: { embedded_skills_source: embeddedPayload } } };
+
+        await mod.checkOrchPresetEmbeddedSkills(
+            { data: importedData, mode: 'director', name: 'RP5' },
+            { context: ctx, t: (s) => s },
+        );
+
+        const scope = { kind: 'orch-preset', mode: 'director', name: 'RP5' };
+        const installed = await repo.list({ scope });
+        expect(installed.map(skill => skill.name)).toEqual(['skill-a']);
+        const file = await repo.readFile({ scope, name: 'skill-a', path: 'SKILL.md' });
+        expect(file.content).toContain('Director skill body.');
+    });
+
+    test('checkOrchPresetEmbeddedSkills is a no-op when data lacks embedded_skills_source', async () => {
+        const mod = await import('../../public/scripts/skills/embed-lifecycle.js');
+        const { api } = await createRealSkillsAdapter();
+        const ctx = makeContext({ skills: api });
+
+        await mod.checkOrchPresetEmbeddedSkills(
+            { data: { name: 'RP5', mainAgent: { systemPrompt: 'plain' } }, mode: 'director', name: 'RP5' },
+            { context: ctx, t: (s) => s },
+        );
+
+        expect(ctx.skills.previewExtractEmbed).not.toHaveBeenCalled();
+    });
+
+    test('checkOrchPresetEmbeddedSkills does not set prompt key when import fails and surfaces toastr error', async () => {
+        const mod = await import('../../public/scripts/skills/embed-lifecycle.js');
+        const { api } = await createRealSkillsAdapter();
+        const ctx = makeContext({ skills: api });
+        ctx.skills.previewExtractEmbed.mockRejectedValueOnce(new Error('orch preview failed'));
+        const errSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+        const embeddedPayload = {
+            version: 1,
+            items: [{
+                bundleFormat: 'inline-files-v1',
+                name: 'skill-a',
+                files: [{ path: 'SKILL.md', encoding: 'utf8', content: '---\nname: skill-a\ndescription: "desc"\n---\nbody\n' }],
+            }],
+        };
+        try {
+            await mod.checkOrchPresetEmbeddedSkills(
+                { data: { name: 'RP6', extensions: { luker: { embedded_skills_source: embeddedPayload } } }, mode: 'director', name: 'RP6' },
+                { context: ctx, t: (s) => s },
+            );
+            expect(ctx.accountStorage.getItem('AlertSkills_orch_preset_director_RP6')).toBeNull();
+            expect(global.toastr.error).toHaveBeenCalledWith(expect.stringContaining('orch preview failed'));
+            expect(errSpy).toHaveBeenCalled();
+        } finally {
+            errSpy.mockRestore();
+        }
+    });
+});

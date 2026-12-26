@@ -311,3 +311,151 @@ describe('editor-persist — character writes land in the card active slot', () 
         expect(cardA.data.extensions.orchestrator.presetLibraries).toEqual(preservedLibs);
     });
 });
+
+describe('narrow patches — persistCustomToolsPatch & persistRuntimeLimitsPatch', () => {
+    function makeNarrowSettings() {
+        return {
+            presetLibraries: {
+                loop: {
+                    p1: {
+                        name: 'P1',
+                        system_prompt: 'LOOP-SYS-UNCHANGED',
+                        tools: { custom: { existing_tool: true } },
+                        customTools: [{ name: 'existing_tool', description: 'was-here' }],
+                        max_rounds: 10,
+                    },
+                },
+                director: {
+                    d1: {
+                        name: 'D1',
+                        mainAgent: { systemPrompt: 'DIRECTOR-MAIN-UNCHANGED' },
+                        subAgents: [{ id: 'sub-a', systemPrompt: 'SUB-A-UNCHANGED' }],
+                        tools: { custom: {} },
+                        customTools: [],
+                        maxRounds: 20,
+                        maxConcurrentSubagents: 4,
+                        maxTotalSubagentRuns: 16,
+                        discardOnAbort: false,
+                    },
+                },
+                agenda: {
+                    a1: {
+                        name: 'A1',
+                        planner: { systemPrompt: 'AGENDA-PLANNER-UNCHANGED' },
+                        agents: { 'ag-1': { systemPrompt: 'AG-1-UNCHANGED' } },
+                        finalAgentId: 'ag-1',
+                        limits: { plannerMaxRounds: 6, maxConcurrentAgents: 3, maxTotalRuns: 24 },
+                        customTools: [{ name: 'existing_agenda_tool', description: 'was-here' }],
+                        defaultTools: { custom: { some_flag: true } },
+                    },
+                },
+                spec: {
+                    s1: {
+                        name: 'S1',
+                        spec: { stages: [], defaultTools: { custom: {} }, customTools: [{ name: 'old_spec_tool', description: 'was-here' }] },
+                        presets: {},
+                    },
+                },
+            },
+            activePresetIds: { spec: 's1', agenda: 'a1', loop: 'p1', director: 'd1' },
+        };
+    }
+
+    function makeCardCtx() {
+        const writes = [];
+        const character = {
+            avatar: 'alice.png',
+            name: 'Alice',
+            data: {
+                extensions: {
+                    orchestrator: {
+                        presetLibraries: {
+                            director: {
+                                d1: {
+                                    name: 'D1',
+                                    mainAgent: { systemPrompt: 'CARD-MAIN-UNCHANGED' },
+                                    subAgents: [],
+                                    tools: { custom: {} },
+                                    customTools: [],
+                                    maxRounds: 30,
+                                    maxConcurrentSubagents: 2,
+                                    maxTotalSubagentRuns: 10,
+                                },
+                            },
+                        },
+                        activePresetIds: { spec: '', agenda: '', loop: '', director: 'd1' },
+                        overrideEnabled: { director: true },
+                    },
+                },
+            },
+        };
+        const ctx = {
+            characters: [character],
+            writeExtensionField: async (id, key, value) => {
+                if (typeof value === 'function') value = await value(structuredClone(ctx.characters[id].data.extensions[key]));
+                ctx.characters[id].data.extensions[key] = value;
+                writes.push({ id, key, value });
+                return true;
+            },
+        };
+        return { ctx, writes };
+    }
+
+    test('persistCustomToolsPatch updates loop, spec, agenda, and character scope without clobbering sibling fields', async () => {
+        const settings = makeNarrowSettings();
+        await persist.persistCustomToolsPatch(null, settings, 'loop', 'global', [
+            { name: 'new_alpha', description: 'A' },
+            { name: 'new_beta', description: 'B' },
+        ]);
+        expect(settings.presetLibraries.loop.p1.customTools.map(t => t.name)).toEqual(['new_alpha', 'new_beta']);
+        expect(settings.presetLibraries.loop.p1.tools.custom.existing_tool).toBe(true);
+        expect(settings.presetLibraries.loop.p1.system_prompt).toBe('LOOP-SYS-UNCHANGED');
+
+        await persist.persistCustomToolsPatch(null, settings, 'spec', 'global', [{ name: 'new_spec_tool', description: 'Z' }]);
+        expect(settings.presetLibraries.spec.s1.spec.customTools.map(t => t.name)).toEqual(['new_spec_tool']);
+        expect(settings.presetLibraries.spec.s1.customTools).toBeUndefined();
+
+        await persist.persistCustomToolsPatch(null, settings, 'agenda', 'global', [{ name: 'agenda_new_tool', description: 'X' }]);
+        const a = settings.presetLibraries.agenda.a1;
+        expect(a.customTools.map(t => t.name)).toEqual(['agenda_new_tool']);
+        expect(a.planner.systemPrompt).toBe('AGENDA-PLANNER-UNCHANGED');
+        expect(a.agents['ag-1'].systemPrompt).toBe('AG-1-UNCHANGED');
+        expect(a.finalAgentId).toBe('ag-1');
+        expect(a.defaultTools.custom.some_flag).toBe(true);
+        expect(a.limits).toEqual({ plannerMaxRounds: 6, maxConcurrentAgents: 3, maxTotalRuns: 24 });
+
+        const { ctx, writes } = makeCardCtx();
+        await persist.persistCustomToolsPatch(ctx, settings, 'director', 'character', [{ name: 'card_only_tool', description: 'X' }], { avatar: 'alice.png' });
+        expect(writes).toHaveLength(1);
+        expect(writes[0].value.presetLibraries.director.d1.customTools.map(t => t.name)).toEqual(['card_only_tool']);
+        expect(writes[0].value.presetLibraries.director.d1.mainAgent.systemPrompt).toBe('CARD-MAIN-UNCHANGED');
+        expect(writes[0].value.overrideEnabled.director).toBe(true);
+    });
+
+    test('persistRuntimeLimitsPatch merges limits across loop, director, agenda, and character scope without clobbering siblings', async () => {
+        const settings = makeNarrowSettings();
+        await persist.persistRuntimeLimitsPatch(null, settings, 'loop', 'global', { max_rounds: 99 });
+        expect(settings.presetLibraries.loop.p1.max_rounds).toBe(99);
+        expect(settings.presetLibraries.loop.p1.system_prompt).toBe('LOOP-SYS-UNCHANGED');
+
+        await persist.persistRuntimeLimitsPatch(null, settings, 'director', 'global', { maxRounds: 99, maxConcurrentSubagents: 7 });
+        expect(settings.presetLibraries.director.d1).toMatchObject({
+            maxRounds: 99,
+            maxConcurrentSubagents: 7,
+            maxTotalSubagentRuns: 16,
+        });
+        expect(settings.presetLibraries.director.d1.mainAgent.systemPrompt).toBe('DIRECTOR-MAIN-UNCHANGED');
+
+        await persist.persistRuntimeLimitsPatch(null, settings, 'agenda', 'global', { plannerMaxRounds: 12 });
+        expect(settings.presetLibraries.agenda.a1.limits).toEqual({ plannerMaxRounds: 12, maxConcurrentAgents: 3, maxTotalRuns: 24 });
+        expect(settings.presetLibraries.agenda.a1.customTools[0].name).toBe('existing_agenda_tool');
+        expect(settings.presetLibraries.agenda.a1.defaultTools.custom.some_flag).toBe(true);
+
+        const { ctx, writes } = makeCardCtx();
+        await persist.persistRuntimeLimitsPatch(ctx, settings, 'director', 'character', { maxRounds: 55 }, { avatar: 'alice.png' });
+        expect(writes).toHaveLength(1);
+        expect(writes[0].value.presetLibraries.director.d1.maxRounds).toBe(55);
+        expect(writes[0].value.presetLibraries.director.d1.mainAgent.systemPrompt).toBe('CARD-MAIN-UNCHANGED');
+        expect(writes[0].value.overrideEnabled.director).toBe(true);
+    });
+});

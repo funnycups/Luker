@@ -402,3 +402,86 @@ describe('failure envelope', () => {
         expect((await runLorebookReadTool({ name: 'lorebook_list', args: { book_name: 'bryn-headland' } }, {})).ok).toBe(false);
     });
 });
+
+describe('lorebookHelpers.collectWorldBookSources & world_book_list consumers', () => {
+    const CHARACTER = { avatar: 'ash.png', data: { extensions: { world: 'Primary' } } };
+    const CHAT_METADATA = { world_info: 'ChatBook' };
+    const makeCtxRoot = (overrides = {}) => ({
+        characters: [CHARACTER],
+        characterId: 0,
+        chatMetadata: CHAT_METADATA,
+        getCharaFilename: (_chid, { manualAvatarKey }) => manualAvatarKey.replace(/\.png$/, ''),
+        getCharaAuxWorlds: () => ['Aux', 'Primary'],
+        chatWorldInfo: {
+            getNames: (meta) => [meta?.world_info, 'Aux'].filter(Boolean),
+            globalSelection: ['Global', 'ChatBook'],
+        },
+        ...overrides,
+    });
+
+    test('orders sources by binding strength, propagates errors, handles missing roots, and normalizes query limit', async () => {
+        const { lorebookHelpers } = await import('../../public/scripts/iteration-library/tools/_lorebook-helpers.js');
+        expect(lorebookHelpers.collectWorldBookSources(makeCtxRoot(), CHARACTER, CHAT_METADATA)).toEqual([
+            ['Primary', 'character'],
+            ['Aux', 'character_aux'],
+            ['ChatBook', 'chat'],
+            ['Global', 'global'],
+        ]);
+        expect(() => lorebookHelpers.collectWorldBookSources(
+            makeCtxRoot({ getCharaAuxWorlds: () => { throw new Error('no aux'); } }),
+            CHARACTER,
+            CHAT_METADATA,
+        )).toThrow('no aux');
+
+        const getNames = () => { throw new Error('metadata unavailable'); };
+        expect(() => lorebookHelpers.collectWorldBookSources(
+            makeCtxRoot({ chatWorldInfo: { getNames, globalSelection: ['Global'] } }),
+            CHARACTER,
+            CHAT_METADATA,
+        )).toThrow('metadata unavailable');
+
+        expect(lorebookHelpers.collectWorldBookSources(null, CHARACTER, CHAT_METADATA)).toEqual([['Primary', 'character']]);
+        expect(lorebookHelpers.collectWorldBookSources(makeCtxRoot(), null, CHAT_METADATA)).toEqual([
+            ['ChatBook', 'chat'],
+            ['Aux', 'chat'],
+            ['Global', 'global'],
+        ]);
+        expect(lorebookHelpers.normalizeQueryLimit(undefined)).toBeNull();
+        expect(lorebookHelpers.normalizeQueryLimit(50)).toBe(50);
+    });
+
+    test('world_book_list works from passed context without global Luker and tags orchestrator scopes', async () => {
+        const { execWorldBookList } = await import('../../public/scripts/extensions/orchestrator/loop-tools/lorebook.js');
+        const origLuker = globalThis.Luker;
+        try {
+            delete globalThis.Luker;
+            const res = await runLorebookReadTool({ name: 'world_book_list', args: {} }, { context: makeCtxRoot() });
+            expect(res).toEqual({
+                ok: true,
+                result: {
+                    books: ['Primary', 'Aux', 'ChatBook', 'Global'],
+                    sources: { Primary: 'character', Aux: 'character_aux', ChatBook: 'chat', Global: 'global' },
+                },
+            });
+
+            globalThis.Luker = { getContext: () => makeCtxRoot() };
+            const entries = [
+                { world: 'Primary', uid: 1, key: ['reef'], content: 'The western reef.' },
+                { world: 'Aux', uid: 2, key: ['buoy'], content: 'The broken buoy.' },
+                { world: 'ChatBook', uid: 3, key: ['shoal'], content: 'The second shoal.' },
+                { world: 'ChatBook', uid: 4, key: ['lantern'], content: 'The lantern post.' },
+                { world: 'Global', uid: 5, key: ['tide'], content: 'Slack water rules.' },
+            ];
+            const orchRes = await execWorldBookList({}, { worldInfoEntry: { getSorted: async () => entries } });
+            expect(orchRes.ok).toBe(true);
+            expect(orchRes.output.split('\n')).toEqual([
+                '[character] Primary (1 entry)',
+                '[character_aux] Aux (1 entry)',
+                '[chat] ChatBook (2 entries)',
+                '[global] Global (1 entry)',
+            ]);
+        } finally {
+            globalThis.Luker = origLuker;
+        }
+    });
+});

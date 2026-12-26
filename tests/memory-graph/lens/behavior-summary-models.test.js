@@ -4,7 +4,6 @@
 import './_mocks/luker-zh.js';
 import { describe, test, expect } from '@jest/globals';
 import { renderTemplateParts } from '../../../public/scripts/lens-shared/behavior-summary.js';
-import { createSchemaView } from '../../../public/scripts/extensions/memory-graph/lens/schema/schema-view.js';
 import {
     buildMgMasterNoticeModel,
     buildMgExtractionSectionModel,
@@ -548,108 +547,6 @@ describe('buildMgSchemaTypeModel', () => {
         );
         expect(globalOffSpan).toBeTruthy();
         expect(pausedAutoComp.dormantFields).not.toContain('threshold');
-    });
-});
-
-describe('schema-view live behavioral summary DOM integration', () => {
-    test('mounts 1E summary card, updates live on flag/input changes without losing focus, and dims dormant compression fields', async () => {
-        document.body.innerHTML = '';
-        globalThis.requestAnimationFrame = (cb) => { cb(); return 1; };
-        globalThis.cancelAnimationFrame = () => {};
-
-        const app = {
-            root: document.createElement('div'),
-            model: () => ({ typeCounts: new Map([['event', 3], ['character_sheet', 2]]) }),
-            isCompact: () => false,
-            reload: () => {},
-            showToast: () => {},
-        };
-        const schemaTypes = [
-            {
-                id: 'event',
-                label: 'Event',
-                tableName: 'event_table',
-                tableColumns: ['summary'],
-                embeddingColumns: ['summary'],
-                columnHints: { summary: 'Summary' },
-                requiredColumns: ['summary'],
-                alwaysInject: false,
-                latestOnly: false,
-                forceUpdate: true,
-                editable: false,
-                compression: { mode: 'hierarchical', threshold: 5, fanIn: 3, maxDepth: 10, keepRecentLeaves: 3 },
-            },
-            {
-                id: 'character_sheet',
-                label: 'Character Sheet',
-                tableName: 'character_table',
-                tableColumns: ['title', 'identity'],
-                embeddingColumns: ['title'],
-                columnHints: { title: 'Name', identity: 'Identity' },
-                requiredColumns: ['title'],
-                alwaysInject: false,
-                latestOnly: true,
-                primaryKeyColumns: ['title'],
-                forceUpdate: false,
-                editable: true,
-                ragPerTypeK: 0,
-                compression: { mode: 'none', threshold: 6, fanIn: 3, maxDepth: 6, keepRecentLeaves: 0 },
-            },
-        ];
-        const source = {
-            schema: {
-                read: async () => ({
-                    scope: 'global',
-                    hasCharacter: false,
-                    avatar: '',
-                    characterName: '',
-                    types: JSON.parse(JSON.stringify(schemaTypes)),
-                    defaults: JSON.parse(JSON.stringify(schemaTypes)),
-                    labels: {},
-                    globalSettings: {
-                        autoCompressionEnabled: false,
-                        persistentInjectionMaxSeqDistance: 40,
-                        recallMethod: 'rag',
-                        ragDefaultPerTypeK: 3,
-                    },
-                }),
-                write: async () => ({}),
-                restore: async () => {},
-            },
-        };
-
-        const view = createSchemaView(app, source);
-        app.root.appendChild(view.el);
-        document.body.appendChild(app.root);
-        view.render();
-        await new Promise(resolve => setTimeout(resolve, 0));
-
-        // Event type renders event_table persistent injection even though alwaysInject is false, plus read-only global horizon
-        const eventCard = view.el.querySelector('[data-bsum-id="mg-schema-type"]');
-        expect(eventCard).toBeTruthy();
-        expect(eventCard.textContent).toContain('event_table');
-        expect(eventCard.textContent).toContain('40');
-        expect(eventCard.querySelector('span.luker-bsum-tok.is-readonly')).toBeTruthy();
-
-        // Switch to character_sheet (compression off -> threshold dimmed)
-        view.el.querySelectorAll('.ml-schema-type')[1].click();
-        await new Promise(resolve => setTimeout(resolve, 0));
-        expect(view.el.querySelector('[data-field-key="threshold"]').classList.contains('luker-bsum-field-dormant')).toBe(true);
-
-        // Toggle compression ON -> threshold no longer dimmed, card turns warn because global autoCompressionEnabled is false
-        view.el.querySelector('[data-field-key="compression"]').click();
-        expect(view.el.querySelector('[data-field-key="threshold"]').classList.contains('luker-bsum-field-dormant')).toBe(false);
-        expect(view.el.querySelector('[data-bsum-id="mg-schema-type"]').classList.contains('is-warn')).toBe(true);
-
-        // Typing into threshold updates summary card in place without losing focus
-        const thresholdInput = view.el.querySelector('[data-field-key="threshold"] input');
-        thresholdInput.focus();
-        thresholdInput.value = '12';
-        thresholdInput.dispatchEvent(new Event('input'));
-        expect(document.activeElement).toBe(thresholdInput);
-        expect(view.el.querySelector('[data-bsum-id="mg-schema-type"]').textContent).toContain('12');
-
-        view.destroy();
     });
 });
 

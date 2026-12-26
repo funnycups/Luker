@@ -397,4 +397,70 @@ describe('workbench boundary and locale-data contracts', () => {
         expect(buttons[1].getAttribute('aria-label')).toBe('运行详情');
         expect(buttons[1].getAttribute('title')).toBe('自定义标题');
     });
+
+    test('scheduleNotify coalesces microtask bursts, cancels on sync notify or reset, and coalesces SETTINGS_UPDATED across plugins', async () => {
+        const reg = createWorkbenchRegistry();
+        let calls = 0;
+        reg.subscribe(() => { calls += 1; });
+
+        reg.scheduleNotify();
+        reg.scheduleNotify();
+        reg.scheduleNotify();
+        expect(calls).toBe(0);
+        await Promise.resolve();
+        expect(calls).toBe(1);
+
+        reg.scheduleNotify();
+        reg.notify();
+        expect(calls).toBe(2);
+        await Promise.resolve();
+        expect(calls).toBe(2);
+
+        const unreg = reg.registerWorkspace({ id: 'ws-sync', title: 'Sync', icon: 'home', mount: () => {} });
+        expect(calls).toBe(3);
+        unreg();
+        expect(calls).toBe(4);
+
+        reg.scheduleNotify();
+        reg.reset();
+        await Promise.resolve();
+        expect(calls).toBe(4);
+
+        const listeners = new Map();
+        const bus = {
+            on(evt, fn) {
+                if (!listeners.has(evt)) listeners.set(evt, new Set());
+                listeners.get(evt).add(fn);
+                return () => listeners.get(evt)?.delete(fn);
+            },
+            emit(evt) {
+                for (const fn of [...(listeners.get(evt) || [])]) fn();
+            },
+        };
+        const handles = [];
+        for (let i = 0; i < 6; i++) {
+            let val = false;
+            handles.push(reg.registerSettings({
+                apiVersion: 1,
+                id: `ext_${i}`,
+                title: `Ext ${i}`,
+                store: {
+                    get: () => val,
+                    set: (_k, v) => { val = v; },
+                    subscribe: (fn) => bus.on('settings_updated', fn),
+                },
+                groups: [{ id: 'g', title: 'G', fields: [{ key: 'enabled', type: 'toggle', label: 'Enabled' }] }],
+            }));
+        }
+
+        let notifyCount = 0;
+        reg.subscribe(() => { notifyCount += 1; });
+        bus.emit('settings_updated');
+        expect(notifyCount).toBe(0);
+        await Promise.resolve();
+        expect(notifyCount).toBe(1);
+
+        for (const h of handles) h?.unregister?.();
+        reg.reset();
+    });
 });

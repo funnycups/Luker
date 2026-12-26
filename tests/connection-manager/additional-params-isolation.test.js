@@ -382,4 +382,30 @@ describe('resolveChatProfileKnobs and profile-resolver isolation against main-AP
             },
         });
     });
+
+    test('request-specific profiles retain independent Gemini history cache choices', () => {
+        settings.connectionManager.profiles = [
+            { name: 'History', mode: 'cc', api: 'openrouter', 'gemini-enable-history-cache': 'true', 'gemini-cache-keep-recent-turns': '3' },
+            { name: 'System', mode: 'cc', api: 'openrouter', 'gemini-enable-history-cache': 'false', 'gemini-cache-keep-recent-turns': '2' },
+        ];
+        expect(resolveChatCompletionRequestProfile({ profileName: 'History' }).apiSettingsOverride).toMatchObject({
+            gemini_enable_history_cache: true,
+            gemini_cache_keep_recent_turns: 3,
+        });
+        expect(resolveChatCompletionRequestProfile({ profileName: 'System' }).apiSettingsOverride).toMatchObject({
+            gemini_enable_history_cache: false,
+            gemini_cache_keep_recent_turns: 2,
+        });
+    });
+
+    test('legacy profiles emit safe Gemini cache defaults; invalid explicit values fail', () => {
+        settings.connectionManager.profiles = [{ name: 'Legacy', mode: 'cc', api: 'openrouter' }];
+        const result = resolveChatCompletionRequestProfile({ profileName: 'Legacy' }).apiSettingsOverride;
+        expect(result).toMatchObject({
+            gemini_enable_history_cache: false,
+            gemini_cache_keep_recent_turns: 2,
+        });
+        settings.connectionManager.profiles[0]['gemini-cache-keep-recent-turns'] = '0';
+        expect(() => resolveChatCompletionRequestProfile({ profileName: 'Legacy' })).toThrow('positive integer');
+    });
 });

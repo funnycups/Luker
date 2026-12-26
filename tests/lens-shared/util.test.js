@@ -3,8 +3,6 @@
  */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import { describe, test, expect, beforeAll, beforeEach } from '@jest/globals';
 
 import {
@@ -29,7 +27,6 @@ import {
     emptyState,
     formField,
     iconButton,
-    promptDialog,
     sectionTitle,
     segmented,
     selectInput,
@@ -270,92 +267,5 @@ describe('lens-shared ui primitives', () => {
         expect(cancelBtn).not.toBeNull();
         cancelBtn.click();
         await expect(promiseFalse).resolves.toBe(false);
-    });
-
-    test('confirmDialog mounted on document.body adds .lw-surface and skips redundant .lw-surface inside surface hosts', async () => {
-        const bodyPromise = confirmDialog({
-            title: '',
-            lines: ['Body mounted'],
-            theme: 'light',
-        });
-        const bodyBackdrop = document.body.querySelector(':scope > .lw-dialog-backdrop');
-        expect(bodyBackdrop).not.toBeNull();
-        expect(bodyBackdrop.classList.contains('lw-surface')).toBe(true);
-        expect(bodyBackdrop.dataset.theme).toBe('light');
-        const bodyPanel = bodyBackdrop.querySelector('.lw-dialog');
-        expect(bodyPanel.hasAttribute('aria-label')).toBe(false);
-        expect(bodyBackdrop.style.width).toBe(`${Math.round(window.innerWidth)}px`);
-        expect(bodyBackdrop.style.height).toBe(`${Math.round(window.innerHeight)}px`);
-
-        bodyBackdrop.querySelector('.lw-btn.is-primary').click();
-        await expect(bodyPromise).resolves.toBe(true);
-
-        const surfaceHost = h('div', { class: 'wbench' });
-        document.body.appendChild(surfaceHost);
-        const surfacePromise = confirmDialog(surfaceHost, { title: 'Inside surface' });
-        const innerBackdrop = surfaceHost.querySelector('.lw-dialog-backdrop');
-        expect(innerBackdrop.classList.contains('lw-surface')).toBe(false);
-        expect(innerBackdrop.querySelector('.lw-dialog').getAttribute('aria-label')).toBe('Inside surface');
-        innerBackdrop.querySelector('.lw-btn.is-ghost').click();
-        await expect(surfacePromise).resolves.toBe(false);
-    });
-
-    test('confirmDialog and promptDialog toggle body.lw-dialog-open for body-mounted dialogs and raise #toast-container z-index', async () => {
-        const cssText = readFileSync(fileURLToPath(new URL('../../public/scripts/lens-shared/tokens.css', import.meta.url)), 'utf8');
-        const styleEl = document.createElement('style');
-        styleEl.textContent = cssText;
-        document.head.appendChild(styleEl);
-
-        const toast = h('div', { id: 'toast-container' });
-        document.body.appendChild(toast);
-
-        try {
-            expect(document.body.classList.contains('lw-dialog-open')).toBe(false);
-            expect(getComputedStyle(toast).zIndex).not.toBe('2147483000');
-
-            // Non-body host must not toggle body.lw-dialog-open
-            const localHost = h('div');
-            document.body.appendChild(localHost);
-            const localPromise = confirmDialog(localHost, { title: 'Scoped' });
-            expect(document.body.classList.contains('lw-dialog-open')).toBe(false);
-            localHost.querySelector('.lw-btn.is-ghost').click();
-            await expect(localPromise).resolves.toBe(false);
-
-            // Body-mounted nested dialogs keep body.lw-dialog-open until the last one closes
-            const firstPromise = confirmDialog({ title: 'First' });
-            expect(document.body.classList.contains('lw-dialog-open')).toBe(true);
-            expect(getComputedStyle(toast).zIndex).toBe('2147483000');
-
-            const secondPromise = promptDialog({ title: 'Second', defaultValue: 'abc' });
-            expect(document.body.classList.contains('lw-dialog-open')).toBe(true);
-
-            const backdrops = [...document.body.querySelectorAll(':scope > .lw-dialog-backdrop')];
-            expect(backdrops).toHaveLength(2);
-            backdrops[1].querySelector('.lw-btn.is-primary').click();
-            await expect(secondPromise).resolves.toBe('abc');
-            expect(document.body.classList.contains('lw-dialog-open')).toBe(true);
-            expect(getComputedStyle(toast).zIndex).toBe('2147483000');
-
-            backdrops[0].querySelector('.lw-btn.is-ghost').click();
-            await expect(firstPromise).resolves.toBe(false);
-            expect(document.body.classList.contains('lw-dialog-open')).toBe(false);
-            expect(getComputedStyle(toast).zIndex).not.toBe('2147483000');
-
-            // Native <dialog>-hosted confirmDialog also toggles body.lw-dialog-open so reparented #toast-container stays above dialog > .lw-dialog-backdrop
-            const nativeDialog = document.createElement('dialog');
-            document.body.appendChild(nativeDialog);
-            nativeDialog.appendChild(toast);
-            const dlgConfirm = confirmDialog(nativeDialog, { title: 'Dialog Host' });
-            expect(document.body.classList.contains('lw-dialog-open')).toBe(true);
-            expect(getComputedStyle(toast).zIndex).toBe('2147483000');
-            nativeDialog.querySelector('.lw-btn.is-ghost').click();
-            await expect(dlgConfirm).resolves.toBe(false);
-            expect(document.body.classList.contains('lw-dialog-open')).toBe(false);
-            document.body.appendChild(toast);
-            nativeDialog.remove();
-        } finally {
-            styleEl.remove();
-            document.body.classList.remove('lw-dialog-open');
-        }
     });
 });

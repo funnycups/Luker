@@ -8,7 +8,7 @@
  * browser skills API and the REST router over a real on-disk repository.
  */
 
-import { describe, test, expect, beforeAll, afterAll, beforeEach, afterEach } from '@jest/globals';
+import { describe, test, expect, beforeAll, afterAll, beforeEach, afterEach, jest } from '@jest/globals';
 import express from 'express';
 import { promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -272,5 +272,25 @@ describe('skill proposal drift guard', () => {
 
         expect(out.status).toBe('committed');
         expect(await fs.readFile(skillMdPath(), 'utf8')).toBe(EXTERNAL.replace('Keep the harbor watch.', 'Keep the night watch.'));
+    });
+
+    test('ensureSkillRegistryTarget registers once idempotently and exposes read/describe', async () => {
+        const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            const reg = createTargetRegistry();
+            ensureSkillRegistryTarget(reg);
+            const first = reg.resolveTarget({ type: 'skill-registry' });
+            ensureSkillRegistryTarget(reg);
+            expect(reg.hasTarget('skill-registry')).toBe(true);
+            expect(reg.resolveTarget({ type: 'skill-registry' })).toBe(first);
+            expect(warn).not.toHaveBeenCalled();
+
+            expect(await first.read({ type: 'skill-registry', name: 'tide-ledger', path: 'SKILL.md' }))
+                .toEqual({ skill: 'tide-ledger', path: 'SKILL.md' });
+            expect(first.describe({ type: 'skill-registry', name: 'tide-ledger' })).toBe('tide-ledger');
+            expect(first.describe({ type: 'skill-registry' })).toBe('skill');
+        } finally {
+            warn.mockRestore();
+        }
     });
 });

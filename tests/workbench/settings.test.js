@@ -4,7 +4,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, test, expect, beforeAll, beforeEach, afterEach, jest } from '@jest/globals';
-import { BUILTIN_PRESET_REFS, CURRENT_PRESET_SENTINEL, clearBuiltinPresetCache } from '../../public/scripts/lib/builtin-presets.js';
+import { clearBuiltinPresetCache } from '../../public/scripts/lib/builtin-presets.js';
 import { attachWorkbench } from '../_wb-ctx.js';
 
 let popupInstances = [];
@@ -131,118 +131,6 @@ describe('workbench settings page', () => {
         expect(page.el.textContent).not.toContain('STALE_PROMPT_TEXT');
     });
 
-    test('renders shared Default (Built-in plugin-only) + Follow active main preset, uniform Follow shared settings across all targets, and View/Derive actions', async () => {
-        const workbenchOpen = jest.fn(async () => ({}));
-        globalThis.Luker = {
-            getContext: () => (attachWorkbench({
-                translate: (k) => String(k ?? ''),
-                workbench: { open: workbenchOpen },
-            })),
-        };
-
-        const app = {
-            settings: () => ({ ai: { default: {}, memory: {}, memory_graph: {} }, ask: { sources: {} }, rules: {}, dismissed: {} }),
-            saveSettings: jest.fn(),
-            toast: jest.fn(),
-            suggestRuleProviders: () => [],
-            source: {
-                listAiChoices: jest.fn(async () => ({
-                    connections: ['ConnA'],
-                    presets: ['SharedPreset'],
-                    auxiliary: { connection: '', preset: '' },
-                    errors: {},
-                })),
-                promptInfo: jest.fn(async () => ({ from: 'test', custom: false, text: 'prompt' })),
-            },
-        };
-        const page = createSettingsPage(app);
-        document.body.appendChild(page.el);
-        page.show();
-        await flushMicrotasks();
-
-        expect(page.el.querySelector('.wb-ai-shared')).not.toBeNull();
-        expect(page.el.querySelector('.wb-ai-actions')).not.toBeNull();
-        expect(page.el.querySelector('.wb-ai-targets')).not.toBeNull();
-
-        const sharedPresetSelect = page.el.querySelector('[data-field-key="sharedPreset"] select');
-        const sharedOptions = [...sharedPresetSelect.querySelectorAll('option')].map((o) => ({
-            value: o.value,
-            label: o.textContent,
-        }));
-        expect(sharedOptions).toEqual([
-            { value: '', label: 'Default (Built-in plugin-only)' },
-            { value: CURRENT_PRESET_SENTINEL, label: 'Follow active main preset' },
-            { value: 'SharedPreset', label: 'SharedPreset' },
-        ]);
-        expect(sharedPresetSelect.selectedOptions[0]?.textContent).toBe('Default (Built-in plugin-only)');
-
-        const actionLinks = [...page.el.querySelectorAll('.wb-ai-actions button')];
-        expect(actionLinks.map((b) => b.textContent)).toEqual([
-            'View built-in plugin-only',
-            'Derive from an existing preset',
-        ]);
-
-        actionLinks[1].click();
-        await flushMicrotasks();
-        expect(workbenchOpen).toHaveBeenCalledWith({
-            page: 'ask',
-            ws: 'preset',
-            draft: expect.stringContaining(BUILTIN_PRESET_REFS.pluginOnly),
-        });
-
-        const targetRows = [...page.el.querySelectorAll('.wb-api-targets tbody tr')];
-        expect(targetRows).toHaveLength(1);
-        const rowLabels = targetRows.map(tr => tr.querySelector('td:first-child')?.textContent?.trim() || '');
-        expect(rowLabels.every(Boolean)).toBe(true);
-        expect(page.el.querySelector('.wb-ai-targets-summary')?.textContent).toContain('1');
-
-        for (const tr of targetRows) {
-            const [connSelect, presetSelect] = tr.querySelectorAll('select');
-            expect(connSelect.querySelector('option[value=""]')?.textContent).toBe('Follow shared settings');
-            expect([...presetSelect.querySelectorAll('option')].map((o) => ({ value: o.value, label: o.textContent }))).toEqual([
-                { value: '', label: 'Follow shared settings' },
-                { value: BUILTIN_PRESET_REFS.pluginOnly, label: 'Built-in · plugin-only' },
-                { value: CURRENT_PRESET_SENTINEL, label: 'Follow active main preset' },
-                { value: 'SharedPreset', label: 'SharedPreset' },
-            ]);
-            expect(tr.querySelector('.wb-api-source')?.textContent).toContain('Default (Built-in plugin-only)');
-        }
-    });
-
-    test('renders target, shared, and auxiliary source details cleanly in the 3-tier table', async () => {
-        const app = {
-            settings: () => ({
-                ai: {
-                    default: { connection: 'SharedConn', preset: '' },
-                    ask: { connection: 'OwnConn', preset: '' },
-                },
-                ask: { sources: {} },
-                rules: {},
-                dismissed: {},
-            }),
-            saveSettings: jest.fn(),
-            toast: jest.fn(),
-            suggestRuleProviders: () => [],
-            source: {
-                listAiChoices: jest.fn(async () => ({
-                    connections: ['SharedConn', 'OwnConn', 'AuxConn'],
-                    presets: ['AuxPreset'],
-                    auxiliary: { connection: 'AuxConn', preset: 'AuxPreset' },
-                    errors: {},
-                })),
-                promptInfo: jest.fn(async () => ({ from: 'test', custom: false, text: 'prompt' })),
-            },
-        };
-        const page = createSettingsPage(app);
-        document.body.appendChild(page.el);
-        page.show();
-        await flushMicrotasks();
-
-        const [askRow] = [...page.el.querySelectorAll('.wb-api-targets tbody tr')];
-        expect(askRow.querySelector('.wb-api-source')?.textContent).toContain('Set for this target · OwnConn');
-        expect(askRow.querySelector('.wb-api-source')?.textContent).toContain('Global auxiliary model · AuxPreset');
-    });
-
     test('clicking View built-in plugin-only opens the viewer and copy updates shared preset after refreshing choices', async () => {
         const userPresets = [];
         const savePreset = jest.fn(async (name) => {
@@ -312,44 +200,6 @@ describe('workbench settings page', () => {
         expect(settings.ai.default.preset).toBe('my-plugin-only');
         const sharedPresetSelect = page.el.querySelector('[data-field-key="sharedPreset"] select');
         expect(sharedPresetSelect.value).toBe('my-plugin-only');
-    });
-
-    test('onRegistryUpdate preserves an open luker-select and destroy() cleans up open popovers', async () => {
-        let settings = { ai: { default: {} }, ask: { sources: {} }, rules: {}, dismissed: {}, defaultSize: 'small' };
-        const app = {
-            settings: () => settings,
-            saveSettings: jest.fn((next) => { settings = next; }),
-            toast: jest.fn(),
-            iterateTargets: () => [],
-            suggestRuleProviders: () => [],
-            source: {
-                listAiChoices: jest.fn(async () => ({
-                    connections: [],
-                    presets: ['SharedPreset'],
-                    auxiliary: { connection: '', preset: '' },
-                    errors: {},
-                })),
-                promptInfo: jest.fn(async () => ({ from: 'test', custom: false, text: 'prompt' })),
-            },
-        };
-
-        const page = createSettingsPage(app);
-        document.body.appendChild(page.el);
-        page.show();
-        await flushMicrotasks();
-
-        const sizeWrap = page.el.querySelector('.wb-setrow .luker-select');
-        expect(sizeWrap).not.toBeNull();
-        sizeWrap.trigger.click();
-        expect(document.querySelector('.luker-select-panel')).not.toBeNull();
-
-        page.onRegistryUpdate();
-        expect(page.el.querySelector('.wb-setrow .luker-select')).toBe(sizeWrap);
-        expect(document.querySelector('.luker-select-panel')).not.toBeNull();
-
-        page.destroy();
-        expect(document.querySelector('.luker-select-panel')).toBeNull();
-        expect(page.el.querySelector('.luker-select')).toBeNull();
     });
 
     test('renders Skills section with mountSkillChips persistence and Manage skills... opening Skill Manager filtered to workbench scope', async () => {

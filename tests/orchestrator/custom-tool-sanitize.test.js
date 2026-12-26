@@ -239,3 +239,63 @@ describe('sanitizeDirectorProfile customTools field', () => {
         expect(out.customTools).toEqual([]);
     });
 });
+
+describe('customTools portable round-trip and sanitize exports', () => {
+    test('customTools survive sanitize -> JSON -> sanitize across all 4 modes', () => {
+        const sampleTool = {
+            name: 'demo',
+            displayName: 'Demo',
+            description: 'A demo tool',
+            parameters: { type: 'object', properties: { x: { type: 'integer' } } },
+            mode: 'read',
+            body: 'return { x: args.x };',
+            simulateBody: '',
+        };
+        const cases = [
+            [sanitizeLoopProfile, { customTools: [sampleTool] }],
+            [sanitizeSpec, { spec: { stages: [] }, presets: {}, customTools: [sampleTool] }],
+            [sanitizeAgendaWorkingProfile, { customTools: [sampleTool] }],
+            [sanitizeDirectorProfile, { customTools: [sampleTool] }],
+        ];
+        for (const [sanitize, input] of cases) {
+            const second = sanitize(JSON.parse(JSON.stringify(sanitize(input))));
+            expect(second.customTools).toHaveLength(1);
+            expect(second.customTools[0]).toMatchObject({ name: 'demo', body: 'return { x: args.x };' });
+            expect(second.customTools[0].parameters.properties.x.type).toBe('integer');
+        }
+    });
+
+    test('CUSTOM_TOOL_NAME_PATTERN, isValidCustomToolName, compileCustomToolBody, and builtin collision guard', async () => {
+        const {
+            CUSTOM_TOOL_NAME_PATTERN,
+            isValidCustomToolName,
+            compileCustomToolBody,
+        } = await import('../../public/scripts/extensions/orchestrator/custom-tools-sanitize.js');
+        const { sanitizeAgentToolFlags } = await import('../../public/scripts/extensions/orchestrator/persistence.js');
+        const { isBuiltinToolName } = await import('../../public/scripts/extensions/orchestrator/loop-tools.js');
+        const { registerOrchestrationTool } = await import('../../public/scripts/extensions/orchestrator/register-custom-tool.js');
+
+        const flags = sanitizeAgentToolFlags({ custom: { demo: false, other: true } });
+        expect(sanitizeAgentToolFlags(JSON.parse(JSON.stringify(flags))).custom).toMatchObject({ demo: false, other: true });
+
+        expect(CUSTOM_TOOL_NAME_PATTERN.test('tide_lookup')).toBe(true);
+        expect(CUSTOM_TOOL_NAME_PATTERN.test('a'.repeat(64))).toBe(true);
+        expect(CUSTOM_TOOL_NAME_PATTERN.test('a'.repeat(65))).toBe(false);
+        expect(CUSTOM_TOOL_NAME_PATTERN.test('9lives')).toBe(false);
+        expect(CUSTOM_TOOL_NAME_PATTERN.test('tide-lookup')).toBe(false);
+        expect(isValidCustomToolName(undefined)).toBe(false);
+        expect(isValidCustomToolName(null)).toBe(false);
+        expect(isValidCustomToolName('reef_chart')).toBe(true);
+
+        const fn = compileCustomToolBody('return args.reef + ":" + ctx.tide;');
+        await expect(fn({ reef: 'west' }, { tide: 'slack' })).resolves.toBe('west:slack');
+        await expect(compileCustomToolBody('')({}, {})).resolves.toBeUndefined();
+        await expect(compileCustomToolBody(undefined)({}, {})).resolves.toBeUndefined();
+        expect(() => compileCustomToolBody('return (;')).toThrow(SyntaxError);
+
+        expect(isBuiltinToolName('chat_search')).toBe(true);
+        expect(isBuiltinToolName('reef_chart_lookup')).toBe(false);
+        expect(() => registerOrchestrationTool({ name: 'chat_search', mode: 'read', exec: async () => null }))
+            .toThrow(/conflicts with a builtin tool/);
+    });
+});

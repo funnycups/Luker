@@ -488,12 +488,71 @@ describe('preset-library — single-scope model (slot empty = global)', () => {
     });
 });
 
-describe('preset-library — mode list', () => {
-    test('allModes follows ORCH_PRESET_MODES, which is ORCH_EXECUTION_MODES without single', async () => {
-        const { ORCH_PRESET_MODES } = await import('../../public/scripts/extensions/orchestrator/preset-modes.js');
+describe('preset-library — mode list, seeding, and legacy migration', () => {
+    test('allModes follows ORCH_PRESET_MODES and makeModeMap creates fresh per-mode containers', async () => {
+        const { ORCH_PRESET_MODES, makeModeMap } = await import('../../public/scripts/extensions/orchestrator/preset-modes.js');
         const { ORCH_EXECUTION_MODES } = await import('../../public/scripts/extensions/orchestrator/defaults.js');
+        expect([...ORCH_PRESET_MODES]).toEqual(['spec', 'agenda', 'loop', 'director']);
+        expect(Object.isFrozen(ORCH_PRESET_MODES)).toBe(true);
         expect(lib.allModes()).toEqual([...ORCH_PRESET_MODES]);
         expect(lib.allModes()).not.toBe(lib.allModes());
         expect(ORCH_EXECUTION_MODES.filter((mode) => mode !== 'single')).toEqual([...ORCH_PRESET_MODES]);
+
+        const a = makeModeMap(() => ({}));
+        const b = makeModeMap(() => ({}));
+        expect(a).toEqual({ spec: {}, agenda: {}, loop: {}, director: {} });
+        expect(a).not.toBe(b);
+        expect(a.spec).not.toBe(a.agenda);
+    });
+
+    test('migrateGlobalLegacyToLibraries migrates all 4 modes idempotently and seeds fresh installs', () => {
+        const settings = {
+            loopProfile: { system_prompt: 'LOOP-LEGACY', max_rounds: 10 },
+            directorProfile: { mainAgent: { systemPrompt: 'DIR-LEGACY' } },
+            orchestrationSpec: { stages: [{ id: 'only', mode: 'serial', nodes: ['x'] }] },
+            presets: { x: { systemPrompt: 'P', userPromptTemplate: 'U' } },
+            agendaPlanner: { systemPrompt: 'AP', userPromptTemplate: 'AT' },
+            agendaAgents: { z: { systemPrompt: 'AG', userPromptTemplate: 'UG' } },
+            agendaFinalAgentId: 'z',
+            agendaPlannerMaxRounds: 7,
+            agendaMaxConcurrentAgents: 2,
+            agendaMaxTotalRuns: 30,
+        };
+        lib.migrateGlobalLegacyToLibraries(settings);
+        expect(settings.presetLibraries.loop.default.system_prompt).toBe('LOOP-LEGACY');
+        expect(settings.presetLibraries.director.default.mainAgent.systemPrompt).toBe('DIR-LEGACY');
+        expect(settings.presetLibraries.spec.default.spec.stages.length).toBeGreaterThan(0);
+        expect(settings.presetLibraries.agenda.default.planner.systemPrompt).toBe('AP');
+        expect(settings.activePresetIds).toEqual({ spec: 'default', agenda: 'default', loop: 'default', director: 'default' });
+        expect(settings.loopProfile).toBeUndefined();
+        expect(settings.directorProfile).toBeUndefined();
+        const snapshot = JSON.stringify(settings.presetLibraries);
+        lib.migrateGlobalLegacyToLibraries(settings);
+        expect(JSON.stringify(settings.presetLibraries)).toBe(snapshot);
+
+        const fresh = {};
+        lib.migrateGlobalLegacyToLibraries(fresh);
+        expect(Object.keys(fresh.presetLibraries.director).sort()).toEqual(['default', 'default-full']);
+        expect(fresh.activePresetIds.director).toBe('default-full');
+        expect(fresh.presetLibraries.director['default-full'].subAgents.map(a => a.id)).toContain('memory_curator');
+    });
+
+    test('director factory seeds Full and Minimal entries, re-seeds on full deletion, while other modes seed one entry', () => {
+        const settings = {
+            presetLibraries: { spec: {}, agenda: {}, loop: {}, director: {} },
+            activePresetIds: { spec: '', agenda: '', loop: '', director: '' },
+        };
+        lib.getActivePreset(settings, 'director', { scope: 'global' });
+        expect(Object.keys(settings.presetLibraries.director).sort()).toEqual(['default', 'default-full']);
+        expect(settings.activePresetIds.director).toBe('default-full');
+        expect(settings.presetLibraries.director['default-full'].subAgents.map(a => a.id)).toContain('memory_curator');
+        expect(settings.presetLibraries.director.default.subAgents.map(a => a.id)).not.toContain('memory_curator');
+
+        lib.deletePreset(settings, 'director', 'global', 'default');
+        lib.deletePreset(settings, 'director', 'global', 'default-full');
+        expect(Object.keys(settings.presetLibraries.director).sort()).toEqual(['default', 'default-full']);
+
+        lib.getActivePreset(settings, 'loop', { scope: 'global' });
+        expect(Object.keys(settings.presetLibraries.loop)).toEqual(['default']);
     });
 });

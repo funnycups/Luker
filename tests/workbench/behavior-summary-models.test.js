@@ -3,29 +3,15 @@
  */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { describe, test, expect, beforeAll, beforeEach, afterEach, jest } from '@jest/globals';
+import { describe, test, expect, beforeEach, afterEach } from '@jest/globals';
 import { renderTemplateParts } from '../../public/scripts/lens-shared/behavior-summary.js';
 import { BUILTIN_PRESET_REFS, CURRENT_PRESET_SENTINEL } from '../../public/scripts/lib/builtin-presets.js';
 import { registerLensSharedLocaleData } from '../../public/scripts/lens-shared/locale-data.js';
 import { ZH_CN as WB_ZH_CN, ZH_TW as WB_ZH_TW } from '../../public/scripts/extensions/workbench/i18n.js';
-import { createSettingsPage } from '../../public/scripts/extensions/workbench/pages/settings.js';
 import {
     buildWorkbenchAiSummary,
     buildWorkbenchQaSummary,
 } from '../../public/scripts/extensions/workbench/model/behavior-summary-models.js';
-
-const ROOT = fileURLToPath(new URL('../..', import.meta.url));
-const CORE_LOCALES = {
-    'zh-cn': JSON.parse(fs.readFileSync(path.join(ROOT, 'public/locales/zh-cn.json'), 'utf8')),
-    'zh-tw': JSON.parse(fs.readFileSync(path.join(ROOT, 'public/locales/zh-tw.json'), 'utf8')),
-};
-
-function flushMicrotasks() {
-    return new Promise(resolve => setTimeout(resolve, 0));
-}
 
 function renderModel(model) {
     expect(model).toBeTruthy();
@@ -89,10 +75,7 @@ function tokenFieldKeys(model) {
 }
 
 function installLocale(locale) {
-    const tables = {
-        'zh-cn': { ...CORE_LOCALES['zh-cn'] },
-        'zh-tw': { ...CORE_LOCALES['zh-tw'] },
-    };
+    const tables = { 'zh-cn': {}, 'zh-tw': {} };
     registerLensSharedLocaleData((loc, data) => {
         tables[loc] = { ...(tables[loc] || {}), ...data };
     });
@@ -125,15 +108,6 @@ function installLocale(locale) {
         }),
     };
 }
-
-beforeAll(() => {
-    if (!globalThis.requestAnimationFrame) {
-        globalThis.requestAnimationFrame = (cb) => setTimeout(cb, 0);
-    }
-    if (!Element.prototype.scrollIntoView) {
-        Element.prototype.scrollIntoView = () => {};
-    }
-});
 
 beforeEach(() => {
     document.body.innerHTML = '';
@@ -325,95 +299,5 @@ describe('buildWorkbenchQaSummary', () => {
             const rCustom = renderModel(custom);
             expect(rCustom.fullText).not.toBe(rActive.fullText);
         }
-    });
-});
-
-describe('workbench settings page behavioral summary wiring', () => {
-    function makeApp(initialSettings) {
-        let settings = JSON.parse(JSON.stringify(initialSettings));
-        const app = {
-            settings: () => settings,
-            saveSettings: jest.fn((next) => { settings = next; }),
-            toast: jest.fn(),
-            suggestRuleProviders: () => [],
-            source: {
-                listAiChoices: jest.fn(async () => ({
-                    connections: ['ConnA', 'ConnB'],
-                    presets: ['PresetA'],
-                    errors: {},
-                })),
-                promptInfo: jest.fn(async () => ({ from: 'Built-in', custom: false, text: 'prompt' })),
-            },
-        };
-        return { app, getSettings: () => settings };
-    }
-
-    test('mounts AI and Q&A summary cards, removes redundant static AI intro, and updates live on control changes', async () => {
-        const { app, getSettings } = makeApp({
-            ai: { default: { connection: '', preset: '' } },
-            reviewChanges: true,
-            ask: {
-                sources: { inspector: true, frontLogs: true, serverLogs: true, content: true, plugins: true },
-                floors: 2,
-                previewBeforeSend: false,
-                redact: true,
-            },
-            rules: {},
-            dismissed: {},
-        });
-
-        const page = createSettingsPage(app);
-        document.body.appendChild(page.el);
-        page.show();
-        await flushMicrotasks();
-
-        const aiCard = page.el.querySelector('[data-bsum-id="wb-ai-settings"]');
-        const qaCard = page.el.querySelector('[data-bsum-id="wb-qa-settings"]');
-        expect(aiCard).toBeTruthy();
-        expect(qaCard).toBeTruthy();
-
-        const initialAiText = aiCard.textContent;
-        expect(initialAiText).toContain('Default (Built-in plugin-only)');
-
-        const presetSelect = page.el.querySelector('[data-field-key="sharedPreset"] select');
-        expect(presetSelect).toBeTruthy();
-        presetSelect.value = CURRENT_PRESET_SENTINEL;
-        presetSelect.dispatchEvent(new Event('change'));
-        expect(aiCard.textContent).toContain('Follow active main preset');
-        expect(aiCard.textContent).not.toContain('(missing)');
-
-        // Changing shared connection select updates AI summary live
-        const connSelect = page.el.querySelector('[data-field-key="sharedConnection"] select');
-        expect(connSelect).toBeTruthy();
-        connSelect.value = 'ConnA';
-        connSelect.dispatchEvent(new Event('change'));
-        expect(aiCard.textContent).toContain('ConnA');
-
-        // Clicking targetOverrides token opens the targets <details> block
-        const targetsDetails = page.el.querySelector('details[data-field-key="targetOverrides"]');
-        expect(targetsDetails.open).toBe(false);
-        const overrideTok = aiCard.querySelector('button[data-bsum-fields="targetOverrides"]');
-        overrideTok.click();
-        expect(targetsDetails.open).toBe(true);
-
-        // Changing a per-target override updates targetOverrideCount in AI summary
-        const targetSelect = targetsDetails.querySelector('tbody select');
-        const beforeOverrideText = aiCard.textContent;
-        targetSelect.value = 'ConnB';
-        targetSelect.dispatchEvent(new Event('change'));
-        expect(aiCard.textContent).not.toBe(beforeOverrideText);
-        expect(aiCard.textContent).toContain('1');
-
-        // Editing custom system prompt override updates Q&A summary live
-        const promptTextarea = page.el.querySelector('[data-field-key="qaSystemPrompt"] textarea');
-        expect(promptTextarea).toBeTruthy();
-        expect(qaCard.textContent).toContain('built-in default prompt');
-        promptTextarea.value = 'Custom engineer prompt';
-        promptTextarea.dispatchEvent(new Event('change'));
-        expect(qaCard.textContent).toContain('custom system prompt override');
-        expect(getSettings().ask.systemPrompt).toBe('Custom engineer prompt');
-
-        page.destroy();
-        page.el.remove();
     });
 });

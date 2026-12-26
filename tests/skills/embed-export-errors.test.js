@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, test, expect, beforeEach, afterEach, jest } from '@jest/globals';
+import { createSkillRepository } from '../../src/skills/repository.js';
 import {
     maybeAttachSkillsToPresetExport,
     maybeAttachSkillsToOrchPresetExport,
     listCharacterExportSkills,
 } from '../../public/scripts/skills/embed-export-hook.js';
+import { mergePackedSkillItems } from '../../public/scripts/skills/packed-skill-items.js';
 import { registerSkillEmbedLifecycle } from '../../public/scripts/skills/embed-lifecycle.js';
+import { currentScopeForResources } from '../harness/storage-scope.js';
 
 describe('skills export/lifecycle surfaces listing and attachment failures loudly', () => {
     let origToastr;
@@ -132,5 +135,73 @@ describe('skills export/lifecycle surfaces listing and attachment failures loudl
         expect(globalThis.toastr.warning).toHaveBeenCalledWith(
             'Bundled 1 skill(s) with this preset, but 1 scope(s) failed to bundle.',
         );
+    });
+});
+
+describe('embed-export-hook — character, orchestrator, and stored-embed stripping', () => {
+    const STALE = { version: 1, items: [{ bundleFormat: 'inline-files-v1', name: 'stale', files: [] }] };
+    const stored = () => ({ temperature: 0.7, extensions: { luker: { embedded_skills_source: STALE, keep: 1 } } });
+    const item = (name, content) => ({ bundleFormat: 'inline-files-v1', name, files: [{ path: 'SKILL.md', encoding: 'utf8', content }] });
+    const group = (kind, items) => ({ scope: { kind }, payload: { version: 1, items } });
+
+    test('an empty real character repository returns no skills for export', async () => {
+        const root = (await currentScopeForResources().directory('character-export-empty')).path;
+        const skills = createSkillRepository(root);
+        expect(await listCharacterExportSkills({ context: { skills }, characterFile: 'card.png' })).toEqual([]);
+        expect(await listCharacterExportSkills({ context: { skills }, characterFile: '' })).toEqual([]);
+    });
+
+    test('merged packed scopes preserve distinct items and prefer orchestrator > preset > global', () => {
+        const globalItem = item('global-skill', 'GLOBAL');
+        const orchItem = item('orch-skill', 'ORCH');
+        expect(mergePackedSkillItems([group('global', [globalItem]), group('orch-preset', [orchItem])])).toEqual([globalItem, orchItem]);
+
+        const sharedGlobal = item('shared', 'GLOBAL');
+        const sharedPreset = item('shared', 'PRESET');
+        const sharedOrch = item('shared', 'ORCH');
+        expect(mergePackedSkillItems([group('global', [sharedGlobal]), group('preset', [sharedPreset])])).toEqual([sharedPreset]);
+        expect(mergePackedSkillItems([group('orch-preset', [sharedOrch]), group('global', [sharedGlobal]), group('preset', [sharedPreset])])).toEqual([sharedOrch]);
+
+        expect(mergePackedSkillItems([group('character', [item('private', 'PRIVATE')]), group('global', [null, {}, item('valid', 'VALID')])]))
+            .toEqual([item('valid', 'VALID')]);
+    });
+
+    test('missing mode or name is a no-op without consulting a repository or popup', async () => {
+        for (const payload of [{ mode: 'director' }, { name: 'Watch' }]) {
+            expect(await maybeAttachSkillsToOrchPresetExport({ context: { skills: {} }, payload })).toBe(false);
+        }
+    });
+
+    test('an empty real preset repository removes stored skills and preserves unrelated extensions', async () => {
+        const root = (await currentScopeForResources().directory('export-stored-embed-empty')).path;
+        const skills = createSkillRepository(root);
+        const data = stored();
+        expect(await maybeAttachSkillsToPresetExport({ context: { skills }, data, presetName: 'p' })).toBe(false);
+        expect(data).toEqual({ temperature: 0.7, extensions: { luker: { keep: 1 } } });
+    });
+
+    test('a context without a skills API still strips stored skills', async () => {
+        const data = stored();
+        expect(await maybeAttachSkillsToPresetExport({ context: {}, data, presetName: 'p' })).toBe(false);
+        expect(data.extensions.luker).toEqual({ keep: 1 });
+    });
+
+    test('an empty real orchestrator repository strips stored skills without a confirmation API', async () => {
+        const root = (await currentScopeForResources().directory('export-stored-embed-orch-empty')).path;
+        const skills = createSkillRepository(root);
+        const payload = { ...stored(), mode: 'loop', name: 'watch' };
+        expect(await maybeAttachSkillsToOrchPresetExport({ context: { skills }, payload })).toBe(false);
+        expect(payload.extensions.luker).toEqual({ keep: 1 });
+    });
+
+    test('plugin-unavailable fallback without a confirmation API refuses actual scope inventory', async () => {
+        const root = (await currentScopeForResources().directory('export-stored-embed-orch-refuse')).path;
+        const skills = createSkillRepository(root);
+        const scope = { kind: 'orch-preset', mode: 'loop', name: 'watch' };
+        await skills.install({ scope, payload: { files: [{ path: 'SKILL.md', encoding: 'utf8', content: '---\nname: tide-log\ndescription: Keep the tide log.\n---\nMark the bell.\n' }] } });
+        expect((await skills.list({ scope })).map(skill => skill.name)).toEqual(['tide-log']);
+        const payload = { ...stored(), mode: 'loop', name: 'watch' };
+        expect(await maybeAttachSkillsToOrchPresetExport({ context: { skills }, payload })).toBe(false);
+        expect(payload.extensions.luker).toEqual({ keep: 1 });
     });
 });

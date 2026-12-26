@@ -16,6 +16,7 @@
 
 import { describe, test, expect, jest, beforeAll, afterAll } from '@jest/globals';
 import { installBrowserModuleContext, installDomReadyJQuery } from '../util/browser-module-context.js';
+import { attachWorkbench } from '../_wb-ctx.js';
 
 // -----------------------------------------------------------------------------
 // Browser/jQuery shims for main.js's module-level `jQuery(() => …)` init
@@ -69,128 +70,14 @@ afterAll(() => {
     jqueryEnv.restore();
 });
 
-// public/lib.js pulls in a webpack-bundled file that can't be resolved under
-// jest. Stub to the bare set of exports memory-graph reaches for at import
-// time (the same shim used by mg-config-iteration tests).
-jest.unstable_mockModule('../../public/lib.js', async () => {
-    const { default: lodash } = await import('lodash');
-    return {
-        lodash,
-        showdown: { Converter: class { makeHtml(text) { return String(text || ''); } } },
-        DOMPurify: { sanitize: (html) => html },
-    };
-});
-
-// request-compression.js does `import { gzip } from '/lib.js';` — the
-// absolute-path import doesn't resolve under jest. Memory-graph doesn't
-// directly use compression; stub the module to a harmless passthrough.
-jest.unstable_mockModule('../../public/scripts/request-compression.js', () => ({
-    compressRequest: async (req) => req,
-}));
-
-// popup.js pulls the whole UI shell. Stub the parts memory-graph might
-// reach for at import time.
-jest.unstable_mockModule('../../public/scripts/popup.js', () => ({
-    Popup: class { constructor() {} show() { return Promise.resolve(); } },
-    POPUP_TYPE: { DISPLAY: 0, INPUT: 1, CONFIRM: 2 },
-    POPUP_RESULT: { CANCELLED: 0, AFFIRMATIVE: 1 },
-}));
-
-// st-context.js is the editor shim popup.js drags in; same import-time
-// macros chain.
-jest.unstable_mockModule('../../public/scripts/st-context.js', () => ({
-    getContext: () => ({}),
-}));
-
-jest.unstable_mockModule('../../public/script.js', () => ({
-    event_types: {},
-    eventSource: { on: () => {}, off: () => {}, emit: () => {} },
-    extension_prompt_roles: { SYSTEM: 0, USER: 1, ASSISTANT: 2 },
-    extension_prompt_types: { NONE: 0, IN_PROMPT: 1, IN_CHAT: 2 },
-    resolveChatStateTarget: () => null,
-    saveSettings: () => Promise.resolve(),
-    saveSettingsDebounced: () => {},
-}));
-
-jest.unstable_mockModule('../../public/scripts/extensions.js', () => ({
-    extension_settings: extensionSettingsMock,
-    getContext: () => ({}),
-    registerExtensionApi: () => {},
-    UNSET_VALUE: Symbol('UNSET_VALUE'),
-}));
-
-jest.unstable_mockModule('../../public/scripts/power-user.js', () => ({
-    performFuzzySearch: () => [],
-}));
-
-jest.unstable_mockModule('../../public/scripts/utils.js', () => ({
-    download: () => {},
-    getFileText: () => Promise.resolve(''),
-    getStringHash: () => '',
-    escapeHtml: (s) => String(s || ''),
-}));
-
-jest.unstable_mockModule('../../public/scripts/world-info.js', () => ({
-    newWorldInfoEntryTemplate: () => ({}),
-    setGlobalWorldInfoSelection: () => {},
-    world_info_position: {
-        before: 0,
-        after: 1,
-        ANTop: 2,
-        ANBottom: 3,
-        EMTop: 4,
-        EMBottom: 5,
-        atDepth: 6,
-    },
-}));
-
-jest.unstable_mockModule('../../public/scripts/i18n.js', () => ({
-    addLocaleData: () => {},
-    translate: (k) => k,
-    getCurrentLocale: () => 'en-US',
-    t: (k) => k,
-}));
-
-jest.unstable_mockModule(
-    '../../public/scripts/extensions/connection-manager/profile-resolver.js',
-    () => ({
-        getChatCompletionConnectionProfiles: () => [],
-    }),
-);
-
-jest.unstable_mockModule(
-    '../../public/scripts/extensions/connection-manager/embed-rerank.js',
-    () => ({
-        renderProfileSelect: () => '',
-        upsertEmbeddingProfile: () => {},
-        upsertRerankProfile: () => {},
-        getEmbeddingProfileById: () => null,
-        getRerankProfileById: () => null,
-    }),
-);
-
-jest.unstable_mockModule(
-    '../../public/scripts/lib/function-call-runtime.js',
-    () => ({
-        TOOL_PROTOCOL_STYLE: {},
-        validateParsedToolCalls: () => true,
-    }),
-);
-
-jest.unstable_mockModule('../../public/scripts/embedding-service.js', () => ({
-    EmbeddingService: class {},
-}));
-
-// -----------------------------------------------------------------------------
-// Lazy SUT import — must come AFTER the mocks above register.
-// -----------------------------------------------------------------------------
-
 let getMemoryGraphWriteApi;
+let mainMod;
 
 beforeAll(async () => {
     const mod = await import(
         '../../public/scripts/extensions/memory-graph/write-api.js'
     );
+    mainMod = await import('../../public/scripts/extensions/memory-graph/main.js');
     getMemoryGraphWriteApi = mod.getMemoryGraphWriteApi;
     archiveProbe.mod = mod; // hoisted function declared at the bottom of this file
 });
@@ -865,6 +752,47 @@ describe('write-api in-flight anchor mode', () => {
         const api = getMemoryGraphWriteApi(store, ctx, { useInFlightAnchor: false });
         const res = await api.createNode({ type: 'location_state', title: 'Keep', fields: { title: 'Keep' } });
         expect(store.nodes[res.id].seqTo).toBe(1);
+    });
+});
+
+describe('commitSessionMutation in-flight anchoring and studio navigation', () => {
+    test('with in-flight tail uses diff-mode commit; empty chat falls back to replace-mode', async () => {
+        const ctxWithTail = {
+            chat: [
+                { is_user: true, mes: 'u1' },
+                { is_user: false, mes: 'a1' },
+                { is_user: true, mes: 'u2' },
+                { is_user: false, mes: 'a2 in flight' },
+            ],
+        };
+        const before = { nodes: {}, edges: [], seqCounter: 1, appliedSeqTo: 1, loggedSeqTo: 1 };
+        const after = { nodes: { n_1: { id: 'n_1', seqTo: 2, level: 1, type: 'event' } }, edges: [], seqCounter: 1, appliedSeqTo: 1, loggedSeqTo: 1 };
+
+        await expect(
+            mainMod.commitSessionMutation(ctxWithTail, 'fake-chat-key', before, after),
+        ).rejects.toThrow(/floor-resolution|log-append|floor-state|Memory store target|getFloorStateInstance/i);
+
+        await expect(
+            mainMod.commitSessionMutation({ chat: [] }, 'fake-chat-key', { nodes: {}, edges: [], seqCounter: 1 }, { nodes: {}, edges: [], seqCounter: 1 }),
+        ).rejects.toThrow(/Memory store target is unavailable/i);
+    });
+
+    test('commitGraphUiMutation validates args and studio openers route to Workbench AI Assistant', async () => {
+        expect(typeof mainMod.commitGraphUiMutation).toBe('function');
+        await expect(mainMod.commitGraphUiMutation({}, 'chat', {})).rejects.toThrow();
+        await expect(mainMod.commitGraphUiMutation({}, '', { afterStore: { nodes: {} } })).rejects.toThrow();
+
+        const open = jest.fn(async () => {});
+        const globalCtx = attachWorkbench({ workbench: { open }, characters: [], characterId: -1 });
+        await mainMod.openMemoryConfigStudio(globalCtx);
+        expect(open).toHaveBeenCalledWith({ page: 'ask', ws: 'memory' });
+
+        const charCtx = attachWorkbench({ workbench: { open }, characters: [{ avatar: 'alice.png', name: 'Alice' }], characterId: 0 });
+        await mainMod.openMemoryConfigStudio(charCtx);
+        expect(open).toHaveBeenCalledWith({ page: 'ask', ws: 'memory' });
+
+        await mainMod.openMemoryGraphStudio(charCtx);
+        expect(open).toHaveBeenCalledWith({ page: 'ask', ws: 'memory_graph' });
     });
 });
 

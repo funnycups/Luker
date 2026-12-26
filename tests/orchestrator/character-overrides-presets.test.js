@@ -266,3 +266,52 @@ describe('character-overrides — preset library reads', () => {
         expect(overrides.getRuntimePresetScope(ctx, 'alice.png', 'loop')).toBe('global');
     });
 });
+
+describe('clearCharacterExtensionForMode — drops per-mode preset library', () => {
+    test('drops only target mode across loop/director/agenda/spec and re-pins or clears override.mode', () => {
+        const before = {
+            override: { mode: 'loop' },
+            presetLibraries: {
+                spec: { default: { name: 'Default', spec: {}, presets: {} } },
+                loop: { id1: { name: 'A', system_prompt: 'X' } },
+            },
+            activePresetIds: { spec: 'default', loop: 'id1' },
+            overrideEnabled: { spec: true, loop: true },
+        };
+        const afterLoop = overrides.clearCharacterExtensionForMode(before, 'loop');
+        expect(afterLoop.presetLibraries?.loop).toBeUndefined();
+        expect(afterLoop.activePresetIds?.loop).toBeUndefined();
+        expect(afterLoop.overrideEnabled?.loop).toBeUndefined();
+        expect(afterLoop.presetLibraries?.spec).toEqual({ default: { name: 'Default', spec: {}, presets: {} } });
+        expect(afterLoop.activePresetIds?.spec).toBe('default');
+        expect(afterLoop.overrideEnabled?.spec).toBe(true);
+        expect(afterLoop.override?.mode).toBe('spec');
+
+        const ctxLoop = { characters: [{ avatar: 'a.png', data: { extensions: { orchestrator: afterLoop } } }] };
+        expect(overrides.getRuntimePresetScope(ctxLoop, 'a.png', 'loop')).toBe('global');
+
+        const afterSpec = overrides.clearCharacterExtensionForMode(afterLoop, 'spec');
+        expect(afterSpec.override).toBeUndefined();
+        expect(afterSpec.overrideEnabled).toBeUndefined();
+
+        for (const mode of ['director', 'agenda']) {
+            const cleared = overrides.clearCharacterExtensionForMode({
+                presetLibraries: { [mode]: { id1: { name: 'A' } } },
+                activePresetIds: { [mode]: 'id1' },
+            }, mode);
+            expect(cleared.presetLibraries?.[mode]).toBeUndefined();
+            const ctx = { characters: [{ avatar: 'a.png', data: { extensions: { orchestrator: cleared } } }] };
+            expect(overrides.getRuntimePresetScope(ctx, 'a.png', mode)).toBe('global');
+        }
+
+        expect(overrides.clearCharacterExtensionForMode(null, 'loop')).toEqual({});
+        expect(overrides.clearCharacterExtensionForMode({}, 'loop')).toEqual({});
+
+        const unknown = overrides.clearCharacterExtensionForMode({
+            presetLibraries: { spec: { s1: { name: 'S' } }, loop: { l1: { name: 'L' } } },
+            activePresetIds: { spec: 's1', loop: 'l1' },
+        }, 'garbage');
+        expect(unknown.presetLibraries?.spec).toBeUndefined();
+        expect(unknown.presetLibraries?.loop).toEqual({ l1: { name: 'L' } });
+    });
+});
