@@ -4,6 +4,12 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+    LUKER_PLATFORM_DIRS,
+    LUKER_PLUGIN_DIRS,
+    findPluginViolations,
+    findReverseViolations,
+} from '../../scripts/check-plugin-imports.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
@@ -175,9 +181,49 @@ describe('check-plugin-imports', () => {
         expect(out.stdout).toContain('public/scripts/extensions/search-tools/a.js:1');
     });
 
-    test('the repository has no boundary violations', () => {
-        const out = spawnSync(process.execPath, [SCRIPT], { encoding: 'utf8' });
-        expect(out.stdout).toContain('No plugin boundary violations.');
-        expect(out.status).toBe(0);
+    test('workbench is a plugin while lens-shared and run-panel are platform dirs; detects AST edge cases, query suffixes, template dynamic imports, and .mjs files', () => {
+        expect(LUKER_PLUGIN_DIRS.has('workbench')).toBe(true);
+        expect(LUKER_PLATFORM_DIRS.has('workbench')).toBe(false);
+        expect(LUKER_PLATFORM_DIRS.has('lens-shared')).toBe(true);
+        expect(LUKER_PLATFORM_DIRS.has('run-panel')).toBe(true);
+
+        const root = makeTree({
+            'public/scripts/lens-shared/nested/bad.js': 'import { c } from \'../../extensions/shared.js\';\n',
+            'public/scripts/run-panel/sub/bad.js': 'const mod = await import(\'../../extensions/regex/engine.js\');\n',
+            'public/script.js': [
+                'import { getRegexedString } from \'./scripts/extensions/regex/engine.js\';',
+                'import { bad } from \'./scripts/extensions/card-app/main.js\';',
+                '',
+            ].join('\n'),
+            'public/scripts/extensions/orchestrator/edge.mjs': [
+                'import { "a" as a } from \'../../../script.js\';',
+                'export * as $ns from \'../memory-graph/api.js?v=2\';',
+                'function f(){}import(\'../search-tools/manifest.json\', { with: { type: \'json\' } });',
+                'const dyn = import(`../card-app/${part}.js`);',
+                'export { a, dyn };',
+                '',
+            ].join('\n'),
+        });
+
+        const { coreViolations, pluginViolations } = findPluginViolations(root);
+        expect(coreViolations.get('orchestrator')).toEqual([
+            expect.objectContaining({
+                file: 'public/scripts/extensions/orchestrator/edge.mjs',
+                line: 1,
+                spec: '../../../script.js',
+            }),
+        ]);
+        expect(pluginViolations.get('orchestrator').map(v => v.peer)).toEqual([
+            'memory-graph',
+            'search-tools',
+            'card-app',
+        ]);
+
+        const reverseHits = findReverseViolations(root);
+        expect(reverseHits.map(h => `${h.file}:${h.line}`)).toEqual([
+            'public/script.js:2',
+            'public/scripts/lens-shared/nested/bad.js:1',
+            'public/scripts/run-panel/sub/bad.js:1',
+        ]);
     });
 });

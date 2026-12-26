@@ -7,7 +7,7 @@ import request from 'supertest';
 
 import { flushChatBackups } from '../../src/chats/backups.js';
 import { router } from '../../src/endpoints/chats.js';
-import { getChatRepo, initStorage, setReadOnly } from '../../src/storage/index.js';
+import { getChatRepo, getGroupRepo, initStorage, setReadOnly } from '../../src/storage/index.js';
 
 const HANDLE = 'default-user';
 
@@ -173,5 +173,188 @@ describe('POST /api/chats/merge', () => {
             target_name: 'merged-empty',
         });
         expect(res.status).toBe(400);
+    });
+});
+
+describe('POST /api/chats/split', () => {
+    beforeEach(async () => {
+        await getChatRepo().save(
+            HANDLE,
+            'Aqua',
+            'splitSrc',
+            { user_name: 'U', character_name: 'Aqua', create_date: '2026-01-01 00:00:00', chat_metadata: { tainted: false, main_chat: 'somewhere', branches: ['x'] } },
+            [
+                { name: 'U', mes: 'm0' },
+                { name: 'Aqua', mes: 'm1' },
+                { name: 'U', mes: 'm2' },
+                { name: 'Aqua', mes: 'm3' },
+                { name: 'U', mes: 'm4' },
+            ],
+            null,
+        );
+    });
+
+    test('splits at points [2] into two parts and defaults target_names when omitted', async () => {
+        const res = await request(app).post('/api/chats/split').send({
+            avatar_url: 'Aqua.png',
+            source_file_name: 'splitSrc',
+            split_points: [2],
+            target_names: ['part1', 'part2'],
+        });
+        expect(res.status).toBe(200);
+        expect(res.body.new_chats.map(c => c.file_name)).toEqual(['part1', 'part2']);
+        const part1 = await getChatRepo().get(HANDLE, 'Aqua', 'part1');
+        const part2 = await getChatRepo().get(HANDLE, 'Aqua', 'part2');
+        expect(part1.body.map(m => m.mes)).toEqual(['m0', 'm1']);
+        expect(part2.body.map(m => m.mes)).toEqual(['m2', 'm3', 'm4']);
+        expect(typeof part1.header.chat_metadata.integrity).toBe('string');
+        expect(typeof part2.header.chat_metadata.integrity).toBe('string');
+
+        const conflictRes = await request(app).post('/api/chats/split').send({
+            avatar_url: 'Aqua.png',
+            source_file_name: 'splitSrc',
+            split_points: [2],
+            target_names: ['part1', 'part3'],
+        });
+        expect(conflictRes.status).toBe(200);
+        expect(conflictRes.body.new_chats.map(c => c.file_name)).toEqual(['part1 (2)', 'part3']);
+
+        const defaultNamesRes = await request(app).post('/api/chats/split').send({
+            avatar_url: 'Aqua.png',
+            source_file_name: 'splitSrc',
+            split_points: [2],
+        });
+        expect(defaultNamesRes.status).toBe(200);
+        expect(defaultNamesRes.body.new_chats.map(c => c.file_name)).toEqual(['splitSrc part 1', 'splitSrc part 2']);
+    });
+
+    test('rejects invalid split_points and mismatched target_names with 400', async () => {
+        for (const payload of [
+            { split_points: [3, 2], target_names: ['a', 'b', 'c'] },
+            { split_points: [0], target_names: ['a', 'b'] },
+            { split_points: [5], target_names: ['a', 'b'] },
+            { split_points: [2], target_names: ['a'] },
+        ]) {
+            const res = await request(app).post('/api/chats/split').send({
+                avatar_url: 'Aqua.png',
+                source_file_name: 'splitSrc',
+                ...payload,
+            });
+            expect(res.status).toBe(400);
+        }
+    });
+
+    test('preserves 400, 409, 503 read-only, and 500 partial_writes status codes', async () => {
+        const invalidRes = await request(app).post('/api/chats/split').send({
+            avatar_url: 'Aqua.png',
+            source_file_name: 'splitSrc',
+            split_points: [2],
+            target_names: ['///', 'part2'],
+        });
+        expect(invalidRes.status).toBe(400);
+        expect(invalidRes.body).toEqual({ ok: false, error: 'target_name_invalid' });
+
+        const nearLimitBase = 'f'.repeat(235);
+        await getChatRepo().save(HANDLE, 'Aqua', nearLimitBase, { chat_metadata: {} }, [], null);
+        const exhaustedRes = await request(app).post('/api/chats/split').send({
+            avatar_url: 'Aqua.png',
+            source_file_name: 'splitSrc',
+            split_points: [2],
+            target_names: [nearLimitBase, 'part2'],
+        });
+        expect(exhaustedRes.status).toBe(409);
+        expect(exhaustedRes.body).toEqual({ ok: false, error: 'target_name_exhausted' });
+
+        setReadOnly(true);
+        const readOnlyRes = await request(app).post('/api/chats/split').send({
+            avatar_url: 'Aqua.png',
+            source_file_name: 'splitSrc',
+            split_points: [2],
+            target_names: ['ro1', 'ro2'],
+        });
+        setReadOnly(false);
+        expect(readOnlyRes.status).toBe(503);
+        expect(readOnlyRes.body).toEqual({ error: 'storage_read_only', message: 'storage is read-only: a migration is in progress' });
+
+        const partialRes = await request(app).post('/api/chats/split').send({
+            avatar_url: 'Aqua.png',
+            source_file_name: 'splitSrc',
+            split_points: [2],
+            target_names: ['written1', nearLimitBase],
+        });
+        expect(partialRes.status).toBe(500);
+        expect(partialRes.body).toMatchObject({ ok: false, partial_writes: ['written1'] });
+    });
+});
+
+describe('POST /api/chats/group/merge and /api/chats/group/split', () => {
+    beforeEach(async () => {
+        const chatRepo = getChatRepo();
+        await chatRepo.save(
+            HANDLE,
+            '',
+            'groupChatA',
+            { user_name: 'U', character_name: '', create_date: '2026-01-01 00:00:00', chat_metadata: { tainted: false } },
+            [{ name: 'U', mes: 'gA1' }, { name: 'Bot', mes: 'gA2' }],
+            null,
+            { isGroup: true, groupId: 'groupChatA' },
+        );
+        await chatRepo.save(
+            HANDLE,
+            '',
+            'groupChatB',
+            { user_name: 'U', character_name: '', create_date: '2026-01-02 00:00:00', chat_metadata: { tainted: false } },
+            [{ name: 'U', mes: 'gB1' }],
+            null,
+            { isGroup: true, groupId: 'groupChatB' },
+        );
+        await getGroupRepo().save(HANDLE, 'group-1', {
+            id: 'group-1',
+            name: 'Test Group',
+            members: ['a.png', 'b.png'],
+            chats: ['groupChatA', 'groupChatB'],
+        });
+    });
+
+    test('merges and splits group chats and validates missing id / missing source', async () => {
+        const badMerge = await request(app).post('/api/chats/group/merge').send({
+            segments: [{ source: 'groupChatA' }],
+            target_name: 'x',
+        });
+        expect(badMerge.status).toBe(400);
+
+        const mergeRes = await request(app).post('/api/chats/group/merge').send({
+            id: 'group-1',
+            segments: [{ source: 'groupChatA' }, { source: 'groupChatB' }],
+            target_name: 'group-merged',
+        });
+        expect(mergeRes.status).toBe(200);
+        expect(mergeRes.body.ok).toBe(true);
+        const merged = await getChatRepo().get(HANDLE, '', 'group-merged', { isGroup: true, groupId: 'group-merged' });
+        expect(merged.body.map(m => m.mes)).toEqual(['gA1', 'gA2', 'gB1']);
+        expect(typeof merged.header.chat_metadata.integrity).toBe('string');
+        expect((await getGroupRepo().get(HANDLE, 'group-1')).chats).toEqual(['groupChatA', 'groupChatB', 'group-merged']);
+
+        const missingSplit = await request(app).post('/api/chats/group/split').send({
+            id: 'group-1',
+            source_file_name: 'nope',
+            split_points: [1],
+            target_names: ['a', 'b'],
+        });
+        expect(missingSplit.status).toBe(404);
+
+        const splitRes = await request(app).post('/api/chats/group/split').send({
+            id: 'group-1',
+            source_file_name: 'groupChatA',
+            split_points: [1],
+            target_names: ['gpart1', 'gpart2'],
+        });
+        expect(splitRes.status).toBe(200);
+        expect(splitRes.body.new_chats.map(c => c.file_name)).toEqual(['gpart1', 'gpart2']);
+        const part1 = await getChatRepo().get(HANDLE, '', 'gpart1', { isGroup: true, groupId: 'gpart1' });
+        const part2 = await getChatRepo().get(HANDLE, '', 'gpart2', { isGroup: true, groupId: 'gpart2' });
+        expect(part1.body.map(m => m.mes)).toEqual(['gA1']);
+        expect(part2.body.map(m => m.mes)).toEqual(['gA2']);
+        expect((await getGroupRepo().get(HANDLE, 'group-1')).chats).toEqual(['groupChatA', 'groupChatB', 'group-merged', 'gpart1', 'gpart2']);
     });
 });

@@ -210,16 +210,27 @@ jest.unstable_mockModule('../../public/scripts/popup.js', () => ({
     POPUP_RESULT: { AFFIRMATIVE: 1 },
     POPUP_TYPE: { CONFIRM: 1 },
 }));
+const recordRegexExecution = jest.fn();
+
 jest.unstable_mockModule('../../public/scripts/extensions/regex/redos-reporter.js', () => ({
     isRegexScriptPaused: () => false,
-    recordRegexExecution: () => {},
+    recordRegexExecution,
     resetRegexScriptState: () => {},
+    resetAllRegexScriptState: () => {},
 }));
 
-let getRegexedString, getPluginLanes, omitLegacyPluginScope, normalizePluginScriptRecord;
+let getRegexedString, getPluginLanes, omitLegacyPluginScope, normalizePluginScriptRecord, registerRegexProvider, unregisterRegexProvider, registerManagedRegexProvider;
 
 beforeAll(async () => {
-    ({ getRegexedString, getPluginLanes, omitLegacyPluginScope, normalizePluginScriptRecord } = await import('../../public/scripts/extensions/regex/engine.js'));
+    ({
+        getRegexedString,
+        getPluginLanes,
+        omitLegacyPluginScope,
+        normalizePluginScriptRecord,
+        registerRegexProvider,
+        unregisterRegexProvider,
+        registerManagedRegexProvider,
+    } = await import('../../public/scripts/extensions/regex/engine.js'));
 });
 
 // placement 1 = USER_INPUT
@@ -344,5 +355,80 @@ describe('getRegexedString lane semantics', () => {
     test('legacy pluginOnly maps to both lanes without placement inspection', () => {
         expect(getRegexedString('LEGACYUSER', PLACEMENT, { isPluginInput: true, depth: 0 })).toBe('legacyuser');
         expect(getRegexedString('LEGACYUSER', PLACEMENT, { isPluginOutput: true })).toBe('legacyuser');
+    });
+});
+
+describe('regex performance-detection toggle', () => {
+    test('records execution time when detection is enabled and skips recording when disabled', () => {
+        const savedRegex = extensionSettings.regex;
+        const savedToggle = extensionSettings.regex_perf_detection;
+        const perfScript = {
+            id: 'perf-toggle',
+            scriptName: 'Perf toggle',
+            findRegex: '/hello/g',
+            replaceString: 'world',
+            placement: [PLACEMENT],
+            disabled: false,
+            markdownOnly: true,
+            runOnEdit: false,
+            substituteRegex: 0,
+        };
+        try {
+            extensionSettings.regex = [perfScript];
+            extensionSettings.regex_perf_detection = true;
+            recordRegexExecution.mockClear();
+
+            expect(getRegexedString('hello', PLACEMENT, { isMarkdown: true })).toBe('world');
+            expect(recordRegexExecution).toHaveBeenCalledTimes(1);
+            expect(recordRegexExecution.mock.calls[0][0].id).toBe('perf-toggle');
+            expect(typeof recordRegexExecution.mock.calls[0][1]).toBe('number');
+
+            recordRegexExecution.mockClear();
+            extensionSettings.regex_perf_detection = false;
+            expect(getRegexedString('hello', PLACEMENT, { isMarkdown: true })).toBe('world');
+            expect(recordRegexExecution).not.toHaveBeenCalled();
+        } finally {
+            extensionSettings.regex = savedRegex;
+            extensionSettings.regex_perf_detection = savedToggle;
+        }
+    });
+});
+
+describe('runtime regex provider field defaults', () => {
+    const captureGroupScript = (id, scriptName) => ({
+        placement: [PLACEMENT],
+        disabled: false,
+        markdownOnly: true,
+        runOnEdit: false,
+        substituteRegex: 0,
+        id,
+        scriptName,
+        findRegex: '/\\[mood: (.*?)\\]/g',
+        replaceString: '($1)',
+    });
+
+    test('callback and managed providers fill missing trimStrings so capture-group replacement succeeds', () => {
+        registerRegexProvider('test-raw-provider', () => [captureGroupScript('raw-no-trim', 'Raw without trimStrings')]);
+        try {
+            expect(getRegexedString('[mood: happy]', PLACEMENT, { isMarkdown: true })).toBe('(happy)');
+        } finally {
+            unregisterRegexProvider('test-raw-provider');
+        }
+
+        const handle = registerManagedRegexProvider('test-managed-provider');
+        handle.upsertScript(captureGroupScript('managed-no-trim', 'Managed without trimStrings'));
+        try {
+            expect(getRegexedString('[mood: happy]', PLACEMENT, { isMarkdown: true })).toBe('(happy)');
+        } finally {
+            handle.unregister();
+        }
+
+        const setHandle = registerManagedRegexProvider('test-managed-set-provider');
+        setHandle.setScripts([captureGroupScript('managed-set-no-trim', 'Managed setScripts without trimStrings')]);
+        try {
+            expect(getRegexedString('[mood: happy]', PLACEMENT, { isMarkdown: true })).toBe('(happy)');
+        } finally {
+            setHandle.unregister();
+        }
     });
 });

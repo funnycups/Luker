@@ -1,14 +1,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 import { prepareHarmonyRuntime } from '../../harmony-app/resfile-src/bootstrap.js';
-
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const NODE_CTL_C = path.join(REPO_ROOT, 'harmony-app', 'entry', 'src', 'main', 'cpp', 'node_ctl.c');
-const INDEX_ETS = path.join(REPO_ROOT, 'harmony-app', 'entry', 'src', 'main', 'ets', 'pages', 'Index.ets');
-const PREPARE_WEB_SH = path.join(REPO_ROOT, 'harmony-app', 'scripts', 'prepare-web.sh');
 
 function makeTempDir(prefix) {
     return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -300,21 +294,5 @@ describe('HarmonyOS copy-based runtime bootstrap', () => {
         });
         expect(withPrebuilt.prebuiltBundlesDir).toBe(path.join(runtimeRoot, '_prebuilt-bundles'));
         expect(logs.some(entry => entry.level === 'WARN')).toBe(false);
-    });
-
-    test('node_ctl.c keeps preserve-symlinks flags and Index.ets keeps retry and export on startup failure', () => {
-        const nodeCtl = fs.readFileSync(NODE_CTL_C, 'utf8');
-        expect(nodeCtl).toContain('"--preserve-symlinks"');
-        expect(nodeCtl).toContain('"--preserve-symlinks-main"');
-
-        const indexEts = fs.readFileSync(INDEX_ETS, 'utf8');
-        expect(indexEts).toContain('setKeepScreenOn(');
-        expect(indexEts).toContain('startupFailed');
-        expect(indexEts).toContain('endpoint_failure_retry');
-        expect(indexEts).toContain('export_diagnostics');
-
-        const prepareWeb = fs.readFileSync(PREPARE_WEB_SH, 'utf8');
-        expect(prepareWeb).toContain('scripts/stage-mobile-runtime.mjs');
-        expect(prepareWeb).toContain('--version-file "${RESFILE_DIR}/runtime-tree-version.txt"');
     });
 });

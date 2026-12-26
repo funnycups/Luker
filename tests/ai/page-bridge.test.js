@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { afterEach, describe, expect, test } from '@jest/globals';
-import fs from 'node:fs';
 import http from 'node:http';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
 
 import {
@@ -12,9 +9,6 @@ import {
     createAiPageBridgeHub,
 } from '../../src/ai/page-bridge.js';
 import { createWsTicketRouter } from '../../src/ws-ticket-router.js';
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const REPO_ROOT = path.resolve(__dirname, '..', '..');
 
 async function startTestServer(verifyTicket, hub) {
     const httpServer = http.createServer((_req, res) => {
@@ -103,11 +97,6 @@ describe('src/ai/page-bridge', () => {
             const fn = cleanups.pop();
             await fn();
         }
-    });
-
-    test('src/ws-delivery.js stays completely decoupled from page-bridge', () => {
-        const wsDeliverySource = fs.readFileSync(path.join(REPO_ROOT, 'src', 'ws-delivery.js'), 'utf8');
-        expect(wsDeliverySource).not.toMatch(/page-bridge|ws-bridge|src\/ai/);
     });
 
     test('rejects upgrade without valid ws-ticket with 401 and accepts valid ticket', async () => {

@@ -15,8 +15,10 @@ import {
     buildPersistentToolHistoryMessages,
     createPersistentToolTurnMessage,
     executeToolTurn,
+    normalizeToolCallRetryMax,
     requestToolCallsWithRetry,
     requestToolTurn,
+    serializeToolResultContentPreferText,
     toolResult,
     validateToolCall,
     waitForRpmSlot,
@@ -757,5 +759,70 @@ describe('requestToolTurn, buildAssistantTurnMessage, and executeToolTurn', () =
         expect(persistent.tool_results[0].content).toEqual(parts);
         const replayed = buildPersistentToolHistoryMessages([persistent]);
         expect(replayed.find(m => m.role === 'tool').content).toEqual(parts);
+    });
+});
+
+describe('serializeToolResultContentPreferText', () => {
+    test('returns non-empty toolResultText verbatim, pretty-prints objects otherwise, and handles strings/nullish', () => {
+        expect(serializeToolResultContentPreferText({
+            ok: true,
+            toolResultText: '<simulation_result>Ash answers.</simulation_result>',
+            extra: 1,
+        })).toBe('<simulation_result>Ash answers.</simulation_result>');
+        expect(serializeToolResultContentPreferText({ ok: true, count: 2 }))
+            .toBe(JSON.stringify({ ok: true, count: 2 }, null, 2));
+        const emptyText = { ok: true, toolResultText: '' };
+        expect(serializeToolResultContentPreferText(emptyText)).toBe(JSON.stringify(emptyText, null, 2));
+        expect(serializeToolResultContentPreferText('plain')).toBe('plain');
+        expect(serializeToolResultContentPreferText(null)).toBe('');
+        expect(serializeToolResultContentPreferText(undefined)).toBe('');
+    });
+});
+
+describe('normalizeToolCallRetryMax and high retry counts', () => {
+    test.each([
+        [0, 7, 0],
+        [3, 7, 3],
+        [12, 7, 12],
+        [250, 7, 250],
+        [2.9, 7, 2],
+        [-4, 7, 0],
+        ['5', 7, 5],
+        [' 11 ', 7, 11],
+        ['', 7, 7],
+        ['   ', 7, 7],
+        [null, 7, 7],
+        [undefined, 7, 7],
+        ['many', 7, 7],
+        [Number.NaN, 7, 7],
+        [Number.POSITIVE_INFINITY, 7, 7],
+    ])('normalizeToolCallRetryMax(%p, %p) → %p', (value, fallback, expected) => {
+        expect(normalizeToolCallRetryMax(value, fallback)).toBe(expected);
+    });
+
+    test('requestToolCallsWithRetry and requestToolTurn honor retry counts above 10 and default to 0 retries when omitted', async () => {
+        const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            const ctx1 = { generateTask: jest.fn(async () => ({ assistantText: '', toolCalls: [] })) };
+            await expect(requestToolCallsWithRetry(ctx1, { rpmLimit: 0, toolCallRetryMax: 12 }, { tools }))
+                .rejects.toThrow(/did not contain any matching tool calls/);
+            expect(ctx1.generateTask).toHaveBeenCalledTimes(13);
+
+            const ctx2 = { generateTask: jest.fn(async () => ({ assistantText: '', toolCalls: [] })) };
+            await expect(requestToolCallsWithRetry(ctx2, { rpmLimit: 0, toolCallRetryMax: 1 }, { tools, retriesOverride: 11 }))
+                .rejects.toThrow();
+            expect(ctx2.generateTask).toHaveBeenCalledTimes(12);
+
+            const ctx3 = { generateTask: jest.fn(async () => { throw new Error('network down'); }) };
+            await expect(requestToolTurn(ctx3, { rpmLimit: 0, toolCallRetryMax: 11 }, { tools }))
+                .rejects.toThrow(/network down/);
+            expect(ctx3.generateTask).toHaveBeenCalledTimes(12);
+
+            const ctx4 = { generateTask: jest.fn(async () => ({ assistantText: '', toolCalls: [] })) };
+            await expect(requestToolCallsWithRetry(ctx4, { rpmLimit: 0 }, { tools })).rejects.toThrow();
+            expect(ctx4.generateTask).toHaveBeenCalledTimes(1);
+        } finally {
+            warn.mockRestore();
+        }
     });
 });

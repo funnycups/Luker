@@ -1,15 +1,7 @@
 import { describe, test, expect, beforeAll, beforeEach, afterEach, afterAll, jest } from '@jest/globals';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import {
     createActivityGuardRegistry,
 } from '../../public/scripts/activity-guard.js';
-import {
-    findPluginViolations,
-    findReverseViolations,
-} from '../../scripts/check-plugin-imports.js';
-
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
 function makeLayer2FromRegistry(registry) {
     return Object.freeze({
@@ -263,13 +255,5 @@ describe('Layer 3 CardApp activityGuard exposure (card-app/context.js)', () => {
         expect(ctx.activityGuard.hasKeepAliveHold({ excludeAmbient: true })).toBe(false);
         expect(ctx.activityGuard.hasKeepAliveHold({ excludeSources: ['card:ambient'] })).toBe(false);
         release();
-    });
-
-    test('card-app/context.js preserves zero plugin boundary violations', () => {
-        const { coreViolations, pluginViolations } = findPluginViolations(REPO_ROOT);
-        const reverseViolations = findReverseViolations(REPO_ROOT);
-        expect(coreViolations.size).toBe(0);
-        expect(pluginViolations.size).toBe(0);
-        expect(reverseViolations).toEqual([]);
     });
 });

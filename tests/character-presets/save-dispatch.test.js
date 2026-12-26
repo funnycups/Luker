@@ -23,7 +23,22 @@ const {
     decideSavePresetDispatch,
 } = await import('/scripts/character/save-dispatch.js');
 
-const { encodeCardBoundOptionValue } = await import('/scripts/lib/preset-ref-codec.js');
+const { encodeCardBoundOptionValue, decodeCardBoundOptionValue } = await import('/scripts/lib/preset-ref-codec.js');
+
+// ---------- preset-ref-codec ----------
+
+test('preset-ref-codec round-trips normal, ::, and unicode names and returns null for non-card values', () => {
+    expect(decodeCardBoundOptionValue(encodeCardBoundOptionValue('Aqua.png', 'SFW Storyteller')))
+        .toEqual({ avatar: 'Aqua.png', name: 'SFW Storyteller' });
+    expect(decodeCardBoundOptionValue(encodeCardBoundOptionValue('Aqua.png', 'Foo::Bar')))
+        .toEqual({ avatar: 'Aqua.png', name: 'Foo::Bar' });
+    expect(decodeCardBoundOptionValue(encodeCardBoundOptionValue('三月七.png', '战斗预设')))
+        .toEqual({ avatar: '三月七.png', name: '战斗预设' });
+    expect(decodeCardBoundOptionValue('GlobalA')).toBeNull();
+    expect(decodeCardBoundOptionValue('')).toBeNull();
+    expect(decodeCardBoundOptionValue(null)).toBeNull();
+    expect(decodeCardBoundOptionValue('__luker_card__::onlyone')).toBeNull();
+});
 
 // ---------- readSelectedPresetRef ----------
 

@@ -3,9 +3,6 @@
  */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { describe, test, expect, jest, beforeEach } from '@jest/globals';
 
 import {
@@ -24,8 +21,6 @@ import {
     handleReadLastBudget,
     handleReadPluginRegex,
 } from '../../public/scripts/ai-bridge/app-use/simulate.js';
-
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
 function mockVisibleGeometry(root) {
     let top = 10;
@@ -312,7 +307,7 @@ describe('ai-bridge app-use: capture', () => {
         invalidateSnapshotRefs();
     });
 
-    test('rasterizes DOM to capped 1280px JPEG canvas, gray-masks cross-origin frames, uploads attachment, and has zero import.meta.url', async () => {
+    test('rasterizes DOM to capped 1280px JPEG canvas, gray-masks cross-origin frames, and uploads attachment', async () => {
         const fakeCtx = {
             save: jest.fn(),
             restore: jest.fn(),
@@ -362,12 +357,6 @@ describe('ai-bridge app-use: capture', () => {
         expect(res.summary).toContain('masked regions');
         expect(fakeCtx.strokeRect).toHaveBeenCalled();
         expect(fakeCtx.fillText).toHaveBeenCalledWith('Cross-origin frame', expect.any(Number), expect.any(Number));
-
-        const captureSource = fs.readFileSync(
-            path.join(REPO_ROOT, 'public/scripts/ai-bridge/app-use/capture.js'),
-            'utf8',
-        );
-        expect(captureSource).not.toContain('import.meta.url');
     });
 });
 

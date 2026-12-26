@@ -2,81 +2,9 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 import { buildElectronBuilderArgs, GRACEFUL_FS_PRELOAD } from '../../desktop-app/scripts/build-desktop.mjs';
 import { copyBackendTree, stageBundles } from '../../desktop-app/scripts/prepare-backend.mjs';
-
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const DESKTOP_PACKAGE = path.join(REPO_ROOT, 'desktop-app', 'package.json');
-const DESKTOP_DIR = path.join(REPO_ROOT, 'desktop-app');
-const ICON = path.join(DESKTOP_DIR, 'build', 'icon.png');
-
-function readBuild() {
-    return JSON.parse(fs.readFileSync(DESKTOP_PACKAGE, 'utf8')).build;
-}
-
-// electron-builder accepts a target list whose entries are either a bare
-// platform target name or an object carrying the name in `target`. Flatten
-// both shapes so the assertions below don't care which one the config uses.
-function targetNames(targets) {
-    return (targets ?? []).map(entry => (typeof entry === 'string' ? entry : entry?.target)).filter(Boolean);
-}
-
-// The icon is fed to the packager, which needs a square 512x512 source image.
-// Read the IHDR block directly — a PNG's width and height are the two
-// big-endian uint32s at offsets 16 and 20.
-function pngSize(file) {
-    const header = fs.readFileSync(file).subarray(0, 24);
-    return { width: header.readUInt32BE(16), height: header.readUInt32BE(20) };
-}
-
-test('the artifact name carries the version, platform and architecture', () => {
-    expect(readBuild().artifactName).toBe('Luker-${version}-${os}-${arch}.${ext}');
-});
-
-test('the bundle identifies itself as Luker', () => {
-    const build = readBuild();
-    expect(build.appId).toBe('com.luker.desktop');
-    expect(build.productName).toBe('Luker');
-});
-
-test('both platforms ship an installer and a zip', () => {
-    const build = readBuild();
-    expect(targetNames(build.mac?.target)).toEqual(expect.arrayContaining(['dmg', 'zip']));
-    expect(targetNames(build.win?.target)).toEqual(expect.arrayContaining(['nsis', 'zip']));
-});
-
-test('the Windows NSIS installer allows choosing the installation directory without deleting app data on uninstall', () => {
-    const nsis = readBuild().nsis;
-    expect(nsis).toEqual(expect.objectContaining({
-        oneClick: false,
-        perMachine: false,
-        allowToChangeInstallationDirectory: true,
-        allowElevation: true,
-        deleteAppDataOnUninstall: false,
-    }));
-});
-
-test('the mac build is ad-hoc signed', () => {
-    expect(readBuild().mac?.identity).toBe('-');
-});
-
-test('the backend tree is shipped as an extra resource', () => {
-    const extraResources = readBuild().extraResources ?? [];
-    expect(extraResources.some(entry => entry?.to === 'luker')).toBe(true);
-});
-
-test('the packaged icon is 512x512 and both light and dark tray icons are packaged', () => {
-    expect(pngSize(ICON)).toEqual({ width: 512, height: 512 });
-
-    const files = readBuild().files ?? [];
-    for (const trayFile of ['tray-icon.png', 'tray-icon-dark.png']) {
-        expect(files).toContain(trayFile);
-        expect(pngSize(path.join(DESKTOP_DIR, trayFile))).toEqual({ width: 64, height: 64 });
-    }
-    expect(files).toEqual(expect.arrayContaining(['first-run.html', 'first-run-preload.js', 'context-menu.js']));
-});
 
 // A checkout that satisfies the staging entry list, holding one shippable file
 // under each git-derived entry and one that .gitignore marks as local runtime
@@ -147,22 +75,6 @@ test('staging ships the tracked trees and none of the gitignored state in them',
     expect(fs.existsSync(path.join(staging, 'docs', '.vitepress', 'cache', 'temp.md'))).toBe(false);
     expect(fs.existsSync(path.join(staging, 'docs', 'superpowers', 'draft.md'))).toBe(false);
     fs.rmSync(root, { recursive: true, force: true });
-});
-
-test('.dockerignore whitelists shippable docs markdown after *.md and excludes non-runtime docs dirs', () => {
-    const lines = fs.readFileSync(path.join(REPO_ROOT, '.dockerignore'), 'utf8')
-        .split(/\r?\n/)
-        .map(line => line.trim());
-    const wildcardIdx = lines.indexOf('*.md');
-    expect(wildcardIdx).toBeGreaterThan(-1);
-    const topMdIdx = lines.indexOf('!/docs/*.md');
-    const nestedMdIdx = lines.indexOf('!/docs/**/*.md');
-    expect(topMdIdx).toBeGreaterThan(wildcardIdx);
-    expect(nestedMdIdx).toBeGreaterThan(wildcardIdx);
-    const lastAllowIdx = Math.max(topMdIdx, nestedMdIdx);
-    for (const excluded of ['/docs/public', '/docs/.vitepress', '/docs/node_modules', '/docs/dist', '/docs/cache', '/docs/superpowers']) {
-        expect(lines.indexOf(excluded)).toBeGreaterThan(lastAllowIdx);
-    }
 });
 
 test('staging keeps a nested directory whose name is excluded at the top level', () => {

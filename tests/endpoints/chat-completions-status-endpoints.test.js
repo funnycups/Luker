@@ -658,4 +658,55 @@ describe('POST /api/backends/chat-completions/status endpoint separation', () =>
             expect(upstreamHits.at(-1).headers.authorization).toBe(`Bearer ${expectedSecret}`);
         }
     });
+
+    test('POST /status validates network_proxy protocol and routes custom model-list requests through network_proxy', async () => {
+        const proxyHits = [];
+        const proxyServer = http.createServer((req, res) => {
+            proxyHits.push(String(req.url));
+            const destination = new URL(String(req.url));
+            const upstream = http.request({
+                hostname: destination.hostname,
+                port: destination.port,
+                path: `${destination.pathname}${destination.search}`,
+                method: req.method,
+                headers: req.headers,
+            }, upstreamResponse => {
+                res.writeHead(upstreamResponse.statusCode, upstreamResponse.headers);
+                upstreamResponse.pipe(res);
+            });
+            upstream.on('error', () => {
+                res.writeHead(502);
+                res.end();
+            });
+            req.pipe(upstream);
+        });
+        const proxyPort = await listen(proxyServer);
+        const proxyUrl = `http://127.0.0.1:${proxyPort}`;
+
+        try {
+            const badProxyRes = await request(makeApp())
+                .post('/api/backends/chat-completions/status')
+                .send({
+                    chat_completion_source: 'custom',
+                    custom_url: `${upstreamBaseUrl}/v1`,
+                    network_proxy: 'ftp://127.0.0.1:21',
+                });
+            expect(badProxyRes.status).toBe(400);
+            expect(badProxyRes.body.message).toMatch(/Unsupported proxy protocol/);
+            expect(proxyHits).toHaveLength(0);
+
+            const okProxyRes = await request(makeApp())
+                .post('/api/backends/chat-completions/status')
+                .send({
+                    chat_completion_source: 'custom',
+                    custom_url: `${upstreamBaseUrl}/v1`,
+                    network_proxy: proxyUrl,
+                });
+            expect(okProxyRes.status).toBe(200);
+            expect(proxyHits).toHaveLength(1);
+            expect(proxyHits[0]).toContain(`${upstreamBaseUrl}/v1/models`);
+        } finally {
+            await closeServer(proxyServer);
+        }
+    });
 });

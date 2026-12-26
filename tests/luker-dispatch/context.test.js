@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import http from 'node:http';
 import { createDispatchContext } from '../../src/luker-dispatch/context.js';
 
 // Reset in-memory inspector state between tests. request-inspector keeps a
@@ -385,5 +386,63 @@ describe('createDispatchContext', () => {
             kind: 'error',
             data: { message: 'preflight invalid', status: 400, code: 'invalid_config' },
         }]);
+    });
+
+    test('routes ctx.fetch through the profile network proxy', async () => {
+        const proxyHits = [];
+        const targetServer = http.createServer((_req, res) => {
+            res.writeHead(200, { 'content-type': 'text/plain' });
+            res.end('proxied-ok');
+        });
+        const proxyServer = http.createServer((req, res) => {
+            proxyHits.push(String(req.url));
+            const destination = new URL(String(req.url));
+            const upstream = http.request({
+                hostname: destination.hostname,
+                port: destination.port,
+                path: `${destination.pathname}${destination.search}`,
+                method: req.method,
+                headers: req.headers,
+            }, upstreamResponse => {
+                res.writeHead(upstreamResponse.statusCode, upstreamResponse.headers);
+                upstreamResponse.pipe(res);
+            });
+            upstream.on('error', () => {
+                res.writeHead(502);
+                res.end();
+            });
+            req.pipe(upstream);
+        });
+        const listen = (s) => new Promise((resolve, reject) => {
+            s.once('error', reject);
+            s.listen(0, '127.0.0.1', () => { s.off('error', reject); resolve(s.address().port); });
+        });
+        const close = (s) => new Promise(resolve => s.close(resolve));
+
+        const targetPort = await listen(targetServer);
+        const proxyPort = await listen(proxyServer);
+        const targetUrl = `http://127.0.0.1:${targetPort}/v1/models`;
+        const proxyUrl = `http://127.0.0.1:${proxyPort}`;
+
+        try {
+            const abortController = new AbortController();
+            const ctx = createDispatchContext({
+                request: {
+                    body: { model: 'test-model', network_proxy: proxyUrl },
+                    user: { profile: { handle: 'proxy-context-test' }, directories: {} },
+                    headers: {},
+                },
+                task: { id: 'proxy-context-job', owner: 'proxy-context-test', abortController },
+                abortController,
+                onEmit: () => {},
+            });
+            const response = await ctx.fetch(targetUrl);
+            expect(await response.text()).toBe('proxied-ok');
+            expect(proxyHits).toHaveLength(1);
+            expect(proxyHits[0]).toContain(targetUrl);
+        } finally {
+            await close(proxyServer);
+            await close(targetServer);
+        }
     });
 });

@@ -178,3 +178,12 @@ test('reports missing ctx.character.presets surface as an error', async () => {
     expect(res.ok).toBe(false);
     expect(res.reason).toBe(STATE_ERROR_REASONS.VALIDATION_ARGS);
 });
+
+test('iteration-library/tools/index.js re-exports characterPresetsReads namespace', async () => {
+    const mod = await import('/scripts/iteration-library/tools/index.js');
+    expect(mod.characterPresetsReads).toBeDefined();
+    expect(mod.characterPresetsReads.CHARACTER_PRESET_READ_TOOL_NAMES).toContain('inspect_bound_preset');
+    expect(typeof mod.characterPresetsReads.isCharacterPresetReadTool).toBe('function');
+    expect(typeof mod.characterPresetsReads.runCharacterPresetReadTool).toBe('function');
+    expect(Array.isArray(mod.characterPresetsReads.CHARACTER_PRESET_READ_TOOL_DEFS)).toBe(true);
+});

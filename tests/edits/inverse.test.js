@@ -74,3 +74,47 @@ describe('conflict isolation: clean edits apply while conflicting ones surface',
         expect(result.newLive.c).toBe(30);
     });
 });
+
+describe('external drift handling and staged multi-message rollback', () => {
+    test('drift on unrelated path or around str_replace anchor still applies cleanly', () => {
+        const engine = fullEngine();
+        const setRes = engine.applyEdits(
+            [{ op: 'set', path: 'name', oldValue: 'old', newValue: 'new' }],
+            { name: 'old', external: 'CHANGED BY USER' },
+        );
+        expect(setRes.conflicts).toEqual([]);
+        expect(setRes.newLive).toEqual({ name: 'new', external: 'CHANGED BY USER' });
+
+        const strRes = engine.applyEdits(
+            [{ op: 'str_replace', path: 'prompts[0].content', find: 'world', replace: 'PLANET' }],
+            { prompts: [{ content: 'PREFIX hello world SUFFIX' }] },
+        );
+        expect(strRes.conflicts).toEqual([]);
+        expect(strRes.newLive.prompts[0].content).toBe('PREFIX hello PLANET SUFFIX');
+    });
+
+    test('two messages applied; rolling back m2 then m1 restores intermediate and initial states', () => {
+        const engine = fullEngine();
+        const initial = { name: 'v0', items: ['A'] };
+
+        const r1 = engine.applyEdits(
+            [{ op: 'set', path: 'name', oldValue: 'v0', newValue: 'v1' }],
+            initial,
+        );
+        const r2 = engine.applyEdits(
+            [
+                { op: 'set', path: 'name', oldValue: 'v1', newValue: 'v2' },
+                { op: 'list_insert', path: 'items', anchor: { after_index: 0 }, value: 'B' },
+            ],
+            r1.newLive,
+        );
+
+        const r3 = engine.applyEdits(r2.clean.slice().reverse().map(e => engine.inverseEdit(e)), r2.newLive);
+        expect(r3.conflicts).toEqual([]);
+        expect(r3.newLive).toEqual({ name: 'v1', items: ['A'] });
+
+        const r4 = engine.applyEdits(r1.clean.slice().reverse().map(e => engine.inverseEdit(e)), r3.newLive);
+        expect(r4.conflicts).toEqual([]);
+        expect(r4.newLive).toEqual(initial);
+    });
+});

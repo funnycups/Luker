@@ -266,4 +266,39 @@ describe('secrets open safe key validation and state merging', () => {
             errSpy.mockRestore();
         }
     });
+
+    test('SecretManager and POST /api/secrets/write honor activate: true vs activate: false', async () => {
+        const directories = { root: userRoot };
+        const manager = new SecretManager(directories);
+        const readDisk = () => JSON.parse(fs.readFileSync(path.join(userRoot, 'secrets.json'), 'utf8'));
+
+        // activate: false on empty slot stores inactive secret without exposing active default
+        const onlyId = manager.writeSecret(SECRET_KEYS.OPENAI, 'sk-aux-only', 'Aux Only', { activate: false });
+        expect(readDisk()[SECRET_KEYS.OPENAI]).toEqual([
+            { id: onlyId, value: 'sk-aux-only', label: 'Aux Only', active: false },
+        ]);
+        expect(manager.readSecret(SECRET_KEYS.OPENAI)).toBe('');
+        expect(manager.readSecret(SECRET_KEYS.OPENAI, onlyId)).toBe('sk-aux-only');
+
+        // Default writeSecret activates new secret and deactivates previous
+        const mainId = manager.writeSecret(SECRET_KEYS.OPENAI, 'sk-main', 'Main');
+        const secondId = manager.writeSecret(SECRET_KEYS.OPENAI, 'sk-second', 'Second');
+        expect(readDisk()[SECRET_KEYS.OPENAI].find(e => e.id === mainId)?.active).toBe(false);
+        expect(readDisk()[SECRET_KEYS.OPENAI].find(e => e.id === secondId)?.active).toBe(true);
+
+        // POST /api/secrets/write with activate: false preserves active secret
+        const res = await request(app)
+            .post('/api/secrets/write')
+            .send({ key: SECRET_KEYS.OPENAI, value: 'sk-aux', label: 'Aux', activate: false });
+        expect(res.status).toBe(200);
+        expect(res.body).toEqual({ id: expect.any(String) });
+        const entries = readDisk()[SECRET_KEYS.OPENAI];
+        expect(entries.find(e => e.id === secondId)?.active).toBe(true);
+        expect(entries.find(e => e.id === res.body.id)).toMatchObject({
+            id: res.body.id,
+            value: 'sk-aux',
+            label: 'Aux',
+            active: false,
+        });
+    });
 });

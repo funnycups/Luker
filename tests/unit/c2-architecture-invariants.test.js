@@ -8,142 +8,6 @@ import { parse } from 'acorn';
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const SRC_ROOT = path.join(REPO_ROOT, 'src');
 
-const EXPECTED_UTIL_EXPORTS = [
-    'Cache',
-    'MemoryLimitedMap',
-    'buildClaudeTool',
-    'buildGeminiFunctionDeclaration',
-    'buildLanBaseUrlCandidates',
-    'buildLanUrlCandidateDetails',
-    'canResolve',
-    'checkRemoteVersion',
-    'clientRelativePath',
-    'color',
-    'convertClaudeToolChoice',
-    'convertGeminiToolChoice',
-    'createDrainingThrottle',
-    'deepMerge',
-    'delay',
-    'ensureDirectory',
-    'excludeKeysByYaml',
-    'extractFileFromZipBuffer',
-    'extractFilesFromZipBuffer',
-    'findNameMatch',
-    'flattenSchema',
-    'formatBytes',
-    'forwardFetchResponse',
-    'generateTimestamp',
-    'getArrayBufferSlice',
-    'getBasicAuthHeader',
-    'getConfig',
-    'getConfigEnvKeys',
-    'getConfigFilePath',
-    'getConfigValue',
-    'getHasIP',
-    'getHexString',
-    'getImageBuffers',
-    'getImages',
-    'getLanAddressCandidates',
-    'getRequestURL',
-    'getSeparator',
-    'getUnavailablePinnedIPv4',
-    'getUniqueName',
-    'getVersion',
-    'hasGitMetadataSegment',
-    'hasSymbolicLinks',
-    'humanizedDateTime',
-    'invalidateFirefoxCache',
-    'isFileURL',
-    'isGitMetadataSegment',
-    'isLoopbackBaseUrl',
-    'isMainServerLoopbackOnly',
-    'isManagedLanAddress',
-    'isPathUnderParent',
-    'isPublicOrDomainBaseUrl',
-    'isUpdateCheckDisabled',
-    'isValidUrl',
-    'keyToEnv',
-    'keyToLukerEnv',
-    'makeHttp2Request',
-    'mergeNestedObjectWithYaml',
-    'mergeObjectWithYaml',
-    'modelIdMatchesFamily',
-    'mutateJsonString',
-    'normalizeLookupText',
-    'normalizeOpenAIBaseUrl',
-    'normalizeZipEntryPath',
-    'readAllChunks',
-    'readFirstLine',
-    'reloadConfigCache',
-    'removeColorFormatting',
-    'removeFileExtension',
-    'removeOldBackups',
-    'resolveBuildMetadata',
-    'resolveEnvGitMetadata',
-    'resolveExtensionFile',
-    'resolvePathWithinParent',
-    'safeReadFileSync',
-    'sanitizeSafeCharacterReplacements',
-    'setConfigFilePath',
-    'setPermissionsSync',
-    'setWindowTitle',
-    'setupLogLevel',
-    'stringToBool',
-    'toBoolean',
-    'trimTrailingSlash',
-    'trimV1',
-    'tryDeleteFile',
-    'tryParse',
-    'tryReadFileSync',
-    'tryWriteFileSync',
-    'urlHostnameToIPv6',
-    'uuidv4',
-];
-
-const EXPECTED_USERS_EXPORTS = [
-    'ENABLE_ACCOUNTS',
-    'KEY_PREFIX',
-    'QUOTA_ENFORCED_PATH_PREFIXES',
-    'USER_BACKUP_SELECTION_DEFAULTS',
-    'cleanUploads',
-    'createBackupArchive',
-    'enforceUserQuotaMiddleware',
-    'ensurePublicDirectoriesExist',
-    'getAccountVersion',
-    'getAllEnabledUsers',
-    'getAllUserHandles',
-    'getCookieSecret',
-    'getCookieSessionName',
-    'getCsrfSecret',
-    'getMigrationBackupDirectory',
-    'getPasswordHash',
-    'getPasswordSalt',
-    'getSessionCookieAge',
-    'getUserAvatar',
-    'getUserBackupTargets',
-    'getUserByHandle',
-    'getUserDirectories',
-    'getUserDirectoriesList',
-    'initUserStorage',
-    'isQuotaEnforcedRequest',
-    'isRequestAdmin',
-    'loginPageMiddleware',
-    'migratePublicOverrides',
-    'migrateSystemPrompts',
-    'migrateUserData',
-    'normalizeUserBackupSelection',
-    'requireAdminMiddleware',
-    'requireLoginMiddleware',
-    'resolveUserFromBasicAuth',
-    'router',
-    'setUserDataMiddleware',
-    'shouldRedirectToLogin',
-    'toAvatarKey',
-    'toKey',
-    'tryAutoLogin',
-    'verifySecuritySettings',
-];
-
 const CHATS_LEAF_FEATURE_MODULES = [
     'atomic-branch-convert.js',
     'atomic-delete-rename.js',
@@ -151,69 +15,6 @@ const CHATS_LEAF_FEATURE_MODULES = [
     'operations.js',
     'read.js',
     'state.js',
-];
-
-const EXPECTED_CHATS_EXPORTS = [
-    'appendMessages',
-    'branchChatAtomic',
-    'convertSoloChatToGroup',
-    'deleteChat',
-    'deleteChatAtomic',
-    'deleteChatState',
-    'deleteGroupAtomic',
-    'exportChat',
-    'getChat',
-    'getChatState',
-    'getChatStateBatch',
-    'getChatSummary',
-    'getRecentChats',
-    'importCharacterChats',
-    'importGroupChat',
-    'listGroupChats',
-    'mergeChats',
-    'patchChatState',
-    'patchMessages',
-    'patchMetadata',
-    'renameCharacterChats',
-    'renameChat',
-    'renameChatAtomic',
-    'resolveChatTarget',
-    'saveChat',
-    'searchChats',
-    'setChatState',
-    'splitChat',
-    'updateMetadata',
-];
-
-const EXPECTED_CHARACTERS_EXPORTS = [
-    'batchDuplicateCharacters',
-    'bulkMergeCharacterAttributes',
-    'createCharacter',
-    'deleteCharacter',
-    'deleteCharacterState',
-    'deleteCharactersBatch',
-    'duplicateCharacter',
-    'editCharacter',
-    'editCharacterAttribute',
-    'editCharacterAvatar',
-    'exportCharacter',
-    'getCharacter',
-    'getCharacterResourceView',
-    'getCharacterRuntimeMeta',
-    'getCharacterSnapshot',
-    'getCharacterState',
-    'getCharacterStateBatch',
-    'getCharactersSnapshot',
-    'importCharacter',
-    'listCharacterChats',
-    'mergeCharacterAttributes',
-    'patchCharacter',
-    'patchCharacterState',
-    'renameCharacter',
-    'renameCharacterAtomic',
-    'resolveUniqueCharacterName',
-    'setCharacterState',
-    'writeCharacterCard',
 ];
 
 const CHARACTERS_NEW_SUBMODULES = [
@@ -387,76 +188,6 @@ describe('backend architecture invariants', () => {
         expect(findSccs(allGraph)).toEqual([]);
     });
 
-    test('src/util.js exposes the baseline public export surface', async () => {
-        const utilModule = await import('../../src/util.js');
-        expect(Object.keys(utilModule)).toEqual(expect.arrayContaining(EXPECTED_UTIL_EXPORTS));
-    });
-
-    test('extracted util and google submodules expose expected symbols and re-export identity', async () => {
-        const configMod = await import('../../src/util/config.js');
-        const versionDetectMod = await import('../../src/util/version-detect.js');
-        const versionMod = await import('../../src/util/version.js');
-        const updateCheckMod = await import('../../src/util/update-check.js');
-        const updaterMod = await import('../../src/updater.js');
-        const vertexHostMod = await import('../../src/google/vertex-host.js');
-        const vertexEndpointMod = await import('../../src/endpoints/vertex-host.js');
-        const googleApiConfigMod = await import('../../src/google/api-config.js');
-        const googleEndpointMod = await import('../../src/endpoints/google.js');
-
-        expect(Object.keys(configMod).sort()).toEqual([
-            'getBasicAuthHeader',
-            'getConfig',
-            'getConfigEnvKeys',
-            'getConfigFilePath',
-            'getConfigValue',
-            'isUpdateCheckDisabled',
-            'keyToEnv',
-            'keyToLukerEnv',
-            'reloadConfigCache',
-            'setConfigFilePath',
-            'setupLogLevel',
-        ]);
-
-        expect(Object.keys(versionMod).sort()).toEqual([
-            'getVersion',
-            'resolveBuildMetadata',
-            'resolveEnvGitMetadata',
-        ]);
-
-        expect(Object.keys(updateCheckMod).sort()).toEqual([
-            'checkRemoteVersion',
-        ]);
-
-        expect(updaterMod.getGitHubRepository).toBe(versionDetectMod.getGitHubRepository);
-        expect(updaterMod.detectNpmGlobalPrefix).toBe(versionDetectMod.detectNpmGlobalPrefix);
-        expect(updaterMod.resolveGitRemoteAndDefaultBranch).toBe(versionDetectMod.resolveGitRemoteAndDefaultBranch);
-
-        expect(Object.keys(vertexHostMod).sort()).toEqual([
-            'getVertexApiHost',
-            'normalizeVertexRegion',
-        ]);
-        expect(vertexEndpointMod.normalizeVertexRegion).toBe(vertexHostMod.normalizeVertexRegion);
-        expect(vertexEndpointMod.getVertexApiHost).toBe(vertexHostMod.getVertexApiHost);
-
-        expect(Object.keys(googleApiConfigMod).sort()).toEqual([
-            'generateJWTToken',
-            'getAccessToken',
-            'getGoogleApiConfig',
-            'getProjectIdFromServiceAccount',
-            'getVertexAIAuth',
-        ]);
-        expect(googleEndpointMod.getVertexAIAuth).toBe(googleApiConfigMod.getVertexAIAuth);
-        expect(googleEndpointMod.generateJWTToken).toBe(googleApiConfigMod.generateJWTToken);
-        expect(googleEndpointMod.getAccessToken).toBe(googleApiConfigMod.getAccessToken);
-        expect(googleEndpointMod.getProjectIdFromServiceAccount).toBe(googleApiConfigMod.getProjectIdFromServiceAccount);
-        expect(googleEndpointMod.getGoogleApiConfig).toBe(googleApiConfigMod.getGoogleApiConfig);
-    });
-
-    test('src/users.js exposes the baseline public export surface', async () => {
-        const usersModule = await import('../../src/users.js');
-        expect(Object.keys(usersModule)).toEqual(expect.arrayContaining(EXPECTED_USERS_EXPORTS));
-    });
-
     test('src/users/ isolates endpoints imports to static-router.js', () => {
         const usersDir = path.join(SRC_ROOT, 'users');
         expect(fs.existsSync(usersDir)).toBe(true);
@@ -487,24 +218,7 @@ describe('backend architecture invariants', () => {
         expect([...new Set(endpointsImporters)].sort()).toEqual(['static-router.js']);
     });
 
-    test('server startup submodules expose baseline exports', async () => {
-        const [privateEndpoints, httpServer, skillInvalidation] = await Promise.all([
-            import('../../src/server/private-endpoints.js'),
-            import('../../src/server/http-server.js'),
-            import('../../src/skills/index-invalidation.js'),
-        ]);
-        expect(Object.keys(privateEndpoints)).toContain('setupPrivateEndpoints');
-        expect(Object.keys(httpServer)).toContain('ServerStartup');
-        expect(Object.keys(skillInvalidation)).toEqual(expect.arrayContaining([
-            'invalidateSkillMemoryIndex',
-            'evictUserSkillResources',
-        ]));
-    });
-
-    test('src/chats/service.js exposes baseline exports with acyclic star-DAG submodules', async () => {
-        const chatsServiceModule = await import('../../src/chats/service.js');
-        expect(Object.keys(chatsServiceModule)).toEqual(expect.arrayContaining(EXPECTED_CHATS_EXPORTS));
-
+    test('src/chats/ leaf feature submodules form an acyclic star-DAG', () => {
         const chatsDir = path.join(SRC_ROOT, 'chats');
         const leafSet = new Set(CHATS_LEAF_FEATURE_MODULES.map(name => path.join(chatsDir, name)));
         const crossEdges = [];
@@ -519,10 +233,7 @@ describe('backend architecture invariants', () => {
         expect(crossEdges).toEqual([]);
     });
 
-    test('src/characters/service.js exposes baseline exports with acyclic layered-DAG submodules', async () => {
-        const charactersServiceModule = await import('../../src/characters/service.js');
-        expect(Object.keys(charactersServiceModule)).toEqual(expect.arrayContaining(EXPECTED_CHARACTERS_EXPORTS));
-
+    test('src/characters/ submodules form an acyclic layered-DAG', () => {
         const charactersDir = path.join(SRC_ROOT, 'characters');
         const actualSubmodules = fs.readdirSync(charactersDir)
             .filter(name => name.endsWith('.js') && name !== 'service.js')

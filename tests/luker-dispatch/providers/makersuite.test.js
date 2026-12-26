@@ -1432,5 +1432,63 @@ describe('dispatchMakerSuite', () => {
             expect(vertexUrl).toContain('/projects/proj%2Fwith%20space%3Fx%3D1/locations/us-central1/');
             expect(vertexUrl).toContain('?key=vx%2Bkey%261%3D2%233');
         });
+
+        test('Vertex AI express mode uses multi-region hosts for eu/us with and without project id', async () => {
+            const directories = makeSecretsDir([
+                [SECRET_KEYS.VERTEXAI, 'vertex-express-key', 'VX'],
+            ]);
+            for (const [region, projectId, expectedUrl] of [
+                ['eu', 'express-project', 'https://aiplatform.eu.rep.googleapis.com/v1/projects/express-project/locations/eu/publishers/google/models/gemini-2.5-pro:generateContent?key=vertex-express-key'],
+                ['us', 'express-project', 'https://aiplatform.us.rep.googleapis.com/v1/projects/express-project/locations/us/publishers/google/models/gemini-2.5-pro:generateContent?key=vertex-express-key'],
+                ['eu', undefined, 'https://aiplatform.eu.rep.googleapis.com/v1/publishers/google/models/gemini-2.5-pro:generateContent?key=vertex-express-key'],
+            ]) {
+                const ctx = fakeCtx({
+                    source: 'vertexai',
+                    directories,
+                    body: {
+                        chat_completion_source: 'vertexai',
+                        model: 'gemini-2.5-pro',
+                        vertexai_auth_mode: 'express',
+                        vertexai_region: region,
+                        ...(projectId ? { vertexai_express_project_id: projectId } : {}),
+                    },
+                });
+                await dispatchMakerSuite(ctx);
+                expect(String(ctx.fetch.mock.calls[0][0])).toBe(expectedUrl);
+            }
+        });
+
+        test('Vertex AI full (service account) mode routes eu, us, global, and single regions to their exact hosts', async () => {
+            const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+            const serviceAccountJson = JSON.stringify({
+                type: 'service_account',
+                project_id: 'sa-project',
+                client_email: 'sa@example.iam.gserviceaccount.com',
+                private_key: privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+            });
+            const directories = makeSecretsDir([
+                [SECRET_KEYS.VERTEXAI_SERVICE_ACCOUNT, serviceAccountJson, 'SA'],
+            ]);
+            for (const [region, expectedUrl] of [
+                ['eu', 'https://aiplatform.eu.rep.googleapis.com/v1/projects/sa-project/locations/eu/publishers/google/models/gemini-2.5-pro:generateContent'],
+                ['us', 'https://aiplatform.us.rep.googleapis.com/v1/projects/sa-project/locations/us/publishers/google/models/gemini-2.5-pro:generateContent'],
+                ['global', 'https://aiplatform.googleapis.com/v1/projects/sa-project/locations/global/publishers/google/models/gemini-2.5-pro:generateContent'],
+                ['europe-west2', 'https://europe-west2-aiplatform.googleapis.com/v1/projects/sa-project/locations/europe-west2/publishers/google/models/gemini-2.5-pro:generateContent'],
+            ]) {
+                const ctx = fakeCtx({
+                    source: 'vertexai',
+                    directories,
+                    secretsReadImpl: (key) => (key === SECRET_KEYS.VERTEXAI_SERVICE_ACCOUNT ? serviceAccountJson : ''),
+                    body: {
+                        chat_completion_source: 'vertexai',
+                        model: 'gemini-2.5-pro',
+                        vertexai_auth_mode: 'full',
+                        vertexai_region: region,
+                    },
+                });
+                await dispatchMakerSuite(ctx);
+                expect(String(ctx.fetch.mock.calls[0][0])).toBe(expectedUrl);
+            }
+        });
     });
 });

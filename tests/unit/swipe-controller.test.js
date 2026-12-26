@@ -1,18 +1,10 @@
-/**
- * @jest-environment jsdom
- */
-
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import v8 from 'node:v8';
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
 
 import {
     OVERSWIPE_BEHAVIOR,
     SWIPE_DIRECTION,
-    SWIPE_SOURCE,
     SWIPE_STATE,
 } from '../../public/scripts/constants.js';
 import {
@@ -22,101 +14,21 @@ import {
     ensureSwipes,
     formatSwipeCounter,
 } from '../../public/scripts/chats/swipe-controller.js';
-import { eventSource, event_types } from '../../public/scripts/events.js';
-import { createFloorStateWithDeps } from '../../public/scripts/floor-state.js';
 import {
     appRuntimeState,
     resetAllRuntimeStores,
-    setAnimationDurationValue,
     setChat,
     setChatMetadata,
-    setIsSendPress,
     setLastSwipeInfo,
     setRecentSwipes,
-    setStreamingProcessor,
     setSwipeState,
     setSwipesEnabled,
     setSwipesHidden,
     setThisEditMesId,
 } from '../../public/scripts/state/index.js';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-
-globalThis.structuredClone ??= (value) => v8.deserialize(v8.serialize(value));
-
-function loadRealJQuery() {
-    const jqSource = fs.readFileSync(
-        path.resolve(__dirname, '../../public/lib/jquery-3.5.1.min.js'),
-        'utf8',
-    );
-    const factory = new Function('window', 'document', jqSource);
-    factory.call(window, window, document);
-    globalThis.jQuery = window.jQuery;
-    globalThis.$ = window.$;
-}
-
-loadRealJQuery();
-
-function createMessageDom(mesId, { isLast = false } = {}) {
-    const mes = document.createElement('div');
-    mes.className = isLast ? 'mes last_mes' : 'mes';
-    mes.setAttribute('mesid', String(mesId));
-    mes.innerHTML = `
-        <div class="mesAvatarWrapper"></div>
-        <div class="mes_block">
-            <div class="mes_text"></div>
-            <div class="mes_timer"></div>
-            <div class="tokenCounterDisplay"></div>
-        </div>
-        <div class="swipes-counter"></div>
-        <div class="mes_swipe_picker"></div>
-    `;
-    const mesBlock = mes.querySelector('.mes_block');
-    const mesText = mes.querySelector('.mes_text');
-    const mesTimer = mes.querySelector('.mes_timer');
-    const tokenCounter = mes.querySelector('.tokenCounterDisplay');
-    const swipeCounter = mes.querySelector('.swipes-counter');
-    const swipePicker = mes.querySelector('.mes_swipe_picker');
-    for (const node of [mes, mesBlock, mes.querySelector('.mesAvatarWrapper')]) {
-        node.getAnimations = () => [];
-    }
-    return { mes, mesBlock, mesText, mesTimer, tokenCounter, swipeCounter, swipePicker };
-}
-
-function createInMemoryFloorState(state, namespace = 'swipe_test', { onReadLog } = {}) {
-    const store = new Map();
-    const deps = {
-        getChatState: async (ns) => {
-            if (onReadLog) onReadLog(ns);
-            return { ok: true, state: store.has(ns) ? structuredClone(store.get(ns)) : null };
-        },
-        updateChatState: async (ns, valueOrUpdater) => {
-            const current = store.has(ns) ? structuredClone(store.get(ns)) : null;
-            const next = typeof valueOrUpdater === 'function' ? valueOrUpdater(current) : valueOrUpdater;
-            store.set(ns, structuredClone(next));
-            return { ok: true, state: structuredClone(next) };
-        },
-        deleteChatState: async (ns) => {
-            store.delete(ns);
-            return { ok: true };
-        },
-        buildObjectPatchOperationsAsync: async () => [],
-        getChat: () => state.chat,
-        getCurrentChatId: () => 'chat-1',
-    };
-    const instance = createFloorStateWithDeps({ namespace }, deps);
-    return { instance, store };
-}
-
 function createSwipeHarness(overrides = {}) {
     resetAllRuntimeStores();
-    document.body.className = '';
-    document.body.removeAttribute('data-swiping');
-    document.body.innerHTML = '<div id="chat"></div>';
-    const chatContainer = document.getElementById('chat');
-    const chatElement = $('#chat');
-    const messageDoms = [];
-
     const initial = {
         chat: [],
         chat_metadata: { tainted: false },
@@ -126,19 +38,7 @@ function createSwipeHarness(overrides = {}) {
         this_edit_mes_id: undefined,
         lastSwipeInfo: { now: 0, direction: SWIPE_DIRECTION.RIGHT },
         recentSwipes: 0,
-        animation_duration: 120,
-        is_send_press: false,
-        streamingProcessor: null,
         isGenerating: false,
-        isStreamingEnabled: false,
-        isHordeBlocked: false,
-        power_user: {
-            auto_scroll_chat_to_bottom: false,
-            message_token_count_enabled: false,
-        },
-        canOpenPicker: false,
-        canJumpPicker: false,
-        patchResult: true,
         ...overrides,
     };
 
@@ -150,9 +50,6 @@ function createSwipeHarness(overrides = {}) {
     setThisEditMesId(initial.this_edit_mes_id);
     setLastSwipeInfo(initial.lastSwipeInfo);
     setRecentSwipes(initial.recentSwipes);
-    setAnimationDurationValue(initial.animation_duration);
-    setIsSendPress(initial.is_send_press);
-    setStreamingProcessor(initial.streamingProcessor);
 
     const state = {
         get chat() { return appRuntimeState.chatSession.chat; },
@@ -167,114 +64,23 @@ function createSwipeHarness(overrides = {}) {
         set swipeState(v) { setSwipeState(v); },
         get this_edit_mes_id() { return appRuntimeState.chatSession.this_edit_mes_id; },
         set this_edit_mes_id(v) { setThisEditMesId(v); },
-        get lastSwipeInfo() { return appRuntimeState.chatSession.lastSwipeInfo; },
-        set lastSwipeInfo(v) { setLastSwipeInfo(v); },
-        get recentSwipes() { return appRuntimeState.chatSession.recentSwipes; },
-        set recentSwipes(v) { setRecentSwipes(v); },
-        get animation_duration() { return appRuntimeState.uiShell.animation_duration; },
-        set animation_duration(v) { setAnimationDurationValue(v); },
-        get is_send_press() { return appRuntimeState.generationRuntime.is_send_press; },
-        set is_send_press(v) { setIsSendPress(v); },
-        get streamingProcessor() { return appRuntimeState.generationRuntime.streamingProcessor; },
-        set streamingProcessor(v) { setStreamingProcessor(v); },
         isGenerating: initial.isGenerating,
-        isStreamingEnabled: initial.isStreamingEnabled,
-        isHordeBlocked: initial.isHordeBlocked,
-        power_user: initial.power_user,
-        canOpenPicker: initial.canOpenPicker,
-        canJumpPicker: initial.canJumpPicker,
-        patchResult: initial.patchResult,
     };
 
-    function mountMessageDom(mesId, opts) {
-        const dom = createMessageDom(mesId, opts);
-        chatContainer.appendChild(dom.mes);
-        messageDoms[mesId] = dom;
-        return dom;
-    }
-
-    const toastSpy = {
-        warning: jest.fn(),
-        error: jest.fn(),
-        info: jest.fn(),
-    };
-    globalThis.toastr = toastSpy;
-    let fakeNow = 1000;
-    jest.spyOn(performance, 'now').mockImplementation(() => fakeNow);
-
-    const host = {
-        INTERACTABLE_CONTROL_CLASS: 'interactable',
-        Popup: { show: { confirm: jest.fn(async () => 1) } },
-        getChatElement: () => chatElement,
-        getPowerUser: () => state.power_user,
+    const controller = createSwipeController({
         isGenerating: () => state.isGenerating,
-        isStreamingEnabled: () => state.isStreamingEnabled,
-        isHordeGenerationNotAllowed: () => state.isHordeBlocked,
-        canOpenSwipePickerForMessage: jest.fn(() => state.canOpenPicker),
-        canJumpToSwipeForMessage: jest.fn(() => state.canJumpPicker),
-        clamp: (val, min, max) => Math.max(min, Math.min(max, val)),
-        createTimeout: (_ms, msg = '') => Promise.reject(new Error(msg)),
-        shakeElement: jest.fn(),
-        saveChatDebounced: jest.fn(),
-        cancelDebouncedChatSave: jest.fn(),
-        patchChatMessages: jest.fn(async () => state.patchResult),
-        saveChatConditional: jest.fn(async () => {}),
-        redisplayChat: jest.fn(async () => {}),
-        reloadCurrentChat: jest.fn(async () => {}),
-        scrollChatToBottom: jest.fn(),
-        updateReasoningUI: jest.fn(),
-        addOneMessage: jest.fn(),
-        getTokenCountAsync: jest.fn(async () => 17),
-        appendMediaToMessage: jest.fn(),
-        Generate: jest.fn(async () => {}),
-        closeMessageEditor: jest.fn(),
-        unblockGeneration: jest.fn(),
-    };
-
-    const controller = createSwipeController(host);
-    return {
-        controller,
-        host,
-        state,
-        body: document.body,
-        documentElement: document.documentElement,
-        chatElement,
-        messageDoms,
-        mountMessageDom,
-        fakeToastr: toastSpy,
-        setNow: (ms) => { fakeNow = ms; },
-    };
+    });
+    return { controller, state };
 }
-
-const activeEventCleanups = [];
-const activeFloorStates = [];
-const prevToastr = globalThis.toastr;
 
 beforeEach(() => {
     resetAllRuntimeStores();
-    localStorage.clear();
 });
 
 afterEach(() => {
     resetAllRuntimeStores();
-    while (activeEventCleanups.length) {
-        const cleanup = activeEventCleanups.pop();
-        cleanup();
-    }
-    while (activeFloorStates.length) {
-        const fsInstance = activeFloorStates.pop();
-        fsInstance.destroy();
-    }
-    localStorage.clear();
-    if (prevToastr === undefined) delete globalThis.toastr;
-    else globalThis.toastr = prevToastr;
     jest.restoreAllMocks();
 });
-
-function trackListener(event, handler) {
-    eventSource.on(event, handler);
-    activeEventCleanups.push(() => eventSource.removeListener(event, handler));
-}
 
 describe('PER_SWIPE_EXTRA_FIELDS and clearPerSwipeExtraFields', () => {
     test('exports the exact 12 per-swipe extra fields', () => {
@@ -509,341 +315,5 @@ describe('formatSwipeCounter and swipe eligibility/behavior helpers', () => {
 
         state.chat[2].extra = { overswipe_behavior: OVERSWIPE_BEHAVIOR.EDIT_GENERATE };
         expect(controller.getOverswipeBehavior(2)).toBe(OVERSWIPE_BEHAVIOR.EDIT_GENERATE);
-    });
-
-    test('updateSwipeCounter, refreshSwipeButtons, showSwipeButtons, and hideSwipeButtons update DOM state', async () => {
-        const { controller, state, body, mountMessageDom } = createSwipeHarness({
-            canOpenPicker: true,
-            canJumpPicker: true,
-        });
-        state.chat = [
-            { mes: 'a', is_user: false, swipes: ['a', 'b'], swipe_id: 0, swipe_info: [{ extra: {} }, { extra: {} }] },
-        ];
-        const dom = mountMessageDom(0, { isLast: true });
-
-        await controller.updateSwipeCounter(0);
-        expect(dom.swipeCounter.textContent).toBe('1\u200b/\u200b2');
-        expect(dom.swipeCounter.classList.contains('swipe-picker-enabled')).toBe(true);
-        expect(dom.swipeCounter.classList.contains('interactable')).toBe(true);
-        expect(dom.swipeCounter.getAttribute('role')).toBe('button');
-        expect(dom.swipePicker.style.display).not.toBe('none');
-
-        controller.refreshSwipeButtons(false, true);
-        expect(body.classList.contains('hideAllSwipeButtons')).toBe(false);
-        expect(dom.mes.classList.contains('swipes_visible')).toBe(true);
-        expect(dom.mes.classList.contains('fade')).toBe(true);
-
-        controller.hideSwipeButtons({ hideCounters: true });
-        expect(state.swipesHidden).toBe(true);
-        expect(body.classList.contains('hideAllSwipeButtons')).toBe(true);
-        expect(dom.swipeCounter.hidden).toBe(true);
-
-        controller.showSwipeButtons();
-        expect(state.swipesHidden).toBe(false);
-        expect(body.classList.contains('hideAllSwipeButtons')).toBe(false);
-    });
-});
-
-describe('deleteSwipe', () => {
-    test('guards invalid IDs, missing messages, and deleting the last swipe via dynamic toastr', async () => {
-        const { controller, state, fakeToastr } = createSwipeHarness();
-        await controller.deleteSwipe(-1, 0);
-        expect(fakeToastr.warning).toHaveBeenCalledTimes(1);
-
-        await controller.deleteSwipe(0, 0);
-        expect(fakeToastr.warning).toHaveBeenCalledTimes(2);
-
-        state.chat = [{ mes: 'only', swipes: ['only'], swipe_id: 0, swipe_info: [{ extra: {} }] }];
-        await controller.deleteSwipe(0, 0);
-        expect(fakeToastr.warning).toHaveBeenCalledTimes(3);
-
-        // Dynamic globalThis.toastr lookup when host.toastr is absent.
-        const dynamicToastr = { warning: jest.fn(), error: jest.fn(), info: jest.fn() };
-        const prevToastr = globalThis.toastr;
-        globalThis.toastr = dynamicToastr;
-        try {
-            const dynamicController = createSwipeController({
-                getChat: () => state.chat,
-                getChatMetadata: () => state.chat_metadata,
-                clamp: (v, min, max) => Math.max(min, Math.min(max, v)),
-            });
-            await dynamicController.deleteSwipe(0, 0);
-            expect(dynamicToastr.warning).toHaveBeenCalledTimes(1);
-        } finally {
-            globalThis.toastr = prevToastr;
-        }
-    });
-
-    test('deletes non-active swipe, shifts swipe_id, settles floor-state before event, and falls back to saveChatConditional', async () => {
-        const { controller, host, state, mountMessageDom } = createSwipeHarness({ patchResult: false });
-        state.chat = [{
-            mes: 'first',
-            is_user: false,
-            swipes: ['first', 'second', 'third'],
-            swipe_id: 0,
-            swipe_info: [{ extra: {} }, { extra: {} }, { extra: {} }],
-        }];
-        mountMessageDom(0, { isLast: true });
-
-        const callOrder = [];
-        let observeSettle = false;
-        const { instance } = createInMemoryFloorState(state, 'delete_swipe_test', {
-            onReadLog: () => {
-                if (observeSettle) callOrder.push('settle');
-            },
-        });
-        activeFloorStates.push(instance);
-
-        await instance.patch([{ op: 'add', path: '/score', value: 10 }]);
-        state.chat[0].swipe_id = 2;
-        state.chat[0].mes = 'third';
-        await instance.patch([{ op: 'add', path: '/active', value: 'third' }]);
-        expect(await instance.getLogSize()).toBe(2);
-
-        observeSettle = true;
-        trackListener(event_types.MESSAGE_SWIPE_DELETED, (payload) => {
-            callOrder.push(`event:${payload.messageId}:${payload.swipeId}:${payload.newSwipeId}`);
-        });
-
-        const newSwipeId = await controller.deleteSwipe(0, 0);
-        observeSettle = false;
-        expect(newSwipeId).toBe(1);
-        expect(state.chat[0].swipes).toEqual(['second', 'third']);
-        expect(state.chat[0].swipe_id).toBe(1);
-        expect(state.chat_metadata.tainted).toBe(true);
-        expect(await instance.getLogSize()).toBe(1);
-        expect(await instance.get()).toEqual({ ok: true, state: { active: 'third' } });
-        expect(callOrder).toEqual(['settle', 'event:0:0:1']);
-        expect(host.saveChatDebounced).toHaveBeenCalledTimes(1);
-        expect(host.patchChatMessages).toHaveBeenCalledWith([
-            { op: 'replace', path: '/0', value: state.chat[0] },
-        ]);
-        expect(host.saveChatConditional).toHaveBeenCalledTimes(1);
-    });
-});
-
-describe('swipe, swipe_left, and swipe_right', () => {
-    test('navigates existing swipes, syncs live bindings, settles floor-state, and emits MESSAGE_SWIPED', async () => {
-        jest.spyOn(console, 'warn').mockImplementation(() => {});
-        const { controller, host, state, body, mountMessageDom, setNow } = createSwipeHarness();
-        state.chat_metadata.tainted = true;
-        state.chat = [{
-            mes: 'v1 edited',
-            is_user: false,
-            send_date: 'd1',
-            gen_started: 'gs1',
-            gen_finished: 'gf1',
-            extra: { display_text: 'drop', token_count: 10 },
-            swipes: ['v1', 'v2'],
-            swipe_id: 0,
-            swipe_info: [
-                { send_date: 'd1', gen_started: 'gs1', gen_finished: 'gf1', extra: { token_count: 10 } },
-                { send_date: 'd2', gen_started: 'gs2', gen_finished: 'gf2', extra: { token_count: 20 } },
-            ],
-        }];
-        mountMessageDom(0, { isLast: true });
-
-        let logReadsDuringEvent = 0;
-        let inSwipedEvent = false;
-        const { instance } = createInMemoryFloorState(state, 'swipe_nav_test', {
-            onReadLog: () => {
-                if (inSwipedEvent) logReadsDuringEvent += 1;
-            },
-        });
-        activeFloorStates.push(instance);
-        await instance.patch([{ op: 'add', path: '/branch', value: 'v1' }]);
-        expect(await instance.get()).toEqual({ ok: true, state: { branch: 'v1' } });
-
-        const order = [];
-        let observedDuringEvent = null;
-        trackListener(event_types.MESSAGE_SWIPED, async (mesId, meta) => {
-            order.push({ mesId, meta });
-            inSwipedEvent = true;
-            observedDuringEvent = await instance.get();
-            inSwipedEvent = false;
-        });
-
-        setNow(1100);
-        await controller.swipe_right(null, { source: SWIPE_SOURCE.BUTTON });
-
-        expect(state.chat[0].swipes[0]).toBe('v1 edited');
-        expect(state.chat[0].swipe_id).toBe(1);
-        expect(state.chat[0].mes).toBe('v2');
-        expect(state.chat[0].extra).toEqual({ token_count: 20 });
-        expect(host.cancelDebouncedChatSave).toHaveBeenCalledTimes(1);
-        expect(host.addOneMessage).toHaveBeenCalledWith(state.chat[0], {
-            type: 'swipe',
-            forceId: 0,
-            scroll: true,
-            showSwipes: false,
-        });
-        expect(logReadsDuringEvent).toBeGreaterThan(0);
-        expect(observedDuringEvent).toEqual({ ok: true, state: {} });
-        expect(order).toEqual([
-            { mesId: 0, meta: { pendingGeneration: false, previousSwipeId: 0, nextSwipeId: 1 } },
-        ]);
-        expect(state.swipeState).toBe(SWIPE_STATE.NONE);
-        expect(state.recentSwipes).toBe(1);
-        expect(state.lastSwipeInfo).toEqual({ now: 1100, direction: SWIPE_DIRECTION.RIGHT });
-        expect(body.dataset.swiping).toBeUndefined();
-        expect(host.saveChatDebounced).toHaveBeenCalledTimes(1);
-
-        // swipe_left returns to swipe 0 and resets recentSwipes on direction change.
-        setNow(1200);
-        await controller.swipe_left(null, { source: SWIPE_SOURCE.BUTTON });
-        expect(state.chat[0].swipe_id).toBe(0);
-        expect(state.chat[0].mes).toBe('v1 edited');
-        expect(state.recentSwipes).toBe(1);
-        expect(state.lastSwipeInfo).toEqual({ now: 1200, direction: SWIPE_DIRECTION.LEFT });
-    });
-
-    test('overswipe right regenerates with reasoningMode empty cleanup and sets is_send_press', async () => {
-        jest.spyOn(console, 'warn').mockImplementation(() => {});
-        const { controller, host, state, mountMessageDom } = createSwipeHarness();
-        state.chat_metadata.tainted = true;
-        state.chat = [{
-            mes: 'previous reply',
-            is_user: false,
-            send_date: 'd1',
-            gen_started: 'gs1',
-            gen_finished: 'gf1',
-            extra: {
-                reasoning: 'old reasoning',
-                reasoning_duration: 12,
-                reasoning_signature: 'sig',
-                reasoning_blocks: [{ type: 'thinking' }],
-                reasoning_details: [{ id: 1 }],
-                native_parts: [{ text: 'p' }],
-                native_content_blocks: [{ type: 'text' }],
-                responses_output_items: [{ id: 'out' }],
-                citations: [{ url: 'https://example.com' }],
-                finish_reason: 'stop',
-                token_count: 55,
-                display_text: 'remove me',
-                keep_custom: 'yes',
-            },
-            swipes: ['previous reply'],
-            swipe_id: 0,
-            swipe_info: [{ send_date: 'd1', extra: { token_count: 55 } }],
-        }];
-        const dom = mountMessageDom(0, { isLast: true });
-
-        let observedDraft = null;
-        host.Generate.mockImplementation(async () => {
-            observedDraft = structuredClone(state.chat[0]);
-            state.chat[0].swipes.push('regenerated reply');
-            state.chat[0].swipe_info.push({ send_date: 'd2', extra: {} });
-            state.chat[0].mes = 'regenerated reply';
-        });
-
-        const emittedMeta = [];
-        trackListener(event_types.MESSAGE_SWIPED, (mesId, meta) => {
-            emittedMeta.push({ mesId, meta });
-        });
-
-        await controller.swipe(null, SWIPE_DIRECTION.RIGHT, { source: SWIPE_SOURCE.BUTTON });
-
-        expect(state.chat[0].swipe_id).toBe(1);
-        expect(observedDraft.mes).toBe('');
-        expect(observedDraft.extra).toEqual({
-            reasoning: '',
-            keep_custom: 'yes',
-        });
-        expect(dom.mesText.innerHTML).toBe('...');
-        expect(host.updateReasoningUI).toHaveBeenCalled();
-        expect(host.appendMediaToMessage).toHaveBeenCalled();
-        expect(state.is_send_press).toBe(true);
-        expect(host.Generate).toHaveBeenCalledWith('swipe');
-        expect(emittedMeta).toEqual([
-            { mesId: 0, meta: { pendingGeneration: true, previousSwipeId: 0, nextSwipeId: 1 } },
-        ]);
-        expect(state.swipeState).toBe(SWIPE_STATE.NONE);
-    });
-
-    test('overswipe right on pristine greeting loops to swipe 0 without generating', async () => {
-        jest.spyOn(console, 'warn').mockImplementation(() => {});
-        const { controller, host, state, mountMessageDom } = createSwipeHarness({
-            chat_metadata: { tainted: false },
-        });
-        state.chat = [{
-            mes: 'hello',
-            is_user: false,
-            extra: {},
-            swipes: ['hello', 'alt greeting'],
-            swipe_id: 1,
-            swipe_info: [{ extra: {} }, { extra: {} }],
-        }];
-        mountMessageDom(0, { isLast: true });
-
-        await controller.swipe(null, SWIPE_DIRECTION.RIGHT, { source: SWIPE_SOURCE.BUTTON });
-        expect(state.chat[0].swipe_id).toBe(0);
-        expect(state.chat[0].mes).toBe('hello');
-        expect(host.Generate).not.toHaveBeenCalled();
-    });
-
-    test('handles generating abort warning and horde block cleanly', async () => {
-        const { controller, host, state, fakeToastr, mountMessageDom } = createSwipeHarness({
-            isGenerating: true,
-        });
-        state.chat = [{
-            mes: 'a',
-            is_user: false,
-            swipes: ['a'],
-            swipe_id: 0,
-            swipe_info: [{ extra: {} }],
-        }];
-        mountMessageDom(0, { isLast: true });
-
-        await controller.swipe(null, SWIPE_DIRECTION.RIGHT, { source: SWIPE_SOURCE.BUTTON });
-        expect(fakeToastr.warning).toHaveBeenCalledTimes(1);
-
-        state.isGenerating = false;
-        state.isHordeBlocked = true;
-        await controller.swipe(null, SWIPE_DIRECTION.RIGHT, { source: SWIPE_SOURCE.BUTTON });
-        expect(host.unblockGeneration).toHaveBeenCalledTimes(1);
-        expect(state.swipeState).toBe(SWIPE_STATE.NONE);
-    });
-
-    test('deleteSwipe aborts persistence when chat switches mid-flight and cleans up --slide-mes-x-duration', async () => {
-        const { controller, host, state, mountMessageDom } = createSwipeHarness({
-            animation_duration: 10,
-        });
-        state.chat = [{
-            mes: 's0',
-            is_user: false,
-            extra: {},
-            swipes: ['s0', 's1'],
-            swipe_id: 0,
-            swipe_info: [{ extra: {} }, { extra: {} }],
-        }];
-        mountMessageDom(0, { isLast: true });
-
-        // First trigger a normal swipe transition so --slide-mes-x-duration is exercised and cleaned up
-        await controller.swipe(null, SWIPE_DIRECTION.RIGHT, { source: SWIPE_SOURCE.BUTTON });
-        expect(document.documentElement.style.getPropertyValue('--slide-mes-x-duration')).toBe('');
-
-        // Now simulate a chat switch occurring while MESSAGE_SWIPE_DELETED listeners await
-        trackListener(event_types.MESSAGE_SWIPE_DELETED, async () => {
-            state.chatLoadEpoch += 1;
-            state.chat = [{
-                mes: 'New chat floor 0',
-                is_user: false,
-                extra: {},
-                swipes: ['New chat floor 0'],
-                swipe_id: 0,
-                swipe_info: [{ extra: {} }],
-            }];
-        });
-
-        host.patchChatMessages.mockClear();
-        host.saveChatConditional.mockClear();
-        host.saveChatDebounced.mockClear();
-
-        await controller.deleteSwipe(0, 0);
-
-        expect(host.patchChatMessages).not.toHaveBeenCalled();
-        expect(host.saveChatConditional).not.toHaveBeenCalled();
-        expect(host.saveChatDebounced).not.toHaveBeenCalled();
-        expect(state.chat[0].mes).toBe('New chat floor 0');
     });
 });

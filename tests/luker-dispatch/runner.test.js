@@ -4,9 +4,11 @@ import { runLukerDispatch } from '../../src/luker-dispatch/runner.js';
 import { createTextDispatchPipeline } from '../../src/luker-dispatch/text-pipeline.js';
 import {
     cancelDeliveryTaskForRequest,
+    completeDeliveryTask,
     failDeliveryTask,
     getTaskByRequestId,
     getTaskFromRequest,
+    markDeliveryTaskPersisted,
     subscribeToTask,
 } from '../../src/ws-delivery/task-store.js';
 import {
@@ -1328,5 +1330,109 @@ describe('runLukerDispatch', () => {
         await new Promise(r => setTimeout(r, 30));
         expect(task.status).toBe('cancelled');
         expect(getTaskDisplayText(task)).toBe('Sure, checking now.\n');
+    });
+
+    test('rejects an invalid network proxy before creating a generation job', async () => {
+        const req = fakeRequest({
+            requestId: null,
+            handle: 'proxy-invalid-test',
+            body: {
+                model: 'test-model',
+                network_proxy: 'ftp://127.0.0.1:21',
+                luker_generation: { job_id: `proxy-invalid-${Date.now()}` },
+            },
+        });
+        const res = fakeResponse();
+
+        await runLukerDispatch(req, res, {
+            endpoint: 'chat-completions',
+            select: () => async () => {},
+        });
+
+        expect(res.state.statusCode).toBe(400);
+        expect(res.state.body?.error).toMatch(/Unsupported proxy protocol/);
+        expect(req.lukerGenerationJob).toBeUndefined();
+    });
+
+    test('emits dedicated out-of-band meta frame after chunks and strictly before end for streaming and non-streaming', async () => {
+        const req = fakeRequest({ requestId: 'meta-order-1', handle: 'meta-alice', body: { stream: true } });
+        const res = fakeResponse();
+        const chunkFrames = [];
+        await runLukerDispatch(req, res, {
+            endpoint: 'test',
+            select: () => async (ctx) => {
+                const origChunk = ctx.emit.chunk;
+                ctx.emit.chunk = (bytes) => { chunkFrames.push(bytes); origChunk(bytes); };
+                ctx.emit.head({ status: 200, headers: { 'content-type': 'text/event-stream' } });
+                ctx.emit.chunk(new TextEncoder().encode('data: {"delta":"a"}\n\n'));
+                ctx.emit.chunk(new TextEncoder().encode('data: {"delta":"b"}\n\n'));
+                ctx.emit.end();
+            },
+        });
+        await new Promise(r => setTimeout(r, 20));
+
+        expect(chunkFrames).toHaveLength(2);
+        expect(new TextDecoder().decode(chunkFrames[0])).toBe('data: {"delta":"a"}\n\n');
+        const task = getTaskByRequestId('meta-order-1', 'meta-alice');
+        expect(task.events.map(e => e.data?.kind)).toEqual(['head', 'chunk', 'chunk', 'meta', 'end']);
+        expect(task.events.find(e => e.data?.kind === 'meta').data.data).toEqual({
+            generation_id: 'meta-order-1',
+            persisted: false,
+            status: 'completed',
+        });
+
+        const nsReq = fakeRequest({ requestId: 'meta-nonstream-1', handle: 'meta-alice', body: { stream: false } });
+        const nsRes = fakeResponse();
+        await runLukerDispatch(nsReq, nsRes, {
+            endpoint: 'test',
+            select: () => async (ctx) => {
+                ctx.emit.chunk(new TextEncoder().encode('{"content":"non-stream body"}'));
+                ctx.emit.end();
+            },
+        });
+        await new Promise(r => setTimeout(r, 20));
+        const nsTask = getTaskByRequestId('meta-nonstream-1', 'meta-alice');
+        expect(nsTask.events.map(e => e.data?.kind)).toEqual(['chunk', 'meta', 'end']);
+        expect(new TextDecoder().decode(nsTask.events[0].data.data)).toBe('{"content":"non-stream body"}');
+        expect(nsTask.events[1].data.data).toEqual({
+            generation_id: 'meta-nonstream-1',
+            persisted: false,
+            status: 'completed',
+        });
+    });
+
+    test('meta frame reads task.persisted AFTER pipeline completeTask finishes', async () => {
+        const req = fakeRequest({ requestId: 'meta-persisted-1', handle: 'trailer-persisted-alice', body: { stream: true } });
+        const res = fakeResponse();
+        const metaFrames = [];
+        const pipeline = {
+            async finalizeSuccess(_runState, { task }) {
+                return {
+                    failedReason: null,
+                    extraMeta: null,
+                    async completeTask() {
+                        markDeliveryTaskPersisted(task);
+                        completeDeliveryTask(task);
+                    },
+                };
+            },
+        };
+        await runLukerDispatch(req, res, {
+            endpoint: 'test',
+            pipeline,
+            select: () => async (ctx) => {
+                const orig = ctx.emit.meta;
+                ctx.emit.meta = (metaObj) => { metaFrames.push(metaObj); orig(metaObj); };
+                ctx.emit.chunk(new TextEncoder().encode('data: {"delta":"y"}\n\n'));
+                ctx.emit.end();
+            },
+        });
+        await new Promise(r => setTimeout(r, 20));
+        expect(metaFrames).toEqual([{
+            generation_id: 'meta-persisted-1',
+            persisted: true,
+            status: 'completed',
+        }]);
+        expect(req.lukerGenerationJob.events.map(e => e.data?.kind)).toEqual(['chunk', 'meta', 'end']);
     });
 });

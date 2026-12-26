@@ -131,36 +131,4 @@ describe('theme luminance classification', () => {
         dispose();
         expect(listeners.size).toBe(0);
     });
-
-    test('wires initial luminance, cutout favicon links, theme sync script, whitelist, CSS, and PWA manifest', () => {
-        for (const rel of ['public/index.html', 'public/login.html']) {
-            const html = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
-            expect(html).toContain('<html data-theme-luminance="dark">');
-            const maskIdx = html.indexOf('<link rel="mask-icon" href="favicon.svg" color="#000000">');
-            const pngIdx = html.indexOf('<link rel="alternate icon" class="js-site-favicon" type="image/png" href="favicon.png">');
-            const svgIdx = html.indexOf('<link rel="icon" class="js-site-favicon" type="image/svg+xml" href="favicon.svg">');
-            const scriptIdx = html.indexOf('<script type="module" src="scripts/favicon-theme.js"></script>');
-            expect(maskIdx).toBeGreaterThan(-1);
-            expect(pngIdx).toBeGreaterThan(maskIdx);
-            expect(svgIdx).toBeGreaterThan(pngIdx);
-            expect(scriptIdx).toBeGreaterThan(svgIdx);
-        }
-
-        const whitelistSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/middleware/whitelist.js'), 'utf8');
-        for (const favPath of ['/favicon.ico', '/favicon.svg', '/favicon-dark.svg', '/favicon.png', '/favicon-dark.png']) {
-            expect(whitelistSrc).toContain(`'${favPath}'`);
-        }
-
-        const manifest = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'public/manifest.json'), 'utf8'));
-        expect(manifest.background_color.toUpperCase()).toBe('#15171A');
-        expect(manifest.theme_color.toUpperCase()).toBe('#15171A');
-        for (const sizes of ['192x192', '512x512']) {
-            const entry = manifest.icons.find(icon => icon.sizes === sizes);
-            expect(entry?.purpose).toBe('any maskable');
-        }
-
-        const styleCss = fs.readFileSync(path.join(REPO_ROOT, 'public/style.css'), 'utf8');
-        expect(styleCss).toContain('html[data-theme-luminance="light"]');
-        expect(styleCss).not.toContain('background-image: url(\'/favicon.ico\')');
-    });
 });

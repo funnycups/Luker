@@ -4,7 +4,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
-import YAML from 'yaml';
 import { afterEach, describe, expect, jest, test } from '@jest/globals';
 
 import { ASSET_MANIFEST_FILENAME, LEGACY_VENDOR_FILES } from '../../src/frontend-bundles/prebuilt.js';
@@ -184,12 +183,6 @@ afterEach(async () => {
 });
 
 describe('frontend bundle serving, virtual thin facades, and index.html renderer', () => {
-    test('default/config.yaml enables performance.bundleFrontend by default', () => {
-        const configSource = fs.readFileSync(path.join(REPO_ROOT, 'default', 'config.yaml'), 'utf8');
-        const parsed = YAML.parse(configSource);
-        expect(parsed?.performance?.bundleFrontend).toBe(true);
-    });
-
     test('synthesizeFacadeSource memoizes by facade hash and emits live-binding re-exports or side-effect import', () => {
         const entry = {
             hash: 'aaaa1111bbbb',

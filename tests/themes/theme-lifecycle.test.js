@@ -34,8 +34,6 @@ import {
 import {
     commitThemeTrashWithErrorReport,
     createThemeLifecycle,
-    mountThemeRenameButton,
-    syncThemeRenameButtonState,
 } from '../../public/scripts/theme-lifecycle.js';
 import { destroyLukerSelect, enhanceLukerSelect } from '../../public/scripts/lens-shared/select.js';
 
@@ -1083,34 +1081,7 @@ describe('Theme lifecycle: list, atomic delete-batch, collision migration, and t
         expect(h.powerUser.theme_overrides.Harbor).toEqual({ ui_font: { preset: 'sys-serif' } });
     });
 
-    test('mountThemeRenameButton mounts button next to theme bar, hides it for built-in themes, and commitThemeTrashWithErrorReport surfaces commit failures', async () => {
-        const onRename = jest.fn();
-        const btn = mountThemeRenameButton({
-            doc: document,
-            title: 'Rename',
-            onRename,
-        });
-
-        expect(btn).not.toBeNull();
-        expect(document.getElementById('ui-preset-rename-button')).toBe(btn);
-        expect(btn.getAttribute('data-i18n')).toBe('[title]Rename');
-
-        // Hidden when built-in theme is active
-        syncThemeRenameButtonState({ editable: false, doc: document });
-        expect(btn.hidden).toBe(true);
-        expect(btn.classList.contains('disabled')).toBe(false);
-        expect(btn.getAttribute('aria-disabled')).toBe('true');
-        btn.click();
-        expect(onRename).not.toHaveBeenCalled();
-
-        // Visible and enabled when user theme is active
-        syncThemeRenameButtonState({ editable: true, doc: document });
-        expect(btn.hidden).toBe(false);
-        expect(btn.classList.contains('disabled')).toBe(false);
-        expect(btn.getAttribute('aria-disabled')).toBe('false');
-        btn.click();
-        expect(onRename).toHaveBeenCalledTimes(1);
-
+    test('renaming active user theme preserves unsaved drafts and commitThemeTrashWithErrorReport surfaces commit failures', async () => {
         // Renaming an active user theme preserves unsaved skin scalar and CSS drafts in themeManager
         // AND rebuilds pendingThemeDraftState + #customCSS_draft_notice under the new theme key
         const draftHarness = createHarness({

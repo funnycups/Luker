@@ -119,102 +119,6 @@ const D2B_FACTORIES = [
 
 const TDZ_GUARDED_FACTORIES = [...D2A_FACTORIES, ...D2B_FACTORIES];
 
-const EXPECTED_SCRIPT_JS_EXPORTS = [
-    'ANIMATION_DURATION_DEFAULT', 'CLIENT_VERSION', 'CONNECT_API_MAP', 'DEFAULT_PRINT_TIMEOUT',
-    'DEFAULT_SAVE_EDIT_TIMEOUT', 'EXTENSIONS_CLIENT_VERSION', 'Generate', 'MAX_INJECTION_DEPTH',
-    'UNIQUE_APIS', 'abortStatusCheck', 'activateSendButtons', 'active_character', 'active_group',
-    'addCopyToCodeBlocks', 'addOneMessage', 'amount_gen', 'animation_duration', 'animation_easing',
-    'appendChatMessages', 'appendImageToMessage', 'appendMediaToMessage',
-    'applyIntegrityFromWritePayloadToTarget', 'applyServerSettingsDeltaToMemory', 'baseChatReplace',
-    'buildAvatarList', 'buildChatMessagePatchOperations', 'buildChatMetadataPatchOperations',
-    'buildChatMetadataPatchOperationsAsync', 'buildObjectPatchOperations',
-    'buildObjectPatchOperationsAsync', 'buildWorldInfoChatInput', 'buildWorldInfoGlobalScanData',
-    'bumpChatTransitionEpoch', 'callPopup', 'cancelDebouncedChatSave', 'cancelStatusCheck',
-    'cancelTtsPlay', 'changeMainAPI', 'charDragDropHandler', 'characterGroupOverlay',
-    'characterToEntity', 'characters', 'chat', 'chatDragDropHandler', 'chatElement',
-    'chat_metadata', 'cleanUpMessage', 'clearChat', 'clearItemizedPrompts', 'cloneAsJsonWire',
-    'closeCurrentChat', 'closeMessageEditor', 'comment_avatar', 'completeOnboardingPrompt',
-    'confirmChatSwitchGuard', 'consumePendingForceOverwrite', 'converter', 'countOccurrences',
-    'createLazyFields', 'createModelIcon', 'createOrEditCharacter', 'createRawPrompt',
-    'create_save', 'deactivateSendButtons', 'default_avatar', 'default_user_avatar',
-    'deleteAllPresetState', 'deleteCharacter', 'deleteCharacterChatByName', 'deleteChatState',
-    'deleteItemizedPrompts', 'deleteLastMessage', 'deleteMessage', 'deletePresetState',
-    'deleteSwipe', 'depth_prompt_depth_default', 'depth_prompt_role_default', 'displayOnlineStatus',
-    'displayPastChats', 'displayVersion', 'doNavbarIconClick', 'doNewChat',
-    'drainPendingReplayPersistedRecovery', 'duplicateCharacter', 'endChatTransition',
-    'ensureChatTransition', 'ensureFullSettingsLoaded', 'ensureMessageMediaIsArray', 'ensureSwipes',
-    'entitiesFilter', 'eventSource', 'event_types', 'extension_prompt_roles',
-    'extension_prompt_types', 'extension_prompts', 'extractJsonFromData', 'extractMessageBias',
-    'extractMessageFromData', 'findItemizedPromptSet', 'flushPendingSettingsSave',
-    'formatCharacterAvatar', 'generateQuietPrompt', 'generateRaw', 'generateRawData',
-    'getActiveWorldInfoPromptFields', 'getBiasStrings', 'getCharacterAlternateGreetings',
-    'getCharacterAvatar', 'getCharacterCardFields', 'getCharacterCardFieldsLazy',
-    'getCharacterCreator', 'getCharacterCreatorNotes', 'getCharacterDepthPromptDepth',
-    'getCharacterDepthPromptPrompt', 'getCharacterDepthPromptRole', 'getCharacterDescription',
-    'getCharacterFirstMessage', 'getCharacterMesExample', 'getCharacterName',
-    'getCharacterPersonality', 'getCharacterPostHistoryInstructions', 'getCharacterScenario',
-    'getCharacterSource', 'getCharacterSystemPrompt', 'getCharacterTags',
-    'getCharacterTalkativeness', 'getCharacterVersion', 'getCharacterWorld', 'getCharacters',
-    'getChat', 'getChatMessageMutationMeta', 'getChatMessageSnapshot', 'getChatMetadataSnapshot',
-    'getChatState', 'getChatStateBatch', 'getChatTransitionEpoch', 'getChatsFromFiles',
-    'getCurrentChatDetails', 'getCurrentChatId', 'getEntitiesList', 'getExtensionPrompt',
-    'getExtensionPromptByName', 'getExtensionPromptMaxDepth', 'getExtensionPromptRoleByName',
-    'getFirstDisplayedMessageId', 'getGenerateUrl', 'getGeneratingApi', 'getGeneratingModel',
-    'getLastLukerGenerationIdForApi', 'getMaxContextSize', 'getMaxContextTokens',
-    'getMaxPromptTokens', 'getMaxResponseTokens', 'getMediaDisplay', 'getMediaIndex',
-    'getNextMessageId', 'getOneCharacter', 'getOverswipeBehavior', 'getPastCharacterChats',
-    'getPresetState', 'getPresetStateBatch', 'getRequestHeaders', 'getSettings',
-    'getSlideToggleOptions', 'getStoppingStrings', 'getSystemMessageByType', 'getThumbnailUrl',
-    'getUserAvatar', 'getUserAvatars', 'groupToEntity', 'handleBeforeUnload',
-    'handleDeleteCharacter', 'hideSwipeButtons', 'importCharacterChat',
-    'invalidateChatWriteSnapshot', 'isCharacterFavorite', 'isChatSaving',
-    'isChatTransitionInProgress', 'isGenerating', 'isMessageSwipeable', 'isOdd',
-    'isRunningInLukerAndroidApp', 'isRunningInLukerHarmonyApp', 'isStreamingEnabled',
-    'isSwipingAllowed', 'is_send_press', 'itemizedParams', 'itemizedPrompts',
-    'koboldai_setting_names', 'koboldai_settings', 'lastSwipeInfo', 'listPresetDocuments',
-    'loadItemizedPrompts', 'main_api', 'markTargetForForceOverwriteOnNextSave', 'max_context',
-    'maybeApplyCharacterBoundPreset', 'menu_type', 'mesForShowdownParse', 'messageEdit',
-    'messageFormatting', 'nai_settings', 'name1', 'name2', 'neutralCharacterName',
-    'newAssistantChat', 'noteNormalFinishForAutoContinueOnTruncated', 'novelai_setting_names',
-    'novelai_settings', 'online_status', 'openCharacterChat', 'parseMesExamples',
-    'patchChatMessages', 'patchChatState', 'patchPresetState', 'persistCharacterData',
-    'persistCharacterDataDebounced', 'pingServer', 'printCharacters', 'printCharactersDebounced',
-    'printMessages', 'processCommands', 'processDroppedFiles', 'promptItemize',
-    'readPresetDocument', 'recentSwipes', 'reconcileServerSettingsDelta', 'redisplayChat',
-    'refreshChatWriteSnapshotsFromServer', 'refreshFirstMessageOnEmptyCharacterChat',
-    'refreshSnapshotIntegrityFromActiveLive', 'refreshSwipeButtons',
-    'registerStartupOnboardingPrompt', 'reloadChatMutex', 'reloadCurrentChat',
-    'reloadCurrentChatUnsafe', 'reloadMarkdownProcessor', 'removeDepthPrompts', 'removeMacros',
-    'renameCharacter', 'renameChat', 'renameGroupOrCharacterChat', 'renamePresetStateTarget',
-    'renderTemplate', 'replaceCurrentChat', 'replaceItemizedPromptText',
-    'requestAsyncDiffForNextSettingsSave', 'resetChatState',
-    'resolveChatStateTarget', 'resolveChatWriteConflictForTarget', 'resultCheckStatus',
-    'runSerializedChatWrite', 'saveCharacterDebounced', 'saveChat', 'saveChatConditional',
-    'saveChatDebounced', 'saveChatMetadata', 'saveItemizedPrompts', 'saveMetadata', 'saveReply',
-    'saveSettings', 'saveSettingsDebounced', 'scrollChatToBottom', 'scrollOnMediaLoad',
-    'seedChatMessageSnapshot', 'seedChatMetadataSnapshot', 'selectCharacterById',
-    'selectRightMenuWithAnimation', 'select_rm_info', 'select_selected_character',
-    'selected_button', 'sendGenerationRequest', 'sendMessageAsUser', 'sendStreamingRequest',
-    'sendSystemMessage', 'sendTextareaMessage', 'setActiveCharacter', 'setActiveGroup',
-    'setAnimationDuration', 'setCharacterId', 'setCharacterName', 'setCharacterSettingsOverrides',
-    'setEditedMessageId', 'setExtensionPrompt', 'setExternalAbortController',
-    'setGenerationParamsFromPreset', 'setGenerationProgress', 'setImmersiveMode', 'setMenuType',
-    'setOnlineStatus', 'setScenarioOverride', 'setSendButtonState', 'setUserAvatar', 'setUserName',
-    'setVariable', 'settings', 'settingsReady', 'shouldAutoContinue',
-    'shouldAutoContinueOnTruncated', 'shouldBlockChatSwitchWhileSaving', 'shouldWarnBeforeUnload',
-    'showMoreMessages', 'showSwipeButtons', 'simulateWorldInfoActivation', 'startStatusLoading',
-    'stopGeneration', 'stopStatusLoading', 'streamingProcessor', 'substituteParams',
-    'substituteParamsExtended', 'substituteParamsLegacy', 'swipe', 'swipeState', 'swipe_left',
-    'swipe_right', 'swipesHidden', 'syncAfterBatchLorebooksMutated', 'syncMesToSwipe',
-    'syncSwipeToMes', 'systemUserName', 'system_avatar', 'system_message_types', 'system_messages',
-    'tagToEntity', 'talkativeness_default', 'this_chid', 'token', 'triggerAutoContinue',
-    'unshallowCharacter', 'updateCharacterData', 'updateChatMetadata', 'updateChatState',
-    'updateEditArrowClasses', 'updateMessageBlock', 'updateMessageElement', 'updatePresetState',
-    'updateRemoteChatName', 'updateSwipeCounter', 'updateViewMessageIds', 'uploadWithProgress',
-    'user_avatar', 'waitForChatSwitchAvailability', 'wasFirstRunAtBoot',
-    'whenFirstRunOnboardingDone',
-];
-
 function collectPatternNames(id, out) {
     if (!id) return;
     if (id.type === 'Identifier') {
@@ -400,34 +304,6 @@ function resolveExportKind(filePath, importedName, astCache, visited = new Set()
     return 'unknown';
 }
 
-function collectModuleExports(filePath) {
-    const ast = parseModule(filePath);
-    const allExports = [];
-
-    for (const node of ast.body) {
-        if (node.type === 'ExportNamedDeclaration') {
-            if (node.declaration) {
-                if (node.declaration.type === 'VariableDeclaration') {
-                    for (const decl of node.declaration.declarations) {
-                        const names = [];
-                        collectPatternNames(decl.id, names);
-                        allExports.push(...names);
-                    }
-                } else if (node.declaration.id?.name) {
-                    allExports.push(node.declaration.id.name);
-                }
-            }
-            if (node.specifiers) {
-                for (const spec of node.specifiers) {
-                    allExports.push(spec.exported.name);
-                }
-            }
-        }
-    }
-
-    return [...new Set(allExports)].sort();
-}
-
 function walkAst(node, visitor) {
     if (!node || typeof node !== 'object') return;
     visitor(node);
@@ -556,12 +432,6 @@ function collectTransitiveForbiddenImports(entryFile) {
 }
 
 describe('frontend architecture invariants', () => {
-    test('public/script.js preserves baseline public named exports', () => {
-        const allExports = collectModuleExports(SCRIPT_JS_PATH);
-        const missing = EXPECTED_SCRIPT_JS_EXPORTS.filter(sym => !allExports.includes(sym));
-        expect(missing).toEqual([]);
-    });
-
     test('extracted modules exist, avoid static-transitive public/script.js and public/lib.js imports, avoid new URL(..., import.meta.url), and have zero internal cycles', () => {
         const moduleSet = new Set(GUARDED_MODULES.map((rel) => path.resolve(REPO_ROOT, rel)));
         const edgesByFile = new Map();

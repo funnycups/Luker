@@ -443,4 +443,26 @@ describe('check-i18n-coverage', () => {
         });
         expect(count(root, 'json-parity')).toBe(2);
     });
+
+    test('2-arg translate(defaultText, explicitKey) checks explicit key when present and falls back to 1st arg when null', () => {
+        const validRoot = makeTree({
+            'public/locales/zh-cn.json': '{\n    "codeEditor_replace": "替换",\n    "Plain label": "普通标签"\n}\n',
+            'public/locales/zh-tw.json': '{\n    "codeEditor_replace": "取代",\n    "Plain label": "普通標籤"\n}\n',
+            'public/scripts/lib/sample.js': [
+                'import { translate } from \'../i18n.js\';',
+                'export const a = translate(\'Replace\', \'codeEditor_replace\');',
+                'export const b = translate(\'Plain label\', null);',
+                '',
+            ].join('\n'),
+            'public/scripts/stats-sample.js': 'import { translate } from \'./i18n.js\';\nexport const label = (id) => translate(\'Fallback\', `stats_${id}`);\n',
+        });
+        expect(runChecks(collectInventory(validRoot))).toEqual([]);
+
+        const missingExplicitRoot = makeTree({
+            'public/locales/zh-cn.json': '{\n    "Replace": "覆盖恢复"\n}\n',
+            'public/locales/zh-tw.json': '{\n    "Replace": "覆蓋恢復"\n}\n',
+            'public/scripts/lib/sample.js': 'import { translate } from \'../i18n.js\';\nexport const label = translate(\'Replace\', \'codeEditor_replace\');\n',
+        });
+        expect(runChecks(collectInventory(missingExplicitRoot)).some(v => v.message.includes('codeEditor_replace'))).toBe(true);
+    });
 });

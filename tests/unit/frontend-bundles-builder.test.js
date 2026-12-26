@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { describe, expect, test, afterEach } from '@jest/globals';
+import { describe, expect, jest, test, afterEach } from '@jest/globals';
 import { parseAst } from '@rollup/wasm-node/parseAst';
 
 import {
@@ -12,6 +12,7 @@ import {
     stagePrebuiltBundlesDir,
     validateBundleOutputDir,
 } from '../../src/frontend-bundles/prebuilt.js';
+import getWebpackServeMiddleware from '../../src/middleware/webpack-serve.js';
 import {
     buildFrontendGraph,
     isExternalImportSpecifier,
@@ -634,6 +635,31 @@ describe('dual-stage frontend bundle builder', () => {
         });
         expect(warmResult.skipped).toBe(true);
         expect(warmResult.cacheVersion).toBe(result.cacheVersion);
+
+        // Stage prebuilt bundles and truncate fractional mtimes (simulating OCI tar layer extraction)
+        const prebuiltDir = path.join(tempRoot, 'dist', '_prebuilt-bundles');
+        stagePrebuiltBundlesDir(outputDir, prebuiltDir);
+        expect(validateBundleOutputDir(prebuiltDir)).toMatchObject({ valid: true });
+        for (const entry of fs.readdirSync(prebuiltDir, { withFileTypes: true })) {
+            if (!entry.isFile()) continue;
+            const fullPath = path.join(prebuiltDir, entry.name);
+            const wholeSec = Math.floor(fs.statSync(fullPath).mtimeMs / 1000);
+            fs.utimesSync(fullPath, wholeSec, wholeSec);
+        }
+
+        // Docker runtime boot via prebuiltBundleDir skips buildFrontend completely
+        const buildSpy = jest.fn();
+        const middleware = getWebpackServeMiddleware({
+            publicDir: REAL_PUBLIC_DIR,
+            prebuiltBundleDir: prebuiltDir,
+            isBundlingEnabled: () => true,
+            buildFrontend: buildSpy,
+            isDockerRuntime: () => true,
+        });
+        await middleware.runWebpackCompiler({ pruneCache: true });
+        expect(buildSpy).not.toHaveBeenCalled();
+        expect(validateBundleOutputDir(prebuiltDir).valid).toBe(true);
+        middleware.dispose();
     }, 120000);
 
     test('propagates secondary extension owners across shared transitive lazy modules and names chunks neutrally', async () => {

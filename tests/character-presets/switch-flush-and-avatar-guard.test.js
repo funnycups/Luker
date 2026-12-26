@@ -157,3 +157,60 @@ describe('2.2 flushPreviousCardBoundPresetBeforeSwitch', () => {
         expect(flushPendingSettingsSave).not.toHaveBeenCalled();
     });
 });
+
+describe('character-bound preset active-state sync', () => {
+    const resolveKnownGlobal = jest.fn((name) => {
+        const trimmed = String(name || '').trim();
+        const known = { default: 'Default', creative: 'Creative' };
+        return known[trimmed.toLowerCase()] || '';
+    });
+
+    test('updateCharacterBoundPresetActiveState tracks ghost vs global toggles without clearing previousPreset', async () => {
+        const {
+            updateCharacterBoundPresetActiveState,
+            clearCharacterBoundActiveAfterRemoval,
+        } = await import('/scripts/character/character-bound-preset-state-sync.js');
+
+        const state = { active: false, previousPreset: '', runtimeOptions: new Map() };
+        updateCharacterBoundPresetActiveState({
+            state,
+            usingCharacterBoundPreset: true,
+            oaiSettingsPresetName: 'Default',
+            resolveExistingOpenAIPresetName: resolveKnownGlobal,
+        });
+        expect(state).toMatchObject({ active: true, previousPreset: 'Default' });
+
+        updateCharacterBoundPresetActiveState({
+            state,
+            usingCharacterBoundPreset: false,
+            oaiSettingsPresetName: 'Creative',
+            resolveExistingOpenAIPresetName: resolveKnownGlobal,
+        });
+        expect(state).toMatchObject({ active: false, previousPreset: 'Default' });
+
+        updateCharacterBoundPresetActiveState({
+            state,
+            usingCharacterBoundPreset: true,
+            oaiSettingsPresetName: 'Creative',
+            resolveExistingOpenAIPresetName: resolveKnownGlobal,
+        });
+        expect(state).toMatchObject({ active: true, previousPreset: 'Creative' });
+
+        // Unknown global name must not overwrite existing fallback
+        const priorState = { active: false, previousPreset: 'OldFallback', runtimeOptions: new Map() };
+        updateCharacterBoundPresetActiveState({
+            state: priorState,
+            usingCharacterBoundPreset: true,
+            oaiSettingsPresetName: 'GhostName',
+            resolveExistingOpenAIPresetName: resolveKnownGlobal,
+        });
+        expect(priorState).toMatchObject({ active: true, previousPreset: 'OldFallback' });
+
+        // clearCharacterBoundActiveAfterRemoval resets active without touching previousPreset
+        const activeState = { active: true, previousPreset: 'SomeName', runtimeOptions: new Map() };
+        clearCharacterBoundActiveAfterRemoval(activeState);
+        expect(activeState).toMatchObject({ active: false, previousPreset: 'SomeName' });
+        clearCharacterBoundActiveAfterRemoval(activeState);
+        expect(activeState.active).toBe(false);
+    });
+});
