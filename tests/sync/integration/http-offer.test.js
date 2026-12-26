@@ -108,6 +108,19 @@ describe('authenticated /session/offer', () => {
         expect((await readRegistry({ userRoot: A.userRoot })).backends[PEER].lan.peerBaseUrl).toBe(B.baseUrl);
     });
 
+    test('a non-pairing offer preserves reverse-proxy and domain peerBaseUrl while still tracking direct IP changes', async () => {
+        for (const preserved of ['https://luker.example.com', 'http://127.0.0.1:1', 'https://127.0.0.1:8443']) {
+            await upsertLanBackend({ userRoot: A.userRoot, backendId: PEER, label: 'Phone', categories: ['worlds'], syncSecret: SECRET, peerBaseUrl: preserved });
+            expect((await A.offer(body(), { secret: SECRET })).status).toBe(200);
+            expect((await readRegistry({ userRoot: A.userRoot })).backends[PEER].lan.peerBaseUrl).toBe(preserved);
+        }
+
+        const port = new URL(B.baseUrl).port;
+        await upsertLanBackend({ userRoot: A.userRoot, backendId: PEER, label: 'Phone', categories: ['worlds'], syncSecret: SECRET, peerBaseUrl: `http://192.0.2.10:${port}` });
+        expect((await A.offer(body(), { secret: SECRET })).status).toBe(200);
+        expect((await readRegistry({ userRoot: A.userRoot })).backends[PEER].lan.peerBaseUrl).toBe(B.baseUrl);
+    });
+
     test('an offer merges a pending incoming push into live before returning', async () => {
         const { gitDir } = await ensureShadowRepo({ userRoot: A.userRoot, peerId: PEER });
         const pushed = await commitFiles(gitDir, { 'worlds/pushed.json': '{"from":"B"}' });

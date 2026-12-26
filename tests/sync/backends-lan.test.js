@@ -9,7 +9,7 @@ import { startLanDevice } from './_lib/lan-devices.js';
 import { makeUserDirs } from './_lib/user-dirs.js';
 import { commitFiles } from './_lib/commits.js';
 import { LanBackend, peerErrorCode } from '../../src/sync/backends/lan/client.js';
-import { checkPairCallback, pickCallbackBaseUrl, selfCallback } from '../../src/sync/backends/lan/callback.js';
+import { checkPairCallback, pickCallbackBaseUrl, selfCallback, shouldRefreshLanPeerBaseUrl } from '../../src/sync/backends/lan/callback.js';
 import { IncomingRefBackend, incomingRefFor } from '../../src/sync/backends/lan/incoming.js';
 import { assertRemoteBackend } from '../../src/sync/backends/contract.js';
 import { runSyncCycle } from '../../src/sync/pipeline/cycle.js';
@@ -407,6 +407,21 @@ describe('LAN callback address & reachability', () => {
             expect(pickCallbackBaseUrl({ callback, remoteAddress: '10.0.0.2' })).toBeNull();
         }
         expect(pickCallbackBaseUrl({ callback: { scheme: 'http', port: 8000 }, remoteAddress: '' })).toBeNull();
+    });
+
+    test('shouldRefreshLanPeerBaseUrl updates empty or DHCP-moved IP peers while preserving reverse proxies and hostnames', () => {
+        expect(shouldRefreshLanPeerBaseUrl('', 'http://192.168.1.5:8000')).toBe(true);
+        expect(shouldRefreshLanPeerBaseUrl('http://192.168.1.5:8000', 'http://192.168.1.5:8000')).toBe(false);
+        expect(shouldRefreshLanPeerBaseUrl('http://192.168.1.5:8000/', 'http://192.168.1.5:8000')).toBe(false);
+        expect(shouldRefreshLanPeerBaseUrl('http://192.168.1.5:8000', 'http://192.168.1.9:8000')).toBe(true);
+        expect(shouldRefreshLanPeerBaseUrl('http://192.168.1.5:8000', 'http://[fe80::1]:8000')).toBe(true);
+        expect(shouldRefreshLanPeerBaseUrl('http://192.168.1.5', 'http://192.168.1.9:80')).toBe(true);
+        expect(shouldRefreshLanPeerBaseUrl('https://luker.example.com', 'http://203.0.113.5:8000')).toBe(false);
+        expect(shouldRefreshLanPeerBaseUrl('http://luker.example.com:8000', 'http://203.0.113.5:8000')).toBe(false);
+        expect(shouldRefreshLanPeerBaseUrl('https://192.168.1.5:8443', 'http://192.168.1.5:8000')).toBe(false);
+        expect(shouldRefreshLanPeerBaseUrl('http://127.0.0.1:9000', 'http://127.0.0.1:8000')).toBe(false);
+        expect(shouldRefreshLanPeerBaseUrl('http://192.168.1.5:8000/luker', 'http://192.168.1.9:8000')).toBe(false);
+        expect(shouldRefreshLanPeerBaseUrl('http://192.168.1.5:8000', '')).toBe(false);
     });
 
     test('selfCallback derives scheme/port and deduplicates managedBaseUrls', () => {

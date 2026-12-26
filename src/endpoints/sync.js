@@ -53,7 +53,7 @@ import {
     isPublicOrDomainBaseUrl,
 } from '../util.js';
 import { encodeLanWordCode } from '../../public/scripts/util/lan-pair-code.js';
-import { LAN_PROTOCOL, pickCallbackBaseUrl, checkPairCallback } from '../sync/backends/lan/callback.js';
+import { LAN_PROTOCOL, pickCallbackBaseUrl, checkPairCallback, shouldRefreshLanPeerBaseUrl } from '../sync/backends/lan/callback.js';
 import { describeFetchFailure, peerErrorCode } from '../sync/backends/lan/client.js';
 import { incomingRefFor } from '../sync/backends/lan/incoming.js';
 import { defaultUserStore, ownerFromUser, syncService } from '../sync/sync-service.js';
@@ -694,10 +694,11 @@ export function createSyncProtocolRouter({ userStore = defaultUserStore, network
      * A secret traded for a pairing code is stored only once the offer
      * succeeds; a failed offer leaves the code usable for a retry.
      *
-     * An authenticated offer also refreshes `peerBaseUrl` from its
-     * `callback`, limited to the address the request came from.
-     * `request.socket.remoteAddress` is used on purpose: forwarded headers
-     * are not trusted for this decision.
+     * An authenticated offer also populates an unset `peerBaseUrl` or refreshes
+     * a direct IP-literal `peerBaseUrl` when the peer moves to a new address on
+     * the same scheme and port, limited to the address the request came from.
+     * `request.socket.remoteAddress` is used on purpose: forwarded headers are
+     * not trusted for this decision.
      */
     router.post('/session/offer', express.json({ limit: '16kb' }), async (request, response) => {
         const rawPeerId = String(request.body?.peerId || '').trim();
@@ -746,7 +747,9 @@ export function createSyncProtocolRouter({ userStore = defaultUserStore, network
                 if (!local.ok && local.code === 'UNKNOWN_BACKEND') return forgotten();
                 if (!local.ok) return response.status(500).json({ error: local.message, code: local.code });
                 await lease.withLocal(async () => {
-                    if (picked && entry.lan.peerBaseUrl !== picked) await setLanPeerBaseUrl({ userRoot, backendId: resolvedPeerId, peerBaseUrl: picked });
+                    if (picked && (isPairingOffer || shouldRefreshLanPeerBaseUrl(entry.lan.peerBaseUrl, picked)) && entry.lan.peerBaseUrl !== picked) {
+                        await setLanPeerBaseUrl({ userRoot, backendId: resolvedPeerId, peerBaseUrl: picked });
+                    }
                     await setLanPeerDeviceLabel({ userRoot, backendId: resolvedPeerId, peerDeviceLabel: request.body?.label });
                     await setLanAutoLabelIfBlank({ userRoot, backendId: resolvedPeerId, label: request.body?.label });
                     if (issuedSecret) await setLanSecret({ userRoot, backendId: resolvedPeerId, syncSecret: issuedSecret });
