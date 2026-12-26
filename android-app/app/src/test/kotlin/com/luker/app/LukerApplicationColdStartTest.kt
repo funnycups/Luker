@@ -3,6 +3,7 @@
 
 package com.luker.app
 
+import android.content.ComponentCallbacks2
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import org.junit.After
@@ -71,6 +72,40 @@ class LukerApplicationColdStartTest {
             "expected state=arm in persisted debug-trail.log, got:\n$persisted",
             persisted.contains("cdp-collector state=arm debug-enabled=true"),
         )
+    }
+
+    @Test
+    fun trim_memory_and_low_memory_record_pressure_markers_in_debug_trail() {
+        app.onCreate()
+
+        app.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
+        app.onLowMemory()
+
+        val trail = LukerDebugTrail.dumpAll()
+        assertTrue(
+            "expected trimMemory marker in trail, got:\n$trail",
+            trail.contains("trimMemory level=RUNNING_CRITICAL(15)"),
+        )
+        assertTrue(
+            "expected lowMemory marker in trail, got:\n$trail",
+            trail.contains("native lowMemory "),
+        )
+    }
+
+    @Test
+    fun capture_webview_crash_records_foreground_and_memory_snapshot() {
+        val captured = LukerCrashCapture.captureWebViewCrash(
+            context = context,
+            webViewUrl = "http://127.0.0.1:8000/",
+            didCrash = false,
+            rendererPriorityAtExit = 2,
+            foregroundAtExit = true,
+            memorySnapshotAtExit = "pssKb=total:123, dalvik:10, native:20, other:93",
+        )
+
+        assertTrue(captured.report.contains("foreground=true"))
+        assertTrue(captured.report.contains("--- process memory at exit ---"))
+        assertTrue(captured.report.contains("pssKb=total:123, dalvik:10, native:20, other:93"))
     }
 
     @Test

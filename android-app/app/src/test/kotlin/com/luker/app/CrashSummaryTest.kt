@@ -89,4 +89,26 @@ class CrashSummaryTest {
         val out = buildCrashSummary(report)
         assertEquals("url=https://example.com/?a=1&b=2&c=3", out)
     }
+
+    @Test
+    fun foregroundFieldAppearsInSummary() {
+        val report = """
+            source=webview-render-process-gone
+            when=2026-12-26 00:45:08.486
+            didCrash=false
+            rendererPriorityAtExit=2
+            foreground=false
+        """.trimIndent()
+        val out = buildCrashSummary(report)
+        assertEquals(
+            """
+            source=webview-render-process-gone
+            when=2026-12-26 00:45:08.486
+            didCrash=false
+            rendererPriorityAtExit=2
+            foreground=false
+            """.trimIndent(),
+            out,
+        )
+    }
 }

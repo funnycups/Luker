@@ -201,6 +201,8 @@ object LukerCrashCapture {
         webViewUrl: String?,
         didCrash: Boolean,
         rendererPriorityAtExit: Int?,
+        foregroundAtExit: Boolean? = null,
+        memorySnapshotAtExit: String? = null,
     ): CapturedCrash {
         val formatter = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
         val now = System.currentTimeMillis()
@@ -209,6 +211,9 @@ object LukerCrashCapture {
             append("when=").append(formatter.format(Date(now))).append('\n')
             append("didCrash=").append(didCrash).append('\n')
             append("rendererPriorityAtExit=").append(rendererPriorityAtExit ?: "<unknown>").append('\n')
+            if (foregroundAtExit != null) {
+                append("foreground=").append(foregroundAtExit).append('\n')
+            }
             append("url=").append(webViewUrl ?: "<unknown>").append('\n')
             append("device=").append(Build.MANUFACTURER).append(' ').append(Build.MODEL).append('\n')
             append("android=").append(Build.VERSION.RELEASE)
@@ -221,6 +226,10 @@ object LukerCrashCapture {
                     "The WebView renderer process was reclaimed by the system (typically due to memory pressure or being backgrounded). No stack is produced for this case."
                 }
             )
+            if (!memorySnapshotAtExit.isNullOrBlank()) {
+                append("\n\n--- process memory at exit ---\n")
+                append(memorySnapshotAtExit.trimEnd())
+            }
         }
         val file = runCatching { persistReport(context, WEBVIEW_REPORT_FILE_NAME, report) }.getOrNull()
         return CapturedCrash(report = report, reportFile = file, timestamp = now)

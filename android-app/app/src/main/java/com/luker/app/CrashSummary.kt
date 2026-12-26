@@ -23,6 +23,7 @@ private val CRASH_SUMMARY_FIELDS = listOf(
     "when",
     "didCrash",
     "rendererPriorityAtExit",
+    "foreground",
     "url",
     "device",
     "android",

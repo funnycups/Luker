@@ -164,6 +164,8 @@ class MainActivity : AppCompatActivity() {
     private var lastAppliedImeOverlapBottom: Int = -1
     @Volatile
     private var backgroundKeepAliveEnabled: Boolean = false
+    @Volatile
+    private var activityForeground: Boolean = false
     private val diagnosticsExportInFlight = AtomicBoolean(false)
     private val forceWebViewVisibleRunnable = Runnable {
         if (!backgroundKeepAliveEnabled || isFinishing || isDestroyed) return@Runnable
@@ -674,12 +676,18 @@ class MainActivity : AppCompatActivity() {
                     null
                 }
                 val url = runCatching { view?.url }.getOrNull()
-                Log.w(tag, "WebView render process gone (didCrash=$crashed, url=$url)")
+                val foregroundAtExit = activityForeground
+                val memoryAtExit = LukerDiagnosticsExporter.collectProcessMemorySummary(applicationContext)
+                val compactMemoryAtExit = LukerDiagnosticsExporter.collectCompactMemoryLine(applicationContext)
+                Log.w(tag, "WebView render process gone (didCrash=$crashed, priority=$rendererPriority, foreground=$foregroundAtExit, url=$url)")
                 runCatching {
                     (view?.parent as? ViewGroup)?.removeView(view)
                     view?.destroy()
                 }
-                LukerDebugTrail.append("native", "renderProcessGone didCrash=$crashed url=$url")
+                LukerDebugTrail.append(
+                    "native",
+                    "renderProcessGone didCrash=$crashed priority=${rendererPriority ?: -1} foreground=$foregroundAtExit url=$url $compactMemoryAtExit",
+                )
                 startCaptureThread("luker-webview-crash") {
                     val savedTrace = LukerCdpCapture.finalizeTrace()
                     if (savedTrace != null) {
@@ -690,6 +698,8 @@ class MainActivity : AppCompatActivity() {
                         webViewUrl = url,
                         didCrash = crashed,
                         rendererPriorityAtExit = rendererPriority,
+                        foregroundAtExit = foregroundAtExit,
+                        memorySnapshotAtExit = memoryAtExit,
                     )
                     val cdpSnapshot = LukerCdpCollector.harvestForCrash(applicationContext)
                     // Go through the shared enrichment helper instead of
@@ -1658,13 +1668,22 @@ class MainActivity : AppCompatActivity() {
         streamSaveQueue.pump()
     }
 
+    override fun onResume() {
+        super.onResume()
+        activityForeground = true
+        LukerDebugTrail.append("native", "lifecycle onResume")
+    }
+
     override fun onPause() {
         super.onPause()
+        activityForeground = false
+        LukerDebugTrail.append("native", "lifecycle onPause")
         scheduleForceWebViewVisible()
     }
 
     override fun onStop() {
         super.onStop()
+        LukerDebugTrail.append("native", "lifecycle onStop")
         scheduleForceWebViewVisible()
     }
 

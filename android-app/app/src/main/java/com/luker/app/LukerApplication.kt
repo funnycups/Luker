@@ -4,6 +4,7 @@
 package com.luker.app
 
 import android.app.Application
+import android.content.ComponentCallbacks2
 import android.os.Build
 import android.os.Process
 import android.util.Log
@@ -27,6 +28,22 @@ class LukerApplication : Application() {
         installUncaughtExceptionHandler()
         initDebugRecording()
         warmUpWebViewProvider()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        LukerDebugTrail.append(
+            "native",
+            "trimMemory level=${trimMemoryLevelName(level)}($level) ${LukerDiagnosticsExporter.collectCompactMemoryLine(this)}",
+        )
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        LukerDebugTrail.append(
+            "native",
+            "lowMemory ${LukerDiagnosticsExporter.collectCompactMemoryLine(this)}",
+        )
     }
 
     private fun installUncaughtExceptionHandler() {
@@ -153,5 +170,17 @@ class LukerApplication : Application() {
 
         @VisibleForTesting
         internal var isRestartProcessOverride: Boolean? = null
+
+        @Suppress("DEPRECATION")
+        internal fun trimMemoryLevelName(level: Int): String = when (level) {
+            ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE -> "RUNNING_MODERATE"
+            ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> "RUNNING_LOW"
+            ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> "RUNNING_CRITICAL"
+            ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> "UI_HIDDEN"
+            ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> "BACKGROUND"
+            ComponentCallbacks2.TRIM_MEMORY_MODERATE -> "MODERATE"
+            ComponentCallbacks2.TRIM_MEMORY_COMPLETE -> "COMPLETE"
+            else -> "UNKNOWN"
+        }
     }
 }
