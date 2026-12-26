@@ -80,6 +80,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import org.json.JSONArray
@@ -163,6 +164,7 @@ class MainActivity : AppCompatActivity() {
     private var lastAppliedImeOverlapBottom: Int = -1
     @Volatile
     private var backgroundKeepAliveEnabled: Boolean = false
+    private val diagnosticsExportInFlight = AtomicBoolean(false)
     private val forceWebViewVisibleRunnable = Runnable {
         if (!backgroundKeepAliveEnabled || isFinishing || isDestroyed) return@Runnable
         if (!this::webView.isInitialized) return@Runnable
@@ -728,7 +730,7 @@ class MainActivity : AppCompatActivity() {
             if (isFinishing || isDestroyed) {
                 return@post
             }
-            val fullReportFile = writeFullReportFile(crash.report) ?: crash.reportFile
+            val fullReportFile = resolveReportFile(crash.report, crash.reportFile)
             showReportDialog(
                 titleRes = R.string.crash_report_dialog_title,
                 introRes = R.string.crash_report_dialog_intro,
@@ -1220,9 +1222,7 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun exportDiagnosticsBundle() {
-            runOnUiThread {
-                exportAndShareDiagnosticsBundle(R.string.debug_export_share_subject)
-            }
+            exportAndShareDiagnosticsBundle(R.string.debug_export_share_subject)
         }
 
         /**
@@ -3434,7 +3434,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showRuntimeFailureDialog(report: String, reportFile: File?) {
-        val fullReportFile = writeFullReportFile(report) ?: reportFile
+        val fullReportFile = resolveReportFile(report, reportFile)
         showReportDialog(
             titleRes = R.string.runtime_error_dialog_title,
             introRes = R.string.runtime_error_dialog_intro,
@@ -3445,7 +3445,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showWebViewCrashDialog(report: String, reportFile: File?) {
-        val fullReportFile = writeFullReportFile(report) ?: reportFile
+        val fullReportFile = resolveReportFile(report, reportFile)
         showReportDialog(
             titleRes = R.string.webview_crash_dialog_title,
             introRes = R.string.webview_crash_dialog_intro,
@@ -3480,38 +3480,76 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        AlertDialog.Builder(this)
+        val dialog = AlertDialog.Builder(this)
             .setTitle(titleRes)
             .setMessage(message)
-            .setPositiveButton(R.string.diagnostics_export_bundle) { _, _ ->
-                exportAndShareDiagnosticsBundle(shareSubjectRes)
-            }
+            .setPositiveButton(R.string.diagnostics_export_bundle, null)
             .setNegativeButton(R.string.crash_dialog_close, null)
             .setOnDismissListener { onDismiss?.invoke() }
             .setCancelable(false)
-            .show()
+            .create()
+        dialog.setOnShowListener {
+            val exportButton = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            exportButton?.setOnClickListener {
+                exportButton.isEnabled = false
+                exportAndShareDiagnosticsBundle(shareSubjectRes) { exported ->
+                    if (exported) {
+                        if (dialog.isShowing) {
+                            dialog.dismiss()
+                        }
+                    } else if (dialog.isShowing) {
+                        exportButton.isEnabled = true
+                    }
+                }
+            }
+        }
+        dialog.show()
     }
 
-    private fun exportAndShareDiagnosticsBundle(shareSubjectRes: Int) {
-        runCatching {
-            val export = LukerDiagnosticsExporter.exportTo(applicationContext)
-            val intent = Intent(export.intent).apply {
-                putExtra(Intent.EXTRA_SUBJECT, getString(shareSubjectRes))
-            }
-            startActivity(Intent.createChooser(intent, getString(R.string.diagnostics_export_bundle)))
-            Toast.makeText(
-                this,
-                getString(R.string.diagnostics_export_saved, export.zip.absolutePath),
-                Toast.LENGTH_LONG,
-            ).show()
-        }.onFailure { t ->
-            Log.w(tag, "Failed to export diagnostics bundle", t)
-            Toast.makeText(
-                this,
-                getString(R.string.diagnostics_export_failed, t.message ?: t.javaClass.simpleName),
-                Toast.LENGTH_LONG,
-            ).show()
+    private fun exportAndShareDiagnosticsBundle(
+        shareSubjectRes: Int,
+        onCompleted: ((Boolean) -> Unit)? = null,
+    ) {
+        if (!diagnosticsExportInFlight.compareAndSet(false, true)) {
+            return
         }
+        val appContext = applicationContext
+        startCaptureThread("luker-diagnostics-export") {
+            val outcome = runCatching { LukerDiagnosticsExporter.exportTo(appContext) }
+            diagnosticsExportInFlight.set(false)
+            runOnUiThread {
+                if (isFinishing || isDestroyed) {
+                    return@runOnUiThread
+                }
+                outcome.onSuccess { export ->
+                    val intent = Intent(export.intent).apply {
+                        putExtra(Intent.EXTRA_SUBJECT, getString(shareSubjectRes))
+                    }
+                    startActivity(Intent.createChooser(intent, getString(R.string.diagnostics_export_bundle)))
+                    Toast.makeText(
+                        this,
+                        getString(R.string.diagnostics_export_saved, export.zip.absolutePath),
+                        Toast.LENGTH_LONG,
+                    ).show()
+                    onCompleted?.invoke(true)
+                }.onFailure { t ->
+                    Log.w(tag, "Failed to export diagnostics bundle", t)
+                    Toast.makeText(
+                        this,
+                        getString(R.string.diagnostics_export_failed, t.message ?: t.javaClass.simpleName),
+                        Toast.LENGTH_LONG,
+                    ).show()
+                    onCompleted?.invoke(false)
+                }
+            }
+        }
+    }
+
+    private fun resolveReportFile(enriched: String, existingFile: File?): File? {
+        if (existingFile != null && existingFile.isFile) {
+            return existingFile
+        }
+        return writeFullReportFile(enriched)
     }
 
     private fun writeFullReportFile(enriched: String): File? {

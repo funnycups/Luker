@@ -72,4 +72,21 @@ class LukerApplicationColdStartTest {
             persisted.contains("cdp-collector state=arm debug-enabled=true"),
         )
     }
+
+    @Test
+    fun summary_reports_latest_cdp_trace_metadata() {
+        val cdpDir = File(context.filesDir, LukerCdpCollector.CDP_DIR_NAME).apply { mkdirs() }
+        val trace = File(cdpDir, "luker-trace-20261223-001221-016-1.json").apply {
+            writeText("""{"traceEvents":[]}""")
+        }
+        try {
+            val summary = LukerDiagnosticsExporter.buildSummary(context)
+            assertTrue(
+                "expected cdpLatestTrace metadata in summary, got:\n$summary",
+                summary.contains("cdpLatestTrace=${trace.name} (bytes=${trace.length()}, modifiedAt="),
+            )
+        } finally {
+            trace.delete()
+        }
+    }
 }
