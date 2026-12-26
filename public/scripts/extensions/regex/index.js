@@ -17,6 +17,7 @@ import { accountStorage } from '../../util/AccountStorage.js';
 import { getPresetManager } from '../../preset-manager.js';
 import { showUndoToast } from '../../undo-toast.js';
 import { mountBehaviorSummary } from '../../lens-shared/behavior-summary.js';
+import { createVisibilityRefreshController } from '../../lens-shared/deferred-ui-refresh.js';
 import { buildRegexBehaviorSummary } from './behavior-summary-model.js';
 import { createRegexDebuggerController } from './debugger-controller.js';
 
@@ -1464,6 +1465,14 @@ async function syncRegexEditorState(requestId) {
     presetManager.renderPresetList();
     return requestId === regexScriptsRenderRequestId;
 }
+
+const regexEditorRefreshController = createVisibilityRefreshController({
+    getTarget: () => document.querySelector('#regex_container .regex_settings .inline-drawer-content'),
+    onRefresh: () => {
+        void refreshRegexEditorUi();
+    },
+    coalesce: 'microtask',
+});
 
 async function refreshRegexEditorUi() {
     presetManager.renderPresetList();
@@ -2976,7 +2985,7 @@ async function checkCharEmbeddedRegexScripts() {
 
     // Clear cache and reload scripts
     RegexProvider.instance.clear();
-    await loadRegexScripts();
+    regexEditorRefreshController.schedule();
 }
 
 /**
@@ -3362,7 +3371,7 @@ async function checkPresetEmbeddedRegexScripts(event = {}) {
         }
     }
 
-    await loadRegexScripts();
+    regexEditorRefreshController.schedule();
 }
 
 async function onMainApiChanged({ apiId }) {
@@ -3373,7 +3382,7 @@ async function onMainApiChanged({ apiId }) {
     // Preset regex scripts follow the active preset, not the active API. An API
     // switch does not switch the preset, so the reload prompt must not be raised
     // here. Actual preset switches are reported by PRESET_CHANGED.
-    await loadRegexScripts();
+    regexEditorRefreshController.schedule();
 }
 
 function onCharacterRenamed(oldAvatar, newAvatar) {
@@ -3598,10 +3607,14 @@ export async function init() {
     regexDrawer?.addEventListener('inline-drawer-toggle', (e) => {
         if (e.target !== regexDrawer) return;
         // The custom toggle event fires before slideToggle updates display, so read the open state on the next tick.
+        const wasDirty = regexEditorRefreshController.isDirty();
         window.setTimeout(() => {
             const content = regexDrawer.querySelector(':scope > .inline-drawer-content');
             const isOpen = content instanceof HTMLElement && getComputedStyle(content).display !== 'none';
-            if (isOpen) {
+            if (!isOpen) return;
+            if (regexEditorRefreshController.isDirty()) {
+                regexEditorRefreshController.flush();
+            } else if (!wasDirty) {
                 void refreshRegexEditorUi();
             }
         }, 0);
@@ -4078,7 +4091,7 @@ export async function init() {
     });
 
     window.addEventListener(REGEX_RUNTIME_SCRIPTS_CHANGED_EVENT, (event) => {
-        void refreshRegexEditorUi();
+        regexEditorRefreshController.schedule();
         const requestReload = Boolean(event?.detail?.requestReload);
         if (requestReload) {
             void requestRegexChatReload();
@@ -4437,6 +4450,6 @@ export async function init() {
 
     presetManager.setupEventListeners();
     presetManager.registerSlashCommands();
-    eventSource.on(event_types.APP_READY, refreshRegexEditorUi);
+    eventSource.on(event_types.APP_READY, () => regexEditorRefreshController.schedule());
     eventSource.on(event_types.CHARACTER_EDITOR_OPENED, refreshRegexEditorUi);
 }
