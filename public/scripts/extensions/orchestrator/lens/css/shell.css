@@ -125,7 +125,9 @@
 }
 .olens .ol-topbar-left, .olens .ol-topbar-right { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .olens .ol-topbar-right { justify-content: flex-end; flex: none; }
-.olens .ol-viewswitch { display: flex; justify-content: center; min-width: 0; }
+.olens .ol-viewswitch { display: flex; justify-content: center; min-width: 0; overflow: hidden; }
+.olens .ol-viewswitch .lw-seg { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+.olens .ol-viewswitch .lw-seg::-webkit-scrollbar { display: none; }
 .olens .ol-brand { display: flex; align-items: center; gap: 8px; min-width: 0; padding-left: 4px; }
 .olens .ol-brand-mark {
     display: grid; place-items: center;
@@ -136,7 +138,7 @@
 }
 .olens .ol-brand-name { font-weight: 650; font-size: 14px; white-space: nowrap; }
 .olens .ol-brand-chat {
-    color: var(--ol-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0;
+    color: var(--ol-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; max-width: 120px;
     padding-left: 10px; border-left: 1px solid var(--ol-border-strong);
 }
 

@@ -1,5 +1,4 @@
 /* Topbar extras, inspector, history, banner. */
-.olens .ol-viewswitch { display: flex; justify-content: center; }
 .olens .lw-seg-btn { position: relative; }
 .olens .ol-seg-live { position: absolute; top: 4px; right: 4px; width: 6px; height: 6px; border-radius: 50%; background: var(--ol-running); animation: ol-pulse 1s ease-in-out infinite; }
 .olens .ol-enable .lw-switch { width: auto; padding: 0 6px; gap: 8px; height: 32px; }

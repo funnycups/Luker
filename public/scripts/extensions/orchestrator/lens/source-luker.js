@@ -276,11 +276,14 @@ export function createLukerSource(opts = {}) {
             return () => offs.forEach(off => { try { off(); } catch { /* ignore */ } });
         },
 
-        async setEnabled(value) {
+        async setEnabled(value, { onBeforeNotify = null } = {}) {
             const ctx = getContext();
             const settings = settingsOf(ctx);
             const prevEnabled = settings.enabled;
             settings.enabled = Boolean(value);
+            if (!settings.enabled) {
+                onBeforeNotify?.();
+            }
             let persisted = false;
             try {
                 await persistHostSettings(ctx);

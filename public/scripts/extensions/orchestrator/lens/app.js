@@ -287,7 +287,15 @@ export function mountOrchestraLens({ source, container = document.body, hostApp 
     function enableSwitch() {
         return snapshot && source.setEnabled ? h('div', { class: 'ol-enable' }, switchControl(i18n('Enable orchestration'), snapshot.enabled, async (value) => {
             try {
-                await source.setEnabled(value);
+                await source.setEnabled(value, {
+                    onBeforeNotify: () => {
+                        const wbLayer = root.closest?.('.wbench');
+                        const inFocusedChrome = Boolean(wbLayer?.querySelector?.('.wb-focused-acts:not([hidden]) .wb-focused-btn'));
+                        if (!value && !inFocusedChrome && typeof hostApp?.open === 'function') {
+                            void hostApp.open({ ws: 'orch' });
+                        }
+                    },
+                });
                 snapshot = { ...snapshot, enabled: value };
                 renderAll();
             } catch (err) {
@@ -759,7 +767,8 @@ export function mountOrchestraLens({ source, container = document.body, hostApp 
     const syncWidthTier = () => {
         const w = root.clientWidth;
         if (w <= 0) return;
-        root.dataset.widthTier = w <= 1120 ? 'narrow' : (w <= 1380 ? 'mid' : 'wide');
+        const tier = w <= 1160 ? 'narrow' : (w <= 1620 ? 'mid' : 'wide');
+        if (root.dataset.widthTier !== tier) root.dataset.widthTier = tier;
     };
     const syncCompact = () => {
         syncWidthTier();
@@ -769,7 +778,10 @@ export function mountOrchestraLens({ source, container = document.body, hostApp 
     };
     compactMql?.addEventListener?.('change', syncCompact);
     const onResize = debounce(syncCompact, 120);
-    const resizeObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(() => onResize()) : null;
+    const resizeObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(() => {
+        syncWidthTier();
+        onResize();
+    }) : null;
     resizeObserver?.observe(root);
 
     const onRootClick = (event) => {
@@ -853,6 +865,9 @@ export function mountOrchestraLens({ source, container = document.body, hostApp 
         },
         hide() {
             visible = false;
+            if (store.get().sheet || store.get().modeMenu) {
+                store.set({ sheet: false, modeMenu: false });
+            }
             syncTicker();
         },
         update(nextOpts) {
