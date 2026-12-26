@@ -1,9 +1,10 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { buildElectronBuilderArgs, GRACEFUL_FS_PRELOAD } from '../../desktop-app/scripts/build-desktop.mjs';
 import { copyBackendTree, stageBundles } from '../../desktop-app/scripts/prepare-backend.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -300,5 +301,87 @@ test('stageBundles prefers validated dist/_prebuilt-bundles over dist/_webpack a
         expect(() => stageBundles({ repoRoot, bundleDir })).toThrow(/lazy\.prebuilt\.111111111111\.js/);
     } finally {
         fs.rmSync(root, { recursive: true, force: true });
+    }
+});
+
+test('buildElectronBuilderArgs preloads graceful-fs before invoking electron-builder CLI', () => {
+    const cliPath = '/tmp/fake/electron-builder/cli.js';
+    const args = buildElectronBuilderArgs({
+        platform: 'mac',
+        version: '2.11.0-beta.1',
+        cliPath,
+    });
+    expect(args).toEqual([
+        '--require',
+        GRACEFUL_FS_PRELOAD,
+        cliPath,
+        '--mac',
+        '--publish',
+        'never',
+        '-c.extraMetadata.version=2.11.0-beta.1',
+    ]);
+    expect(fs.existsSync(GRACEFUL_FS_PRELOAD)).toBe(true);
+});
+
+test('graceful-fs preload queues unbounded concurrent fs.open calls past EMFILE', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-emfile-preload-'));
+    try {
+        const fileCount = 220;
+        for (let i = 0; i < fileCount; i++) {
+            fs.writeFileSync(path.join(dir, `f-${i}.cjs`), `module.exports = ${i};\n`);
+        }
+
+        // Mirrors @electron/osx-sign -> isbinaryfile: captures promisified fs.open
+        // at module load and fans out Promise.all across every file simultaneously.
+        const probe = [
+            'const fs = require("node:fs");',
+            'const path = require("node:path");',
+            'const util = require("node:util");',
+            'const openAsync = util.promisify(fs.open);',
+            'const closeAsync = util.promisify(fs.close);',
+            'const dir = process.argv[1];',
+            '(async () => {',
+            '  const entries = fs.readdirSync(dir);',
+            '  await Promise.all(entries.map(async (name) => {',
+            '    const fd = await openAsync(path.join(dir, name), "r");',
+            '    await closeAsync(fd);',
+            '  }));',
+            '  console.log("OPENED:" + entries.length);',
+            '})().catch((err) => {',
+            '  console.error(err.code || err.message);',
+            '  process.exit(1);',
+            '});',
+        ].join('\n');
+
+        if (process.platform === 'win32') {
+            const withPreload = spawnSync(
+                process.execPath,
+                ['--require', GRACEFUL_FS_PRELOAD, '-e', probe, dir],
+                { encoding: 'utf8' },
+            );
+            expect(withPreload.status).toBe(0);
+            expect(withPreload.stdout.trim()).toBe(`OPENED:${fileCount}`);
+            return;
+        }
+
+        // Pin soft then hard NOFILE below fileCount so Node cannot raise its
+        // own soft limit and raw Promise.all(open) reliably hits EMFILE.
+        const withoutPreload = spawnSync(
+            'bash',
+            ['-c', 'ulimit -Sn 128 && ulimit -Hn 128 && "$1" -e "$2" "$3"', '_', process.execPath, probe, dir],
+            { encoding: 'utf8' },
+        );
+        expect(withoutPreload.status).not.toBe(0);
+        expect(withoutPreload.stderr).toContain('EMFILE');
+
+        const withPreload = spawnSync(
+            'bash',
+            ['-c', 'ulimit -Sn 128 && ulimit -Hn 128 && "$1" --require "$2" -e "$3" "$4"', '_', process.execPath, GRACEFUL_FS_PRELOAD, probe, dir],
+            { encoding: 'utf8' },
+        );
+        expect(withPreload.status).toBe(0);
+        expect(withPreload.stdout.trim()).toBe(`OPENED:${fileCount}`);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
     }
 });
