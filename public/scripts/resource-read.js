@@ -32,6 +32,15 @@ function abortError() {
     return new DOMException('The operation was aborted.', 'AbortError');
 }
 
+function invalidationAbortError() {
+    const error = abortError();
+    Object.defineProperty(error, 'resourceInvalidated', {
+        value: true,
+        configurable: true,
+    });
+    return error;
+}
+
 function entryFor(url) {
     const existing = inFlight.get(url);
     if (existing && !existing.controller.signal.aborted) {
@@ -42,6 +51,7 @@ function entryFor(url) {
         controller,
         refs: 0,
         settled: false,
+        invalidated: false,
         promise: null,
     };
     entry.promise = fetchTextWithSignal(url, controller.signal)
@@ -125,9 +135,20 @@ export async function readResourceText(url, { signal } = {}) {
     const epoch = resetEpoch;
     const entry = entryFor(key);
     const generation = generations.get(key) || 0;
-    const result = await subscribe(entry, signal);
-    if (resetEpoch !== epoch || (generations.get(key) || 0) !== generation) {
+    let result;
+    try {
+        result = await subscribe(entry, signal);
+    } catch (error) {
+        if (error?.name === 'AbortError' && entry.invalidated && resetEpoch === epoch && !signal?.aborted) {
+            throw invalidationAbortError();
+        }
+        throw error;
+    }
+    if (resetEpoch !== epoch) {
         throw abortError();
+    }
+    if ((generations.get(key) || 0) !== generation) {
+        throw invalidationAbortError();
     }
     return { ...result };
 }
@@ -360,6 +381,7 @@ export function invalidateResourceReads(urls = []) {
         generations.set(key, (generations.get(key) || 0) + 1);
         const entry = inFlight.get(key);
         if (entry) {
+            entry.invalidated = true;
             entry.controller.abort();
             inFlight.delete(key);
         }
