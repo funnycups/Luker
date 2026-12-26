@@ -1,6 +1,8 @@
 // tests/e2e/memorygraph/03-crawl-continuation-and-compression.e2e.js
 //
-// Consolidated Memory Graph rollup compression and extraction continuation tests:
+// Consolidated Memory Graph crawl extraction, rollup compression, and
+// extraction continuation tests:
+//   - crawl tool loop, error observations, local-slice extraction, streaming preset follow-through
 //   - non-event rollup summary compression, fail-loud error stop, recovery, restart, Lens UI
 //   - multi-turn extraction continuation & extractMaxContinuations=0 retry fallback
 
@@ -21,6 +23,7 @@ import {
     sendMessageAndAwaitReply,
 } from '../_lib/page.js';
 import { closeWorkbench, workbenchWindow } from '../_lib/ui-workbench.js';
+import { selectGroupedPresetOption } from '../_lib/ui-grouped-preset-select.js';
 import {
     fillMgGraph,
     openMemoryWorkspace,
@@ -28,9 +31,13 @@ import {
     setMgSettings,
 } from '../_lib/ui-mg-varops.js';
 import {
+    CRAWL_INSPECT_TOOL,
     EXTRACT_EVENT_TOOL,
     chatCompletionRecords,
+    disableMemoryGraphInSettingsFile,
     readMemoryGraphState,
+    toolNamesOf,
+    userPromptOf,
 } from './_runner-helpers.js';
 
 const MOMENT_TOOL = 'luker_rpg_extract_moment_create';
@@ -839,6 +846,142 @@ test.describe('Memory Graph — rollup compression and multi-turn continuation',
 
             const finalState = await readMemoryGraphState(page);
             expect(finalState.nodes.some((n) => n.fields?.summary === ROUND1_RETRY_SUMMARY)).toBe(false);
+        } finally {
+            await mock?.stop();
+        }
+    });
+
+    test('crawl extraction mode explores before extracting, surfaces errors, and honors streaming preset', async ({ page, resources }) => {
+        test.setTimeout(240_000);
+        const TURNS = [
+            'The harbor ledger lists a missing cargo manifest for the third time this season.',
+            'I found the manifest hidden behind the customs house shutters.',
+            'The harbormaster wants the manifest delivered before the evening tide.',
+        ];
+        const isCrawlRecord = (record) => toolNamesOf(record.body).includes(CRAWL_INSPECT_TOOL);
+        const isExtractionRecord = (record) => toolNamesOf(record.body).includes(EXTRACT_EVENT_TOOL);
+
+        const mock = await startMockLLM({ scriptedReplies: [...TURNS] });
+        try {
+            const server = await startServer({ scope: resources, batchKey: 'memorygraph', scenarioId: 'crawl-extract' });
+            markOnboarded({ dataRoot: server.dataRoot });
+            bootstrapCustomBackend({ dataRoot: server.dataRoot, baseURL: mock.baseURL, stream: true });
+            appendConnectionProfile({ dataRoot: server.dataRoot, baseURL: mock.baseURL });
+            disableTagImportPopup({ dataRoot: server.dataRoot });
+            writeEmbeddedCharacter({ dataRoot: server.dataRoot });
+            disableMemoryGraphInSettingsFile(server.dataRoot);
+
+            mock.scriptCompletion((req) => {
+                const names = req.toolNames || [];
+                if (names.includes(CRAWL_INSPECT_TOOL)) {
+                    const userText = (req.userMessages || []).join('\n');
+                    const roundMatch = /Exploration round (\d+)\//.exec(userText);
+                    const round = roundMatch ? Number(roundMatch[1]) : 1;
+                    if (round === 1 && !userText.includes('not_found')) {
+                        return {
+                            toolCalls: [
+                                { name: CRAWL_INSPECT_TOOL, arguments: { node_id: 'n_nonexistent' } },
+                            ],
+                        };
+                    }
+                    if (userText.includes('not_found')) {
+                        return {
+                            toolCalls: [
+                                { name: 'luker_rpg_extract_crawl_done', arguments: { reason: 'enough context' } },
+                            ],
+                        };
+                    }
+                    return {
+                        toolCalls: [
+                            { name: 'luker_rpg_extract_crawl_done', arguments: { reason: 'fallback' } },
+                        ],
+                    };
+                }
+                if (names.includes(EXTRACT_EVENT_TOOL)) {
+                    return {
+                        toolCalls: [
+                            { name: EXTRACT_EVENT_TOOL, arguments: { summary: '时间：傍晚涨潮前；Ash 在海关百叶窗后找到遗失的货单。', links: [], no_link_reason: 'No related node is recorded yet.' } },
+                            { name: DONE_TOOL, arguments: {} },
+                        ],
+                    };
+                }
+                return null;
+            });
+
+            await awaitMainUI(page, server.baseURL);
+            await expect(page.locator('#stream_toggle')).toBeChecked();
+            await selectCharacterByName(page, 'Ash the Cartographer');
+            await page.waitForFunction(() => document.querySelectorAll('#chat .mes').length >= 1, null, { timeout: 30_000 });
+
+            for (const turn of TURNS) {
+                await sendMessageAndAwaitReply(page, turn);
+            }
+
+            await setMgSettings(page, {
+                enabled: true,
+                autoExtractionEnabled: true,
+                extractMode: 'crawl',
+            });
+            // Auxiliary tasks default to built-in `plugin-only` (`stream_openai: false`).
+            // Select `luker:current-preset` so crawl and extraction follow the active
+            // main preset's streaming flag (`stream: true`).
+            const settingsLens = await openMemoryWorkspace(page, { subview: 'settings' });
+            await selectGroupedPresetOption(
+                page,
+                settingsLens.locator('.ml-settings [data-field-key="extractPresetName"] .luker-gpselect').first(),
+                'luker:current-preset',
+            );
+            await fillMgGraph(page, { closeAfter: true });
+
+            await expect.poll(() => mock.requests.filter(isCrawlRecord).length, { timeout: 120_000 })
+                .toBeGreaterThanOrEqual(1);
+
+            const firstCrawl = mock.requests.find(isCrawlRecord).body;
+            const crawlToolNames = toolNamesOf(firstCrawl);
+            for (const expected of [
+                'luker_rpg_extract_crawl_inspect',
+                'luker_rpg_extract_crawl_neighbors',
+                'luker_rpg_extract_crawl_search',
+                'luker_rpg_extract_crawl_done',
+            ]) {
+                expect(crawlToolNames).toContain(expected);
+            }
+
+            const firstCrawlUser = userPromptOf(firstCrawl);
+            expect(firstCrawlUser).toContain('<dialogue_batch>');
+            expect(firstCrawlUser).toContain('<candidate_nodes>');
+            expect(firstCrawlUser).toContain('half-folded chart');
+            expect(firstCrawlUser).not.toContain('\\n');
+
+            const crawlSystem = firstCrawl.messages.filter(m => m?.role === 'system').map(m => String(m.content ?? '')).join('\n');
+            expect(crawlSystem).toContain('memory-graph crawler');
+
+            await expect.poll(() => mock.requests.filter(isCrawlRecord).filter(r => userPromptOf(r.body).includes('not_found')).length, {
+                message: 'bogus inspect must surface a not_found error observation to the next round',
+                timeout: 120_000,
+            }).toBeGreaterThanOrEqual(1);
+
+            await expect.poll(() => mock.requests.filter(isExtractionRecord).length, { timeout: 120_000 })
+                .toBeGreaterThanOrEqual(2);
+
+            expect(mock.requests.filter(isExtractionRecord).map(r => userPromptOf(r.body)).join('\n')).toContain('crawled_local_slice');
+
+            const readTotals = () => mock.requests.filter(isExtractionRecord).map(r => {
+                const m = /semantic_node_total\\?"?\s*:\s*(\d+)/.exec(JSON.stringify(r.body.messages));
+                return m ? Number(m[1]) : null;
+            }).filter(v => v !== null);
+            expect(readTotals().length, 'semantic_node_total must appear in extraction payloads').toBeGreaterThanOrEqual(1);
+            await expect.poll(() => readTotals().some(v => v >= 1), {
+                message: 'later extraction batches must see a nonzero as-of graph total',
+                timeout: 120_000,
+            }).toBe(true);
+            for (const total of readTotals()) {
+                expect(Number.isInteger(total) && total >= 0).toBe(true);
+            }
+
+            for (const record of mock.requests.filter(r => isCrawlRecord(r) || isExtractionRecord(r))) {
+                expect(record.body?.stream === true, 'memory-graph request stream flag must be true').toBe(true);
+            }
         } finally {
             await mock?.stop();
         }
