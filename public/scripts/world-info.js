@@ -656,7 +656,7 @@ function getEntryActivationTrace(scopeKey, worldName, uid) {
     if (!bucket) {
         return null;
     }
-    return bucket.get(`${String(worldName || '')}.${String(uid || '')}`) || null;
+    return bucket.get(`${String(worldName ?? '')}.${String(uid ?? '')}`) || null;
 }
 
 function cloneTraceValue(value) {
