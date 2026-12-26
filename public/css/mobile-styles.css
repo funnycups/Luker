@@ -821,10 +821,6 @@
         background: transparent !important;
     }
 
-    #WorldInfo #world_popup_entries_list > .world_entry .wi-entry-drag-handle {
-        display: none;
-    }
-
     #WorldInfo #world_popup_entries_list > .world_entry .wi-entry-header-main {
         grid-column: 1;
         grid-row: 1;
@@ -836,11 +832,16 @@
         overflow: visible;
     }
 
+    #WorldInfo #world_popup_entries_list > .world_entry .wi-entry-header-main:has(> .wi-entry-drag-handle) {
+        grid-template-columns: 24px 24px 24px minmax(0, 1fr) 24px;
+    }
+
     /* This wrapper has no visual or interactive role; its children join the header grid. */
     #WorldInfo #world_popup_entries_list > .world_entry .wi-entry-header-fields {
         display: contents;
     }
 
+    #WorldInfo #world_popup_entries_list > .world_entry .wi-entry-drag-handle,
     #WorldInfo #world_popup_entries_list > .world_entry .wi-entry-toggle,
     #WorldInfo #world_popup_entries_list > .world_entry .wi-entry-enabled-toggle,
     #WorldInfo #world_popup_entries_list > .world_entry .wi-entry-bulk-select,
@@ -861,6 +862,7 @@
     }
 
     /* Keep the header controls compact like the original 24px controls. */
+    #WorldInfo #world_popup_entries_list > .world_entry .wi-entry-drag-handle,
     #WorldInfo #world_popup_entries_list > .world_entry .wi-entry-toggle,
     #WorldInfo #world_popup_entries_list > .world_entry .wi-entry-enabled-toggle,
     #WorldInfo #world_popup_entries_list > .world_entry .wi-entry-bulk-select {
@@ -873,6 +875,7 @@
         border-radius: 6px;
     }
 
+    #WorldInfo #world_popup_entries_list > .world_entry .wi-entry-drag-handle,
     #WorldInfo #world_popup_entries_list > .world_entry .wi-entry-toggle,
     #WorldInfo #world_popup_entries_list > .world_entry .wi-entry-enabled-toggle {
         border: 1px solid transparent;
@@ -881,6 +884,18 @@
             background-color var(--animation-duration-2x),
             border-color var(--animation-duration-2x),
             opacity var(--animation-duration-2x);
+    }
+
+    #WorldInfo #world_popup_entries_list > .world_entry .wi-entry-drag-handle {
+        grid-column: 1;
+        grid-row: 1;
+        align-self: center;
+        cursor: grab;
+        touch-action: none;
+    }
+
+    #WorldInfo #world_popup_entries_list > .world_entry .wi-entry-drag-handle:active {
+        cursor: grabbing;
     }
 
     #WorldInfo #world_popup_entries_list > .world_entry .wi-entry-toggle {
@@ -926,13 +941,29 @@
         flex: none;
     }
 
-    /* Lives inside header-main's fourth track so it vertically centers on the
+    /* Lives inside header-main's last track so it vertically centers on the
        title row (multi-line titles included) together with the status selector. */
     #WorldInfo #world_popup_entries_list > .world_entry .wi-entry-bulk-select {
         grid-column: 4;
         grid-row: 1;
         align-self: center;
         z-index: 1;
+    }
+
+    #WorldInfo #world_popup_entries_list > .world_entry .wi-entry-header-main:has(> .wi-entry-drag-handle) > .wi-entry-toggle {
+        grid-column: 2;
+    }
+
+    #WorldInfo #world_popup_entries_list > .world_entry .wi-entry-header-main:has(> .wi-entry-drag-handle) > .wi-entry-enabled-toggle {
+        grid-column: 3;
+    }
+
+    #WorldInfo #world_popup_entries_list > .world_entry .wi-entry-header-main:has(> .wi-entry-drag-handle) .wi-entry-title-row {
+        grid-column: 4;
+    }
+
+    #WorldInfo #world_popup_entries_list > .world_entry .wi-entry-header-main:has(> .wi-entry-drag-handle) > .wi-entry-bulk-select {
+        grid-column: 5;
     }
 
     #WorldInfo #world_popup_entries_list > .world_entry .wi-entry-injection-grid,
@@ -1016,6 +1047,7 @@
         opacity: 0.6;
     }
 
+    #WorldInfo #world_popup_entries_list > .world_entry .wi-entry-drag-handle:active,
     #WorldInfo #world_popup_entries_list > .world_entry .wi-entry-toggle:active,
     #WorldInfo #world_popup_entries_list > .world_entry .wi-entry-enabled-toggle:active,
     #WorldInfo #world_popup_entries_list > .world_entry .wi-entry-header > .menu_button:active {
@@ -1404,6 +1436,7 @@
 }
 
 @media screen and (max-width: 1000px) and (hover: hover) and (pointer: fine) {
+    #WorldInfo #world_popup_entries_list > .world_entry .wi-entry-drag-handle:hover,
     #WorldInfo #world_popup_entries_list > .world_entry .wi-entry-toggle:hover,
     #WorldInfo #world_popup_entries_list > .world_entry .wi-entry-enabled-toggle:hover,
     #WorldInfo #world_popup_entries_list > .world_entry .wi-entry-bulk-select:not(:has(input:checked)):hover {
@@ -1420,6 +1453,7 @@
 /* Touch screens have no stable hover state. Keep the controls transparent at
    rest and let the existing :active feedback communicate a press instead. */
 @media screen and (max-width: 1000px) and (hover: none) {
+    #WorldInfo #world_popup_entries_list > .world_entry .wi-entry-drag-handle:hover:not(:active),
     #WorldInfo #world_popup_entries_list > .world_entry .wi-entry-toggle:hover:not(:active),
     #WorldInfo #world_popup_entries_list > .world_entry .wi-entry-enabled-toggle:hover:not(:active),
     #WorldInfo #world_popup_entries_list > .world_entry .wi-entry-bulk-select:not(:has(input:checked)):hover:not(:active) {

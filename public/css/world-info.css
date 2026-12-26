@@ -832,7 +832,8 @@
         margin-left: 6px;
     }
 
-    /* PC header order: bulk selection, enabled state, then the drawer toggle. */
+    /* PC header order: drag handle (custom sort), bulk selection, enabled state, then the drawer toggle. */
+    #WorldInfo .world_entry .wi-entry-header-main > .wi-entry-drag-handle { order: 0; flex: 0 0 auto; touch-action: none; }
     #WorldInfo .world_entry .wi-entry-header-main > .wi-entry-bulk-select { order: 1; }
     #WorldInfo .world_entry .wi-entry-header-main > .wi-entry-enabled-toggle { order: 2; }
     #WorldInfo .world_entry .wi-entry-header-main > .wi-entry-toggle { order: 3; }

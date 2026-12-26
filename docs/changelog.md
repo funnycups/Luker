@@ -114,6 +114,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Redesigned character primary and additional, chat, and persona lorebook binding dialogs with searchable selection, inline lorebook creation, role swapping, and missing-book indicators.
 - Fixed importing and saving World Info and presets whose names end with periods, normalized unsupported filename characters in embedded character card lorebooks, and surfaced server error details when saving or importing World Info fails.
 - Fixed character filter rules remaining uninitialized when converting embedded character lorebooks or loading World Info in batches.
+- Fixed World Info custom-sort drag handles being hidden on mobile and narrow viewports and wrapping onto a separate line on narrow desktop screens.
 
 ### Presets
 
