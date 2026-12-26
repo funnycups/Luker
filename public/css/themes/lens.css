@@ -1269,6 +1269,70 @@ pre .code-wrap-toggle.is-active {
     color: inherit !important;
 }
 
+/* 自研下拉选择器与世界书标签输入：与透镜四套配色统一质感，保持零 !important 以让位给工作台表面与用户自定义 CSS */
+.luker-select-panel,
+.luker-select-ctx-menu,
+.luker-tag-suggestions {
+    background-color: var(--lt-panel);
+    border: 1px solid var(--lt-hair);
+    border-radius: var(--lt-radius-sm);
+    box-shadow: var(--lt-shadow-lg);
+    -webkit-backdrop-filter: var(--lt-backdrop);
+    backdrop-filter: var(--lt-backdrop);
+    color: var(--lt-ink);
+}
+
+.luker-select-trigger:where(.text_pole),
+.luker-select-search__input:where(.text_pole),
+.luker-tag-input:where(.text_pole) {
+    background-color: var(--lt-field);
+    border: 1px solid var(--lt-hair);
+    border-radius: var(--lt-radius-sm);
+    color: var(--lt-ink);
+}
+
+.luker-select.is-open .luker-select-trigger:where(.text_pole),
+.luker-tag-input:where(.text_pole).is-focused,
+.luker-tag-input:where(.text_pole).is-open {
+    border-color: var(--lt-accent-line);
+    box-shadow: 0 0 0 3px var(--lt-accent-soft);
+}
+
+.luker-select-group:hover,
+.luker-select-group[data-active="true"],
+.luker-select-option:hover:not(:disabled):not(.is-disabled),
+.luker-select-option[data-active="true"],
+.luker-select-ctx-menu__item:not(.is-label):hover,
+.luker-tag-suggestion:hover,
+.luker-tag-suggestion[data-active="true"] {
+    background-color: var(--lt-fill-2);
+    color: var(--lt-ink);
+}
+
+.luker-select-option.is-selected,
+.luker-select-ctx-menu__item.is-active {
+    background-color: var(--lt-accent-soft);
+    color: var(--lt-accent);
+}
+
+.luker-select-chip,
+.luker-tag-chip {
+    color: var(--lt-accent);
+    background-color: var(--lt-accent-soft);
+    border-color: transparent;
+    border-radius: 6px;
+}
+
+.luker-tag-chip:hover {
+    border-color: var(--lt-accent-line);
+    background-color: var(--lt-accent-soft);
+}
+
+.luker-select-bulk-toolbar {
+    background-color: var(--lt-field);
+    border-top-color: var(--lt-hair);
+}
+
 /* 提示（随夜空 / 晨雾 / 墨玉 / 素笺四套配色统一质感与语义强调色） */
 #toast-container > .toast {
     --toast-accent: var(--lt-accent);

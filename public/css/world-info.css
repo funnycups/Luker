@@ -1205,7 +1205,7 @@
 }
 
 .regex_item .regex_icon {
-    background-color: var(--black30a);
+    background-color: color-mix(in srgb, var(--SmartThemeBodyColor, #e8e8ec) 8%, transparent);
     color: var(--SmartThemeBodyColor);
     border: 1px solid var(--SmartThemeBorderColor);
     border-radius: 7px;

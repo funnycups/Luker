@@ -344,12 +344,22 @@ function filterModelForQuery(model, rawQuery, matchOption = null) {
     };
 }
 
+const LUKER_SURFACE_SELECTOR = '.wbench, .mlens, .olens, .rpdock, .lw-surface';
+
 function resolveMountTarget(trigger) {
     const dialog = trigger.closest('dialog[open]');
     if (dialog) return dialog;
-    const surface = trigger.closest('.wbench, .mlens, .olens, .rpdock, .lw-surface');
+    const surface = trigger.closest(LUKER_SURFACE_SELECTOR);
     if (surface) return surface;
     return trigger.ownerDocument?.body || document.body;
+}
+
+function shouldInheritTextPole(selectEl, wrapper, classicTextPole) {
+    if (typeof classicTextPole === 'boolean') return classicTextPole;
+    if (selectEl.classList.contains('lw-select') || wrapper.classList.contains('ol-select')) {
+        return false;
+    }
+    return !wrapper.closest(LUKER_SURFACE_SELECTOR);
 }
 
 function isCoarseTouchDevice(win) {
@@ -465,6 +475,7 @@ export function enhanceLukerSelect(selectEl, options = {}) {
         translate: null,
         ownedWrapper: false,
         compatClassPrefix: '',
+        classicTextPole: undefined,
         ...options,
     };
 
@@ -503,9 +514,10 @@ export function enhanceLukerSelect(selectEl, options = {}) {
     const caretSpan = h('span', { class: cls(compat, 'luker-select-trigger__caret'), 'aria-hidden': 'true' },
         sharedIcon('chevronDown', { size: 13 }));
 
+    const useTextPole = shouldInheritTextPole(selectEl, wrapper, cfg.classicTextPole);
     const trigger = isMultiple
         ? h('div', {
-            class: cls(compat, 'luker-select-trigger', 'is-multiple'),
+            class: cls(compat, 'luker-select-trigger', 'is-multiple', useTextPole ? 'text_pole' : ''),
             role: 'combobox',
             tabindex: '0',
             'aria-haspopup': 'listbox',
@@ -514,7 +526,7 @@ export function enhanceLukerSelect(selectEl, options = {}) {
         }, chipsWrap, caretSpan)
         : h('button', {
             type: 'button',
-            class: cls(compat, 'luker-select-trigger'),
+            class: cls(compat, 'luker-select-trigger', useTextPole ? 'text_pole' : ''),
             role: 'combobox',
             'aria-haspopup': 'listbox',
             'aria-expanded': 'false',
@@ -1433,12 +1445,16 @@ export function enhanceLukerSelect(selectEl, options = {}) {
         const i18n = getI18n();
         const placeholderText = cfg.searchPlaceholder || i18n('Search...');
         const showSearch = shouldShowSearch();
+        const mountContainer = resolveMountTarget(trigger);
+        const useSearchTextPole = trigger.classList.contains('text_pole')
+            && !trigger.closest(LUKER_SURFACE_SELECTOR)
+            && !mountContainer.closest(LUKER_SURFACE_SELECTOR);
 
         if (showSearch) {
             const clearLabel = i18n('Clear search');
             searchInput = h('input', {
                 type: 'search',
-                class: cls(compat, 'luker-select-search__input'),
+                class: cls(compat, 'luker-select-search__input', useSearchTextPole ? 'text_pole' : ''),
                 placeholder: placeholderText,
                 'aria-label': placeholderText,
                 autocomplete: 'off',
@@ -1497,7 +1513,6 @@ export function enhanceLukerSelect(selectEl, options = {}) {
             'aria-label': trigger.getAttribute('aria-label') || placeholderText,
         }, searchWrap, groupToolbarEl, listEl);
 
-        const mountContainer = resolveMountTarget(trigger);
         mountContainer.appendChild(panel);
 
         if (typeof panel.showPopover === 'function') {
@@ -1945,6 +1960,7 @@ export function createLukerSelect({
     dataset = null,
     translate = null,
     compatClassPrefix = '',
+    classicTextPole = undefined,
 } = {}) {
     const isMulti = mode === 'multiple' || Boolean(multiple);
     const selectEl = document.createElement('select');
@@ -1992,6 +2008,7 @@ export function createLukerSelect({
         translate,
         ownedWrapper: true,
         compatClassPrefix,
+        classicTextPole,
     });
 
     if (value !== undefined) {

@@ -1,21 +1,42 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* Zero-jQuery tag input component — dual-themed for Classic ST & Workbench/Lens. */
 
+:root {
+    --luker-tag-field-bg: var(--lt-field, color-mix(in srgb, var(--SmartThemeBodyColor, #e8e8ec) 5%, var(--SmartThemeBlurTintColor, #1c1d22)));
+    --luker-tag-chip-bg: color-mix(in srgb, var(--SmartThemeBodyColor, #e8e8ec) 8%, transparent);
+    --luker-tag-chip-hover-bg: color-mix(in srgb, var(--SmartThemeBodyColor, #e8e8ec) 13%, transparent);
+    --luker-tag-hover-bg: color-mix(in srgb, var(--SmartThemeBodyColor, #e8e8ec) 10%, transparent);
+    --luker-tag-remove-hover-bg: color-mix(in srgb, var(--SmartThemeBodyColor, #e8e8ec) 16%, transparent);
+    --luker-tag-shadow: 0 10px 28px color-mix(in srgb, var(--SmartThemeShadowColor, rgba(0, 0, 0, 0.42)) 70%, rgba(0, 0, 0, 0.28));
+}
+
+html[data-theme-luminance="light"] {
+    --luker-tag-field-bg: var(--lt-field, color-mix(in srgb, var(--SmartThemeBodyColor, #1e293b) 6%, var(--SmartThemeBlurTintColor, #ffffff)));
+    --luker-tag-shadow: 0 10px 28px color-mix(in srgb, var(--SmartThemeShadowColor, rgba(15, 23, 42, 0.16)) 55%, rgba(15, 23, 42, 0.1));
+}
+
+/* Keep surface properties at single-class specificity so later theme .text_pole rules override seamlessly;
+   guard structural flex layout at higher specificity so external .text_pole margins/height cannot clip multi-line chips. */
 .luker-tag-input {
+    min-height: 32px;
+    padding: 3px 6px;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.25));
+    border-radius: 5px;
+    background-color: var(--luker-tag-field-bg);
+    color: var(--SmartThemeBodyColor, inherit);
+    cursor: text;
+    transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.luker-tag-input[data-tag-input-enhanced="1"] {
     position: relative;
     display: flex;
     align-items: stretch;
     width: 100%;
     min-width: 0;
-    min-height: 32px;
-    padding: 3px 6px;
+    height: auto;
+    margin: 0;
     box-sizing: border-box;
-    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.25));
-    border-radius: 5px;
-    background-color: var(--black30a, rgba(0, 0, 0, 0.3));
-    color: var(--SmartThemeBodyColor, inherit);
-    cursor: text;
-    transition: border-color 140ms ease, background-color 140ms ease;
 }
 
 .luker-tag-input[hidden],
@@ -66,7 +87,7 @@
     padding: 2px 6px;
     border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.22));
     border-radius: 4px;
-    background-color: rgba(255, 255, 255, 0.08);
+    background-color: var(--luker-tag-chip-bg);
     color: inherit;
     font-size: 0.9em;
     line-height: 1.3;
@@ -76,7 +97,7 @@
 
 .luker-tag-chip:hover {
     border-color: var(--SmartThemeQuoteColor, #3fd0b4);
-    background-color: rgba(255, 255, 255, 0.13);
+    background-color: var(--luker-tag-chip-hover-bg);
 }
 
 .luker-tag-chip:focus-visible {
@@ -108,26 +129,31 @@
 
 .luker-tag-chip__remove:hover:not(:disabled) {
     opacity: 1;
-    background: rgba(255, 255, 255, 0.16);
+    background: var(--luker-tag-remove-hover-bg);
 }
 
 .luker-tag-chip__remove:disabled {
     cursor: not-allowed;
 }
 
-.luker-tag-input__field {
+.luker-tag-input input.luker-tag-input__field {
     flex: 1 1 80px;
+    width: auto;
     min-width: 60px;
+    height: auto;
     min-height: 24px;
     padding: 1px 4px;
-    margin: 0;
-    border: 0;
-    background: transparent;
+    margin: 0 !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    background: transparent !important;
+    background-color: transparent !important;
+    box-shadow: none !important;
     color: inherit;
     font: inherit;
     font-size: inherit;
     line-height: 1.3;
-    outline: none;
+    outline: none !important;
     box-sizing: border-box;
 }
 
@@ -155,7 +181,7 @@
     border-radius: 6px;
     background-color: var(--SmartThemeBlurTintColor, #1c1d22);
     color: var(--SmartThemeBodyColor, #e8e8ec);
-    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
+    box-shadow: var(--luker-tag-shadow);
     font-size: var(--popup-fs, calc(var(--luker-tag-font-base) * 13 / 15));
 }
 
@@ -179,7 +205,7 @@
 
 .luker-tag-suggestion:hover,
 .luker-tag-suggestion[data-active="true"] {
-    background-color: rgba(255, 255, 255, 0.1);
+    background-color: var(--luker-tag-hover-bg);
 }
 
 .luker-tag-suggestion__text {
@@ -217,10 +243,17 @@
     color: var(--lw-text);
 }
 
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .luker-tag-chip:hover {
+    border-color: var(--lw-accent);
+    background-color: var(--lw-hover);
+}
+
 :is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .luker-tag-suggestions {
     border-color: var(--lw-border-strong);
     border-radius: var(--lw-r, 8px);
     background-color: var(--lw-surface);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
     color: var(--lw-text);
     box-shadow: var(--lw-shadow-pop, 0 12px 28px rgba(0, 0, 0, 0.35));
     font-size: 12.5px;
@@ -253,12 +286,12 @@
         height: 22px;
     }
 
-    .luker-tag-input__field {
+    .luker-tag-input input.luker-tag-input__field {
         min-height: 28px;
         font-size: var(--popup-fs-md, calc(var(--mainFontSize, calc(var(--fontScale, 1) * 15px)) * 14 / 15));
     }
 
-    :is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .luker-tag-input__field {
+    :is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .luker-tag-input input.luker-tag-input__field {
         font-size: 14px;
     }
 

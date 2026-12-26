@@ -1,6 +1,23 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* Unified zero-jQuery select component — dual-themed for Classic ST & Workbench/Lens. */
 
+:root {
+    --luker-select-field-bg: var(--lt-field, color-mix(in srgb, var(--SmartThemeBodyColor, #e8e8ec) 5%, var(--SmartThemeBlurTintColor, #1c1d22)));
+    --luker-select-subtle-bg: color-mix(in srgb, var(--SmartThemeBodyColor, #e8e8ec) 8%, transparent);
+    --luker-select-hover-bg: color-mix(in srgb, var(--SmartThemeBodyColor, #e8e8ec) 10%, transparent);
+    --luker-select-hover-strong-bg: color-mix(in srgb, var(--SmartThemeBodyColor, #e8e8ec) 14%, transparent);
+    --luker-select-selected-bg: color-mix(in srgb, var(--SmartThemeQuoteColor, #3fd0b4) 16%, transparent);
+    --luker-select-danger-bg: color-mix(in srgb, var(--warning, #e0604f) 14%, transparent);
+    --luker-select-shadow: 0 10px 28px color-mix(in srgb, var(--SmartThemeShadowColor, rgba(0, 0, 0, 0.42)) 70%, rgba(0, 0, 0, 0.28));
+    --luker-select-ctx-shadow: 0 12px 30px color-mix(in srgb, var(--SmartThemeShadowColor, rgba(0, 0, 0, 0.48)) 72%, rgba(0, 0, 0, 0.3));
+}
+
+html[data-theme-luminance="light"] {
+    --luker-select-field-bg: var(--lt-field, color-mix(in srgb, var(--SmartThemeBodyColor, #1e293b) 6%, var(--SmartThemeBlurTintColor, #ffffff)));
+    --luker-select-shadow: 0 10px 28px color-mix(in srgb, var(--SmartThemeShadowColor, rgba(15, 23, 42, 0.16)) 55%, rgba(15, 23, 42, 0.1));
+    --luker-select-ctx-shadow: 0 12px 30px color-mix(in srgb, var(--SmartThemeShadowColor, rgba(15, 23, 42, 0.18)) 60%, rgba(15, 23, 42, 0.12));
+}
+
 .luker-select {
     position: relative;
     display: inline-flex;
@@ -38,20 +55,14 @@
 }
 
 /* ---- Trigger (Classic ST default theme) ---- */
+/* Keep surface properties at single-class specificity so later theme .text_pole rules override seamlessly;
+   guard structural flex layout at higher specificity so external .text_pole margins/display cannot break alignment. */
 .luker-select-trigger {
-    display: inline-flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 6px;
-    width: 100%;
-    min-width: 0;
     min-height: 30px;
     padding: 4px 8px;
-    margin: 0;
-    box-sizing: border-box;
     border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.25));
     border-radius: 5px;
-    background-color: var(--black30a, rgba(0, 0, 0, 0.3));
+    background-color: var(--luker-select-field-bg);
     color: var(--SmartThemeBodyColor, inherit);
     font: inherit;
     font-size: inherit;
@@ -61,13 +72,26 @@
     transition: border-color 140ms ease, background-color 140ms ease;
 }
 
+.luker-select > .luker-select-trigger {
+    display: inline-flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    width: 100%;
+    min-width: 0;
+    height: auto;
+    margin: 0;
+    box-sizing: border-box;
+}
+
 .luker-select.has-clear .luker-select-trigger__label,
 .luker-select.has-clear .luker-select-chips {
     padding-inline-end: 22px;
 }
 
-.luker-select-trigger.is-multiple {
+.luker-select > .luker-select-trigger.is-multiple {
     align-items: center;
+    height: auto;
     min-height: 32px;
     padding: 3px 8px;
 }
@@ -139,7 +163,7 @@
 
 .luker-select-clear:hover {
     opacity: 1;
-    background: rgba(255, 255, 255, 0.12);
+    background: var(--luker-select-hover-strong-bg);
 }
 
 /* ---- Multi-select chips ---- */
@@ -160,7 +184,7 @@
     padding: 2px 6px;
     border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.2));
     border-radius: 4px;
-    background-color: rgba(255, 255, 255, 0.08);
+    background-color: var(--luker-select-subtle-bg);
     font-size: 0.9em;
     line-height: 1.25;
 }
@@ -191,7 +215,7 @@
 
 .luker-select-chip__remove:hover:not(:disabled) {
     opacity: 1;
-    background: rgba(255, 255, 255, 0.16);
+    background: var(--luker-select-hover-strong-bg);
 }
 
 /* ---- Behavior-summary visual mirroring from hidden native <select> ---- */
@@ -204,7 +228,7 @@
     outline: 1.5px solid var(--lw-accent, var(--SmartThemeQuoteColor, #3fd0b4));
     outline-offset: 2px;
     border-radius: var(--lw-r-xs, 4px);
-    background-color: var(--lw-accent-soft, rgba(63, 208, 180, 0.08));
+    background-color: var(--lw-accent-soft, color-mix(in srgb, var(--SmartThemeQuoteColor, #3fd0b4) 10%, transparent));
 }
 
 .luker-select:has(> .luker-select-native.luker-bsum-field-pulse) .luker-select-trigger {
@@ -237,7 +261,7 @@
     border-radius: 6px;
     background-color: var(--SmartThemeBlurTintColor, #1c1d22);
     color: var(--SmartThemeBodyColor, #e8e8ec);
-    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
+    box-shadow: var(--luker-select-shadow);
     overflow: hidden;
     font-size: var(--luker-select-fs);
 }
@@ -252,19 +276,24 @@
 }
 
 .luker-select-search__input {
-    width: 100%;
-    min-width: 0;
-    height: 30px;
-    padding: 0 26px 0 8px;
-    margin: 0;
-    box-sizing: border-box;
+    min-height: 30px;
+    height: auto;
+    padding: 4px 26px 4px 8px;
     border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.2));
     border-radius: 4px;
-    background-color: var(--black30a, rgba(0, 0, 0, 0.28));
+    background-color: var(--luker-select-field-bg);
     color: inherit;
     font: inherit;
     font-size: var(--luker-select-fs-sm);
     outline: none;
+}
+
+.luker-select-search > .luker-select-search__input {
+    width: 100%;
+    min-width: 0;
+    margin: 0;
+    padding-inline-end: 26px;
+    box-sizing: border-box;
 }
 
 .luker-select-search__input:focus {
@@ -300,7 +329,7 @@
 
 .luker-select-search__clear:hover {
     opacity: 1;
-    background: rgba(255, 255, 255, 0.1);
+    background: var(--luker-select-hover-bg);
 }
 
 .luker-select-group-toolbar {
@@ -329,7 +358,7 @@
 
 .luker-select-group-toolbar__new:hover {
     opacity: 1;
-    background: rgba(255, 255, 255, 0.08);
+    background: var(--luker-select-subtle-bg);
 }
 
 .luker-select-list {
@@ -374,7 +403,7 @@
 
 .luker-select-group:hover,
 .luker-select-group[data-active="true"] {
-    background-color: rgba(255, 255, 255, 0.08);
+    background-color: var(--luker-select-subtle-bg);
     opacity: 1;
 }
 
@@ -435,14 +464,14 @@
 .luker-select-option__group:hover,
 .luker-select-option__group.is-menu-selected {
     opacity: 1;
-    background: rgba(255, 255, 255, 0.14);
+    background: var(--luker-select-hover-strong-bg);
 }
 
 .luker-select-group__action.is-danger:hover,
 .luker-select-option__delete:hover {
     opacity: 1;
-    color: var(--warning, #f07178);
-    background: rgba(240, 113, 120, 0.14);
+    color: var(--warning, #e0604f);
+    background: var(--luker-select-danger-bg);
 }
 
 .luker-select-option__checkbox {
@@ -457,11 +486,11 @@
 
 .luker-select-option:hover:not(:disabled):not(.is-disabled),
 .luker-select-option[data-active="true"] {
-    background-color: rgba(255, 255, 255, 0.1);
+    background-color: var(--luker-select-hover-bg);
 }
 
 .luker-select-option.is-selected {
-    background-color: rgba(63, 208, 180, 0.14);
+    background-color: var(--luker-select-selected-bg);
     font-weight: 500;
 }
 
@@ -506,7 +535,7 @@
     gap: 8px;
     padding: 6px 8px;
     border-top: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.18));
-    background-color: var(--black30a, rgba(0, 0, 0, 0.25));
+    background-color: var(--luker-select-field-bg);
     font-size: var(--luker-select-fs-xs);
 }
 
@@ -553,13 +582,13 @@
 .luker-select-bulk-toolbar__export:hover,
 .luker-select-bulk-toolbar__clear:hover {
     opacity: 1;
-    background: rgba(255, 255, 255, 0.1);
+    background: var(--luker-select-hover-bg);
 }
 
 .luker-select-bulk-toolbar__delete:hover {
-    border-color: var(--warning, #f07178);
-    color: var(--warning, #f07178);
-    background: rgba(240, 113, 120, 0.14);
+    border-color: var(--warning, #e0604f);
+    color: var(--warning, #e0604f);
+    background: var(--luker-select-danger-bg);
 }
 
 /* Hide per-row/group actions and the group toolbar while batch selection is active. */
@@ -584,7 +613,7 @@
     border-radius: 6px;
     background-color: var(--SmartThemeBlurTintColor, #1c1d22);
     color: var(--SmartThemeBodyColor, #e8e8ec);
-    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.48);
+    box-shadow: var(--luker-select-ctx-shadow);
     font-size: var(--luker-select-fs-sm);
 }
 
@@ -617,17 +646,17 @@
 }
 
 .luker-select-ctx-menu__item:not(.is-label):hover {
-    background: rgba(255, 255, 255, 0.1);
+    background: var(--luker-select-hover-bg);
 }
 
 .luker-select-ctx-menu__item.is-active {
-    background: rgba(63, 208, 180, 0.14);
+    background: var(--luker-select-selected-bg);
     font-weight: 500;
 }
 
 .luker-select-ctx-menu__item.is-remove:hover {
-    color: var(--warning, #f07178);
-    background: rgba(240, 113, 120, 0.14);
+    color: var(--warning, #e0604f);
+    background: var(--luker-select-danger-bg);
 }
 
 /* ---- Workbench & Lens surface theme (--lw-* tokens) ---- */
@@ -687,6 +716,8 @@
     border: 1px solid var(--lw-border-strong);
     border-radius: var(--lw-r, 8px);
     background-color: var(--lw-surface);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
     color: var(--lw-text);
     box-shadow: var(--lw-shadow-pop, 0 12px 28px rgba(0, 0, 0, 0.35));
     font-size: var(--luker-select-fs);
@@ -735,6 +766,7 @@
 :is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .luker-select-option.is-selected,
 :is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .luker-select-ctx-menu__item.is-active {
     background-color: var(--lw-accent-soft, rgba(63, 208, 180, 0.14));
+    color: var(--lw-text);
 }
 
 :is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .luker-select-option__check {
@@ -764,7 +796,7 @@
     }
 
     .luker-select-search__input {
-        height: 36px;
+        min-height: 36px;
         font-size: var(--luker-select-fs-md);
     }
 

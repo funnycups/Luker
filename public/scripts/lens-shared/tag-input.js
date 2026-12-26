@@ -70,12 +70,22 @@ function normalizeTagList(rawValues) {
     return rawValues.map((val) => String(val ?? '').trim()).filter(Boolean);
 }
 
+const LUKER_SURFACE_SELECTOR = '.wbench, .mlens, .olens, .rpdock, .lw-surface';
+
 function resolveMountTarget(anchor) {
     const dialog = anchor.closest('dialog[open]');
     if (dialog) return dialog;
-    const surface = anchor.closest('.wbench, .mlens, .olens, .rpdock, .lw-surface');
+    const surface = anchor.closest(LUKER_SURFACE_SELECTOR);
     if (surface) return surface;
     return anchor.ownerDocument?.body || document.body;
+}
+
+function shouldInheritTextPole(selectEl, wrapper, classicTextPole) {
+    if (typeof classicTextPole === 'boolean') return classicTextPole;
+    if (selectEl.classList.contains('lw-select')) {
+        return false;
+    }
+    return !wrapper.closest(LUKER_SURFACE_SELECTOR);
 }
 
 function readBackingValues(selectEl) {
@@ -146,6 +156,7 @@ export function enhanceLukerTagInput(selectEl, options = {}) {
         onChipClick: null,
         translate: null,
         wrapperClassName: '',
+        classicTextPole: undefined,
         ...options,
     };
 
@@ -172,6 +183,9 @@ export function enhanceLukerTagInput(selectEl, options = {}) {
         selectEl.parentNode.insertBefore(wrapper, selectEl);
     }
     wrapper.appendChild(selectEl);
+    if (shouldInheritTextPole(selectEl, wrapper, cfg.classicTextPole)) {
+        wrapper.classList.add('text_pole');
+    }
 
     selectEl.classList.add('luker-tag-input-native');
     selectEl.setAttribute('tabindex', '-1');

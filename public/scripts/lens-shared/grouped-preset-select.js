@@ -86,6 +86,7 @@ export function createGroupedPresetSelect(options = {}) {
         searchPlaceholder: options.searchPlaceholder || translateKey(translateFn, 'Search presets...'),
         emptyText: options.emptyText || translateKey(translateFn, 'No matching presets'),
         compatClassPrefix: COMPAT_PREFIX,
+        classicTextPole: options.classicTextPole ?? false,
     });
 }
 
