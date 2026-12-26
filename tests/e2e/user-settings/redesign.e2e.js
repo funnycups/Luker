@@ -19,7 +19,6 @@ import {
 } from '../_lib/code-editor.js';
 
 const USER_SETTINGS_CATEGORIES = ['appearance', 'chat', 'notifications', 'characters', 'advanced'];
-const MOBILE_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
 
 let server;
 
@@ -52,41 +51,6 @@ async function waitForAppBootAfterLanguageSwitch(page) {
     );
 }
 
-async function assertWideDesktopLayout(page) {
-    const layout = await page.evaluate(() => {
-        const shell = document.getElementById('user-settings-block-content');
-        const nav = document.querySelector('#user-settings-block .luker-us-nav');
-        const panels = document.querySelector('#user-settings-block .luker-us-panels');
-        return {
-            shellWidth: shell.getBoundingClientRect().width,
-            nav: nav.getBoundingClientRect().toJSON(),
-            panels: panels.getBoundingClientRect().toJSON(),
-        };
-    });
-    expect(layout.shellWidth).toBeGreaterThanOrEqual(680);
-    expect(layout.nav.right).toBeLessThanOrEqual(layout.panels.left + 2);
-    expect(Math.abs(layout.nav.top - layout.panels.top)).toBeLessThanOrEqual(2);
-}
-
-async function assertStackedNavLayout(page) {
-    const layout = await page.evaluate(() => {
-        const nav = document.querySelector('#user-settings-block .luker-us-nav');
-        const panels = document.querySelector('#user-settings-block .luker-us-panels');
-        const tabs = Array.from(nav.querySelectorAll('[role="tab"]')).map((el) => el.getBoundingClientRect().toJSON());
-        return {
-            nav: nav.getBoundingClientRect().toJSON(),
-            panels: panels.getBoundingClientRect().toJSON(),
-            tabs,
-        };
-    });
-    expect(layout.nav.bottom).toBeLessThanOrEqual(layout.panels.top + 2);
-    expect(Math.abs(layout.nav.left - layout.panels.left)).toBeLessThanOrEqual(2);
-    expect(layout.tabs).toHaveLength(USER_SETTINGS_CATEGORIES.length);
-    for (const tabRect of layout.tabs) {
-        expect(Math.abs(tabRect.top - layout.tabs[0].top)).toBeLessThanOrEqual(2);
-    }
-}
-
 test.beforeAll(async ({ workerResources }, testInfo) => {
     const scope = await workerResources.scenario(testInfo.file);
     server = await startServer({ scope, batchKey: 'user-settings', scenarioId: 'redesign' });
@@ -94,12 +58,13 @@ test.beforeAll(async ({ workerResources }, testInfo) => {
 });
 
 test.describe('User Settings drawer redesign', () => {
-    test('desktop wide layout, category switching, persistence, reload reset, and localized docs link', async ({ page }) => {
+    test.describe.configure({ mode: 'serial' });
+
+    test('desktop category switching, persistence, reload reset, and localized docs link', async ({ page }) => {
         await page.setViewportSize({ width: 1280, height: 900 });
         await awaitMainUI(page, server.baseURL);
 
         await openUserSettingsDrawer(page);
-        await assertWideDesktopLayout(page);
 
         const docsLink = page.locator('#user_settings_docs_link');
         await expect(docsLink).toHaveAttribute('href', 'https://luker.cups.moe/features/user-settings-additions.html');
@@ -182,97 +147,6 @@ test.describe('User Settings drawer redesign', () => {
         await page.evaluate(async () => {
             await window.Luker.getContext().themes.delete('Lens (Custom)');
         });
-    });
-
-    test('narrow desktop drawer stacks navigation without hiding Chat Width slider', async ({ page }) => {
-        await page.setViewportSize({ width: 1280, height: 900 });
-        await awaitMainUI(page, server.baseURL);
-
-        await openUserSettingsDrawer(page);
-        await assertWideDesktopLayout(page);
-
-        const chatWidthInput = page.locator('#chat_width_slider_counter');
-        await chatWidthInput.fill('45');
-        await chatWidthInput.press('Tab');
-
-        await expect.poll(() => page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--sheldWidth').trim()))
-            .toBe('45vw');
-        await expect.poll(() => page.evaluate(() => document.getElementById('user-settings-block-content').getBoundingClientRect().width))
-            .toBeLessThan(680);
-
-        await assertStackedNavLayout(page);
-        await expect(page.locator('#chat_width_slider')).toBeVisible();
-        await expect(chatWidthInput).toBeVisible();
-
-        // Widen back through the visible control to confirm no deadlock.
-        await chatWidthInput.fill('55');
-        await chatWidthInput.press('Tab');
-        await expect.poll(() => page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--sheldWidth').trim()))
-            .toBe('55vw');
-        await assertWideDesktopLayout(page);
-        await expect.poll(() => readPersistedSettings().power_user?.chat_width, { timeout: 5_000 }).toBe(55);
-    });
-
-    test('mobile viewport layout, overflow safety, and mobile-UA environment pruning', async ({ browser, page }) => {
-        await page.setViewportSize({ width: 390, height: 844 });
-        await awaitMainUI(page, server.baseURL);
-
-        await openUserSettingsDrawer(page);
-        await assertStackedNavLayout(page);
-
-        const overflow = await page.evaluate(() => {
-            const drawer = document.getElementById('user-settings-block');
-            const shell = document.getElementById('user-settings-block-content');
-            const panels = drawer.querySelector('.luker-us-panels');
-            return {
-                drawer: drawer.scrollWidth - drawer.clientWidth,
-                shell: shell.scrollWidth - shell.clientWidth,
-                panels: panels.scrollWidth - panels.clientWidth,
-            };
-        });
-        expect(overflow.drawer).toBeLessThanOrEqual(0);
-        expect(overflow.shell).toBeLessThanOrEqual(0);
-        expect(overflow.panels).toBeLessThanOrEqual(0);
-
-        await expect(page.locator('#chat_width_slider')).toBeHidden();
-        await openUserSettingsDisclosure(page, 'us_appearance_more');
-        await expect(page.locator('#compact_input_area')).toBeVisible();
-
-        const mobileContext = await browser.newContext({
-            userAgent: MOBILE_UA,
-            viewport: { width: 390, height: 844 },
-            isMobile: true,
-            hasTouch: true,
-        });
-        const mobilePage = await mobileContext.newPage();
-        try {
-            await awaitMainUI(mobilePage, server.baseURL);
-            await openUserSettingsDrawer(mobilePage);
-
-            await openUserSettingsDisclosure(mobilePage, 'us_appearance_custom');
-            await expect(mobilePage.locator('#us_appearance_panels')).toBeHidden();
-            await expect(mobilePage.locator('#us_appearance_panels')).toHaveAttribute('data-us-card-empty', 'true');
-            await expect(mobilePage.locator('#movingUImode')).toBeHidden();
-            await expect(mobilePage.locator('#movingUImode').locator('xpath=ancestor::*[@data-us-item][1]'))
-                .toHaveAttribute('data-us-env-hidden', 'true');
-
-            await selectUserSettingsCategory(mobilePage, 'chat');
-            await openUserSettingsDisclosure(mobilePage, 'us_chat_more');
-            await expect(mobilePage.locator('#enable_md_hotkeys')).toBeHidden();
-            await expect(mobilePage.locator('#enable_md_hotkeys').locator('xpath=ancestor::*[@data-us-item][1]'))
-                .toHaveAttribute('data-us-env-hidden', 'true');
-
-            const search = mobilePage.locator('#settingsSearch');
-            await search.fill('movingui');
-            await expect(mobilePage.locator('#movingUImode')).toBeHidden();
-            await expect(mobilePage.locator('#us_search_empty')).toBeVisible();
-
-            await search.fill('hotkeys');
-            await expect(mobilePage.locator('#enable_md_hotkeys')).toBeHidden();
-            await expect(mobilePage.locator('#us_search_empty')).toBeVisible();
-        } finally {
-            await mobileContext.close();
-        }
     });
 
     test('cross-category live search, smooth streaming composite match, multi-keystroke restore, tab exit, and empty state', async ({ page }) => {

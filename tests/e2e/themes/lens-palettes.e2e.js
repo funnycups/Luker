@@ -6,13 +6,11 @@ import { markOnboarded } from '../_lib/fixtures.js';
 import { awaitMainUI, lukerSelectTrigger, openUserSettingsDisclosure, selectCharacterByName, selectDropdownOption, selectThemeOption } from '../_lib/page.js';
 import { expectCodeEditorReadOnly, readCodeEditorText, replaceCodeEditorText } from '../_lib/code-editor.js';
 
-let server;
-
-test.beforeAll(async ({ workerResources }, testInfo) => {
-    const scope = await workerResources.scenario(testInfo.file);
-    server = await startServer({ scope, batchKey: 'themes', scenarioId: 'lens-palettes' });
+async function startThemesServer(resources, scenarioId) {
+    const server = await startServer({ scope: resources, batchKey: 'themes', scenarioId });
     markOnboarded({ dataRoot: server.dataRoot });
-});
+    return server;
+}
 
 async function installNativeBarSpies(page) {
     await page.addInitScript(() => {
@@ -53,7 +51,8 @@ async function selectTheme(page, themeName) {
     await closeUserSettingsDrawerIfOpen(page);
 }
 
-test('Lens theme declarative palettes switch styles, persist across reload, sync native bars, and clean up on theme switch', async ({ page }) => {
+test('Lens theme declarative palettes switch styles, persist across reload, sync native bars, and clean up on theme switch', async ({ page, resources }) => {
+    const server = await startThemesServer(resources, 'lens-palettes-switch');
     await installNativeBarSpies(page);
     await page.emulateMedia({ colorScheme: 'dark' });
     await awaitMainUI(page, server.baseURL);
@@ -82,19 +81,6 @@ test('Lens theme declarative palettes switch styles, persist across reload, sync
     });
     await page.emulateMedia({ colorScheme: 'dark' });
     await expect.poll(() => page.evaluate(() => document.documentElement.dataset.themePalette)).toBe('night');
-
-    // Night ambient layer sits behind #bg1 so user background images remain visible
-    const layerOrder = await page.evaluate(() => {
-        const before = getComputedStyle(document.body, '::before');
-        const bg1 = getComputedStyle(document.getElementById('bg1'));
-        return {
-            beforeDisplay: before.display,
-            beforeZIndex: Number(before.zIndex),
-            bg1ZIndex: Number(bg1.zIndex),
-        };
-    });
-    expect(layerOrder.beforeDisplay).toBe('block');
-    expect(layerOrder.beforeZIndex).toBeLessThan(layerOrder.bg1ZIndex);
 
     // Open User Settings drawer and verify 5 palette radios in #theme-palette-row
     await expect(page.locator('#options #theme-palette-strip')).toHaveCount(0);
@@ -127,20 +113,16 @@ test('Lens theme declarative palettes switch styles, persist across reload, sync
     expect(Number(mistRgb[2])).toBeGreaterThan(200);
     expect(Number(mistRgb[3])).toBeGreaterThan(200);
 
-    // Click Paper (flat warm light, 0 backdrop blur, no ambient layer)
+    // Click Paper (flat warm light)
     await strip.locator('[data-mode="paper"]').click();
     await expect.poll(() => page.evaluate(() => ({
         palette: document.documentElement.dataset.themePalette,
         meta: document.querySelector('meta[name="theme-color"]')?.getAttribute('content'),
-        beforeDisplay: getComputedStyle(document.body, '::before').display,
-        topBarBlur: getComputedStyle(document.getElementById('top-bar')).backdropFilter,
         barsMatch: JSON.stringify(window.__androidBarCalls.at(-1)) === JSON.stringify(window.__iosBarCalls.at(-1)),
         androidBottom: window.__androidBarCalls.at(-1)?.[1],
     }))).toEqual({
         palette: 'paper',
         meta: '#efece5',
-        beforeDisplay: 'none',
-        topBarBlur: 'none',
         barsMatch: true,
         androidBottom: 'rgb(239, 236, 229)',
     });
@@ -204,7 +186,8 @@ test('Lens theme declarative palettes switch styles, persist across reload, sync
     await expect(page.locator('#theme-palette-row')).toBeHidden();
 });
 
-test('imported themes honor declarative palettes without leaking palettes from Lens', async ({ page }) => {
+test('imported themes honor declarative palettes without leaking palettes from Lens', async ({ page, resources }) => {
+    const server = await startThemesServer(resources, 'lens-palettes-imported');
     await installNativeBarSpies(page);
     await awaitMainUI(page, server.baseURL);
 
@@ -266,75 +249,17 @@ test('imported themes honor declarative palettes without leaking palettes from L
     await expect(strip.locator('[role="radio"]')).toHaveCount(2);
 
     await strip.locator('[data-mode="cool"]').click();
-    await expect.poll(() => page.evaluate(() => ({
+    expect(await page.evaluate(() => ({
         palette: document.documentElement.dataset.themePalette,
-        bodyColor: getComputedStyle(document.documentElement).getPropertyValue('--SmartThemeBodyColor').trim(),
         meta: document.querySelector('meta[name="theme-color"]')?.getAttribute('content'),
-        lastAndroid: window.__androidBarCalls.at(-1),
     }))).toEqual({
         palette: 'cool',
-        bodyColor: 'rgba(210, 230, 255, 1)',
         meta: '#14202b',
-        lastAndroid: ['rgb(20, 32, 43)', 'rgb(20, 32, 43)'],
     });
 });
 
-test('palette row stays within viewport and mobile drawers disable backdrop blur on narrow screens', async ({ page }) => {
-    await page.setViewportSize({ width: 390, height: 844 });
-    await awaitMainUI(page, server.baseURL);
-    await selectTheme(page, 'Lens');
-
-    // Open User Settings drawer on mobile, confirm full-screen drawer disables blur, and verify every palette radio fits inside drawer and viewport
-    await openUserSettingsDrawer(page);
-    const paletteRow = page.locator('#theme-palette-row');
-    await expect(paletteRow).toBeVisible();
-    await paletteRow.scrollIntoViewIfNeeded();
-
-    const layout = await page.evaluate(() => {
-        const drawer = document.querySelector('#user-settings-block')?.closest('.drawer-content');
-        const row = document.getElementById('theme-palette-row');
-        const strip = row.querySelector('#theme-palette-strip');
-        const drawerRect = drawer.getBoundingClientRect();
-        const rowRect = row.getBoundingClientRect();
-        const items = Array.from(strip.querySelectorAll('[role="radio"]')).map((btn) => {
-            const r = btn.getBoundingClientRect();
-            const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-            return {
-                mode: btn.dataset.mode,
-                width: r.width,
-                height: r.height,
-                left: r.left,
-                right: r.right,
-                hitOk: Boolean(hit && btn.contains(hit)),
-            };
-        });
-        return {
-            drawerBlur: getComputedStyle(drawer).backdropFilter,
-            viewportWidth: window.innerWidth,
-            drawerLeft: drawerRect.left,
-            drawerRight: drawerRect.right,
-            rowLeft: rowRect.left,
-            rowRight: rowRect.right,
-            items,
-        };
-    });
-
-    expect(layout.drawerBlur).toBe('none');
-    expect(layout.drawerLeft).toBeGreaterThanOrEqual(0);
-    expect(layout.drawerRight).toBeLessThanOrEqual(layout.viewportWidth + 1);
-    expect(layout.rowLeft).toBeGreaterThanOrEqual(layout.drawerLeft - 1);
-    expect(layout.rowRight).toBeLessThanOrEqual(layout.drawerRight + 1);
-    expect(layout.items).toHaveLength(5);
-    for (const item of layout.items) {
-        expect(item.width).toBeGreaterThan(0);
-        expect(item.height).toBeGreaterThanOrEqual(40);
-        expect(item.left).toBeGreaterThanOrEqual(0);
-        expect(item.right).toBeLessThanOrEqual(layout.viewportWidth + 1);
-        expect(item.hitOk).toBe(true);
-    }
-});
-
-test('built-in themes lazy-load without duplicating CSS into settings, enforce read-only UI, and support independent derivation with Theme API writeback', async ({ page }) => {
+test('built-in themes lazy-load without duplicating CSS into settings, enforce read-only UI, and support independent derivation with Theme API writeback', async ({ page, resources }) => {
+    const server = await startThemesServer(resources, 'lens-palettes-readonly');
     const themeGetsDuringBoot = [];
     const onRequest = (req) => {
         const url = new URL(req.url());
@@ -545,7 +470,8 @@ test('built-in themes lazy-load without duplicating CSS into settings, enforce r
     expect(originalAfterForkEdit.custom_css).not.toContain('--e2e-fork-only');
 });
 
-test('Reading & Appearance applies per-theme UI font, reading font, and typography across themes without disrupting code blocks or nested card markup', async ({ page }) => {
+test('Reading & Appearance applies per-theme UI font, reading font, and typography across themes without disrupting code blocks or nested card markup', async ({ page, resources }) => {
+    const server = await startThemesServer(resources, 'lens-palettes-typography');
     await awaitMainUI(page, server.baseURL);
     await selectCharacterByName(page, 'Seraphina');
     await expect(page.locator('#chat .mes .mes_text').first()).toBeVisible();

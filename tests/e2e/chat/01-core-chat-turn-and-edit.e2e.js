@@ -1,0 +1,795 @@
+/* eslint playwright/expect-expect: ["warn", { "assertFunctionNames": ["expect", "finishAfterPersistence"] }] */
+import http from 'node:http';
+import fs, { readdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
+import path, { resolve } from 'node:path';
+import { test, expect } from '../../harness/playwright.js';
+import { startServer } from '../../harness/server.js';
+import { startMockLLM } from '../_lib/mockLLM.js';
+import { bootstrapCustomBackend, appendConnectionProfile, markOnboarded } from '../_lib/fixtures.js';
+import {
+    awaitMainUI,
+    reloadAndAwait,
+    selectCharacterByName,
+    sendMessageAndAwaitReply,
+    editMessageViaUI,
+    deleteMessageViaUI,
+    continueViaUI,
+    regenerateViaUI,
+    abortGenerationViaUI,
+    swipeLeftOnLatest,
+    getChatSnapshot,
+    getRenderedChatTexts,
+} from '../_lib/page.js';
+
+const LONG_STREAM_REPLY = '*Seraphina watches the dark line of the breakers and speaks slowly, as if drawing each phrase off the tide.* "The reef holds. The lantern holds. The path holds. We walk it again before the night turns."';
+
+async function bootChatScenario(scope, { scenarioId, mockOptions, stream = true }) {
+    const mock = await startMockLLM(mockOptions);
+    const server = await startServer({ scope, batchKey: 'chat', scenarioId });
+    markOnboarded({ dataRoot: server.dataRoot });
+    bootstrapCustomBackend({ dataRoot: server.dataRoot, baseURL: mock.baseURL, stream });
+    appendConnectionProfile({ dataRoot: server.dataRoot, baseURL: mock.baseURL });
+    return { server, mock };
+}
+
+async function openSeraphinaChat(page, baseURL) {
+    await awaitMainUI(page, baseURL);
+    await selectCharacterByName(page, 'Seraphina');
+    await page.waitForFunction(() => document.querySelectorAll('#chat .mes').length >= 1, { timeout: 10_000 }).catch(() => {});
+}
+
+function patchStreamFlag(dataRoot, on) {
+    const sp = resolve(dataRoot, 'default-user', 'settings.json');
+    const s = JSON.parse(readFileSync(sp, 'utf8'));
+    s.oai_settings = s.oai_settings || {};
+    s.oai_settings.stream_openai = !!on;
+    writeFileSync(sp, JSON.stringify(s, null, 4));
+}
+
+async function startSlowStreamMock({ chunkDelayMs = 80 } = {}) {
+    const replyText = LONG_STREAM_REPLY;
+    const server = http.createServer(async (req, res) => {
+        if (req.url.endsWith('/models') || req.url.endsWith('/v1/models')) {
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ object: 'list', data: [{ id: 'slow-stream', object: 'model' }] }));
+            return;
+        }
+        if (req.url.endsWith('/chat/completions') || req.url.endsWith('/v1/chat/completions')) {
+            await new Promise((resEnd) => {
+                req.on('end', resEnd);
+                req.resume();
+            });
+            res.writeHead(200, {
+                'content-type': 'text/event-stream',
+                'cache-control': 'no-cache',
+                'connection': 'keep-alive',
+            });
+            const words = replyText.split(/\s+/);
+            for (const w of words) {
+                const piece = (words.indexOf(w) === 0 ? '' : ' ') + w;
+                res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: piece }, finish_reason: null }] })}\n\n`);
+                await new Promise(r => setTimeout(r, chunkDelayMs));
+            }
+            res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\n\n`);
+            res.write('data: [DONE]\n\n');
+            res.end();
+            return;
+        }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end('{}');
+    });
+    await new Promise(r => server.listen(0, '127.0.0.1', r));
+    const port = server.address().port;
+    return { port, baseURL: `http://127.0.0.1:${port}/v1`, stop: () => new Promise(r => server.close(() => r())) };
+}
+
+async function captureGrowthCurve(page, { samplePeriodMs = 80, maxSamples = 120 } = {}) {
+    return page.evaluate(async ({ samplePeriodMs, maxSamples }) => {
+        const ctx = window.Luker.getContext();
+        const startCount = document.querySelectorAll('#chat .mes').length;
+        const samples = [];
+        const startTs = performance.now();
+        return await new Promise((resSamples) => {
+            let done = false;
+            const intervalId = setInterval(() => {
+                if (done) return;
+                const elapsed = performance.now() - startTs;
+                const totalNow = document.querySelectorAll('#chat .mes').length;
+                const lastMes = document.querySelector('#chat .last_mes');
+                const lastMesText = lastMes?.querySelector('.mes_text');
+                if (totalNow > startCount && lastMes && !lastMes.matches('.mes[is_user="true"]') && lastMesText) {
+                    samples.push({ ts: elapsed, len: (lastMesText.innerText || '').length });
+                }
+                if (samples.length >= maxSamples) {
+                    clearInterval(intervalId);
+                    done = true;
+                    resSamples(samples);
+                }
+            }, samplePeriodMs);
+            const eventName = ctx.eventTypes.GENERATION_ENDED;
+            const off = ctx.eventSource.on(eventName, () => {
+                try { ctx.eventSource.removeListener(eventName, off); } catch { /* ignore */ }
+                setTimeout(() => {
+                    if (done) return;
+                    const lastMesText = document.querySelector('#chat .last_mes .mes_text');
+                    samples.push({ ts: performance.now() - startTs, len: (lastMesText?.innerText || '').length, final: true });
+                    clearInterval(intervalId);
+                    done = true;
+                    resSamples(samples);
+                }, samplePeriodMs * 2);
+            });
+        });
+    }, { samplePeriodMs, maxSamples });
+}
+
+async function sendAndSampleViaUI(page, text) {
+    const samplerP = captureGrowthCurve(page);
+    const textarea = page.locator('#send_textarea');
+    await textarea.fill(text);
+    await page.locator('#send_but:not(.displayNone)').waitFor({ state: 'visible', timeout: 30_000 });
+    await page.locator('#send_but').click();
+    return await samplerP;
+}
+
+async function readSwipesCounter(page) {
+    const text = await page.locator('#chat .last_mes .swipes-counter').first().innerText().catch(() => '');
+    return text.replace(/[\u200b]/g, '');
+}
+
+async function waitForSwipeIdle(page, timeoutMs = 30_000) {
+    await page.waitForFunction(() => {
+        const stop = document.querySelector('#mes_stop');
+        const stopHidden = !stop || getComputedStyle(stop).display === 'none';
+        const swiping = document.body.dataset.swiping === 'true';
+        return stopHidden && !swiping;
+    }, { timeout: timeoutMs });
+    await page.waitForTimeout(150);
+}
+
+async function swipeRightToVariant(page, targetCounter, marker, { timeoutMs = 30_000 } = {}) {
+    await waitForSwipeIdle(page, timeoutMs);
+    await page.evaluate(() => {
+        const arrow = document.querySelector('#chat .last_mes .swipe_right');
+        if (!arrow) throw new Error('.swipe_right not in DOM');
+        arrow.click();
+    });
+    await page.waitForFunction(
+        ({ targetCounter, marker }) => {
+            const stop = document.querySelector('#mes_stop');
+            const stopHidden = !stop || getComputedStyle(stop).display === 'none';
+            const swiping = document.body.dataset.swiping === 'true';
+            const generating = document.body.dataset.generating === 'true';
+            const counter = document.querySelector('#chat .last_mes .swipes-counter');
+            const mes = document.querySelector('#chat .last_mes .mes_text');
+            if (!stopHidden || swiping || generating || !counter || counter.hidden || !mes) return false;
+            const counterText = (counter.innerText || '').replace(/[\u200b]/g, '');
+            return counterText === targetCounter && (mes.innerText || '').includes(marker);
+        },
+        { targetCounter, marker },
+        { timeout: timeoutMs },
+    );
+}
+
+async function finishAfterPersistence({ resources, page }, stream) {
+    const userMessage = 'Keep the lantern steady until the watch has been recorded.';
+    const reply = '*Seraphina lowers the brass lantern.* "The acknowledged reef reply belongs in our watch journal."';
+    const mock = await startMockLLM({ scriptedReplies: [reply] });
+    const failures = [], handlers = [];
+    let release, entered, sending;
+    const held = new Promise(resHeld => { entered = resHeld; });
+    const released = new Promise(resRel => { release = resRel; });
+    const pattern = '**/api/chats/append';
+    const intercept = route => {
+        const operation = (async () => {
+            const request = route.request();
+            const body = request.postDataJSON();
+            if (body.messages.some(message => !message.is_user && message.mes === reply)) {
+                entered(request);
+                await released;
+            }
+            await route.continue();
+        })();
+        handlers.push(operation);
+        return operation;
+    };
+    try {
+        const server = await startServer({ scope: resources, batchKey: 'chat', scenarioId: stream ? 'finish-stream' : 'finish-nonstream' });
+        markOnboarded({ dataRoot: server.dataRoot });
+        bootstrapCustomBackend({ dataRoot: server.dataRoot, baseURL: mock.baseURL, stream });
+        appendConnectionProfile({ dataRoot: server.dataRoot, baseURL: mock.baseURL });
+        await awaitMainUI(page, server.baseURL);
+        await selectCharacterByName(page, 'Seraphina');
+        const target = await page.evaluate(() => {
+            const ctx = window.Luker.getContext();
+            return { avatar: ctx.characters[ctx.characterId].avatar, chat: ctx.getCurrentChatId() };
+        });
+        const filename = path.join(server.dataRoot, 'default-user', 'chats', target.avatar.replace(/\.png$/, ''), `${target.chat}.jsonl`);
+        const read = () => fs.readFileSync(filename, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+        await page.route(pattern, intercept);
+        sending = sendMessageAndAwaitReply(page, userMessage).then(value => ({ value }), error => ({ error }));
+        const request = await held;
+        const before = read();
+        expect(before).toHaveLength(3);
+        expect(before[2].mes).toBe(userMessage);
+        await expect(page.locator('#mes_stop'), 'The completed reply must not release generation before its write is acknowledged').toBeVisible();
+        if (stream) {
+            await expect(page.locator('#chat .last_mes .swipes-counter'), 'The streaming swipe counter must remain hidden until persistence and generation completion finish').toHaveJSProperty('hidden', true);
+        }
+        const saved = page.waitForResponse(response => response.request() === request);
+        release();
+        const response = await saved;
+        expect(response.status()).toBe(200);
+        await response.finished();
+        const result = await sending;
+        if ('error' in result) throw result.error;
+        expect(result.value.text).toContain('acknowledged reef reply');
+        await expect(page.locator('#mes_stop')).toBeHidden();
+        await expect(page.locator('#chat .last_mes .swipes-counter')).toHaveJSProperty('hidden', false);
+        const after = read();
+        expect(after).toHaveLength(4);
+        expect(after[2].mes).toBe(userMessage);
+        expect(after[3].mes).toBe(reply);
+        expect(after[3].is_user).toBe(false);
+    } catch (error) {
+        failures.push(error);
+    } finally {
+        release();
+        if (sending) {
+            const result = await sending;
+            if ('error' in result && !failures.includes(result.error)) failures.push(result.error);
+        }
+        for (const result of await Promise.allSettled(handlers)) if (result.status === 'rejected') failures.push(result.reason);
+        for (const result of await Promise.allSettled([page.unroute(pattern, intercept), mock.stop()])) if (result.status === 'rejected') failures.push(result.reason);
+    }
+    if (failures.length === 1) throw failures[0];
+    if (failures.length > 1) throw new AggregateError(failures, 'Generation persistence observation and cleanup failed');
+}
+
+test.describe('core chat turns, swipes, edits, deletes, and generation controls', () => {
+    test('first turn survives server restart and reload in DOM, memory, and disk', async ({ resources, page }) => {
+        const { server, mock } = await bootChatScenario(resources, {
+            scenarioId: 'first-turn-persistence',
+            mockOptions: {
+                scriptedReplies: [
+                    '*Seraphina lays her hand on the rail beside yours, eyes still on the dark water.* "The reef has been restless tonight, but the lantern still holds. We can keep moving."',
+                ],
+            },
+        });
+        try {
+            await openSeraphinaChat(page, server.baseURL);
+
+            const userText = 'I walked the cliff path. The wind is cold but the lantern holds and the path is clear.';
+            const { replyId, text: replyText } = await sendMessageAndAwaitReply(page, userText);
+
+            expect(replyText).toMatch(/lantern|reef|moving/);
+            const renderedBefore = await getRenderedChatTexts(page);
+            expect(renderedBefore.some(t => t.includes('cliff path'))).toBe(true);
+            expect(renderedBefore.some(t => /lantern|reef|moving/.test(t))).toBe(true);
+            expect(renderedBefore[replyId]).toBe(replyText);
+
+            const before = await getChatSnapshot(page);
+            expect(before.length).toBeGreaterThanOrEqual(2);
+            const chatId = before.chatId;
+            expect(chatId).toBeTruthy();
+
+            const avatarFolder = await page.evaluate(() => {
+                const ctx = window.Luker.getContext();
+                const c = ctx.characters[ctx.characterId];
+                return (c?.avatar || '').replace(/\.png$/, '');
+            });
+            expect(avatarFolder).toBeTruthy();
+
+            const charChatsDir = resolve(server.dataRoot, 'default-user', 'chats', avatarFolder);
+            const filesPreRestart = readdirSync(charChatsDir).filter(f => f.endsWith('.jsonl'));
+            expect(filesPreRestart.length).toBeGreaterThanOrEqual(1);
+
+            const jsonlPath = resolve(charChatsDir, `${chatId}.jsonl`);
+            expect(existsSync(jsonlPath)).toBe(true);
+            const preLines = readFileSync(jsonlPath, 'utf8').trim().split('\n');
+            expect(preLines.length).toBeGreaterThanOrEqual(4);
+            const preLastUser = preLines.map(l => JSON.parse(l)).filter(o => o.is_user).pop();
+            expect(preLastUser?.mes).toContain('cliff path');
+
+            await server.restart();
+            await reloadAndAwait(page, server.baseURL);
+            await selectCharacterByName(page, 'Seraphina');
+            await page.waitForFunction(() => document.querySelectorAll('#chat .mes').length >= 2, { timeout: 15_000 });
+
+            const renderedAfter = await getRenderedChatTexts(page);
+            expect(renderedAfter.some(t => /cliff path/.test(t))).toBe(true);
+            expect(renderedAfter.some(t => /lantern|reef|moving/.test(t))).toBe(true);
+
+            const after = await getChatSnapshot(page);
+            expect(after.chatId).toBe(chatId);
+            expect(after.length).toBeGreaterThanOrEqual(before.length);
+            const userMsg = after.messages.find(m => m.is_user && /cliff path/.test(m.mes || ''));
+            const asstMsg = after.messages.find(m => !m.is_user && /lantern|reef|moving/.test(m.mes || ''));
+            expect(userMsg, 'user message should be restored after restart').toBeTruthy();
+            expect(asstMsg, 'assistant message should be restored after restart').toBeTruthy();
+        } finally {
+            await mock.stop();
+        }
+    });
+
+    test('streaming reply grows incrementally over multiple ticks', async ({ resources, page }) => {
+        const slow = await startSlowStreamMock({ chunkDelayMs: 80 });
+        const server = await startServer({ scope: resources, batchKey: 'chat', scenarioId: 'stream-on' });
+        markOnboarded({ dataRoot: server.dataRoot });
+        bootstrapCustomBackend({ dataRoot: server.dataRoot, baseURL: slow.baseURL });
+        appendConnectionProfile({ dataRoot: server.dataRoot, baseURL: slow.baseURL });
+        patchStreamFlag(server.dataRoot, true);
+
+        try {
+            await openSeraphinaChat(page, server.baseURL);
+
+            const samples = await sendAndSampleViaUI(page, 'The wind is gathering. Tell me what to watch for.');
+            const finalLen = samples[samples.length - 1].len;
+            expect(finalLen).toBeGreaterThan(50);
+            const distinctIntermediate = new Set(samples.filter(s => s.len > 0 && s.len < finalLen).map(s => s.len));
+            expect(
+                distinctIntermediate.size,
+                `streaming should yield 2+ distinct partial lengths; samples=${JSON.stringify(samples.map(s => s.len))}`,
+            ).toBeGreaterThanOrEqual(2);
+            for (let i = 1; i < samples.length; i++) {
+                expect(samples[i].len, `growth not monotonic at i=${i}: ${samples[i - 1].len} -> ${samples[i].len}`)
+                    .toBeGreaterThanOrEqual(samples[i - 1].len);
+            }
+        } finally {
+            await slow.stop();
+        }
+    });
+
+    test('non-streaming reply lands in a single observable tick', async ({ resources, page }) => {
+        const mock = await startMockLLM({ scriptedReplies: [LONG_STREAM_REPLY] });
+        const server = await startServer({ scope: resources, batchKey: 'chat', scenarioId: 'stream-off' });
+        markOnboarded({ dataRoot: server.dataRoot });
+        bootstrapCustomBackend({ dataRoot: server.dataRoot, baseURL: mock.baseURL });
+        appendConnectionProfile({ dataRoot: server.dataRoot, baseURL: mock.baseURL });
+        patchStreamFlag(server.dataRoot, false);
+
+        try {
+            await openSeraphinaChat(page, server.baseURL);
+
+            const samples = await sendAndSampleViaUI(page, 'No streaming this time — speak plain.');
+            const finalLen = samples[samples.length - 1].len;
+            expect(finalLen).toBeGreaterThan(50);
+            const nonzero = samples.filter(s => s.len > 0);
+            expect(nonzero.length).toBeGreaterThan(0);
+            for (const s of nonzero) {
+                expect(s.len, `non-streaming partial detected at ts=${s.ts}: len=${s.len}, final=${finalLen}`)
+                    .toBe(finalLen);
+            }
+        } finally {
+            await mock.stop();
+        }
+    });
+
+    test('three swipe variants and selected swipe index survive restart', async ({ resources, page }) => {
+        const { server, mock } = await bootChatScenario(resources, {
+            scenarioId: 'multi-swipe',
+            mockOptions: {
+                scriptedReplies: [
+                    '*Seraphina looks out across the black water and sighs softly.* "First variant — the wind is steady tonight, and the chart held its shape."',
+                    '*Seraphina sets the spyglass down and meets your eye.* "Second variant — the wind is steady tonight, but I do not trust the chart."',
+                    '*Seraphina tilts her head, listening.* "Third variant — the wind is steady tonight; something in the silence does not match the chart."',
+                ],
+            },
+        });
+        try {
+            await openSeraphinaChat(page, server.baseURL);
+
+            const first = await sendMessageAndAwaitReply(page, 'What do you read in the reef tonight?');
+            expect(first.text).toContain('First variant');
+
+            await swipeRightToVariant(page, '2/2', 'Second variant');
+            await swipeRightToVariant(page, '3/3', 'Third variant');
+
+            await waitForSwipeIdle(page);
+            await swipeLeftOnLatest(page);
+            await page.waitForFunction(() => {
+                const counter = document.querySelector('#chat .last_mes .swipes-counter');
+                const mes = document.querySelector('#chat .last_mes .mes_text');
+                const counterText = counter ? (counter.innerText || '').replace(/[\u200b]/g, '') : '';
+                return counterText === '2/3' && (mes?.innerText || '').includes('Second variant');
+            }, { timeout: 15_000 });
+
+            await page.waitForTimeout(1200);
+
+            expect(await readSwipesCounter(page)).toBe('2/3');
+            const renderedLast = (await getRenderedChatTexts(page)).at(-1);
+            expect(renderedLast).toContain('Second variant');
+
+            const before = await getChatSnapshot(page);
+            const lastBefore = before.messages[before.messages.length - 1];
+            expect(lastBefore.swipes).toBeTruthy();
+            expect(lastBefore.swipes).toHaveLength(3);
+            expect(lastBefore.swipe_id).toBe(1);
+            expect(lastBefore.swipes[0]).toContain('First variant');
+            expect(lastBefore.swipes[1]).toContain('Second variant');
+            expect(lastBefore.swipes[2]).toContain('Third variant');
+
+            await server.restart();
+            await reloadAndAwait(page, server.baseURL);
+            await selectCharacterByName(page, 'Seraphina');
+            await page.waitForFunction(() => document.querySelectorAll('#chat .mes').length >= 2, { timeout: 15_000 });
+
+            expect(await readSwipesCounter(page)).toBe('2/3');
+            const renderedLastAfter = (await getRenderedChatTexts(page)).at(-1);
+            expect(renderedLastAfter).toContain('Second variant');
+
+            const after = await getChatSnapshot(page);
+            const lastAfter = after.messages[after.messages.length - 1];
+            expect(lastAfter.swipes).toBeTruthy();
+            expect(lastAfter.swipes, 'swipes count should survive restart').toHaveLength(3);
+            expect(lastAfter.swipe_id, 'selected swipe index should survive restart').toBe(1);
+            expect(lastAfter.swipes[0]).toContain('First variant');
+            expect(lastAfter.swipes[1]).toContain('Second variant');
+            expect(lastAfter.swipes[2]).toContain('Third variant');
+        } finally {
+            await mock.stop();
+        }
+    });
+
+    test('edited user text persists across restart', async ({ resources, page }) => {
+        const { server, mock } = await bootChatScenario(resources, {
+            scenarioId: 'edit-user',
+            mockOptions: {
+                scriptedReplies: [
+                    '*Seraphina sets the chart aside and looks at you.* "The wind has shifted. We will walk the outer line in an hour."',
+                ],
+            },
+        });
+        try {
+            await openSeraphinaChat(page, server.baseURL);
+            await sendMessageAndAwaitReply(page, 'I will take the outer line at dawn.');
+
+            const renderedBefore = await getRenderedChatTexts(page);
+            const userIdx = renderedBefore.findIndex(t => /outer line/.test(t || ''));
+            expect(userIdx).toBeGreaterThanOrEqual(0);
+
+            const newText = 'I will take the inner line at dawn — the outer one is gutted by the slow swallow.';
+            await editMessageViaUI(page, userIdx, newText);
+
+            await page.waitForFunction(({ id, want }) => {
+                const el = document.querySelector(`.mes[mesid="${id}"] .mes_text`);
+                return el && (el.innerText || '').includes(want);
+            }, { id: userIdx, want: 'inner line' }, { timeout: 10_000 });
+            const editedRendered = await page.locator(`.mes[mesid="${userIdx}"] .mes_text`).innerText();
+            expect(editedRendered).toContain('inner line');
+            expect(editedRendered).not.toContain('outer line at dawn');
+
+            await server.restart();
+            await reloadAndAwait(page, server.baseURL);
+            await selectCharacterByName(page, 'Seraphina');
+            await page.waitForFunction(() => document.querySelectorAll('#chat .mes').length >= 2, { timeout: 15_000 });
+
+            const renderedAfter = await getRenderedChatTexts(page);
+            expect(renderedAfter.some(t => /inner line/.test(t))).toBe(true);
+            expect(renderedAfter.some(t => /outer line at dawn/.test(t) && !/inner line/.test(t))).toBe(false);
+
+            const after = await getChatSnapshot(page);
+            const edited = after.messages.find(m => m.is_user && /inner line/.test(m.mes || ''));
+            expect(edited, `edited text should be restored after restart; got ${JSON.stringify(after.messages)}`).toBeTruthy();
+            expect(edited.mes).toBe(newText);
+            const orig = after.messages.find(m => m.is_user && /outer line at dawn/.test(m.mes || '') && !/inner line/.test(m.mes || ''));
+            expect(orig).toBeFalsy();
+        } finally {
+            await mock.stop();
+        }
+    });
+
+    test('edited assistant text persists across restart', async ({ resources, page }) => {
+        const { server, mock } = await bootChatScenario(resources, {
+            scenarioId: 'edit-asst',
+            mockOptions: {
+                scriptedReplies: [
+                    '*Seraphina speaks before you have finished the question.* "The reef has moved since last night — I do not trust the old chart any more."',
+                ],
+            },
+        });
+        try {
+            await openSeraphinaChat(page, server.baseURL);
+
+            const { replyId } = await sendMessageAndAwaitReply(page, 'How fresh is the chart you are working from?');
+            expect(typeof replyId === 'number').toBe(true);
+
+            const newText = '*Seraphina sets the brass spyglass down quietly.* "Edited reply: I no longer trust any chart older than four days on this stretch of coast."';
+            await editMessageViaUI(page, replyId, newText);
+
+            await page.waitForFunction(({ id, want }) => {
+                const el = document.querySelector(`.mes[mesid="${id}"] .mes_text`);
+                return el && (el.innerText || '').includes(want);
+            }, { id: replyId, want: 'Edited reply' }, { timeout: 10_000 });
+            const editedRendered = await page.locator(`.mes[mesid="${replyId}"] .mes_text`).innerText();
+            expect(editedRendered).toContain('Edited reply');
+            expect(editedRendered).not.toContain('reef has moved');
+
+            await server.restart();
+            await reloadAndAwait(page, server.baseURL);
+            await selectCharacterByName(page, 'Seraphina');
+            await page.waitForFunction(() => document.querySelectorAll('#chat .mes').length >= 2, { timeout: 15_000 });
+
+            const renderedAfter = await getRenderedChatTexts(page);
+            expect(renderedAfter.some(t => /Edited reply/.test(t))).toBe(true);
+            expect(renderedAfter.some(t => /reef has moved/.test(t) && !/Edited reply/.test(t))).toBe(false);
+
+            const after = await getChatSnapshot(page);
+            const edited = after.messages.find(m => !m.is_user && /Edited reply/.test(m.mes || ''));
+            expect(edited, `edited assistant text should survive restart; got ${JSON.stringify(after.messages.map(m => m.mes?.slice(0, 60)))}`).toBeTruthy();
+            expect(edited.mes).toBe(newText);
+            const stale = after.messages.find(m => !m.is_user && /reef has moved/.test(m.mes || '') && !/Edited reply/.test(m.mes || ''));
+            expect(stale).toBeFalsy();
+        } finally {
+            await mock.stop();
+        }
+    });
+
+    test('deleting a middle assistant message leaves surrounding turns intact across restart', async ({ resources, page }) => {
+        const { server, mock } = await bootChatScenario(resources, {
+            scenarioId: 'delete-single',
+            mockOptions: {
+                scriptedReplies: [
+                    '*Seraphina draws an X on the chart with a thumbnail.* "Reply 1: that line is gone since the spring tide."',
+                    '*Seraphina circles a small atoll.* "Reply 2: the rocks here are new, two days old at most."',
+                    '*Seraphina shrugs and smiles.* "Reply 3: the lantern will see us through the rest of the night."',
+                ],
+            },
+        });
+        try {
+            await openSeraphinaChat(page, server.baseURL);
+
+            await sendMessageAndAwaitReply(page, 'Turn one: what is gone from the chart?');
+            await sendMessageAndAwaitReply(page, 'Turn two: any new rocks?');
+            await sendMessageAndAwaitReply(page, 'Turn three: how long will the lantern hold?');
+
+            const renderedBefore = await getRenderedChatTexts(page);
+            const targetIdx = renderedBefore.findIndex(t => /Reply 2/.test(t || ''));
+            expect(targetIdx).toBeGreaterThanOrEqual(0);
+            const lenBefore = renderedBefore.length;
+
+            await deleteMessageViaUI(page, targetIdx);
+            await page.waitForFunction(({ wantLen }) => {
+                return document.querySelectorAll('#chat .mes').length === wantLen;
+            }, { wantLen: lenBefore - 1 }, { timeout: 10_000 });
+
+            const renderedAfterDelete = await getRenderedChatTexts(page);
+            expect(renderedAfterDelete).toHaveLength(lenBefore - 1);
+            expect(renderedAfterDelete.some(t => /Reply 2/.test(t))).toBe(false);
+            expect(renderedAfterDelete.some(t => /Reply 1/.test(t))).toBe(true);
+            expect(renderedAfterDelete.some(t => /Reply 3/.test(t))).toBe(true);
+
+            await page.waitForTimeout(400);
+
+            await server.restart();
+            await reloadAndAwait(page, server.baseURL);
+            await selectCharacterByName(page, 'Seraphina');
+            await page.waitForFunction(() => document.querySelectorAll('#chat .mes').length >= 2, { timeout: 15_000 });
+
+            const renderedRestored = await getRenderedChatTexts(page);
+            expect(renderedRestored).toHaveLength(lenBefore - 1);
+            expect(renderedRestored.some(t => /Reply 2/.test(t))).toBe(false);
+            expect(renderedRestored.some(t => /Reply 1/.test(t))).toBe(true);
+            expect(renderedRestored.some(t => /Reply 3/.test(t))).toBe(true);
+
+            const after = await getChatSnapshot(page);
+            expect(after).toHaveLength(lenBefore - 1);
+            expect(after.messages.some(m => !m.is_user && /Reply 2/.test(m.mes || ''))).toBe(false);
+            expect(after.messages.some(m => !m.is_user && /Reply 1/.test(m.mes || ''))).toBe(true);
+            expect(after.messages.some(m => !m.is_user && /Reply 3/.test(m.mes || ''))).toBe(true);
+        } finally {
+            await mock.stop();
+        }
+    });
+
+    test('deleting turn-2 onward via pencil truncates tail and persists across restart', async ({ resources, page }) => {
+        const { server, mock } = await bootChatScenario(resources, {
+            scenarioId: 'truncate-from-here',
+            mockOptions: {
+                scriptedReplies: [
+                    '*Seraphina nods.* "Reply A — keep going."',
+                    '*Seraphina taps the chart.* "Reply B — and now the second line."',
+                    '*Seraphina exhales.* "Reply C — the third question is the right one."',
+                    '*Seraphina smiles wryly.* "Reply D — we have run out of charts."',
+                ],
+            },
+        });
+        try {
+            await openSeraphinaChat(page, server.baseURL);
+
+            await sendMessageAndAwaitReply(page, 'Turn 1 user: walk me through the eastern stretch.');
+            await sendMessageAndAwaitReply(page, 'Turn 2 user: now the western.');
+            await sendMessageAndAwaitReply(page, 'Turn 3 user: and the deeps.');
+            await sendMessageAndAwaitReply(page, 'Turn 4 user: anything else worth noting?');
+
+            const renderedBefore = await getRenderedChatTexts(page);
+            const truncateStart = renderedBefore.findIndex(t => /Turn 2 user/.test(t || ''));
+            expect(truncateStart).toBeGreaterThanOrEqual(0);
+            const lenBefore = renderedBefore.length;
+
+            for (let id = lenBefore - 1; id >= truncateStart; id--) {
+                await deleteMessageViaUI(page, id);
+                await page.waitForFunction(({ wantLen }) => {
+                    return document.querySelectorAll('#chat .mes').length === wantLen;
+                }, { wantLen: id }, { timeout: 10_000 });
+            }
+
+            await page.waitForTimeout(400);
+
+            const renderedAfter = await getRenderedChatTexts(page);
+            expect(renderedAfter).toHaveLength(truncateStart);
+            expect(renderedAfter.some(t => /Turn 1 user/.test(t))).toBe(true);
+            expect(renderedAfter.some(t => /Reply A/.test(t))).toBe(true);
+            for (const tag of ['Turn 2 user', 'Turn 3 user', 'Turn 4 user', 'Reply B', 'Reply C', 'Reply D']) {
+                expect(renderedAfter.some(t => t.includes(tag)), `${tag} should be gone`).toBe(false);
+            }
+
+            await server.restart();
+            await reloadAndAwait(page, server.baseURL);
+            await selectCharacterByName(page, 'Seraphina');
+            await page.waitForFunction(() => document.querySelectorAll('#chat .mes').length >= 1, { timeout: 15_000 });
+
+            const renderedRestored = await getRenderedChatTexts(page);
+            expect(renderedRestored, `expected only greeting + turn 1 to remain; got ${JSON.stringify(renderedRestored.map(t => t?.slice(0, 40)))}`)
+                .toHaveLength(truncateStart);
+            expect(renderedRestored.some(t => /Turn 1 user/.test(t))).toBe(true);
+            expect(renderedRestored.some(t => /Reply A/.test(t))).toBe(true);
+
+            const after = await getChatSnapshot(page);
+            expect(after).toHaveLength(truncateStart);
+            for (const tag of ['Turn 2 user', 'Turn 3 user', 'Turn 4 user', 'Reply B', 'Reply C', 'Reply D']) {
+                expect(after.messages.some(m => (m.mes || '').includes(tag)), `${tag} should be gone from ctx.chat`).toBe(false);
+            }
+        } finally {
+            await mock.stop();
+        }
+    });
+
+    test('Continue from options dropdown appends to last assistant message in place', async ({ resources, page }) => {
+        const { server, mock } = await bootChatScenario(resources, {
+            scenarioId: 'continue',
+            mockOptions: {
+                scriptedReplies: [
+                    '*Seraphina starts to answer.* "The path bends —"',
+                    ' — and then opens onto the headland."',
+                ],
+            },
+        });
+        try {
+            await openSeraphinaChat(page, server.baseURL);
+
+            const { replyId } = await sendMessageAndAwaitReply(page, 'Trace the path for me, slowly.');
+            const beforeCount = await page.locator('#chat .mes').count();
+            const beforeRendered = await page.locator(`.mes[mesid="${replyId}"] .mes_text`).innerText();
+            expect(beforeRendered.length).toBeGreaterThan(0);
+            expect(beforeRendered).toContain('path bends');
+
+            await continueViaUI(page);
+            await page.waitForTimeout(400);
+
+            const afterCount = page.locator('#chat .mes');
+            await expect(afterCount, `chat length should NOT grow on Continue; before=${beforeCount}`).toHaveCount(beforeCount);
+            const afterRendered = await page.locator(`.mes[mesid="${replyId}"] .mes_text`).innerText();
+            expect(afterRendered.length, 'last assistant message should grow on Continue').toBeGreaterThan(beforeRendered.length);
+            expect(afterRendered).toContain('path bends');
+            expect(afterRendered).toContain('headland');
+
+            const afterSnap = await getChatSnapshot(page);
+            expect(afterSnap.messages[replyId].mes).toContain('path bends');
+            expect(afterSnap.messages[replyId].mes).toContain('headland');
+        } finally {
+            await mock.stop();
+        }
+    });
+
+    test('Regenerate replaces last assistant message at current swipe in place', async ({ resources, page }) => {
+        const { server, mock } = await bootChatScenario(resources, {
+            scenarioId: 'regenerate',
+            mockOptions: {
+                scriptedReplies: [
+                    '*Seraphina answers calmly.* "Variant A: the watch is steady."',
+                    '*Seraphina answers more sharply.* "Variant B: the watch is wrong."',
+                    '*Seraphina speaks barely above a whisper.* "Variant C: regenerated answer — the watch is quiet."',
+                ],
+            },
+        });
+        try {
+            await openSeraphinaChat(page, server.baseURL);
+
+            const first = await sendMessageAndAwaitReply(page, 'Watch report?');
+            expect(first.text).toContain('Variant A');
+            await swipeRightToVariant(page, '2/2', 'Variant B');
+
+            const beforeCount = await page.locator('#chat .mes').count();
+
+            const { text } = await regenerateViaUI(page);
+            expect(text, `regenerated message should be Variant C; got=${text?.slice(0, 120)}`).toContain('Variant C');
+
+            const afterCount = page.locator('#chat .mes');
+            await expect(afterCount, 'chat length should be unchanged by Regenerate').toHaveCount(beforeCount);
+
+            const lastBody = await page.locator('#chat .last_mes .mes_text').innerText();
+            expect(lastBody).toContain('Variant C');
+
+            const after = await getChatSnapshot(page);
+            const cCount = after.messages.filter(m => !m.is_user && /Variant C/.test(m.mes || '')).length;
+            expect(cCount).toBe(1);
+        } finally {
+            await mock.stop();
+        }
+    });
+
+    test('clicking #mes_stop kills in-flight gen before first token and next send succeeds', async ({ resources, page }) => {
+        const firstPrompt = 'The wind is cold; please tell me everything you saw on the path.';
+        const followUpPrompt = 'Continue: now what?';
+        let chatCalls = 0;
+        const { server, mock } = await bootChatScenario(resources, {
+            scenarioId: 'abort',
+            mockOptions: {
+                scriptedReplies: [
+                    '*Seraphina lights a fresh wick.* "Now — second turn — the lantern is burning steady again."',
+                ],
+                latencyMs: (req) => {
+                    if (!(req.url || '').includes('/chat/completions')) return 0;
+                    chatCalls += 1;
+                    return chatCalls === 1 ? 600_000 : 0;
+                },
+            },
+        });
+        const chatRequests = () => mock.requests.filter((r) => (r.url || '').includes('/chat/completions'));
+        try {
+            await awaitMainUI(page, server.baseURL);
+            await selectCharacterByName(page, 'Seraphina');
+            await expect(page.locator('#chat .mes').first()).toBeVisible({ timeout: 10_000 });
+
+            await page.locator('#send_textarea').fill(firstPrompt);
+            await page.locator('#send_but:not(.displayNone)').waitFor({ state: 'visible', timeout: 30_000 });
+            await page.locator('#send_but').click();
+
+            await expect.poll(() => chatRequests().length, { timeout: 30_000 }).toBe(1);
+            await expect(page.locator('#mes_stop'), '#mes_stop should be visible mid-stream').toBeVisible();
+
+            await page.evaluate(() => {
+                const ctx = window.Luker.getContext();
+                window.__e2eStopped = false;
+                const handler = () => {
+                    ctx.eventSource.removeListener(ctx.eventTypes.GENERATION_STOPPED, handler);
+                    window.__e2eStopped = true;
+                };
+                window.__e2eStopProbeCleanup = () => ctx.eventSource.removeListener(ctx.eventTypes.GENERATION_STOPPED, handler);
+                ctx.eventSource.on(ctx.eventTypes.GENERATION_STOPPED, handler);
+            });
+            try {
+                await abortGenerationViaUI(page);
+                await expect.poll(() => page.evaluate(() => window.__e2eStopped), { timeout: 10_000 }).toBe(true);
+            } finally {
+                await page.evaluate(() => { window.__e2eStopProbeCleanup?.(); delete window.__e2eStopProbeCleanup; });
+            }
+
+            const [aborted] = chatRequests();
+            await expect.poll(() => aborted.closedAt ?? null, { timeout: 10_000 }).not.toBeNull();
+            expect(aborted.firstByteAt).toBeNull();
+            expect(aborted.responseCompleted).toBe(false);
+
+            await expect(page.locator('#mes_stop')).toBeHidden({ timeout: 10_000 });
+            await expect(page.locator('#send_but'), '#send_but should not be permanently hidden after abort')
+                .not.toHaveClass(/displayNone/, { timeout: 10_000 });
+
+            const { text } = await sendMessageAndAwaitReply(page, followUpPrompt, { timeoutMs: 30_000 });
+            expect(text).toMatch(/second turn|lantern is burning|steady/i);
+
+            const requests = chatRequests();
+            expect(requests).toHaveLength(2);
+            expect(requests[1].body.messages.at(-1).content).toContain(followUpPrompt);
+        } finally {
+            await mock.stop();
+        }
+    });
+
+    test('streaming completion waits for the acknowledged final message', async ({ resources, page }) => {
+        await finishAfterPersistence({ resources, page }, true);
+    });
+
+    test('non-streaming completion waits for the acknowledged final message', async ({ resources, page }) => {
+        await finishAfterPersistence({ resources, page }, false);
+    });
+});

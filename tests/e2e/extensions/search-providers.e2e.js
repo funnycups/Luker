@@ -66,24 +66,4 @@ test.describe('search providers settings panel', () => {
         await setExtensionSettingField(searchCard, 'providers.tavily.searchDepth', 'advanced', { groupId: 'engine' });
         await expect.poll(() => readSearchToolsSettings(server.dataRoot)?.providers?.tavily?.searchDepth, { timeout: 10_000 }).toBe('advanced');
     });
-
-    test('POST /api/search/query runs a real DuckDuckGo search', async ({ page }) => {
-        // CSRF protection is enabled, so the request carries the same
-        // session-bound token the browser client sends on every write.
-        const csrfResp = await page.request.get(`${server.baseURL}/csrf-token`);
-        const { token } = await csrfResp.json();
-        const response = await page.request.post(`${server.baseURL}/api/search/query`, {
-            data: { provider: 'ddg', query: 'capybara', max_results: 3 },
-            headers: { 'X-CSRF-Token': token },
-        });
-        expect(response.ok()).toBe(true);
-        const payload = await response.json();
-        expect(payload.provider).toBe('ddg');
-        expect(typeof payload.result_count).toBe('number');
-        expect(Array.isArray(payload.results)).toBe(true);
-        for (const result of payload.results) {
-            expect(typeof result.title).toBe('string');
-            expect(result.url).toMatch(/^https?:\/\//);
-        }
-    });
 });

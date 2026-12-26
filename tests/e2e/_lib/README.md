@@ -1,26 +1,20 @@
 # tests/e2e/_lib
 
-Shared helpers for the expanded e2e suite under `tests/e2e/<area>/`.
+Shared fixtures and browser helpers for specs under `tests/e2e/`.
 
-These helpers exist so each batch of e2e specs:
-- spawns its own Luker server on an isolated port + data directory
-- shares the same login/idle/send/restart primitives
-- uses the same RP-immersive fixtures (no "say hi" placeholder content)
+Server lifecycle and port allocation live in `tests/harness/server.js` and
+`tests/harness/resources/`.
 
-The legacy suite under `tests/frontend/` keeps its inline `awaitMainUI`
-helpers. New e2e under `tests/e2e/` should
-import from here.
+## Core Modules
 
-## Modules
-
-- `server.js`   — spawn / probe-ready / restart / kill a Luker server on a
-  configurable port + dataRoot. Each spec calls `startServer({batchKey})`
-  which picks a port from the batch's reserved range and APFS-clones a
-  fresh data directory from the shared seed.
-- `page.js`     — `awaitMainUI(page)`, `loginIfNeeded(page)`, drawer toggles,
-  chat send helpers, swipe helpers, restart-then-reopen helper.
-- `fixtures.js` — programmatic builders for character cards, presets,
-  world books, connection profiles, MG schemas — built directly into the
-  spec's data directory so each spec controls its own corpus.
-- `ports.js`    — single source of truth for per-batch port ranges so two
-  batches running in parallel never collide.
+- `page.js` — `awaitMainUI`, drawer toggles, chat send/edit/swipe/branch helpers,
+  character/preset/theme selectors, and restart-then-reopen flows.
+- `fixtures.js` — filesystem fixture builders for onboarding state, backend configs,
+  connection profiles, characters, presets, world books, and Memory Graph schemas.
+- `mockLLM.js` — programmable mock chat/embedding/rerank upstream server with request capture.
+- `account-window.js` — helpers for driving the Account Window dialog (`dialog.dw-layer`).
+- `code-editor.js` — helpers for reading and editing CodeMirror editors.
+- `desktop.js` & `desktop-artifact.js` — Electron desktop launch and packaged artifact resolution.
+- `sync.js`, `sync-s3.js`, `s3-container.js`, `s3-chat.js`, `s3-proxy.js` — LAN and S3 sync helpers.
+- `ui-*.js` — domain-specific UI interaction helpers (`ui-character`, `ui-worldinfo`, `ui-preset`,
+  `ui-orchestrator`, `ui-mg`, `ui-persona`, `ui-extensions`, `ui-cardapp`).

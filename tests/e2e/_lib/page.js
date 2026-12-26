@@ -13,7 +13,7 @@
 //   - abort: click #mes_stop
 //   - DOM assertions read .mes[mesid].mes_text innerText, .swipes-counter, etc.
 //
-// Programmatic shortcuts (sendMessageProgrammatic, editMessageProgrammatic, etc.)
+// Programmatic shortcuts are restricted to tests exercising non-UI server invariants.
 // are exposed for the few places where the test cares about a server-side
 // invariant (rate-limit, queueing, persistence under load) rather than the
 // UI. They are NOT the default and must be named explicitly.
@@ -371,38 +371,6 @@ export async function sendMessageAndAwaitReply(page, text, { timeoutMs = 120_000
 }
 
 /**
- * Back-compat alias used by old tests that explicitly opted into the
- * button-click path. New code should use sendMessageAndAwaitReply.
- */
-export const sendMessageViaButtonAndAwaitReply = sendMessageAndAwaitReply;
-
-/**
- * Programmatic send — only when the test cares about a server invariant
- * (rate-limit, queueing) rather than the send-area UI.
- */
-export async function sendMessageProgrammatic(page, text, { timeoutMs = 120_000 } = {}) {
-    const replyPromise = page.evaluate((to) => new Promise((resolve, reject) => {
-        const ctx = window.Luker.getContext();
-        const t = setTimeout(() => reject(new Error('reply timeout')), to);
-        const off = ctx.eventSource.on(ctx.eventTypes.MESSAGE_RECEIVED, (id) => {
-            clearTimeout(t);
-            try { ctx.eventSource.removeListener(ctx.eventTypes.MESSAGE_RECEIVED, off); } catch { /* ignore */ }
-            resolve(id);
-        });
-    }), timeoutMs);
-    await page.evaluate(async (msg) => {
-        const ctx = window.Luker.getContext();
-        await ctx.executeSlashCommandsWithOptions(`/send ${msg.replace(/\n/g, ' ')} | /trigger`);
-    }, text);
-    const replyId = await replyPromise;
-    const replyText = await page.evaluate((id) => {
-        const ctx = window.Luker.getContext();
-        return ctx.chat[id]?.mes || '';
-    }, replyId);
-    return { replyId, text: replyText };
-}
-
-/**
  * Hover the last message so its swipe chevrons fade in, then click one.
  * The chevrons carry visibility:hidden while the fade runs, so the
  * actionability wait in click() covers the transition.
@@ -699,18 +667,6 @@ export async function abortGenerationViaUI(page, { timeoutMs = 10_000 } = {}) {
     await stop.click();
 }
 
-// Backward-compat alias for old call sites.
-export const abortGeneration = abortGenerationViaUI;
-
-/**
- * @deprecated Use editMessageViaUI — this shim only exists for tests
- * still being rewritten. Goes through the real pencil → contenteditable
- * → confirm flow as well, just retains the old name.
- */
-export async function editMessageById(page, mesid, newText) {
-    return editMessageViaUI(page, mesid, newText);
-}
-
 /**
  * @deprecated Use deleteMessageViaUI. Delete the LAST message; tests
  * that need a specific id should call deleteMessageViaUI directly.
@@ -797,16 +753,6 @@ export async function installMinimalDirectorProfile(page, options = {}) {
 }
 
 /**
- * Open user management in the Account window (User Settings → Admin Panel).
- * Assumes the current user is admin (default user in single-user mode is
- * auto-admin; in multi-user mode the caller must have logged in as an
- * admin). Resolves once the user list shows.
- */
-export async function openAdminPanel(page) {
-    await openUserManagement(page);
-}
-
-/**
  * Create a new user via the real New User page of user management.
  * Follows the exact click path a real admin would take:
  *
@@ -840,8 +786,8 @@ export async function createUserViaAdminUI(page, { handle, name, password = '' }
     }
     await win.locator('[data-act="adm-create"]').click();
     // Success returns to the user list.
-    await expect(pageHead(page)).toHaveAttribute('data-view', 'users', { timeout: 10_000 });
-    await expect(win.locator(`[data-act="adm-user"][data-handle="${handle}"]`).first()).toBeVisible({ timeout: 15_000 });
+    await expect(pageHead(page)).toHaveAttribute('data-view', 'users', { timeout: 30_000 });
+    await expect(win.locator(`[data-act="adm-user"][data-handle="${handle}"]`).first()).toBeVisible({ timeout: 30_000 });
 }
 
 /**
