@@ -23,7 +23,7 @@ const OLD = 'replace-ledger-old';
 const IMPORTED = 'replace-ledger-imported';
 const BOOK = { name: IMPORTED, extensions: {}, entries: [{ id: 9, uid: 9, keys: ['bell'], content: 'The bell marks the fourth watch.', enabled: true, insertion_order: 61, extensions: {} }] };
 const test = base.extend({ embeddedBook: [BOOK, { option: true }], storageMode: ['fs', { option: true }] });
-const IMPORTED_BOOK = { originalData: BOOK, entries: { '9': {
+const IMPORTED_BOOK = { entries: { '9': {
     uid: 9, key: ['bell'], keysecondary: [], comment: '', content: 'The bell marks the fourth watch.',
     constant: false, vectorized: false, selective: false, selectiveLogic: 0, addMemo: false, order: 61, position: 1,
     disable: false, ignoreBudget: false, excludeRecursion: false, preventRecursion: false,
@@ -35,13 +35,6 @@ const IMPORTED_BOOK = { originalData: BOOK, entries: { '9': {
 const EDITED_CONTENT = 'The external editor retained the winter ledger.';
 const EDITED_BOOK = {
     entries: { '9': { ...IMPORTED_BOOK.entries['9'], content: EDITED_CONTENT, addMemo: true, selective: true, role: null, sticky: 0, cooldown: 0, delay: 0 } },
-    originalData: { ...BOOK, entries: [{ ...BOOK.entries[0], content: EDITED_CONTENT, selective: true, selectiveLogic: 0, extensions: {
-        triggers: [], automation_id: '', case_sensitive: null, cooldown: 0, delay: 0, delay_until_recursion: false, exclude_recursion: false,
-        group: '', group_override: false, group_weight: 100, ignore_budget: false,
-        match_character_depth_prompt: false, match_character_description: false, match_character_personality: false, match_creator_notes: false,
-        match_persona_description: false, match_scenario: false, match_whole_words: null, outlet_name: '',
-        prevent_recursion: false, probability: 100, scan_depth: null, sticky: 0, use_group_scoring: null,
-    } }] },
 };
 const EXT = { world: '', fav: false, talkativeness: 0.5, depth_prompt: { prompt: '', depth: 4, role: 'system' }, retained: { source: 'replacement', ledger: ['keep'] } };
 const OTHER_EXT = { world: '', retained: { source: 'other', ledger: ['untouched'] } };
@@ -231,7 +224,7 @@ for (const action of ['Keep old book', 'Merge in AI Assistant']) {
             expect(readFileSync(held)).toEqual(bytes); expect(decode(readFileSync(path(OTHER))).extensions).toEqual(OTHER_EXT);
             const bookPath = resolve(server.dataRoot, 'default-user', 'worlds', IMPORTED + '.json');
             expect(existsSync(bookPath)).toBe(action === 'Merge in AI Assistant');
-            if (action === 'Merge in AI Assistant') expect(JSON.parse(readFileSync(bookPath, 'utf8')).originalData).toEqual(BOOK);
+            if (action === 'Merge in AI Assistant') expect(JSON.parse(readFileSync(bookPath, 'utf8'))).toEqual(IMPORTED_BOOK);
             await expect(page.locator('#toast-container')).toContainText('could not be confirmed');
             await expect(page.locator('#toast-container')).not.toContainText('Kept the previous primary world book bound');
             await expect(page.locator('#toast-container')).not.toContainText('imported and linked to the character successfully');
@@ -276,7 +269,7 @@ for (const failure of ['binding', 'delete']) {
             await expect(studio).toBeHidden();
             await assertSelected(page, { ...EXT, world }, events);
             expect(readFileSync(bookPath)).toEqual(bookBytes);
-            expect(JSON.parse(bookBytes).originalData).toEqual(BOOK);
+            expect(JSON.parse(bookBytes)).toEqual(IMPORTED_BOOK);
             const retained = await page.evaluate(async name => {
                 const context = window.Luker.getContext();
                 return { listed: context.getWorldInfoNames().includes(name), book: await context.loadWorldInfo(name) };
@@ -564,12 +557,7 @@ for (const change of ['edit', 'adopt', 'same-name', 'during-delete']) {
             const cache = await page.evaluate(name => window.Luker.getContext().loadWorldInfo(name), IMPORTED);
             expect(cache).toEqual(IMPORTED_BOOK);
             const externalCache = await external.evaluate(name => window.Luker.getContext().loadWorldInfo(name), IMPORTED);
-            const expectedRuntimeBook = structuredClone(expectedBook);
-            if (change === 'edit' || change === 'during-delete') {
-                expectedRuntimeBook.originalData.entries[0].character_filter = undefined;
-                expectedRuntimeBook.originalData.entries[0].extensions.triggers = [];
-            }
-            expect(externalCache).toEqual(expectedRuntimeBook);
+            expect(externalCache).toEqual(expectedBook);
             const otherExpected = change === 'adopt' ? { ...OTHER_EXT, world: IMPORTED } : OTHER_EXT;
             if (change === 'adopt') {
                 await page.reload({ waitUntil: 'domcontentloaded' });
@@ -598,7 +586,7 @@ test.describe('embedded entries without identifiers', () => {
         const studio = await openOwnedMerge(page);
         await openChangeHistory(page);
         const bookPath = resolve(server.dataRoot, 'default-user', 'worlds', IMPORTED + '.json');
-        const expectedBook = { originalData: { ...source, entries: [{ ...source.entries[0], id: 0, uid: 0 }] }, entries: { '0': { ...IMPORTED_BOOK.entries['9'], uid: 0 } } };
+        const expectedBook = { entries: { '0': { ...IMPORTED_BOOK.entries['9'], uid: 0 } } };
         expect(JSON.parse(readFileSync(bookPath, 'utf8'))).toEqual(expectedBook);
         expect(decode(readFileSync(path())).character_book).toEqual(source);
         const before = await page.evaluate(avatar => {

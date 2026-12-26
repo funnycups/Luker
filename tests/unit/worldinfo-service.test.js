@@ -155,6 +155,60 @@ describe('worldinfo domain service', () => {
         expect(normalizeWorldInfoFile({ entries: [null, { uid: 5, content: 'ok' }] }).changed).toBe(true);
     });
 
+    testWithResources('strips legacy originalData across read, save, import, and patch paths', async (scope) => {
+        const h = await makeEndpointHarness({ scope, mode: 'fs', mount: () => {} });
+        const owner = ownerOf(h);
+
+        // 1. Legacy file on disk with originalData gets cleaned on read and written back.
+        const legacyPath = path.join(h.dirs.worlds, 'LegacyRead.json');
+        fs.writeFileSync(legacyPath, JSON.stringify({
+            entries: { '0': { uid: 0, content: 'from-disk' } },
+            originalData: { name: 'LegacyRead', entries: [{ id: 0, content: 'from-disk' }] },
+        }));
+        const readDoc = await getWorldInfo(owner, 'LegacyRead');
+        expect(readDoc).toEqual({ entries: { '0': { uid: 0, content: 'from-disk' } } });
+        expect(JSON.parse(fs.readFileSync(legacyPath, 'utf8'))).toEqual({
+            entries: { '0': { uid: 0, content: 'from-disk' } },
+        });
+
+        // 2. saveWorldInfo strips originalData before persisting.
+        await saveWorldInfo(owner, 'SavedBook', {
+            entries: { '1': { uid: 1, content: 'saved' } },
+            originalData: { entries: [{ id: 1, content: 'saved' }] },
+        });
+        expect(JSON.parse(fs.readFileSync(path.join(h.dirs.worlds, 'SavedBook.json'), 'utf8'))).toEqual({
+            entries: { '1': { uid: 1, content: 'saved' } },
+        });
+
+        // 3. importWorldInfo strips originalData before persisting.
+        await importWorldInfo(owner, {
+            originalName: 'ImportedBook.json',
+            rawContent: JSON.stringify({
+                entries: { '2': { uid: 2, content: 'imported' } },
+                originalData: { entries: [{ id: 2, content: 'imported' }] },
+            }),
+            syncGate: false,
+        });
+        expect(JSON.parse(fs.readFileSync(path.join(h.dirs.worlds, 'ImportedBook.json'), 'utf8'))).toEqual({
+            entries: { '2': { uid: 2, content: 'imported' } },
+        });
+
+        // 4. patchWorldInfo strips legacy originalData on disk and blocks re-adding it via patch.
+        const patchPath = path.join(h.dirs.worlds, 'PatchedBook.json');
+        fs.writeFileSync(patchPath, JSON.stringify({
+            entries: { '3': { uid: 3, content: 'before' } },
+            originalData: { entries: [{ id: 3, content: 'before' }] },
+        }));
+        const patched = await patchWorldInfo(owner, 'PatchedBook', [
+            { op: 'replace', path: '/entries/3/content', value: 'after' },
+            { op: 'add', path: '/originalData', value: { entries: [{ id: 3, content: 'after' }] } },
+        ]);
+        expect(patched.doc).toEqual({ entries: { '3': { uid: 3, content: 'after' } } });
+        expect(JSON.parse(fs.readFileSync(patchPath, 'utf8'))).toEqual({
+            entries: { '3': { uid: 3, content: 'after' } },
+        });
+    });
+
     testWithResources('read-time normalization acquires runGatedWrite only when mutating in service and HTTP routes', async (scope) => {
         const dirtyProbe = jest.fn();
         setDirtyListener(dirtyProbe);

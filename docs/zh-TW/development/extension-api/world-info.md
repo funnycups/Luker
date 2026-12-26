@@ -293,11 +293,10 @@ const datas = await ctx.loadWorldInfoBatch(auxBooks);
 ```ts
 convertCharacterBook(characterBook: V2CharacterBook): {
     entries: Record<number, WIEntry>,
-    originalData: V2CharacterBook,
 }
 ```
 
-把 V2 角色卡的 `character_book` payload 轉為內部世界書結構。在匯入角色卡或把 V2 lore 投影成可編輯條目時使用。`originalData` 保留下來供來回往返序列化。
+把 V2 角色卡的 `character_book` payload 轉為內部世界書結構。在匯入角色卡或把 V2 lore 投影成可編輯條目時使用。
 
 ## 條目級輔助函式
 

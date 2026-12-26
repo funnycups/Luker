@@ -220,8 +220,8 @@ async function buildWorldRenameSettingsOps(liveSettings, { oldIdentityKey, newNa
 }
 
 /**
- * Coerces legacy array-form `entries` into the uid-keyed object form and repairs
- * `originalData.entries` items missing `uid` or orphaned from live entries.
+ * Coerces legacy array-form `entries` into the uid-keyed object form and strips
+ * the deprecated `originalData` duplicate payload.
  *
  * @param {unknown} file
  * @returns {{ file: any, changed: boolean }}
@@ -247,42 +247,10 @@ export function normalizeWorldInfoFile(file) {
         changed = true;
     }
 
-    const originalEntries = workingFile.originalData?.entries;
-    if (Array.isArray(originalEntries) && originalEntries.some((e) => isPlainRecord(e) && e.uid === undefined)) {
-        const fixedOriginal = originalEntries.map((entry, index) => {
-            if (!isPlainRecord(entry)) return entry;
-            if (entry.uid !== undefined) return entry;
-            const fallbackUid = entry.id !== undefined ? entry.id : index;
-            return { ...entry, uid: fallbackUid };
-        });
-        workingFile = {
-            ...workingFile,
-            originalData: { ...workingFile.originalData, entries: fixedOriginal },
-        };
+    if (Object.hasOwn(workingFile, 'originalData')) {
+        const { originalData: _dropped, ...withoutOriginalData } = workingFile;
+        workingFile = withoutOriginalData;
         changed = true;
-    }
-
-    // Drop orphaned originalData entries whose uid no longer exists in live entries,
-    // except when live entries is empty to preserve snapshot-only books.
-    const liveEntries = workingFile.entries;
-    const sweepableOriginal = workingFile.originalData?.entries;
-    if (Array.isArray(sweepableOriginal)
-        && isPlainRecord(liveEntries)
-        && Object.keys(liveEntries).length > 0) {
-        const liveUids = new Set(Object.keys(liveEntries));
-        const surviving = sweepableOriginal.filter((entry) => {
-            if (!isPlainRecord(entry)) return true;
-            const uid = entry.uid;
-            if (uid === undefined) return true;
-            return liveUids.has(String(uid));
-        });
-        if (surviving.length !== sweepableOriginal.length) {
-            workingFile = {
-                ...workingFile,
-                originalData: { ...workingFile.originalData, entries: surviving },
-            };
-            changed = true;
-        }
     }
 
     return { file: workingFile, changed };
@@ -523,7 +491,9 @@ export async function patchWorldInfo(owner, name, operations, { syncGate = true 
     assertWritable();
     try {
         const doc = await withOptionalSyncGate(resolvedOwner, syncGate, () =>
-            getWorldInfoRepo().patch(resolvedOwner.handle, worldInfoName, normalizedOps));
+            getWorldInfoRepo().patch(resolvedOwner.handle, worldInfoName, normalizedOps, {
+                normalize: (next) => normalizeWorldInfoFile(next).file,
+            }));
         return { ok: true, applied: normalizedOps.length, name: worldInfoName, doc };
     } catch (error) {
         if (error instanceof StorageReadOnlyError) {

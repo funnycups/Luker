@@ -76,6 +76,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Fixed newly detected extensions failing to move and the last previously saved extension failing to move down in Hook Order after saving a custom order.
 - Fixed generation requests bypassing WebSocket delivery when extensions or scripts intercept network requests during startup or through hidden frames.
 - Fixed diagnostics exports truncating browser frontend logs.
+- Fixed World Info books storing duplicate original character-book snapshots on import and read.
 
 ### Connections & Models
 

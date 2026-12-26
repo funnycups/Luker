@@ -50,7 +50,7 @@ export class WorldInfoRepo {
         return createWorldIdentityResolver(catalog);
     }
 
-    async patch(handle, name, ops) {
+    async patch(handle, name, ops, { normalize } = {}) {
         assertWritable();
         return this._engine.withTransaction(handle, async (tx) => {
             const key = this._key(handle, name);
@@ -64,7 +64,10 @@ export class WorldInfoRepo {
             }
             const existing = envelope.exists ? envelope.value : null;
             const seed = (_.isObjectLike(existing) && !Array.isArray(existing)) ? existing : { entries: {} };
-            const next = applyJsonPatch(seed, ops, { mutate: true });
+            let next = applyJsonPatch(seed, ops, { mutate: true });
+            if (typeof normalize === 'function') {
+                next = normalize(next);
+            }
             if (!_.isObjectLike(next) || Array.isArray(next)) {
                 throw new Error('World info patch must produce an object root.');
             }

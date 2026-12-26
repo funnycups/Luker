@@ -18,7 +18,7 @@ const EMBEDDED = 'ledger-embedded';
 const BOOK = { name: EMBEDDED, extensions: { retained: 'book sibling' }, entries: [
     { id: 7, uid: 7, keys: ['lantern'], secondary_keys: ['tide'], content: 'The lantern marks the changing tide.', comment: 'Tide lantern', enabled: true, insertion_order: 37, extensions: { depth: 3, retained: 'entry sibling' } },
 ] };
-const IMPORTED_BOOK = { originalData: BOOK, entries: { '7': {
+const IMPORTED_BOOK = { entries: { '7': {
     uid: 7, key: ['lantern'], keysecondary: ['tide'], comment: 'Tide lantern', content: 'The lantern marks the changing tide.',
     constant: false, vectorized: false, selective: false, selectiveLogic: 0, addMemo: true, order: 37, position: 1,
     disable: false, ignoreBudget: false, excludeRecursion: false, preventRecursion: false,
@@ -286,7 +286,7 @@ test('a later unbind owns the source while embedded book creation is pending', a
         await expect(page.locator('#toast-container .toast-warning .toast-message')).toContainText(EMBEDDED);
         await expect.poll(async () => (await mirrors(page)).control).toBe('');
         await assertState(page, '', { events: [{ type: 'book', name: EMBEDDED }, { type: 'control', value: '' }] });
-        expect(JSON.parse(readFileSync(resolve(server.dataRoot, 'default-user', 'worlds', EMBEDDED + '.json'), 'utf8')).originalData).toEqual(BOOK);
+        expect(JSON.parse(readFileSync(resolve(server.dataRoot, 'default-user', 'worlds', EMBEDDED + '.json'), 'utf8'))).toEqual(IMPORTED_BOOK);
     } finally { await gate.close(); }
 });
 

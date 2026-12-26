@@ -293,11 +293,10 @@ const datas = await ctx.loadWorldInfoBatch(auxBooks);
 ```ts
 convertCharacterBook(characterBook: V2CharacterBook): {
     entries: Record<number, WIEntry>,
-    originalData: V2CharacterBook,
 }
 ```
 
-Converts a V2 character-card `character_book` payload into the internal World Info shape. Used when importing character cards or projecting V2 lore into editable entries. `originalData` is preserved for round-trip serialization.
+Converts a V2 character-card `character_book` payload into the internal World Info shape. Used when importing character cards or projecting V2 lore into editable entries.
 
 ## Entry-Level Helpers
 

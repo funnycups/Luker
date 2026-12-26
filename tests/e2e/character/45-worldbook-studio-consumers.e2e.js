@@ -105,7 +105,14 @@ for (const kind of ['fields', 'import']) {
             expect(result.ok).toBe(false);
             if (kind === 'import') {
                 expect(result).toMatchObject({ imported: true, bound: false, world: BOOK.name });
-                expect(JSON.parse(readFileSync(resolve(server.dataRoot, 'default-user', 'worlds', BOOK.name + '.json'), 'utf8')).originalData).toEqual(BOOK);
+                const importedBook = JSON.parse(readFileSync(resolve(server.dataRoot, 'default-user', 'worlds', BOOK.name + '.json'), 'utf8'));
+                expect(Object.hasOwn(importedBook, 'originalData')).toBe(false);
+                expect(importedBook.entries['3']).toMatchObject({
+                    uid: 3,
+                    key: ['bell'],
+                    content: 'The brass bell marks the low tide.',
+                    order: 51,
+                });
             }
 
             await page.locator('[data-studio-action="close"]').first().click();

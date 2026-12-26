@@ -208,13 +208,6 @@ export async function syncCharacterBookFromWorldInfo(char, handle, worldInfoName
             return { ok: true };
         }
 
-        if (file?.originalData && Array.isArray(file.originalData.entries)) {
-            const fallbackCharacterBook = JSON.parse(JSON.stringify(file.originalData));
-            fallbackCharacterBook.name = String(fallbackCharacterBook.name || normalizedWorldInfoName);
-            _.set(char, 'data.character_book', fallbackCharacterBook);
-            return { ok: true };
-        }
-
         return { ok: false, reason: 'world_unreadable', name: normalizedWorldInfoName };
     } catch (err) {
         return { ok: false, reason: 'world_read_error', name: normalizedWorldInfoName, error: String(err?.message || err) };

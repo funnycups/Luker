@@ -282,10 +282,7 @@ test.describe('#37 — Large World Info book mobile rendering', () => {
         });
 
         const disk = readBookFromDisk(server.dataRoot, LARGE_BOOK_NAME);
-        const origEntry = disk.originalData.entries.find((e) => String(e.uid) === String(firstUid));
-        expect(origEntry.comment).toBe('Renamed Harbor Chronicle');
-        expect(origEntry.enabled).toBe(wasDisabled);
-        expect(origEntry.content).toBe('Updated mobile lore content');
+        expect(Object.hasOwn(disk, 'originalData')).toBe(false);
     });
 
     test('creating a new entry mounts and navigates to it immediately, and Open All flushes pending entries', async ({ page }) => {

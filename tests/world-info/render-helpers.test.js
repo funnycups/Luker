@@ -6,8 +6,6 @@ import {
     WORLD_INFO_PROGRESSIVE_PREFETCH_OFFSET,
     buildWorldEntryHeaderSignature,
     updateWorldEntryKeyOptionsIndex,
-    findOriginalDataEntryByUid,
-    invalidateOriginalDataEntryIndex,
     computeInitialMountCount,
     computeNextBatchRange,
     getProgressiveObserverAnchorIndex,
@@ -87,31 +85,6 @@ describe('world-info-render-helpers', () => {
             updateWorldEntryKeyOptionsIndex(cache, indexMap, [], { reset: true, getOptionId });
             expect(cache).toEqual([]);
             expect(indexMap.size).toBe(0);
-        });
-    });
-
-    describe('findOriginalDataEntryByUid', () => {
-        test('indexes originalData.entries for O(1) lookup and heals after array mutations', () => {
-            const entries = Array.from({ length: 1000 }, (_, i) => ({ uid: i, comment: `entry-${i}` }));
-            const data = { originalData: { entries } };
-
-            expect(findOriginalDataEntryByUid(data, 0)).toBe(entries[0]);
-            expect(findOriginalDataEntryByUid(data, 999)).toBe(entries[999]);
-            expect(findOriginalDataEntryByUid(data, 1001)).toBeNull();
-
-            // Mutate via splice (as deleteWIOriginalDataValue does)
-            entries.splice(500, 1);
-            expect(findOriginalDataEntryByUid(data, 500)).toBeNull();
-            expect(findOriginalDataEntryByUid(data, 999)).toBe(entries[998]);
-
-            // Mutate via in-place replacement of same length
-            const replacement = { uid: 42, comment: 'replaced' };
-            entries[42] = replacement;
-            expect(findOriginalDataEntryByUid(data, 42)).toBe(replacement);
-
-            invalidateOriginalDataEntryIndex(data);
-            expect(findOriginalDataEntryByUid(data, 42)).toBe(replacement);
-            expect(findOriginalDataEntryByUid({}, 0)).toBeNull();
         });
     });
 

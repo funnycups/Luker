@@ -15,9 +15,6 @@ export const WORLD_INFO_PROGRESSIVE_BATCH_SIZE = 30;
  */
 export const WORLD_INFO_PROGRESSIVE_PREFETCH_OFFSET = 8;
 
-/** @type {WeakMap<object[], { length: number, byUid: Map<any, { entry: any, index: number }> }>} */
-const originalDataEntryIndexCache = new WeakMap();
-
 /**
  * Builds a lightweight render signature covering only the fields reflected in
  * a collapsed World Info entry header. Avoids serializing multi-KB entry bodies
@@ -97,76 +94,6 @@ export function updateWorldEntryKeyOptionsIndex(cache, indexMap, keyOptions, {
     }
 
     cache.sort((a, b) => b.count - a.count || a.text.localeCompare(b.text));
-}
-
-/**
- * Rebuilds the UID lookup map for `data.originalData.entries`.
- *
- * @param {any[]} entries
- */
-function buildOriginalDataEntryIndex(entries) {
-    const byUid = new Map();
-    for (let i = 0; i < entries.length; i++) {
-        const item = entries[i];
-        if (item && typeof item === 'object' && !byUid.has(item.uid)) {
-            byUid.set(item.uid, { entry: item, index: i });
-        }
-    }
-    const indexRecord = { length: entries.length, byUid };
-    originalDataEntryIndexCache.set(entries, indexRecord);
-    return indexRecord;
-}
-
-/**
- * O(1) amortized lookup for an entry in `data.originalData.entries` by strict
- * UID equality, with automatic re-indexing if the array is mutated in place.
- *
- * @param {object} data - World Info document.
- * @param {any} uid - Entry UID.
- * @returns {object | null}
- */
-export function findOriginalDataEntryByUid(data, uid) {
-    const entries = data?.originalData?.entries;
-    if (!Array.isArray(entries) || entries.length === 0) {
-        return null;
-    }
-
-    let indexRecord = originalDataEntryIndexCache.get(entries);
-    if (!indexRecord || indexRecord.length !== entries.length) {
-        indexRecord = buildOriginalDataEntryIndex(entries);
-    }
-
-    const hit = indexRecord.byUid.get(uid);
-    if (hit) {
-        if (entries[hit.index] === hit.entry && hit.entry?.uid === uid) {
-            return hit.entry;
-        }
-        // Entry shifted or was replaced in place at the same array length.
-        indexRecord = buildOriginalDataEntryIndex(entries);
-        return indexRecord.byUid.get(uid)?.entry ?? null;
-    }
-
-    // Handle same-length in-place replacement of a previously unseen UID.
-    for (let i = 0; i < entries.length; i++) {
-        if (entries[i]?.uid === uid) {
-            indexRecord = buildOriginalDataEntryIndex(entries);
-            return indexRecord.byUid.get(uid)?.entry ?? null;
-        }
-    }
-
-    return null;
-}
-
-/**
- * Drops the cached `originalData.entries` UID index for a World Info document.
- *
- * @param {object} data
- */
-export function invalidateOriginalDataEntryIndex(data) {
-    const entries = data?.originalData?.entries;
-    if (Array.isArray(entries)) {
-        originalDataEntryIndexCache.delete(entries);
-    }
 }
 
 /**
