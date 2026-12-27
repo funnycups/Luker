@@ -203,6 +203,17 @@ function hasMacroAttribute(element) {
     return value === null || value === '' || value === 'true';
 }
 
+function hasAncestorInSet(el, roots) {
+    let parent = el.parentElement;
+    while (parent) {
+        if (roots.has(parent)) {
+            return true;
+        }
+        parent = parent.parentElement;
+    }
+    return false;
+}
+
 /**
  * Handles node changes from MutationObserver - checks for macro autocomplete attribute.
  *
@@ -218,6 +229,10 @@ function handleNodeChange(node) {
         if (node instanceof HTMLTextAreaElement || node instanceof HTMLInputElement) {
             initializeElement(node);
         }
+    }
+
+    if (node.childElementCount === 0) {
+        return;
     }
 
     // Check child elements - select all elements with the attribute (any value or no value)
@@ -255,6 +270,9 @@ function handleNodeRemoval(node) {
         return;
     }
     cleanupRemovedElement(node);
+    if (node.childElementCount === 0) {
+        return;
+    }
     const children = node.querySelectorAll('textarea, input');
     for (const child of children) {
         cleanupRemovedElement(child);
@@ -266,24 +284,64 @@ function handleNodeRemoval(node) {
  * @type {MutationObserver}
  */
 const observer = new MutationObserver(mutations => {
-    for (const mutation of mutations) {
+    /** @type {Set<Element>} */
+    const removedRoots = new Set();
+    /** @type {Set<Element>} */
+    const addedRoots = new Set();
+    /** @type {Set<Element>} */
+    const attrTargets = new Set();
+
+    for (let i = 0; i < mutations.length; i += 1) {
+        const mutation = mutations[i];
         if (mutation.type === 'childList') {
             for (const node of mutation.removedNodes) {
-                handleNodeRemoval(node);
+                if (node.nodeType === Node.ELEMENT_NODE && node instanceof Element && !node.isConnected) {
+                    removedRoots.add(node);
+                }
             }
             for (const node of mutation.addedNodes) {
-                handleNodeChange(node);
+                if (node.nodeType === Node.ELEMENT_NODE && node instanceof Element && node.isConnected) {
+                    addedRoots.add(node);
+                }
             }
-        }
-        if (mutation.type === 'attributes') {
+        } else if (mutation.type === 'attributes') {
             const target = mutation.target;
             const isRelevantAttr = mutation.attributeName === MACRO_AUTOCOMPLETE_ATTRIBUTE ||
                                    mutation.attributeName === MACRO_AUTOCOMPLETE_MODE_ATTRIBUTE ||
                                    mutation.attributeName === MACRO_AUTOCOMPLETE_STYLE_ATTRIBUTE;
-            if (isRelevantAttr && target instanceof Element) {
-                handleNodeChange(target);
+            if (isRelevantAttr && target instanceof Element && target.isConnected) {
+                attrTargets.add(target);
             }
         }
+    }
+
+    if (removedRoots.size > 1) {
+        for (const root of Array.from(removedRoots)) {
+            if (hasAncestorInSet(root, removedRoots)) {
+                removedRoots.delete(root);
+            }
+        }
+    }
+    for (const root of removedRoots) {
+        handleNodeRemoval(root);
+    }
+
+    if (addedRoots.size > 1) {
+        for (const root of Array.from(addedRoots)) {
+            if (hasAncestorInSet(root, addedRoots)) {
+                addedRoots.delete(root);
+            }
+        }
+    }
+    for (const root of addedRoots) {
+        handleNodeChange(root);
+    }
+
+    for (const target of attrTargets) {
+        if (addedRoots.size > 0 && (addedRoots.has(target) || hasAncestorInSet(target, addedRoots))) {
+            continue;
+        }
+        handleNodeChange(target);
     }
 });
 

@@ -59,44 +59,65 @@ const tabItemSelectors = [
     '#bg_tabs .bg_tabs_list .bg_tab_button',
 ].join(', ');
 
-/** @type {Record<string, (element: Element) => void>} */
-const a11yRules = {
-    [buttonSelectors]: (element) => {
-        element.setAttribute('role', 'button');
-    },
-    [listSelectors]: (element) => {
-        element.setAttribute('role', 'list');
-    },
-    [listItemSelectors]: (element) => {
-        element.setAttribute('role', 'listitem');
-    },
-    [toolbarSelectors]: (element) => {
-        element.setAttribute('role', 'toolbar');
-    },
-    [tabListSelectors]: (element) => {
-        element.setAttribute('role', 'tablist');
-    },
-    [tabItemSelectors]: (element) => {
-        element.setAttribute('role', 'tab');
-    },
-    '#toast-container .toast': (element) => {
-        element.setAttribute('role', 'status');
-    },
-};
+/** @type {Array<[string, string]>} Ordered from lowest to highest precedence (later rules win). */
+const a11yRuleEntries = [
+    [buttonSelectors, 'button'],
+    [listSelectors, 'list'],
+    [listItemSelectors, 'listitem'],
+    [toolbarSelectors, 'toolbar'],
+    [tabListSelectors, 'tablist'],
+    [tabItemSelectors, 'tab'],
+    ['#toast-container .toast', 'status'],
+];
+
+const compositeA11ySelector = a11yRuleEntries.map(([selector]) => selector).join(', ');
 
 /**
- * Apply accessibility rules to an element.
+ * Checks whether an element has an ancestor already contained in `roots`.
+ * @param {Element} el
+ * @param {Set<Element>} roots
+ * @returns {boolean}
+ */
+function hasAncestorInSet(el, roots) {
+    let parent = el.parentElement;
+    while (parent) {
+        if (roots.has(parent)) {
+            return true;
+        }
+        parent = parent.parentElement;
+    }
+    return false;
+}
+
+/**
+ * Assigns the highest-precedence matching ARIA role to a single element.
+ * Walks rules in reverse order to preserve last-rule-wins semantics.
+ * @param {Element} node
+ */
+function applyA11yRoleToNode(node) {
+    for (let i = a11yRuleEntries.length - 1; i >= 0; i -= 1) {
+        const [selector, role] = a11yRuleEntries[i];
+        if (node.matches(selector)) {
+            if (node.getAttribute('role') !== role) {
+                node.setAttribute('role', role);
+            }
+            return;
+        }
+    }
+}
+
+/**
+ * Apply accessibility rules to an element and its descendants in a single pass.
  * @param {Element} element Element to process.
  */
 function applyA11yRules(element) {
     try {
-        for (const [selector, rule] of Object.entries(a11yRules)) {
-            // Apply if the element directly matches the selector
-            if (element.matches(selector)) {
-                rule(element);
+        applyA11yRoleToNode(element);
+        if (element.childElementCount > 0) {
+            const matched = element.querySelectorAll(compositeA11ySelector);
+            for (let i = 0; i < matched.length; i += 1) {
+                applyA11yRoleToNode(matched[i]);
             }
-            // Apply the rule to descendants
-            element.querySelectorAll(selector).forEach(rule);
         }
     } catch (error) {
         console.error('Error applying accessibility rules to element:', element, error);
@@ -109,14 +130,30 @@ function setAccessibilityObserver() {
 
     // Setup observer for dynamic content
     const observer = new MutationObserver((mutationsList) => {
-        for (const mutation of mutationsList) {
-            if (mutation.type === 'childList') {
-                for (const addedNode of mutation.addedNodes) {
-                    if (addedNode instanceof Element && addedNode.nodeType === Node.ELEMENT_NODE) {
-                        applyA11yRules(addedNode);
-                    }
+        /** @type {Set<Element>} */
+        const addedRoots = new Set();
+        for (let i = 0; i < mutationsList.length; i += 1) {
+            const mutation = mutationsList[i];
+            if (mutation.type !== 'childList') {
+                continue;
+            }
+            for (const addedNode of mutation.addedNodes) {
+                if (addedNode instanceof Element && addedNode.nodeType === Node.ELEMENT_NODE && addedNode.isConnected) {
+                    addedRoots.add(addedNode);
                 }
             }
+        }
+
+        if (addedRoots.size > 1) {
+            for (const root of Array.from(addedRoots)) {
+                if (hasAncestorInSet(root, addedRoots)) {
+                    addedRoots.delete(root);
+                }
+            }
+        }
+
+        for (const root of addedRoots) {
+            applyA11yRules(root);
         }
     });
 

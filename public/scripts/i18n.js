@@ -65,24 +65,65 @@ function getLocaleLoadOrder(language) {
  */
 let observer = null;
 
+function hasAncestorInSet(el, roots) {
+    let parent = el.parentElement;
+    while (parent) {
+        if (roots.has(parent)) {
+            return true;
+        }
+        parent = parent.parentElement;
+    }
+    return false;
+}
+
 function ensureObserver() {
     if (!observer && typeof MutationObserver !== 'undefined') {
         observer = new MutationObserver(mutations => {
-            mutations.forEach(mutation => {
-                mutation.addedNodes.forEach(node => {
-                    if (node.nodeType === Node.ELEMENT_NODE && node instanceof Element) {
-                        if (node.hasAttribute('data-i18n')) {
-                            translateElement(node);
+            /** @type {Set<Element>} */
+            const addedRoots = new Set();
+            /** @type {Set<Element>} */
+            const attrTargets = new Set();
+
+            for (let i = 0; i < mutations.length; i += 1) {
+                const mutation = mutations[i];
+                if (mutation.type === 'childList') {
+                    for (const node of mutation.addedNodes) {
+                        if (node.nodeType === Node.ELEMENT_NODE && node instanceof Element && node.isConnected) {
+                            addedRoots.add(node);
                         }
-                        node.querySelectorAll('[data-i18n]').forEach(element => {
-                            translateElement(element);
-                        });
                     }
-                });
-                if (mutation.attributeName === 'data-i18n' && mutation.target instanceof Element) {
-                    translateElement(mutation.target);
+                } else if (mutation.attributeName === 'data-i18n' && mutation.target instanceof Element && mutation.target.isConnected) {
+                    attrTargets.add(mutation.target);
                 }
-            });
+            }
+
+            if (addedRoots.size > 1) {
+                for (const root of Array.from(addedRoots)) {
+                    if (hasAncestorInSet(root, addedRoots)) {
+                        addedRoots.delete(root);
+                    }
+                }
+            }
+
+            for (const root of addedRoots) {
+                if (root.hasAttribute('data-i18n')) {
+                    translateElement(root);
+                }
+                if (root.childElementCount > 0) {
+                    root.querySelectorAll('[data-i18n]').forEach(element => {
+                        translateElement(element);
+                    });
+                }
+            }
+
+            for (const target of attrTargets) {
+                if (addedRoots.size > 0 && (addedRoots.has(target) || hasAncestorInSet(target, addedRoots))) {
+                    continue;
+                }
+                if (target.hasAttribute('data-i18n')) {
+                    translateElement(target);
+                }
+            }
         });
     }
     return observer;
@@ -248,7 +289,11 @@ function splitI18nKeys(raw) {
  * @param {Element} element The element to translate
  */
 function translateElement(element) {
-    const keys = splitI18nKeys(element.getAttribute('data-i18n'));
+    const raw = element.getAttribute('data-i18n');
+    if (raw === null) {
+        return;
+    }
+    const keys = splitI18nKeys(raw);
     for (const key of keys) {
         const attributeMatch = key.match(/\[(\S+)\](.+)/); // [attribute]key
         if (attributeMatch) { // attribute-tagged key

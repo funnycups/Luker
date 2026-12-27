@@ -1755,22 +1755,51 @@ export function installFetchProxyForAllIframes(delivery, options = {}) {
     // iframes inside a `.mes` bubble subtree, not as direct <body> children).
     let mo = null;
     if (targetDoc?.documentElement && typeof MutationObserver !== 'undefined') {
+        const hasAncestorInSet = (el, roots) => {
+            let parent = el.parentElement;
+            while (parent) {
+                if (roots.has(parent)) {
+                    return true;
+                }
+                parent = parent.parentElement;
+            }
+            return false;
+        };
         mo = new MutationObserver(mutations => {
-            for (const m of mutations) {
+            const addedRoots = new Set();
+            for (let i = 0; i < mutations.length; i += 1) {
+                const m = mutations[i];
                 for (const node of m.addedNodes) {
                     if (typeof Element !== 'undefined' && !(node instanceof Element)) continue;
-                    if (node.tagName === 'IFRAME') {
-                        patchIframe(node);
-                        attachLoadHook(node);
-                        continue;
+                    if (node.isConnected === false) continue;
+                    addedRoots.add(node);
+                }
+            }
+            if (addedRoots.size > 1) {
+                for (const root of Array.from(addedRoots)) {
+                    if (hasAncestorInSet(root, addedRoots)) {
+                        addedRoots.delete(root);
                     }
-                    // Container node that may itself contain iframes.
-                    const nested = node.querySelectorAll?.('iframe');
-                    if (!nested) continue;
-                    for (const iframe of nested) {
-                        patchIframe(iframe);
-                        attachLoadHook(iframe);
-                    }
+                }
+            }
+            for (const node of addedRoots) {
+                if (node.tagName === 'IFRAME') {
+                    patchIframe(node);
+                    attachLoadHook(node);
+                    continue;
+                }
+                if (node.childElementCount === 0) {
+                    continue;
+                }
+                // Container node that may itself contain iframes.
+                const nested = typeof node.getElementsByTagName === 'function'
+                    ? node.getElementsByTagName('iframe')
+                    : node.querySelectorAll?.('iframe');
+                if (!nested || nested.length === 0) continue;
+                for (let j = 0; j < nested.length; j += 1) {
+                    const iframe = nested[j];
+                    patchIframe(iframe);
+                    attachLoadHook(iframe);
                 }
             }
         });
