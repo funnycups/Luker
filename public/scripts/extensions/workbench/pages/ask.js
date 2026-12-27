@@ -56,6 +56,13 @@ import {
     rewriteAttachmentsWithCopyMap,
     uploadChatAttachments,
 } from '../../../lib/chat-attachments-store.js';
+import {
+    CHAT_ARCHIVE_KINDS,
+    buildArchiveFilenameStem,
+    buildChatSessionExport,
+    importChatSessionArchive,
+    triggerBlobDownload,
+} from '../../../lens-shared/chat-session-archive.js';
 
 const CHIP_KEYS = [
     'Why was this reply written this way',
@@ -356,7 +363,20 @@ export function createAskPage(app) {
     const pendingSessions = new Set();
     let sideOpen = false;
     let deleting = false;
+    let archiving = false;
     let compacting = false;
+    const importFileInput = h('input', {
+        type: 'file',
+        accept: '.json,.zip,application/json,application/zip',
+        hidden: true,
+        dataset: { wbAskImportFile: 'true' },
+        onChange: (ev) => {
+            const file = ev.target?.files?.[0];
+            if (ev.target) ev.target.value = '';
+            if (file) void handleImportAskFile(file);
+        },
+    });
+    el.appendChild(importFileInput);
     let counts = null;
     let undoingKey = '';
     let historySelectControl = null;
@@ -800,6 +820,7 @@ export function createAskPage(app) {
             Boolean(store),
             compacting,
             deleting,
+            archiving,
             stats.usedTokens,
             stats.threshold,
             stats.pct,
@@ -833,6 +854,23 @@ export function createAskPage(app) {
             )
             : null;
 
+        const canExport = Boolean(store && !archiving && (session?.id || recent.length > 0));
+        const exportBtn = store ? iconButton('download', i18n('Export chat history'), () => { void handleExportAskClick(); }, {
+            className: 'wb-chat-export',
+            size: 15,
+            disabled: !canExport,
+        }) : null;
+        if (exportBtn) exportBtn.dataset.wbAskExport = 'true';
+
+        const importBtn = store ? iconButton('upload', i18n('Import chat history'), () => {
+            if (!archiving) importFileInput.click();
+        }, {
+            className: 'wb-chat-import',
+            size: 15,
+            disabled: archiving,
+        }) : null;
+        if (importBtn) importBtn.dataset.wbAskImport = 'true';
+
         put(chatHead,
             iconButton('list', i18n('Workspace context'), () => { sideOpen = true; paintSide(); }, { className: 'wb-src-toggle' }),
             h('span', { class: 'wb-chat-title', text: translate('AI Assistant', 'wb_ai_assistant') }),
@@ -840,6 +878,8 @@ export function createAskPage(app) {
             compactBtn,
             h('span', { class: 'wb-spacer' }),
             recent.length ? historyMenu(recent) : null,
+            exportBtn,
+            importBtn,
             session?.id && store ? iconButton('trash', i18n('Delete conversation'), () => { void deleteCurrentSession(); }, {
                 className: 'wb-chat-del',
                 size: 15,
@@ -855,6 +895,154 @@ export function createAskPage(app) {
                 paintBody({ scroll: 'bottom' });
                 input.focus({ preventScroll: true });
             }, { iconName: 'plus', className: 'is-ghost wb-chat-new', title: i18n('New conversation') }));
+    }
+
+    function chooseExportScope(allCount) {
+        const host = app.layer || el;
+        return new Promise((resolve) => {
+            let settled = false;
+            const close = (choice) => {
+                if (settled) return;
+                settled = true;
+                document.removeEventListener('keydown', onKey, true);
+                backdrop.remove();
+                resolve(choice);
+            };
+            const onKey = (ev) => {
+                if (ev.key === 'Escape') {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    close('');
+                }
+            };
+            const dlg = h('div', {
+                class: 'lw-dialog',
+                role: 'dialog',
+                'aria-modal': 'true',
+                dataset: { wbAskExportDialog: 'true' },
+            },
+            h('div', { class: 'lw-dialog-title', text: i18n('Export chat history') }),
+            h('p', { class: 'lw-dialog-msg', text: i18n('Choose whether to export only the active conversation or every conversation in this list.') }),
+            h('div', { class: 'lw-dialog-acts' },
+                button(i18n('Cancel'), () => close(''), { className: 'is-ghost' }),
+                button(i18nFormat('Export all (${0})', allCount), () => close('all'), { className: 'is-ghost' }),
+                button(i18n('Export current'), () => close('current'), { className: 'is-primary' })));
+            const backdrop = h('div', {
+                class: 'lw-dialog-backdrop',
+                dataset: { fromWorkbench: 'true' },
+                onClick: (ev) => { if (ev.target === backdrop) close(''); },
+            }, dlg);
+            backdrop.__lwDismiss = () => close('');
+            host.appendChild(backdrop);
+            document.addEventListener('keydown', onKey, true);
+        });
+    }
+
+    async function handleExportAskClick() {
+        if (!store || archiving) return;
+        const hasCurrent = Boolean(session?.id);
+        const total = recentSessions.length;
+        let mode = '';
+        if (hasCurrent && total > 1) {
+            mode = await chooseExportScope(total);
+            if (!mode) return;
+        } else if (hasCurrent) {
+            mode = 'current';
+        } else if (total > 0) {
+            mode = 'all';
+        } else {
+            return;
+        }
+
+        archiving = true;
+        paintHead();
+        try {
+            const fullSessions = [];
+            if (mode === 'current') {
+                const loaded = await store.get(session.id, scopeOf(session));
+                fullSessions.push(loaded || session);
+            } else {
+                for (const item of recentSessions) {
+                    const loaded = await store.get(item.id, scopeOf(item));
+                    if (loaded) fullSessions.push(loaded);
+                }
+            }
+            if (fullSessions.length === 0) {
+                app.toast(i18n('No conversations available to export.'), { warn: true });
+                return;
+            }
+            const titleHint = fullSessions.length === 1 ? fullSessions[0].title : '';
+            const baseFilename = buildArchiveFilenameStem('luker-workbench-ask', titleHint);
+            const result = await buildChatSessionExport({
+                kind: CHAT_ARCHIVE_KINDS.WORKBENCH_ASK,
+                sessions: fullSessions,
+                baseFilename,
+                context: getCtx(),
+            });
+            triggerBlobDownload(result.blob, result.filename);
+            app.toast(i18nFormat('Exported ${0} conversation(s) (${1})', result.sessionCount, result.format.toUpperCase()));
+            for (const warn of result.warnings) {
+                app.toast(warn, { warn: true });
+            }
+        } catch (err) {
+            app.toast(i18nFormat('Could not export chat history: ${0}', err?.message || err), { error: true });
+        } finally {
+            archiving = false;
+            paintHead();
+        }
+    }
+
+    async function handleImportAskFile(file) {
+        if (!store || !file || archiving) return;
+        archiving = true;
+        paintHead();
+        let importedArchive = null;
+        const createdIds = [];
+        const targetScope = currentScope();
+        try {
+            importedArchive = await importChatSessionArchive({
+                file,
+                expectedKind: CHAT_ARCHIVE_KINDS.WORKBENCH_ASK,
+                context: getCtx(),
+            });
+            let firstCreated = null;
+            for (const rawSess of importedArchive.sessions) {
+                const rest = { ...rawSess };
+                delete rest.id;
+                const created = await store.create({
+                    ...rest,
+                    kind: 'ask',
+                    title: String(rest.title || '').trim() || i18n('Imported conversation'),
+                    turns: Array.isArray(rest.turns) ? rest.turns : [],
+                    imported: true,
+                }, targetScope);
+                createdIds.push(created.id);
+                sessionScopes.set(created.id, { kind: 'ask', scopeOpts: targetScope });
+                if (!firstCreated) firstCreated = created;
+            }
+            await refreshRecent();
+            if (firstCreated) {
+                selectionVersion++;
+                pendingSessionId = '';
+                pinnedForeignSessionId = '';
+                pinnedFromContextKey = '';
+                session = firstCreated;
+            }
+            paintHead();
+            paintBody({ scroll: 'bottom' });
+            app.toast(i18nFormat('Imported ${0} conversation(s)', createdIds.length));
+            for (const warn of importedArchive.warnings) {
+                app.toast(warn, { warn: true });
+            }
+        } catch (err) {
+            if (importedArchive && createdIds.length === 0) {
+                await importedArchive.rollback();
+            }
+            app.toast(i18nFormat('Could not import chat history: ${0}', err?.message || err), { error: true });
+        } finally {
+            archiving = false;
+            paintHead();
+        }
     }
 
     async function deleteCurrentSession() {

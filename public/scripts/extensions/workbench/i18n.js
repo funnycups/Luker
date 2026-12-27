@@ -1093,6 +1093,17 @@ export const ZH_CN = {
     'Interrupted before final reply — ${0} step(s) were saved. Send another message to continue.': '回复生成前中断，已保存 ${0} 步中间过程。继续发送消息即可接着处理。',
     'Interrupted before final reply. Send another message or regenerate to retry.': '回复生成前中断。继续发送消息或重新回答即可重试。',
     '${0} intermediate step(s) saved — your next message will continue from here.': '已保存 ${0} 步中间过程，下一条消息会从此继续。',
+    'Export chat history': '导出聊天记录',
+    'Import chat history': '导入聊天记录',
+    'Choose whether to export only the active conversation or every conversation in this list.': '选择仅导出当前对话，或导出列表中的全部对话。',
+    'Export current': '导出当前对话',
+    'Export all (${0})': '导出全部（${0}）',
+    'No conversations available to export.': '没有可导出的对话。',
+    'Exported ${0} conversation(s) (${1})': '已导出 ${0} 条对话（${1}）',
+    'Could not export chat history: ${0}': '导出聊天记录失败：${0}',
+    'Imported conversation': '导入的对话',
+    'Imported ${0} conversation(s)': '已导入 ${0} 条对话',
+    'Could not import chat history: ${0}': '导入聊天记录失败：${0}',
 };
 
 export const ZH_TW = {
@@ -2182,6 +2193,17 @@ export const ZH_TW = {
     'Interrupted before final reply — ${0} step(s) were saved. Send another message to continue.': '回覆產生前中斷，已儲存 ${0} 步中間過程。繼續傳送訊息即可接著處理。',
     'Interrupted before final reply. Send another message or regenerate to retry.': '回覆產生前中斷。繼續傳送訊息或重新回答即可重試。',
     '${0} intermediate step(s) saved — your next message will continue from here.': '已儲存 ${0} 步中間過程，下一則訊息會從此繼續。',
+    'Export chat history': '匯出聊天紀錄',
+    'Import chat history': '匯入聊天紀錄',
+    'Choose whether to export only the active conversation or every conversation in this list.': '選擇僅匯出目前對話，或匯出清單中的全部對話。',
+    'Export current': '匯出目前對話',
+    'Export all (${0})': '匯出全部（${0}）',
+    'No conversations available to export.': '沒有可匯出的對話。',
+    'Exported ${0} conversation(s) (${1})': '已匯出 ${0} 則對話（${1}）',
+    'Could not export chat history: ${0}': '匯出聊天紀錄失敗：${0}',
+    'Imported conversation': '匯入的對話',
+    'Imported ${0} conversation(s)': '已匯入 ${0} 則對話',
+    'Could not import chat history: ${0}': '匯入聊天紀錄失敗：${0}',
 };
 
 const PLUGIN_I18N = createPluginI18n({ 'zh-cn': ZH_CN, 'zh-tw': ZH_TW });

@@ -107,6 +107,14 @@ const ZH_CN = {
     'Failed to save CardApp Studio session (disk write failed).': '保存 CardApp Studio 会话失败（磁盘写入失败）。',
     'Failed to save CardApp Studio session.': '保存 CardApp Studio 会话失败。',
     'Fill in the prompt or reset it to the default.': '请填写提示词或重置为默认值。',
+    'Import chat history': '导入聊天记录',
+    'Export all sessions': '导出全部会话',
+    'No character selected': '未选择角色',
+    'No sessions to export': '没有可导出的会话',
+    'Exported ${0} session(s) (${1})': '已导出 ${0} 条会话（${1}）',
+    'Export failed: ${0}': '导出失败：${0}',
+    'Imported ${0} session(s)': '已导入 ${0} 条会话',
+    'Wait for the current response to finish before importing': '请等待当前回复完成后再导入',
 };
 
 const ZH_TW = {
@@ -213,6 +221,14 @@ const ZH_TW = {
     'Failed to save CardApp Studio session (disk write failed).': '儲存 CardApp Studio 會話失敗（磁碟寫入失敗）。',
     'Failed to save CardApp Studio session.': '儲存 CardApp Studio 會話失敗。',
     'Fill in the prompt or reset it to the default.': '請填寫提示詞或重設為預設值。',
+    'Import chat history': '匯入聊天紀錄',
+    'Export all sessions': '匯出全部會話',
+    'No character selected': '未選擇角色',
+    'No sessions to export': '沒有可匯出的會話',
+    'Exported ${0} session(s) (${1})': '已匯出 ${0} 則會話（${1}）',
+    'Export failed: ${0}': '匯出失敗：${0}',
+    'Imported ${0} session(s)': '已匯入 ${0} 則會話',
+    'Wait for the current response to finish before importing': '請等待目前回覆完成後再匯入',
 };
 
 const PLUGIN_I18N = createPluginI18n({ 'zh-cn': ZH_CN, 'zh-tw': ZH_TW });

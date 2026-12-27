@@ -40,6 +40,13 @@ import {
     isAiAttachmentPath,
     uploadChatAttachments,
 } from '../../../lib/chat-attachments-store.js';
+import {
+    CHAT_ARCHIVE_KINDS,
+    buildArchiveFilenameStem,
+    buildChatSessionExport,
+    importChatSessionArchive,
+    triggerBlobDownload,
+} from '../../../lens-shared/chat-session-archive.js';
 
 // Markdown converter for AI messages
 const mdConverter = new showdown.Converter({
@@ -720,7 +727,12 @@ function buildLeftPanelHtml() {
  <div class="card-app-studio-sessions-panel" data-studio-sessions style="display: none;">
     <div class="card-app-studio-sessions-header">
         <span>${escapeHtml(t('Sessions'))}</span>
-        <button class="card-app-studio-btn small" data-studio-action="new-session">+ ${escapeHtml(t('New'))}</button>
+        <div class="card-app-studio-sessions-header-actions">
+            <input type="file" accept=".json,.zip,application/json,application/zip" data-studio-import-input style="display: none;">
+            <button class="card-app-studio-btn small" data-studio-action="import-sessions" title="${escapeHtml(t('Import chat history'))}">⬆</button>
+            <button class="card-app-studio-btn small" data-studio-action="export-all-sessions" title="${escapeHtml(t('Export all sessions'))}">⬇</button>
+            <button class="card-app-studio-btn small" data-studio-action="new-session">+ ${escapeHtml(t('New'))}</button>
+        </div>
     </div>
     <div class="card-app-studio-sessions-list" data-studio-sessions-list></div>
  </div>
@@ -1322,6 +1334,16 @@ function bindStudioEvents() {
         });
     }
 
+    // Session archive import file input
+    const importInputEl = document.querySelector('[data-studio-import-input]');
+    if (importInputEl) {
+        importInputEl.addEventListener('change', (e) => {
+            const file = e.target?.files?.[0];
+            if (e.target) e.target.value = '';
+            if (file) void handleImportStudioSessionsFile(file);
+        });
+    }
+
     // File list click
     const fileListEl = document.querySelector('[data-studio-file-list]');
     if (fileListEl) {
@@ -1630,6 +1652,7 @@ async function renderSessionList() {
                 </div>
                 <div class="session-actions">
                     ${isCurrent ? `<span class="session-badge">${escapeHtml(t('Current'))}</span>` : `<button class="card-app-studio-btn small" data-studio-action="load-session" data-session-id="${escapeHtml(session.id)}">${escapeHtml(t('Load'))}</button>`}
+                    <button class="card-app-studio-btn small" data-studio-action="export-session" data-session-id="${escapeHtml(session.id)}" title="${escapeHtml(t('Export'))}">⬇</button>
                     <button class="card-app-studio-btn small" data-studio-action="delete-session" data-session-id="${escapeHtml(session.id)}" title="${escapeHtml(t('Delete'))}">🗑</button>
                 </div>
             </div>
@@ -1649,6 +1672,110 @@ function toggleSessionsPanel() {
 
     if (!isVisible) {
         renderSessionList();
+    }
+}
+
+/**
+ * Export one or all CardApp Studio sessions for the active character.
+ * @param {string | null} singleSessionId
+ */
+async function handleExportStudioSessions(singleSessionId = null) {
+    const avatar = getCurrentAvatar();
+    if (!avatar) {
+        toastr.error(t('No character selected'));
+        return;
+    }
+    try {
+        if (currentSessionId && conversationMessages.length > 0) {
+            await saveCurrentSession(currentSessionId, conversationMessages, generateSessionSummary(conversationMessages), avatar);
+        }
+        const summaries = await loadAllSessions(avatar);
+        const targetSummaries = singleSessionId
+            ? summaries.filter(s => s.id === singleSessionId)
+            : summaries;
+
+        const fullSessions = [];
+        for (const meta of targetSummaries) {
+            const messages = meta.id === currentSessionId && conversationMessages.length > 0
+                ? conversationMessages
+                : await loadSession(meta.id, avatar);
+            fullSessions.push({
+                id: meta.id,
+                summary: meta.summary,
+                createdAt: meta.createdAt,
+                updatedAt: meta.updatedAt,
+                messages,
+            });
+        }
+
+        if (fullSessions.length === 0) {
+            toastr.info(t('No sessions to export'));
+            return;
+        }
+        const titleHint = fullSessions.length === 1 ? fullSessions[0].summary : '';
+        const baseFilename = buildArchiveFilenameStem('luker-cardapp-studio', titleHint);
+        const result = await buildChatSessionExport({
+            kind: CHAT_ARCHIVE_KINDS.CARDAPP_STUDIO,
+            sessions: fullSessions,
+            baseFilename,
+            context: getContext(),
+        });
+        triggerBlobDownload(result.blob, result.filename);
+        toastr.success(tFormat('Exported ${0} session(s) (${1})', result.sessionCount, result.format.toUpperCase()));
+        for (const warn of result.warnings) {
+            toastr.warning(warn);
+        }
+    } catch (err) {
+        console.error(`[${MODULE_NAME}] Failed to export CardApp Studio sessions:`, err);
+        toastr.error(tFormat('Export failed: ${0}', err?.message || String(err)));
+    }
+}
+
+/**
+ * Import one or more CardApp Studio sessions from a `.json` or `.zip` archive.
+ * @param {File} file
+ */
+async function handleImportStudioSessionsFile(file) {
+    const avatar = getCurrentAvatar();
+    if (!avatar) {
+        toastr.error(t('No character selected'));
+        return;
+    }
+    if (isSending) {
+        toastr.warning(t('Wait for the current response to finish before importing'));
+        return;
+    }
+    let importedArchive = null;
+    let savedCount = 0;
+    try {
+        importedArchive = await importChatSessionArchive({
+            file,
+            expectedKind: CHAT_ARCHIVE_KINDS.CARDAPP_STUDIO,
+            context: getContext(),
+        });
+        let firstNewId = '';
+        for (const rawSess of importedArchive.sessions) {
+            const messages = Array.isArray(rawSess.messages) ? rawSess.messages : [];
+            const newId = generateSessionId();
+            const summary = String(rawSess.summary || '').trim() || generateSessionSummary(messages);
+            await saveCurrentSession(newId, messages, summary, avatar);
+            savedCount += 1;
+            if (!firstNewId) firstNewId = newId;
+        }
+        await renderSessionList();
+        if (firstNewId) {
+            await loadSessionById(firstNewId);
+        }
+        toastr.success(tFormat('Imported ${0} session(s)', savedCount));
+        for (const warn of importedArchive.warnings) {
+            toastr.warning(warn);
+        }
+    } catch (err) {
+        if (importedArchive && savedCount === 0) {
+            await importedArchive.rollback();
+        }
+        console.error(`[${MODULE_NAME}] Failed to import CardApp Studio sessions:`, err);
+        toastr.error(tFormat('Import failed: ${0}', err?.message || String(err)));
     }
 }
 
@@ -1873,7 +2000,7 @@ async function handleAISend() {
         }
     } catch (err) {
         if (loadingEl?.parentNode) loadingEl.remove();
-        if (turnMessages.length === messageCountBefore && attachments.length > 0) {
+        if (persistedMsgCount === messageCountBefore && turnMessages.length === messageCountBefore && attachments.length > 0) {
             await cleanupRemovedAttachments(attachments.map(a => a.path));
         }
         if (isCurrentTurnTarget()) {
@@ -1963,6 +2090,19 @@ async function handleStudioClick(e) {
         case 'new-session':
             await createNewSession();
             break;
+        case 'import-sessions': {
+            const importInput = document.querySelector('[data-studio-import-input]');
+            if (importInput && !isSending) importInput.click();
+            break;
+        }
+        case 'export-all-sessions':
+            await handleExportStudioSessions(null);
+            break;
+        case 'export-session': {
+            const sessionId = actionEl.dataset.sessionId;
+            if (sessionId) await handleExportStudioSessions(sessionId);
+            break;
+        }
         case 'load-session': {
             const sessionId = actionEl.dataset.sessionId;
             if (sessionId) await loadSessionById(sessionId);

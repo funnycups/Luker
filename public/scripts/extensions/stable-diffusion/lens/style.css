@@ -367,6 +367,20 @@
     white-space: nowrap;
 }
 
+.sdlens-studio-sessions-acts {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.sdlens-session-item-acts {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+}
+
 .sdlens-studio-list {
     flex: 1;
     min-height: 0;

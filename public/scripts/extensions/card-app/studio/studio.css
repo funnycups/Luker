@@ -456,11 +456,18 @@ body.card-app-studio-active #sheld { transition: margin 0.3s ease; }
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 8px;
     padding: 8px 12px;
     font-size: 13px;
     font-weight: 600;
     color: var(--SmartThemeBodyColor, #ccc);
     border-bottom: 1px solid var(--SmartThemeBorderColor, #333);
+}
+.card-app-studio-sessions-header-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
 }
 .card-app-studio-sessions-list {
     flex: 1;

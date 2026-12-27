@@ -54,7 +54,15 @@ import {
     buildStudioHistoryMessages,
     createStudioSession,
     createStudioSessionStore,
+    normalizeStudioSession,
 } from '../studio-store.js';
+import {
+    CHAT_ARCHIVE_KINDS,
+    buildArchiveFilenameStem,
+    buildChatSessionExport,
+    importChatSessionArchive,
+    triggerBlobDownload,
+} from '../../../../lens-shared/chat-session-archive.js';
 import { icon } from '../icons.js';
 import { i18n, i18nFormat } from '../i18n.js';
 
@@ -98,7 +106,19 @@ export function createStudioView(app) {
     let selectedImageId = '';
     let draftInput = '';
     let busy = false;
+    let archiving = false;
     let abortController = null;
+    const importFileInput = h('input', {
+        type: 'file',
+        accept: '.json,.zip,application/json,application/zip',
+        hidden: true,
+        dataset: { sdRole: 'studio-import-file' },
+        onChange: (ev) => {
+            const file = ev.target?.files?.[0];
+            if (ev.target) ev.target.value = '';
+            if (file) void handleImportStudioFile(file);
+        },
+    });
     let lastSyncedGlobalPresetId = '';
     let snapshotSyncSeq = 0;
     let destroyed = false;
@@ -1133,49 +1153,167 @@ export function createStudioView(app) {
         });
     }
 
+    async function exportStudioSessions(targetSessions, titleHint = '') {
+        if (busy || archiving) return;
+        const ctx = getCtx();
+        const store = createStudioSessionStore(ctx);
+        const list = Array.isArray(targetSessions) ? targetSessions : [];
+        if (list.length === 0) return;
+
+        archiving = true;
+        paint();
+        try {
+            if (session && (session.messages.length > 0 || session.images.length > 0)) {
+                await saveCurrentSession(session);
+            }
+            const fullList = [];
+            for (const entry of list) {
+                const id = String(entry?.id || '').trim();
+                const loaded = id ? await store.getSession(id) : null;
+                if (loaded) {
+                    fullList.push(loaded);
+                } else if (entry && (entry.messages?.length || entry.images?.length)) {
+                    fullList.push(entry);
+                }
+            }
+            if (fullList.length === 0) {
+                app.toast(i18n('No saved Studio sessions to export.'), { warn: true });
+                return;
+            }
+            const baseFilename = buildArchiveFilenameStem('luker-image-studio', titleHint);
+            const result = await buildChatSessionExport({
+                kind: CHAT_ARCHIVE_KINDS.SD_STUDIO,
+                sessions: fullList,
+                baseFilename,
+                context: ctx,
+            });
+            triggerBlobDownload(result.blob, result.filename);
+            app.toast(i18nFormat('Exported ${0} studio session(s) (${1})', result.sessionCount, result.format.toUpperCase()));
+            for (const warn of result.warnings) {
+                app.toast(warn, { warn: true });
+            }
+        } catch (err) {
+            app.toast(i18nFormat('Could not export studio sessions: ${0}', err?.message || err), { error: true });
+        } finally {
+            archiving = false;
+            if (!destroyed) paint();
+        }
+    }
+
+    async function handleImportStudioFile(file) {
+        if (!file || busy || archiving) return;
+        const ctx = getCtx();
+        const store = createStudioSessionStore(ctx);
+        const ill = getIllSettings();
+        archiving = true;
+        paint();
+        let importedArchive = null;
+        let savedCount = 0;
+        try {
+            importedArchive = await importChatSessionArchive({
+                file,
+                expectedKind: CHAT_ARCHIVE_KINDS.SD_STUDIO,
+                context: ctx,
+            });
+            let firstSaved = null;
+            for (const rawSess of importedArchive.sessions) {
+                const presetId = rawSess.presetId && getPresetById(ill, rawSess.presetId)
+                    ? rawSess.presetId
+                    : String(ill?.currentPresetId || '');
+                const normalized = normalizeStudioSession({
+                    ...rawSess,
+                    id: makeIllustrationId('studio'),
+                    presetId,
+                });
+                if (!normalized) continue;
+                const saved = await store.saveSession(normalized, normalized.updatedAt || Date.now());
+                savedCount += 1;
+                if (!firstSaved) firstSaved = saved;
+            }
+            await refreshLists();
+            if (firstSaved) {
+                session = JSON.parse(JSON.stringify(firstSaved));
+                selectedImageId = session.images.at(-1)?.id || '';
+            }
+            app.toast(i18nFormat('Imported ${0} studio session(s)', savedCount));
+            for (const warn of importedArchive.warnings) {
+                app.toast(warn, { warn: true });
+            }
+        } catch (err) {
+            if (importedArchive && savedCount === 0) {
+                await importedArchive.rollback();
+            }
+            app.toast(i18nFormat('Could not import studio sessions: ${0}', err?.message || err), { error: true });
+        } finally {
+            archiving = false;
+            if (!destroyed) paint();
+        }
+    }
+
     function renderSessionsPane() {
         const ill = getIllSettings();
+        const importBtn = iconButton('upload', i18n('Import studio sessions'), () => {
+            if (!busy && !archiving) importFileInput.click();
+        }, { className: 'is-sm', renderIcon: icon, disabled: busy || archiving });
+        importBtn.dataset.sdRole = 'studio-import';
+
+        const exportAllBtn = iconButton('download', i18n('Export all studio sessions'), () => {
+            void exportStudioSessions(sessions);
+        }, { className: 'is-sm', renderIcon: icon, disabled: busy || archiving || sessions.length === 0 });
+        exportAllBtn.dataset.sdRole = 'studio-export-all';
+
         const newBtn = button(i18n('New session'), () => { void startNewSession(); }, {
             small: true,
             iconName: 'plus',
             renderIcon: icon,
-            disabled: busy,
+            disabled: busy || archiving,
             title: i18n('New studio session'),
         });
         newBtn.dataset.sdRole = 'studio-new-session';
 
         const sessionListContent = sessions.length > 0
-            ? sessions.map(entry => h('div', {
-                class: `sdlens-session-item ${entry.id === session?.id ? 'is-active' : ''}`.trim(),
-                dataset: { studioSessionId: entry.id },
-                onClick: async (e) => {
-                    if (busy || e.target.closest?.('[data-studio-session-delete]')) return;
-                    const loaded = await createStudioSessionStore(getCtx()).getSession(entry.id);
-                    if (loaded) {
-                        session = loaded;
+            ? sessions.map(entry => {
+                const exportItemBtn = iconButton('download', i18n('Export session'), (e) => {
+                    e.stopPropagation();
+                    void exportStudioSessions([entry], entry.title || entry.id);
+                }, { className: 'is-sm', renderIcon: icon, disabled: busy || archiving });
+                exportItemBtn.dataset.studioSessionExport = 'true';
+
+                const deleteItemBtn = iconButton('trash', i18n('Delete'), async (e) => {
+                    e.stopPropagation();
+                    if (busy || archiving) return;
+                    await createStudioSessionStore(getCtx()).deleteSession(entry.id);
+                    await refreshLists();
+                    if (session?.id === entry.id) {
+                        session = sessions[0] ? JSON.parse(JSON.stringify(sessions[0])) : createStudioSession({ presetId: ill?.currentPresetId || '' });
                         selectedImageId = session.images.at(-1)?.id || '';
-                        paint();
-                        if (isSessionInView(loaded.id)) {
-                            app.dismissBackgroundNotification?.(`sd-studio:${loaded.id}`);
-                        }
                     }
+                    paint();
+                }, { className: 'is-sm', renderIcon: icon, disabled: busy || archiving });
+                deleteItemBtn.dataset.studioSessionDelete = 'true';
+
+                return h('div', {
+                    class: `sdlens-session-item ${entry.id === session?.id ? 'is-active' : ''}`.trim(),
+                    dataset: { studioSessionId: entry.id },
+                    onClick: async (e) => {
+                        if (busy || archiving || e.target.closest?.('[data-studio-session-delete], [data-studio-session-export]')) return;
+                        const loaded = await createStudioSessionStore(getCtx()).getSession(entry.id);
+                        if (loaded) {
+                            session = loaded;
+                            selectedImageId = session.images.at(-1)?.id || '';
+                            paint();
+                            if (isSessionInView(loaded.id)) {
+                                app.dismissBackgroundNotification?.(`sd-studio:${loaded.id}`);
+                            }
+                        }
+                    },
                 },
-            },
-            h('span', {
-                style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: '12.5px' },
-                text: entry.title || entry.id,
-            }),
-            iconButton('trash', i18n('Delete'), async (e) => {
-                e.stopPropagation();
-                if (busy) return;
-                await createStudioSessionStore(getCtx()).deleteSession(entry.id);
-                await refreshLists();
-                if (session?.id === entry.id) {
-                    session = sessions[0] ? JSON.parse(JSON.stringify(sessions[0])) : createStudioSession({ presetId: ill?.currentPresetId || '' });
-                    selectedImageId = session.images.at(-1)?.id || '';
-                }
-                paint();
-            }, { className: 'is-sm', renderIcon: icon, disabled: busy })))
+                h('span', {
+                    style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: '12.5px', flex: '1', minWidth: '0' },
+                    text: entry.title || entry.id,
+                }),
+                h('div', { class: 'sdlens-session-item-acts' }, exportItemBtn, deleteItemBtn));
+            })
             : [h('div', {
                 class: 'sdlens-studio-list-empty',
                 dataset: { sdRole: 'studio-sessions-empty' },
@@ -1183,9 +1321,10 @@ export function createStudioView(app) {
             })];
 
         return h('aside', { class: 'sdlens-studio-sessions' },
+            importFileInput,
             h('div', { class: 'sdlens-studio-sessions-head' },
                 h('span', { class: 'sdlens-studio-sessions-title', text: i18n('Studio sessions') }),
-                newBtn),
+                h('div', { class: 'sdlens-studio-sessions-acts' }, importBtn, exportAllBtn, newBtn)),
             h('div', { class: 'sdlens-studio-list' }, ...sessionListContent));
     }
 
