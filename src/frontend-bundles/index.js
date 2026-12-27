@@ -23,6 +23,7 @@ import {
     buildRollupBundles,
     buildVendorWrapperSource,
 } from './rollup-builder.js';
+import { buildCssBundles } from './css-bundler.js';
 
 const require = createRequire(import.meta.url);
 // Read bundler versions from package.json instead of importing them eagerly so
@@ -40,6 +41,8 @@ export const BUILDER_SOURCE_FILES = Object.freeze([
     path.join(BUILDER_DIR, 'facades.js'),
     path.join(BUILDER_DIR, 'scanner.js'),
     path.join(BUILDER_DIR, 'rollup-builder.js'),
+    path.join(BUILDER_DIR, 'css-bundler.js'),
+    path.join(BUILDER_DIR, 'index-html-renderer.js'),
     path.join(BUILDER_DIR, 'index.js'),
 ]);
 
@@ -325,12 +328,23 @@ export async function runFrontendBuild({
             fs.writeFileSync(path.join(stagingOutputDir, legacyFilename), wrapperSource, 'utf8');
         }
 
+        const cssResult = buildCssBundles({
+            publicDir: resolvedPublicDir,
+            outputDir: stagingOutputDir,
+            staticTreeHash: rollupResult.manifest.staticTreeHash,
+        });
+
         const allFiles = new Set([
             ...stageOne.emittedAssets,
             ...rollupResult.emittedFiles,
+            ...cssResult.emittedFiles,
         ]);
         const manifest = {
             ...rollupResult.manifest,
+            bundles: {
+                ...rollupResult.manifest.bundles,
+                styles: cssResult.styles,
+            },
             cacheVersion,
             files: [...allFiles].sort(),
         };

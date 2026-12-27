@@ -1,4 +1,8 @@
 import crypto from 'node:crypto';
+import {
+    extractHeadStylesheetGroups,
+    parseHtmlTagAttributes,
+} from './css-bundler.js';
 
 const EXTERNAL_URL_RE = /^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i;
 const BODY_BOOT_MODULE_SRCS = Object.freeze([
@@ -122,11 +126,86 @@ function buildImportMapEntries(manifest) {
 }
 
 /**
+ * Replaces contiguous mergeable `<link rel="stylesheet">` groups in `<head>` with the
+ * corresponding bundled CSS `<link>` tags from `manifest.bundles.styles` while preserving
+ * cascade barriers (`css/user.css`, `#theme-overrides-style`, etc.) and non-stylesheet links.
+ * Returns a map from each merged source path to its target style bundle URL for preload rewriting.
+ * @param {string} headHtml
+ * @param {Array<{ name: string, url: string, sources: string[] }>} styleBundles
+ * @returns {{ headHtml: string, sourceToBundleUrl: Map<string, string> }}
+ */
+function applyBundledStylesToHead(headHtml, styleBundles) {
+    if (!Array.isArray(styleBundles)) {
+        throw new Error('Bundle manifest bundles.styles must be an array when present.');
+    }
+    const headGroups = extractHeadStylesheetGroups(headHtml);
+    if (headGroups.length !== styleBundles.length) {
+        throw new Error(
+            `Manifest bundles.styles count (${styleBundles.length}) does not match index.html stylesheet groups (${headGroups.length}).`,
+        );
+    }
+
+    /** @type {Map<string, string>} */
+    const sourceToBundleUrl = new Map();
+    /** @type {Array<{ start: number, end: number, replacement: string }>} */
+    const edits = [];
+
+    for (let i = 0; i < headGroups.length; i += 1) {
+        const group = headGroups[i];
+        const bundle = styleBundles[i];
+        if (!bundle || typeof bundle.url !== 'string' || !bundle.url.startsWith('/_assets/') || !Array.isArray(bundle.sources)) {
+            throw new Error(`Invalid manifest bundles.styles[${i}] entry.`);
+        }
+        const sameSources = bundle.sources.length === group.sources.length
+            && bundle.sources.every((src, idx) => src === group.sources[idx]);
+        if (!sameSources) {
+            throw new Error(
+                `Manifest bundles.styles[${i}] sources do not match index.html stylesheet group "${group.name}".`,
+            );
+        }
+        for (const src of bundle.sources) {
+            sourceToBundleUrl.set(src, bundle.url);
+        }
+        for (let s = 0; s < group.spans.length; s += 1) {
+            const span = group.spans[s];
+            if (s === 0) {
+                const bundledSourcesAttr = escapeHtmlAttr(bundle.sources.join(' '));
+                edits.push({
+                    start: span.start,
+                    end: span.end,
+                    replacement: `<link rel="stylesheet" type="text/css" href="${escapeHtmlAttr(bundle.url)}" data-luker-bundled-styles="${bundledSourcesAttr}">`,
+                });
+            } else {
+                edits.push({
+                    start: span.lineStart,
+                    end: span.lineEnd,
+                    replacement: '',
+                });
+            }
+        }
+    }
+
+    edits.sort((a, b) => b.start - a.start);
+    let updatedHead = headHtml;
+    for (const edit of edits) {
+        updatedHead = `${updatedHead.slice(0, edit.start)}${edit.replacement}${updatedHead.slice(edit.end)}`;
+    }
+    return {
+        headHtml: updatedHead,
+        sourceToBundleUrl,
+    };
+}
+
+/**
  * Rewrites `public/index.html` for bundled immutable serving:
  * - Injects `<script type="importmap">`, `window.__LUKER_ASSET_BASE__`, `window.__LUKER_EXT_BUNDLES__`,
  *   and `modulepreload` hints for `libCore` and `appCore` before the first module script.
- * - Rewrites built-in `<link href="...">` and classic `<script src="lib/...">` tags to `/_v/<staticTreeHash>/...`
- *   while keeping `manifest.json`, `css/user.css`, and `scripts/extensions/third-party/**` unrewritten.
+ * - Replaces contiguous built-in static `<link rel="stylesheet">` groups with bundled immutable CSS
+ *   entries from `manifest.bundles.styles` (when present) and retargets matching `rel="preload" as="style"`
+ *   links to the merged stylesheet bundle.
+ * - Rewrites remaining built-in `<link href="...">` and classic `<script src="lib/...">` tags to
+ *   `/_v/<staticTreeHash>/...` while keeping `manifest.json`, `css/user.css`, and
+ *   `scripts/extensions/third-party/**` unrewritten.
  * - Replaces `<head>` `scripts/favicon-theme.js` with `manifest.bundles.faviconTheme`.
  * - Replaces all 7 body-end boot `<script type="module">` tags with a single `manifest.bundles.appInit` tag.
  * @param {{ rawHtml: string, manifest: object }} options
@@ -149,7 +228,16 @@ export function renderBundledIndexHtml({ rawHtml, manifest }) {
     let headHtml = rawHtml.slice(0, headCloseMatch.index);
     let bodyHtml = rawHtml.slice(headCloseMatch.index);
 
-    // Rewrite built-in <link href="..."> inside <head>, excluding manifest.json, user.css, and third-party assets.
+    /** @type {Map<string, string>} */
+    let sourceToBundleUrl = new Map();
+    if (manifest.bundles.styles !== undefined) {
+        const applied = applyBundledStylesToHead(headHtml, manifest.bundles.styles);
+        headHtml = applied.headHtml;
+        sourceToBundleUrl = applied.sourceToBundleUrl;
+    }
+
+    // Rewrite remaining built-in <link href="..."> inside <head>, retargeting preloaded styles to
+    // their merged bundle and excluding manifest.json, user.css, and third-party assets.
     headHtml = headHtml.replace(/<link\b[^>]*>/gi, (tag) => {
         const hrefMatch = HREF_ATTR_RE.exec(tag);
         if (!hrefMatch) {
@@ -158,6 +246,20 @@ export function renderBundledIndexHtml({ rawHtml, manifest }) {
         const parsed = parseLocalAssetRef(hrefMatch[3]);
         if (!parsed || isExcludedStaticRef(parsed.relPath)) {
             return tag;
+        }
+        if (sourceToBundleUrl.size > 0 && parsed.suffix === '') {
+            const attrs = parseHtmlTagAttributes(tag);
+            const relTokens = attrs.get('rel')?.value?.trim().toLowerCase().split(/\s+/).filter(Boolean) || [];
+            const asVal = attrs.get('as')?.value?.trim().toLowerCase() || '';
+            if (relTokens.includes('preload') && asVal === 'style') {
+                const mergedUrl = sourceToBundleUrl.get(parsed.relPath);
+                if (mergedUrl) {
+                    return tag.replace(
+                        HREF_ATTR_RE,
+                        (_match, prefix, quote) => `${prefix}${quote}${escapeHtmlAttr(mergedUrl)}${quote}`,
+                    );
+                }
+            }
         }
         const rewritten = `${assetBase}/${parsed.relPath}${parsed.suffix}`;
         return tag.replace(HREF_ATTR_RE, (_match, prefix, quote) => `${prefix}${quote}${escapeHtmlAttr(rewritten)}${quote}`);

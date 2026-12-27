@@ -109,3 +109,48 @@ export function resolvePublicAssetUrl(relPath) {
     const basePath = getDocumentBasePath();
     return `${basePath}${assetPath}`;
 }
+
+/**
+ * Normalizes a public-relative stylesheet path to a clean POSIX relative key
+ * (e.g. `"/scripts/lens-shared/select.css"` -> `"scripts/lens-shared/select.css"`).
+ * @param {string} relPath
+ * @returns {string}
+ */
+function normalizeStylesheetRelPath(relPath) {
+    return String(relPath ?? '')
+        .trim()
+        .replace(/^(?:\.\/|\/)+/, '')
+        .replace(/[?#].*$/, '');
+}
+
+/**
+ * Finds an already-mounted `<link rel="stylesheet">` in `doc` that provides `relPath`,
+ * matching either a direct stylesheet `<link href="...<relPath>">` or a merged
+ * stylesheet bundle carrying `data-luker-bundled-styles`.
+ * @param {Document | null | undefined} doc
+ * @param {string} relPath
+ * @returns {HTMLLinkElement | null}
+ */
+export function findLoadedStylesheetLink(doc, relPath) {
+    if (!doc?.head) {
+        return null;
+    }
+    const normalized = normalizeStylesheetRelPath(relPath);
+    if (!normalized) {
+        return null;
+    }
+    const direct = doc.querySelector(`link[href*="${normalized}"]`);
+    if (direct) {
+        return /** @type {HTMLLinkElement} */ (direct);
+    }
+    const bundledLinks = doc.querySelectorAll('link[data-luker-bundled-styles]');
+    for (const link of bundledLinks) {
+        const sources = String(link.getAttribute('data-luker-bundled-styles') || '')
+            .split(/\s+/)
+            .filter(Boolean);
+        if (sources.includes(normalized)) {
+            return /** @type {HTMLLinkElement} */ (link);
+        }
+    }
+    return null;
+}

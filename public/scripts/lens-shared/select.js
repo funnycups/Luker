@@ -6,7 +6,7 @@
 // single source of truth for `.value`, `<option>` elements, `selected`,
 // `disabled`, form state, and bubbling `change` events.
 
-import { resolvePublicAssetUrl } from '../lib/asset-url.js';
+import { findLoadedStylesheetLink, resolvePublicAssetUrl } from '../lib/asset-url.js';
 import { h, clear, put, getTopmostOpenDialog } from './util.js';
 import { sharedIcon } from './ui.js';
 import { createActionableExtensions } from './select-actions.js';
@@ -90,7 +90,7 @@ function createI18n(translateFn) {
 export function ensureLukerSelectStyles(doc = globalThis.document) {
     if (!doc?.head) return null;
     let link = doc.getElementById(STYLE_LINK_ID)
-        || doc.querySelector('link[href*="lens-shared/select.css"]');
+        || findLoadedStylesheetLink(doc, 'scripts/lens-shared/select.css');
     if (!link) {
         link = doc.createElement('link');
         link.id = STYLE_LINK_ID;

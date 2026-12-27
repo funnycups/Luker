@@ -5,7 +5,7 @@
 // Supports custom tokenizers (e.g. regex-safe comma splitting), inline chip
 // click-to-edit, custom chip/suggestion renderers, and top-layer autocomplete.
 
-import { resolvePublicAssetUrl } from '../lib/asset-url.js';
+import { findLoadedStylesheetLink, resolvePublicAssetUrl } from '../lib/asset-url.js';
 import { h, clear, put } from './util.js';
 import { sharedIcon } from './ui.js';
 
@@ -43,7 +43,7 @@ function createI18n(translateFn) {
 export function ensureLukerTagInputStyles(doc = globalThis.document) {
     if (!doc?.head) return null;
     let link = doc.getElementById(STYLE_LINK_ID)
-        || doc.querySelector('link[href*="lens-shared/tag-input.css"]');
+        || findLoadedStylesheetLink(doc, 'scripts/lens-shared/tag-input.css');
     if (!link) {
         link = doc.createElement('link');
         link.id = STYLE_LINK_ID;

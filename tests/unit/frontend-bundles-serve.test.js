@@ -7,6 +7,7 @@ import express from 'express';
 import { afterEach, describe, expect, jest, test } from '@jest/globals';
 
 import { ASSET_MANIFEST_FILENAME, LEGACY_VENDOR_FILES } from '../../src/frontend-bundles/prebuilt.js';
+import { extractHeadStylesheetGroups } from '../../src/frontend-bundles/css-bundler.js';
 import { synthesizeFacadeSource } from '../../src/frontend-bundles/facades.js';
 import { renderBundledIndexHtml } from '../../src/frontend-bundles/index-html-renderer.js';
 import { computeFacadeHash } from '../../src/frontend-bundles/rollup-builder.js';
@@ -59,6 +60,15 @@ function createFixture() {
     const libOptionalFile = 'lib.optional.555555555555.js';
     const codemirrorFile = 'codemirror.666666666666.js';
     const extAlphaFile = 'ext.alpha.777777777777.js';
+    const stylesMainFile = 'app.styles.888888888888.css';
+    const stylesPostFile = 'app.styles-post.999999999999.css';
+
+    const realHeadHtml = REAL_INDEX_HTML.slice(0, REAL_INDEX_HTML.indexOf('</head>'));
+    const realStyleGroups = extractHeadStylesheetGroups(realHeadHtml);
+    const stylesBundles = [
+        { name: realStyleGroups[0].name, url: `/_assets/${stylesMainFile}`, sources: realStyleGroups[0].sources },
+        { name: realStyleGroups[1].name, url: `/_assets/${stylesPostFile}`, sources: realStyleGroups[1].sources },
+    ];
 
     const scriptFacadeBase = {
         chunk: `/_assets/${appCoreFile}`,
@@ -92,6 +102,7 @@ function createFixture() {
             extensions: {
                 alpha: `/_assets/${extAlphaFile}`,
             },
+            styles: stylesBundles,
         },
         facades: {
             '/script.js': { hash: scriptFacadeHash, ...scriptFacadeBase },
@@ -101,6 +112,8 @@ function createFixture() {
         files: [
             appCoreFile,
             appInitFile,
+            stylesMainFile,
+            stylesPostFile,
             codemirrorFile,
             extAlphaFile,
             faviconFile,
@@ -113,6 +126,8 @@ function createFixture() {
         [ASSET_MANIFEST_FILENAME]: JSON.stringify(manifest, null, 2),
         [appCoreFile]: 'export let __m0_chat = []; export let __m0_this_chid = 0; export const __m1_lodash = {};\n',
         [appInitFile]: `import '/_assets/${appCoreFile}';\n`,
+        [stylesMainFile]: '@charset "UTF-8";\nbody { color: #111; }\n',
+        [stylesPostFile]: '@charset "UTF-8";\n.post { color: #222; }\n',
         [faviconFile]: 'export const faviconReady = true;\n',
         [libCoreFile]: 'export const libCore = true; export default libCore;\n',
         [libOptionalFile]: 'export const libOptional = true; export default libOptional;\n',
@@ -237,21 +252,60 @@ describe('frontend bundle serving, virtual thin facades, and index.html renderer
         expect(html).not.toContain('evil</script>');
         expect(html).toContain('\\u003c/script\\u003e');
 
-        // user.css and manifest.json remain unrewritten; all other built-in head links are rewritten to /_v/<treeHash>/...
+        // user.css and manifest.json remain unrewritten; built-in stylesheets collapse into bundled /_assets/*.css while preserving cascade order
         expect(html).toContain('<link rel="stylesheet" type="text/css" href="css/user.css">');
         expect(html).not.toContain(`/_v/${treeHash}/css/user.css`);
         expect(html).toContain('<link rel="manifest" crossorigin="use-credentials" href="manifest.json">');
         expect(html).not.toContain(`/_v/${treeHash}/manifest.json`);
 
         const headHtml = html.slice(0, html.indexOf('</head>'));
+        const mainStyleUrl = manifest.bundles.styles[0].url;
+        const postStyleUrl = manifest.bundles.styles[1].url;
+
+        // Preload hint targets the merged primary CSS bundle instead of an unused style.css
+        expect(headHtml).toContain(`<link rel="preload" as="style" href="${mainStyleUrl}">`);
+        expect(headHtml).not.toContain(`/_v/${treeHash}/style.css`);
+
+        // Exactly 4 stylesheet links remain in strict cascade order: primary bundle -> user.css -> post bundle -> #theme-overrides-style
+        const stylesheetLinks = [...headHtml.matchAll(/<link\b[^>]*\brel="stylesheet"[^>]*>/gi)].map(m => m[0]);
+        expect(stylesheetLinks).toEqual([
+            `<link rel="stylesheet" type="text/css" href="${mainStyleUrl}" data-luker-bundled-styles="${manifest.bundles.styles[0].sources.join(' ')}">`,
+            '<link rel="stylesheet" type="text/css" href="css/user.css">',
+            `<link rel="stylesheet" type="text/css" href="${postStyleUrl}" data-luker-bundled-styles="${manifest.bundles.styles[1].sources.join(' ')}">`,
+            `<link id="theme-overrides-style" rel="stylesheet" type="text/css" href="/_v/${treeHash}/css/theme-overrides.css">`,
+        ]);
+
+        // Non-stylesheet head links (icons, manifest, preload, modulepreload) remain intact and properly rewritten
         const linkMatches = [...headHtml.matchAll(/<link\b[^>]*\bhref="([^"]+)"[^>]*>/gi)];
-        expect(linkMatches.length).toBeGreaterThan(30);
+        expect(linkMatches.length).toBeGreaterThanOrEqual(14);
         for (const [, href] of linkMatches) {
             if (href === 'css/user.css' || href === 'manifest.json' || href.startsWith('/_assets/')) {
                 continue;
             }
             expect(href.startsWith(`/_v/${treeHash}/`)).toBe(true);
         }
+
+        // Legacy manifests without bundles.styles keep per-link /_v/ rewriting without throwing
+        const legacyManifest = {
+            ...manifest,
+            bundles: { ...manifest.bundles },
+        };
+        delete legacyManifest.bundles.styles;
+        const legacyRendered = renderBundledIndexHtml({ rawHtml: REAL_INDEX_HTML, manifest: legacyManifest });
+        expect(legacyRendered.html).toContain(`/_v/${treeHash}/style.css`);
+        expect(legacyRendered.html).toContain('<link rel="stylesheet" type="text/css" href="css/user.css">');
+
+        // Stale or mismatched bundles.styles fails fast instead of silently dropping stylesheets
+        expect(() => renderBundledIndexHtml({
+            rawHtml: REAL_INDEX_HTML,
+            manifest: {
+                ...manifest,
+                bundles: {
+                    ...manifest.bundles,
+                    styles: [manifest.bundles.styles[0]],
+                },
+            },
+        })).toThrow(/bundles\.styles count/i);
 
         // favicon-theme.js replaced with standalone hashed bundle
         expect(html).toContain(`<script type="module" src="${manifest.bundles.faviconTheme}"></script>`);
@@ -298,6 +352,12 @@ describe('frontend bundle serving, virtual thin facades, and index.html renderer
         expect(assetRes.headers['cache-control']).toBe(IMMUTABLE_CACHE_CONTROL);
         expect(assetRes.headers['content-type']).toMatch(/text\/javascript|application\/javascript/i);
         expect(assetRes.body).toContain('__m0_chat');
+
+        const cssRes = await rawHttpGet(port, manifest.bundles.styles[0].url);
+        expect(cssRes.status).toBe(200);
+        expect(cssRes.headers['cache-control']).toBe(IMMUTABLE_CACHE_CONTROL);
+        expect(cssRes.headers['content-type']).toMatch(/^text\/css;\s*charset=utf-8$/i);
+        expect(cssRes.body).toContain('body { color: #111; }');
 
         // manifest itself, unhashed legacy wrappers, and traversal/missing files must return 404
         for (const badAssetPath of [

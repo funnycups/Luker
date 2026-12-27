@@ -4,7 +4,7 @@
 // Thin grouped-preset facade over the unified `luker-select` engine.
 // Preserves existing exported signatures and `.luker-gpselect*` compatibility classes.
 
-import { resolvePublicAssetUrl } from '../lib/asset-url.js';
+import { findLoadedStylesheetLink, resolvePublicAssetUrl } from '../lib/asset-url.js';
 import {
     createLukerSelect,
     destroyLukerSelect,
@@ -39,7 +39,7 @@ export function ensureGroupedPresetSelectStyles(doc = globalThis.document) {
     ensureLukerSelectStyles(doc);
     if (!doc?.head) return null;
     let link = doc.getElementById(STYLE_LINK_ID)
-        || doc.querySelector('link[href*="lens-shared/grouped-preset-select.css"]');
+        || findLoadedStylesheetLink(doc, 'scripts/lens-shared/grouped-preset-select.css');
     if (!link) {
         link = doc.createElement('link');
         link.id = STYLE_LINK_ID;

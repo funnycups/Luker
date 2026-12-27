@@ -202,6 +202,72 @@ export function validateBundleOutputDir(dir) {
         }
     }
 
+    if (manifest.bundles.styles !== undefined) {
+        if (!Array.isArray(manifest.bundles.styles)) {
+            return {
+                valid: false,
+                missing: [ASSET_MANIFEST_FILENAME],
+                error: `Invalid bundles.styles list in ${ASSET_MANIFEST_FILENAME}.`,
+            };
+        }
+        for (let idx = 0; idx < manifest.bundles.styles.length; idx += 1) {
+            const styleEntry = manifest.bundles.styles[idx];
+            if (!styleEntry || typeof styleEntry !== 'object' || Array.isArray(styleEntry)) {
+                return {
+                    valid: false,
+                    missing: [ASSET_MANIFEST_FILENAME],
+                    error: `Invalid bundles.styles[${idx}] entry in ${ASSET_MANIFEST_FILENAME}.`,
+                };
+            }
+            if (typeof styleEntry.name !== 'string' || styleEntry.name.trim().length === 0) {
+                return {
+                    valid: false,
+                    missing: [ASSET_MANIFEST_FILENAME],
+                    error: `Invalid bundles.styles[${idx}].name entry in ${ASSET_MANIFEST_FILENAME}.`,
+                };
+            }
+            if (typeof styleEntry.url !== 'string'
+                || !styleEntry.url.startsWith('/_assets/')
+                || !styleEntry.url.endsWith('.css')) {
+                return {
+                    valid: false,
+                    missing: [ASSET_MANIFEST_FILENAME],
+                    error: `Invalid bundles.styles[${idx}].url entry in ${ASSET_MANIFEST_FILENAME}.`,
+                };
+            }
+            const fileName = extractBundleFilename(styleEntry.url);
+            if (!fileName || !manifestFiles.has(fileName)) {
+                return {
+                    valid: false,
+                    missing: [ASSET_MANIFEST_FILENAME],
+                    error: `Invalid bundles.styles[${idx}].url entry in ${ASSET_MANIFEST_FILENAME}.`,
+                };
+            }
+            if (!Array.isArray(styleEntry.sources) || styleEntry.sources.length === 0) {
+                return {
+                    valid: false,
+                    missing: [ASSET_MANIFEST_FILENAME],
+                    error: `Invalid bundles.styles[${idx}].sources list in ${ASSET_MANIFEST_FILENAME}.`,
+                };
+            }
+            for (const src of styleEntry.sources) {
+                if (typeof src !== 'string'
+                    || src.trim().length === 0
+                    || src.startsWith('/')
+                    || src.includes('\\')
+                    || src.includes('\0')
+                    || src.split('/').some(seg => seg === '' || seg === '.' || seg === '..')) {
+                    return {
+                        valid: false,
+                        missing: [ASSET_MANIFEST_FILENAME],
+                        error: `Invalid bundles.styles[${idx}].sources entry "${String(src)}" in ${ASSET_MANIFEST_FILENAME}.`,
+                    };
+                }
+            }
+            requiredFiles.add(fileName);
+        }
+    }
+
     for (const fileName of requiredFiles) {
         const absPath = path.join(trimmedDir, fileName);
         if (!fs.existsSync(absPath) || !fs.statSync(absPath).isFile()) {

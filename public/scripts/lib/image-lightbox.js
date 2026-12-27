@@ -6,14 +6,14 @@
 import { openNativePopupDialog, getTopmostNativePopupDialog } from './popup-dialog.js';
 import { attachImageZoomPan } from './image-zoom-pan.js';
 import { translate } from '../i18n.js';
-import { resolvePublicAssetUrl } from '../util/asset-url.js';
+import { findLoadedStylesheetLink, resolvePublicAssetUrl } from '../util/asset-url.js';
 
 const LIGHTBOX_CSS_ID = 'luker-image-lightbox-css';
 const ZOOM_STEP_FACTOR = 1.35;
 
 function ensureLightboxStylesheet(doc) {
     if (!doc?.head) return;
-    if (doc.getElementById(LIGHTBOX_CSS_ID) || doc.querySelector('link[href*="css/image-lightbox.css"]')) {
+    if (doc.getElementById(LIGHTBOX_CSS_ID) || findLoadedStylesheetLink(doc, 'css/image-lightbox.css')) {
         return;
     }
     const link = doc.createElement('link');

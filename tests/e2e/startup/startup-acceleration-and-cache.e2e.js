@@ -261,10 +261,16 @@ test.describe('bundled startup acceleration, static immutable caching, and ETag 
         expect(pageErrors).toEqual([]);
         expect(consoleErrors).toEqual([]);
 
-        // Verify immutable bundle entrypoints and hashed static stylesheet were served.
+        // Verify immutable bundle entrypoints and merged hashed stylesheets were served.
         expect(coldRecords.some(r => /^\/_assets\/app\.init\.[^/]+\.js$/.test(r.pathname))).toBe(true);
         expect(coldRecords.some(r => /^\/_assets\/app\.core\.[^/]+\.js$/.test(r.pathname))).toBe(true);
-        expect(coldRecords.some(r => /^\/_v\/[^/]+\/style\.css$/.test(r.pathname))).toBe(true);
+        expect(coldRecords.some(r => /^\/_assets\/app\.styles\.[^/]+\.css$/.test(r.pathname) && r.statusCode === 200)).toBe(true);
+        expect(coldRecords.some(r => /^\/_assets\/app\.styles-post\.[^/]+\.css$/.test(r.pathname) && r.statusCode === 200)).toBe(true);
+        expect(coldRecords.some(r => /^\/_v\/[^/]+\/css\/theme-overrides\.css$/.test(r.pathname) && r.statusCode === 200)).toBe(true);
+        expect(coldRecords.some(r => /^\/_v\/[^/]+\/style\.css$/.test(r.pathname))).toBe(false);
+        expect(coldRecords.some(r => /^\/_assets\/lazy\.ext\.workbench\.app\.[^/]+\.js$/.test(r.pathname))).toBe(false);
+        expect(coldRecords.some(r => /^\/_assets\/lazy\.ext\.tts\.[^/]+\.js$/.test(r.pathname))).toBe(false);
+        expect(coldRecords.some(r => /^\/_assets\/lazy\.ext\.stable-diffusion\.app\.[^/]+\.js$/.test(r.pathname))).toBe(false);
 
         // Verify coalesced startup discovery, catalog, and grouped settings requests.
         const discoverCalls = coldRecords.filter(r =>

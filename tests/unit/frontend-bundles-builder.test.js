@@ -30,6 +30,10 @@ import {
     computeBuildCacheVersion,
     runFrontendBuild,
 } from '../../src/frontend-bundles/index.js';
+import {
+    buildCssBundles,
+    extractHeadStylesheetGroups,
+} from '../../src/frontend-bundles/css-bundler.js';
 import getPublicLibConfig, {
     getHashedVendorLibConfig,
     getWebpackCacheVersion,
@@ -460,6 +464,50 @@ describe('dual-stage frontend bundle builder', () => {
             files: [...manifest.files, 'ext.alpha.000000000007.js'],
         }));
         expect(validateBundleOutputDir(dir).valid).toBe(true);
+
+        // Non-array or invalid bundles.styles entries must fail closed
+        fs.writeFileSync(path.join(dir, 'app.styles.000000000008.css'), 'body{}\n');
+        for (const badStyles of [
+            {},
+            'broken',
+            null,
+            [null],
+            [{ name: '', url: '/_assets/app.styles.000000000008.css', sources: ['style.css'] }],
+            [{ name: 'app.styles', url: '/_assets/app.styles.000000000008.js', sources: ['style.css'] }],
+            [{ name: 'app.styles', url: 'app.styles.000000000008.css', sources: ['style.css'] }],
+            [{ name: 'app.styles', url: '/_assets/app.styles.unlisted.css', sources: ['style.css'] }],
+            [{ name: 'app.styles', url: '/_assets/app.styles.000000000008.css', sources: [] }],
+            [{ name: 'app.styles', url: '/_assets/app.styles.000000000008.css', sources: ['../escape.css'] }],
+            [{ name: 'app.styles', url: '/_assets/app.styles.000000000008.css', sources: ['/abs.css'] }],
+        ]) {
+            fs.writeFileSync(path.join(dir, ASSET_MANIFEST_FILENAME), JSON.stringify({
+                ...manifest,
+                bundles: {
+                    ...manifest.bundles,
+                    styles: badStyles,
+                },
+                files: [...manifest.files, 'app.styles.000000000008.css'],
+            }));
+            expect(validateBundleOutputDir(dir).valid).toBe(false);
+        }
+
+        // Valid bundles.styles entry succeeds when CSS file exists and fails when removed from disk
+        fs.writeFileSync(path.join(dir, ASSET_MANIFEST_FILENAME), JSON.stringify({
+            ...manifest,
+            bundles: {
+                ...manifest.bundles,
+                styles: [
+                    { name: 'app.styles', url: '/_assets/app.styles.000000000008.css', sources: ['style.css'] },
+                ],
+            },
+            files: [...manifest.files, 'app.styles.000000000008.css'],
+        }));
+        expect(validateBundleOutputDir(dir).valid).toBe(true);
+
+        fs.unlinkSync(path.join(dir, 'app.styles.000000000008.css'));
+        const missingCss = validateBundleOutputDir(dir);
+        expect(missingCss.valid).toBe(false);
+        expect(missingCss.missing).toContain('app.styles.000000000008.css');
     });
 
     test('smoke-builds real Luker public/ tree into a flat validated bundle output with manifest facades', async () => {
@@ -619,6 +667,39 @@ describe('dual-stage frontend bundle builder', () => {
             }
         }
         expect(invalidStaticSpecifiers).toEqual([]);
+
+        // Built-in static CSS bundles: two contiguous segments around css/user.css, keeping #theme-overrides-style outside
+        expect(Array.isArray(manifest.bundles.styles)).toBe(true);
+        expect(manifest.bundles.styles).toHaveLength(2);
+        const [primaryStyleBundle, postStyleBundle] = manifest.bundles.styles;
+        expect(primaryStyleBundle.name).toBe('app.styles');
+        expect(primaryStyleBundle.url).toMatch(/^\/_assets\/app\.styles\.[0-9a-f]{12}\.css$/);
+        expect(primaryStyleBundle.sources).toContain('style.css');
+        expect(primaryStyleBundle.sources).toContain('webfonts/NotoSans/stylesheet.css');
+        expect(primaryStyleBundle.sources).toContain('lib/katex/katex.min.css');
+        expect(primaryStyleBundle.sources).not.toContain('css/user.css');
+        expect(primaryStyleBundle.sources).not.toContain('css/theme-overrides.css');
+
+        expect(postStyleBundle.name).toBe('app.styles-post');
+        expect(postStyleBundle.url).toMatch(/^\/_assets\/app\.styles-post\.[0-9a-f]{12}\.css$/);
+        expect(postStyleBundle.sources).toContain('css/request-inspector.css');
+        expect(postStyleBundle.sources).toContain('css/image-lightbox.css');
+        expect(postStyleBundle.sources).not.toContain('css/user.css');
+        expect(postStyleBundle.sources).not.toContain('css/theme-overrides.css');
+
+        const primaryCssFile = path.basename(primaryStyleBundle.url);
+        const postCssFile = path.basename(postStyleBundle.url);
+        expect(manifest.files).toContain(primaryCssFile);
+        expect(manifest.files).toContain(postCssFile);
+
+        const primaryCssCode = fs.readFileSync(path.join(outputDir, primaryCssFile), 'utf8');
+        expect(primaryCssCode.match(/@charset\s+[^;]+;/gi)).toHaveLength(1);
+        expect(primaryCssCode.replace(/\/\*[\s\S]*?\*\//g, '')).not.toMatch(/@import\b/i);
+        expect(primaryCssCode).toContain(`/_v/${manifest.staticTreeHash}/webfonts/NotoSans/NotoSans-Regular.woff2`);
+        expect(primaryCssCode).toContain(`/_v/${manifest.staticTreeHash}/webfonts/fa-solid-900.woff2`);
+        // KaTeX fonts are served by mountKatexAssets under /lib/katex/, never under /_v/<hash>/lib/katex/
+        expect(primaryCssCode).toContain('/lib/katex/fonts/KaTeX_Main-Regular.woff2');
+        expect(primaryCssCode).not.toContain(`/_v/${manifest.staticTreeHash}/lib/katex/`);
 
         // Cache version is deterministic and warm repeat skips compilation
         const v1 = computeBuildCacheVersion({ publicDir: REAL_PUBLIC_DIR });
@@ -809,6 +890,7 @@ describe('dual-stage frontend bundle builder', () => {
 
     test('computeBuildCacheVersion and getWebpackCacheVersion hash file contents and stay invariant under OCI mtime truncation', () => {
         expect(BUILDER_SOURCE_FILES).toContain(path.join(REPO_ROOT, 'package-lock.json'));
+        expect(BUILDER_SOURCE_FILES).toContain(path.join(REPO_ROOT, 'src', 'frontend-bundles', 'css-bundler.js'));
 
         const fakeRoot = makeTempDir('luker-cache-key-root-');
         const publicDir = path.join(fakeRoot, 'public');
@@ -1384,5 +1466,157 @@ describe('dual-stage frontend bundle builder', () => {
             publicDirWithSep: `${winPublicDir}\\`,
             vendorExternalIds,
         })).toEqual({ id: 'https://cdn.example.com/app.js', external: true });
+    });
+
+    test('bundles head CSS groups across barriers, inlines nested local @import, strips duplicate @charset, and rewrites relative url()', () => {
+        const publicDir = makeTempDir('luker-css-pub-');
+        const outputDir = makeTempDir('luker-css-out-');
+        const katexDir = makeTempDir('luker-css-katex-');
+        const treeHash = 'abcdef012345';
+
+        writeFiles(katexDir, {
+            'katex.min.css': '@font-face{src:url(fonts/KaTeX_Main-Regular.woff2) format("woff2");}\n',
+            'fonts/KaTeX_Main-Regular.woff2': 'katex-font',
+        });
+
+        writeFiles(publicDir, {
+            'index.html': [
+                '<!DOCTYPE html><html><head>',
+                '<link rel="preload" as="style" href="style.css">',
+                '<!-- <link rel="stylesheet" href="css/commented-out.css"> -->',
+                '<link rel="stylesheet" href="webfonts/Noto/font.css" media="screen">',
+                '<link rel="stylesheet" href="lib/katex/katex.min.css">',
+                '<link rel="apple-touch-icon" href="img/icon.png">',
+                '<link rel="stylesheet" type="text/css" href="style.css" media="all">',
+                '<link rel="stylesheet" href="css/user.css">',
+                '<link rel="stylesheet" href="css/post-a.css">',
+                '<link rel="stylesheet" href="css/print.css" media="print">',
+                '<link rel="stylesheet" href="css/after-print.css">',
+                '<link rel="stylesheet" href="css/disabled.css" disabled>',
+                '<link rel="stylesheet" href="css/cors.css" crossorigin="anonymous">',
+                '<link rel="stylesheet" href="https://cdn.example.com/ext.css">',
+                '<link rel="stylesheet" href="scripts/extensions/third-party/demo/style.css">',
+                '<link id="theme-overrides-style" rel="stylesheet" href="css/theme-overrides.css">',
+                '</head><body></body></html>',
+                '',
+            ].join('\n'),
+            'webfonts/Noto/font.css': [
+                '@charset "UTF-8";',
+                '/* url(comment-should-stay.woff2) @import "ignored.css"; */',
+                '@font-face {',
+                '  src: url(\'Noto.woff2?v=2#main\') format(\'woff2\'), url("sub/../Noto.woff") format("woff");',
+                '}',
+                '.quote { content: "url(string-should-stay.png)"; }',
+                '.custom { background: my-url(custom.png); }',
+                '',
+            ].join('\n'),
+            'style.css': [
+                '@charset "utf-8";',
+                '@import url(css/nested.css);',
+                '.hero {',
+                '  background: url(img/bg.png), url(/img/abs.png), url(data:image/png;base64,AA==), url(https://example.com/a.png), url(//cdn.example.com/b.png), url(#svg-filter);',
+                '}',
+                '',
+            ].join('\n'),
+            'css/nested.css': [
+                '@charset "UTF-8";',
+                '@import "/lib/root-import.css";',
+                '@import url(\'./leaf.css\');',
+                '.icon { background: url(../webfonts/fa.woff2); }',
+                '',
+            ].join('\n'),
+            'lib/root-import.css': '.root-import { color: green; }\n',
+            'css/leaf.css': '.leaf { background: url("leaf.svg#icon"); }\n',
+            'css/post-a.css': '.post-a { color: blue; }\n',
+            'css/after-print.css': '.after-print { color: purple; }\n',
+            'css/print.css': '.print-only { display: none; }\n',
+            'css/theme-overrides.css': '.override { color: white; }\n',
+        });
+
+        const html = fs.readFileSync(path.join(publicDir, 'index.html'), 'utf8');
+        const headHtml = html.slice(0, html.indexOf('</head>'));
+        const groups = extractHeadStylesheetGroups(headHtml);
+        expect(groups.map(g => ({ name: g.name, sources: g.sources }))).toEqual([
+            { name: 'app.styles', sources: ['webfonts/Noto/font.css', 'lib/katex/katex.min.css', 'style.css'] },
+            { name: 'app.styles-post', sources: ['css/post-a.css'] },
+            { name: 'app.styles-part3', sources: ['css/after-print.css'] },
+        ]);
+
+        const built = buildCssBundles({
+            publicDir,
+            outputDir,
+            staticTreeHash: treeHash,
+            katexDistDir: katexDir,
+        });
+        expect(built.styles).toHaveLength(3);
+        expect(built.emittedFiles).toHaveLength(3);
+        expect(built.stats.mergedLinkCount).toBe(5);
+        expect(built.stats.inlinedFileCount).toBe(8);
+
+        const mainCss = fs.readFileSync(path.join(outputDir, path.basename(built.styles[0].url)), 'utf8');
+        expect(mainCss.startsWith('@charset "UTF-8";\n')).toBe(true);
+        expect(mainCss.match(/@charset\s+[^;]+;/gi)).toHaveLength(1);
+        expect(mainCss.replace(/\/\*[\s\S]*?\*\//g, '')).not.toMatch(/@import\b/i);
+
+        // Relative URL rewriting across quotes, query/hash, parent dirs, and KaTeX root-relative mount
+        expect(mainCss).toContain(`url('/_v/${treeHash}/webfonts/Noto/Noto.woff2?v=2#main')`);
+        expect(mainCss).toContain(`url("/_v/${treeHash}/webfonts/Noto/Noto.woff")`);
+        expect(mainCss).toContain('url(/lib/katex/fonts/KaTeX_Main-Regular.woff2)');
+        expect(mainCss).toContain(`url(/_v/${treeHash}/webfonts/fa.woff2)`);
+        expect(mainCss).toContain(`url("/_v/${treeHash}/css/leaf.svg#icon")`);
+        expect(mainCss).toContain(`url(/_v/${treeHash}/img/bg.png)`);
+        expect(mainCss).toContain('.root-import { color: green; }');
+
+        // Untouched URLs, comments, strings, and non-url functions
+        expect(mainCss).toContain('/* url(comment-should-stay.woff2) @import "ignored.css"; */');
+        expect(mainCss).toContain('content: "url(string-should-stay.png)"');
+        expect(mainCss).toContain('my-url(custom.png)');
+        expect(mainCss).toContain('url(/img/abs.png)');
+        expect(mainCss).toContain('url(data:image/png;base64,AA==)');
+        expect(mainCss).toContain('url(https://example.com/a.png)');
+        expect(mainCss).toContain('url(//cdn.example.com/b.png)');
+        expect(mainCss).toContain('url(#svg-filter)');
+    });
+
+    test('fails fast on missing CSS sources, circular @import, external/conditional @import, and non-UTF-8 @charset', () => {
+        const treeHash = 'abcdef012345';
+
+        const runWithFiles = (files) => {
+            const publicDir = makeTempDir('luker-css-err-pub-');
+            const outputDir = makeTempDir('luker-css-err-out-');
+            writeFiles(publicDir, files);
+            return buildCssBundles({
+                publicDir,
+                outputDir,
+                staticTreeHash: treeHash,
+                katexDistDir: null,
+            });
+        };
+
+        expect(() => runWithFiles({
+            'index.html': '<html><head><link rel="stylesheet" href="missing.css"></head><body></body></html>',
+        })).toThrow(/Missing CSS source file.*missing\.css/i);
+
+        expect(() => runWithFiles({
+            'index.html': '<html><head><link rel="stylesheet" href="a.css"></head><body></body></html>',
+            'a.css': '@import "b.css";\n',
+            'b.css': '@import "a.css";\n',
+        })).toThrow(/Circular CSS @import.*a\.css -> b\.css -> a\.css/i);
+
+        expect(() => runWithFiles({
+            'index.html': '<html><head><link rel="stylesheet" href="a.css"></head><body></body></html>',
+            'a.css': '@import url("https://cdn.example.com/font.css");\n',
+        })).toThrow(/Unsupported external CSS @import/i);
+
+        expect(() => runWithFiles({
+            'index.html': '<html><head><link rel="stylesheet" href="a.css"></head><body></body></html>',
+            'a.css': '@import "b.css" screen and (min-width: 600px);\n',
+            'b.css': '.b {}\n',
+        })).toThrow(/Unsupported conditional CSS @import/i);
+
+        expect(() => runWithFiles({
+            'index.html': '<html><head><link rel="stylesheet" href="a.css"></head><body></body></html>',
+            'a.css': '@charset "ISO-8859-1";\n.a {}\n',
+        })).toThrow(/Unsupported CSS @charset/i);
     });
 });

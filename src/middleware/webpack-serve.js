@@ -382,6 +382,8 @@ export default function getWebpackServeMiddleware(options = {}) {
         const headers = { 'Cache-Control': IMMUTABLE_CACHE_CONTROL };
         if (filename.endsWith('.js') || filename.endsWith('.mjs')) {
             headers['Content-Type'] = 'text/javascript; charset=utf-8';
+        } else if (filename.endsWith('.css')) {
+            headers['Content-Type'] = 'text/css; charset=utf-8';
         }
         res.sendFile(filename, {
             root: activeState.outputDir,
