@@ -366,7 +366,7 @@ test('starts a fresh read when the last subscriber aborts in the same turn', asy
     }
 });
 
-test('keeps a replacement read shared after the aborted request settles', async () => {
+test('shares a single replacement read across invalidated and new callers', async () => {
     let requests = 0;
     let firstStarted;
     let replacementStarted;
@@ -389,17 +389,17 @@ test('keeps a replacement read shared after the aborted request settles', async 
     const { server, baseURL } = await listen(app);
     const url = `${baseURL}/shared`;
     try {
-        const cancelled = readResourceText(url);
+        const initial = readResourceText(url);
         await firstRequest;
 
         invalidateResourceReads([url]);
         const replacement = readResourceText(url);
-        await expect(cancelled).rejects.toMatchObject({ name: 'AbortError' });
         await replacementRequest;
         const subscriber = readResourceText(url);
         release();
 
-        await expect(Promise.all([replacement, subscriber])).resolves.toEqual([
+        await expect(Promise.all([initial, replacement, subscriber])).resolves.toEqual([
+            expect.objectContaining({ text: '"replacement"' }),
             expect.objectContaining({ text: '"replacement"' }),
             expect.objectContaining({ text: '"replacement"' }),
         ]);
@@ -412,24 +412,28 @@ test('keeps a replacement read shared after the aborted request settles', async 
     }
 });
 
-test('invalidates an in-flight read', async () => {
+test('transparently retries an invalidated in-flight read without returning stale data', async () => {
     let requests = 0;
-    let started;
-    const requestStarted = new Promise((resolve) => { started = resolve; });
+    let firstStarted;
+    const requestStarted = new Promise((resolve) => { firstStarted = resolve; });
     const app = express();
     app.get('/slow', async (request, response) => {
         requests += 1;
-        started();
-        await new Promise((resolve) => {
-            const timer = setTimeout(resolve, 100);
-            response.once('close', () => {
-                clearTimeout(timer);
-                resolve();
+        if (requests === 1) {
+            firstStarted();
+            await new Promise((resolve) => {
+                const timer = setTimeout(resolve, 100);
+                response.once('close', () => {
+                    clearTimeout(timer);
+                    resolve();
+                });
             });
-        });
-        if (!response.writableEnded && !response.destroyed) {
-            response.type('application/json').send('"late"');
+            if (!response.writableEnded && !response.destroyed) {
+                response.type('application/json').send('"stale"');
+            }
+            return;
         }
+        response.type('application/json').send('"fresh"');
     });
 
     const { server, baseURL } = await listen(app);
@@ -439,8 +443,8 @@ test('invalidates an in-flight read', async () => {
         await requestStarted;
         invalidateResourceReads([url]);
 
-        await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
-        expect(requests).toBe(1);
+        await expect(pending).resolves.toMatchObject({ text: '"fresh"' });
+        expect(requests).toBe(2);
     } finally {
         server.closeAllConnections();
         await new Promise(resolve => server.close(resolve));

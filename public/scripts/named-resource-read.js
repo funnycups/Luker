@@ -241,9 +241,7 @@ export async function readPresetDocument(apiId, name, { signal } = {}) {
     try {
         return await readPresetEnvelopeSnapshot(apiId, name, { signal });
     } catch (error) {
-        const isRetryable = error?.code === 'read_conflict'
-            || (error?.name === 'AbortError' && error?.resourceInvalidated === true && !signal?.aborted);
-        if (!isRetryable) {
+        if (error?.code !== 'read_conflict') {
             throw error;
         }
         return await readPresetEnvelopeSnapshot(apiId, name, { signal });

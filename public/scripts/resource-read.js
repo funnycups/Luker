@@ -32,15 +32,6 @@ function abortError() {
     return new DOMException('The operation was aborted.', 'AbortError');
 }
 
-function invalidationAbortError() {
-    const error = abortError();
-    Object.defineProperty(error, 'resourceInvalidated', {
-        value: true,
-        configurable: true,
-    });
-    return error;
-}
-
 function entryFor(url) {
     const existing = inFlight.get(url);
     if (existing && !existing.controller.signal.aborted) {
@@ -133,24 +124,29 @@ function subscribe(entry, signal) {
 export async function readResourceText(url, { signal } = {}) {
     const key = String(url);
     const epoch = resetEpoch;
-    const entry = entryFor(key);
-    const generation = generations.get(key) || 0;
-    let result;
-    try {
-        result = await subscribe(entry, signal);
-    } catch (error) {
-        if (error?.name === 'AbortError' && entry.invalidated && resetEpoch === epoch && !signal?.aborted) {
-            throw invalidationAbortError();
+    while (true) {
+        if (signal?.aborted || resetEpoch !== epoch) {
+            throw abortError();
         }
-        throw error;
+        const entry = entryFor(key);
+        const generation = generations.get(key) || 0;
+        let result;
+        try {
+            result = await subscribe(entry, signal);
+        } catch (error) {
+            if (error?.name === 'AbortError' && entry.invalidated && resetEpoch === epoch && !signal?.aborted) {
+                continue;
+            }
+            throw error;
+        }
+        if (resetEpoch !== epoch) {
+            throw abortError();
+        }
+        if ((generations.get(key) || 0) !== generation) {
+            continue;
+        }
+        return { ...result };
     }
-    if (resetEpoch !== epoch) {
-        throw abortError();
-    }
-    if ((generations.get(key) || 0) !== generation) {
-        throw invalidationAbortError();
-    }
-    return { ...result };
 }
 
 export async function readResourceJson(url, { signal } = {}) {
