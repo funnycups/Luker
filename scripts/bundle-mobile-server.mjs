@@ -3,7 +3,24 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import esbuild from 'esbuild';
+
+/** @type {Promise<typeof import('esbuild')> | null} */
+let esbuildPromise = null;
+
+async function loadEsbuild() {
+    if (!esbuildPromise) {
+        esbuildPromise = import('esbuild')
+            .then((mod) => mod.default ?? mod)
+            .catch((error) => {
+                esbuildPromise = null;
+                throw new Error(
+                    `Cannot load "esbuild" required for mobile server bundling (${error?.message ?? error}). Install devDependencies (e.g. npm ci) before staging a mobile target.`,
+                    { cause: error },
+                );
+            });
+    }
+    return esbuildPromise;
+}
 
 export const MOBILE_TARGETS = Object.freeze(['android', 'ios', 'harmony']);
 export const JITLESS_MOBILE_TARGETS = new Set(['ios', 'harmony']);
@@ -374,6 +391,7 @@ export async function bundleMobileServer({ repoRoot, outputDir, target = null })
     if (!repoRoot || !outputDir) {
         throw new Error('bundleMobileServer requires repoRoot and outputDir');
     }
+    const esbuild = await loadEsbuild();
     const resolvedRoot = fs.realpathSync(path.resolve(repoRoot));
     const resolvedOut = path.resolve(outputDir);
     const normalizedTarget = normalizeMobileTarget(target);
