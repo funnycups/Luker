@@ -22,6 +22,7 @@ import { stringToBool, toBoolean, tryParse } from './util/primitives.js';
  * @typedef {{
  *   configPath: string | null,
  *   bootFileValues: Record<string, unknown>,
+ *   bootUnmanagedValues: Record<string, string>,
  * }} RuntimeConfigBootSnapshot
  */
 
@@ -172,7 +173,62 @@ export function rewriteStructuredConfigBlock(yamlContent, validatedChanges) {
     return doc.toString();
 }
 
-const LIVE_UNMANAGED_PREFIXES = new Set(['backups', 'requestOverrides']);
+const RESTART_ONLY_UNMANAGED_KEYS = Object.freeze([
+    'dataRoot',
+    'serverPluginsPath',
+    'globalExtensionsPath',
+    'dnsPreferIPv6',
+    'heartbeatInterval',
+    'enableKeepAlive',
+    'ssl.enabled',
+    'ssl.certPath',
+    'ssl.keyPath',
+    'ssl.keyPassphrase',
+    'enableCorsProxy',
+    'cors.enabled',
+    'cors.origin',
+    'cors.methods',
+    'cors.allowedHeaders',
+    'cors.exposedHeaders',
+    'cors.credentials',
+    'cors.maxAge',
+    'sso.autheliaAuth',
+    'sso.authentikAuth',
+    'sso.trustedProxies',
+    'privateAddressWhitelist.log.blockedRequests',
+    'privateAddressWhitelist.log.allowedRequests',
+    'disableCsrfProtection',
+    'securityOverride',
+    'rateLimiting.preferRealIpHeader',
+    'rateLimiting.basicAuthMaxAttempts',
+    'rateLimiting.accountsLoginMaxAttempts',
+    'rateLimiting.accountsRecoverMaxAttempts',
+    'rateLimiting.accountsResetMaxAttempts',
+    'thumbnails.dimensions.bg',
+    'thumbnails.dimensions.avatar',
+    'thumbnails.dimensions.persona',
+    'cacheBuster.enabled',
+    'cacheBuster.userAgentPattern',
+    'requestInspector.ttlMs',
+    'requestInspector.cleanupIntervalMs',
+    'requestInspector.byteBudgetBytes',
+    'generationAckGraceMs',
+].map(key => Object.freeze({ key, path: Object.freeze(key.split('.')) })));
+
+function collectRestartOnlyUnmanagedValues(parsed) {
+    /** @type {Record<string, string>} */
+    const values = {};
+    if (!isPlainObject(parsed)) {
+        return values;
+    }
+    for (const entry of RESTART_ONLY_UNMANAGED_KEYS) {
+        const value = getNested(parsed, entry.path);
+        if (value !== undefined) {
+            values[entry.key] = JSON.stringify(value);
+        }
+    }
+    return values;
+}
 
 export function createRuntimeConfigService() {
     /** @type {Record<string, CliOverrideEntry>} */
@@ -180,19 +236,6 @@ export function createRuntimeConfigService() {
 
     /** @type {RuntimeConfigBootSnapshot | null} */
     let bootSnapshot = null;
-
-    function collectUnmanagedEntries(obj, prefix = [], out = {}) {
-        if (!isPlainObject(obj)) return out;
-        for (const [k, v] of Object.entries(obj)) {
-            if (prefix.length === 0 && LIVE_UNMANAGED_PREFIXES.has(k)) continue;
-            const nextPath = [...prefix, k];
-            const dotKey = nextPath.join('.');
-            if (RUNTIME_CONFIG_FIELD_MAP.has(dotKey)) continue;
-            if (isPlainObject(v)) collectUnmanagedEntries(v, nextPath, out);
-            else out[dotKey] = JSON.stringify(v);
-        }
-        return out;
-    }
 
     function captureBootSnapshotFromParsed(resolvedConfigPath, parsed) {
         const diskValues = readDiskValuesFromParsed(parsed);
@@ -209,7 +252,7 @@ export function createRuntimeConfigService() {
         bootSnapshot = {
             configPath: resolvedConfigPath,
             bootFileValues,
-            bootUnmanagedValues: collectUnmanagedEntries(parsed),
+            bootUnmanagedValues: collectRestartOnlyUnmanagedValues(parsed),
         };
     }
 
@@ -271,13 +314,9 @@ export function createRuntimeConfigService() {
             }
         }
 
-        const currentUnmanaged = collectUnmanagedEntries(parsed);
-        const allUnmanagedKeys = new Set([
-            ...Object.keys(bootSnapshot.bootUnmanagedValues ?? {}),
-            ...Object.keys(currentUnmanaged),
-        ]);
-        for (const key of allUnmanagedKeys) {
-            if (bootSnapshot.bootUnmanagedValues?.[key] !== currentUnmanaged[key]) {
+        const currentUnmanaged = collectRestartOnlyUnmanagedValues(parsed);
+        for (const { key } of RESTART_ONLY_UNMANAGED_KEYS) {
+            if (bootSnapshot.bootUnmanagedValues[key] !== currentUnmanaged[key]) {
                 pendingRestart.push({ key, redacted: true });
             }
         }
@@ -350,40 +389,6 @@ export function createRuntimeConfigService() {
             const content = fs.readFileSync(resolvedPath, 'utf8');
             const parsed = yaml.parse(content);
             captureBootSnapshotFromParsed(resolvedPath, parsed);
-        },
-
-        /**
-         * Refreshes the boot snapshot baseline for an unmanaged config prefix
-         * after an online hot-switch (such as live storage backend migration).
-         * @param {string} configPath Path to `config.yaml`
-         * @param {string} prefix Top-level unmanaged key prefix (for example `'storage'`)
-         * @param {unknown} [parsedDoc] Optional already-parsed YAML root object
-         */
-        syncUnmanagedBootSnapshotPrefix(configPath, prefix, parsedDoc = undefined) {
-            if (typeof configPath !== 'string' || !configPath || typeof prefix !== 'string' || !prefix) {
-                return;
-            }
-            const resolvedPath = path.resolve(configPath);
-            if (bootSnapshot === null || bootSnapshot.configPath !== resolvedPath) {
-                return;
-            }
-            const parsed = parsedDoc !== undefined
-                ? parsedDoc
-                : yaml.parse(fs.readFileSync(resolvedPath, 'utf8'));
-            const nextUnmanaged = collectUnmanagedEntries(parsed);
-            const prefixDot = `${prefix}.`;
-            const target = bootSnapshot.bootUnmanagedValues ?? {};
-            for (const key of Object.keys(target)) {
-                if (key === prefix || key.startsWith(prefixDot)) {
-                    delete target[key];
-                }
-            }
-            for (const [key, value] of Object.entries(nextUnmanaged)) {
-                if (key === prefix || key.startsWith(prefixDot)) {
-                    target[key] = value;
-                }
-            }
-            bootSnapshot.bootUnmanagedValues = target;
         },
 
         /**
@@ -532,6 +537,5 @@ const defaultRuntimeConfigService = createRuntimeConfigService();
 export const recordCliOverrides = defaultRuntimeConfigService.recordCliOverrides;
 export const getCliOverrides = defaultRuntimeConfigService.getCliOverrides;
 export const captureRuntimeConfigBootSnapshot = defaultRuntimeConfigService.captureRuntimeConfigBootSnapshot;
-export const syncUnmanagedBootSnapshotPrefix = defaultRuntimeConfigService.syncUnmanagedBootSnapshotPrefix;
 export const readStructuredConfigState = defaultRuntimeConfigService.readStructuredConfigState;
 export const persistStructuredConfigChanges = defaultRuntimeConfigService.persistStructuredConfigChanges;

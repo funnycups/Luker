@@ -586,7 +586,7 @@ describe('runtime config service state, safety, overrides, and boot snapshot', (
         expect(savedNumeric.state.pendingRestart).toEqual([]);
     });
 
-    test('rejects non-object YAML roots, preserves cache on bad reload, validates array env JSON, and tracks unmanaged restart diffs', async () => {
+    test('rejects non-object YAML roots, preserves cache on bad reload, validates array env JSON, and tracks startup-only unmanaged restart diffs', async () => {
         const { validateConfigSafety } = await import('../src/config-safety.js');
         expect(validateConfigSafety([]).codes).toEqual(['CONFIG_UNSAFE_INVALID_ROOT']);
         expect(validateConfigSafety(null).codes).toEqual(['CONFIG_UNSAFE_INVALID_ROOT']);
@@ -600,12 +600,13 @@ describe('runtime config service state, safety, overrides, and boot snapshot', (
         expect(() => reloadConfigCache()).toThrow(/mapping object/i);
         expect(getConfigValue('promptPlaceholder', '')).toBe('live-ok');
 
-        await fsPromises.writeFile(configPath, 'listen: false\ncustomFlag: alpha\n', 'utf8');
+        await fsPromises.writeFile(configPath, 'listen: false\nssl:\n  enabled: false\ngenerationAckGraceMs: 15000\n', 'utf8');
         reloadConfigCache();
         captureRuntimeConfigBootSnapshot(configPath);
-        await fsPromises.writeFile(configPath, 'listen: false\ncustomFlag: beta\n', 'utf8');
+        await fsPromises.writeFile(configPath, 'listen: false\nssl:\n  enabled: true\ngenerationAckGraceMs: 20000\n', 'utf8');
         const state = await readStructuredConfigState(configPath);
-        expect(state.pendingRestart).toContainEqual({ key: 'customFlag', redacted: true });
+        expect(state.pendingRestart).toContainEqual({ key: 'ssl.enabled', redacted: true });
+        expect(state.pendingRestart).toContainEqual({ key: 'generationAckGraceMs', redacted: true });
 
         const savedEnv = process.env.LUKER_WHITELISTIMPORTDOMAINS;
         process.env.LUKER_WHITELISTIMPORTDOMAINS = '123';
@@ -618,7 +619,7 @@ describe('runtime config service state, safety, overrides, and boot snapshot', (
         }
     });
 
-    test('excludes live unmanaged prefixes (backups.*, requestOverrides) from pendingRestart and refreshes storage.* baseline after online storage switch', async () => {
+    test('does not flag live unmanaged keys, custom keys, or online storage switches as pendingRestart', async () => {
         await fsPromises.writeFile(
             configPath,
             [
@@ -631,6 +632,10 @@ describe('runtime config service state, safety, overrides, and boot snapshot', (
                 'requestOverrides:',
                 '  - model: gpt-4',
                 '    temperature: 0.2',
+                'extensions:',
+                '  models:',
+                '    embedding: Cohee/jina-embeddings-v2-base-en',
+                'customPluginSetting: alpha',
                 '',
             ].join('\n'),
             'utf8',
@@ -638,7 +643,6 @@ describe('runtime config service state, safety, overrides, and boot snapshot', (
         reloadConfigCache();
         captureRuntimeConfigBootSnapshot(configPath);
 
-        // Live-read backups.* and requestOverrides edits must never appear in pendingRestart.
         await fsPromises.writeFile(
             configPath,
             [
@@ -653,6 +657,10 @@ describe('runtime config service state, safety, overrides, and boot snapshot', (
                 'requestOverrides:',
                 '  - model: gpt-4o',
                 '    temperature: 0.7',
+                'extensions:',
+                '  models:',
+                '    embedding: Xenova/all-MiniLM-L6-v2',
+                'customPluginSetting: beta',
                 '',
             ].join('\n'),
             'utf8',
@@ -660,7 +668,6 @@ describe('runtime config service state, safety, overrides, and boot snapshot', (
         reloadConfigCache();
         expect((await readStructuredConfigState(configPath)).pendingRestart).toEqual([]);
 
-        // Online storage backend switch refreshes storage.* boot baseline without dirty pendingRestart.
         const persistRes = await persistStorageBackendToConfig({
             configPath,
             safetyCheck: validateConfigSafety,
@@ -668,14 +675,5 @@ describe('runtime config service state, safety, overrides, and boot snapshot', (
         });
         expect(persistRes).toEqual({ ok: true });
         expect((await readStructuredConfigState(configPath)).pendingRestart).toEqual([]);
-
-        // Manual raw edit of storage.mode without online switch still flags pendingRestart.
-        const rawAfter = await fsPromises.readFile(configPath, 'utf8');
-        await fsPromises.writeFile(configPath, rawAfter.replace('mode: sqlite', 'mode: fs'), 'utf8');
-        reloadConfigCache();
-        expect((await readStructuredConfigState(configPath)).pendingRestart).toContainEqual({
-            key: 'storage.mode',
-            redacted: true,
-        });
     });
 });
