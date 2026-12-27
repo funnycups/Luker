@@ -18,6 +18,7 @@ import { hasObjectLocally } from '../../../src/sync/objects.js';
 import { ensureShadowRepo, snapshotLiveToShadow } from '../../../src/sync/shadow.js';
 import { readSnapshotCategories } from '../../../src/sync/pipeline/snapshot-categories.js';
 import { CONFLICTS_PATH, readEntries } from '../../../src/sync/pipeline/conflict-records.js';
+import { localConflictSidesPath } from '../../../src/sync/pipeline/local-conflict-sides.js';
 import { createConflictPolicy } from '../../../src/sync/pipeline/conflict-policy.js';
 import { mergeCommitTrees, writeMergeCommit, SYNC_AUTHOR } from '../../../src/sync/pipeline/merge.js';
 import { BACKEND_ID, makeDevice, makeRemote, readAllReachable, remoteHead, resolveRefOrNull } from '../_lib/devices.js';
@@ -536,5 +537,32 @@ describe('sync cycle recovers from interrupted on-disk and transport states', ()
         expect([...(await readCommitFiles({ gitdir: A.shadow.gitDir, commitOid: outcome.localHead })).keys()].sort()).toEqual(['characters/a.png', 'characters/b.png']);
         expect(A.read(localEdit.path)).toBeNull();
         expect(await readEveryRef(A.shadow.gitDir)).toContain(MAIN_REF);
+    });
+
+    test('a local-conflict-sides failure stops before advancing main and recovers once the side file is cleared', async () => {
+        const A = device();
+        A.write('characters/a.png', 'A0');
+        await runSyncCycle(A.ctx);
+        const B = device();
+        await runSyncCycle(B.ctx);
+        const beforeMain = await resolveRefOrNull(B.shadow.gitDir, MAIN_REF);
+
+        A.write('characters/a.png', 'A1');
+        await runSyncCycle(A.ctx);
+        const remoteTip = await remoteHead(remote.remoteDir);
+
+        const sidesFile = localConflictSidesPath({ userRoot: B.userRoot, backendId: BACKEND_ID });
+        fs.writeFileSync(sidesFile, '{"version":999,"entries":{}}');
+
+        await expect(runSyncCycle(B.ctx)).rejects.toThrow(/unexpected shape/);
+        expect(await resolveRefOrNull(B.shadow.gitDir, MAIN_REF)).toBe(beforeMain);
+        expect(readReconcileJournal({ userRoot: B.userRoot, backendId: BACKEND_ID })).toMatchObject({ target: remoteTip });
+
+        fs.unlinkSync(sidesFile);
+        const recovered = await runSyncCycle(B.ctx);
+        expect(recovered.recovered).toMatchObject({ target: remoteTip });
+        expect(await resolveRefOrNull(B.shadow.gitDir, MAIN_REF)).toBe(remoteTip);
+        expect(readReconcileJournal({ userRoot: B.userRoot, backendId: BACKEND_ID })).toBeNull();
+        expect(B.read('characters/a.png')).toBe('A1');
     });
 });

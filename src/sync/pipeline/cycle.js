@@ -198,8 +198,8 @@ function mergeReconcileReports(first, second) {
 
 async function finishReconcile({ userRoot, backendId, gitdir, categories, target, report, advanceOnSkip = false, localHead = null }) {
     if (advanceOnSkip || report.skipped.length === 0) {
-        await git.writeRef({ fs: atomicFs, gitdir, ref: MAIN_REF, value: target, force: true });
         await recordLocalConflictSides({ userRoot, backendId, gitdir, target, localHead });
+        await git.writeRef({ fs: atomicFs, gitdir, ref: MAIN_REF, value: target, force: true });
     }
     // Skips included, every path of these categories now equals target or
     // differs from it the way the next snapshot would commit it: applied
