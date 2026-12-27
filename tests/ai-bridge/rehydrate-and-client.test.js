@@ -48,6 +48,7 @@ describe('ai-bridge targeted live cache rehydration', () => {
             invalidateWorldInfoListResourceReads: jest.fn(),
             reconcileServerSettingsDelta: jest.fn(),
             invalidateCharacterResource: jest.fn(async () => {}),
+            refreshCharacterList: jest.fn(async () => {}),
             refreshCharacter: jest.fn(async () => {}),
             refreshCharacterBoundPreset: jest.fn(async () => {}),
             refreshPreset: jest.fn(async () => {}),
@@ -806,6 +807,37 @@ describe('ai-bridge targeted live cache rehydration', () => {
             body: { temperature: 1.4, max_tokens: 2048 },
         });
         expect(emitEvent).toHaveBeenCalledWith('character_edited', { detail: { avatar: 'Alice.png' } });
+    });
+
+    test('rehydrates card_app, character lifecycle (create/rename/delete), worldbook rename, and moving_ui', async () => {
+        const cardAppApi = {
+            isActive: jest.fn(() => true),
+            getCharId: jest.fn(() => 'Alice'),
+            reloadCardApp: jest.fn(async () => {}),
+        };
+        const deps = makeDeps({
+            getExtensionApi: jest.fn((name) => (name === 'card-app' ? cardAppApi : null)),
+            getOpenWorldInfoEditorBook: jest.fn(() => 'NewBook'),
+        });
+
+        const out = await rehydrateMutations([
+            { domain: 'card_app', target: { avatar: 'Alice.png', charId: 'Alice', path: 'index.html' }, action: 'write' },
+            { domain: 'character', target: { avatar: 'Old.png', newAvatar: 'New.png' }, action: 'rename' },
+            { domain: 'worldbook', target: { name: 'LoreBookA', newName: 'NewBook' }, action: 'rename' },
+            { domain: 'moving_ui', target: 'Compact', action: 'write' },
+        ], deps);
+
+        expect(out.errors).toEqual([]);
+        expect(deps.invalidateResourceReadsByPrefix).toHaveBeenCalledWith('/api/card-apps/');
+        expect(cardAppApi.reloadCardApp).toHaveBeenCalledTimes(1);
+        expect(deps.invalidateResourceReadsByPrefix).toHaveBeenCalledWith('/api/characters/');
+        expect(deps.invalidateCharacterResource).toHaveBeenCalledWith('Old.png');
+        expect(deps.invalidateCharacterResource).toHaveBeenCalledWith('New.png');
+        expect(deps.refreshCharacterList).toHaveBeenCalledTimes(1);
+        expect(deps.invalidateWorldInfoResourceReads).toHaveBeenCalledWith('LoreBookA');
+        expect(deps.invalidateWorldInfoResourceReads).toHaveBeenCalledWith('NewBook');
+        expect(deps.reloadWorldInfoEditor).toHaveBeenCalledWith('NewBook', false);
+        expect(deps.emitEvent).toHaveBeenCalledWith('settings_updated');
     });
 });
 

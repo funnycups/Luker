@@ -35,6 +35,54 @@ import {
 
 const GLOBAL_STATE_BUCKET = 'globalStates';
 const QUICK_REPLIES_BUCKET = 'quickReplies';
+const MOVING_UI_BUCKET = 'movingUI';
+
+const GENERATION_TOP_LEVEL_KEYS = Object.freeze([
+    'amount_gen',
+    'max_context',
+    'swipes',
+    'textgenerationwebui_settings',
+    'kai_settings',
+    'nai_settings',
+    'horde_settings',
+]);
+
+function readWorldInfoScalarSlice(settings) {
+    const raw = isPlainObject(settings.world_info_settings) ? settings.world_info_settings : {};
+    const out = {};
+    for (const [k, v] of Object.entries(raw)) {
+        if (k === 'world_info') continue;
+        out[k] = cloneJson(v);
+    }
+    return out;
+}
+
+function readTagsSlice(settings) {
+    return {
+        tags: Array.isArray(settings.tags) ? cloneJson(settings.tags) : [],
+        tag_map: isPlainObject(settings.tag_map) ? cloneJson(settings.tag_map) : {},
+    };
+}
+
+function readPersonaSlice(settings) {
+    const pu = isPlainObject(settings.power_user) ? settings.power_user : {};
+    return {
+        user_avatar: typeof settings.user_avatar === 'string' ? settings.user_avatar : '',
+        personas: isPlainObject(pu.personas) ? cloneJson(pu.personas) : {},
+        persona_descriptions: isPlainObject(pu.persona_descriptions) ? cloneJson(pu.persona_descriptions) : {},
+        default_persona: pu.default_persona ?? null,
+    };
+}
+
+function readGenerationSlice(settings) {
+    const out = {};
+    for (const key of GENERATION_TOP_LEVEL_KEYS) {
+        if (Object.prototype.hasOwnProperty.call(settings, key)) {
+            out[key] = cloneJson(settings[key]);
+        }
+    }
+    return out;
+}
 
 function isReservedLedgerNamespace(ns) {
     return typeof ns === 'string' && ns.startsWith(RESERVED_LEDGER_PREFIX);
@@ -131,8 +179,75 @@ export async function readSettingsSliceSnapshot(owner, sliceName) {
             return { existed: true, kind: 'json', value: cloneJson(Array.isArray(settings.extension_settings?.regex) ? settings.extension_settings.regex : []) };
         case 'world_info_global_select':
             return { existed: true, kind: 'json', value: readGlobalWorldSelectSlice(settings) };
+        case 'world_info':
+            return { existed: true, kind: 'json', value: readWorldInfoScalarSlice(settings) };
+        case 'tags':
+            return { existed: true, kind: 'json', value: readTagsSlice(settings) };
+        case 'persona':
+            return { existed: true, kind: 'json', value: readPersonaSlice(settings) };
+        case 'user_avatar':
+            return { existed: true, kind: 'json', value: { user_avatar: typeof settings.user_avatar === 'string' ? settings.user_avatar : '' } };
+        case 'generation':
+            return { existed: true, kind: 'json', value: readGenerationSlice(settings) };
         default:
             return { existed: false, kind: 'json', value: null };
+    }
+}
+
+async function writePersonaDecomposed(ctx, nextValue, { skipLedger = false, skipGate = false } = {}) {
+    if (!isPlainObject(nextValue)) {
+        throw vfsError('EINVAL', 'persona.json must be a JSON object');
+    }
+    await ctx.beforeSettingsWrite?.();
+    const prevSettings = await readSettingsDoc(ctx.owner);
+    const prevUserAvatar = typeof prevSettings.user_avatar === 'string' ? prevSettings.user_avatar : '';
+    const prevPowerUser = isPlainObject(prevSettings.power_user) ? cloneJson(prevSettings.power_user) : {};
+
+    await withVfsPersistentWrite(ctx.owner, async () => {
+        const live = cloneJson((await loadOrInitializeSettings(ctx.owner, { syncGate: false })) || {});
+        if (typeof nextValue.user_avatar === 'string') {
+            live.user_avatar = nextValue.user_avatar;
+        }
+        if (!isPlainObject(live.power_user)) live.power_user = {};
+        if (isPlainObject(nextValue.personas)) {
+            live.power_user.personas = cloneJson(nextValue.personas);
+        }
+        if (isPlainObject(nextValue.persona_descriptions)) {
+            live.power_user.persona_descriptions = cloneJson(nextValue.persona_descriptions);
+        }
+        if (Object.prototype.hasOwnProperty.call(nextValue, 'default_persona')) {
+            live.power_user.default_persona = nextValue.default_persona ?? null;
+        }
+        await saveSettings(ctx.owner, live, { syncGate: false });
+    }, { skipGate });
+
+    const afterSettings = await readSettingsDoc(ctx.owner);
+    const afterUserAvatar = typeof afterSettings.user_avatar === 'string' ? afterSettings.user_avatar : '';
+    const afterPowerUser = isPlainObject(afterSettings.power_user) ? cloneJson(afterSettings.power_user) : {};
+
+    if (afterUserAvatar !== prevUserAvatar) {
+        await recordVfsMutation(ctx, {
+            resourceId: 'settings:user_avatar',
+            path: '/settings/persona.json',
+            label: 'Active User Persona Avatar',
+            kind: 'json',
+            beforeSnapshot: { existed: true, kind: 'json', value: { user_avatar: prevUserAvatar } },
+            afterSnapshot: { existed: true, kind: 'json', value: { user_avatar: afterUserAvatar } },
+            event: { domain: 'settings', target: 'persona', action: 'write' },
+            skipLedger,
+        });
+    }
+    if (!jsonEqual(prevPowerUser, afterPowerUser)) {
+        await recordVfsMutation(ctx, {
+            resourceId: 'settings:power_user',
+            path: '/settings/power_user.json',
+            label: 'Power User Settings',
+            kind: 'json',
+            beforeSnapshot: { existed: true, kind: 'json', value: prevPowerUser },
+            afterSnapshot: { existed: true, kind: 'json', value: afterPowerUser },
+            event: { domain: 'settings', target: 'power_user', action: 'write' },
+            skipLedger,
+        });
     }
 }
 
@@ -381,6 +496,93 @@ export async function writeSettingsSliceDirect(ctx, sliceName, nextValue, { skip
                 skipGate,
             });
             return;
+        case 'world_info':
+            if (!isPlainObject(nextValue)) throw vfsError('EINVAL', 'world_info.json must be a JSON object');
+            await updateSettingsSection(ctx, {
+                resourceId: 'settings:world_info',
+                path: '/settings/world_info.json',
+                label: 'World Info Settings',
+                domain: 'settings',
+                target: 'world_info_settings',
+                readSlice: readWorldInfoScalarSlice,
+                applySlice: (s, v) => {
+                    const existingNested = isPlainObject(s.world_info_settings?.world_info)
+                        ? cloneJson(s.world_info_settings.world_info)
+                        : undefined;
+                    const nextObj = {};
+                    if (existingNested !== undefined) {
+                        nextObj.world_info = existingNested;
+                    }
+                    for (const [k, val] of Object.entries(v)) {
+                        if (k === 'world_info') continue;
+                        nextObj[k] = val;
+                    }
+                    s.world_info_settings = nextObj;
+                },
+                nextValue,
+                skipLedger,
+                skipGate,
+            });
+            return;
+        case 'tags':
+            if (!isPlainObject(nextValue)) throw vfsError('EINVAL', 'tags.json must be a JSON object');
+            await updateSettingsSection(ctx, {
+                resourceId: 'settings:tags',
+                path: '/settings/tags.json',
+                label: 'Tags and Tag Map',
+                domain: 'settings',
+                target: 'tags',
+                readSlice: readTagsSlice,
+                applySlice: (s, v) => {
+                    if (Array.isArray(v.tags)) s.tags = v.tags;
+                    if (isPlainObject(v.tag_map)) s.tag_map = v.tag_map;
+                },
+                nextValue,
+                skipLedger,
+                skipGate,
+            });
+            return;
+        case 'persona':
+            await writePersonaDecomposed(ctx, nextValue, { skipLedger, skipGate });
+            return;
+        case 'user_avatar':
+            if (!isPlainObject(nextValue) || typeof nextValue.user_avatar !== 'string') {
+                throw vfsError('EINVAL', 'user_avatar must be { user_avatar: string }');
+            }
+            await updateSettingsSection(ctx, {
+                resourceId: 'settings:user_avatar',
+                path: '/settings/persona.json',
+                label: 'Active User Persona Avatar',
+                domain: 'settings',
+                target: 'persona',
+                readSlice: s => ({ user_avatar: typeof s.user_avatar === 'string' ? s.user_avatar : '' }),
+                applySlice: (s, v) => { s.user_avatar = v.user_avatar; },
+                nextValue,
+                skipLedger,
+                skipGate,
+            });
+            return;
+        case 'generation':
+            if (!isPlainObject(nextValue)) throw vfsError('EINVAL', 'generation.json must be a JSON object');
+            await updateSettingsSection(ctx, {
+                resourceId: 'settings:generation',
+                path: '/settings/generation.json',
+                label: 'Generation Settings',
+                domain: 'settings',
+                target: 'generation',
+                readSlice: readGenerationSlice,
+                applySlice: (s, v) => {
+                    for (const key of GENERATION_TOP_LEVEL_KEYS) {
+                        if (Object.prototype.hasOwnProperty.call(v, key)) {
+                            s[key] = v[key];
+                        }
+                    }
+                },
+                nextValue,
+                skipLedger,
+                skipGate,
+            });
+            return;
         default:
             throw vfsError('ENOENT', `Unknown settings slice: ${sliceName}`);
     }
@@ -556,6 +758,58 @@ export async function deleteQuickReplyDirect(ctx, name, { skipLedger = false, sk
         beforeSnapshot,
         afterSnapshot: { existed: false, kind: 'json', value: null },
         event: { domain: 'quick_reply', target: name, action: 'delete' },
+        skipLedger,
+    });
+}
+
+// ────────────────────────── Moving UI Presets ──────────────────────────
+
+export async function readMovingUiSnapshot(owner, name) {
+    const env = await getNamedDocRepo().read(owner.handle, MOVING_UI_BUCKET, name);
+    if (!env.exists) return { existed: false, kind: 'json', value: null };
+    if (!env.valid) {
+        throw vfsError('EIO', `Corrupted movingUI preset JSON at /settings/moving_ui/${name}.json: ${env.detail || 'invalid JSON'}`);
+    }
+    return { existed: true, kind: 'json', value: cloneJson(env.value) };
+}
+
+export async function writeMovingUiDirect(ctx, name, nextValue, { skipLedger = false, skipGate = false } = {}) {
+    if (!isPlainObject(nextValue)) {
+        throw vfsError('EINVAL', `Moving UI preset must be a JSON object: /settings/moving_ui/${name}.json`);
+    }
+    const beforeSnapshot = await readMovingUiSnapshot(ctx.owner, name);
+    await withVfsPersistentWrite(ctx.owner, async () => {
+        await getNamedDocRepo().save(ctx.owner.handle, MOVING_UI_BUCKET, name, cloneJson(nextValue));
+    }, { skipGate });
+    const afterSnapshot = await readMovingUiSnapshot(ctx.owner, name);
+    await recordVfsMutation(ctx, {
+        resourceId: `moving_ui:${encodeResourceSeg(name)}`,
+        path: `/settings/moving_ui/${name}.json`,
+        label: `Moving UI Preset ${name}`,
+        kind: 'json',
+        beforeSnapshot,
+        afterSnapshot,
+        event: { domain: 'moving_ui', target: name, action: beforeSnapshot.existed ? 'write' : 'create' },
+        skipLedger,
+    });
+}
+
+export async function deleteMovingUiDirect(ctx, name, { skipLedger = false, skipGate = false } = {}) {
+    const beforeSnapshot = await readMovingUiSnapshot(ctx.owner, name);
+    if (!beforeSnapshot.existed) {
+        throw vfsError('ENOENT', `Moving UI preset not found: /settings/moving_ui/${name}.json`);
+    }
+    await withVfsPersistentWrite(ctx.owner, async () => {
+        await getNamedDocRepo().delete(ctx.owner.handle, MOVING_UI_BUCKET, name);
+    }, { skipGate });
+    await recordVfsMutation(ctx, {
+        resourceId: `moving_ui:${encodeResourceSeg(name)}`,
+        path: `/settings/moving_ui/${name}.json`,
+        label: `Moving UI Preset ${name}`,
+        kind: 'json',
+        beforeSnapshot,
+        afterSnapshot: { existed: false, kind: 'json', value: null },
+        event: { domain: 'moving_ui', target: name, action: 'delete' },
         skipLedger,
     });
 }
@@ -797,7 +1051,11 @@ const TOP_LEVEL_FILES = Object.freeze({
     'chat_completion.json': 'chat_completion',
     'connections.json': 'connections',
     'global_variables.json': 'global_variables',
+    'world_info.json': 'world_info',
     'world_info_global_select.json': 'world_info_global_select',
+    'tags.json': 'tags',
+    'persona.json': 'persona',
+    'generation.json': 'generation',
 });
 
 async function readSettingsDocCached(ctx) {
@@ -849,9 +1107,21 @@ function readSettingsSliceView(settings, sliceName) {
             const legacy = settings?.world_info?.charLore;
             return Array.isArray(legacy) ? legacy : [];
         }
+        case 'world_info':
+            return readWorldInfoScalarSlice(settings);
+        case 'tags':
+            return readTagsSlice(settings);
+        case 'persona':
+            return readPersonaSlice(settings);
+        case 'generation':
+            return readGenerationSlice(settings);
         default:
             return null;
     }
+}
+
+function readMovingUiCached(ctx, name) {
+    return cachedVfsRead(ctx, `settings:mui:${name}`, () => readMovingUiSnapshot(ctx.owner, name));
 }
 
 function readComfyWorkflowCached(ctx, name) {
@@ -893,6 +1163,7 @@ export function createSettingsMount(ctx) {
                 }
                 if (
                     segs[0] === 'quick_replies'
+                    || segs[0] === 'moving_ui'
                     || segs[0] === 'regex'
                     || segs[0] === 'extensions'
                     || segs[0] === 'global-state'
@@ -901,6 +1172,14 @@ export function createSettingsMount(ctx) {
                     return makeDirStat();
                 }
                 throw vfsError('ENOENT', `Not found: /settings/${segs.join('/')}`);
+            }
+
+            if (segs[0] === 'moving_ui' && segs.length === 2) {
+                const name = stripJsonSuffix(segs[1]);
+                if (!name) throw vfsError('ENOENT', `Not found: /settings/${segs.join('/')}`);
+                const snap = await readMovingUiCached(ctx, name);
+                if (!snap.existed) throw vfsError('ENOENT', `Not found: /settings/${segs.join('/')}`);
+                return makeFileStat(Buffer.byteLength(formatJson(snap.value), 'utf8'));
             }
 
             if (segs[0] === 'comfy-workflows' && segs.length === 2) {
@@ -992,14 +1271,27 @@ export function createSettingsMount(ctx) {
                     makeDirent('chat_completion.json', 'file'),
                     makeDirent('connections.json', 'file'),
                     makeDirent('global_variables.json', 'file'),
+                    makeDirent('world_info.json', 'file'),
                     makeDirent('world_info_global_select.json', 'file'),
                     makeDirent('world_info_char_lore.json', 'file'),
+                    makeDirent('tags.json', 'file'),
+                    makeDirent('persona.json', 'file'),
+                    makeDirent('generation.json', 'file'),
                     makeDirent('quick_replies', 'directory'),
+                    makeDirent('moving_ui', 'directory'),
                     makeDirent('regex', 'directory'),
                     makeDirent('extensions', 'directory'),
                     makeDirent('global-state', 'directory'),
                     makeDirent('comfy-workflows', 'directory'),
                 ];
+            }
+            if (segs.length === 1 && segs[0] === 'moving_ui') {
+                const list = await cachedVfsRead(ctx, 'settings:mui_list', () => getNamedDocRepo().list(ctx.owner.handle, MOVING_UI_BUCKET));
+                return list
+                    .map(entry => (typeof entry === 'string' ? entry : entry?.key?.name || entry?.name))
+                    .filter(Boolean)
+                    .sort((a, b) => a.localeCompare(b))
+                    .map(name => makeDirent(`${name}.json`, 'file'));
             }
             if (segs.length === 1 && segs[0] === 'comfy-workflows') {
                 const stems = await cachedVfsRead(ctx, 'settings:comfy_list', () => listComfyWorkflowStems(ctx.owner));
@@ -1081,6 +1373,13 @@ export function createSettingsMount(ctx) {
                 const name = stripJsonSuffix(segs[1]);
                 if (!name || !isSafeComfyWorkflowStem(name)) throw vfsError('ENOENT', `Not found: ${fullPath}`);
                 const snap = await readComfyWorkflowCached(ctx, name);
+                if (!snap.existed) throw vfsError('ENOENT', `Not found: ${fullPath}`);
+                return formatJson(snap.value);
+            }
+            if (segs[0] === 'moving_ui' && segs.length === 2) {
+                const name = stripJsonSuffix(segs[1]);
+                if (!name) throw vfsError('ENOENT', `Not found: ${fullPath}`);
+                const snap = await readMovingUiCached(ctx, name);
                 if (!snap.existed) throw vfsError('ENOENT', `Not found: ${fullPath}`);
                 return formatJson(snap.value);
             }
@@ -1169,6 +1468,13 @@ export function createSettingsMount(ctx) {
                 await writeComfyWorkflowDirect(ctx, name, parsed);
                 return;
             }
+            if (segs[0] === 'moving_ui' && segs.length === 2) {
+                const name = stripJsonSuffix(segs[1]);
+                if (!name) throw vfsError('EINVAL', `Moving UI preset filename must end in .json: ${fullPath}`);
+                const parsed = parseJsonWrite(content, fullPath, { expectObject: true });
+                await writeMovingUiDirect(ctx, name, parsed);
+                return;
+            }
             if (segs[0] === 'quick_replies' && segs.length === 2) {
                 const name = stripJsonSuffix(segs[1]);
                 if (!name) throw vfsError('EINVAL', `Quick reply filename must end in .json: ${fullPath}`);
@@ -1244,7 +1550,7 @@ export function createSettingsMount(ctx) {
         assertCanRemoveFile(segs) {
             const fullPath = `/settings/${segs.join('/')}`;
             if (segs.length === 2
-                && ['comfy-workflows', 'quick_replies', 'extensions', 'global-state'].includes(segs[0])
+                && ['comfy-workflows', 'quick_replies', 'moving_ui', 'extensions', 'global-state'].includes(segs[0])
                 && stripJsonSuffix(segs[1])) {
                 return;
             }
@@ -1263,6 +1569,12 @@ export function createSettingsMount(ctx) {
                 const name = stripJsonSuffix(segs[1]);
                 if (!name) throw vfsError('ENOENT', `Not found: ${fullPath}`);
                 await deleteComfyWorkflowDirect(ctx, name);
+                return;
+            }
+            if (segs[0] === 'moving_ui' && segs.length === 2) {
+                const name = stripJsonSuffix(segs[1]);
+                if (!name) throw vfsError('ENOENT', `Not found: ${fullPath}`);
+                await deleteMovingUiDirect(ctx, name);
                 return;
             }
             if (segs[0] === 'quick_replies' && segs.length === 2) {

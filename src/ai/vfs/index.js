@@ -8,35 +8,43 @@ import { encodeScopePath } from '../../skills/scope.js';
 import { getChat, getChatState } from '../../chats/service.js';
 import { getSettings } from '../../settings/service.js';
 import { getStorageEngine } from '../../storage/index.js';
+import { getTrashEntryStatus, restoreTrashEntry } from '../../trash/service.js';
 import {
     characterExists,
     createCharacterMount,
     deleteBoundPresetDirect,
     deleteBoundPresetStateDirect,
+    deleteCardAppFileDirect,
+    deleteCharacterForRevert,
     deleteCharacterStateDirect,
     listBoundPresetStateNamespacesForAvatar,
     readBoundPresetSnapshot,
     readBoundPresetStateSnapshot,
+    readCardAppFileSnapshot,
     readCharLoreSnapshot,
     readCharacterCardSnapshot,
     readCharacterStateSnapshot,
     writeBoundPresetDirect,
     writeBoundPresetStateDirect,
+    writeCardAppFileDirect,
     writeCharLoreDirect,
     writeCharacterCardDirect,
     writeCharacterStateDirect,
 } from './mounts/character-mount.js';
 import {
     createChatMount,
+    createChatsMount,
     createMemoryGraphMount,
     deleteChatFloorDirect,
     deleteFloorStateDirect,
+    deleteFloorStateLogDirect,
     deleteMgNodeDirect,
     deletePlainChatStateDirect,
     hasActiveChatGeneration,
     parseChatKey,
     readChatFloorSnapshot,
     readChatMetadataSnapshot,
+    readFloorStateLogSnapshot,
     readFloorStateSnapshotForVfs,
     readGroupMetadataSnapshot,
     readMgEdgesSnapshot,
@@ -45,11 +53,16 @@ import {
     writeChatFloorDirect,
     writeChatMetadataDirect,
     writeFloorStateDirect,
+    writeFloorStateLogDirect,
     writeGroupMetadataDirect,
     writeMgEdgesDirect,
     writeMgNodeDirect,
     writePlainChatStateDirect,
 } from './mounts/chat-mg-mount.js';
+import {
+    createGroupsMount,
+    deleteGroupDirectRaw,
+} from './mounts/groups-mount.js';
 import {
     createPresetMount,
     deleteGlobalPresetDirect,
@@ -65,15 +78,18 @@ import {
     deleteComfyWorkflowDirect,
     deleteExtensionSettingsDirect,
     deleteGlobalStateDirect,
+    deleteMovingUiDirect,
     deleteQuickReplyDirect,
     readComfyWorkflowSnapshot,
     readExtensionSettingsSnapshot,
     readGlobalStateSnapshot,
+    readMovingUiSnapshot,
     readQuickReplySnapshot,
     readSettingsSliceSnapshot,
     writeComfyWorkflowDirect,
     writeExtensionSettingsDirect,
     writeGlobalStateDirect,
+    writeMovingUiDirect,
     writeQuickReplyDirect,
     writeSettingsSliceDirect,
 } from './mounts/settings-mount.js';
@@ -145,6 +161,8 @@ const MAX_SYMLINK_HOPS = 40;
 const ROOT_ENTRIES = Object.freeze([
     { name: 'env.json', kind: 'file' },
     { name: 'character', kind: 'directory' },
+    { name: 'groups', kind: 'directory' },
+    { name: 'chats', kind: 'directory' },
     { name: 'preset', kind: 'directory' },
     { name: 'worldbooks', kind: 'directory' },
     { name: 'themes', kind: 'directory' },
@@ -320,6 +338,8 @@ export function createLukerVfs({
 
     const mounts = {
         character: createCharacterMount(ctx),
+        groups: createGroupsMount(ctx),
+        chats: createChatsMount(ctx),
         preset: createPresetMount(ctx),
         worldbooks: createWorldbookMount(ctx),
         themes: createThemesMount(ctx),
@@ -457,6 +477,17 @@ export function createLukerVfs({
             const [avatar, namespace] = splitTwoEncoded(resourceId.slice('state:character:'.length), '#', resourceId);
             return await readCharacterStateSnapshot(owner, avatar, namespace);
         }
+        if (resourceId.startsWith('card_app_file:')) {
+            const [avatar, relPath] = splitTwoEncoded(resourceId.slice('card_app_file:'.length), '#', resourceId);
+            return await readCardAppFileSnapshot(owner, avatar, relPath, { binary: false });
+        }
+        if (resourceId.startsWith('card_app_bin:')) {
+            const [avatar, relPath] = splitTwoEncoded(resourceId.slice('card_app_bin:'.length), '#', resourceId);
+            return await readCardAppFileSnapshot(owner, avatar, relPath, { binary: true });
+        }
+        if (resourceId.startsWith('trash_delete:')) {
+            return { existed: false, kind: 'json', value: null };
+        }
         if (resourceId.startsWith('preset:')) {
             const [apiId, name] = splitTwoEncoded(resourceId.slice('preset:'.length), ':', resourceId);
             return await readGlobalPresetSnapshot(owner, apiId, name);
@@ -498,6 +529,10 @@ export function createLukerVfs({
             const [chatKey, ns] = splitTwoEncoded(resourceId.slice('floor_state:'.length), '#', resourceId);
             return await readFloorStateSnapshotForVfs(owner, parseChatKey(chatKey), ns);
         }
+        if (resourceId.startsWith('floor_state_log:')) {
+            const [chatKey, ns] = splitTwoEncoded(resourceId.slice('floor_state_log:'.length), '#', resourceId);
+            return await readFloorStateLogSnapshot(owner, parseChatKey(chatKey), ns);
+        }
         if (resourceId.startsWith('mg_node:')) {
             const [chatKey, nodeId] = splitTwoEncoded(resourceId.slice('mg_node:'.length), '#', resourceId);
             return await readMgNodeSnapshot(owner, parseChatKey(chatKey), nodeId);
@@ -517,6 +552,9 @@ export function createLukerVfs({
         }
         if (resourceId.startsWith('quick_reply:')) {
             return await readQuickReplySnapshot(owner, decodeResourceSeg(resourceId.slice('quick_reply:'.length)));
+        }
+        if (resourceId.startsWith('moving_ui:')) {
+            return await readMovingUiSnapshot(owner, decodeResourceSeg(resourceId.slice('moving_ui:'.length)));
         }
         if (resourceId.startsWith('skill:')) {
             const { scope, skillName, relPath } = parseSkillResourceId(resourceId);
@@ -561,6 +599,14 @@ export function createLukerVfs({
         const id = String(resourceId || '');
 
         if (action === 'write') {
+            if (id.startsWith('trash_delete:')) {
+                const tokenId = decodeResourceSeg(id.slice('trash_delete:'.length));
+                const status = await getTrashEntryStatus(owner, tokenId);
+                if (!status.active) {
+                    return { status: 'conflict', reason: `Trash entry "${tokenId}" is no longer available to restore` };
+                }
+                return;
+            }
             if (id.startsWith('card:')) {
                 const avatar = decodeResourceSeg(id.slice('card:'.length));
                 if (!characterExists(owner, avatar)) {
@@ -568,11 +614,16 @@ export function createLukerVfs({
                 }
                 return;
             }
-            if (id.startsWith('group:')) {
-                const groupId = decodeResourceSeg(id.slice('group:'.length));
-                if (!(await readGroupMetadataSnapshot(owner, groupId)).existed) {
-                    return { status: 'conflict', reason: `Cannot revert group metadata because group "${groupId}" no longer exists` };
+            if (id.startsWith('card_app_file:') || id.startsWith('card_app_bin:')) {
+                const prefix = id.startsWith('card_app_bin:') ? 'card_app_bin:' : 'card_app_file:';
+                const [avatar] = splitTwoEncoded(id.slice(prefix.length), '#', id);
+                const parentCardId = `card:${encodeResourceSeg(avatar)}`;
+                if (!characterExists(owner, avatar) && !plannedWrites.has(parentCardId)) {
+                    return { status: 'conflict', reason: `Cannot revert CardApp file because character "${avatar}" no longer exists` };
                 }
+                return;
+            }
+            if (id.startsWith('group:')) {
                 return;
             }
             if (id.startsWith('bound_preset:')) {
@@ -666,6 +717,14 @@ export function createLukerVfs({
                 }
                 return;
             }
+            if (id.startsWith('floor_state_log:')) {
+                const [chatKey] = splitTwoEncoded(id.slice('floor_state_log:'.length), '#', id);
+                const liveChat = await getChat(owner, parseChatKey(chatKey));
+                if (!liveChat) {
+                    return { status: 'conflict', reason: `Cannot revert floor-state log because chat "${chatKey}" no longer exists` };
+                }
+                return;
+            }
             if (id.startsWith('floor_state:') || id.startsWith('mg_node:') || id.startsWith('mg_edges:')) {
                 const chatKey = id.startsWith('mg_edges:')
                     ? decodeResourceSeg(id.slice('mg_edges:'.length))
@@ -708,12 +767,8 @@ export function createLukerVfs({
         if (id === 'admin:config_yaml') {
             return { status: 'conflict', reason: 'Cannot revert-delete server config.yaml via VFS' };
         }
-
-        if (id.startsWith('card:')) {
-            return { status: 'conflict', reason: `Cannot revert-delete character card via VFS: ${id}` };
-        }
-        if (id.startsWith('group:')) {
-            return { status: 'conflict', reason: `Cannot revert-delete group via VFS: ${id}` };
+        if (id.startsWith('trash_delete:')) {
+            return { status: 'conflict', reason: `Unsupported delete revert for trash_delete resource: ${id}` };
         }
         if (id.startsWith('bound_preset:')) {
             const [avatar, presetName] = splitTwoEncoded(id.slice('bound_preset:'.length), '#', id);
@@ -846,9 +901,61 @@ export function createLukerVfs({
         const opts = { skipLedger: true, skipGate: true };
         const isDelete = action === 'delete';
 
+        if (id.startsWith('trash_delete:')) {
+            if (isDelete) throw vfsError('EINVAL', `Unsupported delete revert for trash_delete resource: ${id}`);
+            const tokenId = decodeResourceSeg(id.slice('trash_delete:'.length));
+            await ctx.beforeSettingsWrite?.();
+            const restored = await restoreTrashEntry(owner, tokenId, { syncGate: false });
+            const settingsChanged = Array.isArray(restored?.settingsDelta?.operations)
+                && restored.settingsDelta.operations.length > 0;
+            if (typeof ctx.onMutated === 'function') {
+                if (restored?.kind === 'character') {
+                    await ctx.onMutated({
+                        domain: 'character',
+                        target: '*',
+                        action: 'create',
+                        ...(settingsChanged ? { settingsChanged: true } : {}),
+                    });
+                    if (Array.isArray(restored.updatedGroups) && restored.updatedGroups.length > 0) {
+                        await ctx.onMutated({ domain: 'group', target: '*', action: 'write' });
+                    }
+                } else if (restored?.kind === 'chat' || restored?.kind === 'group_chat') {
+                    await ctx.onMutated({
+                        domain: 'chat',
+                        target: '*',
+                        action: 'create',
+                        ...(settingsChanged ? { settingsChanged: true } : {}),
+                    });
+                    if (restored.kind === 'group_chat' || (Array.isArray(restored.updatedGroups) && restored.updatedGroups.length > 0)) {
+                        await ctx.onMutated({ domain: 'group', target: '*', action: 'write' });
+                    }
+                } else if (restored?.kind === 'group') {
+                    await ctx.onMutated({
+                        domain: 'group',
+                        target: '*',
+                        action: 'create',
+                        ...(settingsChanged ? { settingsChanged: true } : {}),
+                    });
+                }
+            }
+            return;
+        }
         if (id.startsWith('card:')) {
-            if (isDelete) throw vfsError('EINVAL', `Cannot revert-delete character card via VFS: ${id}`);
-            await writeCharacterCardDirect(ctx, decodeResourceSeg(id.slice('card:'.length)), nextValue, opts);
+            const avatar = decodeResourceSeg(id.slice('card:'.length));
+            if (isDelete) await deleteCharacterForRevert(ctx, avatar, opts);
+            else await writeCharacterCardDirect(ctx, avatar, nextValue, opts);
+            return;
+        }
+        if (id.startsWith('card_app_file:')) {
+            const [avatar, relPath] = splitTwoEncoded(id.slice('card_app_file:'.length), '#', id);
+            if (isDelete) await deleteCardAppFileDirect(ctx, avatar, relPath, { ...opts, binary: false });
+            else await writeCardAppFileDirect(ctx, avatar, relPath, nextValue, { ...opts, binary: false });
+            return;
+        }
+        if (id.startsWith('card_app_bin:')) {
+            const [avatar, relPath] = splitTwoEncoded(id.slice('card_app_bin:'.length), '#', id);
+            if (isDelete) await deleteCardAppFileDirect(ctx, avatar, relPath, { ...opts, binary: true });
+            else await writeCardAppFileDirect(ctx, avatar, relPath, nextValue, { ...opts, binary: true });
             return;
         }
         if (id === 'settings:world_info_char_lore') {
@@ -938,8 +1045,9 @@ export function createLukerVfs({
             return;
         }
         if (id.startsWith('group:')) {
-            if (isDelete) throw vfsError('EINVAL', `Cannot revert-delete group via VFS: ${id}`);
-            await writeGroupMetadataDirect(ctx, decodeResourceSeg(id.slice('group:'.length)), nextValue, opts);
+            const groupId = decodeResourceSeg(id.slice('group:'.length));
+            if (isDelete) await deleteGroupDirectRaw(ctx, groupId, opts);
+            else await writeGroupMetadataDirect(ctx, groupId, nextValue, { ...opts, allowCreate: true });
             return;
         }
         if (id.startsWith('comfy_workflow:')) {
@@ -979,6 +1087,12 @@ export function createLukerVfs({
             else await writeFloorStateDirect(ctx, parseChatKey(chatKey), chatKey, ns, nextValue, opts);
             return;
         }
+        if (id.startsWith('floor_state_log:')) {
+            const [chatKey, ns] = splitTwoEncoded(id.slice('floor_state_log:'.length), '#', id);
+            if (isDelete) await deleteFloorStateLogDirect(ctx, parseChatKey(chatKey), chatKey, ns, opts);
+            else await writeFloorStateLogDirect(ctx, parseChatKey(chatKey), chatKey, ns, nextValue, opts);
+            return;
+        }
         if (id.startsWith('mg_node:')) {
             const [chatKey, nodeId] = splitTwoEncoded(id.slice('mg_node:'.length), '#', id);
             if (isDelete) await deleteMgNodeDirect(ctx, parseChatKey(chatKey), chatKey, nodeId, opts);
@@ -1010,6 +1124,12 @@ export function createLukerVfs({
             const name = decodeResourceSeg(id.slice('quick_reply:'.length));
             if (isDelete) await deleteQuickReplyDirect(ctx, name, opts);
             else await writeQuickReplyDirect(ctx, name, nextValue, opts);
+            return;
+        }
+        if (id.startsWith('moving_ui:')) {
+            const name = decodeResourceSeg(id.slice('moving_ui:'.length));
+            if (isDelete) await deleteMovingUiDirect(ctx, name, opts);
+            else await writeMovingUiDirect(ctx, name, nextValue, opts);
             return;
         }
         if (id.startsWith('skill:')) {

@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
 import {
     LOG_VERSION,
     buildSwipeMapFromChat,
@@ -8,17 +11,22 @@ import {
 } from '../../../../public/scripts/floor-state/core.js';
 import { compare as diffJsonPatch } from '../../../../public/scripts/util/fast-json-patch.js';
 import {
+    deleteChatAtomic,
     deleteChatState,
     getChat,
     getChatState,
     listChatStateNamespaces,
+    renameChatAtomic,
     saveChat,
     setChatState,
 } from '../../../chats/service.js';
-import { editGroup, getGroup } from '../../../groups/service.js';
+import { getGroup, listGroups, saveGroupChatAndRegister } from '../../../groups/service.js';
 import { getActivePersistedTasks } from '../../../luker-dispatch/chat-persistence.js';
 import { getSettings } from '../../../settings/service.js';
 import { ConflictError } from '../../../storage/errors.js';
+import { getChatRepo } from '../../../storage/index.js';
+import { stripJsonlExt } from '../../../storage/name-validation.js';
+import { pinTrashEntry } from '../../../trash/service.js';
 import {
     cachedVfsRead,
     cloneJson,
@@ -28,12 +36,20 @@ import {
     makeDirStat,
     makeDirent,
     makeFileStat,
+    normalizeVfsOwner,
     parseJsonWrite,
     recordVfsMutation,
     stripJsonSuffix,
+    toUtf8String,
     vfsError,
     withVfsPersistentWrite,
 } from '../path-utils.js';
+import {
+    readGroupMetadataSnapshot,
+    writeGroupMetadataDirect as writeGroupDocDirect,
+} from './groups-mount.js';
+
+export { readGroupMetadataSnapshot };
 
 const FLOOR_LOG_SUFFIX = '__floor_log';
 const MG_NS = 'memory_graph';
@@ -105,8 +121,20 @@ async function loadChatDoc(owner, target, vfsPath) {
     return chat;
 }
 
-async function saveChatDoc(owner, target, header, body, { skipGate = false } = {}) {
+async function saveChatDoc(owner, target, header, body, { skipGate = false, registerIfNewGroup = false } = {}) {
     await withVfsPersistentWrite(owner, async () => {
+        if (registerIfNewGroup && target.isGroup && target.parentGroupId) {
+            await saveGroupChatAndRegister(owner, {
+                id: target.fileName,
+                chatData: [header, ...body],
+                registerGroupId: target.parentGroupId,
+                force: true,
+                isNewChat: false,
+                checkIntegrity: false,
+                syncGate: false,
+            });
+            return;
+        }
         await saveChat(owner, target, {
             chatData: [header, ...body],
             force: true,
@@ -124,38 +152,13 @@ function resolveActiveGroupId(ctx) {
     return groupId || null;
 }
 
-export async function readGroupMetadataSnapshot(owner, groupId) {
-    const group = await getGroup(owner, groupId);
-    if (!group) return { existed: false, kind: 'json', value: null };
-    return { existed: true, kind: 'json', value: cloneJson(group) };
-}
-
-export async function writeGroupMetadataDirect(ctx, groupId, nextGroup, { skipLedger = false, skipGate = false } = {}) {
-    if (!isPlainObject(nextGroup)) {
-        throw vfsError('EINVAL', 'Group metadata must be a JSON object: /chat/group.json');
-    }
-    const beforeSnapshot = await readGroupMetadataSnapshot(ctx.owner, groupId);
-    if (!beforeSnapshot.existed) {
-        throw vfsError('ENOENT', `Group not found: ${groupId}`);
-    }
-    const normalized = {
-        ...cloneJson(nextGroup),
-        id: groupId,
-    };
-    await withVfsPersistentWrite(ctx.owner, async () => {
-        await editGroup(ctx.owner, normalized, { syncGate: false });
-    }, { skipGate });
-    const afterSnapshot = await readGroupMetadataSnapshot(ctx.owner, groupId);
-    await recordVfsMutation(ctx, {
-        resourceId: `group:${encodeResourceSeg(groupId)}`,
-        path: '/chat/group.json',
-        label: `Group ${normalized.name || groupId}`,
-        kind: 'json',
-        beforeSnapshot,
-        afterSnapshot,
-        event: { domain: 'group', target: groupId, action: 'write' },
-        skipLedger,
-    });
+export async function writeGroupMetadataDirect(ctx, groupId, nextGroup, {
+    vfsPath = '/chat/group.json',
+    allowCreate = false,
+    skipLedger = false,
+    skipGate = false,
+} = {}) {
+    await writeGroupDocDirect(ctx, groupId, nextGroup, { vfsPath, allowCreate, skipLedger, skipGate });
 }
 
 // ────────────────────────── Chat Metadata & Floors ──────────────────────────
@@ -170,30 +173,44 @@ export async function readChatMetadataSnapshot(owner, target) {
     };
 }
 
-export async function writeChatMetadataDirect(ctx, target, chatKey, nextMeta, { skipLedger = false, skipGate = false } = {}) {
+export async function writeChatMetadataDirect(ctx, target, chatKey, nextMeta, {
+    vfsPath = '/chat/metadata.json',
+    allowCreate = false,
+    skipLedger = false,
+    skipGate = false,
+} = {}) {
     if (!isPlainObject(nextMeta)) {
         throw vfsError('EINVAL', 'Chat metadata must be a JSON object');
     }
-    const chat = await loadChatDoc(ctx.owner, target, '/chat/metadata.json');
-    const beforeSnapshot = {
-        existed: true,
-        kind: 'json',
-        value: cloneJson(isPlainObject(chat.header?.chat_metadata) ? chat.header.chat_metadata : {}),
-    };
+    const existing = await getChat(ctx.owner, target);
+    if (!existing && !allowCreate) {
+        throw vfsError('ENOENT', `Chat not found for ${vfsPath}`);
+    }
+    const chat = existing || { header: { chat_metadata: {} }, body: [] };
+    const beforeSnapshot = existing
+        ? {
+            existed: true,
+            kind: 'json',
+            value: cloneJson(isPlainObject(chat.header?.chat_metadata) ? chat.header.chat_metadata : {}),
+        }
+        : { existed: false, kind: 'json', value: null };
     const nextHeader = {
         ...(isPlainObject(chat.header) ? cloneJson(chat.header) : {}),
         chat_metadata: cloneJson(nextMeta),
     };
-    await saveChatDoc(ctx.owner, target, nextHeader, chat.body || [], { skipGate });
+    await saveChatDoc(ctx.owner, target, nextHeader, chat.body || [], {
+        skipGate,
+        registerIfNewGroup: !existing && Boolean(target.isGroup),
+    });
     const afterSnapshot = await readChatMetadataSnapshot(ctx.owner, target);
     await recordVfsMutation(ctx, {
         resourceId: `chat_meta:${encodeResourceSeg(chatKey)}`,
-        path: '/chat/metadata.json',
+        path: vfsPath,
         label: `Chat Metadata (${chatKey})`,
         kind: 'json',
         beforeSnapshot,
         afterSnapshot,
-        event: { domain: 'chat', target: { chatKey }, action: 'write' },
+        event: { domain: 'chat', target: { chatKey }, action: existing ? 'write' : 'create' },
         skipLedger,
     });
 }
@@ -230,12 +247,21 @@ function assertNoActiveChatGeneration(owner, target, vfsPath) {
     }
 }
 
-export async function writeChatFloorDirect(ctx, target, chatKey, floorIndex, nextMessage, { skipLedger = false, skipGate = false } = {}) {
+export async function writeChatFloorDirect(ctx, target, chatKey, floorIndex, nextMessage, {
+    vfsPath = `/chat/floors/${floorIndex}.json`,
+    allowCreate = false,
+    skipLedger = false,
+    skipGate = false,
+} = {}) {
     if (!isPlainObject(nextMessage)) {
         throw vfsError('EINVAL', `Chat floor ${floorIndex} must be a JSON object`);
     }
-    assertNoActiveChatGeneration(ctx.owner, target, `/chat/floors/${floorIndex}.json`);
-    const chat = await loadChatDoc(ctx.owner, target, `/chat/floors/${floorIndex}.json`);
+    assertNoActiveChatGeneration(ctx.owner, target, vfsPath);
+    const existing = await getChat(ctx.owner, target);
+    if (!existing && !allowCreate) {
+        throw vfsError('ENOENT', `Chat not found for ${vfsPath}`);
+    }
+    const chat = existing || { header: { chat_metadata: {} }, body: [] };
     const body = Array.isArray(chat.body) ? cloneJson(chat.body) : [];
     if (!Number.isInteger(floorIndex) || floorIndex < 0 || floorIndex > body.length) {
         throw vfsError('EINVAL', `Floor index ${floorIndex} out of bounds (chat has ${body.length} floors)`);
@@ -245,11 +271,14 @@ export async function writeChatFloorDirect(ctx, target, chatKey, floorIndex, nex
         ? { existed: true, kind: 'json', value: cloneJson(body[floorIndex]) }
         : { existed: false, kind: 'json', value: null };
     body[floorIndex] = cloneJson(nextMessage);
-    await saveChatDoc(ctx.owner, target, chat.header || { chat_metadata: {} }, body, { skipGate });
+    await saveChatDoc(ctx.owner, target, chat.header || { chat_metadata: {} }, body, {
+        skipGate,
+        registerIfNewGroup: !existing && Boolean(target.isGroup),
+    });
     const afterSnapshot = await readChatFloorSnapshot(ctx.owner, target, floorIndex);
     await recordVfsMutation(ctx, {
         resourceId: `chat_floor:${encodeResourceSeg(chatKey)}#${floorIndex}`,
-        path: `/chat/floors/${floorIndex}.json`,
+        path: vfsPath,
         label: `Chat Floor #${floorIndex} (${chatKey})`,
         kind: 'json',
         beforeSnapshot,
@@ -259,32 +288,119 @@ export async function writeChatFloorDirect(ctx, target, chatKey, floorIndex, nex
     });
 }
 
-export async function deleteChatFloorDirect(ctx, target, chatKey, floorIndex, { skipLedger = false, skipGate = false } = {}) {
-    assertNoActiveChatGeneration(ctx.owner, target, `/chat/floors/${floorIndex}.json`);
-    const chat = await loadChatDoc(ctx.owner, target, `/chat/floors/${floorIndex}.json`);
-    const body = Array.isArray(chat.body) ? cloneJson(chat.body) : [];
-    if (!Number.isInteger(floorIndex) || floorIndex < 0 || floorIndex >= body.length) {
-        throw vfsError('ENOENT', `Chat floor not found: /chat/floors/${floorIndex}.json`);
+export async function deleteChatFloorDirect(ctx, target, chatKey, floorIndex, {
+    baseFloorsPath = '/chat/floors',
+    skipLedger = false,
+    skipGate = false,
+} = {}) {
+    const vfsPath = `${baseFloorsPath}/${floorIndex}.json`;
+    assertNoActiveChatGeneration(ctx.owner, target, vfsPath);
+    const chat = await loadChatDoc(ctx.owner, target, vfsPath);
+    const beforeBody = Array.isArray(chat.body) ? cloneJson(chat.body) : [];
+    if (!Number.isInteger(floorIndex) || floorIndex < 0 || floorIndex >= beforeBody.length) {
+        throw vfsError('ENOENT', `Chat floor not found: ${vfsPath}`);
     }
-    if (floorIndex !== body.length - 1) {
-        throw vfsError(
-            'EINVAL',
-            `Cannot delete non-tail chat floor #${floorIndex} because later floors exist (chat length ${body.length})`,
-        );
+    const nextBody = beforeBody.slice();
+    nextBody.splice(floorIndex, 1);
+    await saveChatDoc(ctx.owner, target, chat.header || { chat_metadata: {} }, nextBody, { skipGate });
+
+    const lastIdx = beforeBody.length - 1;
+    for (let idx = floorIndex; idx <= lastIdx; idx += 1) {
+        const isDeletedTail = idx === lastIdx;
+        await recordVfsMutation(ctx, {
+            resourceId: `chat_floor:${encodeResourceSeg(chatKey)}#${idx}`,
+            path: `${baseFloorsPath}/${idx}.json`,
+            label: `Chat Floor #${idx} (${chatKey})`,
+            kind: 'json',
+            beforeSnapshot: { existed: true, kind: 'json', value: cloneJson(beforeBody[idx]) },
+            afterSnapshot: isDeletedTail
+                ? { existed: false, kind: 'json', value: null }
+                : { existed: true, kind: 'json', value: cloneJson(nextBody[idx]) },
+            event: idx === lastIdx ? { domain: 'chat', target: { chatKey }, action: 'delete' } : null,
+            skipLedger,
+        });
     }
-    const beforeSnapshot = { existed: true, kind: 'json', value: cloneJson(body[floorIndex]) };
-    body.pop();
-    await saveChatDoc(ctx.owner, target, chat.header || { chat_metadata: {} }, body, { skipGate });
-    await recordVfsMutation(ctx, {
-        resourceId: `chat_floor:${encodeResourceSeg(chatKey)}#${floorIndex}`,
-        path: `/chat/floors/${floorIndex}.json`,
-        label: `Chat Floor #${floorIndex} (${chatKey})`,
-        kind: 'json',
-        beforeSnapshot,
-        afterSnapshot: { existed: false, kind: 'json', value: null },
-        event: { domain: 'chat', target: { chatKey }, action: 'delete' },
-        skipLedger,
+}
+
+function parseFloorsJsonlContent(content, vfsPath) {
+    const raw = toUtf8String(content);
+    if (!raw || !raw.trim()) {
+        return [];
+    }
+    const lines = raw.replace(/\r\n/g, '\n').split('\n');
+    const messages = [];
+    for (let lineNo = 0; lineNo < lines.length; lineNo += 1) {
+        const line = lines[lineNo].trim();
+        if (!line) continue;
+        let parsed;
+        try {
+            parsed = JSON.parse(line);
+        } catch (err) {
+            throw vfsError('EINVAL', `Invalid JSON on line ${lineNo + 1} of ${vfsPath}: ${err.message}`);
+        }
+        if (!isPlainObject(parsed)) {
+            throw vfsError('EINVAL', `Line ${lineNo + 1} of ${vfsPath} must be a JSON object`);
+        }
+        const msg = cloneJson(parsed);
+        if (Object.prototype.hasOwnProperty.call(msg, 'index') && Number.isInteger(msg.index)) {
+            delete msg.index;
+        }
+        messages.push(msg);
+    }
+    return messages;
+}
+
+export async function writeChatFloorsJsonlDirect(ctx, target, chatKey, content, {
+    basePath = '/chat',
+    allowCreate = false,
+    skipLedger = false,
+    skipGate = false,
+} = {}) {
+    const vfsPath = `${basePath}/floors.jsonl`;
+    assertNoActiveChatGeneration(ctx.owner, target, vfsPath);
+    const nextBody = parseFloorsJsonlContent(content, vfsPath);
+    const existing = await getChat(ctx.owner, target);
+    if (!existing && !allowCreate) {
+        throw vfsError('ENOENT', `Chat not found for ${vfsPath}`);
+    }
+    const chat = existing || { header: { chat_metadata: {} }, body: [] };
+    const beforeBody = Array.isArray(chat.body) ? cloneJson(chat.body) : [];
+    await saveChatDoc(ctx.owner, target, chat.header || { chat_metadata: {} }, nextBody, {
+        skipGate,
+        registerIfNewGroup: !existing && Boolean(target.isGroup),
     });
+
+    const maxLen = Math.max(beforeBody.length, nextBody.length);
+    let recordedAny = false;
+    for (let idx = 0; idx < maxLen; idx += 1) {
+        const hadBefore = idx < beforeBody.length;
+        const hasAfter = idx < nextBody.length;
+        if (hadBefore && hasAfter && JSON.stringify(beforeBody[idx]) === JSON.stringify(nextBody[idx])) {
+            continue;
+        }
+        recordedAny = true;
+        await recordVfsMutation(ctx, {
+            resourceId: `chat_floor:${encodeResourceSeg(chatKey)}#${idx}`,
+            path: `${basePath}/floors/${idx}.json`,
+            label: `Chat Floor #${idx} (${chatKey})`,
+            kind: 'json',
+            beforeSnapshot: hadBefore
+                ? { existed: true, kind: 'json', value: cloneJson(beforeBody[idx]) }
+                : { existed: false, kind: 'json', value: null },
+            afterSnapshot: hasAfter
+                ? { existed: true, kind: 'json', value: cloneJson(nextBody[idx]) }
+                : { existed: false, kind: 'json', value: null },
+            skipLedger,
+        });
+    }
+
+    if ((recordedAny || !existing) && typeof ctx.onMutated === 'function') {
+        await ctx.onMutated({
+            domain: 'chat',
+            target: { chatKey },
+            action: existing ? 'write' : 'create',
+        });
+    }
 }
 
 // ────────────────────────── Plain Chat State ──────────────────────────
@@ -782,6 +898,116 @@ function readFloorStateCached(ctx, binding, namespace) {
     });
 }
 
+export async function readFloorStateLogSnapshot(owner, target, namespace) {
+    const rawLog = await getChatState(owner, target, `${namespace}${FLOOR_LOG_SUFFIX}`);
+    if (rawLog == null) {
+        return { existed: false, kind: 'json', value: null };
+    }
+    return { existed: true, kind: 'json', value: cloneJson(normalizeLog(rawLog)) };
+}
+
+function readFloorStateLogCached(ctx, binding, namespace) {
+    return cachedVfsRead(
+        ctx,
+        `chat:floor_state_log\0${binding.chatKey}\0${namespace}`,
+        () => readFloorStateLogSnapshot(ctx.owner, binding.target, namespace),
+    );
+}
+
+function validateFloorStateLogDoc(rawLog, vfsPath) {
+    if (!isPlainObject(rawLog) || !Array.isArray(rawLog.commits)) {
+        throw vfsError('EINVAL', `Floor-state log must be { version?, commits: [...] }: ${vfsPath}`);
+    }
+    for (let i = 0; i < rawLog.commits.length; i += 1) {
+        const commit = rawLog.commits[i];
+        if (!isPlainObject(commit) || !Number.isInteger(commit.floor) || commit.floor < 0 || !Array.isArray(commit.patches)) {
+            throw vfsError('EINVAL', `Invalid commit[${i}] in ${vfsPath}: expected { floor: non-negative integer, patches: array }`);
+        }
+    }
+    return normalizeLog(rawLog);
+}
+
+export async function writeFloorStateLogDirect(ctx, target, chatKey, namespace, rawLog, {
+    vfsPath = `/chat/floor-state-logs/${namespace}.json`,
+    skipLedger = false,
+    skipGate = false,
+} = {}) {
+    if (namespace.endsWith(FLOOR_LOG_SUFFIX)) {
+        throw vfsError('EINVAL', `Floor-state log namespace must not include "${FLOOR_LOG_SUFFIX}" suffix`);
+    }
+    const normalized = validateFloorStateLogDoc(rawLog, vfsPath);
+    const beforeSnapshot = await readFloorStateLogSnapshot(ctx.owner, target, namespace);
+    await withVfsPersistentWrite(ctx.owner, async () => {
+        await setChatState(ctx.owner, target, {
+            namespace: `${namespace}${FLOOR_LOG_SUFFIX}`,
+            data: cloneJson(normalized),
+            syncGate: false,
+        });
+    }, { skipGate });
+    const afterSnapshot = await readFloorStateLogSnapshot(ctx.owner, target, namespace);
+    await recordVfsMutation(ctx, {
+        resourceId: `floor_state_log:${encodeResourceSeg(chatKey)}#${encodeResourceSeg(namespace)}`,
+        path: vfsPath,
+        label: `Floor State Log ${chatKey}#${namespace}`,
+        kind: 'json',
+        beforeSnapshot,
+        afterSnapshot,
+        event: {
+            domain: 'floor_state',
+            target: { chatKey, namespace },
+            action: beforeSnapshot.existed ? 'write' : 'create',
+        },
+        skipLedger,
+    });
+    if (namespace === MG_NS && typeof ctx.onMutated === 'function') {
+        await ctx.onMutated({
+            domain: 'memory_graph',
+            target: { chatKey },
+            action: 'write',
+            meta: { upsertedNodeIds: [], deletedNodeIds: [], syncVectors: true },
+        });
+    }
+}
+
+export async function deleteFloorStateLogDirect(ctx, target, chatKey, namespace, {
+    vfsPath = `/chat/floor-state-logs/${namespace}.json`,
+    skipLedger = false,
+    skipGate = false,
+} = {}) {
+    if (namespace.endsWith(FLOOR_LOG_SUFFIX)) {
+        throw vfsError('EINVAL', `Floor-state log namespace must not include "${FLOOR_LOG_SUFFIX}" suffix`);
+    }
+    const beforeSnapshot = await readFloorStateLogSnapshot(ctx.owner, target, namespace);
+    if (!beforeSnapshot.existed) {
+        throw vfsError('ENOENT', `Floor-state log not found: ${vfsPath}`);
+    }
+    await withVfsPersistentWrite(ctx.owner, async () => {
+        await deleteChatState(ctx.owner, target, `${namespace}${FLOOR_LOG_SUFFIX}`, { syncGate: false });
+    }, { skipGate });
+    await recordVfsMutation(ctx, {
+        resourceId: `floor_state_log:${encodeResourceSeg(chatKey)}#${encodeResourceSeg(namespace)}`,
+        path: vfsPath,
+        label: `Floor State Log ${chatKey}#${namespace}`,
+        kind: 'json',
+        beforeSnapshot,
+        afterSnapshot: { existed: false, kind: 'json', value: null },
+        event: {
+            domain: 'floor_state',
+            target: { chatKey, namespace },
+            action: 'delete',
+        },
+        skipLedger,
+    });
+    if (namespace === MG_NS && typeof ctx.onMutated === 'function') {
+        await ctx.onMutated({
+            domain: 'memory_graph',
+            target: { chatKey },
+            action: 'write',
+            meta: { upsertedNodeIds: [], deletedNodeIds: [], syncVectors: true },
+        });
+    }
+}
+
 function readMgStoreCached(ctx, binding) {
     return cachedVfsRead(ctx, `chat:mg_store:${binding.chatKey}`, async () => {
         const chat = await getChatCached(ctx, binding.target, binding.chatKey);
@@ -823,12 +1049,458 @@ async function buildMgOverview(ctx, binding) {
     });
 }
 
-// ────────────────────────── Mount Factories ──────────────────────────
+// ────────────────────────── Shared Scoped Chat & Memory-Graph Handlers ──────────────────────────
 
 function formatFloorsJsonl(body) {
     if (!Array.isArray(body) || body.length === 0) return '';
     return `${body.map((msg, index) => JSON.stringify({ index, ...msg })).join('\n')}\n`;
 }
+
+function listKnownCharacterAvatars(owner) {
+    const avatars = new Set();
+    const charDir = normalizeVfsOwner(owner)?.directories?.characters;
+    if (typeof charDir === 'string' && charDir && fs.existsSync(charDir)) {
+        for (const file of fs.readdirSync(charDir)) {
+            if (path.extname(file).toLowerCase() === '.png') {
+                avatars.add(file);
+            }
+        }
+    }
+    return avatars;
+}
+
+async function listAllChatCharacterAvatars(ctx) {
+    return cachedVfsRead(ctx, 'chats:char_avatars', async () => {
+        const avatars = listKnownCharacterAvatars(ctx.owner);
+        const all = await getChatRepo().listAll(ctx.owner.handle);
+        for (const entry of all) {
+            if (!entry?.key?.isGroup && entry?.key?.charDir) {
+                avatars.add(`${entry.key.charDir}.png`);
+            }
+        }
+        return [...avatars].sort((a, b) => a.localeCompare(b));
+    });
+}
+
+async function listSoloChatNamesForAvatar(ctx, avatar) {
+    const charDir = avatar.replace(/\.png$/i, '');
+    return cachedVfsRead(ctx, `chats:char_list:${charDir}`, async () => {
+        const entries = await getChatRepo().listForCharacter(ctx.owner.handle, charDir);
+        const names = new Set();
+        for (const entry of entries) {
+            const name = stripJsonlExt(String(entry?.key?.name || '').trim());
+            if (name) names.add(name);
+        }
+        return [...names].sort((a, b) => a.localeCompare(b));
+    });
+}
+
+async function listGroupChatNamesForGroup(ctx, groupId) {
+    return cachedVfsRead(ctx, `chats:group_list:${groupId}`, async () => {
+        const group = await getGroup(ctx.owner, groupId);
+        if (!group) return null;
+        const names = new Set();
+        for (const chatId of (Array.isArray(group.chats) ? group.chats : [])) {
+            const clean = stripJsonlExt(String(chatId ?? '').trim());
+            if (clean) names.add(clean);
+        }
+        if (typeof group.chat_id === 'string' && group.chat_id.trim()) {
+            names.add(stripJsonlExt(group.chat_id.trim()));
+        }
+        const existing = [];
+        for (const name of [...names].sort((a, b) => a.localeCompare(b))) {
+            const target = { isGroup: true, id: name, fileName: name, parentGroupId: groupId };
+            const chat = await getChat(ctx.owner, target);
+            if (chat) existing.push(name);
+        }
+        return existing;
+    });
+}
+
+function makeScopedChatBinding({ isGroup, avatar = '', groupId = '', chatName }) {
+    const cleanName = stripJsonlExt(String(chatName || '').trim());
+    if (!cleanName || cleanName === '.' || cleanName === '..' || /[/\\\x00]/.test(cleanName)) {
+        throw vfsError('EINVAL', `Invalid chat name: "${chatName}"`);
+    }
+    if (isGroup) {
+        return {
+            target: { isGroup: true, id: cleanName, fileName: cleanName, parentGroupId: groupId },
+            chatKey: `group:${groupId}/${cleanName}`,
+        };
+    }
+    const charDir = avatar.replace(/\.png$/i, '');
+    return {
+        target: { isGroup: false, avatarUrl: avatar, fileName: cleanName },
+        chatKey: `${charDir}/${cleanName}`,
+    };
+}
+
+async function mgLstatForBinding(ctx, binding, subSegs, prefix) {
+    if (subSegs.length === 0) return makeDirStat();
+    if (subSegs.length === 1) {
+        if (subSegs[0] === 'overview.json') {
+            const overview = await buildMgOverview(ctx, binding);
+            return makeFileStat(Buffer.byteLength(formatJson(overview), 'utf8'));
+        }
+        if (subSegs[0] === 'edges.json') {
+            const { payload } = await readMgStoreCached(ctx, binding);
+            return makeFileStat(Buffer.byteLength(formatJson(payload.edges), 'utf8'));
+        }
+        if (subSegs[0] === 'nodes') return makeDirStat();
+    }
+    if (subSegs.length === 2 && subSegs[0] === 'nodes') {
+        const nodeId = stripJsonSuffix(subSegs[1]);
+        if (!nodeId) throw vfsError('ENOENT', `Not found: ${prefix}/${subSegs.join('/')}`);
+        const { payload } = await readMgStoreCached(ctx, binding);
+        const node = payload.nodes[nodeId];
+        if (!node) throw vfsError('ENOENT', `Not found: ${prefix}/${subSegs.join('/')}`);
+        return makeFileStat(Buffer.byteLength(formatJson(node), 'utf8'));
+    }
+    throw vfsError('ENOENT', `Not found: ${prefix}/${subSegs.join('/')}`);
+}
+
+async function mgReaddirForBinding(ctx, binding, subSegs, prefix) {
+    if (subSegs.length === 0) {
+        return [
+            makeDirent('overview.json', 'file'),
+            makeDirent('nodes', 'directory'),
+            makeDirent('edges.json', 'file'),
+        ];
+    }
+    if (subSegs.length === 1 && subSegs[0] === 'nodes') {
+        const { payload } = await readMgStoreCached(ctx, binding);
+        return Object.keys(payload.nodes)
+            .sort((a, b) => a.localeCompare(b))
+            .map(id => makeDirent(`${id}.json`, 'file'));
+    }
+    throw vfsError('ENOTDIR', `Not a directory: ${prefix}/${subSegs.join('/')}`);
+}
+
+async function mgReadFileForBinding(ctx, binding, subSegs, prefix) {
+    const fullPath = `${prefix}/${subSegs.join('/')}`;
+    if (subSegs.length === 1 && subSegs[0] === 'overview.json') {
+        return formatJson(await buildMgOverview(ctx, binding));
+    }
+    if (subSegs.length === 1 && subSegs[0] === 'edges.json') {
+        const { payload } = await readMgStoreCached(ctx, binding);
+        return formatJson(payload.edges);
+    }
+    if (subSegs.length === 2 && subSegs[0] === 'nodes') {
+        const nodeId = stripJsonSuffix(subSegs[1]);
+        if (!nodeId) throw vfsError('ENOENT', `Not found: ${fullPath}`);
+        const { payload } = await readMgStoreCached(ctx, binding);
+        const node = payload.nodes[nodeId];
+        if (!node) throw vfsError('ENOENT', `Not found: ${fullPath}`);
+        return formatJson(node);
+    }
+    throw vfsError('ENOENT', `File not found: ${fullPath}`);
+}
+
+async function mgWriteFileForBinding(ctx, binding, subSegs, content, prefix) {
+    const fullPath = `${prefix}/${subSegs.join('/')}`;
+    if (subSegs.length === 1 && subSegs[0] === 'overview.json') {
+        throw vfsError('EROFS', `Read-only memory graph overview: ${fullPath}`);
+    }
+    if (subSegs.length === 1 && subSegs[0] === 'edges.json') {
+        const parsed = parseJsonWrite(content, fullPath, { expectArray: true });
+        await writeMgEdgesDirect(ctx, binding.target, binding.chatKey, parsed);
+        return;
+    }
+    if (subSegs.length === 2 && subSegs[0] === 'nodes') {
+        const nodeId = stripJsonSuffix(subSegs[1]);
+        if (!nodeId) throw vfsError('EINVAL', `Memory graph node filename must end in .json: ${fullPath}`);
+        const parsed = parseJsonWrite(content, fullPath, { expectObject: true });
+        await writeMgNodeDirect(ctx, binding.target, binding.chatKey, nodeId, parsed);
+        return;
+    }
+    throw vfsError('EROFS', `Cannot write to ${fullPath}`);
+}
+
+async function mgRmForBinding(ctx, binding, subSegs, prefix) {
+    const fullPath = `${prefix}/${subSegs.join('/')}`;
+    if (subSegs.length === 2 && subSegs[0] === 'nodes') {
+        const nodeId = stripJsonSuffix(subSegs[1]);
+        if (!nodeId) throw vfsError('ENOENT', `Not found: ${fullPath}`);
+        await deleteMgNodeDirect(ctx, binding.target, binding.chatKey, nodeId);
+        return;
+    }
+    throw vfsError('EROFS', `Cannot remove ${fullPath}`);
+}
+
+async function chatEntryLstat(ctx, binding, subSegs, basePath, { groupId = null, includeMemoryGraph = false } = {}) {
+    const fullPath = subSegs.length ? `${basePath}/${subSegs.join('/')}` : basePath;
+    if (subSegs.length === 1 && subSegs[0] === 'group.json') {
+        if (!groupId) throw vfsError('ENOENT', `No active group bound for ${fullPath}`);
+        const snap = await readGroupMetadataCached(ctx, groupId);
+        if (!snap.existed) throw vfsError('ENOENT', `Group not found: ${groupId}`);
+        return makeFileStat(Buffer.byteLength(formatJson(snap.value), 'utf8'));
+    }
+    if (includeMemoryGraph && subSegs[0] === 'memory-graph') {
+        await loadChatDocCached(ctx, binding.target, binding.chatKey, fullPath);
+        return await mgLstatForBinding(ctx, binding, subSegs.slice(1), `${basePath}/memory-graph`);
+    }
+    const chat = await loadChatDocCached(ctx, binding.target, binding.chatKey, fullPath);
+    if (subSegs.length === 0) return makeDirStat();
+    if (subSegs.length === 1) {
+        if (subSegs[0] === 'metadata.json') {
+            const meta = isPlainObject(chat.header?.chat_metadata) ? chat.header.chat_metadata : {};
+            return makeFileStat(Buffer.byteLength(formatJson(meta), 'utf8'));
+        }
+        if (subSegs[0] === 'floors.jsonl') {
+            return makeFileStat(Buffer.byteLength(await readFloorsJsonlCached(ctx, binding), 'utf8'));
+        }
+        if (subSegs[0] === 'floors' || subSegs[0] === 'state' || subSegs[0] === 'floor-state' || subSegs[0] === 'floor-state-logs') {
+            return makeDirStat();
+        }
+    }
+    if (subSegs.length === 2 && subSegs[0] === 'floors') {
+        const stem = stripJsonSuffix(subSegs[1]);
+        const idx = Number(stem);
+        if (!stem || !Number.isInteger(idx) || idx < 0 || idx >= (chat.body?.length || 0)) {
+            throw vfsError('ENOENT', `Floor not found: ${fullPath}`);
+        }
+        return makeFileStat(Buffer.byteLength(formatJson(chat.body[idx]), 'utf8'));
+    }
+    if (subSegs.length === 2 && subSegs[0] === 'state') {
+        const ns = stripJsonSuffix(subSegs[1]);
+        if (!ns || ns.endsWith(FLOOR_LOG_SUFFIX)) throw vfsError('ENOENT', `Not found: ${fullPath}`);
+        const snap = await readPlainChatStateCached(ctx, binding, ns);
+        if (!snap.existed) throw vfsError('ENOENT', `Not found: ${fullPath}`);
+        return makeFileStat(Buffer.byteLength(formatJson(snap.value), 'utf8'));
+    }
+    if (subSegs.length === 2 && subSegs[0] === 'floor-state') {
+        const ns = stripJsonSuffix(subSegs[1]);
+        if (!ns || ns.endsWith(FLOOR_LOG_SUFFIX)) throw vfsError('ENOENT', `Not found: ${fullPath}`);
+        const snap = await readFloorStateCached(ctx, binding, ns);
+        if (!snap.existed) throw vfsError('ENOENT', `Not found: ${fullPath}`);
+        return makeFileStat(Buffer.byteLength(formatJson(snap.value), 'utf8'));
+    }
+    if (subSegs.length === 2 && subSegs[0] === 'floor-state-logs') {
+        const ns = stripJsonSuffix(subSegs[1]);
+        if (!ns || ns.endsWith(FLOOR_LOG_SUFFIX)) throw vfsError('ENOENT', `Not found: ${fullPath}`);
+        const snap = await readFloorStateLogCached(ctx, binding, ns);
+        if (!snap.existed) throw vfsError('ENOENT', `Not found: ${fullPath}`);
+        return makeFileStat(Buffer.byteLength(formatJson(snap.value), 'utf8'));
+    }
+    throw vfsError('ENOENT', `Not found: ${fullPath}`);
+}
+
+async function chatEntryReaddir(ctx, binding, subSegs, basePath, { groupId = null, includeMemoryGraph = false } = {}) {
+    const fullPath = subSegs.length ? `${basePath}/${subSegs.join('/')}` : basePath;
+    if (includeMemoryGraph && subSegs[0] === 'memory-graph') {
+        await loadChatDocCached(ctx, binding.target, binding.chatKey, fullPath);
+        return await mgReaddirForBinding(ctx, binding, subSegs.slice(1), `${basePath}/memory-graph`);
+    }
+    const chat = await loadChatDocCached(ctx, binding.target, binding.chatKey, fullPath);
+    if (subSegs.length === 0) {
+        const entries = [
+            makeDirent('metadata.json', 'file'),
+            makeDirent('floors.jsonl', 'file'),
+            makeDirent('floors', 'directory'),
+            makeDirent('state', 'directory'),
+            makeDirent('floor-state', 'directory'),
+            makeDirent('floor-state-logs', 'directory'),
+        ];
+        if (includeMemoryGraph) {
+            entries.push(makeDirent('memory-graph', 'directory'));
+        }
+        if (groupId && (await readGroupMetadataCached(ctx, groupId)).existed) {
+            entries.unshift(makeDirent('group.json', 'file'));
+        }
+        return entries;
+    }
+    if (subSegs.length === 1 && subSegs[0] === 'floors') {
+        const body = Array.isArray(chat.body) ? chat.body : [];
+        return body.map((_, i) => makeDirent(`${i}.json`, 'file'));
+    }
+    if (subSegs.length === 1 && subSegs[0] === 'state') {
+        const all = await listChatStateNamespacesCached(ctx, binding);
+        return all
+            .filter(ns => !ns.endsWith(FLOOR_LOG_SUFFIX))
+            .map(ns => makeDirent(`${ns}.json`, 'file'));
+    }
+    if (subSegs.length === 1 && (subSegs[0] === 'floor-state' || subSegs[0] === 'floor-state-logs')) {
+        const all = await listChatStateNamespacesCached(ctx, binding);
+        return all
+            .filter(ns => ns.endsWith(FLOOR_LOG_SUFFIX))
+            .map(ns => makeDirent(`${ns.slice(0, -FLOOR_LOG_SUFFIX.length)}.json`, 'file'));
+    }
+    throw vfsError('ENOTDIR', `Not a directory: ${fullPath}`);
+}
+
+async function chatEntryReadFile(ctx, binding, subSegs, basePath, { groupId = null, includeMemoryGraph = false } = {}) {
+    const fullPath = `${basePath}/${subSegs.join('/')}`;
+    if (subSegs.length === 1 && subSegs[0] === 'group.json') {
+        if (!groupId) throw vfsError('ENOENT', `No active group bound for ${fullPath}`);
+        const snap = await readGroupMetadataCached(ctx, groupId);
+        if (!snap.existed) throw vfsError('ENOENT', `Group not found: ${groupId}`);
+        return formatJson(snap.value);
+    }
+    if (includeMemoryGraph && subSegs[0] === 'memory-graph') {
+        await loadChatDocCached(ctx, binding.target, binding.chatKey, fullPath);
+        return await mgReadFileForBinding(ctx, binding, subSegs.slice(1), `${basePath}/memory-graph`);
+    }
+    const chat = await loadChatDocCached(ctx, binding.target, binding.chatKey, fullPath);
+    if (subSegs.length === 1 && subSegs[0] === 'metadata.json') {
+        return formatJson(isPlainObject(chat.header?.chat_metadata) ? chat.header.chat_metadata : {});
+    }
+    if (subSegs.length === 1 && subSegs[0] === 'floors.jsonl') {
+        return await readFloorsJsonlCached(ctx, binding);
+    }
+    if (subSegs.length === 2 && subSegs[0] === 'floors') {
+        const stem = stripJsonSuffix(subSegs[1]);
+        const idx = Number(stem);
+        if (!stem || !Number.isInteger(idx) || idx < 0 || idx >= (chat.body?.length || 0)) {
+            throw vfsError('ENOENT', `Floor not found: ${fullPath}`);
+        }
+        return formatJson(chat.body[idx]);
+    }
+    if (subSegs.length === 2 && subSegs[0] === 'state') {
+        const ns = stripJsonSuffix(subSegs[1]);
+        if (!ns || ns.endsWith(FLOOR_LOG_SUFFIX)) throw vfsError('ENOENT', `Not found: ${fullPath}`);
+        const snap = await readPlainChatStateCached(ctx, binding, ns);
+        if (!snap.existed) throw vfsError('ENOENT', `Not found: ${fullPath}`);
+        return formatJson(snap.value);
+    }
+    if (subSegs.length === 2 && subSegs[0] === 'floor-state') {
+        const ns = stripJsonSuffix(subSegs[1]);
+        if (!ns || ns.endsWith(FLOOR_LOG_SUFFIX)) throw vfsError('ENOENT', `Not found: ${fullPath}`);
+        const snap = await readFloorStateCached(ctx, binding, ns);
+        if (!snap.existed) throw vfsError('ENOENT', `Not found: ${fullPath}`);
+        return formatJson(snap.value);
+    }
+    if (subSegs.length === 2 && subSegs[0] === 'floor-state-logs') {
+        const ns = stripJsonSuffix(subSegs[1]);
+        if (!ns || ns.endsWith(FLOOR_LOG_SUFFIX)) throw vfsError('ENOENT', `Not found: ${fullPath}`);
+        const snap = await readFloorStateLogCached(ctx, binding, ns);
+        if (!snap.existed) throw vfsError('ENOENT', `Not found: ${fullPath}`);
+        return formatJson(snap.value);
+    }
+    throw vfsError('ENOENT', `File not found: ${fullPath}`);
+}
+
+async function chatEntryWriteFile(ctx, binding, subSegs, content, basePath, {
+    groupId = null,
+    includeMemoryGraph = false,
+    allowCreate = false,
+} = {}) {
+    const fullPath = `${basePath}/${subSegs.join('/')}`;
+    if (subSegs.length === 1 && subSegs[0] === 'group.json') {
+        if (!groupId) throw vfsError('ENOENT', `No active group bound for ${fullPath}`);
+        const parsed = parseJsonWrite(content, fullPath, { expectObject: true });
+        await writeGroupMetadataDirect(ctx, groupId, parsed, { vfsPath: fullPath });
+        return;
+    }
+    if (includeMemoryGraph && subSegs[0] === 'memory-graph') {
+        await mgWriteFileForBinding(ctx, binding, subSegs.slice(1), content, `${basePath}/memory-graph`);
+        return;
+    }
+    if (subSegs.length === 1 && subSegs[0] === 'floors.jsonl') {
+        await writeChatFloorsJsonlDirect(ctx, binding.target, binding.chatKey, content, { basePath, allowCreate });
+        return;
+    }
+    if (subSegs.length === 1 && subSegs[0] === 'metadata.json') {
+        const parsed = parseJsonWrite(content, fullPath, { expectObject: true });
+        await writeChatMetadataDirect(ctx, binding.target, binding.chatKey, parsed, { vfsPath: fullPath, allowCreate });
+        return;
+    }
+    if (subSegs.length === 2 && subSegs[0] === 'floors') {
+        const stem = stripJsonSuffix(subSegs[1]);
+        const idx = Number(stem);
+        if (!stem || !Number.isInteger(idx) || idx < 0 || String(idx) !== stem) {
+            throw vfsError('EINVAL', `Invalid floor filename: ${fullPath}`);
+        }
+        const parsed = parseJsonWrite(content, fullPath, { expectObject: true });
+        await writeChatFloorDirect(ctx, binding.target, binding.chatKey, idx, parsed, { vfsPath: fullPath, allowCreate });
+        return;
+    }
+    if (subSegs.length === 2 && subSegs[0] === 'state') {
+        const ns = stripJsonSuffix(subSegs[1]);
+        if (!ns) throw vfsError('EINVAL', `State filename must end in .json: ${fullPath}`);
+        const parsed = parseJsonWrite(content, fullPath, { expectObject: true });
+        await writePlainChatStateDirect(ctx, binding.target, binding.chatKey, ns, parsed);
+        return;
+    }
+    if (subSegs.length === 2 && subSegs[0] === 'floor-state') {
+        const ns = stripJsonSuffix(subSegs[1]);
+        if (!ns) throw vfsError('EINVAL', `Floor-state filename must end in .json: ${fullPath}`);
+        const parsed = parseJsonWrite(content, fullPath, { expectObject: true });
+        await writeFloorStateDirect(ctx, binding.target, binding.chatKey, ns, parsed);
+        return;
+    }
+    if (subSegs.length === 2 && subSegs[0] === 'floor-state-logs') {
+        const ns = stripJsonSuffix(subSegs[1]);
+        if (!ns) throw vfsError('EINVAL', `Floor-state log filename must end in .json: ${fullPath}`);
+        const parsed = parseJsonWrite(content, fullPath, { expectObject: true });
+        await writeFloorStateLogDirect(ctx, binding.target, binding.chatKey, ns, parsed, { vfsPath: fullPath });
+        return;
+    }
+    throw vfsError('EROFS', `Cannot write to ${fullPath}`);
+}
+
+async function chatEntryAssertCanRemove(ctx, binding, subSegs, basePath, { includeMemoryGraph = false } = {}) {
+    const fullPath = `${basePath}/${subSegs.join('/')}`;
+    if (includeMemoryGraph && subSegs[0] === 'memory-graph') {
+        if (subSegs.length === 3 && subSegs[1] === 'nodes' && stripJsonSuffix(subSegs[2])) return;
+        throw vfsError('EROFS', `Cannot remove ${fullPath}`);
+    }
+    if (subSegs.length === 2 && subSegs[0] === 'floors') {
+        const stem = stripJsonSuffix(subSegs[1]);
+        const idx = Number(stem);
+        if (!stem || !Number.isInteger(idx) || idx < 0 || String(idx) !== stem) {
+            throw vfsError('ENOENT', `Not found: ${fullPath}`);
+        }
+        const liveChat = await getChat(ctx.owner, binding.target);
+        const liveLen = Array.isArray(liveChat?.body) ? liveChat.body.length : 0;
+        if (idx >= liveLen) {
+            throw vfsError('ENOENT', `Chat floor #${idx} not found`);
+        }
+        assertNoActiveChatGeneration(ctx.owner, binding.target, fullPath);
+        return;
+    }
+    if (subSegs.length === 2 && (subSegs[0] === 'state' || subSegs[0] === 'floor-state' || subSegs[0] === 'floor-state-logs') && stripJsonSuffix(subSegs[1])) {
+        return;
+    }
+    throw vfsError('EROFS', `Cannot remove ${fullPath}`);
+}
+
+async function chatEntryRm(ctx, binding, subSegs, basePath, { includeMemoryGraph = false } = {}) {
+    const fullPath = `${basePath}/${subSegs.join('/')}`;
+    if (includeMemoryGraph && subSegs[0] === 'memory-graph') {
+        await mgRmForBinding(ctx, binding, subSegs.slice(1), `${basePath}/memory-graph`);
+        return;
+    }
+    if (subSegs.length === 2 && subSegs[0] === 'floors') {
+        const stem = stripJsonSuffix(subSegs[1]);
+        const idx = Number(stem);
+        if (!stem || !Number.isInteger(idx) || idx < 0 || String(idx) !== stem) {
+            throw vfsError('ENOENT', `Not found: ${fullPath}`);
+        }
+        await deleteChatFloorDirect(ctx, binding.target, binding.chatKey, idx, { baseFloorsPath: `${basePath}/floors` });
+        return;
+    }
+    if (subSegs.length === 2 && subSegs[0] === 'state') {
+        const ns = stripJsonSuffix(subSegs[1]);
+        if (!ns) throw vfsError('ENOENT', `Not found: ${fullPath}`);
+        await deletePlainChatStateDirect(ctx, binding.target, binding.chatKey, ns);
+        return;
+    }
+    if (subSegs.length === 2 && subSegs[0] === 'floor-state') {
+        const ns = stripJsonSuffix(subSegs[1]);
+        if (!ns) throw vfsError('ENOENT', `Not found: ${fullPath}`);
+        await deleteFloorStateDirect(ctx, binding.target, binding.chatKey, ns);
+        return;
+    }
+    if (subSegs.length === 2 && subSegs[0] === 'floor-state-logs') {
+        const ns = stripJsonSuffix(subSegs[1]);
+        if (!ns) throw vfsError('ENOENT', `Not found: ${fullPath}`);
+        await deleteFloorStateLogDirect(ctx, binding.target, binding.chatKey, ns, { vfsPath: fullPath });
+        return;
+    }
+    throw vfsError('EROFS', `Cannot remove ${fullPath}`);
+}
+
+// ────────────────────────── Mount Factories ──────────────────────────
 
 export function createChatMount(ctx) {
     return {
@@ -842,47 +1514,7 @@ export function createChatMount(ctx) {
                 return makeFileStat(Buffer.byteLength(formatJson(snap.value), 'utf8'));
             }
             const binding = requireActiveChatBinding(ctx, `/chat/${segs.join('/')}`);
-            const chat = await loadChatDocCached(ctx, binding.target, binding.chatKey, `/chat/${segs.join('/')}`);
-
-            if (segs.length === 1) {
-                if (segs[0] === 'metadata.json') {
-                    const meta = isPlainObject(chat.header?.chat_metadata) ? chat.header.chat_metadata : {};
-                    return makeFileStat(Buffer.byteLength(formatJson(meta), 'utf8'));
-                }
-                if (segs[0] === 'floors.jsonl') {
-                    return makeFileStat(Buffer.byteLength(await readFloorsJsonlCached(ctx, binding), 'utf8'));
-                }
-                if (segs[0] === 'floors' || segs[0] === 'state' || segs[0] === 'floor-state') {
-                    return makeDirStat();
-                }
-            }
-            if (segs.length === 2 && segs[0] === 'floors') {
-                const stem = stripJsonSuffix(segs[1]);
-                const idx = Number(stem);
-                if (!stem || !Number.isInteger(idx) || idx < 0 || idx >= (chat.body?.length || 0)) {
-                    throw vfsError('ENOENT', `Floor not found: /chat/${segs.join('/')}`);
-                }
-                return makeFileStat(Buffer.byteLength(formatJson(chat.body[idx]), 'utf8'));
-            }
-            if (segs.length === 2 && segs[0] === 'state') {
-                const ns = stripJsonSuffix(segs[1]);
-                if (!ns || ns.endsWith(FLOOR_LOG_SUFFIX)) {
-                    throw vfsError('ENOENT', `Not found: /chat/${segs.join('/')}`);
-                }
-                const snap = await readPlainChatStateCached(ctx, binding, ns);
-                if (!snap.existed) throw vfsError('ENOENT', `Not found: /chat/${segs.join('/')}`);
-                return makeFileStat(Buffer.byteLength(formatJson(snap.value), 'utf8'));
-            }
-            if (segs.length === 2 && segs[0] === 'floor-state') {
-                const ns = stripJsonSuffix(segs[1]);
-                if (!ns || ns.endsWith(FLOOR_LOG_SUFFIX)) {
-                    throw vfsError('ENOENT', `Not found: /chat/${segs.join('/')}`);
-                }
-                const snap = await readFloorStateCached(ctx, binding, ns);
-                if (!snap.existed) throw vfsError('ENOENT', `Not found: /chat/${segs.join('/')}`);
-                return makeFileStat(Buffer.byteLength(formatJson(snap.value), 'utf8'));
-            }
-            throw vfsError('ENOENT', `Not found: /chat/${segs.join('/')}`);
+            return await chatEntryLstat(ctx, binding, segs, '/chat', { groupId: resolveActiveGroupId(ctx) });
         },
 
         async readdir(segs) {
@@ -907,40 +1539,10 @@ export function createChatMount(ctx) {
                 }
                 throw vfsError('ENOENT', `Active chat not found for /chat/${segs.join('/')}`);
             }
-            if (segs.length === 0) {
-                const entries = [
-                    makeDirent('metadata.json', 'file'),
-                    makeDirent('floors.jsonl', 'file'),
-                    makeDirent('floors', 'directory'),
-                    makeDirent('state', 'directory'),
-                    makeDirent('floor-state', 'directory'),
-                ];
-                if (groupId && (await readGroupMetadataCached(ctx, groupId)).existed) {
-                    entries.unshift(makeDirent('group.json', 'file'));
-                }
-                return entries;
-            }
-            if (segs.length === 1 && segs[0] === 'floors') {
-                const body = Array.isArray(chat.body) ? chat.body : [];
-                return body.map((_, i) => makeDirent(`${i}.json`, 'file'));
-            }
-            if (segs.length === 1 && segs[0] === 'state') {
-                const all = await listChatStateNamespacesCached(ctx, binding);
-                return all
-                    .filter(ns => !ns.endsWith(FLOOR_LOG_SUFFIX))
-                    .map(ns => makeDirent(`${ns}.json`, 'file'));
-            }
-            if (segs.length === 1 && segs[0] === 'floor-state') {
-                const all = await listChatStateNamespacesCached(ctx, binding);
-                return all
-                    .filter(ns => ns.endsWith(FLOOR_LOG_SUFFIX))
-                    .map(ns => makeDirent(`${ns.slice(0, -FLOOR_LOG_SUFFIX.length)}.json`, 'file'));
-            }
-            throw vfsError('ENOTDIR', `Not a directory: /chat/${segs.join('/')}`);
+            return await chatEntryReaddir(ctx, binding, segs, '/chat', { groupId });
         },
 
         async readFile(segs) {
-            const fullPath = `/chat/${segs.join('/')}`;
             if (segs.length === 1 && segs[0] === 'group.json') {
                 const groupId = resolveActiveGroupId(ctx);
                 if (!groupId) throw vfsError('ENOENT', 'No active group bound for /chat/group.json');
@@ -948,135 +1550,311 @@ export function createChatMount(ctx) {
                 if (!snap.existed) throw vfsError('ENOENT', `Group not found: ${groupId}`);
                 return formatJson(snap.value);
             }
-            const binding = requireActiveChatBinding(ctx, fullPath);
-            const chat = await loadChatDocCached(ctx, binding.target, binding.chatKey, fullPath);
-            if (segs.length === 1 && segs[0] === 'metadata.json') {
-                return formatJson(isPlainObject(chat.header?.chat_metadata) ? chat.header.chat_metadata : {});
-            }
-            if (segs.length === 1 && segs[0] === 'floors.jsonl') {
-                return await readFloorsJsonlCached(ctx, binding);
-            }
-            if (segs.length === 2 && segs[0] === 'floors') {
-                const stem = stripJsonSuffix(segs[1]);
-                const idx = Number(stem);
-                if (!stem || !Number.isInteger(idx) || idx < 0 || idx >= (chat.body?.length || 0)) {
-                    throw vfsError('ENOENT', `Floor not found: ${fullPath}`);
-                }
-                return formatJson(chat.body[idx]);
-            }
-            if (segs.length === 2 && segs[0] === 'state') {
-                const ns = stripJsonSuffix(segs[1]);
-                if (!ns || ns.endsWith(FLOOR_LOG_SUFFIX)) throw vfsError('ENOENT', `Not found: ${fullPath}`);
-                const snap = await readPlainChatStateCached(ctx, binding, ns);
-                if (!snap.existed) throw vfsError('ENOENT', `Not found: ${fullPath}`);
-                return formatJson(snap.value);
-            }
-            if (segs.length === 2 && segs[0] === 'floor-state') {
-                const ns = stripJsonSuffix(segs[1]);
-                if (!ns || ns.endsWith(FLOOR_LOG_SUFFIX)) throw vfsError('ENOENT', `Not found: ${fullPath}`);
-                const snap = await readFloorStateCached(ctx, binding, ns);
-                if (!snap.existed) throw vfsError('ENOENT', `Not found: ${fullPath}`);
-                return formatJson(snap.value);
-            }
-            throw vfsError('ENOENT', `File not found: ${fullPath}`);
+            const binding = requireActiveChatBinding(ctx, `/chat/${segs.join('/')}`);
+            return await chatEntryReadFile(ctx, binding, segs, '/chat', { groupId: resolveActiveGroupId(ctx) });
         },
 
         async writeFile(segs, content) {
-            const fullPath = `/chat/${segs.join('/')}`;
             if (segs.length === 1 && segs[0] === 'group.json') {
                 const groupId = resolveActiveGroupId(ctx);
                 if (!groupId) throw vfsError('ENOENT', 'No active group bound for /chat/group.json');
-                const parsed = parseJsonWrite(content, fullPath, { expectObject: true });
-                await writeGroupMetadataDirect(ctx, groupId, parsed);
+                const parsed = parseJsonWrite(content, '/chat/group.json', { expectObject: true });
+                await writeGroupMetadataDirect(ctx, groupId, parsed, { vfsPath: '/chat/group.json' });
                 return;
             }
-            if (segs.length === 1 && segs[0] === 'floors.jsonl') {
-                throw vfsError('EROFS', `Read-only NDJSON view: ${fullPath}; edit /chat/floors/<index>.json instead`);
-            }
-            const binding = requireActiveChatBinding(ctx, fullPath);
-            if (segs.length === 1 && segs[0] === 'metadata.json') {
-                const parsed = parseJsonWrite(content, fullPath, { expectObject: true });
-                await writeChatMetadataDirect(ctx, binding.target, binding.chatKey, parsed);
-                return;
-            }
-            if (segs.length === 2 && segs[0] === 'floors') {
-                const stem = stripJsonSuffix(segs[1]);
-                const idx = Number(stem);
-                if (!stem || !Number.isInteger(idx) || idx < 0 || String(idx) !== stem) {
-                    throw vfsError('EINVAL', `Invalid floor filename: ${fullPath}`);
-                }
-                const parsed = parseJsonWrite(content, fullPath, { expectObject: true });
-                await writeChatFloorDirect(ctx, binding.target, binding.chatKey, idx, parsed);
-                return;
-            }
-            if (segs.length === 2 && segs[0] === 'state') {
-                const ns = stripJsonSuffix(segs[1]);
-                if (!ns) throw vfsError('EINVAL', `State filename must end in .json: ${fullPath}`);
-                const parsed = parseJsonWrite(content, fullPath, { expectObject: true });
-                await writePlainChatStateDirect(ctx, binding.target, binding.chatKey, ns, parsed);
-                return;
-            }
-            if (segs.length === 2 && segs[0] === 'floor-state') {
-                const ns = stripJsonSuffix(segs[1]);
-                if (!ns) throw vfsError('EINVAL', `Floor-state filename must end in .json: ${fullPath}`);
-                const parsed = parseJsonWrite(content, fullPath, { expectObject: true });
-                await writeFloorStateDirect(ctx, binding.target, binding.chatKey, ns, parsed);
-                return;
-            }
-            throw vfsError('EROFS', `Cannot write to ${fullPath}`);
+            const binding = requireActiveChatBinding(ctx, `/chat/${segs.join('/')}`);
+            await chatEntryWriteFile(ctx, binding, segs, content, '/chat', { groupId: resolveActiveGroupId(ctx) });
         },
 
         async assertCanRemoveFile(segs) {
-            const fullPath = `/chat/${segs.join('/')}`;
-            const binding = requireActiveChatBinding(ctx, fullPath);
-            if (segs.length === 2 && segs[0] === 'floors') {
-                const stem = stripJsonSuffix(segs[1]);
-                const idx = Number(stem);
-                if (!stem || !Number.isInteger(idx) || idx < 0 || String(idx) !== stem) {
-                    throw vfsError('ENOENT', `Not found: ${fullPath}`);
-                }
-                const liveChat = await getChat(ctx.owner, binding.target);
-                const liveLen = Array.isArray(liveChat?.body) ? liveChat.body.length : 0;
-                if (idx >= liveLen) {
-                    throw vfsError('ENOENT', `Chat floor #${idx} not found`);
-                }
-                if (idx !== liveLen - 1) {
-                    throw vfsError('EINVAL', `Only the tail floor can be deleted (requested floor #${idx}, tail is #${liveLen - 1})`);
-                }
-                assertNoActiveChatGeneration(ctx.owner, binding.target, fullPath);
-                return;
-            }
-            if (segs.length === 2 && (segs[0] === 'state' || segs[0] === 'floor-state') && stripJsonSuffix(segs[1])) {
-                return;
-            }
-            throw vfsError('EROFS', `Cannot remove ${fullPath}`);
+            const binding = requireActiveChatBinding(ctx, `/chat/${segs.join('/')}`);
+            await chatEntryAssertCanRemove(ctx, binding, segs, '/chat');
         },
 
         async rm(segs) {
-            const fullPath = `/chat/${segs.join('/')}`;
-            const binding = requireActiveChatBinding(ctx, fullPath);
-            if (segs.length === 2 && segs[0] === 'floors') {
-                const stem = stripJsonSuffix(segs[1]);
-                const idx = Number(stem);
-                if (!stem || !Number.isInteger(idx) || idx < 0 || String(idx) !== stem) {
-                    throw vfsError('ENOENT', `Not found: ${fullPath}`);
+            const binding = requireActiveChatBinding(ctx, `/chat/${segs.join('/')}`);
+            await chatEntryRm(ctx, binding, segs, '/chat');
+        },
+    };
+}
+
+export function createChatsMount(ctx) {
+    function parseChatsRoute(segs) {
+        if (segs.length === 0) return { kind: 'root' };
+        if (segs[0] === 'by-character') {
+            if (segs.length === 1) return { kind: 'by_char_root' };
+            const avatar = segs[1];
+            if (segs.length === 2) return { kind: 'char_dir', avatar };
+            const chatName = segs[2];
+            const binding = makeScopedChatBinding({ isGroup: false, avatar, chatName });
+            return {
+                kind: 'chat_entry',
+                isGroup: false,
+                avatar,
+                chatName,
+                binding,
+                basePath: `/chats/by-character/${avatar}/${chatName}`,
+                subSegs: segs.slice(3),
+            };
+        }
+        if (segs[0] === 'by-group') {
+            if (segs.length === 1) return { kind: 'by_group_root' };
+            const groupId = segs[1];
+            if (segs.length === 2) return { kind: 'group_dir', groupId };
+            const chatName = segs[2];
+            const binding = makeScopedChatBinding({ isGroup: true, groupId, chatName });
+            return {
+                kind: 'chat_entry',
+                isGroup: true,
+                groupId,
+                chatName,
+                binding,
+                basePath: `/chats/by-group/${groupId}/${chatName}`,
+                subSegs: segs.slice(3),
+            };
+        }
+        return null;
+    }
+
+    return {
+        async lstat(segs) {
+            const route = parseChatsRoute(segs);
+            if (!route) throw vfsError('ENOENT', `Not found: /chats/${segs.join('/')}`);
+            if (route.kind === 'root' || route.kind === 'by_char_root' || route.kind === 'by_group_root') {
+                return makeDirStat();
+            }
+            if (route.kind === 'char_dir') {
+                const avatars = await listAllChatCharacterAvatars(ctx);
+                if (!avatars.includes(route.avatar)) {
+                    throw vfsError('ENOENT', `Character not found: /chats/${segs.join('/')}`);
                 }
-                await deleteChatFloorDirect(ctx, binding.target, binding.chatKey, idx);
+                return makeDirStat();
+            }
+            if (route.kind === 'group_dir') {
+                const group = await getGroup(ctx.owner, route.groupId);
+                if (!group) throw vfsError('ENOENT', `Group not found: /chats/${segs.join('/')}`);
+                return makeDirStat();
+            }
+            return await chatEntryLstat(ctx, route.binding, route.subSegs, route.basePath, {
+                groupId: route.isGroup ? route.groupId : null,
+                includeMemoryGraph: true,
+            });
+        },
+
+        async readdir(segs) {
+            const route = parseChatsRoute(segs);
+            if (!route) throw vfsError('ENOENT', `Not found: /chats/${segs.join('/')}`);
+            if (route.kind === 'root') {
+                return [
+                    makeDirent('by-character', 'directory'),
+                    makeDirent('by-group', 'directory'),
+                ];
+            }
+            if (route.kind === 'by_char_root') {
+                const avatars = await listAllChatCharacterAvatars(ctx);
+                return avatars.map(av => makeDirent(av, 'directory'));
+            }
+            if (route.kind === 'char_dir') {
+                const avatars = await listAllChatCharacterAvatars(ctx);
+                if (!avatars.includes(route.avatar)) {
+                    throw vfsError('ENOENT', `Character not found: /chats/${segs.join('/')}`);
+                }
+                const names = await listSoloChatNamesForAvatar(ctx, route.avatar);
+                return names.map(name => makeDirent(name, 'directory'));
+            }
+            if (route.kind === 'by_group_root') {
+                const groups = await cachedVfsRead(ctx, 'groups:list', () => listGroups(ctx.owner));
+                return groups
+                    .map(g => String(g?.id || '').trim())
+                    .filter(Boolean)
+                    .sort((a, b) => a.localeCompare(b))
+                    .map(id => makeDirent(id, 'directory'));
+            }
+            if (route.kind === 'group_dir') {
+                const names = await listGroupChatNamesForGroup(ctx, route.groupId);
+                if (names === null) throw vfsError('ENOENT', `Group not found: /chats/${segs.join('/')}`);
+                return names.map(name => makeDirent(name, 'directory'));
+            }
+            return await chatEntryReaddir(ctx, route.binding, route.subSegs, route.basePath, {
+                groupId: route.isGroup ? route.groupId : null,
+                includeMemoryGraph: true,
+            });
+        },
+
+        async readFile(segs) {
+            const route = parseChatsRoute(segs);
+            if (!route || route.kind !== 'chat_entry') {
+                throw vfsError('ENOENT', `File not found: /chats/${segs.join('/')}`);
+            }
+            return await chatEntryReadFile(ctx, route.binding, route.subSegs, route.basePath, {
+                groupId: route.isGroup ? route.groupId : null,
+                includeMemoryGraph: true,
+            });
+        },
+
+        async writeFile(segs, content) {
+            const route = parseChatsRoute(segs);
+            if (!route || route.kind !== 'chat_entry') {
+                throw vfsError('EROFS', `Cannot write to /chats/${segs.join('/')}`);
+            }
+            await chatEntryWriteFile(ctx, route.binding, route.subSegs, content, route.basePath, {
+                groupId: route.isGroup ? route.groupId : null,
+                includeMemoryGraph: true,
+                allowCreate: true,
+            });
+        },
+
+        async mkdir(segs, options = {}) {
+            const route = parseChatsRoute(segs);
+            if (!route) throw vfsError('EINVAL', `Invalid chat directory: /chats/${segs.join('/')}`);
+            if (route.kind === 'root' || route.kind === 'by_char_root' || route.kind === 'by_group_root' || route.kind === 'char_dir' || route.kind === 'group_dir') {
+                if (options.recursive) return;
+                throw vfsError('EEXIST', `Directory already exists: /chats/${segs.join('/')}`);
+            }
+            if (route.kind === 'chat_entry' && route.subSegs.length === 0) {
+                const existing = await getChat(ctx.owner, route.binding.target);
+                if (existing) {
+                    if (options.recursive) return;
+                    throw vfsError('EEXIST', `Chat already exists: ${route.basePath}`);
+                }
+                await saveChatDoc(ctx.owner, route.binding.target, { chat_metadata: {} }, [], {
+                    registerIfNewGroup: route.isGroup,
+                });
+                if (typeof ctx.onMutated === 'function') {
+                    await ctx.onMutated({
+                        domain: 'chat',
+                        target: { chatKey: route.binding.chatKey },
+                        action: 'create',
+                    });
+                }
                 return;
             }
-            if (segs.length === 2 && segs[0] === 'state') {
-                const ns = stripJsonSuffix(segs[1]);
-                if (!ns) throw vfsError('ENOENT', `Not found: ${fullPath}`);
-                await deletePlainChatStateDirect(ctx, binding.target, binding.chatKey, ns);
+            if (route.kind === 'chat_entry' && route.subSegs.length === 1
+                && ['floors', 'state', 'floor-state', 'floor-state-logs', 'memory-graph'].includes(route.subSegs[0])) {
+                if (options.recursive) return;
+                throw vfsError('EEXIST', `Directory already exists: /chats/${segs.join('/')}`);
+            }
+            throw vfsError('EROFS', `Cannot create directory: /chats/${segs.join('/')}`);
+        },
+
+        async assertCanRemoveFile(segs) {
+            const route = parseChatsRoute(segs);
+            if (!route || route.kind !== 'chat_entry') {
+                throw vfsError('EROFS', `Cannot remove /chats/${segs.join('/')}`);
+            }
+            await chatEntryAssertCanRemove(ctx, route.binding, route.subSegs, route.basePath, { includeMemoryGraph: true });
+        },
+
+        async rm(segs, options = {}) {
+            const route = parseChatsRoute(segs);
+            if (!route || route.kind !== 'chat_entry') {
+                throw vfsError('EROFS', `Cannot remove /chats/${segs.join('/')}`);
+            }
+            if (route.subSegs.length === 0) {
+                if (!options.recursive) {
+                    throw vfsError('EISDIR', `Cannot remove chat directory without recursive flag: ${route.basePath}`);
+                }
+                const existing = await getChat(ctx.owner, route.binding.target);
+                if (!existing) {
+                    if (options.force) return;
+                    throw vfsError('ENOENT', `Chat not found: ${route.basePath}`);
+                }
+                assertNoActiveChatGeneration(ctx.owner, route.binding.target, route.basePath);
+                await ctx.beforeSettingsWrite?.();
+                let result;
+                await withVfsPersistentWrite(ctx.owner, async () => {
+                    result = await deleteChatAtomic(ctx.owner, {
+                        isGroup: route.isGroup,
+                        avatarUrl: route.isGroup ? '' : route.avatar,
+                        groupId: route.isGroup ? route.groupId : '',
+                        chatFile: route.chatName,
+                        selectFallbackChat: false,
+                        undoable: true,
+                        syncGate: false,
+                    });
+                });
+                const tokenId = result?.undoToken || null;
+                const settingsChanged = Array.isArray(result?.settingsDelta?.operations) && result.settingsDelta.operations.length > 0;
+                if (tokenId && ctx.turnLedger && ctx.turnId) {
+                    await pinTrashEntry(ctx.owner, tokenId);
+                    await recordVfsMutation(ctx, {
+                        resourceId: `trash_delete:${encodeResourceSeg(tokenId)}`,
+                        path: route.basePath,
+                        label: `Delete Chat ${route.binding.chatKey}`,
+                        kind: 'json',
+                        beforeSnapshot: {
+                            existed: true,
+                            kind: 'json',
+                            value: {
+                                tokenId,
+                                kind: route.isGroup ? 'group_chat' : 'chat',
+                                chatKey: route.binding.chatKey,
+                            },
+                        },
+                        afterSnapshot: { existed: false, kind: 'json', value: null },
+                        event: {
+                            domain: 'chat',
+                            target: { chatKey: route.binding.chatKey },
+                            action: 'delete',
+                            ...(settingsChanged ? { settingsChanged: true } : {}),
+                        },
+                    });
+                } else if (typeof ctx.onMutated === 'function') {
+                    await ctx.onMutated({
+                        domain: 'chat',
+                        target: { chatKey: route.binding.chatKey },
+                        action: 'delete',
+                        ...(settingsChanged ? { settingsChanged: true } : {}),
+                    });
+                }
+                if (route.isGroup && typeof ctx.onMutated === 'function') {
+                    await ctx.onMutated({ domain: 'group', target: route.groupId, action: 'write' });
+                }
                 return;
             }
-            if (segs.length === 2 && segs[0] === 'floor-state') {
-                const ns = stripJsonSuffix(segs[1]);
-                if (!ns) throw vfsError('ENOENT', `Not found: ${fullPath}`);
-                await deleteFloorStateDirect(ctx, binding.target, binding.chatKey, ns);
-                return;
+            await chatEntryRm(ctx, route.binding, route.subSegs, route.basePath, { includeMemoryGraph: true });
+        },
+
+        async mv(srcSegs, dstSegs) {
+            const srcRoute = parseChatsRoute(srcSegs);
+            const dstRoute = parseChatsRoute(dstSegs);
+            if (!srcRoute || !dstRoute || srcRoute.kind !== 'chat_entry' || dstRoute.kind !== 'chat_entry') {
+                return false;
             }
-            throw vfsError('EROFS', `Cannot remove ${fullPath}`);
+            if (srcRoute.subSegs.length !== 0 || dstRoute.subSegs.length !== 0) {
+                return false;
+            }
+            if (srcRoute.isGroup !== dstRoute.isGroup) {
+                throw vfsError('EINVAL', 'Cannot move chat across solo/group boundaries');
+            }
+            if (srcRoute.isGroup && srcRoute.groupId !== dstRoute.groupId) {
+                throw vfsError('EINVAL', 'Cannot move chat across different groups');
+            }
+            if (!srcRoute.isGroup && srcRoute.avatar !== dstRoute.avatar) {
+                throw vfsError('EINVAL', 'Cannot move chat across different characters');
+            }
+            if (srcRoute.chatName === dstRoute.chatName) {
+                return true;
+            }
+            assertNoActiveChatGeneration(ctx.owner, srcRoute.binding.target, srcRoute.basePath);
+            await withVfsPersistentWrite(ctx.owner, async () => {
+                await renameChatAtomic(ctx.owner, {
+                    isGroup: srcRoute.isGroup,
+                    avatarUrl: srcRoute.isGroup ? '' : srcRoute.avatar,
+                    groupId: srcRoute.isGroup ? srcRoute.groupId : '',
+                    oldFileName: srcRoute.chatName,
+                    newFileName: dstRoute.chatName,
+                    syncGate: false,
+                });
+            });
+            if (typeof ctx.onMutated === 'function') {
+                await ctx.onMutated({
+                    domain: 'chat',
+                    target: { chatKey: dstRoute.binding.chatKey, oldChatKey: srcRoute.binding.chatKey },
+                    action: 'rename',
+                });
+            }
+            return true;
         },
     };
 }
@@ -1086,26 +1864,7 @@ export function createMemoryGraphMount(ctx) {
         async lstat(segs) {
             if (segs.length === 0) return makeDirStat();
             const binding = requireActiveChatBinding(ctx, `/memory-graph/${segs.join('/')}`);
-            if (segs.length === 1) {
-                if (segs[0] === 'overview.json') {
-                    const overview = await buildMgOverview(ctx, binding);
-                    return makeFileStat(Buffer.byteLength(formatJson(overview), 'utf8'));
-                }
-                if (segs[0] === 'edges.json') {
-                    const { payload } = await readMgStoreCached(ctx, binding);
-                    return makeFileStat(Buffer.byteLength(formatJson(payload.edges), 'utf8'));
-                }
-                if (segs[0] === 'nodes') return makeDirStat();
-            }
-            if (segs.length === 2 && segs[0] === 'nodes') {
-                const nodeId = stripJsonSuffix(segs[1]);
-                if (!nodeId) throw vfsError('ENOENT', `Not found: /memory-graph/${segs.join('/')}`);
-                const { payload } = await readMgStoreCached(ctx, binding);
-                const node = payload.nodes[nodeId];
-                if (!node) throw vfsError('ENOENT', `Not found: /memory-graph/${segs.join('/')}`);
-                return makeFileStat(Buffer.byteLength(formatJson(node), 'utf8'));
-            }
-            throw vfsError('ENOENT', `Not found: /memory-graph/${segs.join('/')}`);
+            return await mgLstatForBinding(ctx, binding, segs, '/memory-graph');
         },
 
         async readdir(segs) {
@@ -1114,62 +1873,17 @@ export function createMemoryGraphMount(ctx) {
                 if (segs.length === 0) return [];
                 throw vfsError('ENOENT', `No active chat bound for /memory-graph/${segs.join('/')}`);
             }
-            if (segs.length === 0) {
-                return [
-                    makeDirent('overview.json', 'file'),
-                    makeDirent('nodes', 'directory'),
-                    makeDirent('edges.json', 'file'),
-                ];
-            }
-            if (segs.length === 1 && segs[0] === 'nodes') {
-                const { payload } = await readMgStoreCached(ctx, binding);
-                return Object.keys(payload.nodes)
-                    .sort((a, b) => a.localeCompare(b))
-                    .map(id => makeDirent(`${id}.json`, 'file'));
-            }
-            throw vfsError('ENOTDIR', `Not a directory: /memory-graph/${segs.join('/')}`);
+            return await mgReaddirForBinding(ctx, binding, segs, '/memory-graph');
         },
 
         async readFile(segs) {
-            const fullPath = `/memory-graph/${segs.join('/')}`;
-            const binding = requireActiveChatBinding(ctx, fullPath);
-            if (segs.length === 1 && segs[0] === 'overview.json') {
-                return formatJson(await buildMgOverview(ctx, binding));
-            }
-            if (segs.length === 1 && segs[0] === 'edges.json') {
-                const { payload } = await readMgStoreCached(ctx, binding);
-                return formatJson(payload.edges);
-            }
-            if (segs.length === 2 && segs[0] === 'nodes') {
-                const nodeId = stripJsonSuffix(segs[1]);
-                if (!nodeId) throw vfsError('ENOENT', `Not found: ${fullPath}`);
-                const { payload } = await readMgStoreCached(ctx, binding);
-                const node = payload.nodes[nodeId];
-                if (!node) throw vfsError('ENOENT', `Not found: ${fullPath}`);
-                return formatJson(node);
-            }
-            throw vfsError('ENOENT', `File not found: ${fullPath}`);
+            const binding = requireActiveChatBinding(ctx, `/memory-graph/${segs.join('/')}`);
+            return await mgReadFileForBinding(ctx, binding, segs, '/memory-graph');
         },
 
         async writeFile(segs, content) {
-            const fullPath = `/memory-graph/${segs.join('/')}`;
-            if (segs.length === 1 && segs[0] === 'overview.json') {
-                throw vfsError('EROFS', `Read-only memory graph overview: ${fullPath}`);
-            }
-            const binding = requireActiveChatBinding(ctx, fullPath);
-            if (segs.length === 1 && segs[0] === 'edges.json') {
-                const parsed = parseJsonWrite(content, fullPath, { expectArray: true });
-                await writeMgEdgesDirect(ctx, binding.target, binding.chatKey, parsed);
-                return;
-            }
-            if (segs.length === 2 && segs[0] === 'nodes') {
-                const nodeId = stripJsonSuffix(segs[1]);
-                if (!nodeId) throw vfsError('EINVAL', `Memory graph node filename must end in .json: ${fullPath}`);
-                const parsed = parseJsonWrite(content, fullPath, { expectObject: true });
-                await writeMgNodeDirect(ctx, binding.target, binding.chatKey, nodeId, parsed);
-                return;
-            }
-            throw vfsError('EROFS', `Cannot write to ${fullPath}`);
+            const binding = requireActiveChatBinding(ctx, `/memory-graph/${segs.join('/')}`);
+            await mgWriteFileForBinding(ctx, binding, segs, content, '/memory-graph');
         },
 
         assertCanRemoveFile(segs) {
@@ -1182,15 +1896,8 @@ export function createMemoryGraphMount(ctx) {
         },
 
         async rm(segs) {
-            const fullPath = `/memory-graph/${segs.join('/')}`;
-            const binding = requireActiveChatBinding(ctx, fullPath);
-            if (segs.length === 2 && segs[0] === 'nodes') {
-                const nodeId = stripJsonSuffix(segs[1]);
-                if (!nodeId) throw vfsError('ENOENT', `Not found: ${fullPath}`);
-                await deleteMgNodeDirect(ctx, binding.target, binding.chatKey, nodeId);
-                return;
-            }
-            throw vfsError('EROFS', `Cannot remove ${fullPath}`);
+            const binding = requireActiveChatBinding(ctx, `/memory-graph/${segs.join('/')}`);
+            await mgRmForBinding(ctx, binding, segs, '/memory-graph');
         },
     };
 }

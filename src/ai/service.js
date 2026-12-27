@@ -163,7 +163,8 @@ function mayModifySettingsDoc(mutation) {
     if (mutation?.settingsChanged === true) return true;
     const domain = String(mutation?.domain || '').trim().toLowerCase();
     const action = String(mutation?.action || '').trim().toLowerCase();
-    return ((domain === 'worldbook' || domain === 'preset' || domain === 'theme') && (action === 'delete' || action === 'rename'))
+    return ((domain === 'worldbook' || domain === 'preset' || domain === 'theme' || domain === 'character') && (action === 'delete' || action === 'rename'))
+        || (domain === 'group' && action === 'delete')
         || (domain === 'theme' && action === 'activate');
 }
 
@@ -245,24 +246,27 @@ function coalesceMutations(rawMutations, settingsDeltaOps) {
         const domainLower = String(ev.domain || '').trim().toLowerCase();
 
         if (domainLower === 'worldbook') {
+            const isRename = ev.action === 'rename' && ev.target && typeof ev.target === 'object' && ev.target.newName;
             const bookName = typeof ev.target === 'string' ? ev.target : String(ev.target?.name || ev.target?.book || '');
-            const key = `worldbook:${bookName}`;
+            const key = isRename ? `worldbook:rename:${bookName}->${ev.target.newName}` : `worldbook:${bookName}`;
             const existingIdx = indexByKey.get(key);
-            const deltaPayload = ev.action === 'delete' && Array.isArray(settingsDeltaOps) && settingsDeltaOps.length > 0 && settingsIndex === -1
+            const deltaPayload = (ev.action === 'delete' || ev.action === 'rename' || ev.settingsChanged === true)
+                && Array.isArray(settingsDeltaOps) && settingsDeltaOps.length > 0 && settingsIndex === -1
                 ? { settingsDelta: { operations: settingsDeltaOps } }
                 : {};
+            const finalTarget = isRename ? { name: bookName, newName: String(ev.target.newName) } : bookName;
             if (existingIdx === undefined) {
                 indexByKey.set(key, out.length);
                 out.push({
                     domain: 'worldbook',
-                    target: bookName,
+                    target: finalTarget,
                     action: ev.action || 'write',
                     ...deltaPayload,
                 });
             } else {
                 out[existingIdx] = {
                     domain: 'worldbook',
-                    target: bookName,
+                    target: finalTarget,
                     action: ev.action || out[existingIdx].action,
                     ...deltaPayload,
                 };

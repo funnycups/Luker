@@ -1,5 +1,5 @@
 import { CharacterNotFoundError, CharacterValidationError } from '../../../characters/errors.js';
-import { getCharacter } from '../../../characters/service.js';
+import { getCharacter, getCharactersSnapshot } from '../../../characters/service.js';
 import { ChatValidationError } from '../../../chats/errors.js';
 import { getChat } from '../../../chats/service.js';
 import { PresetNotFoundError, PresetValidationError } from '../../../presets/errors.js';
@@ -8,9 +8,10 @@ import {
     deleteWorldInfoBatch,
     getWorldInfo,
     listWorldInfo,
+    renameWorldInfo,
     saveWorldInfo,
 } from '../../../worldinfo/service.js';
-import { getCharLoreArray, readBoundPresetSnapshot } from './character-mount.js';
+import { getCharLoreArray, readBoundPresetSnapshot, readCharacterCardSnapshot } from './character-mount.js';
 import { readGlobalPresetSnapshot } from './preset-mount.js';
 import { readGlobalWorldSelectSlice } from './settings-mount.js';
 import {
@@ -527,6 +528,169 @@ export async function deleteWorldBookDirect(ctx, bookName, { skipLedger = false,
     });
 }
 
+export async function renameWorldBookDirect(ctx, oldName, newName, { skipLedger = false, skipGate = false } = {}) {
+    if (oldName === newName) return;
+    const prevBook = await getWorldInfo(ctx.owner, oldName, { syncGate: false });
+    if (!prevBook) {
+        throw vfsError('ENOENT', `Worldbook not found: /worldbooks/all/${oldName}`);
+    }
+    const existingTarget = await getWorldInfo(ctx.owner, newName, { syncGate: false });
+    if (existingTarget) {
+        throw vfsError('EEXIST', `Target worldbook already exists: /worldbooks/all/${newName}`);
+    }
+
+    await ctx.beforeSettingsWrite?.();
+    const prevSettings = (await getSettings(ctx.owner)) || {};
+    const prevGlobalSelect = readGlobalWorldSelectSlice(prevSettings);
+    const prevCharLore = getCharLoreArray(prevSettings);
+    const prevPowerUser = isPlainObject(prevSettings.power_user)
+        ? cloneJson(prevSettings.power_user)
+        : {};
+
+    // Snapshot potentially bound character cards prior to atomic rename so TurnLedger can revert bindings.
+    const oldLower = oldName.toLowerCase();
+    const beforeCardsByAvatar = new Map();
+    const allChars = await getCharactersSnapshot(ctx.owner, { shallow: false });
+    for (const ch of allChars) {
+        const av = String(ch?.avatar || '').trim();
+        if (!av) continue;
+        const primary = String(ch?.data?.extensions?.world || '').trim().toLowerCase();
+        const dedicated = Array.isArray(ch?.data?.extensions?.luker?.dedicated_personas)
+            ? ch.data.extensions.luker.dedicated_personas
+            : [];
+        const hasDedicated = dedicated.some(p => String(p?.lorebook || '').trim().toLowerCase() === oldLower);
+        if (primary === oldLower || hasDedicated) {
+            const snap = await readCharacterCardSnapshot(ctx.owner, av);
+            if (snap.existed) beforeCardsByAvatar.set(av, snap);
+        }
+    }
+
+    let result;
+    await withVfsPersistentWrite(ctx.owner, async () => {
+        result = await renameWorldInfo(ctx.owner, {
+            oldName,
+            newName,
+            updateBoundCharacters: true,
+            syncGate: false,
+        });
+    }, { skipGate });
+
+    const savedNewBook = (await getWorldInfo(ctx.owner, newName, { syncGate: false })) || prevBook;
+    const settingsChanged = Array.isArray(result?.settingsDelta?.operations)
+        && result.settingsDelta.operations.length > 0;
+
+    // Record old entries deleted -> old meta deleted -> new meta created -> new entries created -> updated cards & settings.
+    for (const [uidKey, entryVal] of Object.entries(prevBook.entries || {})) {
+        await recordVfsMutation(ctx, {
+            resourceId: `wb_entry:${encodeResourceSeg(oldName)}#${uidKey}`,
+            path: `/worldbooks/all/${oldName}/entries/${uidKey}.json`,
+            label: `Worldbook ${oldName} #${uidKey}`,
+            kind: 'json',
+            beforeSnapshot: { existed: true, kind: 'json', value: cloneJson(entryVal) },
+            afterSnapshot: { existed: false, kind: 'json', value: null },
+            skipLedger,
+        });
+    }
+    await recordVfsMutation(ctx, {
+        resourceId: `wb_meta:${encodeResourceSeg(oldName)}`,
+        path: `/worldbooks/all/${oldName}/meta.json`,
+        label: `Worldbook ${oldName} meta`,
+        kind: 'json',
+        beforeSnapshot: { existed: true, kind: 'json', value: extractBookMeta(prevBook) },
+        afterSnapshot: { existed: false, kind: 'json', value: null },
+        skipLedger,
+    });
+    await recordVfsMutation(ctx, {
+        resourceId: `wb_meta:${encodeResourceSeg(newName)}`,
+        path: `/worldbooks/all/${newName}/meta.json`,
+        label: `Worldbook ${newName} meta`,
+        kind: 'json',
+        beforeSnapshot: { existed: false, kind: 'json', value: null },
+        afterSnapshot: { existed: true, kind: 'json', value: extractBookMeta(savedNewBook) },
+        event: {
+            domain: 'worldbook',
+            target: { name: oldName, newName },
+            action: 'rename',
+            ...(settingsChanged ? { settingsChanged: true } : {}),
+        },
+        skipLedger,
+    });
+    for (const [uidKey, entryVal] of Object.entries(savedNewBook.entries || {})) {
+        await recordVfsMutation(ctx, {
+            resourceId: `wb_entry:${encodeResourceSeg(newName)}#${uidKey}`,
+            path: `/worldbooks/all/${newName}/entries/${uidKey}.json`,
+            label: `Worldbook ${newName} #${uidKey}`,
+            kind: 'json',
+            beforeSnapshot: { existed: false, kind: 'json', value: null },
+            afterSnapshot: { existed: true, kind: 'json', value: cloneJson(entryVal) },
+            skipLedger,
+        });
+    }
+
+    const updatedAvatars = Array.isArray(result?.updatedAvatars) ? result.updatedAvatars : [];
+    for (const av of updatedAvatars) {
+        const beforeSnap = beforeCardsByAvatar.get(av);
+        const afterSnap = await readCharacterCardSnapshot(ctx.owner, av);
+        if (beforeSnap && afterSnap.existed) {
+            await recordVfsMutation(ctx, {
+                resourceId: `card:${encodeResourceSeg(av)}`,
+                path: `/character/by-avatar/${av}/card.json`,
+                label: `Character ${av}`,
+                kind: 'json',
+                beforeSnapshot: beforeSnap,
+                afterSnapshot: afterSnap,
+                event: { domain: 'character', target: av, action: 'write' },
+                skipLedger,
+            });
+        } else if (typeof ctx.onMutated === 'function') {
+            await ctx.onMutated({ domain: 'character', target: av, action: 'write' });
+        }
+    }
+
+    if (settingsChanged) {
+        const nextSettings = (await getSettings(ctx.owner)) || {};
+        const nextGlobalSelect = readGlobalWorldSelectSlice(nextSettings);
+        const nextCharLore = getCharLoreArray(nextSettings);
+        const nextPowerUser = isPlainObject(nextSettings.power_user)
+            ? cloneJson(nextSettings.power_user)
+            : {};
+
+        if (!jsonEqual(prevGlobalSelect, nextGlobalSelect)) {
+            await recordVfsMutation(ctx, {
+                resourceId: 'settings:world_info_global_select',
+                path: '/settings/world_info_global_select.json',
+                label: 'Global Worldbook Selection',
+                kind: 'json',
+                beforeSnapshot: { existed: true, kind: 'json', value: prevGlobalSelect },
+                afterSnapshot: { existed: true, kind: 'json', value: nextGlobalSelect },
+                skipLedger,
+            });
+        }
+        if (!jsonEqual(prevCharLore, nextCharLore)) {
+            await recordVfsMutation(ctx, {
+                resourceId: 'settings:world_info_char_lore',
+                path: '/settings/world_info_char_lore.json',
+                label: 'Character Auxiliary Worldbooks',
+                kind: 'json',
+                beforeSnapshot: { existed: true, kind: 'json', value: prevCharLore },
+                afterSnapshot: { existed: true, kind: 'json', value: nextCharLore },
+                skipLedger,
+            });
+        }
+        if (!jsonEqual(prevPowerUser, nextPowerUser)) {
+            await recordVfsMutation(ctx, {
+                resourceId: 'settings:power_user',
+                path: '/settings/power_user.json',
+                label: 'Power User Settings',
+                kind: 'json',
+                beforeSnapshot: { existed: true, kind: 'json', value: prevPowerUser },
+                afterSnapshot: { existed: true, kind: 'json', value: nextPowerUser },
+                skipLedger,
+            });
+        }
+    }
+}
+
 async function writeWholeWorldBook(ctx, bookName, rawBook) {
     const fullPath = `/worldbooks/all/${bookName}/book.json`;
     const prevBook = await getWorldInfo(ctx.owner, bookName, { syncGate: false });
@@ -782,6 +946,15 @@ export function createWorldbookMount(ctx) {
                 return;
             }
             throw vfsError('EROFS', `Cannot remove ${fullPath}`);
+        },
+
+        async mv(srcSegs, dstSegs) {
+            if (srcSegs.length === 2 && dstSegs.length === 2
+                && srcSegs[0] === 'all' && dstSegs[0] === 'all') {
+                await renameWorldBookDirect(ctx, srcSegs[1], dstSegs[1]);
+                return true;
+            }
+            return false;
         },
     };
 }

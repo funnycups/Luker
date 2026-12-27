@@ -1330,7 +1330,7 @@ export async function restoreTrashEntry(owner, tokenId, { syncGate = true } = {}
             if (!isPlainObject(manifest) || manifest.state !== 'active') {
                 throw new TrashNotFoundError('Trash entry is no longer active.');
             }
-            if (typeof manifest.expiresAt === 'number' && Date.now() >= manifest.expiresAt) {
+            if (manifest.pinned !== true && typeof manifest.expiresAt === 'number' && Date.now() >= manifest.expiresAt) {
                 throw new TrashNotFoundError('Trash entry has expired.');
             }
 
@@ -1657,6 +1657,125 @@ export async function restoreTrashEntry(owner, tokenId, { syncGate = true } = {}
 }
 
 /**
+ * Marks an active staged trash entry as pinned so periodic TTL sweeps do not
+ * purge it while an external undo ledger still references `tokenId`.
+ *
+ * @param {object} owner User owner `{ handle | profile.handle, directories }`
+ * @param {string} tokenId Trash token identifier
+ * @returns {Promise<{ ok: true, pinned: true }>}
+ */
+export async function pinTrashEntry(owner, tokenId) {
+    assertWritable();
+    const { handle, entryDir } = resolveTrashEntryDir(owner, tokenId);
+
+    return withTrashTokenLock(handle, tokenId, async () => {
+        assertWritable();
+        const manifestPath = path.join(entryDir, MANIFEST_FILENAME);
+        let raw;
+        try {
+            raw = await fs.promises.readFile(manifestPath, 'utf8');
+        } catch (err) {
+            if (err?.code === 'ENOENT') {
+                throw new TrashNotFoundError('Trash entry not found.');
+            }
+            throw err;
+        }
+        const manifest = JSON.parse(raw);
+        if (!isPlainObject(manifest) || manifest.state !== 'active') {
+            throw new TrashNotFoundError('Trash entry is no longer active.');
+        }
+        if (manifest.pinned !== true) {
+            const nextManifest = { ...manifest, pinned: true };
+            await writeFileAtomic(manifestPath, JSON.stringify(nextManifest, null, 2), { encoding: 'utf8', mode: 0o600 });
+        }
+        return { ok: true, pinned: true };
+    });
+}
+
+/**
+ * Releases a previously pinned staged trash entry so normal TTL expiration
+ * applies again. Idempotent when the entry was already restored or purged.
+ *
+ * @param {object} owner User owner `{ handle | profile.handle, directories }`
+ * @param {string} tokenId Trash token identifier
+ * @returns {Promise<{ ok: true, missing: boolean }>}
+ */
+export async function unpinTrashEntry(owner, tokenId) {
+    assertWritable();
+    const { handle, entryDir } = resolveTrashEntryDir(owner, tokenId);
+
+    return withTrashTokenLock(handle, tokenId, async () => {
+        assertWritable();
+        const manifestPath = path.join(entryDir, MANIFEST_FILENAME);
+        let raw;
+        try {
+            raw = await fs.promises.readFile(manifestPath, 'utf8');
+        } catch (err) {
+            if (err?.code === 'ENOENT') {
+                return { ok: true, missing: true };
+            }
+            throw err;
+        }
+        let manifest;
+        try {
+            manifest = JSON.parse(raw);
+        } catch {
+            return { ok: true, missing: false };
+        }
+        if (isPlainObject(manifest) && manifest.state === 'active' && manifest.pinned === true) {
+            const nextManifest = { ...manifest, pinned: false };
+            await writeFileAtomic(manifestPath, JSON.stringify(nextManifest, null, 2), { encoding: 'utf8', mode: 0o600 });
+        }
+        return { ok: true, missing: false };
+    });
+}
+
+/**
+ * Checks whether a staged trash entry is still active and eligible for restore.
+ *
+ * @param {object} owner User owner `{ handle | profile.handle, directories }`
+ * @param {string} tokenId Trash token identifier
+ * @returns {Promise<{ active: boolean, kind?: string, pinned?: boolean, summary?: any }>}
+ */
+export async function getTrashEntryStatus(owner, tokenId) {
+    let entryDir;
+    try {
+        ({ entryDir } = resolveTrashEntryDir(owner, tokenId));
+    } catch {
+        return { active: false };
+    }
+    const manifestPath = path.join(entryDir, MANIFEST_FILENAME);
+    let raw;
+    try {
+        raw = await fs.promises.readFile(manifestPath, 'utf8');
+    } catch (err) {
+        if (err?.code === 'ENOENT') {
+            return { active: false };
+        }
+        throw err;
+    }
+    let manifest;
+    try {
+        manifest = JSON.parse(raw);
+    } catch {
+        return { active: false };
+    }
+    if (!isPlainObject(manifest) || manifest.state !== 'active') {
+        return { active: false };
+    }
+    const pinned = manifest.pinned === true;
+    if (!pinned && typeof manifest.expiresAt === 'number' && Date.now() >= manifest.expiresAt) {
+        return { active: false };
+    }
+    return {
+        active: true,
+        kind: manifest.kind,
+        pinned,
+        summary: manifest.summary ?? null,
+    };
+}
+
+/**
  * Permanently deletes a staged trash entry directory. Idempotent across repeat
  * calls and missing tokens. Fails closed when storage is read-only.
  *
@@ -1880,6 +1999,8 @@ export async function sweepExpiredTrashEntries(dataRoot, { now = () => Date.now(
                     if (!shouldRemove) {
                         if (!isPlainObject(manifest) || manifest.state !== 'active') {
                             shouldRemove = true;
+                        } else if (manifest.pinned === true) {
+                            shouldRemove = false;
                         } else if (typeof manifest.expiresAt === 'number' && Number.isFinite(manifest.expiresAt)) {
                             if (currentTime >= manifest.expiresAt) {
                                 shouldRemove = true;

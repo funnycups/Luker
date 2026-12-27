@@ -1,5 +1,9 @@
 import fs from 'node:fs';
+import { promises as fsPromises } from 'node:fs';
 import path from 'node:path';
+
+import sanitize from 'sanitize-filename';
+import writeFileAtomic from 'write-file-atomic';
 
 import {
     encodeBoundPresetStateKey,
@@ -8,18 +12,23 @@ import { stripOpenAIConnectionFieldsFromPreset } from '../../../../public/script
 import { readCharacterBoundStateRaw } from '../../../../public/scripts/character/presets-core.js';
 import { legacyCharacterStorageFieldSpecs } from '../../../../public/scripts/character/runtime-projection.js';
 import {
+    createCharacter,
     deleteCharacterState,
+    deleteCharactersBatch,
     getCharacter,
     getCharacterState,
     getCharactersSnapshot,
     listCharacterStateNamespaces,
+    renameCharacterAtomic,
     setCharacterState,
     writeCharacterCard,
 } from '../../../characters/service.js';
+import { resolveSafeCardAppPath } from '../../../characters/card-app-files.js';
 import { resolveCharacterPath } from '../../../characters/common.js';
 import { withCharacterFileLocks } from '../../../characters/locks.js';
 import {
     getStoredCharaCardV2,
+    isValidCharacterStem,
     toStoredV2Character,
 } from '../../../characters/transforms.js';
 import {
@@ -33,6 +42,8 @@ import {
 import { getSettings, loadOrInitializeSettings, saveSettings } from '../../../settings/service.js';
 import { getStorageEngine } from '../../../storage/index.js';
 import { withWorldReferenceOperation } from '../../../storage/world-reference-coordination.js';
+import { pinTrashEntry } from '../../../trash/service.js';
+import { isGitMetadataSegment } from '../../../util.js';
 import {
     cachedVfsRead,
     cloneJson,
@@ -48,6 +59,7 @@ import {
     recordVfsMutation,
     stripJsonSuffix,
     syncPresetPromptOrder,
+    toUint8Array,
     vfsError,
     withVfsPersistentWrite,
 } from '../path-utils.js';
@@ -239,6 +251,426 @@ export async function writeCharacterCardDirect(ctx, avatar, nextCard, { skipLedg
         },
         skipLedger,
     });
+}
+
+/**
+ * Create a new character PNG card from a full V2 character JSON object.
+ * Supports either `requestedAvatar === 'new'` (auto-unique filename derived from name)
+ * or an explicit `<stem>.png` filename.
+ *
+ * @param {object} ctx
+ * @param {string} requestedAvatar
+ * @param {Record<string, any>} nextCard
+ * @param {{ skipLedger?: boolean, skipGate?: boolean }} [options]
+ * @returns {Promise<{ canonicalPath: string, avatar: string }>}
+ */
+export async function createCharacterCardDirect(ctx, requestedAvatar, nextCard, { skipLedger = false, skipGate = false } = {}) {
+    if (!isPlainObject(nextCard)) {
+        throw vfsError('EINVAL', `Character card must be a JSON object: /character/by-avatar/${requestedAvatar}/card.json`);
+    }
+    const isAutoNew = requestedAvatar === 'new';
+    let explicitStem = '';
+    if (!isAutoNew) {
+        if (!/\.png$/i.test(requestedAvatar)) {
+            throw vfsError('EINVAL', `Character avatar directory name must end in .png (or "new"): ${requestedAvatar}`);
+        }
+        explicitStem = requestedAvatar.replace(/\.png$/i, '');
+        if (!isValidCharacterStem(explicitStem)) {
+            throw vfsError('EINVAL', `Invalid character filename: ${requestedAvatar}`);
+        }
+        if (characterExists(ctx.owner, requestedAvatar)) {
+            throw vfsError('EEXIST', `Character already exists: /character/by-avatar/${requestedAvatar}`);
+        }
+    }
+
+    const cleanedInput = stripTransientCardFields(nextCard, isAutoNew ? '' : requestedAvatar);
+    promoteRootCardEdits(cleanedInput, null);
+    const candidateName = String(cleanedInput?.data?.name ?? cleanedInput?.name ?? '').trim();
+    if (!candidateName || candidateName === '.') {
+        throw vfsError('EINVAL', 'Character name must not be empty when creating a character');
+    }
+
+    let createdAvatar;
+    let afterSnapshot;
+
+    await withVfsPersistentWrite(ctx.owner, async () => {
+        const body = { ch_name: candidateName };
+        if (!isAutoNew) {
+            body.file_name = explicitStem;
+        }
+        const created = await createCharacter(ctx.owner, { body, syncGate: false });
+        createdAvatar = created.avatarName;
+        const avatarPath = resolveCharacterPath(ctx.owner, createdAvatar);
+        const stem = createdAvatar.replace(/\.png$/i, '');
+
+        await withWorldReferenceOperation(getStorageEngine(), ctx.owner.handle, async () => {
+            await withCharacterFileLocks([avatarPath], async () => {
+                const storedBase = getStoredCharaCardV2(stripTransientCardFields(cleanedInput, createdAvatar), false);
+                if (!isPlainObject(storedBase.data)) storedBase.data = {};
+                storedBase.data.name = candidateName;
+                storedBase.name = candidateName;
+                const toPersist = toStoredV2Character(storedBase);
+                toPersist.avatar = createdAvatar;
+
+                await writeCharacterCard(ctx.owner, {
+                    inputFile: avatarPath,
+                    data: JSON.stringify(toPersist),
+                    outputFile: stem,
+                    outputFileName: createdAvatar,
+                    allowMissingInputFallback: false,
+                    requireExistingOutput: true,
+                    normalize: false,
+                    syncGate: false,
+                });
+                afterSnapshot = await readCharacterCardSnapshot(ctx.owner, createdAvatar);
+            });
+        });
+    }, { skipGate });
+
+    const canonicalPath = `/character/by-avatar/${createdAvatar}/card.json`;
+    await recordVfsMutation(ctx, {
+        resourceId: `card:${encodeResourceSeg(createdAvatar)}`,
+        path: canonicalPath,
+        label: `Character ${candidateName} (${createdAvatar})`,
+        kind: 'json',
+        beforeSnapshot: { existed: false, kind: 'json', value: null },
+        afterSnapshot,
+        event: {
+            domain: 'character',
+            target: createdAvatar,
+            action: 'create',
+        },
+        skipLedger,
+    });
+
+    return { canonicalPath, avatar: createdAvatar };
+}
+
+/**
+ * Permanently remove a newly created character during TurnLedger Undo revert.
+ * @param {object} ctx
+ * @param {string} avatar
+ * @param {{ skipGate?: boolean }} [options]
+ */
+export async function deleteCharacterForRevert(ctx, avatar, { skipGate = false } = {}) {
+    if (!characterExists(ctx.owner, avatar)) {
+        return;
+    }
+    await ctx.beforeSettingsWrite?.();
+    let result;
+    await withVfsPersistentWrite(ctx.owner, async () => {
+        result = await deleteCharactersBatch(ctx.owner, {
+            avatars: [avatar],
+            deleteChats: true,
+            undoable: false,
+            syncGate: false,
+        });
+    }, { skipGate });
+    const settingsChanged = Array.isArray(result?.settingsDelta?.operations) && result.settingsDelta.operations.length > 0;
+    if (typeof ctx.onMutated === 'function') {
+        await ctx.onMutated({
+            domain: 'character',
+            target: avatar,
+            action: 'delete',
+            ...(settingsChanged ? { settingsChanged: true } : {}),
+        });
+        if (Array.isArray(result?.updatedGroups) && result.updatedGroups.length > 0) {
+            await ctx.onMutated({ domain: 'group', target: '*', action: 'write' });
+        }
+    }
+}
+
+/**
+ * Delete a character via Trash-backed `deleteCharactersBatch`, pinning the staged
+ * Trash token into TurnLedger when a turn is active so Undo restores card, chats,
+ * CardApp files, skills, group memberships, and settings atomically.
+ */
+export async function deleteCharacterTrashBacked(ctx, avatar) {
+    if (!characterExists(ctx.owner, avatar)) {
+        throw vfsError('ENOENT', `Character not found: /character/by-avatar/${avatar}`);
+    }
+    await ctx.beforeSettingsWrite?.();
+    let result;
+    await withVfsPersistentWrite(ctx.owner, async () => {
+        result = await deleteCharactersBatch(ctx.owner, {
+            avatars: [avatar],
+            deleteChats: true,
+            undoable: true,
+            syncGate: false,
+        });
+    });
+
+    const tokenId = result?.undoToken || null;
+    const settingsChanged = Array.isArray(result?.settingsDelta?.operations) && result.settingsDelta.operations.length > 0;
+    if (tokenId && ctx.turnLedger && ctx.turnId) {
+        await pinTrashEntry(ctx.owner, tokenId);
+        await recordVfsMutation(ctx, {
+            resourceId: `trash_delete:${encodeResourceSeg(tokenId)}`,
+            path: `/character/by-avatar/${avatar}`,
+            label: `Delete Character ${avatar}`,
+            kind: 'json',
+            beforeSnapshot: {
+                existed: true,
+                kind: 'json',
+                value: { tokenId, kind: 'character', avatar },
+            },
+            afterSnapshot: { existed: false, kind: 'json', value: null },
+            event: {
+                domain: 'character',
+                target: avatar,
+                action: 'delete',
+                ...(settingsChanged ? { settingsChanged: true } : {}),
+            },
+        });
+    } else if (typeof ctx.onMutated === 'function') {
+        await ctx.onMutated({
+            domain: 'character',
+            target: avatar,
+            action: 'delete',
+            ...(settingsChanged ? { settingsChanged: true } : {}),
+        });
+    }
+    if (Array.isArray(result?.updatedGroups) && result.updatedGroups.length > 0 && typeof ctx.onMutated === 'function') {
+        await ctx.onMutated({ domain: 'group', target: '*', action: 'write' });
+    }
+    return result;
+}
+
+/**
+ * Atomically rename a character via `renameCharacterAtomic` (updating PNG card,
+ * chats dir, CardApp dir, sprites, skills, groups, and settings).
+ */
+export async function renameCharacterDirect(ctx, oldAvatar, newAvatarOrStem) {
+    if (!characterExists(ctx.owner, oldAvatar)) {
+        throw vfsError('ENOENT', `Character not found: /character/by-avatar/${oldAvatar}`);
+    }
+    if (oldAvatar === newAvatarOrStem) {
+        return { oldAvatar, newAvatar: oldAvatar };
+    }
+    const newName = String(newAvatarOrStem || '').replace(/\.png$/i, '').trim();
+    if (!newName || !isValidCharacterStem(newName)) {
+        throw vfsError('EINVAL', `Invalid target character name: ${newAvatarOrStem}`);
+    }
+    if (characterExists(ctx.owner, `${newName}.png`)) {
+        throw vfsError('EEXIST', `Target character already exists: /character/by-avatar/${newName}.png`);
+    }
+
+    await ctx.beforeSettingsWrite?.();
+    let result;
+    await withVfsPersistentWrite(ctx.owner, async () => {
+        result = await renameCharacterAtomic(ctx.owner, {
+            avatarUrl: oldAvatar,
+            newName,
+            renameChats: true,
+            renameSprites: true,
+            syncGate: false,
+        });
+    });
+
+    const settingsChanged = Array.isArray(result?.settingsDelta?.operations) && result.settingsDelta.operations.length > 0;
+    if (typeof ctx.onMutated === 'function') {
+        await ctx.onMutated({
+            domain: 'character',
+            target: { avatar: result.oldAvatar, newAvatar: result.newAvatar },
+            action: 'rename',
+            ...(settingsChanged ? { settingsChanged: true } : {}),
+        });
+        if (Array.isArray(result?.updatedGroups) && result.updatedGroups.length > 0) {
+            await ctx.onMutated({ domain: 'group', target: '*', action: 'write' });
+        }
+    }
+    return result;
+}
+
+// ────────────────────────── CardApp Files (/character/by-avatar/<av>/card-app/**) ──────────────────────────
+
+const CARD_APP_BINARY_EXTS = new Set([
+    '.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.ico', '.avif',
+    '.woff', '.woff2', '.ttf', '.otf', '.eot',
+    '.mp3', '.wav', '.ogg', '.flac', '.m4a', '.mp4', '.webm',
+    '.wasm', '.zip', '.gz', '.tar', '.pdf',
+]);
+
+function resolveCardAppCharRoot(owner, avatar) {
+    const cardAppsDir = normalizeVfsOwner(owner)?.directories?.cardApps;
+    if (typeof cardAppsDir !== 'string' || !cardAppsDir.trim()) {
+        return null;
+    }
+    const safeCharId = sanitize(avatar.replace(/\.png$/i, ''));
+    if (!safeCharId) return null;
+    return {
+        charId: safeCharId,
+        charAppDir: path.join(cardAppsDir, safeCharId),
+    };
+}
+
+function resolveCardAppTargetPath(owner, avatar, relPath) {
+    const rootInfo = resolveCardAppCharRoot(owner, avatar);
+    if (!rootInfo) {
+        throw vfsError('EINVAL', 'CardApp directory is unavailable');
+    }
+    const fullPath = resolveSafeCardAppPath(rootInfo.charAppDir, relPath);
+    if (!fullPath) {
+        throw vfsError('EINVAL', `Invalid CardApp file path: ${relPath}`);
+    }
+    return { ...rootInfo, fullPath };
+}
+
+function isBinaryCardAppPayload(relPath, buf) {
+    const ext = path.extname(relPath).toLowerCase();
+    if (CARD_APP_BINARY_EXTS.has(ext)) return true;
+    for (let i = 0; i < buf.length; i += 1) {
+        if (buf[i] === 0) return true;
+    }
+    const decoded = Buffer.from(buf).toString('utf8');
+    return !Buffer.from(decoded, 'utf8').equals(Buffer.from(buf));
+}
+
+export async function readCardAppFileSnapshot(owner, avatar, relPath, { binary = false } = {}) {
+    if (!characterExists(owner, avatar)) {
+        return { existed: false, kind: binary ? 'json' : 'text', value: null };
+    }
+    const rootInfo = resolveCardAppCharRoot(owner, avatar);
+    if (!rootInfo) {
+        return { existed: false, kind: binary ? 'json' : 'text', value: null };
+    }
+    const fullPath = resolveSafeCardAppPath(rootInfo.charAppDir, relPath);
+    if (!fullPath) {
+        return { existed: false, kind: binary ? 'json' : 'text', value: null };
+    }
+    let buf;
+    try {
+        buf = await fsPromises.readFile(fullPath);
+    } catch (err) {
+        if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR' || err?.code === 'EISDIR') {
+            return { existed: false, kind: binary ? 'json' : 'text', value: null };
+        }
+        throw err;
+    }
+    if (binary) {
+        return {
+            existed: true,
+            kind: 'json',
+            value: { encoding: 'base64', base64: buf.toString('base64'), size: buf.length },
+        };
+    }
+    return { existed: true, kind: 'text', value: buf.toString('utf8') };
+}
+
+export async function writeCardAppFileDirect(ctx, avatar, relPath, content, {
+    binary = undefined,
+    skipLedger = false,
+    skipGate = false,
+} = {}) {
+    if (!characterExists(ctx.owner, avatar)) {
+        throw vfsError('ENOENT', `Character not found: /character/by-avatar/${avatar}`);
+    }
+    const { charId, fullPath } = resolveCardAppTargetPath(ctx.owner, avatar, relPath);
+    let bytes;
+    let isBin;
+    if (binary === true && isPlainObject(content) && typeof content.base64 === 'string') {
+        bytes = Buffer.from(content.base64, 'base64');
+        isBin = true;
+    } else if (typeof content === 'string') {
+        bytes = Buffer.from(content, 'utf8');
+        isBin = binary === true ? true : isBinaryCardAppPayload(relPath, bytes);
+    } else {
+        bytes = Buffer.from(toUint8Array(content));
+        isBin = binary === true ? true : isBinaryCardAppPayload(relPath, bytes);
+    }
+
+    const beforeSnapshot = await readCardAppFileSnapshot(ctx.owner, avatar, relPath, { binary: isBin });
+    await withVfsPersistentWrite(ctx.owner, async () => {
+        await fsPromises.mkdir(path.dirname(fullPath), { recursive: true });
+        await writeFileAtomic(fullPath, bytes);
+    }, { skipGate });
+
+    const afterSnapshot = await readCardAppFileSnapshot(ctx.owner, avatar, relPath, { binary: isBin });
+    const prefix = isBin ? 'card_app_bin' : 'card_app_file';
+    await recordVfsMutation(ctx, {
+        resourceId: `${prefix}:${encodeResourceSeg(avatar)}#${encodeResourceSeg(relPath)}`,
+        path: `/character/by-avatar/${avatar}/card-app/${relPath}`,
+        label: `CardApp ${avatar}/${relPath}`,
+        kind: isBin ? 'json' : 'text',
+        beforeSnapshot,
+        afterSnapshot,
+        event: {
+            domain: 'card_app',
+            target: { avatar, charId, path: relPath },
+            action: beforeSnapshot.existed ? 'write' : 'create',
+        },
+        skipLedger,
+    });
+}
+
+export async function deleteCardAppFileDirect(ctx, avatar, relPath, {
+    binary = undefined,
+    skipLedger = false,
+    skipGate = false,
+} = {}) {
+    if (!characterExists(ctx.owner, avatar)) {
+        throw vfsError('ENOENT', `Character not found: /character/by-avatar/${avatar}`);
+    }
+    const { charId, fullPath } = resolveCardAppTargetPath(ctx.owner, avatar, relPath);
+    let existingBuf;
+    try {
+        existingBuf = await fsPromises.readFile(fullPath);
+    } catch (err) {
+        if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') {
+            throw vfsError('ENOENT', `CardApp file not found: /character/by-avatar/${avatar}/card-app/${relPath}`);
+        }
+        throw err;
+    }
+    const isBin = binary !== undefined ? Boolean(binary) : isBinaryCardAppPayload(relPath, existingBuf);
+    const beforeSnapshot = isBin
+        ? { existed: true, kind: 'json', value: { encoding: 'base64', base64: existingBuf.toString('base64'), size: existingBuf.length } }
+        : { existed: true, kind: 'text', value: existingBuf.toString('utf8') };
+
+    await withVfsPersistentWrite(ctx.owner, async () => {
+        try {
+            await fsPromises.unlink(fullPath);
+        } catch (err) {
+            if (err?.code !== 'ENOENT') throw err;
+        }
+    }, { skipGate });
+
+    const prefix = isBin ? 'card_app_bin' : 'card_app_file';
+    await recordVfsMutation(ctx, {
+        resourceId: `${prefix}:${encodeResourceSeg(avatar)}#${encodeResourceSeg(relPath)}`,
+        path: `/character/by-avatar/${avatar}/card-app/${relPath}`,
+        label: `CardApp ${avatar}/${relPath}`,
+        kind: isBin ? 'json' : 'text',
+        beforeSnapshot,
+        afterSnapshot: { existed: false, kind: isBin ? 'json' : 'text', value: null },
+        event: {
+            domain: 'card_app',
+            target: { avatar, charId, path: relPath },
+            action: 'delete',
+        },
+        skipLedger,
+    });
+}
+
+async function collectCardAppRelativeFiles(baseDir, prefix = '') {
+    let entries;
+    try {
+        entries = await fsPromises.readdir(baseDir, { withFileTypes: true });
+    } catch (err) {
+        if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') return [];
+        throw err;
+    }
+    const files = [];
+    for (const entry of entries) {
+        if (isGitMetadataSegment(entry.name)) continue;
+        const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+        const full = path.join(baseDir, entry.name);
+        if (entry.isDirectory()) {
+            files.push(...(await collectCardAppRelativeFiles(full, rel)));
+        } else if (entry.isFile()) {
+            files.push(rel);
+        }
+    }
+    return files.sort((a, b) => a.localeCompare(b));
 }
 
 export function getCharLoreArray(settings) {
@@ -882,9 +1314,25 @@ export function createCharacterMount(ctx) {
                         const settings = (await cachedVfsRead(ctx, 'settings', () => getSettings(ctx.owner))) || {};
                         return makeFileStat(Buffer.byteLength(formatJson(getAuxWorldsForAvatar(settings, avatar)), 'utf8'));
                     }
-                    if (segs[2] === 'bound-presets' || segs[2] === 'bound-preset-state' || segs[2] === 'state') {
+                    if (segs[2] === 'bound-presets' || segs[2] === 'bound-preset-state' || segs[2] === 'state' || segs[2] === 'card-app') {
                         return makeDirStat();
                     }
+                }
+                if (segs.length >= 4 && segs[2] === 'card-app') {
+                    const relPath = segs.slice(3).join('/');
+                    const { fullPath } = resolveCardAppTargetPath(ctx.owner, avatar, relPath);
+                    let st;
+                    try {
+                        st = await fsPromises.lstat(fullPath);
+                    } catch (err) {
+                        if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') {
+                            throw vfsError('ENOENT', `Not found: /character/${segs.join('/')}`);
+                        }
+                        throw err;
+                    }
+                    if (st.isDirectory()) return makeDirStat(st.mtime);
+                    if (st.isFile()) return makeFileStat(st.size, st.mtime);
+                    throw vfsError('ENOENT', `Not found: /character/${segs.join('/')}`);
                 }
                 if (segs.length === 4 && segs[2] === 'bound-presets') {
                     const name = stripJsonSuffix(segs[3]);
@@ -962,7 +1410,32 @@ export function createCharacterMount(ctx) {
                         makeDirent('bound-presets', 'directory'),
                         makeDirent('bound-preset-state', 'directory'),
                         makeDirent('state', 'directory'),
+                        makeDirent('card-app', 'directory'),
                     ];
+                }
+                if (segs.length >= 3 && segs[2] === 'card-app') {
+                    const rootInfo = resolveCardAppCharRoot(ctx.owner, avatar);
+                    if (!rootInfo) return [];
+                    const dirPath = segs.length === 3
+                        ? rootInfo.charAppDir
+                        : resolveCardAppTargetPath(ctx.owner, avatar, segs.slice(3).join('/')).fullPath;
+                    let entries;
+                    try {
+                        entries = await fsPromises.readdir(dirPath, { withFileTypes: true });
+                    } catch (err) {
+                        if (err?.code === 'ENOENT') {
+                            if (segs.length === 3) return [];
+                            throw vfsError('ENOENT', `Not found: /character/${segs.join('/')}`);
+                        }
+                        if (err?.code === 'ENOTDIR') {
+                            throw vfsError('ENOTDIR', `Not a directory: /character/${segs.join('/')}`);
+                        }
+                        throw err;
+                    }
+                    return entries
+                        .filter(e => !isGitMetadataSegment(e.name) && (e.isDirectory() || e.isFile()))
+                        .sort((a, b) => a.name.localeCompare(b.name))
+                        .map(e => makeDirent(e.name, e.isDirectory() ? 'directory' : 'file'));
                 }
                 if (segs.length === 3 && segs[2] === 'bound-presets') {
                     const names = await listBoundPresetNamesCached(ctx, avatar);
@@ -1024,6 +1497,21 @@ export function createCharacterMount(ctx) {
                     if (!snap.existed) throw vfsError('ENOENT', `Not found: /character/${segs.join('/')}`);
                     return formatJson(snap.value);
                 }
+                if (segs.length >= 4 && segs[2] === 'card-app') {
+                    const relPath = segs.slice(3).join('/');
+                    const { fullPath } = resolveCardAppTargetPath(ctx.owner, avatar, relPath);
+                    try {
+                        return await fsPromises.readFile(fullPath, 'utf8');
+                    } catch (err) {
+                        if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') {
+                            throw vfsError('ENOENT', `File not found: /character/${segs.join('/')}`);
+                        }
+                        if (err?.code === 'EISDIR') {
+                            throw vfsError('EISDIR', `Is a directory: /character/${segs.join('/')}`);
+                        }
+                        throw err;
+                    }
+                }
                 if (segs.length === 4 && segs[2] === 'state') {
                     const ns = stripJsonSuffix(segs[3]);
                     if (!ns) throw vfsError('ENOENT', `Not found: /character/${segs.join('/')}`);
@@ -1035,6 +1523,30 @@ export function createCharacterMount(ctx) {
             throw vfsError('ENOENT', `File not found: /character/${segs.join('/')}`);
         },
 
+        async readFileBuffer(segs) {
+            if (segs[0] === 'by-avatar' && segs.length >= 4 && segs[2] === 'card-app') {
+                const avatar = segs[1];
+                if (!characterExists(ctx.owner, avatar)) {
+                    throw vfsError('ENOENT', `Character not found: /character/by-avatar/${avatar}`);
+                }
+                const relPath = segs.slice(3).join('/');
+                const { fullPath } = resolveCardAppTargetPath(ctx.owner, avatar, relPath);
+                try {
+                    return new Uint8Array(await fsPromises.readFile(fullPath));
+                } catch (err) {
+                    if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') {
+                        throw vfsError('ENOENT', `File not found: /character/${segs.join('/')}`);
+                    }
+                    if (err?.code === 'EISDIR') {
+                        throw vfsError('EISDIR', `Is a directory: /character/${segs.join('/')}`);
+                    }
+                    throw err;
+                }
+            }
+            const text = await this.readFile(segs);
+            return toUint8Array(text);
+        },
+
         async writeFile(segs, content) {
             const fullPath = `/character/${segs.join('/')}`;
             if (segs.length === 1 && segs[0] === 'catalog.json') {
@@ -1042,12 +1554,20 @@ export function createCharacterMount(ctx) {
             }
             if (segs[0] === 'by-avatar' && segs.length >= 3) {
                 const avatar = segs[1];
+                if (segs.length === 3 && segs[2] === 'card.json') {
+                    const parsed = parseJsonWrite(content, fullPath, { expectObject: true });
+                    if (avatar === 'new' || !characterExists(ctx.owner, avatar)) {
+                        return await createCharacterCardDirect(ctx, avatar, parsed);
+                    }
+                    await writeCharacterCardDirect(ctx, avatar, parsed);
+                    return;
+                }
                 if (!characterExists(ctx.owner, avatar)) {
                     throw vfsError('ENOENT', `Character not found: /character/by-avatar/${avatar}`);
                 }
-                if (segs.length === 3 && segs[2] === 'card.json') {
-                    const parsed = parseJsonWrite(content, fullPath, { expectObject: true });
-                    await writeCharacterCardDirect(ctx, avatar, parsed);
+                if (segs.length >= 4 && segs[2] === 'card-app') {
+                    const relPath = segs.slice(3).join('/');
+                    await writeCardAppFileDirect(ctx, avatar, relPath, content);
                     return;
                 }
                 if (segs.length === 3 && segs[2] === 'aux_worlds.json') {
@@ -1080,20 +1600,100 @@ export function createCharacterMount(ctx) {
             throw vfsError('EROFS', `Cannot write to ${fullPath}`);
         },
 
+        async mkdir(segs, options = {}) {
+            const fullPath = `/character/${segs.join('/')}`;
+            if (segs[0] === 'by-avatar' && segs.length >= 3 && segs[2] === 'card-app') {
+                const avatar = segs[1];
+                if (!characterExists(ctx.owner, avatar)) {
+                    throw vfsError('ENOENT', `Character not found: /character/by-avatar/${avatar}`);
+                }
+                const rootInfo = resolveCardAppCharRoot(ctx.owner, avatar);
+                if (!rootInfo) throw vfsError('EINVAL', 'CardApp directory is unavailable');
+                const targetDir = segs.length === 3
+                    ? rootInfo.charAppDir
+                    : resolveCardAppTargetPath(ctx.owner, avatar, segs.slice(3).join('/')).fullPath;
+                if (!options.recursive && fs.existsSync(targetDir)) {
+                    throw vfsError('EEXIST', `Directory already exists: ${fullPath}`);
+                }
+                await withVfsPersistentWrite(ctx.owner, async () => {
+                    await fsPromises.mkdir(targetDir, { recursive: true });
+                });
+                return;
+            }
+            if (options.recursive && segs[0] === 'by-avatar' && segs.length === 2 && characterExists(ctx.owner, segs[1])) {
+                return;
+            }
+            throw vfsError('EROFS', `Cannot create directory: ${fullPath}`);
+        },
+
         assertCanRemoveFile(segs) {
             const fullPath = `/character/${segs.join('/')}`;
             if (segs[0] === 'by-avatar' && segs.length >= 4) {
                 if (segs.length === 4 && segs[2] === 'bound-presets' && stripJsonSuffix(segs[3])) return;
                 if (segs.length === 5 && segs[2] === 'bound-preset-state' && stripJsonSuffix(segs[4])) return;
                 if (segs.length === 4 && segs[2] === 'state' && stripJsonSuffix(segs[3])) return;
+                if (segs[2] === 'card-app') return;
             }
             throw vfsError('EROFS', `Cannot remove ${fullPath}`);
         },
 
-        async rm(segs) {
+        async rm(segs, options = {}) {
             const fullPath = `/character/${segs.join('/')}`;
+            if (segs[0] === 'by-avatar' && segs.length === 2) {
+                const avatar = segs[1];
+                if (!options.recursive) {
+                    throw vfsError('EISDIR', `Cannot remove character directory without recursive flag: ${fullPath}`);
+                }
+                try {
+                    await deleteCharacterTrashBacked(ctx, avatar);
+                } catch (err) {
+                    if (options.force && err?.code === 'ENOENT') return;
+                    throw err;
+                }
+                return;
+            }
             if (segs[0] === 'by-avatar' && segs.length >= 4) {
                 const avatar = segs[1];
+                if (segs[2] === 'card-app') {
+                    if (!characterExists(ctx.owner, avatar)) {
+                        if (options.force) return;
+                        throw vfsError('ENOENT', `Character not found: /character/by-avatar/${avatar}`);
+                    }
+                    const relPath = segs.slice(3).join('/');
+                    const { charId, fullPath: diskPath } = resolveCardAppTargetPath(ctx.owner, avatar, relPath);
+                    let st;
+                    try {
+                        st = await fsPromises.lstat(diskPath);
+                    } catch (err) {
+                        if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') {
+                            if (options.force) return;
+                            throw vfsError('ENOENT', `Not found: ${fullPath}`);
+                        }
+                        throw err;
+                    }
+                    if (st.isDirectory()) {
+                        if (!options.recursive) {
+                            throw vfsError('EISDIR', `Cannot remove directory without recursive flag: ${fullPath}`);
+                        }
+                        const childFiles = await collectCardAppRelativeFiles(diskPath, relPath);
+                        for (const childRel of childFiles) {
+                            await deleteCardAppFileDirect(ctx, avatar, childRel);
+                        }
+                        await withVfsPersistentWrite(ctx.owner, async () => {
+                            await fsPromises.rm(diskPath, { recursive: true, force: true });
+                        });
+                        if (childFiles.length === 0 && typeof ctx.onMutated === 'function') {
+                            await ctx.onMutated({
+                                domain: 'card_app',
+                                target: { avatar, charId, path: relPath },
+                                action: 'delete',
+                            });
+                        }
+                        return;
+                    }
+                    await deleteCardAppFileDirect(ctx, avatar, relPath);
+                    return;
+                }
                 if (segs.length === 4 && segs[2] === 'bound-presets') {
                     const name = stripJsonSuffix(segs[3]);
                     if (!name) throw vfsError('ENOENT', `Not found: ${fullPath}`);
@@ -1117,6 +1717,11 @@ export function createCharacterMount(ctx) {
         },
 
         async mv(srcSegs, dstSegs) {
+            if (srcSegs.length === 2 && dstSegs.length === 2
+                && srcSegs[0] === 'by-avatar' && dstSegs[0] === 'by-avatar') {
+                await renameCharacterDirect(ctx, srcSegs[1], dstSegs[1]);
+                return true;
+            }
             if (srcSegs.length === 4 && dstSegs.length === 4
                 && srcSegs[0] === 'by-avatar' && dstSegs[0] === 'by-avatar'
                 && srcSegs[1] === dstSegs[1]
@@ -1127,6 +1732,48 @@ export function createCharacterMount(ctx) {
                     throw vfsError('EINVAL', 'Bound preset filenames must end in .json');
                 }
                 await renameBoundPresetDirect(ctx, srcSegs[1], oldName, newName);
+                return true;
+            }
+            if (srcSegs.length >= 4 && dstSegs.length >= 4
+                && srcSegs[0] === 'by-avatar' && dstSegs[0] === 'by-avatar'
+                && srcSegs[1] === dstSegs[1]
+                && srcSegs[2] === 'card-app' && dstSegs[2] === 'card-app') {
+                const avatar = srcSegs[1];
+                if (!characterExists(ctx.owner, avatar)) {
+                    throw vfsError('ENOENT', `Character not found: /character/by-avatar/${avatar}`);
+                }
+                const srcRel = srcSegs.slice(3).join('/');
+                const dstRel = dstSegs.slice(3).join('/');
+                if (srcRel === dstRel) return true;
+                const { fullPath: srcDisk } = resolveCardAppTargetPath(ctx.owner, avatar, srcRel);
+                resolveCardAppTargetPath(ctx.owner, avatar, dstRel);
+                const st = await fsPromises.lstat(srcDisk).catch((err) => {
+                    if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') {
+                        throw vfsError('ENOENT', `Not found: /character/${srcSegs.join('/')}`);
+                    }
+                    throw err;
+                });
+                if (st.isDirectory()) {
+                    if (dstRel.startsWith(`${srcRel}/`)) {
+                        throw vfsError('EINVAL', `Cannot move CardApp directory into itself: ${srcRel} -> ${dstRel}`);
+                    }
+                    const childFiles = await collectCardAppRelativeFiles(srcDisk, srcRel);
+                    for (const childRel of childFiles) {
+                        const tail = childRel.slice(srcRel.length + 1);
+                        const nextRel = `${dstRel}/${tail}`;
+                        const { fullPath: childDisk } = resolveCardAppTargetPath(ctx.owner, avatar, childRel);
+                        const bytes = new Uint8Array(await fsPromises.readFile(childDisk));
+                        await writeCardAppFileDirect(ctx, avatar, nextRel, bytes);
+                        await deleteCardAppFileDirect(ctx, avatar, childRel);
+                    }
+                    await withVfsPersistentWrite(ctx.owner, async () => {
+                        await fsPromises.rm(srcDisk, { recursive: true, force: true });
+                    });
+                    return true;
+                }
+                const bytes = new Uint8Array(await fsPromises.readFile(srcDisk));
+                await writeCardAppFileDirect(ctx, avatar, dstRel, bytes);
+                await deleteCardAppFileDirect(ctx, avatar, srcRel);
                 return true;
             }
             return false;

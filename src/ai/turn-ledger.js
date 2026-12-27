@@ -3,6 +3,7 @@ import { getNamedDocRepo } from '../storage/index.js';
 import { assertSafeRepoName, assertSafeRepoNameShape } from '../storage/name-validation.js';
 import { assertWritable } from '../storage/read-only-mode.js';
 import { runGatedWrite } from '../sync/in-progress-gate.js';
+import { unpinTrashEntry } from '../trash/service.js';
 import {
     buildResourceUnifiedDiff,
     canonicalizeForDiff,
@@ -123,10 +124,16 @@ function revertApplyPriority(item) {
     const id = String(item?.resourceId || '');
     const isDelete = item?.action === 'delete';
 
+    if (id.startsWith('trash_delete:')) {
+        return 5;
+    }
+
     const isLeafChild = id.startsWith('wb_entry:')
         || id.startsWith('bound_preset_state:')
         || id.startsWith('state:preset:')
         || id.startsWith('theme_css:')
+        || id.startsWith('card_app_file:')
+        || id.startsWith('card_app_bin:')
         || (id.startsWith('skill:') && !isSkillRootResourceId(id));
     const isSkillRoot = isSkillRootResourceId(id);
     const isContainerParent = id.startsWith('wb_meta:')
@@ -139,7 +146,7 @@ function revertApplyPriority(item) {
     if (id.startsWith('chat_floor:')) {
         return isDelete ? 24 : 22;
     }
-    if (id.startsWith('floor_state:')) {
+    if (id.startsWith('floor_state:') || id.startsWith('floor_state_log:')) {
         return isDelete ? 25 : 28;
     }
     if (id.startsWith('state:chat:')) {
@@ -456,6 +463,19 @@ export function createTurnLedgerManager({
                     while (turns.length > maxStoredTurns) {
                         const evicted = turns.shift();
                         if (evicted?.turnId) {
+                            const evictedDoc = await repo.get(owner.handle, GLOBAL_STATE_BUCKET, turnDocName(evicted.turnId));
+                            if (Array.isArray(evictedDoc?.records)) {
+                                for (const rec of evictedDoc.records) {
+                                    const rid = String(rec?.resourceId || '');
+                                    if (!rid.startsWith('trash_delete:')) continue;
+                                    try {
+                                        const tokenId = decodeURIComponent(rid.slice('trash_delete:'.length));
+                                        await unpinTrashEntry(owner, tokenId);
+                                    } catch (unpinErr) {
+                                        console.error('[turn-ledger] Failed to unpin evicted trash entry:', unpinErr?.message || unpinErr);
+                                    }
+                                }
+                            }
                             await repo.delete(owner.handle, GLOBAL_STATE_BUCKET, turnDocName(evicted.turnId));
                         }
                     }
