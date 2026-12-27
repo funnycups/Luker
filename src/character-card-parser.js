@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { Buffer } from 'node:buffer';
 
+import { getNativeImageEngine } from './native/image.js';
 import encode from './png/encode.js';
 import extract from './png/extract.js';
 
@@ -212,6 +213,26 @@ export const writeWithMetadata = (image, data, { parsedData, mode = 'v3' } = {})
         cardObject = parsed;
     }
 
+    const nativeImage = getNativeImageEngine();
+    if (nativeImage) {
+        const textChunks = [];
+        let preferredData;
+        if (mode === 'v2' || mode === 'v3-compat') {
+            const v2Json = JSON.stringify(projectCharacterCardToV2(cardObject));
+            textChunks.push({ keyword: 'chara', data: v2Json });
+            preferredData = v2Json;
+        }
+        if (mode === 'v3' || mode === 'v3-compat') {
+            const v3Json = JSON.stringify(projectCharacterCardToV3(cardObject));
+            textChunks.push({ keyword: 'ccv3', data: v3Json });
+            preferredData = v3Json;
+        }
+        return {
+            buffer: nativeImage.writeCardPng(image, textChunks),
+            preferredData,
+        };
+    }
+
     const chunks = extract(image).filter((chunk) => {
         if (chunk.name !== 'tEXt') {
             return true;
@@ -257,6 +278,11 @@ export const write = (image, data, options) => writeWithMetadata(image, data, op
  * @returns {string} Character data
  */
 export const read = (image) => {
+    const nativeImage = getNativeImageEngine();
+    if (nativeImage) {
+        return nativeImage.readCardChunks(image).data;
+    }
+
     const chunks = extract(image);
 
     const textChunks = chunks.filter((chunk) => chunk.name === 'tEXt');
@@ -284,6 +310,11 @@ export const read = (image) => {
  * @returns {Buffer} PNG buffer without chara/ccv3 metadata
  */
 export const stripCharacterMetadata = (image) => {
+    const nativeImage = getNativeImageEngine();
+    if (nativeImage) {
+        return nativeImage.stripCardMetadata(image);
+    }
+
     const chunks = extract(image).filter((chunk) => {
         if (chunk.name !== 'tEXt') {
             return true;

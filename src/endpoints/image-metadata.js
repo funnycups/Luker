@@ -12,6 +12,7 @@ import { imageSize } from 'image-size';
 import writeFileAtomic from 'write-file-atomic';
 import express from 'express';
 import { HAS_WASM } from '../runtime-capabilities.js';
+import { getNativeImageEngine, sniffNativeImageFormat } from '../native/image.js';
 import { getConfigValue, getImages, isPathUnderParent, uuidv4 } from '../util.js';
 import { isForwardedStorageError } from '../middleware/storage-errors.js';
 import { assertWritable, isReadOnly } from '../storage/read-only-mode.js';
@@ -133,35 +134,61 @@ async function getAverageColorWithJimp(buffer) {
 export async function generateImageMetadata(filePath, type) {
     const buffer = await fs.readFile(filePath);
     const hash = crypto.createHash('sha256').update(buffer).digest('hex');
-    const dimensions = imageSize(buffer);
+    const nativeImage = getNativeImageEngine();
+    const nativeFormat = nativeImage ? sniffNativeImageFormat(buffer) : null;
 
-    if (!dimensions || !dimensions.width || !dimensions.height) {
+    let width;
+    let height;
+    let isAnimated = false;
+    let probedWithNative = false;
+
+    if (nativeImage && nativeFormat) {
+        const probed = nativeImage.probeImage(buffer);
+        width = probed.width;
+        height = probed.height;
+        isAnimated = probed.format === 'gif' ? true : Boolean(probed.isAnimated);
+        probedWithNative = true;
+    } else {
+        const dimensions = imageSize(buffer);
+        if (!dimensions || !dimensions.width || !dimensions.height) {
+            throw new Error('Could not determine image dimensions.');
+        }
+        width = dimensions.width;
+        height = dimensions.height;
+
+        switch (dimensions.type) {
+            case 'gif':
+                isAnimated = true;
+                break;
+            case 'png':
+                isAnimated = isAnimatedApng(buffer);
+                break;
+            case 'webp':
+                isAnimated = isAnimatedWebP(buffer);
+                break;
+        }
+    }
+
+    if (!width || !height) {
         throw new Error('Could not determine image dimensions.');
     }
 
-    const aspectRatio = dimensions.width / dimensions.height;
-    let isAnimated = false;
-
-    switch (dimensions.type) {
-        case 'gif':
-            isAnimated = true;
-            break;
-        case 'png':
-            isAnimated = isAnimatedApng(buffer);
-            break;
-        case 'webp':
-            isAnimated = isAnimatedWebP(buffer);
-            break;
-    }
+    const aspectRatio = width / height;
 
     let dominantColor;
-    if (isAnimated || !HAS_WASM) {
-        // Animated images have no single frame to sample. On jitless runtimes
-        // the WASM image codecs are unavailable, and decoding every image with
-        // the pure-JS codec just to average a placeholder color is orders of
-        // magnitude slower (a single 1920x1080 background decode takes seconds,
-        // and the boot warm-up decodes every background), so the dominant color
-        // is skipped and a neutral placeholder is used instead.
+    if (isAnimated) {
+        // Animated images have no single frame to sample.
+        dominantColor = '#808080';
+    } else if (probedWithNative) {
+        try {
+            dominantColor = nativeImage.averageColorHex(buffer);
+        } catch (error) {
+            console.warn('[NativeImage] Failed to calculate average color:', error.message);
+            dominantColor = '#808080';
+        }
+    } else if (!HAS_WASM) {
+        // On jitless runtimes without native image support, WASM image codecs
+        // are unavailable and pure-JS decoding is too slow for boot warm-up.
         dominantColor = '#808080';
     } else {
         dominantColor = await getAverageColorWithJimp(buffer);

@@ -5,18 +5,31 @@ import { randomUUID } from 'node:crypto';
 import express from 'express';
 import mime from 'mime-types';
 import sanitize from 'sanitize-filename';
-import { Jimp, JimpMime } from '../jimp.js';
 import { sync as writeFileAtomicSync } from 'write-file-atomic';
 
 import { getImages, getUniqueName, isPathUnderParent, resolvePathWithinParent, tryParse } from '../util.js';
 import { getFileNameValidationFunction } from '../middleware/validateFileName.js';
-import { applyAvatarCropResize } from '../characters/avatar.js';
+import { processAvatarBuffer } from '../characters/avatar.js';
 import { stripCharacterMetadata } from '../character-card-parser.js';
+import { getNativeImageEngine, sniffNativeImageFormat } from '../native/image.js';
 import { hasPngSignature, isValidPngBuffer } from '../png/extract.js';
 import { serverDirectory } from '../server-directory.js';
 import { StorageReadOnlyError } from '../storage/errors.js';
 import { assertWritable } from '../storage/read-only-mode.js';
 import { invalidateThumbnail } from './thumbnails.js';
+
+/** @type {Promise<typeof import('../jimp.js')> | null} */
+let jimpModulePromise = null;
+
+async function loadJimp() {
+    if (!jimpModulePromise) {
+        jimpModulePromise = import('../jimp.js').catch((error) => {
+            jimpModulePromise = null;
+            throw error;
+        });
+    }
+    return jimpModulePromise;
+}
 
 export const router = express.Router();
 
@@ -125,8 +138,8 @@ router.post('/upload', getFileNameValidationFunction('overwrite_name'), async (r
 
         const pathToUpload = path.join(request.file.destination, request.file.filename);
         const crop = tryParse(request.query.crop);
-        const rawImg = await Jimp.read(pathToUpload);
-        const image = await applyAvatarCropResize(rawImg, crop);
+        const uploadedBytes = await fs.promises.readFile(pathToUpload);
+        const image = await processAvatarBuffer(uploadedBytes, crop);
 
         // Remove previous thumbnail and bust cache if overwriting
         if (request.body.overwrite_name) {
@@ -263,11 +276,18 @@ router.post('/copy', async (request, response, next) => {
         }
 
         let buffer = await fs.promises.readFile(realSource);
-        if (sourceType === 'character' && isValidPngBuffer(buffer)) {
+        const nativeImage = getNativeImageEngine();
+        const isPng = nativeImage ? nativeImage.isValidPng(buffer) : isValidPngBuffer(buffer);
+        if (sourceType === 'character' && isPng) {
             buffer = stripCharacterMetadata(buffer);
         } else if (sourceType === 'thumbnail' && path.extname(finalFileName).toLowerCase() === '.png' && !hasPngSignature(buffer)) {
-            const img = await Jimp.fromBuffer(buffer);
-            buffer = await img.getBuffer(JimpMime.png);
+            if (nativeImage && sniffNativeImageFormat(buffer)) {
+                buffer = (await nativeImage.processImageAsync(buffer, { format: 'png' })).buffer;
+            } else {
+                const { Jimp, JimpMime } = await loadJimp();
+                const img = await Jimp.fromBuffer(buffer);
+                buffer = await img.getBuffer(JimpMime.png);
+            }
         }
 
         invalidateThumbnail(request.user.directories, 'persona', finalFileName);

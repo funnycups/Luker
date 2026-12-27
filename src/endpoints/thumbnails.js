@@ -2,15 +2,34 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import express from 'express';
-import { Jimp, JimpMime } from '../jimp.js';
 import { sync as writeFileAtomicSync } from 'write-file-atomic';
 import { imageSize as sizeOf } from 'image-size';
 
 import { getConfigValue, invalidateFirefoxCache, resolvePathWithinParent } from '../util.js';
 import { stripCharacterMetadata } from '../character-card-parser.js';
+import { getNativeImageEngine, sniffNativeImageFormat } from '../native/image.js';
 import { getThumbnailResolution, isAnimatedWebP, isAnimatedApng, thumbnailDimensions as dimensions } from './image-metadata.js';
 import { getThumbnailFolder, invalidateThumbnail } from '../media/thumbnails.js';
-import { ResizeStrategy } from '@jimp/plugin-resize';
+
+/** @type {Promise<{ Jimp: any, JimpMime: any, ResizeStrategy: any }> | null} */
+let jimpDepsPromise = null;
+
+async function loadJimpDeps() {
+    if (!jimpDepsPromise) {
+        jimpDepsPromise = Promise.all([
+            import('../jimp.js'),
+            import('@jimp/plugin-resize'),
+        ]).then(([jimpMod, resizeMod]) => ({
+            Jimp: jimpMod.Jimp,
+            JimpMime: jimpMod.JimpMime,
+            ResizeStrategy: resizeMod.ResizeStrategy,
+        })).catch((error) => {
+            jimpDepsPromise = null;
+            throw error;
+        });
+    }
+    return jimpDepsPromise;
+}
 
 export { invalidateThumbnail };
 
@@ -102,7 +121,10 @@ export async function generateThumbnail(directories, type, file, forceGenerate =
 
                 if (!forceGenerate) {
                     const buffer = fs.readFileSync(pathToCachedFile);
-                    const fileDimensions = sizeOf(buffer);
+                    const nativeImage = getNativeImageEngine();
+                    const fileDimensions = (nativeImage && sniffNativeImageFormat(buffer))
+                        ? nativeImage.probeImage(buffer)
+                        : sizeOf(buffer);
                     const ratio = (fileDimensions.height > 0) ? (fileDimensions.width / fileDimensions.height) : 1.0;
                     // When a thumbnail exists, return the current resolution from config so the JSON can be updated.
                     const resolution = getThumbnailResolution(type);
@@ -172,6 +194,41 @@ async function processSingleImage(file, originalFolder, thumbnailFolder, type) {
 
     try {
         const fileBuffer = fs.readFileSync(pathToOriginalFile);
+        const thumbnailResolution = getThumbnailResolution(type);
+        const nativeImage = getNativeImageEngine();
+        const nativeFormat = nativeImage ? sniffNativeImageFormat(fileBuffer) : null;
+
+        if (nativeImage && nativeFormat) {
+            const outputFormat = isPngThumbnailFormat() ? 'png' : 'jpeg';
+            const quality = getThumbnailQuality();
+            /** @type {Record<string, any>} */
+            const options = { format: outputFormat, quality };
+
+            if (type === 'bg') {
+                const probed = nativeImage.probeImage(fileBuffer);
+                const aspectRatio = (probed.height > 0) ? (probed.width / probed.height) : 1.0;
+                const [configWidth, configHeight] = dimensions[type];
+                const targetPixelArea = configWidth * configHeight;
+                const thumbWidth = Math.max(1, Math.round(Math.sqrt(targetPixelArea * aspectRatio)));
+                const thumbHeight = Math.max(1, Math.round(Math.sqrt(targetPixelArea / aspectRatio)));
+                options.resize = { width: thumbWidth, height: thumbHeight, mode: 'exact' };
+            } else if (type === 'avatar' || type === 'persona') {
+                const [configWidth, configHeight] = dimensions[type];
+                options.resize = { width: configWidth, height: configHeight, mode: 'cover' };
+            }
+
+            const processed = await nativeImage.processImageAsync(fileBuffer, options);
+            const aspectRatio = (processed.sourceHeight > 0)
+                ? (processed.sourceWidth / processed.sourceHeight)
+                : 1.0;
+
+            fs.mkdirSync(path.dirname(pathToCachedFile), { recursive: true });
+            writeFileAtomicSync(pathToCachedFile, processed.buffer);
+
+            return { success: true, aspectRatio, resolution: thumbnailResolution };
+        }
+
+        const { Jimp, JimpMime, ResizeStrategy } = await loadJimpDeps();
         const image = await Jimp.read(fileBuffer);
 
         // Calculate aspect ratio from original image dimensions
@@ -180,7 +237,6 @@ async function processSingleImage(file, originalFolder, thumbnailFolder, type) {
         const aspectRatio = (originalHeight > 0) ? (originalWidth / originalHeight) : 1.0;
 
         const thumbImage = image.clone();
-        const thumbnailResolution = getThumbnailResolution(type);
 
         if (type === 'bg') {
             const [configWidth, configHeight] = dimensions[type];
