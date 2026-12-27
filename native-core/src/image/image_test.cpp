@@ -1,0 +1,169 @@
+#include "image_engine.hpp"
+#include "luker_native/core_metadata.hpp"
+#include "test_harness.hpp"
+
+#include <array>
+#include <cstdint>
+#include <cstring>
+#include <string>
+#include <vector>
+
+namespace {
+
+using namespace luker::native::image;
+
+// Valid 8x6 lossy VP8 WebP fixture (primarily #336699 with red/green corners).
+constexpr std::array<uint8_t, 158> kWebp8x6 = {
+    0x52, 0x49, 0x46, 0x46, 0x96, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50,
+    0x56, 0x50, 0x38, 0x20, 0x8a, 0x00, 0x00, 0x00, 0x90, 0x03, 0x00, 0x9d,
+    0x01, 0x2a, 0x08, 0x00, 0x06, 0x00, 0x00, 0x00, 0x00, 0x25, 0xb0, 0x02,
+    0x74, 0xba, 0x01, 0xf8, 0x01, 0xfa, 0x80, 0x8b, 0x33, 0xf6, 0x00, 0xfd,
+    0x33, 0xf4, 0x80, 0x06, 0x14, 0xbe, 0xca, 0xf9, 0x00, 0x00, 0xfe, 0xff,
+    0xfd, 0xc1, 0x1b, 0x09, 0x1f, 0x53, 0x7d, 0xad, 0xff, 0x8d, 0x66, 0xf5,
+    0x31, 0xff, 0xa4, 0x1b, 0xc7, 0x9b, 0xf7, 0x7f, 0xe7, 0xbf, 0xff, 0xef,
+    0xff, 0xd2, 0x7a, 0x1d, 0xdb, 0x6a, 0x1c, 0x72, 0x1f, 0x10, 0x90, 0xfa,
+    0x26, 0xff, 0xea, 0x0e, 0x1f, 0x83, 0x93, 0xbb, 0xfd, 0x39, 0xd5, 0xc6,
+    0x77, 0xe7, 0x5b, 0xff, 0xc0, 0xee, 0xc7, 0x66, 0xd9, 0x3e, 0xff, 0x34,
+    0x45, 0xf9, 0xff, 0xfd, 0x03, 0xff, 0xff, 0xb3, 0x5f, 0x2c, 0xb5, 0xb1,
+    0x27, 0xf8, 0xdb, 0x57, 0xbb, 0xff, 0x6b, 0x47, 0x0f, 0xc9, 0xa8, 0xb9,
+    0x37, 0x2d, 0x7d, 0xd7, 0x1f, 0x3f, 0xfe, 0x0d, 0xff, 0xfa, 0xa7, 0x20,
+    0x00, 0x00,
+};
+
+// Build a valid solid-color 16x10 PNG via our own encoder starting from WebP,
+// then verify PNG round-trip and metadata operations.
+std::vector<uint8_t> make_test_png(int32_t w, int32_t h) {
+    ProcessOptions opts;
+    opts.resize = ResizeSpec{true, w, h, ResizeMode::Exact};
+    opts.format = OutputFormat::Png;
+    return process_image(kWebp8x6, opts).buffer;
+}
+
+}  // namespace
+
+LUKER_TEST(image_engine_reports_available) {
+    LUKER_EXPECT_TRUE(luker::native::image_engine_available());
+    LUKER_EXPECT_TRUE(luker::native::get_engine_capabilities().image);
+}
+
+LUKER_TEST(webp_probe_decode_resize_and_encode_png_jpeg) {
+    const auto probed = probe_image(kWebp8x6);
+    LUKER_EXPECT_EQ(probed.format, std::string("webp"));
+    LUKER_EXPECT_EQ(probed.width, 8);
+    LUKER_EXPECT_EQ(probed.height, 6);
+    LUKER_EXPECT_FALSE(probed.is_animated);
+
+    // Transcode WebP -> resized PNG (cover 12x12)
+    ProcessOptions png_opts;
+    png_opts.resize = ResizeSpec{true, 12, 12, ResizeMode::Cover};
+    png_opts.format = OutputFormat::Png;
+    const auto png_res = process_image(kWebp8x6, png_opts);
+    LUKER_EXPECT_EQ(png_res.format, std::string("png"));
+    LUKER_EXPECT_EQ(png_res.width, 12);
+    LUKER_EXPECT_EQ(png_res.height, 12);
+    LUKER_EXPECT_EQ(png_res.source_width, 8);
+    LUKER_EXPECT_EQ(png_res.source_height, 6);
+    LUKER_EXPECT_TRUE(is_valid_png(png_res.buffer));
+
+    const auto probed_png = probe_image(png_res.buffer);
+    LUKER_EXPECT_EQ(probed_png.format, std::string("png"));
+    LUKER_EXPECT_EQ(probed_png.width, 12);
+    LUKER_EXPECT_EQ(probed_png.height, 12);
+    LUKER_EXPECT_FALSE(probed_png.is_animated);
+
+    // Transcode WebP -> cropped & contained JPEG
+    ProcessOptions jpg_opts;
+    jpg_opts.crop = CropRect{true, 1.0, 1.0, 6.0, 4.0};
+    jpg_opts.resize = ResizeSpec{true, 12, 12, ResizeMode::Contain};
+    jpg_opts.format = OutputFormat::Jpeg;
+    jpg_opts.jpeg_quality = 90;
+    const auto jpg_res = process_image(kWebp8x6, jpg_opts);
+    LUKER_EXPECT_EQ(jpg_res.format, std::string("jpeg"));
+    LUKER_EXPECT_EQ(jpg_res.width, 12);
+    LUKER_EXPECT_EQ(jpg_res.height, 8);
+    LUKER_EXPECT_EQ(jpg_res.source_width, 8);
+    LUKER_EXPECT_EQ(jpg_res.source_height, 6);
+
+    const auto probed_jpg = probe_image(jpg_res.buffer);
+    LUKER_EXPECT_EQ(probed_jpg.format, std::string("jpeg"));
+    LUKER_EXPECT_EQ(probed_jpg.width, 12);
+    LUKER_EXPECT_EQ(probed_jpg.height, 8);
+    LUKER_EXPECT_FALSE(probed_jpg.is_animated);
+}
+
+LUKER_TEST(card_png_write_read_precedence_and_strip_roundtrip) {
+    const auto base_png = make_test_png(16, 12);
+    LUKER_EXPECT_TRUE(is_valid_png(base_png));
+
+    // Base PNG has no card metadata.
+    bool threw_no_meta = false;
+    try {
+        (void)read_card_chunks(base_png);
+    } catch (const ImageError& err) {
+        threw_no_meta = (err.code() == "PNG_NO_METADATA");
+    }
+    LUKER_EXPECT_TRUE(threw_no_meta);
+
+    // Write V2-only chunk with Unicode + emoji.
+    const std::string v2_json = "{\"spec\":\"chara_card_v2\",\"data\":{\"name\":\"测试🙂\"}}";
+    const auto v2_png = write_card_png(base_png, {CardTextChunk{"chara", v2_json}});
+    LUKER_EXPECT_TRUE(is_valid_png(v2_png));
+    const auto read_v2 = read_card_chunks(v2_png);
+    LUKER_EXPECT_EQ(read_v2.keyword, std::string("chara"));
+    LUKER_EXPECT_EQ(read_v2.data, v2_json);
+
+    // Write dual-chunk (chara + ccv3): ccv3 takes precedence.
+    const std::string v3_json = "{\"spec\":\"chara_card_v3\",\"data\":{\"name\":\"V3版本\"}}";
+    const auto compat_png = write_card_png(v2_png, {
+        CardTextChunk{"chara", v2_json},
+        CardTextChunk{"ccv3", v3_json},
+    });
+    const auto read_v3 = read_card_chunks(compat_png);
+    LUKER_EXPECT_EQ(read_v3.keyword, std::string("ccv3"));
+    LUKER_EXPECT_EQ(read_v3.data, v3_json);
+
+    // Strip metadata returns structurally identical PNG without chara/ccv3.
+    const auto stripped = strip_card_metadata(compat_png);
+    LUKER_EXPECT_TRUE(is_valid_png(stripped));
+    LUKER_EXPECT_EQ(stripped.size(), base_png.size());
+    LUKER_EXPECT_TRUE(std::memcmp(stripped.data(), base_png.data(), base_png.size()) == 0);
+}
+
+LUKER_TEST(png_validation_rejects_corrupt_crc_and_truncation) {
+    const auto base_png = make_test_png(8, 8);
+    auto bad_crc = base_png;
+    bad_crc[16] ^= 0xFFu;
+    LUKER_EXPECT_FALSE(is_valid_png(bad_crc));
+
+    bool threw_bad_crc = false;
+    try {
+        (void)read_card_chunks(bad_crc);
+    } catch (const ImageError& err) {
+        threw_bad_crc = (err.code() == "PNG_BAD_CRC");
+    }
+    LUKER_EXPECT_TRUE(threw_bad_crc);
+
+    std::vector<uint8_t> truncated(base_png.begin(), base_png.begin() + 20);
+    LUKER_EXPECT_FALSE(is_valid_png(truncated));
+    bool threw_truncated = false;
+    try {
+        (void)read_card_chunks(truncated);
+    } catch (const ImageError& err) {
+        threw_truncated = (err.code() == "PNG_TRUNCATED");
+    }
+    LUKER_EXPECT_TRUE(threw_truncated);
+}
+
+LUKER_TEST(average_color_hex_returns_valid_rgb_hex) {
+    const std::string hex = average_color_hex(kWebp8x6);
+    LUKER_EXPECT_EQ(hex.size(), static_cast<size_t>(7));
+    LUKER_EXPECT_EQ(hex[0], '#');
+    // Fixture is predominantly #336699 so blue channel must exceed red channel.
+    const int r = std::stoi(hex.substr(1, 2), nullptr, 16);
+    const int b = std::stoi(hex.substr(5, 2), nullptr, 16);
+    LUKER_EXPECT_TRUE(b > r);
+}
+
+int main() {
+    return luker::test::run_all();
+}
