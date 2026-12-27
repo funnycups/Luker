@@ -328,6 +328,12 @@ LUKER_TEST(local_repo_head_log_pack_and_s3_closures_round_trip) {
         got_unsafe = (err.code == "UNSAFE_WORKDIR_PATH");
     }
     LUKER_EXPECT_TRUE(got_unsafe);
+
+    // Git canonical empty tree OID resolves even when not written on disk.
+    const auto empty_tree = read_git_object(git_dir.string(), "4b825dc642cb6eb9a060e54bf8d69288fbee4904");
+    LUKER_EXPECT_TRUE(empty_tree.has_value());
+    LUKER_EXPECT_EQ(empty_tree->type, std::string("tree"));
+    LUKER_EXPECT_EQ(empty_tree->body.size(), size_t{0});
 }
 
 int main() {

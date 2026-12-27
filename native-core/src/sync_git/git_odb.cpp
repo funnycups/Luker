@@ -278,7 +278,16 @@ public:
         if (auto loose = read_loose_object(git_dir_, oid); loose.has_value()) {
             return loose;
         }
-        return read_packed(oid);
+        if (auto packed = read_packed(oid); packed.has_value()) {
+            return packed;
+        }
+        // Git defines 4b825dc642cb6eb9a060e54bf8d69288fbee4904 (SHA-1 of
+        // "tree 0\0") as the canonical empty tree even when not materialized
+        // on disk as a loose or packed object.
+        if (oid == "4b825dc642cb6eb9a060e54bf8d69288fbee4904") {
+            return GitObject{"tree", {}};
+        }
+        return std::nullopt;
     }
 
     std::optional<GitObject> read_packed(std::string_view oid) {
