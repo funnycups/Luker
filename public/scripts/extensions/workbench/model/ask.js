@@ -39,44 +39,13 @@ import {
     sanitizeCustomToolParameters,
 } from './custom-tools.js';
 import { defaultRegistry } from '../registry.js';
+import { DEFAULT_WORKBENCH_SKILLS, normalizeWorkbenchSkillsConfig } from './workbench-settings.js';
 
 export const WORKBENCH_AGENT_REQUEST_SOURCE = 'workbench-agent';
 export const AI_VFS_TURN_UNDO_KIND = 'ai-vfs-turn-v1';
-export const DEFAULT_WORKBENCH_SKILLS = Object.freeze({
-    visible: Object.freeze(['*']),
-    deny: Object.freeze([]),
-});
+export { DEFAULT_WORKBENCH_SKILLS, normalizeWorkbenchSkillsConfig };
 
 export const UNIFIED_ASK_TOOL_NAMES = BUILTIN_AGENT_TOOL_NAMES;
-
-/**
- * Normalizes a `workbench.skills` config into `{ visible: string[], deny: string[] }`.
- * When `raw` is unset, defaults to `{ visible: ['*'], deny: [] }`.
- * Explicit empty arrays (e.g. `{ visible: [], deny: [] }`) are preserved faithfully.
- *
- * @param {object | null | undefined} raw
- * @returns {{ visible: string[], deny: string[] }}
- */
-export function normalizeWorkbenchSkillsConfig(raw) {
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-        return { visible: ['*'], deny: [] };
-    }
-    const cleanList = (arr) => {
-        const seen = new Set();
-        const out = [];
-        for (const item of arr) {
-            const name = String(item ?? '').trim();
-            if (!name || seen.has(name)) continue;
-            seen.add(name);
-            out.push(name);
-        }
-        return out;
-    };
-    return {
-        visible: Array.isArray(raw.visible) ? cleanList(raw.visible) : ['*'],
-        deny: Array.isArray(raw.deny) ? cleanList(raw.deny) : [],
-    };
-}
 
 function vfsScopePathForSkill(scope) {
     if (!scope || typeof scope !== 'object') return 'workbench';

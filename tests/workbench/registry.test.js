@@ -373,6 +373,56 @@ describe('workbench index bootstrap', () => {
         outsideBtn.remove();
         unreg();
     });
+
+    test('topbar mode stays lazy on cold start, deduplicates concurrent opens, and cancels stale mounts on deactivate', async () => {
+        const topHolder = document.createElement('div');
+        topHolder.id = 'top-settings-holder';
+        const menu = document.createElement('div');
+        menu.id = 'extensionsMenu';
+        document.body.append(topHolder, menu);
+
+        let registeredApi = null;
+        const ctx = createMockLukerContext({
+            extensionSettings: { workbench: { entryMode: 'topbar', hotkey: 'alt+w' } },
+        });
+        ctx.registerExtensionApi = (_name, api) => { registeredApi = api; };
+        globalThis.Luker = { getContext: () => ctx };
+
+        activate();
+        await ctx.eventSource.emit('APP_READY');
+
+        // Cold start registers public API and entry surfaces without mounting Workbench or loading full style.css
+        expect(registeredApi?.apiVersion).toBe(1);
+        expect(document.getElementById('workbench_topbar_drawer')).not.toBeNull();
+        expect(document.getElementById('luker_workbench_wand_item')).not.toBeNull();
+        expect(document.getElementById('luker-workbench-entry-css')).not.toBeNull();
+        expect(document.querySelector('.wbench')).toBeNull();
+        expect(document.querySelector('link[href*="workbench/style.css"]')).toBeNull();
+        expect(registeredApi.collapse()).toBe(false);
+        expect(document.querySelector('.wbench')).toBeNull();
+
+        // Concurrent opens share one lazy mount and produce a single Workbench window
+        await Promise.all([
+            openWorkbench({ page: 'home' }),
+            openWorkbench({ page: 'ask' }),
+        ]);
+        expect(document.querySelectorAll('.wbench')).toHaveLength(1);
+        expect(document.querySelectorAll('link[href*="workbench/style.css"]')).toHaveLength(1);
+        expect(document.querySelector('.wbench .wb-win').hidden).toBe(false);
+
+        deactivate();
+        expect(document.querySelector('.wbench')).toBeNull();
+        expect(document.getElementById('luker-workbench-entry-css')).toBeNull();
+
+        // Deactivating while a pill-mode lazy mount is in flight must never leave a stale mounted window
+        ctx.extensionSettings.workbench.entryMode = 'pill';
+        document.head.innerHTML = '';
+        activate();
+        deactivate();
+        await new Promise(r => setTimeout(r, 20));
+        expect(document.querySelector('.wbench')).toBeNull();
+        expect(document.querySelector('link[href*="workbench/style.css"]')).toBeNull();
+    });
 });
 
 describe('workbench boundary and locale-data contracts', () => {

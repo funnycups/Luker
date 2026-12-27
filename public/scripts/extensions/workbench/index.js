@@ -6,12 +6,12 @@
 //   - 安全挂载角色卡与世界书原生面板的「AI 帮改」直达按钮。
 // 核心代码不导入本扩展的任何文件。
 
-import { i18n, i18nFormat } from './i18n.js';
+import { entryI18n, entryI18nFormat } from './entry-i18n.js';
+import { ensureWorkbenchEntryStyles, removeWorkbenchEntryStyles } from './entry-styles.js';
 import { createWorkbenchApi } from './api.js';
 import { defaultRegistry, getEntryMode, markFirstRunSimpleDefault, scheduleNotify, setCollapseHandler, setOpenHandler, setPresetPackModalHandler, subscribe } from './registry.js';
-import { ensureWorkbenchStyles, mountWorkbench } from './app.js';
 import { createQuickSetupPrompt } from './model/quick-setup-modal.js';
-import { historyStorage, readSettings, subscribeWorkbenchBindingLifecycle } from './source-luker.js';
+import { historyStorage, readSettings, subscribeWorkbenchBindingLifecycle } from './model/workbench-settings.js';
 import { registerPostReplaceMergeAction } from './post-replace/merge-action.js';
 
 const MENU_ID = 'luker_workbench_wand_item';
@@ -24,6 +24,9 @@ const PRESET_AI_BTN_ID = 'workbench_preset_ai_btn';
 const getContext = () => globalThis.Luker?.getContext?.() ?? globalThis.lukerContext ?? null;
 
 let handle = null;
+let appModulePromise = null;
+let mountPromise = null;
+let activationGeneration = 0;
 let initialized = false;
 let boundCtx = null;
 let boundAppReady = null;
@@ -40,25 +43,49 @@ function workbenchSettings() {
     return ext.workbench ?? ext.luker_workbench;
 }
 
-function mount({ collapsed }) {
-    if (handle) return handle;
-    try {
-        ensureWorkbenchStyles();
-        handle = mountWorkbench({
-            startCollapsed: collapsed,
-            onClose: () => { handle = null; },
+function loadAppModule() {
+    if (!appModulePromise) {
+        appModulePromise = import('./app.js').catch((err) => {
+            appModulePromise = null;
+            throw err;
         });
-        return handle;
-    } catch (err) {
-        console.error('[workbench] failed to open', err);
-        globalThis.toastr?.error?.(String(err?.message || err), i18n('Workbench'));
-        return null;
     }
+    return appModulePromise;
+}
+
+function ensureMounted({ collapsed }) {
+    if (handle) return Promise.resolve(handle);
+    if (mountPromise) return mountPromise;
+    const gen = activationGeneration;
+    const pending = (async () => {
+        try {
+            const { ensureWorkbenchStyles, mountWorkbench } = await loadAppModule();
+            if (!initialized || gen !== activationGeneration) return null;
+            if (handle) return handle;
+            ensureWorkbenchStyles();
+            handle = mountWorkbench({
+                startCollapsed: collapsed,
+                onClose: () => { handle = null; },
+            });
+            return handle;
+        } catch (err) {
+            if (!initialized || gen !== activationGeneration) return null;
+            console.error('[workbench] failed to open', err);
+            globalThis.toastr?.error?.(String(err?.message || err), entryI18n('Workbench'));
+            return null;
+        } finally {
+            if (mountPromise === pending) {
+                mountPromise = null;
+            }
+        }
+    })();
+    mountPromise = pending;
+    return pending;
 }
 
 async function open(opts = null) {
-    const instance = handle || mount({ collapsed: false });
-    if (!instance) return null;
+    const instance = handle || await ensureMounted({ collapsed: false });
+    if (!instance || !initialized) return null;
     if (opts && typeof opts === 'object' && Object.keys(opts).length > 0) {
         const res = await instance.open(opts);
         return res ?? { opened: true };
@@ -103,7 +130,7 @@ function addMenuItem() {
     const iconEl = document.createElement('div');
     iconEl.className = 'fa-solid fa-table-columns extensionsMenuExtensionButton';
     const label = document.createElement('span');
-    label.textContent = i18n('Workbench');
+    label.textContent = entryI18n('Workbench');
     item.append(iconEl, label);
     bindActivate(item, () => open());
     menu.appendChild(item);
@@ -124,7 +151,7 @@ function addTopbarButton() {
     btn.className = 'drawer-icon fa-solid fa-table-columns fa-fw closedIcon';
     btn.tabIndex = 0;
     btn.setAttribute('role', 'button');
-    const tip = i18n('Workbench');
+    const tip = entryI18n('Workbench');
     btn.title = tip;
     btn.setAttribute('aria-label', tip);
     bindActivate(btn, () => toggle());
@@ -173,13 +200,13 @@ function addNativeAiButtons() {
     if (cardBar && !document.getElementById(CARD_AI_BTN_ID)) {
         cardBar.appendChild(createNativeAiButton(
             CARD_AI_BTN_ID,
-            i18n('Edit character card with AI'),
+            entryI18n('Edit character card with AI'),
             () => open({
                 page: 'ask',
                 ws: 'card',
                 chrome: 'focused',
                 returnTo: {
-                    label: i18n('Back to character card'),
+                    label: entryI18n('Back to character card'),
                     drawerIconId: 'rightNavDrawerIcon',
                 },
             }),
@@ -190,16 +217,16 @@ function addNativeAiButtons() {
     if (worldBar && !document.getElementById(WORLD_AI_BTN_ID)) {
         worldBar.appendChild(createNativeAiButton(
             WORLD_AI_BTN_ID,
-            i18n('Edit world book with AI'),
+            entryI18n('Edit world book with AI'),
             () => {
                 const bookName = readSelectedWorldBookName();
                 return open({
                     page: 'ask',
                     ws: 'world',
-                    ...(bookName ? { draft: i18nFormat('Inspect world book "${0}" and help me edit it: ', bookName) } : {}),
+                    ...(bookName ? { draft: entryI18nFormat('Inspect world book "${0}" and help me edit it: ', bookName) } : {}),
                     chrome: 'focused',
                     returnTo: {
-                        label: i18n('Back to world book'),
+                        label: entryI18n('Back to world book'),
                         drawerIconId: 'WIDrawerIcon',
                     },
                 });
@@ -211,13 +238,13 @@ function addNativeAiButtons() {
     if (presetBar && !document.getElementById(PRESET_AI_BTN_ID)) {
         presetBar.appendChild(createNativeAiButton(
             PRESET_AI_BTN_ID,
-            i18n('Edit preset with AI'),
+            entryI18n('Edit preset with AI'),
             () => open({
                 page: 'ask',
                 ws: 'preset',
                 chrome: 'focused',
                 returnTo: {
-                    label: i18n('Back to preset'),
+                    label: entryI18n('Back to preset'),
                     drawerIconId: 'ai-config-button',
                 },
             }),
@@ -238,7 +265,7 @@ function onKeydown(event) {
 
 /** 按当前 entryMode（topbar / pill / menu）即时挂载或卸载入口，免刷新生效。 */
 function syncEntrySurfaces({ refreshHandle = true } = {}) {
-    if (syncingEntry) return;
+    if (syncingEntry) return undefined;
     syncingEntry = true;
     try {
         addMenuItem();
@@ -247,17 +274,21 @@ function syncEntrySurfaces({ refreshHandle = true } = {}) {
         if (mode === 'topbar') {
             addTopbarButton();
             if (refreshHandle) handle?.refresh?.();
-        } else if (mode === 'pill') {
+            return undefined;
+        }
+        if (mode === 'pill') {
             removeTopbarButton();
             if (!handle) {
-                mount({ collapsed: true });
-            } else if (refreshHandle) {
+                return ensureMounted({ collapsed: true });
+            }
+            if (refreshHandle) {
                 handle.refresh?.();
             }
-        } else {
-            removeTopbarButton();
-            if (refreshHandle) handle?.refresh?.();
+            return undefined;
         }
+        removeTopbarButton();
+        if (refreshHandle) handle?.refresh?.();
+        return undefined;
     } finally {
         syncingEntry = false;
     }
@@ -278,10 +309,14 @@ export function activate() {
     readSettings(ctx);
     ctx.registerExtensionApi?.('workbench', createWorkbenchApi(defaultRegistry));
 
+    activationGeneration += 1;
     initialized = true;
     registerPostReplaceMergeAction(ctx, {
         getContext,
-        recordHistory: (entry) => (handle || mount({ collapsed: true }))?.history?.record?.(entry),
+        recordHistory: (entry) => {
+            if (handle) return handle.history?.record?.(entry);
+            return ensureMounted({ collapsed: true }).then((instance) => instance?.history?.record?.(entry));
+        },
     });
     unregisterQuickSetupPrompt?.();
     unregisterQuickSetupPrompt = typeof ctx.registerStartupOnboardingPrompt === 'function'
@@ -293,16 +328,17 @@ export function activate() {
             onApplied: (res) => {
                 defaultRegistry.notify?.();
                 handle?.reload?.();
-                if (res?.bundle?.titleKey) {
+                const bundleLabel = res?.bundleTitle || (res?.bundle?.titleKey ? entryI18n(res.bundle.titleKey) : '');
+                if (bundleLabel) {
                     globalThis.toastr?.success?.(
-                        i18nFormat('Applied "${0}"', i18n(res.bundle.titleKey)),
-                        i18n('Quick Setup'),
+                        entryI18nFormat('Applied "${0}"', bundleLabel),
+                        entryI18n('Quick Setup'),
                     );
                 }
             },
         }))
         : null;
-    ensureWorkbenchStyles();
+    ensureWorkbenchEntryStyles();
 
     if (typeof document !== 'undefined' && !keydownBound) {
         document.addEventListener('keydown', onKeydown);
@@ -310,9 +346,9 @@ export function activate() {
     }
 
     setOpenHandler((opts) => open(opts));
-    setPresetPackModalHandler((opts = {}) => {
-        const instance = handle || mount({ collapsed: true });
-        if (!instance || typeof instance.openPresetPackModal !== 'function') return null;
+    setPresetPackModalHandler(async (opts = {}) => {
+        const instance = handle || await ensureMounted({ collapsed: true });
+        if (!instance || !initialized || typeof instance.openPresetPackModal !== 'function') return null;
         return instance.openPresetPackModal(opts);
     });
     setCollapseHandler(() => {
@@ -326,9 +362,7 @@ export function activate() {
     syncEntrySurfaces();
 
     if (eventSource && eventTypes?.APP_READY) {
-        boundAppReady = () => {
-            syncEntrySurfaces();
-        };
+        boundAppReady = () => syncEntrySurfaces();
         eventSource.on(eventTypes.APP_READY, boundAppReady);
     }
     if (eventSource && eventTypes?.SETTINGS_UPDATED) {
@@ -378,12 +412,15 @@ export function deactivate() {
         document.getElementById(CARD_AI_BTN_ID)?.remove();
         document.getElementById(WORLD_AI_BTN_ID)?.remove();
         document.getElementById(PRESET_AI_BTN_ID)?.remove();
+        removeWorkbenchEntryStyles();
     }
     setOpenHandler(null);
     setPresetPackModalHandler(null);
     setCollapseHandler(null);
     unregisterQuickSetupPrompt?.();
     unregisterQuickSetupPrompt = null;
+    activationGeneration += 1;
+    mountPromise = null;
     handle?.close?.();
     handle = null;
     initialized = false;
