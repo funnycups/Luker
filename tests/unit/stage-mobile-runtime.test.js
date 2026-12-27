@@ -4,11 +4,17 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 
 import {
+    collectBundledRuntimeExternalPackages,
     collectDuplicateOnnxWasmEntries,
     shouldPruneNodeModulesEntry,
     stageMobileRuntime,
     writeDeterministicTar,
 } from '../../scripts/stage-mobile-runtime.mjs';
+import {
+    bundleMobileServer,
+    isJitlessTarget,
+    normalizeMobileTarget,
+} from '../../scripts/bundle-mobile-server.mjs';
 
 function makeTempDir(prefix) {
     return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -539,5 +545,286 @@ describe('stage-mobile-runtime', () => {
             outputDir,
             execFileSyncImpl: fakeGitExec,
         })).toThrow(/lazy\.prebuilt\.111111111111\.js/);
+    });
+
+    test('shouldPruneNodeModulesEntry enforces mobile target pruning while keeping desktop untargeted behavior', () => {
+        expect(normalizeMobileTarget(null)).toBeNull();
+        expect(normalizeMobileTarget('IOS')).toBe('ios');
+        expect(isJitlessTarget('ios')).toBe(true);
+        expect(isJitlessTarget('harmony')).toBe(true);
+        expect(isJitlessTarget('android')).toBe(false);
+        expect(() => normalizeMobileTarget('windows')).toThrow(/Invalid mobile target/);
+
+        // Untargeted / desktop retains native `.node` addons and full toolchain packages
+        expect(shouldPruneNodeModulesEntry('better-sqlite3/build/Release/better_sqlite3.node', false)).toBe(false);
+        expect(shouldPruneNodeModulesEntry('webpack/lib/webpack.js', false)).toBe(false);
+        expect(shouldPruneNodeModulesEntry('sillytavern-transformers/src/transformers.js', false)).toBe(false);
+
+        // All mobile targets prune host `.node` binaries and build/desktop-only packages
+        for (const target of ['android', 'ios', 'harmony']) {
+            expect(shouldPruneNodeModulesEntry('better-sqlite3/build/Release/better_sqlite3.node', false, { target })).toBe(true);
+            expect(shouldPruneNodeModulesEntry('fsevents/fsevents.node', false, { target })).toBe(true);
+            expect(shouldPruneNodeModulesEntry('foo/addon.node', false, { target })).toBe(true);
+            expect(shouldPruneNodeModulesEntry('terser/dist/bundle.min.js', false, { target })).toBe(true);
+            expect(shouldPruneNodeModulesEntry('esbuild/lib/main.js', false, { target })).toBe(true);
+            expect(shouldPruneNodeModulesEntry('@esbuild/darwin-arm64/bin/esbuild', false, { target })).toBe(true);
+            expect(shouldPruneNodeModulesEntry('node-gyp/bin/node-gyp.js', false, { target })).toBe(true);
+            expect(shouldPruneNodeModulesEntry('typescript/lib/typescript.js', false, { target })).toBe(true);
+            expect(shouldPruneNodeModulesEntry('protobufjs/cli/pbjs.js', false, { target })).toBe(true);
+            expect(shouldPruneNodeModulesEntry('just-bash/vendor/cpython-emscripten/python.wasm', false, { target })).toBe(true);
+            expect(shouldPruneNodeModulesEntry('just-bash/dist/bin/just-bash.js', false, { target })).toBe(true);
+
+            // `webpack` and `@rollup/wasm-node` keep only package.json + LICENSE for version reads
+            expect(shouldPruneNodeModulesEntry('webpack', true, { target })).toBe(false);
+            expect(shouldPruneNodeModulesEntry('webpack/package.json', false, { target })).toBe(false);
+            expect(shouldPruneNodeModulesEntry('webpack/LICENSE', false, { target })).toBe(false);
+            expect(shouldPruneNodeModulesEntry('webpack/lib', true, { target })).toBe(true);
+            expect(shouldPruneNodeModulesEntry('webpack/lib/webpack.js', false, { target })).toBe(true);
+            expect(shouldPruneNodeModulesEntry('@rollup/wasm-node/package.json', false, { target })).toBe(false);
+            expect(shouldPruneNodeModulesEntry('@rollup/wasm-node/dist/wasm-node/bindings_wasm_bg.wasm', false, { target })).toBe(true);
+
+            // KaTeX static route needs `dist/**` only
+            expect(shouldPruneNodeModulesEntry('katex/dist/katex.min.css', false, { target })).toBe(false);
+            expect(shouldPruneNodeModulesEntry('katex/dist/fonts/KaTeX_Main-Regular.woff2', false, { target })).toBe(false);
+            expect(shouldPruneNodeModulesEntry('katex/src', true, { target })).toBe(true);
+            expect(shouldPruneNodeModulesEntry('katex/contrib', true, { target })).toBe(true);
+
+            // Browser tokenizer static assets stay available on every mobile target
+            expect(shouldPruneNodeModulesEntry('tiktoken/lite/tiktoken_bg.wasm', false, { target })).toBe(false);
+            expect(shouldPruneNodeModulesEntry('tiktoken/encoders/o200k_base.json', false, { target })).toBe(false);
+            expect(shouldPruneNodeModulesEntry('js-tiktoken/dist/lite.cjs', false, { target })).toBe(false);
+            expect(shouldPruneNodeModulesEntry('@agnai/web-tokenizers/lib/index.js', false, { target })).toBe(false);
+            expect(shouldPruneNodeModulesEntry('@agnai/sentencepiece-js/dist/index.js', false, { target })).toBe(false);
+        }
+
+        // Android keeps JIT/WASM packages (minus browser-only bundles)
+        expect(shouldPruneNodeModulesEntry('sillytavern-transformers/src/transformers.js', false, { target: 'android' })).toBe(false);
+        expect(shouldPruneNodeModulesEntry('sillytavern-transformers/dist/ort-wasm.wasm', false, { target: 'android' })).toBe(false);
+        expect(shouldPruneNodeModulesEntry('sillytavern-transformers/dist/transformers.min.js', false, { target: 'android' })).toBe(true);
+        expect(shouldPruneNodeModulesEntry('onnxruntime-web/dist/ort-web.node.js', false, { target: 'android' })).toBe(false);
+        expect(shouldPruneNodeModulesEntry('onnxruntime-web/dist/ort.js', false, { target: 'android' })).toBe(true);
+        expect(shouldPruneNodeModulesEntry('@jimp/wasm-webp/dist/index.js', false, { target: 'android' })).toBe(false);
+        expect(shouldPruneNodeModulesEntry('@jsquash/webp/codec/dec/webp_dec.wasm', false, { target: 'android' })).toBe(false);
+
+        // Jitless targets (`ios`, `harmony`) prune WASM-only packages completely
+        for (const target of ['ios', 'harmony']) {
+            expect(shouldPruneNodeModulesEntry('sillytavern-transformers', true, { target })).toBe(true);
+            expect(shouldPruneNodeModulesEntry('onnxruntime-web', true, { target })).toBe(true);
+            expect(shouldPruneNodeModulesEntry('onnx-proto', true, { target })).toBe(true);
+            expect(shouldPruneNodeModulesEntry('protobufjs', true, { target })).toBe(true);
+            expect(shouldPruneNodeModulesEntry('jimp', true, { target })).toBe(true);
+            expect(shouldPruneNodeModulesEntry('@jimp/wasm-webp', true, { target })).toBe(true);
+            expect(shouldPruneNodeModulesEntry('@jimp/wasm-png', true, { target })).toBe(true);
+            expect(shouldPruneNodeModulesEntry('@jsquash', true, { target })).toBe(true);
+            expect(shouldPruneNodeModulesEntry('sql.js', true, { target })).toBe(true);
+        }
+    });
+
+    test('stageMobileRuntime target mode restricts node_modules to external runtime closure and prunes jitless/native artifacts', () => {
+        const repoRoot = makeTempDir('luker-stage-target-repo-');
+        const iosOut = makeTempDir('luker-stage-target-ios-');
+        const androidOut = makeTempDir('luker-stage-target-android-');
+        tempDirs.push(repoRoot, iosOut, androidOut);
+        const fakeGitExec = makeMinimalStageRepo(repoRoot);
+        writeValidBundleOutput(path.join(repoRoot, 'dist', '_prebuilt-bundles'));
+
+        fs.writeFileSync(
+            path.join(repoRoot, 'package-lock.json'),
+            JSON.stringify({
+                name: 'luker',
+                lockfileVersion: 3,
+                packages: {
+                    '': { name: 'luker' },
+                    'node_modules/lodash': { version: '4.18.1' },
+                    'node_modules/katex': { version: '0.19.1' },
+                    'node_modules/webpack': { version: '5.106.1' },
+                    'node_modules/@rollup/wasm-node': { version: '4.70.2' },
+                    'node_modules/write-file-atomic': { version: '5.0.1', dependencies: { imurmurhash: '^0.1.4' } },
+                    'node_modules/imurmurhash': { version: '0.1.4' },
+                    'node_modules/better-sqlite3': { version: '12.10.0' },
+                    'node_modules/sillytavern-transformers': { version: '2.14.6', dependencies: { jimp: '^0.22.10', 'onnxruntime-web': '1.14.0' } },
+                    'node_modules/onnxruntime-web': { version: '1.14.0', dependencies: { 'onnx-proto': '^4.0.4' } },
+                    'node_modules/onnx-proto': { version: '4.0.4', dependencies: { protobufjs: '^7.2.4' } },
+                    'node_modules/protobufjs': { version: '7.2.4' },
+                    'node_modules/jimp': { version: '0.22.10', dependencies: { '@jimp/custom': '^0.22.10' } },
+                    'node_modules/@jimp/custom': { version: '0.22.10', dependencies: { strtok3: '^6.3.0' } },
+                    'node_modules/@jimp/custom/node_modules/strtok3': { version: '6.3.0', dependencies: { 'peek-readable': '^4.1.0' } },
+                    'node_modules/@jimp/custom/node_modules/peek-readable': { version: '4.1.0' },
+                },
+            }),
+        );
+
+        const mk = (rel, content = 'module.exports = {};\n') => {
+            const full = path.join(repoRoot, 'node_modules', rel);
+            fs.mkdirSync(path.dirname(full), { recursive: true });
+            fs.writeFileSync(full, content);
+        };
+        mk('lodash/index.js');
+        mk('katex/package.json', '{"name":"katex"}');
+        mk('katex/dist/katex.min.css', '/* css */');
+        mk('katex/src/ParseError.js');
+        mk('webpack/package.json', '{"name":"webpack","version":"5.106.1"}');
+        mk('webpack/lib/webpack.js');
+        mk('@rollup/wasm-node/package.json', '{"name":"@rollup/wasm-node","version":"4.70.2"}');
+        mk('@rollup/wasm-node/dist/wasm-node/bindings_wasm_bg.wasm', 'wasm');
+        mk('write-file-atomic/lib/index.js');
+        mk('imurmurhash/imurmurhash.js');
+        mk('better-sqlite3/build/Release/better_sqlite3.node', 'macho');
+        mk('sillytavern-transformers/src/transformers.js');
+        mk('sillytavern-transformers/dist/transformers.min.js');
+        mk('onnxruntime-web/dist/ort-web.node.js');
+        mk('onnxruntime-web/dist/ort.js');
+        mk('protobufjs/minimal.js');
+        mk('protobufjs/cli/pbjs.js');
+        mk('jimp/dist/index.js');
+        mk('@jimp/custom/dist/index.js');
+        mk('@jimp/custom/node_modules/strtok3/lib/index.js');
+        mk('@jimp/custom/node_modules/peek-readable/lib/index.js');
+
+        // Ancestor node_modules walk must resolve sibling nested dependency `peek-readable`.
+        const androidAllowed = collectBundledRuntimeExternalPackages(repoRoot, 'android');
+        expect(androidAllowed.has('@jimp/custom/node_modules/peek-readable')).toBe(true);
+
+        const stubBundleServer = ({ outputDir }) => {
+            fs.mkdirSync(path.join(outputDir, 'src'), { recursive: true });
+            fs.writeFileSync(path.join(outputDir, 'server.js'), 'import "./src/server-main.js";\n');
+            fs.writeFileSync(path.join(outputDir, 'plugins.js'), 'import "./src/plugins-cli.js";\n');
+            fs.writeFileSync(path.join(outputDir, 'src', 'server-main.js'), 'export const bundled = true;\n');
+            return { fileCount: 3, bundleBytes: 120, chunkCount: 1, copiedAssetCount: 0 };
+        };
+
+        const iosStats = stageMobileRuntime({
+            repoRoot,
+            outputDir: iosOut,
+            target: 'ios',
+            bundleServerImpl: stubBundleServer,
+            execFileSyncImpl: fakeGitExec,
+        });
+        expect(iosStats.target).toBe('ios');
+        expect(iosStats.bundledServer).toBe(true);
+        expect(fs.existsSync(path.join(iosOut, 'node_modules', 'katex', 'dist', 'katex.min.css'))).toBe(true);
+        expect(fs.existsSync(path.join(iosOut, 'node_modules', 'katex', 'src'))).toBe(false);
+        expect(fs.existsSync(path.join(iosOut, 'node_modules', 'webpack', 'package.json'))).toBe(true);
+        expect(fs.existsSync(path.join(iosOut, 'node_modules', 'webpack', 'lib'))).toBe(false);
+        expect(fs.existsSync(path.join(iosOut, 'node_modules', '@rollup', 'wasm-node', 'package.json'))).toBe(true);
+        expect(fs.existsSync(path.join(iosOut, 'node_modules', '@rollup', 'wasm-node', 'dist'))).toBe(false);
+        expect(fs.existsSync(path.join(iosOut, 'node_modules', 'write-file-atomic', 'lib', 'index.js'))).toBe(true);
+        expect(fs.existsSync(path.join(iosOut, 'node_modules', 'imurmurhash', 'imurmurhash.js'))).toBe(true);
+        // Bundled-only, native, and jitless-WASM packages are all stripped on iOS
+        expect(fs.existsSync(path.join(iosOut, 'node_modules', 'lodash'))).toBe(false);
+        expect(fs.existsSync(path.join(iosOut, 'node_modules', 'better-sqlite3'))).toBe(false);
+        expect(fs.existsSync(path.join(iosOut, 'node_modules', 'sillytavern-transformers'))).toBe(false);
+        expect(fs.existsSync(path.join(iosOut, 'node_modules', 'onnxruntime-web'))).toBe(false);
+        expect(fs.existsSync(path.join(iosOut, 'node_modules', 'protobufjs'))).toBe(false);
+
+        const androidStats = stageMobileRuntime({
+            repoRoot,
+            outputDir: androidOut,
+            target: 'android',
+            bundleServerImpl: stubBundleServer,
+            execFileSyncImpl: fakeGitExec,
+        });
+        expect(androidStats.target).toBe('android');
+        expect(androidStats.bundledServer).toBe(true);
+        expect(fs.existsSync(path.join(androidOut, 'node_modules', 'sillytavern-transformers', 'src', 'transformers.js'))).toBe(true);
+        expect(fs.existsSync(path.join(androidOut, 'node_modules', 'sillytavern-transformers', 'dist', 'transformers.min.js'))).toBe(false);
+        expect(fs.existsSync(path.join(androidOut, 'node_modules', 'onnxruntime-web', 'dist', 'ort-web.node.js'))).toBe(true);
+        expect(fs.existsSync(path.join(androidOut, 'node_modules', 'onnxruntime-web', 'dist', 'ort.js'))).toBe(false);
+        expect(fs.existsSync(path.join(androidOut, 'node_modules', 'protobufjs', 'minimal.js'))).toBe(true);
+        expect(fs.existsSync(path.join(androidOut, 'node_modules', 'protobufjs', 'cli'))).toBe(false);
+        expect(fs.existsSync(path.join(androidOut, 'node_modules', '@jimp', 'custom', 'node_modules', 'peek-readable', 'lib', 'index.js'))).toBe(true);
+        expect(fs.existsSync(path.join(androidOut, 'node_modules', 'better-sqlite3'))).toBe(false);
+        expect(fs.existsSync(path.join(androidOut, 'node_modules', 'lodash'))).toBe(false);
+    });
+
+    test('bundleMobileServer bundles server entries, aligns relative paths, and emits explicit unavailability errors on jitless/mobile', async () => {
+        const repoRoot = makeTempDir('luker-bundle-server-repo-');
+        const outDir = makeTempDir('luker-bundle-server-out-');
+        tempDirs.push(repoRoot, outDir);
+
+        fs.writeFileSync(path.join(repoRoot, 'package.json'), JSON.stringify({ name: 'luker', type: 'module', version: '2.11.0' }));
+        fs.writeFileSync(path.join(repoRoot, 'server.js'), [
+            'import { serverDirectory } from "./src/server-directory.js";',
+            'import { cliTag } from "./src/command-line.js";',
+            'import { mainInfo } from "./src/server-main.js";',
+            'console.log(JSON.stringify({ serverDirectory, cliTag, ...mainInfo }));',
+        ].join('\n'));
+        fs.writeFileSync(path.join(repoRoot, 'plugins.js'), [
+            'import path from "node:path";',
+            'import { fileURLToPath } from "node:url";',
+            'import { serverDirectory } from "./src/server-directory.js";',
+            'const __dirname = import.meta.dirname ?? path.dirname(fileURLToPath(import.meta.url));',
+            'console.log(JSON.stringify({ pluginsDir: __dirname, serverDirectory }));',
+        ].join('\n'));
+
+        const writeSrc = (rel, content) => {
+            const full = path.join(repoRoot, 'src', rel);
+            fs.mkdirSync(path.dirname(full), { recursive: true });
+            fs.writeFileSync(full, content);
+        };
+        writeSrc('server-directory.js', [
+            'import path from "node:path";',
+            'import { fileURLToPath } from "node:url";',
+            'export const serverDirectory = path.dirname(import.meta.dirname ?? path.dirname(fileURLToPath(import.meta.url)));',
+        ].join('\n'));
+        writeSrc('command-line.js', 'export const cliTag = "cli-ok";\n');
+        writeSrc('storage/engines/sqlite-schema.js', [
+            'import path from "node:path";',
+            'import { fileURLToPath } from "node:url";',
+            'const __dirname = path.dirname(fileURLToPath(import.meta.url));',
+            'const MIGRATIONS_DIR = path.join(__dirname, \'migrations\');',
+            'export const sqliteMigrationsDir = MIGRATIONS_DIR;',
+        ].join('\n'));
+        writeSrc('storage/engines/migrations/sqlite/0001-initial.sql', 'SELECT 1;\n');
+        writeSrc('tokenizers/sample.json', '{}\n');
+        writeSrc('sync/backends/s3/verify-runner.js', [
+            'const WORKER_URL = new URL(\'./verify-worker.js\', import.meta.url);',
+            'export const workerUrlHref = WORKER_URL.href;',
+        ].join('\n'));
+        writeSrc('sync/backends/s3/verify-worker.js', 'export const workerReady = true;\n');
+        writeSrc('ai/vfs/index.js', [
+            'import path from "node:path";',
+            'import { fileURLToPath } from "node:url";',
+            'const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));',
+            'const DEFAULT_REPO_ROOT = path.resolve(MODULE_DIR, \'..\', \'..\', \'..\');',
+            'export const vfsRepoRoot = DEFAULT_REPO_ROOT;',
+        ].join('\n'));
+        writeSrc('server-main.js', [
+            'import Database from "better-sqlite3";',
+            'import { pipeline } from "sillytavern-transformers";',
+            'import { sqliteMigrationsDir } from "./storage/engines/sqlite-schema.js";',
+            'import { workerUrlHref } from "./sync/backends/s3/verify-runner.js";',
+            'import { vfsRepoRoot } from "./ai/vfs/index.js";',
+            'let sqliteErr = null;',
+            'try { new Database(":memory:"); } catch (e) { sqliteErr = e.message; }',
+            'let transformersErr = null;',
+            'try { pipeline("feature-extraction"); } catch (e) { transformersErr = e.message; }',
+            'export const mainInfo = { sqliteMigrationsDir, workerUrlHref, vfsRepoRoot, sqliteErr, transformersErr };',
+        ].join('\n'));
+
+        const stats = await bundleMobileServer({
+            repoRoot,
+            outputDir: outDir,
+            target: 'ios',
+        });
+        fs.writeFileSync(path.join(outDir, 'package.json'), JSON.stringify({ name: 'luker', type: 'module', version: '2.11.0' }));
+        expect(stats.chunkCount).toBeGreaterThanOrEqual(4);
+        expect(fs.existsSync(path.join(outDir, 'src', 'storage', 'engines', 'migrations', 'sqlite', '0001-initial.sql'))).toBe(true);
+        expect(fs.existsSync(path.join(outDir, 'src', 'tokenizers', 'sample.json'))).toBe(true);
+        expect(fs.existsSync(path.join(outDir, 'src', 'sync', 'backends', 's3', 'verify-worker.js'))).toBe(true);
+
+        const realOutDir = fs.realpathSync(outDir);
+        const serverOut = JSON.parse(execFileSync(process.execPath, [path.join(outDir, 'server.js')], { encoding: 'utf8' }));
+        expect(fs.realpathSync(serverOut.serverDirectory)).toBe(realOutDir);
+        expect(serverOut.cliTag).toBe('cli-ok');
+        expect(fs.realpathSync(serverOut.sqliteMigrationsDir)).toBe(path.join(realOutDir, 'src', 'storage', 'engines', 'migrations'));
+        expect(fs.realpathSync(serverOut.vfsRepoRoot)).toBe(realOutDir);
+        expect(serverOut.workerUrlHref.endsWith('/src/sync/backends/s3/verify-worker.js')).toBe(true);
+        expect(serverOut.sqliteErr).toMatch(/better-sqlite3 native addon is unavailable on mobile target "ios"/);
+        expect(serverOut.transformersErr).toMatch(/sillytavern-transformers requires WebAssembly, which is unavailable on jitless target "ios"/);
+
+        const pluginsOut = JSON.parse(execFileSync(process.execPath, [path.join(outDir, 'plugins.js')], { encoding: 'utf8' }));
+        expect(fs.realpathSync(pluginsOut.pluginsDir)).toBe(realOutDir);
+        expect(fs.realpathSync(pluginsOut.serverDirectory)).toBe(realOutDir);
     });
 });

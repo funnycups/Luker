@@ -12,10 +12,17 @@ import {
     resolveLatestBundleOutputDir,
     validateBundleOutputDir,
 } from '../src/frontend-bundles/prebuilt.js';
+import {
+    getRequiredExternalRuntimePackages,
+    isJitlessTarget,
+    normalizeMobileTarget,
+} from './bundle-mobile-server.mjs';
 
 export const RUNTIME_TREE_VERSION_FILE = '.runtime-tree-version';
 export const PACKAGED_RUNTIME_TREE_VERSION_FILE = 'runtime-tree-version.txt';
 export const PACKAGED_RUNTIME_BUNDLE_SIZE_FILE = 'runtime-bundle-size.txt';
+
+const BUNDLE_MOBILE_SERVER_SCRIPT = fileURLToPath(new URL('./bundle-mobile-server.mjs', import.meta.url));
 
 const TOP_LEVEL_ITEMS = [
     'server.js',
@@ -24,6 +31,12 @@ const TOP_LEVEL_ITEMS = [
     'package-lock.json',
     'plugins.js',
     'src',
+];
+
+const BUNDLED_SERVER_TOP_LEVEL_ITEMS = [
+    'webpack.config.js',
+    'package.json',
+    'package-lock.json',
 ];
 
 const GIT_DERIVED_SHIPPABLE_ROOTS = ['public', 'default', 'plugins'];
@@ -204,6 +217,193 @@ const PRUNED_JS_TIKTOKEN_DIST_FILES = new Set([
     'index.cjs',
 ]);
 
+const MOBILE_PRUNED_PACKAGES = new Set([
+    'better-sqlite3',
+    'fsevents',
+    'terser',
+    'esbuild',
+    '@esbuild',
+    'node-gyp',
+    'typescript',
+]);
+
+const MOBILE_PACKAGE_JSON_ONLY_PACKAGES = new Set([
+    'webpack',
+    '@rollup/wasm-node',
+]);
+
+const JITLESS_PRUNED_PACKAGES = new Set([
+    'sillytavern-transformers',
+    'onnxruntime-web',
+    'onnx-proto',
+    'protobufjs',
+    'jimp',
+    '@jimp/wasm-webp',
+    '@jimp/wasm-png',
+    '@jimp/wasm-jpeg',
+    '@jimp/wasm-avif',
+    '@jsquash',
+    'sql.js',
+]);
+
+// Browser-only UMD/ES5/WebGL bundles inside `onnxruntime-web/dist/` that Node's
+// `dist/ort-web.node.js` entry never loads.
+const PRUNED_ONNXRUNTIME_BROWSER_DIST_FILES = new Set([
+    'ort.js',
+    'ort.min.js',
+    'ort.es5.min.js',
+    'ort.es6.min.js',
+    'ort-web.js',
+    'ort-web.min.js',
+    'ort-web.es5.min.js',
+    'ort-web.es6.min.js',
+    'ort.webgl.min.js',
+    'ort.wasm.min.js',
+    'ort.wasm-core.min.js',
+]);
+
+// Browser-only webpack bundles inside `sillytavern-transformers/dist/`; Node
+// loads `main: "./src/transformers.js"` and only reads `dist/ort-wasm*.wasm`.
+const PRUNED_TRANSFORMERS_BROWSER_DIST_FILES = new Set([
+    'transformers.js',
+    'transformers.min.js',
+]);
+
+function isComplianceFilename(lowerBase) {
+    for (const prefix of PRESERVED_COMPLIANCE_PREFIXES) {
+        if (
+            lowerBase === prefix ||
+            lowerBase.startsWith(`${prefix}.`) ||
+            lowerBase.startsWith(`${prefix}-`) ||
+            lowerBase.startsWith(`${prefix}_`)
+        ) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function getTopLevelPackageKey(segments) {
+    if (segments.length === 0) {
+        return '';
+    }
+    if (segments[0].startsWith('@')) {
+        return segments.length >= 2 ? `${segments[0]}/${segments[1]}` : segments[0];
+    }
+    return segments[0];
+}
+
+function getPackageInnerSegments(segments) {
+    if (segments.length === 0) {
+        return [];
+    }
+    if (segments[0].startsWith('@')) {
+        return segments.slice(2);
+    }
+    return segments.slice(1);
+}
+
+/**
+ * Target-aware pruning rules inside `node_modules/` for mobile platforms.
+ * Desktop / untargeted invocations (`target === null`) skip these rules so
+ * host native addons and full desktop toolchains stay untouched.
+ *
+ * @param {string[]} segments
+ * @param {boolean} isDirectory
+ * @param {'android' | 'ios' | 'harmony' | null} target
+ * @returns {boolean}
+ */
+function shouldPruneMobileTargetEntry(segments, isDirectory, target) {
+    if (!target || segments.length === 0) {
+        return false;
+    }
+
+    const scopeOrPkg = segments[0];
+    const pkgKey = getTopLevelPackageKey(segments);
+    const inner = getPackageInnerSegments(segments);
+    const lowerBase = segments[segments.length - 1].toLowerCase();
+
+    // Never ship desktop/host-compiled native `.node` binaries into mobile runtimes.
+    if (!isDirectory && lowerBase.endsWith('.node')) {
+        return true;
+    }
+
+    if (MOBILE_PRUNED_PACKAGES.has(scopeOrPkg) || MOBILE_PRUNED_PACKAGES.has(pkgKey)) {
+        return true;
+    }
+
+    // Mobile apps ship prebuilt frontend bundles, so webpack and @rollup/wasm-node
+    // code/WASM are never executed; keep only `package.json` (+ compliance files)
+    // because `src/frontend-bundles/index.js` reads their versions at module init.
+    if (MOBILE_PACKAGE_JSON_ONLY_PACKAGES.has(pkgKey)) {
+        if (inner.length === 0) {
+            return false;
+        }
+        if (isDirectory) {
+            return true;
+        }
+        return inner.length !== 1 || (inner[0] !== 'package.json' && !isComplianceFilename(inner[0].toLowerCase()));
+    }
+
+    // KaTeX static route (`/lib/katex`) serves only `katex/dist/**`.
+    if (pkgKey === 'katex' && inner.length > 0) {
+        const first = inner[0];
+        if (first !== 'dist' && first !== 'package.json' && !isComplianceFilename(first.toLowerCase())) {
+            return true;
+        }
+    }
+
+    // `@agnai/web-tokenizers` static route serves `lib/**`; `@agnai/sentencepiece-js` serves `dist/index.js`.
+    if (pkgKey === '@agnai/web-tokenizers' && inner.length > 0) {
+        const first = inner[0];
+        if (first !== 'lib' && first !== 'package.json' && !isComplianceFilename(first.toLowerCase())) {
+            return true;
+        }
+    }
+    if (pkgKey === '@agnai/sentencepiece-js' && inner.length > 0) {
+        const first = inner[0];
+        if (first !== 'dist' && first !== 'package.json' && !isComplianceFilename(first.toLowerCase())) {
+            return true;
+        }
+    }
+
+    // Luker disables `just-bash` Python execution and never launches its CLI bin.
+    if (pkgKey === 'just-bash' && inner.length > 0) {
+        if (inner[0] === 'vendor' || (inner[0] === 'dist' && inner[1] === 'bin')) {
+            return true;
+        }
+    }
+
+    // `onnx-proto` only imports `protobufjs/minimal`; `protobufjs/cli` and `bin`
+    // ship >2,000 codegen CLI files (including its own eslint/uglify-js tree).
+    if (pkgKey === 'protobufjs' && inner.length > 0) {
+        if (inner[0] === 'cli' || inner[0] === 'bin') {
+            return true;
+        }
+    }
+
+    // Prune browser-only UMD/WebGL bundles inside onnxruntime-web and transformers
+    // on JIT mobile targets (`android`); Node uses `ort-web.node.js` and `src/transformers.js`.
+    if (pkgKey === 'onnxruntime-web' && !isDirectory && inner.length === 2 && inner[0] === 'dist') {
+        if (PRUNED_ONNXRUNTIME_BROWSER_DIST_FILES.has(inner[1])) {
+            return true;
+        }
+    }
+    if (pkgKey === 'sillytavern-transformers' && !isDirectory && inner.length === 2 && inner[0] === 'dist') {
+        if (PRUNED_TRANSFORMERS_BROWSER_DIST_FILES.has(inner[1])) {
+            return true;
+        }
+    }
+
+    if (isJitlessTarget(target)) {
+        if (JITLESS_PRUNED_PACKAGES.has(scopeOrPkg) || JITLESS_PRUNED_PACKAGES.has(pkgKey)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 /**
  * Prunes duplicate tiktoken / js-tiktoken bundles from mobile runtimes.
  * Both server WASM (`tiktoken/lite`), browser Worker WASM, and `--jitless`
@@ -249,13 +449,19 @@ function shouldPruneRedundantTiktokenEntry(segments, isDirectory) {
  *
  * @param {string} relativePath Relative path inside `node_modules` using forward slashes
  * @param {boolean} isDirectory Whether the entry is a directory
+ * @param {{ target?: 'android' | 'ios' | 'harmony' | null }} [options]
  * @returns {boolean}
  */
-export function shouldPruneNodeModulesEntry(relativePath, isDirectory) {
+export function shouldPruneNodeModulesEntry(relativePath, isDirectory, options = {}) {
     const normalized = relativePath.replaceAll(path.sep, '/');
     const segments = normalized.split('/').filter(Boolean);
     if (segments.length === 0) {
         return false;
+    }
+
+    const target = normalizeMobileTarget(options?.target);
+    if (shouldPruneMobileTargetEntry(segments, isDirectory, target)) {
+        return true;
     }
 
     if (shouldPruneRedundantTiktokenEntry(segments, isDirectory)) {
@@ -276,15 +482,8 @@ export function shouldPruneNodeModulesEntry(relativePath, isDirectory) {
         return !isPackageRootSegment(segments, lastIndex) && PRUNED_NODE_MODULES_DIR_NAMES.has(lowerBase);
     }
 
-    for (const prefix of PRESERVED_COMPLIANCE_PREFIXES) {
-        if (
-            lowerBase === prefix ||
-            lowerBase.startsWith(`${prefix}.`) ||
-            lowerBase.startsWith(`${prefix}-`) ||
-            lowerBase.startsWith(`${prefix}_`)
-        ) {
-            return false;
-        }
+    if (isComplianceFilename(lowerBase)) {
+        return false;
     }
 
     if (PRUNED_NODE_MODULES_EXACT_NAMES.has(lowerBase)) {
@@ -391,6 +590,121 @@ function isUnderDevOnlyPackage(relToNodeModules, devPrefixes) {
     }
     const normalized = relToNodeModules.replaceAll(path.sep, '/');
     return devPrefixes.has(normalized);
+}
+
+/**
+ * Resolve a dependency `dep` from a lockfile package key `current` following
+ * Node's ancestor `node_modules` resolution walk.
+ *
+ * @param {string} current
+ * @param {string} dep
+ * @param {Map<string, Set<string>>} adj
+ * @returns {string | null}
+ */
+function resolveLockfileDepKey(current, dep, adj) {
+    const ownNested = `${current}/node_modules/${dep}`;
+    if (adj.has(ownNested)) {
+        return ownNested;
+    }
+    const parts = current.split('/node_modules/');
+    for (let i = parts.length - 1; i >= 1; i--) {
+        const ancestor = `${parts.slice(0, i).join('/node_modules/')}/node_modules/${dep}`;
+        if (adj.has(ancestor)) {
+            return ancestor;
+        }
+    }
+    if (adj.has(dep)) {
+        return dep;
+    }
+    return null;
+}
+
+/**
+ * Compute the transitive set of `node_modules/` package keys that must stay
+ * on disk when the server has been bundled with esbuild (externalized runtime
+ * packages + static asset packages + `webpack`/`@rollup/wasm-node` version
+ * markers).
+ *
+ * @param {string} repoRoot
+ * @param {'android' | 'ios' | 'harmony' | null} target
+ * @returns {Set<string>}
+ */
+export function collectBundledRuntimeExternalPackages(repoRoot, target) {
+    const roots = [
+        ...getRequiredExternalRuntimePackages(target),
+        ...MOBILE_PACKAGE_JSON_ONLY_PACKAGES,
+    ];
+    const allowed = new Set(roots);
+
+    const lockPath = path.join(repoRoot, 'package-lock.json');
+    if (!fs.existsSync(lockPath)) {
+        return allowed;
+    }
+
+    const lockData = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+    const packages = lockData?.packages;
+    if (!packages || typeof packages !== 'object') {
+        return allowed;
+    }
+
+    const adj = new Map();
+    for (const [pkgPath, meta] of Object.entries(packages)) {
+        if (!pkgPath.startsWith('node_modules/') || !meta || typeof meta !== 'object') {
+            continue;
+        }
+        const key = pkgPath.slice('node_modules/'.length);
+        const deps = new Set([
+            ...Object.keys(meta.dependencies || {}),
+            ...Object.keys(meta.optionalDependencies || {}),
+        ]);
+        adj.set(key, deps);
+    }
+
+    // Do not walk dependencies of package.json-only markers (webpack, @rollup/wasm-node).
+    const queue = getRequiredExternalRuntimePackages(target).filter((pkg) => adj.has(pkg));
+    const visited = new Set();
+    while (queue.length > 0) {
+        const current = queue.shift();
+        if (visited.has(current)) {
+            continue;
+        }
+        visited.add(current);
+        allowed.add(current);
+        const topKey = getTopLevelPackageKey(current.split('/'));
+        if (topKey) {
+            allowed.add(topKey);
+        }
+
+        for (const dep of adj.get(current) || []) {
+            const resolved = resolveLockfileDepKey(current, dep, adj);
+            if (resolved && !visited.has(resolved)) {
+                queue.push(resolved);
+            }
+        }
+    }
+
+    return allowed;
+}
+
+function defaultRunBundleMobileServer({ repoRoot, outputDir, target }) {
+    const args = [
+        BUNDLE_MOBILE_SERVER_SCRIPT,
+        '--repo-root',
+        repoRoot,
+        '--output-dir',
+        outputDir,
+    ];
+    if (target) {
+        args.push('--target', target);
+    }
+    const stdout = execFileSync(process.execPath, args, {
+        cwd: repoRoot,
+        encoding: 'utf8',
+        maxBuffer: 16 * 1024 * 1024,
+    });
+    const lines = stdout.trim().split('\n').filter(Boolean);
+    const lastLine = lines[lines.length - 1];
+    return JSON.parse(lastLine);
 }
 
 export function listGitShippableFiles(repoRoot, relativeRoot, execFileSyncImpl = execFileSync) {
@@ -613,6 +927,9 @@ export function writeDeterministicTar(sourceDir, tarFilePath) {
  * @param {string} [options.tarPath]
  * @param {string} [options.tarSizeFilePath]
  * @param {string} [options.versionFilePath]
+ * @param {'android' | 'ios' | 'harmony' | null} [options.target]
+ * @param {boolean} [options.bundleServer]
+ * @param {Function} [options.bundleServerImpl]
  * @param {Function} [options.execFileSyncImpl]
  * @param {NodeJS.ProcessEnv} [options.env]
  */
@@ -623,6 +940,9 @@ export function stageMobileRuntime({
     tarPath = null,
     tarSizeFilePath = null,
     versionFilePath = null,
+    target = null,
+    bundleServer = undefined,
+    bundleServerImpl = defaultRunBundleMobileServer,
     execFileSyncImpl = execFileSync,
     env = process.env,
 }) {
@@ -630,11 +950,17 @@ export function stageMobileRuntime({
         throw new Error('stageMobileRuntime requires repoRoot and outputDir');
     }
 
+    const normalizedTarget = normalizeMobileTarget(target);
+    const shouldBundleServer = bundleServer === undefined
+        ? normalizedTarget !== null
+        : Boolean(bundleServer);
+
     fs.rmSync(outputDir, { recursive: true, force: true });
     fs.mkdirSync(outputDir, { recursive: true });
 
     let fileCount = 0;
     let prunedCount = 0;
+    let serverBundleStats = null;
 
     function copyFileCounted(src, dest) {
         fs.mkdirSync(path.dirname(dest), { recursive: true });
@@ -656,7 +982,8 @@ export function stageMobileRuntime({
         }
     }
 
-    for (const item of TOP_LEVEL_ITEMS) {
+    const topLevelItems = shouldBundleServer ? BUNDLED_SERVER_TOP_LEVEL_ITEMS : TOP_LEVEL_ITEMS;
+    for (const item of topLevelItems) {
         const src = path.join(repoRoot, item);
         if (!fs.existsSync(src)) {
             throw new Error(`Missing required runtime item: ${src}`);
@@ -668,6 +995,15 @@ export function stageMobileRuntime({
         } else {
             copyFileCounted(src, dst);
         }
+    }
+
+    if (shouldBundleServer) {
+        serverBundleStats = bundleServerImpl({
+            repoRoot,
+            outputDir,
+            target: normalizedTarget,
+        });
+        fileCount += serverBundleStats.fileCount;
     }
 
     for (const relativeRoot of GIT_DERIVED_SHIPPABLE_ROOTS) {
@@ -758,6 +1094,16 @@ export function stageMobileRuntime({
     }
     const devPrefixes = collectDevOnlyNodeModulePrefixes(repoRoot);
     const duplicateOnnxWasmPaths = collectDuplicateOnnxWasmEntries(nodeModulesSrc);
+    const allowedExternalPackages = shouldBundleServer
+        ? collectBundledRuntimeExternalPackages(repoRoot, normalizedTarget)
+        : null;
+    const allowedExternalScopes = allowedExternalPackages
+        ? new Set(
+            [...allowedExternalPackages]
+                .filter((pkg) => pkg.startsWith('@') && pkg.includes('/'))
+                .map((pkg) => pkg.split('/')[0]),
+        )
+        : null;
     const nodeModulesDst = path.join(outputDir, 'node_modules');
 
     function copyPrunedNodeModules(currentSrc, currentDst, relPrefix) {
@@ -772,6 +1118,25 @@ export function stageMobileRuntime({
             }
 
             const relPath = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+            if (allowedExternalPackages) {
+                if (relPrefix === '') {
+                    if (entry.name.startsWith('@')) {
+                        if (!allowedExternalScopes.has(entry.name)) {
+                            prunedCount += 1;
+                            continue;
+                        }
+                    } else if (!allowedExternalPackages.has(entry.name)) {
+                        prunedCount += 1;
+                        continue;
+                    }
+                } else if (relPrefix.startsWith('@') && !relPrefix.includes('/')) {
+                    if (!allowedExternalPackages.has(relPath)) {
+                        prunedCount += 1;
+                        continue;
+                    }
+                }
+            }
+
             if (isUnderDevOnlyPackage(relPath, devPrefixes)) {
                 prunedCount += 1;
                 continue;
@@ -792,7 +1157,7 @@ export function stageMobileRuntime({
             }
 
             const isDir = stat.isDirectory();
-            if (shouldPruneNodeModulesEntry(relPath, isDir)) {
+            if (shouldPruneNodeModulesEntry(relPath, isDir, { target: normalizedTarget })) {
                 prunedCount += 1;
                 continue;
             }
@@ -832,6 +1197,9 @@ export function stageMobileRuntime({
         prunedCount,
         treeVersion,
         tarBytes,
+        target: normalizedTarget,
+        bundledServer: shouldBundleServer,
+        serverBundleStats,
     };
 }
 
@@ -843,6 +1211,8 @@ function parseCliArgs(argv) {
         tarPath: null,
         tarSizeFilePath: null,
         versionFilePath: null,
+        target: null,
+        bundleServer: undefined,
     };
 
     for (let i = 0; i < argv.length; i++) {
@@ -859,6 +1229,14 @@ function parseCliArgs(argv) {
             parsed.tarSizeFilePath = argv[++i];
         } else if (arg === '--version-file') {
             parsed.versionFilePath = argv[++i];
+        } else if (arg === '--target') {
+            parsed.target = argv[++i];
+        } else if (arg === '--bundle-server') {
+            parsed.bundleServer = true;
+        } else if (arg === '--no-bundle-server') {
+            parsed.bundleServer = false;
+        } else {
+            throw new Error(`Unknown argument: ${arg}`);
         }
     }
     return parsed;
@@ -869,7 +1247,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToP
     const repoRoot = path.resolve(cli.repoRoot || path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'));
     if (!cli.outputDir) {
         console.error(
-            'Usage: node scripts/stage-mobile-runtime.mjs --output-dir <dir> [--repo-root <dir>] [--bootstrap <file>] [--tar <file>] [--tar-size-file <file>] [--version-file <file>]',
+            'Usage: node scripts/stage-mobile-runtime.mjs --output-dir <dir> [--repo-root <dir>] [--target android|ios|harmony] [--bundle-server|--no-bundle-server] [--bootstrap <file>] [--tar <file>] [--tar-size-file <file>] [--version-file <file>]',
         );
         process.exit(1);
     }
@@ -880,9 +1258,11 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToP
         tarPath: cli.tarPath ? path.resolve(cli.tarPath) : null,
         tarSizeFilePath: cli.tarSizeFilePath ? path.resolve(cli.tarSizeFilePath) : null,
         versionFilePath: cli.versionFilePath ? path.resolve(cli.versionFilePath) : null,
+        target: cli.target,
+        bundleServer: cli.bundleServer,
     });
     console.log(
-        `Staged mobile runtime: files=${stats.fileCount} pruned=${stats.prunedCount} version=${stats.treeVersion}` +
+        `Staged mobile runtime: target=${stats.target || 'default'} bundledServer=${stats.bundledServer} files=${stats.fileCount} pruned=${stats.prunedCount} version=${stats.treeVersion}` +
             (stats.tarBytes ? ` tarBytes=${stats.tarBytes}` : ''),
     );
 }

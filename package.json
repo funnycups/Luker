@@ -236,6 +236,7 @@
         "@types/yargs": "^17.0.33",
         "@types/yauzl": "^2.10.3",
         "acorn": "^8.19.0",
+        "esbuild": "^0.28.2",
         "eslint": "^8.57.1",
         "eslint-plugin-jest": "^27.9.0",
         "eslint-plugin-jsdoc": "^48.10.0",
