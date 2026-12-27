@@ -5,6 +5,14 @@ import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globa
 import { createResponseExtractor } from '../../public/scripts/generation/response-extractor.js';
 import { createTempResponseLengthController } from '../../public/scripts/generation/streaming-processor.js';
 import {
+    STREAMING_FRAME_BUDGET_MS,
+    STREAMING_YIELD_MULTIPLIER,
+    computeAdaptiveStreamingIntervalMs,
+    resolveBaseStreamingIntervalMs,
+    syncSwipeExtraForStreamingFrame,
+} from '../../public/scripts/lib/chat-render-scheduler.js';
+import { getSegmenter, isSegmenterSupported } from '../../public/scripts/util/stream-fadein.js';
+import {
     amount_gen,
     appRuntimeState,
     resetAllRuntimeStores,
@@ -531,5 +539,129 @@ describe('createResponseExtractor', () => {
             includeUserPromptBias: false,
             displayIncompleteSentences: true,
         })).toBe('  spaced');
+    });
+});
+
+describe('streaming adaptive throttling, swipe extra sync, and segmenter cache helpers', () => {
+    test('resolveBaseStreamingIntervalMs converts valid FPS and guards invalid values', () => {
+        expect(resolveBaseStreamingIntervalMs(25)).toBe(40);
+        expect(resolveBaseStreamingIntervalMs(50)).toBe(20);
+        expect(resolveBaseStreamingIntervalMs(0)).toBe(1);
+        expect(resolveBaseStreamingIntervalMs(-10)).toBe(1);
+        expect(resolveBaseStreamingIntervalMs(Number.NaN)).toBe(1);
+    });
+
+    test('computeAdaptiveStreamingIntervalMs scales cooldown when render exceeds frame budget and recovers immediately when fast', () => {
+        const baseIntervalMs = 1000 / 30;
+
+        // Within single-frame budget (<= 16ms): keep configured base FPS interval.
+        expect(computeAdaptiveStreamingIntervalMs({
+            baseIntervalMs,
+            renderDurationMs: STREAMING_FRAME_BUDGET_MS,
+        })).toBe(baseIntervalMs);
+        expect(computeAdaptiveStreamingIntervalMs({
+            baseIntervalMs,
+            renderDurationMs: 4,
+        })).toBe(baseIntervalMs);
+
+        // Over budget (> 16ms): yield at least 2x render duration.
+        expect(computeAdaptiveStreamingIntervalMs({
+            baseIntervalMs,
+            renderDurationMs: 45,
+        })).toBe(45 * STREAMING_YIELD_MULTIPLIER);
+
+        // When base interval is already slower than 2x render duration, never speed up past user FPS cap.
+        expect(computeAdaptiveStreamingIntervalMs({
+            baseIntervalMs: 100,
+            renderDurationMs: 25,
+        })).toBe(100);
+    });
+
+    test('syncSwipeExtraForStreamingFrame avoids per-frame deep clones while keeping scalar fields fresh and final clone isolated', () => {
+        const heavyNested = [{ id: 'doc-1', payload: 'x'.repeat(100) }];
+        const messageExtra = {
+            time_to_first_token: 120,
+            reasoning: 'step 1',
+            reasoning_duration: 500,
+            reasoning_type: 'model',
+            media: heavyNested,
+        };
+
+        // First sync performs a full clone isolated from live messageExtra.
+        const first = syncSwipeExtraForStreamingFrame({
+            swipeInfoEntry: undefined,
+            messageExtra,
+            isFinal: false,
+            lastSyncedExtraRef: null,
+        });
+        expect(first.cloned).toBe(true);
+        expect(first.nextSyncedExtraRef).toBe(messageExtra);
+        expect(first.extra).not.toBe(messageExtra);
+        expect(first.extra.media).not.toBe(heavyNested);
+        expect(first.extra.media).toEqual(heavyNested);
+
+        // Intermediate frame with same messageExtra ref skips deep clone and updates scalar fields in place.
+        const clonedMediaRef = first.extra.media;
+        messageExtra.reasoning = 'step 1 -> step 2';
+        messageExtra.reasoning_duration = 950;
+        messageExtra.token_count = 42;
+        const second = syncSwipeExtraForStreamingFrame({
+            swipeInfoEntry: { extra: first.extra },
+            messageExtra,
+            isFinal: false,
+            lastSyncedExtraRef: first.nextSyncedExtraRef,
+        });
+        expect(second.cloned).toBe(false);
+        expect(second.extra).toBe(first.extra);
+        expect(second.extra.media).toBe(clonedMediaRef);
+        expect(second.extra.reasoning).toBe('step 1 -> step 2');
+        expect(second.extra.reasoning_duration).toBe(950);
+        expect(second.extra.token_count).toBe(42);
+
+        // Deleted scalar field on messageExtra is also removed from the synced clone.
+        delete messageExtra.token_count;
+        const third = syncSwipeExtraForStreamingFrame({
+            swipeInfoEntry: { extra: second.extra },
+            messageExtra,
+            isFinal: false,
+            lastSyncedExtraRef: second.nextSyncedExtraRef,
+        });
+        expect(third.cloned).toBe(false);
+        expect(Object.hasOwn(third.extra, 'token_count')).toBe(false);
+
+        // Replacing messageExtra reference triggers a fresh clone.
+        const replacedExtra = { ...messageExtra, citations: [{ url: 'https://example.com' }] };
+        const fourth = syncSwipeExtraForStreamingFrame({
+            swipeInfoEntry: { extra: third.extra },
+            messageExtra: replacedExtra,
+            isFinal: false,
+            lastSyncedExtraRef: third.nextSyncedExtraRef,
+        });
+        expect(fourth.cloned).toBe(true);
+        expect(fourth.extra.citations).toEqual([{ url: 'https://example.com' }]);
+        expect(fourth.extra.citations).not.toBe(replacedExtra.citations);
+
+        // Final frame always performs a full deep clone to capture all late metadata.
+        replacedExtra.finish_reason = 'stop';
+        const finalSync = syncSwipeExtraForStreamingFrame({
+            swipeInfoEntry: { extra: fourth.extra },
+            messageExtra: replacedExtra,
+            isFinal: true,
+            lastSyncedExtraRef: fourth.nextSyncedExtraRef,
+        });
+        expect(finalSync.cloned).toBe(true);
+        expect(finalSync.extra).not.toBe(fourth.extra);
+        expect(finalSync.extra.finish_reason).toBe('stop');
+    });
+
+    test('getSegmenter caches Intl.Segmenter instances per granularity', () => {
+        expect(isSegmenterSupported()).toBe(true);
+        const wordA = getSegmenter('word');
+        const wordB = getSegmenter('word');
+        const grapheme = getSegmenter('grapheme');
+
+        expect(wordA).toBe(wordB);
+        expect(wordA).not.toBe(grapheme);
+        expect(Array.from(wordA.segment('hello world'), s => s.segment)).toEqual(['hello', ' ', 'world']);
     });
 });

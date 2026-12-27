@@ -4,6 +4,11 @@ import { SWIPE_DIRECTION, SWIPE_SOURCE } from '../constants.js';
 import { event_types, eventSource } from '../events.js';
 import { t } from '../i18n.js';
 import { mergeCitations, renderMessageCitations } from '../lib/citations.js';
+import {
+    computeAdaptiveStreamingIntervalMs,
+    resolveBaseStreamingIntervalMs,
+    syncSwipeExtraForStreamingFrame,
+} from '../lib/chat-render-scheduler.js';
 import { applyCodeBlockWrapSafety } from '../lib/code-block-wrap.js';
 import { resolveStreamingFinalReturn, resolveStreamingFrameDisplay } from '../lib/streaming-tool-reply.js';
 import { chat, scrollLock, setScrollLock } from '../state/chat-session-store.js';
@@ -191,6 +196,16 @@ export function createStreamingProcessorClass(host) {
             this.citations = null;
             /** @type {number} */
             this.chatEpoch = host.getChatTransitionEpoch();
+            /** @type {number} */
+            this.lastRenderedMessageId = -1;
+            /** @type {string | null} */
+            this.lastRenderedText = null;
+            /** @type {HTMLElement | null} */
+            this.lastRenderedTextDom = null;
+            /** @type {string} */
+            this.lastSyncedSwipeKey = '';
+            /** @type {object | null} */
+            this.lastSyncedSwipeExtraRef = null;
         }
 
         isStaleEpoch() {
@@ -220,6 +235,35 @@ export function createStreamingProcessorClass(host) {
                 const shouldHide = ['', '...'].includes(this.result) && !this.showingToolCallPreview && !this.reasoningHandler.reasoning;
                 this.messageDom.classList.toggle('displayNone', shouldHide);
             }
+        }
+
+        #syncActiveSwipeEntry(messageId, swipeId, processedText, isFinal) {
+            const message = chat[messageId];
+            if (!message || !Array.isArray(message.swipes)) {
+                return;
+            }
+            if (!Array.isArray(message.swipe_info)) {
+                message.swipe_info = [];
+            }
+
+            const swipeKey = `${messageId}:${swipeId}`;
+            const previousSyncedRef = this.lastSyncedSwipeKey === swipeKey ? this.lastSyncedSwipeExtraRef : null;
+            const { extra, nextSyncedExtraRef } = syncSwipeExtraForStreamingFrame({
+                swipeInfoEntry: message.swipe_info[swipeId],
+                messageExtra: message.extra,
+                isFinal: Boolean(isFinal),
+                lastSyncedExtraRef: previousSyncedRef,
+            });
+            this.lastSyncedSwipeKey = swipeKey;
+            this.lastSyncedSwipeExtraRef = nextSyncedExtraRef;
+
+            message.swipes[swipeId] = processedText;
+            message.swipe_info[swipeId] = {
+                send_date: message.send_date,
+                gen_started: message.gen_started,
+                gen_finished: message.gen_finished,
+                extra,
+            };
         }
 
         markUIGenStarted() {
@@ -330,32 +374,37 @@ export function createStreamingProcessorClass(host) {
                 }
             }
 
-            if ((this.type == 'swipe' || this.type === 'continue') && Array.isArray(chat[messageId].swipes)) {
-                chat[messageId].swipes[chat[messageId].swipe_id] = processedText;
-                chat[messageId].swipe_info[chat[messageId].swipe_id] = {
-                    'send_date': chat[messageId].send_date,
-                    'gen_started': chat[messageId].gen_started,
-                    'gen_finished': chat[messageId].gen_finished,
-                    'extra': structuredClone(chat[messageId].extra),
-                };
+            const syncedActiveSwipe = (this.type == 'swipe' || this.type === 'continue') && Array.isArray(chat[messageId].swipes);
+            if (syncedActiveSwipe) {
+                this.#syncActiveSwipeEntry(messageId, chat[messageId].swipe_id, processedText, Boolean(isFinal));
             }
 
-            const formattedText = host.messageFormatting(
-                processedText,
-                chat[messageId].name,
-                chat[messageId].is_system,
-                chat[messageId].is_user,
-                messageId,
-                {},
-                false,
-            );
-            if (this.messageTextDom instanceof HTMLElement) {
-                if (powerUser.stream_fade_in) {
-                    host.applyStreamFadeIn(this.messageTextDom, formattedText);
-                } else {
-                    this.messageTextDom.innerHTML = formattedText;
+            const needsTextRender = Boolean(isFinal)
+                || this.lastRenderedMessageId !== messageId
+                || this.lastRenderedText !== processedText
+                || this.lastRenderedTextDom !== this.messageTextDom;
+
+            if (needsTextRender) {
+                const formattedText = host.messageFormatting(
+                    processedText,
+                    chat[messageId].name,
+                    chat[messageId].is_system,
+                    chat[messageId].is_user,
+                    messageId,
+                    {},
+                    false,
+                );
+                if (this.messageTextDom instanceof HTMLElement) {
+                    if (powerUser.stream_fade_in) {
+                        host.applyStreamFadeIn(this.messageTextDom, formattedText);
+                    } else {
+                        this.messageTextDom.innerHTML = formattedText;
+                    }
+                    applyCodeBlockWrapSafety(this.messageTextDom);
+                    this.lastRenderedMessageId = messageId;
+                    this.lastRenderedText = processedText;
+                    this.lastRenderedTextDom = this.messageTextDom;
                 }
-                applyCodeBlockWrapSafety(this.messageTextDom);
             }
 
             const timePassed = host.formatGenerationTimer(this.timeStarted, currentTime, currentTokenCount, this.reasoningHandler.getDuration(), this.timeToFirstToken);
@@ -364,7 +413,9 @@ export function createStreamingProcessorClass(host) {
                 this.messageTimerDom.title = timePassed.timerTitle;
             }
 
-            this.setFirstSwipe(messageId);
+            if (!syncedActiveSwipe) {
+                this.setFirstSwipe(messageId, Boolean(isFinal));
+            }
 
             if (!scrollLock && !this.isStaleEpoch()) {
                 host.scrollChatToBottom({ waitForFrame: true });
@@ -670,16 +721,10 @@ export function createStreamingProcessorClass(host) {
             }
         }
 
-        setFirstSwipe(messageId) {
+        setFirstSwipe(messageId, isFinal = true) {
             if (this.type !== 'swipe') {
                 if (Array.isArray(chat[messageId].swipes) && chat[messageId].swipes.length === 1 && chat[messageId].swipe_id === 0) {
-                    chat[messageId].swipes[0] = chat[messageId].mes;
-                    chat[messageId].swipe_info[0] = {
-                        'send_date': chat[messageId].send_date,
-                        'gen_started': chat[messageId].gen_started,
-                        'gen_finished': chat[messageId].gen_finished,
-                        'extra': structuredClone(chat[messageId].extra),
-                    };
+                    this.#syncActiveSwipeEntry(messageId, 0, chat[messageId].mes, isFinal);
                 }
             }
         }
@@ -724,7 +769,8 @@ export function createStreamingProcessorClass(host) {
             this.stoppingStrings = host.getStoppingStrings(false, isContinue, main_api);
 
             try {
-                const sw = new host.Stopwatch(1000 / host.getPowerUser().streaming_fps);
+                const baseIntervalMs = resolveBaseStreamingIntervalMs(host.getPowerUser().streaming_fps);
+                const sw = new host.Stopwatch(baseIntervalMs);
                 const timestamps = [];
                 for await (const { text: output, toolCallPreview, swipes, logprobs, toolCalls, state } of this.generator()) {
                     const now = Date.now();
@@ -788,9 +834,20 @@ export function createStreamingProcessorClass(host) {
                     if (this.isStaleEpoch()) {
                         return getFinalReturn();
                     }
-                    const renderProgress = async () => await this.onProgressStreaming(this.messageId, this.continueMessage + displayStep.displayText);
+                    const renderProgress = async () => {
+                        const renderStart = performance.now();
+                        await this.onProgressStreaming(this.messageId, this.continueMessage + displayStep.displayText);
+                        const renderDurationMs = Math.max(0, performance.now() - renderStart);
+                        sw.interval = computeAdaptiveStreamingIntervalMs({
+                            baseIntervalMs,
+                            renderDurationMs,
+                        });
+                    };
                     if (displayStep.firstToolPreview || displayStep.previewCleared) {
                         await renderProgress();
+                        if (typeof sw.lastAction === 'number') {
+                            sw.lastAction = Date.now();
+                        }
                     } else {
                         await sw.tick(renderProgress);
                     }
