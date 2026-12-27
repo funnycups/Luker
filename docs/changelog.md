@@ -81,6 +81,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Fixed opening and editing a World Info entry overwriting untouched selective, memo, probability, role, and timed-effect fields.
 - Fixed severe mobile UI freezes and repeated layout reflows during window resizing, hidden run-panel timers, and active status pill updates.
 - Fixed Docker container upgrades retaining stale Git build metadata and reporting outdated commits.
+- Blocked HTTP access to dot-prefixed hidden files and directories inside third-party extensions.
 
 ### Connections & Models
 

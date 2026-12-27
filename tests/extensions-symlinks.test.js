@@ -98,6 +98,27 @@ describe('resolveExtensionFile and noSymlinkFs', () => {
         expect(resolveExtensionFile(extRoot, 'demo/dist')).toEqual({ status: 'forbidden' });
         expect(resolveExtensionFile(extRoot, '../outside.js')).toEqual({ status: 'forbidden' });
         expect(resolveExtensionFile(extRoot, 'demo/../../outside.js')).toEqual({ status: 'forbidden' });
+
+        fs.mkdirSync(path.join(extRoot, 'demo', '.git'), { recursive: true });
+        fs.writeFileSync(path.join(extRoot, 'demo', '.git', 'config'), '[remote "origin"]\n\turl = https://user:secret@example.com/repo.git\n');
+        fs.writeFileSync(path.join(extRoot, 'demo', '.env'), 'SECRET=1');
+        fs.writeFileSync(path.join(extRoot, 'demo', 'dist', '.hidden.js'), 'export {};');
+        fs.mkdirSync(path.join(extRoot, '.hidden-ext'), { recursive: true });
+        fs.writeFileSync(path.join(extRoot, '.hidden-ext', 'index.js'), 'export {};');
+
+        expect(resolveExtensionFile(extRoot, 'demo/.git/config')).toEqual({ status: 'forbidden' });
+        expect(resolveExtensionFile(extRoot, 'demo/.env')).toEqual({ status: 'forbidden' });
+        expect(resolveExtensionFile(extRoot, 'demo/dist/.hidden.js')).toEqual({ status: 'forbidden' });
+        expect(resolveExtensionFile(extRoot, '.hidden-ext/index.js')).toEqual({ status: 'forbidden' });
+
+        // Host directories above the extensions root may legitimately start with a dot (e.g. ~/.config/luker).
+        const dotAncestorRoot = path.join(tmpDir, '.config', 'luker', 'extensions');
+        fs.mkdirSync(path.join(dotAncestorRoot, 'demo'), { recursive: true });
+        fs.writeFileSync(path.join(dotAncestorRoot, 'demo', 'index.js'), 'export const ok = true;');
+        expect(resolveExtensionFile(dotAncestorRoot, 'demo/index.js')).toEqual({
+            status: 'ok',
+            path: fs.realpathSync(path.join(dotAncestorRoot, 'demo', 'index.js')),
+        });
     });
 
     test('noSymlinkFs creates missing parent directories before writing link target text', async () => {

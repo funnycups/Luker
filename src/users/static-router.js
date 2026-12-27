@@ -45,13 +45,24 @@ function createRouteHandler(directoryFn) {
  */
 function createExtensionsRouteHandler(directoryFn) {
     return async (req, res) => {
+        if (req.method !== 'GET' && req.method !== 'HEAD') {
+            return res.sendStatus(405);
+        }
         try {
             const directory = directoryFn(req);
-            const filePath = decodeURIComponent(req.params[0]);
+            let filePath;
+            try {
+                filePath = decodeURIComponent(req.params[0]);
+            } catch {
+                return res.sendStatus(400);
+            }
             for (const root of [directory, PUBLIC_DIRECTORIES.globalExtensions]) {
                 const result = resolveExtensionFile(root, filePath);
                 if (result.status === 'ok') {
-                    return res.sendFile(result.path);
+                    return res.sendFile(path.basename(result.path), {
+                        root: path.dirname(result.path),
+                        dotfiles: 'deny',
+                    });
                 }
                 if (result.status === 'forbidden') {
                     return res.sendStatus(403);

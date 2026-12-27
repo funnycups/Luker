@@ -292,15 +292,16 @@ export function hasSymbolicLinks(dirPath) {
 /**
  * Resolves a static asset path inside a third-party extension folder.
  * The extensions root and the top-level extension folder may be operator-created symlinks
- * (such as a mounted volume or a linked development checkout), while symbolic links inside
- * the extension folder itself are rejected without dereferencing their targets.
+ * (such as a mounted volume or a linked development checkout), while symbolic links and
+ * dot-prefixed segments (such as `.git` or `.env`) inside the extension folder are rejected
+ * without dereferencing their targets.
  * @param {string} directory Extensions root directory
  * @param {string} filePath Request path relative to directory
  * @returns {{ status: 'ok', path: string } | { status: 'forbidden' } | { status: 'missing' }}
  */
 export function resolveExtensionFile(directory, filePath) {
     const segments = String(filePath).split(/[\\/]+/).filter(Boolean);
-    if (segments.length === 0 || segments.some(s => s === '.' || s === '..')) {
+    if (segments.length === 0 || segments.some(s => s.startsWith('.'))) {
         return { status: 'forbidden' };
     }
 
