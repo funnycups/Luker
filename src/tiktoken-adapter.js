@@ -1,5 +1,6 @@
 import { createRequire } from 'node:module';
 import { HAS_WASM } from './runtime-capabilities.js';
+import { getNativeBinding } from './native/binding.js';
 
 const require = createRequire(import.meta.url);
 
@@ -73,10 +74,30 @@ export function getTiktokenEncodingName(model) {
  * literals as ordinary text by default so prompts containing `<|endoftext|>`
  * never throw), decode() yields UTF-8 bytes.
  * @param {string} encodingName canonical BPE encoding name
- * @returns {{ encode: (text: string, allowedSpecial?: any, disallowedSpecial?: any) => ArrayLike<number>, encode_ordinary: (text: string) => ArrayLike<number>, decode: (tokens: ArrayLike<number>) => Uint8Array, free: () => void }}
+ * @returns {{ encode: (text: string, allowedSpecial?: any, disallowedSpecial?: any) => ArrayLike<number>, encode_ordinary: (text: string) => ArrayLike<number>, count_ordinary?: (text: string) => number, decode: (tokens: ArrayLike<number>) => Uint8Array, free: () => void }}
  */
 export function createTiktokenTokenizerForEncoding(encodingName) {
     const spec = loadEncodingSpec(encodingName);
+    const nativeTokenizer = getNativeBinding()?.tokenizer;
+    if (nativeTokenizer && typeof nativeTokenizer.createBpeTokenizer === 'function') {
+        const instance = nativeTokenizer.createBpeTokenizer(
+            encodingName,
+            spec.bpe_ranks,
+            spec.special_tokens,
+            spec.pat_str,
+        );
+        return {
+            encode: (text, allowedSpecial, disallowedSpecial) => (
+                allowedSpecial === undefined && disallowedSpecial === undefined
+                    ? instance.encode_ordinary(text)
+                    : instance.encode(text, allowedSpecial, disallowedSpecial)
+            ),
+            encode_ordinary: (text) => instance.encode_ordinary(text),
+            count_ordinary: (text) => instance.count_ordinary(text),
+            decode: (tokens) => instance.decode(tokens),
+            free: () => instance.free(),
+        };
+    }
     if (HAS_WASM) {
         const { Tiktoken } = getNativeTiktokenLite();
         const instance = new Tiktoken(spec.bpe_ranks, spec.special_tokens, spec.pat_str);

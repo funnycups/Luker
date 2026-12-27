@@ -66,7 +66,7 @@ describe('tiktoken encoding deduplication and lazy loading', () => {
             const tok = mod.createTiktokenTokenizer('gpt-4o');
             const tokenCount = tok.encode('hello').length;
             console.log(JSON.stringify({ beforeUse, afterUse: resolved, tokenCount }));
-        `);
+        `, { env: { LUKER_NATIVE_DISABLE: '1' } });
         expect(defaultRun.beforeUse).not.toContain('tiktoken');
         expect(defaultRun.beforeUse).not.toContain('tiktoken/lite');
         expect(defaultRun.beforeUse).not.toContain('js-tiktoken');
@@ -83,7 +83,7 @@ describe('tiktoken encoding deduplication and lazy loading', () => {
             const tok = mod.createTiktokenTokenizer('gpt-4o');
             const tokenCount = tok.encode('hello').length;
             console.log(JSON.stringify({ beforeUse, afterUse: resolved, tokenCount }));
-        `, { env: { LUKER_FORCE_JITLESS: '1' } });
+        `, { env: { LUKER_FORCE_JITLESS: '1', LUKER_NATIVE_DISABLE: '1' } });
         expect(jitlessRun.beforeUse).not.toContain('tiktoken');
         expect(jitlessRun.beforeUse).not.toContain('tiktoken/lite');
         expect(jitlessRun.beforeUse).not.toContain('js-tiktoken');

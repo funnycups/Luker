@@ -9,10 +9,12 @@ import fetch from 'node-fetch';
 import { sync as writeFileAtomicSync } from 'write-file-atomic';
 
 import { TEXTGEN_TYPES } from '../constants.js';
+import { serverDirectory } from '../server-directory.js';
 import { setAdditionalHeaders } from '../additional-headers.js';
 import { SECRET_KEYS, SecretResolutionError } from './secrets.js';
 import { getConfigValue, isValidUrl, trimV1 } from '../util.js';
 import { createTiktokenTokenizerForEncoding, getTiktokenEncodingName } from '../tiktoken-adapter.js';
+import { getNativeBinding } from '../native/binding.js';
 
 /** @type {Promise<typeof import('@agnai/web-tokenizers')> | null} */
 let webTokenizersModulePromise = null;
@@ -212,7 +214,16 @@ class SentencePieceTokenizer {
         }
 
         try {
-            const pathToModel = await getPathToTokenizer(this.#model, this.#fallbackModel);
+            const rawModelPath = await getPathToTokenizer(this.#model, this.#fallbackModel);
+            const pathToModel = path.isAbsolute(rawModelPath) || fs.existsSync(rawModelPath)
+                ? rawModelPath
+                : path.resolve(serverDirectory, rawModelPath);
+            const nativeTokenizer = getNativeBinding()?.tokenizer;
+            if (nativeTokenizer && typeof nativeTokenizer.createSentencePieceTokenizer === 'function') {
+                this.#instance = nativeTokenizer.createSentencePieceTokenizer(pathToModel);
+                console.info('Instantiated the native tokenizer for', path.parse(pathToModel).name);
+                return this.#instance;
+            }
             const { SentencePieceProcessor } = await loadSentencePieceModule();
             this.#instance = new SentencePieceProcessor();
             await this.#instance.load(pathToModel);
@@ -1031,7 +1042,10 @@ async function countOpenAIMessagesTokenCount(queryModel, messages) {
         try {
             numTokens += tokensPerMessage;
             for (const [key, value] of Object.entries(msg)) {
-                numTokens += tokenizer.encode(String(value ?? '')).length;
+                const str = String(value ?? '');
+                numTokens += typeof tokenizer.count_ordinary === 'function'
+                    ? tokenizer.count_ordinary(str)
+                    : tokenizer.encode(str).length;
                 if (key === 'name') {
                     numTokens += tokensPerName;
                 }
