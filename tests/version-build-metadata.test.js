@@ -310,11 +310,39 @@ describe('build commit metadata and extended version identity', () => {
             deploymentKind: 'npm',
         });
 
-        // 4. Docker deploymentKind
-        const dockerVer = await getVersion({ baseDir: packagedDir, env: {}, isDockerRuntime: true });
-        expect(dockerVer.isDocker).toBe(true);
-        expect(dockerVer.isNpmPackage).toBe(false);
-        expect(dockerVer.deploymentKind).toBe('docker');
+        // 4. Docker deploymentKind prefers baked .luker-build-meta.json over stale container env and falls back to env when absent
+        const dockerVer = await getVersion({
+            baseDir: packagedDir,
+            env: {
+                LUKER_GIT_REVISION: '0000000000000000000000000000000000000000',
+                LUKER_GIT_BRANCH: 'stale-branch',
+            },
+            isDockerRuntime: true,
+        });
+        expect(dockerVer).toMatchObject({
+            isDocker: true,
+            isNpmPackage: false,
+            gitRevision: 'c609d9312',
+            gitBranch: 'release',
+            deploymentKind: 'docker',
+        });
+
+        const dockerNoMetaDir = makeTempDir('luker-docker-no-meta-');
+        fs.writeFileSync(path.join(dockerNoMetaDir, 'package.json'), JSON.stringify({ name: '@funnycups/luker', version: '2.9.0' }));
+        const dockerEnvFallback = await getVersion({
+            baseDir: dockerNoMetaDir,
+            env: {
+                LUKER_GIT_REVISION: 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678',
+                LUKER_GIT_BRANCH: 'release',
+            },
+            isDockerRuntime: true,
+        });
+        expect(dockerEnvFallback).toMatchObject({
+            isDocker: true,
+            gitRevision: 'a1b2c3d4e',
+            gitBranch: 'release',
+            deploymentKind: 'docker',
+        });
     });
 
     test('formatLukerDisplayVersion formats detached HEAD with and without gitTag', () => {
