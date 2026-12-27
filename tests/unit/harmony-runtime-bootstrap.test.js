@@ -2,7 +2,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { prepareHarmonyRuntime } from '../../harmony-app/resfile-src/bootstrap.js';
+import {
+    createAsyncFileLogger,
+    enableBootstrapCompileCache,
+    prepareHarmonyRuntime,
+    resolveCompileCacheDir,
+} from '../../harmony-app/resfile-src/bootstrap.js';
 
 function makeTempDir(prefix) {
     return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -294,5 +299,65 @@ describe('HarmonyOS copy-based runtime bootstrap', () => {
         });
         expect(withPrebuilt.prebuiltBundlesDir).toBe(path.join(runtimeRoot, '_prebuilt-bundles'));
         expect(logs.some(entry => entry.level === 'WARN')).toBe(false);
+    });
+
+    test('createAsyncFileLogger batches asynchronous appends and flushes synchronously on fatal logs', async () => {
+        const root = makeTempDir('luker-harmony-logger-');
+        tempDirs.push(root);
+        const logFile = path.join(root, 'bootstrap.log');
+        const errors = [];
+        const logger = createAsyncFileLogger(logFile, { onError: error => errors.push(error) });
+
+        logger.log('BOOT', 'line-one');
+        logger.log('BOOT', 'line-two', 42);
+        await logger.flush();
+
+        const afterAsync = fs.readFileSync(logFile, 'utf8');
+        expect(afterAsync).toContain('[BOOT] line-one\n');
+        expect(afterAsync).toContain('[BOOT] line-two 42\n');
+
+        logger.log('BOOT', 'queued-before-crash');
+        logger.logSync('UNCAUGHT_EXCEPTION', new Error('fatal boom'));
+
+        const afterSync = fs.readFileSync(logFile, 'utf8');
+        const queuedIndex = afterSync.indexOf('[BOOT] queued-before-crash');
+        const fatalIndex = afterSync.indexOf('[UNCAUGHT_EXCEPTION] Error: fatal boom');
+        expect(queuedIndex).toBeGreaterThan(-1);
+        expect(fatalIndex).toBeGreaterThan(queuedIndex);
+        expect(errors).toEqual([]);
+    });
+
+    test('resolveCompileCacheDir and enableBootstrapCompileCache honor NODE_COMPILE_CACHE and fallback directories', () => {
+        const root = makeTempDir('luker-harmony-cc-');
+        tempDirs.push(root);
+        const envCacheDir = path.join(root, 'host-cache', 'v1');
+        const fallbackDir = path.join(root, 'fallback-cache');
+
+        expect(resolveCompileCacheDir({ env: { NODE_COMPILE_CACHE: `  ${envCacheDir}  ` }, fallbackDir })).toBe(envCacheDir);
+        expect(resolveCompileCacheDir({ env: {}, fallbackDir })).toBe(fallbackDir);
+
+        const disabled = enableBootstrapCompileCache({
+            env: { NODE_DISABLE_COMPILE_CACHE: '1', NODE_COMPILE_CACHE: envCacheDir },
+            fallbackDir,
+        });
+        expect(disabled).toEqual({ enabled: false, status: 'disabled', directory: null });
+
+        const calls = [];
+        const fakeModule = {
+            constants: { compileCacheStatus: { FAILED: 0, ENABLED: 1, ALREADY_ENABLED: 2, DISABLED: 3 } },
+            enableCompileCache: (dir) => {
+                calls.push(dir);
+                return { status: 1, directory: dir };
+            },
+        };
+        const enabled = enableBootstrapCompileCache({
+            env: { NODE_COMPILE_CACHE: envCacheDir },
+            fallbackDir,
+            moduleApi: fakeModule,
+        });
+        expect(enabled.enabled).toBe(true);
+        expect(enabled.directory).toBe(envCacheDir);
+        expect(calls).toEqual([envCacheDir]);
+        expect(fs.existsSync(envCacheDir)).toBe(true);
     });
 });

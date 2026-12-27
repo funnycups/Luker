@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import module from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -234,6 +235,169 @@ export async function prepareHarmonyRuntime({
     };
 }
 
+function formatLogLine(level, args) {
+    const timestamp = new Date().toISOString();
+    const text = args
+        .map(item => (item instanceof Error ? (item.stack || item.message) : String(item)))
+        .join(' ');
+    return `[${timestamp}] [${level}] ${text}\n`;
+}
+
+/**
+ * Coalesces log writes into serialized asynchronous appends during normal
+ * operation while keeping a synchronous drain path for fatal and exit hooks.
+ * @param {string} logFile
+ * @param {{ onError?: (error: unknown) => void }} [options]
+ */
+export function createAsyncFileLogger(logFile, { onError } = {}) {
+    /** @type {string[]} */
+    const pending = [];
+    /** @type {Promise<void> | null} */
+    let flushPromise = null;
+    let scheduled = false;
+
+    const drainAsync = async () => {
+        let hadError = false;
+        while (pending.length > 0) {
+            const batch = pending.splice(0, pending.length).join('');
+            try {
+                await fs.promises.appendFile(logFile, batch, 'utf8');
+            } catch (error) {
+                hadError = true;
+                onError?.(error);
+                break;
+            }
+        }
+        return hadError;
+    };
+
+    const startDrain = () => {
+        if (flushPromise) {
+            return flushPromise;
+        }
+        flushPromise = drainAsync().then((hadError) => {
+            flushPromise = null;
+            if (!hadError && pending.length > 0 && !scheduled) {
+                scheduleFlush();
+            }
+        });
+        return flushPromise;
+    };
+
+    const scheduleFlush = () => {
+        if (scheduled || flushPromise) {
+            return;
+        }
+        scheduled = true;
+        queueMicrotask(() => {
+            scheduled = false;
+            if (pending.length > 0) {
+                void startDrain();
+            }
+        });
+    };
+
+    const log = (level, ...args) => {
+        pending.push(formatLogLine(level, args));
+        scheduleFlush();
+    };
+
+    const flushSync = () => {
+        if (pending.length === 0) {
+            return;
+        }
+        const batch = pending.splice(0, pending.length).join('');
+        try {
+            fs.appendFileSync(logFile, batch, 'utf8');
+        } catch (error) {
+            onError?.(error);
+        }
+    };
+
+    const logSync = (level, ...args) => {
+        pending.push(formatLogLine(level, args));
+        flushSync();
+    };
+
+    const flush = async () => {
+        while (pending.length > 0 || flushPromise) {
+            const active = flushPromise ?? startDrain();
+            await active;
+        }
+    };
+
+    return { log, logSync, flush, flushSync };
+}
+
+/**
+ * Resolves the target directory for Node's V8 compile cache, preferring the
+ * native host's NODE_COMPILE_CACHE environment variable over the fallback path.
+ * @param {{ env?: Record<string, string | undefined>, fallbackDir?: string | null }} [options]
+ * @returns {string | null}
+ */
+export function resolveCompileCacheDir({ env = process.env, fallbackDir = null } = {}) {
+    const configured = typeof env?.NODE_COMPILE_CACHE === 'string' ? env.NODE_COMPILE_CACHE.trim() : '';
+    if (configured.length > 0) {
+        return configured;
+    }
+    return fallbackDir || null;
+}
+
+/**
+ * Enables Node's V8 compile cache when supported by the runtime.
+ * @param {{ env?: Record<string, string | undefined>, fallbackDir?: string | null, moduleApi?: typeof module, log?: (level: string, ...args: unknown[]) => void }} [options]
+ */
+export function enableBootstrapCompileCache({
+    env = process.env,
+    fallbackDir = null,
+    moduleApi = module,
+    log,
+} = {}) {
+    if (env?.NODE_DISABLE_COMPILE_CACHE) {
+        return { enabled: false, status: 'disabled', directory: null };
+    }
+    if (typeof moduleApi?.enableCompileCache !== 'function') {
+        return { enabled: false, status: 'unsupported', directory: null };
+    }
+    const targetDir = resolveCompileCacheDir({ env, fallbackDir });
+    if (!targetDir) {
+        return { enabled: false, status: 'unconfigured', directory: null };
+    }
+    try {
+        fs.mkdirSync(targetDir, { recursive: true });
+    } catch (error) {
+        log?.('WARN', `compile cache dir creation failed (${targetDir}): ${error?.message ?? error}`);
+        return { enabled: false, status: 'failed', directory: targetDir, message: String(error?.message ?? error) };
+    }
+    const result = moduleApi.enableCompileCache(targetDir);
+    const statusMap = moduleApi.constants?.compileCacheStatus;
+    const enabled = result?.status === statusMap?.ENABLED || result?.status === statusMap?.ALREADY_ENABLED;
+    if (!enabled && result?.message) {
+        log?.('WARN', `compile cache unavailable (${targetDir}): ${result.message}`);
+    }
+    return {
+        enabled,
+        status: result?.status ?? null,
+        directory: result?.directory ?? targetDir,
+        message: result?.message,
+    };
+}
+
+function isDirectEntry(moduleUrl) {
+    if (!process.argv[1]) {
+        return false;
+    }
+    const selfPath = fileURLToPath(moduleUrl);
+    if (path.resolve(process.argv[1]) === path.resolve(selfPath)) {
+        return true;
+    }
+    try {
+        return fs.realpathSync(process.argv[1]) === fs.realpathSync(selfPath);
+    } catch {
+        return false;
+    }
+}
+
 async function runMain() {
     const __filename = fileURLToPath(import.meta.url);
     const __dirname = path.dirname(__filename);
@@ -245,20 +409,26 @@ async function runMain() {
     fs.mkdirSync(dataRoot, { recursive: true });
     const logFile = path.join(dataRoot, 'bootstrap.log');
 
-    const appendLog = (level, ...args) => {
-        const timestamp = new Date().toISOString();
-        const text = args
-            .map(item => (item instanceof Error ? (item.stack || item.message) : String(item)))
-            .join(' ');
-        try {
-            fs.appendFileSync(logFile, `[${timestamp}] [${level}] ${text}\n`, 'utf8');
-        } catch {
-            // logging must never affect startup
-        }
-    };
+    const logger = createAsyncFileLogger(logFile, {
+        onError: (error) => {
+            console.error('[bootstrap] failed to append bootstrap.log:', error);
+        },
+    });
+    const appendLog = logger.log;
 
-    process.on('uncaughtException', error => appendLog('UNCAUGHT_EXCEPTION', error));
-    process.on('unhandledRejection', reason => appendLog('UNHANDLED_REJECTION', reason));
+    process.on('uncaughtException', error => logger.logSync('UNCAUGHT_EXCEPTION', error));
+    process.on('unhandledRejection', reason => logger.logSync('UNHANDLED_REJECTION', reason));
+    process.on('beforeExit', code => logger.logSync('BEFORE_EXIT', `code=${code}`));
+    process.on('exit', code => logger.logSync('EXIT', `code=${code}`));
+
+    const compileCache = enableBootstrapCompileCache({
+        fallbackDir: path.join(dataRoot, '.node-compile-cache'),
+        log: appendLog,
+    });
+    appendLog(
+        'BOOT',
+        `compileCache enabled=${compileCache.enabled} status=${compileCache.status} dir=${compileCache.directory ?? '<none>'}`,
+    );
 
     const startedAt = Date.now();
     const prepared = await prepareHarmonyRuntime({
@@ -295,6 +465,6 @@ async function runMain() {
     appendLog('BOOT', 'server.js import resolved');
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {
+if (isDirectEntry(import.meta.url)) {
     await runMain();
 }
