@@ -240,6 +240,9 @@ export function createSchemaView(app, source, { onDirtyChange = null } = {}) {
                 info.scope === 'character' && !scopeCharacter
                     ? h('span', { class: 'ml-schema-scope-note', text: i18n('After saving, this character switches to the shared structure') })
                     : null,
+                info.scope !== 'character' && scopeCharacter
+                    ? h('span', { class: 'ml-schema-scope-note', text: i18n('After saving, a separate structure is created for this character') })
+                    : null,
                 info.scope === 'character' && !dirty
                     ? h('button', { type: 'button', class: 'ml-linkbtn ml-schema-scope-note', onClick: () => useGlobal() }, h('span', { text: i18n('Switch back to the shared structure') }))
                     : null)
@@ -853,7 +856,7 @@ export function createSchemaView(app, source, { onDirtyChange = null } = {}) {
                 name: i18n('Scope of effect'),
                 kind: 'changed',
                 lines: [scopeCharacter
-                    ? i18nFormat('Applies only to "${0}", other characters are not affected', info.characterName)
+                    ? i18nFormat('Creates a separate structure for "${0}", other characters are not affected', info.characterName)
                     : i18nFormat('"${0}" switches back to the shared structure, changes apply to all characters', info.characterName)],
             });
         }
