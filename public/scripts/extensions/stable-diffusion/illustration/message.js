@@ -238,3 +238,30 @@ export function replaceIllustrationMarkup(text, id, html) {
 function escapeCssAttribute(value) {
     return String(value).replace(/["\\]/g, character => `\\${character}`);
 }
+
+/**
+ * Checks whether a chat message is a non-empty assistant message eligible for illustration.
+ * @param {object | null | undefined} message
+ * @returns {boolean}
+ */
+export function isAssistantIllustrationMessage(message) {
+    return Boolean(message)
+        && !message.is_user
+        && !message.is_system
+        && !message.extra?.isSmallSys
+        && String(message.mes || '').trim().length > 0;
+}
+
+/**
+ * Finds the last assistant message in `chat` eligible for illustration.
+ * @param {Array<object> | null | undefined} chat
+ * @returns {{ message: object, index: number } | null}
+ */
+export function findLastAssistantIllustrationMessage(chat) {
+    for (let index = (Array.isArray(chat) ? chat.length : 0) - 1; index >= 0; index -= 1) {
+        if (isAssistantIllustrationMessage(chat[index])) {
+            return { message: chat[index], index };
+        }
+    }
+    return null;
+}

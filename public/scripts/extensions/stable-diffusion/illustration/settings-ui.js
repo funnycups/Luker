@@ -20,12 +20,11 @@ import { onActivate } from '../../../lens-shared/settings-schema/native.js';
 import { openWorkspaceInPopup } from '../../../lens-shared/workspace-popup.js';
 import { getWorkbenchApi } from '../../../lens-shared/workbench-api.js';
 import { saveSettingsChecked } from '../../../lens-shared/model/patch.js';
-import { computeImageCapabilities } from '../capabilities.js';
+import { computeImageCapabilities, findCharacterImageConflict } from '../capabilities.js';
 import { openSdExtensionSettings } from '../jump-to-settings.js';
 import { buildIllustrationMainSummary, buildIllustrationProfileAgentSummary } from '../behavior-summary-models.js';
 import { getSdWorkspace } from '../lens/index.js';
 import { setSdSettingsStore } from '../settings-store.js';
-import { findCharacterImageConflict } from './task.js';
 import {
     ILLUSTRATION_NUMBER_RULES,
     addPresetFromCurrent,
@@ -35,7 +34,6 @@ import {
     updatePreset,
 } from './settings.js';
 import { getDefaultPromptValues } from './presets.js';
-import { openLegacyCharacterDesignMigrationDialog } from './legacy-migration-dialog.js';
 import { createIllustrationQuickTiers, wasSdConfiguredAtStartup } from './quick-tiers.js';
 import { createIllustrationWorkbenchHooks } from './workbench-hooks.js';
 import { DEFAULT_EXPLORATION_PROMPT } from '../exploration/prompts.js';
@@ -538,7 +536,10 @@ export async function initSettingsUi({
                         label: T('Review legacy prompts'),
                         visibleWhen: pendingLegacy,
                         describe: () => translate('Legacy character design prompts need review'),
-                        run: () => openLegacyCharacterDesignMigrationDialog({ settings, context, onResolved: () => emitter.emit() }),
+                        run: async () => {
+                            const { openLegacyCharacterDesignMigrationDialog } = await import('./legacy-migration-dialog.js');
+                            return openLegacyCharacterDesignMigrationDialog({ settings, context, onResolved: () => emitter.emit() });
+                        },
                     },
                     {
                         type: 'button',

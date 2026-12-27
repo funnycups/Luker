@@ -12,7 +12,6 @@ import { initIllustrationActions } from './actions.js';
 import { clearSwipeIllustrationRecords, renderFailedIllustrationMarkup } from './records.js';
 import { buildIllustrationStripRegexScript } from './message.js';
 import { emitMessageChanged } from './message-events.js';
-import { createStudioSessionStore } from '../lens/studio-store.js';
 import { getSdWorkspace, initSdLens } from '../lens/index.js';
 import { openWorkspaceInPopup } from '../../../lens-shared/workspace-popup.js';
 import { setElementVisible } from '../../../lens-shared/deferred-ui-refresh.js';
@@ -123,8 +122,9 @@ export async function initIllustration(bridge) {
         },
     });
 
-    if (typeof context.updateGlobalState === 'function') {
+    if (typeof context.updateGlobalState === 'function' && Object.hasOwn(settings, 'studioSessions')) {
         try {
+            const { createStudioSessionStore } = await import('../lens/studio-store.js');
             await createStudioSessionStore(context).migrateLegacySettingsSessionsOnce(
                 settings,
                 () => saveSettingsDebounced(),

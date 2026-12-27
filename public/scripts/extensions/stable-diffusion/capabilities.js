@@ -655,3 +655,16 @@ export function filterReplayReferences(savedReferences, capabilities) {
     }
     return { references, skipped };
 }
+
+/**
+ * Finds the first active capability warning that blocks character reference image input.
+ * @param {object | null | undefined} capabilities
+ * @returns {object | null}
+ */
+export function findCharacterImageConflict(capabilities) {
+    if (!capabilities?.supportsCharacterReference) {
+        return null;
+    }
+    return (Array.isArray(capabilities.warnings) ? capabilities.warnings : [])
+        .find(w => Array.isArray(w?.affects) && w.affects.includes('character_image')) || null;
+}

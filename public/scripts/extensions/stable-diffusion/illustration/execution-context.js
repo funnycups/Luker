@@ -3,24 +3,14 @@
 import { resolveExplorationLlm } from '../exploration/agent.js';
 import { resolveSdTaskAi } from '../preset-ref.js';
 import { buildIllustrationContext } from './task.js';
-import { stripIllustrationMarkup, stripUnlockedIllustrationMarkup } from './message.js';
+import {
+    findLastAssistantIllustrationMessage,
+    isAssistantIllustrationMessage,
+    stripIllustrationMarkup,
+    stripUnlockedIllustrationMarkup,
+} from './message.js';
 
-export function isAssistantIllustrationMessage(message) {
-    return Boolean(message)
-        && !message.is_user
-        && !message.is_system
-        && !message.extra?.isSmallSys
-        && String(message.mes || '').trim().length > 0;
-}
-
-export function findLastAssistantIllustrationMessage(chat) {
-    for (let index = (Array.isArray(chat) ? chat.length : 0) - 1; index >= 0; index -= 1) {
-        if (isAssistantIllustrationMessage(chat[index])) {
-            return { message: chat[index], index };
-        }
-    }
-    return null;
-}
+export { findLastAssistantIllustrationMessage, isAssistantIllustrationMessage };
 
 async function readMemoryRecallSnapshot(context, onWarning = null) {
     const api = context?.getExtensionApi?.('memory-graph');

@@ -1,16 +1,25 @@
-import { createCharacterProfileStore } from '../character-archive/store.js';
-import {
-    captureIllustrationInput,
-    findLastAssistantIllustrationMessage,
-    isAssistantIllustrationMessage,
-} from './execution-context.js';
-import { runIllustrationAgent } from './agent.js';
-import { findCharacterImageConflict } from './task.js';
-import { ILLUSTRATION_AGENT_TOOL_NAMES } from './tools.js';
+import { findCharacterImageConflict } from '../capabilities.js';
 import { applyIllustrationResult, collectVersionTree, createIllustrationRecord, syncMessageSwipeData } from './records.js';
 import { getPresetById } from './settings.js';
 import { makeIllustrationId } from './presets.js';
-import { stripIllustrationMarkup, stripUnlockedIllustrationMarkup } from './message.js';
+import {
+    findLastAssistantIllustrationMessage,
+    isAssistantIllustrationMessage,
+    stripIllustrationMarkup,
+    stripUnlockedIllustrationMarkup,
+} from './message.js';
+
+let illustrationRuntimePromise = null;
+
+function loadIllustrationRuntime() {
+    if (!illustrationRuntimePromise) {
+        illustrationRuntimePromise = import('./runtime.js').catch((error) => {
+            illustrationRuntimePromise = null;
+            throw error;
+        });
+    }
+    return illustrationRuntimePromise;
+}
 
 function hashText(text) {
     let hash = 2166136261;
@@ -283,6 +292,16 @@ export function createIllustrationPipeline({ context, imageService, settings, ho
 
         const runJob = async () => {
             try {
+                const {
+                    createCharacterProfileStore,
+                    captureIllustrationInput,
+                    runIllustrationAgent,
+                    ILLUSTRATION_AGENT_TOOL_NAMES,
+                } = await loadIllustrationRuntime();
+                if (job.abortController.signal.aborted || !contextMatches(job)) {
+                    throw abortError();
+                }
+
                 const lockedIds = new Set(
                     (Array.isArray(message.extra?.illustrations) ? message.extra.illustrations : [])
                         .filter(r => r?.locked)

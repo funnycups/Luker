@@ -3,13 +3,81 @@
 import { registerLensSharedLocaleData } from '../../../lens-shared/locale-data.js';
 import { getImageActivityStore } from '../activity.js';
 import { i18n } from './i18n.js';
-import { mountSdLens } from './app.js';
 import { createSdAskProvider, createSdSuggestRuleProvider } from './providers.js';
 import { getWorkbenchApi } from '../../../lens-shared/workbench-api.js';
 import { getSdSettingsStore } from '../settings-store.js';
 
 let activeUnregisters = [];
 let currentWorkspace = null;
+
+/**
+ * Lazily loads `./app.js` and mounts the Image Studio UI while returning a
+ * synchronous workspace view handle compatible with Workbench and workspace-popup.
+ * @param {object} mountArgs
+ */
+function mountSdLensLazy(mountArgs) {
+    let inner = null;
+    let destroyed = false;
+    let hidden = false;
+    let pendingOpts = mountArgs.opts || {};
+    let pendingSnapshot = false;
+
+    void import('./app.js')
+        .then(({ mountSdLens }) => {
+            if (destroyed) return;
+            inner = mountSdLens({
+                ...mountArgs,
+                opts: pendingOpts,
+            });
+            if (hidden) {
+                inner?.hide?.();
+            }
+            if (pendingSnapshot) {
+                pendingSnapshot = false;
+                inner?.onSnapshot?.();
+            }
+        })
+        .catch((error) => {
+            if (destroyed) return;
+            console.error('[sd/lens] Failed to load Image Studio UI:', error);
+            const message = String(error?.message || error);
+            if (typeof mountArgs.hostApp?.toast === 'function') {
+                mountArgs.hostApp.toast(message, { error: true });
+            } else {
+                globalThis.toastr?.error?.(message, i18n('Image Generation'));
+            }
+        });
+
+    return {
+        show(showOpts = {}) {
+            hidden = false;
+            pendingOpts = showOpts || {};
+            inner?.show?.(pendingOpts);
+        },
+        hide() {
+            hidden = true;
+            inner?.hide?.();
+        },
+        update(nextOpts = {}) {
+            pendingOpts = nextOpts || {};
+            inner?.update?.(pendingOpts);
+        },
+        onSnapshot() {
+            if (inner) {
+                inner.onSnapshot?.();
+            } else {
+                pendingSnapshot = true;
+            }
+        },
+        onEscape: () => (inner ? Boolean(inner.onEscape?.()) : false),
+        unsavedCount: () => (inner ? Number(inner.unsavedCount?.() || 0) : 0),
+        destroy() {
+            destroyed = true;
+            inner?.destroy?.();
+            inner = null;
+        },
+    };
+}
 
 /** The image studio workspace created by the last `initSdLens` call. */
 export function getSdWorkspace() {
@@ -128,7 +196,7 @@ export function initSdLens({
         isEnabled: resolveSdEnabled,
         mount(container, { app: hostApp, opts } = {}) {
             markSessionOpened();
-            return mountSdLens({
+            return mountSdLensLazy({
                 container,
                 hostApp,
                 opts,

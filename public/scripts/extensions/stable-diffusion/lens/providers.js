@@ -2,7 +2,6 @@
 
 import { formatDuration } from '../../../lens-shared/util.js';
 import { computeImageCapabilities } from '../capabilities.js';
-import { createCharacterProfileStore } from '../character-archive/store.js';
 import { resolveSdConnectionBinding } from '../connection-binding.js';
 import { getPresetById } from '../illustration/settings.js';
 import { inspectReferenceSlots } from '../reference/workflow.js';
@@ -159,6 +158,7 @@ export async function buildSdSnapshot(ctx) {
     let characterArchiveError = null;
     if (typeof ctx?.getGlobalState === 'function') {
         try {
+            const { createCharacterProfileStore } = await import('../character-archive/store.js');
             const profiles = await createCharacterProfileStore(ctx).listProfiles();
             characterCount = profiles.length;
         } catch (err) {

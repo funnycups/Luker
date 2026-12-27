@@ -1,17 +1,9 @@
-import { resolveCharacterReferenceMode } from '../capabilities.js';
+import { findCharacterImageConflict, resolveCharacterReferenceMode } from '../capabilities.js';
 import { resolveSdTaskAi } from '../preset-ref.js';
 import { buildAddImagePromptTool, buildIllustrationAgentTools } from './tools.js';
 import { stripUnlockedIllustrationMarkup } from './message.js';
 
-export { resolveCharacterReferenceMode };
-
-export function findCharacterImageConflict(capabilities) {
-    if (!capabilities?.supportsCharacterReference) {
-        return null;
-    }
-    return (Array.isArray(capabilities.warnings) ? capabilities.warnings : [])
-        .find(w => Array.isArray(w?.affects) && w.affects.includes('character_image')) || null;
-}
+export { findCharacterImageConflict, resolveCharacterReferenceMode };
 
 function speakerName(message) {
     const name = String(message?.name || '').trim();
