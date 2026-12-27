@@ -459,6 +459,29 @@ context.themes.getActive(): ThemeSummary | null
 
 `themes.list()` returns every built-in and user theme known to the client in display order. When a user theme shares a name with a built-in theme, both entries appear with distinct `source` values and preference `key` values (`<name>` for the user entry and `builtin:<name>` for the built-in entry). `themes.getActive()` returns the currently active theme entry or `null`.
 
+### themes.apply / themes.save / themes.patch
+
+```ts
+context.themes.apply(
+    name: string,
+    options?: { source?: 'user' | 'builtin', persist?: boolean, forceRefresh?: boolean },
+): Promise<boolean>
+
+context.themes.save(
+    name: string,
+    themeDoc?: Record<string, any>,
+    options?: { apply?: boolean, saveSettings?: boolean },
+): Promise<object | null>
+
+context.themes.patch(
+    name: string,
+    patch: Record<string, any>,
+    options?: { apply?: boolean },
+): Promise<object>
+```
+
+`themes.apply()` activates a built-in or user theme live and updates the theme selector, persisting `power_user.theme` unless `persist` is `false`. `themes.save()` writes a user theme document via `POST /api/themes/save` and optionally applies it live. `themes.patch()` partially updates an existing user theme document via `POST /api/themes/patch` and reapplies styles when the patched theme is active.
+
 ### themes.delete
 
 ```ts

@@ -459,6 +459,29 @@ context.themes.getActive(): ThemeSummary | null
 
 `themes.list()` 按显示顺序返回客户端已知的全部内置与用户主题。当用户主题与内置主题同名共存时，两条记录均会返回，并分别携带 `source` 与偏好键 `key`：用户主题为 `<name>`，内置主题为 `builtin:<name>`。`themes.getActive()` 返回当前启用的主题记录，无启用主题时返回 `null`。
 
+### themes.apply / themes.save / themes.patch
+
+```ts
+context.themes.apply(
+    name: string,
+    options?: { source?: 'user' | 'builtin', persist?: boolean, forceRefresh?: boolean },
+): Promise<boolean>
+
+context.themes.save(
+    name: string,
+    themeDoc?: Record<string, any>,
+    options?: { apply?: boolean, saveSettings?: boolean },
+): Promise<object | null>
+
+context.themes.patch(
+    name: string,
+    patch: Record<string, any>,
+    options?: { apply?: boolean },
+): Promise<object>
+```
+
+`themes.apply()` 实时切换至指定的内置或用户主题并同步主题选择器，未将 `persist` 设为 `false` 时同步持久化 `power_user.theme`。`themes.save()` 通过 `POST /api/themes/save` 保存用户主题文档并按需即时应用。`themes.patch()` 通过 `POST /api/themes/patch` 局部更新现有用户主题文档，并在目标主题处于启用状态时重新应用样式。
+
 ### themes.delete
 
 ```ts

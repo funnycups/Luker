@@ -55,7 +55,7 @@ For quickly finding where an API lives, the context object groups related APIs i
 | `context.constants` | `unset`, `promptRoles`, `promptTypes`, `wiAnchor`, `wiPosition` |
 | `context.macros` | `register`, `registerAlias`, `registry`, `engine`, `category`, `envBuilder` |
 | `context.loader` | `show`, `hide`, `active`, `get`, `isBlocking`, `ToastMode`, `Handle` |
-| `context.themes` | `list`, `getActive`, `rename`, `delete`, `deleteBatch`, `restore` |
+| `context.themes` | `list`, `getActive`, `apply`, `save`, `patch`, `rename`, `delete`, `deleteBatch`, `restore` |
 | `context.regex` | `testScript` and runtime regex script helpers |
 | `context.aiBridge` | Host bridge helpers for server-side AI operations |
 | `getExtensionApi('workbench')` | `registerWorkspace`, `registerAgentTool`, `unregisterAgentTool`, `listAgentTools`, `registerAskProvider`, `registerSuggestRuleProvider`, `open`, `openPresetPackModal`, `registerSettings`, `getWorkspaces`, `getAskProviders`, `getSuggestRuleProviders`, `subscribe` |

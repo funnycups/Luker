@@ -55,7 +55,7 @@ const context = Luker.getContext();
 | `context.constants` | `unset`、`promptRoles`、`promptTypes`、`wiAnchor`、`wiPosition` |
 | `context.macros` | `register`、`registerAlias`、`registry`、`engine`、`category`、`envBuilder` |
 | `context.loader` | `show`、`hide`、`active`、`get`、`isBlocking`、`ToastMode`、`Handle` |
-| `context.themes` | `list`、`getActive`、`rename`、`delete`、`deleteBatch`、`restore` |
+| `context.themes` | `list`、`getActive`、`apply`、`save`、`patch`、`rename`、`delete`、`deleteBatch`、`restore` |
 | `context.regex` | `testScript` 與執行時期正則腳本輔助函式 |
 | `context.aiBridge` | 伺服端 AI 宿主橋接輔助介面 |
 | `getExtensionApi('workbench')` | `registerWorkspace`、`registerAgentTool`、`unregisterAgentTool`、`listAgentTools`、`registerAskProvider`、`registerSuggestRuleProvider`、`open`、`openPresetPackModal`、`registerSettings`、`getWorkspaces`、`getAskProviders`、`getSuggestRuleProviders`、`subscribe` |

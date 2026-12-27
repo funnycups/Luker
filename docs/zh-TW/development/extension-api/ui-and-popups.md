@@ -459,6 +459,29 @@ context.themes.getActive(): ThemeSummary | null
 
 `themes.list()` 依顯示順序回傳用戶端已知的全部內建與使用者主題。當使用者主題與內建主題同名共存時，兩條記錄均會回傳，並分別攜帶 `source` 與偏好鍵 `key`：使用者主題為 `<name>`，內建主題為 `builtin:<name>`。`themes.getActive()` 回傳目前啟用的主題記錄，無啟用主題時回傳 `null`。
 
+### themes.apply / themes.save / themes.patch
+
+```ts
+context.themes.apply(
+    name: string,
+    options?: { source?: 'user' | 'builtin', persist?: boolean, forceRefresh?: boolean },
+): Promise<boolean>
+
+context.themes.save(
+    name: string,
+    themeDoc?: Record<string, any>,
+    options?: { apply?: boolean, saveSettings?: boolean },
+): Promise<object | null>
+
+context.themes.patch(
+    name: string,
+    patch: Record<string, any>,
+    options?: { apply?: boolean },
+): Promise<object>
+```
+
+`themes.apply()` 即時切換至指定的內建或使用者主題並同步主題選擇器，未將 `persist` 設為 `false` 時同步持久化 `power_user.theme`。`themes.save()` 透過 `POST /api/themes/save` 儲存使用者主題文件並依需要即時套用。`themes.patch()` 透過 `POST /api/themes/patch` 局部更新現有使用者主題文件，並在目標主題處於啟用狀態時重新套用樣式。
+
 ### themes.delete
 
 ```ts
