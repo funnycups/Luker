@@ -70,12 +70,23 @@ async function closePrimaryOaiSelect(page) {
     }
 }
 
+async function acceptInPagePopup(page, promptValue) {
+    const popup = page.locator('dialog.popup[open]:not([closing])').last();
+    await expect(popup).toBeVisible({ timeout: 5_000 });
+    await expect(popup).toHaveAttribute('data-id', /.+/);
+    const dataId = await popup.getAttribute('data-id');
+    if (promptValue !== undefined) {
+        const input = popup.locator('.popup-input').last();
+        await expect(input).toBeVisible({ timeout: 5_000 });
+        await input.fill(promptValue);
+    }
+    await popup.locator('.popup-button-ok').first().click();
+    await expect(page.locator(`dialog.popup[data-id="${dataId}"]`)).toHaveCount(0, { timeout: 5_000 });
+}
+
 async function createGroupViaPrompt(page, clickAction, promptValue) {
-    const dialogPromise = page.waitForEvent('dialog');
-    const clickPromise = clickAction();
-    const dlg = await dialogPromise;
-    await dlg.accept(promptValue);
-    await clickPromise;
+    await clickAction();
+    await acceptInPagePopup(page, promptValue);
 }
 
 async function clickHeaderButtonWithDialog(page, headerLocator, buttonSelector, promptValue) {
@@ -83,15 +94,8 @@ async function clickHeaderButtonWithDialog(page, headerLocator, buttonSelector, 
     const btn = headerLocator.locator(buttonSelector).first();
     const box = await btn.boundingBox();
     expect(box).not.toBeNull();
-    const dialogPromise = page.waitForEvent('dialog');
-    const clickPromise = page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-    const dlg = await dialogPromise;
-    if (promptValue !== undefined) {
-        await dlg.accept(promptValue);
-    } else {
-        await dlg.accept();
-    }
-    await clickPromise;
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await acceptInPagePopup(page, promptValue);
 }
 
 async function clickGroupHeader(page, headerLocator) {
