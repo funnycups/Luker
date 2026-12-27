@@ -14,6 +14,11 @@ import { enforceUserQuotaMiddleware, initUserStorage, requireLoginMiddleware } f
 import { getConfigFilePath, setConfigFilePath } from '../../src/util/config.js';
 import { createServerApp } from '../../src/server/create-app.js';
 import { createLazyRouter } from '../../src/server/lazy-router.js';
+import {
+    isDirectLoopbackRequest,
+    isLoopbackAddress,
+    shouldCompressResponse,
+} from '../../src/server/compression-filter.js';
 import { clearCapturedLogs, getCapturedLogsForExport } from '../../src/log-capture.js';
 import {
     configureDiagnosticReports,
@@ -462,5 +467,96 @@ describe('server app factory and lifecycle', () => {
         const roRes = await request(app).post('/api/lazy/readonly').expect(503);
         expect(roRes.body.error).toBe('storage_read_only');
         expect(attempts).toBe(2);
+    });
+
+    test('shouldCompressResponse skips direct loopback and streaming responses while compressing proxied and remote traffic', () => {
+        expect(isLoopbackAddress('127.0.0.1')).toBe(true);
+        expect(isLoopbackAddress('::1')).toBe(true);
+        expect(isLoopbackAddress('::ffff:127.0.0.1')).toBe(true);
+        expect(isLoopbackAddress('::FFFF:127.0.0.1')).toBe(true);
+        expect(isLoopbackAddress('192.168.1.25')).toBe(false);
+        expect(isLoopbackAddress(undefined)).toBe(false);
+
+        const makeRes = (contentType = 'application/json', cacheControl = undefined) => ({
+            getHeader: (name) => {
+                const lower = String(name).toLowerCase();
+                if (lower === 'content-type') return contentType;
+                if (lower === 'cache-control') return cacheControl;
+                return undefined;
+            },
+        });
+        const allowBase = () => true;
+
+        for (const remoteAddress of ['127.0.0.1', '::1', '::ffff:127.0.0.1']) {
+            const directReq = { socket: { remoteAddress }, headers: {} };
+            expect(isDirectLoopbackRequest(directReq)).toBe(true);
+            expect(shouldCompressResponse(directReq, makeRes(), allowBase)).toBe(false);
+            expect(
+                shouldCompressResponse(
+                    directReq,
+                    makeRes('application/javascript', 'public, max-age=31536000, immutable'),
+                    allowBase,
+                ),
+            ).toBe(true);
+
+            const proxiedReq = { socket: { remoteAddress }, headers: { 'x-forwarded-for': '203.0.113.10' } };
+            expect(isDirectLoopbackRequest(proxiedReq)).toBe(false);
+            expect(shouldCompressResponse(proxiedReq, makeRes(), allowBase)).toBe(true);
+
+            const proxiedArrayReq = { socket: { remoteAddress }, headers: { 'x-forwarded-for': ['203.0.113.10'] } };
+            expect(isDirectLoopbackRequest(proxiedArrayReq)).toBe(false);
+            expect(shouldCompressResponse(proxiedArrayReq, makeRes(), allowBase)).toBe(true);
+        }
+
+        const remoteReq = { socket: { remoteAddress: '192.168.1.25' }, headers: {} };
+        expect(isDirectLoopbackRequest(remoteReq)).toBe(false);
+        expect(shouldCompressResponse(remoteReq, makeRes('application/json'), allowBase)).toBe(true);
+        expect(shouldCompressResponse(remoteReq, makeRes('text/event-stream; charset=utf-8'), allowBase)).toBe(false);
+        expect(shouldCompressResponse(remoteReq, makeRes('application/x-ndjson'), allowBase)).toBe(false);
+    });
+
+    test('createServerApp skips gzip on direct loopback requests and compresses when X-Forwarded-For is present', async () => {
+        const payload = { ok: true, text: 'compressible-payload-'.repeat(256) };
+        const factory = await createServerApp({
+            cliArgs: makeMinimalCliArgs(tempDataRoot),
+            dataRoot: tempDataRoot,
+            configureLanListener: false,
+            mountPrivateEndpoints: true,
+            setupPrivateEndpointsImpl: (app) => {
+                app.get('/api/test/compressible', (_req, res) => {
+                    res.json(payload);
+                });
+                app.get('/api/test/sse', (_req, res) => {
+                    res.setHeader('Content-Type', 'text/event-stream');
+                    res.send(`data: ${'stream-'.repeat(256)}\n\n`);
+                });
+            },
+        });
+
+        try {
+            const directRes = await request(factory.app)
+                .get('/api/test/compressible')
+                .set('Accept-Encoding', 'gzip')
+                .expect(200);
+            expect(directRes.headers['content-encoding']).toBeUndefined();
+            expect(directRes.body).toEqual(payload);
+
+            const proxiedRes = await request(factory.app)
+                .get('/api/test/compressible')
+                .set('Accept-Encoding', 'gzip')
+                .set('X-Forwarded-For', '203.0.113.10')
+                .expect(200);
+            expect(proxiedRes.headers['content-encoding']).toBe('gzip');
+            expect(proxiedRes.body).toEqual(payload);
+
+            const sseRes = await request(factory.app)
+                .get('/api/test/sse')
+                .set('Accept-Encoding', 'gzip')
+                .set('X-Forwarded-For', '203.0.113.10')
+                .expect(200);
+            expect(sseRes.headers['content-encoding']).toBeUndefined();
+        } finally {
+            factory.dispose();
+        }
     });
 });

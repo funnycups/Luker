@@ -47,6 +47,7 @@ import { isPrivateSyncPermitted } from '../sync/net-guard.js';
 import { router as storageHealthRouter } from '../endpoints/storage-health.js';
 import { createRendererCaptureRouter } from '../endpoints/renderer-capture.js';
 import { createDebugExportHandler, createInFlightTracker } from './diagnostics.js';
+import { shouldCompressResponse } from './compression-filter.js';
 import { mountTokenizerAssets } from './tokenizer-assets.js';
 import { mountKatexAssets } from './katex-assets.js';
 import {
@@ -100,13 +101,7 @@ export async function createServerApp({
         next();
     });
     app.use(compression({
-        filter: (req, res) => {
-            const contentType = String(res.getHeader('Content-Type') || '');
-            if (contentType.includes('text/event-stream') || contentType.includes('application/x-ndjson')) {
-                return false;
-            }
-            return compression.filter(req, res);
-        },
+        filter: shouldCompressResponse,
     }));
     app.use(responseTime());
 
