@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import fsPromises from 'node:fs/promises';
 import os from 'node:os';
 import { randomBytes } from 'node:crypto';
-import Database from 'better-sqlite3';
+import { loadSqliteDatabaseConstructor } from './sqlite-driver.js';
 import { pipeline } from 'node:stream/promises';
 import { SqliteTransaction } from './sqlite-engine-transaction.js';
 import { EPOCH_SECONDS_LOWER_BOUND, EPOCH_SECONDS_UPPER_BOUND } from './chat-record.js';
@@ -96,6 +96,7 @@ export async function assertValidSqliteFile(filePath) {
     let db;
     let cleanupError = null;
     try {
+        const Database = loadSqliteDatabaseConstructor();
         db = new Database(filePath, { readonly: true, fileMustExist: true });
         const rows = db.pragma('integrity_check');
         const ok = rows.length === 1 && rows[0].integrity_check === 'ok';
@@ -131,14 +132,14 @@ export async function assertValidSqliteFile(filePath) {
             }
         }
 
-        const expectedDb = new Database(':memory:');
+        const expectedDb = new (loadSqliteDatabaseConstructor())(':memory:');
         let expectedLatestDb = null;
         try {
             const targetVersion = Math.max(1, version);
             initSchema(expectedDb, { targetVersion });
             const pendingAddedCols = new Map();
             if (version < CURRENT_SCHEMA_VERSION) {
-                expectedLatestDb = new Database(':memory:');
+                expectedLatestDb = new (loadSqliteDatabaseConstructor())(':memory:');
                 initSchema(expectedLatestDb);
                 for (const table of expectedTables) {
                     const baseNames = new Set(expectedDb.pragma(`table_xinfo(${quoteSqliteIdent(table)})`).map(c => c.name));
@@ -203,6 +204,7 @@ function normalizeLegacySqliteChatTimestamps(db) {
 }
 
 export function rewriteSqliteHandle(filePath, handle) {
+    const Database = loadSqliteDatabaseConstructor();
     const db = new Database(filePath, { fileMustExist: true });
     try {
         db.pragma('journal_mode = DELETE');
@@ -325,6 +327,7 @@ export class SqliteEngine {
             throw new TypeError('SqliteEngine requires { directoriesByHandle: (handle) => dirs }');
         }
         this.kind = 'sqlite';
+        this._Database = loadSqliteDatabaseConstructor();
         this._directoriesByHandle = directoriesByHandle;
         this._dbs = new Map();
         // Per-handle async tail. `withTransaction` chains onto the previous
@@ -379,6 +382,7 @@ export class SqliteEngine {
         const root = this._directoriesByHandle(handle).root;
         fs.mkdirSync(root, { recursive: true });
         const dbPath = path.join(root, 'luker-storage.sqlite');
+        const Database = this._Database;
         const db = new Database(dbPath);
         db.pragma('journal_mode = WAL');
         db.pragma('synchronous = NORMAL');
@@ -505,6 +509,7 @@ export class SqliteEngine {
             const cats = normalizeEngineCategories(categories);
             let tmpDb;
             try {
+                const Database = this._Database;
                 tmpDb = new Database(tmpPath, { fileMustExist: true });
                 tmpDb.pragma('foreign_keys = ON');
                 tmpDb.transaction(() => {
@@ -643,6 +648,7 @@ export class SqliteEngine {
     _applySelectiveSqliteRestore(handle, tmpPath, { categories = null, mode = 'overwrite' } = {}) {
         const cats = categories == null ? null : normalizeEngineCategories(categories);
         const liveDb = this._dbFor(handle);
+        const Database = this._Database;
         const srcDb = new Database(tmpPath, { readonly: true, fileMustExist: true });
         try {
             liveDb.exec('BEGIN IMMEDIATE');
