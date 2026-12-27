@@ -1,4 +1,4 @@
-import { MAX_FILE_NAME_BYTES } from './pipeline/chat-fork.js';
+import { MAX_FILE_NAME_BYTES } from './shadow-paths.js';
 
 /**
  * A label is part of a branch chat's file name, which holds at most

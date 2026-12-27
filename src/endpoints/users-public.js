@@ -15,7 +15,7 @@ import { managedLanListener } from '../lan-listener.js';
 import { getInitialSeenVersionFields } from '../whats-new.js';
 import { assertWritable } from '../storage/read-only-mode.js';
 import { isForwardedStorageError } from '../middleware/storage-errors.js';
-import { defaultAiService } from '../ai/service.js';
+import { evictDefaultAiUser } from '../ai/lazy-default-service.js';
 
 function isDiscreetLoginEnabled() {
     return getConfigValue('enableDiscreetLogin', false, 'boolean');
@@ -879,7 +879,7 @@ router.post('/recover-step2', parseAccountBody, async (request, response) => {
         }
 
         endAllUserSessions(user);
-        defaultAiService.evictUser(user.handle);
+        evictDefaultAiUser(user.handle);
         await storage.setItem(toKey(user.handle), user);
 
         if (request.session && request.session.handle === user.handle) {

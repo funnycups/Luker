@@ -4,7 +4,7 @@ import path from 'node:path';
 import express from 'express';
 
 import { PUBLIC_DIRECTORIES } from '../constants.js';
-import { extensionsEnabledFeatureGuard } from '../endpoints/extensions.js';
+import { extensionsEnabledFeatureGuard } from '../middleware/extensions-enabled-guard.js';
 import { invalidateFirefoxCache, isPathUnderParent, resolveExtensionFile, setUserFileHeaders } from '../util.js';
 
 /**

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import writeFileAtomic from 'write-file-atomic';
 
-import { getShadowPaths } from '../shadow.js';
+import { getShadowPaths } from '../shadow-paths.js';
 
 /**
  * Which categories the last snapshot for a backend covered, and per

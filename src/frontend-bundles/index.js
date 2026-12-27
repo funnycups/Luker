@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -8,6 +9,8 @@ import { getHashedVendorLibConfig, getWebpackRoot, pruneWebpackCache } from '../
 import { serverDirectory } from '../server-directory.js';
 import { swapDirectoryInto } from '../sync/staging.js';
 import { getVersion } from '../util.js';
+import { resolveBuildMetadata, resolveEnvGitMetadata } from '../util/version.js';
+import { parseNpmDevVersion } from '../../public/scripts/util/version-display.js';
 import {
     ASSET_MANIFEST_FILENAME,
     validateBundleOutputDir,
@@ -26,11 +29,102 @@ import {
 import { buildCssBundles } from './css-bundler.js';
 
 const require = createRequire(import.meta.url);
-// Read bundler versions from package.json instead of importing them eagerly so
-// server boot on prebuilt runtimes never drags webpack or Rollup into memory.
-const webpackVersion = require('webpack/package.json').version;
-const rollupWasmVersion = require('@rollup/wasm-node/package.json').version;
-const appVersion = await getVersion();
+/** @type {{ webpackVersion: string, rollupWasmVersion: string } | null} */
+let cachedBundlerVersions = null;
+/** @type {{ lukerVersion: string, gitRevision: string | null } | null} */
+let cachedAppVersion = null;
+/** @type {Promise<{ lukerVersion: string, gitRevision: string | null }> | null} */
+let appVersionPromise = null;
+
+/**
+ * Reads bundler versions lazily from package.json only when computing a build
+ * cache key so importing this module does not eagerly touch dev-only packages.
+ * @returns {{ webpackVersion: string, rollupWasmVersion: string }}
+ */
+function getBundlerVersions() {
+    if (!cachedBundlerVersions) {
+        cachedBundlerVersions = {
+            webpackVersion: require('webpack/package.json').version,
+            rollupWasmVersion: require('@rollup/wasm-node/package.json').version,
+        };
+    }
+    return cachedBundlerVersions;
+}
+
+/**
+ * Lazily resolves and caches the app version via `getVersion()` without
+ * running git probes during module evaluation.
+ * @returns {Promise<{ lukerVersion: string, gitRevision: string | null }>}
+ */
+async function getAppVersion() {
+    if (cachedAppVersion) {
+        return cachedAppVersion;
+    }
+    if (!appVersionPromise) {
+        appVersionPromise = getVersion().then((version) => {
+            cachedAppVersion = {
+                lukerVersion: version.lukerVersion,
+                gitRevision: version.gitRevision,
+            };
+            return cachedAppVersion;
+        }).catch((error) => {
+            appVersionPromise = null;
+            throw error;
+        });
+    }
+    return appVersionPromise;
+}
+
+/**
+ * Synchronous fallback for direct `computeBuildCacheVersion()` callers that
+ * have not awaited `runFrontendBuild()`. Mirrors `getVersion()`'s
+ * `lukerVersion` and `gitRevision` resolution without top-level await.
+ * @returns {{ lukerVersion: string, gitRevision: string | null }}
+ */
+function resolveAppVersionSync() {
+    if (cachedAppVersion) {
+        return cachedAppVersion;
+    }
+    let lukerVersion = 'UNKNOWN';
+    let gitRevision = null;
+    try {
+        const pkgJson = JSON.parse(fs.readFileSync(path.join(serverDirectory, 'package.json'), 'utf8'));
+        if (typeof pkgJson?.version === 'string' && pkgJson.version) {
+            lukerVersion = pkgJson.version;
+        }
+    } catch {
+        // Leave default version marker when package.json cannot be read.
+    }
+    try {
+        const toplevel = execFileSync('git', ['rev-parse', '--show-toplevel'], {
+            cwd: serverDirectory,
+            encoding: 'utf8',
+            stdio: ['ignore', 'pipe', 'ignore'],
+        }).trim();
+        if (toplevel && fs.realpathSync(toplevel) === fs.realpathSync(serverDirectory)) {
+            gitRevision = execFileSync('git', ['rev-parse', '--short', 'HEAD'], {
+                cwd: serverDirectory,
+                encoding: 'utf8',
+                stdio: ['ignore', 'pipe', 'ignore'],
+            }).trim() || null;
+        }
+    } catch {
+        gitRevision = null;
+    }
+    if (!gitRevision) {
+        gitRevision = resolveBuildMetadata(serverDirectory).gitRevision
+            || resolveEnvGitMetadata(process.env).gitRevision
+            || null;
+    }
+    if (!gitRevision) {
+        const devMeta = parseNpmDevVersion(lukerVersion);
+        if (devMeta?.sha) {
+            gitRevision = devMeta.sha.slice(0, 9);
+        }
+    }
+    cachedAppVersion = { lukerVersion, gitRevision };
+    return cachedAppVersion;
+}
 
 const BUILDER_DIR = path.dirname(fileURLToPath(import.meta.url));
 export const BUILDER_SOURCE_FILES = Object.freeze([
@@ -104,7 +198,7 @@ function collectPublicRelativeFiles(rootDir, currentDir, out) {
  * Computes a deterministic 16-char SHA-256 build cache key incorporating app version,
  * git revision, bundler versions, builder source contents, and non-ignored `public/`
  * file contents (independent of filesystem modification timestamps).
- * @param {{ publicDir?: string, minify?: boolean, builderSourceFiles?: readonly string[], baseDir?: string }} [options]
+ * @param {{ publicDir?: string, minify?: boolean, builderSourceFiles?: readonly string[], baseDir?: string, appVersion?: { lukerVersion: string, gitRevision: string | null } }} [options]
  * @returns {string}
  */
 export function computeBuildCacheVersion({
@@ -112,9 +206,11 @@ export function computeBuildCacheVersion({
     minify = false,
     builderSourceFiles = BUILDER_SOURCE_FILES,
     baseDir = serverDirectory,
+    appVersion = resolveAppVersionSync(),
 } = {}) {
     const resolvedPublicDir = path.resolve(publicDir);
     const resolvedBaseDir = path.resolve(baseDir);
+    const { webpackVersion, rollupWasmVersion } = getBundlerVersions();
     const hash = crypto.createHash('sha256');
     hash.update(JSON.stringify([
         appVersion.lukerVersion,
@@ -247,9 +343,11 @@ export async function runFrontendBuild({
         ? minify
         : resolvedForceDist;
     const resolvedPublicDir = path.resolve(publicDir);
+    const appVersion = await getAppVersion();
     const cacheVersion = computeBuildCacheVersion({
         publicDir: resolvedPublicDir,
         minify: resolvedMinify,
+        appVersion,
     });
 
     const webpackRoot = useDefaultRoot

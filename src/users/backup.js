@@ -3,8 +3,6 @@ import path from 'node:path';
 import process from 'node:process';
 import { Transform } from 'node:stream';
 
-import archiver from 'archiver';
-
 import { PUBLIC_DIRECTORIES, SETTINGS_FILE } from '../constants.js';
 import { appendExtensionDirectoryToArchive } from '../git/safe-git-archive.js';
 import { SECRETS_FILE } from '../secrets/manager.js';
@@ -255,6 +253,7 @@ export async function createBackupArchive(handle, response, selectionInput = und
     }
 
     console.info('Backup requested for', handle, selection);
+    const { default: archiver } = await import('archiver');
     const archive = archiver('zip');
     let bytesWritten = 0;
     let settled = false;

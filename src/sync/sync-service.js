@@ -3,16 +3,49 @@ import storage from 'node-persist';
 import { managedLanListener } from '../lan-listener.js';
 import { getStorageEngine } from '../storage/index.js';
 import { getAllUserHandles, getUserDirectories, toKey } from '../users.js';
-import { LanBackend } from './backends/lan/client.js';
-import { S3Backend } from './backends/s3/backend.js';
-import { clearS3VerificationCache } from './backends/s3/packs.js';
-import { IncomingRefBackend } from './backends/lan/incoming.js';
 import { selfCallback } from './backends/lan/callback.js';
 import { syncError } from './errors.js';
 import { isPrivateSyncPermitted } from './net-guard.js';
 import { createScheduler } from './pipeline/scheduler.js';
-import { getShadowPaths } from './shadow.js';
+import { getShadowPaths } from './shadow-paths.js';
 import { resolveDeviceLabel } from './state.js';
+
+/** @type {Promise<typeof import('./backends/s3/backend.js')> | null} */
+let s3BackendModulePromise = null;
+/** @type {Promise<typeof import('./backends/lan/client.js')> | null} */
+let lanBackendModulePromise = null;
+/** @type {Promise<typeof import('./backends/lan/incoming.js')> | null} */
+let incomingBackendModulePromise = null;
+
+async function loadS3Backend() {
+    if (!s3BackendModulePromise) {
+        s3BackendModulePromise = import('./backends/s3/backend.js').catch((error) => {
+            s3BackendModulePromise = null;
+            throw error;
+        });
+    }
+    return (await s3BackendModulePromise).S3Backend;
+}
+
+async function loadLanBackend() {
+    if (!lanBackendModulePromise) {
+        lanBackendModulePromise = import('./backends/lan/client.js').catch((error) => {
+            lanBackendModulePromise = null;
+            throw error;
+        });
+    }
+    return (await lanBackendModulePromise).LanBackend;
+}
+
+async function loadIncomingRefBackend() {
+    if (!incomingBackendModulePromise) {
+        incomingBackendModulePromise = import('./backends/lan/incoming.js').catch((error) => {
+            incomingBackendModulePromise = null;
+            throw error;
+        });
+    }
+    return (await incomingBackendModulePromise).IncomingRefBackend;
+}
 
 /** @typedef {import('./pipeline/sync-hooks.js').SyncOwner} SyncOwner */
 
@@ -64,9 +97,13 @@ export async function listOwners() {
  * @param {object} registry
  * @param {{lease?: import('./pipeline/scheduler.js').OperationLease}} [options]
  */
-export function makeBackend(owner, id, entry, registry, { lease } = {}) {
-    if (entry.kind === 's3') return new S3Backend({ id, owner, entry, lease });
+export async function makeBackend(owner, id, entry, registry, { lease } = {}) {
+    if (entry.kind === 's3') {
+        const S3Backend = await loadS3Backend();
+        return new S3Backend({ id, owner, entry, lease });
+    }
     if (entry.kind === 'lan') {
+        const LanBackend = await loadLanBackend();
         return new LanBackend({
             id,
             owner,
@@ -93,19 +130,27 @@ export function makeBackend(owner, id, entry, registry, { lease } = {}) {
 
 export const syncService = createScheduler({
     makeBackend,
-    makeIncomingBackend: (owner, id, entry) => entry.kind === 'lan' ? new IncomingRefBackend({ id, userRoot: owner.userRoot }) : null,
+    makeIncomingBackend: async (owner, id, entry) => {
+        if (entry.kind !== 'lan') return null;
+        const IncomingRefBackend = await loadIncomingRefBackend();
+        return new IncomingRefBackend({ id, userRoot: owner.userRoot });
+    },
     listOwners,
     getEngine: getStorageEngine,
     canAutoTrigger: (_id, entry) => entry.kind !== 'lan' || Boolean(entry.lan?.peerBaseUrl && entry.lan?.syncSecret),
     onBackendRemoved: async (owner, backendId) => {
+        const { clearS3VerificationCache } = await import('./backends/s3/packs.js');
         clearS3VerificationCache(getShadowPaths({ userRoot: owner.userRoot, peerId: backendId }).gitDir);
         await managedLanListener.releasePairingHold(backendId);
         await managedLanListener.reconcile();
     },
     onOwnerUnregistered: async ({ userRoot, backendIds }) => {
-        for (const backendId of backendIds) {
-            clearS3VerificationCache(getShadowPaths({ userRoot, peerId: backendId }).gitDir);
-            await managedLanListener.releasePairingHold(backendId);
+        if (backendIds.length > 0) {
+            const { clearS3VerificationCache } = await import('./backends/s3/packs.js');
+            for (const backendId of backendIds) {
+                clearS3VerificationCache(getShadowPaths({ userRoot, peerId: backendId }).gitDir);
+                await managedLanListener.releasePairingHold(backendId);
+            }
         }
         await managedLanListener.reconcile();
     },

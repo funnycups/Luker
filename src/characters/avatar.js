@@ -3,8 +3,20 @@ import { Buffer } from 'node:buffer';
 
 import '../fetch-patch.js';
 import { AVATAR_WIDTH, AVATAR_HEIGHT, DEFAULT_AVATAR_PATH } from '../constants.js';
-import { Jimp, JimpMime } from '../jimp.js';
 import { isValidPngBuffer } from '../png/extract.js';
+
+/** @type {Promise<typeof import('../jimp.js')> | null} */
+let jimpModulePromise = null;
+
+async function loadJimp() {
+    if (!jimpModulePromise) {
+        jimpModulePromise = import('../jimp.js').catch((error) => {
+            jimpModulePromise = null;
+            throw error;
+        });
+    }
+    return jimpModulePromise;
+}
 
 function hasValidCrop(crop) {
     return Boolean(
@@ -30,6 +42,7 @@ function hasValidCrop(crop) {
  * @returns {Promise<Buffer>} Processed PNG image buffer
  */
 export async function applyAvatarCropResize(jimp, crop) {
+    const { Jimp, JimpMime } = await loadJimp();
     if (!(jimp instanceof Jimp)) {
         throw new TypeError('Expected a Jimp instance');
     }
@@ -63,6 +76,7 @@ export async function parseImageBuffer(buffer, crop) {
     if (!hasValidCrop(crop) && isValidPngBuffer(buffer)) {
         return buffer;
     }
+    const { Jimp } = await loadJimp();
     const image = await Jimp.fromBuffer(buffer);
     return await applyAvatarCropResize(image, crop);
 }
@@ -86,6 +100,7 @@ export async function tryReadImage(imgPath, crop) {
             return rawBuffer;
         }
         try {
+            const { Jimp } = await loadJimp();
             const rawImg = await Jimp.fromBuffer(rawBuffer);
             return await applyAvatarCropResize(rawImg, crop);
         } catch (error) {
@@ -96,6 +111,7 @@ export async function tryReadImage(imgPath, crop) {
     }
 
     try {
+        const { Jimp } = await loadJimp();
         const rawImg = await Jimp.read(imgPath);
         return await applyAvatarCropResize(rawImg, crop);
     } catch (error) {

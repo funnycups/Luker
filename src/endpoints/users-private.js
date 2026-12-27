@@ -34,7 +34,7 @@ import { getIpAddress, retryAfter } from '../express-common.js';
 import { createLanMigrationOffer, LAN_MIGRATION_OFFER_TTL_MS, LAN_MIGRATION_PATH_PREFIX } from '../lan-migration.js';
 import { managedLanListener } from '../lan-listener.js';
 import { isPrivateSyncPermitted } from '../sync/net-guard.js';
-import { describeFetchFailure } from '../sync/backends/lan/client.js';
+import { describeFetchFailure } from '../sync/backends/lan/fetch-error.js';
 import { listForUser, mergeReadIds } from '../announcements.js';
 import { evaluateWhatsNew, getRuntimeIdentity, shouldApplyAck } from '../whats-new.js';
 import { getStorageEngine } from '../storage/index.js';
@@ -42,7 +42,6 @@ import { assertWritable } from '../storage/read-only-mode.js';
 import { isForwardedStorageError } from '../middleware/storage-errors.js';
 import { RestoreDumpInvalidError, StorageReadOnlyError } from '../storage/errors.js';
 import { ENGINE_META_ENTRY, ENGINE_DUMP_ENTRY } from '../storage/engine-backup-entries.js';
-import { crossModeRestore, resolveExportedEngineCategories } from '../storage/migration/cross-mode-restore.js';
 import {
     selectionToEngineCategories,
     normalizeEngineCategories,
@@ -71,10 +70,8 @@ import {
 import { getAdminSettings } from '../admin-settings.js';
 import { STAGING_PREFIX, isStagingEntryName } from '../sync/staging.js';
 import { runWholesaleWrite } from '../sync/in-progress-gate.js';
-import { syncService } from '../sync/sync-service.js';
 import { clearIdempotencyStoreForHandle } from '../middleware/idempotency.js';
-import { DataMaidService } from '../data-maid/service.js';
-import { defaultAiService } from '../ai/service.js';
+import { evictDefaultAiUser } from '../ai/lazy-default-service.js';
 import { purgeUserTrash } from '../trash/service.js';
 
 // Two sentinel filenames the backup ZIP carries when the storage engine isn't
@@ -127,7 +124,7 @@ async function finalizeUserRestoreInvalidations(handle, directories, mode, preRe
             evictUserSkillResources(handle);
         }
         if (allUserCategoriesSelected) {
-            defaultAiService.evictUser(handle);
+            evictDefaultAiUser(handle);
             await purgeUserTrash({ handle, directories }, handle);
         }
     }
@@ -1132,8 +1129,11 @@ async function restoreUserBackupArchive(uploadPath, directories, selection, mode
     const currentEngine = getStorageEngine();
     const hasEngineDump = Boolean(analysis.engineMeta);
     const requestedCategories = selectionToEngineCategories(selection);
+    const crossModeMod = (hasEngineDump || currentEngine.kind !== 'fs')
+        ? await import('../storage/migration/cross-mode-restore.js')
+        : null;
     const exportedCategories = hasEngineDump
-        ? resolveExportedEngineCategories(analysis.engineMeta)
+        ? crossModeMod.resolveExportedEngineCategories(analysis.engineMeta)
         : null;
     const effectiveCategories = hasEngineDump
         ? intersectEngineCategories(requestedCategories, exportedCategories)
@@ -1149,7 +1149,7 @@ async function restoreUserBackupArchive(uploadPath, directories, selection, mode
         // Cross-mode restore delegation. Returns a normalized
         // `{ restoredCount, failedCount, crossMode: {...} }` shape that the
         // caller can echo straight back.
-        const crossResult = await crossModeRestore(
+        const crossResult = await crossModeMod.crossModeRestore(
             uploadPath,
             effectiveMeta,
             directories,
@@ -1540,7 +1540,7 @@ router.post('/logout', async (request, response) => {
         const user = await storage.getItem(toKey(request.user.profile.handle));
         if (user) {
             endAllUserSessions(user);
-            defaultAiService.evictUser(user.handle);
+            evictDefaultAiUser(user.handle);
             await storage.setItem(toKey(user.handle), user);
         }
 
@@ -1653,7 +1653,7 @@ router.post('/change-password', async (request, response) => {
         }
 
         endAllUserSessions(user);
-        defaultAiService.evictUser(user.handle);
+        evictDefaultAiUser(user.handle);
         await storage.setItem(toKey(request.body.handle), user);
 
         // Update session version to keep the current session valid after password change
@@ -2693,6 +2693,10 @@ router.post('/reset-step2', async (request, response, next) => {
         assertWritable();
         const handle = request.user.profile.handle;
         console.info('Resetting account data:', handle);
+        const [{ syncService }, { DataMaidService }] = await Promise.all([
+            import('../sync/sync-service.js'),
+            import('../data-maid/service.js'),
+        ]);
         await syncService.unregisterOwner(request.user.directories.root, { handle });
         await runWholesaleWrite({ handle, userRoot: request.user.directories.root }, async () => {
             assertWritable();
@@ -2709,7 +2713,7 @@ router.post('/reset-step2', async (request, response, next) => {
             invalidateSkillMemoryIndex(handle);
             evictUserSkillResources(handle);
             evictStorageUsageCache(handle);
-            defaultAiService.evictUser(handle);
+            evictDefaultAiUser(handle);
             await purgeUserTrash(request.user, handle);
             clearIdempotencyStoreForHandle(handle);
             DataMaidService.clearTokensForHandle(handle);

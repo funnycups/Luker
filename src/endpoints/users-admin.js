@@ -100,9 +100,6 @@ import {
 import { assertWritable } from '../storage/read-only-mode.js';
 import { isForwardedStorageError } from '../middleware/storage-errors.js';
 import { FsEngine } from '../storage/engines/fs-engine.js';
-import { SqliteEngine } from '../storage/engines/sqlite-engine.js';
-import { MysqlEngine } from '../storage/engines/mysql-engine.js';
-import { PgEngine } from '../storage/engines/postgres-engine.js';
 import { ChatRepo } from '../storage/repositories/chat-repo.js';
 import { SettingsRepo } from '../storage/repositories/settings-repo.js';
 import { PresetRepo } from '../storage/repositories/preset-repo.js';
@@ -129,7 +126,7 @@ import {
 
 import { clearIdempotencyStoreForHandle } from '../middleware/idempotency.js';
 import { DataMaidService } from '../data-maid/service.js';
-import { defaultAiService } from '../ai/service.js';
+import { evictDefaultAiUser } from '../ai/lazy-default-service.js';
 import { purgeUserTrash } from '../trash/service.js';
 
 export const router = express.Router();
@@ -1111,7 +1108,7 @@ router.post('/disable', requireAdminMiddleware, async (request, response) => {
 
         user.enabled = false;
         endAllUserSessions(user);
-        defaultAiService.evictUser(user.handle);
+        evictDefaultAiUser(user.handle);
         await syncService.unregisterOwner(getUserDirectories(user.handle).root, { handle: user.handle });
         evictMfaCacheForHandle(user.handle);
         evictResetCacheForHandle(user.handle);
@@ -1330,7 +1327,7 @@ router.post('/delete', requireAdminMiddleware, async (request, response, next) =
             invalidateLegacyThemeMigration(targetHandle);
             invalidateSkillMemoryIndex(targetHandle);
             evictUserSkillResources(targetHandle);
-            defaultAiService.evictUser(targetHandle);
+            evictDefaultAiUser(targetHandle);
             evictMfaCacheForHandle(targetHandle);
             evictResetCacheForHandle(targetHandle);
             evictStorageUsageCache(targetHandle);
@@ -1677,12 +1674,15 @@ router.post('/storage/migrate', requireAdminMiddleware, async (request, response
             }
         }
         if (targetMode === 'sqlite') {
+            const { SqliteEngine } = await import('../storage/engines/sqlite-engine.js');
             destEngine = new SqliteEngine({ directoriesByHandle: getUserDirectories });
         } else if (targetMode === 'fs') {
             destEngine = new FsEngine({ directoriesByHandle: getUserDirectories });
         } else if (targetMode === 'mysql') {
+            const { MysqlEngine } = await import('../storage/engines/mysql-engine.js');
             destEngine = new MysqlEngine(mysqlConfig);
         } else {
+            const { PgEngine } = await import('../storage/engines/postgres-engine.js');
             destEngine = new PgEngine(postgresConfig);
         }
 

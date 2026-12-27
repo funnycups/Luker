@@ -59,7 +59,7 @@ import {
     webTokenizers,
     getWebTokenizer,
 } from '../tokenizers.js';
-import { getVertexAIAuth } from '../google.js';
+import { getVertexAIAuth } from '../../google/api-config.js';
 import {
     cancelDeliveryTaskForRequest,
     getDeliveryTaskForRequest,

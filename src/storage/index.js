@@ -1,8 +1,6 @@
-// The sqlite engine is imported lazily inside initStorage(): its module graph
-// pulls in better-sqlite3, a native addon, and fs mode must not dlopen it.
+// Non-fs engines are imported lazily inside initStorage() so startup never
+// loads native sqlite bindings or unused database drivers in fs mode.
 import { FsEngine } from './engines/fs-engine.js';
-import { MysqlEngine } from './engines/mysql-engine.js';
-import { PgEngine } from './engines/postgres-engine.js';
 import { ChatRepo } from './repositories/chat-repo.js';
 import { SettingsRepo } from './repositories/settings-repo.js';
 import { PresetRepo } from './repositories/preset-repo.js';
@@ -39,6 +37,7 @@ export async function initStorage({
         if (!mysql || typeof mysql.url !== 'string' || !mysql.url) {
             throw new Error('initStorage: mode=mysql requires storage.mysql.url in config');
         }
+        const { MysqlEngine } = await import('./engines/mysql-engine.js');
         _engine = new MysqlEngine({
             url: mysql.url,
             poolSize: mysql.poolSize,
@@ -49,6 +48,7 @@ export async function initStorage({
         if (!postgres || typeof postgres.url !== 'string' || !postgres.url) {
             throw new Error('initStorage: mode=postgres requires storage.postgres.url in config');
         }
+        const { PgEngine } = await import('./engines/postgres-engine.js');
         _engine = new PgEngine({
             url: postgres.url,
             poolSize: postgres.poolSize,

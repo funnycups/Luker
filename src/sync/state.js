@@ -1,13 +1,12 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import git from 'isomorphic-git';
 import writeFileAtomic from 'write-file-atomic';
 
 import { normalizeDeviceLabel } from './device-label.js';
 import { normalizeS3Settings } from './backends/s3/layout.js';
 import { syncError } from './errors.js';
-import { PEER_ID_PATTERN, assertSafePeerId, getShadowPaths } from './shadow.js';
+import { PEER_ID_PATTERN, assertSafePeerId, getShadowPaths } from './shadow-paths.js';
 import { atomicFs } from './pipeline/atomic-fs.js';
 import { readSnapshotCategories, writeSnapshotCategories } from './pipeline/snapshot-categories.js';
 
@@ -193,6 +192,7 @@ async function seedSnapshotCategories(userRoot, registry, migratedIds) {
             if (readSnapshotCategories({ userRoot, backendId }) !== null) continue;
             let main;
             try {
+                const { default: git } = await import('isomorphic-git');
                 main = await git.resolveRef({ fs: atomicFs, gitdir: getShadowPaths({ userRoot, peerId: backendId }).gitDir, ref: 'refs/heads/main' });
             } catch (err) {
                 if (err.code === 'NotFoundError') continue;

@@ -11,7 +11,6 @@ import crypto from 'node:crypto';
 import { imageSize } from 'image-size';
 import writeFileAtomic from 'write-file-atomic';
 import express from 'express';
-import { Jimp } from '../jimp.js';
 import { HAS_WASM } from '../runtime-capabilities.js';
 import { getConfigValue, getImages, isPathUnderParent, uuidv4 } from '../util.js';
 import { isForwardedStorageError } from '../middleware/storage-errors.js';
@@ -107,6 +106,7 @@ export function isAnimatedWebP(buffer) {
  */
 async function getAverageColorWithJimp(buffer) {
     try {
+        const { Jimp } = await import('../jimp.js');
         const image = await Jimp.read(buffer);
         image.resize({ w: 1, h: 1 });
 

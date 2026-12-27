@@ -7,6 +7,7 @@ import sanitize from 'sanitize-filename';
 import { buildSidecarFilename, SIDECAR_INFIX, splitSidecarFilename } from '../../storage/engines/sidecar-naming.js';
 import { atomicFs } from './atomic-fs.js';
 import { readBlobBytes } from './git-tree.js';
+import { MAX_FILE_NAME_BYTES } from '../shadow-paths.js';
 
 /** @typedef {import('./git-tree.js').TreeFile} TreeFile */
 /** @typedef {import('./conflict-records.js').ForkNotice} ForkNotice */
@@ -15,8 +16,7 @@ import { readBlobBytes } from './git-tree.js';
 export const MAX_CHAT_NAME_CHARS = 128;
 // downstream-limit(storage): MAX_NAME_LEN byte limit enforced by assertSafeRepoName in src/storage/name-validation.js
 export const MAX_CHAT_NAME_BYTES = 128;
-// downstream-limit(storage): POSIX ext4, APFS, and NTFS 255-byte single filename component limit
-export const MAX_FILE_NAME_BYTES = 255;
+export { MAX_FILE_NAME_BYTES };
 
 /**
  * @typedef {object} ChatLayout

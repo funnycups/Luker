@@ -3,7 +3,6 @@ import path from 'node:path';
 import url from 'node:url';
 
 import express from 'express';
-import * as isomorphicGit from 'isomorphic-git';
 import { simpleGit as git, CheckRepoActions } from 'simple-git';
 import { canFallbackToBuiltinGit, createHardenedSimpleGitOptions, noSymlinkFs, shouldUseSystemGit } from './git/client.js';
 import { getGitRemoteConfig, prepareGitRemoteUrl } from './git/remote-access.js';
@@ -18,6 +17,19 @@ import { createHostDescriptor, createPluginContext } from './plugin-context.js';
 import { getConfigValue, color } from './util.js';
 
 const getConfiguredGitBackend = () => getConfigValue('git.backend', 'auto');
+
+/** @type {Promise<typeof import('isomorphic-git')> | null} */
+let isomorphicGitPromise = null;
+
+async function loadIsomorphicGit() {
+    if (!isomorphicGitPromise) {
+        isomorphicGitPromise = import('isomorphic-git').catch((error) => {
+            isomorphicGitPromise = null;
+            throw error;
+        });
+    }
+    return isomorphicGitPromise;
+}
 
 function createPluginGit(baseDir) {
     return git(createHardenedSimpleGitOptions({
@@ -89,6 +101,7 @@ export function resolveServerPluginPath(pluginsPath, folderName) {
 }
 
 async function getIsomorphicGitAuthor(pluginPath) {
+    const isomorphicGit = await loadIsomorphicGit();
     const configuredName = await isomorphicGit.getConfig({
         fs,
         dir: pluginPath,
@@ -107,6 +120,7 @@ async function getIsomorphicGitAuthor(pluginPath) {
 
 async function getPluginRemoteUrlWithIsomorphic(pluginPath) {
     try {
+        const isomorphicGit = await loadIsomorphicGit();
         return await isomorphicGit.getConfig({
             fs,
             dir: pluginPath,
@@ -118,6 +132,7 @@ async function getPluginRemoteUrlWithIsomorphic(pluginPath) {
 }
 
 async function cloneWithIsomorphic({ pluginUrl, pluginPath }) {
+    const isomorphicGit = await loadIsomorphicGit();
     const candidates = buildCloneUrlCandidates(pluginUrl);
     let lastError;
 
@@ -156,6 +171,7 @@ async function cloneWithIsomorphic({ pluginUrl, pluginPath }) {
 }
 
 async function listServerRefsWithCandidates({ remoteUrl, prefix }) {
+    const isomorphicGit = await loadIsomorphicGit();
     const candidates = buildCloneUrlCandidates(remoteUrl);
     let lastError;
 
@@ -179,6 +195,7 @@ async function listServerRefsWithCandidates({ remoteUrl, prefix }) {
 }
 
 async function getPluginUpdateStatusWithIsomorphic(pluginPath) {
+    const isomorphicGit = await loadIsomorphicGit();
     const remoteUrl = await getPluginRemoteUrlWithIsomorphic(pluginPath);
     const currentBranchName = await isomorphicGit.currentBranch({
         fs,
@@ -221,6 +238,7 @@ async function getPluginUpdateStatusWithIsomorphic(pluginPath) {
 }
 
 async function updateServerPluginWithIsomorphic(pluginPath) {
+    const isomorphicGit = await loadIsomorphicGit();
     const statusRows = await isomorphicGit.statusMatrix({
         fs,
         dir: pluginPath,

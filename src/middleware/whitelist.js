@@ -2,7 +2,6 @@ import path from 'node:path';
 import fs from 'node:fs';
 import process from 'node:process';
 import dns from 'node:dns';
-import Handlebars from 'handlebars';
 import isDocker from 'is-docker';
 
 import { filterValidIpPatterns, getClaimedForwardedIp, getIpFromRequest, ipMatchesAny } from '../express-common.js';
@@ -54,6 +53,7 @@ async function addDockerHostsToWhitelist() {
  * @returns {Promise<import('express').RequestHandler>} Promise that resolves to the middleware function
  */
 export default async function getWhitelistMiddleware() {
+    const { default: Handlebars } = await import('handlebars');
     const forbiddenWebpage = Handlebars.compile(
         safeReadFileSync(path.join(globalThis.DATA_ROOT, '_errors', 'forbidden-by-whitelist.html')) ?? '',
     );

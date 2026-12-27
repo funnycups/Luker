@@ -8,14 +8,36 @@ import express from 'express';
 import fetch from 'node-fetch';
 import { sync as writeFileAtomicSync } from 'write-file-atomic';
 
-import { Tokenizer } from '@agnai/web-tokenizers';
-import { SentencePieceProcessor } from '@agnai/sentencepiece-js';
-
 import { TEXTGEN_TYPES } from '../constants.js';
 import { setAdditionalHeaders } from '../additional-headers.js';
 import { SECRET_KEYS, SecretResolutionError } from './secrets.js';
 import { getConfigValue, isValidUrl, trimV1 } from '../util.js';
 import { createTiktokenTokenizerForEncoding, getTiktokenEncodingName } from '../tiktoken-adapter.js';
+
+/** @type {Promise<typeof import('@agnai/web-tokenizers')> | null} */
+let webTokenizersModulePromise = null;
+/** @type {Promise<typeof import('@agnai/sentencepiece-js')> | null} */
+let sentencePieceModulePromise = null;
+
+async function loadWebTokenizersModule() {
+    if (!webTokenizersModulePromise) {
+        webTokenizersModulePromise = import('@agnai/web-tokenizers').catch((error) => {
+            webTokenizersModulePromise = null;
+            throw error;
+        });
+    }
+    return webTokenizersModulePromise;
+}
+
+async function loadSentencePieceModule() {
+    if (!sentencePieceModulePromise) {
+        sentencePieceModulePromise = import('@agnai/sentencepiece-js').catch((error) => {
+            sentencePieceModulePromise = null;
+            throw error;
+        });
+    }
+    return sentencePieceModulePromise;
+}
 
 /**
  * @typedef { (req: import('express').Request, res: import('express').Response) => Promise<any> } TokenizationHandler
@@ -191,6 +213,7 @@ class SentencePieceTokenizer {
 
         try {
             const pathToModel = await getPathToTokenizer(this.#model, this.#fallbackModel);
+            const { SentencePieceProcessor } = await loadSentencePieceModule();
             this.#instance = new SentencePieceProcessor();
             await this.#instance.load(pathToModel);
             console.info('Instantiated the tokenizer for', path.parse(pathToModel).name);
@@ -207,7 +230,7 @@ class SentencePieceTokenizer {
  */
 class WebTokenizer {
     /**
-     * @type {Tokenizer} Web tokenizer instance
+     * @type {import('@agnai/web-tokenizers').Tokenizer} Web tokenizer instance
      */
     #instance;
     /**
@@ -231,7 +254,7 @@ class WebTokenizer {
 
     /**
      * Gets the Web tokenizer instance.
-     * @returns {Promise<Tokenizer|null>} Web tokenizer instance
+     * @returns {Promise<import('@agnai/web-tokenizers').Tokenizer|null>} Web tokenizer instance
      */
     async get() {
         if (this.#instance) {
@@ -240,7 +263,10 @@ class WebTokenizer {
 
         try {
             const pathToModel = await getPathToTokenizer(this.#model, this.#fallbackModel);
-            const fileBuffer = await fs.promises.readFile(pathToModel);
+            const [fileBuffer, { Tokenizer }] = await Promise.all([
+                fs.promises.readFile(pathToModel),
+                loadWebTokenizersModule(),
+            ]);
             this.#instance = await Tokenizer.fromJSON(fileBuffer);
             console.info('Instantiated the tokenizer for', path.parse(pathToModel).name);
             return this.#instance;

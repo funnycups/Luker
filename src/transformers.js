@@ -3,7 +3,6 @@ import fs from 'node:fs';
 import process from 'node:process';
 import { Buffer } from 'node:buffer';
 
-import { pipeline, env, RawImage } from 'sillytavern-transformers';
 import { getConfigValue } from './util.js';
 import { serverDirectory } from './server-directory.js';
 import { HAS_WASM } from './runtime-capabilities.js';
@@ -26,13 +25,35 @@ export function sendLocalInferenceUnavailable(res, error) {
     return res.status(500).json({ error: { code: error.code, message: error.message } });
 }
 
-configureTransformers();
+/** @type {Promise<typeof import('sillytavern-transformers')> | null} */
+let transformersModulePromise = null;
 
-function configureTransformers() {
+function configureTransformers(env) {
     // Limit the number of threads to 1 to avoid issues on Android
     env.backends.onnx.wasm.numThreads = 1;
     // Use WASM from a local folder to avoid CDN connections
     env.backends.onnx.wasm.wasmPaths = path.join(serverDirectory, 'node_modules', 'sillytavern-transformers', 'dist') + path.sep;
+}
+
+/**
+ * Lazily imports and configures the local transformers runtime only when
+ * WebAssembly is available and a local inference task is invoked.
+ * @returns {Promise<typeof import('sillytavern-transformers')>}
+ */
+async function loadTransformers() {
+    if (!HAS_WASM) {
+        throw new LocalInferenceUnavailableError();
+    }
+    if (!transformersModulePromise) {
+        transformersModulePromise = import('sillytavern-transformers').then((mod) => {
+            configureTransformers(mod.env);
+            return mod;
+        }).catch((error) => {
+            transformersModulePromise = null;
+            throw error;
+        });
+    }
+    return transformersModulePromise;
 }
 
 const tasks = {
@@ -71,9 +92,15 @@ const tasks = {
 /**
  * Gets a RawImage object from a base64-encoded image.
  * @param {string} image Base64-encoded image
- * @returns {Promise<RawImage|null>} Object representing the image
+ * @returns {Promise<import('sillytavern-transformers').RawImage|null>} Object representing the image
  */
 export async function getRawImage(image) {
+    if (!HAS_WASM) {
+        throw new LocalInferenceUnavailableError();
+    }
+
+    const { RawImage } = await loadTransformers();
+
     try {
         const buffer = Buffer.from(image, 'base64');
         const byteArray = new Uint8Array(buffer);
@@ -154,6 +181,7 @@ export async function getPipeline(task, forceModel = '') {
         await tasks[task].pipeline.dispose();
     }
 
+    const { pipeline } = await loadTransformers();
     const cacheDir = path.join(globalThis.DATA_ROOT, '_cache');
     const model = forceModel || getModelForTask(task);
     const localOnly = !getConfigValue('extensions.models.autoDownload', true, 'boolean');

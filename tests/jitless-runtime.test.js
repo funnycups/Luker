@@ -261,4 +261,31 @@ describe('transformers under --jitless', () => {
             expect(r.message).toMatch(/WebAssembly|JITless|unavailable/i);
         }
     });
+
+    test('src/transformers.js never resolves sillytavern-transformers on import or jitless calls', () => {
+        const code = `
+            import { registerHooks } from 'node:module';
+            const resolved = [];
+            registerHooks({
+                resolve(specifier, context, nextResolve) {
+                    resolved.push(specifier);
+                    return nextResolve(specifier, context);
+                },
+            });
+            const m = await import(${JSON.stringify(TRANSFORMERS_URL)});
+            let pipelineCode = null;
+            let rawImageCode = null;
+            try { await m.getPipeline('feature-extraction'); } catch (e) { pipelineCode = e?.code || e?.message; }
+            try { await m.getRawImage(${JSON.stringify(TINY_PNG_B64)}); } catch (e) { rawImageCode = e?.code || e?.message; }
+            console.log(JSON.stringify({ resolved, pipelineCode, rawImageCode }));
+        `;
+        const out = execFileSync(process.execPath, ['--jitless', '--input-type=module', '-e', code], {
+            cwd: REPO_ROOT,
+            encoding: 'utf8',
+        });
+        const r = JSON.parse(out.trim().split('\n').pop());
+        expect(r.resolved).not.toContain('sillytavern-transformers');
+        expect(r.pipelineCode).toBe('LOCAL_INFERENCE_UNAVAILABLE');
+        expect(r.rawImageCode).toBe('LOCAL_INFERENCE_UNAVAILABLE');
+    });
 });

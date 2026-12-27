@@ -2,8 +2,22 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { sync as commandExistsSync } from 'command-exists';
-import git from 'isomorphic-git';
 import { simpleGit } from 'simple-git';
+
+/** @type {Promise<typeof import('isomorphic-git').default> | null} */
+let isomorphicGitPromise = null;
+
+async function loadIsomorphicGit() {
+    if (!isomorphicGitPromise) {
+        isomorphicGitPromise = import('isomorphic-git')
+            .then((mod) => mod.default ?? mod)
+            .catch((error) => {
+                isomorphicGitPromise = null;
+                throw error;
+            });
+    }
+    return isomorphicGitPromise;
+}
 
 import { gitHttpClient as http } from './http-client.js';
 import { buildProxyEnvForUrl } from '../request-proxy.js';
@@ -248,6 +262,7 @@ async function listWorkdirFiles(dir) {
  */
 async function resolveHeadOidOrNull(dir) {
     try {
+        const git = await loadIsomorphicGit();
         return await git.resolveRef({ fs, dir, ref: 'HEAD' });
     } catch {
         return null;
@@ -433,6 +448,7 @@ class IsomorphicGitClient {
      */
     async clone(url, localPath, options = {}) {
         const { depth, branch } = normalizeCloneOptions(options);
+        const git = await loadIsomorphicGit();
 
         await git.clone({
             fs: noSymlinkFs,
@@ -447,16 +463,19 @@ class IsomorphicGitClient {
 
     /** @param {string} dir */
     async init(dir) {
+        const git = await loadIsomorphicGit();
         await git.init({ fs, dir });
     }
 
     /** @param {string} dir @param {string} key @param {string} value */
     async setConfig(dir, key, value) {
+        const git = await loadIsomorphicGit();
         await git.setConfig({ fs, dir, path: key, value });
     }
 
     /** @param {string} dir */
     async addAll(dir) {
+        const git = await loadIsomorphicGit();
         // git.statusMatrix follows the "racy git" optimization and may report a
         // file as unchanged when its size and second-precision mtime match the
         // index entry, even if the contents differ. Walk the workdir ourselves
@@ -481,6 +500,7 @@ class IsomorphicGitClient {
      * @returns {Promise<boolean>}
      */
     async commitIfChanged(dir, message, author = DEFAULT_AUTHOR) {
+        const git = await loadIsomorphicGit();
         await this.addAll(dir);
 
         // statusMatrix is unreliable for change detection (see addAll above) so
@@ -514,6 +534,7 @@ class IsomorphicGitClient {
      */
     async log(dir, maxCount = 50) {
         if (!(await resolveHeadOidOrNull(dir))) return [];
+        const git = await loadIsomorphicGit();
         const commits = await git.log({ fs, dir, depth: maxCount });
         return commits.map(entry => ({
             hash: entry.oid.substring(0, 7),
@@ -526,6 +547,7 @@ class IsomorphicGitClient {
     /** @param {string} dir @param {string} hash */
     async resetHard(dir, hash) {
         const safeHash = assertValidGitCommitHash(hash);
+        const git = await loadIsomorphicGit();
         await git.checkout({ fs: noSymlinkFs, dir, ref: safeHash, force: true });
         await git.writeRef({ fs, dir, ref: 'refs/heads/master', value: safeHash, force: true });
     }
@@ -538,6 +560,7 @@ class IsomorphicGitClient {
     async diff(dir, hash) {
         const safeHash = assertValidGitCommitHash(hash);
         try {
+            const git = await loadIsomorphicGit();
             const commit = await git.readCommit({ fs, dir, oid: safeHash });
             const parentOid = commit.commit.parent[0];
             if (!parentOid) return '(initial commit)';

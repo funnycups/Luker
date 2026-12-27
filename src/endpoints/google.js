@@ -1,8 +1,20 @@
 import { Buffer } from 'node:buffer';
 import fetch from 'node-fetch';
 import express from 'express';
-import { speak, languages } from 'google-translate-api-x';
 import util from 'node:util';
+
+/** @type {Promise<typeof import('google-translate-api-x')> | null} */
+let googleTranslateModulePromise = null;
+
+async function loadGoogleTranslateModule() {
+    if (!googleTranslateModulePromise) {
+        googleTranslateModulePromise = import('google-translate-api-x').catch((error) => {
+            googleTranslateModulePromise = null;
+            throw error;
+        });
+    }
+    return googleTranslateModulePromise;
+}
 import urlJoin from 'url-join';
 import lodash from 'lodash';
 
@@ -170,7 +182,8 @@ router.post('/caption-image', async (request, response) => {
     }
 });
 
-router.post('/list-voices', (_, response) => {
+router.post('/list-voices', async (_, response) => {
+    const { languages } = await loadGoogleTranslateModule();
     return response.json(languages);
 });
 
@@ -178,6 +191,7 @@ router.post('/generate-voice', async (request, response) => {
     try {
         const text = request.body.text;
         const voice = request.body.voice ?? 'en';
+        const { speak } = await loadGoogleTranslateModule();
 
         const result = await speak(text, { to: voice, forceBatch: false });
         const buffer = Array.isArray(result)

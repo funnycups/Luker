@@ -35,6 +35,7 @@ import {
 } from '../git/http-client.js';
 import { runGatedWrite } from '../sync/in-progress-gate.js';
 import { isForwardedStorageError } from '../middleware/storage-errors.js';
+import { extensionsEnabledFeatureGuard } from '../middleware/extensions-enabled-guard.js';
 import { assertWritable, isReadOnly } from '../storage/read-only-mode.js';
 import { makeStagingPath, swapDirectoryInto, fingerprintDirectory, isStagingEntryName } from '../sync/staging.js';
 
@@ -783,18 +784,7 @@ async function checkIfRepoIsUpToDate(extensionPath) {
 
 export const router = express.Router();
 
-/**
- * Feature flag guard: don't allow calling any of the endpoints if extensions are disabled
- * @type {import('express').RequestHandler}
- */
-export const extensionsEnabledFeatureGuard = (_, response, next) => {
-    const enabled = !!getConfigValue('extensions.enabled', true, 'boolean');
-    if (!enabled) {
-        response.sendStatus(404);
-        return;
-    }
-    next();
-};
+export { extensionsEnabledFeatureGuard };
 
 router.use(extensionsEnabledFeatureGuard);
 

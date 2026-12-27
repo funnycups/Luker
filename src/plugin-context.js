@@ -2,7 +2,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { DEFAULT_USER } from './constants.js';
-import { defaultAiService } from './ai/service.js';
+import {
+    deleteDefaultAiSession,
+    getDefaultAiActivePageContext,
+    getDefaultAiService,
+} from './ai/lazy-default-service.js';
 import {
     CharacterDomainError,
     CharacterForbiddenError,
@@ -577,35 +581,35 @@ const GROUPS_API = Object.freeze({
 });
 
 const AI_API = Object.freeze({
-    beginTurn(owner, params) {
-        return defaultAiService.beginTurn(owner, params);
+    async beginTurn(owner, params) {
+        return (await getDefaultAiService()).beginTurn(owner, params);
     },
-    finalizeTurn(owner, params) {
-        return defaultAiService.finalizeTurn(owner, params);
+    async finalizeTurn(owner, params) {
+        return (await getDefaultAiService()).finalizeTurn(owner, params);
     },
-    revertTurn(owner, params) {
-        return defaultAiService.revertTurn(owner, params);
+    async revertTurn(owner, params) {
+        return (await getDefaultAiService()).revertTurn(owner, params);
     },
-    execBash(owner, params) {
-        return defaultAiService.execBash(owner, params);
+    async execBash(owner, params) {
+        return (await getDefaultAiService()).execBash(owner, params);
     },
-    readFile(owner, params) {
-        return defaultAiService.readFile(owner, params);
+    async readFile(owner, params) {
+        return (await getDefaultAiService()).readFile(owner, params);
     },
-    editFile(owner, params) {
-        return defaultAiService.editFile(owner, params);
+    async editFile(owner, params) {
+        return (await getDefaultAiService()).editFile(owner, params);
     },
-    writeFile(owner, params) {
-        return defaultAiService.writeFile(owner, params);
+    async writeFile(owner, params) {
+        return (await getDefaultAiService()).writeFile(owner, params);
     },
-    requestPageAction(owner, params) {
-        return defaultAiService.requestPageAction(owner, params);
+    async requestPageAction(owner, params) {
+        return (await getDefaultAiService()).requestPageAction(owner, params);
     },
     getActivePageContext(owner, params) {
-        return defaultAiService.getActivePageContext(owner, params);
+        return getDefaultAiActivePageContext(owner, params);
     },
     deleteSession(owner, params) {
-        return defaultAiService.deleteSession(owner, params);
+        return deleteDefaultAiSession(owner, params);
     },
 });
 

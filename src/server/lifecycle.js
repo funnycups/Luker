@@ -48,7 +48,8 @@ import { installHostWakeupListener } from '../listener-recovery.js';
 import { verifyWsTicket } from '../ws-ticket-router.js';
 import { createDeliveryServer } from '../ws-delivery.js';
 import { attachAiPageBridgeServer, defaultAiPageBridgeHub } from '../ai/page-bridge.js';
-import { cleanupStaleScratchDirs, defaultAiService } from '../ai/service.js';
+import { disposeDefaultAiService } from '../ai/lazy-default-service.js';
+import { cleanupStaleScratchDirs } from '../ai/scratch-cleanup.js';
 import { diskCache } from '../characters/cache.js';
 import { migrateFlatSecrets } from '../secrets/manager.js';
 import { migrateGroupChatsMetadataFormat } from '../groups/migration.js';
@@ -147,7 +148,7 @@ export function createServerLifecycle({
     const createDeliveryServerFn = deps.createDeliveryServer ?? createDeliveryServer;
     const attachAiPageBridgeServerFn = deps.attachAiPageBridgeServer ?? attachAiPageBridgeServer;
     const aiPageBridgeHub = deps.aiPageBridgeHub ?? defaultAiPageBridgeHub;
-    const aiServiceImpl = deps.aiService ?? defaultAiService;
+    const aiServiceImpl = deps.aiService ?? null;
     const cleanupStaleScratchDirsFn = deps.cleanupStaleScratchDirs ?? cleanupStaleScratchDirs;
     const verifyWsTicketFn = deps.verifyWsTicket ?? verifyWsTicket;
     const maybeLaunchBrowserFn = deps.maybeLaunchBrowser ?? maybeLaunchBrowser;
@@ -193,7 +194,11 @@ export function createServerLifecycle({
         }
         webpackMiddleware.dispose();
         diskCacheImpl.dispose();
-        aiServiceImpl?.dispose?.();
+        if (aiServiceImpl) {
+            aiServiceImpl.dispose?.();
+        } else {
+            disposeDefaultAiService();
+        }
         setWindowTitleFn(consoleTitle);
         exit();
     }

@@ -7,9 +7,32 @@ import { syncError } from '../errors.js';
 import { setDirtyListener } from '../in-progress-gate.js';
 import { closeSyncSessionsFor, revokePairingCodesFor } from '../session.js';
 import { readRegistry, recordLastSync, removeBackendCompletely, resolveDeviceLabel } from '../state.js';
-import { createConflictPolicy } from './conflict-policy.js';
-import { runSyncCycle } from './cycle.js';
 import { runAfterReconcile, runBeforeSnapshot } from './sync-hooks.js';
+
+/** @type {Promise<typeof import('./conflict-policy.js')> | null} */
+let conflictPolicyModulePromise = null;
+/** @type {Promise<typeof import('./cycle.js')> | null} */
+let cycleModulePromise = null;
+
+async function loadConflictPolicyModule() {
+    if (!conflictPolicyModulePromise) {
+        conflictPolicyModulePromise = import('./conflict-policy.js').catch((error) => {
+            conflictPolicyModulePromise = null;
+            throw error;
+        });
+    }
+    return conflictPolicyModulePromise;
+}
+
+async function loadCycleModule() {
+    if (!cycleModulePromise) {
+        cycleModulePromise = import('./cycle.js').catch((error) => {
+            cycleModulePromise = null;
+            throw error;
+        });
+    }
+    return cycleModulePromise;
+}
 
 /** @typedef {import('./sync-hooks.js').SyncOwner} SyncOwner */
 /** @typedef {import('./cycle.js').CycleOutcome} CycleOutcome */
@@ -275,9 +298,10 @@ export function createScheduler({ makeBackend, makeIncomingBackend, listOwners, 
         const entry = registry.backends[backendId];
         if (!entry) throw syncError('UNKNOWN_BACKEND', `No sync backend ${backendId}`);
         if (entry.kind === 's3' && lease) {
-            const backend = makeBackend(owner, backendId, entry, registry, { lease });
+            const backend = await makeBackend(owner, backendId, entry, registry, { lease });
             try { await backend.prepareLocal(); } finally { await backend.close(); }
         }
+        const { createConflictPolicy } = await loadConflictPolicyModule();
         const ctx = {
             userRoot: owner.userRoot, handle: owner.handle, directories: owner.directories, backendId,
             categories: [...entry.categories], engine: resolveEngine(owner),
@@ -313,6 +337,7 @@ export function createScheduler({ makeBackend, makeIncomingBackend, listOwners, 
     // it was, so the next cycle reports the same conflicts again; only a
     // final live-changed outcome counts.
     async function settle(ctx, state, progress = { previous: null, remote: null, conflicts: 0 }, allowYield = true) {
+        const { runSyncCycle } = await loadCycleModule();
         let { previous, remote, conflicts } = progress;
         for (;;) {
             if (state.removing) throw syncError('UNKNOWN_BACKEND', `Sync backend ${ctx.backendId} is being removed`);
@@ -360,7 +385,7 @@ export function createScheduler({ makeBackend, makeIncomingBackend, listOwners, 
             let conflicts = continuation?.conflicts ?? 0;
             let last = continuation?.last ?? { outcome: null, stalled: null, conflicts: 0 };
             let stepKind = continuation?.stepKind ?? 'incoming';
-            const incoming = makeIncomingBackend(owner, backendId, entry);
+            const incoming = await makeIncomingBackend(owner, backendId, entry);
             if (incoming && stepKind === 'incoming') {
                 const step = await settle({ ...ctx, backend: incoming }, state, continuation?.progress, network);
                 if (step.kind === 'yielded') return { kind: 'yielded', continuation: { stepKind, conflicts, last, progress: step.progress } };
@@ -370,7 +395,7 @@ export function createScheduler({ makeBackend, makeIncomingBackend, listOwners, 
             if (network) {
                 if (stepKind === 'incoming' && controlled(state)) return { kind: 'yielded', continuation: { stepKind: 'network', conflicts, last } };
                 stepKind = 'network';
-                const backend = makeBackend(owner, backendId, entry, registry, { lease });
+                const backend = await makeBackend(owner, backendId, entry, registry, { lease });
                 backend.lease = lease;
                 try {
                     const step = await settle({ ...ctx, backend }, state, continuation?.stepKind === 'network' ? continuation.progress : undefined);

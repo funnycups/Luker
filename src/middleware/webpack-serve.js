@@ -1,14 +1,26 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import isDocker from 'is-docker';
-import getPublicLibConfig from '../../webpack.config.js';
 import { serverDirectory } from '../server-directory.js';
 import { getConfigValue } from '../util.js';
 import { LEGACY_VENDOR_FILES, validateBundleOutputDir } from '../frontend-bundles/prebuilt.js';
 import { isExcludedPublicRelativePath, toPosixPath } from '../frontend-bundles/scanner.js';
-import { runFrontendBuild } from '../frontend-bundles/index.js';
 import { synthesizeFacadeSource } from '../frontend-bundles/facades.js';
 import { renderBundledIndexHtml } from '../frontend-bundles/index-html-renderer.js';
+
+/** @type {Promise<typeof import('../frontend-bundles/index.js')> | null} */
+let frontendBuilderModulePromise = null;
+
+async function loadRunFrontendBuild() {
+    if (!frontendBuilderModulePromise) {
+        frontendBuilderModulePromise = import('../frontend-bundles/index.js').catch((error) => {
+            frontendBuilderModulePromise = null;
+            throw error;
+        });
+    }
+    const mod = await frontendBuilderModulePromise;
+    return mod.runFrontendBuild;
+}
 
 const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, immutable';
 const REVALIDATE_CACHE_CONTROL = 'public, no-cache';
@@ -174,7 +186,7 @@ function resolvePrebuiltBundleState(rawDir) {
  * @param {string} [options.publicDir]
  * @param {string | null} [options.prebuiltBundleDir]
  * @param {() => boolean} [options.isBundlingEnabled]
- * @param {typeof runFrontendBuild} [options.buildFrontend]
+ * @param {typeof import('../frontend-bundles/index.js').runFrontendBuild} [options.buildFrontend]
  * @param {boolean} [options.enableWatcher=true]
  * @param {() => boolean} [options.isDockerRuntime]
  */
@@ -190,7 +202,11 @@ export default function getWebpackServeMiddleware(options = {}) {
         const latchedBundlingEnabled = Boolean(getConfigValue('performance.bundleFrontend', true, 'boolean'));
         isBundlingEnabled = () => latchedBundlingEnabled;
     }
-    const buildFrontend = options.buildFrontend ?? runFrontendBuild;
+    const buildFrontend = options.buildFrontend
+        ?? (async (buildOptions) => {
+            const runFrontendBuild = await loadRunFrontendBuild();
+            return runFrontendBuild(buildOptions);
+        });
     const enableWatcher = options.enableWatcher ?? true;
     const isDockerRuntime = typeof options.isDockerRuntime === 'function' ? options.isDockerRuntime : isDocker;
 
@@ -774,7 +790,10 @@ export default function getWebpackServeMiddleware(options = {}) {
 
         console.log();
         console.log('Compiling frontend libraries...');
-        const { default: webpack } = await import('webpack');
+        const [{ default: webpack }, { default: getPublicLibConfig }] = await Promise.all([
+            import('webpack'),
+            import('../../webpack.config.js'),
+        ]);
         const publicLibConfig = getPublicLibConfig({
             forceDist: resolvedForceDist,
             pruneCache,
