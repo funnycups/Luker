@@ -704,6 +704,7 @@ export function createStudioView(app) {
                     attachmentTray.clear();
                 }
                 paint();
+                await persistTurnSessionOrThrow();
 
                 const tools = buildStudioTools(loraState, capabilities);
                 const allowedNames = tools.map(t => t.function.name);

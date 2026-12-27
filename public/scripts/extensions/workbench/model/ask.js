@@ -490,6 +490,50 @@ async function postAiJson(url, body, { context = null, fetchFn = globalThis.fetc
 }
 
 /**
+ * Fetches a public summary (status + unified-diff changes) for a server-side
+ * AI VFS turn via `GET /api/ai/turns/:turnId`. Returns `null` on 404.
+ *
+ * @param {{
+ *   turnId: string,
+ *   context?: object | null,
+ *   fetchFn?: typeof fetch,
+ * }} options
+ * @returns {Promise<{ turnId: string, sessionId: string, status: string, changes: Array<object>, startedAt?: string | null, updatedAt?: string | null, finalizedAt?: string | null } | null>}
+ */
+export async function fetchAiVfsTurnSummary({
+    turnId,
+    context = null,
+    fetchFn = globalThis.fetch,
+}) {
+    const cleanTurnId = String(turnId || '').trim();
+    if (!cleanTurnId) return null;
+    if (typeof fetchFn !== 'function') {
+        throw new Error('fetch is unavailable for /api/ai/turns/:turnId');
+    }
+    const headers = typeof context?.getRequestHeaders === 'function' ? context.getRequestHeaders() : {};
+    const res = await fetchFn(`/api/ai/turns/${encodeURIComponent(cleanTurnId)}`, {
+        method: 'GET',
+        headers,
+    });
+    if (res.status === 404) {
+        return null;
+    }
+    let payload = null;
+    try {
+        payload = await res.json();
+    } catch {
+        payload = null;
+    }
+    if (!res.ok) {
+        const detail = payload?.message || payload?.error || `HTTP ${res.status}`;
+        const err = new Error(`/api/ai/turns/${cleanTurnId} failed: ${detail}`);
+        err.status = res.status;
+        throw err;
+    }
+    return payload && typeof payload === 'object' ? payload : null;
+}
+
+/**
  * Reverts a recorded server-side AI VFS turn via `POST /api/ai/turns/revert`.
  *
  * @param {{
@@ -572,6 +616,74 @@ function aiTurnText(t) {
     return String(t?.answer ?? t?.text ?? t?.summary ?? '').trim();
 }
 
+/**
+ * Extracts only protocol-complete `assistant(tool_calls) + tool...` blocks from
+ * a persisted or checkpointed `toolMessages` array. Any trailing assistant call
+ * whose tool results are incomplete is dropped so follow-up LLM requests stay
+ * valid across every provider wire protocol.
+ *
+ * @param {unknown} toolMessages
+ * @returns {Array<object>}
+ */
+export function sanitizeReplayableToolMessages(toolMessages) {
+    if (!Array.isArray(toolMessages) || toolMessages.length === 0) return [];
+    const out = [];
+    let i = 0;
+    while (i < toolMessages.length) {
+        const msg = toolMessages[i];
+        if (!msg || typeof msg !== 'object') {
+            i += 1;
+            continue;
+        }
+        if (msg.role === 'assistant' && Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0) {
+            const expectedIds = new Set(
+                msg.tool_calls
+                    .map(c => String(c?.id || '').trim())
+                    .filter(Boolean),
+            );
+            const matchedTools = [];
+            const seenIds = new Set();
+            let j = i + 1;
+            while (j < toolMessages.length && toolMessages[j]?.role === 'tool') {
+                const tm = toolMessages[j];
+                const callId = String(tm.tool_call_id || '').trim();
+                if (callId && expectedIds.has(callId) && !seenIds.has(callId)) {
+                    seenIds.add(callId);
+                    matchedTools.push(tm);
+                }
+                j += 1;
+            }
+            if (expectedIds.size > 0 && seenIds.size === expectedIds.size) {
+                out.push(JSON.parse(JSON.stringify(msg)));
+                for (const tm of matchedTools) {
+                    out.push(JSON.parse(JSON.stringify(tm)));
+                }
+            }
+            i = j;
+            continue;
+        }
+        i += 1;
+    }
+    return out;
+}
+
+function buildInterruptedClosureText(t) {
+    const err = String(t?.error || '').trim();
+    if (err) {
+        return `[Previous turn stopped before final reply: ${err}]`;
+    }
+    return '[Previous turn was interrupted before final reply]';
+}
+
+function isReplayableAiTurn(t) {
+    if (!t || t.role !== 'ai') return false;
+    const answer = aiTurnText(t);
+    if (!t.error && answer && t.status !== 'in_progress' && t.status !== 'interrupted') {
+        return true;
+    }
+    return sanitizeReplayableToolMessages(t.toolMessages).length > 0;
+}
+
 export function buildAskHistory(turns) {
     const list = Array.isArray(turns) ? turns : [];
     let startIdx = 0;
@@ -593,11 +705,11 @@ export function buildAskHistory(turns) {
             const attachments = normalizeImageAttachments(t.attachments);
             if (!text && !attachments.length) continue;
             const next = list[i + 1];
-            if (next && next.role === 'ai' && (next.error || !aiTurnText(next))) {
+            if (!next) continue;
+            if (next.role === 'ai' && !isReplayableAiTurn(next)) {
                 i += 1;
                 continue;
             }
-            if (!next) continue;
             tail.push({
                 role: 'user',
                 content: text,
@@ -605,15 +717,19 @@ export function buildAskHistory(turns) {
             });
         } else if (t.role === 'ai') {
             const answer = aiTurnText(t);
-            if (t.error || !answer) continue;
-            if (Array.isArray(t.toolMessages) && t.toolMessages.length > 0) {
-                for (const tm of t.toolMessages) {
-                    if (tm && typeof tm === 'object') {
-                        tail.push(JSON.parse(JSON.stringify(tm)));
-                    }
+            const isComplete = !t.error && Boolean(answer) && t.status !== 'in_progress' && t.status !== 'interrupted';
+            const validToolMessages = sanitizeReplayableToolMessages(t.toolMessages);
+            if (!isComplete && validToolMessages.length === 0) continue;
+            if (validToolMessages.length > 0) {
+                for (const tm of validToolMessages) {
+                    tail.push(tm);
                 }
             }
-            tail.push(buildAssistantTurnMessage({ ...t, assistantText: answer }, { includeToolCalls: false }));
+            if (isComplete) {
+                tail.push(buildAssistantTurnMessage({ ...t, assistantText: answer }, { includeToolCalls: false }));
+            } else {
+                tail.push({ role: 'assistant', content: buildInterruptedClosureText(t) });
+            }
         }
     }
 
@@ -662,6 +778,8 @@ export async function runAsk({
     onStep = null,
     onUsage = null,
     onCompacted = null,
+    onTurnBegin = null,
+    onCheckpoint = null,
     signal = null,
 }) {
     if (typeof request !== 'function') {
@@ -713,11 +831,13 @@ export async function runAsk({
     const turnAgentMessages = [];
     const captureAttachmentPaths = [];
     const compactedCapturePaths = [];
+    const persistedCapturePaths = new Set();
     const compactionEvents = [];
     let sent = messages.reduce((n, m) => n + extractTextContent(m.content).length, 0);
     let lastUsage = null;
     let deltaTokensSinceUsage = 0;
     let beginSucceeded = false;
+    let latestChanges = [];
     let finalizedChanges = [];
     let loopSucceeded = false;
 
@@ -730,6 +850,26 @@ export async function runAsk({
             if (p + c > 0) return p + c + deltaTokensSinceUsage;
         }
         return estimateMessageTokens(messages);
+    };
+
+    const emitCheckpoint = async (event) => {
+        if (typeof onCheckpoint !== 'function') return;
+        const survivingCaptures = collectAttachmentPathsFromRecords(turnAgentMessages, { filter: isAiAttachmentPath });
+        await onCheckpoint({
+            event,
+            turnId: effectiveTurnId,
+            reads: reads.map(r => ({ ...r })),
+            toolMessages: turnAgentMessages.map(m => JSON.parse(JSON.stringify(m))),
+            changes: latestChanges.map(c => ({ ...c })),
+            usage: lastUsage ? { ...lastUsage } : null,
+            estimatedTokens: currentTokenEstimate(),
+            compactionEvents: compactionEvents.map(ev => ({ ...ev })),
+            captureAttachmentPaths: survivingCaptures,
+            sent,
+        });
+        for (const p of survivingCaptures) {
+            persistedCapturePaths.add(p);
+        }
     };
 
     const runCompactionNow = async (reason) => {
@@ -758,6 +898,7 @@ export async function runAsk({
         lastUsage = null;
         deltaTokensSinceUsage = 0;
         const event = {
+            id: `cmp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
             reason,
             placement: isMidTurn ? 'before-ai' : 'before-user',
             beforeTokens: compacted.beforeTokens,
@@ -767,6 +908,9 @@ export async function runAsk({
         };
         compactionEvents.push(event);
         onCompacted?.(event);
+        if (beginSucceeded) {
+            await emitCheckpoint('compaction');
+        }
         return true;
     };
 
@@ -807,6 +951,7 @@ export async function runAsk({
     let finalReasoningMeta = {};
 
     try {
+        onTurnBegin?.(effectiveTurnId);
         while (true) {
             if (signal?.aborted) throw new Error(i18n('Stopped'));
 
@@ -1037,6 +1182,27 @@ export async function runAsk({
             deltaTokensSinceUsage += estimateMessageTokens([executedTurn.assistantMessage, ...enrichedToolMessages]);
             messages.push(executedTurn.assistantMessage, ...enrichedToolMessages);
             turnAgentMessages.push(executedTurn.assistantMessage, ...enrichedToolMessages);
+
+            if (typeof onCheckpoint === 'function') {
+                const mayHaveMutatedVfs = executedTurn.outcomes.some(o => (
+                    !o.validationFailed
+                    && (o.name === 'wb_edit' || o.name === 'wb_write' || o.name === 'wb_bash' || !isBuiltinAgentToolName(o.name))
+                ));
+                if (mayHaveMutatedVfs) {
+                    try {
+                        const cp = await postAiJson('/api/ai/turns/checkpoint', {
+                            sessionId: effectiveSessionId,
+                            turnId: effectiveTurnId,
+                        }, { context, fetchFn });
+                        if (Array.isArray(cp?.changes)) {
+                            latestChanges = cp.changes;
+                        }
+                    } catch (cpErr) {
+                        console.error('[workbench/ask] Failed to checkpoint AI turn diff:', cpErr);
+                    }
+                }
+                await emitCheckpoint('tool_turn');
+            }
         }
     } catch (err) {
         loopError = err;
@@ -1048,18 +1214,23 @@ export async function runAsk({
                     sessionId: effectiveSessionId,
                     turnId: effectiveTurnId,
                 }, { context, fetchFn });
-                finalizedChanges = Array.isArray(fin?.changes) ? fin.changes : [];
+                finalizedChanges = Array.isArray(fin?.changes) ? fin.changes : latestChanges;
             } catch (finErr) {
                 console.error('[workbench/ask] Failed to finalize AI turn:', finErr);
+                finalizedChanges = latestChanges;
                 if (!loopError) {
                     loopError = finErr;
                 }
             }
         }
 
+        const survivingAfterLoop = new Set(collectAttachmentPathsFromRecords(turnAgentMessages, { filter: isAiAttachmentPath }));
         const pathsToDelete = !loopSucceeded
-            ? [...new Set(captureAttachmentPaths)].filter(isAiAttachmentPath)
-            : [...new Set(compactedCapturePaths)].filter(isAiAttachmentPath);
+            ? [...new Set([
+                ...captureAttachmentPaths.filter(p => !persistedCapturePaths.has(p)),
+                ...compactedCapturePaths.filter(p => !survivingAfterLoop.has(p)),
+            ])].filter(isAiAttachmentPath)
+            : [...new Set(compactedCapturePaths.filter(p => !survivingAfterLoop.has(p)))].filter(isAiAttachmentPath);
         if (pathsToDelete.length > 0) {
             const deleter = typeof deleteAttachments === 'function'
                 ? deleteAttachments
@@ -1075,16 +1246,23 @@ export async function runAsk({
         }
     }
 
+    const survivingCapturePaths = collectAttachmentPathsFromRecords(turnAgentMessages, { filter: isAiAttachmentPath });
+
     if (loopError) {
         if (typeof loopError === 'object' && loopError !== null) {
             loopError.turnId = effectiveTurnId;
             loopError.changes = finalizedChanges;
             loopError.reads = reads;
+            loopError.toolMessages = turnAgentMessages;
+            loopError.usage = lastUsage;
+            loopError.estimatedTokens = currentTokenEstimate();
+            loopError.compactionEvents = compactionEvents;
+            loopError.captureAttachmentPaths = survivingCapturePaths;
+            loopError.sent = sent;
         }
         throw loopError;
     }
 
-    const survivingCapturePaths = collectAttachmentPathsFromRecords(turnAgentMessages, { filter: isAiAttachmentPath });
     const requestIds = extractRequestIdsFromText(finalAnswer, turnAgentMessages);
     return {
         turnId: effectiveTurnId,

@@ -180,14 +180,17 @@ describe('Ask page runId isolation across session switch & history cleanup', () 
         await flushMicrotasks();
         expect(page.el.textContent).toContain('Upstream 502');
 
-        // Ask a follow-up question in Session A: history must NOT contain empty assistant content from failed turn
+        // Ask a follow-up question in Session A: history preserves completed tool progress
+        // from the failed turn without emitting any bare empty assistant message
         textarea.value = 'Follow-up after failure';
         sendBtn.click();
         await flushMicrotasks();
         await flushMicrotasks();
 
         const lastMessages = aiRequests[2];
-        expect(lastMessages.some(m => m.role === 'assistant' && m.content === '')).toBe(false);
+        expect(lastMessages.some(m => m.role === 'assistant' && !m.tool_calls?.length && m.content === '')).toBe(false);
+        expect(lastMessages.some(m => m.role === 'assistant' && m.tool_calls?.some(c => c.id === 'c1'))).toBe(true);
+        expect(lastMessages.some(m => m.role === 'tool' && m.tool_call_id === 'c1')).toBe(true);
         expect(lastMessages.some(m => m.role === 'assistant' && m.content === 'Old A')).toBe(true);
     });
 

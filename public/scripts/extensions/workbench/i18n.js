@@ -1089,6 +1089,10 @@ export const ZH_CN = {
     'Enable "Generation Complete Notification" in User Settings first to allow system notifications. In-app notices always remain active.': '需先在用户设置中开启「回复完成通知」才能发送系统通知。界面内提醒始终保持开启。',
     'AI Assistant reply is ready': 'AI 问问回复已完成',
     'AI Assistant request failed': 'AI 问问请求失败',
+    'Saved intermediate progress (${0} step(s))': '已保存中间执行过程（${0} 步）',
+    'Interrupted before final reply — ${0} step(s) were saved. Send another message to continue.': '回复生成前中断，已保存 ${0} 步中间过程。继续发送消息即可接着处理。',
+    'Interrupted before final reply. Send another message or regenerate to retry.': '回复生成前中断。继续发送消息或重新回答即可重试。',
+    '${0} intermediate step(s) saved — your next message will continue from here.': '已保存 ${0} 步中间过程，下一条消息会从此继续。',
 };
 
 export const ZH_TW = {
@@ -2174,6 +2178,10 @@ export const ZH_TW = {
     'Enable "Generation Complete Notification" in User Settings first to allow system notifications. In-app notices always remain active.': '需先在使用者設定中開啟「回覆完成通知」才能傳送系統通知。介面內提醒始終保持開啟。',
     'AI Assistant reply is ready': 'AI 問問回覆已完成',
     'AI Assistant request failed': 'AI 問問請求失敗',
+    'Saved intermediate progress (${0} step(s))': '已儲存中間執行過程（${0} 步）',
+    'Interrupted before final reply — ${0} step(s) were saved. Send another message to continue.': '回覆產生前中斷，已儲存 ${0} 步中間過程。繼續傳送訊息即可接著處理。',
+    'Interrupted before final reply. Send another message or regenerate to retry.': '回覆產生前中斷。繼續傳送訊息或重新回答即可重試。',
+    '${0} intermediate step(s) saved — your next message will continue from here.': '已儲存 ${0} 步中間過程，下一則訊息會從此繼續。',
 };
 
 const PLUGIN_I18N = createPluginI18n({ 'zh-cn': ZH_CN, 'zh-tw': ZH_TW });

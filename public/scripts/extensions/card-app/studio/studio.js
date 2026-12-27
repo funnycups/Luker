@@ -1784,6 +1784,28 @@ async function handleAISend() {
     renderChatMessage('user', userText, null, attachments);
     let loadingEl = showLoadingMessage();
     const messageCountBefore = turnMessages.length;
+    let checkpointChain = Promise.resolve();
+    let persistedMsgCount = messageCountBefore;
+    const persistIncremental = () => {
+        if (!turnCharId || !turnAvatar || !turnSessionId || turnMessages.length === 0 || !isCurrentTurnTarget()) {
+            return Promise.resolve();
+        }
+        const snapshotMsgs = turnMessages.slice();
+        const summary = generateSessionSummary(snapshotMsgs);
+        const task = checkpointChain.then(async () => {
+            if (!isCurrentTurnTarget()) return;
+            await saveCurrentSession(turnSessionId, snapshotMsgs, summary, turnAvatar);
+            persistedMsgCount = snapshotMsgs.length;
+            await renderSessionList();
+        });
+        checkpointChain = task.catch((cpErr) => {
+            console.error(`[${MODULE_NAME}] Incremental session checkpoint failed:`, cpErr);
+            if (isCurrentTurnTarget()) {
+                toastr?.error?.(formatSaveSessionsError(cpErr?.reason, cpErr?.hint));
+            }
+        });
+        return checkpointChain;
+    };
     try {
         // Read prompt & slot settings from CardApp and resolve AI via shared task AI assignment helper.
         const ctx = getContext();
@@ -1801,6 +1823,7 @@ async function handleAISend() {
             apiPresetName: apiProfileName,
             toolCallRetryMax: cardAppSettings.toolCallRetryMax,
             systemPrompt: cardAppSettings.cardAppStudioSystemPrompt,
+            onCheckpoint: () => persistIncremental(),
             onAssistantText: (text) => {
                 if (!isCurrentTurnTarget()) return;
                 if (loadingEl?.parentNode) loadingEl.remove();
@@ -1862,6 +1885,7 @@ async function handleAISend() {
             );
         }
     } finally {
+        await checkpointChain;
         if (isCurrentTurnTarget()) syncCurrentCharacter();
         // Auto-save conversation with summary before unlocking the composer so
         // an immediate Clear Chat / session switch never races against an in-flight write.

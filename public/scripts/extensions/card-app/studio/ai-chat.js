@@ -1836,6 +1836,7 @@ let makeCallId = (() => {
  * @param {function} [options.onToolCall] - Callback when a tool is called: (toolName, args, result) => void
  * @param {function} [options.onAssistantText] - Callback when assistant produces text: (text) => void
  * @param {function} [options.onPendingApproval] - Callback when a file modification needs approval: (pendingOp) => Promise<boolean> (true=approved, false=rejected)
+ * @param {function} [options.onCheckpoint] - Optional async callback invoked after user message append and after each completed tool round to persist incremental progress: (event: 'user' | 'tool_turn') => Promise<void> | void
  * @returns {Promise<{assistantText: string, toolCalls: Array, modifiedFiles: string[]}>}
  */
 export async function sendAIMessage(charId, conversationMessages, userMessage, options = {}) {
@@ -1847,6 +1848,7 @@ export async function sendAIMessage(charId, conversationMessages, userMessage, o
         onToolCall = null,
         onAssistantText = null,
         onPendingApproval = null,
+        onCheckpoint = null,
         llmPresetName = '',
         apiPresetName = '',
         toolCallRetryMax,
@@ -1875,6 +1877,9 @@ export async function sendAIMessage(charId, conversationMessages, userMessage, o
         content: String(userMessage ?? ''),
         ...(normalizedAttachments.length > 0 ? { attachments: normalizedAttachments } : {}),
     });
+    if (typeof onCheckpoint === 'function') {
+        await onCheckpoint('user');
+    }
 
     let lastAssistantText = '';
     let consecutiveValidationFailures = 0;
@@ -2300,6 +2305,10 @@ export async function sendAIMessage(charId, conversationMessages, userMessage, o
             // Append tool results
             for (const result of toolResults) {
                 conversationMessages.push(result);
+            }
+
+            if (typeof onCheckpoint === 'function') {
+                await onCheckpoint('tool_turn');
             }
 
             if (invalidCallCount === rawCalls.length) {

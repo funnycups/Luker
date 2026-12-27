@@ -573,6 +573,19 @@ export function createAiService({
         try {
             return await vfs.withReadCacheScope(() => fn(vfs, scratchFs));
         } finally {
+            if (
+                trackMutations
+                && mutations.length > 0
+                && turnId
+                && typeof turnLedger?.checkpointTurn === 'function'
+                && (typeof turnLedger.hasActiveTurn !== 'function' || turnLedger.hasActiveTurn(resolvedOwner, turnId))
+            ) {
+                try {
+                    await turnLedger.checkpointTurn(resolvedOwner, { sessionId, turnId });
+                } catch (cpErr) {
+                    console.error('[ai-service] Failed to persist incremental turn checkpoint:', cpErr?.message || cpErr);
+                }
+            }
             if (hasTurnOp && typeof turnLedger?.endTurnOperation === 'function') {
                 turnLedger.endTurnOperation(owner.handle, turnId, {
                     isTabConnected: (tid) => Boolean(pageBridgeHub.getTabContext(owner.handle, tid)),
@@ -610,6 +623,16 @@ export function createAiService({
             ...begun,
             attachments: toPublicAttachmentManifest(mounted),
         };
+    }
+
+    async function checkpointTurn(owner, { sessionId, turnId } = {}) {
+        assertOwner(owner);
+        return await turnLedger.checkpointTurn(normalizeVfsOwner(owner), { sessionId, turnId });
+    }
+
+    async function getTurnSummary(owner, { turnId } = {}) {
+        assertOwner(owner);
+        return await turnLedger.getTurnSummary(normalizeVfsOwner(owner), turnId);
     }
 
     async function finalizeTurn(owner, { sessionId, turnId } = {}) {
@@ -699,6 +722,8 @@ export function createAiService({
 
     return {
         beginTurn,
+        checkpointTurn,
+        getTurnSummary,
         finalizeTurn,
         revertTurn,
         execBash,

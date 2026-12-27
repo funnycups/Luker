@@ -421,4 +421,76 @@ describe.each(['fs', 'sqlite'])('src/ai/turn-ledger (%s engine)', (storageMode) 
             applyResourceState: async () => {},
         })).rejects.toBeInstanceOf(NotFoundError);
     });
+
+    test('checkpointTurn persists in_progress snapshots without closing the turn, supports immediate revert, and cleans up on net no-op', async () => {
+        const ledger = createTurnLedgerManager();
+        ledger.beginTurn(owner, { sessionId: 'sess-cp', turnId: 'turn-cp-1', tabId: 'tab-1' });
+
+        ledger.recordMutation(owner, {
+            turnId: 'turn-cp-1',
+            resourceId: 'settings:global_variables',
+            path: '/settings/global_variables.json',
+            label: 'Global Variables',
+            kind: 'json',
+            readBefore: { existed: true, value: { step: 0 } },
+            readAfter: { existed: true, value: { step: 1 } },
+        });
+
+        const cp1 = await ledger.checkpointTurn(owner, { sessionId: 'sess-cp', turnId: 'turn-cp-1' });
+        expect(cp1.status).toBe('in_progress');
+        expect(cp1.changes).toHaveLength(1);
+        expect(ledger.hasActiveTurn(owner, 'turn-cp-1')).toBe(true);
+
+        const persistedMid = await ledger.getTurn(owner, 'turn-cp-1');
+        expect(persistedMid?.status).toBe('in_progress');
+        expect(persistedMid?.records).toHaveLength(1);
+
+        // Simulate client disconnect evicting active in-memory turns -> persisted summary and revert still work
+        ledger.evictTabActiveTurns(owner.handle, 'tab-1');
+        expect(ledger.hasActiveTurn(owner, 'turn-cp-1')).toBe(false);
+
+        const summaryAfterCrash = await ledger.getTurnSummary(owner, 'turn-cp-1');
+        expect(summaryAfterCrash).toMatchObject({
+            turnId: 'turn-cp-1',
+            sessionId: 'sess-cp',
+            status: 'in_progress',
+        });
+        expect(summaryAfterCrash.changes).toHaveLength(1);
+
+        let liveValue = { step: 1 };
+        const revertRes = await ledger.revertTurn(owner, {
+            turnId: 'turn-cp-1',
+            readResourceState: async () => ({ existed: true, kind: 'json', value: liveValue }),
+            applyResourceState: async ({ nextValue }) => { liveValue = nextValue; },
+        });
+        expect(revertRes.ok).toBe(true);
+        expect(liveValue).toEqual({ step: 0 });
+
+        // Net no-op after an earlier checkpoint removes the previously persisted turn doc
+        ledger.beginTurn(owner, { sessionId: 'sess-cp', turnId: 'turn-cp-noop', tabId: 'tab-2' });
+        ledger.recordMutation(owner, {
+            turnId: 'turn-cp-noop',
+            resourceId: 'settings:global_variables',
+            path: '/settings/global_variables.json',
+            label: 'Global Variables',
+            kind: 'json',
+            readBefore: { existed: true, value: { flag: false } },
+            readAfter: { existed: true, value: { flag: true } },
+        });
+        await ledger.checkpointTurn(owner, { sessionId: 'sess-cp', turnId: 'turn-cp-noop' });
+        expect(await ledger.getTurn(owner, 'turn-cp-noop')).not.toBeNull();
+
+        ledger.recordMutation(owner, {
+            turnId: 'turn-cp-noop',
+            resourceId: 'settings:global_variables',
+            path: '/settings/global_variables.json',
+            label: 'Global Variables',
+            kind: 'json',
+            readBefore: { existed: true, value: { flag: true } },
+            readAfter: { existed: true, value: { flag: false } },
+        });
+        const finNoop = await ledger.finalizeTurn(owner, { sessionId: 'sess-cp', turnId: 'turn-cp-noop' });
+        expect(finNoop.changes).toEqual([]);
+        expect(await ledger.getTurn(owner, 'turn-cp-noop')).toBeNull();
+    });
 });

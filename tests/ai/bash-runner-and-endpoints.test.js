@@ -988,4 +988,58 @@ describe('src/ai/bash-runner, file-ops, service & /api/ai endpoints', () => {
         expect(reloadCurrentChat).toHaveBeenCalledTimes(1);
         expect(mgApi.reloadActiveStore).toHaveBeenCalledTimes(1);
     });
+
+    test('POST /api/ai/turns/checkpoint and GET /api/ai/turns/:turnId expose incremental persisted diffs and survive missing finalize', async () => {
+        const app = express();
+        app.use(express.json());
+        app.use((req, _res, next) => {
+            req.user = { profile: { handle: owner.handle, admin: true }, directories: owner.directories };
+            next();
+        });
+        app.use('/api/ai', createAiRouter(aiService));
+
+        await request(app)
+            .post('/api/ai/turns/begin')
+            .send({ sessionId: 'sess-inc', turnId: 'turn-inc-1' })
+            .expect(200);
+
+        await request(app)
+            .post('/api/ai/vfs/edit')
+            .send({
+                sessionId: 'sess-inc',
+                turnId: 'turn-inc-1',
+                path: '/settings/global_variables.json',
+                old_string: '"alpha": "one"',
+                new_string: '"alpha": "mid-step"',
+            })
+            .expect(200);
+
+        const cpRes = await request(app)
+            .post('/api/ai/turns/checkpoint')
+            .send({ sessionId: 'sess-inc', turnId: 'turn-inc-1' })
+            .expect(200);
+        expect(cpRes.body.status).toBe('in_progress');
+        expect(cpRes.body.changes).toHaveLength(1);
+        expect(cpRes.body.changes[0].unifiedDiff).toContain('mid-step');
+
+        const getRes = await request(app)
+            .get('/api/ai/turns/turn-inc-1')
+            .expect(200);
+        expect(getRes.body.turnId).toBe('turn-inc-1');
+        expect(getRes.body.changes).toHaveLength(1);
+
+        // Missing turn returns 404
+        await request(app)
+            .get('/api/ai/turns/turn-does-not-exist')
+            .expect(404);
+
+        // Revert works directly on the incrementally persisted turn even without /turns/finalize
+        const revertRes = await request(app)
+            .post('/api/ai/turns/revert')
+            .send({ turnId: 'turn-inc-1' })
+            .expect(200);
+        expect(revertRes.body.ok).toBe(true);
+        const afterRevert = await getSettings(owner);
+        expect(afterRevert.extension_settings.variables.global.alpha).toBe('one');
+    });
 });

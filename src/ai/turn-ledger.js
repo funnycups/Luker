@@ -312,6 +312,7 @@ export function createTurnLedgerManager({
             startedAt,
             inFlightOps: 0,
             evictOnIdle: false,
+            persistedOnDisk: false,
             mutations: new Map(),
         };
         activeTurns.set(key, entry);
@@ -376,32 +377,7 @@ export function createTurnLedgerManager({
         }
     }
 
-    /**
-     * Finalize an active turn, coalescing mutations and dropping net no-ops.
-     * When `changes.length === 0`, performs zero disk writes and emits no sync
-     * dirty notifications. When `changes.length > 0`, persists the turn doc and
-     * updates the bounded index under `assertWritable()` + `runGatedWrite`.
-     *
-     * @param {{ handle: string, directories?: { root?: string } }} owner
-     * @param {{ sessionId?: string, turnId: string }} params
-     * @returns {Promise<{ turnId: string, changes: Array<{ resourceId: string, path: string, label: string, action: 'add' | 'modify' | 'delete', unifiedDiff: string }> }>}
-     */
-    async function finalizeTurn(owner, { sessionId, turnId } = {}) {
-        assertValidOwner(owner);
-        const canonicalTurnId = validateTurnId(turnId);
-        const key = activeTurnKey(owner.handle, canonicalTurnId);
-        const activeTurn = activeTurns.get(key);
-        if (!activeTurn) {
-            throw new Error(`turn-ledger: turn "${canonicalTurnId}" is not active for handle "${owner.handle}"`);
-        }
-        if (sessionId !== undefined && activeTurn.sessionId && String(sessionId) !== activeTurn.sessionId) {
-            throw new InvalidArgumentError(
-                `turn-ledger: sessionId mismatch for turn "${canonicalTurnId}" (expected "${activeTurn.sessionId}", got "${sessionId}")`,
-            );
-        }
-
-        activeTurns.delete(key);
-
+    function buildCoalescedTurnPayload(activeTurn) {
         const changes = [];
         const persistedRecords = [];
 
@@ -434,21 +410,24 @@ export function createTurnLedgerManager({
             });
         }
 
-        if (changes.length === 0) {
-            return { turnId: canonicalTurnId, changes: [] };
-        }
+        return { changes, persistedRecords };
+    }
 
+    async function persistTurnDocAndIndex(owner, activeTurn, persistedRecords, { status = 'finalized', timestamp } = {}) {
         assertWritable();
         assertValidOwner(owner, { requireUserRoot: true });
 
-        const finalizedAt = new Date().toISOString();
+        const canonicalTurnId = activeTurn.turnId;
+        const ts = timestamp || new Date().toISOString();
         const turnDoc = {
             version: 1,
             turnId: canonicalTurnId,
             sessionId: activeTurn.sessionId,
             tabId: activeTurn.tabId,
+            status,
             startedAt: activeTurn.startedAt,
-            finalizedAt,
+            updatedAt: ts,
+            finalizedAt: status === 'finalized' ? ts : null,
             records: persistedRecords,
         };
 
@@ -467,7 +446,9 @@ export function createTurnLedgerManager({
                     turns.push({
                         turnId: canonicalTurnId,
                         sessionId: activeTurn.sessionId,
-                        finalizedAt,
+                        status,
+                        updatedAt: ts,
+                        finalizedAt: status === 'finalized' ? ts : null,
                     });
 
                     while (turns.length > maxStoredTurns) {
@@ -485,6 +466,119 @@ export function createTurnLedgerManager({
             );
         });
 
+        activeTurn.persistedOnDisk = true;
+    }
+
+    async function deleteTurnDocAndIndexEntry(owner, canonicalTurnId) {
+        assertWritable();
+        assertValidOwner(owner, { requireUserRoot: true });
+
+        await withOwnerVfsWriteLock(owner, async () => {
+            await runGatedWrite(
+                { userRoot: owner.directories.root, handle: owner.handle },
+                async () => {
+                    const repo = getNamedDocRepo();
+                    await repo.delete(owner.handle, GLOBAL_STATE_BUCKET, turnDocName(canonicalTurnId));
+
+                    const existingIndex = await repo.get(owner.handle, GLOBAL_STATE_BUCKET, TURN_INDEX_DOC_NAME);
+                    if (!Array.isArray(existingIndex?.turns)) {
+                        return;
+                    }
+                    const nextTurns = existingIndex.turns.filter(entry => entry && entry.turnId !== canonicalTurnId);
+                    if (nextTurns.length !== existingIndex.turns.length) {
+                        await repo.save(owner.handle, GLOBAL_STATE_BUCKET, TURN_INDEX_DOC_NAME, {
+                            version: 1,
+                            turns: nextTurns,
+                        });
+                    }
+                },
+            );
+        });
+    }
+
+    /**
+     * Incrementally persist an active turn's coalesced mutations to disk while
+     * keeping the turn open for further tool calls. If earlier mutations were
+     * reverted back to net no-op within the same turn, removes any previously
+     * written in-progress snapshot.
+     *
+     * @param {{ handle: string, directories?: { root?: string } }} owner
+     * @param {{ sessionId?: string, turnId: string }} params
+     * @returns {Promise<{ turnId: string, status: 'in_progress', changes: Array<{ resourceId: string, path: string, label: string, action: 'add' | 'modify' | 'delete', unifiedDiff: string }> }>}
+     */
+    async function checkpointTurn(owner, { sessionId, turnId } = {}) {
+        assertValidOwner(owner);
+        const canonicalTurnId = validateTurnId(turnId);
+        const key = activeTurnKey(owner.handle, canonicalTurnId);
+        const activeTurn = activeTurns.get(key);
+        if (!activeTurn) {
+            throw new Error(`turn-ledger: turn "${canonicalTurnId}" is not active for handle "${owner.handle}"`);
+        }
+        if (sessionId !== undefined && activeTurn.sessionId && String(sessionId) !== activeTurn.sessionId) {
+            throw new InvalidArgumentError(
+                `turn-ledger: sessionId mismatch for turn "${canonicalTurnId}" (expected "${activeTurn.sessionId}", got "${sessionId}")`,
+            );
+        }
+
+        const { changes, persistedRecords } = buildCoalescedTurnPayload(activeTurn);
+        if (changes.length === 0) {
+            if (activeTurn.persistedOnDisk) {
+                await deleteTurnDocAndIndexEntry(owner, canonicalTurnId);
+                activeTurn.persistedOnDisk = false;
+            }
+            return { turnId: canonicalTurnId, status: 'in_progress', changes: [] };
+        }
+
+        await persistTurnDocAndIndex(owner, activeTurn, persistedRecords, {
+            status: 'in_progress',
+            timestamp: new Date().toISOString(),
+        });
+
+        return { turnId: canonicalTurnId, status: 'in_progress', changes };
+    }
+
+    /**
+     * Finalize an active turn, coalescing mutations and dropping net no-ops.
+     * When `changes.length === 0`, performs zero disk writes (or cleans up any
+     * earlier in-progress checkpoint that became a net no-op) and emits no sync
+     * dirty notifications. When `changes.length > 0`, persists the turn doc and
+     * updates the bounded index under `assertWritable()` + `runGatedWrite`.
+     *
+     * @param {{ handle: string, directories?: { root?: string } }} owner
+     * @param {{ sessionId?: string, turnId: string }} params
+     * @returns {Promise<{ turnId: string, changes: Array<{ resourceId: string, path: string, label: string, action: 'add' | 'modify' | 'delete', unifiedDiff: string }> }>}
+     */
+    async function finalizeTurn(owner, { sessionId, turnId } = {}) {
+        assertValidOwner(owner);
+        const canonicalTurnId = validateTurnId(turnId);
+        const key = activeTurnKey(owner.handle, canonicalTurnId);
+        const activeTurn = activeTurns.get(key);
+        if (!activeTurn) {
+            throw new Error(`turn-ledger: turn "${canonicalTurnId}" is not active for handle "${owner.handle}"`);
+        }
+        if (sessionId !== undefined && activeTurn.sessionId && String(sessionId) !== activeTurn.sessionId) {
+            throw new InvalidArgumentError(
+                `turn-ledger: sessionId mismatch for turn "${canonicalTurnId}" (expected "${activeTurn.sessionId}", got "${sessionId}")`,
+            );
+        }
+
+        activeTurns.delete(key);
+
+        const { changes, persistedRecords } = buildCoalescedTurnPayload(activeTurn);
+
+        if (changes.length === 0) {
+            if (activeTurn.persistedOnDisk) {
+                await deleteTurnDocAndIndexEntry(owner, canonicalTurnId);
+                activeTurn.persistedOnDisk = false;
+            }
+            return { turnId: canonicalTurnId, changes: [] };
+        }
+
+        await persistTurnDocAndIndex(owner, activeTurn, persistedRecords, {
+            status: 'finalized',
+            timestamp: new Date().toISOString(),
+        });
+
         return { turnId: canonicalTurnId, changes };
     }
 
@@ -498,6 +592,50 @@ export function createTurnLedgerManager({
         assertValidOwner(owner);
         const canonicalTurnId = validateTurnId(turnId);
         return getNamedDocRepo().get(owner.handle, GLOBAL_STATE_BUCKET, turnDocName(canonicalTurnId));
+    }
+
+    /**
+     * Read public turn metadata and unified-diff change summary for an active or
+     * persisted turn without exposing raw before/after snapshots.
+     *
+     * @param {{ handle: string }} owner
+     * @param {string} turnId
+     */
+    async function getTurnSummary(owner, turnId) {
+        assertValidOwner(owner);
+        const canonicalTurnId = validateTurnId(turnId);
+        const activeTurn = activeTurns.get(activeTurnKey(owner.handle, canonicalTurnId));
+        if (activeTurn) {
+            const { changes } = buildCoalescedTurnPayload(activeTurn);
+            return {
+                turnId: canonicalTurnId,
+                sessionId: activeTurn.sessionId,
+                status: 'in_progress',
+                startedAt: activeTurn.startedAt,
+                updatedAt: new Date().toISOString(),
+                finalizedAt: null,
+                changes,
+            };
+        }
+        const turnDoc = await getTurn(owner, canonicalTurnId);
+        if (!turnDoc || !Array.isArray(turnDoc.records)) {
+            return null;
+        }
+        return {
+            turnId: canonicalTurnId,
+            sessionId: String(turnDoc.sessionId || ''),
+            status: turnDoc.status === 'in_progress' ? 'in_progress' : 'finalized',
+            startedAt: turnDoc.startedAt || null,
+            updatedAt: turnDoc.updatedAt || turnDoc.finalizedAt || null,
+            finalizedAt: turnDoc.finalizedAt || null,
+            changes: turnDoc.records.map(r => ({
+                resourceId: r.resourceId,
+                path: r.path,
+                label: r.label,
+                action: r.action,
+                unifiedDiff: r.unifiedDiff,
+            })),
+        };
     }
 
     /**
@@ -535,6 +673,7 @@ export function createTurnLedgerManager({
         if (!turnDoc || !Array.isArray(turnDoc.records)) {
             throw new NotFoundError('turn-ledger', { handle: owner.handle, turnId: canonicalTurnId });
         }
+        activeTurns.delete(activeTurnKey(owner.handle, canonicalTurnId));
 
         const filterSet = Array.isArray(resourceIds) ? new Set(resourceIds) : null;
         const targetRecords = (filterSet
@@ -658,11 +797,26 @@ export function createTurnLedgerManager({
         };
     }
 
+    function hasActiveTurn(owner, turnId) {
+        if (!owner || typeof owner.handle !== 'string' || !owner.handle.trim()) return false;
+        if (typeof turnId !== 'string' || !turnId.trim()) return false;
+        let canonicalTurnId;
+        try {
+            canonicalTurnId = validateTurnId(turnId);
+        } catch {
+            return false;
+        }
+        return activeTurns.has(activeTurnKey(owner.handle, canonicalTurnId));
+    }
+
     return {
         beginTurn,
         recordMutation,
+        checkpointTurn,
         finalizeTurn,
         getTurn,
+        getTurnSummary,
+        hasActiveTurn,
         revertTurn,
         evictUserActiveTurns,
         evictTabActiveTurns,

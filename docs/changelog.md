@@ -26,6 +26,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Added in-app completion notices with one-click session jump-back and optional background system notifications gated by User Settings Generation Complete Notification for AI Assistant and Image Studio.
 - Added automatic cross-platform page performance monitoring with a centered alert dialog for event blocking, sustained long frames, abnormal page node growth, critical memory pressure, and recovered renderer exits, routing directly into a new AI Assistant investigation session with read-only diagnostics, confirmation before edits, and post-fix verification.
 - Refined the built-in AI Assistant prompt to deliver clearer user-facing explanations using visible interface labels while keeping internal implementation details on demand.
+- Persisted intermediate tool execution progress and undo diffs incrementally during AI Assistant, Image Studio, and CardApp Studio runs so follow-up messages continue from saved steps after errors or disconnects.
 
 ### CardApp Studio
 

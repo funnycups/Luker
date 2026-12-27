@@ -10,6 +10,7 @@ import {
     readsSummary,
     readLabel,
     buildAskHistory,
+    sanitizeReplayableToolMessages,
     UNIFIED_ASK_TOOL_NAMES,
 } from '../../public/scripts/extensions/workbench/model/ask.js';
 import { attribute, groupByGeneration, describeRequest } from '../../public/scripts/lib/request-attribution.js';
@@ -577,5 +578,100 @@ describe('workbench unified Ask model & request attribution', () => {
             if (prevLuker === undefined) delete globalThis.Luker;
             else globalThis.Luker = prevLuker;
         }
+    });
+
+    test('sanitizeReplayableToolMessages drops dangling tool calls and buildAskHistory preserves completed tool chains from interrupted/failed turns', () => {
+        const sanitized = sanitizeReplayableToolMessages([
+            { role: 'assistant', content: '', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'wb_read', arguments: '{"path":"/env.json"}' } }] },
+            { role: 'tool', tool_call_id: 'c1', content: '{"ok":true}' },
+            { role: 'assistant', content: '', tool_calls: [{ id: 'c2', type: 'function', function: { name: 'wb_bash', arguments: '{"command":"ls"}' } }] },
+        ]);
+        expect(sanitized).toHaveLength(2);
+        expect(sanitized[0].tool_calls[0].id).toBe('c1');
+        expect(sanitized[1].tool_call_id).toBe('c1');
+
+        const history = buildAskHistory([
+            { role: 'user', text: 'Inspect and fix the bug' },
+            {
+                role: 'ai',
+                status: 'error',
+                answer: '',
+                error: 'Could not ask: network timeout',
+                toolMessages: sanitized,
+            },
+            { role: 'user', text: 'Empty failed turn' },
+            { role: 'ai', status: 'error', answer: '', error: '429', toolMessages: [] },
+        ]);
+
+        expect(history).toHaveLength(4);
+        expect(history[0]).toEqual({ role: 'user', content: 'Inspect and fix the bug' });
+        expect(history[1].role).toBe('assistant');
+        expect(history[1].tool_calls[0].id).toBe('c1');
+        expect(history[2]).toEqual({ role: 'tool', tool_call_id: 'c1', content: '{"ok":true}' });
+        expect(history[3].role).toBe('assistant');
+        expect(history[3].content).toContain('network timeout');
+    });
+
+    test('runAsk invokes onCheckpoint after each completed tool turn, preserves persisted captures on failure, and attaches toolMessages to error', async () => {
+        const deletedPaths = [];
+        const capturePath = '/user/images/_ai_attachments/cap_saved_mid.jpg';
+        const checkpoints = [];
+
+        const fetchFn = jest.fn(async (url, init = {}) => {
+            const body = init.body ? JSON.parse(init.body) : {};
+            if (url === '/api/ai/turns/begin') return { ok: true, status: 200, json: async () => ({ ok: true, turnId: body.turnId }) };
+            if (url === '/api/ai/turns/checkpoint') return { ok: true, status: 200, json: async () => ({ ok: true, turnId: body.turnId, status: 'in_progress', changes: [] }) };
+            if (url === '/api/ai/turns/finalize') return { ok: true, status: 200, json: async () => ({ ok: true, turnId: body.turnId, changes: [] }) };
+            if (url === '/api/ai/page/action') {
+                return {
+                    ok: true,
+                    status: 200,
+                    json: async () => ({
+                        ok: true,
+                        attachment: { path: capturePath, mimeType: 'image/jpeg', name: 'cap.jpg' },
+                    }),
+                };
+            }
+            if (url === '/api/images/delete-batch') {
+                deletedPaths.push(...(body.paths || []));
+                return { ok: true, status: 200, json: async () => ({ deleted: body.paths || [], missing: [], failed: [] }) };
+            }
+            return { ok: true, status: 200, json: async () => ({ ok: true }) };
+        });
+
+        let round = 0;
+        const request = jest.fn(async () => {
+            round += 1;
+            if (round === 1) {
+                return { text: '', calls: [{ id: 'cap_1', name: 'wb_app_capture', args: {} }] };
+            }
+            throw new Error('Upstream disconnected mid-turn');
+        });
+
+        let caught = null;
+        try {
+            await runAsk({
+                question: 'Check layout',
+                sessionId: 'sess_mid',
+                turnId: 'turn_mid',
+                fetchFn,
+                loadDataUrl: async () => 'data:image/jpeg;base64,AA==',
+                request,
+                onCheckpoint: async (cp) => {
+                    checkpoints.push(cp);
+                },
+            });
+        } catch (err) {
+            caught = err;
+        }
+
+        expect(caught).toBeTruthy();
+        expect(checkpoints).toHaveLength(1);
+        expect(checkpoints[0].event).toBe('tool_turn');
+        expect(checkpoints[0].toolMessages).toHaveLength(2);
+        expect(caught.toolMessages).toHaveLength(2);
+        expect(caught.captureAttachmentPaths).toEqual([capturePath]);
+        // Persisted capture path must NOT be deleted on subsequent round error
+        expect(deletedPaths).toEqual([]);
     });
 });

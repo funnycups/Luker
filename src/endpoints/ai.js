@@ -106,6 +106,31 @@ export function createAiRouter(aiService = defaultAiService) {
         }
     });
 
+    router.post('/turns/checkpoint', async (req, res) => {
+        try {
+            const owner = ownerFromRequest(req);
+            const { sessionId, turnId } = req.body || {};
+            const result = await aiService.checkpointTurn(owner, { sessionId, turnId });
+            res.json(result);
+        } catch (err) {
+            sendAiError(err, res);
+        }
+    });
+
+    router.get('/turns/:turnId', async (req, res) => {
+        try {
+            const owner = ownerFromRequest(req);
+            const result = await aiService.getTurnSummary(owner, { turnId: req.params.turnId });
+            if (!result) {
+                res.status(404).json({ error: 'not_found', message: `Turn "${req.params.turnId}" not found` });
+                return;
+            }
+            res.json(result);
+        } catch (err) {
+            sendAiError(err, res);
+        }
+    });
+
     router.post('/turns/finalize', async (req, res) => {
         try {
             const owner = ownerFromRequest(req);
