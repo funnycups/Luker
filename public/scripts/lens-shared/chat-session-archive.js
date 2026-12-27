@@ -248,7 +248,7 @@ export function rewriteSessionAssetPaths(kind, rawSession, pathMap = new Map()) 
 async function defaultLoadJsZip() {
     if (globalThis.JSZip) return globalThis.JSZip;
     if (typeof window !== 'undefined' && window.JSZip) return window.JSZip;
-    await import('../lib/jszip.min.js');
+    await import('../../lib/jszip.min.js');
     const JSZip = globalThis.JSZip || (typeof window !== 'undefined' ? window.JSZip : null);
     if (!JSZip) {
         throw new Error('JSZip failed to load.');
