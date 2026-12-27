@@ -75,6 +75,7 @@ if ($Flavor -eq "full" -or $Flavor -eq "both") {
   node (Join-Path $RepoRoot "scripts\stage-mobile-runtime.mjs") `
     --repo-root $RepoRoot `
     --output-dir $ResfileDir `
+    --target harmony `
     --bootstrap $BootstrapSrc `
     --version-file (Join-Path $ResfileDir "runtime-tree-version.txt")
   if ($LASTEXITCODE -ne 0) { throw "stage-mobile-runtime failed" }

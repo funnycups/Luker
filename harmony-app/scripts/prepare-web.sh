@@ -20,6 +20,7 @@ echo "==> Staging Luker project into resfile"
 node "${REPO_ROOT}/scripts/stage-mobile-runtime.mjs" \
   --repo-root "${REPO_ROOT}" \
   --output-dir "${RESFILE_DIR}" \
+  --target harmony \
   --bootstrap "${PROJECT_ROOT}/resfile-src/bootstrap.js" \
   --version-file "${RESFILE_DIR}/runtime-tree-version.txt"
 

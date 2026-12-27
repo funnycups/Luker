@@ -27,7 +27,7 @@ Usage: bash ios-app/scripts/build-ios-ipa.sh [debug|release] [--flavor full|lite
 Environment overrides:
   XCODE_VERSION              Optional exact/dot-prefix Xcode version (e.g. 27.1)
   IOS_BUILD_FLAVOR           Default flavor when --flavor is omitted (full|lite|both)
-  INSTALL_RUNTIME_DEPS       Set 0 to skip `npm ci --omit=dev` on full builds
+  INSTALL_RUNTIME_DEPS       Set 0 to skip `npm ci` on full builds
   FETCH_NODEJS_MOBILE        Set 0 to skip fetching nodejs-mobile on full builds
   PREBUILD_FRONTEND_BUNDLES  Set 0 to skip webpack bundle prebuild on full builds
 EOF
@@ -180,7 +180,7 @@ export APP_BUILD_VERSION="${APP_BUILD_CODE}"
 
 prepare_full_runtime() {
   if [[ "${INSTALL_RUNTIME_DEPS:-1}" == "1" ]]; then
-    npm ci --omit=dev
+    npm ci
   fi
 
   if [[ "${FETCH_NODEJS_MOBILE:-1}" == "1" ]]; then
@@ -205,6 +205,7 @@ prepare_full_runtime() {
   node "${REPO_ROOT}/scripts/stage-mobile-runtime.mjs" \
     --repo-root "${REPO_ROOT}" \
     --output-dir "${staging_dir}" \
+    --target ios \
     --bootstrap "${REPO_ROOT}/android-app/app/src/full/assets/nodejs-project/bootstrap.js"
 
   if [[ ! -d "${staging_dir}" ]]; then

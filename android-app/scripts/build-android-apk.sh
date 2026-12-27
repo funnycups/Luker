@@ -15,7 +15,7 @@ Usage: bash android-app/scripts/build-android-apk.sh [debug|release] [--flavor f
 
 Environment overrides:
   ANDROID_BUILD_FLAVOR   Default flavor when --flavor is omitted (full|lite|both)
-  INSTALL_RUNTIME_DEPS   Set 0 to skip `npm ci --omit=dev` on full builds
+  INSTALL_RUNTIME_DEPS   Set 0 to skip `npm ci` on full builds
   FETCH_NODEJS_MOBILE    Set 0 to skip fetching nodejs-mobile on full builds
   ANDROID_CLEAN_BUILD    Set 1 to run Gradle clean before building
 EOF
@@ -91,7 +91,7 @@ mkdir -p "${DIST_DIR}"
 
 if [[ "${FLAVOR}" == "full" || "${FLAVOR}" == "both" ]]; then
   if [[ "${INSTALL_RUNTIME_DEPS:-1}" == "1" ]]; then
-    npm ci --omit=dev
+    npm ci
   fi
 
   if [[ "${FETCH_NODEJS_MOBILE:-1}" == "1" ]]; then

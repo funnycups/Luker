@@ -91,6 +91,8 @@ val prepareNodeProject by tasks.registering(Exec::class) {
         projectRootDir.absolutePath,
         "--output-dir",
         outStagingDir.absolutePath,
+        "--target",
+        "android",
         "--bootstrap",
         bootstrapFile.absolutePath,
         "--tar",
@@ -102,6 +104,7 @@ val prepareNodeProject by tasks.registering(Exec::class) {
     )
 
     inputs.file(File(projectRootDir, "scripts/stage-mobile-runtime.mjs"))
+    inputs.file(File(projectRootDir, "scripts/bundle-mobile-server.mjs"))
     inputs.file(File(projectRootDir, "scripts/build-meta.mjs"))
     inputs.file(File(projectRootDir, "server.js"))
     inputs.file(File(projectRootDir, "webpack.config.js"))
