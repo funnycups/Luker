@@ -1119,6 +1119,95 @@ export function updateWorldInfoSettings(settings, activeWorldInfo) {
     saveSettingsDebounced();
 }
 
+/**
+ * Rehydrates module-level World Info scalar settings and UI controls from
+ * server-emitted `settingsDelta` JSON-Patch operations without scheduling a
+ * follow-up settings write.
+ *
+ * @param {Array<{ op?: string, path?: string, value?: any }>} [operations]
+ */
+export function rehydrateWorldInfoSettingsFromDelta(operations = []) {
+    const ops = Array.isArray(operations) ? operations : [];
+    const applyField = (key, value) => {
+        switch (key) {
+            case 'world_info_depth':
+                world_info_depth = Number(value);
+                $('#world_info_depth_counter').val(world_info_depth);
+                $('#world_info_depth').val(world_info_depth);
+                break;
+            case 'world_info_min_activations':
+                world_info_min_activations = Number(value);
+                $('#world_info_min_activations_counter').val(world_info_min_activations);
+                $('#world_info_min_activations').val(world_info_min_activations);
+                break;
+            case 'world_info_min_activations_depth_max':
+                world_info_min_activations_depth_max = Number(value);
+                $('#world_info_min_activations_depth_max_counter').val(world_info_min_activations_depth_max);
+                $('#world_info_min_activations_depth_max').val(world_info_min_activations_depth_max);
+                break;
+            case 'world_info_budget':
+                world_info_budget = Number(value);
+                $('#world_info_budget_counter').val(world_info_budget);
+                $('#world_info_budget').val(world_info_budget);
+                break;
+            case 'world_info_include_names':
+                world_info_include_names = Boolean(value);
+                $('#world_info_include_names').prop('checked', world_info_include_names);
+                break;
+            case 'world_info_recursive':
+                world_info_recursive = Boolean(value);
+                $('#world_info_recursive').prop('checked', world_info_recursive);
+                break;
+            case 'world_info_overflow_alert':
+                world_info_overflow_alert = Boolean(value);
+                $('#world_info_overflow_alert').prop('checked', world_info_overflow_alert);
+                break;
+            case 'world_info_case_sensitive':
+                world_info_case_sensitive = Boolean(value);
+                $('#world_info_case_sensitive').prop('checked', world_info_case_sensitive);
+                break;
+            case 'world_info_match_whole_words':
+                world_info_match_whole_words = Boolean(value);
+                $('#world_info_match_whole_words').prop('checked', world_info_match_whole_words);
+                break;
+            case 'world_info_character_strategy':
+                world_info_character_strategy = Number(value);
+                $('#world_info_character_strategy').val(world_info_character_strategy);
+                break;
+            case 'world_info_budget_cap':
+                world_info_budget_cap = Number(value);
+                $('#world_info_budget_cap').val(world_info_budget_cap);
+                $('#world_info_budget_cap_counter').val(world_info_budget_cap);
+                break;
+            case 'world_info_use_group_scoring':
+                world_info_use_group_scoring = Boolean(value);
+                $('#world_info_use_group_scoring').prop('checked', world_info_use_group_scoring);
+                break;
+            case 'world_info_max_recursion_steps':
+                world_info_max_recursion_steps = Number(value);
+                $('#world_info_max_recursion_steps').val(world_info_max_recursion_steps);
+                $('#world_info_max_recursion_steps_counter').val(world_info_max_recursion_steps);
+                break;
+            default:
+                break;
+        }
+    };
+
+    for (const op of ops) {
+        const p = String(op?.path || '');
+        if (p === '/world_info_settings' && op?.value && typeof op.value === 'object') {
+            for (const [k, v] of Object.entries(op.value)) {
+                applyField(k, v);
+            }
+        } else if (p.startsWith('/world_info_settings/') && op?.op !== 'remove') {
+            const key = p.slice('/world_info_settings/'.length).split('/')[0];
+            if (key && key !== 'world_info') {
+                applyField(key, op.value);
+            }
+        }
+    }
+}
+
 export const world_info_position = {
     before: 0,
     after: 1,

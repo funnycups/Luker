@@ -9,7 +9,8 @@ import { parseSkillFrontmatter } from '../../../skills/frontmatter-parser.js';
 import { invalidateSkillMemoryIndex } from '../../../skills/index-invalidation.js';
 import { createSkillRepository } from '../../../skills/repository.js';
 import { decodeScopePath, encodeScopePath } from '../../../skills/scope.js';
-import { getConfigValue, isGitMetadataSegment, resolvePathWithinParent } from '../../../util.js';
+import { isGitMetadataSegment, resolvePathWithinParent } from '../../../util.js';
+import { canAccessAdminRuntime, assertAdminRuntimeAccess } from './admin-mount.js';
 import {
     cachedVfsRead,
     decodeResourceSeg,
@@ -604,16 +605,28 @@ function formatRequestReply(entry) {
 }
 
 function canAccessServerLog(ctx) {
-    const multiUserEnabled = ctx.enableUserAccounts !== undefined
-        ? Boolean(ctx.enableUserAccounts)
-        : Boolean(getConfigValue('enableUserAccounts', false, 'boolean'));
-    return !multiUserEnabled || Boolean(ctx.owner?.isAdmin);
+    return canAccessAdminRuntime(ctx);
 }
 
 function checkServerLogAccess(ctx) {
-    if (!canAccessServerLog(ctx)) {
-        throw vfsError('EACCES', 'Server logs require administrator privileges when user accounts are enabled');
-    }
+    assertAdminRuntimeAccess(ctx, 'Server logs');
+}
+
+const PUBLIC_CODE_TOP_ENTRIES = new Set([
+    'css',
+    'index.html',
+    'init.js',
+    'lib.js',
+    'locales',
+    'login.html',
+    'manifest.json',
+    'script.js',
+    'style.css',
+]);
+
+function isAllowedPublicCodePath(segs) {
+    if (!Array.isArray(segs) || segs.length === 0) return true;
+    return PUBLIC_CODE_TOP_ENTRIES.has(segs[0]);
 }
 
 function formatServerLog() {
@@ -636,7 +649,9 @@ async function readPerfReport(ctx) {
 
 export function createRuntimeMount(ctx) {
     const docsDir = ctx.docsDir;
+    const publicDir = ctx.publicDir || '';
     const scriptsDir = ctx.scriptsDir;
+    const serverSrcDir = ctx.serverSrcDir || '';
     const userExtensionsDir = normalizeVfsOwner(ctx.owner)?.directories?.extensions || '';
     const thirdPartyExtensionsDir = ctx.thirdPartyExtensionsDir || '';
 
@@ -746,6 +761,15 @@ export function createRuntimeMount(ctx) {
 
             if (segs[0] === 'code') {
                 if (segs.length === 1) return makeDirStat();
+                if (segs[1] === 'public') {
+                    const sub = segs.slice(2);
+                    if (sub.length === 0) return makeDirStat();
+                    if (!isAllowedPublicCodePath(sub)) throw vfsError('ENOENT', `Not found: /runtime/${segs.join('/')}`);
+                    const abs = resolveSafeHostPath(publicDir, sub);
+                    if (!abs) throw vfsError('ENOENT', `Not found: /runtime/${segs.join('/')}`);
+                    const st = await fsPromises.stat(abs);
+                    return st.isDirectory() ? makeDirStat(st.mtime) : makeFileStat(st.size, st.mtime);
+                }
                 if (segs[1] === 'scripts') {
                     if (segs.length === 2) return makeDirStat();
                     const abs = resolveSafeHostPath(scriptsDir, segs.slice(2));
@@ -756,6 +780,14 @@ export function createRuntimeMount(ctx) {
                 if (segs[1] === 'user-extensions') {
                     if (segs.length === 2) return makeDirStat();
                     const abs = resolveUserExtensionHostPath(segs.slice(2));
+                    if (!abs) throw vfsError('ENOENT', `Not found: /runtime/${segs.join('/')}`);
+                    const st = await fsPromises.stat(abs);
+                    return st.isDirectory() ? makeDirStat(st.mtime) : makeFileStat(st.size, st.mtime);
+                }
+                if (segs[1] === 'server') {
+                    assertAdminRuntimeAccess(ctx, '/runtime/code/server');
+                    if (segs.length === 2) return makeDirStat();
+                    const abs = resolveSafeHostPath(serverSrcDir, segs.slice(2));
                     if (!abs) throw vfsError('ENOENT', `Not found: /runtime/${segs.join('/')}`);
                     const st = await fsPromises.stat(abs);
                     return st.isDirectory() ? makeDirStat(st.mtime) : makeFileStat(st.size, st.mtime);
@@ -839,12 +871,27 @@ export function createRuntimeMount(ctx) {
             if (segs[0] === 'code') {
                 if (segs.length === 1) {
                     return [
+                        makeDirent('public', 'directory'),
                         makeDirent('scripts', 'directory'),
+                        ...(canAccessAdminRuntime(ctx) ? [makeDirent('server', 'directory')] : []),
                         makeDirent('user-extensions', 'directory'),
                     ];
                 }
+                if (segs[1] === 'public') {
+                    const sub = segs.slice(2);
+                    if (!isAllowedPublicCodePath(sub)) throw vfsError('ENOENT', `Not found: /runtime/${segs.join('/')}`);
+                    return await readSafeHostDir(
+                        publicDir,
+                        sub,
+                        (childSegs) => isAllowedPublicCodePath(childSegs),
+                    );
+                }
                 if (segs[1] === 'scripts') {
                     return await readSafeHostDir(scriptsDir, segs.slice(2));
+                }
+                if (segs[1] === 'server') {
+                    assertAdminRuntimeAccess(ctx, '/runtime/code/server');
+                    return await readSafeHostDir(serverSrcDir, segs.slice(2));
                 }
                 if (segs[1] === 'user-extensions') {
                     const sub = segs.slice(2);
@@ -916,8 +963,16 @@ export function createRuntimeMount(ctx) {
             }
             if (segs[0] === 'code') {
                 let abs = null;
-                if (segs[1] === 'scripts') {
+                if (segs[1] === 'public') {
+                    const sub = segs.slice(2);
+                    if (isAllowedPublicCodePath(sub)) {
+                        abs = resolveSafeHostPath(publicDir, sub);
+                    }
+                } else if (segs[1] === 'scripts') {
                     abs = resolveSafeHostPath(scriptsDir, segs.slice(2));
+                } else if (segs[1] === 'server') {
+                    assertAdminRuntimeAccess(ctx, '/runtime/code/server');
+                    abs = resolveSafeHostPath(serverSrcDir, segs.slice(2));
                 } else if (segs[1] === 'user-extensions') {
                     abs = resolveUserExtensionHostPath(segs.slice(2));
                 }

@@ -96,7 +96,22 @@ import {
     writeWorldBookEntryDirect,
     writeWorldBookMetaDirect,
 } from './mounts/worldbook-mount.js';
+import {
+    canAccessAdminRuntime,
+    createAdminMount,
+    readAdminConfigSnapshot,
+    writeAdminConfigDirect,
+} from './mounts/admin-mount.js';
 import { createAttachmentsMount } from './mounts/attachments-mount.js';
+import {
+    clearThemeCssDirect,
+    createThemesMount,
+    deleteThemeDirect,
+    readThemeCssSnapshot,
+    readThemeJsonSnapshot,
+    writeThemeCssDirect,
+    writeThemeJsonDirect,
+} from './mounts/themes-mount.js';
 import {
     cachedVfsRead,
     createVfsReadCache,
@@ -132,6 +147,7 @@ const ROOT_ENTRIES = Object.freeze([
     { name: 'character', kind: 'directory' },
     { name: 'preset', kind: 'directory' },
     { name: 'worldbooks', kind: 'directory' },
+    { name: 'themes', kind: 'directory' },
     { name: 'chat', kind: 'directory' },
     { name: 'settings', kind: 'directory' },
     { name: 'memory-graph', kind: 'directory' },
@@ -264,8 +280,11 @@ export function createLukerVfs({
     repoRoot = DEFAULT_REPO_ROOT,
     defaultRoot = null,
     docsDir = path.join(repoRoot, 'docs'),
+    publicDir = path.join(repoRoot, 'public'),
     scriptsDir = path.join(repoRoot, 'public', 'scripts'),
+    serverSrcDir = path.join(repoRoot, 'src'),
     thirdPartyExtensionsDir = path.join(repoRoot, 'public', 'scripts', 'extensions', 'third-party'),
+    configPath = null,
     enableUserAccounts,
 } = {}) {
     const owner = normalizeVfsOwner(rawOwner);
@@ -291,8 +310,11 @@ export function createLukerVfs({
         readCache,
         defaultRoot,
         docsDir,
+        publicDir,
         scriptsDir,
+        serverSrcDir,
         thirdPartyExtensionsDir,
+        configPath,
         enableUserAccounts,
     };
 
@@ -300,10 +322,12 @@ export function createLukerVfs({
         character: createCharacterMount(ctx),
         preset: createPresetMount(ctx),
         worldbooks: createWorldbookMount(ctx),
+        themes: createThemesMount(ctx),
         chat: createChatMount(ctx),
         settings: createSettingsMount(ctx),
         'memory-graph': createMemoryGraphMount(ctx),
         skills: createSkillsMount(ctx),
+        admin: createAdminMount(ctx),
         runtime: createRuntimeMount(ctx),
         attachments: createAttachmentsMount(ctx),
     };
@@ -498,6 +522,15 @@ export function createLukerVfs({
             const { scope, skillName, relPath } = parseSkillResourceId(resourceId);
             return await readUserSkillFileSnapshot(owner, scope, skillName, relPath);
         }
+        if (resourceId.startsWith('theme:')) {
+            return await readThemeJsonSnapshot(owner, decodeResourceSeg(resourceId.slice('theme:'.length)));
+        }
+        if (resourceId.startsWith('theme_css:')) {
+            return await readThemeCssSnapshot(owner, decodeResourceSeg(resourceId.slice('theme_css:'.length)));
+        }
+        if (resourceId === 'admin:config_yaml') {
+            return await readAdminConfigSnapshot(ctx);
+        }
         throw vfsError('EINVAL', `Unsupported resourceId for readResourceState: ${resourceId}`);
     }
 
@@ -659,10 +692,22 @@ export function createLukerVfs({
                 }
                 return;
             }
+            if (id.startsWith('theme_css:')) {
+                const themeName = decodeResourceSeg(id.slice('theme_css:'.length));
+                const parentId = `theme:${encodeResourceSeg(themeName)}`;
+                if (!(await readThemeJsonSnapshot(owner, themeName)).existed && !plannedWrites.has(parentId)) {
+                    return { status: 'conflict', reason: `Cannot revert theme CSS because user theme "${themeName}" no longer exists` };
+                }
+                return;
+            }
             return;
         }
 
         if (action !== 'delete') return;
+
+        if (id === 'admin:config_yaml') {
+            return { status: 'conflict', reason: 'Cannot revert-delete server config.yaml via VFS' };
+        }
 
         if (id.startsWith('card:')) {
             return { status: 'conflict', reason: `Cannot revert-delete character card via VFS: ${id}` };
@@ -985,6 +1030,23 @@ export function createLukerVfs({
             }
             return;
         }
+        if (id.startsWith('theme:')) {
+            const name = decodeResourceSeg(id.slice('theme:'.length));
+            if (isDelete) await deleteThemeDirect(ctx, name, opts);
+            else await writeThemeJsonDirect(ctx, name, nextValue, opts);
+            return;
+        }
+        if (id.startsWith('theme_css:')) {
+            const name = decodeResourceSeg(id.slice('theme_css:'.length));
+            if (isDelete) await clearThemeCssDirect(ctx, name, opts);
+            else await writeThemeCssDirect(ctx, name, nextValue, opts);
+            return;
+        }
+        if (id === 'admin:config_yaml') {
+            if (isDelete) throw vfsError('EINVAL', 'Cannot revert-delete server config.yaml via VFS');
+            await writeAdminConfigDirect(ctx, nextValue, { skipLedger: true });
+            return;
+        }
         throw vfsError('EINVAL', `Unsupported resourceId for applyResourceState: ${id}`);
     }
 
@@ -1002,7 +1064,11 @@ export function createLukerVfs({
             const attachmentPaths = ctx.attachments
                 .filter(e => e?.virtualName)
                 .map(e => `/attachments/${e.virtualName}`);
-            return ['/', ...ROOT_ENTRIES.map(e => `/${e.name}`), ...attachmentPaths, ...scratchPaths];
+            const rootPaths = ROOT_ENTRIES.map(e => `/${e.name}`);
+            if (canAccessAdminRuntime(ctx)) {
+                rootPaths.push('/admin');
+            }
+            return ['/', ...rootPaths, ...attachmentPaths, ...scratchPaths];
         },
 
         async lstat(p) {
@@ -1156,7 +1222,11 @@ export function createLukerVfs({
             const resolved = await resolveSymlinks(p, { followFinal: true });
             const segs = splitVfsPath(resolved);
             if (segs.length === 0) {
-                return ROOT_ENTRIES.map(e => makeDirent(e.name, e.kind));
+                const entries = ROOT_ENTRIES.map(e => makeDirent(e.name, e.kind));
+                if (canAccessAdminRuntime(ctx)) {
+                    entries.push(makeDirent('admin', 'directory'));
+                }
+                return entries;
             }
             if (segs[0] === 'scratch') {
                 return await scratch.readdirWithFileTypes(toScratchSubPath(segs.slice(1)));

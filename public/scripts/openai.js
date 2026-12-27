@@ -226,6 +226,7 @@ export {
     openai_messages_count,
     oai_settings,
     loadOpenAISettings,
+    syncOpenAiSettingsControlsFromMemory,
     setOpenAIMessages,
     setOpenAIMessageExamples,
     setupChatCompletionPromptManager,
@@ -6689,6 +6690,33 @@ export function hydrateOpenAIPresetData(data = {}, options = {}) {
     openai_setting_names = hydrated.names;
     openai_settings = hydrated.bodies;
     syncOpenAIPresetSelectOptionValues();
+}
+
+function syncOpenAiSettingsControlsFromMemory() {
+    if (typeof $ !== 'function') return;
+    for (const key of Object.keys(default_settings)) {
+        const settingToUpdate = Object.values(settingsToUpdate).find(([_, k]) => k === key);
+        if (!settingToUpdate) continue;
+        const [selector] = settingToUpdate;
+        const $element = $(selector);
+        if ($element.length === 0) continue;
+
+        if ($element.is('input[type="checkbox"]')) {
+            $element.prop('checked', Boolean(oai_settings[key]));
+        } else if ($element.is('select')) {
+            $element.val(oai_settings[key]);
+        } else {
+            $element.val(oai_settings[key]);
+            if ($element.is('input[type="range"]')) {
+                const id = $element.attr('id');
+                const $counter = $(`input[type="number"][data-for="${id}"]`);
+                if ($counter.length > 0) {
+                    $counter.val(Number(oai_settings[key]));
+                }
+            }
+        }
+    }
+    promptManager?.render?.(false);
 }
 
 function loadOpenAISettings(data, settings) {

@@ -155,7 +155,8 @@ import { downloadTextFilesAsZip } from './zip-export.js';
 import { getBackgroundPath, isCustomBackgroundUrl } from './backgrounds.js';
 import { downloadCurrentSelfProfileReport, setSelfProfilerPreference, syncSelfProfilerEnabled } from './self-profiler.js';
 import { registerDebugMenuAction, setDebugMenuToggleState } from './debug-export.js';
-import { isSummaryResourceEntry, readNamedDocument, readPresetDocument } from './named-resource-read.js';
+import { isSummaryResourceEntry, listThemeDirectory, readNamedDocument, readPresetDocument } from './named-resource-read.js';
+import { invalidateThemeResourceReads } from './lib/preset-resource-invalidation.js';
 import { invalidateResourceReadsByPrefix } from './resource-read.js';
 import { hydrateSummaryTemplateList, trackPresetApplication } from './util/preset-hydration.js';
 import { persona_description_positions as _persona_description_positions } from './personas.js';
@@ -867,6 +868,170 @@ export async function deleteUserThemes(names, options = {}) {
  */
 export async function restoreDeletedThemes(tokenId, context = {}) {
     return await themeLifecycle.restoreDeletedThemes(tokenId, context);
+}
+
+/**
+ * Applies a theme by name (and optional source) and updates the UI selector.
+ * @param {string} name Theme name.
+ * @param {{ source?: 'user' | 'builtin', persist?: boolean, forceRefresh?: boolean }} [options]
+ * @returns {Promise<boolean>}
+ */
+export async function applyUserTheme(name, { source = undefined, persist = true, forceRefresh = false } = {}) {
+    const cleanName = String(name || '').trim();
+    if (!cleanName) return false;
+    if (persist) {
+        return await switchThemeWithRollback(cleanName, { source, updateSelect: true });
+    }
+    const applied = await applyTheme(cleanName, { source, forceRefresh });
+    if (applied) {
+        const active = themeManager.getActiveTheme();
+        renderThemeSelectOptions(active?.name || cleanName, active?.source ?? source);
+    }
+    return applied;
+}
+
+/**
+ * Saves a user theme document and optionally applies it live.
+ * @param {string} name User theme name.
+ * @param {Record<string, any> | undefined} themeDoc Theme fields.
+ * @param {{ apply?: boolean, saveSettings?: boolean }} [options]
+ */
+export async function saveUserTheme(name, themeDoc = undefined, { apply = false, saveSettings = true } = {}) {
+    const cleanName = String(name || '').trim();
+    if (!cleanName) {
+        throw new Error('Theme name must be a non-empty string.');
+    }
+    const saved = await saveTheme(cleanName, themeDoc, { saveSettings: apply ? false : saveSettings, source: 'user' });
+    if (!saved) return null;
+    if (apply) {
+        await applyUserTheme(cleanName, { source: 'user', persist: saveSettings, forceRefresh: true });
+    } else {
+        renderThemeSelectOptions(power_user.theme, themeManager.getActiveTheme()?.source ?? power_user.theme_source);
+    }
+    return saved;
+}
+
+/**
+ * Patches an existing user theme document on the server and reapplies if active.
+ * @param {string} name User theme name.
+ * @param {Record<string, any>} patch Partial theme properties.
+ * @param {{ apply?: boolean }} [options]
+ */
+export async function patchUserTheme(name, patch, { apply = true } = {}) {
+    const cleanName = String(name || '').trim();
+    if (!cleanName || !patch || typeof patch !== 'object' || Array.isArray(patch)) {
+        throw new Error('Expected theme name and patch object.');
+    }
+    const response = await fetch('/api/themes/patch', {
+        method: 'POST',
+        headers: getRequestHeaders(),
+        body: JSON.stringify({ name: cleanName, patch, source: 'user' }),
+    });
+    let payload = null;
+    try {
+        payload = await response.json();
+    } catch {
+        payload = null;
+    }
+    if (!response.ok) {
+        const err = new Error(payload?.error || `Failed to patch theme "${cleanName}" (HTTP ${response.status})`);
+        err.status = response.status;
+        if (payload?.code) err.code = payload.code;
+        throw err;
+    }
+    const updated = payload?.theme && typeof payload.theme === 'object' ? payload.theme : null;
+    if (updated) {
+        themeManager.registerSavedTheme(updated);
+    }
+    const active = themeManager.getActiveTheme();
+    const isActiveTarget = Boolean(active && !active.builtin && active.name === cleanName);
+    if (apply && isActiveTarget) {
+        clearLocalThemeCssDraft(themeManager.getThemeKey(cleanName, 'user'));
+        await applyTheme(cleanName, { source: 'user', forceRefresh: true });
+    }
+    renderThemeSelectOptions(power_user.theme, themeManager.getActiveTheme()?.source ?? power_user.theme_source);
+    return updated;
+}
+
+/**
+ * Rehydrates frontend theme directory, cache, dropdown, and active styling after
+ * a server-side VFS theme mutation (write/create/delete/rename/activate).
+ *
+ * @param {{ action?: string, name?: string, newName?: string, source?: string }} [info]
+ */
+export async function rehydrateThemeFromServer({ action = 'write', name = '', newName = '', source = undefined } = {}) {
+    const normalizedAction = String(action || 'write').trim().toLowerCase();
+    const targetName = String(name || '').trim();
+    const renamedTo = String(newName || '').trim();
+
+    invalidateThemeResourceReads();
+    const dir = await listThemeDirectory();
+    themeManager.hydrateFromSettingsData({ theme_directory: dir });
+
+    if (normalizedAction === 'delete' && targetName) {
+        themeManager.removeDeletedTheme(targetName, 'user');
+    } else if (normalizedAction === 'rename' && targetName) {
+        themeManager.removeDeletedTheme(targetName, 'user');
+    }
+
+    const activeBefore = themeManager.getActiveTheme();
+    const desiredName = String(
+        normalizedAction === 'activate' && targetName
+            ? targetName
+            : (normalizedAction === 'rename' && activeBefore && !activeBefore.builtin && activeBefore.name === targetName && renamedTo
+                ? renamedTo
+                : (power_user.theme || activeBefore?.name || '')),
+    ).trim();
+    const desiredSource = normalizedAction === 'activate' && (source === 'user' || source === 'builtin')
+        ? source
+        : (power_user.theme_source === 'user' || power_user.theme_source === 'builtin'
+            ? power_user.theme_source
+            : undefined);
+
+    const activeAffected = Boolean(
+        normalizedAction === 'activate'
+        || !activeBefore
+        || (desiredName && desiredName !== activeBefore.name)
+        || (desiredSource && desiredSource !== activeBefore.source)
+        || (targetName && activeBefore.name === targetName && activeBefore.source === (source || 'user'))
+        || (renamedTo && activeBefore.name === renamedTo && !activeBefore.builtin),
+    );
+
+    if (activeAffected && desiredName) {
+        const key = themeManager.getThemeKey(desiredName, desiredSource);
+        if (key) {
+            clearLocalThemeCssDraft(key);
+        }
+        await applyTheme(desiredName, { source: desiredSource, forceRefresh: true });
+    }
+
+    const activeAfter = themeManager.getActiveTheme();
+    renderThemeSelectOptions(
+        activeAfter?.name || power_user.theme,
+        activeAfter?.source ?? power_user.theme_source,
+    );
+}
+
+/**
+ * Reapplies visual/UI side effects after `/settings/power_user.json` is mutated
+ * via server-side VFS delta.
+ *
+ * @param {Array<{ path?: string }>} [operations]
+ */
+export async function rehydratePowerUserFromSettingsDelta(operations = []) {
+    const ops = Array.isArray(operations) ? operations : [];
+    const touchedThemePointer = ops.some((op) => {
+        const p = String(op?.path || '');
+        return p === '/power_user' || p === '/power_user/theme' || p === '/power_user/theme_source';
+    });
+    if (touchedThemePointer && power_user.theme) {
+        const source = power_user.theme_source === 'user' || power_user.theme_source === 'builtin'
+            ? power_user.theme_source
+            : undefined;
+        await applyTheme(power_user.theme, { source, forceRefresh: true });
+        renderThemeSelectOptions(power_user.theme, themeManager.getActiveTheme()?.source ?? source);
+    }
+    applyPowerUserSettings();
 }
 
 function getActiveThemeKey() {
@@ -2982,7 +3147,7 @@ function isMediaDisplayReloadNeeded() {
 
 let applyThemeSeq = 0;
 
-async function applyTheme(name, { source = undefined } = {}) {
+async function applyTheme(name, { source = undefined, forceRefresh = false } = {}) {
     const seq = ++applyThemeSeq;
     const restoreActiveBuiltinStylesheet = async () => {
         if (seq !== applyThemeSeq) return;
@@ -2998,7 +3163,7 @@ async function applyTheme(name, { source = undefined } = {}) {
         if (seq !== applyThemeSeq) {
             return false;
         }
-        theme = await themeManager.ensureThemeLoaded(name, { source });
+        theme = await themeManager.ensureThemeLoaded(name, { source, forceRefresh });
     } catch (error) {
         await restoreActiveBuiltinStylesheet();
         throw error;

@@ -2220,4 +2220,138 @@ describe.each(['fs', 'sqlite'])('src/ai/vfs LukerVfs (%s engine)', (storageMode)
             await saveSettings(owner, baselineSettings, { syncGate: false });
         }
     });
+
+    test('themes VFS supports read-only builtins, cp -r copy, split custom.css editing, active switching, mv rename, rm, and TurnLedger revert', async () => {
+        const baselineSettings = structuredClone(await getSettings(owner));
+        const ledger = createTurnLedgerManager();
+        const events = [];
+        try {
+            const vfs = createVfs();
+            const builtinNames = await vfs.readdir('/themes/builtin');
+            expect(builtinNames).toContain('Lens');
+
+            const lensJson = JSON.parse(await vfs.readFile('/themes/builtin/Lens/theme.json'));
+            expect(lensJson.name).toBe('Lens');
+            expect(lensJson.custom_css).toBeUndefined();
+            const lensCss = await vfs.readFile('/themes/builtin/Lens/custom.css');
+            expect(lensCss.length).toBeGreaterThan(20);
+
+            await expect(vfs.writeFile('/themes/builtin/Lens/custom.css', 'body{}')).rejects.toThrow(/EROFS/);
+
+            // Copy built-in Lens to a user theme, edit CSS, activate, and rename inside a tracked turn
+            ledger.beginTurn(owner, { sessionId: 'sess-themes', turnId: 'turn-themes-1' });
+            const tVfs = createVfs({
+                turnLedger: ledger,
+                turnId: 'turn-themes-1',
+                onMutated: (ev) => { events.push(ev); },
+            });
+
+            await tVfs.cp('/themes/builtin/Lens', '/themes/user/MyLens', { recursive: true });
+            expect(await tVfs.readdir('/themes/user')).toContain('MyLens');
+            const copiedCss = await tVfs.readFile('/themes/user/MyLens/custom.css');
+            expect(copiedCss).toBe(lensCss);
+
+            await tVfs.writeFile('/themes/user/MyLens/custom.css', `${copiedCss}\n/* custom-accent */`);
+            await tVfs.writeFile('/themes/active.json', JSON.stringify({ name: 'MyLens', source: 'user' }));
+            const activeAfter = JSON.parse(await tVfs.readFile('/themes/active.json'));
+            expect(activeAfter).toEqual({ name: 'MyLens', source: 'user' });
+
+            await tVfs.mv('/themes/user/MyLens', '/themes/user/MyLensRenamed');
+            expect(await tVfs.exists('/themes/user/MyLens/theme.json')).toBe(false);
+            expect(await tVfs.exists('/themes/user/MyLensRenamed/custom.css')).toBe(true);
+            const activeAfterRename = JSON.parse(await tVfs.readFile('/themes/active.json'));
+            expect(activeAfterRename.name).toBe('MyLensRenamed');
+
+            expect(events.some(e => e.domain === 'theme' && e.action === 'activate')).toBe(true);
+            expect(events.some(e => e.domain === 'theme' && e.action === 'rename')).toBe(true);
+
+            await ledger.finalizeTurn(owner, { sessionId: 'sess-themes', turnId: 'turn-themes-1' });
+            const rev = await ledger.revertTurn(owner, {
+                turnId: 'turn-themes-1',
+                readResourceState: (r) => tVfs.readResourceState(r),
+                preflightResourceState: (p) => tVfs.preflightResourceState(p),
+                applyResourceState: (p) => tVfs.applyResourceState(p),
+            });
+            expect(rev.ok).toBe(true);
+            expect(await tVfs.exists('/themes/user/MyLensRenamed/theme.json')).toBe(false);
+            expect(await tVfs.exists('/themes/user/MyLens/theme.json')).toBe(false);
+
+            // Also verify delete + revert restores both theme.json and custom.css cleanly
+            await vfs.cp('/themes/builtin/Lens', '/themes/user/ToDeleteTheme', { recursive: true });
+            await vfs.writeFile('/themes/user/ToDeleteTheme/custom.css', '/* survive-revert */');
+
+            ledger.beginTurn(owner, { sessionId: 'sess-themes', turnId: 'turn-themes-del' });
+            const delVfs = createVfs({ turnLedger: ledger, turnId: 'turn-themes-del' });
+            await delVfs.rm('/themes/user/ToDeleteTheme', { recursive: true });
+            expect(await delVfs.exists('/themes/user/ToDeleteTheme/theme.json')).toBe(false);
+            await ledger.finalizeTurn(owner, { sessionId: 'sess-themes', turnId: 'turn-themes-del' });
+            const revDel = await ledger.revertTurn(owner, {
+                turnId: 'turn-themes-del',
+                readResourceState: (r) => delVfs.readResourceState(r),
+                preflightResourceState: (p) => delVfs.preflightResourceState(p),
+                applyResourceState: (p) => delVfs.applyResourceState(p),
+            });
+            expect(revDel.ok).toBe(true);
+            expect(await delVfs.readFile('/themes/user/ToDeleteTheme/custom.css')).toBe('/* survive-revert */');
+            await vfs.rm('/themes/user/ToDeleteTheme', { recursive: true });
+        } finally {
+            await saveSettings(owner, baselineSettings, { syncGate: false });
+        }
+    });
+
+    test('runtime code public/server mounts and /admin/config.yaml enforce admin gating, safety validation, and TurnLedger revert', async () => {
+        const tmpConfig = path.join(tempRoot, 'test-config.yaml');
+        const initialYaml = 'listen: false\nwhitelistMode: true\nprotocol:\n  ipv4: true\n  ipv6: false\n';
+        fs.writeFileSync(tmpConfig, initialYaml, 'utf8');
+
+        // Non-admin in multi-user mode: public code allowed, server code & /admin denied
+        const nonAdminVfs = createVfs({
+            owner: { ...owner, isAdmin: false },
+            enableUserAccounts: true,
+            configPath: tmpConfig,
+        });
+        expect(await nonAdminVfs.readdir('/')).not.toContain('admin');
+        expect(await nonAdminVfs.readdir('/runtime/code')).toEqual(['public', 'scripts', 'user-extensions']);
+        expect(await nonAdminVfs.readdir('/runtime/code/public')).toEqual(expect.arrayContaining(['css', 'script.js', 'style.css']));
+        expect(await nonAdminVfs.readFile('/runtime/code/public/style.css')).toContain(':root');
+        await expect(nonAdminVfs.readdir('/runtime/code/server')).rejects.toThrow(/EACCES/);
+        await expect(nonAdminVfs.readFile('/runtime/code/server/util.js')).rejects.toThrow(/EACCES/);
+        await expect(nonAdminVfs.readFile('/admin/config.yaml')).rejects.toThrow(/EACCES/);
+        await expect(nonAdminVfs.writeFile('/admin/config.yaml', initialYaml)).rejects.toThrow(/EACCES/);
+
+        // Admin in multi-user mode: full read on server code, validated read/write + Undo on config.yaml
+        const ledger = createTurnLedgerManager();
+        ledger.beginTurn(owner, { sessionId: 'sess-admin', turnId: 'turn-admin-1' });
+        const adminVfs = createVfs({
+            owner: { ...owner, isAdmin: true },
+            enableUserAccounts: true,
+            configPath: tmpConfig,
+            turnLedger: ledger,
+            turnId: 'turn-admin-1',
+        });
+        expect(await adminVfs.readdir('/')).toContain('admin');
+        expect(await adminVfs.readdir('/runtime/code')).toContain('server');
+        expect(await adminVfs.readFile('/runtime/code/server/config-safety.js')).toContain('validateConfigSafety');
+        expect(await adminVfs.readFile('/admin/config.yaml')).toBe(initialYaml);
+
+        // Safety validator blocks unsafe config (listen: true with all auth disabled)
+        const unsafeYaml = 'listen: true\nwhitelistMode: false\nbasicAuthMode: false\nenableUserAccounts: false\n';
+        await expect(adminVfs.writeFile('/admin/config.yaml', unsafeYaml)).rejects.toThrow(/EINVAL/);
+        expect(fs.readFileSync(tmpConfig, 'utf8')).toBe(initialYaml);
+
+        // Safe update succeeds and reverts cleanly
+        const updatedYaml = 'listen: false\nwhitelistMode: true\nport: 8123\nprotocol:\n  ipv4: true\n  ipv6: false\n';
+        await adminVfs.writeFile('/admin/config.yaml', updatedYaml);
+        expect(fs.readFileSync(tmpConfig, 'utf8')).toBe(updatedYaml);
+        await ledger.finalizeTurn(owner, { sessionId: 'sess-admin', turnId: 'turn-admin-1' });
+
+        const rev = await ledger.revertTurn(owner, {
+            turnId: 'turn-admin-1',
+            readResourceState: (r) => adminVfs.readResourceState(r),
+            preflightResourceState: (p) => adminVfs.preflightResourceState(p),
+            applyResourceState: (p) => adminVfs.applyResourceState(p),
+        });
+        expect(rev.ok).toBe(true);
+        expect(fs.readFileSync(tmpConfig, 'utf8')).toBe(initialYaml);
+    });
 });

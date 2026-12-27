@@ -52,6 +52,10 @@ describe('ai-bridge targeted live cache rehydration', () => {
             refreshCharacterBoundPreset: jest.fn(async () => {}),
             refreshPreset: jest.fn(async () => {}),
             renamePreset: jest.fn(async () => {}),
+            refreshTheme: jest.fn(async () => {}),
+            refreshPowerUserUi: jest.fn(async () => {}),
+            refreshWorldInfoSettingsUi: jest.fn(async () => {}),
+            refreshOpenAiSettingsUi: jest.fn(async () => {}),
             worldInfoCache,
             updateWorldInfoList: jest.fn(async () => {}),
             getOpenWorldInfoEditorBook: jest.fn(() => 'LoreBookA'),
@@ -64,6 +68,7 @@ describe('ai-bridge targeted live cache rehydration', () => {
             emitEvent: jest.fn(async () => {}),
             eventTypes: {
                 SETTINGS_UPDATED: 'settings_updated',
+                WORLDINFO_SETTINGS_UPDATED: 'worldinfo_settings_updated',
                 PRESET_CHANGED: 'preset_changed',
                 PRESET_RENAMED: 'preset_renamed',
                 PRESET_DELETED: 'preset_deleted',
@@ -657,6 +662,45 @@ describe('ai-bridge targeted live cache rehydration', () => {
         expect(evictWorldInfoCache).toHaveBeenCalledTimes(1);
         expect(evictWorldInfoCache).toHaveBeenCalledWith('LoreBookA');
         expect(deps.worldInfoCache.has('LoreBookA')).toBe(true);
+    });
+
+    test('rehydrates theme activation/edit, admin_config, WI/OpenAI settings deltas, comfy workflows, and skills without page reload', async () => {
+        const sdApi = { refreshComfyWorkflows: jest.fn(async () => {}) };
+        const wbApi = { notify: jest.fn() };
+        const deps = makeDeps({
+            getExtensionApi: jest.fn((name) => {
+                if (name === 'sd') return sdApi;
+                if (name === 'workbench') return wbApi;
+                return null;
+            }),
+        });
+        const themeDelta = [{ op: 'replace', path: '/power_user/theme', value: 'MyTheme' }];
+        const wiDelta = [{ op: 'replace', path: '/world_info_settings/world_info_depth', value: 6 }];
+        const oaiDelta = [{ op: 'replace', path: '/oai_settings/temp_openai', value: 0.9 }];
+
+        const out = await rehydrateMutations([
+            { domain: 'theme', target: { name: 'MyTheme', source: 'user' }, action: 'activate', settingsDelta: { operations: themeDelta } },
+            { domain: 'settings', target: 'world_info', action: 'write', settingsDelta: { operations: wiDelta } },
+            { domain: 'settings', target: 'chat_completion', action: 'write', settingsDelta: { operations: oaiDelta } },
+            { domain: 'comfy_workflow', target: 'flux', action: 'write' },
+            { domain: 'skill', target: 'workbench/demo/SKILL.md', action: 'write' },
+            { domain: 'admin_config', target: 'config.yaml', action: 'write' },
+        ], deps);
+
+        expect(out.errors).toEqual([]);
+        expect(deps.invalidateResourceReadsByPrefix).toHaveBeenCalledWith('/api/themes/');
+        expect(deps.refreshTheme).toHaveBeenCalledWith({
+            action: 'activate',
+            name: 'MyTheme',
+            newName: '',
+            source: 'user',
+        });
+        expect(deps.refreshPowerUserUi).not.toHaveBeenCalled();
+        expect(deps.refreshWorldInfoSettingsUi).toHaveBeenCalledWith(wiDelta);
+        expect(deps.emitEvent).toHaveBeenCalledWith('worldinfo_settings_updated');
+        expect(deps.refreshOpenAiSettingsUi).toHaveBeenCalledWith(oaiDelta);
+        expect(sdApi.refreshComfyWorkflows).toHaveBeenCalledTimes(1);
+        expect(wbApi.notify).toHaveBeenCalledTimes(1);
     });
 
     test('rehydrates memory_graph store reload and incremental vector sync', async () => {

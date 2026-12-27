@@ -163,7 +163,8 @@ function mayModifySettingsDoc(mutation) {
     if (mutation?.settingsChanged === true) return true;
     const domain = String(mutation?.domain || '').trim().toLowerCase();
     const action = String(mutation?.action || '').trim().toLowerCase();
-    return (domain === 'worldbook' || domain === 'preset') && action === 'delete';
+    return ((domain === 'worldbook' || domain === 'preset' || domain === 'theme') && (action === 'delete' || action === 'rename'))
+        || (domain === 'theme' && action === 'activate');
 }
 
 function normalizeMutationForBroadcast(raw) {
@@ -317,7 +318,12 @@ function coalesceMutations(rawMutations, settingsDeltaOps) {
 
         const key = `${domainLower}:${stableTargetKey(ev.target)}`;
         const existingIdx = indexByKey.get(key);
-        const extraDelta = domainLower === 'preset' && ev.action === 'delete' && Array.isArray(settingsDeltaOps) && settingsDeltaOps.length > 0 && settingsIndex === -1
+        const carriesSettingsDelta = (
+            ev.settingsChanged === true
+            || (domainLower === 'preset' && ev.action === 'delete')
+            || (domainLower === 'theme' && (ev.action === 'delete' || ev.action === 'rename' || ev.action === 'activate'))
+        );
+        const extraDelta = carriesSettingsDelta && Array.isArray(settingsDeltaOps) && settingsDeltaOps.length > 0 && settingsIndex === -1
             ? { settingsDelta: { operations: settingsDeltaOps } }
             : {};
         const finalEv = { ...ev, ...extraDelta };

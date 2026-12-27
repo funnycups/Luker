@@ -126,11 +126,13 @@ function revertApplyPriority(item) {
     const isLeafChild = id.startsWith('wb_entry:')
         || id.startsWith('bound_preset_state:')
         || id.startsWith('state:preset:')
+        || id.startsWith('theme_css:')
         || (id.startsWith('skill:') && !isSkillRootResourceId(id));
     const isSkillRoot = isSkillRootResourceId(id);
     const isContainerParent = id.startsWith('wb_meta:')
         || id.startsWith('bound_preset:')
         || id.startsWith('preset:')
+        || id.startsWith('theme:')
         || id.startsWith('card:')
         || id.startsWith('group:');
 

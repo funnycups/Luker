@@ -182,7 +182,7 @@ import { PROVIDER_REQUEST_API_VERSION, createProviderKeyButton, getProviderKeyNa
 import { CUSTOM_PROVIDER_API_VERSION, CUSTOM_PROVIDER_CONTROLS, registerCustomProvider, getCustomProvider, listCustomProviders } from './custom-providers.js';
 import { callGenericPopup, Popup, POPUP_RESULT, POPUP_TYPE } from './popup.js';
 import { getFrontendLogsSnapshot } from './frontend-log-manager.js';
-import { power_user, registerDebugFunction, performFuzzySearch, listThemes, getActiveTheme, deleteUserTheme, renameUserTheme, deleteUserThemes, restoreDeletedThemes } from './power-user.js';
+import { power_user, registerDebugFunction, performFuzzySearch, listThemes, getActiveTheme, applyUserTheme, saveUserTheme, patchUserTheme, deleteUserTheme, renameUserTheme, deleteUserThemes, restoreDeletedThemes } from './power-user.js';
 import { getPresetManager } from './preset-manager.js';
 import { persistPreset } from './preset-persistence.js';
 import { deletePresetsBatch } from './presets/batch-delete-client.js';
@@ -3246,6 +3246,9 @@ export function getContext() {
         themes: {
             list: () => listThemes(),
             getActive: () => getActiveTheme(),
+            apply: (name, options) => applyUserTheme(name, options),
+            save: (name, theme, options) => saveUserTheme(name, theme, options),
+            patch: (name, patch, options) => patchUserTheme(name, patch, options),
             delete: (name) => deleteUserTheme(name),
             rename: (oldName, newName) => renameUserTheme(oldName, newName),
             deleteBatch: (names, options) => deleteUserThemes(names, options),
