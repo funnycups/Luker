@@ -523,6 +523,10 @@ import {
     formatCharacterAvatar as formatCharacterAvatarImpl,
 } from './scripts/messages/renderer.js';
 import {
+    extractMathPlaceholders,
+    restoreMathPlaceholders,
+} from './scripts/lib/markdown-renderer.js';
+import {
     clearPerSwipeExtraFields,
     createSwipeController,
     ensureSwipes as ensureSwipesImpl,
@@ -2234,6 +2238,8 @@ const messageRenderer = createMessageRenderer({
     get regex_placement() { return regex_placement; },
     get getRegexedString() { return getRegexedString; },
     fixMarkdown,
+    extractMathPlaceholders,
+    restoreMathPlaceholders,
     canUseNegativeLookbehind,
     escapeHtml,
     escapeRegex,

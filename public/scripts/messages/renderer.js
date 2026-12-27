@@ -24,10 +24,6 @@ import {
     converter,
     setMesForShowdownParse,
 } from '../state/ui-shell-store.js';
-import {
-    extractMathPlaceholders,
-    restoreMathPlaceholders,
-} from '../lib/markdown-renderer.js';
 
 /**
  * Formats a character avatar filename into its public URL path.
@@ -160,7 +156,7 @@ export function createMessageRenderer(host) {
 
         let mathPlaceholders = [];
         if (!isSystem) {
-            const extracted = extractMathPlaceholders(mes);
+            const extracted = host.extractMathPlaceholders(mes);
             mes = extracted.text;
             mathPlaceholders = extracted.placeholders;
         }
@@ -241,7 +237,7 @@ export function createMessageRenderer(host) {
             });
 
             if (mathPlaceholders.length > 0) {
-                mes = restoreMathPlaceholders(mes, mathPlaceholders);
+                mes = host.restoreMathPlaceholders(mes, mathPlaceholders);
             }
 
             mes = MessageFormatter.runStage(MessageFormatter.stage.AFTER_MARKDOWN, mes,
