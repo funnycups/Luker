@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.res.AssetManager
 import android.net.ConnectivityManager
 import android.net.Uri
+import android.system.ErrnoException
+import android.system.Os
 import android.util.Log
 import androidx.annotation.VisibleForTesting
 import java.io.BufferedInputStream
@@ -31,6 +33,7 @@ object LukerRuntimeManager {
     private const val RUNTIME_BUNDLE_TAR_ASSET_PATH = "runtime-bundle.tar"
     private const val RUNTIME_BUNDLE_SIZE_ASSET_PATH = "runtime-bundle-size.txt"
     private const val RUNTIME_DIR_NAME = "luker-runtime"
+    private const val NODE_COMPILE_CACHE_DIR_NAME = "node-compile-cache"
     private const val PERSISTENT_DATA_DIR_NAME = "luker-data"
     private const val CONFIG_FILE_NAME = "config.yaml"
     private const val RUNTIME_PERSIST_DIR_NAME = "_runtime-persist"
@@ -212,6 +215,7 @@ object LukerRuntimeManager {
                     serverArgs.addAll(LukerSystemProxy.toNodeCliArguments(systemProxy))
                     Log.i(TAG, "Forwarding Android system HTTP proxy to runtime: ${systemProxy.url}")
                 }
+                configureNodeCompileCache(context)
                 val args = ServerPluginRuntime.nodeArguments(
                     script,
                     *serverArgs.toTypedArray(),
@@ -541,6 +545,45 @@ object LukerRuntimeManager {
             context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
         }.getOrElse { 0L }
         return "layout=$RUNTIME_LAYOUT_VERSION;apkUpdatedAt=$lastUpdateTime"
+    }
+
+    internal fun prepareCompileCacheDir(cacheRoot: File, versionKey: String): File {
+        val sanitizedVersion = versionKey
+            .trim()
+            .replace(Regex("[^A-Za-z0-9._-]"), "_")
+            .ifEmpty { "default" }
+        val baseDir = File(cacheRoot, NODE_COMPILE_CACHE_DIR_NAME)
+        val targetDir = File(baseDir, sanitizedVersion)
+        if (!targetDir.exists()) {
+            targetDir.mkdirs()
+        }
+        baseDir.listFiles()?.forEach { sibling ->
+            if (sibling.name != sanitizedVersion) {
+                if (!sibling.deleteRecursively()) {
+                    Log.w(TAG, "Failed to prune stale Node compile cache entry: ${sibling.absolutePath}")
+                }
+            }
+        }
+        return targetDir
+    }
+
+    private fun resolveCompileCacheVersionKey(context: Context, assetManager: AssetManager = context.assets): String {
+        val treeVersion = readBundledRuntimeTreeVersion(assetManager)
+        if (!treeVersion.isNullOrEmpty()) {
+            return treeVersion
+        }
+        return "${BuildConfig.VERSION_NAME}-${BuildConfig.VERSION_CODE}"
+    }
+
+    private fun configureNodeCompileCache(context: Context) {
+        val versionKey = resolveCompileCacheVersionKey(context, context.assets)
+        val compileCacheDir = prepareCompileCacheDir(context.cacheDir, versionKey)
+        try {
+            Os.setenv("NODE_COMPILE_CACHE", compileCacheDir.absolutePath, true)
+            Log.i(TAG, "Configured NODE_COMPILE_CACHE=${compileCacheDir.absolutePath}")
+        } catch (e: ErrnoException) {
+            Log.w(TAG, "Failed to set NODE_COMPILE_CACHE=${compileCacheDir.absolutePath}", e)
+        }
     }
 
     private fun readBundledRuntimeTreeVersion(assetManager: AssetManager): String? {

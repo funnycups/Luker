@@ -17,6 +17,7 @@ final class LukerRuntimeManager {
     private static let runtimeLayoutVersion = "5"
     private static let runtimeMarkerName = ".runtime-version"
     private static let runtimeDirName = "luker-runtime"
+    private static let nodeCompileCacheDirName = "node-compile-cache"
     private static let persistentDataDirName = "luker-data"
     private static let diagnosticsDirName = "luker-diagnostics"
     private static let configFileName = "config.yaml"
@@ -101,6 +102,12 @@ final class LukerRuntimeManager {
 
     private var documentsRoot: URL {
         let base = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
+        try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        return base
+    }
+
+    private var cachesRoot: URL {
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         return base
     }
@@ -250,6 +257,7 @@ final class LukerRuntimeManager {
                     text: "system proxy configured url=\(systemProxy.url) bypassCount=\(systemProxy.bypass.count)"
                 )
             }
+            configureNodeCompileCache()
             let rawArguments = arguments.map { strdup($0) }
             defer { rawArguments.forEach { free($0) } }
             let cArguments: [UnsafePointer<CChar>?] = rawArguments.map { $0.map { UnsafePointer($0) } }
@@ -423,6 +431,74 @@ final class LukerRuntimeManager {
         }
         let appBuild = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "0"
         return "layout=\(Self.runtimeLayoutVersion);appBuild=\(appBuild);bundlePath=\(bundlePath)"
+    }
+
+    private static func sanitizeCompileCacheVersionKey(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "default" }
+        let sanitized = String(trimmed.map { ch -> Character in
+            guard let scalar = ch.unicodeScalars.first, ch.unicodeScalars.count == 1 else {
+                return "_"
+            }
+            let v = scalar.value
+            let isSafe =
+                (v >= 0x30 && v <= 0x39)
+                || (v >= 0x41 && v <= 0x5A)
+                || (v >= 0x61 && v <= 0x7A)
+                || v == 0x2E || v == 0x5F || v == 0x2D
+            return isSafe ? ch : "_"
+        })
+        return sanitized.isEmpty ? "default" : sanitized
+    }
+
+    private func resolveCompileCacheVersionKey() -> String {
+        if let treeVersion = bundledRuntimeTreeVersion() {
+            return treeVersion
+        }
+        let shortVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0"
+        let buildVersion = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "0"
+        return "\(shortVersion)-\(buildVersion)"
+    }
+
+    private func configureNodeCompileCache() {
+        let manager = FileManager.default
+        let versionKey = Self.sanitizeCompileCacheVersionKey(resolveCompileCacheVersionKey())
+        let baseDir = cachesRoot.appendingPathComponent(Self.nodeCompileCacheDirName, isDirectory: true)
+        let targetDir = baseDir.appendingPathComponent(versionKey, isDirectory: true)
+        do {
+            try manager.createDirectory(at: targetDir, withIntermediateDirectories: true)
+            if let siblings = try? manager.contentsOfDirectory(
+                at: baseDir,
+                includingPropertiesForKeys: nil,
+                options: []
+            ) {
+                for sibling in siblings where sibling.lastPathComponent != versionKey {
+                    do {
+                        try manager.removeItem(at: sibling)
+                    } catch {
+                        NSLog(
+                            "[LukerRuntime] Failed to prune stale compile cache entry %@: %@",
+                            sibling.path,
+                            String(describing: error)
+                        )
+                    }
+                }
+            }
+            if Darwin.setenv("NODE_COMPILE_CACHE", targetDir.path, 1) != 0 {
+                NSLog("[LukerRuntime] Failed to set NODE_COMPILE_CACHE=%@ errno=%d", targetDir.path, errno)
+            } else {
+                LukerDebugTrail.shared.append(
+                    category: "native",
+                    text: "compile cache configured path=\(targetDir.path)"
+                )
+            }
+        } catch {
+            NSLog(
+                "[LukerRuntime] Failed to prepare NODE_COMPILE_CACHE directory %@: %@",
+                targetDir.path,
+                String(describing: error)
+            )
+        }
     }
 
     private func bundledRuntimeTreeVersion() -> String? {

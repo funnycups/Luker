@@ -274,4 +274,19 @@ class LukerRuntimeManagerDataLocationTest {
 
         assertTrue(diagnostics, diagnostics.contains("dataRoot=${customRoot.absolutePath}"))
     }
+
+    @Test
+    fun prepare_compile_cache_dir_creates_versioned_dir_and_prunes_stale_versions() {
+        val cacheRoot = temp.newFolder("compile-cache-root")
+        val staleDir = File(cacheRoot, "node-compile-cache/old-version").apply {
+            mkdirs()
+            File(this, "stale.cache").writeText("old")
+        }
+
+        val activeDir = LukerRuntimeManager.prepareCompileCacheDir(cacheRoot, "sha256:new/version")
+
+        assertEquals(File(cacheRoot, "node-compile-cache/sha256_new_version"), activeDir)
+        assertTrue(activeDir.isDirectory)
+        assertFalse(staleDir.exists())
+    }
 }

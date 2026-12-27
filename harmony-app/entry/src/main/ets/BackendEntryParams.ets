@@ -52,18 +52,32 @@ export function formatSystemProxyEnv(
 }
 
 /**
+ * Normalizes a runtime version token into a single safe directory name under
+ * `<cacheDir>/node-compile-cache/`.
+ */
+export function sanitizeCompileCacheVersion(raw: string): string {
+  const trimmed: string = raw.trim();
+  if (trimmed.length === 0) {
+    return 'default';
+  }
+  const normalized: string = trimmed.replace(/[^A-Za-z0-9._-]/g, '_');
+  return normalized.length > 0 ? normalized : 'default';
+}
+
+/**
  * The key=value lines the native node launcher parses.
  *
  * Kept apart from the launcher so the parameter contract can be checked
  * without loading the native node library. The launcher passes every key it
  * does not recognise straight into the node process environment, which is how
- * the backend receives the OS HTTP proxy settings.
+ * the backend receives the OS HTTP proxy settings and compile cache path.
  */
 export function assembleEntryParams(
   dataDir: string,
   scriptPath: string,
   port: number,
-  systemProxy?: SystemProxyEnv
+  systemProxy?: SystemProxyEnv,
+  compileCacheDir?: string
 ): string {
   const lines: string[] = [
     `dataDir=${dataDir}`,
@@ -75,6 +89,10 @@ export function assembleEntryParams(
     if (systemProxy.bypass.length > 0) {
       lines.push(`LUKER_SYSTEM_PROXY_BYPASS=${systemProxy.bypass.join(',')}`);
     }
+  }
+  const trimmedCacheDir: string = compileCacheDir !== undefined ? compileCacheDir.trim() : '';
+  if (trimmedCacheDir.length > 0) {
+    lines.push(`NODE_COMPILE_CACHE=${trimmedCacheDir}`);
   }
   return lines.join('\n');
 }

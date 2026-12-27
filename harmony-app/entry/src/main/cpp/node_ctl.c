@@ -65,6 +65,7 @@
 
 typedef struct {
   char dataDir[MAX_LINE];    /* writable app data dir (el2 filesDir) */
+  char cacheDir[MAX_LINE];   /* optional writable app cache dir (el2 cacheDir) */
   char script[MAX_LINE * 2]; /* path to resfile/luker/bootstrap.js */
   char node[MAX_LINE * 2];   /* optional parent-provided libnode.so path */
   char port[16];
@@ -389,6 +390,7 @@ static void parseEntryParams(const char *params, CtlConfig *cfg,
                              int *extraEnvCount) {
   snprintf(cfg->port, sizeof(cfg->port), "8000");
   cfg->dataDir[0] = '\0';
+  cfg->cacheDir[0] = '\0';
   cfg->script[0] = '\0';
   cfg->node[0] = '\0';
   cfg->secret[0] = '\0';
@@ -411,6 +413,8 @@ static void parseEntryParams(const char *params, CtlConfig *cfg,
 
     if (strcmp(key, "dataDir") == 0) {
       snprintf(cfg->dataDir, sizeof(cfg->dataDir), "%s", value);
+    } else if (strcmp(key, "cacheDir") == 0) {
+      snprintf(cfg->cacheDir, sizeof(cfg->cacheDir), "%s", value);
     } else if (strcmp(key, "script") == 0) {
       snprintf(cfg->script, sizeof(cfg->script), "%s", value);
     } else if (strcmp(key, "node") == 0) {
@@ -423,6 +427,29 @@ static void parseEntryParams(const char *params, CtlConfig *cfg,
       snprintf(extraEnv[(*extraEnvCount)++], MAX_LINE, "%s=%s", key, value);
     }
   }
+}
+
+static int ensureDirRecursive(const char *dirPath) {
+  if (!dirPath || !dirPath[0]) return -1;
+  char tmp[MAX_LINE * 2];
+  int n = snprintf(tmp, sizeof(tmp), "%s", dirPath);
+  if (n <= 0 || (size_t)n >= sizeof(tmp)) {
+    errno = ENAMETOOLONG;
+    return -1;
+  }
+  for (char *p = tmp + 1; *p; p++) {
+    if (*p == '/') {
+      *p = '\0';
+      if (mkdir(tmp, 0755) != 0 && errno != EEXIST) {
+        return -1;
+      }
+      *p = '/';
+    }
+  }
+  if (mkdir(tmp, 0755) != 0 && errno != EEXIST) {
+    return -1;
+  }
+  return 0;
 }
 
 static void addCandidate(char (*candidates)[MAX_LINE * 2], int *n,
@@ -726,6 +753,24 @@ static const char *startEmbeddedNode(const char *params) {
     if (!eq) continue;
     *eq = '\0';
     setenv(extraEnv[i], eq + 1, 1);
+  }
+  {
+    const char *compileCache = getenv("NODE_COMPILE_CACHE");
+    char derivedCache[MAX_LINE * 2];
+    if ((!compileCache || !compileCache[0]) && cfg.cacheDir[0]) {
+      int cn = snprintf(derivedCache, sizeof(derivedCache), "%s/node-compile-cache", cfg.cacheDir);
+      if (cn > 0 && (size_t)cn < sizeof(derivedCache)) {
+        setenv("NODE_COMPILE_CACHE", derivedCache, 1);
+        compileCache = getenv("NODE_COMPILE_CACHE");
+      }
+    }
+    if (compileCache && compileCache[0]) {
+      if (ensureDirRecursive(compileCache) != 0) {
+        logWrite("[embed] NODE_COMPILE_CACHE mkdir failed (%s): %s", compileCache, strerror(errno));
+      } else {
+        logWrite("[embed] NODE_COMPILE_CACHE=%s", compileCache);
+      }
+    }
   }
 
   /* Guarantee fds 0/1/2 are open before anything node-related runs. libuv's

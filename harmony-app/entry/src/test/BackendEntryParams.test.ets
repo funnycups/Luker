@@ -1,5 +1,10 @@
 import { describe, it, expect } from '@ohos/hypium';
-import { assembleEntryParams, formatSystemProxyEnv, SystemProxyEnv } from '../main/ets/BackendEntryParams';
+import {
+  assembleEntryParams,
+  formatSystemProxyEnv,
+  sanitizeCompileCacheVersion,
+  SystemProxyEnv
+} from '../main/ets/BackendEntryParams';
 
 export default function backendEntryParamsTest(): void {
   describe('BackendEntryParams', () => {
@@ -35,6 +40,21 @@ export default function backendEntryParamsTest(): void {
       expect(params.includes('LUKER_SYSTEM_PROXY_URL=http://127.0.0.1:7890')).assertTrue();
       expect(params.includes('LUKER_SYSTEM_PROXY_BYPASS=localhost,*.internal')).assertTrue();
       expect(params.split('\n').length).assertEqual(5);
+    });
+
+    it('forwards NODE_COMPILE_CACHE and sanitizes compile cache version keys', 0, () => {
+      expect(sanitizeCompileCacheVersion('sha256:abc/123')).assertEqual('sha256_abc_123');
+      expect(sanitizeCompileCacheVersion('   ')).assertEqual('default');
+
+      const params: string = assembleEntryParams(
+        '/data/x',
+        '/bootstrap.js',
+        8000,
+        undefined,
+        '/cache/node-compile-cache/v1'
+      );
+      expect(params.includes('NODE_COMPILE_CACHE=/cache/node-compile-cache/v1')).assertTrue();
+      expect(params.split('\n').length).assertEqual(4);
     });
   });
 }
