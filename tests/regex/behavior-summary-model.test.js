@@ -68,7 +68,7 @@ function tokenFieldKeys(model) {
     return keys;
 }
 
-describe('buildRegexBehaviorSummary (all 11 runtime rules)', () => {
+describe('buildRegexBehaviorSummary (all 12 runtime rules)', () => {
     test('Rule 1: disabled: true sets dormant tone and binds disabled field', () => {
         const model = buildRegexBehaviorSummary(makeState({
             disabled: true,
@@ -245,6 +245,7 @@ describe('buildRegexBehaviorSummary (all 11 runtime rules)', () => {
 
         const promptOk = buildRegexBehaviorSummary(makeState({
             placements: [6],
+            markdownOnly: false,
             promptOnly: true,
             pluginRequest: true,
             runOnEdit: false,
@@ -404,6 +405,67 @@ describe('buildRegexBehaviorSummary (all 11 runtime rules)', () => {
             const rendered = renderModel(model);
             expect(rendered.fullText).not.toContain('NaN');
             expect(rendered.fullText).not.toContain('undefined');
+        }
+    });
+
+    test('Rule 12: markdownOnly + promptOnly on overlapping placements emits performance warning and recommends direct message rewrite', () => {
+        for (const placements of [[1], [2], [6], [1, 2]]) {
+            const model = buildRegexBehaviorSummary(makeState({
+                placements,
+                markdownOnly: true,
+                promptOnly: true,
+                pluginRequest: false,
+                pluginReply: false,
+            }));
+            expect(model.tone).toBe('warn');
+            expect(model.warnings).toHaveLength(1);
+            expect(model.warnings[0].severity).toBe('warn');
+            const warnFields = new Set(Object.values(model.warnings[0].tokens || {}).map((tok) => tok?.field));
+            expect(warnFields.has('markdownOnly')).toBe(true);
+            expect(warnFields.has('promptOnly')).toBe(true);
+            const rendered = renderModel(model);
+            expect(rendered.warningTexts[0].text).toMatch(/leave both unchecked to rewrite the message directly/i);
+        }
+
+        const withPluginRequest = buildRegexBehaviorSummary(makeState({
+            placements: [2],
+            markdownOnly: true,
+            promptOnly: true,
+            pluginRequest: true,
+            pluginReply: false,
+        }));
+        expect(withPluginRequest.tone).toBe('warn');
+        expect(withPluginRequest.warnings).toHaveLength(1);
+        const pluginReqWarnFields = new Set(Object.values(withPluginRequest.warnings[0].tokens || {}).map((tok) => tok?.field));
+        expect(pluginReqWarnFields.has('markdownOnly')).toBe(true);
+        expect(pluginReqWarnFields.has('promptOnly')).toBe(true);
+        expect(pluginReqWarnFields.has('pluginRequest')).toBe(true);
+        renderModel(withPluginRequest);
+
+        for (const extra of [{ placements: [2, 5] }, { placements: [2], pluginReply: true }]) {
+            const splitModel = buildRegexBehaviorSummary(makeState({
+                markdownOnly: true,
+                promptOnly: true,
+                pluginRequest: false,
+                pluginReply: false,
+                ...extra,
+            }));
+            expect(splitModel.tone).toBe('warn');
+            expect(splitModel.warnings).toHaveLength(1);
+            const rendered = renderModel(splitModel);
+            expect(rendered.warningTexts[0].text).toMatch(/split this rule/i);
+        }
+
+        for (const nonOverlapping of [[3], [5], [3, 5]]) {
+            const model = buildRegexBehaviorSummary(makeState({
+                placements: nonOverlapping,
+                markdownOnly: true,
+                promptOnly: true,
+                pluginRequest: false,
+                pluginReply: false,
+            }));
+            expect(model.tone).toBe('active');
+            expect(model.warnings).toEqual([]);
         }
     });
 

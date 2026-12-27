@@ -385,6 +385,7 @@ export function buildRegexBehaviorSummary(state = {}) {
     const hasSlashCommand = placements.includes(3);
     const hasWorldInfo = placements.includes(5);
     const hasReasoning = placements.includes(6);
+    const hasDisplayPromptOverlap = placements.some((code) => code === 1 || code === 2 || code === 6);
 
     const hasNonReplyScoped = markdownOnly || promptOnly || pluginRequest;
     const hasScopedTarget = hasNonReplyScoped || pluginReply;
@@ -468,6 +469,35 @@ export function buildRegexBehaviorSummary(state = {}) {
                 pluginReply: { field: 'pluginReply', text: translate('Plugin Replies'), tone: 'danger' },
             },
         });
+    }
+
+    if (markdownOnly && promptOnly && hasDisplayPromptOverlap) {
+        const displayPromptTokens = {
+            markdownOnly: { field: 'markdownOnly', text: translate('Alter Chat Display', 'Only Format Display'), tone: 'warn' },
+            promptOnly: { field: 'promptOnly', text: translate('Alter Outgoing Prompt', 'Only Format Prompt (?)'), tone: 'warn' },
+        };
+        if (!pluginRequest && !pluginReply && !hasWorldInfo) {
+            warnings.push({
+                severity: 'warn',
+                template: translate('Checking both ${markdownOnly} and ${promptOnly} is a bad practice that runs this regex twice and causes unnecessary performance loss. Unless you need to keep the original message, leave both unchecked to rewrite the message directly.'),
+                tokens: displayPromptTokens,
+            });
+        } else if (pluginRequest && !pluginReply && !hasWorldInfo) {
+            warnings.push({
+                severity: 'warn',
+                template: translate('Checking both ${markdownOnly} and ${promptOnly} is a bad practice that runs this regex repeatedly and causes unnecessary performance loss. Unless you need to keep the original message, leave ${markdownOnly}, ${promptOnly}, and ${pluginRequest} unchecked to rewrite the message directly.'),
+                tokens: {
+                    ...displayPromptTokens,
+                    pluginRequest: { field: 'pluginRequest', text: translate('Plugin Requests'), tone: 'warn' },
+                },
+            });
+        } else {
+            warnings.push({
+                severity: 'warn',
+                template: translate('Checking both ${markdownOnly} and ${promptOnly} is a bad practice that runs this regex twice and causes unnecessary performance loss. Unless you need to keep the original message, split this rule and rewrite the message directly.'),
+                tokens: displayPromptTokens,
+            });
+        }
     }
 
     if (hasWorldInfo && !promptOnly && !pluginRequest) {
