@@ -784,13 +784,15 @@ describe.each(['fs', 'sqlite'])('src/ai/vfs LukerVfs (%s engine)', (storageMode)
         expect(await vfs.readFile('/runtime/code/scripts/app.js')).toContain('export const ok = true');
         await expect(vfs.writeFile('/runtime/code/scripts/app.js', 'hack')).rejects.toThrow(/EROFS/);
 
-        // Admin can read /runtime/logs/server.log; non-admin in multi-user mode gets EACCES
+        // Admin can list and read /runtime/logs/server.log; non-admin in multi-user mode neither lists nor reads it
+        expect(await vfs.readdir('/runtime/logs')).toContain('server.log');
         expect(await vfs.readFile('/runtime/logs/server.log')).toContain('vfs-test-server-log-line');
 
         const nonAdminVfs = createVfs({
             owner: { ...owner, isAdmin: false },
             enableUserAccounts: true,
         });
+        expect(await nonAdminVfs.readdir('/runtime/logs')).toEqual(['frontend.log']);
         await expect(nonAdminVfs.readFile('/runtime/logs/server.log')).rejects.toThrow(/EACCES/);
     });
 

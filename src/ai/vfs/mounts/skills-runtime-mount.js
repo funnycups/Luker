@@ -603,11 +603,15 @@ function formatRequestReply(entry) {
     return parts.length > 0 ? `${parts.join('\n\n')}\n` : '';
 }
 
-function checkServerLogAccess(ctx) {
+function canAccessServerLog(ctx) {
     const multiUserEnabled = ctx.enableUserAccounts !== undefined
         ? Boolean(ctx.enableUserAccounts)
         : Boolean(getConfigValue('enableUserAccounts', false, 'boolean'));
-    if (multiUserEnabled && !ctx.owner?.isAdmin) {
+    return !multiUserEnabled || Boolean(ctx.owner?.isAdmin);
+}
+
+function checkServerLogAccess(ctx) {
+    if (!canAccessServerLog(ctx)) {
         throw vfsError('EACCES', 'Server logs require administrator privileges when user accounts are enabled');
     }
 }
@@ -807,7 +811,7 @@ export function createRuntimeMount(ctx) {
             }
             if (segs.length === 1 && segs[0] === 'logs') {
                 return [
-                    makeDirent('server.log', 'file'),
+                    ...(canAccessServerLog(ctx) ? [makeDirent('server.log', 'file')] : []),
                     makeDirent('frontend.log', 'file'),
                 ];
             }
