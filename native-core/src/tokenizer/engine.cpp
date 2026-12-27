@@ -3,7 +3,7 @@
 namespace luker::native {
 
 bool tokenizer_engine_available() noexcept {
-    return false;
+    return true;
 }
 
 }  // namespace luker::native
