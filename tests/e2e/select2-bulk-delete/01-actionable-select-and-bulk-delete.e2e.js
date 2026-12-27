@@ -537,7 +537,7 @@ test.describe.serial('connection profile bulk delete (#118)', () => {
         mock = await startMockLLM({ scriptedReplies: ['*Ash nods, the lantern steady between you.* The relay holds.'] });
         server = await startServer({ scope, batchKey: 'bulkdelete', scenarioId: 'profiles' });
         markOnboarded({ dataRoot: server.dataRoot });
-        bootstrapCustomBackend({ dataRoot: server.dataRoot, baseURL: mock.baseURL });
+        bootstrapCustomBackend({ dataRoot: server.dataRoot, baseURL: mock.baseURL, model: PROFILE_MODELS[PROFILE_NAMES.at(-1)] });
         for (const name of PROFILE_NAMES) {
             appendConnectionProfile({ dataRoot: server.dataRoot, baseURL: mock.baseURL, name, model: PROFILE_MODELS[name] });
         }

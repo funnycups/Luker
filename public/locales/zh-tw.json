@@ -10010,5 +10010,11 @@
     "DOM growth": "DOM 增長",
     "Memory pressure": "記憶體壓力",
     "Renderer exit": "轉譯退出",
-    "Performance": "效能"
+    "Performance": "效能",
+    "Unsaved changes": "有尚未儲存的變更",
+    "Save unsaved changes to this profile": "將尚未儲存的變更儲存至此設定檔",
+    "You have unsaved changes in the current connection profile.": "目前連線設定檔有尚未儲存的變更。",
+    "Save and switch profile": "儲存並切換設定檔",
+    "Discard and switch profile": "放棄並切換設定檔",
+    "Could not save connection profile": "無法儲存連線設定檔"
 }

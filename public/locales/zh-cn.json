@@ -10010,5 +10010,11 @@
     "DOM growth": "DOM 增长",
     "Memory pressure": "内存压力",
     "Renderer exit": "渲染退出",
-    "Performance": "性能"
+    "Performance": "性能",
+    "Unsaved changes": "有未保存的更改",
+    "Save unsaved changes to this profile": "将未保存的更改保存到此配置",
+    "You have unsaved changes in the current connection profile.": "当前连接配置有未保存的更改。",
+    "Save and switch profile": "保存并切换配置",
+    "Discard and switch profile": "放弃并切换配置",
+    "Could not save connection profile": "无法保存连接配置"
 }

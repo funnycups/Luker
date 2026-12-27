@@ -378,6 +378,192 @@ export function clampRequestTimeout(value) {
     return n;
 }
 
+/**
+ * Coerce arbitrary input into a non-negative integer auto-continue attempts count.
+ * Non-numeric / NaN / negative -> 0 (disabled). No upper bound.
+ * @param {unknown} value
+ * @returns {number}
+ */
+export function clampAutoContinueMaxAttempts(value) {
+    const n = Number(value);
+    if (!Number.isFinite(n) || n <= 0) return 0;
+    return Math.floor(n);
+}
+
+/**
+ * @typedef {number | { start: number, end: number }} WhitelistEntry
+ * A whitelist entry is either a single HTTP status code (integer) or an
+ * inclusive [start, end] range object.
+ */
+
+/**
+ * Merge overlapping / touching ranges into a canonical sorted list.
+ *
+ * @param {Array<{ start: number, end: number }>} raw
+ * @returns {WhitelistEntry[]}
+ */
+function collapseRetryStatusRanges(raw) {
+    if (raw.length === 0) return [];
+
+    /** @type {Array<{ start: number, end: number }>} */
+    const rangePool = [];
+    /** @type {number[]} */
+    const singlePool = [];
+    for (const r of raw) {
+        if (r.start === r.end) singlePool.push(r.start);
+        else rangePool.push({ start: r.start, end: r.end });
+    }
+
+    rangePool.sort((a, b) => a.start - b.start || a.end - b.end);
+    /** @type {Array<{ start: number, end: number }>} */
+    const mergedRanges = [];
+    for (const r of rangePool) {
+        const last = mergedRanges[mergedRanges.length - 1];
+        if (last && r.start <= last.end + 1) {
+            if (r.end > last.end) last.end = r.end;
+        } else {
+            mergedRanges.push({ start: r.start, end: r.end });
+        }
+    }
+
+    const uniqueSingles = Array.from(new Set(singlePool)).sort((a, b) => a - b);
+
+    const survivingSingles = [];
+    for (const code of uniqueSingles) {
+        let absorbed = false;
+        for (const range of mergedRanges) {
+            if (code >= range.start - 1 && code <= range.end + 1) {
+                if (code < range.start) range.start = code;
+                if (code > range.end) range.end = code;
+                absorbed = true;
+                break;
+            }
+        }
+        if (!absorbed) survivingSingles.push(code);
+    }
+
+    mergedRanges.sort((a, b) => a.start - b.start || a.end - b.end);
+    /** @type {Array<{ start: number, end: number }>} */
+    const finalRanges = [];
+    for (const r of mergedRanges) {
+        const last = finalRanges[finalRanges.length - 1];
+        if (last && r.start <= last.end + 1) {
+            if (r.end > last.end) last.end = r.end;
+        } else {
+            finalRanges.push({ start: r.start, end: r.end });
+        }
+    }
+
+    /** @type {WhitelistEntry[]} */
+    const combined = [];
+    let si = 0, ri = 0;
+    while (si < survivingSingles.length && ri < finalRanges.length) {
+        if (survivingSingles[si] < finalRanges[ri].start) {
+            combined.push(survivingSingles[si++]);
+        } else {
+            combined.push(finalRanges[ri++]);
+        }
+    }
+    while (si < survivingSingles.length) combined.push(survivingSingles[si++]);
+    while (ri < finalRanges.length) combined.push(finalRanges[ri++]);
+    return combined;
+}
+
+/**
+ * Parse a "retry status whitelist" input into a normalized, deduplicated,
+ * sorted array of entries.
+ *
+ * @param {unknown} value
+ * @returns {WhitelistEntry[]} sorted ascending by starting code
+ */
+export function parseRetryStatusWhitelist(value) {
+    if (value === null || value === undefined) return [];
+
+    /** @type {Array<{ start: number, end: number }>} */
+    const ranges = [];
+
+    /**
+     * @param {string} token
+     */
+    function ingestToken(token) {
+        if (!token) return;
+
+        const hyphenParts = token.split('-');
+        if (hyphenParts.length === 2) {
+            const lo = Number(hyphenParts[0].trim());
+            const hi = Number(hyphenParts[1].trim());
+            if (!Number.isInteger(lo) || !Number.isInteger(hi)) return;
+            if (lo < 100 || hi > 599) return;
+            if (lo > hi) return;
+            ranges.push({ start: lo, end: hi });
+            return;
+        }
+        if (hyphenParts.length > 2) return;
+
+        const n = Number(token);
+        if (!Number.isFinite(n) || !Number.isInteger(n)) return;
+        if (n < 100 || n > 599) return;
+        ranges.push({ start: n, end: n });
+    }
+
+    if (Array.isArray(value)) {
+        for (const raw of value) {
+            if (raw && typeof raw === 'object'
+                && Number.isInteger(/** @type {any} */(raw).start)
+                && Number.isInteger(/** @type {any} */(raw).end)) {
+                const lo = /** @type {any} */(raw).start;
+                const hi = /** @type {any} */(raw).end;
+                if (lo < 100 || hi > 599 || lo > hi) continue;
+                ranges.push({ start: lo, end: hi });
+                continue;
+            }
+            ingestToken(String(raw).trim());
+        }
+    } else {
+        for (const raw of String(value).split(/[\s,;]+/)) {
+            ingestToken(raw.trim());
+        }
+    }
+
+    return collapseRetryStatusRanges(ranges);
+}
+
+/**
+ * Format a normalized whitelist array back to display string.
+ * @param {WhitelistEntry[] | null | undefined} entries
+ * @returns {string}
+ */
+export function formatRetryStatusWhitelist(entries) {
+    if (!Array.isArray(entries) || entries.length === 0) return '';
+    return entries.map(entry => {
+        if (typeof entry === 'number') return String(entry);
+        if (entry && Number.isInteger(entry.start) && Number.isInteger(entry.end)) {
+            return entry.start === entry.end
+                ? String(entry.start)
+                : `${entry.start}-${entry.end}`;
+        }
+        return '';
+    }).filter(Boolean).join(', ');
+}
+
+/**
+ * Test whether an HTTP status code falls in the whitelist.
+ * @param {number} status
+ * @param {WhitelistEntry[] | null | undefined} entries
+ * @returns {boolean}
+ */
+export function matchesWhitelist(status, entries) {
+    if (!Array.isArray(entries) || entries.length === 0) return false;
+    for (const entry of entries) {
+        if (typeof entry === 'number') {
+            if (entry === status) return true;
+        } else if (entry && Number.isInteger(entry.start) && Number.isInteger(entry.end)) {
+            if (status >= entry.start && status <= entry.end) return true;
+        }
+    }
+    return false;
+}
+
 const SUPPORTED_PROXY_PROTOCOLS = new Set([
     'http:',
     'https:',

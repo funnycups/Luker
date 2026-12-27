@@ -41,3 +41,21 @@ test('getRequestTimeoutMs resolves exact profile name without falling back to se
     settings.connectionManager.selectedProfile = null;
     expect(getRequestTimeoutMs()).toBe(0);
 });
+
+test('getRequestTimeoutMs applies unsaved liveAdvanced only to active main-chat fallback and never to explicit named lookups', () => {
+    settings.connectionManager.profiles = [
+        { id: 'p1', mode: 'cc', name: 'Fast', 'request-timeout': 2 },
+        { id: 'p2', mode: 'cc', name: 'Slow', 'request-timeout': 10 },
+    ];
+    settings.connectionManager.selectedProfile = 'p1';
+    settings.connectionManager.liveAdvanced = {
+        profileId: 'p1',
+        values: { 'request-timeout': 15 },
+    };
+
+    expect(getRequestTimeoutMs()).toBe(15_000);
+    expect(getRequestTimeoutMs('Fast')).toBe(2000);
+    expect(getRequestTimeoutMs('Slow')).toBe(10_000);
+    expect(getRequestTimeoutMs('', { allowActiveFallback: false })).toBe(0);
+    delete settings.connectionManager.liveAdvanced;
+});

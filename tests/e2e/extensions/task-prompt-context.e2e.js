@@ -487,6 +487,8 @@ test('transient tasks retry without profile timeout and stay out of request insp
     await page.locator('#connection_profile_request_timeout').scrollIntoViewIfNeeded();
     await page.locator('#connection_profile_request_timeout').fill('1');
     await page.locator('#connection_profile_request_timeout').dispatchEvent('change');
+    await page.locator('#update_connection_profile').click();
+    await expect(page.locator('#connection_profile_unsaved_badge')).toBeHidden({ timeout: 10_000 });
     await page.locator('#API-status-top').click();
 
     await panel.locator('[data-task="scope"]').selectOption('preset');

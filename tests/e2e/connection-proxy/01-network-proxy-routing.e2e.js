@@ -51,7 +51,12 @@ test.describe.serial('profile network proxy UI, persistence, and slash commands'
 
     test.beforeAll(async ({ workerResources }) => {
         scope = await workerResources.child({ kind: 'scenario', label: 'profile-network-proxy-ui' });
-        mock = await startMockLLM({ scriptedReplies: ['*Ash checks the line, then nods.* "The proxy kept the lantern lit."'] });
+        mock = await startMockLLM({
+            scriptedReplies: [
+                '*Ash checks the line, then nods.* "The proxy kept the lantern lit."',
+                '*Ash checks the line again.* "The proxy kept the lantern lit."',
+            ],
+        });
         proxy = await startRecordingProxy();
         server = await startServer({ scope, batchKey: 'server', scenarioId: 'profile-network-proxy' });
         markOnboarded({ dataRoot: server.dataRoot });
@@ -81,7 +86,23 @@ test.describe.serial('profile network proxy UI, persistence, and slash commands'
         await input.fill(proxy.baseURL);
         await input.dispatchEvent('change');
 
+        // Explicit-save contract: unsaved Advanced edits mark the profile dirty without mutating the saved profile on disk.
+        await expect(page.locator('#connection_profile_unsaved_badge')).toBeVisible({ timeout: 5_000 });
+        await expect(page.locator('#update_connection_profile')).toHaveClass(/\bconnection_profile_dirty\b/);
+        expect(readProfileFromDisk(server.dataRoot)?.['network-proxy']).toBeUndefined();
+
+        // Unsaved live edits still take effect immediately for main-chat requests.
+        await closeAnyOpenTopSettingsDrawer(page);
+        const proxyHitsUnsaved = proxy.requests.length;
+        const { text: unsavedText } = await sendMessageAndAwaitReply(page, 'Does the unsaved proxy route hold?');
+        expect(unsavedText).toContain('proxy kept the lantern lit');
+        await expect.poll(() => proxy.requests.length, { timeout: 10_000 }).toBeGreaterThan(proxyHitsUnsaved);
+
+        // Clicking Save explicitly persists the network proxy onto the profile and clears dirty state.
+        await openAdvancedProfileSettings(page);
+        await page.locator('#update_connection_profile').click();
         await expect.poll(() => readProfileFromDisk(server.dataRoot)?.['network-proxy'], { timeout: 10_000 }).toBe(proxy.baseURL);
+        await expect(page.locator('#connection_profile_unsaved_badge')).toBeHidden({ timeout: 5_000 });
 
         await closeAnyOpenTopSettingsDrawer(page);
         const proxyHitsBefore = proxy.requests.length;
@@ -99,10 +120,15 @@ test.describe.serial('profile network proxy UI, persistence, and slash commands'
 
         await page.locator('#connection_profile_network_proxy').fill('');
         await page.locator('#connection_profile_network_proxy').dispatchEvent('change');
+        await expect(page.locator('#connection_profile_unsaved_badge')).toBeVisible({ timeout: 5_000 });
+        expect(readProfileFromDisk(server.dataRoot)?.['network-proxy']).toBe(proxy.baseURL);
+
+        await page.locator('#update_connection_profile').click();
         await expect.poll(() => {
             const profile = readProfileFromDisk(server.dataRoot);
             return profile ? Object.hasOwn(profile, 'network-proxy') : true;
         }, { timeout: 10_000 }).toBe(false);
+        await expect(page.locator('#connection_profile_unsaved_badge')).toBeHidden({ timeout: 5_000 });
     });
 
     test('a profile update shows success after storage confirms the write', async ({ page }) => {

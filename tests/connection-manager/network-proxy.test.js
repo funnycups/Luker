@@ -35,6 +35,24 @@ test('getNetworkProxy resolves an exact profile name without falling back to sel
     expect(getNetworkProxy()).toBe('');
 });
 
+test('getNetworkProxy applies unsaved liveAdvanced only to active main-chat fallback and never to explicit named lookups', () => {
+    settings.connectionManager.profiles = [
+        { id: 'p1', mode: 'cc', name: 'Fast', 'network-proxy': 'http://127.0.0.1:7891' },
+        { id: 'p2', mode: 'cc', name: 'Slow', 'network-proxy': 'socks5://127.0.0.1:1080' },
+    ];
+    settings.connectionManager.selectedProfile = 'p1';
+    settings.connectionManager.liveAdvanced = {
+        profileId: 'p1',
+        values: { 'network-proxy': 'http://127.0.0.1:9000' },
+    };
+
+    expect(getNetworkProxy()).toBe('http://127.0.0.1:9000');
+    expect(getNetworkProxy('Fast')).toBe('http://127.0.0.1:7891');
+    expect(getNetworkProxy('Slow')).toBe('socks5://127.0.0.1:1080');
+    expect(getNetworkProxy('', { allowActiveFallback: false })).toBe('');
+    delete settings.connectionManager.liveAdvanced;
+});
+
 test('normalizeNetworkProxyUrl accepts supported proxy protocols', () => {
     expect(normalizeNetworkProxyUrl('')).toBe('');
     expect(normalizeNetworkProxyUrl('  http://127.0.0.1:7890  ')).toBe('http://127.0.0.1:7890');

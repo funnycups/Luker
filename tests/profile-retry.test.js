@@ -34,6 +34,7 @@ function setNamedProfile(name, { maxRetries = 0, whitelist = '' } = {}) {
 function resetProfiles() {
     cmSettings.profiles = [];
     cmSettings.selectedProfile = null;
+    delete cmSettings.liveAdvanced;
 }
 
 describe('withProfileRetry', () => {
@@ -239,5 +240,28 @@ describe('withProfileRetry', () => {
         const result = await p;
 
         expect(result.status).toBe(200);
+    });
+
+    test('unsaved liveAdvanced retries apply to active main-chat fallback but never leak to explicit profileName lookups', async () => {
+        setActiveProfile({ maxRetries: 0 });
+        cmSettings.liveAdvanced = {
+            profileId: 'active',
+            values: { 'max-request-retries': 2 },
+        };
+
+        // Main-chat fallback (no profileName) honors liveAdvanced=2
+        const activeFetcher = jest.fn()
+            .mockResolvedValueOnce(new Response('', { status: 503 }))
+            .mockResolvedValueOnce(new Response('ok', { status: 200 }));
+        const pActive = withProfileRetry(activeFetcher, { label: 'unit' });
+        await jest.runAllTimersAsync();
+        expect((await pActive).status).toBe(200);
+        expect(activeFetcher).toHaveBeenCalledTimes(2);
+
+        // Explicit named lookup reads the saved profile (maxRetries=0)
+        const namedFetcher = jest.fn().mockResolvedValue(new Response('', { status: 503 }));
+        const namedResult = await withProfileRetry(namedFetcher, { profileName: 'active-profile', label: 'unit' });
+        expect(namedResult.status).toBe(503);
+        expect(namedFetcher).toHaveBeenCalledTimes(1);
     });
 });

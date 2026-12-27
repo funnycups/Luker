@@ -236,11 +236,18 @@ test.describe('generation-timeout: request timeout, UI persistence, and retry be
             await input.dispatchEvent('change');
 
             const settingsPath = resolve(server.dataRoot, 'default-user', 'settings.json');
+            await expect(page.locator('#connection_profile_unsaved_badge')).toBeVisible({ timeout: 5_000 });
+            const unsavedDisk = JSON.parse(readFileSync(settingsPath, 'utf8'));
+            const unsavedProfile = (unsavedDisk.extension_settings?.connectionManager?.profiles || []).find(p => p.name === 'e2e-ui-timeout');
+            expect(unsavedProfile?.['request-timeout']).toBeUndefined();
+
+            await page.locator('#update_connection_profile').click();
             await expect.poll(() => {
                 const s = JSON.parse(readFileSync(settingsPath, 'utf8'));
                 const profile = (s.extension_settings?.connectionManager?.profiles || []).find(p => p.name === 'e2e-ui-timeout');
                 return profile?.['request-timeout'];
             }, { timeout: 10_000 }).toBe(2);
+            await expect(page.locator('#connection_profile_unsaved_badge')).toBeHidden({ timeout: 5_000 });
 
             await closeAnyOpenTopSettingsDrawer(page);
             await page.waitForFunction(() => document.querySelectorAll('#chat .mes').length >= 1, { timeout: 10_000 }).catch(() => {});
@@ -259,11 +266,14 @@ test.describe('generation-timeout: request timeout, UI persistence, and retry be
 
             await input.fill('0');
             await input.dispatchEvent('change');
+            await expect(page.locator('#connection_profile_unsaved_badge')).toBeVisible({ timeout: 5_000 });
+            await page.locator('#update_connection_profile').click();
             await expect.poll(() => {
                 const s = JSON.parse(readFileSync(settingsPath, 'utf8'));
                 const profile = (s.extension_settings?.connectionManager?.profiles || []).find(p => p.name === 'e2e-ui-timeout');
                 return profile ? Object.hasOwn(profile, 'request-timeout') : true;
             }, { timeout: 10_000 }).toBe(false);
+            await expect(page.locator('#connection_profile_unsaved_badge')).toBeHidden({ timeout: 5_000 });
         } finally {
             await mock.stop();
         }

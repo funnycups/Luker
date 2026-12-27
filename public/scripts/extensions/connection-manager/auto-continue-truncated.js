@@ -8,30 +8,18 @@
 // for the whole chain — the plugin only sees one MESSAGE_RECEIVED /
 // CHARACTER_MESSAGE_RENDERED / GENERATION_ENDED for the merged reply.
 
-import { extension_settings } from '../../extensions.js';
+import { resolveProfile } from './max-retries.js';
+import { clampAutoContinueMaxAttempts } from './profile-normalization.js';
 
-/**
- * Coerce arbitrary input into a non-negative integer attempts count.
- * Non-numeric / NaN / negative -> 0 (disabled). No upper bound: this is a
- * user-facing UX knob, not a downstream constraint. The continue loop
- * short-circuits as soon as the model finishes non-truncated, so a high
- * ceiling only matters for pathological repeat-truncation cases the user
- * has opted into.
- * @param {unknown} value
- * @returns {number}
- */
-export function clampAutoContinueMaxAttempts(value) {
-    const n = Number(value);
-    if (!Number.isFinite(n) || n <= 0) return 0;
-    return Math.floor(n);
-}
+export { clampAutoContinueMaxAttempts };
 
 /**
  * Resolve the "auto-continue on truncated" behavior for a connection profile.
  *
  * Lookup priority mirrors max-retries.js:
  *   1. `profileName` if provided (exact match on `name`).
- *   2. The active profile (`selectedProfile`).
+ *   2. The active profile (`selectedProfile`), overlaid with any unsaved live
+ *      Advanced edits for the active main-chat session.
  *
  * Returns { enabled, maxAttempts } — enabled is only true when the flag is
  * set AND the attempts cap is > 0. Missing / unset fields → disabled.
@@ -39,23 +27,7 @@ export function clampAutoContinueMaxAttempts(value) {
  * @returns {{ enabled: boolean, maxAttempts: number }}
  */
 export function getAutoContinueOnTruncated(profileName = '') {
-    const cmSettings = extension_settings?.connectionManager;
-    const profiles = cmSettings?.profiles;
-    if (!Array.isArray(profiles) || profiles.length === 0) {
-        return { enabled: false, maxAttempts: 0 };
-    }
-
-    let profile = null;
-    const trimmedName = String(profileName || '').trim();
-    if (trimmedName) {
-        profile = profiles.find(p => p?.name === trimmedName) || null;
-    }
-    if (!profile) {
-        const activeProfileId = cmSettings?.selectedProfile;
-        if (activeProfileId) {
-            profile = profiles.find(p => p?.id === activeProfileId) || null;
-        }
-    }
+    const profile = resolveProfile(profileName);
     if (!profile) return { enabled: false, maxAttempts: 0 };
 
     const flag = profile['auto-continue-on-truncated'];

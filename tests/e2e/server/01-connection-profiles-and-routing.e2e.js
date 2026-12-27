@@ -305,4 +305,137 @@ test.describe.serial('connection profiles routing, error handling, and isolation
             await mockB?.stop();
         }
     });
+
+    test('unified explicit-save contract across prompt post-processing, Advanced controls, reload, and profile switching', async ({ page, resources }) => {
+        test.setTimeout(180_000);
+        const mockA = await startMockLLM({ scriptedReplies: ['Mock A steady.'] });
+        const mockB = await startMockLLM({ scriptedReplies: ['Mock B steady.'] });
+
+        try {
+            const dataDir = await resources.directory('explicit-save-seed');
+            seedInitialUserFiles(dataDir.path);
+            markOnboarded({ dataRoot: dataDir.path });
+            bootstrapCustomBackend({ dataRoot: dataDir.path, baseURL: mockA.baseURL });
+            seedTwoProfiles({ dataRoot: dataDir.path, urlA: mockA.baseURL, urlB: mockB.baseURL });
+
+            const server = await startServer({
+                scope: resources,
+                batchKey: 'server',
+                scenarioId: 'explicit-save',
+                data: dataDir,
+            });
+
+            await awaitMainUI(page, server.baseURL);
+            await openApiPanel(page);
+
+            const badge = page.locator('#connection_profile_unsaved_badge');
+            const saveBtn = page.locator('#update_connection_profile');
+            const reloadBtn = page.locator('#reload_connection_profile');
+            const pppSelect = page.locator('#custom_prompt_post_processing');
+            const plainTextToggle = page.locator('#connection_profile_function_calling_plain_text');
+            const timeoutInput = page.locator('#connection_profile_request_timeout');
+
+            // Starts clean on mock-A
+            await expect(badge).toBeHidden();
+            await expect(saveBtn).not.toHaveClass(/\bconnection_profile_dirty\b/);
+
+            // 1. Edit Prompt Post-Processing while Advanced drawer is collapsed -> dirty badge lights up immediately
+            await selectLukerOption(page, pppSelect, { value: 'strict' });
+            await expect(badge).toBeVisible({ timeout: 5_000 });
+            await expect(saveBtn).toHaveClass(/\bconnection_profile_dirty\b/);
+
+            // 2. Open Advanced drawer and edit both an oai_settings-backed control and a profile-scoped reliability control
+            const advHeader = page.locator('#rm_api_block .connection_profile_tab_panel[data-mode="chat"] .inline-drawer-toggle').first();
+            await advHeader.click();
+            await plainTextToggle.check();
+            await timeoutInput.fill('12');
+            await timeoutInput.dispatchEvent('change');
+
+            // Saved profile A on disk must still be untouched before explicit Save
+            const diskBeforeSave = snapshotSettings(server.dataRoot);
+            const savedA0 = diskBeforeSave.extension_settings?.connectionManager?.profiles?.find(p => p.id === 'pid-A');
+            expect(savedA0?.['prompt-post-processing']).toBeUndefined();
+            expect(savedA0?.['function-calling-plain-text']).toBeUndefined();
+            expect(savedA0?.['request-timeout']).toBeUndefined();
+
+            // 3. Selecting a character (which triggers SETTINGS_UPDATED / UI refresh) must NOT revert unsaved edits
+            await closeAnyOpenTopSettingsDrawer(page);
+            await selectCharacterByName(page, 'Seraphina');
+            await openApiPanel(page);
+            await expect(pppSelect).toHaveValue('strict');
+            await expect(plainTextToggle).toBeChecked();
+            await expect(timeoutInput).toHaveValue('12');
+            await expect(badge).toBeVisible();
+
+            // 4. Switching profiles while dirty prompts with Save / Discard / Cancel
+            // 4a. Cancel keeps mock-A selected and preserves all unsaved edits
+            await selectLukerOption(page, page.locator('#connection_profiles'), { label: 'mock-B' });
+            const popup = page.locator('dialog.popup:visible').last();
+            await expect(popup).toBeVisible({ timeout: 5_000 });
+            await popup.getByText('Cancel', { exact: true }).click();
+            await expect(popup).toBeHidden({ timeout: 5_000 });
+            await expect(page.locator('#connection_profiles')).toHaveValue('pid-A');
+            await expect(pppSelect).toHaveValue('strict');
+            await expect(plainTextToggle).toBeChecked();
+            await expect(timeoutInput).toHaveValue('12');
+
+            // 4b. Clicking Restore (#reload_connection_profile) directly restores saved settings without a dialog
+            await reloadBtn.click();
+            await expect(badge).toBeHidden({ timeout: 10_000 });
+            await expect(pppSelect).toHaveValue('');
+            await expect(plainTextToggle).not.toBeChecked();
+            await expect(timeoutInput).toHaveValue('0');
+
+            // 5. Re-apply unsaved edits and choose "Discard and switch profile"
+            await selectLukerOption(page, pppSelect, { value: 'strict' });
+            await plainTextToggle.check();
+            await timeoutInput.fill('9');
+            await timeoutInput.dispatchEvent('change');
+            await expect(badge).toBeVisible();
+
+            await selectLukerOption(page, page.locator('#connection_profiles'), { label: 'mock-B' });
+            const discardPopup = page.locator('dialog.popup:visible').last();
+            await expect(discardPopup).toBeVisible({ timeout: 5_000 });
+            await discardPopup.getByText('Discard and switch profile', { exact: true }).click();
+            await expect(discardPopup).toBeHidden({ timeout: 5_000 });
+            await expect.poll(() => snapshotSettings(server.dataRoot).extension_settings?.connectionManager?.selectedProfile, { timeout: 10_000 })
+                .toBe('pid-B');
+            await expect(badge).toBeHidden({ timeout: 10_000 });
+            const savedAAfterDiscard = snapshotSettings(server.dataRoot).extension_settings?.connectionManager?.profiles?.find(p => p.id === 'pid-A');
+            expect(savedAAfterDiscard?.['prompt-post-processing']).toBeUndefined();
+            expect(savedAAfterDiscard?.['request-timeout']).toBeUndefined();
+
+            // 6. Switch back cleanly to mock-A, make edits (including un-blurred timeout input), and choose "Save and switch profile"
+            await selectConnectionProfile(page, 'mock-A');
+            await selectLukerOption(page, pppSelect, { value: 'strict' });
+            await plainTextToggle.check();
+            await timeoutInput.fill('15');
+            // Deliberately do NOT dispatch change/blur on timeoutInput before switching to test pending-input commit
+            await expect(badge).toBeVisible();
+
+            await selectLukerOption(page, page.locator('#connection_profiles'), { label: 'mock-B' });
+            const saveSwitchPopup = page.locator('dialog.popup:visible').last();
+            await expect(saveSwitchPopup).toBeVisible({ timeout: 5_000 });
+            await saveSwitchPopup.getByText('Save and switch profile', { exact: true }).click();
+            await expect(saveSwitchPopup).toBeHidden({ timeout: 5_000 });
+            await expect.poll(() => snapshotSettings(server.dataRoot).extension_settings?.connectionManager?.selectedProfile, { timeout: 10_000 })
+                .toBe('pid-B');
+
+            // Verify mock-A persisted ALL edits to disk
+            const savedAAfterSaveSwitch = snapshotSettings(server.dataRoot).extension_settings?.connectionManager?.profiles?.find(p => p.id === 'pid-A');
+            expect(savedAAfterSaveSwitch?.['prompt-post-processing']).toBe('strict');
+            expect(savedAAfterSaveSwitch?.['function-calling-plain-text']).toBe('true');
+            expect(savedAAfterSaveSwitch?.['request-timeout']).toBe(15);
+
+            // Switch back to mock-A and verify all saved edits hydrate cleanly with zero dirty badge
+            await selectConnectionProfile(page, 'mock-A');
+            await expect(pppSelect).toHaveValue('strict');
+            await expect(plainTextToggle).toBeChecked();
+            await expect(timeoutInput).toHaveValue('15');
+            await expect(badge).toBeHidden();
+        } finally {
+            await mockA?.stop();
+            await mockB?.stop();
+        }
+    });
 });
