@@ -39,11 +39,6 @@ function isProhibitedLiteralTarget(hostname) {
     return false;
 }
 
-function isWebSocketUpgradeRequest(req) {
-    const upgradeHeader = typeof req?.getHeader === 'function' ? req.getHeader('upgrade') : undefined;
-    return typeof upgradeHeader === 'string' && upgradeHeader.toLowerCase() === 'websocket';
-}
-
 /**
  * Determine whether an IP address string is invalid or falls into a prohibited range.
  *
@@ -216,14 +211,13 @@ class GuardedHttpAgent extends Agent {
             throw error;
         }
 
-        const isWebSocketUpgrade = isWebSocketUpgradeRequest(req);
-        const ProxyAgentCtor = await proxies[proxyProto][this.secure || isWebSocketUpgrade ? 1 : 0]();
+        const ProxyAgentCtor = await proxies[proxyProto][this.secure ? 1 : 0]();
         checkActive();
-
-        const isHttpProxyProto = proxyProto === 'http' || proxyProto === 'https';
 
         // Pass original hostname (and unbracketed IPv6 literals, which HttpsProxyAgent
         // brackets in CONNECT headers while avoiding invalid IP-literal TLS SNI).
+        // `src/request-proxy.js` wraps `proxies.http`/`proxies.https` with
+        // `NormalizedHttpProxyAgent`, which normalizes `req.path` and proxy headers.
         const proxyAgent = new ProxyAgentCtor(proxyUrl, { keepAlive: false });
         const connectOpts = {
             host: hostname,
@@ -236,30 +230,6 @@ class GuardedHttpAgent extends Agent {
                 checkServerIdentity: (_hostname, cert) => tls.checkServerIdentity(hostname, cert),
             } : {}),
         };
-
-        if (!this.secure && !isWebSocketUpgrade && isHttpProxyProto && typeof req.path === 'string') {
-            let originPath = req.path;
-            if (/^https?:\/\//i.test(originPath)) {
-                try {
-                    const parsedOrigin = new URL(originPath);
-                    originPath = `${parsedOrigin.pathname}${parsedOrigin.search}`;
-                } catch {
-                    originPath = '/';
-                }
-            } else if (!originPath.startsWith('/')) {
-                originPath = `/${originPath}`;
-            }
-
-            if (typeof proxyAgent.setRequestProps === 'function') {
-                req._header = null;
-                req.path = '/';
-                proxyAgent.setRequestProps(req, connectOpts);
-            }
-
-            const targetHost = literalFamily === 6 ? `[${hostname}]` : hostname;
-            const portSuffix = Number.isFinite(port) && port !== 80 ? `:${port}` : '';
-            req.path = `http://${targetHost}${portSuffix}${originPath}`;
-        }
 
         let socket;
         try {
@@ -326,10 +296,7 @@ class GuardedHttpAgent extends Agent {
             : hostname;
         const portSuffix = Number.isFinite(port) && port !== this.defaultPort ? `:${port}` : '';
         const reqPath = typeof req.path === 'string' && req.path.startsWith('/') ? req.path : '/';
-        const targetProtocol = isWebSocketUpgradeRequest(req)
-            ? (this.secure ? 'wss:' : 'ws:')
-            : this.protocol;
-        const targetUrl = `${targetProtocol}//${formattedHost}${portSuffix}${reqPath}`;
+        const targetUrl = `${this.protocol}//${formattedHost}${portSuffix}${reqPath}`;
 
         const proxyUrl = await this.resolveProxyUrl(targetUrl);
         checkActive();
