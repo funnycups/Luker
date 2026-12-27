@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { afterAll, beforeAll, describe, expect, jest, test } from '@jest/globals';
+import express from 'express';
 import request from 'supertest';
 
 import { managedLanListener } from '../../src/lan-listener.js';
@@ -12,6 +13,7 @@ import { StorageReadOnlyError } from '../../src/storage/errors.js';
 import { enforceUserQuotaMiddleware, initUserStorage, requireLoginMiddleware } from '../../src/users.js';
 import { getConfigFilePath, setConfigFilePath } from '../../src/util/config.js';
 import { createServerApp } from '../../src/server/create-app.js';
+import { createLazyRouter } from '../../src/server/lazy-router.js';
 import { clearCapturedLogs, getCapturedLogsForExport } from '../../src/log-capture.js';
 import {
     configureDiagnosticReports,
@@ -406,5 +408,59 @@ describe('server app factory and lifecycle', () => {
         } finally {
             factory.dispose();
         }
+    });
+
+    test('createLazyRouter defers loading, coalesces concurrent requests, and clears cache on failure', async () => {
+        let attempts = 0;
+        let markSecondLoadStarted;
+        const secondLoadStarted = new Promise((resolve) => { markSecondLoadStarted = resolve; });
+        let releaseSecondLoad;
+        const app = express();
+        const lazy = createLazyRouter(async () => {
+            attempts += 1;
+            if (attempts === 1) {
+                throw new Error('simulated module load failure');
+            }
+            if (attempts === 2) {
+                markSecondLoadStarted();
+                await new Promise((resolve) => { releaseSecondLoad = resolve; });
+            }
+            const inner = express.Router();
+            inner.get('/ping', (_req, res) => res.json({ ok: true, attempts }));
+            inner.post('/readonly', (_req, _res, next) => next(new StorageReadOnlyError()));
+            return { router: inner };
+        });
+
+        app.use('/api/lazy', lazy);
+        app.use(storageErrorHandler);
+        app.use((err, _req, res, _next) => {
+            res.status(500).json({ error: err.message });
+        });
+
+        // Unmatched prefix never triggers loader.
+        expect(attempts).toBe(0);
+
+        // First load fails: error propagates through Express error handler and cache clears.
+        const failed = await request(app).get('/api/lazy/ping').expect(500);
+        expect(failed.body.error).toBe('simulated module load failure');
+        expect(attempts).toBe(1);
+
+        // Concurrent requests share one loader invocation.
+        const both = Promise.all([
+            request(app).get('/api/lazy/ping').expect(200),
+            request(app).get('/api/lazy/ping').expect(200),
+        ]);
+        await secondLoadStarted;
+        expect(attempts).toBe(2);
+        releaseSecondLoad();
+
+        const [resA, resB] = await both;
+        expect(resA.body).toEqual({ ok: true, attempts: 2 });
+        expect(resB.body).toEqual({ ok: true, attempts: 2 });
+
+        // Subsequent requests hit cached router directly and forward typed storage errors.
+        const roRes = await request(app).post('/api/lazy/readonly').expect(503);
+        expect(roRes.body.error).toBe('storage_read_only');
+        expect(attempts).toBe(2);
     });
 });

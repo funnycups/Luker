@@ -30,7 +30,7 @@ function extractPrefix(layer) {
     return src;
 }
 
-function collectMountedMutatingRoutes(stack, prefix = '', out = []) {
+async function collectMountedMutatingRoutes(stack, prefix = '', out = []) {
     for (const layer of stack || []) {
         if (layer.route) {
             const routePaths = Array.isArray(layer.route.path) ? layer.route.path : [layer.route.path];
@@ -48,9 +48,15 @@ function collectMountedMutatingRoutes(stack, prefix = '', out = []) {
                     }
                 }
             }
+        } else if (layer.name === 'router' && layer.handle?.isLazyRouter && typeof layer.handle.load === 'function') {
+            const subPrefix = extractPrefix(layer);
+            const resolvedRouter = await layer.handle.load();
+            if (resolvedRouter?.stack) {
+                await collectMountedMutatingRoutes(resolvedRouter.stack, prefix + subPrefix, out);
+            }
         } else if (layer.name === 'router' && layer.handle?.stack) {
             const subPrefix = extractPrefix(layer);
-            collectMountedMutatingRoutes(layer.handle.stack, prefix + subPrefix, out);
+            await collectMountedMutatingRoutes(layer.handle.stack, prefix + subPrefix, out);
         }
     }
     return out;
@@ -332,11 +338,11 @@ afterAll(() => {
 });
 
 describe('Express mutating route sync-write-gate audit', () => {
-    test('every mounted POST/PUT/PATCH/DELETE route in setupPrivateEndpoints is either gated or explicitly classified', () => {
+    test('every mounted POST/PUT/PATCH/DELETE route in setupPrivateEndpoints is either gated or explicitly classified', async () => {
         const app = express();
         setupPrivateEndpoints(app);
 
-        const mountedRoutes = collectMountedMutatingRoutes(app._router.stack);
+        const mountedRoutes = await collectMountedMutatingRoutes(app._router.stack);
         expect(mountedRoutes.length).toBeGreaterThan(0);
 
         const unclassified = [];
