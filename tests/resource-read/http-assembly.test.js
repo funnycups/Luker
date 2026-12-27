@@ -451,6 +451,58 @@ test('transparently retries an invalidated in-flight read without returning stal
     }
 });
 
+test('aborts assembleResourceFields when an in-flight field or its directory is invalidated instead of assembling a mixed snapshot', async () => {
+    let fieldBRequests = 0;
+    let markFieldBStarted;
+    const fieldBStarted = new Promise((resolve) => { markFieldBStarted = resolve; });
+    let releaseFirstFieldB;
+    const firstFieldBGate = new Promise((resolve) => { releaseFirstFieldB = resolve; });
+
+    const app = express();
+    app.get('/directory', (_request, response) => {
+        response.json({
+            containers: [{ path: '', keys: ['a', 'b'] }],
+            fields: [
+                { path: '/a', etag: 'W/"a-v1"' },
+                { path: '/b', etag: 'W/"b-same"' },
+            ],
+        });
+    });
+    app.get('/a', (_request, response) => {
+        response.set('ETag', 'W/"a-v1"').json('stale-a');
+    });
+    app.get('/b', async (_request, response) => {
+        fieldBRequests += 1;
+        if (fieldBRequests === 1) {
+            markFieldBStarted();
+            await firstFieldBGate;
+            if (response.writableEnded || response.destroyed) return;
+        }
+        response.set('ETag', 'W/"b-same"').json('same-b');
+    });
+
+    const { server, baseURL } = await listen(app);
+    try {
+        const pending = assembleResourceFields({
+            directoryUrl: `${baseURL}/directory`,
+            fieldUrl: fieldPath => `${baseURL}${fieldPath}`,
+        });
+        await fieldBStarted;
+        invalidateResourceReads([`${baseURL}/directory`, `${baseURL}/a`, `${baseURL}/b`]);
+        releaseFirstFieldB();
+
+        await expect(pending).rejects.toMatchObject({
+            name: 'AbortError',
+            resourceInvalidated: true,
+        });
+        expect(fieldBRequests).toBe(1);
+    } finally {
+        releaseFirstFieldB();
+        server.closeAllConnections();
+        await new Promise(resolve => server.close(resolve));
+    }
+});
+
 test('reports an invalid JSON body as a resource error', async () => {
     const app = express();
     app.get('/broken', (request, response) => {

@@ -745,15 +745,27 @@ describe('world-info-cache-coordinator targeted resource-read invalidation', () 
 
     function gateFetchForNamedReads() {
         const started = new Map();
-        const releases = new Map();
         const startedWaiters = new Map();
+        const attemptsByName = new Map();
+        const attemptWaiters = new Map();
         const readUrls = [];
         for (const name of ['人设保持', '人设保持2', 'BookA', 'BookB']) {
             started.set(name, new Promise((resolve) => {
                 startedWaiters.set(name, resolve);
             }));
-            releases.set(name, null);
+            attemptsByName.set(name, []);
         }
+        const notifyAttemptWaiters = (name, count) => {
+            const waiters = attemptWaiters.get(name);
+            if (!waiters) return;
+            const remaining = [];
+            for (const waiter of waiters) {
+                if (count >= waiter.count) waiter.resolve();
+                else remaining.push(waiter);
+            }
+            if (remaining.length) attemptWaiters.set(name, remaining);
+            else attemptWaiters.delete(name);
+        };
         globalThis.fetch = jest.fn(async (url, init = {}) => {
             const href = String(url);
             if (href === '/api/bootstrap/metadata') {
@@ -765,29 +777,50 @@ describe('world-info-cache-coordinator targeted resource-read invalidation', () 
             if (href.startsWith('/api/worldinfo/get?')) {
                 readUrls.push(href);
                 const name = new URLSearchParams(href.slice('/api/worldinfo/get?'.length)).get('name');
-                startedWaiters.get(name)?.();
+                const list = attemptsByName.get(name) || [];
+                const attemptIndex = list.length;
+                const record = { aborted: false, release: null };
+                list.push(record);
+                attemptsByName.set(name, list);
+                if (attemptIndex === 0) {
+                    startedWaiters.get(name)?.();
+                }
+                notifyAttemptWaiters(name, list.length);
                 return await new Promise((resolve, reject) => {
-                    const onAbort = () => reject(Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' }));
+                    const onAbort = () => {
+                        record.aborted = true;
+                        reject(Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' }));
+                    };
                     if (init.signal?.aborted) {
                         onAbort();
                         return;
                     }
                     init.signal?.addEventListener('abort', onAbort, { once: true });
-                    new Promise((release) => {
-                        releases.set(name, () => {
-                            init.signal?.removeEventListener('abort', onAbort);
-                            release();
-                        });
-                    }).then(() => resolve(jsonResourceResponse({
-                        entries: { 0: { uid: 0, content: `${name}-content` } },
-                    })));
+                    record.release = (content = `${name}-content`) => {
+                        init.signal?.removeEventListener('abort', onAbort);
+                        resolve(jsonResourceResponse({
+                            entries: { 0: { uid: 0, content } },
+                        }));
+                    };
                 });
             }
             throw new Error(`Unexpected fetch: ${href}`);
         });
         return {
             started,
-            release: (name) => releases.get(name)?.(),
+            attempts: (name) => attemptsByName.get(name) || [],
+            waitForAttempt: (name, count) => {
+                if ((attemptsByName.get(name)?.length || 0) >= count) return Promise.resolve();
+                return new Promise((resolve) => {
+                    const waiters = attemptWaiters.get(name) || [];
+                    waiters.push({ count, resolve });
+                    attemptWaiters.set(name, waiters);
+                });
+            },
+            release: (name, content) => {
+                const list = attemptsByName.get(name) || [];
+                list[list.length - 1]?.release?.(content);
+            },
             readUrls,
         };
     }
@@ -824,16 +857,23 @@ describe('world-info-cache-coordinator targeted resource-read invalidation', () 
         await Promise.all([gates.started.get('人设保持'), gates.started.get('人设保持2')]);
 
         invalidateWorldInfoResourceReads(['人设保持']);
+        await gates.waitForAttempt('人设保持', 2);
 
-        await expect(pendingMain).rejects.toMatchObject({ name: 'AbortError' });
-        gates.release('人设保持');
+        expect(gates.attempts('人设保持')[0].aborted).toBe(true);
+        expect(gates.attempts('人设保持2')).toHaveLength(1);
+        expect(gates.attempts('人设保持2')[0].aborted).toBe(false);
+
+        gates.release('人设保持', '人设保持-fresh');
         gates.release('人设保持2');
+        await expect(pendingMain).resolves.toEqual({
+            entries: { 0: { uid: 0, content: '人设保持-fresh' } },
+        });
         await expect(pendingPrefixed).resolves.toEqual({
             entries: { 0: { uid: 0, content: '人设保持2-content' } },
         });
     });
 
-    test('save aborts an in-flight read of the saved book itself', async () => {
+    test('saving a book invalidates an in-flight read of that book so it retries for fresh content', async () => {
         const gates = gateFetchForNamedReads();
         const cache = new StructuredCloneMap({ cloneOnGet: true, cloneOnSet: true });
         const coordinator = createWorldInfoPersistenceCoordinator({
@@ -846,8 +886,13 @@ describe('world-info-cache-coordinator targeted resource-read invalidation', () 
         const pendingLoad = readWorldInfoDocument('BookA');
         await gates.started.get('BookA');
         await coordinator.saveWorldInfo('BookA', { entries: { 0: { uid: 0, content: 'saved' } } }, true);
-        gates.release('BookA');
+        await gates.waitForAttempt('BookA', 2);
 
-        await expect(pendingLoad).rejects.toMatchObject({ name: 'AbortError' });
+        expect(gates.attempts('BookA')[0].aborted).toBe(true);
+        gates.release('BookA', 'saved');
+
+        await expect(pendingLoad).resolves.toEqual({
+            entries: { 0: { uid: 0, content: 'saved' } },
+        });
     });
 });

@@ -1,4 +1,11 @@
-import { getResourceResetEpoch, readResourceJson, readResourceText, resourceQuery } from './resource-read.js';
+import {
+    createInvalidationAbortError,
+    getResourceReadGeneration,
+    getResourceResetEpoch,
+    readResourceJson,
+    readResourceText,
+    resourceQuery,
+} from './resource-read.js';
 import {
     invalidatePresetListResourceReads,
     invalidatePresetResourceReads,
@@ -169,7 +176,19 @@ function presetReadError(code, resource, detail, extra = {}) {
 async function readPresetEnvelopeSnapshot(apiId, name, { signal } = {}) {
     const query = await resourceQuery({ apiId, name }, { signal });
     const envelopeUrl = `/api/presets/envelope?${query}`;
-    const { value: envelope } = await readResourceJson(envelopeUrl, { signal });
+    const envelopeEpoch = getResourceResetEpoch();
+    const envelopeGeneration = getResourceReadGeneration(envelopeUrl);
+    const assertEnvelopeCurrent = () => {
+        if (signal?.aborted || getResourceResetEpoch() !== envelopeEpoch) {
+            throw new DOMException('The operation was aborted.', 'AbortError');
+        }
+        if (getResourceReadGeneration(envelopeUrl) !== envelopeGeneration) {
+            throw createInvalidationAbortError();
+        }
+    };
+
+    const { value: envelope } = await readResourceJson(envelopeUrl, { signal, retryOnInvalidation: false });
+    assertEnvelopeCurrent();
     if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)
         || !Object.prototype.hasOwnProperty.call(envelope, 'core')
         || typeof envelope.hasExtensions !== 'boolean'
@@ -187,6 +206,7 @@ async function readPresetEnvelopeSnapshot(apiId, name, { signal } = {}) {
         envelope.extensionKeys,
         BULK_RESOURCE_READ_CONCURRENCY,
         async (entry, _index, itemSignal) => {
+            assertEnvelopeCurrent();
             if (typeof entry?.key !== 'string' || typeof entry?.etag !== 'string' || !entry.etag) {
                 throw presetReadError('invalid_resource', envelopeUrl, 'Preset envelope extension entry is invalid.');
             }
@@ -194,7 +214,7 @@ async function readPresetEnvelopeSnapshot(apiId, name, { signal } = {}) {
             const extUrl = `/api/presets/extension?${extQuery}`;
             let result;
             try {
-                result = await readResourceText(extUrl, { signal: itemSignal });
+                result = await readResourceText(extUrl, { signal: itemSignal, retryOnInvalidation: false });
             } catch (error) {
                 if (error?.status === 404) {
                     throw presetReadError('read_conflict', extUrl, 'Preset extension disappeared after the envelope was read.', {
@@ -207,6 +227,7 @@ async function readPresetEnvelopeSnapshot(apiId, name, { signal } = {}) {
                 }
                 throw error;
             }
+            assertEnvelopeCurrent();
             if (result.etag !== entry.etag) {
                 throw presetReadError('read_conflict', extUrl, 'Preset extension validator does not match the envelope.', {
                     apiId,
@@ -224,6 +245,7 @@ async function readPresetEnvelopeSnapshot(apiId, name, { signal } = {}) {
         },
         { signal, abortOnError: true },
     );
+    assertEnvelopeCurrent();
 
     const extensions = {};
     for (const { key, value } of extensionEntries) {
@@ -238,13 +260,20 @@ async function readPresetEnvelopeSnapshot(apiId, name, { signal } = {}) {
 }
 
 export async function readPresetDocument(apiId, name, { signal } = {}) {
-    try {
-        return await readPresetEnvelopeSnapshot(apiId, name, { signal });
-    } catch (error) {
-        if (error?.code !== 'read_conflict') {
+    let conflictRetries = 0;
+    while (true) {
+        try {
+            return await readPresetEnvelopeSnapshot(apiId, name, { signal });
+        } catch (error) {
+            if (error?.name === 'AbortError' && error?.resourceInvalidated === true && !signal?.aborted) {
+                continue;
+            }
+            if (error?.code === 'read_conflict' && conflictRetries < 1) {
+                conflictRetries += 1;
+                continue;
+            }
             throw error;
         }
-        return await readPresetEnvelopeSnapshot(apiId, name, { signal });
     }
 }
 

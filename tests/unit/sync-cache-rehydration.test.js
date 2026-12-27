@@ -107,6 +107,7 @@ describe('sync workspace write cache invalidation and rehydration', () => {
         const apiReadStarted = new Promise((resolve) => { markApiReadStarted = resolve; });
         let markCharReadStarted;
         const charReadStarted = new Promise((resolve) => { markCharReadStarted = resolve; });
+        const settingsSignals = [];
 
         const fetchImpl = jest.fn(async (url, init = {}) => {
             const route = String(url);
@@ -114,12 +115,16 @@ describe('sync workspace write cache invalidation and rehydration', () => {
                 return jsonResponse({ account: 'default-user' });
             }
             if (route === '/api/settings/document') {
-                markApiReadStarted();
-                return new Promise((_resolve, reject) => {
-                    init.signal?.addEventListener('abort', () => {
-                        reject(new DOMException('Aborted', 'AbortError'));
-                    }, { once: true });
-                });
+                settingsSignals.push(init.signal);
+                if (settingsSignals.length === 1) {
+                    markApiReadStarted();
+                    return new Promise((_resolve, reject) => {
+                        init.signal?.addEventListener('abort', () => {
+                            reject(new DOMException('Aborted', 'AbortError'));
+                        }, { once: true });
+                    });
+                }
+                return jsonResponse({ fresh: true });
             }
             if (route.startsWith('/api/characters/fields') || route.startsWith('/api/characters/meta')) {
                 markCharReadStarted();
@@ -142,11 +147,11 @@ describe('sync workspace write cache invalidation and rehydration', () => {
             }
             return extraHandler(route, init);
         });
-        return { fetchImpl, apiReadStarted, charReadStarted };
+        return { fetchImpl, apiReadStarted, charReadStarted, settingsSignals };
     }
 
     test('syncNow invalidates ETag reads and rehydrates settings, characters, and active chat on fast-forward merge', async () => {
-        const { fetchImpl, apiReadStarted, charReadStarted } = createPendingReadFetch((route) => {
+        const { fetchImpl, apiReadStarted, charReadStarted, settingsSignals } = createPendingReadFetch((route) => {
             if (route === '/api/sync/v1/backends/peer-1/sync') {
                 return jsonResponse({
                     ok: true,
@@ -167,7 +172,9 @@ describe('sync workspace write cache invalidation and rehydration', () => {
 
         await source.syncNow('peer-1');
 
-        await expect(pendingSettingsRead).rejects.toMatchObject({ name: 'AbortError' });
+        expect(settingsSignals[0]?.aborted).toBe(true);
+        await expect(pendingSettingsRead).resolves.toMatchObject({ text: JSON.stringify({ fresh: true }) });
+        expect(settingsSignals).toHaveLength(2);
         await expect(pendingCharRead).rejects.toMatchObject({ name: 'AbortError' });
         expect(scriptMocks.getSettings).toHaveBeenCalledTimes(1);
         expect(scriptMocks.getCharacters).toHaveBeenCalledTimes(1);
@@ -206,7 +213,7 @@ describe('sync workspace write cache invalidation and rehydration', () => {
 
     test('syncNow still invalidates ETag reads but skips rehydration while generation is in flight', async () => {
         setIsSendPress(true);
-        const { fetchImpl, apiReadStarted, charReadStarted } = createPendingReadFetch((route) => {
+        const { fetchImpl, apiReadStarted, charReadStarted, settingsSignals } = createPendingReadFetch((route) => {
             if (route === '/api/sync/v1/backends/peer-1/sync') {
                 return jsonResponse({
                     ok: true,
@@ -227,7 +234,9 @@ describe('sync workspace write cache invalidation and rehydration', () => {
 
         await source.syncNow('peer-1');
 
-        await expect(pendingSettingsRead).rejects.toMatchObject({ name: 'AbortError' });
+        expect(settingsSignals[0]?.aborted).toBe(true);
+        await expect(pendingSettingsRead).resolves.toMatchObject({ text: JSON.stringify({ fresh: true }) });
+        expect(settingsSignals).toHaveLength(2);
         await expect(pendingCharRead).rejects.toMatchObject({ name: 'AbortError' });
         expect(scriptMocks.getSettings).not.toHaveBeenCalled();
         expect(scriptMocks.getCharacters).not.toHaveBeenCalled();
@@ -236,7 +245,7 @@ describe('sync workspace write cache invalidation and rehydration', () => {
 
     test('undo invalidates and rehydrates on committed revert and skips on nothingToUndo', async () => {
         let undoStatus = 200;
-        const { fetchImpl, apiReadStarted } = createPendingReadFetch((route) => {
+        const { fetchImpl, apiReadStarted, settingsSignals } = createPendingReadFetch((route) => {
             if (route === '/api/sync/v1/backends/peer-1/undo') {
                 if (undoStatus === 404) {
                     return jsonResponse({ ok: false, code: 'NO_BACKUP_TAG' }, { status: 404 });
@@ -252,7 +261,9 @@ describe('sync workspace write cache invalidation and rehydration', () => {
         await apiReadStarted;
 
         await source.undo('peer-1');
-        await expect(pendingSettingsRead).rejects.toMatchObject({ name: 'AbortError' });
+        expect(settingsSignals[0]?.aborted).toBe(true);
+        await expect(pendingSettingsRead).resolves.toMatchObject({ text: JSON.stringify({ fresh: true }) });
+        expect(settingsSignals).toHaveLength(2);
         expect(scriptMocks.getSettings).toHaveBeenCalledTimes(1);
         expect(scriptMocks.getCharacters).not.toHaveBeenCalled();
 
@@ -263,7 +274,7 @@ describe('sync workspace write cache invalidation and rehydration', () => {
     });
 
     test('acceptPair invalidates and rehydrates when initial sync pulls remote workspace changes', async () => {
-        const { fetchImpl, apiReadStarted } = createPendingReadFetch((route) => {
+        const { fetchImpl, apiReadStarted, settingsSignals } = createPendingReadFetch((route) => {
             if (route === '/api/sync/v1/pair/accept') {
                 return jsonResponse({
                     ok: true,
@@ -288,14 +299,16 @@ describe('sync workspace write cache invalidation and rehydration', () => {
             categories: ['settings', 'characters'],
         });
 
-        await expect(pendingSettingsRead).rejects.toMatchObject({ name: 'AbortError' });
+        expect(settingsSignals[0]?.aborted).toBe(true);
+        await expect(pendingSettingsRead).resolves.toMatchObject({ text: JSON.stringify({ fresh: true }) });
+        expect(settingsSignals).toHaveLength(2);
         expect(scriptMocks.getSettings).toHaveBeenCalledTimes(1);
         expect(scriptMocks.getCharacters).toHaveBeenCalledTimes(1);
         expect(scriptMocks.reloadCurrentChat).not.toHaveBeenCalled();
     });
 
     test('submitConflictChoices invalidates and rehydrates only affected domains when choices are applied', async () => {
-        const { fetchImpl, apiReadStarted } = createPendingReadFetch((route) => {
+        const { fetchImpl, apiReadStarted, settingsSignals } = createPendingReadFetch((route) => {
             if (route === '/api/sync/v1/conflicts/resolve') {
                 return jsonResponse({
                     ok: true,
@@ -313,7 +326,9 @@ describe('sync workspace write cache invalidation and rehydration', () => {
 
         const result = await submitConflictChoices([{ path: 'settings.json', choice: 'theirs', review: {} }]);
         expect(result.unapplied).toEqual([]);
-        await expect(pendingSettingsRead).rejects.toMatchObject({ name: 'AbortError' });
+        expect(settingsSignals[0]?.aborted).toBe(true);
+        await expect(pendingSettingsRead).resolves.toMatchObject({ text: JSON.stringify({ fresh: true }) });
+        expect(settingsSignals).toHaveLength(2);
         expect(scriptMocks.getSettings).toHaveBeenCalledTimes(1);
         expect(scriptMocks.getCharacters).not.toHaveBeenCalled();
         expect(scriptMocks.reloadCurrentChat).not.toHaveBeenCalled();
@@ -544,14 +559,30 @@ describe('sync workspace write cache invalidation and rehydration', () => {
     });
 
     function createDomainScopedPendingFetch() {
-        const pendingControllers = new Map();
-        const started = new Map();
-        const waitForStarted = (url) => {
-            if (pendingControllers.has(url)) {
+        const attemptsByRoute = new Map();
+        const waitersByRoute = new Map();
+
+        const notifyWaiters = (route, count) => {
+            const waiters = waitersByRoute.get(route);
+            if (!waiters) return;
+            const remaining = [];
+            for (const waiter of waiters) {
+                if (count >= waiter.count) waiter.resolve();
+                else remaining.push(waiter);
+            }
+            if (remaining.length) waitersByRoute.set(route, remaining);
+            else waitersByRoute.delete(route);
+        };
+
+        const attempts = (route) => attemptsByRoute.get(route) || [];
+        const waitForAttempt = (route, count = 1) => {
+            if (attempts(route).length >= count) {
                 return Promise.resolve();
             }
             return new Promise((resolve) => {
-                started.set(url, resolve);
+                const list = waitersByRoute.get(route) || [];
+                list.push({ count, resolve });
+                waitersByRoute.set(route, list);
             });
         };
 
@@ -561,32 +592,32 @@ describe('sync workspace write cache invalidation and rehydration', () => {
                 return jsonResponse({ account: 'default-user' });
             }
             return new Promise((resolve, reject) => {
-                pendingControllers.set(route, {
+                const list = attemptsByRoute.get(route) || [];
+                const record = {
                     resolve: (body) => resolve(jsonResponse(body)),
                     aborted: false,
-                });
-                const notify = started.get(route);
-                if (notify) {
-                    started.delete(route);
-                    notify();
-                }
+                    signal: init.signal,
+                };
+                list.push(record);
+                attemptsByRoute.set(route, list);
+                notifyWaiters(route, list.length);
                 init.signal?.addEventListener('abort', () => {
-                    const entry = pendingControllers.get(route);
-                    if (entry) entry.aborted = true;
+                    record.aborted = true;
                     reject(new DOMException('Aborted', 'AbortError'));
                 }, { once: true });
             });
         });
 
         const resolveRoute = (route, body = { ok: true }) => {
-            pendingControllers.get(route)?.resolve(body);
+            const list = attempts(route);
+            list[list.length - 1]?.resolve(body);
         };
 
-        return { fetchImpl, pendingControllers, waitForStarted, resolveRoute };
+        return { fetchImpl, attempts, waitForStarted: (route) => waitForAttempt(route, 1), waitForAttempt, resolveRoute };
     }
 
     test('domain-scoped sync for worlds only invalidates worldinfo reads and leaves presets, characters, chats, and settings in flight', async () => {
-        const { fetchImpl, waitForStarted, resolveRoute } = createDomainScopedPendingFetch();
+        const { fetchImpl, attempts, waitForStarted, waitForAttempt, resolveRoute } = createDomainScopedPendingFetch();
         globalThis.fetch = fetchImpl;
 
         const wiGetUrl = '/api/worldinfo/get?account=default-user&name=FantasyLore';
@@ -614,10 +645,21 @@ describe('sync workspace write cache invalidation and rehydration', () => {
 
         await invalidateAndRehydrateAfterSyncWrite({ categories: ['worlds'] });
 
-        await expect(pendingWiGet).rejects.toMatchObject({ name: 'AbortError' });
-        await expect(pendingWiList).rejects.toMatchObject({ name: 'AbortError' });
+        await Promise.all([
+            waitForAttempt(wiGetUrl, 2),
+            waitForAttempt(wiListUrl, 2),
+        ]);
+        expect(attempts(wiGetUrl)[0].aborted).toBe(true);
+        expect(attempts(wiListUrl)[0].aborted).toBe(true);
+        resolveRoute(wiGetUrl, { entries: { fresh: true } });
+        resolveRoute(wiListUrl, { names: ['FantasyLore'] });
+        await expect(pendingWiGet).resolves.toMatchObject({ text: JSON.stringify({ entries: { fresh: true } }) });
+        await expect(pendingWiList).resolves.toMatchObject({ text: JSON.stringify({ names: ['FantasyLore'] }) });
 
-        // Unrelated domains stay alive and resolve cleanly.
+        // Unrelated domains stay alive on their original attempt and resolve cleanly.
+        expect(attempts(openaiPresetUrl)).toHaveLength(1);
+        expect(attempts(chatStateUrl)).toHaveLength(1);
+        expect(attempts(settingsUrl)).toHaveLength(1);
         resolveRoute(openaiPresetUrl, { core: {} });
         resolveRoute(chatStateUrl, { value: {} });
         resolveRoute(settingsUrl, { settings: {} });
@@ -626,13 +668,13 @@ describe('sync workspace write cache invalidation and rehydration', () => {
         await expect(pendingSettings).resolves.toMatchObject({ text: JSON.stringify({ settings: {} }) });
 
         // Character resource read was not aborted by worlds-only sync.
-        expect(fetchImpl.mock.calls.find(([u]) => String(u) === charFieldsUrl)?.[1]?.signal?.aborted).toBe(false);
+        expect(attempts(charFieldsUrl)[0]?.aborted).toBe(false);
         resetResourceReads();
         await expect(pendingChar).rejects.toMatchObject({ name: 'AbortError' });
     });
 
     test('domain-scoped sync for openai-presets only invalidates openai preset reads and preset state cache without aborting other preset APIs or unrelated domains', async () => {
-        const { fetchImpl, waitForStarted, resolveRoute } = createDomainScopedPendingFetch();
+        const { fetchImpl, attempts, waitForStarted, waitForAttempt, resolveRoute } = createDomainScopedPendingFetch();
         globalThis.fetch = fetchImpl;
 
         const openaiEnvUrl = '/api/presets/envelope?account=default-user&apiId=openai&name=Default';
@@ -663,11 +705,23 @@ describe('sync workspace write cache invalidation and rehydration', () => {
 
         await invalidateAndRehydrateAfterSyncWrite({ categories: ['openai-presets'] });
 
-        await expect(pendingOpenAiEnv).rejects.toMatchObject({ name: 'AbortError' });
-        await expect(pendingOpenAiList).rejects.toMatchObject({ name: 'AbortError' });
+        await Promise.all([
+            waitForAttempt(openaiEnvUrl, 2),
+            waitForAttempt(openaiListUrl, 2),
+        ]);
+        expect(attempts(openaiEnvUrl)[0].aborted).toBe(true);
+        expect(attempts(openaiListUrl)[0].aborted).toBe(true);
         expect(scriptMocks.invalidatePresetStateCache).toHaveBeenCalledTimes(1);
+        resolveRoute(openaiEnvUrl, { core: { api: 'openai-fresh' } });
+        resolveRoute(openaiListUrl, { names: ['Default'] });
+        await expect(pendingOpenAiEnv).resolves.toMatchObject({ text: JSON.stringify({ core: { api: 'openai-fresh' } }) });
+        await expect(pendingOpenAiList).resolves.toMatchObject({ text: JSON.stringify({ names: ['Default'] }) });
 
-        // Non-openai presets and unrelated domains remain intact.
+        // Non-openai presets and unrelated domains remain intact on their original attempt.
+        expect(attempts(novelEnvUrl)).toHaveLength(1);
+        expect(attempts(instructEnvUrl)).toHaveLength(1);
+        expect(attempts(wiGetUrl)).toHaveLength(1);
+        expect(attempts(chatStateUrl)).toHaveLength(1);
         resolveRoute(novelEnvUrl, { core: { api: 'novel' } });
         resolveRoute(instructEnvUrl, { core: { api: 'instruct' } });
         resolveRoute(wiGetUrl, { entries: {} });
@@ -676,14 +730,14 @@ describe('sync workspace write cache invalidation and rehydration', () => {
         await expect(pendingInstructEnv).resolves.toMatchObject({ text: JSON.stringify({ core: { api: 'instruct' } }) });
         await expect(pendingWiGet).resolves.toMatchObject({ text: JSON.stringify({ entries: {} }) });
         await expect(pendingChatState).resolves.toMatchObject({ text: JSON.stringify({ value: {} }) });
-        expect(fetchImpl.mock.calls.find(([u]) => String(u) === charFieldsUrl)?.[1]?.signal?.aborted).toBe(false);
+        expect(attempts(charFieldsUrl)[0]?.aborted).toBe(false);
 
         resetResourceReads();
         await expect(pendingChar).rejects.toMatchObject({ name: 'AbortError' });
     });
 
     test('full sync with categories: null and paths: null invalidates all domains and character resources', async () => {
-        const { fetchImpl, waitForStarted } = createDomainScopedPendingFetch();
+        const { fetchImpl, attempts, waitForStarted, waitForAttempt, resolveRoute } = createDomainScopedPendingFetch();
         globalThis.fetch = fetchImpl;
 
         const wiGetUrl = '/api/worldinfo/get?account=default-user&name=FantasyLore';
@@ -711,11 +765,22 @@ describe('sync workspace write cache invalidation and rehydration', () => {
 
         await invalidateAndRehydrateAfterSyncWrite({ categories: null, paths: null });
 
-        await expect(pendingWiGet).rejects.toMatchObject({ name: 'AbortError' });
-        await expect(pendingOpenAiEnv).rejects.toMatchObject({ name: 'AbortError' });
-        await expect(pendingNovelEnv).rejects.toMatchObject({ name: 'AbortError' });
-        await expect(pendingChatState).rejects.toMatchObject({ name: 'AbortError' });
-        await expect(pendingSettings).rejects.toMatchObject({ name: 'AbortError' });
         await expect(pendingChar).rejects.toMatchObject({ name: 'AbortError' });
+        expect(attempts(charFieldsUrl)).toHaveLength(1);
+        expect(attempts(charFieldsUrl)[0].aborted).toBe(true);
+
+        const singleUrlReads = [
+            [wiGetUrl, pendingWiGet, { entries: { v: 2 } }],
+            [openaiEnvUrl, pendingOpenAiEnv, { core: { v: 2 } }],
+            [novelEnvUrl, pendingNovelEnv, { core: { v: 2 } }],
+            [chatStateUrl, pendingChatState, { value: { v: 2 } }],
+            [settingsUrl, pendingSettings, { settings: { v: 2 } }],
+        ];
+        await Promise.all(singleUrlReads.map(([url]) => waitForAttempt(url, 2)));
+        for (const [url, promise, body] of singleUrlReads) {
+            expect(attempts(url)[0].aborted).toBe(true);
+            resolveRoute(url, body);
+            await expect(promise).resolves.toMatchObject({ text: JSON.stringify(body) });
+        }
     });
 });

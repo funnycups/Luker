@@ -108,7 +108,7 @@ async function loadCharacterResourceSnapshot(avatar, { signal, expectedGeneratio
     let fields;
     let meta;
     try {
-        const directoryPromise = readResourceJson(directoryUrl, { signal: round1Controller.signal })
+        const directoryPromise = readResourceJson(directoryUrl, { signal: round1Controller.signal, retryOnInvalidation: false })
             .then((directory) => {
                 const nextRawLayout = directory.value?.rawLayout;
                 const nextGroups = directory.value?.groups;
@@ -122,7 +122,7 @@ async function loadCharacterResourceSnapshot(avatar, { signal, expectedGeneratio
                 round1Controller.abort();
                 throw error;
             });
-        const metaPromise = readResourceJson(metaUrlValue, { signal: round1Controller.signal })
+        const metaPromise = readResourceJson(metaUrlValue, { signal: round1Controller.signal, retryOnInvalidation: false })
             .then((metaResult) => validateCharacterMeta(metaResult.value, metaUrlValue))
             .catch((error) => {
                 round1Controller.abort();
@@ -153,7 +153,7 @@ async function loadCharacterResourceSnapshot(avatar, { signal, expectedGeneratio
             const url = groupUrl(account, avatar, group.id);
             let result;
             try {
-                result = await readResourceText(url, { signal: itemSignal });
+                result = await readResourceText(url, { signal: itemSignal, retryOnInvalidation: false });
             } catch (error) {
                 if (error?.status === 404) {
                     throw resourceError('read_conflict', url, 'Character group disappeared after the directory was read.', {
@@ -198,7 +198,7 @@ async function loadCharacterResourceSnapshot(avatar, { signal, expectedGeneratio
         const url = fieldUrl(account, avatar, field.path);
         let result;
         try {
-            result = await readResourceText(url, { signal: itemSignal });
+            result = await readResourceText(url, { signal: itemSignal, retryOnInvalidation: false });
         } catch (error) {
             if (error?.status === 404) {
                 throw resourceError('read_conflict', url, 'Character field disappeared after the directory was read.', {

@@ -6,6 +6,7 @@ import path from 'node:path';
 import express from 'express';
 import request from 'supertest';
 
+import { invalidatePresetResourceReads } from '../../public/scripts/lib/preset-resource-invalidation.js';
 import { readPresetDocument } from '../../public/scripts/named-resource-read.js';
 import { resetResourceReads } from '../../public/scripts/resource-read.js';
 import { router as presetsRouter } from '../../src/endpoints/presets.js';
@@ -494,6 +495,56 @@ describe('readPresetDocument browser envelope loader', () => {
             });
             expect(envelopeReads).toBe(1);
         } finally {
+            await closeServer(server);
+        }
+    });
+
+    test('re-reads envelope from round 1 when invalidated mid-extension even if the extension ETag is unchanged', async () => {
+        let envelopeReads = 0;
+        let extensionReads = 0;
+        let markExtStarted;
+        const extStarted = new Promise((resolve) => { markExtStarted = resolve; });
+        let releaseFirstExt;
+        const firstExtGate = new Promise((resolve) => { releaseFirstExt = resolve; });
+
+        const app = express();
+        app.get('/api/bootstrap/metadata', (_req, res) => res.json({ account: 'tester' }));
+        app.get('/api/presets/envelope', (_req, res) => {
+            envelopeReads += 1;
+            const temperature = envelopeReads === 1 ? 0.5 : 1.2;
+            return res.json({
+                core: { temperature },
+                extensionKeys: [{ key: 'ext_a', etag: 'W/"unchanged"' }],
+                hasExtensions: true,
+            });
+        });
+        app.get('/api/presets/extension', async (_req, res) => {
+            extensionReads += 1;
+            if (extensionReads === 1) {
+                markExtStarted();
+                await firstExtGate;
+                if (res.writableEnded || res.destroyed) return;
+            }
+            res.set('ETag', 'W/"unchanged"');
+            return res.json({ stable: true });
+        });
+
+        const { server, baseURL } = await listen(app);
+        globalThis.fetch = (input, init) => origFetch(new URL(String(input), baseURL), init);
+        try {
+            const pending = readPresetDocument('openai', 'CoreChanged');
+            await extStarted;
+            invalidatePresetResourceReads('openai', 'CoreChanged');
+            releaseFirstExt();
+
+            const doc = await pending;
+            expect(doc).toEqual({
+                temperature: 1.2,
+                extensions: { ext_a: { stable: true } },
+            });
+            expect(envelopeReads).toBe(2);
+        } finally {
+            releaseFirstExt();
             await closeServer(server);
         }
     });

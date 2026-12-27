@@ -396,7 +396,9 @@ describe('global state client helpers', () => {
     test('setGlobalState posts to /api/state/set, invalidates GET cache, and maps HTTP/transport errors', async () => {
         const calls = [];
         let staleGetSignal;
-        let resolveStaleGet;
+        let getAttempts = 0;
+        let markStaleGetStarted;
+        const staleGetStarted = new Promise((resolve) => { markStaleGetStarted = resolve; });
         fetchMock.mockImplementation(async (url, init) => {
             calls.push({ url, init });
             if (url === '/api/bootstrap/metadata') {
@@ -406,18 +408,21 @@ describe('global state client helpers', () => {
                 return makeJsonResponse({ ok: true });
             }
             if (url === '/api/state/get?account=default-user&namespace=Workbench') {
-                staleGetSignal = init?.signal;
-                return new Promise((resolve, reject) => {
-                    init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
-                    resolveStaleGet = () => resolve(makeJsonResponse({ ok: true, data: { stale: true } }));
-                });
+                getAttempts += 1;
+                if (getAttempts === 1) {
+                    staleGetSignal = init?.signal;
+                    markStaleGetStarted();
+                    return new Promise((_resolve, reject) => {
+                        init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+                    });
+                }
+                return makeJsonResponse({ ok: true, data: { theme: 'dark' } });
             }
             throw new Error(`Unexpected URL: ${url}`);
         });
 
         const inflightGet = getGlobalState('Workbench');
-        await new Promise((r) => setTimeout(r, 0));
-        expect(resolveStaleGet).toBeDefined();
+        await staleGetStarted;
 
         const res = await setGlobalState('  Workbench  ', { theme: 'dark' });
         expect(res).toEqual({ ok: true, state: { theme: 'dark' } });
@@ -430,7 +435,8 @@ describe('global state client helpers', () => {
             data: { theme: 'dark' },
         });
         expect(staleGetSignal?.aborted).toBe(true);
-        await expect(inflightGet).resolves.toMatchObject({ ok: false });
+        await expect(inflightGet).resolves.toEqual({ ok: true, state: { theme: 'dark' } });
+        expect(getAttempts).toBe(2);
 
         fetchMock.mockResolvedValueOnce(makeJsonResponse({ error: 'Expected body.data object.' }, { status: 400, statusText: 'Bad Request' }));
         expect(await setGlobalState('Workbench', [1, 2])).toMatchObject({
@@ -595,19 +601,25 @@ describe('global state client helpers', () => {
 
     test('deleteGlobalState posts to /api/state/delete, invalidates GET cache, and maps errors', async () => {
         const calls = [];
-        let resolveStaleGet;
         let staleGetSignal;
+        let getAttempts = 0;
+        let markStaleGetStarted;
+        const staleGetStarted = new Promise((resolve) => { markStaleGetStarted = resolve; });
         fetchMock.mockImplementation(async (url, init) => {
             calls.push({ url, init });
             if (url === '/api/bootstrap/metadata') {
                 return makeJsonResponse({ account: 'default-user' });
             }
             if (url === '/api/state/get?account=default-user&namespace=OldNs') {
-                staleGetSignal = init?.signal;
-                return new Promise((resolve, reject) => {
-                    init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
-                    resolveStaleGet = () => resolve(makeJsonResponse({ ok: true, data: { stale: true } }));
-                });
+                getAttempts += 1;
+                if (getAttempts === 1) {
+                    staleGetSignal = init?.signal;
+                    markStaleGetStarted();
+                    return new Promise((_resolve, reject) => {
+                        init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+                    });
+                }
+                return makeJsonResponse({ ok: true, data: null });
             }
             if (url === '/api/state/delete') {
                 return makeJsonResponse({ ok: true, deleted: true });
@@ -616,8 +628,7 @@ describe('global state client helpers', () => {
         });
 
         const inflightGet = getGlobalState('OldNs');
-        await new Promise((r) => setTimeout(r, 0));
-        expect(resolveStaleGet).toBeDefined();
+        await staleGetStarted;
 
         expect(await deleteGlobalState('  OldNs  ')).toEqual({ ok: true });
         const delCall = calls.find(c => c.url === '/api/state/delete');
@@ -625,7 +636,8 @@ describe('global state client helpers', () => {
         expect(delCall.init.cache).toBe('no-cache');
         expect(JSON.parse(delCall.init.body)).toEqual({ namespace: 'OldNs' });
         expect(staleGetSignal?.aborted).toBe(true);
-        await expect(inflightGet).resolves.toMatchObject({ ok: false });
+        await expect(inflightGet).resolves.toEqual({ ok: true, state: null });
+        expect(getAttempts).toBe(2);
 
         fetchMock.mockResolvedValueOnce(makeJsonResponse({ error: 'forbidden' }, { status: 403, statusText: 'Forbidden' }));
         expect(await deleteGlobalState('OldNs')).toMatchObject({
@@ -640,16 +652,24 @@ describe('global state client helpers', () => {
         });
     });
 
-    test('state-resource.js preserves case for /api/state/get, aborts stale overlapping reads on mutation, and keeps lowercase for character state', async () => {
+    test('state-resource.js preserves case for /api/state/get, retries stale overlapping reads on mutation, and keeps lowercase for character state', async () => {
         let resolveSlowGet;
+        let getAttempts = 0;
+        let markSlowGetStarted;
+        const slowGetStarted = new Promise((resolve) => { markSlowGetStarted = resolve; });
         fetchMock.mockImplementation(async (url) => {
             if (url === '/api/bootstrap/metadata') {
                 return makeJsonResponse({ account: 'default-user' });
             }
             if (url === '/api/state/get?account=default-user&namespace=MixedCaseNs') {
-                return new Promise((resolve) => {
-                    resolveSlowGet = () => resolve(makeJsonResponse({ ok: true, data: { stale: true } }));
-                });
+                getAttempts += 1;
+                if (getAttempts === 1) {
+                    markSlowGetStarted();
+                    return new Promise((resolve) => {
+                        resolveSlowGet = () => resolve(makeJsonResponse({ ok: true, data: { stale: true } }));
+                    });
+                }
+                return makeJsonResponse({ ok: true, data: { fresh: true } });
             }
             if (url === '/api/state/set') {
                 return makeJsonResponse({ ok: true });
@@ -661,15 +681,15 @@ describe('global state client helpers', () => {
         });
 
         const slowReadPromise = getGlobalState('MixedCaseNs');
-        await new Promise((r) => setTimeout(r, 10));
+        await slowGetStarted;
 
         const writeRes = await setGlobalState('MixedCaseNs', { fresh: true });
         expect(writeRes).toEqual({ ok: true, state: { fresh: true } });
 
         resolveSlowGet();
         const slowReadResult = await slowReadPromise;
-        expect(slowReadResult.ok).toBe(false);
-        expect(slowReadResult.reason).toBe(STATE_ERROR_REASONS.TRANSPORT_ERROR);
+        expect(slowReadResult).toEqual({ ok: true, state: { fresh: true } });
+        expect(getAttempts).toBe(2);
 
         expect(await extensionsMod.getCharacterState('Alice.png', 'MixedCaseNs')).toEqual({
             ok: true,

@@ -10,7 +10,7 @@ import {
     extractSettingsGroupPayload,
 } from '../../public/scripts/util/resource-fields.js';
 import { loadSettingsDocument } from '../../public/scripts/settings-resource-read.js';
-import { resetResourceReads } from '../../public/scripts/resource-read.js';
+import { invalidateResourceReadsByPrefix, resetResourceReads } from '../../public/scripts/resource-read.js';
 import { router as settingsRouter } from '../../src/endpoints/settings.js';
 import { getSettingsRepo } from '../../src/storage/index.js';
 import { ENDPOINT_HARNESSES, makeEndpointHarness } from '../storage/harness/endpoint-harness.js';
@@ -597,6 +597,61 @@ describe('loadSettingsDocument grouped browser loader', () => {
         try {
             await expect(loadSettingsDocument()).rejects.toMatchObject(expectedError);
         } finally {
+            await closeServer(server);
+        }
+    });
+
+    test('retries from round 1 when invalidated mid-assembly even if the in-flight field ETag is unchanged', async () => {
+        let dirReads = 0;
+        let fieldReads = 0;
+        let markFieldStarted;
+        const fieldStarted = new Promise((resolve) => { markFieldStarted = resolve; });
+        let releaseFirstField;
+        const firstFieldGate = new Promise((resolve) => { releaseFirstField = resolve; });
+
+        const app = express();
+        app.get('/api/bootstrap/metadata', (_req, res) => res.json({ account: 'tester' }));
+        app.get('/api/settings/fields', (_req, res) => {
+            dirReads += 1;
+            const coreEtag = dirReads === 1 ? 'W/"core-v1"' : 'W/"core-v2"';
+            return res.json({
+                containers: [{ path: '', keys: ['username', 'power_user'] }],
+                groups: [{ id: 'core', etag: coreEtag }],
+                fields: [{ path: '/power_user', etag: 'W/"pu-same"' }],
+            });
+        });
+        app.get('/api/settings/group', (_req, res) => {
+            const version = dirReads === 1 ? 1 : 2;
+            res.set('ETag', `W/"core-v${version}"`);
+            return res.json({ group: 'core', fields: { '/username': version === 1 ? 'StaleAlice' : 'FreshAlice' } });
+        });
+        app.get('/api/settings/field', async (_req, res) => {
+            fieldReads += 1;
+            if (fieldReads === 1) {
+                markFieldStarted();
+                await firstFieldGate;
+                if (res.writableEnded || res.destroyed) return;
+            }
+            res.set('ETag', 'W/"pu-same"');
+            return res.json({ fast_ui: true });
+        });
+
+        const { server, baseURL } = await listen(app);
+        globalThis.fetch = (input, init) => origFetch(new URL(String(input), baseURL), init);
+        try {
+            const pending = loadSettingsDocument();
+            await fieldStarted;
+            invalidateResourceReadsByPrefix('/api/settings/');
+            releaseFirstField();
+
+            const doc = await pending;
+            expect(doc).toEqual({
+                username: 'FreshAlice',
+                power_user: { fast_ui: true },
+            });
+            expect(dirReads).toBe(2);
+        } finally {
+            releaseFirstField();
             await closeServer(server);
         }
     });
