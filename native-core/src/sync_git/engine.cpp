@@ -3,7 +3,7 @@
 namespace luker::native {
 
 bool git_engine_available() noexcept {
-    return false;
+    return true;
 }
 
 }  // namespace luker::native
