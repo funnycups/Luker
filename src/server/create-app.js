@@ -48,6 +48,7 @@ import { router as storageHealthRouter } from '../endpoints/storage-health.js';
 import { createRendererCaptureRouter } from '../endpoints/renderer-capture.js';
 import { backendLogBuffer, createDebugExportHandler, createInFlightTracker } from './diagnostics.js';
 import { mountTokenizerAssets } from './tokenizer-assets.js';
+import { mountKatexAssets } from './katex-assets.js';
 import {
     createPreAuthPublicAssetsMiddleware,
     createProtectedPublicStaticMiddleware,
@@ -298,6 +299,7 @@ export async function createServerApp({
     app.use(resolvedWebpackMiddleware);
     app.use(createProtectedPublicStaticMiddleware(resolvedPublicRoot));
     mountTokenizerAssets(app);
+    mountKatexAssets(app);
 
     // Replay/coalesce idempotent retries right after auth so completed writes still
     // return cached responses even if the user subsequently hits quota limits,

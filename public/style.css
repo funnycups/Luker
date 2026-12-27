@@ -663,6 +663,15 @@ input[type='checkbox']:focus-visible {
     overflow-wrap: normal;
 }
 
+.mes_text .katex-display,
+.mes_reasoning .katex-display {
+    overflow-x: auto;
+    overflow-y: hidden;
+    max-width: 100%;
+    margin: 0.6em 0;
+    padding: 0.2em 0;
+}
+
 .mes_text img:not(.mes_img),
 .mes_reasoning img:not(.mes_img) {
     max-width: 100%;

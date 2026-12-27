@@ -9,6 +9,8 @@ import Bowser from 'bowser';
 import DiffMatchPatch from 'diff-match-patch';
 import SVGInject from '@iconfu/svg-inject';
 import showdown from 'showdown';
+import MarkdownIt from 'markdown-it';
+import katex from 'katex';
 import moment from 'moment';
 import seedrandom from 'seedrandom';
 import * as PopperCore from '@popperjs/core';
@@ -38,6 +40,8 @@ const libBundle = {
     DiffMatchPatch,
     SVGInject,
     showdown,
+    MarkdownIt,
+    katex,
     moment,
     seedrandom,
     Popper,
@@ -65,6 +69,8 @@ export {
     DiffMatchPatch,
     SVGInject,
     showdown,
+    MarkdownIt,
+    katex,
     moment,
     seedrandom,
     Popper,

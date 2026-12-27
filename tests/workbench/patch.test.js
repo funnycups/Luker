@@ -102,7 +102,7 @@ test('history.js surfaces corrupted JSON and never overwrites existing storage',
     expect(backing.getItem('workbench.history.v1')).toBe('{broken json!');
 });
 
-test('budget and markdown render safely without innerHTML', () => {
+test('budget and markdown render safely via markdown-it and KaTeX', () => {
     const budget = buildBudget({
         this_main_api: 'openai',
         finalPromptTokens: 2000,
@@ -117,8 +117,10 @@ test('budget and markdown render safely without innerHTML', () => {
     expect(budget.parts.find(p => p.key === 'world')?.tokens).toBe(200);
     expect(budgetNote(budget, [100, 100, 100, 100, 100])).toBe('');
 
-    const md = renderMarkdown('# Heading\n\n<script>alert(1)</script> **bold** `code`\n\n- item 1');
+    const md = renderMarkdown('# Heading\n\n<script>alert(1)</script> **bold `nested`** `code` $K$\n\n- item 1');
     expect(md.querySelector('script')).toBeNull();
-    expect(md.querySelector('b')?.textContent).toBe('bold');
-    expect(md.querySelector('code')?.textContent).toBe('code');
+    expect(md.querySelector('strong')?.textContent).toBe('bold nested');
+    expect(md.querySelector('strong code')?.textContent).toBe('nested');
+    expect(md.querySelectorAll('code')[1]?.textContent).toBe('code');
+    expect(md.querySelector('.katex')).not.toBeNull();
 });

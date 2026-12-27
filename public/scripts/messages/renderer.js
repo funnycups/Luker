@@ -24,6 +24,10 @@ import {
     converter,
     setMesForShowdownParse,
 } from '../state/ui-shell-store.js';
+import {
+    extractMathPlaceholders,
+    restoreMathPlaceholders,
+} from '../lib/markdown-renderer.js';
 
 /**
  * Formats a character avatar filename into its public URL path.
@@ -154,6 +158,13 @@ export function createMessageRenderer(host) {
             );
         }
 
+        let mathPlaceholders = [];
+        if (!isSystem) {
+            const extracted = extractMathPlaceholders(mes);
+            mes = extracted.text;
+            mathPlaceholders = extracted.placeholders;
+        }
+
         if (power_user.auto_fix_generated_markdown) {
             mes = host.fixMarkdown(mes, true);
         }
@@ -216,8 +227,6 @@ export function createMessageRenderer(host) {
                 mes = mes.replace(/\ufffe/g, '"');
             }
 
-            mes = mes.replaceAll('\\begin{align*}', '$$');
-            mes = mes.replaceAll('\\end{align*}', '$$');
             mes = converter.makeHtml(mes);
 
             mes = mes.replace(/<code(.*)>[\s\S]*?<\/code>/g, function (match) {
@@ -230,6 +239,10 @@ export function createMessageRenderer(host) {
             mes = mes.replace(/<code(.*)>[\s\S]*?<\/code>/g, function (match) {
                 return match.replace(/&amp;/g, '&');
             });
+
+            if (mathPlaceholders.length > 0) {
+                mes = restoreMathPlaceholders(mes, mathPlaceholders);
+            }
 
             mes = MessageFormatter.runStage(MessageFormatter.stage.AFTER_MARKDOWN, mes,
                 { ch_name, isSystem, isUser, messageId, isReasoning },

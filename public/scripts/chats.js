@@ -1,6 +1,7 @@
 // Move chat functions here from script.js (eventually)
 
 import { Popper, css, DOMPurify } from '../lib.js';
+import { isKatexSanitizeExemptElement } from './lib/markdown-renderer.js';
 import {
     addCopyToCodeBlocks,
     appendMediaToMessage,
@@ -2417,6 +2418,9 @@ export function addDOMPurifyHooks() {
         switch (data.attrName) {
             case 'class': {
                 if (data.attrValue) {
+                    if (isKatexSanitizeExemptElement(node, data.attrValue)) {
+                        break;
+                    }
                     data.attrValue = data.attrValue.split(' ').map((v) => {
                         if (v.startsWith('fa-') || v.startsWith('note-') || v === 'monospace') {
                             return v;

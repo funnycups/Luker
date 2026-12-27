@@ -104,6 +104,8 @@ const css = lazyObject(() => {
 const Bowser = lazyFunction(() => require('bowser'));
 const DiffMatchPatch = lazyFunction(() => require('diff-match-patch'));
 const showdown = lazyObject(() => require('showdown'));
+const MarkdownIt = lazyFunction(() => require('markdown-it'));
+const katex = lazyObject(() => require('katex'));
 const moment = lazyFunction(() => require('moment'));
 const seedrandom = lazyFunction(() => require('seedrandom'));
 const Popper = lazyObject(() => require('@popperjs/core'));
@@ -159,7 +161,7 @@ export function initLibraryShims() {}
 
 const libBundle = {
     lodash, Fuse, DOMPurify, hljs, localforage, Handlebars, css, Bowser,
-    DiffMatchPatch, SVGInject, showdown, moment, seedrandom, Popper, droll,
+    DiffMatchPatch, SVGInject, showdown, MarkdownIt, katex, moment, seedrandom, Popper, droll,
     morphdom, slideToggle, chalk, yaml, chevrotain, gzipSync, gzip, sha256,
     getReadability, getDiff2Html, getQrTools,
     initialized: true,
@@ -167,7 +169,7 @@ const libBundle = {
 
 export {
     lodash, Fuse, DOMPurify, hljs, localforage, Handlebars, css, Bowser,
-    DiffMatchPatch, SVGInject, showdown, moment, seedrandom, Popper, droll,
+    DiffMatchPatch, SVGInject, showdown, MarkdownIt, katex, moment, seedrandom, Popper, droll,
     morphdom, slideToggle, chalk, yaml, chevrotain, gzipSync, gzip, sha256,
     qrcode, jsQR,
 };

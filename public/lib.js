@@ -17,6 +17,8 @@ import coreBundle, {
     DiffMatchPatch,
     SVGInject,
     showdown,
+    MarkdownIt,
+    katex,
     moment,
     seedrandom,
     Popper,
@@ -101,6 +103,14 @@ export function initLibraryShims() {
         // @ts-ignore
         window.showdown = showdown;
     }
+    if (!('MarkdownIt' in window)) {
+        // @ts-ignore
+        window.MarkdownIt = MarkdownIt;
+    }
+    if (!('katex' in window)) {
+        // @ts-ignore
+        window.katex = katex;
+    }
     if (!('moment' in window)) {
         // @ts-ignore
         window.moment = moment;
@@ -137,6 +147,8 @@ export {
     DiffMatchPatch,
     SVGInject,
     showdown,
+    MarkdownIt,
+    katex,
     moment,
     seedrandom,
     Popper,

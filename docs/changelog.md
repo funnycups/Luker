@@ -83,6 +83,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Fixed Docker container upgrades retaining stale Git build metadata and reporting outdated commits.
 - Blocked HTTP access to dot-prefixed hidden files and directories inside third-party extensions.
 - Restricted unauthenticated static access in multi-user mode to login page assets and unified third-party extension serving behind login authentication.
+- Added offline LaTeX math rendering across chat messages and AI Assistant, and upgraded AI Assistant to full Markdown rendering with nested formatting, syntax-highlighted code blocks, blockquotes, and tables.
 
 ### Connections & Models
 

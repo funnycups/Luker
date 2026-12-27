@@ -3461,6 +3461,8 @@ export function getContext() {
             lodash: LIB_BUNDLE.lodash,
             DiffMatchPatch: LIB_BUNDLE.DiffMatchPatch,
             showdown: LIB_BUNDLE.showdown,
+            MarkdownIt: LIB_BUNDLE.MarkdownIt,
+            katex: LIB_BUNDLE.katex,
             yaml: LIB_BUNDLE.yaml,
         },
         embeddingService: EmbeddingService,
