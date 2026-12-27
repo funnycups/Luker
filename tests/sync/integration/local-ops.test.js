@@ -108,7 +108,9 @@ describe('local sync operations', () => {
         B.write('worlds/w.json', 'K');
         const r1 = { ...withoutBackend(B.ctx), backendId: 'r1' };
         const r2 = { ...withoutBackend(B.ctx), backendId: 'r2' };
-        await commitLocalEdit(r1, async ({ files }) => ({ files: new Map(files).set(CONFLICTS_PATH, { oid: oid('a blob this repo never stored'), mode: '100644' }), message: 'dangling records' }));
+        await writeRecords(r1, { 'worlds/w.json': record('1') });
+        const metadata = (await mainFiles(r1)).get(CONFLICTS_PATH).oid;
+        fs.unlinkSync(path.join(getShadowPaths({ userRoot: B.userRoot, peerId: 'r1' }).gitDir, 'objects', metadata.slice(0, 2), metadata.slice(2)));
         await writeRecords(r2, { 'worlds/w.json': record('1') });
         const { conflicts, errors } = await readPendingState(ctxMap(['r1', r1], ['r2', r2]));
         expect(conflicts).toEqual([expect.objectContaining({ path: 'worlds/w.json', backends: ['r2'] })]);
