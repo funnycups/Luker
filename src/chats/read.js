@@ -1,12 +1,13 @@
 import path from 'node:path';
 
-import { getChatRepo, getGroupRepo } from '../storage/index.js';
+import { getChatRepo, getGroupRepo, getStorageEngine } from '../storage/index.js';
 import { UnreadableResourceError } from '../storage/errors.js';
 import { stripJsonlExt } from '../storage/name-validation.js';
 import { formatBytes, isPathUnderParent } from '../util.js';
 import { hasUnsafePathToken, resolveCharDirectory, resolveChatTarget, resolveHandle } from './common.js';
 import { ChatValidationError } from './errors.js';
 import { formatChatExport } from './importers.js';
+import { getNativeJsonEngine, isNativeJsonlFormatErrorCode } from './jsonl-native.js';
 import { ensureRecentChatIndex } from './recent-index.js';
 import {
     getMatchPreview,
@@ -145,6 +146,85 @@ export async function searchChats(owner, { query, charDir, groupId, all = false,
 
     const fragments = query ? String(query).trim().toLowerCase().split(/\s+/).filter(Boolean) : [];
     const limit = Number(max) > 0 ? Number(max) : Number.MAX_SAFE_INTEGER;
+
+    const nativeJson = getNativeJsonEngine();
+    const storageEngine = nativeJson ? getStorageEngine() : null;
+    const fsDirs = storageEngine?.kind === 'fs'
+        ? (typeof storageEngine._directoriesByHandle === 'function'
+            ? storageEngine._directoriesByHandle(handle)
+            : owner?.directories)
+        : null;
+
+    if (nativeJson && fsDirs?.chats && fsDirs?.groupChats && candidates.length > 0) {
+        const candidatePaths = candidates.map(({ entry }) => (
+            entry.key.isGroup
+                ? path.join(fsDirs.groupChats, `${entry.key.groupId ?? entry.key.name}.jsonl`)
+                : path.join(fsDirs.chats, entry.key.charDir, `${entry.key.name}.jsonl`)
+        ));
+        const allConfined = !fsDirs.root || candidatePaths.every((fp) => isPathUnderParent(fsDirs.root, fp));
+        if (allConfined) {
+            const batch = await nativeJson.searchJsonlFilesAsync(
+                candidatePaths,
+                query ? String(query) : '',
+                { matchAllFragments: true, fragments },
+            );
+            const results = [];
+            for (let i = 0; i < batch.length; i++) {
+                if (results.length >= limit) {
+                    break;
+                }
+                const { entry, avatar, group } = candidates[i];
+                const scan = batch[i];
+                if (!scan.ok) {
+                    if (scan.code === 'LUKER_JSONL_ENOENT') {
+                        continue;
+                    }
+                    if (isNativeJsonlFormatErrorCode(scan.code)) {
+                        console.warn(`searchChats: skipping unreadable chat ${entry.key.charDir || ''}/${entry.key.name}`, scan.error);
+                        continue;
+                    }
+                    throw new Error(scan.error || `Native JSONL search failed for ${scan.filePath}`);
+                }
+
+                const res = scan.result;
+                const messageCount = res.messageCount;
+                const isEmpty = messageCount === 0;
+                const matchedByText = Boolean(res.allFragmentsMatched);
+                const matchedMessage = res.completingMessage || '';
+                const loweredName = String(entry.key.name ?? '').toLowerCase();
+                const matchedByName = fragments.length === 0 || fragments.every(fragment => loweredName.includes(fragment));
+                const matched = matchedByText || matchedByName;
+
+                if (!matched) {
+                    continue;
+                }
+                if (query && isEmpty && !matchedByName) {
+                    continue;
+                }
+
+                const updatedAtMs = normalizeChatTimestampMs(entry.updatedAt);
+                const item = {
+                    file_name: `${entry.key.name}.jsonl`,
+                    file_size: formatBytes(res.serializedBytes),
+                    message_count: messageCount,
+                    is_empty: isEmpty,
+                    last_mes: res.lastMessageSendDate || new Date(updatedAtMs).toISOString(),
+                    preview_message: getPreviewMessage(res.lastMessageMes || ''),
+                };
+                if (matchedMessage) {
+                    item.match_message = getMatchPreview(matchedMessage, fragments);
+                }
+                if (avatar !== undefined) {
+                    item.avatar = avatar;
+                }
+                if (group !== undefined) {
+                    item.group = group;
+                }
+                results.push(item);
+            }
+            return results;
+        }
+    }
 
     const results = [];
     for (const { entry, avatar, group } of candidates) {
