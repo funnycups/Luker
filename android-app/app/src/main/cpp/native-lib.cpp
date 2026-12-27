@@ -7,6 +7,7 @@
 #include <thread>
 #include <vector>
 
+#include "luker_native.h"
 #include "node.h"
 
 extern "C" {
@@ -119,6 +120,9 @@ Java_com_luker_app_LukerRuntimeManager_startNodeWithArguments(JNIEnv *env, jobje
                 argv[i] = const_cast<char *>(args[i].c_str());
             }
             __android_log_print(ANDROID_LOG_INFO, LOG_TAG, "Node thread entered.");
+            luker_native_register_linked();
+            __android_log_print(ANDROID_LOG_INFO, LOG_TAG, "Registered linked native binding %s v%s (abi=%d).",
+                                LUKER_NATIVE_BINDING_NAME, luker_native_version(), luker_native_abi_version());
             int rc = node::Start(static_cast<int>(argv.size()), argv.data());
             __android_log_print(ANDROID_LOG_WARN, LOG_TAG, "Node runtime exited with code=%d", rc);
             g_node_running.store(false);

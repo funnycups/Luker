@@ -9,6 +9,14 @@ if(NOT LUKER_LITE_BUILD)
     set(CMAKE_CXX_STANDARD_REQUIRED ON)
     set(CMAKE_CXX_EXTENSIONS OFF)
 
+    set(LUKER_NATIVE_BUILD_STATIC ON CACHE BOOL "" FORCE)
+    set(LUKER_NATIVE_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+    set(LUKER_NATIVE_BUILD_NODE_ADDON OFF CACHE BOOL "" FORCE)
+    set(LUKER_NATIVE_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    add_subdirectory(
+            ${CMAKE_CURRENT_LIST_DIR}/../../../../../native-core
+            ${CMAKE_CURRENT_BINARY_DIR}/native-core)
+
     add_library(
             native-lib
             SHARED
@@ -36,6 +44,7 @@ if(NOT LUKER_LITE_BUILD)
 
     target_link_libraries(
             native-lib
+            luker_native_core
             c++_shared
             node
             ${log-lib})

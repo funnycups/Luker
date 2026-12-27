@@ -37,6 +37,7 @@ extern "C" bool luker_node_notify_resume(void) {
 #include <unistd.h>
 #include <vector>
 
+#include "luker_native.h"
 #include "node.h"
 #include "v8.h"
 
@@ -222,6 +223,11 @@ void node_thread_main(std::vector<std::string> argv) {
 
     v8::Isolate *isolate = setup->isolate();
     node::Environment *environment = setup->env();
+    node::AddLinkedBinding(
+        environment,
+        LUKER_NATIVE_BINDING_NAME,
+        luker_native_init,
+        NAPI_VERSION);
     {
         std::lock_guard<std::mutex> lock(g_mutex);
         g_environment = environment;

@@ -877,6 +877,43 @@ static const char *startEmbeddedNode(const char *params) {
   if (!dl_iterate_phdr(patchIouringSyscall, NULL))
     logWrite("[embed] io_uring patch: libnode.so not found in loaded objects");
 
+  /* Load the standalone libluker_native.so (linked against libnode.so rather
+   * than ArkTS libace_napi.z.so) and register its pure-C linked N-API binding
+   * before node::Start enters JS execution. */
+  {
+    typedef void (*luker_native_register_fn)(void);
+    char nativePath[MAX_LINE * 2];
+    void *nativeHandle = NULL;
+    const char *slash = strrchr(nodePath, '/');
+    if (slash) {
+      size_t dirLen = (size_t)(slash - nodePath);
+      if (dirLen + sizeof("/libluker_native.so") < sizeof(nativePath)) {
+        memcpy(nativePath, nodePath, dirLen);
+        snprintf(nativePath + dirLen, sizeof(nativePath) - dirLen, "/libluker_native.so");
+        nativeHandle = dlopen(nativePath, RTLD_NOW | RTLD_LOCAL);
+      }
+    }
+    if (!nativeHandle) {
+      nativeHandle = dlopen("libluker_native.so", RTLD_NOW | RTLD_LOCAL);
+    }
+    if (nativeHandle) {
+      dlerror();
+      luker_native_register_fn registerFn =
+          (luker_native_register_fn)dlsym(nativeHandle, "luker_native_register_linked");
+      const char *regErr = dlerror();
+      if (registerFn && !(regErr && regErr[0])) {
+        registerFn();
+        logWrite("[embed] registered linked native binding luker_native");
+      } else {
+        logWrite("[embed] dlsym(luker_native_register_linked) failed: %s",
+                 regErr ? regErr : "null sym");
+      }
+    } else {
+      const char *natErr = dlerror();
+      logWrite("[embed] libluker_native.so not loaded: %s", natErr ? natErr : "unknown");
+    }
+  }
+
   /* argv must outlive the thread — static storage. V8 flags:
    *  - --no-verify-heap : disables V8 heap verification on startup
    *    (defensive — avoids allocation checks that can fail under the

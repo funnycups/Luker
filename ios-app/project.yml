@@ -150,6 +150,27 @@ targetTemplates:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
 
 targets:
+  LukerNativeCore:
+    type: library.static
+    platform: iOS
+    deploymentTarget: "16.2"
+    settings:
+      base:
+        CLANG_CXX_LANGUAGE_STANDARD: gnu++20
+        GCC_PREPROCESSOR_DEFINITIONS:
+          - NAPI_VERSION=8
+          - "$(inherited)"
+        HEADER_SEARCH_PATHS:
+          - "$(SRCROOT)/../native-core/include"
+          - "$(SRCROOT)/../native-core/third_party/node-api-headers/include"
+          - "$(SRCROOT)/../native-core/third_party"
+    sources:
+      - path: ../native-core/src
+        excludes:
+          - "**/*.cmake"
+          - "**/*.md"
+          - "**/tests/**"
+
   Luker:
     templates:
       - LukerAppCommon
@@ -160,6 +181,7 @@ targets:
         HEADER_SEARCH_PATHS:
           - "$(SRCROOT)/vendor/include/node"
           - "$(SRCROOT)/vendor/include"
+          - "$(SRCROOT)/../native-core/include"
     sources:
       - path: Shared
       - path: Luker
@@ -172,6 +194,7 @@ targets:
         buildPhase: resources
         optional: true
     dependencies:
+      - target: LukerNativeCore
       - framework: vendor/NodeMobile.xcframework
         embed: true
       - target: LukerLiveActivityExtension
