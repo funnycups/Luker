@@ -100,6 +100,13 @@ describe('src/native/binding.js', () => {
         });
         expect(fromDesktop).toBeNull();
 
+        // Real host Node runtime without a statically linked luker_native module returns null cleanly.
+        const fromRealProcess = resolveNativeBinding({
+            env: {},
+            existsSync: () => false,
+        });
+        expect(fromRealProcess).toBeNull();
+
         expect(() => resolveNativeBinding({
             env: {},
             linkedBinding: () => {

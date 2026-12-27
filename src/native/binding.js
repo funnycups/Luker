@@ -14,9 +14,13 @@ let cachedBinding = undefined;
 
 function isMissingLinkedBindingError(error) {
     if (!error) return false;
+    if (error.code === 'ERR_INVALID_MODULE') {
+        return true;
+    }
     const message = String(error.message ?? error);
     return message.includes(`No such module: ${NATIVE_BINDING_NAME}`)
-        || message.includes(`No such binding: ${NATIVE_BINDING_NAME}`);
+        || message.includes(`No such binding: ${NATIVE_BINDING_NAME}`)
+        || message.includes(`No such binding was linked: ${NATIVE_BINDING_NAME}`);
 }
 
 function validateNativeBinding(binding, source) {
