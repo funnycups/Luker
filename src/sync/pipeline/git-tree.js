@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import git from 'isomorphic-git';
 
+import { getNativeGit, parseCommitTreeOid } from '../../native/sync-git.js';
 import { atomicFs } from './atomic-fs.js';
 
 /** @typedef {{ oid: string, mode: string }} TreeFile */
@@ -99,9 +100,33 @@ export async function readCommitEntries({ gitdir, commitOid }) {
     /** @type {Map<string, TreeFile>} */
     const rejected = new Map();
     if (!commitOid) return { files, rejected };
-    const { commit } = await git.readCommit({ fs: atomicFs, gitdir, oid: commitOid });
+
+    const nativeGit = getNativeGit();
+    const readRawObject = async (oid) => {
+        if (nativeGit) {
+            const obj = nativeGit.readObject(gitdir, oid);
+            if (!obj) {
+                throw Object.assign(new Error(`Could not find ${oid}`), { code: 'NotFoundError' });
+            }
+            return { object: obj.body, type: obj.type };
+        }
+        return git.readObject({ fs: atomicFs, gitdir, oid, format: 'content' });
+    };
+
+    let rootTreeOid;
+    if (nativeGit) {
+        const commitObj = await readRawObject(commitOid);
+        if (commitObj.type !== 'commit') {
+            throw new Error(`Expected git commit object for ${commitOid}, received ${commitObj.type}`);
+        }
+        rootTreeOid = parseCommitTreeOid(commitObj.object);
+    } else {
+        const { commit } = await git.readCommit({ fs: atomicFs, gitdir, oid: commitOid });
+        rootTreeOid = commit.tree;
+    }
+
     const collect = async (treeOid, prefix) => {
-        const { object, type } = await git.readObject({ fs: atomicFs, gitdir, oid: treeOid, format: 'content' });
+        const { object, type } = await readRawObject(treeOid);
         if (type !== 'tree') {
             throw new Error(`Expected git tree object for ${treeOid}, received ${type}`);
         }
@@ -114,7 +139,7 @@ export async function readCommitEntries({ gitdir, commitOid }) {
             else rejected.set(relPath, { oid: entry.oid, mode: entry.mode });
         }
     };
-    await collect(commit.tree, '');
+    await collect(rootTreeOid, '');
     return { files, rejected };
 }
 
@@ -195,6 +220,17 @@ export async function writeTreeFromFiles({ gitdir, files }) {
  * @returns {Promise<Buffer>}
  */
 export async function readBlobBytes({ gitdir, oid }) {
+    const nativeGit = getNativeGit();
+    if (nativeGit) {
+        const obj = nativeGit.readObject(gitdir, oid);
+        if (!obj) {
+            throw Object.assign(new Error(`Could not find ${oid}`), { code: 'NotFoundError' });
+        }
+        if (obj.type !== 'blob') {
+            throw new Error(`Expected git blob object for ${oid}, received ${obj.type}`);
+        }
+        return obj.body;
+    }
     const { blob } = await git.readBlob({ fs: atomicFs, gitdir, oid });
     return Buffer.from(blob);
 }

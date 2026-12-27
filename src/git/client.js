@@ -20,6 +20,7 @@ async function loadIsomorphicGit() {
 }
 
 import { gitHttpClient as http } from './http-client.js';
+import { getNativeGit } from '../native/sync-git.js';
 import { buildProxyEnvForUrl } from '../request-proxy.js';
 import { IS_MOBILE_RUNTIME } from '../runtime-capabilities.js';
 import { isGitMetadataSegment } from '../util.js';
@@ -261,6 +262,10 @@ async function listWorkdirFiles(dir) {
  * @returns {Promise<string | null>}
  */
 async function resolveHeadOidOrNull(dir) {
+    const nativeGit = getNativeGit();
+    if (nativeGit) {
+        return nativeGit.resolveHead(dir).oid ?? null;
+    }
     try {
         const git = await loadIsomorphicGit();
         return await git.resolveRef({ fs, dir, ref: 'HEAD' });
@@ -509,10 +514,19 @@ class IsomorphicGitClient {
         // they match the index produced no semantic change; roll the branch
         // pointer back to the previous commit and leave the orphan object for
         // git gc to reclaim.
-        const previousHeadOid = await resolveHeadOidOrNull(dir);
-        const previousTreeOid = previousHeadOid
-            ? (await git.readCommit({ fs, dir, oid: previousHeadOid })).commit.tree
-            : null;
+        const nativeGit = getNativeGit();
+        let previousHeadOid = null;
+        let previousTreeOid = null;
+        if (nativeGit) {
+            const inspected = nativeGit.inspectLocalRepo(dir);
+            previousHeadOid = inspected.headOid;
+            previousTreeOid = inspected.commit?.tree ?? null;
+        } else {
+            previousHeadOid = await resolveHeadOidOrNull(dir);
+            previousTreeOid = previousHeadOid
+                ? (await git.readCommit({ fs, dir, oid: previousHeadOid })).commit.tree
+                : null;
+        }
 
         const newOid = await git.commit({ fs, dir, message, author });
         const newCommit = await git.readCommit({ fs, dir, oid: newOid });
@@ -533,6 +547,16 @@ class IsomorphicGitClient {
      * @returns {Promise<GitCommitInfo[]>}
      */
     async log(dir, maxCount = 50) {
+        const nativeGit = getNativeGit();
+        if (nativeGit) {
+            const commits = nativeGit.readLog(dir, maxCount);
+            return commits.map(entry => ({
+                hash: entry.oid.substring(0, 7),
+                fullHash: entry.oid,
+                message: entry.message.trim(),
+                date: new Date(entry.authorTimestamp * 1000).toISOString(),
+            }));
+        }
         if (!(await resolveHeadOidOrNull(dir))) return [];
         const git = await loadIsomorphicGit();
         const commits = await git.log({ fs, dir, depth: maxCount });

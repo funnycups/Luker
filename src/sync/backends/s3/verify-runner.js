@@ -1,4 +1,8 @@
+import fs from 'node:fs/promises';
 import { Worker } from 'node:worker_threads';
+import { getNativeGit } from '../../../native/sync-git.js';
+import { syncError } from '../../errors.js';
+import { decryptObject, encryptObject } from './crypto.js';
 
 const WORKER_URL = new URL('./verify-worker.js', import.meta.url);
 
@@ -50,15 +54,80 @@ function ensureWorker() {
     return instance;
 }
 
+async function runNativeS3VerifyTask(nativeGit, op, payload) {
+    switch (op) {
+        case 'inspectPacks':
+            return nativeGit.verifyS3InspectPacksAsync(payload);
+        case 'verifyClosures':
+            return nativeGit.verifyS3ClosuresAsync({
+                gitDir: payload.gitDir,
+                oids: payload.oids,
+                generation: payload.generation ?? 0,
+            });
+        case 'evictClosureCache':
+            return nativeGit.evictS3ClosureCache(payload.gitDir);
+        case 'prepareIncomingPack': {
+            nativeGit.assertS3SafePath(payload.paths, payload.incomingFile);
+            const stat = await fs.lstat(payload.incomingFile);
+            if (!stat.isFile()) {
+                throw syncError('S3_PACK_INVALID', 'Invalid installed S3 pack');
+            }
+            const envelope = await fs.readFile(payload.incomingFile);
+            const pack = decryptObject({
+                key: Buffer.from(payload.key),
+                keyId: payload.keyId,
+                context: payload.context,
+                domain: 'pack',
+                relativeKey: payload.relativeKey,
+                envelope,
+            });
+            return nativeGit.prepareS3PackAsync({
+                paths: payload.paths,
+                qRoot: payload.qRoot,
+                pack,
+                knownObjects: payload.knownObjects,
+            });
+        }
+        case 'packAndEncryptObjects': {
+            const packed = await nativeGit.packS3ObjectsAsync({
+                gitDir: payload.gitDir,
+                oid: payload.oid,
+                remoteOid: payload.remoteOid ?? '',
+            });
+            if (packed.empty) {
+                return { empty: true };
+            }
+            const bytes = encryptObject({
+                key: Buffer.from(payload.key),
+                keyId: payload.keyId,
+                context: payload.context,
+                domain: 'pack',
+                relativeKey: payload.relativeKey,
+                plaintext: packed.packfile,
+            });
+            await fs.writeFile(payload.stagePath, bytes, { flag: 'wx', mode: 0o600 });
+            return { empty: false, size: bytes.length };
+        }
+        default:
+            throw new Error(`Unknown S3 verify worker op: ${op}`);
+    }
+}
+
 /**
- * Execute an S3 verification or pack task on the shared worker thread so
- * zlib inflation, hashing, and pack indexing never block the main event loop.
+ * Execute an S3 verification or pack task via the native C++20 libuv thread-pool
+ * engine when attached, or on the shared worker thread otherwise, so zlib
+ * inflation, hashing, and pack indexing never block the main event loop.
  *
  * @param {string} op
  * @param {object} payload
  * @returns {Promise<any>}
  */
 export function runS3VerifyTask(op, payload) {
+    const nativeGit = getNativeGit();
+    if (nativeGit) {
+        return runNativeS3VerifyTask(nativeGit, op, payload);
+    }
+
     const instance = ensureWorker();
     const id = nextId++;
     return new Promise((resolve, reject) => {
@@ -75,14 +144,30 @@ export function runS3VerifyTask(op, payload) {
 }
 
 /**
- * Evict worker-side closure cache for a removed shadow repository without
- * spawning a worker if none is running.
+ * Evict worker-side and native-side closure cache for a removed shadow
+ * repository without spawning a worker if none is running.
  *
  * @param {string} gitDir
  */
 export function evictWorkerClosureCache(gitDir) {
+    const nativeGit = getNativeGit();
+    if (nativeGit) {
+        nativeGit.evictS3ClosureCache(gitDir);
+    }
     if (!worker) return;
-    runS3VerifyTask('evictClosureCache', { gitDir }).catch(() => undefined);
+    const instance = worker;
+    const id = nextId++;
+    new Promise((resolve, reject) => {
+        pending.set(id, { resolve, reject });
+        syncWorkerRef();
+        try {
+            instance.postMessage({ id, op: 'evictClosureCache', payload: { gitDir } });
+        } catch (error) {
+            pending.delete(id);
+            syncWorkerRef();
+            reject(error);
+        }
+    }).catch(() => undefined);
 }
 
 /** Terminate the shared worker thread if it is currently running. */
