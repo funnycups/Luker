@@ -793,3 +793,102 @@ test.describe('core chat turns, swipes, edits, deletes, and generation controls'
         await finishAfterPersistence({ resources, page }, false);
     });
 });
+
+test.describe('Mobile chat IME scroll stability', () => {
+    test.use({
+        viewport: { width: 390, height: 844 },
+        userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36',
+        hasTouch: true,
+        isMobile: true,
+    });
+
+    test('mobile IME open and close preserves chat bottom scroll position', async ({ resources, page }) => {
+        const server = await startServer({ scope: resources, batchKey: 'chat', scenarioId: 'mobile-ime-scroll' });
+        markOnboarded({ dataRoot: server.dataRoot });
+
+        await awaitMainUI(page, server.baseURL);
+        await selectCharacterByName(page, 'Seraphina');
+        await expect(page.locator('#chat > .mes')).toHaveCount(1, { timeout: 10_000 });
+
+        const target = await page.evaluate(() => {
+            const ctx = window.Luker.getContext();
+            return { avatar: ctx.characters[ctx.characterId].avatar, chat: ctx.getCurrentChatId() };
+        });
+        const chatFile = resolve(server.dataRoot, 'default-user', 'chats', target.avatar.replace(/\.png$/, ''), `${target.chat}.jsonl`);
+        const existingLines = readFileSync(chatFile, 'utf8').trim().split('\n');
+        const headerLine = existingLines[0];
+        const paragraph = 'Seraphina studies the harbor beacon sweeping across the dark tide and checks the ledger for the night watch.';
+        const seededLines = [
+            headerLine,
+            ...Array.from({ length: 10 }, (_, idx) => JSON.stringify({
+                name: idx % 2 === 0 ? 'Seraphina' : 'User',
+                is_user: idx % 2 === 1,
+                is_system: false,
+                send_date: 'December 28, 2026 12:00am',
+                mes: idx === 9
+                    ? `Final turn #${idx}: ${paragraph}`
+                    : `Turn #${idx}: ${paragraph}\n\n${paragraph}\n\n${paragraph}`,
+                extra: {},
+            })),
+        ];
+        writeFileSync(chatFile, `${seededLines.join('\n')}\n`, 'utf8');
+
+        await reloadAndAwait(page, server.baseURL);
+        await selectCharacterByName(page, 'Seraphina');
+
+        await expect(page.locator('#chat > .mes')).toHaveCount(10, { timeout: 15_000 });
+        const lastMes = page.locator('#chat > .mes.last_mes');
+        await expect(lastMes).toBeInViewport({ timeout: 10_000 });
+        await expect.poll(() => page.evaluate(() => {
+            const chatEl = document.getElementById('chat');
+            return Math.round(chatEl.scrollHeight - chatEl.clientHeight - chatEl.scrollTop);
+        }), { timeout: 10_000 }).toBeLessThanOrEqual(5);
+
+        await page.evaluate(() => {
+            window.__minRootWidthDuringIme = Math.round(document.documentElement.getBoundingClientRect().width);
+            const observer = new MutationObserver(() => {
+                const width = Math.round(document.documentElement.getBoundingClientRect().width);
+                if (width < window.__minRootWidthDuringIme) {
+                    window.__minRootWidthDuringIme = width;
+                }
+            });
+            observer.observe(document.documentElement, { attributes: true, attributeFilter: ['style'] });
+            window.__stopRootWidthObserver = () => observer.disconnect();
+        });
+
+        const waitForViewportResizeToSettle = async (expectedHeight) => {
+            await page.waitForFunction(
+                (h) => document.documentElement.style.getPropertyValue('--doc-height') === `${h}px`
+                    && document.documentElement.style.position === '',
+                expectedHeight,
+                { timeout: 5_000 },
+            );
+            await page.evaluate(() => new Promise((done) => {
+                requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(done)));
+            }));
+        };
+
+        await page.locator('#send_textarea').click();
+        await page.setViewportSize({ width: 390, height: 480 });
+        await waitForViewportResizeToSettle(480);
+
+        await page.evaluate(() => document.getElementById('send_textarea')?.blur());
+        await page.setViewportSize({ width: 390, height: 844 });
+        await waitForViewportResizeToSettle(844);
+
+        const after = await page.evaluate(() => {
+            window.__stopRootWidthObserver?.();
+            delete window.__stopRootWidthObserver;
+            const chatEl = document.getElementById('chat');
+            return {
+                scrollTop: Math.round(chatEl.scrollTop),
+                distFromBottom: Math.round(chatEl.scrollHeight - chatEl.clientHeight - chatEl.scrollTop),
+                minRootWidth: window.__minRootWidthDuringIme,
+            };
+        });
+        await expect(lastMes).toBeInViewport();
+        expect(after.scrollTop).toBeGreaterThan(0);
+        expect(after.distFromBottom).toBeLessThanOrEqual(5);
+        expect(after.minRootWidth).toBeGreaterThan(0);
+    });
+});

@@ -153,6 +153,10 @@ html {
     -webkit-transform: translateZ(0);
     -webkit-backface-visibility: hidden;
     -webkit-perspective: 1000;
+    /* Keep root at full viewport width so transient position: fixed toggles
+       on mobile resize do not shrink-to-fit the transformed containing block
+       to 0px and clip fixed/scroll descendants out of view. */
+    width: 100%;
     /* Keep root viewport non-scrollable so programmatic scrollIntoView/focus
        cannot shift fixed overlays off-screen when body has overflow: hidden. */
     overflow: hidden;
@@ -1539,6 +1543,12 @@ body .panelControlBar {
     width: 100%;
     color: var(--SmartThemeBodyColor);
     position: relative;
+}
+
+/* Prevent column flex shrinking from collapsing off-screen messages whose
+ * content-visibility: auto applies size containment (min-height: auto -> 0). */
+#chat > .mes {
+    flex-shrink: 0;
 }
 
 /* Defer off-screen layout and paint for historical chat messages while keeping
