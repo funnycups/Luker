@@ -197,7 +197,7 @@ Configure the interface layout, shared AI connection and generation preset, skil
 
 ## Automatic Performance Monitoring
 
-Luker monitors page responsiveness across browsers, desktop, Android, iOS, and HarmonyOS. It watches for event-handler blocking, sustained long frames, abnormal page node growth, critical system memory pressure, and recovered page renderer exits. After repeated renderer exits within a short window, automatic reloads pause.
+Luker monitors page responsiveness across browsers, desktop, Android, iOS, and HarmonyOS. It watches for event-handler blocking, sustained long frames, critical system memory pressure, and recovered page renderer exits. After repeated renderer exits within a short window, automatic reloads pause.
 
 When an issue crosses alert thresholds, a single centered alert dialog opens with preliminary clues and action buttons:
 

@@ -9,14 +9,12 @@ const MANUAL_PROFILER_STATE_KEY = '__lukerSelfProfilerState';
 const KNOWN_ALERT_KINDS = new Set([
     'event_blocking',
     'sustained_long_frames',
-    'dom_growth',
     'memory_pressure',
     'renderer_recovered',
 ]);
 const PROFILE_ELIGIBLE_ALERT_KINDS = new Set([
     'event_blocking',
     'sustained_long_frames',
-    'dom_growth',
 ]);
 
 let activeDialogOpen = false;
@@ -43,8 +41,6 @@ function getAlertTitle(kind) {
             return t`Performance alert: event blocking`;
         case 'sustained_long_frames':
             return t`Performance alert: sustained long frames`;
-        case 'dom_growth':
-            return t`Performance alert: abnormal DOM growth`;
         case 'memory_pressure':
             return t`Performance alert: memory pressure`;
         case 'renderer_recovered':
@@ -60,8 +56,6 @@ function getAlertBadge(kind) {
             return t`Event blocking`;
         case 'sustained_long_frames':
             return t`Long frames`;
-        case 'dom_growth':
-            return t`DOM growth`;
         case 'memory_pressure':
             return t`Memory pressure`;
         case 'renderer_recovered':
@@ -171,14 +165,6 @@ function buildPreliminaryClues(alert, report) {
                 value: t`Main page ${mainNodes} nodes, total ${totalNodes} nodes`,
             });
         }
-    } else if (alert?.kind === 'dom_growth' && Number.isFinite(alert.totalNodes)) {
-        const totalNodes = Math.round(alert.totalNodes);
-        const netGrowth = Math.round(Number.isFinite(alert.netGrowthNodes) ? alert.netGrowthNodes : 0);
-        const windowSec = Math.round(Number.isFinite(alert.windowSec) ? alert.windowSec : 0);
-        clues.push({
-            label: t`DOM trend`,
-            value: t`Total ${totalNodes} nodes, net growth +${netGrowth} over ${windowSec} s`,
-        });
     }
 
     const previousExit = alert?.kind === 'renderer_recovered'

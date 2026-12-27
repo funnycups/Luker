@@ -5,10 +5,9 @@ import { createLongFrameObserver, pickPrimaryLongFrameScript } from '../../publi
 import { aggregateProfilerTrace, runOnDemandSelfProfile } from '../../public/scripts/performance/self-profile-sampler.js';
 
 describe('DOM probe, LongFrame observer, and on-demand Self-Profiler', () => {
-    test('detects monotonic iframe DOM growth across 3 samples and tolerates cross-origin SecurityError (Review Focus #2)', () => {
+    test('tracks DOM and same-origin iframe trend window while tolerating cross-origin SecurityError', () => {
         let clock = 0;
         let iframeNodes = 10_000;
-        const alerts = [];
         const sameOriginFrame = {
             id: 'card-frame',
             src: '',
@@ -39,51 +38,24 @@ describe('DOM probe, LongFrame observer, and on-demand Self-Profiler', () => {
             querySelectorAll: () => { throw new Error('querySelectorAll must not be called'); },
         };
 
-        const probe = createDomProbe({ documentRef: fakeDoc, now: () => clock, onAlert: (a) => alerts.push(a) });
+        const probe = createDomProbe({ documentRef: fakeDoc, now: () => clock });
         probe.sampleNow();
         clock += 10_000; iframeNodes += 2500; probe.sampleNow();
         clock += 10_000; iframeNodes += 2600; probe.sampleNow();
         clock += 10_000; iframeNodes += 2600; probe.sampleNow();
 
-        expect(alerts).toHaveLength(1);
-        expect(alerts[0].kind).toBe('dom_growth');
         const trend = probe.getTrendSnapshot();
+        expect(trend.samples).toHaveLength(4);
+        expect(trend).toMatchObject({
+            mainNodes: 4000,
+            iframeTotalNodes: 17_700,
+            totalNodes: 21_700,
+            netGrowthNodes: 7700,
+            windowSec: 30,
+        });
         expect(trend.iframes[0]).toMatchObject({ id: 'card-frame', isSrcdoc: true, crossOrigin: false, nodes: 17_700 });
         expect(trend.iframes[1]).toMatchObject({ id: 'x-frame', crossOrigin: true, nodes: null });
         expect(probe.getInjectedScripts()).toEqual([{ src: 'https://cdn.example/a.js', async: true, defer: false }]);
-    });
-
-    test('does not alert on static large chat (>80000 nodes with zero growth)', () => {
-        let clock = 0;
-        const alerts = [];
-        const fakeDoc = {
-            visibilityState: 'visible',
-            getElementsByTagName: (tag) => (tag === '*' ? { length: 90_000 } : []),
-        };
-        const probe = createDomProbe({ documentRef: fakeDoc, now: () => clock, onAlert: (a) => alerts.push(a) });
-        for (let i = 0; i < 4; i++) {
-            probe.sampleNow();
-            clock += 10_000;
-        }
-        expect(alerts).toHaveLength(0);
-    });
-
-    test('alerts when total nodes exceed 80000 with steady positive growth even below 5000 net delta', () => {
-        let clock = 0;
-        let mainNodes = 80_000;
-        const alerts = [];
-        const fakeDoc = {
-            visibilityState: 'visible',
-            getElementsByTagName: (tag) => (tag === '*' ? { length: mainNodes } : []),
-        };
-        const probe = createDomProbe({ documentRef: fakeDoc, now: () => clock, onAlert: (a) => alerts.push(a) });
-        probe.sampleNow();
-        clock += 10_000; mainNodes += 100; probe.sampleNow();
-        clock += 10_000; mainNodes += 100; probe.sampleNow();
-        clock += 10_000; mainNodes += 100; probe.sampleNow();
-
-        expect(alerts).toHaveLength(1);
-        expect(alerts[0]).toMatchObject({ kind: 'dom_growth', triggerRule: 'high_water_growth', totalNodes: 80_300 });
     });
 
     test('collects per-drawer and chat node counts via getElementsByTagName without calling querySelectorAll', () => {
@@ -422,12 +394,11 @@ describe('DOM probe, LongFrame observer, and on-demand Self-Profiler', () => {
         }]);
     });
 
-    test('disambiguates duplicate iframe src keys and srcdoc fallback suspectKey labels', () => {
+    test('disambiguates duplicate iframe src and srcdoc keys in trend snapshots and captureDiff', () => {
         let clock = 0;
         let dupFrameTwoNodes = 1000;
         let srcdocZeroNodes = 1000;
         let srcdocOneNodes = 1000;
-        const dupAlerts = [];
         const dupDoc = {
             visibilityState: 'visible',
             getElementsByTagName: (tag) => {
@@ -456,26 +427,16 @@ describe('DOM probe, LongFrame observer, and on-demand Self-Profiler', () => {
             },
         };
 
-        const dupProbe = createDomProbe({ documentRef: dupDoc, now: () => clock, onAlert: (a) => dupAlerts.push(a) });
+        const dupProbe = createDomProbe({ documentRef: dupDoc, now: () => clock });
         const baseline = dupProbe.sampleNow();
-        clock += 10_000; dupFrameTwoNodes += 2000; dupProbe.sampleNow();
-        clock += 10_000; dupFrameTwoNodes += 2000; dupProbe.sampleNow();
-        clock += 10_000; dupFrameTwoNodes += 2000; dupProbe.sampleNow();
+        clock += 10_000; dupFrameTwoNodes += 6000; dupProbe.sampleNow();
 
-        expect(dupAlerts).toHaveLength(1);
-        expect(dupAlerts[0]).toMatchObject({
-            kind: 'dom_growth',
-            triggerRule: 'monotonic_growth',
-            suspectKey: 'dom_growth|iframe:https://dup.example/widget#1',
-            netGrowthNodes: 6000,
-        });
         const diff = dupProbe.captureDiff(baseline);
         expect(diff.iframeDeltas.map((f) => ({ key: f.key, beforeNodes: f.beforeNodes, afterNodes: f.afterNodes, deltaNodes: f.deltaNodes }))).toEqual([
             { key: 'src:https://dup.example/widget', beforeNodes: 1000, afterNodes: 1000, deltaNodes: 0 },
             { key: 'src:https://dup.example/widget#1', beforeNodes: 1000, afterNodes: 7000, deltaNodes: 6000 },
         ]);
 
-        const srcdocAlerts = [];
         const srcdocDoc = {
             visibilityState: 'visible',
             getElementsByTagName: (tag) => {
@@ -503,27 +464,24 @@ describe('DOM probe, LongFrame observer, and on-demand Self-Profiler', () => {
                 return [];
             },
         };
-        const srcdocProbe = createDomProbe({ documentRef: srcdocDoc, now: () => clock, onAlert: (a) => srcdocAlerts.push(a) });
-        srcdocProbe.sampleNow();
-        clock += 10_000; srcdocZeroNodes += 2000; srcdocProbe.sampleNow();
-        clock += 10_000; srcdocZeroNodes += 2000; srcdocProbe.sampleNow();
-        clock += 10_000; srcdocZeroNodes += 2000; srcdocProbe.sampleNow();
-        srcdocProbe.sampleNow();
-        clock += 10_000; srcdocOneNodes += 2000; srcdocProbe.sampleNow();
-        clock += 10_000; srcdocOneNodes += 2000; srcdocProbe.sampleNow();
-        clock += 10_000; srcdocOneNodes += 2000; srcdocProbe.sampleNow();
+        const srcdocProbe = createDomProbe({ documentRef: srcdocDoc, now: () => clock });
+        const srcdocBaseline = srcdocProbe.sampleNow();
+        clock += 10_000; srcdocZeroNodes += 1500; srcdocOneNodes += 3000; srcdocProbe.sampleNow();
 
-        expect(srcdocAlerts.map((a) => a.suspectKey)).toEqual([
-            'dom_growth|iframe:about:srcdoc#0',
-            'dom_growth|iframe:about:srcdoc#1',
+        expect(srcdocProbe.getTrendSnapshot().iframes.map((f) => f.key)).toEqual([
+            'srcdoc:0',
+            'srcdoc:1',
+        ]);
+        expect(srcdocProbe.captureDiff(srcdocBaseline).iframeDeltas.map((f) => ({ key: f.key, deltaNodes: f.deltaNodes }))).toEqual([
+            { key: 'srcdoc:0', deltaNodes: 1500 },
+            { key: 'srcdoc:1', deltaNodes: 3000 },
         ]);
     });
 
-    test('alerts on combined multi-iframe monotonic growth >= 5000 even when totalNodes < 80000', () => {
+    test('aggregates multiple same-origin iframes and slides the trend sample window', () => {
         let clock = 0;
         let frameA = 1000;
         let frameB = 1000;
-        const alerts = [];
         const fakeDoc = {
             visibilityState: 'visible',
             getElementsByTagName: (tag) => {
@@ -551,19 +509,21 @@ describe('DOM probe, LongFrame observer, and on-demand Self-Profiler', () => {
                 return [];
             },
         };
-        const probe = createDomProbe({ documentRef: fakeDoc, now: () => clock, onAlert: (a) => alerts.push(a) });
+        const probe = createDomProbe({ documentRef: fakeDoc, now: () => clock });
         probe.sampleNow();
         clock += 10_000; frameA += 1000; frameB += 1000; probe.sampleNow();
         clock += 10_000; frameA += 1000; frameB += 1000; probe.sampleNow();
         clock += 10_000; frameA += 1000; frameB += 1000; probe.sampleNow();
+        clock += 10_000; frameA += 500; frameB += 500; probe.sampleNow();
 
-        expect(alerts).toHaveLength(1);
-        expect(alerts[0]).toMatchObject({
-            kind: 'dom_growth',
-            triggerRule: 'monotonic_growth',
-            suspectKey: 'dom_growth|total',
-            netGrowthNodes: 6000,
-            totalNodes: 10_000,
+        const trend = probe.getTrendSnapshot();
+        expect(trend.samples.map((s) => s.at)).toEqual([10_000, 20_000, 30_000, 40_000]);
+        expect(trend).toMatchObject({
+            mainNodes: 2000,
+            iframeTotalNodes: 9000,
+            totalNodes: 11_000,
+            netGrowthNodes: 5000,
+            windowSec: 30,
         });
     });
 
@@ -731,7 +691,6 @@ describe('DOM probe, LongFrame observer, and on-demand Self-Profiler', () => {
         let clock = 0;
         let mainNodes = 100;
         let iframeNodes = 50;
-        const alerts = [];
         const fakeDoc = {
             visibilityState: 'visible',
             getElementsByTagName: (tag) => {
@@ -750,7 +709,7 @@ describe('DOM probe, LongFrame observer, and on-demand Self-Profiler', () => {
             },
         };
 
-        const probe = createDomProbe({ documentRef: fakeDoc, now: () => clock, onAlert: (a) => alerts.push(a) });
+        const probe = createDomProbe({ documentRef: fakeDoc, now: () => clock });
         const snap = probe.readSnapshot();
         expect(snap).toMatchObject({ mainNodes: 100, iframeTotalNodes: 50, totalNodes: 150 });
         expect(probe.getTrendSnapshot().samples).toHaveLength(0);
@@ -765,7 +724,6 @@ describe('DOM probe, LongFrame observer, and on-demand Self-Profiler', () => {
             afterNodes: 50,
             deltaNodes: null,
         });
-        expect(alerts).toHaveLength(0);
 
         clock += 10_000;
         mainNodes = 120;

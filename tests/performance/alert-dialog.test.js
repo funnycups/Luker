@@ -53,9 +53,9 @@ describe('Performance alert dialog routing & preflight', () => {
         expect(hasConfiguredWorkbenchAi(ctx, workbenchApi)).toBe(false);
 
         const res = await routePerformanceAlertToWorkbench({
-            alert: { kind: 'dom_growth', summary: 'DOM growth' },
+            alert: { kind: 'sustained_long_frames', summary: 'Long frames' },
             watchdog: {
-                buildReport: async () => ({ trigger: { kind: 'dom_growth', summary: 'DOM growth' }, environment: { platform: 'web' } }),
+                buildReport: async () => ({ trigger: { kind: 'sustained_long_frames', summary: 'Long frames' }, environment: { platform: 'web' } }),
                 runProfile: async () => ({ ok: true }),
             },
             workbenchApi,
@@ -71,7 +71,7 @@ describe('Performance alert dialog routing & preflight', () => {
         expect(notices).toHaveLength(1);
     });
 
-    test('skips 3s Self-Profiler for renderer_recovered and memory_pressure, runs 3s profile for dom_growth and respects cancel', async () => {
+    test('skips 3s Self-Profiler for renderer_recovered and memory_pressure, runs 3s profile for sustained_long_frames and respects cancel', async () => {
         const profileCalls = [];
         const opened = [];
         const workbenchApi = {
@@ -106,12 +106,12 @@ describe('Performance alert dialog routing & preflight', () => {
 
         const controller = new AbortController();
         await routePerformanceAlertToWorkbench({
-            alert: { kind: 'dom_growth', summary: 'DOM growth' },
+            alert: { kind: 'sustained_long_frames', summary: 'Long frames' },
             watchdog: {
-                buildReport: async () => ({ trigger: { kind: 'dom_growth', summary: 'DOM growth' }, environment: { platform: 'web' } }),
+                buildReport: async () => ({ trigger: { kind: 'sustained_long_frames', summary: 'Long frames' }, environment: { platform: 'web' } }),
                 runProfile: async (opts) => {
                     profileCalls.push(opts);
-                    return { report: { trigger: { kind: 'dom_growth', summary: 'DOM growth' }, environment: { platform: 'web' } }, profile: { ok: true } };
+                    return { report: { trigger: { kind: 'sustained_long_frames', summary: 'Long frames' }, environment: { platform: 'web' } }, profile: { ok: true } };
                 },
             },
             workbenchApi,
@@ -141,12 +141,12 @@ describe('Performance alert dialog routing & preflight', () => {
     test('awaits workbenchApi.open and throws on rejected, null, or opened=false responses', async () => {
         const notices = [];
         const watchdog = {
-            buildReport: async () => ({ trigger: { kind: 'dom_growth', summary: 'DOM growth' }, environment: { platform: 'web' } }),
+            buildReport: async () => ({ trigger: { kind: 'sustained_long_frames', summary: 'Long frames' }, environment: { platform: 'web' } }),
         };
         const ctx = { chatCompletionSettings: { chat_completion_source: '' } };
 
         await expect(routePerformanceAlertToWorkbench({
-            alert: { kind: 'dom_growth', summary: 'DOM growth' },
+            alert: { kind: 'sustained_long_frames', summary: 'Long frames' },
             watchdog,
             workbenchApi: {
                 getAiAssignment: () => ({ connection: '', preset: '', defaultConnection: '', defaultPreset: '' }),
@@ -159,7 +159,7 @@ describe('Performance alert dialog routing & preflight', () => {
         expect(notices).toHaveLength(0);
 
         await expect(routePerformanceAlertToWorkbench({
-            alert: { kind: 'dom_growth', summary: 'DOM growth' },
+            alert: { kind: 'sustained_long_frames', summary: 'Long frames' },
             watchdog,
             workbenchApi: {
                 getAiAssignment: () => ({ connection: 'my-conn', preset: '', defaultConnection: '', defaultPreset: '' }),
@@ -170,7 +170,7 @@ describe('Performance alert dialog routing & preflight', () => {
         })).rejects.toThrow('Failed to open Workbench Ask panel.');
 
         await expect(routePerformanceAlertToWorkbench({
-            alert: { kind: 'dom_growth', summary: 'DOM growth' },
+            alert: { kind: 'sustained_long_frames', summary: 'Long frames' },
             watchdog,
             workbenchApi: {
                 getAiAssignment: () => ({ connection: 'my-conn', preset: '', defaultConnection: '', defaultPreset: '' }),

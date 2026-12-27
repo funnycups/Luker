@@ -28,13 +28,9 @@ export const PERF_THRESHOLDS = Object.freeze({
     LOAF_SINGLE_FRAME_ALERT_MS: 1_000,
     // Foreground idle interval (ms) between DOM and same-origin iframe node-count probes.
     DOM_PROBE_INTERVAL_MS: 10_000,
-    // Number of consecutive probes required to confirm a monotonic DOM growth slope.
-    DOM_MONOTONIC_SAMPLES: 3,
-    // Net node growth across DOM_MONOTONIC_SAMPLES consecutive probes that triggers a dom_growth alert.
-    DOM_NET_GROWTH_ALERT: 5_000,
-    // Total node count high-water mark that triggers a dom_growth alert when paired with positive growth.
-    DOM_TOTAL_NODES_ALERT: 80_000,
-    // Post-APP_READY grace period (ms) suppressing runtime lag and DOM growth alerts during initialization.
+    // Sliding sample count retained in DOM trend snapshots (4 samples span ~30 s at DOM_PROBE_INTERVAL_MS) for diagnostic context.
+    DOM_TREND_WINDOW_SAMPLES: 4,
+    // Post-APP_READY grace period (ms) suppressing runtime lag alerts during initialization.
     STARTUP_GRACE_MS: 15_000,
     // Session-level cooldown (ms) after dismissing an alert for the same category or suspect source.
     ALERT_COOLDOWN_MS: 600_000,

@@ -9,7 +9,7 @@ import { runOnDemandSelfProfile } from './self-profile-sampler.js';
 import { PERF_THRESHOLDS } from './thresholds.js';
 
 const NODE_MEMORY_URL = '/api/debug/capture/memory';
-const FRONTEND_ALERT_KINDS = new Set(['event_blocking', 'sustained_long_frames', 'dom_growth']);
+const FRONTEND_ALERT_KINDS = new Set(['event_blocking', 'sustained_long_frames']);
 // Coalesces bursts of continuous window resize events into a single UI context record per 100 ms.
 const UI_RESIZE_COALESCE_MS = 100;
 
@@ -361,7 +361,6 @@ export function createPerformanceWatchdog(deps = {}) {
     const domProbe = deps.domProbe ?? createDomProbe({
         documentRef,
         now,
-        onAlert: handleAlert,
     });
     const longFrameObserver = deps.longFrameObserver ?? createLongFrameObserver({
         PerformanceObserverCtor: deps.PerformanceObserverCtor,

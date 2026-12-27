@@ -96,28 +96,16 @@ function cloneTopContainers(topContainers) {
     };
 }
 
-function isStrictlyIncreasing(values) {
-    if (values.length < 2) {
-        return false;
-    }
-    for (let i = 1; i < values.length; i += 1) {
-        if (values[i] <= values[i - 1]) {
-            return false;
-        }
-    }
-    return true;
-}
-
 /**
  * Creates a low-frequency DOM and same-origin iframe node-count probe that
- * runs during foreground idle periods and detects monotonic node growth.
+ * runs during foreground idle periods to collect diagnostic trend context for
+ * performance reports and real lag/memory alerts.
  * Uses getElementsByTagName('*').length and never calls querySelectorAll('*').
  *
  * @param {{
  *   documentRef?: Document | null,
  *   now?: () => number,
  *   scheduleIdle?: (callback: () => void) => unknown,
- *   onAlert?: (alert: object) => void,
  * }} [options]
  */
 export function createDomProbe(options = {}) {
@@ -126,10 +114,9 @@ export function createDomProbe(options = {}) {
         : (typeof document !== 'undefined' ? document : null);
     const now = typeof options.now === 'function' ? options.now : defaultNow;
     const customScheduleIdle = typeof options.scheduleIdle === 'function' ? options.scheduleIdle : null;
-    const onAlert = typeof options.onAlert === 'function' ? options.onAlert : null;
 
-    // Algorithm structure window: 1 baseline plus DOM_MONOTONIC_SAMPLES consecutive probe intervals.
-    const requiredWindowSamples = PERF_THRESHOLDS.DOM_MONOTONIC_SAMPLES + 1;
+    // Algorithm structure window: retain recent probes for diagnostic trend snapshots.
+    const trendWindowSamples = PERF_THRESHOLDS.DOM_TREND_WINDOW_SAMPLES;
     /** @type {Array<{ at: number, atIso: string, mainNodes: number, iframeTotalNodes: number, totalNodes: number, iframes: Array<{ index: number, key: string, occurrence: number, id: string, src: string, className: string, isSrcdoc: boolean, crossOrigin: boolean, nodes: number | null }> }>} */
     const samples = [];
 
@@ -224,129 +211,12 @@ export function createDomProbe(options = {}) {
         };
     }
 
-    function evaluateGrowthAlert() {
-        if (!onAlert || samples.length < requiredWindowSamples) {
-            return;
-        }
-
-        const first = samples[0];
-        const latest = samples[samples.length - 1];
-        const windowSec = Math.max(0, (latest.at - first.at) / 1000);
-
-        /** @type {Array<{ triggerRule: string, suspectKey: string, target: string, netGrowthNodes: number, totalNodes: number, mainNodes: number, iframe?: object }>} */
-        const monotonicCandidates = [];
-
-        const mainSeries = samples.map((s) => s.mainNodes);
-        const mainNet = latest.mainNodes - first.mainNodes;
-        if (isStrictlyIncreasing(mainSeries) && mainNet >= PERF_THRESHOLDS.DOM_NET_GROWTH_ALERT) {
-            monotonicCandidates.push({
-                triggerRule: 'monotonic_growth',
-                suspectKey: 'dom_growth|main',
-                target: 'main document',
-                netGrowthNodes: mainNet,
-                totalNodes: latest.totalNodes,
-                mainNodes: latest.mainNodes,
-            });
-        }
-
-        for (const frame of latest.iframes) {
-            if (frame.crossOrigin || frame.nodes === null) {
-                continue;
-            }
-            const series = [];
-            let complete = true;
-            for (const sample of samples) {
-                const match = sample.iframes.find((candidate) => candidate.key === frame.key);
-                if (!match || match.crossOrigin || match.nodes === null) {
-                    complete = false;
-                    break;
-                }
-                series.push(match.nodes);
-            }
-            if (!complete) {
-                continue;
-            }
-            const frameNet = series[series.length - 1] - series[0];
-            if (isStrictlyIncreasing(series) && frameNet >= PERF_THRESHOLDS.DOM_NET_GROWTH_ALERT) {
-                const frameLabel = frame.id
-                    ? (frame.occurrence > 0 ? `${frame.id}#${frame.occurrence}` : frame.id)
-                    : (frame.src
-                        ? (frame.occurrence > 0 ? `${frame.src}#${frame.occurrence}` : frame.src)
-                        : (frame.isSrcdoc ? `about:srcdoc#${frame.index}` : `iframe[${frame.index}]`));
-                monotonicCandidates.push({
-                    triggerRule: 'monotonic_growth',
-                    suspectKey: `dom_growth|iframe:${frameLabel}`,
-                    target: `iframe (${frameLabel})`,
-                    netGrowthNodes: frameNet,
-                    totalNodes: latest.totalNodes,
-                    mainNodes: latest.mainNodes,
-                    iframe: { ...frame },
-                });
-            }
-        }
-
-        if (monotonicCandidates.length > 0) {
-            monotonicCandidates.sort((a, b) => b.netGrowthNodes - a.netGrowthNodes);
-            const winner = monotonicCandidates[0];
-            onAlert({
-                kind: 'dom_growth',
-                triggerRule: winner.triggerRule,
-                suspectKey: winner.suspectKey,
-                target: winner.target,
-                netGrowthNodes: winner.netGrowthNodes,
-                windowSec,
-                mainNodes: winner.mainNodes,
-                totalNodes: winner.totalNodes,
-                iframe: winner.iframe ?? null,
-                summary: `DOM nodes in ${winner.target} grew monotonically by +${winner.netGrowthNodes} over ${Math.round(windowSec)} s`,
-                at: latest.at,
-            });
-            return;
-        }
-
-        const totalSeries = samples.map((s) => s.totalNodes);
-        const totalNet = latest.totalNodes - first.totalNodes;
-        if (isStrictlyIncreasing(totalSeries) && totalNet >= PERF_THRESHOLDS.DOM_NET_GROWTH_ALERT) {
-            onAlert({
-                kind: 'dom_growth',
-                triggerRule: 'monotonic_growth',
-                suspectKey: 'dom_growth|total',
-                target: 'page total',
-                netGrowthNodes: totalNet,
-                windowSec,
-                mainNodes: latest.mainNodes,
-                totalNodes: latest.totalNodes,
-                iframe: null,
-                summary: `Total DOM nodes grew monotonically by +${totalNet} over ${Math.round(windowSec)} s`,
-                at: latest.at,
-            });
-            return;
-        }
-
-        if (latest.totalNodes >= PERF_THRESHOLDS.DOM_TOTAL_NODES_ALERT && isStrictlyIncreasing(totalSeries)) {
-            onAlert({
-                kind: 'dom_growth',
-                triggerRule: 'high_water_growth',
-                suspectKey: 'dom_growth|total',
-                target: 'page total',
-                netGrowthNodes: totalNet,
-                windowSec,
-                mainNodes: latest.mainNodes,
-                totalNodes: latest.totalNodes,
-                iframe: null,
-                summary: `Total DOM nodes reached ${latest.totalNodes} with sustained growth (+${totalNet} over ${Math.round(windowSec)} s)`,
-                at: latest.at,
-            });
-        }
-    }
-
     function sampleNow() {
         const snapshot = readSnapshot();
         samples.push(snapshot);
-        if (samples.length > requiredWindowSamples) {
-            samples.splice(0, samples.length - requiredWindowSamples);
+        if (samples.length > trendWindowSamples) {
+            samples.splice(0, samples.length - trendWindowSamples);
         }
-        evaluateGrowthAlert();
         return {
             ...snapshot,
             iframes: snapshot.iframes.map((f) => ({ ...f })),

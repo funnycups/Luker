@@ -8,7 +8,7 @@ import { handlePerfReport, handleReadPerfReport } from '../../public/scripts/ai-
 
 describe('/runtime/perf/report.json & Page Bridge perf actions', () => {
     test('exposes /runtime/perf/report.json read-only via pageRpc and fails explicitly when bridge is unavailable', async () => {
-        const sampleReport = { schemaVersion: 1, trigger: { kind: 'dom_growth', summary: 'growth' } };
+        const sampleReport = { schemaVersion: 1, trigger: { kind: 'sustained_long_frames', summary: 'long frames' } };
         const mount = createRuntimeMount({
             owner: { handle: 'default-user' },
             pageRpc: async (action) => {

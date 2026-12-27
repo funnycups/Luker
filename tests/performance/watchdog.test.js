@@ -776,7 +776,7 @@ describe('PerformanceWatchdog coordinator', () => {
         expect(subsequentReport.selfProfile).toEqual(firstRun.report.selfProfile);
     });
 
-    test('completes outer event_blocking alert before post-event DOM sampling triggers re-entrant dom_growth', async () => {
+    test('captures post-event DOM trend into lastAlertSnapshot after event_blocking without emitting a separate DOM alert', async () => {
         let clock = 50_000;
         let mainNodes = 1_000;
         const fakeDoc = {
@@ -803,7 +803,7 @@ describe('PerformanceWatchdog coordinator', () => {
         try {
             await watchdog.onAppReady();
 
-            // Seed 3 monotonic DOM samples via post-event probes during the startup grace period.
+            // Seed 3 increasing DOM samples via post-event probes during the startup grace period.
             emitter.on('message_sent', () => { clock += 600; }, { pluginId: 'ext-seed' });
             emitter.emitAndWait('message_sent');
             mainNodes = 3_000;
@@ -820,9 +820,13 @@ describe('PerformanceWatchdog coordinator', () => {
 
             expect(shownAlerts).toEqual([
                 { kind: 'event_blocking', latestAtCall: 'event_blocking' },
-                { kind: 'dom_growth', latestAtCall: 'dom_growth' },
             ]);
-            expect(watchdog.getLatestAlert()?.kind).toBe('dom_growth');
+            expect(watchdog.getLatestAlert()?.kind).toBe('event_blocking');
+            expect(watchdog.getLastAlertSnapshot()?.domTrend).toMatchObject({
+                mainNodes: 7_000,
+                totalNodes: 7_000,
+                netGrowthNodes: 6_000,
+            });
         } finally {
             watchdog.stop();
         }
