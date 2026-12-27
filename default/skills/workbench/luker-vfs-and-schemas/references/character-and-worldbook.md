@@ -4,11 +4,14 @@
 
 - `/character/catalog.json` [RO]: compact character list (`avatar`, `name`, `tags`, `creator`, `character_version`, `date_added`).
 - `/character/current` -> `/character/by-avatar/<avatar>` (symlink when a solo character is open).
-- `/character/by-avatar/<avatar>/card.json` [RW]: full hydrated V2 character card.
+- `/character/by-avatar/<avatar|new>/card.json` [RW]: full hydrated V2 character card. Writing `/character/by-avatar/new/card.json` (auto-unique filename) or a new `<stem>.png/card.json` creates a character card.
+- `/character/by-avatar/<avatar>/avatar.png` [RW binary]: character portrait image; copying or writing an image replaces the avatar while preserving embedded V2 card JSON metadata.
+- `/character/by-avatar/<avatar>/card-app/**` [RW]: per-character CardApp workspace files (HTML/JS/CSS/JSON and binary assets; supports `mkdir`, `mv`, `rm -r`; rejects `.git`).
 - `/character/by-avatar/<avatar>/aux_worlds.json` [RW]: auxiliary worldbook bindings shaped as `{ "extraBooks": string[] }`, backed by `settings.world_info_settings.world_info.charLore` (`Array<{ name, extraBooks }>`).
 - `/character/by-avatar/<avatar>/bound-presets/<name>.json` [RW]: character-bound OpenAI preset stored under `data.extensions.luker.chat_completion_preset.presets[]`. Deleting or renaming cascades to `__lc__.*` preset-state cleanup.
 - `/character/by-avatar/<avatar>/bound-preset-state/<name>/<namespace>.json` [RW]: Preset State bound to character preset `<name>`.
 - `/character/by-avatar/<avatar>/state/<namespace>.json` [RW]: Character State per namespace.
+- Lifecycle operations: `mv /character/by-avatar/<old>.png /character/by-avatar/<new>.png` renames atomically (migrating chats, CardApp files, sprites, skills, group references, and settings); `rm -r /character/by-avatar/<avatar>` deletes via pinned Trash-backed Undo.
 
 ## Character V2 `card.json` Fields
 
@@ -43,6 +46,7 @@ Storage identity (`avatar`) is preserved on write; transient flags (`shallow`, `
 - `/worldbooks/all/<book_name>/book.json` [RW]: full `{ entries, extensions }` document (batch writes decompose into per-entry ledger items).
 - `/worldbooks/all/<book_name>/meta.json` [RW]: top-level metadata & `extensions.*` excluding `entries`.
 - `/worldbooks/all/<book_name>/entries/<uid>.json` [RW]: single entry JSON. Write `entries/new.json` or an unused integer `<uid>.json` to allocate; `rm` deletes.
+- Atomic rename: `mv /worldbooks/all/<old> /worldbooks/all/<new>` renames the worldbook and updates bound character cards and global/character worldbook references atomically (Undo reverts both the rename and all updated bindings).
 
 ## WorldBook Entry Schema (`newWorldInfoEntryDefinition`)
 

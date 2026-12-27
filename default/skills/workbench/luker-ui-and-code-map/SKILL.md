@@ -38,10 +38,14 @@ Core chat & overlay containers:
 
 ## `/runtime/code/` Layout for Source Inspection
 
-Use `rg -n "<symbol>" /runtime/code/scripts` or `/runtime/code/user-extensions` instead of guessing internals.
+Use `rg -n "<symbol>" /runtime/code/scripts`, `/runtime/code/public`, `/runtime/code/server` (admin/single-user), or `/runtime/code/user-extensions` instead of guessing internals.
 
 | Path | Contents |
 |---|---|
+| `/runtime/code/public/style.css` & `css/` | Global stylesheets, theme CSS variables, component styling, responsive breakpoints |
+| `/runtime/code/public/locales/` & `index.html` | UI i18n translations (exact user-facing labels) and root DOM markup |
+| `/runtime/code/public/script.js` & `init.js` | Main chat lifecycle, character list loading, global frontend bootstrap |
+| `/runtime/code/scripts/power-user.js` & `font-library.js` | Theme application/overrides, `power_user` UI bindings, custom `@font-face` loader |
 | `/runtime/code/scripts/world-info.js` & `world-info/` | World Info scanning, entry templates, binding dialogs |
 | `/runtime/code/scripts/openai.js` & `PromptManager.js` | Chat completion assembly, `oai_settings`, `prompt_order`, `INJECTION_POSITION` |
 | `/runtime/code/scripts/floor-state.js` & `floor-state/` | Floor State `<ns>__floor_log` commit & replay engine |
@@ -55,6 +59,7 @@ Use `rg -n "<symbol>" /runtime/code/scripts` or `/runtime/code/user-extensions` 
 | `/runtime/code/scripts/extensions/regex/` | Regex engine, allowlists, ReDoS timing/auto-pause, sandbox worker |
 | `/runtime/code/scripts/extensions/stable-diffusion/` | Image Generation sources, ComfyUI workflows, presets |
 | `/runtime/code/scripts/extensions/connection-manager/` | Chat/Embed/Rerank connection profiles, retry, throttling |
+| `/runtime/code/server/` (admin/single-user) | Node.js backend `src/` (`ai/`, `characters/`, `chats/`, `worldinfo/`, `themes/`, `fonts/`, `settings/`, `storage/`, `endpoints/`, `trash/`, `config.js`) |
 | `/runtime/code/user-extensions/` | User-installed third-party extensions (read-only live inspection) |
 
 ## Avoid

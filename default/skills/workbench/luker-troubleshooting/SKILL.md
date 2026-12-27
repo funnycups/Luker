@@ -67,6 +67,11 @@ Collect volatile evidence first before changing any configuration or asking the 
 3. Present an evidence-backed conclusion naming the offending extension, script, character card, regex, or world book with measured numbers and remediation options. Wait for explicit user confirmation before disabling extensions, pausing scripts, or editing configuration.
 4. After an approved change takes effect, call `wb_perf_report` with `mode: "profile"` and `duration_ms: 3000` to re-verify and report before/after metrics.
 
+### 8. Theme Styling, Custom CSS, Fonts & Server Config Issues
+- **Broken or overridden theme CSS**: check `/themes/active.json` to see which theme (`builtin` vs `user`) is active, inspect `/themes/<source>/<name>/{theme.json,custom.css}`, and inspect core CSS selectors/variables in `/runtime/code/public/style.css` and `/runtime/code/public/css/` instead of guessing selector specificity.
+- **Custom font not applying**: inspect `/assets/fonts/catalog.json` to verify the font manifest is `valid: true`, note its exact `family` (`LukerFont_<id>`), and check `/settings/power_user.json` -> `theme_overrides[<themeKey>]` (`ui_font`, `reading_font`) or `custom.css`.
+- **Server-side errors, proxy, whitelist, or account restrictions**: inspect `/runtime/logs/server.log`, `/admin/config.yaml`, and backend source under `/runtime/code/server/` (when admin/single-user) to diagnose exact validation or middleware causes before proposing a config change.
+
 ## Avoid
 
 - Do not scrape `#chat` DOM to read messages when `/chat/floors.jsonl` and `/chat/floors/<idx>.json` have full untruncated data.

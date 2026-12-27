@@ -54,6 +54,20 @@ When a character card replacement stages snapshots at `/scratch/post-replace/pre
   - Avoid catastrophic backtracking (nested quantifiers like `(a+)+`, unbounded `[\s\S]*.*` alternations); scripts taking `>= 500ms` auto-pause for the session.
 - **Mandatory verification**: after creating or editing any regex script, run `wb_regex_test` against real message text (`floor_index` or representative `sample_text`) and verify `matched`, `output`, and `elapsedMs` before reporting completion.
 
+## 6. Theme Customization, Custom CSS & Custom Fonts
+
+- Never attempt to edit `/themes/builtin/<name>/` directly (read-only). Check `/themes/active.json` first; if a built-in theme is active, copy it via `cp -r /themes/builtin/<name> /themes/user/<newName>` and activate it by writing `/themes/active.json`.
+- Inspect `/runtime/code/public/style.css` and `/runtime/code/public/css/` with `rg -n` to target real Luker CSS custom properties and selectors rather than inventing selectors.
+- Edit color tokens/palettes in `/themes/user/<name>/theme.json` and stylesheet rules in `/themes/user/<name>/custom.css`.
+- When the user attaches a font file (`.woff2`, `.woff`, `.ttf`, `.otf`), install it via `cp /attachments/<file> /assets/fonts/<file>`, read `/assets/fonts/catalog.json` to get the generated `family` (`LukerFont_<id>`), and wire it into `theme_overrides` or `custom.css`.
+- When a browser tab is online, verify visual/layout changes with `wb_app_snapshot` or `wb_app_capture`.
+
+## 7. CardApp Workspace & Media Asset Organization
+
+- Edit CardApp source files directly under `/character/by-avatar/<avatar>/card-app/**` (HTML, JS, CSS, JSON, or static assets) and keep CardApp enablement metadata in `card.json` (`data.extensions.card_app`); changes reload an active CardApp automatically.
+- Swap a character's portrait safely via `cp /attachments/<img.png> /character/by-avatar/<avatar>/avatar.png` (preserves all embedded V2/V3 card metadata).
+- Organize user backgrounds (`/assets/backgrounds/`), user avatars (`/assets/avatars/`), and character expression sprites (`/assets/sprites/<character>/`) with standard `mkdir`, `cp`, `mv`, and `rm` commands.
+
 ## Avoid
 
 - Do not paste live lorebook entry bodies or raw `uid` numbers into reusable orchestrator/agent `systemPrompt` text; instruct runtime agents to look up entries by stable `comment` or `key`.
