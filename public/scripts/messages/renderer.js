@@ -9,6 +9,14 @@ import {
     shouldAutoScrollToNewMessageTop,
 } from '../chat-scroll.js';
 import {
+    INITIAL_RENDER_WINDOW,
+    PROGRESSIVE_FRAME_BUDGET_MS,
+    planProgressiveChatRender,
+    resolvePrependScrollTop,
+    resolveShowMoreWithPendingRender,
+    stepProgressiveBatch,
+} from '../lib/chat-render-scheduler.js';
+import {
     characters,
     default_avatar,
     system_avatar,
@@ -16,6 +24,7 @@ import {
 } from '../state/character-catalog-store.js';
 import {
     chat,
+    scrollLock,
     setLastAutoScrollTop,
     systemUserName,
     this_edit_mes_id,
@@ -49,6 +58,20 @@ export function createMessageRenderer(host) {
     let modelMetadataTapHintElement = null;
     let modelMetadataTapHintTarget = null;
     let requestId = null;
+    let activeProgressiveRender = null;
+    let progressiveRenderSeq = 0;
+
+    function cancelProgressiveRender() {
+        progressiveRenderSeq++;
+        if (
+            activeProgressiveRender
+            && activeProgressiveRender.rafId !== null
+            && typeof globalThis.cancelAnimationFrame === 'function'
+        ) {
+            globalThis.cancelAnimationFrame(activeProgressiveRender.rafId);
+        }
+        activeProgressiveRender = null;
+    }
 
     /**
      * Formats raw message text into an HTML string ready for DOM insertion.
@@ -1001,6 +1024,171 @@ export function createMessageRenderer(host) {
     }
 
     /**
+     * Schedules progressive prepending of `[rangeStart, rangeEnd)` above
+     * `earliestElement` across animation frames, preserving scroll position and
+     * aborting immediately if the chat DOM or array mutates.
+     */
+    function startProgressivePrepend({
+        chatElement,
+        targetChat,
+        rangeStart,
+        rangeEnd,
+        earliestElement,
+        earliestMesId,
+        snapshotMessages,
+        snapshotOffset,
+        startedAt,
+    }) {
+        const container = chatElement[0];
+        if (!container || !earliestElement || rangeEnd <= rangeStart || typeof globalThis.requestAnimationFrame !== 'function') {
+            return;
+        }
+
+        const generation = progressiveRenderSeq;
+        let anchorElement = earliestElement;
+        let anchorMesId = earliestMesId;
+        let cursorEnd = rangeEnd;
+
+        const task = {
+            generation,
+            targetStartIndex: rangeStart,
+            cursorEnd,
+            rafId: null,
+        };
+        activeProgressiveRender = task;
+
+        const isTaskValid = () => {
+            if (generation !== progressiveRenderSeq || activeProgressiveRender !== task) {
+                return false;
+            }
+            if (targetChat !== chat) {
+                return false;
+            }
+            if (!container || !anchorElement || anchorElement.parentNode !== container) {
+                return false;
+            }
+            if (Number(anchorElement.getAttribute?.('mesid')) !== anchorMesId) {
+                return false;
+            }
+            const snapshotIndex = anchorMesId - snapshotOffset;
+            if (anchorMesId >= targetChat.length || targetChat[anchorMesId] !== snapshotMessages[snapshotIndex]) {
+                return false;
+            }
+            return true;
+        };
+
+        const scheduleFrame = (callback) => {
+            task.rafId = globalThis.requestAnimationFrame(callback);
+        };
+
+        const runBatch = () => {
+            task.rafId = null;
+            if (!isTaskValid()) {
+                if (activeProgressiveRender === task) {
+                    activeProgressiveRender = null;
+                }
+                return;
+            }
+
+            const batch = stepProgressiveBatch({
+                remainingStart: rangeStart,
+                cursorEnd,
+                frameBudgetMs: PROGRESSIVE_FRAME_BUDGET_MS,
+                now: () => performance.now(),
+                renderMessage: (index) => {
+                    if (
+                        generation !== progressiveRenderSeq
+                        || targetChat !== chat
+                        || index >= targetChat.length
+                        || targetChat[index] !== snapshotMessages[index - snapshotOffset]
+                    ) {
+                        return null;
+                    }
+                    return addOneMessage(targetChat[index], {
+                        scroll: false,
+                        forceId: index,
+                        showSwipes: false,
+                        insert: false,
+                    })[0];
+                },
+            });
+
+            if (batch.aborted || !isTaskValid()) {
+                if (activeProgressiveRender === task) {
+                    cancelProgressiveRender();
+                }
+                return;
+            }
+
+            if (batch.items.length > 0) {
+                const beforeScrollTop = container.scrollTop;
+                const beforeScrollHeight = container.scrollHeight;
+                const clientHeight = container.clientHeight;
+
+                const fragment = document.createDocumentFragment();
+                for (const el of batch.items) {
+                    fragment.appendChild(el);
+                }
+                container.insertBefore(fragment, anchorElement);
+
+                anchorElement = batch.items[0];
+                anchorMesId = batch.batchStart;
+                cursorEnd = batch.nextCursorEnd;
+                task.cursorEnd = cursorEnd;
+
+                host.applyCharacterTagsToMessageDivs({ mesIds: host.lodash.range(batch.batchStart, batch.batchEnd, 1) });
+
+                const powerUser = host.getPowerUser();
+                const scrollToMessageTop = shouldAutoScrollToNewMessageTop(powerUser);
+                const afterScrollHeight = container.scrollHeight;
+                const afterLastMessageTop = scrollToMessageTop ? getLastMessageScrollTop(container) : null;
+                const scrollAdjustment = resolvePrependScrollTop({
+                    beforeScrollTop,
+                    beforeScrollHeight,
+                    afterScrollHeight,
+                    clientHeight,
+                    autoScrollToBottom: Boolean(powerUser.auto_scroll_chat_to_bottom),
+                    scrollLock,
+                    scrollToMessageTop,
+                    afterLastMessageTop,
+                });
+
+                if (scrollAdjustment.shouldAdjust && Math.abs(container.scrollTop - scrollAdjustment.scrollTop) >= 1) {
+                    container.scrollTop = scrollAdjustment.scrollTop;
+                }
+                if (scrollAdjustment.isAutoScroll) {
+                    setLastAutoScrollTop(container.scrollTop);
+                }
+            }
+
+            if (batch.done) {
+                if (activeProgressiveRender === task) {
+                    activeProgressiveRender = null;
+                }
+                host.refreshSwipeButtons(false, false);
+                host.applyStylePins();
+                host.updateEditArrowClasses();
+                console.info(`Rendered remaining ${rangeEnd - rangeStart} earlier messages in ${((performance.now() - startedAt) / 1000).toFixed(3)} seconds.`);
+                return;
+            }
+
+            scheduleFrame(runBatch);
+        };
+
+        // Yield one animation frame so the initial viewport batch paints and settles auto-scroll first.
+        scheduleFrame(() => {
+            task.rafId = null;
+            if (!isTaskValid()) {
+                if (activeProgressiveRender === task) {
+                    activeProgressiveRender = null;
+                }
+                return;
+            }
+            scheduleFrame(runBatch);
+        });
+    }
+
+    /**
      * Visually updates all chat messages including and after index by removing them, then adding them.
      * @param {object} [options] Options
      * @param {Array<object>} [options.targetChat] All messages in chat before startIndex will remain unchanged.
@@ -1008,37 +1196,73 @@ export function createMessageRenderer(host) {
      * @param {boolean} [options.fade=true] When false, the swipe chevrons will not fade in.
      */
     async function redisplayChat({ targetChat = chat, startIndex = 0, fade = true } = {}) {
+        cancelProgressiveRender();
+
         const chatElement = host.getChatElement();
+        const container = chatElement[0];
         const messageElements = chatElement.find('.mes');
         messageElements.removeClass('last_mes');
 
-        //Remove messages after index.
-        messageElements.filter(`.mes[mesid="${startIndex}"]`).nextAll('.mes').addBack().remove();
+        // Remove all rendered messages at or after startIndex (filter by numeric
+        // mesid rather than anchoring on [mesid=startIndex] so an interrupted
+        // progressive render cannot leave stale trailing nodes behind).
+        messageElements.filter((_, el) => {
+            const rawId = el.getAttribute('mesid');
+            if (rawId === null || rawId === '') {
+                return false;
+            }
+            const mesId = Number(rawId);
+            return Number.isFinite(mesId) && mesId >= startIndex;
+        }).remove();
 
         const t1 = performance.now();
 
-        const messages = targetChat.slice(startIndex);
+        const plan = planProgressiveChatRender({
+            totalCount: targetChat.length,
+            startIndex,
+            initialWindow: INITIAL_RENDER_WINDOW,
+            canUseProgressive: targetChat === chat
+                && Boolean(container)
+                && typeof globalThis.requestAnimationFrame === 'function',
+        });
 
-        if (messages.length > 0) {
-            const newMessageElements = messages.map((message, offset) => {
-                const i = startIndex + offset;
+        let initialElements = [];
+        if (plan.mode !== 'empty') {
+            initialElements = targetChat.slice(plan.initialStart, plan.initialEnd).map((message, offset) => {
+                const i = plan.initialStart + offset;
                 const messageElement = addOneMessage(message, { scroll: false, forceId: i, showSwipes: false, insert: false });
 
                 return messageElement[0];
             });
 
             //The last_mes has been removed, add it to the new last message.
-            newMessageElements.at(-1).classList.add('last_mes');
+            initialElements.at(-1).classList.add('last_mes');
 
             //Append to chat in one DOM update.
-            chatElement.append(newMessageElements);
+            chatElement.append(initialElements);
 
-            host.applyCharacterTagsToMessageDivs({ mesIds: host.lodash.range(startIndex, targetChat.length, 1) });
+            host.applyCharacterTagsToMessageDivs({ mesIds: host.lodash.range(plan.initialStart, plan.initialEnd, 1) });
         }
 
         host.refreshSwipeButtons(false, fade);
         host.applyStylePins();
         host.updateEditArrowClasses();
+
+        if (plan.mode === 'progressive') {
+            console.info(`Rendered initial ${plan.initialEnd - plan.initialStart} of ${targetChat.length - startIndex} messages in ${((performance.now() - t1) / 1000).toFixed(3)} seconds.`);
+            startProgressivePrepend({
+                chatElement,
+                targetChat,
+                rangeStart: plan.remainingStart,
+                rangeEnd: plan.remainingEnd,
+                earliestElement: initialElements[0],
+                earliestMesId: plan.initialStart,
+                snapshotMessages: targetChat.slice(plan.remainingStart, plan.initialStart + 1),
+                snapshotOffset: plan.remainingStart,
+                startedAt: t1,
+            });
+            return;
+        }
 
         console.info(`Rendered ${targetChat.length - startIndex} messages in ${((performance.now() - t1) / 1000).toFixed(3)} seconds.`);
     }
@@ -1081,6 +1305,9 @@ export function createMessageRenderer(host) {
     }
 
     async function showMoreMessages(messagesToLoad = null) {
+        const pendingTargetStartIndex = activeProgressiveRender ? activeProgressiveRender.targetStartIndex : null;
+        cancelProgressiveRender();
+
         manualTruncationOverride = true;
         const chatElement = host.getChatElement();
         const power_user = host.getPowerUser();
@@ -1098,7 +1325,11 @@ export function createMessageRenderer(host) {
         console.debug('Inserting messages before', messageId, 'count', count, 'chat length', chat.length);
         const prevHeight = chatElement.prop('scrollHeight');
         const isButtonInView = host.isElementInViewport($('#show_more_messages')[0]);
-        const firstId = host.clamp(messageId - count, 0, Infinity);
+        const { firstId, resumeRange } = resolveShowMoreWithPendingRender({
+            requestedCount: count,
+            firstDisplayedMesId: messageId,
+            pendingTargetStartIndex,
+        });
         const messageElements = chat.slice(firstId, messageId).map((message, offset) => addOneMessage(message, {
             scroll: false,
             forceId: firstId + offset,
@@ -1127,10 +1358,24 @@ export function createMessageRenderer(host) {
         }
 
         host.applyStylePins();
+        if (resumeRange && messageElements.length > 0) {
+            startProgressivePrepend({
+                chatElement,
+                targetChat: chat,
+                rangeStart: resumeRange.start,
+                rangeEnd: resumeRange.end,
+                earliestElement: messageElements[0],
+                earliestMesId: firstId,
+                snapshotMessages: chat.slice(resumeRange.start, firstId + 1),
+                snapshotOffset: resumeRange.start,
+                startedAt: performance.now(),
+            });
+        }
         await eventSource.emit(event_types.MORE_MESSAGES_LOADED);
     }
 
     async function printMessages() {
+        cancelProgressiveRender();
         manualTruncationOverride = false;
         const chatElement = host.getChatElement();
         const power_user = host.getPowerUser();
