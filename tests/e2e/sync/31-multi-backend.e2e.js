@@ -66,9 +66,13 @@ async function grouped(browser) {
     return { a, b, c, lanId, cloudId, pending };
 }
 
+const pickGroupedChoice = conflict => (conflict.stale ? 'current' : 'ours');
+const selectedOidFor = (entry, choice) => (choice === 'current' ? entry.current : entry[choice]);
+
 test('one readable grouped DOM choice commits matching records on LAN and S3 and reaches both peers', async ({ browser }) => {
-    const { a, b, c, lanId, cloudId } = await grouped(browser);
-    await chooseConflictVersion(a.page, REL, 'current');
+    const { a, b, c, lanId, cloudId, pending } = await grouped(browser);
+    const choice = pickGroupedChoice(pending.conflicts[0]);
+    await chooseConflictVersion(a.page, REL, choice);
     const response = a.page.waitForResponse(r => r.url().endsWith('/conflicts/resolve'));
     expect(await applyConflictChoices(a.page)).toBe('success');
     const result = await (await response).json();
@@ -93,7 +97,8 @@ test('one readable grouped DOM choice commits matching records on LAN and S3 and
 
 test('an unreadable grouped backend preserves readable commitment and repairs without resurrecting its superseded choice', async ({ browser }, testInfo) => {
     const { a, b, c, lanId, cloudId, pending: shown } = await grouped(browser);
-    await chooseConflictVersion(a.page, REL, 'current');
+    const firstChoice = pickGroupedChoice(shown.conflicts[0]);
+    await chooseConflictVersion(a.page, REL, firstChoice);
     const gitdir = path.join(userRootOf(a.server), '.sync', cloudId, 'repo.git');
     const head = await git.resolveRef({ fs, gitdir, ref: 'refs/heads/main' });
     const { oid } = await git.readBlob({ fs, gitdir, oid: head, filepath: '.luker-sync/conflicts.json' });
@@ -108,8 +113,8 @@ test('an unreadable grouped backend preserves readable commitment and repairs wi
         const result = await resolved.json();
         const submitted = resolved.request().postDataJSON();
         const [entry] = shown.conflicts;
-        expect(submitted).toEqual([{ path: REL, choice: 'current', review: {
-            backendId: entry.backendId, selectedOid: entry.current, recordVersions: entry.recordVersions, currentVersions: entry.currentVersions,
+        expect(submitted).toEqual([{ path: REL, choice: firstChoice, review: {
+            backendId: entry.backendId, selectedOid: selectedOidFor(entry, firstChoice), recordVersions: entry.recordVersions, currentVersions: entry.currentVersions,
         } }]);
         await testInfo.attach('reviewed-grouped-outcome', { body: JSON.stringify({ submitted, result, shown, live: readUserFile(a.server, REL) }), contentType: 'application/json' });
         expect(result).toMatchObject({ ok: false, errors: { [cloudId]: { code: 'PENDING_READ_FAILED' } }, results: [{ path: REL, applied: false, committedBackends: [lanId] }] });
@@ -120,12 +125,13 @@ test('an unreadable grouped backend preserves readable commitment and repairs wi
         expect(pending.conflicts).toEqual([]);
     } finally { fs.writeFileSync(file, bytes); }
     await waitForStatusChecks(a.page, await checks(a.page) + 1);
-    await expect(row(a.page).locator('.dw-version[data-v="current"]')).toBeEnabled();
     const repaired = await status(a.page);
     expect(repaired.ok).toBe(true);
     expect(repaired.conflicts[0].backends).toEqual([cloudId]);
     expect(repaired.conflicts[0].recordVersions[lanId]).toBeUndefined();
-    await chooseConflictVersion(a.page, REL, 'current');
+    const repairedChoice = pickGroupedChoice(repaired.conflicts[0]);
+    await expect(row(a.page).locator(`.dw-version[data-v="${repairedChoice}"]`)).toBeEnabled();
+    await chooseConflictVersion(a.page, REL, repairedChoice);
     const response = a.page.waitForResponse(r => r.url().endsWith('/conflicts/resolve'));
     expect(await applyConflictChoices(a.page)).toBe('success');
     expect(await (await response).json()).toMatchObject({ ok: true, results: [{ applied: true, committedBackends: [cloudId] }] });

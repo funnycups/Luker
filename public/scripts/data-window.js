@@ -38,7 +38,7 @@ export const dataHelp = () => ({
     s3Edit: [t`Leave the keys and passphrase blank to keep the current values. The bucket and prefix cannot be changed after saving.`],
     unlock: [t`After a server restart, enter the passphrase again to keep reading and writing this bucket.`],
     lanEdit: [t`Only changes the name and sync content on this device's side.`],
-    conflicts: [t`When two devices edit the same file and it cannot be merged, it waits here for you to pick a version.`, t`Choosing anything other than "Current version" overwrites changes made after the conflict; the overwritten version stays in sync history.`],
+    conflicts: [t`When two devices edit the same file and it cannot be merged, it waits here for you to pick a version.`, t`If the file was edited again after the conflict, a third card appears for those later edits. Choosing another version overwrites them, while keeping the overwritten version in sync history.`],
     backup: [t`Packs the selected data into a ZIP and downloads it.`, t`API keys are included by default, so keep the file safe. Backup, restore and migrate share the same content selection.`],
     restore: [t`Incremental: writes the files in the backup, replacing files at the same path and leaving everything else alone.`, t`Replace: clears the selected content first, then writes the backup.`, t`Stages after the upload cannot be cancelled.`, t`If the backup comes from a different type of database, you will be asked for a temporary database connection to relay through.`],
     migrate: [t`Moves data to another device in one go. For long-term use across several devices, use "Sync".`],
@@ -59,6 +59,11 @@ function ago(ts) {
     if (s < 3600) return t`${Math.floor(s / 60)} min ago`;
     if (s < 86400) return t`${Math.floor(s / 3600)} hr ago`;
     return t`${Math.floor(s / 86400)} d ago`;
+}
+
+function formatExactTime(ts) {
+    if (!ts) return '';
+    try { return new Date(ts).toLocaleString(); } catch { return ''; }
 }
 
 function clock(ms) {
@@ -1026,8 +1031,10 @@ export class DataPages extends LukerWindow {
         if (!conflicts.length && !notices.length && !stalled.length) {
             return `<div class="dw-empty"><span class="dw-card-icon">${ic('check')}</span><b>${t`No sync issues to handle`}</b><button class="dw-btn" data-act="back">${t`Back`}</button></div>`;
         }
-        const chosen = Object.keys(this.choices).filter(k => conflicts.some(c => c.key === k)).length;
+        const chosen = conflicts.filter(c => c.versions.some(v => v.id === this.choices[c.key])).length;
         const failed = conflicts.filter(c => this.failedKeys.has(c.key));
+        const bulkEligible = conflicts.filter(c => !c.unknown && !c.stale && c.localSide);
+        const allBulkCloud = bulkEligible.length > 0 && bulkEligible.every(c => c.remoteScope === 'cloud');
         const preview = p => {
             if (!p) return '';
             if (p.kind === 'loading') return `<span class="dw-preview is-empty">${t`Reading…`}</span>`;
@@ -1036,16 +1043,23 @@ export class DataPages extends LukerWindow {
             if (p.kind === 'error') return `<span class="dw-preview is-empty">${t`Failed to read: ${esc(p.message)}`}</span>`;
             return '';
         };
+        const versionMeta = v => {
+            const parts = [];
+            if (v.sourceLabel) parts.push(`<span>${esc(v.sourceLabel)}</span>`);
+            if (v.updatedAt) parts.push(`<span title="${esc(formatExactTime(v.updatedAt))}">${esc(ago(v.updatedAt))}</span>`);
+            return parts.length ? `<span class="dw-version-meta">${parts.join('<span aria-hidden="true"> · </span>')}</span>` : '';
+        };
         const conflictHtml = conflicts.map(c => `
             <div class="dw-conflict${this.failedKeys.has(c.key) ? ' is-failed' : ''}" data-path="${esc(c.path)}" data-stale="${c.stale}">
                 <div class="dw-conflict-head"><span class="dw-pilltag is-warn">${esc(c.kind)}</span><b title="${esc(c.path)}">${esc(c.path)}</b></div>
                 ${c.stale ? `<div class="dw-banner warning">${ic('clock')}<span>${t`This file was edited again after the conflict; choosing another version will overwrite those changes`}</span></div>` : ''}
-                <div class="dw-versions">${c.versions.map(v => `
-                    <button class="dw-version${this.choices[c.key] === v.id ? ' on' : ''}" data-act="choose" data-key="${esc(c.key)}" data-v="${v.id}" ${c.unknown ? 'disabled' : ''}>
-                        <span class="dw-version-head"><span class="dw-ring"></span><span>${v.current ? t`Current version` : t`Version from ${esc(v.from)}`}</span>${v.inUse ? `<span class="dw-pilltag is-ok">${t`In use`}</span>` : ''}</span>
+                <div class="dw-versions${c.versions.length === 2 ? ' is-pair' : ''}">${c.versions.map(v => `
+                    <button class="dw-version${this.choices[c.key] === v.id ? ' on' : ''}" data-act="choose" data-key="${esc(c.key)}" data-v="${v.id}" data-role="${esc(v.role || 'current')}" ${c.unknown ? 'disabled' : ''}>
+                        <span class="dw-version-head"><span class="dw-ring"></span><span class="dw-version-title">${esc(v.title)}</span>${v.badge ? `<span class="dw-pilltag${v.current ? ' is-ok' : ''}">${esc(v.badge)}</span>` : ''}</span>
+                        ${versionMeta(v)}
                         ${preview(v.preview)}
                         ${v.sameAs?.length ? `<span class="dw-version-note">${t`Same as ${v.sameAs.map(esc).join(', ')}`}</span>` : ''}
-                        <span class="dw-version-act">${v.current ? t`Keep current version` : t`Use this version`}</span>
+                        <span class="dw-version-act${v.preview?.kind === 'deleted' ? ' is-danger' : ''}">${esc(v.actionText)}</span>
                     </button>`).join('')}
                 </div>
                 <div class="dw-conflict-diff" data-conflict-view="${esc(c.key)}"></div>
@@ -1062,9 +1076,21 @@ export class DataPages extends LukerWindow {
                 </div>
             </div>`;
         }).join('');
+        const bulkHtml = conflicts.length > 1 && bulkEligible.length > 0 ? `
+            <div class="dw-conflict-bulk">
+                <button class="dw-btn sm" data-act="choose-all" data-role="local">${t`Select all this device`}</button>
+                <button class="dw-btn sm" data-act="choose-all" data-role="remote">${allBulkCloud ? t`Select all cloud` : t`Select all remote`}</button>
+            </div>` : '';
         return `
             ${failed.length ? `<div class="dw-banner error">${ic('x')}<span>${t`These choices could not be applied. Try again.`}${failed.map(c => `<code class="dw-files">${esc(c.path)}</code>`).join('')}</span></div>` : ''}
-            ${conflicts.length ? `<section class="dw-sec"><div class="dw-sec-title">${t`Choose the version to keep`}<span class="dw-sp"></span><span class="dw-count">${t`Selected ${chosen} / ${conflicts.length}`}</span></div><div class="dw-cards">${conflictHtml}</div></section>` : ''}
+            ${conflicts.length ? `<section class="dw-sec">
+                <div class="dw-sec-title">${t`Choose the version to keep`}<span class="dw-sp"></span><span class="dw-count">${t`Selected ${chosen} / ${conflicts.length}`}</span></div>
+                <div class="dw-conflict-bar">
+                    <p class="dw-conflict-hint">${t`These files were edited on both sides. Pick the version to keep for each file. Until you apply, the version marked as active stays in use.`}</p>
+                    ${bulkHtml}
+                </div>
+                <div class="dw-cards">${conflictHtml}</div>
+            </section>` : ''}
             ${notices.length ? `<section class="dw-sec"><div class="dw-sec-title">${t`Notices`}</div><div class="dw-cards">${noticeHtml}</div></section>` : ''}
             ${stalled.length ? `<section class="dw-sec"><div class="dw-sec-title">${t`Files not updated`}</div>
                 <div class="dw-stalled">${t`The other device's version could not be stored here; this device kept its current version`}${stalled.map(p => `<code>${esc(p)}</code>`).join('')}</div></section>` : ''}
@@ -1578,6 +1604,8 @@ export class DataPages extends LukerWindow {
             case 'choose':
                 this.choices[el.dataset.key] = el.dataset.v;
                 return this.rerender();
+            case 'choose-all':
+                return this.chooseAllConflicts(el.dataset.role);
             case 'apply': return this.applyChoices();
             case 'notice-open': return this.openNotice(id);
             case 'notice-x': return this.dismissNotice(id);
@@ -2116,6 +2144,24 @@ export class DataPages extends LukerWindow {
         }
     }
 
+    chooseAllConflicts(role) {
+        if (role !== 'local' && role !== 'remote') return;
+        let skippedStale = false;
+        for (const c of this.snap.conflicts) {
+            if (c.unknown) continue;
+            if (c.stale) {
+                skippedStale = true;
+                continue;
+            }
+            const match = c.versions.find(v => v.role === role);
+            if (match) this.choices[c.key] = match.id;
+        }
+        this.rerender();
+        if (skippedStale) {
+            this.toast(t`Skipped files edited after the conflict. Choose those individually.`);
+        }
+    }
+
     async applyChoices() {
         for (const c of this.snap.conflicts) {
             const pick = this.choices[c.key];
@@ -2128,7 +2174,11 @@ export class DataPages extends LukerWindow {
         // Shown after the page is rebuilt: going back to the list rebuilds the whole window.
         let message = null;
         try {
-            const picks = Object.fromEntries(this.snap.conflicts.filter(c => this.choices[c.key]).map(c => [c.key, { version: this.choices[c.key], review: c.review }]));
+            const picks = Object.fromEntries(
+                this.snap.conflicts
+                    .filter(c => c.versions.some(v => v.id === this.choices[c.key]))
+                    .map(c => [c.key, { version: this.choices[c.key], review: c.review }]),
+            );
             const r = await this.p.applyConflicts(picks);
             this.failedKeys = new Set(r.failed.map(x => x.key));
             // Failed picks are cleared too: the file may have changed, so the user chooses again.

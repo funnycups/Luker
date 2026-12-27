@@ -29,6 +29,7 @@ import { reconcileLiveCas, emptyReconcileReport } from './live-cas.js';
 import { readCommitFiles, writeTreeFromFiles } from './git-tree.js';
 import { readReconcileJournal, writeReconcileJournal, deleteReconcileJournal } from './reconcile-journal.js';
 import { readSnapshotCategories, writeSnapshotCategories, markCategoriesSynced } from './snapshot-categories.js';
+import { recordLocalConflictSides } from './local-conflict-sides.js';
 import { authorForDevice } from './commit-provenance.js';
 import { buildPresetIdentityView, buildPresetIdentityViews } from '../preset-projection.js';
 
@@ -195,9 +196,10 @@ function mergeReconcileReports(first, second) {
     };
 }
 
-async function finishReconcile({ userRoot, backendId, gitdir, categories, target, report, advanceOnSkip = false }) {
+async function finishReconcile({ userRoot, backendId, gitdir, categories, target, report, advanceOnSkip = false, localHead = null }) {
     if (advanceOnSkip || report.skipped.length === 0) {
         await git.writeRef({ fs: atomicFs, gitdir, ref: MAIN_REF, value: target, force: true });
+        await recordLocalConflictSides({ userRoot, backendId, gitdir, target, localHead });
     }
     // Skips included, every path of these categories now equals target or
     // differs from it the way the next snapshot would commit it: applied
@@ -234,7 +236,7 @@ export async function recoverReconcile({ userRoot, handle, directories, backendI
             categories: journaledCategories,
             base: journal.base, target: journal.target,
         });
-        await finishReconcile({ userRoot, backendId, gitdir: shadow.gitDir, categories: journaledCategories, target: journal.target, report, advanceOnSkip: journal.advanceOnSkip });
+        await finishReconcile({ userRoot, backendId, gitdir: shadow.gitDir, categories: journaledCategories, target: journal.target, report, advanceOnSkip: journal.advanceOnSkip, localHead: journal.base });
         await notifyLiveApplied(onLiveApplied, report);
         return report;
     });
@@ -405,7 +407,7 @@ async function snapshotStep(ctx, shadow) {
     await writeReconcileJournal({ userRoot, backendId, base: snapshot.oid, target: recorded, categories, advanceOnSkip: true });
     await recordCategories();
     const report = await reconcileLiveCas({ gitdir, directories, handle, categories, engine, base: snapshot.oid, target: recorded });
-    await finishReconcile({ userRoot, backendId, gitdir, categories, target: recorded, report, advanceOnSkip: true });
+    await finishReconcile({ userRoot, backendId, gitdir, categories, target: recorded, report, advanceOnSkip: true, localHead: snapshot.oid });
     const appliedReport = hasLiveChanges(seed?.report) ? mergeReconcileReports(seed.report, report) : report;
     await notifyLiveApplied(ctx.onLiveApplied, appliedReport);
     return { localHead: recorded, seeded: seed.report, seededConflicts: conflicts };
@@ -489,7 +491,7 @@ export async function runSyncCycle(ctx) {
                     gitdir, directories, handle, categories, engine,
                     base: localHead, target: plan.target,
                 });
-                await finishReconcile({ userRoot, backendId, gitdir, categories, target: plan.target, report: applied });
+                await finishReconcile({ userRoot, backendId, gitdir, categories, target: plan.target, report: applied, localHead });
                 await notifyLiveApplied(ctx.onLiveApplied, applied);
                 return applied;
             });
@@ -550,7 +552,7 @@ export async function commitLocalEdit(ctx, edit) {
                 tree, parent: localHead ? [localHead] : [], noUpdateBranch: true });
             await writeReconcileJournal({ userRoot, backendId, base: localHead, target, categories });
             const report = await reconcileLiveCas({ gitdir, directories, handle, categories, engine, base: localHead, target });
-            await finishReconcile({ userRoot, backendId, gitdir, categories, target, report });
+            await finishReconcile({ userRoot, backendId, gitdir, categories, target, report, localHead });
             await notifyLiveApplied(ctx.onLiveApplied, report);
             const committed = report.skipped.length === 0;
             return { head: committed ? target : localHead, committed, reconcile: report, seededConflicts };

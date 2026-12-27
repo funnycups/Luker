@@ -4,11 +4,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { startLanDevice, pair } from '../_lib/lan-devices.js';
+import { makeDevice, makeRemote } from '../_lib/devices.js';
 import { until } from '../_lib/until.js';
 import { recordLastSync, upsertLanBackend, readRegistry } from '../../../src/sync/state.js';
 import { syncService } from '../../../src/sync/sync-service.js';
-import { commitLocalEdit } from '../../../src/sync/pipeline/cycle.js';
+import { commitLocalEdit, runSyncCycle } from '../../../src/sync/pipeline/cycle.js';
+import { createConflictPolicy } from '../../../src/sync/pipeline/conflict-policy.js';
+import { readPendingState } from '../../../src/sync/pipeline/pending-status.js';
 import { CONFLICTS_PATH, NOTICES_PATH, serializeEntries } from '../../../src/sync/pipeline/conflict-records.js';
+import { localConflictSidesPath } from '../../../src/sync/pipeline/local-conflict-sides.js';
 import { blobOidOf, readCommitFiles } from '../../../src/sync/pipeline/git-tree.js';
 import { getShadowPaths } from '../../../src/sync/shadow.js';
 import { atomicFs } from '../../../src/sync/pipeline/atomic-fs.js';
@@ -41,13 +45,68 @@ describe('conflict routes across two devices', () => {
         expect((await sync(B)).body).toMatchObject({ ok: true, conflicts: 1 });
         await until(async () => JSON.stringify((await status(A)).conflicts.map(c => c.path)) === '["worlds/w.json"]');
         const [entry] = (await status(B)).conflicts;
+        const [entryA] = (await status(A)).conflicts;
         expect([entry.oursDevice, entry.theirsDevice].sort()).toEqual(['A device', 'B device']);
         expect(entry).toMatchObject({ path: 'worlds/w.json', backends: [id], ours: oid(content[entry.oursDevice]), theirs: oid(content[entry.theirsDevice]), stale: false });
+        expect(entry.localSide).toBe(entry.oursDevice === 'B device' ? 'ours' : 'theirs');
+        expect(entryA.localSide).toBe(entryA.oursDevice === 'A device' ? 'ours' : 'theirs');
+        expect(entry.oursUpdatedAt).toBeGreaterThan(0);
+        expect(entry.theirsUpdatedAt).toBeGreaterThan(0);
+        expect(entryA.oursUpdatedAt).toBe(entry.oursUpdatedAt);
+        expect(entryA.theirsUpdatedAt).toBe(entry.theirsUpdatedAt);
         expect(B.read('worlds/w.json')).toBe(content[entry.oursDevice]);
         expect(await B.call('POST', '/conflicts/resolve', { body: [reviewedChoice(entry, 'theirs')] })).toMatchObject({ status: 200, body: { ok: true, results: [{ path: 'worlds/w.json', backends: [id], applied: true }] } });
         expect(B.read('worlds/w.json')).toBe(content[entry.theirsDevice]);
         await until(async () => (await status(A)).conflicts.length === 0);
         await until(() => A.read('worlds/w.json') === content[entry.theirsDevice]);
+        expect(fs.existsSync(localConflictSidesPath({ userRoot: B.userRoot, backendId: id }))).toBe(false);
+        expect(fs.existsSync(localConflictSidesPath({ userRoot: A.userRoot, backendId: id }))).toBe(false);
+    });
+
+    test('localSide identifies this device after unrelated concurrent edits and stays null for an uninvolved third device', async () => {
+        const remote = await makeRemote();
+        const devA = makeDevice({ remoteDir: remote.remoteDir, categories: ['worlds'] });
+        const devB = makeDevice({ remoteDir: remote.remoteDir, categories: ['worlds'] });
+        const devC = makeDevice({ remoteDir: remote.remoteDir, categories: ['worlds'] });
+        const withMeta = (dev, label) => ({
+            ...dev.ctx,
+            getDeviceLabel: async () => label,
+            onConflicts: createConflictPolicy({ directories: dev.directories }),
+        });
+        const ctxA = withMeta(devA, 'A device');
+        const ctxB = withMeta(devB, 'B device');
+        const ctxC = withMeta(devC, 'C device');
+        try {
+            devA.write('worlds/w.json', 'base');
+            expect((await runSyncCycle(ctxA)).status).toBe('synced');
+            expect((await runSyncCycle(ctxB)).status).toBe('synced');
+            expect((await runSyncCycle(ctxC)).status).toBe('synced');
+
+            // A pushes its edit; B edits concurrently and merges, producing a conflict.
+            devA.write('worlds/w.json', 'A edit');
+            expect((await runSyncCycle(ctxA)).status).toBe('synced');
+            devB.write('worlds/w.json', 'B edit');
+            expect((await runSyncCycle(ctxB)).conflicts.map(c => c.filepath)).toEqual(['worlds/w.json']);
+
+            // A makes an unrelated edit before pulling B's merge, forcing A into a 3-way merge.
+            devA.write('worlds/other.json', 'unrelated A edit');
+            expect((await runSyncCycle(ctxA)).status).toBe('synced');
+            // Uninvolved third device C pulls the shared history with the conflict.
+            expect((await runSyncCycle(ctxC)).status).toBe('synced');
+
+            const [entryB] = (await readPendingState(new Map([[ctxB.backendId, ctxB]]))).conflicts;
+            const [entryA] = (await readPendingState(new Map([[ctxA.backendId, ctxA]]))).conflicts;
+            const [entryC] = (await readPendingState(new Map([[ctxC.backendId, ctxC]]))).conflicts;
+            expect(entryB.localSide).toBe(entryB.oursDevice === 'B device' ? 'ours' : 'theirs');
+            expect(entryA.localSide).toBe(entryA.oursDevice === 'A device' ? 'ours' : 'theirs');
+            expect(entryC.localSide).toBeNull();
+            expect([entryC.oursDevice, entryC.theirsDevice].sort()).toEqual(['A device', 'B device']);
+        } finally {
+            devA.cleanup();
+            devB.cleanup();
+            devC.cleanup();
+            remote.cleanup();
+        }
     });
 
     test('a manual sync with nothing to merge reports the conflicts a background run recorded', async () => {

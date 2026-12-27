@@ -229,27 +229,110 @@ export function createSyncSource(state, emit) {
         return LOADING;
     }
 
+    function remoteScopeFor(entry) {
+        const kinds = reportingBackends(entry)
+            .map(id => status?.backends?.[id]?.kind ?? registry?.backends?.[id]?.kind ?? null)
+            .filter(Boolean);
+        return kinds.length > 0 && kinds.every(kind => kind === 's3') ? 'cloud' : 'remote';
+    }
+
     function buildConflicts() {
         state.conflicts = [...conflicts.entries()].map(([key, entry]) => {
             const category = categoryOfPath(entry.path);
-            const titles = {
-                ours: t`Version from ${entry.oursDevice}`,
-                theirs: t`Version from ${entry.theirsDevice}`,
-                current: t`Current version`,
+            const remoteScope = remoteScopeFor(entry);
+            const localSide = entry.localSide === 'ours' || entry.localSide === 'theirs' ? entry.localSide : null;
+            const roleOf = id => (!localSide ? 'unknown' : localSide === id ? 'local' : 'remote');
+            const sideTitle = (role, from) => {
+                if (role === 'local') return t`This device's version`;
+                if (role === 'remote') return remoteScope === 'cloud' ? t`Cloud version` : t`Remote version`;
+                return t`Version from ${from}`;
+            };
+            const sideDiffTitle = (role, from) => {
+                if (role === 'local') return t`This device (${from})`;
+                if (role === 'remote') return remoteScope === 'cloud' ? t`Cloud version (${from})` : t`Remote version (${from})`;
+                return t`Version from ${from}`;
+            };
+            const sideSource = (role, from) => {
+                if (!from) return '';
+                if (role === 'local') return from;
+                if (role === 'remote') return t`From ${from}`;
+                return '';
+            };
+            const stale = Boolean(entry.stale);
+            const currentMatchesOurs = entry.current === entry.ours;
+            const currentMatchesTheirs = entry.current === entry.theirs;
+            const needsCurrentCard = stale || (!currentMatchesOurs && !currentMatchesTheirs);
+            const currentKind = stale ? 'edited' : 'merged';
+            const currentTitle = currentKind === 'edited' ? t`Edited after conflict` : t`Merged version`;
+            const oursRole = roleOf('ours');
+            const theirsRole = roleOf('theirs');
+            const diffTitles = {
+                ours: sideDiffTitle(oursRole, entry.oursDevice),
+                theirs: sideDiffTitle(theirsRole, entry.theirsDevice),
+                current: currentTitle,
             };
             const oids = { ours: entry.ours, theirs: entry.theirs, current: entry.current };
-            // A version identical to another is labelled once on the parent
-            // that carries the note; the current version never receives it.
             const sameAs = id => id === 'current' ? [] : ['ours', 'theirs']
                 .filter(other => other !== id && oids[other] !== null && oids[other] === oids[id])
-                .map(other => titles[other]);
-            const version = (id, oid, from) => ({ id, from, inUse: oid === entry.kept, preview: previewOf(entry.backendId, oid, entry.path), sameAs: sameAs(id) });
+                .map(other => diffTitles[other]);
+            const buildSide = (id, oid, from, updatedAt) => {
+                const role = roleOf(id);
+                const preview = previewOf(entry.backendId, oid, entry.path);
+                const inUse = !needsCurrentCard && oid === entry.current;
+                const actionText = preview?.kind === 'deleted'
+                    ? t`Delete this file`
+                    : inUse
+                        ? t`Keep this version`
+                        : t`Use this version`;
+                return {
+                    id,
+                    role,
+                    from,
+                    title: sideTitle(role, from),
+                    sourceLabel: sideSource(role, from),
+                    updatedAt: typeof updatedAt === 'number' && Number.isFinite(updatedAt) ? updatedAt : null,
+                    inUse,
+                    badge: inUse ? t`Temporarily active` : '',
+                    actionText,
+                    preview,
+                    sameAs: sameAs(id),
+                };
+            };
+            const displayOrder = localSide === 'theirs' ? ['theirs', 'ours'] : ['ours', 'theirs'];
+            const sideCards = {
+                ours: buildSide('ours', entry.ours, entry.oursDevice, entry.oursUpdatedAt),
+                theirs: buildSide('theirs', entry.theirs, entry.theirsDevice, entry.theirsUpdatedAt),
+            };
+            const versions = displayOrder.map(id => sideCards[id]);
+            if (needsCurrentCard) {
+                const preview = previewOf(entry.backendId, entry.current, entry.path);
+                versions.push({
+                    id: 'current',
+                    role: 'current',
+                    current: true,
+                    currentKind,
+                    title: currentTitle,
+                    sourceLabel: '',
+                    updatedAt: null,
+                    inUse: true,
+                    badge: t`Active now`,
+                    actionText: preview?.kind === 'deleted'
+                        ? t`Delete this file`
+                        : currentKind === 'edited'
+                            ? t`Keep later edits`
+                            : t`Keep merged version`,
+                    preview,
+                    sameAs: [],
+                });
+            }
             return {
                 key,
                 backendId: entry.backendId,
                 path: entry.path,
                 kind: category ? categoryLabel(category, categories) : t`File`,
-                stale: Boolean(entry.stale),
+                stale,
+                localSide,
+                remoteScope,
                 unknown: statusError || recordUnknown(entry, status),
                 review: {
                     backendId: entry.backendId,
@@ -260,15 +343,15 @@ export function createSyncSource(state, emit) {
                     kept: entry.kept,
                     oursDevice: entry.oursDevice,
                     theirsDevice: entry.theirsDevice,
-                    stale: Boolean(entry.stale),
+                    oursTitle: diffTitles.ours,
+                    theirsTitle: diffTitles.theirs,
+                    currentTitle,
+                    displayOrder,
+                    stale,
                     recordVersions: { ...entry.recordVersions },
                     currentVersions: { ...entry.currentVersions },
                 },
-                versions: [
-                    version('ours', entry.ours, entry.oursDevice),
-                    version('theirs', entry.theirs, entry.theirsDevice),
-                    { id: 'current', current: true, inUse: false, preview: previewOf(entry.backendId, entry.current, entry.path), sameAs: [] },
-                ],
+                versions,
             };
         });
     }
@@ -332,7 +415,10 @@ export function createSyncSource(state, emit) {
                 error,
             };
         });
-        state.device = { ...state.device, label: registry.device?.label || '' };
+        state.device = {
+            label: registry.device?.label || '',
+            placeholder: registry.device?.resolvedLabel || state.device.placeholder || '',
+        };
         state.schedule = { idle: Number(registry.schedule?.idleSeconds) || 0, poll: Number(registry.schedule?.pollSeconds) || 0 };
         state.lanListener = registry.lanListener ?? null;
     }
@@ -389,6 +475,7 @@ export function createSyncSource(state, emit) {
                     if (sequence === backendsSequence) state.listError = true;
                 }
                 buildBackends();
+                if (conflicts.size > 0) buildConflicts();
                 emit();
             } while (backendsAgain && started);
         })().finally(() => { backendsRefresh = null; });
@@ -499,6 +586,7 @@ export function createSyncSource(state, emit) {
                 const complete = beginSyncActivity({ backendId: id, label: backend.label });
                 localRuns.set(id, Date.now());
                 buildBackends();
+                if (conflicts.size > 0) buildConflicts();
                 emit();
                 let ok = false;
                 let needsAttention = false;

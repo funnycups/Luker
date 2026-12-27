@@ -13,7 +13,7 @@ import { readPendingState } from '../sync/pipeline/pending-status.js';
 import { readBlobBytes } from '../sync/pipeline/git-tree.js';
 import { getLiveReconcileState } from '../sync/pipeline/sync-hooks.js';
 import { assertSafePeerId, getShadowPaths } from '../sync/shadow.js';
-import { assertSafeBackendId, clearLanPeerAuth, readRegistry, sanitizeRegistryForClient, setBackendSettings, setSchedule } from '../sync/state.js';
+import { assertSafeBackendId, clearLanPeerAuth, readRegistry, resolveDeviceLabel, sanitizeRegistryForClient, setBackendSettings, setSchedule } from '../sync/state.js';
 import { StorageReadOnlyError } from '../storage/errors.js';
 import { assertWritable } from '../storage/read-only-mode.js';
 import { defaultUserStore, ownerFromUser, syncService } from '../sync/sync-service.js';
@@ -254,8 +254,13 @@ export function createBackendsRouter({ userStore = defaultUserStore, lanListener
             const registry = await readRegistry({ userRoot: owner.userRoot });
             await lanListener.reconcile();
             const lanListenerStatus = await lanListener.getStatusForOwner(owner);
+            const sanitized = sanitizeRegistryForClient(registry);
             response.json({
-                ...sanitizeRegistryForClient(registry),
+                ...sanitized,
+                device: {
+                    ...sanitized.device,
+                    resolvedLabel: resolveDeviceLabel(registry, owner),
+                },
                 running: syncService.getRunning(owner.userRoot),
                 lanListener: lanListenerStatus,
             });

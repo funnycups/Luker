@@ -2,10 +2,13 @@ import { isDeepStrictEqual } from 'node:util';
 import git from 'isomorphic-git';
 
 import { atomicFs } from './atomic-fs.js';
-import { isUnsafeTreePath, readBlobBytes, SYNC_METADATA_DIR } from './git-tree.js';
+import { blobOidOf, isUnsafeTreePath, readBlobBytes, SYNC_METADATA_DIR } from './git-tree.js';
 
 export const CONFLICTS_PATH = `${SYNC_METADATA_DIR}/conflicts.json`;
 export const NOTICES_PATH = `${SYNC_METADATA_DIR}/notices.json`;
+
+/** Stable fingerprint of one conflict record as persisted in `conflicts.json`. */
+export const conflictRecordVersion = record => blobOidOf(Buffer.from(JSON.stringify(record)));
 
 /** @typedef {import('./git-tree.js').TreeFile} TreeFile */
 

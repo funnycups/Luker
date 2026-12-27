@@ -96,9 +96,9 @@ test('failed status reads keep the open conflict unknown rather than resolved an
     await waitForSyncPopup(b.page);
     const rel = 'worlds/Read Failure Grove.json';
     const row = () => conflictRow(b.page, rel);
-    const current = () => row().locator('.dw-version[data-v="current"]');
+    const chosen = () => row().locator('.dw-version[data-role="local"]');
     const titleStatus = accountWindow(b.page).locator('[data-region="status"]');
-    await chooseConflictVersion(b.page, rel, 'current');
+    await chooseConflictVersion(b.page, rel, await chosen().getAttribute('data-v'));
     for (const mode of ['http', 'network']) {
         const fail = failedRead(mode);
         await b.page.route('**/api/sync/v1/status', fail);
@@ -107,13 +107,13 @@ test('failed status reads keep the open conflict unknown rather than resolved an
             // Unknown: every version is disabled; nothing reports it resolved.
             for (const version of await row().locator('.dw-version').all()) await expect(version).toBeDisabled();
             await expect(windowToast(b.page, 'already handled on another device')).toHaveCount(0);
-            await expect(current()).toHaveClass(/\bon\b/);
-            await expect(current()).toBeDisabled();
+            await expect(chosen()).toHaveClass(/\bon\b/);
+            await expect(chosen()).toBeDisabled();
             await expect(titleStatus).toContainText('Can\'t read sync status');
         } finally { await b.page.unroute('**/api/sync/v1/status', fail); }
         await waitForStatusChecks(b.page, await checks(b.page) + 1);
-        await expect(current()).toBeEnabled();
-        await expect(current()).toHaveClass(/\bon\b/);
+        await expect(chosen()).toBeEnabled();
+        await expect(chosen()).toHaveClass(/\bon\b/);
         await expect(titleStatus).not.toContainText('Can\'t read sync status');
     }
 });

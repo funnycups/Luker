@@ -36,6 +36,8 @@ describe('backend routes', () => {
         const { status, body } = await A.call('GET', '/backends');
         expect(status).toBe(200);
         expect(body.backends[PEER]).toMatchObject({ kind: 'lan', label: 'Phone', categories: ['worlds'], lan: { peerId: PEER, hasStoredCredentials: true } });
+        expect(body.device).toMatchObject({ label: '', resolvedLabel: expect.any(String) });
+        expect(body.device.resolvedLabel.length).toBeGreaterThan(0);
         expect(JSON.stringify(body)).not.toContain('pw');
         expect(JSON.stringify(body)).not.toContain('a'.repeat(64));
         expect(body.schedule).toEqual({ idleSeconds: 60, pollSeconds: 300 });

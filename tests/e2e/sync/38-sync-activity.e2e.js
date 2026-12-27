@@ -237,7 +237,7 @@ test('closed genuine conflicts retain the capsule and review through the Sync is
     await pill(b.page).click();
     await accountWindow(b.page).getByRole('button', { name: '去處理', exact: true }).click();
     await waitForSyncPopup(b.page);
-    await chooseConflictVersion(b.page, 'worlds/Lantern Grove.json', 'current');
+    await chooseConflictVersion(b.page, 'worlds/Lantern Grove.json', 'ours');
     expect(await applyConflictChoices(b.page)).toBe('success');
     await waitForStatusChecks(b.page, await checks(b.page) + 1);
     await expect(pill(b.page)).toBeHidden({ timeout: 15_000 });

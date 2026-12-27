@@ -181,6 +181,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Fixed LAN sync failing to resolve local network interfaces when VPN or virtual tunnel routes override default routing, closing temporary outbound listeners prematurely, and marking unaccepted pending pairings as failed during scheduled sync runs.
 - Fixed large user backups and chat exports exhausting renderer memory and crashing the page during in-page buffering.
 - Fixed S3 sync status polling and background sync cycles repeatedly re-verifying the entire local sync repository on the main thread and freezing the desktop interface.
+- Redesigned sync conflict resolution to show the current-version card only when a file was edited after the conflict or partially merged, order this device's version first with explicit local, remote, or cloud labels and timestamps, allow full device names to wrap, show the default device name on the Sync page, add source legends to line diffs, and provide bulk selection controls.
 
 ### Extension API
 

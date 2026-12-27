@@ -181,10 +181,11 @@ function lineRowNode(row) {
 function drawValuePage(state, body, ctx, load) {
     if (state.mode === 'cells') {
         const values = element('div', 'syncDiffValues');
-        const sides = [
+        const pair = [
             { side: ctx.sides[0], title: ctx.leftTitle, cell: state.before },
             { side: ctx.sides[1], title: ctx.rightTitle, cell: state.after },
         ];
+        const sides = ctx.swapSides ? [pair[1], pair[0]] : pair;
         for (const { side, title, cell } of sides) {
             if (!cell || cell.missing) continue;
             const block = element('div', 'syncDiffValue');
@@ -201,9 +202,15 @@ function drawValuePage(state, body, ctx, load) {
         }
         return;
     }
+    const legend = element('div', 'syncDiffLineLegend');
+    const removedTag = element('span', 'syncDiffLegendItem', `− ${ctx.leftTitle}`);
+    removedTag.dataset.kind = 'removed';
+    const addedTag = element('span', 'syncDiffLegendItem', `+ ${ctx.rightTitle}`);
+    addedTag.dataset.kind = 'added';
+    legend.append(removedTag, addedTag);
     const lines = element('div', 'syncDiffLines');
     for (const row of state.rows) lines.append(lineRowNode(row));
-    body.replaceChildren(lines);
+    body.replaceChildren(legend, lines);
     if (state.nextOffset !== null) {
         body.append(loadMoreButton('syncDiffLoadMoreLines', t`Load more lines`, () => load(state.nextOffset, true)));
     }
@@ -338,7 +345,9 @@ async function diffBodyNodes(diff, entry, ctx) {
     }
     if (diff.imageDiffers && ctx.previewUrl) {
         const images = element('div', 'syncConflictDiffImages flex-container flexGap10');
-        for (const [oid, title] of [[entry.ours, ctx.leftTitle], [entry.theirs, ctx.rightTitle]]) {
+        const pair = [[entry.ours, ctx.leftTitle], [entry.theirs, ctx.rightTitle]];
+        const ordered = ctx.swapSides ? [pair[1], pair[0]] : pair;
+        for (const [oid, title] of ordered) {
             const url = oid === null || oid === undefined ? null : await ctx.previewUrl(oid);
             if (url === null) continue;
             const figure = element('figure', 'syncConflictDiffImage');
@@ -363,12 +372,13 @@ function renderDiffPanel(entry, queue, previewUrl, {
     leftTitle = t`Version from ${entry.oursDevice}`,
     rightTitle = t`Version from ${entry.theirsDevice}`,
     sides = ['ours', 'theirs'],
+    swapSides = false,
 } = {}) {
     const details = element('details', 'syncConflictDiff');
     const summary = element('summary', 'syncConflictDiffSummary', label ?? t`Differences`);
     const body = element('div', 'syncConflictDiffBody');
     details.append(summary, body);
-    const ctx = { entry, leftTitle, rightTitle, sides, queue, previewUrl };
+    const ctx = { entry, leftTitle, rightTitle, sides, swapSides, queue, previewUrl };
     let diff = null;
     let loading = false;
     let drawn = false;
@@ -424,20 +434,28 @@ function renderDiffPanel(entry, queue, previewUrl, {
  */
 export function createConflictDiffPanels(review, queue, previewUrl = null) {
     const group = element('div', 'syncConflictDiffGroup');
-    group.append(renderDiffPanel(review, queue, previewUrl));
+    const oursTitle = review.oursTitle || t`Version from ${review.oursDevice}`;
+    const theirsTitle = review.theirsTitle || t`Version from ${review.theirsDevice}`;
+    const swapSides = Array.isArray(review.displayOrder) && review.displayOrder[0] === 'theirs';
+    group.append(renderDiffPanel(review, queue, previewUrl, {
+        leftTitle: oursTitle,
+        rightTitle: theirsTitle,
+        sides: ['ours', 'theirs'],
+        swapSides,
+    }));
     if (review.stale && review.current !== null && review.current !== review.ours && review.current !== review.theirs) {
         const keptTitle = review.kept === review.ours
-            ? t`Version from ${review.oursDevice}`
+            ? oursTitle
             : review.kept === review.theirs
-                ? t`Version from ${review.theirsDevice}`
+                ? theirsTitle
                 : t`Version when the conflict was found`;
         group.append(renderDiffPanel(
             { ...review, ours: review.current, theirs: review.kept },
             queue,
             previewUrl,
             {
-                label: t`Current version changes`,
-                leftTitle: t`Current version`,
+                label: t`Changes since the conflict`,
+                leftTitle: review.currentTitle || t`Edited after conflict`,
                 rightTitle: keptTitle,
                 sides: ['current', 'kept'],
             },

@@ -2,12 +2,13 @@ import git from 'isomorphic-git';
 
 import { getShadowPaths } from '../shadow.js';
 import { atomicFs } from './atomic-fs.js';
-import { CONFLICTS_PATH, NOTICES_PATH, readEntries } from './conflict-records.js';
+import { CONFLICTS_PATH, NOTICES_PATH, conflictRecordVersion, readEntries } from './conflict-records.js';
 import { MAIN_REF } from './cycle.js';
-import { blobOidOf, readCommitFiles } from './git-tree.js';
+import { readCommitFiles } from './git-tree.js';
+import { readLocalConflictSides } from './local-conflict-sides.js';
 import { buildPresetIdentityView, resolvePresetChoicePath } from '../preset-projection.js';
 
-export const conflictRecordVersion = record => blobOidOf(Buffer.from(JSON.stringify(record)));
+export { conflictRecordVersion };
 
 /**
  * @typedef {object} PendingConflict
@@ -23,6 +24,9 @@ export const conflictRecordVersion = record => blobOidOf(Buffer.from(JSON.string
  * @property {boolean} stale true when HEAD of any reporting backend no longer holds its `kept`
  * @property {string} oursDevice
  * @property {string} theirsDevice
+ * @property {'ours' | 'theirs' | null} localSide which recorded side came from this device, or null when unknown
+ * @property {number | null} oursUpdatedAt author timestamp (ms) of the `ours` merge parent, or null
+ * @property {number | null} theirsUpdatedAt author timestamp (ms) of the `theirs` merge parent, or null
  * @property {string} createdAt
  */
 
@@ -60,10 +64,38 @@ function group(target, backendId, item) {
     const recordVersions = { ...existing.recordVersions, ...item.recordVersions };
     const currentVersions = { ...existing.currentVersions, ...item.currentVersions };
     const stale = Boolean(existing.stale || item.stale);
-    if (String(item.createdAt) > String(existing.createdAt)) Object.assign(existing, item, { backendId, backends: existing.backends });
+    const sameSides = existing.ours === item.ours && existing.theirs === item.theirs;
+    const prevMeta = { localSide: existing.localSide, oursUpdatedAt: existing.oursUpdatedAt, theirsUpdatedAt: existing.theirsUpdatedAt };
+    if (String(item.createdAt) > String(existing.createdAt)) {
+        Object.assign(existing, item, { backendId, backends: existing.backends });
+        if (sameSides) {
+            existing.localSide ??= prevMeta.localSide ?? null;
+            existing.oursUpdatedAt ??= prevMeta.oursUpdatedAt ?? null;
+            existing.theirsUpdatedAt ??= prevMeta.theirsUpdatedAt ?? null;
+        }
+    } else if (sameSides) {
+        existing.localSide ??= item.localSide ?? null;
+        existing.oursUpdatedAt ??= item.oursUpdatedAt ?? null;
+        existing.theirsUpdatedAt ??= item.theirsUpdatedAt ?? null;
+    }
     if ('stale' in existing) existing.stale = stale;
     if (item.recordVersions) existing.recordVersions = recordVersions;
     if (item.currentVersions) existing.currentVersions = currentVersions;
+}
+
+async function readCommitTimestampMs(gitdir, oid, cache) {
+    if (!oid) return null;
+    if (cache.has(oid)) return cache.get(oid);
+    let value = null;
+    try {
+        const { commit } = await git.readCommit({ fs: atomicFs, gitdir, oid });
+        const ts = commit?.author?.timestamp ?? commit?.committer?.timestamp;
+        if (typeof ts === 'number' && Number.isFinite(ts) && ts > 0) value = ts * 1000;
+    } catch (error) {
+        if (error?.code !== 'NotFoundError') throw error;
+    }
+    cache.set(oid, value);
+    return value;
 }
 
 /**
@@ -89,8 +121,25 @@ export async function readPendingState(ctxByBackend) {
                 side = await mainFilesOf(ctx);
                 records = await readEntries({ gitdir: side.gitdir, files: side.files, path: CONFLICTS_PATH, kind: 'conflicts' });
                 pending = await readEntries({ gitdir: side.gitdir, files: side.files, path: NOTICES_PATH, kind: 'notices' });
+                const localSides = readLocalConflictSides({ userRoot: ctx.userRoot, backendId });
+                const commitTimes = new Map();
                 const view = buildPresetIdentityView({ directories: ctx.directories, files: side.files });
-                rows = Object.entries(records).map(([relPath, record]) => ({ relPath, record, current: side.files.get(resolvePresetChoicePath({ directories: ctx.directories, files: side.files, recordPath: relPath, view }))?.oid ?? null }));
+                rows = await Promise.all(Object.entries(records).map(async ([relPath, record]) => {
+                    const fingerprint = conflictRecordVersion(record);
+                    const [oursUpdatedAt, theirsUpdatedAt] = await Promise.all([
+                        readCommitTimestampMs(side.gitdir, record.mergeParents?.[0], commitTimes),
+                        readCommitTimestampMs(side.gitdir, record.mergeParents?.[1], commitTimes),
+                    ]);
+                    return {
+                        relPath,
+                        record,
+                        fingerprint,
+                        localSide: localSides[fingerprint] ?? null,
+                        oursUpdatedAt,
+                        theirsUpdatedAt,
+                        current: side.files.get(resolvePresetChoicePath({ directories: ctx.directories, files: side.files, recordPath: relPath, view }))?.oid ?? null,
+                    };
+                }));
             };
             if (ctx.withRead) await ctx.withRead(read);
             else await read();
@@ -100,9 +149,9 @@ export async function readPendingState(ctxByBackend) {
             continue;
         }
         conflictSources.set(backendId, new Map(rows.map(({ relPath, record, current }) => [relPath, { record, current }])));
-        for (const { relPath, record, current } of rows) {
+        for (const { relPath, record, fingerprint, localSide, oursUpdatedAt, theirsUpdatedAt, current } of rows) {
             const { kept, ours, theirs, oursDevice, theirsDevice, createdAt } = record;
-            group(conflicts, backendId, { path: relPath, kept, ours, theirs, current, stale: current !== kept, oursDevice, theirsDevice, createdAt, recordVersions: { [backendId]: conflictRecordVersion(record) }, currentVersions: { [backendId]: current } });
+            group(conflicts, backendId, { path: relPath, kept, ours, theirs, current, stale: current !== kept, oursDevice, theirsDevice, localSide, oursUpdatedAt, theirsUpdatedAt, createdAt, recordVersions: { [backendId]: fingerprint }, currentVersions: { [backendId]: current } });
         }
         for (const [relPath, entry] of Object.entries(pending)) group(notices, backendId, { path: relPath, ...entry });
     }

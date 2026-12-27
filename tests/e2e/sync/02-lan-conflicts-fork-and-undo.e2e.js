@@ -246,10 +246,20 @@ test.describe.serial('LAN Sync — Sync issues page', () => {
         seedWorld(A, GLADE);
         const { pageA, pageB } = await conflictOnB(browser);
         expect(await listPopupConflicts(pageB)).toEqual([{ path: GLADE, stale: false }]);
+        await expect(versionsOf(pageB, GLADE)).toHaveCount(2);
+        await expect(versionsOf(pageB, GLADE).first()).toHaveAttribute('data-role', 'local');
+        await expect(versionsOf(pageB, GLADE).first().locator('.dw-version-title')).toHaveText('This device\'s version');
+        await expect(versionsOf(pageB, GLADE).nth(1)).toHaveAttribute('data-role', 'remote');
+        await expect(versionsOf(pageB, GLADE).nth(1).locator('.dw-version-title')).toHaveText('Remote version');
+        await expect(conflictRow(pageB, GLADE).locator('.dw-version[data-v="current"]')).toHaveCount(0);
         await reloadAndAwait(pageA, A.baseURL);
         await waitForSyncPopup(pageA);
         expect(await listPopupConflicts(pageA)).toEqual([{ path: GLADE, stale: false }]);
-        await chooseConflictVersion(pageA, GLADE, await conflictChoiceShowing(pageA, GLADE, 'from A'));
+        await expect(versionsOf(pageA, GLADE)).toHaveCount(2);
+        await expect(versionsOf(pageA, GLADE).first()).toHaveAttribute('data-role', 'local');
+        const choiceA = await conflictChoiceShowing(pageA, GLADE, 'from A');
+        await expect(versionsOf(pageA, GLADE).first()).toHaveAttribute('data-v', choiceA);
+        await chooseConflictVersion(pageA, GLADE, choiceA);
         expect(await applyConflictChoices(pageA)).toBe('success');
         await expect.poll(() => [holdsOnly(A, 'from A', 'from B'), holdsOnly(B, 'from A', 'from B')], { timeout: 60_000 }).toEqual([true, true]);
         for (const [page, server] of [[pageA, A], [pageB, B]]) {
@@ -359,7 +369,7 @@ test.describe.serial('LAN Sync — Sync issues page', () => {
         }
         await waitForStatusChecks(pageB, await statusChecks(pageB) + 1);
         for (const version of await versionsOf(pageB, GLADE).all()) await expect(version).toBeEnabled();
-        await chooseConflictVersion(pageB, GLADE, 'current');
+        await chooseConflictVersion(pageB, GLADE, await conflictChoiceShowing(pageB, GLADE, 'from B'));
         expect(await applyConflictChoices(pageB)).toBe('success');
     });
 
@@ -552,6 +562,10 @@ test.describe.serial('LAN Sync — Sync issues page', () => {
         const { pageB } = await conflictOnB(browser);
         await editAfterConflict(pageB);
         expect(await listPopupConflicts(pageB)).toEqual([{ path: GLADE, stale: true }]);
+        await expect(versionsOf(pageB, GLADE)).toHaveCount(3);
+        await expect(conflictRow(pageB, GLADE).locator('.dw-version[data-v="current"] .dw-version-title')).toHaveText('Edited after conflict');
+        await expect(conflictRow(pageB, GLADE).locator('.dw-version[data-v="current"] .dw-pilltag')).toHaveText('Active now');
+        await expect(conflictRow(pageB, GLADE).locator('.dw-version:not([data-v="current"]) .dw-pilltag')).toHaveCount(0);
         expect((await readConflictDiff(pageB, GLADE, { index: 1 })).text).toContain('later B');
         await chooseConflictVersion(pageB, GLADE, 'current');
         expect(await applyConflictChoices(pageB)).toBe('success');
@@ -703,6 +717,27 @@ test.describe.serial('LAN Sync — Sync issues page', () => {
         await pageB.unroute('**/api/sync/v1/status');
     });
 
+    test('bulk conflict selection picks this device or remote versions and skips stale files', async ({ browser, resources }, testInfo) => {
+        await startPopupPair(resources, testInfo);
+        seedWorld(A, GLADE);
+        seedWorld(A, FERN);
+        const { pageB } = await conflictOnB(browser, ['Glade', 'Fern Hollow']);
+        await expect(syncPopup(pageB).locator('[data-act="choose-all"][data-role="local"]')).toBeVisible();
+        await expect(syncPopup(pageB).locator('[data-act="choose-all"][data-role="remote"]')).toBeVisible();
+        await syncPopup(pageB).locator('[data-act="choose-all"][data-role="remote"]').click();
+        for (const rel of [GLADE, FERN]) {
+            await expect(conflictRow(pageB, rel).locator('.dw-version[data-role="remote"]')).toHaveClass(/\bon\b/);
+        }
+        await syncPopup(pageB).locator('[data-act="choose-all"][data-role="local"]').click();
+        for (const rel of [GLADE, FERN]) {
+            await expect(conflictRow(pageB, rel).locator('.dw-version[data-role="local"]')).toHaveClass(/\bon\b/);
+        }
+        expect(await applyConflictChoices(pageB)).toBe('success');
+        expect(holdsOnly(B, 'from B', 'from A')).toBe(true);
+        expect(readUserFile(B, FERN)).toContain('from B');
+        expect(readUserFile(B, FERN)).not.toContain('from A');
+    });
+
     test('labels and paths from the other device render as text', async ({ browser, resources }, testInfo) => {
         await startPopupPair(resources, testInfo);
         const rawLabel = '<img src=x onerror="window.__syncXss = 1">\u0007\tFen  Watch';
@@ -720,13 +755,18 @@ test.describe.serial('LAN Sync — Sync issues page', () => {
         await waitForSyncPopup(pageB);
         await reloadAndAwait(pageA, A.baseURL);
         await waitForSyncPopup(pageA);
-        for (const page of [pageA, pageB]) {
+        for (const [page, localLabel, remoteLabel, localText, remoteText] of [
+            [pageA, HOST_LABEL, label, 'edited on A', 'edited on B'],
+            [pageB, label, HOST_LABEL, 'edited on B', 'edited on A'],
+        ]) {
             expect(await listPopupConflicts(page)).toEqual([{ path: world, stale: false }]);
             await expect(syncPopup(page).locator('.dw-conflict-head b')).toHaveText(world);
-            const bCard = await conflictChoiceShowing(page, world, 'edited on B');
-            const aCard = await conflictChoiceShowing(page, world, 'edited on A');
-            await expect(conflictRow(page, world).locator(`.dw-version[data-v="${bCard}"] .dw-version-head`)).toHaveText(new RegExp(`^Version from ${RegExp.escape(label)}`));
-            await expect(conflictRow(page, world).locator(`.dw-version[data-v="${aCard}"] .dw-version-head`)).toHaveText(new RegExp(`^Version from ${RegExp.escape(HOST_LABEL)}`));
+            const localCard = await conflictChoiceShowing(page, world, localText);
+            const remoteCard = await conflictChoiceShowing(page, world, remoteText);
+            await expect(conflictRow(page, world).locator(`.dw-version[data-v="${localCard}"] .dw-version-title`)).toHaveText('This device\'s version');
+            await expect(conflictRow(page, world).locator(`.dw-version[data-v="${localCard}"] .dw-version-meta`)).toContainText(localLabel);
+            await expect(conflictRow(page, world).locator(`.dw-version[data-v="${remoteCard}"] .dw-version-title`)).toHaveText('Remote version');
+            await expect(conflictRow(page, world).locator(`.dw-version[data-v="${remoteCard}"] .dw-version-meta`)).toContainText(`From ${remoteLabel}`);
             await expect(syncPopup(page).locator('img')).toHaveCount(0);
             expect(await page.evaluate(() => window.__syncXss)).toBeUndefined();
         }

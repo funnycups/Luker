@@ -350,8 +350,9 @@ test.describe('Unified Sync panel', () => {
             // A conflict whose records could not be read offers no choice.
             for (const version of await conflict(cloudPath).locator('.dw-version').all()) await expect(version).toBeDisabled();
             await expect(windowToast(b, 'already handled on another device')).toHaveCount(0);
-            await expect(conflict(lanPath).locator('.dw-version[data-v="current"]')).toBeEnabled();
-            await chooseConflictVersion(b, lanPath, 'current');
+            await expect(conflict(lanPath).locator('.dw-version[data-role="local"]')).toBeEnabled();
+            await expect(conflict(lanPath).locator('.dw-version[data-role="remote"] .dw-version-title')).toHaveText('Remote version');
+            await chooseConflictVersion(b, lanPath, await conflict(lanPath).locator('.dw-version[data-role="local"]').getAttribute('data-v'));
             const response = b.waitForResponse(r => r.url().endsWith('/conflicts/resolve'));
             expect(await applyConflictChoices(b)).toBe('error');
             const actual = await response;
@@ -372,8 +373,9 @@ test.describe('Unified Sync panel', () => {
         } finally { restore(); }
         await waitForStatusChecks(b, await checks(b) + 1);
         await waitForSyncPopup(b);
-        await expect(conflict(cloudPath).locator('.dw-version[data-v="current"]')).toBeEnabled();
-        await chooseConflictVersion(b, cloudPath, 'current');
+        await expect(conflict(cloudPath).locator('.dw-version[data-role="local"]')).toBeEnabled();
+        await expect(conflict(cloudPath).locator('.dw-version[data-role="remote"] .dw-version-title')).toHaveText('Cloud version');
+        await chooseConflictVersion(b, cloudPath, await conflict(cloudPath).locator('.dw-version[data-role="local"]').getAttribute('data-v'));
         expect(await applyConflictChoices(b)).toBe('success');
     });
 
