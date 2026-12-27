@@ -165,7 +165,7 @@ export function createLongFrameObserver(options = {}) {
             startTime,
             durationMs,
             blockingMs,
-            forcedStyleAndLayoutMs: 0,
+            forcedStyleAndLayoutMs: null,
             recentEvents,
             attribution,
         };

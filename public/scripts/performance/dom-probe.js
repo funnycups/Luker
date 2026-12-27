@@ -29,6 +29,73 @@ function readNodeCount(doc) {
     return Number.isFinite(nodes?.length) ? nodes.length : 0;
 }
 
+function readTopContainers(doc) {
+    if (!doc || typeof doc.getElementById !== 'function') {
+        return null;
+    }
+    const holder = doc.getElementById('top-settings-holder');
+    const chat = doc.getElementById('chat');
+    if (!holder && !chat) {
+        return null;
+    }
+
+    /** @type {Record<string, { nodes: number, open: boolean }>} */
+    const drawers = {};
+    if (holder && holder.children) {
+        for (let i = 0; i < holder.children.length; i += 1) {
+            const wrapper = holder.children[i];
+            if (!wrapper) {
+                continue;
+            }
+            if (wrapper.classList?.contains('drawer-content')) {
+                const key = String(wrapper.id || `drawer_${i}`);
+                drawers[key] = {
+                    nodes: readNodeCount(wrapper),
+                    open: Boolean(wrapper.classList.contains('openDrawer')),
+                };
+                continue;
+            }
+            const subChildren = wrapper.children;
+            if (!subChildren) {
+                continue;
+            }
+            for (let j = 0; j < subChildren.length; j += 1) {
+                const child = subChildren[j];
+                if (child?.classList?.contains('drawer-content')) {
+                    const key = String(child.id || wrapper.id || `drawer_${i}_${j}`);
+                    drawers[key] = {
+                        nodes: readNodeCount(child),
+                        open: Boolean(child.classList.contains('openDrawer')),
+                    };
+                }
+            }
+        }
+    }
+
+    return {
+        topSettingsHolder: holder ? readNodeCount(holder) : 0,
+        chat: chat ? readNodeCount(chat) : 0,
+        drawers,
+    };
+}
+
+function cloneTopContainers(topContainers) {
+    if (!topContainers || typeof topContainers !== 'object') {
+        return null;
+    }
+    const drawers = {};
+    if (topContainers.drawers && typeof topContainers.drawers === 'object') {
+        for (const [key, value] of Object.entries(topContainers.drawers)) {
+            drawers[key] = { ...value };
+        }
+    }
+    return {
+        topSettingsHolder: topContainers.topSettingsHolder,
+        chat: topContainers.chat,
+        drawers,
+    };
+}
+
 function isStrictlyIncreasing(values) {
     if (values.length < 2) {
         return false;
@@ -92,10 +159,12 @@ export function createDomProbe(options = {}) {
                 iframeTotalNodes: 0,
                 totalNodes: 0,
                 iframes: [],
+                topContainers: null,
             };
         }
 
         const mainNodes = readNodeCount(documentRef);
+        const topContainers = readTopContainers(documentRef);
         const frameElements = documentRef.getElementsByTagName('iframe') ?? [];
         const iframes = [];
         const baseKeyCounts = new Map();
@@ -151,6 +220,7 @@ export function createDomProbe(options = {}) {
             iframeTotalNodes,
             totalNodes: mainNodes + iframeTotalNodes,
             iframes,
+            topContainers,
         };
     }
 
@@ -280,6 +350,7 @@ export function createDomProbe(options = {}) {
         return {
             ...snapshot,
             iframes: snapshot.iframes.map((f) => ({ ...f })),
+            topContainers: cloneTopContainers(snapshot.topContainers),
         };
     }
 
@@ -300,6 +371,7 @@ export function createDomProbe(options = {}) {
             netGrowthNodes: samples.length >= 2 ? latest.totalNodes - first.totalNodes : 0,
             windowSec: samples.length >= 2 ? Math.max(0, (latest.at - first.at) / 1000) : 0,
             iframes: latest ? latest.iframes.map((f) => ({ ...f })) : [],
+            topContainers: latest ? cloneTopContainers(latest.topContainers) : readTopContainers(documentRef),
         };
     }
 
@@ -503,6 +575,7 @@ export function createDomProbe(options = {}) {
         return {
             ...snapshot,
             iframes: snapshot.iframes.map((f) => ({ ...f })),
+            topContainers: cloneTopContainers(snapshot.topContainers),
         };
     }
 

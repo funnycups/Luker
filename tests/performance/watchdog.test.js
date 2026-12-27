@@ -858,4 +858,160 @@ describe('PerformanceWatchdog coordinator', () => {
             globalThis.fetch = originalFetch;
         }
     });
+
+    test('freezes lastAlertSnapshot on sustained_long_frames so later sliding windows and manual snapshots preserve original trigger evidence', async () => {
+        let clock = 10_000;
+        let emitEntries = null;
+        class FakeLongTaskObserver {
+            static supportedEntryTypes = ['longtask'];
+            constructor(cb) { emitEntries = cb; }
+            observe() {}
+            disconnect() {}
+        }
+
+        const shownAlerts = [];
+        const watchdog = createPerformanceWatchdog({
+            now: () => clock,
+            eventSource: new EventEmitter(),
+            onShowAlert: (a) => shownAlerts.push(a),
+            PerformanceObserverCtor: FakeLongTaskObserver,
+            domProbe: createMockDomProbe({
+                getTrendSnapshot: () => ({
+                    samples: [{ at: clock, atIso: 't', mainNodes: 23_000, iframeTotalNodes: 0, totalNodes: 23_000 }],
+                    mainNodes: 23_000,
+                    iframeTotalNodes: 0,
+                    totalNodes: 23_000,
+                    netGrowthNodes: 0,
+                    windowSec: 0,
+                    iframes: [],
+                    topContainers: { topSettingsHolder: 18_000, chat: 1200, drawers: { WorldInfo: { nodes: 9000, open: false } } },
+                }),
+            }),
+            nativeBridge: createMockNativeBridge(),
+            fetchNodeMemory: async () => ({ available: true, rss: 100, heapUsed: 50, error: null }),
+        });
+
+        watchdog.start();
+        await watchdog.onAppReady();
+        clock = 30_000;
+
+        emitEntries({
+            getEntries: () => [
+                { startTime: 29_100, duration: 900, attribution: [{ containerType: 'window' }] },
+                { startTime: 29_400, duration: 900, attribution: [{ containerType: 'window' }] },
+                { startTime: 29_700, duration: 900, attribution: [{ containerType: 'window' }] },
+                { startTime: 29_900, duration: 600, attribution: [{ containerType: 'window' }] },
+            ],
+        });
+        expect(shownAlerts).toHaveLength(1);
+
+        // Advance past the 15 s sliding window and take a manual snapshot.
+        clock = 50_000;
+        const manualReport = await watchdog.buildReport({
+            trigger: { kind: 'manual', summary: 'wb_perf_report snapshot' },
+        });
+        expect(manualReport.trigger.kind).toBe('manual');
+        expect(manualReport.longFrames).toEqual([]);
+        expect(manualReport.lastAlertSnapshot).not.toBeNull();
+        expect(manualReport.lastAlertSnapshot.trigger).toMatchObject({
+            kind: 'sustained_long_frames',
+            triggerRule: 'sliding_window',
+            frameCount: 4,
+            windowBlockingMs: 3300,
+        });
+        expect(manualReport.lastAlertSnapshot.longFrames).toHaveLength(4);
+        expect(manualReport.lastAlertSnapshot.longFrames[0].forcedStyleAndLayoutMs).toBeNull();
+        expect(manualReport.lastAlertSnapshot.domTrend.topContainers.drawers.WorldInfo).toEqual({ nodes: 9000, open: false });
+
+        watchdog.stop();
+    });
+
+    test('records coalesced resize, visibility, and top-bar drawer toggle UI context events into recentEvents and cleans up on stop', async () => {
+        let clock = 40_000;
+        const winListeners = new Map();
+        const docListeners = new Map();
+        let drawerObserverCb = null;
+        let drawerObserverDisconnected = false;
+
+        class FakeMutationObserver {
+            constructor(cb) { drawerObserverCb = cb; }
+            observe() {}
+            disconnect() { drawerObserverDisconnected = true; }
+        }
+
+        const wiClasses = new Set(['drawer-content', 'closedDrawer']);
+        const wiDrawer = {
+            id: 'WorldInfo',
+            classList: { contains: (cls) => wiClasses.has(cls) },
+        };
+        const fakeDoc = {
+            visibilityState: 'visible',
+            addEventListener: (type, fn) => docListeners.set(type, fn),
+            removeEventListener: (type, fn) => {
+                if (docListeners.get(type) === fn) docListeners.delete(type);
+            },
+            getElementById: (id) => (id === 'top-settings-holder' ? { children: [{ children: [wiDrawer] }] } : null),
+            getElementsByTagName: () => [],
+        };
+        const fakeWin = {
+            MutationObserver: FakeMutationObserver,
+            addEventListener: (type, fn) => {
+                if (!winListeners.has(type)) winListeners.set(type, new Set());
+                winListeners.get(type).add(fn);
+            },
+            removeEventListener: (type, fn) => {
+                winListeners.get(type)?.delete(fn);
+            },
+        };
+
+        let emitEntries = null;
+        class FakeLongTaskObserver {
+            static supportedEntryTypes = ['longtask'];
+            constructor(cb) { emitEntries = cb; }
+            observe() {}
+            disconnect() {}
+        }
+
+        const watchdog = createPerformanceWatchdog({
+            now: () => clock,
+            windowRef: fakeWin,
+            documentRef: fakeDoc,
+            eventSource: new EventEmitter(),
+            PerformanceObserverCtor: FakeLongTaskObserver,
+            domProbe: createMockDomProbe(),
+            nativeBridge: createMockNativeBridge(),
+            fetchNodeMemory: async () => ({ available: true, rss: 100, heapUsed: 50, error: null }),
+        });
+
+        watchdog.start();
+        for (const fn of winListeners.get('resize') ?? []) fn();
+        clock += 50;
+        // Within 100 ms coalesce window -> ignored
+        for (const fn of winListeners.get('resize') ?? []) fn();
+        clock += 120;
+        // Drawer opens
+        wiClasses.delete('closedDrawer');
+        wiClasses.add('openDrawer');
+        drawerObserverCb([{ target: wiDrawer }]);
+        clock += 100;
+        fakeDoc.visibilityState = 'hidden';
+        docListeners.get('visibilitychange')?.();
+        clock += 100;
+
+        emitEntries({
+            getEntries: () => [{ startTime: clock - 80, duration: 120, attribution: [{ containerType: 'window' }] }],
+        });
+
+        const report = await watchdog.buildReport();
+        expect(report.longFrames[0].recentEvents.map((e) => e.event)).toEqual([
+            'ui:resize',
+            'ui:drawer_open:WorldInfo',
+            'ui:visibility_hidden',
+        ]);
+
+        watchdog.stop();
+        expect(drawerObserverDisconnected).toBe(true);
+        expect(winListeners.get('resize')?.size ?? 0).toBe(0);
+        expect(docListeners.size).toBe(0);
+    });
 });

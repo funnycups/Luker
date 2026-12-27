@@ -10,6 +10,52 @@ import { PERF_THRESHOLDS } from './thresholds.js';
 
 const NODE_MEMORY_URL = '/api/debug/capture/memory';
 const FRONTEND_ALERT_KINDS = new Set(['event_blocking', 'sustained_long_frames', 'dom_growth']);
+// Coalesces bursts of continuous window resize events into a single UI context record per 100 ms.
+const UI_RESIZE_COALESCE_MS = 100;
+
+function cloneAlertSnapshot(snapshot) {
+    if (!snapshot || typeof snapshot !== 'object') {
+        return null;
+    }
+    return {
+        capturedAt: snapshot.capturedAt,
+        trigger: snapshot.trigger ? { ...snapshot.trigger } : null,
+        alert: snapshot.alert ? { ...snapshot.alert } : null,
+        longFrames: Array.isArray(snapshot.longFrames)
+            ? snapshot.longFrames.map((frame) => ({
+                ...frame,
+                recentEvents: Array.isArray(frame.recentEvents) ? frame.recentEvents.map((e) => ({ ...e })) : [],
+                ...(Array.isArray(frame.scripts) ? { scripts: frame.scripts.map((s) => ({ ...s })) } : {}),
+                ...(Array.isArray(frame.attribution) ? { attribution: frame.attribution.map((a) => ({ ...a })) } : {}),
+            }))
+            : [],
+        eventHotspots: Array.isArray(snapshot.eventHotspots)
+            ? snapshot.eventHotspots.map((entry) => ({ ...entry }))
+            : [],
+        domTrend: snapshot.domTrend
+            ? {
+                ...snapshot.domTrend,
+                samples: Array.isArray(snapshot.domTrend.samples)
+                    ? snapshot.domTrend.samples.map((s) => ({ ...s }))
+                    : [],
+                iframes: Array.isArray(snapshot.domTrend.iframes)
+                    ? snapshot.domTrend.iframes.map((f) => ({ ...f }))
+                    : [],
+                ...(snapshot.domTrend.topContainers
+                    ? {
+                        topContainers: {
+                            ...snapshot.domTrend.topContainers,
+                            drawers: Object.fromEntries(
+                                Object.entries(snapshot.domTrend.topContainers.drawers || {})
+                                    .map(([key, value]) => [key, { ...value }]),
+                            ),
+                        },
+                    }
+                    : { topContainers: null }),
+            }
+            : null,
+    };
+}
 
 function defaultNow() {
     return typeof performance !== 'undefined' && typeof performance.now === 'function'
@@ -148,6 +194,9 @@ export function createPerformanceWatchdog(deps = {}) {
     const onShowAlert = deps.onShowAlert === undefined
         ? createDefaultAlertHandler()
         : (typeof deps.onShowAlert === 'function' ? deps.onShowAlert : null);
+    const windowRef = deps.windowRef !== undefined
+        ? deps.windowRef
+        : (typeof window !== 'undefined' ? window : null);
     const documentRef = deps.documentRef !== undefined
         ? deps.documentRef
         : (typeof document !== 'undefined' ? document : null);
@@ -182,10 +231,16 @@ export function createPerformanceWatchdog(deps = {}) {
     let appReadyAt = null;
     let mutedForSession = false;
     let latestAlert = null;
+    let lastAlertSnapshot = null;
     let lastReport = null;
     let lastSelfProfile = null;
     let lastRendererExit = null;
     let lastConsumeError = null;
+    let lastResizeEventAt = -Infinity;
+    /** @type {MutationObserver | null} */
+    let drawerClassObserver = null;
+    /** @type {WeakMap<Element, boolean>} */
+    const drawerOpenStates = new WeakMap();
 
     let api;
 
@@ -195,6 +250,32 @@ export function createPerformanceWatchdog(deps = {}) {
         } catch (error) {
             console.error('[PerformanceWatchdog] Post-event DOM probe failed:', error);
         }
+    }
+
+    function buildFrozenAlertSnapshot(alert) {
+        return {
+            capturedAt: alert.triggeredAt || new Date().toISOString(),
+            trigger: {
+                kind: alert.kind,
+                summary: String(alert.summary || ''),
+                triggeredAt: alert.triggeredAt || new Date().toISOString(),
+                ...(alert.triggerRule ? { triggerRule: alert.triggerRule } : {}),
+                ...(Number.isFinite(alert.frameCount) ? { frameCount: alert.frameCount } : {}),
+                ...(Number.isFinite(alert.windowBlockingMs) ? { windowBlockingMs: alert.windowBlockingMs } : {}),
+                ...(Number.isFinite(alert.singleFrameMs) ? { singleFrameMs: alert.singleFrameMs } : {}),
+                ...(Number.isFinite(alert.singleBlockingMs) ? { singleBlockingMs: alert.singleBlockingMs } : {}),
+            },
+            alert: { ...alert },
+            longFrames: typeof longFrameObserver.getRecentLongFrames === 'function'
+                ? longFrameObserver.getRecentLongFrames()
+                : [],
+            eventHotspots: typeof eventTracker.getHotspots === 'function'
+                ? eventTracker.getHotspots()
+                : [],
+            domTrend: typeof domProbe.getTrendSnapshot === 'function'
+                ? domProbe.getTrendSnapshot()
+                : null,
+        };
     }
 
     function handleAlert(rawAlert) {
@@ -207,6 +288,7 @@ export function createPerformanceWatchdog(deps = {}) {
         }
 
         const shouldSampleDom = kind === 'event_blocking' || kind === 'sustained_long_frames';
+        let frozenSnapshot = null;
         try {
             if (mutedForSession) {
                 return;
@@ -238,12 +320,17 @@ export function createPerformanceWatchdog(deps = {}) {
                 triggeredAt: rawAlert.triggeredAt || new Date().toISOString(),
             };
             latestAlert = alert;
+            frozenSnapshot = buildFrozenAlertSnapshot(alert);
+            lastAlertSnapshot = frozenSnapshot;
             if (onShowAlert) {
                 onShowAlert(alert, api);
             }
         } finally {
             if (shouldSampleDom) {
                 triggerPostEventDomSample();
+                if (frozenSnapshot && lastAlertSnapshot === frozenSnapshot && typeof domProbe.getTrendSnapshot === 'function') {
+                    frozenSnapshot.domTrend = domProbe.getTrendSnapshot();
+                }
             }
         }
     }
@@ -302,6 +389,133 @@ export function createPerformanceWatchdog(deps = {}) {
         eventTracker.observer(sample);
     }
 
+    function recordUiContextEvent(eventName) {
+        if (!started || !eventName) {
+            return;
+        }
+        const eventAt = now();
+        if (typeof eventTracker.recordContextEvent === 'function') {
+            eventTracker.recordContextEvent(eventName, eventAt);
+        }
+        if (activeProfileEventCollectors.size > 0) {
+            for (const collector of activeProfileEventCollectors) {
+                collector.push({ event: eventName, at: eventAt });
+            }
+        }
+    }
+
+    function onWindowResize() {
+        const currentNow = now();
+        if ((currentNow - lastResizeEventAt) < UI_RESIZE_COALESCE_MS) {
+            return;
+        }
+        lastResizeEventAt = currentNow;
+        recordUiContextEvent('ui:resize');
+    }
+
+    function onWindowOrientationChange() {
+        recordUiContextEvent('ui:orientationchange');
+    }
+
+    function onDocumentVisibilityChange() {
+        const state = documentRef?.visibilityState === 'hidden' ? 'hidden' : 'visible';
+        recordUiContextEvent(`ui:visibility_${state}`);
+    }
+
+    function collectTopBarDrawerElements() {
+        if (!documentRef || typeof documentRef.getElementById !== 'function') {
+            return [];
+        }
+        const holder = documentRef.getElementById('top-settings-holder');
+        if (!holder?.children) {
+            return [];
+        }
+        const drawers = [];
+        for (let i = 0; i < holder.children.length; i += 1) {
+            const wrapper = holder.children[i];
+            if (!wrapper) {
+                continue;
+            }
+            if (wrapper.classList?.contains('drawer-content')) {
+                drawers.push(wrapper);
+                continue;
+            }
+            if (!wrapper.children) {
+                continue;
+            }
+            for (let j = 0; j < wrapper.children.length; j += 1) {
+                const child = wrapper.children[j];
+                if (child?.classList?.contains('drawer-content')) {
+                    drawers.push(child);
+                }
+            }
+        }
+        return drawers;
+    }
+
+    function attachDrawerClassObserver() {
+        if (drawerClassObserver) {
+            return;
+        }
+        const MutationObserverCtor = windowRef?.MutationObserver ?? globalThis.MutationObserver;
+        if (typeof MutationObserverCtor !== 'function') {
+            return;
+        }
+        const drawerEls = collectTopBarDrawerElements();
+        if (drawerEls.length === 0) {
+            return;
+        }
+        drawerClassObserver = new MutationObserverCtor((mutations) => {
+            for (const mutation of mutations) {
+                const target = mutation?.target;
+                if (!target?.classList) {
+                    continue;
+                }
+                const isOpen = target.classList.contains('openDrawer');
+                const wasOpen = drawerOpenStates.get(target);
+                if (wasOpen === undefined || wasOpen === isOpen) {
+                    drawerOpenStates.set(target, isOpen);
+                    continue;
+                }
+                drawerOpenStates.set(target, isOpen);
+                const drawerId = target.id || 'unknown';
+                recordUiContextEvent(isOpen ? `ui:drawer_open:${drawerId}` : `ui:drawer_close:${drawerId}`);
+            }
+        });
+        for (const drawerEl of drawerEls) {
+            drawerOpenStates.set(drawerEl, drawerEl.classList.contains('openDrawer'));
+            drawerClassObserver.observe(drawerEl, {
+                attributes: true,
+                attributeFilter: ['class'],
+            });
+        }
+    }
+
+    function startUiContextListeners() {
+        if (windowRef && typeof windowRef.addEventListener === 'function') {
+            windowRef.addEventListener('resize', onWindowResize, { passive: true });
+            windowRef.addEventListener('orientationchange', onWindowOrientationChange, { passive: true });
+        }
+        if (documentRef && typeof documentRef.addEventListener === 'function') {
+            documentRef.addEventListener('visibilitychange', onDocumentVisibilityChange);
+        }
+        attachDrawerClassObserver();
+    }
+
+    function stopUiContextListeners() {
+        if (windowRef && typeof windowRef.removeEventListener === 'function') {
+            windowRef.removeEventListener('resize', onWindowResize);
+            windowRef.removeEventListener('orientationchange', onWindowOrientationChange);
+        }
+        if (documentRef && typeof documentRef.removeEventListener === 'function') {
+            documentRef.removeEventListener('visibilitychange', onDocumentVisibilityChange);
+        }
+        if (drawerClassObserver) {
+            drawerClassObserver.disconnect();
+            drawerClassObserver = null;
+        }
+    }
+
     function start() {
         if (started) {
             return;
@@ -313,6 +527,7 @@ export function createPerformanceWatchdog(deps = {}) {
         domProbe.start();
         longFrameObserver.start();
         nativeBridge.start();
+        startUiContextListeners();
     }
 
     function stop() {
@@ -323,6 +538,7 @@ export function createPerformanceWatchdog(deps = {}) {
         if (eventSource && typeof eventSource.setEmitObserver === 'function') {
             eventSource.setEmitObserver(null);
         }
+        stopUiContextListeners();
         domProbe.stop();
         longFrameObserver.stop();
         nativeBridge.stop();
@@ -331,6 +547,9 @@ export function createPerformanceWatchdog(deps = {}) {
     async function onAppReady() {
         if (appReadyAt === null) {
             appReadyAt = now();
+        }
+        if (started) {
+            attachDrawerClassObserver();
         }
         let pendingExit = null;
         try {
@@ -371,6 +590,10 @@ export function createPerformanceWatchdog(deps = {}) {
 
     function getLatestAlert() {
         return latestAlert ? { ...latestAlert } : null;
+    }
+
+    function getLastAlertSnapshot() {
+        return cloneAlertSnapshot(lastAlertSnapshot);
     }
 
     function getLastReport() {
@@ -514,6 +737,7 @@ export function createPerformanceWatchdog(deps = {}) {
             selfProfile,
             nodeMemory,
             nativeHealth,
+            lastAlertSnapshot: cloneAlertSnapshot(lastAlertSnapshot),
         };
 
         if (Object.keys(registeredSignals.signals).length > 0) {
@@ -588,6 +812,7 @@ export function createPerformanceWatchdog(deps = {}) {
         registerSignalProvider,
         unregisterSignalProvider,
         getLatestAlert,
+        getLastAlertSnapshot,
         getLastReport,
         muteForSession,
         isMutedForSession,

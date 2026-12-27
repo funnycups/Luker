@@ -86,6 +86,41 @@ describe('DOM probe, LongFrame observer, and on-demand Self-Profiler', () => {
         expect(alerts[0]).toMatchObject({ kind: 'dom_growth', triggerRule: 'high_water_growth', totalNodes: 80_300 });
     });
 
+    test('collects per-drawer and chat node counts via getElementsByTagName without calling querySelectorAll', () => {
+        const makeNode = (id, classes, nodeCount, children = []) => ({
+            id,
+            children,
+            classList: { contains: (cls) => classes.includes(cls) },
+            getElementsByTagName: (tag) => (tag === '*' ? { length: nodeCount } : []),
+            querySelectorAll: () => { throw new Error('querySelectorAll must not be called'); },
+        });
+        const leftPanel = makeNode('left-nav-panel', ['drawer-content', 'closedDrawer'], 2400);
+        const wiPanel = makeNode('WorldInfo', ['drawer-content', 'openDrawer'], 8500);
+        const holder = makeNode('top-settings-holder', [], 12_000, [
+            makeNode('ai-config-button', ['drawer'], 2410, [leftPanel]),
+            makeNode('wi-settings-button', ['drawer'], 8510, [wiPanel]),
+        ]);
+        const chat = makeNode('chat', [], 1800);
+        const fakeDoc = {
+            visibilityState: 'visible',
+            getElementById: (id) => ({ 'top-settings-holder': holder, chat }[id] ?? null),
+            getElementsByTagName: (tag) => (tag === '*' ? { length: 15_000 } : []),
+            querySelectorAll: () => { throw new Error('querySelectorAll must not be called'); },
+        };
+
+        const probe = createDomProbe({ documentRef: fakeDoc, now: () => 1000 });
+        const snap = probe.sampleNow();
+        expect(snap.topContainers).toEqual({
+            topSettingsHolder: 12_000,
+            chat: 1800,
+            drawers: {
+                'left-nav-panel': { nodes: 2400, open: false },
+                WorldInfo: { nodes: 8500, open: true },
+            },
+        });
+        expect(probe.getTrendSnapshot().topContainers).toEqual(snap.topContainers);
+    });
+
     test('pauses DOM probe while hidden, resumes on visibilitychange, and computes captureDiff without mutating trend', () => {
         let clock = 0;
         let mainNodes = 1000;
@@ -201,7 +236,9 @@ describe('DOM probe, LongFrame observer, and on-demand Self-Profiler', () => {
         });
         expect(alerts).toHaveLength(1);
         expect(alerts[0].kind).toBe('sustained_long_frames');
-        expect(observer.getRecentLongFrames()[0].recentEvents).toEqual([{ event: 'worldinfo_updated', deltaMs: 120 }]);
+        const [longTaskRecord] = observer.getRecentLongFrames();
+        expect(longTaskRecord.recentEvents).toEqual([{ event: 'worldinfo_updated', deltaMs: 120 }]);
+        expect(longTaskRecord.forcedStyleAndLayoutMs).toBeNull();
     });
 
     test('selects long-animation-frame over longtask, extracts scripts, and alerts on 3-frame window', () => {

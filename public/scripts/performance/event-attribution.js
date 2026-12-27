@@ -194,6 +194,13 @@ export function createEventAttributionTracker(options = {}) {
         return result;
     }
 
+    function recordContextEvent(eventName, eventAt) {
+        if (typeof eventName !== 'string' || !eventName) {
+            return;
+        }
+        recordBusinessEvent(eventName, eventAt);
+    }
+
     function reset() {
         hotspots.clear();
         aggregateHits.clear();
@@ -202,6 +209,7 @@ export function createEventAttributionTracker(options = {}) {
 
     return {
         observer,
+        recordContextEvent,
         getHotspots,
         getRecentBusinessEvents,
         reset,
