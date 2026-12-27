@@ -65,6 +65,9 @@ list(APPEND LUKER_NATIVE_ENGINE_SOURCES
     "${CMAKE_CURRENT_LIST_DIR}/engine.cpp"
     ${_luker_webp_sources}
 )
+list(APPEND LUKER_NATIVE_ENGINE_DEFINITIONS
+    WEBP_EXTERN=extern
+)
 list(APPEND LUKER_NATIVE_ENGINE_INCLUDES
     "${_luker_image_tp}"
     "${_luker_webp_root}"

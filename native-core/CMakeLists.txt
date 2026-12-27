@@ -40,6 +40,9 @@ set_target_properties(luker_native_engines PROPERTIES
     CXX_STANDARD_REQUIRED ON
     CXX_EXTENSIONS OFF
     POSITION_INDEPENDENT_CODE ON
+    C_VISIBILITY_PRESET hidden
+    CXX_VISIBILITY_PRESET hidden
+    VISIBILITY_INLINES_HIDDEN ON
 )
 target_include_directories(luker_native_engines
     PUBLIC
@@ -69,6 +72,9 @@ if(LUKER_NATIVE_BUILD_STATIC)
         CXX_STANDARD_REQUIRED ON
         CXX_EXTENSIONS OFF
         POSITION_INDEPENDENT_CODE ON
+        C_VISIBILITY_PRESET hidden
+        CXX_VISIBILITY_PRESET hidden
+        VISIBILITY_INLINES_HIDDEN ON
     )
     target_include_directories(luker_native_core
         PUBLIC
@@ -95,6 +101,7 @@ if(LUKER_NATIVE_BUILD_SHARED)
         CXX_STANDARD_REQUIRED ON
         CXX_EXTENSIONS OFF
         POSITION_INDEPENDENT_CODE ON
+        C_VISIBILITY_PRESET hidden
         CXX_VISIBILITY_PRESET hidden
         VISIBILITY_INLINES_HIDDEN ON
     )
@@ -125,6 +132,9 @@ if(LUKER_NATIVE_BUILD_NODE_ADDON)
         OUTPUT_NAME "luker_native"
         SUFFIX ".node"
         POSITION_INDEPENDENT_CODE ON
+        C_VISIBILITY_PRESET hidden
+        CXX_VISIBILITY_PRESET hidden
+        VISIBILITY_INLINES_HIDDEN ON
     )
     target_include_directories(luker_native_addon
         PRIVATE

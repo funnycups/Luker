@@ -157,19 +157,59 @@ targets:
     settings:
       base:
         CLANG_CXX_LANGUAGE_STANDARD: gnu++20
+        GCC_SYMBOLS_PRIVATE_EXTERN: YES
         GCC_PREPROCESSOR_DEFINITIONS:
           - NAPI_VERSION=8
+          - SQLITE_THREADSAFE=1
+          - SQLITE_DEFAULT_FOREIGN_KEYS=1
+          - SQLITE_DEFAULT_MEMSTATUS=0
+          - SQLITE_DEFAULT_WAL_SYNCHRONOUS=1
+          - SQLITE_DQS=0
+          - SQLITE_ENABLE_COLUMN_METADATA=1
+          - SQLITE_ENABLE_DESERIALIZE=1
+          - SQLITE_ENABLE_FTS5=1
+          - SQLITE_ENABLE_JSON1=1
+          - SQLITE_ENABLE_MATH_FUNCTIONS=1
+          - SQLITE_ENABLE_RTREE=1
+          - SQLITE_ENABLE_STAT4=1
+          - SQLITE_LIKE_DOESNT_MATCH_BLOBS=1
+          - SQLITE_OMIT_DEPRECATED=1
+          - SQLITE_OMIT_LOAD_EXTENSION=1
+          - SQLITE_OMIT_SHARED_CACHE=1
+          - SQLITE_OMIT_TCL_VARIABLE=1
+          - SQLITE_USE_URI=0
+          - HAVE_USLEEP=1
+          - WEBP_EXTERN=extern
           - "$(inherited)"
         HEADER_SEARCH_PATHS:
           - "$(SRCROOT)/../native-core/include"
           - "$(SRCROOT)/../native-core/third_party/node-api-headers/include"
-          - "$(SRCROOT)/../native-core/third_party"
+          - "$(SRCROOT)/../native-core/third_party/sqlite"
+          - "$(SRCROOT)/../native-core/third_party/simdjson"
+          - "$(SRCROOT)/../native-core/third_party/image"
+          - "$(SRCROOT)/../native-core/third_party/image/libwebp"
+          - "$(SRCROOT)/../native-core/third_party/image/libwebp/src"
+          - "$(SRCROOT)/../native-core/src/json"
+          - "$(SRCROOT)/../native-core/src/tokenizer"
     sources:
       - path: ../native-core/src
         excludes:
           - "**/*.cmake"
           - "**/*.md"
+          - "**/*_test.cpp"
           - "**/tests/**"
+      - path: ../native-core/third_party/sqlite/sqlite3.c
+        compilerFlags:
+          - "-w"
+      - path: ../native-core/third_party/simdjson/simdjson.cpp
+        compilerFlags:
+          - "-w"
+      - path: ../native-core/third_party/image/libwebp/src
+        excludes:
+          - "**/*.h"
+          - "enc/**"
+        compilerFlags:
+          - "-w"
 
   Luker:
     templates:
@@ -195,6 +235,7 @@ targets:
         optional: true
     dependencies:
       - target: LukerNativeCore
+      - sdk: libz.tbd
       - framework: vendor/NodeMobile.xcframework
         embed: true
       - target: LukerLiveActivityExtension
