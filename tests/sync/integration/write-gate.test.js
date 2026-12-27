@@ -88,6 +88,7 @@ describe('write gate around LAN syncs', () => {
         const id = await pair(A, B);
         B.write('worlds/w.json', '{}');
         await B.call('POST', `/backends/${id}/sync`);
+        await until(() => A.idle() && B.idle());
         expect(getGateState(B.userRoot)).toEqual(IDLE);
 
         await upsertLanBackend({ userRoot: B.userRoot, backendId: id, label: 'A device', categories: ['worlds', 'chats'], peerBaseUrl: 'http://127.0.0.1:9' });
