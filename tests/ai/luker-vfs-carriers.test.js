@@ -2,6 +2,7 @@ import { jest } from '@jest/globals';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { Bash, InMemoryFs } from 'just-bash';
 
@@ -33,6 +34,8 @@ import { startInspection, completeInspection, cleanupExpiredEntries } from '../.
 import { attachChatPersistence } from '../../src/luker-dispatch/chat-persistence.js';
 import { createDeliveryTask, failDeliveryTask } from '../../src/ws-delivery/task-store.js';
 import { sweepExpiredTrashEntries } from '../../src/trash/service.js';
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
 function cloneJsonFromTest(value) {
     return JSON.parse(JSON.stringify(value));
@@ -2664,7 +2667,7 @@ describe.each(['fs', 'sqlite'])('src/ai/vfs LukerVfs (%s engine)', (storageMode)
         fs.writeFileSync(fontAttachmentPath, fakeWoff2);
 
         const portraitAttachmentPath = path.join(fixturesRoot, 'portrait.png');
-        const defaultAvatarPng = fs.readFileSync(path.join(process.cwd(), 'public', 'img', 'ai4.png'));
+        const defaultAvatarPng = fs.readFileSync(path.join(REPO_ROOT, 'public', 'img', 'ai4.png'));
         fs.writeFileSync(portraitAttachmentPath, defaultAvatarPng);
 
         const attachments = [
