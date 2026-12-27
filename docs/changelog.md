@@ -92,6 +92,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Deferred automatic chat backup loading and serialization until the throttle interval fires, skipped writes identical to the latest backup, raised the default `backups.chat.throttleInterval` to `600000` ms, and stopped chat state updates from triggering full chat backups.
 - Switched SQLite, MySQL, and PostgreSQL storage for chats, settings, and World Info to incremental record storage that reads and writes only changed messages, setting sections, or world entries, with automatic database upgrades and legacy backup restore support.
 - Merged built-in head stylesheets into immutable bundles, deferred collapsed settings drawer selector enhancement alongside Workbench, TTS provider, and Image Generation studio module loading, and optimized long-chat progressive rendering, off-screen message isolation, and over-budget streaming frame throttling.
+- Deferred loading of heavy backend dependencies and low-frequency routes until first use, bundled mobile server code with per-target runtime pruning, moved mobile bootstrap logging to asynchronous writes with V8 compile caching, and skipped compression on non-immutable direct loopback responses.
 
 ### Connections & Models
 
