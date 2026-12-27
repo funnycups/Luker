@@ -131,7 +131,7 @@ describe('rewriteBackupConfigBlock — pure transform', () => {
         expect(out).toContain('# Keep me');
         expect(out).toContain('backups:');
         expect(out).toContain('numberOfBackups: 50');
-        expect(out).toContain('throttleInterval: 10000');
+        expect(out).toContain('throttleInterval: 600000');
     });
 
     test('replaces null backups or null sub-blocks cleanly', () => {
@@ -201,7 +201,7 @@ describe('readBackupConfigState & persistBackupConfig — file IO', () => {
                 enabled: true,
                 checkIntegrity: true,
                 maxTotalBackups: -1,
-                throttleInterval: 10000,
+                throttleInterval: 600000,
             },
         });
         expect(state.effectiveConfig).toEqual(state.fileConfig);

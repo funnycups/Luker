@@ -1,6 +1,5 @@
 import { getChatRepo } from '../storage/index.js';
 import { assertWritable } from '../storage/read-only-mode.js';
-import { scheduleChatBackup } from './backups.js';
 import { normalizeOperations, resolveChatTarget, withOptionalSyncGate } from './common.js';
 import { ChatValidationError, classifyChatPatchError } from './errors.js';
 import { applyChatStatePatch, normalizeChatStateNamespace } from './transforms.js';
@@ -70,31 +69,8 @@ export async function listChatStateNamespaces(owner, target) {
     return [...namespaces].sort();
 }
 
-async function scheduleChatStateBackup(owner, resolved, repo, contextLabel) {
-    if (!owner?.directories?.backups || !resolved.backupName) {
-        return;
-    }
-    try {
-        const chatDoc = await repo.get(resolved.handle, resolved.charDir, resolved.name, resolved.repoOptions);
-        if (chatDoc) {
-            scheduleChatBackup({
-                handle: resolved.handle,
-                backupName: resolved.backupName,
-                backupDirectory: owner.directories.backups,
-                header: chatDoc.header,
-                body: chatDoc.body,
-                integrity: chatDoc.integrity,
-                contextLabel,
-            });
-        }
-    } catch (backupErr) {
-        console.error(`Chat backup after ${contextLabel} failed`, backupErr);
-    }
-}
-
 /**
  * Applies RFC6902 patch operations to a namespaced chat state sidecar via ChatRepo.patchState.
- * Triggers a backup when the parent chat exists.
  * @param {{ handle: string, directories?: object }} owner
  * @param {object} target
  * @param {{ namespace: string, operations: object[] | object, syncGate?: boolean }} options
@@ -137,8 +113,6 @@ export async function patchChatState(
             throw error;
         }
 
-        await scheduleChatStateBackup(owner, resolved, repo, 'state/patch');
-
         return {
             applied: patchResult.meta.applied,
             created: patchResult.created,
@@ -148,7 +122,6 @@ export async function patchChatState(
 
 /**
  * Writes a full namespaced chat state document via ChatRepo.setState.
- * Triggers a backup when the parent chat exists.
  * @param {{ handle: string, directories?: object }} owner
  * @param {object} target
  * @param {{ namespace: string, data: object, syncGate?: boolean }} [options]
@@ -180,7 +153,6 @@ export async function setChatState(
             data,
             resolved.repoOptions,
         );
-        await scheduleChatStateBackup(owner, resolved, repo, 'state/set');
         return { ok: true };
     });
 }

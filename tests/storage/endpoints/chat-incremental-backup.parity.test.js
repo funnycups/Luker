@@ -52,7 +52,7 @@ describe.each(ENDPOINT_HARNESSES)('chat incremental backup on $name', ({ mode })
         expect(fs.existsSync(harness.dataRoot)).toBe(false);
     });
 
-    test('REGRESSION: solo /append, /patch, /meta/patch, and /state/patch each trigger chat backup', async () => {
+    test('REGRESSION: solo /append, /patch, and /meta/patch trigger chat backup; /state/patch does not rewrite full chat backup', async () => {
         for (const charName of ['SoloAppend', 'SoloPatch', 'SoloMeta', 'SoloState']) {
             await getChatRepo().save(harness.handle, charName, 'c1', { ...HEADER, character_name: charName }, MESSAGES, null);
         }
@@ -82,10 +82,10 @@ describe.each(ENDPOINT_HARNESSES)('chat incremental backup on $name', ({ mode })
             .post('/api/chats/state/patch')
             .send({ avatar_url: 'SoloState.png', file_name: 'c1', namespace: 'demo', operations: [{ op: 'add', path: '/k', value: 'v' }] })
             .expect(200);
-        expect(listBackupFiles(harness, 'solostate').length).toBeGreaterThan(0);
+        expect(listBackupFiles(harness, 'solostate').length).toBe(0);
     });
 
-    test('REGRESSION: group /save, /append, /patch, /meta/patch, and /state/patch each trigger chat backup', async () => {
+    test('REGRESSION: group /save, /append, /patch, and /meta/patch trigger chat backup; /state/patch does not rewrite full chat backup', async () => {
         await request(harness.server)
             .post('/api/chats/group/save')
             .send({ id: 'gsave', chat: [HEADER, ...MESSAGES] })
@@ -120,6 +120,6 @@ describe.each(ENDPOINT_HARNESSES)('chat incremental backup on $name', ({ mode })
             .post('/api/chats/state/patch')
             .send({ is_group: true, id: 'gstate', namespace: 'demo', operations: [{ op: 'add', path: '/k', value: 'v' }] })
             .expect(200);
-        expect(listBackupFiles(harness, 'gstate').length).toBeGreaterThan(0);
+        expect(listBackupFiles(harness, 'gstate').length).toBe(0);
     });
 });

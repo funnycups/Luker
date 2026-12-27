@@ -196,7 +196,7 @@ export async function makeEndpointHarness({ scope = currentScopeForResources(), 
     async function drainBackups() {
         const failures = [];
         for (const dirs of [factory.dirs, ...Object.values(factory.extraDirs)]) {
-            try { flushChatBackups(dirs.backups); }
+            try { await flushChatBackups(dirs.backups); }
             catch (error) { failures.push(error); }
             try { await flushSettingsBackups(dirs.root); }
             catch (error) { failures.push(error); }

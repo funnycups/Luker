@@ -14,7 +14,7 @@ export const BACKUP_CONFIG_DEFAULTS = Object.freeze({
         enabled: true,
         checkIntegrity: true,
         maxTotalBackups: -1,
-        throttleInterval: 10000,
+        throttleInterval: 600000,
     }),
 });
 
@@ -194,8 +194,8 @@ export async function readBackupConfigState(configPath) {
     const parsed = yaml.parse(rawContent);
     const parsedBackups = isPlainObject(parsed?.backups) ? parsed.backups : {};
 
-    const fileConfig = { allowFullDataBackup: true, common: { numberOfBackups: 50 }, chat: { enabled: true, checkIntegrity: true, maxTotalBackups: -1, throttleInterval: 10000 } };
-    const effectiveConfig = { allowFullDataBackup: true, common: { numberOfBackups: 50 }, chat: { enabled: true, checkIntegrity: true, maxTotalBackups: -1, throttleInterval: 10000 } };
+    const fileConfig = { allowFullDataBackup: true, common: { numberOfBackups: 50 }, chat: { enabled: true, checkIntegrity: true, maxTotalBackups: -1, throttleInterval: 600000 } };
+    const effectiveConfig = { allowFullDataBackup: true, common: { numberOfBackups: 50 }, chat: { enabled: true, checkIntegrity: true, maxTotalBackups: -1, throttleInterval: 600000 } };
     const envOverrides = {};
 
     for (const field of BACKUP_FIELDS) {

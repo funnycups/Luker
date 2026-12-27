@@ -7,7 +7,7 @@ import { currentScopeForResources } from './harness/storage-scope.js';
 import { initStorage, getStorageEngine } from '../src/storage/index.js';
 import { getConfigEnvKeys } from '../src/util.js';
 import { ChatIntegrityConflictError } from '../src/chats/errors.js';
-import { getBackupKey, flushChatBackups } from '../src/chats/backups.js';
+import { getBackupKey, flushChatBackups, scheduleChatBackup } from '../src/chats/backups.js';
 import { invalidateRecentChatIndex } from '../src/chats/recent-index.js';
 import { saveChat } from '../src/chats/service.js';
 
@@ -391,5 +391,67 @@ describe('live backup config via env + saveChat', () => {
         const backupFilesAfterConflict = fs.readdirSync(backupsDir);
         expect(backupFilesAfterConflict).toHaveLength(1);
         expect(fs.readFileSync(path.join(backupsDir, backupFilesAfterConflict[0]), 'utf8')).not.toContain('"v2"');
+    });
+
+    test('scheduleChatBackup defers loadChat during cooldown and deduplicates byte-identical backup payloads', async () => {
+        setBackupConfig({ enabled: true, throttleInterval: 60000, numberOfBackups: 50 });
+        let loadCalls = 0;
+        let currentBody = [{ mes: 'first-turn' }];
+
+        await scheduleChatBackup({
+            handle,
+            backupName: 'LazyChar',
+            backupDirectory: backupsDir,
+            loadChat: async () => {
+                loadCalls += 1;
+                return { header: { user_name: 'U', chat_metadata: {} }, body: currentBody, integrity: 'int-1' };
+            },
+            contextLabel: 'lazy-test',
+        });
+        expect(loadCalls).toBe(1);
+        const filesAfterLeading = fs.readdirSync(backupsDir).filter(f => f.startsWith('chat_lazychar_'));
+        expect(filesAfterLeading).toHaveLength(1);
+
+        // Multiple writes during cooldown must NOT invoke loadChat.
+        for (let i = 0; i < 5; i++) {
+            currentBody = [{ mes: `cooldown-turn-${i}` }];
+            await scheduleChatBackup({
+                handle,
+                backupName: 'LazyChar',
+                backupDirectory: backupsDir,
+                loadChat: async () => {
+                    loadCalls += 1;
+                    return { header: { user_name: 'U', chat_metadata: {} }, body: currentBody, integrity: `int-cd-${i}` };
+                },
+                contextLabel: 'lazy-test',
+            });
+        }
+        expect(loadCalls).toBe(1);
+
+        // Flushing drains once using the latest lazy loader.
+        await flushChatBackups(backupsDir);
+        expect(loadCalls).toBe(2);
+        const contentAfterFlush = fs.readdirSync(backupsDir)
+            .filter(f => f.startsWith('chat_lazychar_'))
+            .map(f => fs.readFileSync(path.join(backupsDir, f), 'utf8'))
+            .join('\n');
+        expect(contentAfterFlush).toContain('cooldown-turn-4');
+
+        // Re-scheduling with identical payload (throttleInterval=0) skips writing a duplicate file.
+        setBackupConfig({ enabled: true, throttleInterval: 0, numberOfBackups: 50 });
+        const countBeforeDedup = fs.readdirSync(backupsDir).filter(f => f.startsWith('chat_lazychar_')).length;
+        await scheduleChatBackup({
+            handle,
+            backupName: 'LazyChar',
+            backupDirectory: backupsDir,
+            loadChat: async () => {
+                loadCalls += 1;
+                return { header: { user_name: 'U', chat_metadata: {} }, body: [{ mes: 'cooldown-turn-4' }], integrity: 'int-cd-4' };
+            },
+            contextLabel: 'dedup-test',
+        });
+        const countAfterDedup = fs.readdirSync(backupsDir).filter(f => f.startsWith('chat_lazychar_')).length;
+        expect(loadCalls).toBe(3);
+        expect(countAfterDedup).toBe(countBeforeDedup);
     });
 });

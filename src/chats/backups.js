@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -16,6 +17,7 @@ import { applyIntegrityToMetadata } from './transforms.js';
 
 export const CHAT_BACKUPS_PREFIX = 'chat_';
 export const CHAT_PRE_OVERWRITE_BACKUP_PREFIX = 'chat_pre_overwrite_';
+export const DEFAULT_CHAT_BACKUP_THROTTLE_INTERVAL_MS = 600_000;
 
 function isChatBackupEnabled() {
     return !!getConfigValue('backups.chat.enabled', true, 'boolean');
@@ -26,8 +28,8 @@ function getMaxTotalChatBackups() {
 }
 
 function getChatBackupThrottleInterval() {
-    const value = Number(getConfigValue('backups.chat.throttleInterval', 10_000, 'number'));
-    return Number.isFinite(value) && value >= 0 ? value : 10_000;
+    const value = Number(getConfigValue('backups.chat.throttleInterval', DEFAULT_CHAT_BACKUP_THROTTLE_INTERVAL_MS, 'number'));
+    return Number.isFinite(value) && value >= 0 ? value : DEFAULT_CHAT_BACKUP_THROTTLE_INTERVAL_MS;
 }
 
 /**
@@ -54,7 +56,48 @@ export function getBackupKey(name) {
     return sanitized;
 }
 
-function backupChat(directory, name, data, backupPrefix = CHAT_BACKUPS_PREFIX) {
+function getLatestChatBackupPath(directory, prefix) {
+    let entries;
+    try {
+        entries = fs.readdirSync(directory);
+    } catch (err) {
+        if (err?.code === 'ENOENT') return null;
+        throw err;
+    }
+    let latest = null;
+    for (const name of entries) {
+        if (name.startsWith(prefix) && name.endsWith('.jsonl') && (latest === null || name > latest)) {
+            latest = name;
+        }
+    }
+    return latest ? path.join(directory, latest) : null;
+}
+
+function isDuplicateChatBackup(directory, prefix, currentSerialized) {
+    const latestPath = getLatestChatBackupPath(directory, prefix);
+    if (!latestPath) return false;
+    try {
+        const stat = fs.statSync(latestPath);
+        const currentBuffer = Buffer.from(currentSerialized, 'utf8');
+        if (stat.size !== currentBuffer.length) return false;
+        const existingBuffer = fs.readFileSync(latestPath);
+        return existingBuffer.equals(currentBuffer);
+    } catch {
+        return false;
+    }
+}
+
+function serializeChatBackup({ header, body, integrity }) {
+    const headerWithIntegrity = {
+        ...(header ?? {}),
+        chat_metadata: applyIntegrityToMetadata(header?.chat_metadata, integrity),
+    };
+    return [headerWithIntegrity, ...(Array.isArray(body) ? body : [])]
+        .map(m => JSON.stringify(m))
+        .join('\n');
+}
+
+function writeChatBackupPayload(directory, name, data, backupPrefix = CHAT_BACKUPS_PREFIX, { deduplicate = false } = {}) {
     try {
         if (!isChatBackupEnabled()) {
             return;
@@ -62,12 +105,17 @@ function backupChat(directory, name, data, backupPrefix = CHAT_BACKUPS_PREFIX) {
         if (!fs.existsSync(directory)) {
             console.error(`The chat couldn't be backed up because no directory exists at ${directory}!`);
         }
-        name = getBackupKey(name);
+        const key = getBackupKey(name);
+        const filePrefix = `${backupPrefix}${key}_`;
 
-        const backupFile = path.join(directory, `${backupPrefix}${name}_${generateTimestamp()}.jsonl`);
+        if (deduplicate && isDuplicateChatBackup(directory, filePrefix, data)) {
+            return;
+        }
+
+        const backupFile = path.join(directory, `${filePrefix}${generateTimestamp()}.jsonl`);
 
         tryWriteFileSync(backupFile, data);
-        removeOldBackups(directory, `${backupPrefix}${name}_`);
+        removeOldBackups(directory, filePrefix);
         const maxTotalChatBackups = getMaxTotalChatBackups();
         if (isNaN(maxTotalChatBackups) || maxTotalChatBackups < 0) {
             return;
@@ -78,12 +126,45 @@ function backupChat(directory, name, data, backupPrefix = CHAT_BACKUPS_PREFIX) {
     }
 }
 
+function executeLazyBackup(directory, name, payloadOrLoader, contextLabel) {
+    if (!isChatBackupEnabled()) {
+        return;
+    }
+    try {
+        if (typeof payloadOrLoader === 'function') {
+            const loaded = payloadOrLoader();
+            if (loaded && typeof loaded.then === 'function') {
+                return loaded.then((resolved) => {
+                    if (!resolved) return;
+                    const jsonlData = serializeChatBackup(resolved);
+                    writeChatBackupPayload(directory, name, jsonlData, CHAT_BACKUPS_PREFIX, { deduplicate: true });
+                }).catch((backupErr) => {
+                    console.error(`Chat backup after ${contextLabel} failed`, backupErr);
+                });
+            }
+            if (!resolvedOrEmpty(loaded)) return;
+            const jsonlData = serializeChatBackup(loaded);
+            writeChatBackupPayload(directory, name, jsonlData, CHAT_BACKUPS_PREFIX, { deduplicate: true });
+            return;
+        }
+        if (!payloadOrLoader) return;
+        const jsonlData = serializeChatBackup(payloadOrLoader);
+        writeChatBackupPayload(directory, name, jsonlData, CHAT_BACKUPS_PREFIX, { deduplicate: true });
+    } catch (backupErr) {
+        console.error(`Chat backup after ${contextLabel} failed`, backupErr);
+    }
+}
+
+function resolvedOrEmpty(val) {
+    return val != null && typeof val === 'object';
+}
+
 /**
- * @type {Map<string, Map<string, { run: typeof backupChat, flush: () => void, cancel: () => void, interval: number }>>}
+ * @type {Map<string, Map<string, { run: Function, flush: () => unknown, cancel: () => void, interval: number, inFlight: Set<Promise<unknown>> }>>}
  */
 const backupFunctions = new Map();
 
-function getBackupFunction(handle, name, directory) {
+function getBackupEntry(handle, name, directory) {
     let functions = backupFunctions.get(directory);
     if (!functions) {
         functions = new Map();
@@ -94,22 +175,68 @@ function getBackupFunction(handle, name, directory) {
     if (!isChatBackupEnabled()) {
         existing?.cancel();
         functions.delete(key);
-        return () => { };
+        return null;
     }
     const currentInterval = getChatBackupThrottleInterval();
     if (!existing || existing.interval !== currentInterval) {
         existing?.cancel();
-        const entry = currentInterval === 0
-            ? { run: backupChat, flush: () => { }, cancel: () => { }, interval: 0 }
-            : { ...createDrainingThrottle(backupChat, currentInterval), interval: currentInterval };
+        const inFlight = new Set();
+        const trackInvocation = (dir, backupName, payloadOrLoader, contextLabel) => {
+            const maybePromise = executeLazyBackup(dir, backupName, payloadOrLoader, contextLabel);
+            if (maybePromise && typeof maybePromise.then === 'function') {
+                inFlight.add(maybePromise);
+                maybePromise.finally(() => inFlight.delete(maybePromise));
+            }
+            return maybePromise;
+        };
+        if (currentInterval === 0) {
+            const entry = {
+                run: trackInvocation,
+                flush: () => (inFlight.size > 0 ? Promise.allSettled([...inFlight]) : undefined),
+                cancel: () => { },
+                interval: 0,
+                inFlight,
+            };
+            functions.set(key, entry);
+            return entry;
+        }
+        let invocationSeq = 0;
+        const throttle = createDrainingThrottle((dir, backupName, payloadOrLoader, contextLabel) => {
+            invocationSeq += 1;
+            return { seq: invocationSeq, promise: trackInvocation(dir, backupName, payloadOrLoader, contextLabel) };
+        }, currentInterval);
+        const entry = {
+            run: (dir, backupName, payloadOrLoader, contextLabel) => {
+                const beforeSeq = invocationSeq;
+                const result = throttle.run(dir, backupName, payloadOrLoader, contextLabel);
+                // Only await when this call actually fired immediately (leading edge);
+                // throttled cooldown calls return immediately without waiting on stale promises.
+                if (result && result.seq !== beforeSeq) {
+                    return result.promise;
+                }
+                return undefined;
+            },
+            flush: () => {
+                const flushed = throttle.flush();
+                const promises = [...inFlight];
+                if (flushed?.promise && typeof flushed.promise.then === 'function' && !inFlight.has(flushed.promise)) {
+                    promises.push(flushed.promise);
+                }
+                return promises.length > 0 ? Promise.allSettled(promises) : undefined;
+            },
+            cancel: () => throttle.cancel(),
+            interval: currentInterval,
+            inFlight,
+        };
         functions.set(key, entry);
-        return entry.run;
+        return entry;
     }
-    return existing.run;
+    return existing;
 }
 
 /**
  * Flushes pending throttled chat backups and releases timers for `directory`.
+ * Returns a Promise when any flushed lazy backup is asynchronous.
  * @param {string} directory The backup directory being closed.
  */
 export function flushChatBackups(directory) {
@@ -117,29 +244,40 @@ export function flushChatBackups(directory) {
     if (!functions) {
         return;
     }
+    const pending = [];
     for (const [key, entry] of functions) {
-        entry.flush();
+        const res = entry.flush();
+        if (res && typeof res.then === 'function') {
+            pending.push(res);
+        }
         functions.delete(key);
     }
     backupFunctions.delete(directory);
+    if (pending.length > 0) {
+        return Promise.allSettled(pending).then(() => undefined);
+    }
 }
 
 /**
- * Serializes a chat document with its current integrity slug and schedules a
- * throttled backup write into `backupDirectory`.
+ * Schedules a throttled, lazy chat backup into `backupDirectory`.
+ * Neither `loadChat` nor JSONL serialization executes during throttle cooldown;
+ * they run only when a backup window actually fires.
+ *
  * @param {object} params
  * @param {string} params.handle User handle.
  * @param {string} params.backupName Character directory name or group chat id.
  * @param {string} params.backupDirectory Target backups directory.
- * @param {object} params.header Chat header object.
- * @param {object[]} params.body Chat message array.
- * @param {string} [params.integrity] Current chat integrity slug.
+ * @param {() => (Promise<{ header: object, body: object[], integrity?: string } | null> | { header: object, body: object[], integrity?: string } | null)} [params.loadChat]
+ * @param {object} [params.header] Optional pre-loaded chat header (serialized lazily on fire).
+ * @param {object[]} [params.body] Optional pre-loaded chat body (serialized lazily on fire).
+ * @param {string} [params.integrity] Optional chat integrity slug.
  * @param {string} [params.contextLabel] Context label for error logging.
  */
 export function scheduleChatBackup({
     handle,
     backupName,
     backupDirectory,
+    loadChat,
     header,
     body,
     integrity,
@@ -149,18 +287,14 @@ export function scheduleChatBackup({
         return;
     }
     try {
-        const runBackup = getBackupFunction(handle, backupName, backupDirectory);
-        if (!isChatBackupEnabled()) {
+        const entry = getBackupEntry(handle, backupName, backupDirectory);
+        if (!entry || !isChatBackupEnabled()) {
             return;
         }
-        const headerWithIntegrity = {
-            ...(header ?? {}),
-            chat_metadata: applyIntegrityToMetadata(header?.chat_metadata, integrity),
-        };
-        const jsonlData = [headerWithIntegrity, ...(Array.isArray(body) ? body : [])]
-            .map(m => JSON.stringify(m))
-            .join('\n');
-        runBackup(backupDirectory, backupName, jsonlData);
+        const payloadOrLoader = typeof loadChat === 'function'
+            ? loadChat
+            : { header, body, integrity };
+        return entry.run(backupDirectory, backupName, payloadOrLoader, contextLabel);
     } catch (backupErr) {
         console.error(`Chat backup after ${contextLabel} failed`, backupErr);
     }
@@ -174,7 +308,7 @@ export function scheduleChatBackup({
  * @param {string} [backupPrefix] Filename prefix for the backup file.
  */
 export function backupChatSync(directory, name, data, backupPrefix = CHAT_BACKUPS_PREFIX) {
-    backupChat(directory, name, data, backupPrefix);
+    writeChatBackupPayload(directory, name, data, backupPrefix, { deduplicate: false });
 }
 
 /**
@@ -201,14 +335,8 @@ export function snapshotChatBeforeOverwrite({
         return;
     }
     try {
-        const headerWithIntegrity = {
-            ...(header ?? {}),
-            chat_metadata: applyIntegrityToMetadata(header?.chat_metadata, integrity),
-        };
-        const jsonlData = [headerWithIntegrity, ...(Array.isArray(body) ? body : [])]
-            .map(m => JSON.stringify(m))
-            .join('\n');
-        backupChat(backupDirectory, backupName, jsonlData, CHAT_PRE_OVERWRITE_BACKUP_PREFIX);
+        const jsonlData = serializeChatBackup({ header, body, integrity });
+        writeChatBackupPayload(backupDirectory, backupName, jsonlData, CHAT_PRE_OVERWRITE_BACKUP_PREFIX, { deduplicate: false });
     } catch (backupErr) {
         console.error(`Pre-overwrite chat snapshot before ${contextLabel} failed`, backupErr);
     }

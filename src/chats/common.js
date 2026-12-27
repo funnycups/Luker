@@ -3,7 +3,7 @@ import path from 'node:path';
 import sanitize from 'sanitize-filename';
 import _ from 'lodash';
 
-import { getGroupRepo } from '../storage/index.js';
+import { getChatRepo, getGroupRepo } from '../storage/index.js';
 import { ConflictError } from '../storage/errors.js';
 import { stripJsonlExt } from '../storage/name-validation.js';
 import { withOptionalSyncGate } from '../trash/service.js';
@@ -147,15 +147,26 @@ export async function afterChatWrite(
     { header, body, integrity, contextLabel = 'write', skipBackup = false, indexOverrides } = {},
 ) {
     if (!skipBackup && owner?.directories?.backups && targetMeta.backupName) {
-        scheduleChatBackup({
+        const hasPreloaded = header !== undefined && Array.isArray(body);
+        const backupPromise = scheduleChatBackup({
             handle: targetMeta.handle,
             backupName: targetMeta.backupName,
             backupDirectory: owner.directories.backups,
-            header,
-            body,
-            integrity,
+            ...(hasPreloaded
+                ? { header, body, integrity }
+                : {
+                    loadChat: () => getChatRepo().get(
+                        targetMeta.handle,
+                        targetMeta.charDir,
+                        targetMeta.name,
+                        targetMeta.repoOptions,
+                    ),
+                }),
             contextLabel,
         });
+        if (backupPromise && typeof backupPromise.then === 'function') {
+            await backupPromise;
+        }
     }
 
     if (targetMeta.logicalFilePath) {
