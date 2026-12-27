@@ -95,12 +95,14 @@ describe('server app factory and lifecycle', () => {
 
             const stack = factory.app._router.stack;
             const loginIndex = stack.findIndex(layer => layer.handle === requireLoginMiddleware);
+            const webpackIndex = stack.findIndex(layer => layer.handle === factory.webpackMiddleware);
             const idempotencyIndex = stack.findIndex(layer => layer.handle === factory.idempotencyMiddleware);
             const quotaIndex = stack.findIndex(layer => layer.handle === enforceUserQuotaMiddleware);
             const gateIndex = stack.findIndex(layer => layer.name === 'syncWriteGate');
 
             expect(loginIndex).toBeGreaterThan(-1);
-            expect(idempotencyIndex).toBeGreaterThan(loginIndex);
+            expect(webpackIndex).toBeGreaterThan(loginIndex);
+            expect(idempotencyIndex).toBeGreaterThan(webpackIndex);
             expect(quotaIndex).toBeGreaterThan(idempotencyIndex);
             expect(gateIndex).toBeGreaterThan(quotaIndex);
 

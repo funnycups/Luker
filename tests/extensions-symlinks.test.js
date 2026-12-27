@@ -456,4 +456,206 @@ describe('session version enforcement for password-protected accounts', () => {
             await new Promise(resolve => srv.close(resolve));
         }
     });
+
+    test('createServerApp gates app assets, bundles, and global extensions behind login while serving login assets and blocking dotfiles', async () => {
+        const { setConfigFilePath, reloadConfigCache } = await import('../src/util.js');
+        const { PUBLIC_DIRECTORIES, setGlobalExtensionsDirectory } = await import('../src/constants.js');
+        const { createServerApp } = await import('../src/server/create-app.js');
+        const {
+            getPasswordHash,
+            getPasswordSalt,
+            getUserDirectories,
+            initUserStorage,
+            toKey,
+        } = await import('../src/users.js');
+
+        const cfgPath = path.join(testDataRoot, 'preauth-config.yaml');
+        fs.writeFileSync(cfgPath, 'enableUserAccounts: true\nwhitelistMode: false\n');
+        setConfigFilePath(cfgPath);
+        reloadConfigCache();
+        await initUserStorage(testDataRoot);
+
+        const salt = getPasswordSalt();
+        const regularUser = {
+            handle: 'regular-user',
+            name: 'Regular',
+            created: Date.now(),
+            password: getPasswordHash('RegularPass!123', salt),
+            salt,
+            enabled: true,
+            admin: false,
+        };
+        await storage.setItem(toKey('regular-user'), regularUser);
+
+        // Place extensions under a dot-prefixed ancestor inside testDataRoot to verify
+        // dotfiles:'deny' does not break hosts using ~/.config or ~/.local storage roots.
+        const syntheticPublic = path.join(testDataRoot, '.config', 'public');
+        const publicGlobalExtRoot = path.join(syntheticPublic, 'scripts', 'extensions', 'third-party');
+        const userExtRoot = getUserDirectories('regular-user').extensions;
+
+        fs.mkdirSync(path.join(syntheticPublic, 'css'), { recursive: true });
+        fs.mkdirSync(path.join(syntheticPublic, 'img'), { recursive: true });
+        fs.mkdirSync(path.join(syntheticPublic, 'lib'), { recursive: true });
+        fs.mkdirSync(path.join(syntheticPublic, 'scripts', 'extensions', 'memory-graph'), { recursive: true });
+        fs.mkdirSync(path.join(syntheticPublic, 'webfonts', 'NotoSans'), { recursive: true });
+        fs.mkdirSync(path.join(publicGlobalExtRoot, 'SharedExt', '.git'), { recursive: true });
+        fs.mkdirSync(path.join(userExtRoot, 'SharedExt', '.git'), { recursive: true });
+        fs.mkdirSync(path.join(userExtRoot, 'UserOnlyExt'), { recursive: true });
+
+        fs.writeFileSync(path.join(syntheticPublic, 'index.html'), '<html>app-shell</html>');
+        fs.writeFileSync(path.join(syntheticPublic, 'script.js'), 'console.log("app");');
+        fs.writeFileSync(path.join(syntheticPublic, 'style.css'), 'body {}');
+        fs.writeFileSync(path.join(syntheticPublic, 'manifest.json'), '{"name":"Luker"}');
+        fs.writeFileSync(path.join(syntheticPublic, 'robots.txt'), 'User-agent: *');
+        fs.writeFileSync(path.join(syntheticPublic, 'css', 'login.css'), 'body.login {}');
+        fs.writeFileSync(path.join(syntheticPublic, 'css', '!USER-CSS-README.md'), 'readme');
+        fs.writeFileSync(path.join(syntheticPublic, 'img', 'logo.png'), 'png');
+        fs.writeFileSync(path.join(syntheticPublic, 'img', 'user-default.png'), 'png');
+        fs.writeFileSync(path.join(syntheticPublic, 'img', 'openai.svg'), '<svg/>');
+        fs.writeFileSync(path.join(syntheticPublic, 'lib', 'jquery-3.5.1.min.js'), 'window.$=1;');
+        fs.writeFileSync(path.join(syntheticPublic, 'lib', 'dialog-polyfill.css'), 'dialog{}');
+        fs.writeFileSync(path.join(syntheticPublic, 'scripts', 'login.js'), 'export {};');
+        fs.writeFileSync(path.join(syntheticPublic, 'scripts', 'a11y.js'), 'export {};');
+        fs.writeFileSync(path.join(syntheticPublic, 'scripts', 'favicon-theme.js'), 'export {};');
+        fs.writeFileSync(path.join(syntheticPublic, 'webfonts', 'NotoSans', 'stylesheet.css'), '@font-face{}');
+        fs.writeFileSync(path.join(syntheticPublic, 'scripts', 'extensions', 'memory-graph', 'index.js'), 'export const builtin = true;');
+
+        fs.writeFileSync(path.join(publicGlobalExtRoot, 'SharedExt', 'index.js'), 'export const source = "global";');
+        fs.writeFileSync(path.join(publicGlobalExtRoot, 'SharedExt', 'global-only.js'), 'export const globalOnly = true;');
+        fs.writeFileSync(path.join(publicGlobalExtRoot, 'SharedExt', '.git', 'config'), 'token=admin-secret');
+        fs.writeFileSync(path.join(userExtRoot, 'SharedExt', 'index.js'), 'export const source = "user-override";');
+        fs.writeFileSync(path.join(userExtRoot, 'SharedExt', '.git', 'config'), 'token=user-secret');
+        fs.writeFileSync(path.join(userExtRoot, 'UserOnlyExt', 'index.js'), 'export const userOnly = true;');
+
+        const prevGlobalExtensions = PUBLIC_DIRECTORIES.globalExtensions;
+        const prevExtensionsEnabledEnv = process.env.SILLYTAVERN_EXTENSIONS_ENABLED;
+        setGlobalExtensionsDirectory(publicGlobalExtRoot);
+        process.env.SILLYTAVERN_EXTENSIONS_ENABLED = 'true';
+
+        const stubWebpackMiddleware = Object.assign((req, res, next) => {
+            if (req.path === '/_assets/app.core.test.js') {
+                return res.status(200).type('text/javascript').send('export const bundled = true;');
+            }
+            if (req.path === '/_v/deadbeef/style.css') {
+                return res.status(200).type('text/css').send('body{}');
+            }
+            return next();
+        }, {
+            renderIndexHtml: (_req, res) => res.status(200).send('<html>rendered-app</html>'),
+            dispose: () => {},
+        });
+
+        const factory = await createServerApp({
+            cliArgs: {
+                listen: false,
+                basicAuthMode: false,
+                whitelistMode: false,
+                disableCsrf: true,
+                enableCorsProxy: false,
+                dataRoot: testDataRoot,
+            },
+            dataRoot: testDataRoot,
+            publicRoot: syntheticPublic,
+            configureLanListener: false,
+            webpackMiddleware: stubWebpackMiddleware,
+        });
+        factory.apply404Middleware();
+
+        const srv = http.createServer(factory.app);
+        await new Promise(resolve => srv.listen(0, '127.0.0.1', resolve));
+        const base = `http://127.0.0.1:${srv.address().port}`;
+
+        try {
+            // Unauthenticated: login page and its allowlisted assets remain reachable.
+            expect((await fetch(`${base}/`, { redirect: 'manual' })).status).toBe(302);
+            expect((await fetch(`${base}/login`)).status).toBe(200);
+            for (const allowedPath of [
+                '/style.css',
+                '/css/login.css',
+                '/lib/dialog-polyfill.css',
+                '/lib/jquery-3.5.1.min.js',
+                '/scripts/login.js',
+                '/scripts/a11y.js',
+                '/scripts/favicon-theme.js',
+                '/img/logo.png',
+                '/img/user-default.png',
+                '/manifest.json',
+                '/robots.txt',
+                '/webfonts/NotoSans/stylesheet.css',
+            ]) {
+                const res = await fetch(`${base}${allowedPath}`);
+                expect([allowedPath, res.status]).toEqual([allowedPath, 200]);
+            }
+
+            // Unauthenticated: app shell, bundles, tokenizers, non-login static files, and all extensions are rejected.
+            for (const blockedPath of [
+                '/index.html',
+                '/script.js',
+                '/_assets/app.core.test.js',
+                '/_v/deadbeef/style.css',
+                '/lib/tokenizers/sentencepiece-js-bundle.js',
+                '/css/!USER-CSS-README.md',
+                '/img/openai.svg',
+                '/scripts/extensions/memory-graph/index.js',
+                '/scripts/extensions/third-party/SharedExt/index.js',
+                '/SCRIPTS/EXTENSIONS/THIRD-PARTY/SharedExt/index.js',
+                '/scripts/extensions/third-party/SharedExt/global-only.js',
+                '/scripts/extensions/third-party/SharedExt/.git/config',
+                '/scripts/extensions/third-party/UserOnlyExt/index.js',
+                '/css/%2e%2e/scripts/extensions/third-party/SharedExt/index.js',
+            ]) {
+                const res = await fetch(`${base}${blockedPath}`);
+                expect([blockedPath, res.status]).toEqual([blockedPath, 403]);
+            }
+
+            // Authenticate as regular non-admin user via real login endpoint.
+            const loginRes = await fetch(`${base}/api/users/login`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ handle: 'regular-user', password: 'RegularPass!123' }),
+            });
+            expect(loginRes.status).toBe(200);
+            const cookie = loginRes.headers.getSetCookie().map(c => c.split(';', 1)[0]).join('; ');
+            expect(cookie).toContain('=');
+
+            // Authenticated: app shell, bundles, built-in extensions, and tokenizers succeed.
+            expect((await fetch(`${base}/index.html`, { headers: { cookie } })).status).toBe(200);
+            expect((await fetch(`${base}/_assets/app.core.test.js`, { headers: { cookie } })).status).toBe(200);
+            expect((await fetch(`${base}/lib/tokenizers/sentencepiece-js-bundle.js`, { headers: { cookie } })).status).toBe(200);
+            expect((await fetch(`${base}/scripts/extensions/memory-graph/index.js`, { headers: { cookie } })).status).toBe(200);
+
+            // Authenticated: user extension takes precedence over identically named global extension in public/scripts/extensions/third-party.
+            const overrideRes = await fetch(`${base}/scripts/extensions/third-party/SharedExt/index.js`, { headers: { cookie } });
+            expect(overrideRes.status).toBe(200);
+            expect(await overrideRes.text()).toBe('export const source = "user-override";');
+
+            // Authenticated: global extension still serves files absent from the user directory (even under dot-prefixed host ancestor).
+            const globalOnlyRes = await fetch(`${base}/scripts/extensions/third-party/SharedExt/global-only.js`, { headers: { cookie } });
+            expect(globalOnlyRes.status).toBe(200);
+            expect(await globalOnlyRes.text()).toBe('export const globalOnly = true;');
+
+            // Authenticated: dotfile credentials inside global and local extensions are forbidden (including mixed-case route).
+            expect((await fetch(`${base}/scripts/extensions/third-party/SharedExt/.git/config`, { headers: { cookie } })).status).toBe(403);
+            expect((await fetch(`${base}/SCRIPTS/EXTENSIONS/THIRD-PARTY/SharedExt/.git/config`, { headers: { cookie } })).status).toBe(403);
+            expect((await fetch(`${base}/scripts/extensions/third-party/UserOnlyExt/.env`, { headers: { cookie } })).status).toBe(403);
+
+            // Authenticated: mixed-case third-party route still routes through static-router (user override wins over public/ global copy).
+            const mixedCaseOverrideRes = await fetch(`${base}/SCRIPTS/EXTENSIONS/THIRD-PARTY/SharedExt/index.js`, { headers: { cookie } });
+            expect(mixedCaseOverrideRes.status).toBe(200);
+            expect(await mixedCaseOverrideRes.text()).toBe('export const source = "user-override";');
+
+            // Disabling extensions feature flag blocks global extensions served from public/scripts/extensions/third-party.
+            process.env.SILLYTAVERN_EXTENSIONS_ENABLED = 'false';
+            expect((await fetch(`${base}/scripts/extensions/third-party/SharedExt/global-only.js`, { headers: { cookie } })).status).toBe(404);
+        } finally {
+            setGlobalExtensionsDirectory(prevGlobalExtensions);
+            if (prevExtensionsEnabledEnv === undefined) {
+                delete process.env.SILLYTAVERN_EXTENSIONS_ENABLED;
+            } else {
+                process.env.SILLYTAVERN_EXTENSIONS_ENABLED = prevExtensionsEnabledEnv;
+            }
+            factory.dispose();
+            await new Promise(resolve => srv.close(resolve));
+        }
+    });
 });

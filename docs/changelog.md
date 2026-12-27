@@ -82,6 +82,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Fixed severe mobile UI freezes and repeated layout reflows during window resizing, hidden run-panel timers, and active status pill updates.
 - Fixed Docker container upgrades retaining stale Git build metadata and reporting outdated commits.
 - Blocked HTTP access to dot-prefixed hidden files and directories inside third-party extensions.
+- Restricted unauthenticated static access in multi-user mode to login page assets and unified third-party extension serving behind login authentication.
 
 ### Connections & Models
 

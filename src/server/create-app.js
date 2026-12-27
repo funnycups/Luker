@@ -33,7 +33,7 @@ import hostWhitelistMiddleware from '../middleware/hostWhitelist.js';
 import userCssMiddleware from '../middleware/userCss.js';
 import { createIdempotencyMiddleware } from '../middleware/idempotency.js';
 import { storageErrorHandler } from '../middleware/storage-errors.js';
-import { color, safeReadFileSync, getConfigValue, ensureDirectory, resolveExtensionFile } from '../util.js';
+import { color, safeReadFileSync, getConfigValue, ensureDirectory } from '../util.js';
 import { createSystemUpdateRouter } from '../endpoints/system-update.js';
 import { getBufferForHandle as getInspectorBufferForHandle } from '../request-inspector.js';
 import { UPLOADS_DIRECTORY } from '../constants.js';
@@ -48,6 +48,10 @@ import { router as storageHealthRouter } from '../endpoints/storage-health.js';
 import { createRendererCaptureRouter } from '../endpoints/renderer-capture.js';
 import { backendLogBuffer, createDebugExportHandler, createInFlightTracker } from './diagnostics.js';
 import { mountTokenizerAssets } from './tokenizer-assets.js';
+import {
+    createPreAuthPublicAssetsMiddleware,
+    createProtectedPublicStaticMiddleware,
+} from './public-assets.js';
 import { setupPrivateEndpoints } from './private-endpoints.js';
 
 /**
@@ -57,6 +61,7 @@ import { setupPrivateEndpoints } from './private-endpoints.js';
  * @param {object} [options]
  * @param {import('../command-line.js').CommandLineArguments} options.cliArgs
  * @param {string} [options.dataRoot]
+ * @param {string} [options.publicRoot]
  * @param {boolean} [options.configureLanListener=true]
  * @param {boolean} [options.mountPrivateEndpoints=true]
  * @param {(app: import('express').Express) => void} [options.setupPrivateEndpointsImpl]
@@ -68,6 +73,7 @@ import { setupPrivateEndpoints } from './private-endpoints.js';
 export async function createServerApp({
     cliArgs,
     dataRoot = cliArgs?.dataRoot ?? globalThis.DATA_ROOT,
+    publicRoot = path.resolve(serverDirectory, 'public'),
     configureLanListener = true,
     mountPrivateEndpoints = true,
     setupPrivateEndpointsImpl = setupPrivateEndpoints,
@@ -76,6 +82,7 @@ export async function createServerApp({
     inFlightTracker,
 } = {}) {
     const resolvedDataRoot = dataRoot;
+    const resolvedPublicRoot = path.resolve(publicRoot);
     forwardRouteRejections();
     const app = express();
     // Root for Luker-shipped scaffolding (e.g. bundled skills under
@@ -244,52 +251,12 @@ export async function createServerApp({
         return response.redirect(307, targetPath);
     });
 
-    // Host login page
+    // Host login page and only the minimal static assets it needs before auth.
+    // Application bundles, built-in extensions, tokenizer assets, and the rest of
+    // `public/` are mounted below `requireLoginMiddleware`.
     app.get('/login', loginPageMiddleware);
-
-    // Host frontend assets
-    app.use(resolvedWebpackMiddleware);
     app.use(userCssMiddleware);
-    const publicRoot = path.resolve(serverDirectory, 'public');
-    const publicGlobalExtensionsRoot = path.resolve(publicRoot, 'scripts/extensions/third-party');
-    const publicGlobalExtensionsPrefix = publicGlobalExtensionsRoot + path.sep;
-    app.use((request, response, next) => {
-        if (request.method !== 'GET' && request.method !== 'HEAD') {
-            return next();
-        }
-        let decodedPath;
-        try {
-            decodedPath = decodeURIComponent(request.path);
-        } catch {
-            return response.sendStatus(400);
-        }
-        if (decodedPath.includes('\0')) {
-            return response.sendStatus(400);
-        }
-        const candidate = path.resolve(publicRoot, '.' + path.posix.normalize('/' + decodedPath.replace(/\\/g, '/')));
-        const matchesGlobalExtensions = process.platform === 'linux'
-            ? (candidate === publicGlobalExtensionsRoot || candidate.startsWith(publicGlobalExtensionsPrefix))
-            : (candidate.toLowerCase() === publicGlobalExtensionsRoot.toLowerCase()
-                || candidate.toLowerCase().startsWith(publicGlobalExtensionsPrefix.toLowerCase()));
-        if (!matchesGlobalExtensions) {
-            return next();
-        }
-        const subPath = candidate.slice(publicGlobalExtensionsPrefix.length);
-        if (!subPath) {
-            return next();
-        }
-        const result = resolveExtensionFile(publicGlobalExtensionsRoot, subPath);
-        if (result.status === 'ok') {
-            return response.sendFile(result.path);
-        }
-        if (result.status === 'forbidden') {
-            return response.sendStatus(403);
-        }
-        return next();
-    });
-    app.use(express.static(publicRoot, {}));
-
-    mountTokenizerAssets(app);
+    app.use(createPreAuthPublicAssetsMiddleware(resolvedPublicRoot));
 
     // Public API
     app.use('/api/users', usersPublicRouter);
@@ -324,6 +291,14 @@ export async function createServerApp({
 
     // Everything below this line requires authentication
     app.use(requireLoginMiddleware);
+
+    // Host authenticated frontend bundles, static assets (excluding third-party
+    // extensions which are served exclusively through userDataRouter), and
+    // browser tokenizer assets ahead of write-side middleware.
+    app.use(resolvedWebpackMiddleware);
+    app.use(createProtectedPublicStaticMiddleware(resolvedPublicRoot));
+    mountTokenizerAssets(app);
+
     // Replay/coalesce idempotent retries right after auth so completed writes still
     // return cached responses even if the user subsequently hits quota limits,
     // without buffering bodies or taking sync write-gate slots / firing dirty hooks.
