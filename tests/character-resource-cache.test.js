@@ -96,4 +96,50 @@ describe('characterResourceViews Android guard and derived-representation accoun
             isolatedCache.diskCache.dispose();
         }
     });
+
+    test('shares a single combined byte budget across memoryCache and characterResourceViews', async () => {
+        process.env.LUKER_PERFORMANCE_MEMORY_CACHE_CAPACITY = '1800';
+        jest.resetModules();
+
+        const util = await import('../src/util.js');
+        if (!util.getConfigFilePath()) {
+            util.setConfigFilePath(defaultConfigPath);
+            util.reloadConfigCache();
+        }
+        const isolatedCache = await import('../src/characters/cache.js');
+        try {
+            expect(isolatedCache.getCharacterCacheBudgetBytes()).toBe(1800);
+
+            // Prime parsed card JSON (~1000 bytes in UTF-16) into memoryCache.
+            const cardA = JSON.stringify({ spec: 'chara_card_v2', data: { name: 'CardA', description: 'a'.repeat(450) } });
+            await isolatedCache.primeCharacterCardCache('/virtual/CardA.png', cardA);
+            expect(isolatedCache.getCharacterCacheUsageBytes().memoryCacheBytes).toBeGreaterThan(900);
+            expect(isolatedCache.getCharacterCacheUsageBytes().totalBytes).toBeLessThanOrEqual(1800);
+
+            // Adding two resource views (~556 bytes each) would push combined usage past 1800 if budgets
+            // were counted separately; shared enforcement must evict so total stays <= 1800.
+            const viewA = makeResourceEntry(
+                JSON.stringify({ spec: 'chara_card_v2', data: { name: 'ViewA', description: 'x'.repeat(200) } }),
+            );
+            const viewB = makeResourceEntry(
+                JSON.stringify({ spec: 'chara_card_v2', data: { name: 'ViewB', description: 'y'.repeat(200) } }),
+            );
+            isolatedCache.rememberCharacterResourceView('u1', 'ViewA.png', viewA);
+            isolatedCache.rememberCharacterResourceView('u1', 'ViewB.png', viewB);
+
+            const afterViews = isolatedCache.getCharacterCacheUsageBytes();
+            expect(afterViews.totalBytes).toBeLessThanOrEqual(1800);
+            expect(isolatedCache.getCachedCharacterResourceView('u1', 'ViewB.png')).toBe(viewB);
+
+            // Writing another ~1000-byte parsed card into memoryCache must evict older resource views
+            // to keep the combined total strictly within 1800 bytes.
+            const cardB = JSON.stringify({ spec: 'chara_card_v2', data: { name: 'CardB', description: 'b'.repeat(450) } });
+            await isolatedCache.primeCharacterCardCache('/virtual/CardB.png', cardB);
+            const afterCardB = isolatedCache.getCharacterCacheUsageBytes();
+            expect(afterCardB.totalBytes).toBeLessThanOrEqual(1800);
+            expect(afterCardB.memoryCacheBytes).toBeGreaterThan(900);
+        } finally {
+            isolatedCache.diskCache.dispose();
+        }
+    });
 });

@@ -313,8 +313,9 @@ performance:
   # Enables lazy loading of character cards. Improves performances with large card libraries.
   # May have compatibility issues with some extensions.
   lazyLoadCharacters: true
-  # The maximum amount of memory that parsed character cards can use. Set to 0 to disable memory caching.
-  memoryCacheCapacity: '100mb'
+  # The maximum amount of memory that parsed character cards and derived resource views can share.
+  # Use 'auto' to scale with the process's effective memory ceiling, a byte size like '100mb', or 0 to disable memory caching.
+  memoryCacheCapacity: 'auto'
   # Enables disk caching for character cards. Improves performances with large card libraries.
   useDiskCache: true
   # Serves bundled content-hashed frontend assets and immutable static prefixes.
@@ -400,8 +401,9 @@ requestInspector:
   # inlined images hold those bytes twice (pre- and post-conversion copies), so
   # the entry-count cap alone cannot bound memory. When the cap is exceeded
   # the oldest completed records are evicted first; running requests always
-  # survive. 256 MB is ~6% of Node's ~4 GB default old-space heap.
-  byteBudgetBytes: 268435456
+  # survive. Use 'auto' to scale with the process's effective memory ceiling,
+  # or specify an explicit integer byte count (minimum 4194304).
+  byteBudgetBytes: auto
 # -- OPENAI CONFIGURATION --
 # A placeholder message to use in strict prompt post-processing mode when the prompt doesn't start with a user message
 promptPlaceholder: "[Start a new chat]"

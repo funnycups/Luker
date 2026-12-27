@@ -104,12 +104,12 @@ Tune retention parameters in `config.yaml`:
 requestInspector:
   ttlMs: 7200000
   cleanupIntervalMs: 300000
-  byteBudgetBytes: 268435456
+  byteBudgetBytes: auto
 ```
 
 - `ttlMs`: retention duration for completed records, in milliseconds.
 - `cleanupIntervalMs`: interval between expiry sweeps, in milliseconds.
-- `byteBudgetBytes`: soft cap on retained heap bytes across all users; oldest completed records evict first when exceeded.
+- `byteBudgetBytes`: soft cap on retained heap bytes across all users; use `auto` to scale from the process memory ceiling or set an explicit byte count. Oldest completed records evict first when exceeded.
 
 ## Relation to Storage Quotas
 

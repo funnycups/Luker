@@ -12,6 +12,11 @@ import { USER_DIRECTORY_TEMPLATE } from '../constants.js';
 import { buildGroupedCharacterStructure } from '../character-resource-view.js';
 import { createPrivateRepresentation } from '../http-resource-cache.js';
 import { MemoryLimitedMap, getConfigEnvKeys, getConfigFilePath, getConfigValue } from '../util.js';
+import {
+    computeServerMemoryBudgets,
+    isAutoBudgetValue,
+    warnIfBudgetExceedsRecommended,
+} from '../util/memory-budget.js';
 import { getStoredCharaCardV2 } from './transforms.js';
 
 function readCacheConfigValue(key, defaultValue, typeConverter = null) {
@@ -26,9 +31,134 @@ function readCacheConfigValue(key, defaultValue, typeConverter = null) {
     return defaultValue;
 }
 
-// With 100 MB limit it would take roughly 3000 characters to reach this limit
-const memoryCacheCapacity = readCacheConfigValue('performance.memoryCacheCapacity', '100mb');
-const memoryCache = new MemoryLimitedMap(memoryCacheCapacity);
+/**
+ * Resolve the shared byte budget covering both parsed character card strings
+ * (`memoryCache`) and derived character resource views (`characterResourceViews`).
+ *
+ * @param {unknown} rawCapacity
+ * @param {ReturnType<typeof computeServerMemoryBudgets>} [memoryBudgets]
+ * @param {{ logger?: Pick<Console, 'warn'> }} [options]
+ * @returns {number}
+ */
+export function resolveCharacterCacheBudgetBytes(
+    rawCapacity,
+    memoryBudgets = computeServerMemoryBudgets(),
+    { logger = console } = {},
+) {
+    if (isAutoBudgetValue(rawCapacity)) {
+        return memoryBudgets.characterCacheBytes;
+    }
+
+    const normalized = typeof rawCapacity === 'string' ? rawCapacity.trim() : rawCapacity;
+    const parsed = bytes.parse(normalized);
+    if (parsed === 0) {
+        return 0;
+    }
+    if (typeof parsed !== 'number' || !Number.isFinite(parsed) || parsed < 0) {
+        logger?.warn?.(
+            `[memory-budget] Invalid performance.memoryCacheCapacity (${String(rawCapacity)}); using memory-aware default of ${memoryBudgets.characterCacheBytes} bytes.`,
+        );
+        return memoryBudgets.characterCacheBytes;
+    }
+
+    const resolved = Math.floor(parsed);
+    warnIfBudgetExceedsRecommended({
+        configKey: 'performance.memoryCacheCapacity',
+        configuredBytes: resolved,
+        recommendedBytes: memoryBudgets.characterCacheBytes,
+        effectiveMemoryBytes: memoryBudgets.effectiveMemoryBytes,
+        logger,
+    });
+    return resolved;
+}
+
+const memoryCacheCapacity = readCacheConfigValue('performance.memoryCacheCapacity', 'auto');
+const characterCacheBudgetBytes = resolveCharacterCacheBudgetBytes(memoryCacheCapacity);
+const memoryCache = new MemoryLimitedMap(characterCacheBudgetBytes);
+const characterResourceViews = new Map();
+const characterResourceViewLoads = new Map();
+const characterResourceViewBytes = new Map();
+let characterResourceViewTotalBytes = 0;
+
+function dropCharacterResourceView(key) {
+    characterResourceViews.delete(key);
+    const size = characterResourceViewBytes.get(key);
+    if (size !== undefined) {
+        characterResourceViewTotalBytes -= size;
+        characterResourceViewBytes.delete(key);
+    }
+}
+
+function evictOldestMemoryCacheEntry(protectedKey = null) {
+    for (const key of memoryCache.keys()) {
+        if (key === protectedKey) {
+            continue;
+        }
+        return memoryCache.delete(key);
+    }
+    return false;
+}
+
+function evictOldestResourceViewEntry(protectedKey = null) {
+    for (const key of characterResourceViews.keys()) {
+        if (key === protectedKey) {
+            continue;
+        }
+        dropCharacterResourceView(key);
+        return true;
+    }
+    return false;
+}
+
+function getCombinedCharacterCacheBytes() {
+    return memoryCache.totalMemory() + characterResourceViewTotalBytes;
+}
+
+function enforceCombinedCharacterCacheBudget({ preferEvict, protectedKey = null }) {
+    while (getCombinedCharacterCacheBytes() > characterCacheBudgetBytes) {
+        const evicted = preferEvict === 'memoryCache'
+            ? (evictOldestMemoryCacheEntry(protectedKey) || evictOldestResourceViewEntry(null))
+            : (evictOldestResourceViewEntry(protectedKey) || evictOldestMemoryCacheEntry(null));
+        if (!evicted) {
+            break;
+        }
+    }
+}
+
+function setCharacterMemoryCache(cacheKey, value) {
+    if (isAndroid || characterCacheBudgetBytes <= 0 || typeof cacheKey !== 'string' || typeof value !== 'string') {
+        return;
+    }
+    const entrySize = MemoryLimitedMap.estimateStringSize(value);
+    if (entrySize > characterCacheBudgetBytes) {
+        return;
+    }
+    memoryCache.set(cacheKey, value);
+    enforceCombinedCharacterCacheBudget({ preferEvict: 'memoryCache', protectedKey: cacheKey });
+}
+
+/**
+ * Returns the shared byte budget covering both character card string cache and
+ * character resource views.
+ * @returns {number}
+ */
+export function getCharacterCacheBudgetBytes() {
+    return characterCacheBudgetBytes;
+}
+
+/**
+ * Returns current byte usage across the shared character memory caches.
+ * @returns {{ totalBytes: number, memoryCacheBytes: number, resourceViewBytes: number }}
+ */
+export function getCharacterCacheUsageBytes() {
+    const memoryCacheBytes = memoryCache.totalMemory();
+    return {
+        totalBytes: memoryCacheBytes + characterResourceViewTotalBytes,
+        memoryCacheBytes,
+        resourceViewBytes: characterResourceViewTotalBytes,
+    };
+}
+
 // Some Android devices require tighter memory management
 const isAndroid = process.platform === 'android';
 // Use shallow character data for the character list
@@ -496,7 +626,7 @@ export async function readCharacterData(inputFile, inputFormat = 'png') {
     const result = await parse(inputFile, inputFormat);
     if (getFileCacheGeneration(inputFile) === startGeneration && getCacheKey(inputFile) === cacheKey) {
         if (!isAndroid && !memoryCache.has(cacheKey)) {
-            memoryCache.set(cacheKey, result);
+            setCharacterMemoryCache(cacheKey, result);
         }
         if (canUseDiskCache()) {
             try {
@@ -570,7 +700,7 @@ export async function primeCharacterCardCache(outputImagePath, preferredData) {
     const outputCacheKey = getCacheKey(outputImagePath);
     if (outputCacheKey) {
         if (!isAndroid) {
-            memoryCache.set(outputCacheKey, preferredData);
+            setCharacterMemoryCache(outputCacheKey, preferredData);
         }
         if (canUseDiskCache()) {
             try {
@@ -822,12 +952,6 @@ export async function getCharacterMetadataIndex(ownerOrDir) {
     }
 }
 
-const characterResourceViewBudget = Math.max(0, Number(bytes.parse(memoryCacheCapacity)) || 0);
-const characterResourceViews = new Map();
-const characterResourceViewLoads = new Map();
-const characterResourceViewBytes = new Map();
-let characterResourceViewTotalBytes = 0;
-
 function representationByteSize(representation) {
     if (!representation || typeof representation !== 'object') {
         return 0;
@@ -875,7 +999,7 @@ function characterResourceViewSize(entry) {
 }
 
 function rebalanceCharacterResourceView(handle, avatar, entry) {
-    if (!handle || !avatar || !entry || characterResourceViewBudget <= 0) {
+    if (!handle || !avatar || !entry || characterCacheBudgetBytes <= 0) {
         return;
     }
     const key = characterResourceCacheKey(handle, avatar);
@@ -884,7 +1008,7 @@ function rebalanceCharacterResourceView(handle, avatar, entry) {
     }
 
     const newSize = characterResourceViewSize(entry);
-    if (newSize > characterResourceViewBudget) {
+    if (newSize > characterCacheBudgetBytes) {
         dropCharacterResourceView(key);
         return;
     }
@@ -895,22 +1019,7 @@ function rebalanceCharacterResourceView(handle, avatar, entry) {
     characterResourceViewBytes.set(key, newSize);
     characterResourceViewTotalBytes += newSize - oldSize;
 
-    while (characterResourceViewTotalBytes > characterResourceViewBudget && characterResourceViews.size > 1) {
-        const oldestKey = characterResourceViews.keys().next().value;
-        if (oldestKey === undefined || oldestKey === key) {
-            break;
-        }
-        dropCharacterResourceView(oldestKey);
-    }
-}
-
-function dropCharacterResourceView(key) {
-    characterResourceViews.delete(key);
-    const size = characterResourceViewBytes.get(key);
-    if (size !== undefined) {
-        characterResourceViewTotalBytes -= size;
-        characterResourceViewBytes.delete(key);
-    }
+    enforceCombinedCharacterCacheBudget({ preferEvict: 'resourceViews', protectedKey: key });
 }
 
 function characterResourceCacheKey(handle, avatar) {
@@ -946,29 +1055,22 @@ export function getCachedCharacterResourceView(handle, avatar) {
  * @returns {void}
  */
 export function rememberCharacterResourceView(handle, avatar, entry) {
-    if (isAndroid || !handle || !avatar || !entry || characterResourceViewBudget <= 0) {
+    if (isAndroid || !handle || !avatar || !entry || characterCacheBudgetBytes <= 0) {
         return;
     }
 
     const key = characterResourceCacheKey(handle, avatar);
     const size = characterResourceViewSize(entry);
-    if (size > characterResourceViewBudget) {
+    if (size > characterCacheBudgetBytes) {
         dropCharacterResourceView(key);
         return;
     }
 
     dropCharacterResourceView(key);
-    while (characterResourceViewTotalBytes + size > characterResourceViewBudget) {
-        const oldestKey = characterResourceViews.keys().next().value;
-        if (oldestKey === undefined) {
-            break;
-        }
-        dropCharacterResourceView(oldestKey);
-    }
-
     characterResourceViews.set(key, entry);
     characterResourceViewBytes.set(key, size);
     characterResourceViewTotalBytes += size;
+    enforceCombinedCharacterCacheBudget({ preferEvict: 'resourceViews', protectedKey: key });
 }
 
 /**

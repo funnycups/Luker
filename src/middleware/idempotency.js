@@ -2,12 +2,22 @@ import { Buffer } from 'node:buffer';
 import crypto from 'node:crypto';
 import bodyParser from 'body-parser';
 import { ByteBoundedLruMap, estimateHeapBytes } from '../util/byte-budget.js';
+import { computeServerMemoryBudgets } from '../util/memory-budget.js';
 
 export const IDEMPOTENCY_HEADER = 'x-idempotency-key';
 export const DEFAULT_IDEMPOTENCY_TTL_MS = 10 * 60 * 1000;
 
-// downstream-limit(hardware): 32 MiB cap protects Node V8 old-space heap on desktop and mobile runtimes across 10-minute idempotency retention windows
-export const DEFAULT_IDEMPOTENCY_MAX_BYTES = 32 * 1024 * 1024;
+/**
+ * Derive the default idempotency response snapshot byte budget from the
+ * process's effective memory ceiling.
+ * @param {Parameters<typeof computeServerMemoryBudgets>[0]} [options]
+ * @returns {number}
+ */
+export function resolveDefaultIdempotencyMaxBytes(options) {
+    return computeServerMemoryBudgets(options).idempotencyBytes;
+}
+
+export const DEFAULT_IDEMPOTENCY_MAX_BYTES = resolveDefaultIdempotencyMaxBytes();
 
 // downstream-limit(protocol): matches the authenticated 500mb body-parser limit in `src/server/create-app.js`
 const AUTHENTICATED_BODY_LIMIT = '500mb';
@@ -257,7 +267,7 @@ export function clearIdempotencyStoreForHandle(handle) {
  */
 export function createIdempotencyMiddleware({
     ttlMs = DEFAULT_IDEMPOTENCY_TTL_MS,
-    maxBytes = DEFAULT_IDEMPOTENCY_MAX_BYTES,
+    maxBytes = resolveDefaultIdempotencyMaxBytes(),
     now = () => Date.now(),
 } = {}) {
     /** @type {Map<string, any>} */

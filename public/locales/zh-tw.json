@@ -9371,7 +9371,7 @@
     "Lazy-load characters": "延遲載入角色",
     "Defer loading full character card details to speed up large libraries.": "延後載入完整角色卡詳情，以加快大型角色庫的回應速度。",
     "Memory cache capacity": "記憶體快取容量",
-    "Maximum memory used for character card caching, such as 100mb. Set to 0 to disable.": "角色卡快取可用的最大記憶體，例如 100mb。設為 0 可停用。",
+    "Maximum memory used for character card caching, such as auto or 100mb. Set to 0 to disable.": "角色卡快取可用的最大記憶體，例如 auto 或 100mb。設為 0 可停用。",
     "Enable disk cache": "啟用磁碟快取",
     "Cache parsed character card metadata on disk across restarts.": "將解析後的角色卡中繼資料快取在磁碟上，跨重啟保留。",
     "Bundle frontend assets": "打包前端資源",

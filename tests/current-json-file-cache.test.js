@@ -134,9 +134,13 @@ describe('current-json-file byte-bounded LRU cache', () => {
         expect(bounded.readCurrentJsonFileEntry(docFile)).toBe(entry);
     });
 
-    test('selects runtime-appropriate default cache budgets for jitless mobile, Android, and desktop', () => {
-        expect(resolveDefaultJsonFileCacheBytes({ platform: 'ios', hasWasm: false })).toBe(16 * 1024 * 1024);
-        expect(resolveDefaultJsonFileCacheBytes({ platform: 'android', hasWasm: true })).toBe(32 * 1024 * 1024);
-        expect(resolveDefaultJsonFileCacheBytes({ platform: 'linux', hasWasm: true })).toBe(64 * 1024 * 1024);
+    test('derives default cache budgets from effective process memory and mobile runtime ceilings', () => {
+        const MIB = 1024 * 1024;
+        const GIB = 1024 * MIB;
+        expect(resolveDefaultJsonFileCacheBytes({ effectiveMemoryBytes: 4 * GIB, platform: 'ios', hasWasm: false })).toBe(8 * MIB);
+        expect(resolveDefaultJsonFileCacheBytes({ effectiveMemoryBytes: 4 * GIB, platform: 'android', hasWasm: true })).toBe(32 * MIB);
+        expect(resolveDefaultJsonFileCacheBytes({ effectiveMemoryBytes: 4 * GIB, platform: 'linux', hasWasm: true })).toBe(64 * MIB);
+        expect(resolveDefaultJsonFileCacheBytes({ effectiveMemoryBytes: 512 * MIB, platform: 'linux', hasWasm: true })).toBe(8 * MIB);
+        expect(resolveDefaultJsonFileCacheBytes({ effectiveMemoryBytes: 256 * MIB, platform: 'linux', hasWasm: true })).toBe(4 * MIB);
     });
 });

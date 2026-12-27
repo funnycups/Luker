@@ -327,8 +327,10 @@ describe('validateFieldValue strict validation', () => {
         }
     });
 
-    test('byteSizeOrZero validates zero, integers, and strict unit suffixes', () => {
+    test('byteSizeOrZero validates zero, integers, strict unit suffixes, and allowAuto only where permitted', () => {
         const target = field('performance.memoryCacheCapacity');
+        expect(validateFieldValue(target, 'auto')).toEqual({ ok: true, value: 'auto' });
+        expect(validateFieldValue(target, ' AUTO ')).toEqual({ ok: true, value: 'auto' });
         expect(validateFieldValue(target, '0')).toEqual({ ok: true, value: '0' });
         expect(validateFieldValue(target, 0)).toEqual({ ok: true, value: 0 });
         expect(validateFieldValue(target, 1024)).toEqual({ ok: true, value: 1024 });
@@ -341,6 +343,9 @@ describe('validateFieldValue strict validation', () => {
         for (const bad of ['-5mb', '-0', -1, 1.5, 'not-a-size', '10x', '10MiB', '1.5', '1.5b', '10\tmb', '10\nmb', '10\u00a0mb', '10\tb', '', '   ', null, true, NaN, Infinity]) {
             expect(validateFieldValue(target, bad).ok).toBe(false);
         }
+
+        // Fields without constraints.allowAuto must still reject "auto".
+        expect(validateFieldValue(field('performance.requestCompression.minPayloadSize'), 'auto').ok).toBe(false);
     });
 
     test('enforces strict types for boolean, tribool, enum, and nonEmpty string fields', () => {
@@ -395,6 +400,8 @@ describe('normalizeDiskValue', () => {
         expect(normalizeDiskValue(field('protocol.ipv6'), 'auto')).toBe('auto');
         expect(normalizeDiskValue(field('protocol.ipv6'), ' AUTO ')).toBe('auto');
         expect(normalizeDiskValue(field('protocol.ipv6'), 'maybe')).toBe('maybe');
+        expect(normalizeDiskValue(field('performance.memoryCacheCapacity'), ' auto ')).toBe('auto');
+        expect(normalizeDiskValue(field('performance.memoryCacheCapacity'), ' AUTO ')).toBe('auto');
         expect(normalizeDiskValue(field('performance.memoryCacheCapacity'), 0)).toBe('0');
         expect(normalizeDiskValue(field('performance.memoryCacheCapacity'), -0)).toBe('0');
         expect(normalizeDiskValue(field('performance.memoryCacheCapacity'), 1024)).toBe('1024');

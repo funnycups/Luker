@@ -3,8 +3,13 @@
 
 import express from 'express';
 import { randomUUID } from 'node:crypto';
-import { getConfigValue } from './util.js';
+import { getConfigEnvKeys, getConfigFilePath, getConfigValue } from './util.js';
 import { ByteBudgetLedger } from './util/byte-budget.js';
+import {
+    computeServerMemoryBudgets,
+    isAutoBudgetValue,
+    warnIfBudgetExceedsRecommended,
+} from './util/memory-budget.js';
 import { redactText, sanitizeUrl } from './util/redact.js';
 import { getGlobalProxyInfo } from './request-proxy.js';
 import {
@@ -35,6 +40,18 @@ const MIN_TTL_MS = 10 * 1000;
 // callback runs.
 const ACTIVE_ENTRY_MAX_AGE_MS = 6 * 60 * 60 * 1000;
 
+function readInspectorConfigValue(key, fallback, typeConverter = null) {
+    if (getConfigFilePath() !== null) {
+        return getConfigValue(key, fallback, typeConverter);
+    }
+    for (const envKey of getConfigEnvKeys(key)) {
+        if (envKey in process.env) {
+            return getConfigValue(key, fallback, typeConverter);
+        }
+    }
+    return fallback;
+}
+
 /**
  * Read a numeric tuning value from config.yaml (or its env override via
  * getConfigValue). Values below `minimum` fall back to the default so a
@@ -45,7 +62,7 @@ const ACTIVE_ENTRY_MAX_AGE_MS = 6 * 60 * 60 * 1000;
  * @returns {number}
  */
 function readTuningNumber(key, fallback, minimum) {
-    const value = Number(getConfigValue(key, fallback, 'number'));
+    const value = Number(readInspectorConfigValue(key, fallback, 'number'));
     if (!Number.isFinite(value) || value < minimum) return fallback;
     return Math.floor(value);
 }
@@ -63,16 +80,59 @@ const REQUEST_INSPECTOR_CLEANUP_INTERVAL_MS = readTuningNumber(
 // Byte budget across every user's ring buffers. Entry count and TTL bound
 // records, not memory: entries carry full request/response bodies, and
 // image-bearing chats clone those bytes twice (fullMessages + wireRequest),
-// so 200 records can retain gigabytes. 256 MB ≈ 6% of Node's ~4 GB default
-// old-space keeps a full debugging session intact while capping retention.
-const DEFAULT_BYTE_BUDGET_BYTES = 256 * 1024 * 1024;
-const MIN_BYTE_BUDGET_BYTES = 16 * 1024 * 1024;
-const REQUEST_INSPECTOR_BYTE_BUDGET_BYTES = readTuningNumber(
-    'requestInspector.byteBudgetBytes',
-    DEFAULT_BYTE_BUDGET_BYTES,
-    MIN_BYTE_BUDGET_BYTES,
+// so 200 records can retain gigabytes. Defaults scale from the effective
+// process memory ceiling ("auto"), while honoring explicit overrides.
+const MIN_BYTE_BUDGET_BYTES = 4 * 1024 * 1024;
+
+/**
+ * Resolve the Request Inspector byte budget from configuration and detected
+ * process memory limits.
+ *
+ * @param {unknown} rawValue
+ * @param {ReturnType<typeof computeServerMemoryBudgets>} [memoryBudgets]
+ * @param {{ logger?: Pick<Console, 'warn'> }} [options]
+ * @returns {number}
+ */
+export function resolveRequestInspectorByteBudget(
+    rawValue,
+    memoryBudgets = computeServerMemoryBudgets(),
+    { logger = console } = {},
+) {
+    if (isAutoBudgetValue(rawValue)) {
+        return memoryBudgets.requestInspectorBytes;
+    }
+
+    const parsed = Number(typeof rawValue === 'string' ? rawValue.trim() : rawValue);
+    if (!Number.isFinite(parsed) || parsed < MIN_BYTE_BUDGET_BYTES) {
+        logger?.warn?.(
+            `[memory-budget] Invalid requestInspector.byteBudgetBytes (${String(rawValue)}); using memory-aware default of ${memoryBudgets.requestInspectorBytes} bytes.`,
+        );
+        return memoryBudgets.requestInspectorBytes;
+    }
+
+    const resolved = Math.floor(parsed);
+    warnIfBudgetExceedsRecommended({
+        configKey: 'requestInspector.byteBudgetBytes',
+        configuredBytes: resolved,
+        recommendedBytes: memoryBudgets.requestInspectorBytes,
+        effectiveMemoryBytes: memoryBudgets.effectiveMemoryBytes,
+        logger,
+    });
+    return resolved;
+}
+
+const REQUEST_INSPECTOR_BYTE_BUDGET_BYTES = resolveRequestInspectorByteBudget(
+    readInspectorConfigValue('requestInspector.byteBudgetBytes', 'auto'),
 );
 const inspectorLedger = new ByteBudgetLedger(REQUEST_INSPECTOR_BYTE_BUDGET_BYTES);
+
+/**
+ * Returns the active byte budget enforced across all Request Inspector ring buffers.
+ * @returns {number}
+ */
+export function getRequestInspectorByteBudgetBytes() {
+    return inspectorLedger.budgetBytes;
+}
 
 /** @type {Map<string, InspectorEntry[]>} handle -> entries */
 const buffers = new Map();

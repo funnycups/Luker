@@ -104,12 +104,12 @@ in_progress -- note: {style.stroke-dash: 3}
 requestInspector:
   ttlMs: 7200000
   cleanupIntervalMs: 300000
-  byteBudgetBytes: 268435456
+  byteBudgetBytes: auto
 ```
 
 - `ttlMs`：已完成記錄的保留時長，單位毫秒。
 - `cleanupIntervalMs`：過期清掃的執行間隔，單位毫秒。
-- `byteBudgetBytes`：全部使用者請求記錄佔用的堆積記憶體軟上限，超出後優先淘汰最早完成的記錄。
+- `byteBudgetBytes`：全部使用者請求記錄佔用的堆積記憶體軟上限；設為 `auto` 時依程序有效記憶體上限自動縮放，也可指定具體位元組數，超出後優先淘汰最早完成的記錄。
 
 ## 與儲存配額的關係
 

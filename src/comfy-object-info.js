@@ -7,8 +7,8 @@ import { guardAbortedFetch } from './util/node-fetch.js';
 const fetch = guardAbortedFetch(rawFetch);
 import urlJoin from 'url-join';
 import { getBasicAuthHeader } from './util.js';
-import { HAS_WASM } from './runtime-capabilities.js';
 import { ByteBoundedLruMap } from './util/byte-budget.js';
+import { computeServerMemoryBudgets } from './util/memory-budget.js';
 import { createProxyBoundFetch, createRequestProxyAgent } from './request-proxy.js';
 
 // Cache full ComfyUI /object_info payloads briefly per endpoint so sequential
@@ -17,12 +17,10 @@ import { createProxyBoundFetch, createRequestProxyAgent } from './request-proxy.
 const OBJECT_INFO_CACHE_TTL_MS = 30 * 1000;
 
 // Custom-node-heavy ComfyUI /object_info dictionaries run 2-15 MB in V8 heap;
-// bounding total retained bytes prevents distinct URL/auth queries within the
-// 30s TTL window from exhausting embedded mobile (~300-500 MB) or server heaps.
-const IS_TIGHT_MEMORY_RUNTIME = process.platform === 'android' || !HAS_WASM;
-const OBJECT_INFO_CACHE_BUDGET_BYTES = IS_TIGHT_MEMORY_RUNTIME
-    ? 8 * 1024 * 1024
-    : 32 * 1024 * 1024;
+// scaling the budget from the effective process memory ceiling prevents
+// distinct URL/auth queries within the 30s TTL window from exhausting tight
+// container or mobile heaps.
+const OBJECT_INFO_CACHE_BUDGET_BYTES = computeServerMemoryBudgets().comfyObjectInfoBytes;
 
 // Category directory mode summarizes multi-thousand-node ComfyUI installations
 // so the caller can drill down via { category } or { query } without pulling

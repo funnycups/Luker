@@ -15,6 +15,7 @@ import { SUPPORTED_PROXY_PROTOCOLS, validateSupportedProxyUrl } from './request-
  * @property {readonly (string | number)[]} [values]
  * @property {boolean} [nonEmpty]
  * @property {boolean} [allowWildcard]
+ * @property {boolean} [allowAuto]
  */
 
 /**
@@ -624,8 +625,9 @@ export const RUNTIME_CONFIG_FIELDS = Object.freeze([
         key: 'performance.memoryCacheCapacity',
         section: 'performance',
         type: 'byteSizeOrZero',
-        defaultValue: '100mb',
+        defaultValue: 'auto',
         applyMode: 'restart',
+        constraints: { allowAuto: true },
     }),
     defineField({
         key: 'performance.useDiskCache',
@@ -829,7 +831,11 @@ export function normalizeDiskValue(field, raw) {
             return typeof raw === 'string' ? raw.trim() : raw;
         case 'byteSizeOrZero':
             if (typeof raw === 'string') {
-                return raw.trim();
+                const trimmed = raw.trim();
+                if (field.constraints?.allowAuto && trimmed.toLowerCase() === 'auto') {
+                    return 'auto';
+                }
+                return trimmed;
             }
             if (typeof raw === 'number' && Number.isInteger(raw) && raw >= 0) {
                 return String(raw === 0 ? 0 : raw);
@@ -921,22 +927,29 @@ export function validateFieldValue(field, raw) {
         }
 
         case 'byteSizeOrZero': {
+            const allowAuto = Boolean(field.constraints?.allowAuto);
+            const expectedLabel = allowAuto
+                ? '"auto", 0, or a non-negative byte size (for example, "256kb" or "100mb")'
+                : '0 or a non-negative byte size (for example, "256kb" or "100mb")';
             if (typeof raw === 'number') {
                 if (!Number.isInteger(raw) || raw < 0) {
-                    return { ok: false, error: `${field.key} must be 0 or a non-negative byte size (for example, "256kb" or "100mb").` };
+                    return { ok: false, error: `${field.key} must be ${expectedLabel}.` };
                 }
                 return { ok: true, value: raw === 0 ? 0 : raw };
             }
             if (typeof raw !== 'string') {
-                return { ok: false, error: `${field.key} must be 0 or a non-negative byte size string (for example, "256kb" or "100mb").` };
+                return { ok: false, error: `${field.key} must be ${expectedLabel}.` };
             }
             const trimmed = raw.trim();
+            if (allowAuto && trimmed.toLowerCase() === 'auto') {
+                return { ok: true, value: 'auto' };
+            }
             if (!trimmed || (!BYTE_SIZE_INTEGER_BYTES_RE.test(trimmed) && !BYTE_SIZE_SCALED_UNIT_RE.test(trimmed))) {
-                return { ok: false, error: `${field.key} must be 0 or a valid byte size (for example, "256kb" or "100mb").` };
+                return { ok: false, error: `${field.key} must be ${expectedLabel}.` };
             }
             const parsed = bytes.parse(trimmed);
             if (parsed === null || !Number.isFinite(parsed) || parsed < 0) {
-                return { ok: false, error: `${field.key} must be 0 or a valid byte size (for example, "256kb" or "100mb").` };
+                return { ok: false, error: `${field.key} must be ${expectedLabel}.` };
             }
             return { ok: true, value: trimmed };
         }

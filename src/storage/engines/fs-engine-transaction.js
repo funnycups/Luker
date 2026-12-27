@@ -21,8 +21,8 @@ import { chatHeaderWithIntegrity, normalizeChatTimestampMs, parseChatJson } from
 import { STAGING_PREFIX } from '../../sync/staging.js';
 import { invalidateCurrentJsonFile, readCurrentJsonFile, readCurrentJsonFileEntry } from './current-json-file.js';
 import { jsonTypeOf } from './json-value.js';
-import { HAS_WASM } from '../../runtime-capabilities.js';
 import { ByteBoundedLruMap } from '../../util/byte-budget.js';
+import { computeServerMemoryBudgets } from '../../util/memory-budget.js';
 
 export class FsTransaction {
     constructor({ directoriesByHandle }) {
@@ -673,13 +673,11 @@ function registerPresetHandler(tx) {
     });
 }
 
-// World metadata entries retain arbitrary `extensions` blobs per file; bound
-// total retained bytes so large world libraries on mobile (~300-500 MB heap
-// ceiling) or multi-account servers cannot grow this cache without limit.
-const IS_TIGHT_MEMORY_RUNTIME = process.platform === 'android' || !HAS_WASM;
-const WORLD_LIST_META_CACHE_BYTES = IS_TIGHT_MEMORY_RUNTIME
-    ? 4 * 1024 * 1024
-    : 16 * 1024 * 1024;
+// World metadata entries retain arbitrary `extensions` blobs per file; scale
+// total retained bytes from the effective process memory ceiling so large
+// world libraries on constrained containers or mobile runtimes cannot grow
+// this cache without limit.
+const WORLD_LIST_META_CACHE_BYTES = computeServerMemoryBudgets().worldListMetaCacheBytes;
 const worldListMetaCache = new ByteBoundedLruMap(WORLD_LIST_META_CACHE_BYTES);
 
 function worldStatFingerprint(stat) {

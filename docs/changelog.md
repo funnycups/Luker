@@ -87,6 +87,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Blocked HTTP access to dot-prefixed hidden files and directories inside third-party extensions.
 - Restricted unauthenticated static access in multi-user mode to login page assets and unified third-party extension serving behind login authentication.
 - Added offline LaTeX math rendering across chat messages and AI Assistant, and upgraded AI Assistant to full Markdown rendering with nested formatting, syntax-highlighted code blocks, blockquotes, and tables.
+- Derived in-memory budgets for Request Inspector, console log capture, delivery task replay, shared character card caches, JSON and SQLite document caches, idempotency snapshots, ComfyUI object info, and world list metadata from the effective process memory ceiling, merged duplicate backend console log buffers into a single store, and defaulted `requestInspector.byteBudgetBytes` and `performance.memoryCacheCapacity` to `auto`.
 
 ### Connections & Models
 

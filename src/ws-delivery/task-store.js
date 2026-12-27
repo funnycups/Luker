@@ -2,6 +2,7 @@
 // Copyright (C) 2026 FunnyCups (https://github.com/funnycups)
 
 import { redactText } from '../util/redact.js';
+import { computeServerMemoryBudgets } from '../util/memory-budget.js';
 import { dispatchLog as console, withDispatchLogging } from '../luker-dispatch/logging.js';
 import {
     getRequestTransientSession,
@@ -20,10 +21,19 @@ const taskStoreByTask = new WeakMap();
 // terminal response buffers accumulating on long-running servers or mobile runtimes.
 // Non-terminal tasks (running, awaiting_ack, persisting) are never evicted.
 const DELIVERY_TASK_TTL_MS = 2 * 60 * 60 * 1000;
-const DEFAULT_DELIVERY_TASK_BYTE_BUDGET_BYTES = 64 * 1024 * 1024;
 // Retain unconsumed pre-abort tombstones briefly so an orphaned /abort whose
 // /generate never reaches the server cannot accumulate in V8 heap memory.
 const PRE_ABORT_TOMBSTONE_TTL_MS = 60_000;
+
+/**
+ * Derive the default byte budget for retained terminal delivery replay buffers
+ * from the process's effective memory ceiling.
+ * @param {Parameters<typeof computeServerMemoryBudgets>[0]} [options]
+ * @returns {number}
+ */
+export function resolveDefaultDeliveryTaskByteBudget(options) {
+    return computeServerMemoryBudgets(options).deliveryTaskBytes;
+}
 
 export const TERMINAL_DELIVERY_STATUSES = new Set(['completed', 'failed', 'cancelled']);
 
@@ -183,12 +193,12 @@ export function markDeliveryTaskPersisted(task) {
 }
 
 export function createDeliveryTaskStore({
-    byteBudgetBytes = DEFAULT_DELIVERY_TASK_BYTE_BUDGET_BYTES,
+    byteBudgetBytes = undefined,
     ttlMs = DELIVERY_TASK_TTL_MS,
 } = {}) {
     const resolvedByteBudget = Number.isFinite(byteBudgetBytes) && byteBudgetBytes > 0
         ? Math.max(1, Math.floor(byteBudgetBytes))
-        : DEFAULT_DELIVERY_TASK_BYTE_BUDGET_BYTES;
+        : resolveDefaultDeliveryTaskByteBudget();
     const resolvedTtlMs = Number.isFinite(ttlMs) && ttlMs > 0
         ? Math.max(1, Math.floor(ttlMs))
         : DELIVERY_TASK_TTL_MS;
@@ -372,6 +382,9 @@ export function createDeliveryTaskStore({
     }
 
     const store = {
+        get byteBudgetBytes() {
+            return resolvedByteBudget;
+        },
         recordPreAbortTombstone: storeRecordPreAbortTombstone,
         pruneDeliveryTasks: storePruneDeliveryTasks,
         getTaskByRequestId: storeGetTaskByRequestId,

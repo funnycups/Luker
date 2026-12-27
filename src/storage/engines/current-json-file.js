@@ -2,27 +2,25 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { HAS_WASM } from '../../runtime-capabilities.js';
 import { ByteBoundedLruMap, createTrackedDerivedMap, estimateHeapBytes } from '../../util/byte-budget.js';
+import { computeServerMemoryBudgets } from '../../util/memory-budget.js';
 
 /**
- * Selects the default JSON-file LRU cache budget from runtime heap ceilings:
- * - Jitless iOS runtimes (`!hasWasm`) run under ~300–500 MB Jetsam ceilings -> 16 MiB.
- * - 64-bit Android embedded Node runtimes run under ~2 GiB V8 old-space limits -> 32 MiB.
- * - Desktop and server Node runtimes default to ~4 GiB V8 old-space -> 64 MiB.
+ * Selects the default JSON-file LRU cache budget from the process's effective
+ * memory ceiling (cgroup limit, host RAM, V8 old-space limit, and embedded
+ * mobile runtime ceilings for jitless iOS/HarmonyOS and Android).
  *
  * Bounding parsed JSON documents + lazily attached derived HTTP metadata
  * prevents repeated preset and world-book reads across accounts from
  * exhausting the Node heap.
- * @param {{ platform?: string, hasWasm?: boolean }} [runtime]
+ * @param {{ effectiveMemoryBytes?: number, platform?: string, hasWasm?: boolean }} [runtime]
  * @returns {number}
  */
-export function resolveDefaultJsonFileCacheBytes({ platform = process.platform, hasWasm = HAS_WASM } = {}) {
-    if (!hasWasm) {
-        return 16 * 1024 * 1024;
-    }
-    if (platform === 'android') {
-        return 32 * 1024 * 1024;
-    }
-    return 64 * 1024 * 1024;
+export function resolveDefaultJsonFileCacheBytes({
+    effectiveMemoryBytes = undefined,
+    platform = process.platform,
+    hasWasm = HAS_WASM,
+} = {}) {
+    return computeServerMemoryBudgets({ effectiveMemoryBytes, platform, hasWasm }).jsonFileCacheBytes;
 }
 
 const DEFAULT_JSON_FILE_CACHE_BYTES = resolveDefaultJsonFileCacheBytes();
