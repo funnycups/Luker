@@ -150,6 +150,7 @@ const READ_ONLY_POST_ROUTES = new Set([
 // Endpoints that invoke runGatedWrite(...) internally only around their final synced commit
 // so long downloads / embedding compute do not starve sync writers.
 const INTERNAL_RUN_GATED_WRITE_ROUTES = new Set([
+    'POST /api/ai/turns/checkpoint',
     'POST /api/ai/turns/finalize',
     'POST /api/ai/turns/revert',
     'POST /api/ai/vfs/bash',
