@@ -23,10 +23,8 @@ function deferred() {
     return { promise, resolve, reject };
 }
 
-async function flushMicrotasks(ticks = 6) {
-    for (let i = 0; i < ticks; i++) {
-        await Promise.resolve();
-    }
+function flushMicrotasks() {
+    return new Promise(resolve => setTimeout(resolve, 0));
 }
 
 function createMemorySessionStore() {
@@ -195,9 +193,10 @@ describe('Workbench ask activity guard leases', () => {
             expect(getActiveActivities()[0].source).toBe('workbench:ask');
 
             round2Gate.resolve({ text: 'Answer', calls: [] });
-            await flushMicrotasks(12);
+            await flushMicrotasks();
 
             expect(getActiveActivities()).toEqual([]);
+            expect(sendBtn.disabled).toBe(false);
 
             // Error path releases the lease
             const errStarted = deferred();
@@ -213,7 +212,7 @@ describe('Workbench ask activity guard leases', () => {
             expect(getActiveActivities()).toHaveLength(1);
 
             errGate.reject(new Error('ask failed'));
-            await flushMicrotasks(12);
+            await flushMicrotasks();
             expect(getActiveActivities()).toEqual([]);
         } finally {
             globalThis.fetch = origFetch;
