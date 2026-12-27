@@ -1,6 +1,8 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { ChatRepo } from '../../../src/storage/repositories/chat-repo.js';
 import { ConflictError, NotFoundError } from '../../../src/storage/errors.js';
-import { CONTRACT_HARNESSES } from '../harness/contract-harness.js';
+import { CONTRACT_HARNESSES, makeTempSqliteEngineHarness } from '../harness/contract-harness.js';
 
 const HEADER_BARE = { chat_metadata: {} };
 
@@ -392,4 +394,152 @@ describe.each(CONTRACT_HARNESSES)('ChatRepo on $name — rename, listRecent & ex
         expect(g1).toHaveLength(1);
         expect(g1[0]).toMatchObject({ groupId: 'g1', isGroup: true });
     });
+
+    test('incremental patch handles header-only, in-place, tail-append, mid-insert, mid-delete, and tail-truncate across engines', async () => {
+        const saved = await repo.save(
+            h.handle,
+            'Alice',
+            'inc-patch',
+            { user_name: 'U', chat_metadata: { note: 'v0' } },
+            [
+                { name: 'U', is_user: true, mes: 'm0' },
+                { name: 'Alice', is_user: false, mes: 'm1', swipes: ['m1', 'm1-alt'], swipe_id: 0 },
+                { name: 'U', is_user: true, mes: 'm2' },
+                { name: 'Alice', is_user: false, mes: 'm3' },
+            ],
+            null,
+        );
+
+        // 1) header_only patch
+        const r1 = await repo.patch(h.handle, 'Alice', 'inc-patch', [
+            { op: 'replace', path: '/header/chat_metadata/note', value: 'v1' },
+        ], saved.integrity);
+        expect(r1.totalMessages).toBe(4);
+        let current = await repo.get(h.handle, 'Alice', 'inc-patch');
+        expect(current.header.chat_metadata.note).toBe('v1');
+        expect(current.body.map(m => m.mes)).toEqual(['m0', 'm1', 'm2', 'm3']);
+
+        // 2) in_place multi-index patch (swipe switch + edit)
+        const r2 = await repo.patch(h.handle, 'Alice', 'inc-patch', [
+            { op: 'replace', path: '/body/1/swipe_id', value: 1 },
+            { op: 'replace', path: '/body/1/mes', value: 'm1-alt' },
+            { op: 'replace', path: '/body/3/mes', value: 'm3-edited' },
+        ], r1.integrity);
+        expect(r2.totalMessages).toBe(4);
+        current = await repo.get(h.handle, 'Alice', 'inc-patch');
+        expect(current.body[1]).toMatchObject({ mes: 'm1-alt', swipe_id: 1 });
+        expect(current.body[3].mes).toBe('m3-edited');
+
+        // 3) append_tail with test guard
+        const r3 = await repo.patch(h.handle, 'Alice', 'inc-patch', [
+            { op: 'test', path: '/body/3/mes', value: 'm3-edited' },
+            { op: 'add', path: '/body/-', value: { name: 'U', is_user: true, mes: 'm4' } },
+        ], r2.integrity);
+        expect(r3.totalMessages).toBe(5);
+
+        // 4) suffix_from mid-array insert
+        const r4 = await repo.patch(h.handle, 'Alice', 'inc-patch', [
+            { op: 'add', path: '/body/2', value: { name: 'Sys', is_user: false, mes: 'inserted' } },
+        ], r3.integrity);
+        expect(r4.totalMessages).toBe(6);
+        current = await repo.get(h.handle, 'Alice', 'inc-patch');
+        expect(current.body.map(m => m.mes)).toEqual(['m0', 'm1-alt', 'inserted', 'm2', 'm3-edited', 'm4']);
+
+        // 5) suffix_from mid-array delete + tail truncate
+        const r5 = await repo.patch(h.handle, 'Alice', 'inc-patch', [
+            { op: 'remove', path: '/body/1' },
+            { op: 'remove', path: '/body/4' },
+            { op: 'remove', path: '/body/3' },
+        ], r4.integrity);
+        expect(r5.totalMessages).toBe(3);
+        current = await repo.get(h.handle, 'Alice', 'inc-patch');
+        expect(current.body.map(m => m.mes)).toEqual(['m0', 'inserted', 'm2']);
+
+        const info = await repo.getInfo(h.handle, 'Alice', 'inc-patch');
+        expect(info.messageCount).toBe(3);
+        expect(info.lastMessage.mes).toBe('m2');
+    });
 });
+
+if (process.env.LUKER_SKIP_LOCAL_HARNESSES !== '1') {
+    describe('ChatRepo SQLite WAL write amplification', () => {
+        let h, repo;
+        beforeEach(async () => {
+            h = await makeTempSqliteEngineHarness();
+            repo = new ChatRepo({ engine: h.engine });
+        });
+        afterEach(async () => { if (h) await h.cleanup(); });
+
+        function resetWal(db, walPath) {
+            db.pragma('wal_checkpoint(TRUNCATE)');
+            return fs.existsSync(walPath) ? fs.statSync(walPath).size : 0;
+        }
+
+        test('append, in-place swipe edit, and metadata patch write O(1) WAL bytes on a 1000-message chat', async () => {
+            const payload = 'x'.repeat(1024);
+            const messages = Array.from({ length: 1000 }, (_, i) => ({
+                name: i % 2 === 0 ? 'User' : 'Alice',
+                is_user: i % 2 === 0,
+                mes: `msg-${i}-${payload}`,
+                swipes: [`msg-${i}-${payload}`, `alt-${i}`],
+                swipe_id: 0,
+            }));
+            const saved = await repo.save(
+                h.handle,
+                'Alice',
+                'long-chat',
+                { user_name: 'User', character_name: 'Alice', chat_metadata: { note: 'initial' } },
+                messages,
+                null,
+            );
+            const db = h.engine._dbFor(h.handle);
+            const walPath = path.join(h.dirs.root, 'luker-storage.sqlite-wal');
+            const totalChatBytes = (await repo.getInfo(h.handle, 'Alice', 'long-chat')).byteSize;
+            expect(totalChatBytes).toBeGreaterThan(1_000_000);
+
+            // 1) Append one ~1KB message
+            const beforeAppend = resetWal(db, walPath);
+            const afterAppend = await repo.append(
+                h.handle,
+                'Alice',
+                'long-chat',
+                [{ name: 'Alice', is_user: false, mes: `tail-${payload}` }],
+                saved.integrity,
+            );
+            const appendWalGrowth = fs.statSync(walPath).size - beforeAppend;
+            expect(appendWalGrowth).toBeLessThan(64 * 1024);
+
+            // 2) In-place swipe switch on message #999
+            const beforeSwipe = resetWal(db, walPath);
+            const afterSwipe = await repo.patch(
+                h.handle,
+                'Alice',
+                'long-chat',
+                [
+                    { op: 'replace', path: '/body/999/swipe_id', value: 1 },
+                    { op: 'replace', path: '/body/999/mes', value: 'alt-999' },
+                ],
+                afterAppend.integrity,
+            );
+            const swipeWalGrowth = fs.statSync(walPath).size - beforeSwipe;
+            expect(swipeWalGrowth).toBeLessThan(64 * 1024);
+
+            // 3) Header-only metadata patch
+            const beforeMeta = resetWal(db, walPath);
+            await repo.updateChatMetadata(
+                h.handle,
+                'Alice',
+                'long-chat',
+                { note: 'updated-meta' },
+                afterSwipe.integrity,
+            );
+            const metaWalGrowth = fs.statSync(walPath).size - beforeMeta;
+            expect(metaWalGrowth).toBeLessThan(64 * 1024);
+
+            const final = await repo.get(h.handle, 'Alice', 'long-chat');
+            expect(final.body).toHaveLength(1001);
+            expect(final.body[999]).toMatchObject({ swipe_id: 1, mes: 'alt-999' });
+            expect(final.header.chat_metadata.note).toBe('updated-meta');
+        });
+    });
+}

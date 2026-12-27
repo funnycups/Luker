@@ -476,7 +476,7 @@ export async function saveWorldInfo(owner, name, data, { syncGate = true } = {})
  * @param {{ syncGate?: boolean }} [options]
  * @returns {Promise<{ ok: true, applied: number, name: string, doc: object }>}
  */
-export async function patchWorldInfo(owner, name, operations, { syncGate = true } = {}) {
+export async function patchWorldInfo(owner, name, operations, { syncGate = true, returnDoc = true } = {}) {
     const resolvedOwner = resolveOwner(owner);
     const worldInfoName = String(name || '').trim();
     if (!worldInfoName) {
@@ -493,8 +493,11 @@ export async function patchWorldInfo(owner, name, operations, { syncGate = true 
         const doc = await withOptionalSyncGate(resolvedOwner, syncGate, () =>
             getWorldInfoRepo().patch(resolvedOwner.handle, worldInfoName, normalizedOps, {
                 normalize: (next) => normalizeWorldInfoFile(next).file,
+                returnDoc,
             }));
-        return { ok: true, applied: normalizedOps.length, name: worldInfoName, doc };
+        return returnDoc
+            ? { ok: true, applied: normalizedOps.length, name: worldInfoName, doc }
+            : { ok: true, applied: normalizedOps.length, name: worldInfoName };
     } catch (error) {
         if (error instanceof StorageReadOnlyError) {
             throw error;

@@ -3,6 +3,7 @@ import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { getFileVersion } from '../../../src/storage/file-version.js';
 import { read, write } from '../../../src/character-card-parser.js';
+import { assembleWorldDocument, splitWorldDocument } from '../../../src/storage/engines/doc-partition.js';
 
 export async function seedExactWorld(h, name, doc) {
     const revision = randomUUID();
@@ -11,13 +12,25 @@ export async function seedExactWorld(h, name, doc) {
         fs.writeFileSync(path.join(h.dirs.worlds, name + '.json'), JSON.stringify(doc));
     } else if (h.kind === 'sqlite') {
         await h.engine.ping(h.handle);
-        h.engine._dbFor(h.handle).prepare('INSERT INTO worlds (handle,name,doc,updated_at,revision) VALUES (?,?,?,?,?)').run(h.handle, name, JSON.stringify(doc), 100, revision);
+        const split = splitWorldDocument(doc);
+        const db = h.engine._dbFor(h.handle);
+        db.prepare('INSERT INTO worlds (handle,name,meta_doc,updated_at,revision) VALUES (?,?,?,?,?)').run(h.handle, name, split.metaJson, 100, revision);
+        const ins = db.prepare('INSERT INTO world_entries (handle,world_name,entry_key,doc) VALUES (?,?,?,?)');
+        for (const e of split.entries) ins.run(h.handle, name, e.entryKey, e.docJson);
     } else if (h.kind === 'mysql') {
         await h.engine.ping(h.handle);
-        await h.engine._pool.execute('INSERT INTO worlds (handle,name,doc,updated_at,revision) VALUES (?,?,?,?,?)', [h.handle, name, JSON.stringify(doc), 100, revision]);
+        const split = splitWorldDocument(doc);
+        await h.engine._pool.execute('INSERT INTO worlds (handle,name,meta_doc,updated_at,revision) VALUES (?,?,?,?,?)', [h.handle, name, split.metaJson, 100, revision]);
+        for (const e of split.entries) {
+            await h.engine._pool.execute('INSERT INTO world_entries (handle,world_name,entry_key,doc) VALUES (?,?,?,?)', [h.handle, name, e.entryKey, e.docJson]);
+        }
     } else {
         await h.engine.ping(h.handle);
-        await h.engine._pool.query('INSERT INTO worlds (handle,name,doc,updated_at,revision) VALUES ($1,$2,$3::jsonb,$4,$5)', [h.handle, name, JSON.stringify(doc), 100, revision]);
+        const split = splitWorldDocument(doc);
+        await h.engine._pool.query('INSERT INTO worlds (handle,name,meta_doc,updated_at,revision) VALUES ($1,$2,$3::jsonb,$4,$5)', [h.handle, name, split.metaJson, 100, revision]);
+        for (const e of split.entries) {
+            await h.engine._pool.query('INSERT INTO world_entries (handle,world_name,entry_key,doc) VALUES ($1,$2,$3,$4::jsonb)', [h.handle, name, e.entryKey, e.docJson]);
+        }
     }
 }
 
@@ -36,12 +49,29 @@ export async function exactWorldState(h) {
             return { name: path.parse(filename).name, doc: JSON.parse(fs.readFileSync(file, 'utf8')), revision: getFileVersion(file) };
         }) : [];
     } else if (h.kind === 'sqlite') {
-        rows = h.engine._dbFor(h.handle).prepare('SELECT name,doc,revision FROM worlds WHERE handle=?').all(h.handle).map(row => ({ ...row, doc: JSON.parse(row.doc) }));
+        const db = h.engine._dbFor(h.handle);
+        const entryStmt = db.prepare('SELECT entry_key, doc FROM world_entries WHERE handle=? AND world_name=?');
+        rows = db.prepare('SELECT name,meta_doc,revision FROM worlds WHERE handle=?').all(h.handle).map(row => {
+            const entries = entryStmt.all(h.handle, row.name).map(e => ({ entryKey: e.entry_key, doc: JSON.parse(e.doc) }));
+            return { name: row.name, doc: assembleWorldDocument(JSON.parse(row.meta_doc), entries), revision: row.revision };
+        });
     } else if (h.kind === 'mysql') {
-        [rows] = await h.engine._pool.execute('SELECT name,doc,revision FROM worlds WHERE handle=?', [h.handle]);
-        rows = rows.map(row => ({ ...row, doc: typeof row.doc === 'string' ? JSON.parse(row.doc) : row.doc }));
+        const [parentRows] = await h.engine._pool.execute('SELECT name,CAST(meta_doc AS CHAR) AS meta_doc,revision FROM worlds WHERE handle=?', [h.handle]);
+        rows = [];
+        for (const row of parentRows) {
+            const [entryRows] = await h.engine._pool.execute('SELECT entry_key, CAST(doc AS CHAR) AS doc FROM world_entries WHERE handle=? AND world_name=?', [h.handle, row.name]);
+            const entries = entryRows.map(e => ({ entryKey: e.entry_key, doc: typeof e.doc === 'string' ? JSON.parse(e.doc) : e.doc }));
+            const meta = typeof row.meta_doc === 'string' ? JSON.parse(row.meta_doc) : row.meta_doc;
+            rows.push({ name: row.name, doc: assembleWorldDocument(meta, entries), revision: row.revision });
+        }
     } else {
-        ({ rows } = await h.engine._pool.query('SELECT name,doc,revision FROM worlds WHERE handle=$1', [h.handle]));
+        const { rows: parentRows } = await h.engine._pool.query('SELECT name,meta_doc,revision FROM worlds WHERE handle=$1', [h.handle]);
+        rows = [];
+        for (const row of parentRows) {
+            const { rows: entryRows } = await h.engine._pool.query('SELECT entry_key, doc FROM world_entries WHERE handle=$1 AND world_name=$2', [h.handle, row.name]);
+            const entries = entryRows.map(e => ({ entryKey: e.entry_key, doc: e.doc }));
+            rows.push({ name: row.name, doc: assembleWorldDocument(row.meta_doc, entries), revision: row.revision });
+        }
     }
     return Object.fromEntries(rows.sort((a, b) => a.name.localeCompare(b.name)).map(({ name, ...record }) => [name, record]));
 }
@@ -69,10 +99,10 @@ export async function holdSettingsRead(h) {
             pid,
             async waits() {
                 if (mysql) {
-                    const [rows] = await pool.query('SELECT ID AS pid, INFO AS statement, STATE AS state FROM information_schema.PROCESSLIST WHERE DB=? AND ID<>? AND INFO LIKE \'SELECT CAST(doc AS CHAR) AS doc FROM settings WHERE handle=%\' AND STATE LIKE \'Waiting%lock%\'', [h.dbName, pid]);
+                    const [rows] = await pool.query('SELECT ID AS pid, INFO AS statement, STATE AS state FROM information_schema.PROCESSLIST WHERE DB=? AND ID<>? AND INFO LIKE \'SELECT 1 FROM settings WHERE handle=%\' AND STATE LIKE \'Waiting%lock%\'', [h.dbName, pid]);
                     return rows;
                 }
-                const { rows } = await pool.query('SELECT pid, query AS statement, pg_blocking_pids(pid) AS blockers FROM pg_stat_activity WHERE wait_event_type=\'Lock\' AND query LIKE \'SELECT doc::text AS doc FROM settings WHERE handle=%\' AND $1=ANY(pg_blocking_pids(pid))', [pid]);
+                const { rows } = await pool.query('SELECT pid, query AS statement, pg_blocking_pids(pid) AS blockers FROM pg_stat_activity WHERE wait_event_type=\'Lock\' AND query LIKE \'SELECT 1 FROM settings WHERE handle=%\' AND $1=ANY(pg_blocking_pids(pid))', [pid]);
                 return rows;
             },
             async release() {

@@ -15,7 +15,6 @@ import {
 } from './backups.js';
 import {
     afterChatWrite,
-    assertIntegrityMatchesExpected,
     getGenerationIdCacheKey,
     normalizeOperations,
     readLastChatGenerationId,
@@ -31,7 +30,6 @@ import {
     classifyChatPatchError,
 } from './errors.js';
 import {
-    buildIdempotentMessagePatchOperations,
     createChatHeader,
     isChatMessageLike,
     sanitizeOperationsAgainstLukerGenerationId,
@@ -43,16 +41,6 @@ const metadataIntegrityRotationListeners = new Set();
 /**
  * Registers a listener invoked whenever a metadata-only chat write (`updateMetadata`
  * or `patchMetadata`) rotates an existing chat's integrity without changing its body.
- * @param {(event: {
- *   handle: string,
- *   isGroup: boolean,
- *   charDir: string,
- *   name: string,
- *   groupId: string | undefined,
- *   previousIntegrity: string,
- *   nextIntegrity: string,
- * }) => void} listener
- * @returns {() => void}
  */
 export function registerMetadataIntegrityRotationListener(listener) {
     if (typeof listener !== 'function') {
@@ -90,10 +78,6 @@ function notifyMetadataIntegrityRotation(resolved, previousIntegrity, nextIntegr
 
 /**
  * Saves a full chat payload with integrity checking, backup scheduling, and index refresh.
- * @param {{ handle: string, directories?: object }} owner
- * @param {object} target
- * @param {{ chatData: object[], force?: boolean, isNewChat?: boolean, checkIntegrity?: boolean, allowHeaderless?: boolean, incomingGenerationId?: string, syncGate?: boolean }} options
- * @returns {Promise<{ integrity: string }>}
  */
 export async function saveChat(
     owner,
@@ -143,7 +127,7 @@ export async function saveChat(
         if (doIntegrityCheck && isNewChat) {
             let existing = null;
             try {
-                existing = await repo.get(resolved.handle, resolved.charDir, resolved.name, resolved.repoOptions);
+                existing = await repo.getHeader(resolved.handle, resolved.charDir, resolved.name, resolved.repoOptions);
             } catch (err) {
                 if (err instanceof UnreadableResourceError) {
                     throw new ChatIntegrityConflictError({
@@ -153,7 +137,7 @@ export async function saveChat(
                 }
                 throw err;
             }
-            if (existing && Array.isArray(existing.body) && existing.body.length > 0) {
+            if (existing && existing.messageCount > 0) {
                 throw new ChatIntegrityConflictError({
                     currentIntegrity: typeof existing.integrity === 'string' ? existing.integrity : '',
                     expectedIntegrity: slugFromHeader,
@@ -166,7 +150,7 @@ export async function saveChat(
         if (doIntegrityCheck && expectedIntegrity === null && !isNewChat) {
             let existing = null;
             try {
-                existing = await repo.get(resolved.handle, resolved.charDir, resolved.name, resolved.repoOptions);
+                existing = await repo.getHeader(resolved.handle, resolved.charDir, resolved.name, resolved.repoOptions);
             } catch (err) {
                 if (err instanceof UnreadableResourceError) {
                     throw new ChatIntegrityConflictError({
@@ -270,10 +254,7 @@ export async function saveChat(
 
 /**
  * Appends messages (or creates a new chat) with tail-message and generation-id deduplication.
- * @param {{ handle: string, directories?: object }} owner
- * @param {object} target
- * @param {{ messages: object[], chatMetadata?: object, integrity?: string, force?: boolean, incomingGenerationId?: string, syncGate?: boolean }} options
- * @returns {Promise<{ appended: number, created: boolean, skipped?: number, matched_existing_generation_id?: boolean, integrity: string }>}
+ * Executes incrementally through `ChatRepo.appendWithDedup` without reading historical messages on SQL engines.
  */
 export async function appendMessages(
     owner,
@@ -292,132 +273,84 @@ export async function appendMessages(
 
     return withOptionalSyncGate(owner, syncGate, async () => {
         const repo = getChatRepo();
-        const existing = await repo.get(resolved.handle, resolved.charDir, resolved.name, resolved.repoOptions);
-
-        if (!existing) {
-            assertIntegrityMatchesExpected(existing, slugRaw, force);
-            const safeMeta = _.isObjectLike(chatMetadata) && !Array.isArray(chatMetadata) ? chatMetadata : {};
-            const header = createChatHeader(safeMeta);
-            const saved = await repo.save(
-                resolved.handle,
-                resolved.charDir,
-                resolved.name,
-                header,
-                cleanedMessages,
-                null,
-                resolved.repoOptions,
-            );
-            if (incomingId) {
-                writeLastChatGenerationId(genIdKey, incomingId);
-            }
-            await afterChatWrite(owner, resolved, {
-                header,
-                body: cleanedMessages,
-                integrity: saved.integrity,
-                contextLabel: resolved.isGroup ? 'group/append' : 'append',
-            });
-            return {
-                appended: cleanedMessages.length,
-                created: true,
-                integrity: saved.integrity,
-            };
-        }
-
-        const existingBody = Array.isArray(existing.body) ? existing.body : [];
         const lastGenerationId = readLastChatGenerationId(genIdKey);
-        const matchesExistingGenerationId = Boolean(
-            incomingId
-            && (
-                (lastGenerationId && incomingId === lastGenerationId)
-                || existingBody.some(msg => String(msg?.extra?.luker_generation_id || '').trim() === incomingId)
-            ),
-        );
+        const matchesCached = Boolean(incomingId && lastGenerationId && incomingId === lastGenerationId);
 
-        // Idempotent duplicate delivery of an already-persisted generation_id
-        // must short-circuit BEFORE integrity validation so a client racing
-        // server fallback persistence (which rotated integrity) receives 200
-        // with the latest integrity instead of a spurious 409 conflict.
-        if (matchesExistingGenerationId) {
-            await afterChatWrite(owner, resolved, { skipBackup: true });
-            return {
-                appended: 0,
-                created: false,
-                skipped: cleanedMessages.length,
-                matched_existing_generation_id: true,
-                integrity: existing.integrity,
-            };
-        }
-
-        assertIntegrityMatchesExpected(existing, slugRaw, force);
-
-        const lastStoredMessage = existingBody.length > 0 ? existingBody[existingBody.length - 1] : null;
-        const dedupedMessages = cleanedMessages.slice();
-
-        while (dedupedMessages.length > 0) {
-            const lastStoredStripped = isChatMessageLike(lastStoredMessage)
-                ? stripLukerGenerationIdFromMessage(_.cloneDeep(lastStoredMessage))
-                : null;
-            if (lastStoredStripped && isChatMessageLike(dedupedMessages[0]) && _.isEqual(lastStoredStripped, dedupedMessages[0])) {
-                dedupedMessages.shift();
-                continue;
-            }
-            break;
-        }
-
-        if (dedupedMessages.length === 0) {
-            await afterChatWrite(owner, resolved, { skipBackup: true });
-            return {
-                appended: 0,
-                created: false,
-                skipped: cleanedMessages.length,
-                matched_existing_generation_id: false,
-                integrity: existing.integrity,
-            };
-        }
-
-        const mergedBody = existingBody.concat(dedupedMessages);
-        const expectedForSave = !force ? (slugRaw || existing.integrity || null) : null;
-        let saved;
+        let result;
         try {
-            saved = await repo.save(
+            result = await repo.appendWithDedup(
                 resolved.handle,
                 resolved.charDir,
                 resolved.name,
-                existing.header,
-                mergedBody,
-                expectedForSave,
-                resolved.repoOptions,
+                {
+                    messages: cleanedMessages,
+                    createHeader: () => {
+                        const safeMeta = _.isObjectLike(chatMetadata) && !Array.isArray(chatMetadata) ? chatMetadata : {};
+                        return createChatHeader(safeMeta);
+                    },
+                    expectedIntegrity: slugRaw || null,
+                    force,
+                    incomingGenerationId: incomingId,
+                    matchesCachedGenerationId: matchesCached,
+                    isEqualTailMessage: (lastStored, candidate) => {
+                        if (!isChatMessageLike(lastStored) || !isChatMessageLike(candidate)) return false;
+                        const stripped = stripLukerGenerationIdFromMessage(_.cloneDeep(lastStored));
+                        return _.isEqual(stripped, candidate);
+                    },
+                    ...resolved.repoOptions,
+                },
             );
         } catch (err) {
-            throwIfIntegrityConflict(err, expectedForSave ?? '');
+            throwIfIntegrityConflict(err, slugRaw);
+        }
+
+        if (result.appended === 0) {
+            await afterChatWrite(owner, resolved, { skipBackup: true });
+            return {
+                appended: 0,
+                created: false,
+                skipped: result.skipped,
+                matched_existing_generation_id: result.matchedExistingGenerationId,
+                integrity: result.integrity,
+            };
         }
 
         if (incomingId) {
             writeLastChatGenerationId(genIdKey, incomingId);
         }
         await afterChatWrite(owner, resolved, {
-            header: existing.header,
-            body: mergedBody,
-            integrity: saved.integrity,
+            integrity: result.integrity,
             contextLabel: resolved.isGroup ? 'group/append' : 'append',
         });
 
+        if (result.created) {
+            return {
+                appended: result.appended,
+                created: true,
+                integrity: result.integrity,
+            };
+        }
         return {
-            appended: dedupedMessages.length,
+            appended: result.appended,
             created: false,
-            skipped: cleanedMessages.length - dedupedMessages.length,
+            skipped: result.skipped,
             matched_existing_generation_id: false,
-            integrity: saved.integrity,
+            integrity: result.integrity,
         };
+    });
+}
+
+function prefixMessageRelativeOps(ops) {
+    return ops.map((op) => {
+        if (!op || typeof op !== 'object' || typeof op.path !== 'string') return op;
+        if (op.path === '') return { ...op, path: '/body' };
+        return { ...op, path: `/body${op.path}` };
     });
 }
 
 /**
  * Applies RFC6902 patch operations to chat messages (and optionally header/body document pointers).
- * @param {{ handle: string, directories?: object }} owner
- * @param {object} target
- * @param {{ operations: object[] | object, chatMetadata?: object, integrity?: string, force?: boolean, incomingGenerationId?: string, allowMissing?: boolean, allowDocumentPointers?: boolean, syncGate?: boolean }} options
- * @returns {Promise<{ applied: number, total_messages: number, integrity: string }>}
+ * Delegates incrementally to `ChatRepo.patch` so SQL engines read and write only affected rows.
  */
 export async function patchMessages(
     owner,
@@ -445,126 +378,115 @@ export async function patchMessages(
 
     return withOptionalSyncGate(owner, syncGate, async () => {
         const repo = getChatRepo();
-        const existing = await repo.get(resolved.handle, resolved.charDir, resolved.name, resolved.repoOptions);
-
-        if (!existing && !allowMissing) {
-            throw new ChatValidationError('chat_not_found', 400);
-        }
-
-        assertIntegrityMatchesExpected(existing, slugRaw, force);
-
         const sanitizedOperations = sanitizeOperationsAgainstLukerGenerationId(normalizedOperations);
+
         if (sanitizedOperations.length === 0) {
+            const existing = await repo.getHeader(resolved.handle, resolved.charDir, resolved.name, resolved.repoOptions);
+            if (!existing && !allowMissing) {
+                throw new ChatValidationError('chat_not_found', 400);
+            }
+            if (existing && slugRaw && !force) {
+                const actual = typeof existing.integrity === 'string' ? existing.integrity : '';
+                if (!actual || actual !== slugRaw) {
+                    throw new ChatIntegrityConflictError({ currentIntegrity: actual, expectedIntegrity: slugRaw });
+                }
+            }
             if (incomingId) {
                 writeLastChatGenerationId(genIdKey, incomingId);
             }
-            const currentIntegrity = existing ? (existing.integrity ?? '') : '';
-            const totalMessages = Array.isArray(existing?.body) ? existing.body.length : 0;
             await afterChatWrite(owner, resolved, { skipBackup: true });
             return {
                 applied: 0,
-                total_messages: totalMessages,
-                integrity: currentIntegrity,
+                total_messages: existing?.messageCount ?? 0,
+                integrity: existing?.integrity ?? '',
             };
         }
 
-        const mergedHeader = existing?.header && _.isObjectLike(existing.header) && !Array.isArray(existing.header)
-            ? _.cloneDeep(existing.header)
-            : createChatHeader({});
-        if (_.isObjectLike(chatMetadata) && !Array.isArray(chatMetadata) && Object.keys(chatMetadata).length > 0) {
-            mergedHeader.chat_metadata = {
-                ...(_.isObjectLike(mergedHeader.chat_metadata) && !Array.isArray(mergedHeader.chat_metadata)
-                    ? mergedHeader.chat_metadata
-                    : {}),
-                ...chatMetadata,
-            };
-        } else if (!_.isObjectLike(mergedHeader.chat_metadata) || Array.isArray(mergedHeader.chat_metadata)) {
-            mergedHeader.chat_metadata = {};
-        }
-
-        const currentMessages = Array.isArray(existing?.body) ? _.cloneDeep(existing.body) : [];
         const isMessageRelativePatch = !allowDocumentPointers || sanitizedOperations.every(operation =>
             typeof operation?.path === 'string'
             && (operation.path === '' || /^\/(?:0|[1-9]\d*|-)(?:\/|$)/.test(operation.path)));
 
-        let nextHeader = mergedHeader;
-        let nextMessages;
-        let appliedCount;
+        const documentOps = isMessageRelativePatch
+            ? prefixMessageRelativeOps(sanitizedOperations)
+            : sanitizedOperations;
 
-        try {
-            if (isMessageRelativePatch) {
-                const idempotentOperations = buildIdempotentMessagePatchOperations(currentMessages, sanitizedOperations);
-                const patchResult = applyJsonPatch(currentMessages, idempotentOperations, true, false);
-                nextMessages = patchResult.newDocument;
-                appliedCount = idempotentOperations.length;
-            } else {
-                const docSeed = { header: mergedHeader, body: currentMessages };
-                const patchResult = applyJsonPatch(docSeed, sanitizedOperations, true, false);
-                const patchedDoc = patchResult.newDocument;
-                if (!_.isObjectLike(patchedDoc) || Array.isArray(patchedDoc)) {
-                    throw new ChatPatchValidationError('Document patch must produce an object root.');
-                }
-                nextHeader = patchedDoc.header;
-                nextMessages = patchedDoc.body;
-                appliedCount = sanitizedOperations.length;
+        const mergeChatMetadataIntoHeader = (existingHeader) => {
+            const mergedHeader = (_.isObjectLike(existingHeader) && !Array.isArray(existingHeader))
+                ? _.cloneDeep(existingHeader)
+                : createChatHeader({});
+            if (_.isObjectLike(chatMetadata) && !Array.isArray(chatMetadata) && Object.keys(chatMetadata).length > 0) {
+                mergedHeader.chat_metadata = {
+                    ...(_.isObjectLike(mergedHeader.chat_metadata) && !Array.isArray(mergedHeader.chat_metadata)
+                        ? mergedHeader.chat_metadata
+                        : {}),
+                    ...chatMetadata,
+                };
+            } else if (!_.isObjectLike(mergedHeader.chat_metadata) || Array.isArray(mergedHeader.chat_metadata)) {
+                mergedHeader.chat_metadata = {};
             }
-        } catch (error) {
-            const classified = classifyChatPatchError(error);
-            if (classified) {
-                throw classified;
-            }
-            throw error;
-        }
+            return mergedHeader;
+        };
 
-        if (!_.isObjectLike(nextHeader) || Array.isArray(nextHeader)) {
-            throw new ChatPatchValidationError('Document patch must retain an object header.');
-        }
-        if (!Array.isArray(nextMessages)) {
-            throw new ChatPatchValidationError('Message patch must produce an array root.');
-        }
-
-        const expectedForSave = existing
-            ? (!force ? (slugRaw || existing.integrity || null) : null)
-            : null;
+        const expectedForPatch = (!force && slugRaw) ? slugRaw : null;
         let saved;
         try {
-            saved = await repo.save(
+            saved = await repo.patch(
                 resolved.handle,
                 resolved.charDir,
                 resolved.name,
-                nextHeader,
-                nextMessages,
-                expectedForSave,
-                resolved.repoOptions,
+                documentOps,
+                expectedForPatch,
+                {
+                    ...resolved.repoOptions,
+                    applyPatchFn: (doc, ops, { mutate = true } = {}) => {
+                        const result = applyJsonPatch(doc, ops, true, mutate);
+                        return result.newDocument;
+                    },
+                    headerSeed: mergeChatMetadataIntoHeader,
+                    createHeaderIfMissing: allowMissing ? () => mergeChatMetadataIntoHeader(null) : null,
+                    validateResult: (patchedDoc) => {
+                        if (!_.isObjectLike(patchedDoc) || Array.isArray(patchedDoc)) {
+                            throw new ChatPatchValidationError('Document patch must produce an object root.');
+                        }
+                        if (!_.isObjectLike(patchedDoc.header) || Array.isArray(patchedDoc.header)) {
+                            throw new ChatPatchValidationError('Document patch must retain an object header.');
+                        }
+                        if (!Array.isArray(patchedDoc.body)) {
+                            throw new ChatPatchValidationError('Message patch must produce an array root.');
+                        }
+                    },
+                },
             );
         } catch (err) {
-            throwIfIntegrityConflict(err, slugRaw || expectedForSave || '');
+            if (err instanceof NotFoundError) {
+                throw new ChatValidationError('chat_not_found', 400);
+            }
+            const classified = classifyChatPatchError(err);
+            if (classified) {
+                throw classified;
+            }
+            throwIfIntegrityConflict(err, slugRaw);
         }
 
         if (incomingId) {
             writeLastChatGenerationId(genIdKey, incomingId);
         }
         await afterChatWrite(owner, resolved, {
-            header: nextHeader,
-            body: nextMessages,
             integrity: saved.integrity,
             contextLabel: resolved.isGroup ? 'group/patch' : 'patch',
         });
 
         return {
-            applied: appliedCount,
-            total_messages: nextMessages.length,
+            applied: sanitizedOperations.length,
+            total_messages: saved.totalMessages,
             integrity: saved.integrity,
         };
     });
 }
 
 /**
- * Shallow-merges `chatMetadata` into a chat header (creating a header-only chat if absent).
- * @param {{ handle: string, directories?: object }} owner
- * @param {object} target
- * @param {{ chatMetadata: object, integrity?: string | null, force?: boolean, syncGate?: boolean }} options
- * @returns {Promise<{ updated: true, total_messages: number, created: boolean, integrity: string }>}
+ * Shallow-merges `chatMetadata` into a chat header (creating a header-only chat if absent)
+ * without loading or rewriting `chat_messages` on SQL engines.
  */
 export async function updateMetadata(
     owner,
@@ -580,82 +502,50 @@ export async function updateMetadata(
 
     return withOptionalSyncGate(owner, syncGate, async () => {
         const repo = getChatRepo();
-        const existing = await repo.get(resolved.handle, resolved.charDir, resolved.name, resolved.repoOptions);
-
-        if (existing == null) {
-            const newHeader = createChatHeader(chatMetadata);
-            const saved = await repo.save(
-                resolved.handle,
-                resolved.charDir,
-                resolved.name,
-                newHeader,
-                [],
-                null,
-                resolved.repoOptions,
-            );
-            await afterChatWrite(owner, resolved, {
-                header: newHeader,
-                body: [],
-                integrity: saved.integrity,
-                contextLabel: resolved.isGroup ? 'group/meta' : 'meta',
-            });
-            return {
-                updated: true,
-                total_messages: 0,
-                created: true,
-                integrity: saved.integrity,
-            };
-        }
-
-        const previousIntegrity = typeof existing.integrity === 'string' ? existing.integrity : '';
         const expected = (!force && slugRaw) ? slugRaw : null;
+
         let result;
         try {
-            result = await repo.updateChatMetadata(
+            result = await repo.patchChatMetadata(
                 resolved.handle,
                 resolved.charDir,
                 resolved.name,
-                chatMetadata,
-                expected,
-                resolved.repoOptions,
+                {
+                    transformMetadata: (currentMetadata) => ({
+                        ...currentMetadata,
+                        ...chatMetadata,
+                    }),
+                    createHeader: (nextMeta) => createChatHeader(nextMeta),
+                    expectedIntegrity: expected,
+                    force,
+                    ...resolved.repoOptions,
+                },
             );
         } catch (err) {
             throwIfIntegrityConflict(err, expected ?? '');
         }
 
-        notifyMetadataIntegrityRotation(resolved, previousIntegrity, result.integrity);
-
-        const mergedHeader = {
-            ...(existing.header ?? {}),
-            chat_metadata: {
-                ...(_.isObjectLike(existing.header?.chat_metadata) ? existing.header.chat_metadata : {}),
-                ...chatMetadata,
-            },
-        };
-        const body = Array.isArray(existing.body) ? existing.body : [];
+        if (!result.created) {
+            notifyMetadataIntegrityRotation(resolved, result.previousIntegrity, result.integrity);
+        }
 
         await afterChatWrite(owner, resolved, {
-            header: mergedHeader,
-            body,
             integrity: result.integrity,
             contextLabel: resolved.isGroup ? 'group/meta' : 'meta',
         });
 
         return {
             updated: true,
-            total_messages: body.length,
-            created: false,
+            total_messages: result.totalMessages,
+            created: result.created,
             integrity: result.integrity,
         };
     });
 }
 
 /**
- * Applies RFC6902 patch operations to `chat_metadata` (creating a header-only chat if absent).
- * @param {{ handle: string, directories?: object }} owner
- * @param {object} target
- * @param {{ operations: object[] | object, integrity?: string | null, force?: boolean, syncGate?: boolean }} options
- * @returns {Promise<{ applied: number, total_messages: number, created: boolean, integrity: string }>}
+ * Applies RFC6902 patch operations to `chat_metadata` (creating a header-only chat if absent)
+ * without loading or rewriting `chat_messages` on SQL engines.
  */
 export async function patchMetadata(
     owner,
@@ -672,87 +562,50 @@ export async function patchMetadata(
 
     return withOptionalSyncGate(owner, syncGate, async () => {
         const repo = getChatRepo();
-        const existing = await repo.get(resolved.handle, resolved.charDir, resolved.name, resolved.repoOptions);
+        const expected = (!force && slugRaw) ? slugRaw : null;
 
-        assertIntegrityMatchesExpected(existing, slugRaw, force);
-
-        const currentMetadata = _.isObjectLike(existing?.header?.chat_metadata) && !Array.isArray(existing.header.chat_metadata)
-            ? _.cloneDeep(existing.header.chat_metadata)
-            : {};
-
-        let nextMetadata;
+        let result;
         try {
-            const patchResult = applyJsonPatch(currentMetadata, normalizedOperations, true, false);
-            nextMetadata = patchResult.newDocument;
-        } catch (error) {
-            const classified = classifyChatPatchError(error);
+            result = await repo.patchChatMetadata(
+                resolved.handle,
+                resolved.charDir,
+                resolved.name,
+                {
+                    transformMetadata: (currentMetadata) => {
+                        const patchResult = applyJsonPatch(currentMetadata, normalizedOperations, true, false);
+                        const nextMetadata = patchResult.newDocument;
+                        if (!_.isObjectLike(nextMetadata) || Array.isArray(nextMetadata)) {
+                            throw new ChatPatchValidationError('Metadata patch must produce an object root.');
+                        }
+                        return nextMetadata;
+                    },
+                    createHeader: (nextMeta) => createChatHeader(nextMeta),
+                    expectedIntegrity: expected,
+                    force,
+                    ...resolved.repoOptions,
+                },
+            );
+        } catch (err) {
+            const classified = classifyChatPatchError(err);
             if (classified) {
                 throw classified;
             }
-            throw error;
-        }
-
-        if (!_.isObjectLike(nextMetadata) || Array.isArray(nextMetadata)) {
-            throw new ChatPatchValidationError('Metadata patch must produce an object root.');
-        }
-
-        if (existing == null) {
-            const newHeader = createChatHeader(nextMetadata);
-            const saved = await repo.save(
-                resolved.handle,
-                resolved.charDir,
-                resolved.name,
-                newHeader,
-                [],
-                null,
-                resolved.repoOptions,
-            );
-            await afterChatWrite(owner, resolved, {
-                header: newHeader,
-                body: [],
-                integrity: saved.integrity,
-                contextLabel: resolved.isGroup ? 'group/meta/patch' : 'meta/patch',
-            });
-            return {
-                applied: normalizedOperations.length,
-                total_messages: 0,
-                created: true,
-                integrity: saved.integrity,
-            };
-        }
-
-        const previousIntegrity = typeof existing.integrity === 'string' ? existing.integrity : '';
-        const expected = !force ? (slugRaw || existing.integrity || null) : null;
-        const newHeader = { ...(existing.header ?? {}), chat_metadata: nextMetadata };
-        const body = Array.isArray(existing.body) ? existing.body : [];
-        let result;
-        try {
-            result = await repo.save(
-                resolved.handle,
-                resolved.charDir,
-                resolved.name,
-                newHeader,
-                body,
-                expected,
-                resolved.repoOptions,
-            );
-        } catch (err) {
             throwIfIntegrityConflict(err, expected ?? '');
         }
 
-        notifyMetadataIntegrityRotation(resolved, previousIntegrity, result.integrity);
+        if (!result.created) {
+            notifyMetadataIntegrityRotation(resolved, result.previousIntegrity, result.integrity);
+        }
 
         await afterChatWrite(owner, resolved, {
-            header: newHeader,
-            body,
             integrity: result.integrity,
             contextLabel: resolved.isGroup ? 'group/meta/patch' : 'meta/patch',
         });
 
         return {
             applied: normalizedOperations.length,
-            total_messages: body.length,
-            created: false,
+            total_messages: result.totalMessages,
+            created: result.created,
             integrity: result.integrity,
         };
     });

@@ -200,11 +200,12 @@ async function readChatFromEngine(dataRoot, destMode) {
         const Database = (await import('better-sqlite3')).default;
         const db = new Database(sqlitePath, { readonly: true });
         try {
-            const rows = db.prepare('SELECT char_dir, name, doc FROM chats').all();
+            const msgStmt = db.prepare('SELECT doc FROM chat_messages WHERE handle = ? AND char_dir = ? AND name = ? AND is_group = ? AND group_id = ? ORDER BY seq ASC');
+            const rows = db.prepare('SELECT handle, char_dir, name, is_group, group_id FROM chats').all();
             for (const r of rows) {
-                let doc;
-                try { doc = JSON.parse(r.doc); } catch { continue; }
-                const body = doc?.body || [];
+                const body = msgStmt.all(r.handle, r.char_dir, r.name, r.is_group, r.group_id).map((m) => {
+                    try { return JSON.parse(m.doc); } catch { return null; }
+                }).filter(Boolean);
                 const hasSeed = body.some(m => String(m?.mes || '').includes('跨模式恢复'));
                 if (hasSeed) return { hasSeed: true, bodyLen: body.length, charDir: r.char_dir, name: r.name };
             }

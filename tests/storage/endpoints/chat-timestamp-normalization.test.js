@@ -35,29 +35,41 @@ describe('Legacy second-precision chat timestamp normalization', () => {
         const rawDb = new Database(dbPath);
         try {
             const insert = rawDb.prepare(`
-                INSERT INTO chats (handle, char_dir, name, is_group, group_id, doc, updated_at, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO chats (handle, char_dir, name, is_group, group_id, header_doc, message_count, body_bytes, updated_at, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             `);
+            const insertMsg = rawDb.prepare(`
+                INSERT INTO chat_messages (handle, char_dir, name, is_group, group_id, seq, doc, gen_id, luker_gen_id, byte_len)
+                VALUES (?, ?, ?, ?, ?, ?, ?, '', '', ?)
+            `);
+            const olderMsg = JSON.stringify({ name: 'U', is_user: true, mes: 'older' });
+            const newerMsg = JSON.stringify({ name: 'U', is_user: true, mes: 'newer' });
             insert.run(
                 handle,
                 'Alice',
                 'older-ms-chat',
                 0,
                 '',
-                JSON.stringify({ header: { chat_metadata: { integrity: 'i1' } }, body: [{ name: 'U', is_user: true, mes: 'older' }] }),
+                JSON.stringify({ chat_metadata: { integrity: 'i1' } }),
+                1,
+                Buffer.byteLength(olderMsg, 'utf8'),
                 olderMs,
                 earlierCreatedMs,
             );
+            insertMsg.run(handle, 'Alice', 'older-ms-chat', 0, '', 0, olderMsg, Buffer.byteLength(olderMsg, 'utf8'));
             insert.run(
                 handle,
                 'Alice',
                 'newer-sec-chat',
                 0,
                 '',
-                JSON.stringify({ header: { chat_metadata: { integrity: 'i2' } }, body: [{ name: 'U', is_user: true, mes: 'newer' }] }),
+                JSON.stringify({ chat_metadata: { integrity: 'i2' } }),
+                1,
+                Buffer.byteLength(newerMsg, 'utf8'),
                 newerSec,
                 laterCreatedSec,
             );
+            insertMsg.run(handle, 'Alice', 'newer-sec-chat', 0, '', 0, newerMsg, Buffer.byteLength(newerMsg, 'utf8'));
         } finally {
             rawDb.close();
         }

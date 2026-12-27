@@ -85,13 +85,13 @@ describe.each(['fs', 'sqlite'])('corrupt resource isolation, HTTP error mapping,
     function corruptChat(charDir, name, { isGroup = false } = {}) {
         if (mode === 'sqlite') {
             const db = harness.engine._dbFor(harness.handle);
-            const invalidChatDoc = JSON.stringify({ header: 'not-an-object', body: 'not-an-array' });
+            const invalidHeaderDoc = '"not-an-object"';
             if (isGroup) {
-                db.prepare('UPDATE chats SET doc = ? WHERE handle = ? AND is_group = 1 AND group_id = ?')
-                    .run(invalidChatDoc, harness.handle, name);
+                db.prepare('UPDATE chats SET header_doc = ? WHERE handle = ? AND is_group = 1 AND group_id = ?')
+                    .run(invalidHeaderDoc, harness.handle, name);
             } else {
-                db.prepare('UPDATE chats SET doc = ? WHERE handle = ? AND char_dir = ? AND name = ? AND is_group = 0')
-                    .run(invalidChatDoc, harness.handle, charDir, name);
+                db.prepare('UPDATE chats SET header_doc = ? WHERE handle = ? AND char_dir = ? AND name = ? AND is_group = 0')
+                    .run(invalidHeaderDoc, harness.handle, charDir, name);
             }
         } else {
             const filePath = isGroup
@@ -159,7 +159,7 @@ describe.each(['fs', 'sqlite'])('corrupt resource isolation, HTTP error mapping,
     function corruptWorld(name) {
         if (mode === 'sqlite') {
             const db = harness.engine._dbFor(harness.handle);
-            db.prepare('UPDATE worlds SET doc = ? WHERE handle = ? AND name = ?')
+            db.prepare('UPDATE worlds SET meta_doc = ? WHERE handle = ? AND name = ?')
                 .run('{corrupt-world', harness.handle, name);
         } else {
             fs.writeFileSync(path.join(harness.dirs.worlds, `${name}.json`), '{corrupt-world', 'utf8');

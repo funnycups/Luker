@@ -454,7 +454,7 @@ export async function patchSettings(owner, operations, { syncGate = true } = {})
     const repo = getSettingsRepo();
     await withOptionalSyncGate(resolvedOwner, syncGate, async () => {
         try {
-            await repo.patch(resolvedOwner.handle, normalizedOps);
+            await repo.patch(resolvedOwner.handle, normalizedOps, { returnDoc: false });
         } catch (err) {
             if (err instanceof NotFoundError) {
                 const seeded = applyJsonPatch({}, normalizedOps);

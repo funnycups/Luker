@@ -44,9 +44,9 @@ describe.each(ENDPOINT_HARNESSES)('settings field resources on $name', ({ mode }
             .query({ account: harness.handle })
             .expect(200);
 
-        expect(directory.body.containers).toEqual([
-            { path: '', keys: ['user_name', 'extension_settings'] },
-            { path: '/extension_settings', keys: ['example', 'array-namespace'] },
+        expect(directory.body.containers.map(c => ({ path: c.path, keys: [...c.keys].sort() }))).toEqual([
+            { path: '', keys: ['extension_settings', 'user_name'] },
+            { path: '/extension_settings', keys: ['array-namespace', 'example'] },
         ]);
         const etags = Object.fromEntries(directory.body.fields.map(field => [field.path, field.etag]));
         expect(Object.keys(etags).sort()).toEqual([

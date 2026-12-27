@@ -366,6 +366,7 @@ router.post('/patch', async (request, response) => {
             : request.body?.operation;
         const result = await patchWorldInfo(ownerFromRequest(request), request.body?.name, operations, {
             syncGate: false,
+            returnDoc: false,
         });
         return response.send({ ok: true, applied: result.applied });
     } catch (error) {

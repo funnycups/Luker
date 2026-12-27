@@ -6,6 +6,7 @@ import { withRetry } from '../retry.js';
 import { completeTransaction, TransactionOutcomeUnknownError } from '../transaction-outcome.js';
 import { logEngineError } from '../engine-logger.js';
 import { dumpInsertSql, replaySqlDump } from './sql-dump-replay.js';
+import { buildLegacySqlDumpAdapters, createMergeParentResetBuilder } from './legacy-dump-adapters.js';
 
 const DEFAULT_ACQUIRE_TIMEOUT_MS = 30_000;
 const DEFAULT_RETRIES = { transient: 3 };
@@ -22,14 +23,17 @@ const DEFAULT_RETRIES = { transient: 3 };
 // (JSON_EXTRACT of doc.header.chat_metadata.integrity) — the engine derives
 // it on INSERT/UPDATE and rejects explicit writes.
 const DUMP_TABLES = Object.freeze([
-    { name: 'settings', cols: ['handle', 'doc', 'updated_at'], pkCols: ['handle'] },
+    { name: 'settings', cols: ['handle', 'updated_at'], pkCols: ['handle'] },
+    { name: 'settings_entries', cols: ['handle', 'section', 'entry_key', 'doc'], pkCols: ['handle', 'section', 'entry_key'] },
     { name: 'stats', cols: ['handle', 'doc', 'updated_at'], pkCols: ['handle'] },
     { name: 'groups_table', cols: ['handle', 'id', 'doc', 'updated_at', 'created_at'], pkCols: ['handle', 'id'] },
     { name: 'named_docs', cols: ['handle', 'bucket', 'name', 'doc', 'updated_at'], pkCols: ['handle', 'bucket', 'name'] },
-    { name: 'worlds', cols: ['handle', 'name', 'doc', 'updated_at'], pkCols: ['handle', 'name'] },
+    { name: 'worlds', cols: ['handle', 'name', 'meta_doc', 'updated_at'], pkCols: ['handle', 'name'] },
+    { name: 'world_entries', cols: ['handle', 'world_name', 'entry_key', 'doc'], pkCols: ['handle', 'world_name', 'entry_key'] },
     { name: 'presets', cols: ['handle', 'dir_key', 'name', 'doc', 'updated_at'], pkCols: ['handle', 'dir_key', 'name'] },
     { name: 'preset_states', cols: ['handle', 'dir_key', 'name', 'namespace', 'doc'], pkCols: ['handle', 'dir_key', 'name', 'namespace'] },
-    { name: 'chats', cols: ['handle', 'char_dir', 'name', 'is_group', 'group_id', 'doc', 'updated_at', 'created_at'], pkCols: ['handle', 'char_dir', 'name', 'is_group', 'group_id'] },
+    { name: 'chats', cols: ['handle', 'char_dir', 'name', 'is_group', 'group_id', 'header_doc', 'message_count', 'body_bytes', 'updated_at', 'created_at'], pkCols: ['handle', 'char_dir', 'name', 'is_group', 'group_id'] },
+    { name: 'chat_messages', cols: ['handle', 'char_dir', 'name', 'is_group', 'group_id', 'seq', 'doc', 'gen_id', 'luker_gen_id', 'byte_len'], pkCols: ['handle', 'char_dir', 'name', 'is_group', 'group_id', 'seq'] },
     { name: 'chat_states', cols: ['handle', 'char_dir', 'name', 'is_group', 'group_id', 'namespace', 'doc'], pkCols: ['handle', 'char_dir', 'name', 'is_group', 'group_id', 'namespace'] },
 ]);
 
@@ -50,11 +54,20 @@ const DUMP_INVALID_ROW_ERRORS = new Set([
     'ER_WARN_DATA_OUT_OF_RANGE', 'ER_DATA_TOO_LONG', 'WARN_DATA_TRUNCATED',
 ]);
 
+const buildMysqlMergeParentReset = createMergeParentResetBuilder(() => '?');
+
 export const MYSQL_DUMP_DIALECT = Object.freeze({
     tables: DUMP_TABLES,
     placeholder: () => '?',
     isInvalidRow: (err) => DUMP_INVALID_ROW_ERRORS.has(err?.code),
     buildUpsertSql: buildMysqlUpsertSql,
+    buildMergeParentReset: buildMysqlMergeParentReset,
+    legacyAdapters: buildLegacySqlDumpAdapters({
+        tables: DUMP_TABLES,
+        placeholder: () => '?',
+        buildUpsertSql: buildMysqlUpsertSql,
+        buildMergeParentReset: buildMysqlMergeParentReset,
+    }),
 });
 
 const DUMP_DIALECT = MYSQL_DUMP_DIALECT;
@@ -72,6 +85,8 @@ import { buildUserStorageUsage } from './storage-usage.js';
 // mysql2's native number coercion), and no binary blobs live in the schema
 // today — but we keep the typeof-object check buffer- and date-aware so a
 // future binary column doesn't get stringified into garbage.
+const JSON_DUMP_COLS = new Set(['doc', 'header_doc', 'meta_doc']);
+
 function normalizeDumpValue(v) {
     if (v != null && typeof v === 'object' && !Buffer.isBuffer(v) && !(v instanceof Date)) {
         return JSON.stringify(v);
@@ -286,7 +301,7 @@ export class MysqlEngine {
                 return this._runConnTransaction(conn, handle, 'usage-connection', async () => {
                     const [chatRows] = await conn.query(
                         `SELECT char_dir, is_group, COUNT(*) AS chat_count,
-                                COALESCE(SUM(OCTET_LENGTH(CAST(doc AS CHAR))), 0) AS doc_bytes,
+                                COALESCE(SUM(OCTET_LENGTH(CAST(header_doc AS CHAR)) + body_bytes), 0) AS doc_bytes,
                                 MAX(updated_at) AS max_updated_at
                          FROM chats WHERE handle = ?
                          GROUP BY char_dir, is_group`,
@@ -301,10 +316,11 @@ export class MysqlEngine {
                     );
                     const [[worldRow]] = await conn.query(
                         `SELECT COUNT(*) AS cnt,
-                                COALESCE(SUM(OCTET_LENGTH(CAST(doc AS CHAR))), 0) AS doc_bytes,
+                                COALESCE(SUM(OCTET_LENGTH(CAST(meta_doc AS CHAR))), 0)
+                                  + COALESCE((SELECT SUM(OCTET_LENGTH(CAST(doc AS CHAR))) FROM world_entries WHERE handle = ?), 0) AS doc_bytes,
                                 MAX(updated_at) AS max_updated_at
                          FROM worlds WHERE handle = ?`,
-                        [handle],
+                        [handle, handle],
                     );
                     const [presetRows] = await conn.query(
                         `SELECT dir_key, COUNT(*) AS cnt,
@@ -337,8 +353,10 @@ export class MysqlEngine {
                         [handle],
                     );
                     const [[settingsRow]] = await conn.query(
-                        'SELECT OCTET_LENGTH(CAST(doc AS CHAR)) AS doc_bytes, updated_at FROM settings WHERE handle = ?',
-                        [handle],
+                        `SELECT COALESCE((SELECT SUM(OCTET_LENGTH(CAST(doc AS CHAR))) FROM settings_entries WHERE handle = ?), 0) AS doc_bytes,
+                                updated_at
+                         FROM settings WHERE handle = ?`,
+                        [handle, handle],
                     );
                     const [[statsRow]] = await conn.query(
                         'SELECT OCTET_LENGTH(CAST(doc AS CHAR)) AS doc_bytes, updated_at FROM stats WHERE handle = ?',
@@ -437,12 +455,14 @@ export class MysqlEngine {
                     if (normalizedCategories && !isTableSelected(t.name, normalizedCategories)) {
                         continue;
                     }
-                    const colsCsv = t.cols.join(', ');
+                    const selectColsCsv = t.cols
+                        .map((c) => (JSON_DUMP_COLS.has(c) ? `CAST(${c} AS CHAR) AS ${c}` : c))
+                        .join(', ');
                     const sqlText = dumpInsertSql(t, DUMP_DIALECT.placeholder);
                     const cond = t.name === 'named_docs' ? namedDocBucketCondition(normalizedCategories) : null;
                     const selectSql = cond
-                        ? `SELECT ${colsCsv} FROM ${t.name} WHERE handle = ? AND ${cond}`
-                        : `SELECT ${colsCsv} FROM ${t.name} WHERE handle = ?`;
+                        ? `SELECT ${selectColsCsv} FROM ${t.name} WHERE handle = ? AND ${cond}`
+                        : `SELECT ${selectColsCsv} FROM ${t.name} WHERE handle = ?`;
                     const [rows] = await conn.query(selectSql, [handle]);
                     for (const row of rows) {
                         const params = t.cols.map((c) => normalizeDumpValue(row[c]));

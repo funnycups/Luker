@@ -588,8 +588,8 @@ describe('Data Maid SQLite orphan group chat hash parity', () => {
         const db = harness.engine._dbFor(handle);
         db.prepare('UPDATE preset_states SET doc = ? WHERE handle = ? AND name = ? AND namespace = ?')
             .run('{corrupt-preset-state', handle, 'Default', 'corrupt-preset-ns');
-        db.prepare('UPDATE chats SET doc = ? WHERE handle = ? AND char_dir = ? AND name = ?')
-            .run(JSON.stringify({ header: 'not-an-object', body: 'not-an-array' }), handle, 'Alice', 'corrupt-chat');
+        db.prepare('UPDATE chats SET header_doc = ? WHERE handle = ? AND char_dir = ? AND name = ?')
+            .run('"not-an-object"', handle, 'Alice', 'corrupt-chat');
         db.prepare('UPDATE chat_states SET doc = ? WHERE handle = ? AND char_dir = ? AND name = ? AND namespace = ?')
             .run('{corrupt-chat-state', handle, 'Alice', 'valid-chat', 'corrupt-chat-ns');
 

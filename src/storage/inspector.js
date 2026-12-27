@@ -12,6 +12,8 @@ import {
     API_PRESET_DIR_KEYS,
     INSTRUCT_PRESET_DIR_KEYS,
 } from './engines/storage-usage.js';
+import { chatHeaderWithIntegrity } from './engines/chat-record.js';
+import { splitWorldDocument } from './engines/doc-partition.js';
 
 const DB_OWNED_OTHER_RELS = new Set(['groups', 'states', 'stats.json']);
 const UI_ELEMENT_BUCKETS = Object.freeze(['themes', 'movingUI', 'quickReplies']);
@@ -1609,8 +1611,31 @@ async function enumerateChatsCategoryDb({ engine, handle }) {
     };
 }
 
+function chatStorageBytes(chat) {
+    const header = chatHeaderWithIntegrity({
+        header: chat?.header ?? {},
+        integrity: chat?.integrity ?? chat?.header?.chat_metadata?.integrity ?? '',
+    });
+    const headerBytes = jsonUtf8Bytes(header);
+    const body = Array.isArray(chat?.body) ? chat.body : [];
+    let messagesBytes = 0;
+    for (const msg of body) {
+        messagesBytes += jsonUtf8Bytes(msg);
+    }
+    return { headerBytes, messagesBytes, totalBytes: headerBytes + messagesBytes };
+}
+
+function worldStorageBytes(doc) {
+    const split = splitWorldDocument(doc);
+    let total = Buffer.byteLength(split.metaJson, 'utf8');
+    for (const entry of split.entries) {
+        total += Buffer.byteLength(entry.docJson, 'utf8');
+    }
+    return total;
+}
+
 async function computeChatEntryBytes(tx, key, full) {
-    let sizeBytes = jsonUtf8Bytes({ header: full.header ?? {}, body: full.body ?? [] });
+    let sizeBytes = chatStorageBytes(full).totalBytes;
     const namespaces = await tx.listChatStateNamespaces(key);
     for (const ns of namespaces) {
         const stateDoc = await tx.getChatState(key, ns);
@@ -1716,13 +1741,14 @@ async function enumerateChatFileDb({ engine, handle }, charKey, chatName, catego
         if (!chat) {
             throw new StorageInspectorError('E_INVALID_PATH', `chat not found: ${chatName}`);
         }
+        const { headerBytes, messagesBytes } = chatStorageBytes(chat);
         const out = [
             {
                 key: '__metadata__',
                 label: 'Chat Metadata',
                 icon: 'gear',
                 kind: 'chat-metadata',
-                sizeBytes: jsonUtf8Bytes(chat.header ?? {}),
+                sizeBytes: headerBytes,
                 mtimeMs: chat.updatedAt ?? null,
                 childCount: 0,
                 canDrill: false,
@@ -1733,7 +1759,7 @@ async function enumerateChatFileDb({ engine, handle }, charKey, chatName, catego
                 label: 'Messages',
                 icon: 'comment-dots',
                 kind: 'chat-messages',
-                sizeBytes: jsonUtf8Bytes(chat.body ?? []),
+                sizeBytes: messagesBytes,
                 mtimeMs: chat.updatedAt ?? null,
                 childCount: 0,
                 canDrill: false,
@@ -1789,7 +1815,7 @@ async function enumerateWorldsCategoryDb({ engine, handle }) {
                 label: name,
                 icon: 'file',
                 kind: 'file',
-                sizeBytes: jsonUtf8Bytes(doc),
+                sizeBytes: worldStorageBytes(doc),
                 mtimeMs: null,
                 childCount: 0,
                 canDrill: false,

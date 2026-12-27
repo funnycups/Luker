@@ -240,10 +240,17 @@ describeMysql('MysqlEngine connection error lifecycle and deterministic ordering
     test('listAllNames resolves tolerant world lookup deterministically by ORDER BY name ASC (mysql)', async () => {
         const worlds = new WorldInfoRepo({ engine: h.engine });
         await h.engine._pool.execute(
-            'INSERT INTO worlds (handle, name, doc, updated_at, revision) VALUES (?, ?, ?, ?, ?), (?, ?, ?, ?, ?)',
+            'INSERT INTO worlds (handle, name, meta_doc, updated_at, revision) VALUES (?, ?, ?, ?, ?), (?, ?, ?, ?, ?)',
             [
-                h.handle, 'Beta Book', JSON.stringify({ entries: { '1': { content: 'single-space' } } }), 100, 'r1',
-                h.handle, 'Beta  Book', JSON.stringify({ entries: { '2': { content: 'double-space' } } }), 100, 'r2',
+                h.handle, 'Beta Book', '{}', 100, 'r1',
+                h.handle, 'Beta  Book', '{}', 100, 'r2',
+            ],
+        );
+        await h.engine._pool.execute(
+            'INSERT INTO world_entries (handle, world_name, entry_key, doc) VALUES (?, ?, ?, ?), (?, ?, ?, ?)',
+            [
+                h.handle, 'Beta Book', '1', JSON.stringify({ content: 'single-space' }),
+                h.handle, 'Beta  Book', '2', JSON.stringify({ content: 'double-space' }),
             ],
         );
         expect(await worlds.resolveName(h.handle, 'Beta   Book')).toBe('Beta  Book');
@@ -343,11 +350,19 @@ describePg('PgEngine connection error lifecycle and deterministic ordering', () 
     test('listAllNames resolves tolerant world lookup deterministically by ORDER BY name ASC (postgres)', async () => {
         const worlds = new WorldInfoRepo({ engine: h.engine });
         await h.engine._pool.query(
-            'INSERT INTO worlds (handle, name, doc, updated_at, revision) VALUES ($1, $2, $3::jsonb, $4, $5), ($1, $6, $7::jsonb, $4, $8)',
+            'INSERT INTO worlds (handle, name, meta_doc, updated_at, revision) VALUES ($1, $2, $3::jsonb, $4, $5), ($1, $6, $7::jsonb, $4, $8)',
             [
                 h.handle,
-                'Beta Book', JSON.stringify({ entries: { '1': { content: 'single-space' } } }), 100, 'r1',
-                'Beta  Book', JSON.stringify({ entries: { '2': { content: 'double-space' } } }), 'r2',
+                'Beta Book', '{}', 100, 'r1',
+                'Beta  Book', '{}', 'r2',
+            ],
+        );
+        await h.engine._pool.query(
+            'INSERT INTO world_entries (handle, world_name, entry_key, doc) VALUES ($1, $2, $3, $4::jsonb), ($1, $5, $6, $7::jsonb)',
+            [
+                h.handle,
+                'Beta Book', '1', JSON.stringify({ content: 'single-space' }),
+                'Beta  Book', '2', JSON.stringify({ content: 'double-space' }),
             ],
         );
         const expected = (await h.engine._pool.query('SELECT name FROM worlds WHERE handle=$1 ORDER BY name ASC', [h.handle])).rows[0].name;

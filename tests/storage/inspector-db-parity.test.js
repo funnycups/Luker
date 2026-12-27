@@ -86,26 +86,32 @@ async function registerUser(handle, { storageQuotaBytes = -1 } = {}) {
 function querySqliteTableBytes(dbPath) {
     const db = new Database(dbPath, { readonly: true });
     try {
-        const len = (table, where = '') => Number(
-            db.prepare(`SELECT COALESCE(SUM(octet_length(doc)), 0) AS bytes FROM ${table}${where}`).get().bytes,
+        const len = (table, where = '', col = 'doc') => Number(
+            db.prepare(`SELECT COALESCE(SUM(octet_length(${col})), 0) AS bytes FROM ${table}${where}`).get().bytes,
         );
-        const charLen = (table, where = '') => Number(
-            db.prepare(`SELECT COALESCE(SUM(length(doc)), 0) AS chars FROM ${table}${where}`).get().chars,
+        const charLen = (table, where = '', col = 'doc') => Number(
+            db.prepare(`SELECT COALESCE(SUM(length(${col})), 0) AS chars FROM ${table}${where}`).get().chars,
+        );
+        const chatBytes = (where) => Number(
+            db.prepare(`SELECT COALESCE(SUM(octet_length(header_doc) + body_bytes), 0) AS bytes FROM chats${where}`).get().bytes,
+        );
+        const chatChars = (where) => (
+            charLen('chats', where, 'header_doc') + charLen('chat_messages', where, 'doc')
         );
         return {
-            chatsSolo: len('chats', ' WHERE is_group = 0'),
-            chatsSoloChars: charLen('chats', ' WHERE is_group = 0'),
-            chatsGroup: len('chats', ' WHERE is_group = 1'),
+            chatsSolo: chatBytes(' WHERE is_group = 0'),
+            chatsSoloChars: chatChars(' WHERE is_group = 0'),
+            chatsGroup: chatBytes(' WHERE is_group = 1'),
             chatStatesSolo: len('chat_states', ' WHERE is_group = 0'),
             chatStatesGroup: len('chat_states', ' WHERE is_group = 1'),
-            worlds: len('worlds'),
+            worlds: len('worlds', '', 'meta_doc') + len('world_entries'),
             presetsApi: len('presets', ' WHERE dir_key IN (\'openAI_Settings\',\'novelAI_Settings\',\'koboldAI_Settings\',\'textGen_Settings\')'),
             presetsInstruct: len('presets', ' WHERE dir_key IN (\'instruct\',\'context\',\'sysprompt\',\'reasoning\')'),
             presetStatesApi: len('preset_states', ' WHERE dir_key IN (\'openAI_Settings\',\'novelAI_Settings\',\'koboldAI_Settings\',\'textGen_Settings\')'),
             presetStatesInstruct: len('preset_states', ' WHERE dir_key IN (\'instruct\',\'context\',\'sysprompt\',\'reasoning\')'),
             uiElements: len('named_docs', ' WHERE bucket <> \'globalStates\''),
             globalStates: len('named_docs', ' WHERE bucket = \'globalStates\''),
-            settings: len('settings'),
+            settings: len('settings_entries'),
             groups: len('groups_table'),
             stats: len('stats'),
         };
@@ -709,7 +715,7 @@ describe('DB-aware storage usage, inspector parity, overview, and quota', () => 
             const selectQueries = queries.slice(1, -1);
             expect(selectQueries).toHaveLength(9);
             for (const sql of selectQueries) {
-                expect(sql).toContain('octet_length(doc::text)');
+                expect(sql).toMatch(/octet_length\((?:header_doc|meta_doc|doc)::text\)/);
                 expect(sql).not.toMatch(/\bLENGTH\s*\(/i);
             }
         } finally {

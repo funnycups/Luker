@@ -4,6 +4,11 @@ import { UnreadableResourceError } from '../errors.js';
 import { assertWritable } from '../read-only-mode.js';
 import { applyJsonPatch } from './json-patch.js';
 import { createWorldIdentityResolver, isCompositeWorldMutationActive, withWorldDeletion } from '../world-reference-coordination.js';
+import {
+    isPlainObject,
+    planWorldPatch,
+    splitWorldDocument,
+} from '../engines/doc-partition.js';
 
 export class WorldInfoRepo {
     constructor({ engine }) { this._engine = engine; }
@@ -50,10 +55,84 @@ export class WorldInfoRepo {
         return createWorldIdentityResolver(catalog);
     }
 
-    async patch(handle, name, ops, { normalize } = {}) {
+    async patch(handle, name, ops, { normalize, returnDoc = true } = {}) {
         assertWritable();
         return this._engine.withTransaction(handle, async (tx) => {
             const key = this._key(handle, name);
+            const plan = planWorldPatch(ops);
+
+            if (plan.mode === 'partial') {
+                const metaEnv = await tx.getWorldMeta(key);
+                if (metaEnv.exists && !metaEnv.valid) {
+                    throw new UnreadableResourceError(
+                        'world',
+                        `Cannot patch unreadable world info "${name}" for handle "${handle}"`,
+                        { handle, name },
+                    );
+                }
+
+                // Legacy non-object or absent entries require full document patch semantics.
+                const hasLegacyEntries = metaEnv.exists && isPlainObject(metaEnv.metaDoc)
+                    && (Object.hasOwn(metaEnv.metaDoc, '__luker_legacy_entries')
+                        || Object.hasOwn(metaEnv.metaDoc, '__luker_no_entries'));
+
+                if (!hasLegacyEntries) {
+                    const canonical = metaEnv.exists ? metaEnv.canonical : null;
+                    const loadedEntries = (canonical && plan.entryKeys.length > 0)
+                        ? await tx.getWorldEntries(key, canonical, plan.entryKeys)
+                        : [];
+
+                    const baseMeta = metaEnv.exists && isPlainObject(metaEnv.metaDoc)
+                        ? _.cloneDeep(metaEnv.metaDoc)
+                        : {};
+                    const partialEntries = {};
+                    const beforeEntryMap = new Map();
+                    for (const row of loadedEntries) {
+                        partialEntries[row.entryKey] = _.cloneDeep(row.doc);
+                        beforeEntryMap.set(row.entryKey, row.doc);
+                    }
+                    const seed = { ...baseMeta, entries: partialEntries };
+                    let next = applyJsonPatch(seed, ops, { mutate: true });
+                    if (typeof normalize === 'function') {
+                        next = normalize(next);
+                    }
+                    if (!isPlainObject(next)) {
+                        throw new Error('World info patch must produce an object root.');
+                    }
+                    if (!('entries' in next) || !isPlainObject(next.entries)) {
+                        throw new Error('World info patch must keep a valid entries object.');
+                    }
+
+                    const { metaObj: nextMeta } = splitWorldDocument(next);
+                    const metaChanged = !metaEnv.exists || !_.isEqual(metaEnv.metaDoc, nextMeta);
+
+                    const upserts = [];
+                    const deletes = [];
+                    const touchedKeys = new Set([...plan.entryKeys, ...Object.keys(next.entries)]);
+                    for (const entryKey of touchedKeys) {
+                        const hadBefore = beforeEntryMap.has(entryKey);
+                        const hasAfter = Object.hasOwn(next.entries, entryKey) && next.entries[entryKey] !== undefined;
+                        if (!hasAfter) {
+                            if (hadBefore) deletes.push(entryKey);
+                        } else if (!hadBefore || !_.isEqual(beforeEntryMap.get(entryKey), next.entries[entryKey])) {
+                            upserts.push({ entryKey, docJson: JSON.stringify(next.entries[entryKey]) });
+                        }
+                    }
+
+                    await tx.patchWorldEntries(key, canonical, {
+                        metaDoc: metaChanged ? nextMeta : null,
+                        upserts,
+                        deletes,
+                        replaceAllEntries: false,
+                        updatedAt: Date.now(),
+                    });
+
+                    if (!returnDoc) return null;
+                    return await tx.getResource(key);
+                }
+            }
+
+            // Full patch path (root replacement, whole `/entries` replacement, or legacy array entries).
             const envelope = await tx.readResource(key);
             if (envelope.exists && !envelope.valid) {
                 throw new UnreadableResourceError(
@@ -84,8 +163,6 @@ export class WorldInfoRepo {
         return entries.sort((a, b) => (a.key.name < b.key.name ? -1 : (a.key.name > b.key.name ? 1 : 0)));
     }
 
-    // Convenience: just the canonical names, sorted. Used by buildSettingsResponse
-    // and the resource directory. Reads names without opening or parsing every book.
     async listNames(handle) {
         const names = await this._engine.withTransaction(handle, (tx) => tx.listWorldNames(handle));
         return names

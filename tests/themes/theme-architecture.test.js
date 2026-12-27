@@ -452,9 +452,12 @@ describe.each(ENDPOINT_HARNESSES)('Theme API built-in hosting, patch, and legacy
         if (mode === 'fs') {
             fs.writeFileSync(path.join(harness.dirs.root, 'settings.json'), '{corrupt-settings', 'utf8');
         } else {
-            harness.engine._dbFor(harness.handle)
-                .prepare('INSERT OR REPLACE INTO settings (handle, doc, updated_at) VALUES (?, ?, ?)')
-                .run(harness.handle, '{corrupt-settings', Date.now());
+            const db = harness.engine._dbFor(harness.handle);
+            db.prepare('INSERT OR REPLACE INTO settings (handle, updated_at) VALUES (?, ?)')
+                .run(harness.handle, Date.now());
+            db.prepare('DELETE FROM settings_entries WHERE handle = ?').run(harness.handle);
+            db.prepare('INSERT INTO settings_entries (handle, section, entry_key, doc) VALUES (?, ?, ?, ?)')
+                .run(harness.handle, '', 'broken', '{corrupt-settings');
         }
 
         await ensureLegacyThemesMigrated(harness.handle);

@@ -44,12 +44,30 @@ export async function seedNative(repo, h, header, id = 'old') {
         fs.writeFileSync(chatPath(h, id), [header, ...body].map(value => JSON.stringify(value)).join('\n') + '\n');
         fs.utimesSync(chatPath(h, id), updatedAt / 1000, updatedAt / 1000);
     } else {
-        const values = [h.handle, '', id, 1, id, JSON.stringify({ header, body }), updatedAt, createdAt];
+        const headerJson = JSON.stringify(header);
+        const msgJsons = body.map(value => JSON.stringify(value));
+        const bodyBytes = msgJsons.reduce((sum, text) => sum + Buffer.byteLength(text, 'utf8'), 0);
+        const parentValues = [h.handle, '', id, 1, id, headerJson, body.length, bodyBytes, updatedAt, createdAt];
         await h.engine.withTransaction(h.handle, async tx => {
-            const columns = '(handle, char_dir, name, is_group, group_id, doc, updated_at, created_at)';
-            if (tx._db) tx._db.prepare(`INSERT INTO chats ${columns} VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(...values);
-            else if (tx._conn) await tx._conn.execute(`INSERT INTO chats ${columns} VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, values);
-            else await tx._client.query(`INSERT INTO chats ${columns} VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8)`, values);
+            const parentCols = '(handle, char_dir, name, is_group, group_id, header_doc, message_count, body_bytes, updated_at, created_at)';
+            const msgCols = '(handle, char_dir, name, is_group, group_id, seq, doc, gen_id, luker_gen_id, byte_len)';
+            if (tx._db) {
+                tx._db.prepare(`INSERT INTO chats ${parentCols} VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(...parentValues);
+                const insMsg = tx._db.prepare(`INSERT INTO chat_messages ${msgCols} VALUES (?, ?, ?, ?, ?, ?, ?, '', '', ?)`);
+                for (let seq = 0; seq < msgJsons.length; seq++) {
+                    insMsg.run(h.handle, '', id, 1, id, seq, msgJsons[seq], Buffer.byteLength(msgJsons[seq], 'utf8'));
+                }
+            } else if (tx._conn) {
+                await tx._conn.execute(`INSERT INTO chats ${parentCols} VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, parentValues);
+                for (let seq = 0; seq < msgJsons.length; seq++) {
+                    await tx._conn.execute(`INSERT INTO chat_messages ${msgCols} VALUES (?, ?, ?, ?, ?, ?, ?, '', '', ?)`, [h.handle, '', id, 1, id, seq, msgJsons[seq], Buffer.byteLength(msgJsons[seq], 'utf8')]);
+                }
+            } else {
+                await tx._client.query(`INSERT INTO chats ${parentCols} VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10)`, parentValues);
+                for (let seq = 0; seq < msgJsons.length; seq++) {
+                    await tx._client.query(`INSERT INTO chat_messages ${msgCols} VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, '', '', $8)`, [h.handle, '', id, 1, id, seq, msgJsons[seq], Buffer.byteLength(msgJsons[seq], 'utf8')]);
+                }
+            }
         });
     }
     const admitted = await repo.get(h.handle, '', id, groupOptions(id));
@@ -66,20 +84,40 @@ export const NATIVE_NUMBERS = [
 
 export async function insertNativeParent(h, literal, id = 'old') {
     const header = `{ "user_name":"Archivist", "unknown_header":{"number":${literal},"text":"渡口 🌙"}, "chat_metadata":{"integrity":"native-token","number":${literal}} }`;
-    const body = `[{"name":"Guide","mes":"Keep every native value.","extra":{"number":${literal},"retained":[null,false,"🌙"]}},null,"admitted scalar"]`;
+    const msgLiterals = [
+        `{"name":"Guide","mes":"Keep every native value.","extra":{"number":${literal},"retained":[null,false,"🌙"]}}`,
+        'null',
+        '"admitted scalar"',
+    ];
     const updatedAt = 1_770_000_000_000, createdAt = 1_760_000_000_000;
     if (h.engine.kind === 'fs') {
         fs.mkdirSync(h.dirs.groupChats, { recursive: true });
-        fs.writeFileSync(chatPath(h, id), `${header}\n\n${body.slice(1, -1).replace('},null,"admitted scalar"', '}\nnull\n"admitted scalar"')}\n`);
+        fs.writeFileSync(chatPath(h, id), `${header}\n\n${msgLiterals.join('\n')}\n`);
         fs.utimesSync(chatPath(h, id), updatedAt / 1000, updatedAt / 1000);
         return;
     }
+    const bodyBytes = msgLiterals.reduce((sum, text) => sum + Buffer.byteLength(text, 'utf8'), 0);
     await h.engine.withTransaction(h.handle, async tx => {
-        const values = [h.handle, '', id, 1, id, `{"header":${header},"body":${body},"native_extra":{"retained":${literal}}}`, updatedAt, createdAt];
-        const columns = '(handle, char_dir, name, is_group, group_id, doc, updated_at, created_at)';
-        if (tx._db) tx._db.prepare(`INSERT INTO chats ${columns} VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(...values);
-        else if (tx._conn) await tx._conn.execute(`INSERT INTO chats ${columns} VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, values);
-        else await tx._client.query(`INSERT INTO chats ${columns} VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8)`, values);
+        const parentValues = [h.handle, '', id, 1, id, header, msgLiterals.length, bodyBytes, updatedAt, createdAt];
+        const parentCols = '(handle, char_dir, name, is_group, group_id, header_doc, message_count, body_bytes, updated_at, created_at)';
+        const msgCols = '(handle, char_dir, name, is_group, group_id, seq, doc, gen_id, luker_gen_id, byte_len)';
+        if (tx._db) {
+            tx._db.prepare(`INSERT INTO chats ${parentCols} VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(...parentValues);
+            const insMsg = tx._db.prepare(`INSERT INTO chat_messages ${msgCols} VALUES (?, ?, ?, ?, ?, ?, ?, '', '', ?)`);
+            for (let seq = 0; seq < msgLiterals.length; seq++) {
+                insMsg.run(h.handle, '', id, 1, id, seq, msgLiterals[seq], Buffer.byteLength(msgLiterals[seq], 'utf8'));
+            }
+        } else if (tx._conn) {
+            await tx._conn.execute(`INSERT INTO chats ${parentCols} VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, parentValues);
+            for (let seq = 0; seq < msgLiterals.length; seq++) {
+                await tx._conn.execute(`INSERT INTO chat_messages ${msgCols} VALUES (?, ?, ?, ?, ?, ?, ?, '', '', ?)`, [h.handle, '', id, 1, id, seq, msgLiterals[seq], Buffer.byteLength(msgLiterals[seq], 'utf8')]);
+            }
+        } else {
+            await tx._client.query(`INSERT INTO chats ${parentCols} VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10)`, parentValues);
+            for (let seq = 0; seq < msgLiterals.length; seq++) {
+                await tx._client.query(`INSERT INTO chat_messages ${msgCols} VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, '', '', $8)`, [h.handle, '', id, 1, id, seq, msgLiterals[seq], Buffer.byteLength(msgLiterals[seq], 'utf8')]);
+            }
+        }
     });
 }
 
@@ -105,15 +143,18 @@ export async function nativeSelected(h, id) {
     return h.engine.withTransaction(h.handle, async tx => {
         const args = [h.handle, '', id, 1, id];
         if (tx._db) return {
-            parent: tx._db.prepare('SELECT doc FROM chats WHERE handle=? AND char_dir=? AND name=? AND is_group=? AND group_id=?').get(...args).doc,
+            parent: tx._db.prepare('SELECT header_doc FROM chats WHERE handle=? AND char_dir=? AND name=? AND is_group=? AND group_id=?').get(...args).header_doc,
+            messages: tx._db.prepare('SELECT seq, doc FROM chat_messages WHERE handle=? AND char_dir=? AND name=? AND is_group=? AND group_id=? ORDER BY seq').all(...args).map(row => [row.seq, row.doc]),
             states: tx._db.prepare('SELECT namespace, doc FROM chat_states WHERE handle=? AND char_dir=? AND name=? AND is_group=? AND group_id=? ORDER BY namespace').all(...args).map(row => [row.namespace, row.doc]),
         };
         if (tx._conn) return {
-            parent: (await tx._conn.execute('SELECT CAST(doc AS CHAR) AS doc FROM chats WHERE handle=? AND char_dir=? AND name=? AND is_group=? AND group_id=?', args))[0][0].doc,
+            parent: (await tx._conn.execute('SELECT CAST(header_doc AS CHAR) AS header_doc FROM chats WHERE handle=? AND char_dir=? AND name=? AND is_group=? AND group_id=?', args))[0][0].header_doc,
+            messages: (await tx._conn.execute('SELECT seq, CAST(doc AS CHAR) AS doc FROM chat_messages WHERE handle=? AND char_dir=? AND name=? AND is_group=? AND group_id=? ORDER BY seq', args))[0].map(row => [row.seq, row.doc]),
             states: (await tx._conn.execute('SELECT namespace, CAST(doc AS CHAR) AS doc FROM chat_states WHERE handle=? AND char_dir=? AND name=? AND is_group=? AND group_id=? ORDER BY namespace', args))[0].map(row => [row.namespace, row.doc]),
         };
         return {
-            parent: (await tx._client.query('SELECT doc::text AS doc FROM chats WHERE handle=$1 AND char_dir=$2 AND name=$3 AND is_group=$4 AND group_id=$5', args)).rows[0].doc,
+            parent: (await tx._client.query('SELECT header_doc::text AS header_doc FROM chats WHERE handle=$1 AND char_dir=$2 AND name=$3 AND is_group=$4 AND group_id=$5', args)).rows[0].header_doc,
+            messages: (await tx._client.query('SELECT seq, doc::text AS doc FROM chat_messages WHERE handle=$1 AND char_dir=$2 AND name=$3 AND is_group=$4 AND group_id=$5 ORDER BY seq', args)).rows.map(row => [row.seq, row.doc]),
             states: (await tx._client.query('SELECT namespace, doc::text AS doc FROM chat_states WHERE handle=$1 AND char_dir=$2 AND name=$3 AND is_group=$4 AND group_id=$5 ORDER BY namespace', args)).rows.map(row => [row.namespace, row.doc]),
         };
     });
@@ -175,14 +216,17 @@ export async function rawResources(h) {
         const order = ' ORDER BY char_dir, name, is_group, group_id';
         if (tx._db) return {
             chats: tx._db.prepare(`SELECT * FROM chats WHERE handle=?${order}`).all(h.handle),
+            messages: tx._db.prepare(`SELECT * FROM chat_messages WHERE handle=?${order}, seq`).all(h.handle),
             states: tx._db.prepare(`SELECT * FROM chat_states WHERE handle=?${order}, namespace`).all(h.handle),
         };
         if (tx._conn) return {
-            chats: (await tx._conn.execute(`SELECT *, CAST(doc AS CHAR) AS raw_document FROM chats WHERE handle=?${order}`, [h.handle]))[0],
+            chats: (await tx._conn.execute(`SELECT *, CAST(header_doc AS CHAR) AS raw_document FROM chats WHERE handle=?${order}`, [h.handle]))[0],
+            messages: (await tx._conn.execute(`SELECT *, CAST(doc AS CHAR) AS raw_document FROM chat_messages WHERE handle=?${order}, seq`, [h.handle]))[0],
             states: (await tx._conn.execute(`SELECT *, CAST(doc AS CHAR) AS raw_document FROM chat_states WHERE handle=?${order}, namespace`, [h.handle]))[0],
         };
         return {
-            chats: (await tx._client.query(`SELECT *, doc::text AS raw_document FROM chats WHERE handle=$1${order}`, [h.handle])).rows,
+            chats: (await tx._client.query(`SELECT *, header_doc::text AS raw_document FROM chats WHERE handle=$1${order}`, [h.handle])).rows,
+            messages: (await tx._client.query(`SELECT *, doc::text AS raw_document FROM chat_messages WHERE handle=$1${order}, seq`, [h.handle])).rows,
             states: (await tx._client.query(`SELECT *, doc::text AS raw_document FROM chat_states WHERE handle=$1${order}, namespace`, [h.handle])).rows,
         };
     });
@@ -239,8 +283,8 @@ export function onAsyncEntry(method, actor) {
 export async function corruptDocument(h, id, raw = '{"private":"PRIVATE_PAYLOAD",') {
     if (h.engine.kind === 'fs') return fs.writeFileSync(chatPath(h, id), raw);
     return h.engine.withTransaction(h.handle, async tx => {
-        if (tx._db) tx._db.prepare('UPDATE chats SET doc=? WHERE handle=? AND name=?').run('null', h.handle, id);
-        else if (tx._conn) await tx._conn.execute('UPDATE chats SET doc=CAST(? AS JSON) WHERE handle=? AND name=?', ['null', h.handle, id]);
-        else await tx._client.query('UPDATE chats SET doc=$1::jsonb WHERE handle=$2 AND name=$3', ['null', h.handle, id]);
+        if (tx._db) tx._db.prepare('UPDATE chats SET header_doc=? WHERE handle=? AND name=?').run('null', h.handle, id);
+        else if (tx._conn) await tx._conn.execute('UPDATE chats SET header_doc=CAST(? AS JSON) WHERE handle=? AND name=?', ['null', h.handle, id]);
+        else await tx._client.query('UPDATE chats SET header_doc=$1::jsonb WHERE handle=$2 AND name=$3', ['null', h.handle, id]);
     });
 }

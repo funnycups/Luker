@@ -93,8 +93,19 @@ function readSqliteSettings(dataRoot) {
     const dbPath = resolve(dataRoot, 'default-user', 'luker-storage.sqlite');
     const db = new Database(dbPath, { readonly: true });
     try {
-        const row = db.prepare('SELECT doc FROM settings WHERE handle = ?').get('default-user');
-        return row ? JSON.parse(row.doc) : null;
+        const exists = db.prepare('SELECT 1 FROM settings WHERE handle = ?').get('default-user');
+        if (!exists) return null;
+        const rows = db.prepare('SELECT section, entry_key, doc FROM settings_entries WHERE handle = ?').all('default-user');
+        const out = {};
+        let hasExt = false;
+        const ext = {};
+        for (const r of rows) {
+            const val = JSON.parse(r.doc);
+            if (r.section === 'extension_settings') { hasExt = true; ext[r.entry_key] = val; }
+            else { out[r.entry_key] = val; }
+        }
+        if (hasExt) out.extension_settings = ext;
+        return out;
     } finally {
         db.close();
     }
@@ -104,7 +115,7 @@ function readSqliteChatRows(dataRoot) {
     const dbPath = resolve(dataRoot, 'default-user', 'luker-storage.sqlite');
     const db = new Database(dbPath, { readonly: true });
     try {
-        return db.prepare('SELECT handle, char_dir, name, is_group, group_id, doc FROM chats WHERE handle = ?').all('default-user');
+        return db.prepare('SELECT handle, char_dir, name, is_group, group_id, header_doc FROM chats WHERE handle = ?').all('default-user');
     } finally {
         db.close();
     }

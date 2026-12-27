@@ -1432,8 +1432,8 @@ describe.each([
         const engine = getStorageEngine();
         if (engine.kind === 'sqlite') {
             engine._dbFor(handle)
-                .prepare('UPDATE chats SET doc = ? WHERE handle = ? AND char_dir = ? AND name = ?')
-                .run(JSON.stringify({ header: 'not-an-object', body: 'not-an-array' }), handle, 'Reader', 'corrupt-chat');
+                .prepare('UPDATE chats SET header_doc = ? WHERE handle = ? AND char_dir = ? AND name = ?')
+                .run('"not-an-object"', handle, 'Reader', 'corrupt-chat');
         } else {
             const corruptPath = path.join(directories.chats, 'Reader', 'corrupt-chat.jsonl');
             fs.mkdirSync(path.dirname(corruptPath), { recursive: true });

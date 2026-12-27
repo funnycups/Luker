@@ -89,6 +89,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Added offline LaTeX math rendering across chat messages and AI Assistant, and upgraded AI Assistant to full Markdown rendering with nested formatting, syntax-highlighted code blocks, blockquotes, and tables.
 - Derived in-memory budgets for Request Inspector, console log capture, delivery task replay, shared character card caches, JSON and SQLite document caches, idempotency snapshots, ComfyUI object info, and world list metadata from the effective process memory ceiling, merged duplicate backend console log buffers into a single store, and defaulted `requestInspector.byteBudgetBytes` and `performance.memoryCacheCapacity` to `auto`.
 - Deferred automatic chat backup loading and serialization until the throttle interval fires, skipped writes identical to the latest backup, raised the default `backups.chat.throttleInterval` to `600000` ms, and stopped chat state updates from triggering full chat backups.
+- Switched SQLite, MySQL, and PostgreSQL storage for chats, settings, and World Info to incremental record storage that reads and writes only changed messages, setting sections, or world entries, with automatic database upgrades and legacy backup restore support.
 
 ### Connections & Models
 

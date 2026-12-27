@@ -4,28 +4,29 @@ import {
     chatHeaderWithIntegrity,
     chatLocation,
     normalizeChatTimestampMs,
-    parseChatDocument,
+    parseChatHeader,
     parseChatJson,
 } from './chat-record.js';
 import { registerSqlChatMove } from './chat-move.js';
-import { toSqlJsonPath } from './json-field-path.js';
+import { jsonTypeOf } from './json-value.js';
 import { randomUUID } from 'node:crypto';
 import { findNameMatch } from '../../util.js';
+import {
+    SETTINGS_EXT_SECTION,
+    SETTINGS_ROOT_SECTION,
+    assembleSettingsDocument,
+    assembleWorldDocument,
+    buildChatMessageRows,
+    encodeIndexedGenId,
+    estimateChatJsonlBytes,
+    extractChatMessageGenId,
+    extractChatMessageLukerGenId,
+    isPlainObject,
+    splitChatDocument,
+    splitSettingsDocument,
+    splitWorldDocument,
+} from './doc-partition.js';
 
-// MysqlTransaction — mysql2/promise port of SqliteTransaction. Same handler
-// surface and per-kind methods so Repos remain engine-agnostic. Differences
-// from the SQLite version:
-//   - methods are `async` (mysql2 is async; SQLite was sync wrapped in
-//     Promise.resolve at the engine boundary)
-//   - `conn.execute(sql, params)` returns `[rows, fields]` — destructure
-//   - upserts use the MySQL 8.0.20+ aliased ROW form
-//     (`INSERT ... AS new ON DUPLICATE KEY UPDATE col = new.col`), avoiding
-//     the deprecated `VALUES(col)` reference
-//   - JSON columns are auto-parsed by mysql2 into JS objects on SELECT;
-//     `coerceJson` defensively handles the rare case where a driver upgrade
-//     starts returning strings, so we don't have to re-audit every handler
-//   - chats.integrity is a STORED GENERATED column, populated automatically
-//     by MySQL from the JSON path the schema declares
 export class MysqlTransaction {
     constructor({ conn, handle }) {
         this._conn = conn;
@@ -53,8 +54,15 @@ export class MysqlTransaction {
     async listResources(filter)  { return this._h(filter.kind, 'listResources').list(filter); }
 
     async putResourceIfMatch(key, expectedIntegrity, record) {
-        if (key.kind === 'chat' && expectedIntegrity === null) {
-            return { updated: await this._h('chat', 'putResourceIfMatch').put(key, record, { ifAbsent: true }) };
+        if (key.kind === 'chat') {
+            if (expectedIntegrity === null) {
+                return { updated: await this._h('chat', 'putResourceIfMatch').put(key, record, { ifAbsent: true }) };
+            }
+            const existing = await this.getChatHeader(key);
+            if (existing === null) return { updated: false };
+            if (existing.integrity !== expectedIntegrity) return { updated: false };
+            await this.putResource(key, record);
+            return { updated: true };
         }
         const existing = await this.getResource(key);
         if (expectedIntegrity === null) {
@@ -68,24 +76,20 @@ export class MysqlTransaction {
     }
 }
 
-// mysql2 auto-parses JSON columns to JS objects, but be defensive: a future
-// connection-flag change or driver upgrade could revert to raw strings. This
-// helper covers both shapes uniformly so each handler keeps a single read
-// path. Returns the parsed object or null on parse failure / non-object.
 function coerceJson(value) {
     if (value == null) return null;
     if (typeof value === 'object') return value;
     if (typeof value !== 'string') return null;
     try {
-        const parsed = JSON.parse(value);
-        return parsed;
+        return JSON.parse(value);
     } catch { return null; }
 }
 
-// Same parity note as SqliteTransaction: group chats may be addressed by
-// `groupId` alone or `name` alone; stored rows always have both populated,
-// so back-fill each from the other before binding to SQL or a later lookup
-// that drops one side won't match.
+function parseJsonStrict(value) {
+    if (typeof value === 'string') return JSON.parse(value);
+    return value;
+}
+
 function chatKeyToParams(key) {
     const isGroup = !!key.isGroup;
     const groupIdRaw = key.groupId != null ? String(key.groupId) : '';
@@ -101,67 +105,115 @@ function chatKeyToParams(key) {
     };
 }
 
+function assertChatKeyShape(key) {
+    if (key.isGroup) {
+        assertSafeRepoNameShape(key.groupId ?? key.name, { field: 'chat.groupId', extension: '.jsonl' });
+    } else {
+        assertSafeRepoNameShape(key.charDir, { field: 'chat.charDir', extension: '' });
+        assertSafeRepoNameShape(key.name, { field: 'chat.name', extension: '.jsonl' });
+    }
+}
+
+function walkObjectField(doc, segments) {
+    let current = doc;
+    let parentType;
+    for (const segment of segments) {
+        if (current === null || typeof current !== 'object' || Array.isArray(current)
+            || !Object.prototype.hasOwnProperty.call(current, segment)) {
+            return { exists: false };
+        }
+        parentType = jsonTypeOf(current);
+        current = current[segment];
+    }
+    return { exists: true, value: current, type: jsonTypeOf(current), parentType };
+}
+
 export function registerChatHandler(tx) {
     const conn = tx._conn;
 
-    async function readRow(p, { lock = false } = {}) {
+    async function readHeaderRow(p, { lock = false } = {}) {
         const [rows] = await conn.execute(
-            `SELECT CAST(doc AS CHAR) AS doc, integrity, updated_at, created_at
+            `SELECT CAST(header_doc AS CHAR) AS header_doc, integrity, message_count, body_bytes, updated_at, created_at
              FROM chats WHERE handle=? AND char_dir=? AND name=? AND is_group=? AND group_id=?${lock ? ' FOR UPDATE' : ''}`,
             [p.handle, p.char_dir, p.name, p.is_group, p.group_id],
         );
         return rows[0] || null;
     }
 
+    async function upsertMessageRow(p, m) {
+        await conn.execute(
+            `INSERT INTO chat_messages (handle, char_dir, name, is_group, group_id, seq, doc, gen_id, luker_gen_id, byte_len)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) AS new
+             ON DUPLICATE KEY UPDATE doc = new.doc, gen_id = new.gen_id, luker_gen_id = new.luker_gen_id, byte_len = new.byte_len`,
+            [p.handle, p.char_dir, p.name, p.is_group, p.group_id, m.seq, m.docJson, m.genId, m.lukerGenId, m.byteLen],
+        );
+    }
+
     tx._handlers.set('chat', {
         async get(key) {
             const p = chatKeyToParams(key);
-            const row = await readRow(p);
+            const row = await readHeaderRow(p);
             if (!row) return null;
-            const parsed = parseChatDocument(row.doc, key);
+            const header = parseChatHeader(row.header_doc, key);
+            const [msgRows] = await conn.execute(
+                `SELECT seq, CAST(doc AS CHAR) AS doc FROM chat_messages
+                 WHERE handle=? AND char_dir=? AND name=? AND is_group=? AND group_id=?
+                 ORDER BY seq ASC`,
+                [p.handle, p.char_dir, p.name, p.is_group, p.group_id],
+            );
+            const body = msgRows.map((m) => parseChatJson(m.doc, chatLocation(key, `message:${m.seq}`)));
             return {
                 key,
-                header: parsed.header,
-                body: parsed.body,
+                header,
+                body,
                 integrity: row.integrity ?? '',
                 updatedAt: normalizeChatTimestampMs(row.updated_at),
                 createdAt: normalizeChatTimestampMs(row.created_at),
             };
         },
         async put(key, record, { ifAbsent = false } = {}) {
-            if (key.isGroup) {
-                assertSafeRepoNameShape(key.groupId ?? key.name, { field: 'chat.groupId', extension: '.jsonl' });
-            } else {
-                assertSafeRepoNameShape(key.charDir, { field: 'chat.charDir', extension: '' });
-                assertSafeRepoNameShape(key.name, { field: 'chat.name', extension: '.jsonl' });
-            }
+            assertChatKeyShape(key);
             const p = chatKeyToParams(key);
-            const headerWithIntegrity = chatHeaderWithIntegrity(record);
-            const doc = JSON.stringify({ header: headerWithIntegrity, body: record.body });
-            // Preserve existing created_at on upsert; only set fresh on first insert.
-            const existing = await readRow(p);
+            const split = splitChatDocument(record);
+            const existing = await readHeaderRow(p);
             const now = Date.now();
             const updatedAt = normalizeChatTimestampMs(record.updatedAt ?? now);
             const createdAt = normalizeChatTimestampMs(record.createdAt ?? existing?.created_at ?? now);
             if (ifAbsent) {
                 try {
-                    await conn.execute(`INSERT INTO chats (handle, char_dir, name, is_group, group_id, doc, updated_at, created_at)
-                                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, [p.handle, p.char_dir, p.name, p.is_group, p.group_id, doc, updatedAt, createdAt]);
-                    return true;
+                    await conn.execute(
+                        `INSERT INTO chats (handle, char_dir, name, is_group, group_id, header_doc, message_count, body_bytes, updated_at, created_at)
+                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                        [p.handle, p.char_dir, p.name, p.is_group, p.group_id, split.headerJson, split.messageCount, split.bodyBytes, updatedAt, createdAt],
+                    );
                 } catch (error) {
                     if (error.code === 'ER_DUP_ENTRY') return false;
                     throw error;
                 }
+                for (const m of split.messages) {
+                    await upsertMessageRow(p, m);
+                }
+                return true;
             }
             await conn.execute(
-                `INSERT INTO chats (handle, char_dir, name, is_group, group_id, doc, updated_at, created_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?) AS new
-                 ON DUPLICATE KEY UPDATE doc = new.doc, updated_at = new.updated_at`,
-                [p.handle, p.char_dir, p.name, p.is_group, p.group_id, doc, updatedAt, createdAt],
+                `INSERT INTO chats (handle, char_dir, name, is_group, group_id, header_doc, message_count, body_bytes, updated_at, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) AS new
+                 ON DUPLICATE KEY UPDATE
+                     header_doc = new.header_doc,
+                     message_count = new.message_count,
+                     body_bytes = new.body_bytes,
+                     updated_at = new.updated_at`,
+                [p.handle, p.char_dir, p.name, p.is_group, p.group_id, split.headerJson, split.messageCount, split.bodyBytes, updatedAt, createdAt],
             );
+            await conn.execute(
+                'DELETE FROM chat_messages WHERE handle=? AND char_dir=? AND name=? AND is_group=? AND group_id=?',
+                [p.handle, p.char_dir, p.name, p.is_group, p.group_id],
+            );
+            for (const m of split.messages) {
+                await upsertMessageRow(p, m);
+            }
         },
         async delete(key) {
-            // FK CASCADE drops chat_states rows automatically when parent row goes.
             const p = chatKeyToParams(key);
             const [result] = await conn.execute(
                 'DELETE FROM chats WHERE handle=? AND char_dir=? AND name=? AND is_group=? AND group_id=?',
@@ -213,7 +265,230 @@ export function registerChatHandler(tx) {
         },
     });
 
-    // Sidecar tx methods — direct on tx, matching SqliteTransaction surface.
+    // Incremental chat primitives
+    tx.getChatHeader = async (key, { forUpdate = false } = {}) => {
+        const p = chatKeyToParams(key);
+        const row = await readHeaderRow(p, { lock: forUpdate });
+        if (!row) return null;
+        return {
+            key,
+            header: parseChatHeader(row.header_doc, key),
+            integrity: row.integrity ?? '',
+            messageCount: Number(row.message_count) || 0,
+            bodyBytes: Number(row.body_bytes) || 0,
+            updatedAt: normalizeChatTimestampMs(row.updated_at),
+            createdAt: normalizeChatTimestampMs(row.created_at),
+        };
+    };
+
+    tx.getChatInfo = async (key) => {
+        const p = chatKeyToParams(key);
+        const row = await readHeaderRow(p);
+        if (!row) return null;
+        const header = parseChatHeader(row.header_doc, key);
+        const messageCount = Number(row.message_count) || 0;
+        const bodyBytes = Number(row.body_bytes) || 0;
+        let lastMessage = null;
+        if (messageCount > 0) {
+            const [tailRows] = await conn.execute(
+                `SELECT seq, CAST(doc AS CHAR) AS doc FROM chat_messages
+                 WHERE handle=? AND char_dir=? AND name=? AND is_group=? AND group_id=?
+                 ORDER BY seq DESC LIMIT 1`,
+                [p.handle, p.char_dir, p.name, p.is_group, p.group_id],
+            );
+            if (tailRows[0]) {
+                lastMessage = parseChatJson(tailRows[0].doc, chatLocation(key, `message:${tailRows[0].seq}`));
+            }
+        }
+        return {
+            key,
+            header,
+            integrity: row.integrity ?? '',
+            messageCount,
+            byteSize: estimateChatJsonlBytes(row.header_doc, bodyBytes, messageCount),
+            lastMessage,
+            updatedAt: normalizeChatTimestampMs(row.updated_at),
+            createdAt: normalizeChatTimestampMs(row.created_at),
+        };
+    };
+
+    tx.getChatMessagesBySeq = async (key, seqs) => {
+        const out = new Map();
+        if (!Array.isArray(seqs) || seqs.length === 0) return out;
+        const unique = [...new Set(seqs.filter((n) => Number.isInteger(n) && n >= 0))];
+        if (unique.length === 0) return out;
+        const p = chatKeyToParams(key);
+        const placeholders = unique.map(() => '?').join(', ');
+        const [rows] = await conn.execute(
+            `SELECT seq, CAST(doc AS CHAR) AS doc FROM chat_messages
+             WHERE handle=? AND char_dir=? AND name=? AND is_group=? AND group_id=? AND seq IN (${placeholders})`,
+            [p.handle, p.char_dir, p.name, p.is_group, p.group_id, ...unique],
+        );
+        for (const r of rows) {
+            out.set(Number(r.seq), parseChatJson(r.doc, chatLocation(key, `message:${r.seq}`)));
+        }
+        return out;
+    };
+
+    tx.getChatMessagesRange = async (key, fromSeq = 0) => {
+        const p = chatKeyToParams(key);
+        const start = Math.max(0, Number(fromSeq) || 0);
+        const [rows] = await conn.execute(
+            `SELECT seq, CAST(doc AS CHAR) AS doc FROM chat_messages
+             WHERE handle=? AND char_dir=? AND name=? AND is_group=? AND group_id=? AND seq >= ?
+             ORDER BY seq ASC`,
+            [p.handle, p.char_dir, p.name, p.is_group, p.group_id, start],
+        );
+        return rows.map((r) => ({
+            seq: Number(r.seq),
+            doc: parseChatJson(r.doc, chatLocation(key, `message:${r.seq}`)),
+        }));
+    };
+
+    tx.getLastChatMessage = async (key) => {
+        const p = chatKeyToParams(key);
+        const [rows] = await conn.execute(
+            `SELECT seq, CAST(doc AS CHAR) AS doc FROM chat_messages
+             WHERE handle=? AND char_dir=? AND name=? AND is_group=? AND group_id=?
+             ORDER BY seq DESC LIMIT 1`,
+            [p.handle, p.char_dir, p.name, p.is_group, p.group_id],
+        );
+        if (!rows[0]) return null;
+        return {
+            seq: Number(rows[0].seq),
+            doc: parseChatJson(rows[0].doc, chatLocation(key, `message:${rows[0].seq}`)),
+        };
+    };
+
+    tx.findChatMessagesByGenIds = async (key, { genIds = [], lukerGenIds = [] } = {}) => {
+        const matchedGenIds = new Set();
+        const matchedLukerGenIds = new Set();
+        const p = chatKeyToParams(key);
+
+        if (genIds.length > 0) {
+            const wantRaw = new Set(genIds.filter((s) => typeof s === 'string' && s.length > 0));
+            const tokens = [...new Set([...wantRaw].map(encodeIndexedGenId).filter(Boolean))];
+            if (tokens.length > 0) {
+                const placeholders = tokens.map(() => '?').join(', ');
+                const [rows] = await conn.execute(
+                    `SELECT seq, CAST(doc AS CHAR) AS doc FROM chat_messages
+                     WHERE handle=? AND char_dir=? AND name=? AND is_group=? AND group_id=? AND gen_id IN (${placeholders})`,
+                    [p.handle, p.char_dir, p.name, p.is_group, p.group_id, ...tokens],
+                );
+                for (const r of rows) {
+                    const msg = parseChatJson(r.doc, chatLocation(key, `message:${r.seq}`));
+                    const gid = extractChatMessageGenId(msg);
+                    if (gid && wantRaw.has(gid)) matchedGenIds.add(gid);
+                }
+            }
+        }
+
+        if (lukerGenIds.length > 0) {
+            const wantRaw = new Set(lukerGenIds.map((s) => String(s || '').trim()).filter(Boolean));
+            const tokens = [...new Set([...wantRaw].map(encodeIndexedGenId).filter(Boolean))];
+            if (tokens.length > 0) {
+                const placeholders = tokens.map(() => '?').join(', ');
+                const [rows] = await conn.execute(
+                    `SELECT seq, CAST(doc AS CHAR) AS doc FROM chat_messages
+                     WHERE handle=? AND char_dir=? AND name=? AND is_group=? AND group_id=? AND luker_gen_id IN (${placeholders})`,
+                    [p.handle, p.char_dir, p.name, p.is_group, p.group_id, ...tokens],
+                );
+                for (const r of rows) {
+                    const msg = parseChatJson(r.doc, chatLocation(key, `message:${r.seq}`));
+                    const lgid = extractChatMessageLukerGenId(msg);
+                    if (lgid && wantRaw.has(lgid)) matchedLukerGenIds.add(lgid);
+                }
+            }
+        }
+
+        return { matchedGenIds, matchedLukerGenIds };
+    };
+
+    tx.appendChatMessages = async (key, { header, integrity, messages, updatedAt }) => {
+        assertChatKeyShape(key);
+        const p = chatKeyToParams(key);
+        const existing = await readHeaderRow(p, { lock: true });
+        if (!existing) throw new NotFoundError('chat', key);
+        const startSeq = Number(existing.message_count) || 0;
+        const { rows, totalBytes } = buildChatMessageRows(messages, startSeq);
+        for (const m of rows) {
+            await upsertMessageRow(p, m);
+        }
+        const headerJson = JSON.stringify(chatHeaderWithIntegrity({ header, integrity }));
+        const nextCount = startSeq + rows.length;
+        const nextBytes = (Number(existing.body_bytes) || 0) + totalBytes;
+        const ts = normalizeChatTimestampMs(updatedAt ?? Date.now());
+        await conn.execute(
+            `UPDATE chats SET header_doc = ?, message_count = ?, body_bytes = ?, updated_at = ?
+             WHERE handle=? AND char_dir=? AND name=? AND is_group=? AND group_id=?`,
+            [headerJson, nextCount, nextBytes, ts, p.handle, p.char_dir, p.name, p.is_group, p.group_id],
+        );
+    };
+
+    tx.updateChatHeader = async (key, { header, integrity, updatedAt }) => {
+        assertChatKeyShape(key);
+        const p = chatKeyToParams(key);
+        const headerJson = JSON.stringify(chatHeaderWithIntegrity({ header, integrity }));
+        const ts = normalizeChatTimestampMs(updatedAt ?? Date.now());
+        const [result] = await conn.execute(
+            `UPDATE chats SET header_doc = ?, updated_at = ?
+             WHERE handle=? AND char_dir=? AND name=? AND is_group=? AND group_id=?`,
+            [headerJson, ts, p.handle, p.char_dir, p.name, p.is_group, p.group_id],
+        );
+        if (result.affectedRows === 0) throw new NotFoundError('chat', key);
+    };
+
+    tx.applyChatMessageMutations = async (key, {
+        header,
+        integrity,
+        updatedAt,
+        upserts = [],
+        deleteFromSeq = null,
+        messageCount,
+        byteDelta = null,
+    }) => {
+        assertChatKeyShape(key);
+        const p = chatKeyToParams(key);
+        const existing = await readHeaderRow(p, { lock: true });
+        if (!existing) throw new NotFoundError('chat', key);
+
+        if (deleteFromSeq !== null && deleteFromSeq >= 0) {
+            await conn.execute(
+                `DELETE FROM chat_messages
+                 WHERE handle=? AND char_dir=? AND name=? AND is_group=? AND group_id=? AND seq >= ?`,
+                [p.handle, p.char_dir, p.name, p.is_group, p.group_id, deleteFromSeq],
+            );
+        }
+
+        for (const item of upserts) {
+            const docJson = JSON.stringify(item.doc);
+            const byteLen = Buffer.byteLength(docJson, 'utf8');
+            const genId = encodeIndexedGenId(extractChatMessageGenId(item.doc));
+            const lukerGenId = encodeIndexedGenId(extractChatMessageLukerGenId(item.doc));
+            await upsertMessageRow(p, { seq: item.seq, docJson, genId, lukerGenId, byteLen });
+        }
+
+        let nextBodyBytes;
+        if (typeof byteDelta === 'number' && Number.isFinite(byteDelta) && deleteFromSeq === null) {
+            nextBodyBytes = Math.max(0, (Number(existing.body_bytes) || 0) + byteDelta);
+        } else {
+            const [[sumRow]] = await conn.execute(
+                `SELECT COALESCE(SUM(byte_len), 0) AS total_bytes FROM chat_messages
+                 WHERE handle=? AND char_dir=? AND name=? AND is_group=? AND group_id=?`,
+                [p.handle, p.char_dir, p.name, p.is_group, p.group_id],
+            );
+            nextBodyBytes = Number(sumRow?.total_bytes) || 0;
+        }
+
+        const headerJson = JSON.stringify(chatHeaderWithIntegrity({ header, integrity }));
+        const ts = normalizeChatTimestampMs(updatedAt ?? Date.now());
+        await conn.execute(
+            `UPDATE chats SET header_doc = ?, message_count = ?, body_bytes = ?, updated_at = ?
+             WHERE handle=? AND char_dir=? AND name=? AND is_group=? AND group_id=?`,
+            [headerJson, messageCount, nextBodyBytes, ts, p.handle, p.char_dir, p.name, p.is_group, p.group_id],
+        );
+    };
+
     tx.hasChatResource = async chatKey => {
         const p = chatKeyToParams(chatKey);
         const [rows] = await conn.execute('SELECT 1 FROM chats WHERE handle=? AND char_dir=? AND name=? AND is_group=? AND group_id=?', [p.handle, p.char_dir, p.name, p.is_group, p.group_id]);
@@ -237,8 +512,6 @@ export function registerChatHandler(tx) {
 
     tx.putChatState = async (chatKey, namespace, doc, { ifAbsent = false } = {}) => {
         const p = chatKeyToParams(chatKey);
-        // Precheck parent exists so we raise a typed NotFoundError instead of
-        // bubbling MySQL's raw FK error (ER_NO_REFERENCED_ROW_2).
         const [parentRows] = await conn.execute(
             'SELECT 1 FROM chats WHERE handle=? AND char_dir=? AND name=? AND is_group=? AND group_id=?',
             [p.handle, p.char_dir, p.name, p.is_group, p.group_id],
@@ -296,73 +569,154 @@ export function registerChatHandler(tx) {
         }
     };
     registerSqlChatMove(tx, {
-        readParent: key => readRow(chatKeyToParams(key), { lock: true }),
-        readStates: async key => (await conn.execute(`SELECT namespace, CAST(doc AS CHAR) AS doc FROM chat_states
-            WHERE handle=? AND char_dir=? AND name=? AND is_group=? AND group_id=? FOR UPDATE`, params(key)))[0],
-        insertParent: (key, row) => insertOnly(`INSERT INTO chats (handle, char_dir, name, is_group, group_id, doc, updated_at, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, [...params(key), row.doc, row.updated_at, row.created_at]),
-        insertState: (key, state) => insertOnly(`INSERT INTO chat_states (handle, char_dir, name, is_group, group_id, namespace, doc)
-            VALUES (?, ?, ?, ?, ?, ?, ?)`, [...params(key), state.namespace, state.doc]),
+        readParent: key => readHeaderRow(chatKeyToParams(key), { lock: true }),
+        readMessages: async key => (await conn.execute(
+            `SELECT seq, CAST(doc AS CHAR) AS doc, gen_id, luker_gen_id, byte_len FROM chat_messages
+             WHERE handle=? AND char_dir=? AND name=? AND is_group=? AND group_id=? ORDER BY seq ASC FOR UPDATE`,
+            params(key),
+        ))[0],
+        readStates: async key => (await conn.execute(
+            `SELECT namespace, CAST(doc AS CHAR) AS doc FROM chat_states
+             WHERE handle=? AND char_dir=? AND name=? AND is_group=? AND group_id=? FOR UPDATE`,
+            params(key),
+        ))[0],
+        insertParent: (key, row) => insertOnly(
+            `INSERT INTO chats (handle, char_dir, name, is_group, group_id, header_doc, message_count, body_bytes, updated_at, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [...params(key), row.header_doc, row.message_count, row.body_bytes, row.updated_at, row.created_at],
+        ),
+        insertMessage: (key, m) => insertOnly(
+            `INSERT INTO chat_messages (handle, char_dir, name, is_group, group_id, seq, doc, gen_id, luker_gen_id, byte_len)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [...params(key), m.seq, m.doc, m.gen_id, m.luker_gen_id, m.byte_len],
+        ),
+        insertState: (key, state) => insertOnly(
+            `INSERT INTO chat_states (handle, char_dir, name, is_group, group_id, namespace, doc)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            [...params(key), state.namespace, state.doc],
+        ),
         deleteParent: key => conn.execute('DELETE FROM chats WHERE handle=? AND char_dir=? AND name=? AND is_group=? AND group_id=?', params(key)),
     });
 }
 
 export function registerSettingsHandler(tx) {
     const conn = tx._conn;
+
+    async function parentExists(handle) {
+        const [rows] = await conn.execute('SELECT 1 FROM settings WHERE handle=?', [handle]);
+        return rows.length > 0;
+    }
+
+    async function loadFreshSettings(handle) {
+        if (!(await parentExists(handle))) return null;
+        const [rows] = await conn.execute(
+            'SELECT section, entry_key, CAST(doc AS CHAR) AS doc FROM settings_entries WHERE handle=?',
+            [handle],
+        );
+        const parsed = rows.map((row) => ({
+            section: row.section,
+            entryKey: row.entry_key,
+            doc: parseJsonStrict(row.doc),
+        }));
+        return assembleSettingsDocument(parsed);
+    }
+
+    async function readDirectField(handle, segments) {
+        if (!(await parentExists(handle))) return { exists: false };
+        if (segments.length === 0) {
+            const full = await loadFreshSettings(handle);
+            return full === null ? { exists: false } : { exists: true, value: full, type: jsonTypeOf(full) };
+        }
+        const top = segments[0];
+        if (top === SETTINGS_EXT_SECTION) {
+            if (segments.length === 1) {
+                const [sentinelRows] = await conn.execute(
+                    'SELECT CAST(doc AS CHAR) AS doc FROM settings_entries WHERE handle=? AND section=? AND entry_key=?',
+                    [handle, SETTINGS_ROOT_SECTION, SETTINGS_EXT_SECTION],
+                );
+                if (sentinelRows.length) {
+                    const parsed = parseJsonStrict(sentinelRows[0].doc);
+                    return { exists: true, value: parsed, type: jsonTypeOf(parsed) };
+                }
+                const [extRows] = await conn.execute(
+                    'SELECT entry_key, CAST(doc AS CHAR) AS doc FROM settings_entries WHERE handle=? AND section=?',
+                    [handle, SETTINGS_EXT_SECTION],
+                );
+                if (extRows.length === 0) return { exists: false };
+                const extObj = {};
+                for (const row of extRows) extObj[row.entry_key] = parseJsonStrict(row.doc);
+                return { exists: true, value: extObj, type: 'object' };
+            }
+            const [extRows] = await conn.execute(
+                'SELECT CAST(doc AS CHAR) AS doc FROM settings_entries WHERE handle=? AND section=? AND entry_key=?',
+                [handle, SETTINGS_EXT_SECTION, segments[1]],
+            );
+            if (!extRows.length) return { exists: false };
+            const extVal = parseJsonStrict(extRows[0].doc);
+            if (segments.length === 2) {
+                return { exists: true, value: extVal, type: jsonTypeOf(extVal), parentType: 'object' };
+            }
+            return walkObjectField(extVal, segments.slice(2));
+        }
+
+        const [rootRows] = await conn.execute(
+            'SELECT CAST(doc AS CHAR) AS doc FROM settings_entries WHERE handle=? AND section=? AND entry_key=?',
+            [handle, SETTINGS_ROOT_SECTION, top],
+        );
+        if (!rootRows.length) return { exists: false };
+        const rootVal = parseJsonStrict(rootRows[0].doc);
+        if (segments.length === 1) {
+            return { exists: true, value: rootVal, type: jsonTypeOf(rootVal), parentType: 'object' };
+        }
+        return walkObjectField(rootVal, segments.slice(1));
+    }
+
     tx._handlers.set('settings', {
         async get(key) {
-            const [rows] = await conn.execute('SELECT CAST(doc AS CHAR) AS doc FROM settings WHERE handle=?', [key.handle]);
-            if (!rows.length) return null;
-            const raw = rows[0].doc;
-            return typeof raw === 'string' ? JSON.parse(raw) : raw;
+            return loadFreshSettings(key.handle);
         },
         async read(key) {
-            const [rows] = await conn.execute('SELECT CAST(doc AS CHAR) AS doc FROM settings WHERE handle=?', [key.handle]);
-            if (!rows.length) return { exists: false };
-            const raw = rows[0].doc;
-            const value = typeof raw === 'string' ? JSON.parse(raw) : raw;
+            const value = await loadFreshSettings(key.handle);
+            if (value === null) return { exists: false };
             return { exists: true, valid: true, value };
         },
         async getResourceField(key, segments) {
-            const path = toSqlJsonPath(segments);
-            const [rows] = await conn.execute(
-                'SELECT JSON_TYPE(JSON_EXTRACT(doc, ?)) AS type, JSON_EXTRACT(doc, ?) AS value FROM settings WHERE handle=?',
-                [path, path, key.handle],
-            );
-            if (!rows.length || rows[0].type == null) return { exists: false };
-            const rawType = String(rows[0].type).toLowerCase();
-            let value = rows[0].value;
-            if (rawType === 'null') value = null;
-            else if (rawType === 'boolean') value = value === true || value === 1 || value === '1' || value === 'true';
-            else if (rawType === 'object' || rawType === 'array') {
-                value = typeof value === 'string' ? JSON.parse(value) : value;
-            } else if (rawType === 'integer' || rawType === 'double' || rawType === 'decimal') {
-                value = Number(value);
-            }
-            const type = rawType === 'boolean' ? 'boolean'
-                : (rawType === 'integer' || rawType === 'double' || rawType === 'decimal' ? 'number'
-                    : (rawType === 'string' ? 'string' : rawType));
-            return { exists: true, value, type };
+            return readDirectField(key.handle, segments);
         },
         async getResourceFieldType(key, segments) {
-            const path = toSqlJsonPath(segments);
-            const [rows] = await conn.execute(
-                'SELECT JSON_TYPE(JSON_EXTRACT(doc, ?)) AS type FROM settings WHERE handle=?',
-                [path, key.handle],
-            );
-            if (!rows.length || rows[0].type == null) return { exists: false };
-            const raw = String(rows[0].type).toLowerCase();
-            const type = raw === 'boolean' ? 'boolean'
-                : (raw === 'integer' || raw === 'double' || raw === 'decimal' ? 'number'
-                    : (raw === 'string' ? 'string' : raw));
-            return { exists: true, type };
+            if (segments.length === 1 && segments[0] === SETTINGS_EXT_SECTION) {
+                if (!(await parentExists(key.handle))) return { exists: false };
+                const [sentinelRows] = await conn.execute(
+                    'SELECT CAST(doc AS CHAR) AS doc FROM settings_entries WHERE handle=? AND section=? AND entry_key=?',
+                    [key.handle, SETTINGS_ROOT_SECTION, SETTINGS_EXT_SECTION],
+                );
+                if (sentinelRows.length) {
+                    return { exists: true, type: jsonTypeOf(parseJsonStrict(sentinelRows[0].doc)) };
+                }
+                const [anyExt] = await conn.execute(
+                    'SELECT 1 FROM settings_entries WHERE handle=? AND section=? LIMIT 1',
+                    [key.handle, SETTINGS_EXT_SECTION],
+                );
+                return anyExt.length > 0 ? { exists: true, type: 'object' } : { exists: false };
+            }
+            const resolved = await readDirectField(key.handle, segments);
+            if (!resolved.exists) return { exists: false };
+            return { exists: true, type: resolved.type };
         },
         async put(key, record) {
             await conn.execute(
-                `INSERT INTO settings (handle, doc, updated_at) VALUES (?, ?, ?) AS new
-                 ON DUPLICATE KEY UPDATE doc = new.doc, updated_at = new.updated_at`,
-                [key.handle, JSON.stringify(record.doc), Date.now()],
+                `INSERT INTO settings (handle, updated_at) VALUES (?, ?) AS new
+                 ON DUPLICATE KEY UPDATE updated_at = new.updated_at`,
+                [key.handle, Date.now()],
             );
+            await conn.execute('DELETE FROM settings_entries WHERE handle=?', [key.handle]);
+            for (const entry of splitSettingsDocument(record.doc)) {
+                await conn.execute(
+                    `INSERT INTO settings_entries (handle, section, entry_key, doc) VALUES (?, ?, ?, ?) AS new
+                     ON DUPLICATE KEY UPDATE doc = new.doc`,
+                    [key.handle, entry.section, entry.entryKey, entry.docJson],
+                );
+            }
         },
         async delete(key) {
             const [result] = await conn.execute('DELETE FROM settings WHERE handle=?', [key.handle]);
@@ -370,8 +724,87 @@ export function registerSettingsHandler(tx) {
         },
         list() { throw new Error('MysqlTransaction.list: settings is a singleton'); },
     });
+
     tx.getResourceField = (key, segments) => tx._h('settings', 'getResourceField').getResourceField(key, segments);
     tx.getResourceFieldType = (key, segments) => tx._h('settings', 'getResourceFieldType').getResourceFieldType(key, segments);
+    tx.hasSettingsResource = (handle) => parentExists(handle);
+
+    tx.getSettingsEntries = async (handle, { rootKeys = [], extKeys = [], loadAllExt = false } = {}) => {
+        if (!(await parentExists(handle))) {
+            return { exists: false, rows: [], hasOtherExtKeys: false };
+        }
+        const rows = [];
+        const uniqueRoot = [...new Set(rootKeys)];
+        if (uniqueRoot.length > 0) {
+            const placeholders = uniqueRoot.map(() => '?').join(', ');
+            const [fetched] = await conn.execute(
+                `SELECT section, entry_key, CAST(doc AS CHAR) AS doc FROM settings_entries
+                 WHERE handle=? AND section='' AND entry_key IN (${placeholders})`,
+                [handle, ...uniqueRoot],
+            );
+            for (const r of fetched) {
+                rows.push({ section: r.section, entryKey: r.entry_key, doc: parseJsonStrict(r.doc) });
+            }
+        }
+        let hasOtherExtKeys = false;
+        if (loadAllExt) {
+            const [fetched] = await conn.execute(
+                'SELECT section, entry_key, CAST(doc AS CHAR) AS doc FROM settings_entries WHERE handle=? AND section=?',
+                [handle, SETTINGS_EXT_SECTION],
+            );
+            for (const r of fetched) {
+                rows.push({ section: r.section, entryKey: r.entry_key, doc: parseJsonStrict(r.doc) });
+            }
+        } else {
+            const uniqueExt = [...new Set(extKeys)];
+            if (uniqueExt.length > 0) {
+                const placeholders = uniqueExt.map(() => '?').join(', ');
+                const [fetched] = await conn.execute(
+                    `SELECT section, entry_key, CAST(doc AS CHAR) AS doc FROM settings_entries
+                     WHERE handle=? AND section=? AND entry_key IN (${placeholders})`,
+                    [handle, SETTINGS_EXT_SECTION, ...uniqueExt],
+                );
+                for (const r of fetched) {
+                    rows.push({ section: r.section, entryKey: r.entry_key, doc: parseJsonStrict(r.doc) });
+                }
+                const [other] = await conn.execute(
+                    `SELECT 1 FROM settings_entries
+                     WHERE handle=? AND section=? AND entry_key NOT IN (${placeholders}) LIMIT 1`,
+                    [handle, SETTINGS_EXT_SECTION, ...uniqueExt],
+                );
+                hasOtherExtKeys = other.length > 0;
+            }
+        }
+        return { exists: true, rows, hasOtherExtKeys };
+    };
+
+    tx.patchSettingsEntries = async (handle, {
+        upserts = [],
+        deletes = [],
+        deleteAllExtSection = false,
+        updatedAt = Date.now(),
+    } = {}) => {
+        if (!(await parentExists(handle))) {
+            throw new NotFoundError('settings', { handle });
+        }
+        if (deleteAllExtSection) {
+            await conn.execute('DELETE FROM settings_entries WHERE handle=? AND section=?', [handle, SETTINGS_EXT_SECTION]);
+        }
+        for (const del of deletes) {
+            await conn.execute(
+                'DELETE FROM settings_entries WHERE handle=? AND section=? AND entry_key=?',
+                [handle, del.section, del.entryKey],
+            );
+        }
+        for (const up of upserts) {
+            await conn.execute(
+                `INSERT INTO settings_entries (handle, section, entry_key, doc) VALUES (?, ?, ?, ?) AS new
+                 ON DUPLICATE KEY UPDATE doc = new.doc`,
+                [handle, up.section, up.entryKey, up.docJson],
+            );
+        }
+        await conn.execute('UPDATE settings SET updated_at=? WHERE handle=?', [updatedAt, handle]);
+    };
 }
 
 function presetKeyToParams(key) {
@@ -421,7 +854,6 @@ export function registerPresetHandler(tx) {
         },
         async delete(key) {
             const p = presetKeyToParams(key);
-            // Cascade sidecars manually (no FK on preset_states; mirrors SQLite).
             await conn.execute(
                 'DELETE FROM preset_states WHERE handle=? AND dir_key=? AND name=?',
                 [p.handle, p.dir_key, p.name],
@@ -462,9 +894,6 @@ export function registerPresetHandler(tx) {
 
     tx.putPresetState = async (key, namespace, doc) => {
         const p = presetKeyToParams(key);
-        // PERMISSIVE: no parent-exists precheck (matches FsTransaction and
-        // SqliteTransaction; the schema's missing FK on preset_states is the
-        // structural counterpart of this policy).
         await conn.execute(
             `INSERT INTO preset_states (handle, dir_key, name, namespace, doc) VALUES (?, ?, ?, ?, ?) AS new
              ON DUPLICATE KEY UPDATE doc = new.doc`,
@@ -507,58 +936,73 @@ export function registerWorldInfoHandler(tx) {
         if (catalog) return findNameMatch(catalog, requested) || null;
         const trimmed = String(requested || '').trim();
         if (!trimmed) return null;
-        // Exact match first (cheap path: utf8mb4_bin makes WHERE name=? exact).
         const [exactRows] = await conn.execute(
             'SELECT name FROM worlds WHERE handle=? AND name=?',
             [handle, trimmed],
         );
         if (exactRows.length) return exactRows[0].name;
-        // Tolerant fallback via normalizeLookupText (NFC + variation-selector strip).
         const all = await listAllNames(handle);
         return findNameMatch(all.map(row => row.name), trimmed) || null;
+    }
+
+    async function readAssembledWorld(handle, canonical) {
+        const [rows] = await conn.execute(
+            'SELECT CAST(meta_doc AS CHAR) AS meta_doc FROM worlds WHERE handle=? AND name=?',
+            [handle, canonical],
+        );
+        if (!rows.length) return { exists: false };
+        const parsedMeta = coerceJson(rows[0].meta_doc);
+        if (!isPlainObject(parsedMeta)) {
+            return { exists: true, valid: false, canonical };
+        }
+        const [entryRows] = await conn.execute(
+            'SELECT entry_key, CAST(doc AS CHAR) AS doc FROM world_entries WHERE handle=? AND world_name=?',
+            [handle, canonical],
+        );
+        try {
+            const parsedEntries = entryRows.map((row) => ({
+                entryKey: row.entry_key,
+                doc: parseJsonStrict(row.doc),
+            }));
+            const value = assembleWorldDocument(parsedMeta, parsedEntries);
+            return { exists: true, valid: true, canonical, value, cacheEntry: null };
+        } catch {
+            return { exists: true, valid: false, canonical };
+        }
     }
 
     tx._handlers.set('world', {
         async get(key) {
             const canonical = await resolveCanonical(key.handle, key.name);
             if (canonical == null) return null;
-            const [rows] = await conn.execute(
-                'SELECT doc FROM worlds WHERE handle=? AND name=?',
-                [key.handle, canonical],
-            );
-            if (!rows.length) return null;
-            const parsed = coerceJson(rows[0].doc);
-            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-            return parsed;
+            const env = await readAssembledWorld(key.handle, canonical);
+            return env.exists && env.valid ? env.value : null;
         },
         async read(key) {
             const canonical = await resolveCanonical(key.handle, key.name);
             if (canonical == null) return { exists: false };
-            const [rows] = await conn.execute(
-                'SELECT doc FROM worlds WHERE handle=? AND name=?',
-                [key.handle, canonical],
-            );
-            if (!rows.length) return { exists: false };
-            const parsed = coerceJson(rows[0].doc);
-            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-                return { exists: true, valid: false, canonical };
-            }
-            return { exists: true, valid: true, canonical, value: parsed, cacheEntry: null };
+            return readAssembledWorld(key.handle, canonical);
         },
         async put(key, record) {
             assertSafeRepoNameShape(key.name, { field: 'world.name' });
-            // Match FS behavior: if a tolerant match exists under a different
-            // name, overwrite THAT one (so users can't accidentally create a
-            // visually-identical-but-byte-distinct duplicate).
             const canonical = await resolveCanonical(key.handle, key.name);
             const targetName = canonical ?? String(key.name || '').trim();
             if (!targetName) throw new Error(`world put: invalid name ${key.name}`);
             const revision = randomUUID();
+            const split = splitWorldDocument(record.doc);
             await conn.execute(
-                `INSERT INTO worlds (handle, name, doc, updated_at, revision) VALUES (?, ?, ?, ?, ?) AS new
-                 ON DUPLICATE KEY UPDATE doc = new.doc, updated_at = new.updated_at, revision = new.revision`,
-                [key.handle, targetName, JSON.stringify(record.doc), Date.now(), revision],
+                `INSERT INTO worlds (handle, name, meta_doc, updated_at, revision) VALUES (?, ?, ?, ?, ?) AS new
+                 ON DUPLICATE KEY UPDATE meta_doc = new.meta_doc, updated_at = new.updated_at, revision = new.revision`,
+                [key.handle, targetName, split.metaJson, Date.now(), revision],
             );
+            await conn.execute('DELETE FROM world_entries WHERE handle=? AND world_name=?', [key.handle, targetName]);
+            for (const entry of split.entries) {
+                await conn.execute(
+                    `INSERT INTO world_entries (handle, world_name, entry_key, doc) VALUES (?, ?, ?, ?) AS new
+                     ON DUPLICATE KEY UPDATE doc = new.doc`,
+                    [key.handle, targetName, entry.entryKey, entry.docJson],
+                );
+            }
             return revision;
         },
         async delete(key, { expectedVersion, resolvedTarget } = {}) {
@@ -577,10 +1021,10 @@ export function registerWorldInfoHandler(tx) {
         async list(filter) {
             const [rows] = await conn.execute(
                 `SELECT name,
-                        CASE WHEN JSON_TYPE(doc) = 'OBJECT' AND JSON_TYPE(JSON_EXTRACT(doc, '$.name')) = 'STRING'
-                             THEN JSON_UNQUOTE(JSON_EXTRACT(doc, '$.name')) END AS display_name,
-                        CASE WHEN JSON_TYPE(doc) = 'OBJECT' AND JSON_TYPE(JSON_EXTRACT(doc, '$.extensions')) = 'OBJECT'
-                             THEN JSON_EXTRACT(doc, '$.extensions') END AS extensions
+                        CASE WHEN JSON_TYPE(meta_doc) = 'OBJECT' AND JSON_TYPE(JSON_EXTRACT(meta_doc, '$.name')) = 'STRING'
+                             THEN JSON_UNQUOTE(JSON_EXTRACT(meta_doc, '$.name')) END AS display_name,
+                        CASE WHEN JSON_TYPE(meta_doc) = 'OBJECT' AND JSON_TYPE(JSON_EXTRACT(meta_doc, '$.extensions')) = 'OBJECT'
+                             THEN JSON_EXTRACT(meta_doc, '$.extensions') END AS extensions
                  FROM worlds WHERE handle=? ORDER BY name ASC`,
                 [filter.handle],
             );
@@ -606,7 +1050,6 @@ export function registerWorldInfoHandler(tx) {
         return rows.map((row) => row.name);
     };
 
-    // Returns the canonical world name (no extension) — what WorldInfoRepo.get/save expect.
     tx.resolveWorldName = async (key) => resolveCanonical(key.handle, key.name);
     tx.captureWorldInfoIdentity = async handle => {
         const names = (await listAllNames(handle)).map(row => row.name);
@@ -623,6 +1066,84 @@ export function registerWorldInfoHandler(tx) {
         if (canonical == null) return null;
         const [rows] = await conn.execute('SELECT revision FROM worlds WHERE handle=? AND name=?', [key.handle, canonical]);
         return rows[0]?.revision ?? null;
+    };
+
+    tx.getWorldMeta = async (key) => {
+        const canonical = await resolveCanonical(key.handle, key.name);
+        if (canonical == null) return { exists: false };
+        const [rows] = await conn.execute(
+            'SELECT CAST(meta_doc AS CHAR) AS meta_doc FROM worlds WHERE handle=? AND name=?',
+            [key.handle, canonical],
+        );
+        if (!rows.length) return { exists: false };
+        const parsed = coerceJson(rows[0].meta_doc);
+        if (!isPlainObject(parsed)) return { exists: true, valid: false, canonical };
+        return { exists: true, valid: true, canonical, metaDoc: parsed };
+    };
+
+    tx.getWorldEntries = async (key, canonical, entryKeys) => {
+        const unique = [...new Set(entryKeys)];
+        if (unique.length === 0) return [];
+        const placeholders = unique.map(() => '?').join(', ');
+        const [rows] = await conn.execute(
+            `SELECT entry_key, CAST(doc AS CHAR) AS doc FROM world_entries
+             WHERE handle=? AND world_name=? AND entry_key IN (${placeholders})`,
+            [key.handle, canonical, ...unique],
+        );
+        return rows.map((r) => ({ entryKey: r.entry_key, doc: parseJsonStrict(r.doc) }));
+    };
+
+    tx.patchWorldEntries = async (key, canonical, {
+        metaDoc = null,
+        upserts = [],
+        deletes = [],
+        replaceAllEntries = false,
+        updatedAt = Date.now(),
+    } = {}) => {
+        assertSafeRepoNameShape(key.name, { field: 'world.name' });
+        const targetName = canonical ?? String(key.name || '').trim();
+        if (!targetName) throw new Error(`world patch: invalid name ${key.name}`);
+        const revision = randomUUID();
+
+        const [parentRows] = await conn.execute(
+            'SELECT 1 FROM worlds WHERE handle=? AND name=?',
+            [key.handle, targetName],
+        );
+        if (!parentRows.length) {
+            await conn.execute(
+                'INSERT INTO worlds (handle, name, meta_doc, updated_at, revision) VALUES (?, ?, ?, ?, ?)',
+                [key.handle, targetName, JSON.stringify(metaDoc ?? {}), updatedAt, revision],
+            );
+        } else if (metaDoc !== null) {
+            await conn.execute(
+                'UPDATE worlds SET meta_doc=?, updated_at=?, revision=? WHERE handle=? AND name=?',
+                [JSON.stringify(metaDoc), updatedAt, revision, key.handle, targetName],
+            );
+        } else {
+            await conn.execute(
+                'UPDATE worlds SET updated_at=?, revision=? WHERE handle=? AND name=?',
+                [updatedAt, revision, key.handle, targetName],
+            );
+        }
+
+        if (replaceAllEntries) {
+            await conn.execute('DELETE FROM world_entries WHERE handle=? AND world_name=?', [key.handle, targetName]);
+        } else {
+            for (const delKey of deletes) {
+                await conn.execute(
+                    'DELETE FROM world_entries WHERE handle=? AND world_name=? AND entry_key=?',
+                    [key.handle, targetName, delKey],
+                );
+            }
+        }
+        for (const up of upserts) {
+            await conn.execute(
+                `INSERT INTO world_entries (handle, world_name, entry_key, doc) VALUES (?, ?, ?, ?) AS new
+                 ON DUPLICATE KEY UPDATE doc = new.doc`,
+                [key.handle, targetName, up.entryKey, up.docJson],
+            );
+        }
+        return revision;
     };
 }
 
@@ -711,7 +1232,6 @@ export function registerGroupHandler(tx) {
             assertSafeRepoNameShape(key.id, { field: 'group.id' });
             const p = groupKeyToParams(key);
             if (!p.id) throw new Error(`group put: invalid id ${key.id}`);
-            // Preserve existing created_at on overwrite; freshly set on first insert.
             const existing = await readRow(p);
             const now = Date.now();
             const updatedAt = record.updatedAt ?? now;
@@ -741,21 +1261,13 @@ export function registerGroupHandler(tx) {
         },
     });
 
-    // Composite read for /all — mirrors FsTransaction.listGroupsWithChatStats.
-    // chat_size note: SQLite uses length(doc) which returns the JSON text
-    // length. In MySQL the equivalent is LENGTH(CAST(doc AS CHAR)) — but
-    // MySQL re-serializes JSON with extra whitespace (e.g. "a": 1 vs "a":1),
-    // so the integer differs from both SQLite's length() and the original
-    // JSON.stringify length. The frontend treats chat_size as a rough size
-    // indicator only (not load-bearing), so the divergence is documented
-    // and accepted (sqlite-engine-transaction.js comments same caveat).
     tx.listGroupsWithChatStats = async (filter) => {
         const [groupRows] = await conn.execute(
             'SELECT id, doc, created_at FROM groups_table WHERE handle=? ORDER BY id ASC',
             [filter.handle],
         );
         const [chatRows] = await conn.execute(
-            `SELECT group_id, updated_at, OCTET_LENGTH(CAST(doc AS CHAR)) AS doc_len
+            `SELECT group_id, updated_at, (OCTET_LENGTH(CAST(header_doc AS CHAR)) + body_bytes) AS doc_len
              FROM chats WHERE handle=? AND is_group=1`,
             [filter.handle],
         );
@@ -769,9 +1281,6 @@ export function registerGroupHandler(tx) {
         for (const row of groupRows) {
             const group = coerceJson(row.doc);
             if (!group || typeof group !== 'object' || Array.isArray(group)) continue;
-            // Prefer doc.date_added (set by GroupRepo.save on first write)
-            // so the value survives FS↔DB migration. Fall back to row.created_at
-            // for groups created before the GroupRepo started stamping date_added.
             const docDateAdded = (typeof group.date_added === 'number' && Number.isFinite(group.date_added))
                 ? group.date_added
                 : null;

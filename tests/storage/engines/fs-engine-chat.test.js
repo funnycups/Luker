@@ -510,6 +510,7 @@ describe('ChatRepo unreadable recovery, BOM, and patchState', () => {
         const recordingEngine = {
             withTransaction: (h, fn) => engine.withTransaction(h, (tx) => fn({
                 getResource: (k) => tx.getResource(k),
+                getChatHeader: (k) => tx.getChatHeader(k),
                 putResource: (k, record) => {
                     putRecords.push(record);
                     return tx.putResource(k, record);

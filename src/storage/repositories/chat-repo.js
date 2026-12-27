@@ -4,6 +4,15 @@ import { ConflictError, NotFoundError, UnreadableResourceError } from '../errors
 import { normalizeChatTimestampMs } from '../engines/chat-record.js';
 import { assertWritable } from '../read-only-mode.js';
 import { applyJsonPatch } from './json-patch.js';
+import {
+    extractChatMessageGenId,
+    planChatDocumentPatch,
+    rebaseBodyPatchOpsForSuffix,
+} from '../engines/doc-partition.js';
+
+function defaultApplyPatch(doc, ops, { mutate = false } = {}) {
+    return applyJsonPatch(doc, ops, { mutate });
+}
 
 export class ChatRepo {
     // Milliseconds, matching FsEngine's stat.mtimeMs reads and the SQL engines' Date.now() writes.
@@ -15,6 +24,12 @@ export class ChatRepo {
     async get(handle, charDir, name, { isGroup = false, groupId } = {}) {
         return this._engine.withTransaction(handle, async (tx) => {
             return tx.getResource(this._key(handle, charDir, name, { isGroup, groupId }));
+        });
+    }
+
+    async getHeader(handle, charDir, name, { isGroup = false, groupId } = {}) {
+        return this._engine.withTransaction(handle, async (tx) => {
+            return tx.getChatHeader(this._key(handle, charDir, name, { isGroup, groupId }));
         });
     }
 
@@ -32,13 +47,13 @@ export class ChatRepo {
             let existing;
             if (expectedIntegrity == null) {
                 try {
-                    existing = await tx.getResource(key);
+                    existing = await tx.getChatHeader(key, { forUpdate: true });
                 } catch (err) {
                     if (!(err instanceof UnreadableResourceError)) throw err;
                     existing = null;
                 }
             } else {
-                existing = await tx.getResource(key);
+                existing = await tx.getChatHeader(key, { forUpdate: true });
                 if (!existing) throw new NotFoundError('chat', { handle, charDir, name });
                 assertIntegrityMatches(existing.integrity, expectedIntegrity);
             }
@@ -55,9 +70,7 @@ export class ChatRepo {
 
     // Direct write that preserves the caller-supplied integrity / timestamps.
     // Use this only for migration: regular writes go through save() so the
-    // engine rotates integrity and bumps updatedAt on every edit. The
-    // MigrationRunner needs this escape hatch so a FS→DB copy doesn't reset
-    // every chat's createdAt to "now" and invalidate cached integrity values.
+    // engine rotates integrity and bumps updatedAt on every edit.
     async saveRaw(handle, charDir, name, record, { isGroup = false, groupId } = {}) {
         assertWritable();
         const key = this._key(handle, charDir, name, { isGroup, groupId });
@@ -71,52 +84,351 @@ export class ChatRepo {
         const newIntegrity = randomUUID();
         const now = this._now();
         return this._engine.withTransaction(handle, async (tx) => {
-            const existing = await tx.getResource(key);
+            const existing = await tx.getChatHeader(key, { forUpdate: true });
             if (!existing) throw new NotFoundError('chat', { handle, charDir, name });
             if (expectedIntegrity !== null && expectedIntegrity !== undefined) {
                 assertIntegrityMatches(existing.integrity, expectedIntegrity);
             }
-            const seenGenIds = new Set(
-                existing.body
-                    .map((m) => m?.extra?.gen_id)
-                    .filter((id) => typeof id === 'string' && id.length > 0),
-            );
+            const candidateGenIds = newMessages
+                .map((m) => extractChatMessageGenId(m))
+                .filter((id) => id.length > 0);
+            const { matchedGenIds } = candidateGenIds.length > 0
+                ? await tx.findChatMessagesByGenIds(key, { genIds: candidateGenIds })
+                : { matchedGenIds: new Set() };
+
+            const seenGenIds = new Set(matchedGenIds);
             const accepted = [];
             const dedupedGenIds = [];
             for (const m of newMessages) {
-                const gid = m?.extra?.gen_id;
-                if (typeof gid === 'string' && gid.length > 0 && seenGenIds.has(gid)) {
+                const gid = extractChatMessageGenId(m);
+                if (gid && seenGenIds.has(gid)) {
                     dedupedGenIds.push(gid);
                     continue;
                 }
-                if (typeof gid === 'string' && gid.length > 0) seenGenIds.add(gid);
+                if (gid) seenGenIds.add(gid);
                 accepted.push(m);
             }
-            await tx.putResource(key, {
-                header: existing.header,
-                body: existing.body.concat(accepted),
-                integrity: newIntegrity,
-                updatedAt: now,
-                createdAt: existing.createdAt,
-            });
+            if (accepted.length > 0) {
+                await tx.appendChatMessages(key, {
+                    header: existing.header,
+                    integrity: newIntegrity,
+                    messages: accepted,
+                    updatedAt: now,
+                    expectedIntegrity: existing.integrity,
+                });
+            } else {
+                await tx.updateChatHeader(key, {
+                    header: existing.header,
+                    integrity: newIntegrity,
+                    updatedAt: now,
+                    expectedIntegrity: existing.integrity,
+                });
+            }
             return { integrity: newIntegrity, accepted: accepted.length, dedupedGenIds };
         });
     }
 
-    async patch(handle, charDir, name, ops, expectedIntegrity, { isGroup = false, groupId } = {}) {
+    /**
+     * Domain-level append supporting optional creation, `luker_generation_id`
+     * short-circuit deduplication, and tail-message equality deduplication
+     * without loading historical message rows on SQL engines.
+     */
+    async appendWithDedup(
+        handle,
+        charDir,
+        name,
+        {
+            messages,
+            createHeader = null,
+            expectedIntegrity = null,
+            force = false,
+            incomingGenerationId = '',
+            matchesCachedGenerationId = false,
+            isEqualTailMessage = null,
+            isGroup = false,
+            groupId,
+        },
+    ) {
         assertWritable();
         const key = this._key(handle, charDir, name, { isGroup, groupId });
         const newIntegrity = randomUUID();
         const now = this._now();
+
         return this._engine.withTransaction(handle, async (tx) => {
-            const existing = await tx.getResource(key);
-            if (!existing) throw new NotFoundError('chat', { handle, charDir, name });
+            const existing = await tx.getChatHeader(key, { forUpdate: true });
+            if (!existing) {
+                if (expectedIntegrity && !force) {
+                    throw new ConflictError('integrity_mismatch', {
+                        expected: expectedIntegrity,
+                        actual: '',
+                    });
+                }
+                if (typeof createHeader !== 'function') {
+                    throw new NotFoundError('chat', { handle, charDir, name });
+                }
+                const header = createHeader();
+                await tx.putResource(key, {
+                    header,
+                    body: messages,
+                    integrity: newIntegrity,
+                    updatedAt: now,
+                    createdAt: now,
+                });
+                return {
+                    appended: messages.length,
+                    created: true,
+                    skipped: 0,
+                    matchedExistingGenerationId: false,
+                    integrity: newIntegrity,
+                };
+            }
+
+            let matchesExistingGenerationId = Boolean(incomingGenerationId && matchesCachedGenerationId);
+            if (!matchesExistingGenerationId && incomingGenerationId) {
+                const { matchedLukerGenIds } = await tx.findChatMessagesByGenIds(key, {
+                    lukerGenIds: [incomingGenerationId],
+                });
+                matchesExistingGenerationId = matchedLukerGenIds.has(incomingGenerationId);
+            }
+
+            if (matchesExistingGenerationId) {
+                return {
+                    appended: 0,
+                    created: false,
+                    skipped: messages.length,
+                    matchedExistingGenerationId: true,
+                    integrity: existing.integrity,
+                };
+            }
+
+            if (expectedIntegrity && !force) {
+                assertIntegrityMatches(existing.integrity, expectedIntegrity);
+            }
+
+            const dedupedMessages = messages.slice();
+            if (typeof isEqualTailMessage === 'function' && existing.messageCount > 0) {
+                const tail = await tx.getLastChatMessage(key);
+                const lastStored = tail?.doc ?? null;
+                while (dedupedMessages.length > 0 && isEqualTailMessage(lastStored, dedupedMessages[0])) {
+                    dedupedMessages.shift();
+                }
+            }
+
+            if (dedupedMessages.length === 0) {
+                return {
+                    appended: 0,
+                    created: false,
+                    skipped: messages.length,
+                    matchedExistingGenerationId: false,
+                    integrity: existing.integrity,
+                };
+            }
+
+            await tx.appendChatMessages(key, {
+                header: existing.header,
+                integrity: newIntegrity,
+                messages: dedupedMessages,
+                updatedAt: now,
+                expectedIntegrity: force ? null : existing.integrity,
+            });
+
+            return {
+                appended: dedupedMessages.length,
+                created: false,
+                skipped: messages.length - dedupedMessages.length,
+                matchedExistingGenerationId: false,
+                integrity: newIntegrity,
+            };
+        });
+    }
+
+    async patch(
+        handle,
+        charDir,
+        name,
+        ops,
+        expectedIntegrity,
+        {
+            isGroup = false,
+            groupId,
+            applyPatchFn = defaultApplyPatch,
+            headerSeed = null,
+            createHeaderIfMissing = null,
+            validateResult = null,
+        } = {},
+    ) {
+        assertWritable();
+        const key = this._key(handle, charDir, name, { isGroup, groupId });
+        const newIntegrity = randomUUID();
+        const now = this._now();
+
+        return this._engine.withTransaction(handle, async (tx) => {
+            const existing = await tx.getChatHeader(key, { forUpdate: true });
+            if (!existing) {
+                if (typeof createHeaderIfMissing !== 'function') {
+                    throw new NotFoundError('chat', { handle, charDir, name });
+                }
+                if (expectedIntegrity !== null && expectedIntegrity !== undefined) {
+                    assertIntegrityMatches('', expectedIntegrity);
+                }
+                const seedHeader = createHeaderIfMissing();
+                const docSeed = { header: _.cloneDeep(seedHeader), body: [] };
+                const docAfter = applyPatchFn(docSeed, ops, { mutate: true });
+                validateResult?.(docAfter);
+                await tx.putResource(key, {
+                    header: docAfter.header,
+                    body: docAfter.body,
+                    integrity: newIntegrity,
+                    updatedAt: now,
+                    createdAt: now,
+                });
+                return { integrity: newIntegrity, totalMessages: docAfter.body.length };
+            }
+
             if (expectedIntegrity !== null && expectedIntegrity !== undefined) {
                 assertIntegrityMatches(existing.integrity, expectedIntegrity);
             }
-            const docBefore = { header: existing.header, body: existing.body };
+
+            const baseHeader = typeof headerSeed === 'function'
+                ? headerSeed(existing.header)
+                : existing.header;
+
+            const plan = planChatDocumentPatch(ops, existing.messageCount);
+
+            // Header-only patch — zero reads or writes on chat_messages.
+            if (plan.mode === 'header_only') {
+                const docSeed = { header: _.cloneDeep(baseHeader), body: [] };
+                const docAfter = applyPatchFn(docSeed, ops, { mutate: true });
+                validateResult?.(docAfter);
+                await tx.updateChatHeader(key, {
+                    header: docAfter.header,
+                    integrity: newIntegrity,
+                    updatedAt: now,
+                    expectedIntegrity: existing.integrity,
+                });
+                return { integrity: newIntegrity, totalMessages: existing.messageCount };
+            }
+
+            // Tail-append patch (with optional test guards on existing indices).
+            if (plan.mode === 'append_tail') {
+                const testRows = plan.testIndices.length > 0
+                    ? await tx.getChatMessagesBySeq(key, plan.testIndices)
+                    : new Map();
+                const sparseBody = new Array(existing.messageCount);
+                for (const [seq, doc] of testRows.entries()) {
+                    sparseBody[seq] = _.cloneDeep(doc);
+                }
+                const docSeed = { header: _.cloneDeep(baseHeader), body: sparseBody };
+                const docAfter = applyPatchFn(docSeed, ops, { mutate: true });
+                validateResult?.(docAfter);
+                const appended = docAfter.body.slice(existing.messageCount);
+                if (appended.length > 0) {
+                    await tx.appendChatMessages(key, {
+                        header: docAfter.header,
+                        integrity: newIntegrity,
+                        messages: appended,
+                        updatedAt: now,
+                        expectedIntegrity: existing.integrity,
+                    });
+                } else {
+                    await tx.updateChatHeader(key, {
+                        header: docAfter.header,
+                        integrity: newIntegrity,
+                        updatedAt: now,
+                        expectedIntegrity: existing.integrity,
+                    });
+                }
+                return { integrity: newIntegrity, totalMessages: existing.messageCount + appended.length };
+            }
+
+            // In-place message mutations on specific indices (e.g. swipe switch, edit).
+            if (plan.mode === 'in_place') {
+                const loadedMap = await tx.getChatMessagesBySeq(key, plan.indices);
+                let escalateToSuffix = false;
+                const rewrittenOps = ops.map((op) => {
+                    if (!op || typeof op !== 'object' || op.op !== 'add' || typeof op.path !== 'string') return op;
+                    const m = op.path.match(/^\/body\/(\d+)$/);
+                    if (!m) return op;
+                    const idx = Number(m[1]);
+                    if (loadedMap.has(idx) && _.isEqual(loadedMap.get(idx), op.value)) {
+                        return { op: 'test', path: op.path, value: op.value };
+                    }
+                    escalateToSuffix = true;
+                    return op;
+                });
+
+                if (!escalateToSuffix) {
+                    const sparseBody = new Array(existing.messageCount);
+                    for (const [seq, doc] of loadedMap.entries()) {
+                        sparseBody[seq] = _.cloneDeep(doc);
+                    }
+                    const docSeed = { header: _.cloneDeep(baseHeader), body: sparseBody };
+                    const docAfter = applyPatchFn(docSeed, rewrittenOps, { mutate: true });
+                    validateResult?.(docAfter);
+
+                    const upserts = [];
+                    let byteDelta = 0;
+                    for (const seq of plan.indices) {
+                        const beforeDoc = loadedMap.get(seq);
+                        const afterDoc = docAfter.body[seq];
+                        if (!_.isEqual(beforeDoc, afterDoc)) {
+                            const beforeBytes = beforeDoc !== undefined ? Buffer.byteLength(JSON.stringify(beforeDoc), 'utf8') : 0;
+                            const afterBytes = Buffer.byteLength(JSON.stringify(afterDoc), 'utf8');
+                            byteDelta += (afterBytes - beforeBytes);
+                            upserts.push({ seq, doc: afterDoc });
+                        }
+                    }
+
+                    if (upserts.length === 0) {
+                        await tx.updateChatHeader(key, {
+                            header: docAfter.header,
+                            integrity: newIntegrity,
+                            updatedAt: now,
+                            expectedIntegrity: existing.integrity,
+                        });
+                    } else {
+                        await tx.applyChatMessageMutations(key, {
+                            header: docAfter.header,
+                            integrity: newIntegrity,
+                            updatedAt: now,
+                            upserts,
+                            deleteFromSeq: null,
+                            messageCount: existing.messageCount,
+                            byteDelta,
+                            expectedIntegrity: existing.integrity,
+                        });
+                    }
+                    return { integrity: newIntegrity, totalMessages: existing.messageCount };
+                }
+                // Non-idempotent mid-array add: fall through to suffix rewrite from fallbackSuffixStart.
+                const suffixStart = Math.max(0, Math.min(plan.fallbackSuffixStart ?? 0, existing.messageCount));
+                return await applySuffixPatch(tx, key, existing, baseHeader, ops, suffixStart, [], newIntegrity, now, applyPatchFn, validateResult);
+            }
+
+            // Structural suffix mutations (tail delete, mid insert/delete).
+            if (plan.mode === 'suffix_from') {
+                return await applySuffixPatch(
+                    tx,
+                    key,
+                    existing,
+                    baseHeader,
+                    ops,
+                    plan.suffixStart,
+                    plan.preSuffixIndices,
+                    newIntegrity,
+                    now,
+                    applyPatchFn,
+                    validateResult,
+                );
+            }
+
+            // Fallback: full document replacement / root patch.
+            const full = await tx.getResource(key);
+            const fullHeader = typeof headerSeed === 'function' ? headerSeed(full.header) : full.header;
+            const docBefore = { header: _.cloneDeep(fullHeader), body: _.cloneDeep(full.body) };
             const rewrittenOps = makeIdempotent(ops, docBefore);
-            const docAfter = applyJsonPatch(docBefore, rewrittenOps);
+            const docAfter = applyPatchFn(docBefore, rewrittenOps, { mutate: true });
+            validateResult?.(docAfter);
             await tx.putResource(key, {
                 header: docAfter.header,
                 body: docAfter.body,
@@ -124,7 +436,7 @@ export class ChatRepo {
                 updatedAt: now,
                 createdAt: existing.createdAt,
             });
-            return { integrity: newIntegrity };
+            return { integrity: newIntegrity, totalMessages: docAfter.body.length };
         });
     }
 
@@ -145,8 +457,7 @@ export class ChatRepo {
         assertWritable();
         const key = this._key(handle, charDir, name, { isGroup, groupId });
         await this._engine.withTransaction(handle, async (tx) => {
-            const existing = await tx.getResource(key);
-            if (!existing) throw new NotFoundError('chat', { handle, charDir, name });
+            if (!await tx.hasChatResource(key)) throw new NotFoundError('chat', { handle, charDir, name });
             await tx.putChatState(key, namespace, doc);
         });
     }
@@ -203,10 +514,6 @@ export class ChatRepo {
         });
     }
 
-    // Filtered list helpers. Each one is a thin
-    // shape around the engine-level filter contract so endpoints can avoid
-    // direct fs scans.
-
     async listForCharacter(handle, charDir, { orderBy = 'updatedAt', limit } = {}) {
         return this._engine.withTransaction(handle, async (tx) =>
             tx.listResources({ kind: 'chat', handle, charDir, isGroup: false, orderBy, limit }));
@@ -227,9 +534,6 @@ export class ChatRepo {
             tx.listResources({ kind: 'chat', handle, orderBy, limit }));
     }
 
-    // Drop every chat (and its cascaded state sidecars) under a character.
-    // Used by /api/characters/delete with delete_chats=true so the db rows
-    // don't outlive the avatar file in db modes.
     async deleteAllForCharacter(handle, charDir) {
         assertWritable();
         if (typeof charDir !== 'string' || !charDir) throw new Error('deleteAllForCharacter: charDir required');
@@ -244,10 +548,6 @@ export class ChatRepo {
         });
     }
 
-    // Move every character chat from oldCharDir to newCharDir in a single
-    // transaction. Used by /api/characters/rename so chats follow the
-    // character to its new on-disk avatar name in db modes too.
-    // Returns the number of chats moved (including their state sidecars).
     async renameCharDir(handle, oldCharDir, newCharDir) {
         assertWritable();
         if (typeof oldCharDir !== 'string' || !oldCharDir) throw new Error('renameCharDir: oldCharDir required');
@@ -259,35 +559,21 @@ export class ChatRepo {
             });
             if (entries.length === 0) return 0;
 
-            // For each chat under oldCharDir: read full payload, migrate state
-            // sidecars (we list ns then re-attach to the new key), then put
-            // the chat under newCharDir, then delete the old. Order matters
-            // because chat_states reference (handle, char_dir, name, ...).
             for (const e of entries) {
                 const oldKey = { kind: 'chat', handle, charDir: oldCharDir, name: e.key.name, isGroup: false };
                 const newKey = { kind: 'chat', handle, charDir: newCharDir, name: e.key.name, isGroup: false };
                 const full = await tx.getResource(oldKey);
                 if (full == null) continue;
 
-                // Migrate state sidecars first by namespace.
                 const namespaces = await tx.listChatStateNamespaces(oldKey);
                 for (const ns of namespaces) {
                     const doc = await tx.getChatState(oldKey, ns);
                     if (doc !== null && doc !== undefined) {
-                        // putChatState requires the new parent to exist; do that
-                        // BEFORE writing the sidecar. We need an order:
-                        //   1. write new parent chat
-                        //   2. write new sidecars
-                        //   3. delete old parent (which cascades old sidecars)
-                        // Defer the sidecar writes until after step 1 by holding
-                        // them in a Map; we'll write them next.
-                        // (handled below)
                         e._sidecars = e._sidecars || new Map();
                         e._sidecars.set(ns, doc);
                     }
                 }
 
-                // 1. Write the chat under the new key.
                 await tx.putResource(newKey, {
                     header: full.header,
                     body: full.body,
@@ -295,62 +581,52 @@ export class ChatRepo {
                     updatedAt: full.updatedAt,
                     createdAt: full.createdAt,
                 });
-                // 2. Replay sidecars under the new key.
                 if (e._sidecars) {
                     for (const [ns, doc] of e._sidecars) {
                         await tx.putChatState(newKey, ns, doc);
                     }
                 }
-                // 3. Drop the old chat (cascades old sidecars).
                 await tx.deleteResource(oldKey);
             }
             return entries.length;
         });
     }
 
-    // Lightweight "chat info" — body length, last message preview, header
-    // chat_metadata. Used by /api/characters/chats?metadata=1 and
-    // /api/chats/recent. Implemented as a Repo.get + projection because
-    // engines all hold the full body in memory after a get anyway; this
-    // keeps a single shape across engines without per-engine SQL.
+    /**
+     * Lightweight chat summary: reads header + last message only via `tx.getChatInfo`,
+     * avoiding full chat body deserialization on SQL engines.
+     */
     async getInfo(handle, charDir, name, { isGroup = false, groupId } = {}) {
-        const chat = await this.get(handle, charDir, name, { isGroup, groupId });
-        if (chat == null) return null;
-        const body = Array.isArray(chat.body) ? chat.body : [];
-        const lastMessage = body.length > 0 ? body[body.length - 1] : null;
-        // Approximate jsonl byte size: header line + one line per message,
-        // utf-8 encoded. Within a few percent of the on-disk file (whitespace
-        // and trailing-newline differences) — used only as a UI hint.
-        const headerLine = chat.header ? JSON.stringify(chat.header) : '';
-        const bodyLines = body.map((m) => JSON.stringify(m)).join('\n');
-        const serialized = bodyLines ? `${headerLine}\n${bodyLines}` : headerLine;
-        const byteSize = Buffer.byteLength(serialized, 'utf8');
+        const key = this._key(handle, charDir, name, { isGroup, groupId });
+        const info = await this._engine.withTransaction(handle, (tx) => tx.getChatInfo(key));
+        if (info == null) return null;
         return {
             handle,
             charDir,
             name,
             isGroup: !!isGroup,
             groupId: groupId || undefined,
-            messageCount: body.length,
-            byteSize,
-            lastMessage,
-            chatMetadata: chat.header?.chat_metadata ?? {},
-            updatedAt: normalizeChatTimestampMs(chat.updatedAt),
-            createdAt: normalizeChatTimestampMs(chat.createdAt),
-            integrity: chat.integrity,
+            messageCount: info.messageCount,
+            byteSize: info.byteSize,
+            lastMessage: info.lastMessage,
+            chatMetadata: info.header?.chat_metadata ?? {},
+            updatedAt: normalizeChatTimestampMs(info.updatedAt),
+            createdAt: normalizeChatTimestampMs(info.createdAt),
+            integrity: info.integrity,
         };
     }
 
-    // Patch the in-place `chat_metadata` block of an existing chat header
-    // without rewriting body messages. Single round-trip transaction so the
-    // integrity check + merge + put run atomically. Returns the new integrity.
+    /**
+     * Patch the in-place `chat_metadata` block of an existing chat header
+     * without reading or rewriting body messages.
+     */
     async updateChatMetadata(handle, charDir, name, metadataPatch, expectedIntegrity, { isGroup = false, groupId } = {}) {
         assertWritable();
         const key = this._key(handle, charDir, name, { isGroup, groupId });
         const newIntegrity = randomUUID();
         const now = this._now();
         return this._engine.withTransaction(handle, async (tx) => {
-            const existing = await tx.getResource(key);
+            const existing = await tx.getChatHeader(key, { forUpdate: true });
             if (!existing) throw new NotFoundError('chat', { handle, charDir, name });
             if (expectedIntegrity !== null && expectedIntegrity !== undefined) {
                 assertIntegrityMatches(existing.integrity, expectedIntegrity);
@@ -363,22 +639,87 @@ export class ChatRepo {
                     ...(metadataPatch ?? {}),
                 },
             };
-            await tx.putResource(key, {
+            await tx.updateChatHeader(key, {
                 header: merged,
-                body: existing.body,
                 integrity: newIntegrity,
                 updatedAt: now,
-                createdAt: existing.createdAt,
+                expectedIntegrity: existing.integrity,
             });
-            return { integrity: newIntegrity };
+            return {
+                integrity: newIntegrity,
+                previousIntegrity: existing.integrity,
+                totalMessages: existing.messageCount,
+            };
         });
     }
 
-    // Substring search over chat body messages. Returns chats whose at least
-    // one message contains the query (case-insensitive) anywhere in the
-    // text of `mes`. Lightweight: walks bodies in-memory rather than asking
-    // each engine for full-text search (sqlite has FTS but mysql/pg would
-    // need separate tablespaces).
+    /**
+     * Applies a metadata-only transformation to an existing chat header
+     * (or creates a header-only chat if absent) without reading or touching `chat_messages`.
+     */
+    async patchChatMetadata(
+        handle,
+        charDir,
+        name,
+        {
+            transformMetadata,
+            createHeader,
+            expectedIntegrity = null,
+            force = false,
+            isGroup = false,
+            groupId,
+        },
+    ) {
+        assertWritable();
+        const key = this._key(handle, charDir, name, { isGroup, groupId });
+        const newIntegrity = randomUUID();
+        const now = this._now();
+        return this._engine.withTransaction(handle, async (tx) => {
+            const existing = await tx.getChatHeader(key, { forUpdate: true });
+            if (!existing) {
+                if (expectedIntegrity && !force) {
+                    assertIntegrityMatches('', expectedIntegrity);
+                }
+                const nextMetadata = transformMetadata({});
+                const header = createHeader(nextMetadata);
+                await tx.putResource(key, {
+                    header,
+                    body: [],
+                    integrity: newIntegrity,
+                    updatedAt: now,
+                    createdAt: now,
+                });
+                return {
+                    created: true,
+                    totalMessages: 0,
+                    previousIntegrity: '',
+                    integrity: newIntegrity,
+                };
+            }
+
+            if (expectedIntegrity && !force) {
+                assertIntegrityMatches(existing.integrity, expectedIntegrity);
+            }
+            const currentMetadata = (_.isObjectLike(existing.header?.chat_metadata) && !Array.isArray(existing.header.chat_metadata))
+                ? _.cloneDeep(existing.header.chat_metadata)
+                : {};
+            const nextMetadata = transformMetadata(currentMetadata);
+            const nextHeader = { ...(existing.header ?? {}), chat_metadata: nextMetadata };
+            await tx.updateChatHeader(key, {
+                header: nextHeader,
+                integrity: newIntegrity,
+                updatedAt: now,
+                expectedIntegrity: force ? null : existing.integrity,
+            });
+            return {
+                created: false,
+                totalMessages: existing.messageCount,
+                previousIntegrity: existing.integrity,
+                integrity: newIntegrity,
+            };
+        });
+    }
+
     async searchByContent(handle, query, { charDir, groupId, isGroup, maxResults } = {}) {
         const needle = String(query ?? '').toLowerCase();
         if (!needle) return [];
@@ -429,6 +770,67 @@ export class ChatRepo {
     }
 }
 
+async function applySuffixPatch(
+    tx,
+    key,
+    existing,
+    baseHeader,
+    ops,
+    rawSuffixStart,
+    preSuffixIndices,
+    newIntegrity,
+    now,
+    applyPatchFn,
+    validateResult,
+) {
+    // If any pre-suffix index is referenced, include it in the loaded suffix window
+    // by lowering start when there are pre-suffix mutations, or loading pre-suffix
+    // rows alongside a sparse prefix when pre-suffix ops exist.
+    const start = preSuffixIndices.length > 0
+        ? Math.min(rawSuffixStart, preSuffixIndices[0])
+        : rawSuffixStart;
+
+    const suffixRows = await tx.getChatMessagesRange(key, start);
+    const beforeSlice = suffixRows.map((r) => r.doc);
+    const rebasedOps = rebaseBodyPatchOpsForSuffix(ops, start);
+
+    const docBefore = { header: _.cloneDeep(baseHeader), body: _.cloneDeep(beforeSlice) };
+    const rewrittenOps = makeIdempotent(rebasedOps, docBefore);
+    const docAfter = applyPatchFn(docBefore, rewrittenOps, { mutate: true });
+    validateResult?.(docAfter);
+
+    const afterSlice = docAfter.body;
+    const upserts = [];
+    for (let i = 0; i < afterSlice.length; i++) {
+        if (i >= beforeSlice.length || !_.isEqual(beforeSlice[i], afterSlice[i])) {
+            upserts.push({ seq: start + i, doc: afterSlice[i] });
+        }
+    }
+    const newTotal = start + afterSlice.length;
+    const deleteFromSeq = newTotal < existing.messageCount ? newTotal : null;
+
+    if (upserts.length === 0 && deleteFromSeq === null) {
+        await tx.updateChatHeader(key, {
+            header: docAfter.header,
+            integrity: newIntegrity,
+            updatedAt: now,
+            expectedIntegrity: existing.integrity,
+        });
+    } else {
+        await tx.applyChatMessageMutations(key, {
+            header: docAfter.header,
+            integrity: newIntegrity,
+            updatedAt: now,
+            upserts,
+            deleteFromSeq,
+            messageCount: newTotal,
+            byteDelta: null,
+            expectedIntegrity: existing.integrity,
+        });
+    }
+    return { integrity: newIntegrity, totalMessages: newTotal };
+}
+
 function assertIntegrityMatches(actualIntegrity, expectedIntegrity) {
     if (!actualIntegrity || actualIntegrity !== expectedIntegrity) {
         throw new ConflictError('integrity_mismatch', {
@@ -440,7 +842,7 @@ function assertIntegrityMatches(actualIntegrity, expectedIntegrity) {
 
 function makeIdempotent(ops, doc) {
     return ops.map((op) => {
-        if (op.op !== 'add') return op;
+        if (!op || typeof op !== 'object' || op.op !== 'add' || typeof op.path !== 'string') return op;
         const m = op.path.match(/^\/body\/(\d+)$/);
         if (!m) return op;
         const idx = Number(m[1]);

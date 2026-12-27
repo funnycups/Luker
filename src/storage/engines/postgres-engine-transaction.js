@@ -4,38 +4,29 @@ import {
     chatHeaderWithIntegrity,
     chatLocation,
     normalizeChatTimestampMs,
-    parseChatDocument,
+    parseChatHeader,
     parseChatJson,
 } from './chat-record.js';
 import { registerSqlChatMove } from './chat-move.js';
+import { jsonTypeOf } from './json-value.js';
 import { randomUUID } from 'node:crypto';
 import { findNameMatch } from '../../util.js';
+import {
+    SETTINGS_EXT_SECTION,
+    SETTINGS_ROOT_SECTION,
+    assembleSettingsDocument,
+    assembleWorldDocument,
+    buildChatMessageRows,
+    encodeIndexedGenId,
+    estimateChatJsonlBytes,
+    extractChatMessageGenId,
+    extractChatMessageLukerGenId,
+    isPlainObject,
+    splitChatDocument,
+    splitSettingsDocument,
+    splitWorldDocument,
+} from './doc-partition.js';
 
-// PgTransaction — pg-driver port of MysqlTransaction / SqliteTransaction.
-// Same handler surface and per-kind methods so Repos remain engine-agnostic.
-// Differences from the MySQL version:
-//   - `client.query(sql, params)` returns `{rows, rowCount, ...}` — no array
-//     destructuring; access `.rows` directly and use `.rowCount` for affected-
-//     row checks (mysql2 uses `affectedRows` on the result object).
-//   - Placeholders are `$1, $2, ...` instead of `?`. Written directly into the
-//     SQL strings, no rewriting needed.
-//   - Upsert syntax: `INSERT ... ON CONFLICT (cols) DO UPDATE SET col = EXCLUDED.col`
-//     instead of MySQL's aliased-row form (`AS new ... DO UPDATE SET col =
-//     new.col`). Semantics identical.
-//   - JSONB columns return parsed JS objects from the driver by default;
-//     `coerceJson` defensively handles the rare case where a driver upgrade
-//     starts returning strings, mirroring the MysqlTransaction helper.
-//   - For BIGINT timestamps, postgres-engine.js installs a process-global type
-//     parser converting OID 20 → Number, so updated_at/created_at arrive as JS
-//     numbers (same shape as mysql2 / better-sqlite3).
-//   - chats.integrity is a STORED GENERATED column using `doc #>>
-//     '{header,chat_metadata,integrity}'` (returns text directly, no
-//     UNQUOTE wrapper needed unlike MySQL's JSON_UNQUOTE(JSON_EXTRACT(...))).
-//   - For listGroupsWithChatStats's chat_size, MySQL uses LENGTH(CAST(doc AS
-//     CHAR)); Postgres uses LENGTH(doc::text). Same approximate semantics —
-//     the documented MysqlTransaction caveat (JSON gets re-serialized with
-//     whitespace, so the integer differs from the original JSON.stringify
-//     length) applies equally here.
 export class PgTransaction {
     constructor({ client, handle }) {
         this._client = client;
@@ -63,8 +54,15 @@ export class PgTransaction {
     async listResources(filter)  { return this._h(filter.kind, 'listResources').list(filter); }
 
     async putResourceIfMatch(key, expectedIntegrity, record) {
-        if (key.kind === 'chat' && expectedIntegrity === null) {
-            return { updated: await this._h('chat', 'putResourceIfMatch').put(key, record, { ifAbsent: true }) };
+        if (key.kind === 'chat') {
+            if (expectedIntegrity === null) {
+                return { updated: await this._h('chat', 'putResourceIfMatch').put(key, record, { ifAbsent: true }) };
+            }
+            const existing = await this.getChatHeader(key);
+            if (existing === null) return { updated: false };
+            if (existing.integrity !== expectedIntegrity) return { updated: false };
+            await this.putResource(key, record);
+            return { updated: true };
         }
         const existing = await this.getResource(key);
         if (expectedIntegrity === null) {
@@ -78,24 +76,20 @@ export class PgTransaction {
     }
 }
 
-// pg auto-parses JSONB columns to JS objects, but be defensive: a future
-// connection-flag change or driver upgrade could revert to raw strings. This
-// helper covers both shapes uniformly so each handler keeps a single read
-// path. Returns the parsed object or null on parse failure / non-object.
 function coerceJson(value) {
     if (value == null) return null;
     if (typeof value === 'object') return value;
     if (typeof value !== 'string') return null;
     try {
-        const parsed = JSON.parse(value);
-        return parsed;
+        return JSON.parse(value);
     } catch { return null; }
 }
 
-// Same parity note as MysqlTransaction / SqliteTransaction: group chats may
-// be addressed by `groupId` alone or `name` alone; stored rows always have
-// both populated, so back-fill each from the other before binding to SQL or
-// a later lookup that drops one side won't match.
+function parseJsonStrict(value) {
+    if (typeof value === 'string') return JSON.parse(value);
+    return value;
+}
+
 function chatKeyToParams(key) {
     const isGroup = !!key.isGroup;
     const groupIdRaw = key.groupId != null ? String(key.groupId) : '';
@@ -111,64 +105,114 @@ function chatKeyToParams(key) {
     };
 }
 
+function assertChatKeyShape(key) {
+    if (key.isGroup) {
+        assertSafeRepoNameShape(key.groupId ?? key.name, { field: 'chat.groupId', extension: '.jsonl' });
+    } else {
+        assertSafeRepoNameShape(key.charDir, { field: 'chat.charDir', extension: '' });
+        assertSafeRepoNameShape(key.name, { field: 'chat.name', extension: '.jsonl' });
+    }
+}
+
+function walkObjectField(doc, segments) {
+    let current = doc;
+    let parentType;
+    for (const segment of segments) {
+        if (current === null || typeof current !== 'object' || Array.isArray(current)
+            || !Object.prototype.hasOwnProperty.call(current, segment)) {
+            return { exists: false };
+        }
+        parentType = jsonTypeOf(current);
+        current = current[segment];
+    }
+    return { exists: true, value: current, type: jsonTypeOf(current), parentType };
+}
+
 export function registerChatHandler(tx) {
     const client = tx._client;
 
-    async function readRow(p, { lock = false } = {}) {
+    async function readHeaderRow(p, { lock = false } = {}) {
         const r = await client.query(
-            `SELECT doc::text AS doc, integrity, updated_at, created_at
+            `SELECT header_doc::text AS header_doc, integrity, message_count, body_bytes, updated_at, created_at
              FROM chats WHERE handle=$1 AND char_dir=$2 AND name=$3 AND is_group=$4 AND group_id=$5${lock ? ' FOR UPDATE' : ''}`,
             [p.handle, p.char_dir, p.name, p.is_group, p.group_id],
         );
         return r.rows[0] || null;
     }
 
+    async function upsertMessageRow(p, m) {
+        await client.query(
+            `INSERT INTO chat_messages (handle, char_dir, name, is_group, group_id, seq, doc, gen_id, luker_gen_id, byte_len)
+             VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10)
+             ON CONFLICT (handle, char_dir, name, is_group, group_id, seq)
+             DO UPDATE SET doc = EXCLUDED.doc, gen_id = EXCLUDED.gen_id, luker_gen_id = EXCLUDED.luker_gen_id, byte_len = EXCLUDED.byte_len`,
+            [p.handle, p.char_dir, p.name, p.is_group, p.group_id, m.seq, m.docJson, m.genId, m.lukerGenId, m.byteLen],
+        );
+    }
+
     tx._handlers.set('chat', {
         async get(key) {
             const p = chatKeyToParams(key);
-            const row = await readRow(p);
+            const row = await readHeaderRow(p);
             if (!row) return null;
-            const parsed = parseChatDocument(row.doc, key);
+            const header = parseChatHeader(row.header_doc, key);
+            const msgRes = await client.query(
+                `SELECT seq, doc::text AS doc FROM chat_messages
+                 WHERE handle=$1 AND char_dir=$2 AND name=$3 AND is_group=$4 AND group_id=$5
+                 ORDER BY seq ASC`,
+                [p.handle, p.char_dir, p.name, p.is_group, p.group_id],
+            );
+            const body = msgRes.rows.map((m) => parseChatJson(m.doc, chatLocation(key, `message:${m.seq}`)));
             return {
                 key,
-                header: parsed.header,
-                body: parsed.body,
+                header,
+                body,
                 integrity: row.integrity ?? '',
                 updatedAt: normalizeChatTimestampMs(row.updated_at),
                 createdAt: normalizeChatTimestampMs(row.created_at),
             };
         },
         async put(key, record, { ifAbsent = false } = {}) {
-            if (key.isGroup) {
-                assertSafeRepoNameShape(key.groupId ?? key.name, { field: 'chat.groupId', extension: '.jsonl' });
-            } else {
-                assertSafeRepoNameShape(key.charDir, { field: 'chat.charDir', extension: '' });
-                assertSafeRepoNameShape(key.name, { field: 'chat.name', extension: '.jsonl' });
-            }
+            assertChatKeyShape(key);
             const p = chatKeyToParams(key);
-            const headerWithIntegrity = chatHeaderWithIntegrity(record);
-            const doc = JSON.stringify({ header: headerWithIntegrity, body: record.body });
-            // Preserve existing created_at on upsert; only set fresh on first insert.
-            const existing = await readRow(p);
+            const split = splitChatDocument(record);
+            const existing = await readHeaderRow(p);
             const now = Date.now();
             const updatedAt = normalizeChatTimestampMs(record.updatedAt ?? now);
             const createdAt = normalizeChatTimestampMs(record.createdAt ?? existing?.created_at ?? now);
             if (ifAbsent) {
-                const result = await client.query(`INSERT INTO chats (handle, char_dir, name, is_group, group_id, doc, updated_at, created_at)
-                    VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8)
-                    ON CONFLICT (handle, char_dir, name, is_group, group_id) DO NOTHING`, [p.handle, p.char_dir, p.name, p.is_group, p.group_id, doc, updatedAt, createdAt]);
-                return result.rowCount > 0;
+                const result = await client.query(
+                    `INSERT INTO chats (handle, char_dir, name, is_group, group_id, header_doc, message_count, body_bytes, updated_at, created_at)
+                     VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10)
+                     ON CONFLICT (handle, char_dir, name, is_group, group_id) DO NOTHING`,
+                    [p.handle, p.char_dir, p.name, p.is_group, p.group_id, split.headerJson, split.messageCount, split.bodyBytes, updatedAt, createdAt],
+                );
+                if (result.rowCount === 0) return false;
+                for (const m of split.messages) {
+                    await upsertMessageRow(p, m);
+                }
+                return true;
             }
             await client.query(
-                `INSERT INTO chats (handle, char_dir, name, is_group, group_id, doc, updated_at, created_at)
-                 VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8)
+                `INSERT INTO chats (handle, char_dir, name, is_group, group_id, header_doc, message_count, body_bytes, updated_at, created_at)
+                 VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10)
                  ON CONFLICT (handle, char_dir, name, is_group, group_id)
-                 DO UPDATE SET doc = EXCLUDED.doc, updated_at = EXCLUDED.updated_at`,
-                [p.handle, p.char_dir, p.name, p.is_group, p.group_id, doc, updatedAt, createdAt],
+                 DO UPDATE SET
+                     header_doc = EXCLUDED.header_doc,
+                     message_count = EXCLUDED.message_count,
+                     body_bytes = EXCLUDED.body_bytes,
+                     updated_at = EXCLUDED.updated_at`,
+                [p.handle, p.char_dir, p.name, p.is_group, p.group_id, split.headerJson, split.messageCount, split.bodyBytes, updatedAt, createdAt],
             );
+            await client.query(
+                'DELETE FROM chat_messages WHERE handle=$1 AND char_dir=$2 AND name=$3 AND is_group=$4 AND group_id=$5',
+                [p.handle, p.char_dir, p.name, p.is_group, p.group_id],
+            );
+            for (const m of split.messages) {
+                await upsertMessageRow(p, m);
+            }
         },
         async delete(key) {
-            // FK CASCADE drops chat_states rows automatically when parent row goes.
             const p = chatKeyToParams(key);
             const r = await client.query(
                 'DELETE FROM chats WHERE handle=$1 AND char_dir=$2 AND name=$3 AND is_group=$4 AND group_id=$5',
@@ -220,7 +264,227 @@ export function registerChatHandler(tx) {
         },
     });
 
-    // Sidecar tx methods — direct on tx, matching MysqlTransaction surface.
+    // Incremental chat primitives
+    tx.getChatHeader = async (key, { forUpdate = false } = {}) => {
+        const p = chatKeyToParams(key);
+        const row = await readHeaderRow(p, { lock: forUpdate });
+        if (!row) return null;
+        return {
+            key,
+            header: parseChatHeader(row.header_doc, key),
+            integrity: row.integrity ?? '',
+            messageCount: Number(row.message_count) || 0,
+            bodyBytes: Number(row.body_bytes) || 0,
+            updatedAt: normalizeChatTimestampMs(row.updated_at),
+            createdAt: normalizeChatTimestampMs(row.created_at),
+        };
+    };
+
+    tx.getChatInfo = async (key) => {
+        const p = chatKeyToParams(key);
+        const row = await readHeaderRow(p);
+        if (!row) return null;
+        const header = parseChatHeader(row.header_doc, key);
+        const messageCount = Number(row.message_count) || 0;
+        const bodyBytes = Number(row.body_bytes) || 0;
+        let lastMessage = null;
+        if (messageCount > 0) {
+            const tailRes = await client.query(
+                `SELECT seq, doc::text AS doc FROM chat_messages
+                 WHERE handle=$1 AND char_dir=$2 AND name=$3 AND is_group=$4 AND group_id=$5
+                 ORDER BY seq DESC LIMIT 1`,
+                [p.handle, p.char_dir, p.name, p.is_group, p.group_id],
+            );
+            if (tailRes.rows[0]) {
+                lastMessage = parseChatJson(tailRes.rows[0].doc, chatLocation(key, `message:${tailRes.rows[0].seq}`));
+            }
+        }
+        return {
+            key,
+            header,
+            integrity: row.integrity ?? '',
+            messageCount,
+            byteSize: estimateChatJsonlBytes(row.header_doc, bodyBytes, messageCount),
+            lastMessage,
+            updatedAt: normalizeChatTimestampMs(row.updated_at),
+            createdAt: normalizeChatTimestampMs(row.created_at),
+        };
+    };
+
+    tx.getChatMessagesBySeq = async (key, seqs) => {
+        const out = new Map();
+        if (!Array.isArray(seqs) || seqs.length === 0) return out;
+        const unique = [...new Set(seqs.filter((n) => Number.isInteger(n) && n >= 0))];
+        if (unique.length === 0) return out;
+        const p = chatKeyToParams(key);
+        const r = await client.query(
+            `SELECT seq, doc::text AS doc FROM chat_messages
+             WHERE handle=$1 AND char_dir=$2 AND name=$3 AND is_group=$4 AND group_id=$5 AND seq = ANY($6::int[])`,
+            [p.handle, p.char_dir, p.name, p.is_group, p.group_id, unique],
+        );
+        for (const row of r.rows) {
+            out.set(Number(row.seq), parseChatJson(row.doc, chatLocation(key, `message:${row.seq}`)));
+        }
+        return out;
+    };
+
+    tx.getChatMessagesRange = async (key, fromSeq = 0) => {
+        const p = chatKeyToParams(key);
+        const start = Math.max(0, Number(fromSeq) || 0);
+        const r = await client.query(
+            `SELECT seq, doc::text AS doc FROM chat_messages
+             WHERE handle=$1 AND char_dir=$2 AND name=$3 AND is_group=$4 AND group_id=$5 AND seq >= $6
+             ORDER BY seq ASC`,
+            [p.handle, p.char_dir, p.name, p.is_group, p.group_id, start],
+        );
+        return r.rows.map((row) => ({
+            seq: Number(row.seq),
+            doc: parseChatJson(row.doc, chatLocation(key, `message:${row.seq}`)),
+        }));
+    };
+
+    tx.getLastChatMessage = async (key) => {
+        const p = chatKeyToParams(key);
+        const r = await client.query(
+            `SELECT seq, doc::text AS doc FROM chat_messages
+             WHERE handle=$1 AND char_dir=$2 AND name=$3 AND is_group=$4 AND group_id=$5
+             ORDER BY seq DESC LIMIT 1`,
+            [p.handle, p.char_dir, p.name, p.is_group, p.group_id],
+        );
+        if (!r.rows[0]) return null;
+        return {
+            seq: Number(r.rows[0].seq),
+            doc: parseChatJson(r.rows[0].doc, chatLocation(key, `message:${r.rows[0].seq}`)),
+        };
+    };
+
+    tx.findChatMessagesByGenIds = async (key, { genIds = [], lukerGenIds = [] } = {}) => {
+        const matchedGenIds = new Set();
+        const matchedLukerGenIds = new Set();
+        const p = chatKeyToParams(key);
+
+        if (genIds.length > 0) {
+            const wantRaw = new Set(genIds.filter((s) => typeof s === 'string' && s.length > 0));
+            const tokens = [...new Set([...wantRaw].map(encodeIndexedGenId).filter(Boolean))];
+            if (tokens.length > 0) {
+                const r = await client.query(
+                    `SELECT seq, doc::text AS doc FROM chat_messages
+                     WHERE handle=$1 AND char_dir=$2 AND name=$3 AND is_group=$4 AND group_id=$5 AND gen_id = ANY($6::text[])`,
+                    [p.handle, p.char_dir, p.name, p.is_group, p.group_id, tokens],
+                );
+                for (const row of r.rows) {
+                    const msg = parseChatJson(row.doc, chatLocation(key, `message:${row.seq}`));
+                    const gid = extractChatMessageGenId(msg);
+                    if (gid && wantRaw.has(gid)) matchedGenIds.add(gid);
+                }
+            }
+        }
+
+        if (lukerGenIds.length > 0) {
+            const wantRaw = new Set(lukerGenIds.map((s) => String(s || '').trim()).filter(Boolean));
+            const tokens = [...new Set([...wantRaw].map(encodeIndexedGenId).filter(Boolean))];
+            if (tokens.length > 0) {
+                const r = await client.query(
+                    `SELECT seq, doc::text AS doc FROM chat_messages
+                     WHERE handle=$1 AND char_dir=$2 AND name=$3 AND is_group=$4 AND group_id=$5 AND luker_gen_id = ANY($6::text[])`,
+                    [p.handle, p.char_dir, p.name, p.is_group, p.group_id, tokens],
+                );
+                for (const row of r.rows) {
+                    const msg = parseChatJson(row.doc, chatLocation(key, `message:${row.seq}`));
+                    const lgid = extractChatMessageLukerGenId(msg);
+                    if (lgid && wantRaw.has(lgid)) matchedLukerGenIds.add(lgid);
+                }
+            }
+        }
+
+        return { matchedGenIds, matchedLukerGenIds };
+    };
+
+    tx.appendChatMessages = async (key, { header, integrity, messages, updatedAt }) => {
+        assertChatKeyShape(key);
+        const p = chatKeyToParams(key);
+        const existing = await readHeaderRow(p, { lock: true });
+        if (!existing) throw new NotFoundError('chat', key);
+        const startSeq = Number(existing.message_count) || 0;
+        const { rows, totalBytes } = buildChatMessageRows(messages, startSeq);
+        for (const m of rows) {
+            await upsertMessageRow(p, m);
+        }
+        const headerJson = JSON.stringify(chatHeaderWithIntegrity({ header, integrity }));
+        const nextCount = startSeq + rows.length;
+        const nextBytes = (Number(existing.body_bytes) || 0) + totalBytes;
+        const ts = normalizeChatTimestampMs(updatedAt ?? Date.now());
+        await client.query(
+            `UPDATE chats SET header_doc = $1::jsonb, message_count = $2, body_bytes = $3, updated_at = $4
+             WHERE handle=$5 AND char_dir=$6 AND name=$7 AND is_group=$8 AND group_id=$9`,
+            [headerJson, nextCount, nextBytes, ts, p.handle, p.char_dir, p.name, p.is_group, p.group_id],
+        );
+    };
+
+    tx.updateChatHeader = async (key, { header, integrity, updatedAt }) => {
+        assertChatKeyShape(key);
+        const p = chatKeyToParams(key);
+        const headerJson = JSON.stringify(chatHeaderWithIntegrity({ header, integrity }));
+        const ts = normalizeChatTimestampMs(updatedAt ?? Date.now());
+        const r = await client.query(
+            `UPDATE chats SET header_doc = $1::jsonb, updated_at = $2
+             WHERE handle=$3 AND char_dir=$4 AND name=$5 AND is_group=$6 AND group_id=$7`,
+            [headerJson, ts, p.handle, p.char_dir, p.name, p.is_group, p.group_id],
+        );
+        if (r.rowCount === 0) throw new NotFoundError('chat', key);
+    };
+
+    tx.applyChatMessageMutations = async (key, {
+        header,
+        integrity,
+        updatedAt,
+        upserts = [],
+        deleteFromSeq = null,
+        messageCount,
+        byteDelta = null,
+    }) => {
+        assertChatKeyShape(key);
+        const p = chatKeyToParams(key);
+        const existing = await readHeaderRow(p, { lock: true });
+        if (!existing) throw new NotFoundError('chat', key);
+
+        if (deleteFromSeq !== null && deleteFromSeq >= 0) {
+            await client.query(
+                `DELETE FROM chat_messages
+                 WHERE handle=$1 AND char_dir=$2 AND name=$3 AND is_group=$4 AND group_id=$5 AND seq >= $6`,
+                [p.handle, p.char_dir, p.name, p.is_group, p.group_id, deleteFromSeq],
+            );
+        }
+
+        for (const item of upserts) {
+            const docJson = JSON.stringify(item.doc);
+            const byteLen = Buffer.byteLength(docJson, 'utf8');
+            const genId = encodeIndexedGenId(extractChatMessageGenId(item.doc));
+            const lukerGenId = encodeIndexedGenId(extractChatMessageLukerGenId(item.doc));
+            await upsertMessageRow(p, { seq: item.seq, docJson, genId, lukerGenId, byteLen });
+        }
+
+        let nextBodyBytes;
+        if (typeof byteDelta === 'number' && Number.isFinite(byteDelta) && deleteFromSeq === null) {
+            nextBodyBytes = Math.max(0, (Number(existing.body_bytes) || 0) + byteDelta);
+        } else {
+            const sumRes = await client.query(
+                `SELECT COALESCE(SUM(byte_len), 0) AS total_bytes FROM chat_messages
+                 WHERE handle=$1 AND char_dir=$2 AND name=$3 AND is_group=$4 AND group_id=$5`,
+                [p.handle, p.char_dir, p.name, p.is_group, p.group_id],
+            );
+            nextBodyBytes = Number(sumRes.rows[0]?.total_bytes) || 0;
+        }
+
+        const headerJson = JSON.stringify(chatHeaderWithIntegrity({ header, integrity }));
+        const ts = normalizeChatTimestampMs(updatedAt ?? Date.now());
+        await client.query(
+            `UPDATE chats SET header_doc = $1::jsonb, message_count = $2, body_bytes = $3, updated_at = $4
+             WHERE handle=$5 AND char_dir=$6 AND name=$7 AND is_group=$8 AND group_id=$9`,
+            [headerJson, messageCount, nextBodyBytes, ts, p.handle, p.char_dir, p.name, p.is_group, p.group_id],
+        );
+    };
+
     tx.hasChatResource = async chatKey => {
         const p = chatKeyToParams(chatKey);
         const result = await client.query('SELECT 1 FROM chats WHERE handle=$1 AND char_dir=$2 AND name=$3 AND is_group=$4 AND group_id=$5', [p.handle, p.char_dir, p.name, p.is_group, p.group_id]);
@@ -244,9 +508,6 @@ export function registerChatHandler(tx) {
 
     tx.putChatState = async (chatKey, namespace, doc, { ifAbsent = false } = {}) => {
         const p = chatKeyToParams(chatKey);
-        // Precheck parent exists so we raise a typed NotFoundError instead of
-        // bubbling Postgres's raw FK error (foreign_key_violation, SQLSTATE
-        // 23503). Same STRICT behavior as MysqlTransaction.
         const parentRows = await client.query(
             'SELECT 1 FROM chats WHERE handle=$1 AND char_dir=$2 AND name=$3 AND is_group=$4 AND group_id=$5',
             [p.handle, p.char_dir, p.name, p.is_group, p.group_id],
@@ -259,9 +520,12 @@ export function registerChatHandler(tx) {
             });
         }
         if (ifAbsent) {
-            const result = await client.query(`INSERT INTO chat_states (handle, char_dir, name, is_group, group_id, namespace, doc)
-                VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)
-                ON CONFLICT (handle, char_dir, name, is_group, group_id, namespace) DO NOTHING`, [p.handle, p.char_dir, p.name, p.is_group, p.group_id, namespace, JSON.stringify(doc)]);
+            const result = await client.query(
+                `INSERT INTO chat_states (handle, char_dir, name, is_group, group_id, namespace, doc)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)
+                 ON CONFLICT (handle, char_dir, name, is_group, group_id, namespace) DO NOTHING`,
+                [p.handle, p.char_dir, p.name, p.is_group, p.group_id, namespace, JSON.stringify(doc)],
+            );
             if (result.rowCount === 0) throw new ConflictError('rename_target_exists', { ...chatKey, namespace });
             return;
         }
@@ -296,74 +560,157 @@ export function registerChatHandler(tx) {
 
     const params = key => { const p = chatKeyToParams(key); return [p.handle, p.char_dir, p.name, p.is_group, p.group_id]; };
     registerSqlChatMove(tx, {
-        readParent: key => readRow(chatKeyToParams(key), { lock: true }),
-        readStates: async key => (await client.query(`SELECT namespace, doc::text AS doc FROM chat_states
-            WHERE handle=$1 AND char_dir=$2 AND name=$3 AND is_group=$4 AND group_id=$5 FOR UPDATE`, params(key))).rows,
-        insertParent: async (key, row) => (await client.query(`INSERT INTO chats (handle, char_dir, name, is_group, group_id, doc, updated_at, created_at)
-            VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8)
-            ON CONFLICT (handle, char_dir, name, is_group, group_id) DO NOTHING`, [...params(key), row.doc, row.updated_at, row.created_at])).rowCount > 0,
-        insertState: async (key, state) => (await client.query(`INSERT INTO chat_states (handle, char_dir, name, is_group, group_id, namespace, doc)
-            VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)
-            ON CONFLICT (handle, char_dir, name, is_group, group_id, namespace) DO NOTHING`, [...params(key), state.namespace, state.doc])).rowCount > 0,
+        readParent: key => readHeaderRow(chatKeyToParams(key), { lock: true }),
+        readMessages: async key => (await client.query(
+            `SELECT seq, doc::text AS doc, gen_id, luker_gen_id, byte_len FROM chat_messages
+             WHERE handle=$1 AND char_dir=$2 AND name=$3 AND is_group=$4 AND group_id=$5 ORDER BY seq ASC FOR UPDATE`,
+            params(key),
+        )).rows,
+        readStates: async key => (await client.query(
+            `SELECT namespace, doc::text AS doc FROM chat_states
+             WHERE handle=$1 AND char_dir=$2 AND name=$3 AND is_group=$4 AND group_id=$5 FOR UPDATE`,
+            params(key),
+        )).rows,
+        insertParent: async (key, row) => (await client.query(
+            `INSERT INTO chats (handle, char_dir, name, is_group, group_id, header_doc, message_count, body_bytes, updated_at, created_at)
+             VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10)
+             ON CONFLICT (handle, char_dir, name, is_group, group_id) DO NOTHING`,
+            [...params(key), row.header_doc, row.message_count, row.body_bytes, row.updated_at, row.created_at],
+        )).rowCount > 0,
+        insertMessage: async (key, m) => (await client.query(
+            `INSERT INTO chat_messages (handle, char_dir, name, is_group, group_id, seq, doc, gen_id, luker_gen_id, byte_len)
+             VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10)
+             ON CONFLICT (handle, char_dir, name, is_group, group_id, seq) DO NOTHING`,
+            [...params(key), m.seq, m.doc, m.gen_id, m.luker_gen_id, m.byte_len],
+        )).rowCount > 0,
+        insertState: async (key, state) => (await client.query(
+            `INSERT INTO chat_states (handle, char_dir, name, is_group, group_id, namespace, doc)
+             VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)
+             ON CONFLICT (handle, char_dir, name, is_group, group_id, namespace) DO NOTHING`,
+            [...params(key), state.namespace, state.doc],
+        )).rowCount > 0,
         deleteParent: key => client.query('DELETE FROM chats WHERE handle=$1 AND char_dir=$2 AND name=$3 AND is_group=$4 AND group_id=$5', params(key)),
     });
 }
 
 export function registerSettingsHandler(tx) {
     const client = tx._client;
+
+    async function parentExists(handle) {
+        const r = await client.query('SELECT 1 FROM settings WHERE handle=$1', [handle]);
+        return r.rows.length > 0;
+    }
+
+    async function loadFreshSettings(handle) {
+        if (!(await parentExists(handle))) return null;
+        const r = await client.query(
+            'SELECT section, entry_key, doc::text AS doc FROM settings_entries WHERE handle=$1',
+            [handle],
+        );
+        const parsed = r.rows.map((row) => ({
+            section: row.section,
+            entryKey: row.entry_key,
+            doc: parseJsonStrict(row.doc),
+        }));
+        return assembleSettingsDocument(parsed);
+    }
+
+    async function readDirectField(handle, segments) {
+        if (!(await parentExists(handle))) return { exists: false };
+        if (segments.length === 0) {
+            const full = await loadFreshSettings(handle);
+            return full === null ? { exists: false } : { exists: true, value: full, type: jsonTypeOf(full) };
+        }
+        const top = segments[0];
+        if (top === SETTINGS_EXT_SECTION) {
+            if (segments.length === 1) {
+                const sentinel = await client.query(
+                    'SELECT doc::text AS doc FROM settings_entries WHERE handle=$1 AND section=$2 AND entry_key=$3',
+                    [handle, SETTINGS_ROOT_SECTION, SETTINGS_EXT_SECTION],
+                );
+                if (sentinel.rows.length) {
+                    const parsed = parseJsonStrict(sentinel.rows[0].doc);
+                    return { exists: true, value: parsed, type: jsonTypeOf(parsed) };
+                }
+                const extRes = await client.query(
+                    'SELECT entry_key, doc::text AS doc FROM settings_entries WHERE handle=$1 AND section=$2',
+                    [handle, SETTINGS_EXT_SECTION],
+                );
+                if (extRes.rows.length === 0) return { exists: false };
+                const extObj = {};
+                for (const row of extRes.rows) extObj[row.entry_key] = parseJsonStrict(row.doc);
+                return { exists: true, value: extObj, type: 'object' };
+            }
+            const extRes = await client.query(
+                'SELECT doc::text AS doc FROM settings_entries WHERE handle=$1 AND section=$2 AND entry_key=$3',
+                [handle, SETTINGS_EXT_SECTION, segments[1]],
+            );
+            if (!extRes.rows.length) return { exists: false };
+            const extVal = parseJsonStrict(extRes.rows[0].doc);
+            if (segments.length === 2) {
+                return { exists: true, value: extVal, type: jsonTypeOf(extVal), parentType: 'object' };
+            }
+            return walkObjectField(extVal, segments.slice(2));
+        }
+
+        const rootRes = await client.query(
+            'SELECT doc::text AS doc FROM settings_entries WHERE handle=$1 AND section=$2 AND entry_key=$3',
+            [handle, SETTINGS_ROOT_SECTION, top],
+        );
+        if (!rootRes.rows.length) return { exists: false };
+        const rootVal = parseJsonStrict(rootRes.rows[0].doc);
+        if (segments.length === 1) {
+            return { exists: true, value: rootVal, type: jsonTypeOf(rootVal), parentType: 'object' };
+        }
+        return walkObjectField(rootVal, segments.slice(1));
+    }
+
     tx._handlers.set('settings', {
         async get(key) {
-            const r = await client.query('SELECT doc::text AS doc FROM settings WHERE handle=$1', [key.handle]);
-            if (!r.rows.length) return null;
-            const raw = r.rows[0].doc;
-            return typeof raw === 'string' ? JSON.parse(raw) : raw;
+            return loadFreshSettings(key.handle);
         },
         async read(key) {
-            const r = await client.query('SELECT doc::text AS doc FROM settings WHERE handle=$1', [key.handle]);
-            if (!r.rows.length) return { exists: false };
-            const raw = r.rows[0].doc;
-            const value = typeof raw === 'string' ? JSON.parse(raw) : raw;
+            const value = await loadFreshSettings(key.handle);
+            if (value === null) return { exists: false };
             return { exists: true, valid: true, value };
         },
         async getResourceField(key, segments) {
-            const r = await client.query(
-                `SELECT CASE
-                    WHEN coalesce(array_length($2::text[], 1), 0) = 0
-                      OR (SELECT bool_and(jsonb_typeof(doc #> ($2::text[])[1:i]) = 'object')
-                          FROM generate_series(0, array_length($2::text[], 1) - 1) AS i)
-                    THEN jsonb_typeof(doc #> $2::text[])
-                 END AS type,
-                 doc #> $2::text[] AS value
-                 FROM settings WHERE handle=$1`,
-                [key.handle, segments],
-            );
-            if (!r.rows.length || r.rows[0].type == null) return { exists: false };
-            return {
-                exists: true,
-                value: r.rows[0].value,
-                type: String(r.rows[0].type),
-            };
+            return readDirectField(key.handle, segments);
         },
         async getResourceFieldType(key, segments) {
-            const r = await client.query(
-                `SELECT CASE
-                    WHEN coalesce(array_length($2::text[], 1), 0) = 0
-                      OR (SELECT bool_and(jsonb_typeof(doc #> ($2::text[])[1:i]) = 'object')
-                          FROM generate_series(0, array_length($2::text[], 1) - 1) AS i)
-                    THEN jsonb_typeof(doc #> $2::text[])
-                 END AS type
-                 FROM settings WHERE handle=$1`,
-                [key.handle, segments],
-            );
-            if (!r.rows.length || r.rows[0].type == null) return { exists: false };
-            return { exists: true, type: String(r.rows[0].type) };
+            if (segments.length === 1 && segments[0] === SETTINGS_EXT_SECTION) {
+                if (!(await parentExists(key.handle))) return { exists: false };
+                const sentinel = await client.query(
+                    'SELECT doc::text AS doc FROM settings_entries WHERE handle=$1 AND section=$2 AND entry_key=$3',
+                    [key.handle, SETTINGS_ROOT_SECTION, SETTINGS_EXT_SECTION],
+                );
+                if (sentinel.rows.length) {
+                    return { exists: true, type: jsonTypeOf(parseJsonStrict(sentinel.rows[0].doc)) };
+                }
+                const anyExt = await client.query(
+                    'SELECT 1 FROM settings_entries WHERE handle=$1 AND section=$2 LIMIT 1',
+                    [key.handle, SETTINGS_EXT_SECTION],
+                );
+                return anyExt.rows.length > 0 ? { exists: true, type: 'object' } : { exists: false };
+            }
+            const resolved = await readDirectField(key.handle, segments);
+            if (!resolved.exists) return { exists: false };
+            return { exists: true, type: resolved.type };
         },
         async put(key, record) {
             await client.query(
-                `INSERT INTO settings (handle, doc, updated_at) VALUES ($1, $2::jsonb, $3)
-                 ON CONFLICT (handle) DO UPDATE SET doc = EXCLUDED.doc, updated_at = EXCLUDED.updated_at`,
-                [key.handle, JSON.stringify(record.doc), Date.now()],
+                `INSERT INTO settings (handle, updated_at) VALUES ($1, $2)
+                 ON CONFLICT (handle) DO UPDATE SET updated_at = EXCLUDED.updated_at`,
+                [key.handle, Date.now()],
             );
+            await client.query('DELETE FROM settings_entries WHERE handle=$1', [key.handle]);
+            for (const entry of splitSettingsDocument(record.doc)) {
+                await client.query(
+                    `INSERT INTO settings_entries (handle, section, entry_key, doc) VALUES ($1, $2, $3, $4::jsonb)
+                     ON CONFLICT (handle, section, entry_key) DO UPDATE SET doc = EXCLUDED.doc`,
+                    [key.handle, entry.section, entry.entryKey, entry.docJson],
+                );
+            }
         },
         async delete(key) {
             const r = await client.query('DELETE FROM settings WHERE handle=$1', [key.handle]);
@@ -371,8 +718,85 @@ export function registerSettingsHandler(tx) {
         },
         list() { throw new Error('PgTransaction.list: settings is a singleton'); },
     });
+
     tx.getResourceField = (key, segments) => tx._h('settings', 'getResourceField').getResourceField(key, segments);
     tx.getResourceFieldType = (key, segments) => tx._h('settings', 'getResourceFieldType').getResourceFieldType(key, segments);
+    tx.hasSettingsResource = (handle) => parentExists(handle);
+
+    tx.getSettingsEntries = async (handle, { rootKeys = [], extKeys = [], loadAllExt = false } = {}) => {
+        if (!(await parentExists(handle))) {
+            return { exists: false, rows: [], hasOtherExtKeys: false };
+        }
+        const rows = [];
+        const uniqueRoot = [...new Set(rootKeys)];
+        if (uniqueRoot.length > 0) {
+            const res = await client.query(
+                `SELECT section, entry_key, doc::text AS doc FROM settings_entries
+                 WHERE handle=$1 AND section='' AND entry_key = ANY($2::text[])`,
+                [handle, uniqueRoot],
+            );
+            for (const r of res.rows) {
+                rows.push({ section: r.section, entryKey: r.entry_key, doc: parseJsonStrict(r.doc) });
+            }
+        }
+        let hasOtherExtKeys = false;
+        if (loadAllExt) {
+            const res = await client.query(
+                'SELECT section, entry_key, doc::text AS doc FROM settings_entries WHERE handle=$1 AND section=$2',
+                [handle, SETTINGS_EXT_SECTION],
+            );
+            for (const r of res.rows) {
+                rows.push({ section: r.section, entryKey: r.entry_key, doc: parseJsonStrict(r.doc) });
+            }
+        } else {
+            const uniqueExt = [...new Set(extKeys)];
+            if (uniqueExt.length > 0) {
+                const res = await client.query(
+                    `SELECT section, entry_key, doc::text AS doc FROM settings_entries
+                     WHERE handle=$1 AND section=$2 AND entry_key = ANY($3::text[])`,
+                    [handle, SETTINGS_EXT_SECTION, uniqueExt],
+                );
+                for (const r of res.rows) {
+                    rows.push({ section: r.section, entryKey: r.entry_key, doc: parseJsonStrict(r.doc) });
+                }
+                const other = await client.query(
+                    `SELECT 1 FROM settings_entries
+                     WHERE handle=$1 AND section=$2 AND NOT (entry_key = ANY($3::text[])) LIMIT 1`,
+                    [handle, SETTINGS_EXT_SECTION, uniqueExt],
+                );
+                hasOtherExtKeys = other.rows.length > 0;
+            }
+        }
+        return { exists: true, rows, hasOtherExtKeys };
+    };
+
+    tx.patchSettingsEntries = async (handle, {
+        upserts = [],
+        deletes = [],
+        deleteAllExtSection = false,
+        updatedAt = Date.now(),
+    } = {}) => {
+        if (!(await parentExists(handle))) {
+            throw new NotFoundError('settings', { handle });
+        }
+        if (deleteAllExtSection) {
+            await client.query('DELETE FROM settings_entries WHERE handle=$1 AND section=$2', [handle, SETTINGS_EXT_SECTION]);
+        }
+        for (const del of deletes) {
+            await client.query(
+                'DELETE FROM settings_entries WHERE handle=$1 AND section=$2 AND entry_key=$3',
+                [handle, del.section, del.entryKey],
+            );
+        }
+        for (const up of upserts) {
+            await client.query(
+                `INSERT INTO settings_entries (handle, section, entry_key, doc) VALUES ($1, $2, $3, $4::jsonb)
+                 ON CONFLICT (handle, section, entry_key) DO UPDATE SET doc = EXCLUDED.doc`,
+                [handle, up.section, up.entryKey, up.docJson],
+            );
+        }
+        await client.query('UPDATE settings SET updated_at=$1 WHERE handle=$2', [updatedAt, handle]);
+    };
 }
 
 function presetKeyToParams(key) {
@@ -422,7 +846,6 @@ export function registerPresetHandler(tx) {
         },
         async delete(key) {
             const p = presetKeyToParams(key);
-            // Cascade sidecars manually (no FK on preset_states; mirrors SQLite/MySQL).
             await client.query(
                 'DELETE FROM preset_states WHERE handle=$1 AND dir_key=$2 AND name=$3',
                 [p.handle, p.dir_key, p.name],
@@ -463,9 +886,6 @@ export function registerPresetHandler(tx) {
 
     tx.putPresetState = async (key, namespace, doc) => {
         const p = presetKeyToParams(key);
-        // PERMISSIVE: no parent-exists precheck (matches FsTransaction,
-        // SqliteTransaction, and MysqlTransaction; the schema's missing FK on
-        // preset_states is the structural counterpart of this policy).
         await client.query(
             `INSERT INTO preset_states (handle, dir_key, name, namespace, doc) VALUES ($1, $2, $3, $4, $5::jsonb)
              ON CONFLICT (handle, dir_key, name, namespace) DO UPDATE SET doc = EXCLUDED.doc`,
@@ -508,59 +928,73 @@ export function registerWorldInfoHandler(tx) {
         if (catalog) return findNameMatch(catalog, requested) || null;
         const trimmed = String(requested || '').trim();
         if (!trimmed) return null;
-        // Exact match first (cheap path; VARCHAR comparison in Postgres is
-        // case-sensitive and byte-exact by default).
         const exactRows = await client.query(
             'SELECT name FROM worlds WHERE handle=$1 AND name=$2',
             [handle, trimmed],
         );
         if (exactRows.rows.length) return exactRows.rows[0].name;
-        // Tolerant fallback via normalizeLookupText (NFC + variation-selector strip).
         const all = await listAllNames(handle);
         return findNameMatch(all.map(row => row.name), trimmed) || null;
+    }
+
+    async function readAssembledWorld(handle, canonical) {
+        const r = await client.query(
+            'SELECT meta_doc::text AS meta_doc FROM worlds WHERE handle=$1 AND name=$2',
+            [handle, canonical],
+        );
+        if (!r.rows.length) return { exists: false };
+        const parsedMeta = coerceJson(r.rows[0].meta_doc);
+        if (!isPlainObject(parsedMeta)) {
+            return { exists: true, valid: false, canonical };
+        }
+        const entryRes = await client.query(
+            'SELECT entry_key, doc::text AS doc FROM world_entries WHERE handle=$1 AND world_name=$2',
+            [handle, canonical],
+        );
+        try {
+            const parsedEntries = entryRes.rows.map((row) => ({
+                entryKey: row.entry_key,
+                doc: parseJsonStrict(row.doc),
+            }));
+            const value = assembleWorldDocument(parsedMeta, parsedEntries);
+            return { exists: true, valid: true, canonical, value, cacheEntry: null };
+        } catch {
+            return { exists: true, valid: false, canonical };
+        }
     }
 
     tx._handlers.set('world', {
         async get(key) {
             const canonical = await resolveCanonical(key.handle, key.name);
             if (canonical == null) return null;
-            const r = await client.query(
-                'SELECT doc FROM worlds WHERE handle=$1 AND name=$2',
-                [key.handle, canonical],
-            );
-            if (!r.rows.length) return null;
-            const parsed = coerceJson(r.rows[0].doc);
-            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-            return parsed;
+            const env = await readAssembledWorld(key.handle, canonical);
+            return env.exists && env.valid ? env.value : null;
         },
         async read(key) {
             const canonical = await resolveCanonical(key.handle, key.name);
             if (canonical == null) return { exists: false };
-            const r = await client.query(
-                'SELECT doc FROM worlds WHERE handle=$1 AND name=$2',
-                [key.handle, canonical],
-            );
-            if (!r.rows.length) return { exists: false };
-            const parsed = coerceJson(r.rows[0].doc);
-            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-                return { exists: true, valid: false, canonical };
-            }
-            return { exists: true, valid: true, canonical, value: parsed, cacheEntry: null };
+            return readAssembledWorld(key.handle, canonical);
         },
         async put(key, record) {
             assertSafeRepoNameShape(key.name, { field: 'world.name' });
-            // Match FS behavior: if a tolerant match exists under a different
-            // name, overwrite THAT one (so users can't accidentally create a
-            // visually-identical-but-byte-distinct duplicate).
             const canonical = await resolveCanonical(key.handle, key.name);
             const targetName = canonical ?? String(key.name || '').trim();
             if (!targetName) throw new Error(`world put: invalid name ${key.name}`);
             const revision = randomUUID();
+            const split = splitWorldDocument(record.doc);
             await client.query(
-                `INSERT INTO worlds (handle, name, doc, updated_at, revision) VALUES ($1, $2, $3::jsonb, $4, $5)
-                 ON CONFLICT (handle, name) DO UPDATE SET doc = EXCLUDED.doc, updated_at = EXCLUDED.updated_at, revision = EXCLUDED.revision`,
-                [key.handle, targetName, JSON.stringify(record.doc), Date.now(), revision],
+                `INSERT INTO worlds (handle, name, meta_doc, updated_at, revision) VALUES ($1, $2, $3::jsonb, $4, $5)
+                 ON CONFLICT (handle, name) DO UPDATE SET meta_doc = EXCLUDED.meta_doc, updated_at = EXCLUDED.updated_at, revision = EXCLUDED.revision`,
+                [key.handle, targetName, split.metaJson, Date.now(), revision],
             );
+            await client.query('DELETE FROM world_entries WHERE handle=$1 AND world_name=$2', [key.handle, targetName]);
+            for (const entry of split.entries) {
+                await client.query(
+                    `INSERT INTO world_entries (handle, world_name, entry_key, doc) VALUES ($1, $2, $3, $4::jsonb)
+                     ON CONFLICT (handle, world_name, entry_key) DO UPDATE SET doc = EXCLUDED.doc`,
+                    [key.handle, targetName, entry.entryKey, entry.docJson],
+                );
+            }
             return revision;
         },
         async delete(key, { expectedVersion, resolvedTarget } = {}) {
@@ -579,10 +1013,10 @@ export function registerWorldInfoHandler(tx) {
         async list(filter) {
             const r = await client.query(
                 `SELECT name,
-                        CASE WHEN jsonb_typeof(doc) = 'object' AND jsonb_typeof(doc->'name') = 'string'
-                             THEN doc->>'name' END AS display_name,
-                        CASE WHEN jsonb_typeof(doc) = 'object' AND jsonb_typeof(doc->'extensions') = 'object'
-                             THEN doc->'extensions' END AS extensions
+                        CASE WHEN jsonb_typeof(meta_doc) = 'object' AND jsonb_typeof(meta_doc->'name') = 'string'
+                             THEN meta_doc->>'name' END AS display_name,
+                        CASE WHEN jsonb_typeof(meta_doc) = 'object' AND jsonb_typeof(meta_doc->'extensions') = 'object'
+                             THEN meta_doc->'extensions' END AS extensions
                  FROM worlds WHERE handle=$1 ORDER BY name ASC`,
                 [filter.handle],
             );
@@ -608,7 +1042,6 @@ export function registerWorldInfoHandler(tx) {
         return r.rows.map((row) => row.name);
     };
 
-    // Returns the canonical world name (no extension) — what WorldInfoRepo.get/save expect.
     tx.resolveWorldName = async (key) => resolveCanonical(key.handle, key.name);
     tx.captureWorldInfoIdentity = async handle => {
         const names = (await listAllNames(handle)).map(row => row.name);
@@ -625,6 +1058,83 @@ export function registerWorldInfoHandler(tx) {
         if (canonical == null) return null;
         const r = await client.query('SELECT revision FROM worlds WHERE handle=$1 AND name=$2', [key.handle, canonical]);
         return r.rows[0]?.revision ?? null;
+    };
+
+    tx.getWorldMeta = async (key) => {
+        const canonical = await resolveCanonical(key.handle, key.name);
+        if (canonical == null) return { exists: false };
+        const r = await client.query(
+            'SELECT meta_doc::text AS meta_doc FROM worlds WHERE handle=$1 AND name=$2',
+            [key.handle, canonical],
+        );
+        if (!r.rows.length) return { exists: false };
+        const parsed = coerceJson(r.rows[0].meta_doc);
+        if (!isPlainObject(parsed)) return { exists: true, valid: false, canonical };
+        return { exists: true, valid: true, canonical, metaDoc: parsed };
+    };
+
+    tx.getWorldEntries = async (key, canonical, entryKeys) => {
+        const unique = [...new Set(entryKeys)];
+        if (unique.length === 0) return [];
+        const r = await client.query(
+            `SELECT entry_key, doc::text AS doc FROM world_entries
+             WHERE handle=$1 AND world_name=$2 AND entry_key = ANY($3::text[])`,
+            [key.handle, canonical, unique],
+        );
+        return r.rows.map((row) => ({ entryKey: row.entry_key, doc: parseJsonStrict(row.doc) }));
+    };
+
+    tx.patchWorldEntries = async (key, canonical, {
+        metaDoc = null,
+        upserts = [],
+        deletes = [],
+        replaceAllEntries = false,
+        updatedAt = Date.now(),
+    } = {}) => {
+        assertSafeRepoNameShape(key.name, { field: 'world.name' });
+        const targetName = canonical ?? String(key.name || '').trim();
+        if (!targetName) throw new Error(`world patch: invalid name ${key.name}`);
+        const revision = randomUUID();
+
+        const parentRes = await client.query(
+            'SELECT 1 FROM worlds WHERE handle=$1 AND name=$2',
+            [key.handle, targetName],
+        );
+        if (!parentRes.rows.length) {
+            await client.query(
+                'INSERT INTO worlds (handle, name, meta_doc, updated_at, revision) VALUES ($1, $2, $3::jsonb, $4, $5)',
+                [key.handle, targetName, JSON.stringify(metaDoc ?? {}), updatedAt, revision],
+            );
+        } else if (metaDoc !== null) {
+            await client.query(
+                'UPDATE worlds SET meta_doc=$1::jsonb, updated_at=$2, revision=$3 WHERE handle=$4 AND name=$5',
+                [JSON.stringify(metaDoc), updatedAt, revision, key.handle, targetName],
+            );
+        } else {
+            await client.query(
+                'UPDATE worlds SET updated_at=$1, revision=$2 WHERE handle=$3 AND name=$4',
+                [updatedAt, revision, key.handle, targetName],
+            );
+        }
+
+        if (replaceAllEntries) {
+            await client.query('DELETE FROM world_entries WHERE handle=$1 AND world_name=$2', [key.handle, targetName]);
+        } else {
+            for (const delKey of deletes) {
+                await client.query(
+                    'DELETE FROM world_entries WHERE handle=$1 AND world_name=$2 AND entry_key=$3',
+                    [key.handle, targetName, delKey],
+                );
+            }
+        }
+        for (const up of upserts) {
+            await client.query(
+                `INSERT INTO world_entries (handle, world_name, entry_key, doc) VALUES ($1, $2, $3, $4::jsonb)
+                 ON CONFLICT (handle, world_name, entry_key) DO UPDATE SET doc = EXCLUDED.doc`,
+                [key.handle, targetName, up.entryKey, up.docJson],
+            );
+        }
+        return revision;
     };
 }
 
@@ -713,7 +1223,6 @@ export function registerGroupHandler(tx) {
             assertSafeRepoNameShape(key.id, { field: 'group.id' });
             const p = groupKeyToParams(key);
             if (!p.id) throw new Error(`group put: invalid id ${key.id}`);
-            // Preserve existing created_at on overwrite; freshly set on first insert.
             const existing = await readRow(p);
             const now = Date.now();
             const updatedAt = record.updatedAt ?? now;
@@ -743,23 +1252,13 @@ export function registerGroupHandler(tx) {
         },
     });
 
-    // Composite read for /all — mirrors FsTransaction.listGroupsWithChatStats.
-    // chat_size note: SQLite uses length(doc) which returns the JSON text
-    // length. MySQL uses LENGTH(CAST(doc AS CHAR)); Postgres uses
-    // LENGTH(doc::text). Both server-side serializations re-emit JSON with
-    // extra whitespace (e.g. "a": 1 vs "a":1), so the integer differs from
-    // both SQLite's length() and the original JSON.stringify length. The
-    // frontend treats chat_size as a rough size indicator only (not
-    // load-bearing), so the divergence is documented and accepted (same
-    // caveat is documented in sqlite-engine-transaction.js and
-    // mysql-engine-transaction.js).
     tx.listGroupsWithChatStats = async (filter) => {
         const groupQ = await client.query(
             'SELECT id, doc, created_at FROM groups_table WHERE handle=$1 ORDER BY id ASC',
             [filter.handle],
         );
         const chatQ = await client.query(
-            `SELECT group_id, updated_at, octet_length(doc::text) AS doc_len
+            `SELECT group_id, updated_at, (octet_length(header_doc::text) + body_bytes) AS doc_len
              FROM chats WHERE handle=$1 AND is_group=1`,
             [filter.handle],
         );
@@ -773,9 +1272,6 @@ export function registerGroupHandler(tx) {
         for (const row of groupQ.rows) {
             const group = coerceJson(row.doc);
             if (!group || typeof group !== 'object' || Array.isArray(group)) continue;
-            // Prefer doc.date_added (set by GroupRepo.save on first write)
-            // so the value survives FS↔DB migration. Fall back to row.created_at
-            // for groups created before the GroupRepo started stamping date_added.
             const docDateAdded = (typeof group.date_added === 'number' && Number.isFinite(group.date_added))
                 ? group.date_added
                 : null;

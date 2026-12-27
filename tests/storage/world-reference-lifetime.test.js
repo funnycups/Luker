@@ -9,6 +9,7 @@ import { PgEngine } from '../../src/storage/engines/postgres-engine.js';
 import { createDatabaseCommitFault } from './harness/database-commit-fault.js';
 import { assertWorldNotBound } from '../../src/character-world-ownership.js';
 import { TransactionOutcomeUnknownError } from '../../src/storage/transaction-outcome.js';
+import { splitWorldDocument } from '../../src/storage/engines/doc-partition.js';
 
 const sqlOnly = CONTRACT_HARNESSES.filter(harness => ['MysqlEngine', 'PgEngine'].includes(harness.name));
 const describeSql = sqlOnly.length ? describe.each(sqlOnly) : () => {};
@@ -21,13 +22,25 @@ async function seedDistinct(h, name, doc) {
         fs.writeFileSync(path.join(h.dirs.worlds, name + '.json'), JSON.stringify(doc));
     } else if (h.kind === 'sqlite') {
         await h.engine.ping(h.handle);
-        h.engine._dbFor(h.handle).prepare('INSERT INTO worlds (handle,name,doc,updated_at,revision) VALUES (?,?,?,?,?)').run(h.handle, name, JSON.stringify(doc), 100, revision);
+        const split = splitWorldDocument(doc);
+        const db = h.engine._dbFor(h.handle);
+        db.prepare('INSERT INTO worlds (handle,name,meta_doc,updated_at,revision) VALUES (?,?,?,?,?)').run(h.handle, name, split.metaJson, 100, revision);
+        const ins = db.prepare('INSERT INTO world_entries (handle,world_name,entry_key,doc) VALUES (?,?,?,?)');
+        for (const e of split.entries) ins.run(h.handle, name, e.entryKey, e.docJson);
     } else if (h.kind === 'mysql') {
         await h.engine.ping(h.handle);
-        await h.engine._pool.execute('INSERT INTO worlds (handle,name,doc,updated_at,revision) VALUES (?,?,?,?,?)', [h.handle, name, JSON.stringify(doc), 100, revision]);
+        const split = splitWorldDocument(doc);
+        await h.engine._pool.execute('INSERT INTO worlds (handle,name,meta_doc,updated_at,revision) VALUES (?,?,?,?,?)', [h.handle, name, split.metaJson, 100, revision]);
+        for (const e of split.entries) {
+            await h.engine._pool.execute('INSERT INTO world_entries (handle,world_name,entry_key,doc) VALUES (?,?,?,?)', [h.handle, name, e.entryKey, e.docJson]);
+        }
     } else {
         await h.engine.ping(h.handle);
-        await h.engine._pool.query('INSERT INTO worlds (handle,name,doc,updated_at,revision) VALUES ($1,$2,$3::jsonb,$4,$5)', [h.handle, name, JSON.stringify(doc), 100, revision]);
+        const split = splitWorldDocument(doc);
+        await h.engine._pool.query('INSERT INTO worlds (handle,name,meta_doc,updated_at,revision) VALUES ($1,$2,$3::jsonb,$4,$5)', [h.handle, name, split.metaJson, 100, revision]);
+        for (const e of split.entries) {
+            await h.engine._pool.query('INSERT INTO world_entries (handle,world_name,entry_key,doc) VALUES ($1,$2,$3,$4::jsonb)', [h.handle, name, e.entryKey, e.docJson]);
+        }
     }
 }
 

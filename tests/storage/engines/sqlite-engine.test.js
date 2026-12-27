@@ -69,7 +69,7 @@ describe('SqliteEngine scaffolding', () => {
 
     test('schema is initialized on first open', () => {
         engine._dbFor(handle);
-        expect(engine._dbs.get(handle).pragma('user_version', { simple: true })).toBe(2);
+        expect(engine._dbs.get(handle).pragma('user_version', { simple: true })).toBe(3);
     });
 
     test('schema is idempotent — reopen on existing db does not error', () => {
@@ -88,17 +88,18 @@ describe('SqliteEngine scaffolding', () => {
             'SELECT name FROM sqlite_master WHERE type=\'table\' ORDER BY name',
         ).all().map(r => r.name);
         expect(tables).toEqual(expect.arrayContaining([
-            'chats', 'chat_states', 'settings', 'presets', 'preset_states',
-            'worlds', 'named_docs', 'groups_table', 'stats',
+            'chats', 'chat_messages', 'chat_states', 'settings', 'settings_entries',
+            'presets', 'preset_states', 'worlds', 'world_entries',
+            'named_docs', 'groups_table', 'stats',
         ]));
     });
 
-    test('chats integrity GENERATED column is populated from doc.header.chat_metadata.integrity', () => {
+    test('chats integrity GENERATED column is populated from header_doc.chat_metadata.integrity', () => {
         engine._dbFor(handle);
         const db = engine._dbs.get(handle);
-        const doc = JSON.stringify({ header: { chat_metadata: { integrity: 'abc-123' } }, body: [] });
-        db.prepare(`INSERT INTO chats (handle, char_dir, name, is_group, group_id, doc, updated_at, created_at)
-                    VALUES (?, ?, ?, 0, '', ?, ?, ?)`).run(handle, 'TestChar', 'chat1', doc, 100, 100);
+        const headerDoc = JSON.stringify({ chat_metadata: { integrity: 'abc-123' } });
+        db.prepare(`INSERT INTO chats (handle, char_dir, name, is_group, group_id, header_doc, message_count, body_bytes, updated_at, created_at)
+                    VALUES (?, ?, ?, 0, '', ?, 0, 0, ?, ?)`).run(handle, 'TestChar', 'chat1', headerDoc, 100, 100);
         const row = db.prepare('SELECT integrity FROM chats WHERE handle=? AND char_dir=? AND name=?').get(handle, 'TestChar', 'chat1');
         expect(row.integrity).toBe('abc-123');
     });
@@ -278,8 +279,10 @@ describe('SqliteEngine.closeHandle', () => {
         const replacement = new Database(replacementPath);
         replacement.pragma('journal_mode = WAL');
         initSchema(replacement);
-        replacement.prepare('INSERT INTO settings (handle, doc, updated_at) VALUES (?, ?, ?)')
-            .run(handle, JSON.stringify({ marker: 'NEW' }), Date.now());
+        replacement.prepare('INSERT INTO settings (handle, updated_at) VALUES (?, ?)')
+            .run(handle, Date.now());
+        replacement.prepare('INSERT INTO settings_entries (handle, section, entry_key, doc) VALUES (?, ?, ?, ?)')
+            .run(handle, '', 'marker', JSON.stringify('NEW'));
         replacement.close();
 
         for (const suffix of ['-wal', '-shm']) {

@@ -1,4 +1,6 @@
-import { CONTRACT_HARNESSES } from '../harness/contract-harness.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import { CONTRACT_HARNESSES, makeTempSqliteEngineHarness } from '../harness/contract-harness.js';
 import { SettingsRepo } from '../../../src/storage/repositories/settings-repo.js';
 import { StatsRepo } from '../../../src/storage/repositories/stats-repo.js';
 import { NotFoundError } from '../../../src/storage/errors.js';
@@ -115,7 +117,63 @@ describe.each(CONTRACT_HARNESSES)('SettingsRepo on $name', ({ make }) => {
             expect(await repo.getFieldType(h.handle, pointer)).toEqual({ exists: true, type: 'object' });
         }
     });
+
+    test('patch preserves empty extension_settings sentinel, removes it on child add, and handles non-object transitions', async () => {
+        await repo.save(h.handle, { user_name: 'tester', extension_settings: {} });
+        expect(await repo.get(h.handle)).toEqual({ user_name: 'tester', extension_settings: {} });
+
+        await repo.patch(h.handle, [{ op: 'add', path: '/extension_settings/extA', value: { enabled: true } }]);
+        expect(await repo.get(h.handle)).toEqual({ user_name: 'tester', extension_settings: { extA: { enabled: true } } });
+
+        await repo.patch(h.handle, [{ op: 'remove', path: '/extension_settings/extA' }]);
+        expect(await repo.get(h.handle)).toEqual({ user_name: 'tester', extension_settings: {} });
+
+        await repo.patch(h.handle, [{ op: 'replace', path: '/extension_settings', value: null }]);
+        expect(await repo.get(h.handle)).toEqual({ user_name: 'tester', extension_settings: null });
+
+        await repo.patch(h.handle, [{ op: 'replace', path: '/extension_settings', value: { extB: [1, 2] } }]);
+        expect(await repo.get(h.handle)).toEqual({ user_name: 'tester', extension_settings: { extB: [1, 2] } });
+
+        await repo.patch(h.handle, [{ op: 'remove', path: '/extension_settings' }]);
+        expect(await repo.get(h.handle)).toEqual({ user_name: 'tester' });
+    });
 });
+
+if (process.env.LUKER_SKIP_LOCAL_HARNESSES !== '1') {
+    describe('SettingsRepo SQLite WAL write amplification', () => {
+        let h, repo;
+        beforeEach(async () => {
+            h = await makeTempSqliteEngineHarness();
+            repo = new SettingsRepo({ engine: h.engine });
+        });
+        afterEach(async () => { if (h) await h.cleanup(); });
+
+        test('patching one extension_settings namespace writes O(1) WAL bytes on a 500KB+ settings document', async () => {
+            const bigPayload = 'p'.repeat(10 * 1024);
+            const ext = { target_plugin: { counter: 1 } };
+            for (let i = 0; i < 50; i++) {
+                ext[`heavy_plugin_${i}`] = { blob: bigPayload, idx: i };
+            }
+            await repo.save(h.handle, { user_name: 'tester', extension_settings: ext });
+
+            const db = h.engine._dbFor(h.handle);
+            const walPath = path.join(h.dirs.root, 'luker-storage.sqlite-wal');
+            db.pragma('wal_checkpoint(TRUNCATE)');
+            const before = fs.existsSync(walPath) ? fs.statSync(walPath).size : 0;
+
+            await repo.patch(
+                h.handle,
+                [{ op: 'replace', path: '/extension_settings/target_plugin/counter', value: 2 }],
+                { returnDoc: false },
+            );
+            const walGrowth = fs.statSync(walPath).size - before;
+            expect(walGrowth).toBeLessThan(64 * 1024);
+
+            const field = await repo.getField(h.handle, '/extension_settings/target_plugin/counter');
+            expect(field).toMatchObject({ exists: true, value: 2 });
+        });
+    });
+}
 
 describe.each(CONTRACT_HARNESSES)('StatsRepo on $name', ({ make }) => {
     let h, repo;

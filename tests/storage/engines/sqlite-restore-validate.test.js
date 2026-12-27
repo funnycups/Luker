@@ -17,6 +17,10 @@ const V1_SQL = fs.readFileSync(
     new URL('../../../src/storage/engines/migrations/sqlite/0001-initial.sql', import.meta.url),
     'utf8',
 );
+const V2_SQL = fs.readFileSync(
+    new URL('../../../src/storage/engines/migrations/sqlite/0002-world-revision.sql', import.meta.url),
+    'utf8',
+);
 
 const ALL_SELECTION = {
     settings: true,
@@ -50,6 +54,10 @@ function buildValidDb(filePath, { version = CURRENT_SCHEMA_VERSION, mutate = nul
         if (version === 0 || version === 1) {
             db.exec(V1_SQL);
             db.pragma(`user_version = ${version}`);
+        } else if (version === 2) {
+            db.exec(V1_SQL);
+            db.exec(V2_SQL);
+            db.pragma('user_version = 2');
         } else {
             initSchema(db);
         }
@@ -61,28 +69,60 @@ function buildValidDb(filePath, { version = CURRENT_SCHEMA_VERSION, mutate = nul
 }
 
 function seedLegacyOrCurrentRows(db, sourceHandle = 'source-user') {
-    const chatDoc = JSON.stringify({
-        header: { user_name: 'tester', character_name: 'Alice', chat_metadata: { integrity: 'keep-int-1' } },
-        body: [{ name: 'Alice', is_user: false, mes: 'lantern lit' }],
-    });
-    db.prepare('INSERT INTO chats (handle, char_dir, name, is_group, group_id, doc, updated_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-        .run(sourceHandle, 'Alice', 'c1', 0, '', chatDoc, 1000, 900);
+    const isV3 = db.pragma('table_xinfo(chats)').some(c => c.name === 'header_doc');
+    const chatHeader = { user_name: 'tester', character_name: 'Alice', chat_metadata: { integrity: 'keep-int-1' } };
+    const chatMessages = [
+        { name: 'Alice', is_user: false, mes: 'lantern lit', extra: { gen_id: 'g-legacy-1' } },
+        { name: 'tester', is_user: true, mes: 'second line' },
+    ];
+    const settingsDoc = {
+        user_name: 'restored-user',
+        extension_settings: { memory: { enabled: true }, custom: { nested: 42 } },
+    };
+
+    if (isV3) {
+        const msg0 = JSON.stringify(chatMessages[0]);
+        const msg1 = JSON.stringify(chatMessages[1]);
+        const bodyBytes = Buffer.byteLength(msg0, 'utf8') + Buffer.byteLength(msg1, 'utf8');
+        db.prepare('INSERT INTO chats (handle, char_dir, name, is_group, group_id, header_doc, message_count, body_bytes, updated_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+            .run(sourceHandle, 'Alice', 'c1', 0, '', JSON.stringify(chatHeader), 2, bodyBytes, 1000, 900);
+        db.prepare('INSERT INTO chat_messages (handle, char_dir, name, is_group, group_id, seq, doc, gen_id, luker_gen_id, byte_len) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+            .run(sourceHandle, 'Alice', 'c1', 0, '', 0, msg0, 'g-legacy-1', '', Buffer.byteLength(msg0, 'utf8'));
+        db.prepare('INSERT INTO chat_messages (handle, char_dir, name, is_group, group_id, seq, doc, gen_id, luker_gen_id, byte_len) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+            .run(sourceHandle, 'Alice', 'c1', 0, '', 1, msg1, '', '', Buffer.byteLength(msg1, 'utf8'));
+        db.prepare('INSERT INTO settings (handle, updated_at) VALUES (?, ?)').run(sourceHandle, 1000);
+        db.prepare('INSERT INTO settings_entries (handle, section, entry_key, doc) VALUES (?, ?, ?, ?)')
+            .run(sourceHandle, '', 'user_name', JSON.stringify('restored-user'));
+        db.prepare('INSERT INTO settings_entries (handle, section, entry_key, doc) VALUES (?, ?, ?, ?)')
+            .run(sourceHandle, 'extension_settings', 'memory', JSON.stringify({ enabled: true }));
+        db.prepare('INSERT INTO settings_entries (handle, section, entry_key, doc) VALUES (?, ?, ?, ?)')
+            .run(sourceHandle, 'extension_settings', 'custom', JSON.stringify({ nested: 42 }));
+        db.prepare('INSERT INTO worlds (handle, name, meta_doc, updated_at, revision) VALUES (?, ?, ?, ?, ?)')
+            .run(sourceHandle, 'w1', JSON.stringify({}), 1000, 'stale-rev');
+        db.prepare('INSERT INTO world_entries (handle, world_name, entry_key, doc) VALUES (?, ?, ?, ?)')
+            .run(sourceHandle, 'w1', '1', JSON.stringify({ content: 'lore' }));
+    } else {
+        const chatDoc = JSON.stringify({ header: chatHeader, body: chatMessages });
+        db.prepare('INSERT INTO chats (handle, char_dir, name, is_group, group_id, doc, updated_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+            .run(sourceHandle, 'Alice', 'c1', 0, '', chatDoc, 1000, 900);
+        db.prepare('INSERT INTO settings (handle, doc, updated_at) VALUES (?, ?, ?)')
+            .run(sourceHandle, JSON.stringify(settingsDoc), 1000);
+        const hasRevision = db.pragma('table_xinfo(worlds)').some(c => c.name === 'revision');
+        if (hasRevision) {
+            db.prepare('INSERT INTO worlds (handle, name, doc, updated_at, revision) VALUES (?, ?, ?, ?, ?)')
+                .run(sourceHandle, 'w1', JSON.stringify({ entries: { '1': { content: 'lore' } } }), 1000, 'stale-rev');
+        } else {
+            db.prepare('INSERT INTO worlds (handle, name, doc, updated_at) VALUES (?, ?, ?, ?)')
+                .run(sourceHandle, 'w1', JSON.stringify({ entries: { '1': { content: 'lore' } } }), 1000);
+        }
+    }
+
     db.prepare('INSERT INTO chat_states (handle, char_dir, name, is_group, group_id, namespace, doc) VALUES (?, ?, ?, ?, ?, ?, ?)')
         .run(sourceHandle, 'Alice', 'c1', 0, '', 'ns', JSON.stringify({ state: 1 }));
-    db.prepare('INSERT INTO settings (handle, doc, updated_at) VALUES (?, ?, ?)')
-        .run(sourceHandle, JSON.stringify({ user_name: 'restored-user' }), 1000);
     db.prepare('INSERT INTO presets (handle, dir_key, name, doc, updated_at) VALUES (?, ?, ?, ?, ?)')
         .run(sourceHandle, 'openai', 'p1', JSON.stringify({ temperature: 0.7 }), 1000);
     db.prepare('INSERT INTO preset_states (handle, dir_key, name, namespace, doc) VALUES (?, ?, ?, ?, ?)')
         .run(sourceHandle, 'openai', 'orphan-preset', 'ns', JSON.stringify({ orphan: true }));
-    const hasRevision = db.pragma('table_xinfo(worlds)').some(c => c.name === 'revision');
-    if (hasRevision) {
-        db.prepare('INSERT INTO worlds (handle, name, doc, updated_at, revision) VALUES (?, ?, ?, ?, ?)')
-            .run(sourceHandle, 'w1', JSON.stringify({ entries: { '1': { content: 'lore' } } }), 1000, 'stale-rev');
-    } else {
-        db.prepare('INSERT INTO worlds (handle, name, doc, updated_at) VALUES (?, ?, ?, ?)')
-            .run(sourceHandle, 'w1', JSON.stringify({ entries: { '1': { content: 'lore' } } }), 1000);
-    }
     db.prepare('INSERT INTO named_docs (handle, bucket, name, doc, updated_at) VALUES (?, ?, ?, ?, ?)')
         .run(sourceHandle, 'themes', 't1', JSON.stringify({ accent: '#123' }), 1000);
     db.prepare('INSERT INTO groups_table (handle, id, doc, updated_at, created_at) VALUES (?, ?, ?, ?, ?)')
@@ -110,7 +150,7 @@ async function buildArchiveBuffer(entries) {
 }
 
 describe('assertValidSqliteFile and SqliteEngine.restoreUser', () => {
-    test.each([0, 1, CURRENT_SCHEMA_VERSION])('accepts real schema version %i, migrates cleanly, clears world revisions, and keeps all tables writable', async (version) => {
+    test.each([0, 1, 2, CURRENT_SCHEMA_VERSION])('accepts real schema version %i, migrates cleanly, clears world revisions, and keeps all tables writable', async (version) => {
         const dir = await managedDir(`sqlite-valid-v${version}`);
         const engine = new SqliteEngine({ directoriesByHandle: () => ({ root: path.join(dir, 'u') }) });
         try {
@@ -137,8 +177,13 @@ describe('assertValidSqliteFile and SqliteEngine.restoreUser', () => {
             }));
 
             expect(probed.chat?.integrity).toBe('keep-int-1');
+            expect(probed.chat?.body).toHaveLength(2);
+            expect(probed.chat?.body[0].mes).toBe('lantern lit');
             expect(probed.chatState).toEqual({ state: 1 });
-            expect(probed.settings).toEqual({ user_name: 'restored-user' });
+            expect(probed.settings).toEqual({
+                user_name: 'restored-user',
+                extension_settings: { memory: { enabled: true }, custom: { nested: 42 } },
+            });
             expect(probed.preset).toEqual({ temperature: 0.7 });
             expect(probed.orphanPresetState).toEqual({ orphan: true });
             expect(probed.world).toEqual({ entries: { '1': { content: 'lore' } } });
@@ -174,11 +219,28 @@ describe('assertValidSqliteFile and SqliteEngine.restoreUser', () => {
                         name VARCHAR(255) NOT NULL,
                         is_group INT NOT NULL DEFAULT (0),
                         group_id VARCHAR(255) NOT NULL DEFAULT (''),
-                        doc CLOB NOT NULL,
-                        integrity VARCHAR(128) GENERATED ALWAYS AS (json_extract(doc, '$.header.chat_metadata.integrity')) VIRTUAL,
+                        header_doc CLOB NOT NULL,
+                        integrity VARCHAR(128) GENERATED ALWAYS AS (json_extract(header_doc, '$.chat_metadata.integrity')) VIRTUAL,
+                        message_count INT NOT NULL DEFAULT (0),
+                        body_bytes BIGINT NOT NULL DEFAULT (0),
                         updated_at BIGINT NOT NULL,
                         created_at BIGINT NOT NULL,
                         PRIMARY KEY (group_id, is_group, name, char_dir, handle)
+                    );
+                    CREATE TABLE chat_messages (
+                        handle VARCHAR(128) NOT NULL,
+                        char_dir VARCHAR(255) NOT NULL,
+                        name VARCHAR(255) NOT NULL,
+                        is_group INT NOT NULL DEFAULT (0),
+                        group_id VARCHAR(255) NOT NULL DEFAULT (''),
+                        seq INT NOT NULL,
+                        doc CLOB NOT NULL,
+                        gen_id VARCHAR(128) NOT NULL DEFAULT (''),
+                        luker_gen_id VARCHAR(128) NOT NULL DEFAULT (''),
+                        byte_len INT NOT NULL DEFAULT (0),
+                        PRIMARY KEY (seq, group_id, is_group, name, char_dir, handle),
+                        FOREIGN KEY (group_id, is_group, name, char_dir, handle)
+                            REFERENCES chats(group_id, is_group, name, char_dir, handle) ON DELETE CASCADE
                     );
                     CREATE TABLE chat_states (
                         handle VARCHAR(128) NOT NULL,
@@ -194,9 +256,16 @@ describe('assertValidSqliteFile and SqliteEngine.restoreUser', () => {
                     );
                     CREATE TABLE settings (
                         handle VARCHAR(128) NOT NULL PRIMARY KEY,
-                        doc CLOB NOT NULL,
                         updated_at BIGINT NOT NULL,
                         extra_note TEXT
+                    );
+                    CREATE TABLE settings_entries (
+                        handle VARCHAR(128) NOT NULL,
+                        section VARCHAR(64) NOT NULL DEFAULT (''),
+                        entry_key VARCHAR(255) NOT NULL,
+                        doc CLOB NOT NULL,
+                        PRIMARY KEY (entry_key, section, handle),
+                        FOREIGN KEY (handle) REFERENCES settings(handle) ON DELETE CASCADE
                     );
                     CREATE TABLE presets (
                         handle TEXT NOT NULL,
@@ -217,10 +286,18 @@ describe('assertValidSqliteFile and SqliteEngine.restoreUser', () => {
                     CREATE TABLE worlds (
                         handle TEXT NOT NULL,
                         name TEXT NOT NULL,
-                        doc TEXT NOT NULL,
+                        meta_doc TEXT NOT NULL,
                         updated_at BIGINT NOT NULL,
                         revision VARCHAR(64),
                         PRIMARY KEY (name, handle)
+                    );
+                    CREATE TABLE world_entries (
+                        handle TEXT NOT NULL,
+                        world_name TEXT NOT NULL,
+                        entry_key TEXT NOT NULL,
+                        doc TEXT NOT NULL,
+                        PRIMARY KEY (entry_key, world_name, handle),
+                        FOREIGN KEY (handle, world_name) REFERENCES worlds(handle, name) ON DELETE CASCADE
                     );
                     CREATE TABLE named_docs (
                         handle TEXT NOT NULL,
@@ -253,7 +330,10 @@ describe('assertValidSqliteFile and SqliteEngine.restoreUser', () => {
             await assertValidSqliteFile(file);
             await engine.restoreUser('u', Readable.from(fs.readFileSync(file)));
             const settings = await engine.withTransaction('u', tx => tx.getResource({ kind: 'settings', handle: 'u' }));
-            expect(settings).toEqual({ user_name: 'restored-user' });
+            expect(settings).toEqual({
+                user_name: 'restored-user',
+                extension_settings: { memory: { enabled: true }, custom: { nested: 42 } },
+            });
         } finally {
             engine.close();
         }
@@ -291,9 +371,13 @@ describe('assertValidSqliteFile and SqliteEngine.restoreUser', () => {
             db.exec(`DROP TABLE chats; CREATE TABLE chats (
                 handle TEXT NOT NULL, char_dir TEXT NOT NULL, name TEXT NOT NULL,
                 is_group INTEGER NOT NULL DEFAULT 0, group_id TEXT NOT NULL DEFAULT '',
-                doc TEXT NOT NULL, updated_at INTEGER NOT NULL, created_at INTEGER NOT NULL,
+                header_doc TEXT NOT NULL, message_count INTEGER NOT NULL DEFAULT 0,
+                body_bytes INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, created_at INTEGER NOT NULL,
                 PRIMARY KEY (handle, char_dir, name, is_group, group_id)
             )`);
+        }],
+        ['v2-with-premature-v3-table', (db) => {
+            db.pragma('user_version = 2');
         }],
     ];
 
@@ -397,7 +481,8 @@ describe('assertValidSqliteFile and SqliteEngine.restoreUser', () => {
                 db.exec(`DROP TABLE chats; CREATE TABLE chats (
                     handle TEXT NOT NULL, char_dir TEXT NOT NULL, name TEXT NOT NULL,
                     is_group INTEGER NOT NULL DEFAULT 0, group_id TEXT NOT NULL DEFAULT '',
-                    doc TEXT NOT NULL, updated_at INTEGER NOT NULL, created_at INTEGER NOT NULL,
+                    header_doc TEXT NOT NULL, message_count INTEGER NOT NULL DEFAULT 0,
+                    body_bytes INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, created_at INTEGER NOT NULL,
                     PRIMARY KEY (handle, char_dir, name, is_group, group_id)
                 )`);
             },

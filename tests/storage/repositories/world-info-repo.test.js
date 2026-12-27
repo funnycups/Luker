@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { CONTRACT_HARNESSES, makeTempFsEngineHarness } from '../harness/contract-harness.js';
+import { CONTRACT_HARNESSES, makeTempFsEngineHarness, makeTempSqliteEngineHarness } from '../harness/contract-harness.js';
 import { WorldInfoRepo } from '../../../src/storage/repositories/world-info-repo.js';
 import { ConflictError, PatchTestFailedError, UnreadableResourceError } from '../../../src/storage/errors.js';
 import { normalizeWorldInfoFile } from '../../../src/endpoints/worldinfo.js';
@@ -142,16 +142,16 @@ describe.each(CONTRACT_HARNESSES)('WorldInfoRepo on $name — patch', ({ make })
         } else if (h.engine.kind === 'sqlite') {
             h.engine._dbFor(h.handle);
             const db = h.engine._dbs.get(h.handle);
-            db.prepare('INSERT INTO worlds (handle, name, doc, updated_at, revision) VALUES (?, ?, ?, ?, ?)')
+            db.prepare('INSERT INTO worlds (handle, name, meta_doc, updated_at, revision) VALUES (?, ?, ?, ?, ?)')
                 .run(h.handle, 'Broken', rawCorrupt, Date.now(), 'rev-1');
         } else if (h.engine.kind === 'mysql') {
             await h.engine.withTransaction(h.handle, (tx) => tx._conn.execute(
-                'INSERT INTO worlds (handle, name, doc, updated_at, revision) VALUES (?, ?, ?, ?, ?)',
+                'INSERT INTO worlds (handle, name, meta_doc, updated_at, revision) VALUES (?, ?, ?, ?, ?)',
                 [h.handle, 'Broken', nonObjectJson, Date.now(), 'rev-1'],
             ));
         } else if (h.engine.kind === 'postgres') {
             await h.engine.withTransaction(h.handle, (tx) => tx._client.query(
-                'INSERT INTO worlds (handle, name, doc, updated_at, revision) VALUES ($1, $2, $3::jsonb, $4, $5)',
+                'INSERT INTO worlds (handle, name, meta_doc, updated_at, revision) VALUES ($1, $2, $3::jsonb, $4, $5)',
                 [h.handle, 'Broken', nonObjectJson, Date.now(), 'rev-1'],
             ));
         }
@@ -163,20 +163,20 @@ describe.each(CONTRACT_HARNESSES)('WorldInfoRepo on $name — patch', ({ make })
             persisted = fs.readFileSync(path.join(h.dirs.worlds, 'Broken.json'), 'utf8');
         } else if (h.engine.kind === 'sqlite') {
             persisted = h.engine._dbs.get(h.handle)
-                .prepare('SELECT doc FROM worlds WHERE handle=? AND name=?')
-                .get(h.handle, 'Broken').doc;
+                .prepare('SELECT meta_doc FROM worlds WHERE handle=? AND name=?')
+                .get(h.handle, 'Broken').meta_doc;
         } else if (h.engine.kind === 'mysql') {
             const [rows] = await h.engine.withTransaction(h.handle, (tx) => tx._conn.execute(
-                'SELECT CAST(doc AS CHAR) AS doc FROM worlds WHERE handle=? AND name=?',
+                'SELECT CAST(meta_doc AS CHAR) AS meta_doc FROM worlds WHERE handle=? AND name=?',
                 [h.handle, 'Broken'],
             ));
-            persisted = JSON.stringify(JSON.parse(rows[0].doc));
+            persisted = JSON.stringify(JSON.parse(rows[0].meta_doc));
         } else if (h.engine.kind === 'postgres') {
             const { rows } = await h.engine.withTransaction(h.handle, (tx) => tx._client.query(
-                'SELECT doc::text AS doc FROM worlds WHERE handle=$1 AND name=$2',
+                'SELECT meta_doc::text AS meta_doc FROM worlds WHERE handle=$1 AND name=$2',
                 [h.handle, 'Broken'],
             ));
-            persisted = JSON.stringify(JSON.parse(rows[0].doc));
+            persisted = JSON.stringify(JSON.parse(rows[0].meta_doc));
         }
         expect(persisted).toBe(h.engine.kind === 'fs' || h.engine.kind === 'sqlite' ? rawCorrupt : nonObjectJson);
     });
@@ -282,3 +282,53 @@ describe('WorldInfoRepo + normalizeWorldInfoFile — read-time repair (FS only)'
         expect(reread.entries).toEqual({ '66': { uid: 66, content: 'survivor' } });
     });
 });
+
+if (process.env.LUKER_SKIP_LOCAL_HARNESSES !== '1') {
+    describe('WorldInfoRepo SQLite WAL write amplification', () => {
+        let h, repo;
+        beforeEach(async () => {
+            h = await makeTempSqliteEngineHarness();
+            repo = new WorldInfoRepo({ engine: h.engine });
+        });
+        afterEach(async () => { if (h) await h.cleanup(); });
+
+        test('patching a single world entry or top-level metadata writes O(1) WAL bytes on a 600KB+ worldbook', async () => {
+            const entries = {};
+            const chunk = 'w'.repeat(3000);
+            for (let i = 0; i < 200; i++) {
+                entries[String(i)] = { uid: i, key: [`k${i}`], content: `${i}-${chunk}` };
+            }
+            await repo.save(h.handle, 'LargeLore', { name: 'LargeLore', entries });
+
+            const db = h.engine._dbFor(h.handle);
+            const walPath = path.join(h.dirs.root, 'luker-storage.sqlite-wal');
+
+            db.pragma('wal_checkpoint(TRUNCATE)');
+            const beforeEntry = fs.existsSync(walPath) ? fs.statSync(walPath).size : 0;
+            await repo.patch(
+                h.handle,
+                'LargeLore',
+                [{ op: 'replace', path: '/entries/42/content', value: 'updated-entry-42' }],
+                { returnDoc: false },
+            );
+            const entryWalGrowth = fs.statSync(walPath).size - beforeEntry;
+            expect(entryWalGrowth).toBeLessThan(64 * 1024);
+
+            db.pragma('wal_checkpoint(TRUNCATE)');
+            const beforeMeta = fs.existsSync(walPath) ? fs.statSync(walPath).size : 0;
+            await repo.patch(
+                h.handle,
+                'LargeLore',
+                [{ op: 'replace', path: '/name', value: 'LargeLoreRenamed' }],
+                { returnDoc: false },
+            );
+            const metaWalGrowth = fs.statSync(walPath).size - beforeMeta;
+            expect(metaWalGrowth).toBeLessThan(64 * 1024);
+
+            const reloaded = await repo.get(h.handle, 'LargeLore');
+            expect(reloaded.name).toBe('LargeLoreRenamed');
+            expect(reloaded.entries['42'].content).toBe('updated-entry-42');
+            expect(reloaded.entries['199'].content).toBe(`199-${chunk}`);
+        });
+    });
+}

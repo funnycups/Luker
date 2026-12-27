@@ -110,8 +110,10 @@ describe('SqliteEngine settings read cache', () => {
 
         const externalDb = new Database(dbPathFor());
         try {
-            externalDb.prepare('UPDATE settings SET doc = ?, updated_at = ? WHERE handle = ?')
-                .run(JSON.stringify({ username: 'AfterExternal' }), Date.now(), handle);
+            externalDb.prepare('INSERT OR REPLACE INTO settings_entries (handle, section, entry_key, doc) VALUES (?, ?, ?, ?)')
+                .run(handle, '', 'username', JSON.stringify('AfterExternal'));
+            externalDb.prepare('UPDATE settings SET updated_at = ? WHERE handle = ?')
+                .run(Date.now(), handle);
         } finally {
             externalDb.close();
         }

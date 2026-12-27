@@ -13,6 +13,15 @@ export function chatLocation(key, namespace) {
     return namespace === undefined ? address : `${address} namespace ${namespace}`;
 }
 
+export function parseChatHeader(raw, key) {
+    const location = chatLocation(key, 'header');
+    const parsed = parseChatJson(raw, location);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new UnreadableResourceError('chat', `Unreadable chat header at ${location}: expected an object`);
+    }
+    return parsed;
+}
+
 export function parseChatDocument(raw, key) {
     const location = chatLocation(key);
     const parsed = parseChatJson(raw, location);

@@ -119,19 +119,23 @@ describe('SqliteEngine — chat handler', () => {
     });
 
     test('get rejects non-conformant occupied documents and schema rejects malformed JSON inserts', async () => {
-        const insertRaw = (name, doc) => engine.withTransaction(handle, (tx) => {
-            tx._db.prepare(`INSERT INTO chats (handle, char_dir, name, is_group, group_id, doc, updated_at, created_at)
-                            VALUES (?, ?, ?, 0, '', ?, ?, ?)`)
-                .run(handle, 'TestChar', name, doc, Date.now(), Date.now());
+        const insertRaw = (name, headerDoc) => engine.withTransaction(handle, (tx) => {
+            tx._db.prepare(`INSERT INTO chats (handle, char_dir, name, is_group, group_id, header_doc, message_count, body_bytes, updated_at, created_at)
+                            VALUES (?, ?, ?, 0, '', ?, 0, 0, ?, ?)`)
+                .run(handle, 'TestChar', name, headerDoc, Date.now(), Date.now());
         });
 
         await insertRaw('not-object', '"a string"');
         await insertRaw('array-root', '[1, 2, 3]');
-        await insertRaw('missing-body', JSON.stringify({ header: { chat_metadata: {} } }));
-        await insertRaw('body-not-array', JSON.stringify({ header: { chat_metadata: {} }, body: { not: 'array' } }));
-        await insertRaw('missing-header', JSON.stringify({ body: [] }));
+        await insertRaw('null-header', 'null');
+        await insertRaw('valid-header-corrupt-msg', JSON.stringify({ chat_metadata: {} }));
+        await engine.withTransaction(handle, (tx) => {
+            tx._db.prepare(`INSERT INTO chat_messages (handle, char_dir, name, is_group, group_id, seq, doc, gen_id, luker_gen_id, byte_len)
+                            VALUES (?, ?, ?, 0, '', 0, ?, '', '', 10)`)
+                .run(handle, 'TestChar', 'valid-header-corrupt-msg', '{corrupt');
+        });
 
-        for (const name of ['not-object', 'array-root', 'missing-body', 'body-not-array', 'missing-header']) {
+        for (const name of ['not-object', 'array-root', 'null-header', 'valid-header-corrupt-msg']) {
             expect(await engine.withTransaction(handle, (tx) => tx.hasChatResource(chatKey({ name })))).toBe(true);
             await expect(engine.withTransaction(handle, (tx) => tx.getResource(chatKey({ name })))).rejects.toThrow(name);
         }
@@ -388,7 +392,8 @@ describe('SqliteEngine — settings & stats singleton handlers', () => {
         await expect(engine.withTransaction(handle, (tx) => tx.listResources(key))).rejects.toThrow(/singleton/);
 
         const db = engine._dbs.get(handle);
-        db.prepare('INSERT INTO settings (handle, doc, updated_at) VALUES (?, ?, ?)').run(handle, 'not json', Date.now());
+        db.prepare('INSERT INTO settings (handle, updated_at) VALUES (?, ?)').run(handle, Date.now());
+        db.prepare('INSERT INTO settings_entries (handle, section, entry_key, doc) VALUES (?, ?, ?, ?)').run(handle, '', 'broken', 'not json');
         await expect(engine.withTransaction(handle, (tx) => tx.getResource(key))).rejects.toThrow(SyntaxError);
     });
 
@@ -454,12 +459,12 @@ describe('SqliteEngine — world handler', () => {
         engine._dbFor(handle);
         const db = engine._dbs.get(handle);
         const now = Date.now();
-        db.prepare('INSERT INTO worlds (handle, name, doc, updated_at) VALUES (?, ?, ?, ?)')
+        db.prepare('INSERT INTO worlds (handle, name, meta_doc, updated_at) VALUES (?, ?, ?, ?)')
             .run(handle, 'Broken', 'not json', now);
-        db.prepare('INSERT INTO worlds (handle, name, doc, updated_at) VALUES (?, ?, ?, ?)')
+        db.prepare('INSERT INTO worlds (handle, name, meta_doc, updated_at) VALUES (?, ?, ?, ?)')
             .run(handle, 'BadShape', '[1,2,3]', now);
-        db.prepare('INSERT INTO worlds (handle, name, doc, updated_at) VALUES (?, ?, ?, ?)')
-            .run(handle, 'ArrExt', JSON.stringify({ entries: {}, extensions: ['x', 'y'] }), now);
+        db.prepare('INSERT INTO worlds (handle, name, meta_doc, updated_at) VALUES (?, ?, ?, ?)')
+            .run(handle, 'ArrExt', JSON.stringify({ extensions: ['x', 'y'] }), now);
 
         expect(await engine.withTransaction(handle, (tx) => tx.getResource(worldKey('Broken')))).toBeNull();
         expect(await engine.withTransaction(handle, (tx) => tx.getResource(worldKey('BadShape')))).toBeNull();

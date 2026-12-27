@@ -64,19 +64,31 @@ async function readSqliteEngine(dataRoot, handle) {
     try {
         const snap = emptyEngineSnapshot();
 
-        for (const r of db.prepare('SELECT char_dir, name, is_group, group_id, doc FROM chats WHERE handle = ?').all(handle)) {
+        const msgStmt = db.prepare('SELECT doc FROM chat_messages WHERE handle = ? AND char_dir = ? AND name = ? AND is_group = ? AND group_id = ? ORDER BY seq ASC');
+        for (const r of db.prepare('SELECT char_dir, name, is_group, group_id, header_doc FROM chats WHERE handle = ?').all(handle)) {
             const id = chatId(r.char_dir, r.name, r.is_group, r.group_id);
-            const doc = parseJsonOrNull(r.doc);
-            if (doc) snap.chats[id] = chatFingerprint(doc);
+            const header = parseJsonOrNull(r.header_doc);
+            if (!header) continue;
+            const body = msgStmt.all(handle, r.char_dir, r.name, r.is_group, r.group_id).map((m) => parseJsonOrNull(m.doc));
+            snap.chats[id] = chatFingerprint({ header, body });
         }
         for (const r of db.prepare('SELECT char_dir, name, is_group, group_id, namespace, doc FROM chat_states WHERE handle = ?').all(handle)) {
             const id = chatId(r.char_dir, r.name, r.is_group, r.group_id) + '|' + r.namespace;
             const doc = parseJsonOrNull(r.doc);
             if (doc) snap.chat_states[id] = hashJson(doc);
         }
-        for (const r of db.prepare('SELECT doc FROM settings WHERE handle = ?').all(handle)) {
-            const doc = parseJsonOrNull(r.doc);
-            if (doc) snap.settings[handle] = hashJson(doc);
+        if (db.prepare('SELECT 1 FROM settings WHERE handle = ?').get(handle)) {
+            const sRows = db.prepare('SELECT section, entry_key, doc FROM settings_entries WHERE handle = ?').all(handle);
+            const doc = {};
+            let hasExt = false;
+            const ext = {};
+            for (const r of sRows) {
+                const val = parseJsonOrNull(r.doc);
+                if (r.section === 'extension_settings') { hasExt = true; ext[r.entry_key] = val; }
+                else { doc[r.entry_key] = val; }
+            }
+            if (hasExt) doc.extension_settings = ext;
+            snap.settings[handle] = hashJson(doc);
         }
         for (const r of db.prepare('SELECT dir_key, name, doc FROM presets WHERE handle = ?').all(handle)) {
             const id = r.dir_key + '|' + r.name;
@@ -88,9 +100,15 @@ async function readSqliteEngine(dataRoot, handle) {
             const doc = parseJsonOrNull(r.doc);
             if (doc) snap.preset_states[id] = hashJson(doc);
         }
-        for (const r of db.prepare('SELECT name, doc FROM worlds WHERE handle = ?').all(handle)) {
-            const doc = parseJsonOrNull(r.doc);
-            if (doc) snap.worlds[r.name] = hashJson(doc);
+        const worldEntryStmt = db.prepare('SELECT entry_key, doc FROM world_entries WHERE handle = ? AND world_name = ?');
+        for (const r of db.prepare('SELECT name, meta_doc FROM worlds WHERE handle = ?').all(handle)) {
+            const meta = parseJsonOrNull(r.meta_doc);
+            if (!meta) continue;
+            const entries = {};
+            for (const e of worldEntryStmt.all(handle, r.name)) {
+                entries[e.entry_key] = parseJsonOrNull(e.doc);
+            }
+            snap.worlds[r.name] = hashJson({ ...meta, entries });
         }
         for (const r of db.prepare('SELECT bucket, name, doc FROM named_docs WHERE handle = ?').all(handle)) {
             const id = r.bucket + '|' + r.name;
@@ -466,19 +484,35 @@ async function readPostgresEngine(dbConfig, handle) {
 
 async function readEngineViaSql(handle, query) {
     const snap = emptyEngineSnapshot();
-    for (const r of await query('SELECT char_dir, name, is_group, group_id, doc FROM chats WHERE handle = ?', [handle])) {
+    for (const r of await query('SELECT char_dir, name, is_group, group_id, header_doc FROM chats WHERE handle = ?', [handle])) {
         const id = chatId(r.char_dir, r.name, r.is_group, r.group_id);
-        const doc = parseJsonOrNull(r.doc);
-        if (doc) snap.chats[id] = chatFingerprint(doc);
+        const header = parseJsonOrNull(r.header_doc);
+        if (!header) continue;
+        const msgRows = await query(
+            'SELECT doc FROM chat_messages WHERE handle = ? AND char_dir = ? AND name = ? AND is_group = ? AND group_id = ? ORDER BY seq ASC',
+            [handle, r.char_dir, r.name, r.is_group, r.group_id],
+        );
+        const body = msgRows.map((m) => parseJsonOrNull(m.doc));
+        snap.chats[id] = chatFingerprint({ header, body });
     }
     for (const r of await query('SELECT char_dir, name, is_group, group_id, namespace, doc FROM chat_states WHERE handle = ?', [handle])) {
         const id = chatId(r.char_dir, r.name, r.is_group, r.group_id) + '|' + r.namespace;
         const doc = parseJsonOrNull(r.doc);
         if (doc) snap.chat_states[id] = hashJson(doc);
     }
-    for (const r of await query('SELECT doc FROM settings WHERE handle = ?', [handle])) {
-        const doc = parseJsonOrNull(r.doc);
-        if (doc) snap.settings[handle] = hashJson(doc);
+    const settingsParents = await query('SELECT 1 AS present FROM settings WHERE handle = ?', [handle]);
+    if (settingsParents.length > 0) {
+        const sRows = await query('SELECT section, entry_key, doc FROM settings_entries WHERE handle = ?', [handle]);
+        const doc = {};
+        let hasExt = false;
+        const ext = {};
+        for (const r of sRows) {
+            const val = parseJsonOrNull(r.doc);
+            if (r.section === 'extension_settings') { hasExt = true; ext[r.entry_key] = val; }
+            else { doc[r.entry_key] = val; }
+        }
+        if (hasExt) doc.extension_settings = ext;
+        snap.settings[handle] = hashJson(doc);
     }
     for (const r of await query('SELECT dir_key, name, doc FROM presets WHERE handle = ?', [handle])) {
         const doc = parseJsonOrNull(r.doc);
@@ -488,9 +522,15 @@ async function readEngineViaSql(handle, query) {
         const doc = parseJsonOrNull(r.doc);
         if (doc) snap.preset_states[r.dir_key + '|' + r.name + '|' + r.namespace] = hashJson(doc);
     }
-    for (const r of await query('SELECT name, doc FROM worlds WHERE handle = ?', [handle])) {
-        const doc = parseJsonOrNull(r.doc);
-        if (doc) snap.worlds[r.name] = hashJson(doc);
+    for (const r of await query('SELECT name, meta_doc FROM worlds WHERE handle = ?', [handle])) {
+        const meta = parseJsonOrNull(r.meta_doc);
+        if (!meta) continue;
+        const entryRows = await query('SELECT entry_key, doc FROM world_entries WHERE handle = ? AND world_name = ?', [handle, r.name]);
+        const entries = {};
+        for (const e of entryRows) {
+            entries[e.entry_key] = parseJsonOrNull(e.doc);
+        }
+        snap.worlds[r.name] = hashJson({ ...meta, entries });
     }
     for (const r of await query('SELECT bucket, name, doc FROM named_docs WHERE handle = ?', [handle])) {
         const doc = parseJsonOrNull(r.doc);

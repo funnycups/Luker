@@ -20,13 +20,6 @@ function parseDumpRecord(line) {
  * Yields the `{sql, params}` records of a mysql/postgres engine dump:
  * newline-separated JSON, in stream order.
  *
- * Chunks arrive at arbitrary byte boundaries, including mid multi-byte
- * UTF-8 sequence, so text goes through `StringDecoder` and lines are
- * buffered across chunks; `chunk.toString('utf8')` would corrupt CJK and
- * emoji split across a boundary.
- *
- * Throws `RestoreDumpInvalidError` on a record that is not valid JSON or
- * lacks `sql`/`params`.
  * @param {AsyncIterable<Buffer|string>} stream
  * @returns {AsyncGenerator<{sql: string, params: unknown[]}>}
  */
@@ -65,21 +58,23 @@ function isScalarParam(value) {
 /**
  * Replays a mysql/postgres engine dump through `execute`.
  *
- * The dump is data, not SQL: a record is accepted only when its `sql` is the
- * exact INSERT the engine's own dump writer emits for one of `tables` and its
- * params are scalars matching that table's columns. The statement executed is
- * the one rebuilt from `tables`, never the uploaded text. Anything else throws
- * `RestoreDumpInvalidError` before it runs. The caller runs this inside the
- * restore transaction so any throw rolls the whole restore back.
+ * Supports both current-schema table definitions (`dialect.tables`) and
+ * optional legacy v1/v2 table adapters (`dialect.legacyAdapters`) that expand
+ * single-`doc` dump rows into normalized parent + child rows inside the same
+ * restore transaction while preserving the strict SQL allowlist contract.
  *
- * Every table's first column is `handle`, and the dump carries the source
- * account's handle there; it is replaced with `handle` so the rows land on
- * the account being restored. Rows the database refuses for their values make
- * the dump invalid: a value that does not fit its column type, or a row that
- * breaks a constraint, such as two rows of different accounts sharing a key.
- * `dialect.isInvalidRow` tells those errors apart from the others.
  * @param {AsyncIterable<Buffer|string>} stream
- * @param {{tables: readonly {name: string, cols: string[], pkCols?: readonly string[]}[], placeholder: (index: number) => string, isInvalidRow: (err: unknown) => boolean, buildUpsertSql?: (table: {name: string, cols: string[], pkCols?: readonly string[]}) => string}} dialect
+ * @param {{
+ *   tables: readonly {name: string, cols: string[], pkCols?: readonly string[]}[],
+ *   placeholder: (index: number) => string,
+ *   isInvalidRow: (err: unknown) => boolean,
+ *   buildUpsertSql?: (table: {name: string, cols: string[], pkCols?: readonly string[]}) => string,
+ *   legacyAdapters?: readonly {
+ *     table: { name: string, cols: string[] },
+ *     categoryTable: string,
+ *     expand: (params: unknown[], handle: string, mode: 'overwrite' | 'merge') => Array<{ sql: string, params: unknown[] }>,
+ *   }[],
+ * }} dialect
  * @param {string} handle
  * @param {(sql: string, params: unknown[]) => Promise<unknown>} execute
  * @param {{categories?: Record<string, unknown>|null, mode?: 'overwrite'|'merge'}} [options]
@@ -100,6 +95,7 @@ export async function replaySqlDump(stream, dialect, handle, execute, { categori
         const sql = dumpInsertSql(table, dialect.placeholder);
         const upsertSql = mode === 'merge' ? dialect.buildUpsertSql(table) : null;
         statements.set(sql, {
+            kind: 'direct',
             tableName: table.name,
             sql,
             upsertSql,
@@ -107,9 +103,29 @@ export async function replaySqlDump(stream, dialect, handle, execute, { categori
             bucketIndex: table.name === 'named_docs' ? table.cols.indexOf('bucket') : -1,
         });
     }
+    if (Array.isArray(dialect.legacyAdapters)) {
+        for (const adapter of dialect.legacyAdapters) {
+            if (adapter.table.cols[0] !== 'handle') {
+                throw new Error(`legacy dump table ${adapter.table.name} must start with the handle column`);
+            }
+            const sql = dumpInsertSql(adapter.table, dialect.placeholder);
+            statements.set(sql, {
+                kind: 'legacy',
+                tableName: adapter.categoryTable ?? adapter.table.name,
+                columnCount: adapter.table.cols.length,
+                expand: adapter.expand,
+            });
+        }
+    }
+
+    // Track parent keys already reset during merge-mode replay of normalized
+    // parent rows so stale child rows from the live target do not linger after
+    // merging an incoming chat/settings/world row.
+    const preResetParent = mode === 'merge' && typeof dialect.buildMergeParentReset === 'function'
+        ? dialect.buildMergeParentReset
+        : null;
+
     for await (const record of readDumpRecords(stream)) {
-        // Validate every line before category filtering so malformed or
-        // injected records on unselected tables still reject the entire dump.
         const statement = statements.get(record.sql);
         if (!statement) {
             throw new RestoreDumpInvalidError('record is not an INSERT written by the engine dump');
@@ -119,6 +135,26 @@ export async function replaySqlDump(stream, dialect, handle, execute, { categori
         }
         if (!record.params.every(isScalarParam)) {
             throw new RestoreDumpInvalidError('record params must be strings, numbers, booleans or null');
+        }
+        if (statement.kind === 'legacy') {
+            if (normalizedCategories && !isTableSelected(statement.tableName, normalizedCategories)) {
+                continue;
+            }
+            let expanded;
+            try {
+                expanded = statement.expand(record.params, handle, mode);
+            } catch (err) {
+                throw new RestoreDumpInvalidError(err?.message || 'Invalid legacy dump row');
+            }
+            for (const step of expanded) {
+                try {
+                    await execute(step.sql, step.params);
+                } catch (err) {
+                    if (dialect.isInvalidRow(err)) throw new RestoreDumpInvalidError(err.message);
+                    throw err;
+                }
+            }
+            continue;
         }
         if (statement.tableName === 'named_docs') {
             const bucket = record.params[statement.bucketIndex];
@@ -134,9 +170,16 @@ export async function replaySqlDump(stream, dialect, handle, execute, { categori
         } else if (normalizedCategories && !isTableSelected(statement.tableName, normalizedCategories)) {
             continue;
         }
+        const boundParams = [handle, ...record.params.slice(1)];
         const targetSql = mode === 'merge' ? statement.upsertSql : statement.sql;
         try {
-            await execute(targetSql, [handle, ...record.params.slice(1)]);
+            if (preResetParent) {
+                const resetSteps = preResetParent(statement.tableName, boundParams);
+                for (const reset of resetSteps) {
+                    await execute(reset.sql, reset.params);
+                }
+            }
+            await execute(targetSql, boundParams);
         } catch (err) {
             if (dialect.isInvalidRow(err)) throw new RestoreDumpInvalidError(err.message);
             throw err;

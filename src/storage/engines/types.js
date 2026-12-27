@@ -79,6 +79,36 @@
  *   Retain exact-first selection and exact locator membership over the current catalog.
  * @property {(filter: ResourceListFilter) => Promise<ResourceRecord[]>} listResources
  *   List resources matching the filter. Supports limit / orderBy.
+ * @property {(key: ResourceKey, options?: {forUpdate?: boolean}) => Promise<object | null>} getChatHeader
+ *   Read chat metadata header and summary counts without loading message bodies.
+ * @property {(key: ResourceKey) => Promise<object | null>} getChatInfo
+ *   Read chat summary metadata and last message without loading full message history.
+ * @property {(key: ResourceKey, seqs: number[]) => Promise<Map<number, object>>} getChatMessagesBySeq
+ *   Fetch specific chat message rows by 0-based seq indices.
+ * @property {(key: ResourceKey, fromSeq: number) => Promise<Array<{seq: number, doc: object}>>} getChatMessagesRange
+ *   Fetch chat messages from `fromSeq` through the tail in ascending seq order.
+ * @property {(key: ResourceKey) => Promise<{seq: number, doc: object} | null>} getLastChatMessage
+ *   Fetch only the tail message row of a chat.
+ * @property {(key: ResourceKey, criteria: {genIds?: string[], lukerGenIds?: string[]}) => Promise<{matchedGenIds: Set<string>, matchedLukerGenIds: Set<string>}>} findChatMessagesByGenIds
+ *   Check whether any stored message matches the supplied generation IDs.
+ * @property {(key: ResourceKey, update: {header: object, integrity: string, messages: object[], updatedAt: number, expectedIntegrity?: string | null}) => Promise<void>} appendChatMessages
+ *   Append new message rows to an existing chat and rotate header/integrity in place.
+ * @property {(key: ResourceKey, update: {header: object, integrity: string, updatedAt: number, expectedIntegrity?: string | null}) => Promise<void>} updateChatHeader
+ *   Update only chat header metadata and integrity without touching message rows.
+ * @property {(key: ResourceKey, update: {header: object, integrity: string, updatedAt: number, upserts?: Array<{seq: number, doc: object}>, deleteFromSeq?: number | null, messageCount: number, byteDelta?: number | null, expectedIntegrity?: string | null}) => Promise<void>} applyChatMessageMutations
+ *   Apply targeted per-seq message upserts and/or tail truncation alongside header rotation.
+ * @property {(handle: string) => Promise<boolean>} hasSettingsResource
+ *   Check whether a settings record exists for `handle`.
+ * @property {(handle: string, scope: {rootKeys?: string[], extKeys?: string[], loadAllExt?: boolean}) => Promise<{exists: boolean, rows: Array<{section: string, entryKey: string, doc: unknown}>, hasOtherExtKeys: boolean}>} getSettingsEntries
+ *   Load only the requested normalized settings entries.
+ * @property {(handle: string, delta: {upserts?: Array<{section: string, entryKey: string, docJson: string}>, deletes?: Array<{section: string, entryKey: string}>, deleteAllExtSection?: boolean, updatedAt: number}) => Promise<void>} patchSettingsEntries
+ *   Apply targeted settings entry upserts/deletes without rewriting unchanged keys.
+ * @property {(key: ResourceKey) => Promise<{exists: boolean, valid?: boolean, canonical?: string, metaDoc?: object}>} getWorldMeta
+ *   Read world top-level metadata without loading entry rows.
+ * @property {(key: ResourceKey, canonical: string, entryKeys: string[]) => Promise<Array<{entryKey: string, doc: unknown}>>} getWorldEntries
+ *   Load specific world entry rows by key.
+ * @property {(key: ResourceKey, canonical: string, delta: {metaDoc?: object | null, upserts?: Array<{entryKey: string, docJson: string}>, deletes?: string[], replaceAllEntries?: boolean, updatedAt: number}) => Promise<string>} patchWorldEntries
+ *   Apply targeted world entry upserts/deletes and rotate world revision.
  */
 
 /**

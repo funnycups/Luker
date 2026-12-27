@@ -2,18 +2,27 @@ import { normalizeEngineCategories } from '../migration/selection-mapping.js';
 
 // Child rows precede their parents for foreign-key-safe account deletion.
 export const USER_TABLES = Object.freeze([
+    'chat_messages', 'chat_states', 'preset_states', 'world_entries', 'settings_entries',
+    'chats', 'presets', 'worlds', 'named_docs', 'groups_table', 'settings', 'stats',
+]);
+
+// Legacy v1/v2 table list used when validating older SQLite backups prior to v3 upgrade.
+export const LEGACY_V1_V2_USER_TABLES = Object.freeze([
     'chat_states', 'preset_states', 'chats', 'presets', 'worlds',
     'named_docs', 'groups_table', 'settings', 'stats',
 ]);
 
 const TABLE_ENGINE_CATEGORY = Object.freeze({
     settings: 'settings',
+    settings_entries: 'settings',
     stats: 'stats',
     groups_table: 'groups',
     worlds: 'worlds',
+    world_entries: 'worlds',
     presets: 'presets',
     preset_states: 'presets',
     chats: 'chats',
+    chat_messages: 'chats',
     chat_states: 'chats',
 });
 

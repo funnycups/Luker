@@ -6,6 +6,7 @@ import { withRetry } from '../retry.js';
 import { completeTransaction, TransactionOutcomeUnknownError } from '../transaction-outcome.js';
 import { logEngineError } from '../engine-logger.js';
 import { dumpInsertSql, replaySqlDump } from './sql-dump-replay.js';
+import { buildLegacySqlDumpAdapters, createMergeParentResetBuilder } from './legacy-dump-adapters.js';
 
 const DEFAULT_ACQUIRE_TIMEOUT_MS = 30_000;
 const DEFAULT_RETRIES = { transient: 3 };
@@ -22,14 +23,17 @@ const DEFAULT_RETRIES = { transient: 3 };
 // (doc #>> '{header,chat_metadata,integrity}') — Postgres rejects explicit
 // writes to it with `cannot insert into column "integrity"`.
 const DUMP_TABLES = Object.freeze([
-    { name: 'settings', cols: ['handle', 'doc', 'updated_at'], pkCols: ['handle'] },
+    { name: 'settings', cols: ['handle', 'updated_at'], pkCols: ['handle'] },
+    { name: 'settings_entries', cols: ['handle', 'section', 'entry_key', 'doc'], pkCols: ['handle', 'section', 'entry_key'] },
     { name: 'stats', cols: ['handle', 'doc', 'updated_at'], pkCols: ['handle'] },
     { name: 'groups_table', cols: ['handle', 'id', 'doc', 'updated_at', 'created_at'], pkCols: ['handle', 'id'] },
     { name: 'named_docs', cols: ['handle', 'bucket', 'name', 'doc', 'updated_at'], pkCols: ['handle', 'bucket', 'name'] },
-    { name: 'worlds', cols: ['handle', 'name', 'doc', 'updated_at'], pkCols: ['handle', 'name'] },
+    { name: 'worlds', cols: ['handle', 'name', 'meta_doc', 'updated_at'], pkCols: ['handle', 'name'] },
+    { name: 'world_entries', cols: ['handle', 'world_name', 'entry_key', 'doc'], pkCols: ['handle', 'world_name', 'entry_key'] },
     { name: 'presets', cols: ['handle', 'dir_key', 'name', 'doc', 'updated_at'], pkCols: ['handle', 'dir_key', 'name'] },
     { name: 'preset_states', cols: ['handle', 'dir_key', 'name', 'namespace', 'doc'], pkCols: ['handle', 'dir_key', 'name', 'namespace'] },
-    { name: 'chats', cols: ['handle', 'char_dir', 'name', 'is_group', 'group_id', 'doc', 'updated_at', 'created_at'], pkCols: ['handle', 'char_dir', 'name', 'is_group', 'group_id'] },
+    { name: 'chats', cols: ['handle', 'char_dir', 'name', 'is_group', 'group_id', 'header_doc', 'message_count', 'body_bytes', 'updated_at', 'created_at'], pkCols: ['handle', 'char_dir', 'name', 'is_group', 'group_id'] },
+    { name: 'chat_messages', cols: ['handle', 'char_dir', 'name', 'is_group', 'group_id', 'seq', 'doc', 'gen_id', 'luker_gen_id', 'byte_len'], pkCols: ['handle', 'char_dir', 'name', 'is_group', 'group_id', 'seq'] },
     { name: 'chat_states', cols: ['handle', 'char_dir', 'name', 'is_group', 'group_id', 'namespace', 'doc'], pkCols: ['handle', 'char_dir', 'name', 'is_group', 'group_id', 'namespace'] },
 ]);
 
@@ -42,12 +46,21 @@ function buildPgUpsertSql(table) {
     return `${dumpInsertSql(table, (i) => `$${i + 1}`)} ON CONFLICT (${table.pkCols.join(', ')}) DO UPDATE SET ${updates.join(', ')}`;
 }
 
+const buildPgMergeParentReset = createMergeParentResetBuilder((i) => `$${i + 1}`);
+
 export const PG_DUMP_DIALECT = Object.freeze({
     tables: DUMP_TABLES,
     placeholder: (i) => `$${i + 1}`,
     // SQLSTATE class 22: data exception; class 23: integrity constraint violation.
     isInvalidRow: (err) => typeof err?.code === 'string' && (err.code.startsWith('22') || err.code.startsWith('23')),
     buildUpsertSql: buildPgUpsertSql,
+    buildMergeParentReset: buildPgMergeParentReset,
+    legacyAdapters: buildLegacySqlDumpAdapters({
+        tables: DUMP_TABLES,
+        placeholder: (i) => `$${i + 1}`,
+        buildUpsertSql: buildPgUpsertSql,
+        buildMergeParentReset: buildPgMergeParentReset,
+    }),
 });
 
 const DUMP_DIALECT = PG_DUMP_DIALECT;
@@ -62,6 +75,8 @@ import { buildUserStorageUsage } from './storage-usage.js';
 // pg's text protocol as `[object Object]`). Buffers and Dates pass through
 // untouched — BIGINT timestamps are already JS numbers thanks to the
 // process-global type-parser registered at the top of this module.
+const JSON_DUMP_COLS = new Set(['doc', 'header_doc', 'meta_doc']);
+
 function normalizeDumpValue(v) {
     if (v != null && typeof v === 'object' && !Buffer.isBuffer(v) && !(v instanceof Date)) {
         return JSON.stringify(v);
@@ -218,7 +233,7 @@ export class PgEngine {
                 return this._runClientTransaction(client, handle, 'usage-connection', async () => {
                     const { rows: chatRows } = await client.query(
                         `SELECT char_dir, is_group, COUNT(*) AS chat_count,
-                                COALESCE(SUM(octet_length(doc::text)), 0) AS doc_bytes,
+                                COALESCE(SUM(octet_length(header_doc::text) + body_bytes), 0) AS doc_bytes,
                                 MAX(updated_at) AS max_updated_at
                          FROM chats WHERE handle = $1
                          GROUP BY char_dir, is_group`,
@@ -233,7 +248,8 @@ export class PgEngine {
                     );
                     const { rows: [worldRow] } = await client.query(
                         `SELECT COUNT(*) AS cnt,
-                                COALESCE(SUM(octet_length(doc::text)), 0) AS doc_bytes,
+                                COALESCE(SUM(octet_length(meta_doc::text)), 0)
+                                  + COALESCE((SELECT SUM(octet_length(doc::text)) FROM world_entries WHERE handle = $1), 0) AS doc_bytes,
                                 MAX(updated_at) AS max_updated_at
                          FROM worlds WHERE handle = $1`,
                         [handle],
@@ -269,7 +285,9 @@ export class PgEngine {
                         [handle],
                     );
                     const { rows: [settingsRow] } = await client.query(
-                        'SELECT octet_length(doc::text) AS doc_bytes, updated_at FROM settings WHERE handle = $1',
+                        `SELECT COALESCE((SELECT SUM(octet_length(doc::text)) FROM settings_entries WHERE handle = $1), 0) AS doc_bytes,
+                                updated_at
+                         FROM settings WHERE handle = $1`,
                         [handle],
                     );
                     const { rows: [statsRow] } = await client.query(
@@ -369,12 +387,14 @@ export class PgEngine {
                     if (normalizedCategories && !isTableSelected(t.name, normalizedCategories)) {
                         continue;
                     }
-                    const colsCsv = t.cols.join(', ');
+                    const selectColsCsv = t.cols
+                        .map((c) => (JSON_DUMP_COLS.has(c) ? `${c}::text AS ${c}` : c))
+                        .join(', ');
                     const sqlText = dumpInsertSql(t, DUMP_DIALECT.placeholder);
                     const cond = t.name === 'named_docs' ? namedDocBucketCondition(normalizedCategories) : null;
                     const selectSql = cond
-                        ? `SELECT ${colsCsv} FROM ${t.name} WHERE handle = $1 AND ${cond}`
-                        : `SELECT ${colsCsv} FROM ${t.name} WHERE handle = $1`;
+                        ? `SELECT ${selectColsCsv} FROM ${t.name} WHERE handle = $1 AND ${cond}`
+                        : `SELECT ${selectColsCsv} FROM ${t.name} WHERE handle = $1`;
                     const { rows } = await client.query(selectSql, [handle]);
                     for (const row of rows) {
                         const params = t.cols.map((c) => normalizeDumpValue(row[c]));

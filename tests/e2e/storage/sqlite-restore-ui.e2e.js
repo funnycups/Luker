@@ -37,9 +37,13 @@ function readSqliteChats(dataRoot) {
     if (!fs.existsSync(dbPath)) return [];
     const db = new Database(dbPath, { readonly: true });
     try {
-        return db.prepare('SELECT handle, char_dir, name, doc, integrity FROM chats').all().map((row) => ({
+        const msgStmt = db.prepare('SELECT doc FROM chat_messages WHERE handle = ? AND char_dir = ? AND name = ? AND is_group = ? AND group_id = ? ORDER BY seq ASC');
+        return db.prepare('SELECT handle, char_dir, name, is_group, group_id, header_doc, integrity FROM chats').all().map((row) => ({
             ...row,
-            parsed: JSON.parse(row.doc),
+            parsed: {
+                header: JSON.parse(row.header_doc),
+                body: msgStmt.all(row.handle, row.char_dir, row.name, row.is_group, row.group_id).map((m) => JSON.parse(m.doc)),
+            },
         }));
     } finally {
         db.close();
@@ -172,8 +176,18 @@ test('SQLite mode Account Restore UI rejects structurally invalid dumps before m
         const liveSeed = (() => {
             const db = new Database(path.join(server.dataRoot, 'default-user', 'luker-storage.sqlite'), { readonly: true });
             try {
+                const entryRows = db.prepare('SELECT section, entry_key, doc FROM settings_entries WHERE handle = ?').all('default-user');
+                const settingsObj = {};
+                let hasExt = false;
+                const ext = {};
+                for (const r of entryRows) {
+                    const val = JSON.parse(r.doc);
+                    if (r.section === 'extension_settings') { hasExt = true; ext[r.entry_key] = val; }
+                    else { settingsObj[r.entry_key] = val; }
+                }
+                if (hasExt) settingsObj.extension_settings = ext;
                 return {
-                    settingsDoc: db.prepare('SELECT doc FROM settings WHERE handle = ?').get('default-user')?.doc || '{}',
+                    settingsDoc: JSON.stringify(settingsObj),
                     presets: db.prepare('SELECT dir_key, name, doc, updated_at FROM presets WHERE handle = ?').all('default-user'),
                     namedDocs: db.prepare('SELECT bucket, name, doc, updated_at FROM named_docs WHERE handle = ?').all('default-user'),
                 };
@@ -247,12 +261,20 @@ test('SQLite mode Account Restore UI rejects structurally invalid dumps before m
         const dbAfter = new Database(path.join(server.dataRoot, 'default-user', 'luker-storage.sqlite'), { readonly: true });
         try {
             expect(dbAfter.pragma('user_version', { simple: true })).toBe(CURRENT_SCHEMA_VERSION);
-            const worldRow = dbAfter.prepare('SELECT handle, name, doc, revision FROM worlds WHERE name = ?').get('Legacy Harbor Atlas');
+            const worldRow = dbAfter.prepare('SELECT handle, name, meta_doc, revision FROM worlds WHERE name = ?').get('Legacy Harbor Atlas');
             expect(worldRow).toMatchObject({ handle: 'default-user', name: 'Legacy Harbor Atlas', revision: null });
-            expect(JSON.parse(worldRow.doc)).toEqual({ entries: { '1': { content: 'Reef depths' } } });
-            const chatRow = dbAfter.prepare('SELECT handle, integrity, doc FROM chats WHERE char_dir = ? AND name = ?').get(seraphinaChat.char_dir, seraphinaChat.name);
+            const worldEntries = Object.fromEntries(
+                dbAfter.prepare('SELECT entry_key, doc FROM world_entries WHERE handle = ? AND world_name = ?')
+                    .all('default-user', 'Legacy Harbor Atlas')
+                    .map((r) => [r.entry_key, JSON.parse(r.doc)]),
+            );
+            expect({ ...JSON.parse(worldRow.meta_doc), entries: worldEntries }).toEqual({ entries: { '1': { content: 'Reef depths' } } });
+            const chatRow = dbAfter.prepare('SELECT handle, integrity, header_doc FROM chats WHERE char_dir = ? AND name = ?').get(seraphinaChat.char_dir, seraphinaChat.name);
             expect(chatRow).toMatchObject({ handle: 'default-user', integrity: 'legacy-integrity-v1' });
-            expect(JSON.parse(chatRow.doc).body.some(m => m.mes === legacyMsg)).toBe(true);
+            const chatMsgs = dbAfter.prepare('SELECT doc FROM chat_messages WHERE handle = ? AND char_dir = ? AND name = ? AND is_group = 0 AND group_id = \'\' ORDER BY seq ASC')
+                .all('default-user', seraphinaChat.char_dir, seraphinaChat.name)
+                .map((m) => JSON.parse(m.doc));
+            expect(chatMsgs.some(m => m.mes === legacyMsg)).toBe(true);
         } finally {
             dbAfter.close();
         }

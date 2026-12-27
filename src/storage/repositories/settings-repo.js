@@ -3,6 +3,11 @@ import { assertWritable } from '../read-only-mode.js';
 import { decodeJsonPointer } from '../json-pointer.js';
 import { applyJsonPatch } from './json-patch.js';
 import { getAuxiliaryWorldReferences, withWorldReferenceWrite } from '../world-reference-coordination.js';
+import {
+    assembleSettingsDocument,
+    computePartialSettingsPatchDelta,
+    planSettingsPatch,
+} from '../engines/doc-partition.js';
 
 export class SettingsRepo {
     constructor({ engine }) { this._engine = engine; }
@@ -40,15 +45,51 @@ export class SettingsRepo {
         });
     }
 
-    async patch(handle, ops) {
+    async patch(handle, ops, { returnDoc = true } = {}) {
         assertWritable();
         return withWorldReferenceWrite(this._engine, handle, assertReferences => this._engine.withTransaction(handle, async (tx) => {
-            const existing = await tx.getResource(this._key(handle));
-            if (existing == null) throw new NotFoundError('settings', { handle });
-            const next = applyJsonPatch(existing, ops);
-            await assertReferences(getAuxiliaryWorldReferences(next));
-            await tx.putResource(this._key(handle), { doc: next });
-            return next;
+            const plan = planSettingsPatch(ops);
+            if (plan.mode === 'full') {
+                const existing = await tx.getResource(this._key(handle));
+                if (existing == null) throw new NotFoundError('settings', { handle });
+                const next = applyJsonPatch(existing, ops);
+                await assertReferences(getAuxiliaryWorldReferences(next));
+                await tx.putResource(this._key(handle), { doc: next });
+                return next;
+            }
+
+            // Always include world_info / world_info_settings in the partial read so
+            // auxiliary world-book deletion coordination inspects the exact same
+            // reference set without reading unrelated settings partitions.
+            const rootKeysToLoad = [...new Set([...plan.rootKeys, 'world_info', 'world_info_settings'])];
+            const loaded = await tx.getSettingsEntries(handle, {
+                rootKeys: rootKeysToLoad,
+                extKeys: plan.extKeys,
+                loadAllExt: plan.loadAllExt,
+            });
+            if (!loaded.exists) throw new NotFoundError('settings', { handle });
+
+            const subset = assembleSettingsDocument(loaded.rows);
+            const delta = computePartialSettingsPatchDelta(subset, ops, {
+                rootKeys: plan.rootKeys,
+                extKeys: plan.extKeys,
+                loadAllExt: plan.loadAllExt,
+                hadAnyOtherExtKeys: loaded.hasOtherExtKeys,
+            });
+
+            await assertReferences(getAuxiliaryWorldReferences(delta.patchedSubset));
+
+            if (delta.upserts.length > 0 || delta.deletes.length > 0 || delta.deleteAllExtSection) {
+                await tx.patchSettingsEntries(handle, {
+                    upserts: delta.upserts,
+                    deletes: delta.deletes,
+                    deleteAllExtSection: delta.deleteAllExtSection,
+                    updatedAt: Date.now(),
+                });
+            }
+
+            if (!returnDoc) return null;
+            return await tx.getResource(this._key(handle));
         }));
     }
 }

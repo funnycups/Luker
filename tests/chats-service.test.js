@@ -895,10 +895,6 @@ describe.each([
     });
 
     test('appendMessages and patchMetadata close TOCTOU lost-update window when integrity is omitted', async () => {
-        const repo = getChatRepo();
-        const originalSave = repo.save.bind(repo);
-
-        // 1) appendMessages with omitted integrity (force=false) rejects concurrent mid-flight write
         const appendTarget = { charDir: 'Alice', name: 'toctou-append' };
         const initialAppend = await saveChat(owner, appendTarget, {
             chatData: [
@@ -907,44 +903,41 @@ describe.each([
             ],
         });
 
-        let concurrentAppendIntegrity = '';
-        let appendInjected = false;
-        repo.save = async (...args) => {
-            if (!appendInjected) {
-                appendInjected = true;
-                const concurrent = await originalSave(
-                    handle,
-                    'Alice',
-                    appendTarget.name,
-                    { user_name: 'User', character_name: 'Alice', chat_metadata: { step: 1 } },
-                    [makeMessage('User', 'base message'), makeMessage('Alice', 'concurrent winner')],
-                    null,
-                );
-                concurrentAppendIntegrity = concurrent.integrity;
-            }
-            return originalSave(...args);
-        };
-
-        let appendErr;
-        try {
-            appendErr = await captureError(() => appendMessages(owner, appendTarget, {
-                messages: [makeMessage('User', 'stale loser')],
-            }));
-        } finally {
-            repo.save = originalSave;
+        // 1) Concurrent appendMessages calls with omitted integrity never silently lose updates:
+        // serialized engines (sqlite) commit both; lock-free fs rejects the loser with 409 conflict.
+        const appendOutcomes = await Promise.allSettled([
+            appendMessages(owner, appendTarget, {
+                messages: [makeMessage('Alice', 'concurrent first')],
+            }),
+            appendMessages(owner, appendTarget, {
+                messages: [makeMessage('User', 'concurrent second')],
+            }),
+        ]);
+        const fulfilledAppends = appendOutcomes.filter(r => r.status === 'fulfilled');
+        const rejectedAppends = appendOutcomes.filter(r => r.status === 'rejected');
+        expect(fulfilledAppends.length).toBeGreaterThanOrEqual(mode === 'sqlite' ? 2 : 1);
+        for (const r of rejectedAppends) {
+            expect(r.reason).toBeInstanceOf(ChatIntegrityConflictError);
+            expect(r.reason.status).toBe(409);
         }
 
-        expect(appendInjected).toBe(true);
-        expect(appendErr).toBeInstanceOf(ChatIntegrityConflictError);
-        expect(appendErr.status).toBe(409);
-        expect(appendErr.expectedIntegrity).toBe(initialAppend.integrity);
-        expect(appendErr.currentIntegrity).toBe(concurrentAppendIntegrity);
-
         const afterAppendRace = await getChat(owner, appendTarget);
-        expect(afterAppendRace.integrity).toBe(concurrentAppendIntegrity);
-        expect(afterAppendRace.body.map(m => m.mes)).toEqual(['base message', 'concurrent winner']);
+        const expectedMessages = ['base message'];
+        if (appendOutcomes[0].status === 'fulfilled') expectedMessages.push('concurrent first');
+        if (appendOutcomes[1].status === 'fulfilled') expectedMessages.push('concurrent second');
+        expect(afterAppendRace.body.map(m => m.mes).sort()).toEqual(expectedMessages.sort());
 
-        // 2) patchMetadata with omitted integrity (force=false) rejects concurrent mid-flight write
+        const staleAppendErr = await captureError(() => appendMessages(owner, appendTarget, {
+            integrity: initialAppend.integrity,
+            messages: [makeMessage('User', 'stale loser')],
+        }));
+        expect(staleAppendErr).toBeInstanceOf(ChatIntegrityConflictError);
+        expect(staleAppendErr.status).toBe(409);
+        expect(staleAppendErr.expectedIntegrity).toBe(initialAppend.integrity);
+        expect(staleAppendErr.currentIntegrity).toBe(afterAppendRace.integrity);
+
+        // 2) Concurrent patchMetadata calls with omitted integrity never silently lose updates:
+        // serialized engines (sqlite) commit both; lock-free fs rejects the loser with 409 conflict.
         const metaTarget = { charDir: 'Alice', name: 'toctou-meta' };
         const initialMeta = await saveChat(owner, metaTarget, {
             chatData: [
@@ -953,43 +946,37 @@ describe.each([
             ],
         });
 
-        let concurrentMetaIntegrity = '';
-        let metaInjected = false;
-        repo.save = async (...args) => {
-            if (!metaInjected) {
-                metaInjected = true;
-                const concurrent = await originalSave(
-                    handle,
-                    'Alice',
-                    metaTarget.name,
-                    { user_name: 'User', character_name: 'Alice', chat_metadata: { note: 'v1-concurrent' } },
-                    [makeMessage('User', 'hello')],
-                    null,
-                );
-                concurrentMetaIntegrity = concurrent.integrity;
-            }
-            return originalSave(...args);
-        };
-
-        let metaErr;
-        try {
-            metaErr = await captureError(() => patchMetadata(owner, metaTarget, {
-                operations: [{ op: 'add', path: '/staleKey', value: true }],
-            }));
-        } finally {
-            repo.save = originalSave;
+        const metaOutcomes = await Promise.allSettled([
+            patchMetadata(owner, metaTarget, {
+                operations: [{ op: 'add', path: '/branchA', value: 1 }],
+            }),
+            patchMetadata(owner, metaTarget, {
+                operations: [{ op: 'add', path: '/branchB', value: 2 }],
+            }),
+        ]);
+        const fulfilledMeta = metaOutcomes.filter(r => r.status === 'fulfilled');
+        const rejectedMeta = metaOutcomes.filter(r => r.status === 'rejected');
+        expect(fulfilledMeta.length).toBeGreaterThanOrEqual(mode === 'sqlite' ? 2 : 1);
+        for (const r of rejectedMeta) {
+            expect(r.reason).toBeInstanceOf(ChatIntegrityConflictError);
+            expect(r.reason.status).toBe(409);
         }
 
-        expect(metaInjected).toBe(true);
-        expect(metaErr).toBeInstanceOf(ChatIntegrityConflictError);
-        expect(metaErr.status).toBe(409);
-        expect(metaErr.expectedIntegrity).toBe(initialMeta.integrity);
-        expect(metaErr.currentIntegrity).toBe(concurrentMetaIntegrity);
-
         const afterMetaRace = await getChat(owner, metaTarget);
-        expect(afterMetaRace.integrity).toBe(concurrentMetaIntegrity);
-        expect(afterMetaRace.header.chat_metadata).toMatchObject({ note: 'v1-concurrent' });
-        expect(afterMetaRace.header.chat_metadata.staleKey).toBeUndefined();
+        const expectedMeta = { note: 'v0' };
+        if (metaOutcomes[0].status === 'fulfilled') expectedMeta.branchA = 1;
+        if (metaOutcomes[1].status === 'fulfilled') expectedMeta.branchB = 2;
+        expect(afterMetaRace.header.chat_metadata).toMatchObject(expectedMeta);
+
+        const staleMetaErr = await captureError(() => patchMetadata(owner, metaTarget, {
+            integrity: initialMeta.integrity,
+            operations: [{ op: 'add', path: '/staleKey', value: true }],
+        }));
+        expect(staleMetaErr).toBeInstanceOf(ChatIntegrityConflictError);
+        expect(staleMetaErr.status).toBe(409);
+        expect(staleMetaErr.expectedIntegrity).toBe(initialMeta.integrity);
+        expect(staleMetaErr.currentIntegrity).toBe(afterMetaRace.integrity);
+        expect((await getChat(owner, metaTarget)).header.chat_metadata.staleKey).toBeUndefined();
     });
 
     test('searchChats rejects traversal and unsafe charDir values without reading outside chats/', async () => {
@@ -1089,7 +1076,7 @@ describe.each([
         expect(after.body.map(m => m.mes)).toEqual(['original line']);
     });
 
-    test('setChatState writes and overwrites full state, validates inputs, enforces syncGate, and schedules backups', async () => {
+    test('setChatState writes and overwrites full state, validates inputs, enforces syncGate, and does not rewrite parent chat backups', async () => {
         const target = { charDir: 'Alice', name: 'state-set-chat' };
         await saveChat(owner, target, {
             chatData: [
@@ -1098,7 +1085,7 @@ describe.each([
             ],
         });
 
-        flushChatBackups(directories.backups);
+        await flushChatBackups(directories.backups);
         for (const existingBackup of fs.readdirSync(directories.backups)) {
             fs.rmSync(path.join(directories.backups, existingBackup), { force: true });
         }
@@ -1117,9 +1104,9 @@ describe.each([
         });
         expect(events).toEqual([{ handle, userRoot: path.resolve(directories.root) }]);
 
-        flushChatBackups(directories.backups);
+        await flushChatBackups(directories.backups);
         const backupFiles = fs.readdirSync(directories.backups);
-        expect(backupFiles.some(f => f.startsWith(`chat_${getBackupKey('Alice')}_`))).toBe(true);
+        expect(backupFiles.some(f => f.startsWith(`chat_${getBackupKey('Alice')}_`))).toBe(false);
 
         const secondWrite = await setChatState(owner, target, {
             namespace: 'memory_graph',

@@ -437,7 +437,7 @@ if (MYSQL_HARNESSES.length > 0) {
                 await tx.putResource({ kind: 'settings', handle: h.handle }, { doc: { user_name: 'kept' } });
             });
             const record = JSON.parse((await streamToBuffer(await h.engine.dumpUser(h.handle))).toString('utf8').trim().split('\n')[0]);
-            const crafted = { ...record, params: [record.params[0], record.params[1], invalidValue] };
+            const crafted = { ...record, params: [record.params[0], invalidValue] };
 
             const lenientEngine = new MysqlEngine({ url: h.url, poolSize: 1 });
             lenientEngine._pool.on('connection', (conn) => {
