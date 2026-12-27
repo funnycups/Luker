@@ -60,12 +60,17 @@ function makeOwnerDirs(rootDir, handle) {
         quickReplies: path.join(userRoot, 'QuickReplies'),
         quickreplies: path.join(userRoot, 'QuickReplies'),
         comfyWorkflows: path.join(userRoot, 'user', 'workflows'),
+        fonts: path.join(userRoot, 'user', 'fonts'),
+        backgrounds: path.join(userRoot, 'backgrounds'),
+        avatars: path.join(userRoot, 'User Avatars'),
         movingUI: path.join(userRoot, 'movingUI'),
         backups: path.join(userRoot, 'backups'),
         extensions: path.join(userRoot, 'extensions'),
         skills: path.join(userRoot, 'skills'),
         cardApps: path.join(userRoot, 'card-apps'),
         thumbnailsAvatar: path.join(userRoot, 'thumbnails', 'avatar'),
+        thumbnailsBg: path.join(userRoot, 'thumbnails', 'bg'),
+        thumbnailsPersona: path.join(userRoot, 'thumbnails', 'persona'),
     };
     for (const dirPath of Object.values(dirs)) {
         fs.mkdirSync(dirPath, { recursive: true });
@@ -2648,5 +2653,99 @@ describe.each(['fs', 'sqlite'])('src/ai/vfs LukerVfs (%s engine)', (storageMode)
         expect(await headless.exists('/settings/moving_ui/Compact.json')).toBe(false);
         expect(JSON.parse(await headless.readFile('/settings/tags.json')).tags).toEqual([]);
         expect(JSON.parse(await headless.readFile('/settings/persona.json')).user_avatar).toBe('');
+    });
+
+    test('/assets/{fonts,backgrounds,avatars,sprites} binary VFS with bash cp from /attachments and character avatar.png swap preserving V2 metadata', async () => {
+        const ledger = createTurnLedgerManager();
+
+        // Prepare realistic attachment files on disk (a WOFF2-header font + a real PNG image from default avatar)
+        const fontAttachmentPath = path.join(fixturesRoot, 'DreamSerif.woff2');
+        const fakeWoff2 = Buffer.from([0x77, 0x4f, 0x46, 0x32, 0x00, 0x01, 0x00, 0x00, 0xde, 0xad, 0xbe, 0xef]);
+        fs.writeFileSync(fontAttachmentPath, fakeWoff2);
+
+        const portraitAttachmentPath = path.join(fixturesRoot, 'portrait.png');
+        const defaultAvatarPng = fs.readFileSync(path.join(process.cwd(), 'public', 'img', 'ai4.png'));
+        fs.writeFileSync(portraitAttachmentPath, defaultAvatarPng);
+
+        const attachments = [
+            { virtualName: 'DreamSerif.woff2', realTarget: fontAttachmentPath, size: fakeWoff2.length },
+            { virtualName: 'portrait.png', realTarget: portraitAttachmentPath, size: defaultAvatarPng.length },
+        ];
+
+        // Seed character custom description so we verify avatar.png swap preserves embedded V2 metadata
+        const baseVfs = createVfs({ activeTabContext: null, attachments });
+        const cardBefore = JSON.parse(await baseVfs.readFile(`/character/by-avatar/${avatarName}/card.json`));
+        cardBefore.data.description = 'Preserve this exact V2 description across avatar swap';
+        await baseVfs.writeFile(`/character/by-avatar/${avatarName}/card.json`, JSON.stringify(cardBefore));
+
+        ledger.beginTurn(owner, { sessionId: 'sess-p4', turnId: 'turn-assets-1' });
+        const vfs = createVfs({ activeTabContext: null, attachments, turnLedger: ledger, turnId: 'turn-assets-1' });
+        const bash = new Bash({ fs: vfs });
+
+        // 1. Natural bash `cp` from /attachments to /assets/fonts/ invokes uploadFont & populates catalog.json
+        const cpFont = await bash.exec('cp /attachments/DreamSerif.woff2 /assets/fonts/DreamSerif.woff2');
+        expect(cpFont.exitCode).toBe(0);
+
+        const fontCatalog = JSON.parse(await vfs.readFile('/assets/fonts/catalog.json'));
+        expect(fontCatalog).toHaveLength(1);
+        expect(fontCatalog[0].name).toBe('DreamSerif');
+        expect(fontCatalog[0].format).toBe('woff2');
+        expect(fontCatalog[0].family).toMatch(/^LukerFont_f_/);
+        const fontFile = fontCatalog[0].file;
+        expect(await vfs.readdir('/assets/fonts')).toContain(fontFile);
+
+        // Invalid binary rejected by uploadFont magic-byte check
+        await expect(vfs.writeFile('/assets/fonts/Bad.woff2', Buffer.from('not-a-font'))).rejects.toThrow();
+
+        // Font display rename via mv
+        await vfs.mv(`/assets/fonts/${fontFile}`, '/assets/fonts/DreamSerifRenamed');
+        const renamedCatalog = JSON.parse(await vfs.readFile('/assets/fonts/catalog.json'));
+        expect(renamedCatalog[0].name).toBe('DreamSerifRenamed');
+
+        // 2. Backgrounds (with subfolder), avatars, and sprites binary CRUD + mv
+        await vfs.mkdir('/assets/backgrounds/scifi', { recursive: true });
+        const cpBg = await bash.exec('cp /attachments/portrait.png /assets/backgrounds/scifi/bridge.png');
+        expect(cpBg.exitCode).toBe(0);
+        expect(await vfs.readdir('/assets/backgrounds/scifi')).toContain('bridge.png');
+        await vfs.mv('/assets/backgrounds/scifi/bridge.png', '/assets/backgrounds/scifi/deck.png');
+        expect(await vfs.exists('/assets/backgrounds/scifi/deck.png')).toBe(true);
+        expect(await vfs.exists('/assets/backgrounds/scifi/bridge.png')).toBe(false);
+
+        const cpUserAv = await bash.exec('cp /attachments/portrait.png /assets/avatars/player.png');
+        expect(cpUserAv.exitCode).toBe(0);
+        expect(await vfs.readdir('/assets/avatars')).toContain('player.png');
+
+        await vfs.mkdir('/assets/sprites/Alice', { recursive: true });
+        const cpSprite = await bash.exec('cp /attachments/portrait.png /assets/sprites/Alice/joy.png');
+        expect(cpSprite.exitCode).toBe(0);
+        expect(await vfs.readdir('/assets/sprites')).toContain('Alice');
+        // Character card PNGs in characters/ root must never leak into /assets/sprites listing
+        expect(await vfs.readdir('/assets/sprites')).not.toContain(avatarName);
+        expect(await vfs.readdir('/assets/sprites/Alice')).toContain('joy.png');
+
+        // 3. Character avatar.png binary swap via bash cp preserves embedded V2 character JSON
+        const cpCharAv = await bash.exec(`cp /attachments/portrait.png /character/by-avatar/${avatarName}/avatar.png`);
+        expect(cpCharAv.exitCode).toBe(0);
+        const cardAfterSwap = JSON.parse(await vfs.readFile(`/character/by-avatar/${avatarName}/card.json`));
+        expect(cardAfterSwap.data.description).toBe('Preserve this exact V2 description across avatar swap');
+        const swappedBuf = await vfs.readFileBuffer(`/character/by-avatar/${avatarName}/avatar.png`);
+        expect(swappedBuf.byteLength).toBeGreaterThan(0);
+
+        await ledger.finalizeTurn(owner, { sessionId: 'sess-p4', turnId: 'turn-assets-1' });
+
+        // 4. TurnLedger Undo cleans up uploaded font, background, avatar, sprite, and restores original avatar PNG
+        const revAssets = await ledger.revertTurn(owner, {
+            turnId: 'turn-assets-1',
+            readResourceState: (r) => vfs.readResourceState(r),
+            preflightResourceState: (p) => vfs.preflightResourceState(p),
+            applyResourceState: (p) => vfs.applyResourceState(p),
+        });
+        expect(revAssets.ok).toBe(true);
+        expect(JSON.parse(await baseVfs.readFile('/assets/fonts/catalog.json'))).toEqual([]);
+        expect(await baseVfs.exists('/assets/backgrounds/scifi/deck.png')).toBe(false);
+        expect(await baseVfs.exists('/assets/avatars/player.png')).toBe(false);
+        expect(await baseVfs.exists('/assets/sprites/Alice/joy.png')).toBe(false);
+        expect(JSON.parse(await baseVfs.readFile(`/character/by-avatar/${avatarName}/card.json`)).data.description)
+            .toBe('Preserve this exact V2 description across avatar swap');
     });
 });

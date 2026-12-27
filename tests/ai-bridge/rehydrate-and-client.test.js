@@ -57,6 +57,9 @@ describe('ai-bridge targeted live cache rehydration', () => {
             refreshPowerUserUi: jest.fn(async () => {}),
             refreshWorldInfoSettingsUi: jest.fn(async () => {}),
             refreshOpenAiSettingsUi: jest.fn(async () => {}),
+            refreshFonts: jest.fn(async () => {}),
+            refreshBackgrounds: jest.fn(async () => {}),
+            refreshAvatars: jest.fn(async () => {}),
             worldInfoCache,
             updateWorldInfoList: jest.fn(async () => {}),
             getOpenWorldInfoEditorBook: jest.fn(() => 'LoreBookA'),
@@ -838,6 +841,25 @@ describe('ai-bridge targeted live cache rehydration', () => {
         expect(deps.invalidateWorldInfoResourceReads).toHaveBeenCalledWith('NewBook');
         expect(deps.reloadWorldInfoEditor).toHaveBeenCalledWith('NewBook', false);
         expect(deps.emitEvent).toHaveBeenCalledWith('settings_updated');
+    });
+
+    test('rehydrates fonts, backgrounds, avatars, and sprites asset mutations', async () => {
+        const deps = makeDeps();
+        const out = await rehydrateMutations([
+            { domain: 'fonts', target: 'f_abc123', action: 'create' },
+            { domain: 'backgrounds', target: 'scifi/deck.png', action: 'create' },
+            { domain: 'avatars', target: 'player.png', action: 'create' },
+            { domain: 'sprites', target: 'Alice', action: 'create' },
+        ], deps);
+
+        expect(out.errors).toEqual([]);
+        expect(deps.invalidateResourceReadsByPrefix).toHaveBeenCalledWith('/api/fonts/');
+        expect(deps.invalidateResourceReadsByPrefix).toHaveBeenCalledWith('/api/backgrounds/');
+        expect(deps.invalidateResourceReadsByPrefix).toHaveBeenCalledWith('/api/avatars/');
+        expect(deps.invalidateResourceReadsByPrefix).toHaveBeenCalledWith('/api/sprites/');
+        expect(deps.refreshFonts).toHaveBeenCalledTimes(1);
+        expect(deps.refreshBackgrounds).toHaveBeenCalledTimes(1);
+        expect(deps.refreshAvatars).toHaveBeenCalledTimes(1);
     });
 });
 

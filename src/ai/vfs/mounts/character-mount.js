@@ -1,5 +1,8 @@
+import { Buffer } from 'node:buffer';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { promises as fsPromises } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 import sanitize from 'sanitize-filename';
@@ -15,6 +18,7 @@ import {
     createCharacter,
     deleteCharacterState,
     deleteCharactersBatch,
+    editCharacterAvatar,
     getCharacter,
     getCharacterState,
     getCharactersSnapshot,
@@ -480,6 +484,68 @@ export async function renameCharacterDirect(ctx, oldAvatar, newAvatarOrStem) {
         }
     }
     return result;
+}
+
+// ────────────────────────── Character Avatar Image Swap ──────────────────────────
+
+export async function readCharacterAvatarSnapshot(owner, avatar) {
+    if (!characterExists(owner, avatar)) {
+        return { existed: false, kind: 'json', value: null };
+    }
+    const avatarPath = resolveCharacterPath(owner, avatar);
+    const bytes = await fsPromises.readFile(avatarPath);
+    return {
+        existed: true,
+        kind: 'json',
+        value: { encoding: 'base64', base64: bytes.toString('base64'), size: bytes.length },
+    };
+}
+
+/**
+ * Replace an existing character's avatar image while preserving all embedded V2
+ * character card metadata via `editCharacterAvatar`.
+ */
+export async function writeCharacterAvatarDirect(ctx, avatar, content, { skipLedger = false, skipGate = false } = {}) {
+    if (!characterExists(ctx.owner, avatar)) {
+        throw vfsError('ENOENT', `Character not found: /character/by-avatar/${avatar}`);
+    }
+    const bytes = isPlainObject(content) && typeof content.base64 === 'string'
+        ? Buffer.from(content.base64, 'base64')
+        : Buffer.from(toUint8Array(content));
+    if (bytes.length === 0) {
+        throw vfsError('EINVAL', `Avatar image cannot be empty: /character/by-avatar/${avatar}/avatar.png`);
+    }
+
+    const beforeSnapshot = await readCharacterAvatarSnapshot(ctx.owner, avatar);
+    const tmpFile = path.join(os.tmpdir(), `luker-vfs-avatar-${process.pid}-${crypto.randomUUID()}.img`);
+    try {
+        await fsPromises.writeFile(tmpFile, bytes);
+        await withVfsPersistentWrite(ctx.owner, async () => {
+            await editCharacterAvatar(ctx.owner, {
+                avatarUrl: avatar,
+                avatarFilePath: tmpFile,
+                syncGate: false,
+            });
+        }, { skipGate });
+    } finally {
+        await fsPromises.rm(tmpFile, { force: true }).catch(() => {});
+    }
+
+    const afterSnapshot = await readCharacterAvatarSnapshot(ctx.owner, avatar);
+    await recordVfsMutation(ctx, {
+        resourceId: `card_avatar:${encodeResourceSeg(avatar)}`,
+        path: `/character/by-avatar/${avatar}/avatar.png`,
+        label: `Character Avatar (${avatar})`,
+        kind: 'json',
+        beforeSnapshot,
+        afterSnapshot,
+        event: {
+            domain: 'character',
+            target: avatar,
+            action: 'write',
+        },
+        skipLedger,
+    });
 }
 
 // ────────────────────────── CardApp Files (/character/by-avatar/<av>/card-app/**) ──────────────────────────
@@ -1310,6 +1376,10 @@ export function createCharacterMount(ctx) {
                         const snap = await readCharacterCardCached(ctx, avatar);
                         return makeFileStat(Buffer.byteLength(formatJson(snap.value), 'utf8'));
                     }
+                    if (segs[2] === 'avatar.png') {
+                        const st = await fsPromises.lstat(resolveCharacterPath(ctx.owner, avatar));
+                        return makeFileStat(st.size, st.mtime);
+                    }
                     if (segs[2] === 'aux_worlds.json') {
                         const settings = (await cachedVfsRead(ctx, 'settings', () => getSettings(ctx.owner))) || {};
                         return makeFileStat(Buffer.byteLength(formatJson(getAuxWorldsForAvatar(settings, avatar)), 'utf8'));
@@ -1406,6 +1476,7 @@ export function createCharacterMount(ctx) {
                 if (segs.length === 2) {
                     return [
                         makeDirent('card.json', 'file'),
+                        makeDirent('avatar.png', 'file'),
                         makeDirent('aux_worlds.json', 'file'),
                         makeDirent('bound-presets', 'directory'),
                         makeDirent('bound-preset-state', 'directory'),
@@ -1479,6 +1550,10 @@ export function createCharacterMount(ctx) {
                     const snap = await readCharacterCardCached(ctx, avatar);
                     return formatJson(snap.value);
                 }
+                if (segs.length === 3 && segs[2] === 'avatar.png') {
+                    const buf = await fsPromises.readFile(resolveCharacterPath(ctx.owner, avatar));
+                    return buf.toString('latin1');
+                }
                 if (segs.length === 3 && segs[2] === 'aux_worlds.json') {
                     const settings = (await cachedVfsRead(ctx, 'settings', () => getSettings(ctx.owner))) || {};
                     return formatJson(getAuxWorldsForAvatar(settings, avatar));
@@ -1524,6 +1599,13 @@ export function createCharacterMount(ctx) {
         },
 
         async readFileBuffer(segs) {
+            if (segs[0] === 'by-avatar' && segs.length === 3 && segs[2] === 'avatar.png') {
+                const avatar = segs[1];
+                if (!characterExists(ctx.owner, avatar)) {
+                    throw vfsError('ENOENT', `Character not found: /character/by-avatar/${avatar}`);
+                }
+                return new Uint8Array(await fsPromises.readFile(resolveCharacterPath(ctx.owner, avatar)));
+            }
             if (segs[0] === 'by-avatar' && segs.length >= 4 && segs[2] === 'card-app') {
                 const avatar = segs[1];
                 if (!characterExists(ctx.owner, avatar)) {
@@ -1564,6 +1646,10 @@ export function createCharacterMount(ctx) {
                 }
                 if (!characterExists(ctx.owner, avatar)) {
                     throw vfsError('ENOENT', `Character not found: /character/by-avatar/${avatar}`);
+                }
+                if (segs.length === 3 && segs[2] === 'avatar.png') {
+                    await writeCharacterAvatarDirect(ctx, avatar, content);
+                    return;
                 }
                 if (segs.length >= 4 && segs[2] === 'card-app') {
                     const relPath = segs.slice(3).join('/');

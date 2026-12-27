@@ -22,15 +22,26 @@ import {
     readBoundPresetStateSnapshot,
     readCardAppFileSnapshot,
     readCharLoreSnapshot,
+    readCharacterAvatarSnapshot,
     readCharacterCardSnapshot,
     readCharacterStateSnapshot,
     writeBoundPresetDirect,
     writeBoundPresetStateDirect,
     writeCardAppFileDirect,
     writeCharLoreDirect,
+    writeCharacterAvatarDirect,
     writeCharacterCardDirect,
     writeCharacterStateDirect,
 } from './mounts/character-mount.js';
+import {
+    createAssetsMount,
+    deleteAssetFileDirect,
+    deleteAssetFontDirect,
+    readAssetFileSnapshot,
+    readAssetFontSnapshot,
+    restoreAssetFontFromSnapshot,
+    writeAssetFileDirect,
+} from './mounts/assets-mount.js';
 import {
     createChatMount,
     createChatsMount,
@@ -166,6 +177,7 @@ const ROOT_ENTRIES = Object.freeze([
     { name: 'preset', kind: 'directory' },
     { name: 'worldbooks', kind: 'directory' },
     { name: 'themes', kind: 'directory' },
+    { name: 'assets', kind: 'directory' },
     { name: 'chat', kind: 'directory' },
     { name: 'settings', kind: 'directory' },
     { name: 'memory-graph', kind: 'directory' },
@@ -343,6 +355,7 @@ export function createLukerVfs({
         preset: createPresetMount(ctx),
         worldbooks: createWorldbookMount(ctx),
         themes: createThemesMount(ctx),
+        assets: createAssetsMount(ctx),
         chat: createChatMount(ctx),
         settings: createSettingsMount(ctx),
         'memory-graph': createMemoryGraphMount(ctx),
@@ -461,6 +474,16 @@ export function createLukerVfs({
         const resourceId = String(record?.resourceId || '');
         if (resourceId.startsWith('card:')) {
             return await readCharacterCardSnapshot(owner, decodeResourceSeg(resourceId.slice('card:'.length)));
+        }
+        if (resourceId.startsWith('card_avatar:')) {
+            return await readCharacterAvatarSnapshot(owner, decodeResourceSeg(resourceId.slice('card_avatar:'.length)));
+        }
+        if (resourceId.startsWith('asset_font:')) {
+            return await readAssetFontSnapshot(owner, decodeResourceSeg(resourceId.slice('asset_font:'.length)));
+        }
+        if (resourceId.startsWith('asset_file:')) {
+            const [bucket, relPath] = splitTwoEncoded(resourceId.slice('asset_file:'.length), '#', resourceId);
+            return await readAssetFileSnapshot(owner, bucket, relPath);
         }
         if (resourceId === 'settings:world_info_char_lore') {
             return await readCharLoreSnapshot(owner);
@@ -611,6 +634,14 @@ export function createLukerVfs({
                 const avatar = decodeResourceSeg(id.slice('card:'.length));
                 if (!characterExists(owner, avatar)) {
                     return { status: 'conflict', reason: `Cannot revert character card because character "${avatar}" no longer exists` };
+                }
+                return;
+            }
+            if (id.startsWith('card_avatar:')) {
+                const avatar = decodeResourceSeg(id.slice('card_avatar:'.length));
+                const parentCardId = `card:${encodeResourceSeg(avatar)}`;
+                if (!characterExists(owner, avatar) && !plannedWrites.has(parentCardId)) {
+                    return { status: 'conflict', reason: `Cannot revert character avatar because character "${avatar}" no longer exists` };
                 }
                 return;
             }
@@ -944,6 +975,24 @@ export function createLukerVfs({
             const avatar = decodeResourceSeg(id.slice('card:'.length));
             if (isDelete) await deleteCharacterForRevert(ctx, avatar, opts);
             else await writeCharacterCardDirect(ctx, avatar, nextValue, opts);
+            return;
+        }
+        if (id.startsWith('card_avatar:')) {
+            const avatar = decodeResourceSeg(id.slice('card_avatar:'.length));
+            if (isDelete) throw vfsError('EINVAL', `Cannot revert-delete character avatar image directly: ${id}`);
+            await writeCharacterAvatarDirect(ctx, avatar, nextValue, opts);
+            return;
+        }
+        if (id.startsWith('asset_font:')) {
+            const fontId = decodeResourceSeg(id.slice('asset_font:'.length));
+            if (isDelete) await deleteAssetFontDirect(ctx, fontId, opts);
+            else await restoreAssetFontFromSnapshot(ctx, fontId, nextValue, opts);
+            return;
+        }
+        if (id.startsWith('asset_file:')) {
+            const [bucket, relPath] = splitTwoEncoded(id.slice('asset_file:'.length), '#', id);
+            if (isDelete) await deleteAssetFileDirect(ctx, bucket, relPath, opts);
+            else await writeAssetFileDirect(ctx, bucket, relPath, nextValue, opts);
             return;
         }
         if (id.startsWith('card_app_file:')) {

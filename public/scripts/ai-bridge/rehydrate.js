@@ -445,6 +445,30 @@ async function resolveRuntimeDeps(overrides = {}) {
         return powerUserMod;
     };
 
+    let fontLibraryMod = null;
+    const ensureFontLibraryMod = async () => {
+        if (!fontLibraryMod) {
+            fontLibraryMod = await import('../font-library.js');
+        }
+        return fontLibraryMod;
+    };
+
+    let backgroundsMod = null;
+    const ensureBackgroundsMod = async () => {
+        if (!backgroundsMod) {
+            backgroundsMod = await import('../backgrounds.js');
+        }
+        return backgroundsMod;
+    };
+
+    let personasMod = null;
+    const ensurePersonasMod = async () => {
+        if (!personasMod) {
+            personasMod = await import('../personas.js');
+        }
+        return personasMod;
+    };
+
     const getOpenaiMod = async () => overrides.openaiMod || (await ensureOpenaiMod());
 
     const selectSelectedCharacter = overrides.selectSelectedCharacter || (async (chid, options = { switchMenu: false }) => {
@@ -714,6 +738,18 @@ async function resolveRuntimeDeps(overrides = {}) {
         refreshOpenAiSettingsUi: overrides.refreshOpenAiSettingsUi || (async () => {
             const mod = await ensureOpenaiMod();
             mod.syncOpenAiSettingsControlsFromMemory?.();
+        }),
+        refreshFonts: overrides.refreshFonts || (async () => {
+            const mod = await ensureFontLibraryMod();
+            await mod.refreshUserFonts?.();
+        }),
+        refreshBackgrounds: overrides.refreshBackgrounds || (async () => {
+            const mod = await ensureBackgroundsMod();
+            await mod.getBackgrounds?.();
+        }),
+        refreshAvatars: overrides.refreshAvatars || (async () => {
+            const mod = await ensurePersonasMod();
+            await mod.getUserAvatars?.(true);
         }),
         invalidateFloorStateCache: overrides.invalidateFloorStateCache || invalidateFloorStateCache,
         isGenerationInFlight: overrides.isGenerationInFlight
@@ -1160,6 +1196,33 @@ export async function rehydrateMutations(mutations, depsOverride = {}) {
                 case 'skills': {
                     deps.invalidateResourceReadsByPrefix('/api/skills/');
                     deps.getExtensionApi?.('workbench')?.notify?.();
+                    applied.push(domain);
+                    break;
+                }
+
+                case 'fonts': {
+                    deps.invalidateResourceReadsByPrefix('/api/fonts/');
+                    await deps.refreshFonts?.();
+                    applied.push(domain);
+                    break;
+                }
+
+                case 'backgrounds': {
+                    deps.invalidateResourceReadsByPrefix('/api/backgrounds/');
+                    await deps.refreshBackgrounds?.();
+                    applied.push(domain);
+                    break;
+                }
+
+                case 'avatars': {
+                    deps.invalidateResourceReadsByPrefix('/api/avatars/');
+                    await deps.refreshAvatars?.();
+                    applied.push(domain);
+                    break;
+                }
+
+                case 'sprites': {
+                    deps.invalidateResourceReadsByPrefix('/api/sprites/');
                     applied.push(domain);
                     break;
                 }
