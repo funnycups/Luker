@@ -2,42 +2,13 @@ import { cancelTtsPlay, eventSource, event_types, getCurrentChatId, isStreamingE
 import { ModuleWorkerWrapper, extension_settings, getContext } from '../../extensions.js';
 import { delay, escapeRegex, getBase64Async, getStringHash, onlyUnique, regexFromString } from '../../utils.js';
 import { accountStorage } from '../../util/AccountStorage.js';
-import { EdgeTtsProvider } from './edge.js';
-import { ElevenLabsTtsProvider } from './elevenlabs.js';
-import { FishAudioTtsProvider } from './fish-audio.js';
-import { SileroTtsProvider } from './silerotts.js';
-import { GptSovitsV2Provider } from './gpt-sovits-v2.js';
-import { GptSoVITSAdapterProvider } from './gpt-sovits-adapter.js';
-import { SystemTtsProvider } from './system.js';
-import { NovelTtsProvider } from './novel.js';
 import { power_user } from '../../power-user.js';
-import { OpenAITtsProvider } from './openai.js';
-import { OpenAICompatibleTtsProvider } from './openai-compatible.js';
-import { XTTSTtsProvider } from './xtts.js';
-import { VITSTtsProvider } from './vits.js';
-import { GSVITtsProvider } from './gsvi.js';
-import { SBVits2TtsProvider } from './sbvits2.js';
-import { AllTalkTtsProvider } from './alltalk.js';
-import { CosyVoiceProvider } from './cosyvoice.js';
-import { SpeechT5TtsProvider } from './speecht5.js';
-import { AzureTtsProvider } from './azure.js';
 import { SlashCommandParser } from '../../slash-commands/SlashCommandParser.js';
 import { SlashCommand } from '../../slash-commands/SlashCommand.js';
 import { ARGUMENT_TYPE, SlashCommandArgument, SlashCommandNamedArgument } from '../../slash-commands/SlashCommandArgument.js';
 import { SlashCommandEnumValue, enumTypes } from '../../slash-commands/SlashCommandEnumValue.js';
 import { enumIcons } from '../../slash-commands/SlashCommandCommonEnumsProvider.js';
 import { POPUP_TYPE, Popup, callGenericPopup } from '../../popup.js';
-import { GoogleTranslateTtsProvider } from './google-translate.js';
-import { GoogleNativeTtsProvider } from './google-native.js';
-import { ChatterboxTtsProvider } from './chatterbox.js';
-import { KokoroTtsProvider } from './kokoro.js';
-import { TtsWebuiProvider } from './tts-webui.js';
-import { PollinationsTtsProvider } from './pollinations.js';
-import { MiniMaxTtsProvider } from './minimax.js';
-import { ElectronHubTtsProvider } from './electronhub.js';
-import { ChutesTtsProvider } from './chutes.js';
-import { VolcengineTtsProvider } from './volcengine.js';
-import { VoxSherpaTtsProvider } from './voxsherpa.js';
 import { applyLocale, t, translate } from '/scripts/i18n.js';
 import { loadAttributionMap, readAttributionFor, parseAndCacheAttribution, ensureAttributionForPlayback, decorateMessageWithPlayButtons, ensureNpcVoiceMapEntries } from './npc-attribution.js';
 import { extractQuoteSegments, attachQuoteIndices } from './quote-segments.js';
@@ -48,6 +19,7 @@ import {
     defaultSettings,
 } from './defaults.js';
 import { createTtsSettingsUi } from './settings-ui.js';
+import { createTtsProviderRegistry } from './provider-registry.js';
 import { subscribeBindingLifecycle, syncNamedBinding } from '../../lib/binding-lifecycle.js';
 
 const UPDATE_INTERVAL = 1000;
@@ -113,22 +85,15 @@ export function getPreviewString(lang) {
  * @param {function} provider Provider class.
  */
 export function registerTtsProvider(name, provider) {
-    if (!name || typeof name !== 'string') {
-        throw new Error(`TTS provider name ${name} is not a valid string.`);
-    }
-    if (!provider || typeof provider !== 'function') {
-        throw new Error(`TTS provider ${name} is not a valid provider class.`);
-    }
-    if (ttsProviders[name]) {
-        throw new Error(`TTS provider ${name} is already registered.`);
-    }
-    ttsProviders[name] = provider;
+    providerRegistry.register(name, provider);
     console.info(`Registered TTS provider: ${name}`);
     settingsUi?.refresh();
 
     // Load if it was previously selected
     if (extension_settings.tts.currentProvider === name) {
-        loadTtsProvider(name);
+        void loadTtsProvider(name).catch((error) => {
+            console.error(`[tts] Failed to load registered TTS provider "${name}":`, error);
+        });
     }
 }
 
@@ -137,15 +102,15 @@ export function registerTtsProvider(name, provider) {
  * @param {string} name Name of the TTS provider to remove.
  */
 export function unregisterTtsProvider(name) {
-    if (!ttsProviders[name]) {
+    if (!providerRegistry.unregister(name)) {
         return;
     }
-    delete ttsProviders[name];
     settingsUi?.refresh();
     console.info(`Unregistered TTS provider: ${name}`);
 
     // Stop using the provider, but keep it selected in the settings: it is loaded again if it comes back.
-    if (ttsProviderName === name) {
+    if (ttsProviderName === name || loadingProviderName === name) {
+        providerLoadSeq += 1;
         if (typeof ttsProvider?.dispose === 'function') {
             ttsProvider.dispose();
         }
@@ -164,39 +129,43 @@ function showProviderUnavailable(name) {
     setTtsStatus(t`TTS provider "${name}" is not available. It is added by an extension that is not loaded.`, false);
 }
 
-const ttsProviders = {
-    AllTalk: AllTalkTtsProvider,
-    Azure: AzureTtsProvider,
-    Chatterbox: ChatterboxTtsProvider,
-    Chutes: ChutesTtsProvider,
-    'CosyVoice (Unofficial)': CosyVoiceProvider,
-    Edge: EdgeTtsProvider,
-    ElevenLabs: ElevenLabsTtsProvider,
-    'Electron Hub': ElectronHubTtsProvider,
-    'Fish Audio': FishAudioTtsProvider,
-    'Google Translate': GoogleTranslateTtsProvider,
-    'Google Gemini TTS': GoogleNativeTtsProvider,
-    GSVI: GSVITtsProvider,
-    'GPT-SoVITS-Adapter': GptSoVITSAdapterProvider,
-    'GPT-SoVITS-V2 (Unofficial)': GptSovitsV2Provider,
-    Kokoro: KokoroTtsProvider,
-    MiniMax: MiniMaxTtsProvider,
-    Novel: NovelTtsProvider,
-    OpenAI: OpenAITtsProvider,
-    'OpenAI Compatible': OpenAICompatibleTtsProvider,
-    Pollinations: PollinationsTtsProvider,
-    SBVits2: SBVits2TtsProvider,
-    Silero: SileroTtsProvider,
-    SpeechT5: SpeechT5TtsProvider,
-    System: SystemTtsProvider,
-    'TTS WebUI': TtsWebuiProvider,
-    VITS: VITSTtsProvider,
-    VoxSherpa: VoxSherpaTtsProvider,
-    XTTSv2: XTTSTtsProvider,
-    Volcengine: VolcengineTtsProvider,
+const BUILTIN_TTS_PROVIDER_LOADERS = {
+    AllTalk: () => import('./alltalk.js').then(m => m.AllTalkTtsProvider),
+    Azure: () => import('./azure.js').then(m => m.AzureTtsProvider),
+    Chatterbox: () => import('./chatterbox.js').then(m => m.ChatterboxTtsProvider),
+    Chutes: () => import('./chutes.js').then(m => m.ChutesTtsProvider),
+    'CosyVoice (Unofficial)': () => import('./cosyvoice.js').then(m => m.CosyVoiceProvider),
+    Edge: () => import('./edge.js').then(m => m.EdgeTtsProvider),
+    ElevenLabs: () => import('./elevenlabs.js').then(m => m.ElevenLabsTtsProvider),
+    'Electron Hub': () => import('./electronhub.js').then(m => m.ElectronHubTtsProvider),
+    'Fish Audio': () => import('./fish-audio.js').then(m => m.FishAudioTtsProvider),
+    'Google Translate': () => import('./google-translate.js').then(m => m.GoogleTranslateTtsProvider),
+    'Google Gemini TTS': () => import('./google-native.js').then(m => m.GoogleNativeTtsProvider),
+    GSVI: () => import('./gsvi.js').then(m => m.GSVITtsProvider),
+    'GPT-SoVITS-Adapter': () => import('./gpt-sovits-adapter.js').then(m => m.GptSoVITSAdapterProvider),
+    'GPT-SoVITS-V2 (Unofficial)': () => import('./gpt-sovits-v2.js').then(m => m.GptSovitsV2Provider),
+    Kokoro: () => import('./kokoro.js').then(m => m.KokoroTtsProvider),
+    MiniMax: () => import('./minimax.js').then(m => m.MiniMaxTtsProvider),
+    Novel: () => import('./novel.js').then(m => m.NovelTtsProvider),
+    OpenAI: () => import('./openai.js').then(m => m.OpenAITtsProvider),
+    'OpenAI Compatible': () => import('./openai-compatible.js').then(m => m.OpenAICompatibleTtsProvider),
+    Pollinations: () => import('./pollinations.js').then(m => m.PollinationsTtsProvider),
+    SBVits2: () => import('./sbvits2.js').then(m => m.SBVits2TtsProvider),
+    Silero: () => import('./silerotts.js').then(m => m.SileroTtsProvider),
+    SpeechT5: () => import('./speecht5.js').then(m => m.SpeechT5TtsProvider),
+    System: () => import('./system.js').then(m => m.SystemTtsProvider),
+    'TTS WebUI': () => import('./tts-webui.js').then(m => m.TtsWebuiProvider),
+    VITS: () => import('./vits.js').then(m => m.VITSTtsProvider),
+    VoxSherpa: () => import('./voxsherpa.js').then(m => m.VoxSherpaTtsProvider),
+    XTTSv2: () => import('./xtts.js').then(m => m.XTTSTtsProvider),
+    Volcengine: () => import('./volcengine.js').then(m => m.VolcengineTtsProvider),
 };
+const providerRegistry = createTtsProviderRegistry(BUILTIN_TTS_PROVIDER_LOADERS);
 let ttsProvider;
 let ttsProviderName;
+let providerLoadSeq = 0;
+let currentProviderLoadPromise = null;
+let loadingProviderName = null;
 
 
 async function onNarrateOneMessage() {
@@ -207,6 +176,10 @@ async function onNarrateOneMessage() {
 
     if (!message) {
         return;
+    }
+
+    if (extension_settings.tts.enabled) {
+        await ensureCurrentProviderLoaded();
     }
 
     resetTtsPlayback();
@@ -228,6 +201,8 @@ async function onNarrateText(args, text) {
         toastr.warning(translate('TTS is disabled. Please enable it in the extension settings.'));
         return '';
     }
+
+    await ensureCurrentProviderLoaded();
 
     audioElement.src = '/sounds/silence.mp3';
 
@@ -450,10 +425,17 @@ globalThis.tts_preview = function (id) {
     if (audio instanceof HTMLAudioElement && !$(audio).data('disabled')) {
         audio.play();
     } else {
-        void ttsProvider.previewTtsVoice(id).catch(error => {
-            toastr.error(error.toString(), 'TTS Preview Failed');
-            console.error(error);
-        });
+        void ensureCurrentProviderLoaded()
+            .then((provider) => {
+                if (!provider) {
+                    throw new Error('No TTS provider is loaded.');
+                }
+                return provider.previewTtsVoice(id);
+            })
+            .catch(error => {
+                toastr.error(error.toString(), 'TTS Preview Failed');
+                console.error(error);
+            });
     }
 };
 
@@ -461,7 +443,11 @@ async function onTtsVoicesClick() {
     const container = document.createElement('div');
 
     try {
-        const voiceIds = await ttsProvider.fetchTtsVoiceObjects();
+        const provider = await ensureCurrentProviderLoaded();
+        if (!provider) {
+            throw new Error('No TTS provider is loaded.');
+        }
+        const voiceIds = await provider.fetchTtsVoiceObjects();
 
         for (const voice of voiceIds) {
             const row = document.createElement('div');
@@ -705,6 +691,21 @@ async function processTtsQueue() {
 
     console.debug('New message found, running TTS');
     currentTtsJob = ttsJobQueue.shift();
+
+    if (!ttsProvider) {
+        try {
+            await ensureCurrentProviderLoaded();
+        } catch (error) {
+            toastr.error(error.toString());
+            console.error(error);
+            currentTtsJob = null;
+            return;
+        }
+        if (!ttsProvider) {
+            currentTtsJob = null;
+            return;
+        }
+    }
 
     // Handle segmented jobs that already have processed text
     if (currentTtsJob.segmentType && currentTtsJob.segmentText) {
@@ -981,6 +982,8 @@ async function playFullConversation() {
         return toastr.warning(translate('TTS is disabled. Please enable it in the extension settings.'));
     }
 
+    await ensureCurrentProviderLoaded();
+
     const context = getContext();
 
     context.chat.forEach((msg, i) => {
@@ -1022,18 +1025,19 @@ function setTtsStatus(status, success) {
     settingsUi?.setStatus(String(status ?? ''), success);
 }
 
-function onRefreshClick() {
-    if (!ttsProvider) {
+async function onRefreshClick() {
+    const provider = ttsProvider || await ensureCurrentProviderLoaded();
+    if (!provider) {
         return;
     }
     Promise.all([
-        ttsProvider.onRefreshClick(),
+        provider.onRefreshClick(),
         // updateVoiceMap()
     ]).then(() => {
-        extension_settings.tts[ttsProviderName] = ttsProvider.settings;
+        extension_settings.tts[ttsProviderName] = provider.settings;
         saveSettingsDebounced();
         setTtsStatus('Successfully applied settings', true);
-        console.info(`Saved settings ${ttsProviderName} ${JSON.stringify(redactSensitiveFields(ttsProvider.settings))}`);
+        console.info(`Saved settings ${ttsProviderName} ${JSON.stringify(redactSensitiveFields(provider.settings))}`);
         initVoiceMap();
         updateVoiceMap();
     }).catch(error => {
@@ -1046,6 +1050,11 @@ function onRefreshClick() {
 function onEnabledChange() {
     updateUiAudioPlayState();
     $('body').toggleClass('tts', extension_settings.tts.enabled);
+    if (extension_settings.tts.enabled) {
+        void ensureCurrentProviderLoaded().catch((error) => {
+            console.error('[tts] Failed to load TTS provider when enabling:', error);
+        });
+    }
 }
 
 /**
@@ -1196,12 +1205,12 @@ function syncVoiceMapFromEntries() {
  * @param {boolean} reopen skip initVoiceMap (already fresh in this session)
  */
 async function openVoiceMapPopup(reopen = false) {
-    if (!reopen) {
-        await initVoiceMap();
-    }
-    const provider = ttsProvider;
+    const provider = await ensureCurrentProviderLoaded();
     if (!provider) {
         return;
+    }
+    if (!reopen) {
+        await initVoiceMap();
     }
     let voiceIds = [];
     try {
@@ -1233,44 +1242,120 @@ async function onVoicemapManageClick() {
 // TTS Provider //
 //##############//
 
-async function loadTtsProvider(provider) {
-    //Clear the current config and add new config
-    $('#tts_provider_settings').html('');
-
-    if (!provider) {
-        return;
-    }
-
-    // The provider of an extension may not be registered yet, or its extension may be gone
-    if (!ttsProviders[provider]) {
-        showProviderUnavailable(provider);
-        settingsUi?.refresh();
-        return;
-    }
-
-    // Init provider references
-    extension_settings.tts.currentProvider = provider;
-    ttsProviderName = provider;
-    ttsProvider = new ttsProviders[provider];
-    // Drop a message from an earlier load, e.g. while the provider's extension was not registered yet
-    setTtsStatus('', true);
-
-    // Init provider settings
-    $('#tts_provider_settings').append(ttsProvider.settingsHtml);
-    if (!(ttsProviderName in extension_settings.tts)) {
-        console.warn(`Provider ${ttsProviderName} not in Extension Settings, initiatilizing provider in settings`);
-        extension_settings.tts[ttsProviderName] = {};
-    }
-    await ttsProvider.loadSettings(extension_settings.tts[ttsProviderName]);
-    await initVoiceMap();
-    settingsUi?.refresh();
-}
-
-function onTtsProviderChange(provider) {
+function disposeActiveTtsProvider() {
     if (typeof ttsProvider?.dispose === 'function') {
         ttsProvider.dispose();
     }
-    loadTtsProvider(provider);
+    ttsProvider = undefined;
+    ttsProviderName = undefined;
+}
+
+async function loadTtsProvider(provider) {
+    const loadSeq = ++providerLoadSeq;
+    disposeActiveTtsProvider();
+    // Clear the current config and add new config
+    $('#tts_provider_settings').html('');
+
+    if (!provider) {
+        return undefined;
+    }
+
+    // The provider of an extension may not be registered yet, or its extension may be gone
+    if (!providerRegistry.has(provider)) {
+        showProviderUnavailable(provider);
+        settingsUi?.refresh();
+        return undefined;
+    }
+
+    extension_settings.tts.currentProvider = provider;
+    loadingProviderName = provider;
+
+    const task = (async () => {
+        let ProviderClass;
+        try {
+            ProviderClass = await providerRegistry.resolve(provider);
+        } catch (error) {
+            if (loadSeq === providerLoadSeq) {
+                const detail = error?.message || String(error);
+                setTtsStatus(`Failed to load TTS provider "${provider}": ${detail}`, false);
+                console.error(`[tts] Failed to load TTS provider "${provider}":`, error);
+                toastr.error(`Failed to load TTS provider "${provider}": ${detail}`);
+                settingsUi?.refresh();
+            }
+            throw error;
+        }
+
+        if (loadSeq !== providerLoadSeq) {
+            return undefined;
+        }
+
+        if (!ProviderClass) {
+            showProviderUnavailable(provider);
+            settingsUi?.refresh();
+            return undefined;
+        }
+
+        // Init provider references
+        const instance = new ProviderClass();
+        ttsProviderName = provider;
+        ttsProvider = instance;
+        // Drop a message from an earlier load, e.g. while the provider's extension was not registered yet
+        setTtsStatus('', true);
+
+        // Init provider settings
+        $('#tts_provider_settings').append(ttsProvider.settingsHtml);
+        if (!(ttsProviderName in extension_settings.tts)) {
+            console.warn(`Provider ${ttsProviderName} not in Extension Settings, initiatilizing provider in settings`);
+            extension_settings.tts[ttsProviderName] = {};
+        }
+        await ttsProvider.loadSettings(extension_settings.tts[ttsProviderName]);
+        if (loadSeq !== providerLoadSeq) {
+            if (ttsProvider === instance) {
+                disposeActiveTtsProvider();
+            } else if (typeof instance.dispose === 'function') {
+                instance.dispose();
+            }
+            return undefined;
+        }
+        await initVoiceMap();
+        if (loadSeq !== providerLoadSeq) {
+            return undefined;
+        }
+        settingsUi?.refresh();
+        return ttsProvider;
+    })();
+
+    currentProviderLoadPromise = task;
+    try {
+        return await task;
+    } finally {
+        if (currentProviderLoadPromise === task) {
+            currentProviderLoadPromise = null;
+            loadingProviderName = null;
+        }
+    }
+}
+
+async function ensureCurrentProviderLoaded() {
+    const target = extension_settings.tts.currentProvider;
+    if (!target) {
+        return null;
+    }
+    if (ttsProvider && ttsProviderName === target && !currentProviderLoadPromise) {
+        return ttsProvider;
+    }
+    if (currentProviderLoadPromise && loadingProviderName === target) {
+        await currentProviderLoadPromise;
+        return ttsProvider ?? null;
+    }
+    await loadTtsProvider(target);
+    return ttsProvider ?? null;
+}
+
+function onTtsProviderChange(provider) {
+    void loadTtsProvider(provider).catch((error) => {
+        console.error(`[tts] Failed to switch TTS provider to "${provider}":`, error);
+    });
 }
 
 // Ensure that TTS provider settings are saved to extension settings.
@@ -1845,15 +1930,27 @@ export async function init() {
         getSettings: () => extension_settings.tts,
         getContext,
         saveSettings: saveSettingsDebounced,
-        providerNames: () => Object.keys(ttsProviders),
+        providerNames: () => providerRegistry.listNames(),
         onProviderChange: onTtsProviderChange,
         onEnabledChange,
-        onMultiVoiceChange: () => { initVoiceMap(); },
+        onMultiVoiceChange: () => {
+            void ensureCurrentProviderLoaded()
+                .then(() => initVoiceMap())
+                .catch((error) => {
+                    console.error('[tts] Failed to refresh voice map after multi-voice toggle:', error);
+                });
+        },
         onReload: onRefreshClick,
         onShowVoices: onTtsVoicesClick,
         onManageVoices: onVoicemapManageClick,
+        onSettingsReveal: () => {
+            void ensureCurrentProviderLoaded().catch((error) => {
+                console.error('[tts] Failed to load TTS provider for settings panel:', error);
+            });
+        },
     });
     settingsUi.mount('#tts_container');
+    const isGoogleNativeActive = () => ttsProviderName === 'Google Gemini TTS' && Boolean(ttsProvider);
     const syncTtsBindings = ({ chatConn, preset }) => {
         const tts = extension_settings.tts;
         if (!tts || typeof tts !== 'object') return;
@@ -1868,7 +1965,7 @@ export async function init() {
                 mutated = true;
                 googleMutated = true;
             }
-            if (ttsProvider instanceof GoogleNativeTtsProvider && ttsProvider.settings !== googleSettings) {
+            if (isGoogleNativeActive() && ttsProvider.settings !== googleSettings) {
                 if (syncNamedBinding(ttsProvider.settings, 'connectionProfile', chatConn.matcher, chatConn.nextValue)) {
                     mutated = true;
                     googleMutated = true;
@@ -1883,7 +1980,7 @@ export async function init() {
         if (!mutated) return;
         saveSettingsDebounced();
         settingsUi.refresh();
-        if (googleMutated && ttsProvider instanceof GoogleNativeTtsProvider) {
+        if (googleMutated && isGoogleNativeActive()) {
             ttsProvider.renderConnectionProfileSelect?.();
             ttsProvider.renderConnStatus?.();
         }
@@ -1893,7 +1990,11 @@ export async function init() {
         onPresetRenamed: ({ oldName, newName }) => syncTtsBindings({ preset: { matcher: oldName, nextValue: newName } }),
     });
     $(document).on('click', '.mes_narrate', onNarrateOneMessage);
-    loadTtsProvider(extension_settings.tts.currentProvider);
+    if (extension_settings.tts.enabled) {
+        void loadTtsProvider(extension_settings.tts.currentProvider).catch((error) => {
+            console.error('[tts] Failed to load initial TTS provider:', error);
+        });
+    }
     addAudioControl(); // Depends on Extension Controls
     setInterval(wrapper.update.bind(wrapper), UPDATE_INTERVAL); // Init depends on all the things
     eventSource.on(event_types.MESSAGE_SWIPED, resetTtsPlayback);

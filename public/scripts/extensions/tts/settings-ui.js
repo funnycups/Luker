@@ -17,6 +17,7 @@ import { createEmitter } from '../../lens-shared/settings-schema/core.js';
 import { mountExtensionSettings } from '../../lens-shared/settings-schema/index.js';
 import { onActivate } from '../../lens-shared/settings-schema/native.js';
 import { getWorkbenchApi } from '../../lens-shared/workbench-api.js';
+import { createVisibilityRefreshController } from '../../lens-shared/deferred-ui-refresh.js';
 import { buildTtsNarrationSummary, buildTtsNpcAttributionSummary } from './behavior-summary-models.js';
 
 const SETTINGS_ID = 'tts';
@@ -96,6 +97,7 @@ const BOOL_KEYS = new Set([
  *   onReload: () => void,
  *   onShowVoices: () => void,
  *   onManageVoices: () => void,
+ *   onSettingsReveal?: () => void,
  * }} deps
  */
 export function createTtsSettingsUi(deps) {
@@ -282,8 +284,39 @@ export function createTtsSettingsUi(deps) {
                 );
                 wrap.append(providerForm, actions);
                 host.append(wrap);
+                let destroyed = false;
+                let revealed = false;
+                let revealController = null;
+                const triggerRevealOnce = () => {
+                    if (destroyed || revealed) return;
+                    revealed = true;
+                    deps.onSettingsReveal?.();
+                };
+                if (typeof deps.onSettingsReveal === 'function') {
+                    if (renderer === 'workbench') {
+                        triggerRevealOnce();
+                    } else {
+                        revealController = createVisibilityRefreshController({
+                            getTarget: () => wrap,
+                            onRefresh: triggerRevealOnce,
+                        });
+                        queueMicrotask(() => {
+                            if (!destroyed && !revealed) {
+                                revealController?.schedule();
+                            }
+                        });
+                    }
+                }
                 return {
+                    update() {
+                        if (!destroyed && !revealed) {
+                            revealController?.schedule();
+                        }
+                    },
                     destroy() {
+                        destroyed = true;
+                        revealController?.destroy();
+                        revealController = null;
                         parkProviderForm();
                         wrap.remove();
                     },
