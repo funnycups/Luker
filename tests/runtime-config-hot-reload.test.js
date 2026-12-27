@@ -141,7 +141,7 @@ describe('runtime config hot-reload and bundle mode latching', () => {
         expect(spies.info).toHaveBeenCalledTimes(1);
         expect(spies.warn).toHaveBeenCalledTimes(1);
         expect(spies.error).toHaveBeenCalledTimes(1);
-        expect(countMatching(diagnosticsMod.backendLogBuffer, 'message', 'warn-open')).toBe(1);
+        expect(countMatching(logCaptureMod.getCapturedLogsForExport(), 'message', 'warn-open')).toBe(1);
         expect(countMatching(logCaptureMod.getCapturedLogs({ limit: 100 }).entries, 'message', 'warn-open')).toBe(1);
 
         // Raise level to ERROR (3): debug, info, warn must be suppressed everywhere.
@@ -157,11 +157,11 @@ describe('runtime config hot-reload and bundle mode latching', () => {
         expect(spies.info).toHaveBeenCalledTimes(1);
         expect(spies.warn).toHaveBeenCalledTimes(1);
         expect(spies.error).toHaveBeenCalledTimes(2);
-        expect(countMatching(diagnosticsMod.backendLogBuffer, 'message', 'warn-muted')).toBe(0);
+        expect(countMatching(logCaptureMod.getCapturedLogsForExport(), 'message', 'warn-muted')).toBe(0);
         expect(countMatching(logCaptureMod.getCapturedLogs({ limit: 100 }).entries, 'message', 'warn-muted')).toBe(0);
         expect(countMatching(logCaptureMod.getCapturedLogs({ limit: 100 }).entries, 'message', 'dbg-muted')).toBe(0);
         expect(countMatching(logCaptureMod.getCapturedLogs({ limit: 100 }).entries, 'message', 'info-muted')).toBe(0);
-        expect(countMatching(diagnosticsMod.backendLogBuffer, 'message', 'err-visible')).toBe(1);
+        expect(countMatching(logCaptureMod.getCapturedLogsForExport(), 'message', 'err-visible')).toBe(1);
         expect(countMatching(logCaptureMod.getCapturedLogs({ limit: 100 }).entries, 'message', 'err-visible')).toBe(1);
 
         // Lower level back to DEBUG (0): debug and warn resume with exactly-once delivery.
@@ -173,7 +173,7 @@ describe('runtime config hot-reload and bundle mode latching', () => {
 
         expect(spies.debug).toHaveBeenCalledTimes(2);
         expect(spies.warn).toHaveBeenCalledTimes(2);
-        expect(countMatching(diagnosticsMod.backendLogBuffer, 'message', 'warn-restored')).toBe(1);
+        expect(countMatching(logCaptureMod.getCapturedLogsForExport(), 'message', 'warn-restored')).toBe(1);
         expect(countMatching(logCaptureMod.getCapturedLogs({ limit: 100 }).entries, 'message', 'warn-restored')).toBe(1);
         expect(countMatching(logCaptureMod.getCapturedLogs({ limit: 100 }).entries, 'message', 'dbg-restored')).toBe(1);
     });
@@ -200,7 +200,7 @@ describe('runtime config hot-reload and bundle mode latching', () => {
 
         console.warn('warn-blocked-early');
         expect(spies.warn).toHaveBeenCalledTimes(0);
-        expect(countMatching(diagnosticsMod.backendLogBuffer, 'message', 'warn-blocked-early')).toBe(0);
+        expect(countMatching(logCaptureMod.getCapturedLogsForExport(), 'message', 'warn-blocked-early')).toBe(0);
         expect(countMatching(logCaptureMod.getCapturedLogs({ limit: 100 }).entries, 'message', 'warn-blocked-early')).toBe(0);
 
         writeConfig(configPath, { logging: { minLogLevel: 0 } });
@@ -208,7 +208,7 @@ describe('runtime config hot-reload and bundle mode latching', () => {
 
         console.warn('warn-open-later');
         expect(spies.warn).toHaveBeenCalledTimes(1);
-        expect(countMatching(diagnosticsMod.backendLogBuffer, 'message', 'warn-open-later')).toBe(1);
+        expect(countMatching(logCaptureMod.getCapturedLogsForExport(), 'message', 'warn-open-later')).toBe(1);
         expect(countMatching(logCaptureMod.getCapturedLogs({ limit: 100 }).entries, 'message', 'warn-open-later')).toBe(1);
     });
 

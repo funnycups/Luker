@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { installLogCapture, clearCapturedLogs, getCapturedLogs } from '../src/log-capture.js';
+import {
+    installLogCapture,
+    clearCapturedLogs,
+    getCapturedLogs,
+    getCapturedLogsForExport,
+    getLogCaptureByteBudgetBytes,
+} from '../src/log-capture.js';
 
 // The wrapper forwards every call to the underlying console method; with MB
 // payloads per entry that would flood the jest console buffer. Replace
@@ -71,5 +77,30 @@ describe('log-capture byte budget', () => {
         const afterSecond = getCapturedLogs({ limit: 9999 });
         expect(afterSecond.entries.length).toBe(10);
         expect(afterSecond.entries[0].message).toContain('second-1');
+    });
+
+    test('getCapturedLogsForExport projects entries with ISO timestamps and serialization errors never break console', () => {
+        expect(getLogCaptureByteBudgetBytes()).toBeGreaterThan(0);
+
+        const circular = { label: 'loop', big: 42n };
+        circular.self = circular;
+        const hostile = {
+            [Symbol.for('nodejs.util.inspect.custom')]() {
+                throw new Error('inspect boom');
+            },
+            toString() {
+                throw new Error('toString boom');
+            },
+        };
+
+        expect(() => console.log('diag-check', circular, hostile)).not.toThrow();
+
+        const exported = getCapturedLogsForExport();
+        expect(exported).toHaveLength(1);
+        expect(exported[0].level).toBe('log');
+        expect(exported[0].ts).toMatch(/^\d{4}-\d{2}-\d{2}T.*Z$/);
+        expect(exported[0].message).toContain('diag-check');
+        expect(exported[0].message).toContain('42n');
+        expect(exported[0].message).toContain('[Unserializable]');
     });
 });

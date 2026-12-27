@@ -1,18 +1,17 @@
 import util from 'node:util';
 import { ByteBudgetLedger } from './util/byte-budget.js';
+import { computeServerMemoryBudgets } from './util/memory-budget.js';
 
-const WRAPPED_ORIGINAL = Symbol('luker.log.capture.original');
+const WRAPPED_ORIGINAL = Symbol.for('luker.log.capture.original');
 const LOG_LEVEL_GUARD = Symbol.for('luker.logLevel.guard');
 const LOG_LEVEL_INNER = Symbol.for('luker.logLevel.inner');
 const LOG_LEVELS = ['log', 'info', 'warn', 'error', 'debug'];
 // Aligned with users-admin.js /logs/get per-request clamp and public/scripts/user.js MAX_LOG_VIEW_LIMIT; in-memory ring buffer.
 const DEFAULT_CAPACITY = 5000;
-// Byte budget for the captured-log ring. Entry count alone cannot bound
-// memory: DEBUG-level provider logs carry full request/response bodies
-// (measured ~0.5 MB per entry with real payloads), so 5000 entries can retain
-// ~2.4 GB — over half of Node's ~4 GB default old-space limit. 256 MB keeps a
-// long debug session intact while capping retention at ~6% of that heap.
-const DEFAULT_BYTE_BUDGET_BYTES = 256 * 1024 * 1024;
+// Byte budget for the unified captured-log ring, derived from the process's
+// effective memory ceiling. Entry count alone cannot bound memory because
+// DEBUG-level provider logs carry full request/response bodies.
+const DEFAULT_BYTE_BUDGET_BYTES = computeServerMemoryBudgets().logCaptureBytes;
 
 /** @type {{ id: number; timestamp: number; level: string; message: string }[]} */
 const entries = [];
@@ -20,6 +19,14 @@ const entries = [];
 let nextId = 1;
 const capacity = DEFAULT_CAPACITY;
 const ledger = new ByteBudgetLedger(DEFAULT_BYTE_BUDGET_BYTES);
+
+/**
+ * Returns the active byte budget for the captured console log ring buffer.
+ * @returns {number}
+ */
+export function getLogCaptureByteBudgetBytes() {
+    return ledger.budgetBytes;
+}
 
 function stripAnsiArtifacts(input) {
     return String(input)
@@ -33,15 +40,22 @@ function toSafeString(value) {
         return stripAnsiArtifacts(value);
     }
 
-    const inspected = util.inspect(value, {
-        depth: 8,
-        maxArrayLength: null,
-        maxStringLength: null,
-        breakLength: 140,
-        compact: 2,
-    });
-
-    return stripAnsiArtifacts(inspected);
+    try {
+        const inspected = util.inspect(value, {
+            depth: 8,
+            maxArrayLength: null,
+            maxStringLength: null,
+            breakLength: 140,
+            compact: 2,
+        });
+        return stripAnsiArtifacts(inspected);
+    } catch {
+        try {
+            return stripAnsiArtifacts(String(value));
+        } catch {
+            return '[Unserializable]';
+        }
+    }
 }
 
 function appendEntry(level, args) {
@@ -80,11 +94,14 @@ function getBaseMethod(method) {
         return method[WRAPPED_ORIGINAL];
     }
 
-    return method.bind(globalThis.console);
+    // Keep the original function reference intact so upstream wrapper markers
+    // (such as console timestamp wrappers) survive across re-installs.
+    return method;
 }
 
 /**
- * Installs console method wrappers so logs can be queried from the frontend.
+ * Installs console method wrappers so logs can be queried from the frontend and
+ * included in admin diagnostics exports without maintaining duplicate buffers.
  * Calling this more than once is safe and will not double-capture logs.
  * Preserves an outer log-level guard installed by `setupLogLevel()`.
  */
@@ -96,8 +113,12 @@ export function installLogCapture() {
 
             /** @type {(...args: any[]) => void} */
             const wrapped = (...args) => {
-                appendEntry(level, args);
-                base(...args);
+                try {
+                    appendEntry(level, args);
+                } catch {
+                    // Never let log capture bookkeeping disrupt the underlying console call.
+                }
+                Reflect.apply(base, globalThis.console, args);
             };
 
             wrapped[WRAPPED_ORIGINAL] = base;
@@ -109,8 +130,12 @@ export function installLogCapture() {
 
         /** @type {(...args: any[]) => void} */
         const wrapped = (...args) => {
-            appendEntry(level, args);
-            base(...args);
+            try {
+                appendEntry(level, args);
+            } catch {
+                // Never let log capture bookkeeping disrupt the underlying console call.
+            }
+            Reflect.apply(base, globalThis.console, args);
         };
 
         wrapped[WRAPPED_ORIGINAL] = base;
@@ -124,6 +149,20 @@ export function installLogCapture() {
 export function clearCapturedLogs() {
     entries.length = 0;
     ledger.reset();
+}
+
+/**
+ * Projects captured log entries on demand into the diagnostics export schema
+ * (`{ id, ts, level, message }`) without storing a second in-memory buffer.
+ * @returns {{ id: number; ts: string; level: string; message: string }[]}
+ */
+export function getCapturedLogsForExport() {
+    return entries.map(entry => ({
+        id: entry.id,
+        ts: new Date(entry.timestamp).toISOString(),
+        level: entry.level,
+        message: entry.message,
+    }));
 }
 
 function normalizeOptionalTimestamp(value) {

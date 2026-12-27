@@ -46,7 +46,7 @@ import { readRegistry } from '../sync/state.js';
 import { isPrivateSyncPermitted } from '../sync/net-guard.js';
 import { router as storageHealthRouter } from '../endpoints/storage-health.js';
 import { createRendererCaptureRouter } from '../endpoints/renderer-capture.js';
-import { backendLogBuffer, createDebugExportHandler, createInFlightTracker } from './diagnostics.js';
+import { createDebugExportHandler, createInFlightTracker } from './diagnostics.js';
 import { mountTokenizerAssets } from './tokenizer-assets.js';
 import { mountKatexAssets } from './katex-assets.js';
 import {
@@ -334,7 +334,6 @@ export async function createServerApp({
         isAdmin: isRequestAdmin,
         getInspectorBufferForHandle,
         serverDirectory,
-        logBuffer: backendLogBuffer,
     }));
 
     if (cliArgs.enableCorsProxy) {

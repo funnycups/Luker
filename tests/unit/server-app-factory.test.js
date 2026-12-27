@@ -12,8 +12,8 @@ import { StorageReadOnlyError } from '../../src/storage/errors.js';
 import { enforceUserQuotaMiddleware, initUserStorage, requireLoginMiddleware } from '../../src/users.js';
 import { getConfigFilePath, setConfigFilePath } from '../../src/util/config.js';
 import { createServerApp } from '../../src/server/create-app.js';
+import { clearCapturedLogs, getCapturedLogsForExport } from '../../src/log-capture.js';
 import {
-    backendLogBuffer,
     configureDiagnosticReports,
     installConsoleCapture,
 } from '../../src/server/diagnostics.js';
@@ -156,7 +156,7 @@ describe('server app factory and lifecycle', () => {
         }
     });
 
-    test('installConsoleCapture is idempotent, does not double-prefix output, and retains >500 entries within byte budget', () => {
+    test('installConsoleCapture is idempotent, does not double-prefix output, and captures once into unified log buffer', () => {
         const origLog = console.log;
         const origWarn = console.warn;
         const origError = console.error;
@@ -164,11 +164,11 @@ describe('server app factory and lifecycle', () => {
         console.log = (...args) => { rawCalls.push(args); };
         console.warn = () => {};
         console.error = () => {};
-        const startLen = backendLogBuffer.length;
         const sentinel = `capture-idempotency-${Date.now()}`;
         const burstPrefix = `burst-retention-${Date.now()}-`;
 
         try {
+            clearCapturedLogs();
             installConsoleCapture();
             installConsoleCapture();
             console.log(sentinel);
@@ -178,17 +178,24 @@ describe('server app factory and lifecycle', () => {
             expect(rawCalls[0][0]).toMatch(/^\[\d{4}-\d{2}-\d{2}T.*Z\]$/);
             expect(rawCalls[0][1]).toBe(sentinel);
 
-            const matching = backendLogBuffer.slice(startLen).filter(entry => entry.message.includes(sentinel));
+            const afterSentinel = getCapturedLogsForExport();
+            const matching = afterSentinel.filter(entry => entry.message.includes(sentinel));
             expect(matching).toHaveLength(1);
+            expect(matching[0]).toMatchObject({
+                level: 'log',
+                message: sentinel,
+            });
+            expect(matching[0].ts).toMatch(/^\d{4}-\d{2}-\d{2}T.*Z$/);
 
             for (let i = 0; i < 600; i++) {
                 console.log(`${burstPrefix}${i}`);
             }
-            const burstEntries = backendLogBuffer.filter(entry => entry.message.startsWith(burstPrefix));
+            const burstEntries = getCapturedLogsForExport().filter(entry => entry.message.startsWith(burstPrefix));
             expect(burstEntries).toHaveLength(600);
             expect(burstEntries[0].message).toBe(`${burstPrefix}0`);
             expect(burstEntries[599].message).toBe(`${burstPrefix}599`);
         } finally {
+            clearCapturedLogs();
             console.log = origLog;
             console.warn = origWarn;
             console.error = origError;

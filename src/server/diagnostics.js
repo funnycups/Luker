@@ -1,67 +1,62 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import util from 'node:util';
 import process from 'node:process';
 
-import { ByteBudgetLedger } from '../util/byte-budget.js';
+import { getCapturedLogsForExport, installLogCapture } from '../log-capture.js';
 import { redactDebugExportValue } from '../util/redact.js';
 
-// Timestamp all console output and capture to circular log buffer.
-// JSON.stringify throws on circular references / BigInt — if the wrapper ever
-// throws, callers see a TypeError from console.error and (worst case) the
-// uncaughtException handler re-enters the same wrapper, re-throws, and Node
-// aborts with an empty stderr. So: serialize defensively, and never let buffer
-// bookkeeping interfere with the underlying console call.
-// Byte budget for the in-memory backend log buffer: bounds retention at 128 MB
-// (~3% of Node.js V8's ~4 GB default old-space heap) to protect the V8 heap
-// from unbounded log accumulation OOM crashes and cap /api/debug/export JSON
-// serialization bundle sizes.
-const BACKEND_LOG_BYTE_BUDGET_BYTES = 128 * 1024 * 1024;
-export const backendLogBuffer = [];
-const backendLogLedger = new ByteBudgetLedger(BACKEND_LOG_BYTE_BUDGET_BYTES);
-let backendLogCounter = 0;
-let consoleCaptureInstalled = false;
+const CONSOLE_TIMESTAMP_WRAPPED = Symbol.for('luker.console.timestamp.wrapped');
+const LOG_CAPTURE_ORIGINAL = Symbol.for('luker.log.capture.original');
+const LOG_LEVEL_GUARD = Symbol.for('luker.logLevel.guard');
+const LOG_LEVEL_INNER = Symbol.for('luker.logLevel.inner');
 
-function serializeLogArg(value) {
-    if (typeof value === 'string') return value;
-    try {
-        const serialized = JSON.stringify(value);
-        if (serialized !== undefined) return serialized;
-    } catch { /* fall through */ }
-    try {
-        return util.inspect(value, { depth: 4, maxArrayLength: 100, breakLength: 140 });
-    } catch {
-        return String(value);
+function hasTimestampWrapper(fn) {
+    const seen = new Set();
+    let current = fn;
+    while (typeof current === 'function' && !seen.has(current)) {
+        seen.add(current);
+        if (current[CONSOLE_TIMESTAMP_WRAPPED] === true) {
+            return true;
+        }
+        current = current[LOG_LEVEL_INNER] || current[LOG_CAPTURE_ORIGINAL];
     }
+    return false;
+}
+
+function wrapWithTimestamp(target) {
+    const base = typeof target === 'function' ? target : () => { };
+    const wrapped = (...args) => {
+        Reflect.apply(base, globalThis.console, [`[${new Date().toISOString()}]`, ...args]);
+    };
+    wrapped[CONSOLE_TIMESTAMP_WRAPPED] = true;
+    return wrapped;
 }
 
 /**
- * Installs timestamped console wrapping into `backendLogBuffer`.
- * Idempotent so repeated calls never double-wrap `console`.
+ * Installs timestamped console output formatting for `log`, `warn`, and `error`
+ * and ensures the unified `log-capture` ring buffer is installed around it.
+ * Idempotent across repeated calls and compatible with `setupLogLevel()`.
  */
 export function installConsoleCapture() {
-    if (consoleCaptureInstalled) {
-        return;
+    for (const level of ['log', 'warn', 'error']) {
+        const current = globalThis.console[level];
+        if (hasTimestampWrapper(current)) {
+            continue;
+        }
+        if (current && current[LOG_LEVEL_GUARD] === true) {
+            const inner = current[LOG_LEVEL_INNER];
+            const base = (inner && Object.prototype.hasOwnProperty.call(inner, LOG_CAPTURE_ORIGINAL))
+                ? inner[LOG_CAPTURE_ORIGINAL]
+                : inner;
+            current[LOG_LEVEL_INNER] = wrapWithTimestamp(base);
+            continue;
+        }
+        const base = (current && Object.prototype.hasOwnProperty.call(current, LOG_CAPTURE_ORIGINAL))
+            ? current[LOG_CAPTURE_ORIGINAL]
+            : current;
+        globalThis.console[level] = wrapWithTimestamp(base);
     }
-    consoleCaptureInstalled = true;
-    ['log', 'warn', 'error'].forEach((level) => {
-        const original = console[level].bind(console);
-        console[level] = (...args) => {
-            const ts = new Date().toISOString();
-            try {
-                const entry = { id: ++backendLogCounter, ts, level, message: args.map(serializeLogArg).join(' ') };
-                backendLogBuffer.push(entry);
-                backendLogLedger.track(entry);
-                // Byte budget: evict oldest first; the newest entry always
-                // survives so a single oversized line is still captured.
-                while (backendLogLedger.isOver() && backendLogBuffer.length > 1) {
-                    backendLogLedger.untrack(backendLogBuffer[0]);
-                    backendLogBuffer.shift();
-                }
-            } catch { /* never let log capture wreck the underlying console call */ }
-            original(`[${ts}]`, ...args);
-        };
-    });
+    installLogCapture();
 }
 
 /**
@@ -125,14 +120,14 @@ export function createInFlightTracker() {
  * @param {(request: import('express').Request) => boolean} options.isAdmin
  * @param {(handle: string) => unknown[]} options.getInspectorBufferForHandle
  * @param {string} options.serverDirectory
- * @param {unknown[]} [options.logBuffer]
+ * @param {() => unknown[]} [options.getBackendLogs]
  * @returns {import('express').RequestHandler}
  */
 export function createDebugExportHandler({
     isAdmin,
     getInspectorBufferForHandle,
     serverDirectory,
-    logBuffer = backendLogBuffer,
+    getBackendLogs = getCapturedLogsForExport,
 }) {
     return function debugExportHandler(request, response) {
         const handle = String(request?.user?.profile?.handle || '');
@@ -160,7 +155,7 @@ export function createDebugExportHandler({
         };
 
         if (admin) {
-            bundle.backendLogs = logBuffer;
+            bundle.backendLogs = getBackendLogs();
             bundle.runtime = {
                 node: process.version,
                 platform: process.platform,

@@ -11,14 +11,11 @@ import {
     setBackupsDirectory,
 } from './constants.js';
 import {
-    backendLogBuffer,
     configureDiagnosticReports,
     installConsoleCapture,
 } from './server/diagnostics.js';
 import { createServerApp } from './server/create-app.js';
 import { createServerLifecycle } from './server/lifecycle.js';
-
-export { backendLogBuffer };
 
 installConsoleCapture();
 configureDiagnosticReports(globalThis.DATA_ROOT);
