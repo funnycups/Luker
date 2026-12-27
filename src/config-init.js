@@ -5,6 +5,8 @@ import yaml from 'yaml';
 import color from 'chalk';
 import _ from 'lodash';
 import { serverDirectory } from './server-directory.js';
+import { IS_MOBILE_RUNTIME } from './runtime-capabilities.js';
+import { hasNativeCapability } from './native/binding.js';
 import { keyToEnv, setConfigFilePath, stringToBool } from './util.js';
 
 const keyMigrationMap = [
@@ -172,15 +174,41 @@ function getAllKeys(obj, prefix = '') {
 }
 
 /**
+ * Resolves the default `storage.mode` for a brand-new config.yaml install.
+ * Mobile fresh installs default to `sqlite` once the embedded native SQLite
+ * engine is available; desktop installs and upgrades of existing configs stay
+ * on `fs`.
+ *
+ * @param {object} [options]
+ * @param {boolean} [options.isMobile]
+ * @param {boolean} [options.hasNativeSqlite]
+ * @returns {'sqlite' | 'fs'}
+ */
+export function resolveDefaultStorageMode({
+    isMobile = IS_MOBILE_RUNTIME,
+    hasNativeSqlite = hasNativeCapability('sqlite'),
+} = {}) {
+    return isMobile && hasNativeSqlite ? 'sqlite' : 'fs';
+}
+
+/**
  * Compares the current config.yaml with the default config.yaml and adds any missing values.
  * @param {string} configPath Path to config.yaml
+ * @param {{ isMobile?: boolean, hasNativeSqlite?: boolean }} [options]
  */
-export function addMissingConfigValues(configPath) {
+export function addMissingConfigValues(configPath, options = {}) {
     try {
         const defaultConfig = yaml.parse(fs.readFileSync(path.join(serverDirectory, './default/config.yaml'), 'utf8'));
 
         if (!fs.existsSync(configPath)) {
             console.warn(color.yellow(`Warning: config.yaml not found at ${configPath}. Creating a new one with default values.`));
+            const initialMode = resolveDefaultStorageMode(options);
+            if (initialMode !== (defaultConfig?.storage?.mode ?? 'fs')) {
+                defaultConfig.storage = {
+                    ...(defaultConfig.storage && typeof defaultConfig.storage === 'object' ? defaultConfig.storage : {}),
+                    mode: initialMode,
+                };
+            }
             writeFileAtomicSync(configPath, yaml.stringify(defaultConfig), { encoding: 'utf8' });
             return;
         }

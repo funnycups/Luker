@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import yaml from 'yaml';
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
-import { addMissingConfigValues } from '../src/config-init.js';
+import { addMissingConfigValues, resolveDefaultStorageMode } from '../src/config-init.js';
 
 const oldEnvKey = 'SILLYTAVERN_DISABLETHUMBNAILS';
 const newEnvKey = 'SILLYTAVERN_THUMBNAILS_ENABLED';
@@ -111,5 +111,31 @@ describe('addMissingConfigValues', () => {
 
         expect(process.env[newFilterEnvKey]).toBe(value);
         expect(process.env[oldFilterEnvKey]).toBeUndefined();
+    });
+
+    test('defaults brand-new mobile installs with native sqlite to storage.mode sqlite without altering desktop or existing installs', () => {
+        expect(resolveDefaultStorageMode({ isMobile: true, hasNativeSqlite: true })).toBe('sqlite');
+        expect(resolveDefaultStorageMode({ isMobile: true, hasNativeSqlite: false })).toBe('fs');
+        expect(resolveDefaultStorageMode({ isMobile: false, hasNativeSqlite: true })).toBe('fs');
+
+        // Brand-new mobile config.yaml (missing on disk) defaults to sqlite when native sqlite is available.
+        const freshMobilePath = path.join(tempDirectory, 'fresh-mobile-config.yaml');
+        addMissingConfigValues(freshMobilePath, { isMobile: true, hasNativeSqlite: true });
+        expect(yaml.parse(fs.readFileSync(freshMobilePath, 'utf8')).storage.mode).toBe('sqlite');
+
+        // Brand-new desktop config.yaml defaults to fs even when native sqlite is present.
+        const freshDesktopPath = path.join(tempDirectory, 'fresh-desktop-config.yaml');
+        addMissingConfigValues(freshDesktopPath, { isMobile: false, hasNativeSqlite: true });
+        expect(yaml.parse(fs.readFileSync(freshDesktopPath, 'utf8')).storage.mode).toBe('fs');
+
+        // Existing mobile config.yaml without a storage section keeps fs on upgrade.
+        fs.writeFileSync(configPath, '{}\n');
+        addMissingConfigValues(configPath, { isMobile: true, hasNativeSqlite: true });
+        expect(readConfig().storage.mode).toBe('fs');
+
+        // Existing mobile config.yaml explicitly on fs stays fs on upgrade.
+        fs.writeFileSync(configPath, yaml.stringify({ storage: { mode: 'fs' } }));
+        addMissingConfigValues(configPath, { isMobile: true, hasNativeSqlite: true });
+        expect(readConfig().storage.mode).toBe('fs');
     });
 });
