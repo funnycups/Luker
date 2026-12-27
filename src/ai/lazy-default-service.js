@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { InvalidArgumentError } from '../storage/errors.js';
+import { getRegisteredDefaultAiService, registerDefaultAiService } from './default-service-registry.js';
 import { defaultAiPageBridgeHub } from './page-bridge.js';
 
-/** @type {ReturnType<import('./service.js').createAiService> | null} */
-let loadedDefaultAiService = null;
 /** @type {Promise<ReturnType<import('./service.js').createAiService>> | null} */
 let defaultAiServicePromise = null;
 
@@ -15,14 +14,7 @@ function assertOwner(owner) {
     return owner;
 }
 
-/**
- * Registers the singleton `defaultAiService` instance once `./service.js` has
- * been evaluated, so eviction and shutdown hooks observe direct imports too.
- * @param {ReturnType<import('./service.js').createAiService>} service
- */
-export function registerDefaultAiService(service) {
-    loadedDefaultAiService = service;
-}
+export { registerDefaultAiService };
 
 /**
  * Lazily imports and returns the singleton `defaultAiService` without pulling
@@ -30,13 +22,14 @@ export function registerDefaultAiService(service) {
  * @returns {Promise<ReturnType<import('./service.js').createAiService>>}
  */
 export async function getDefaultAiService() {
-    if (loadedDefaultAiService) {
-        return loadedDefaultAiService;
+    const existing = getRegisteredDefaultAiService();
+    if (existing) {
+        return existing;
     }
     if (!defaultAiServicePromise) {
         defaultAiServicePromise = import('./service.js').then((mod) => {
-            loadedDefaultAiService = mod.defaultAiService;
-            return loadedDefaultAiService;
+            registerDefaultAiService(mod.defaultAiService);
+            return mod.defaultAiService;
         }).catch((error) => {
             defaultAiServicePromise = null;
             throw error;
@@ -53,8 +46,9 @@ export async function getDefaultAiService() {
  * @returns {{ evictedScratches: number, evictedTurns: number, disconnectedSockets: number }}
  */
 export function evictDefaultAiUser(handle) {
-    if (loadedDefaultAiService) {
-        return loadedDefaultAiService.evictUser(handle);
+    const existing = getRegisteredDefaultAiService();
+    if (existing) {
+        return existing.evictUser(handle);
     }
     if (typeof handle !== 'string' || !handle) {
         return { evictedScratches: 0, evictedTurns: 0, disconnectedSockets: 0 };
@@ -69,7 +63,7 @@ export function evictDefaultAiUser(handle) {
  * Disposes the singleton AI service during shutdown if it was loaded.
  */
 export function disposeDefaultAiService() {
-    loadedDefaultAiService?.dispose?.();
+    getRegisteredDefaultAiService()?.dispose?.();
 }
 
 /**
@@ -90,8 +84,9 @@ export function getDefaultAiActivePageContext(owner, { tabId = null } = {}) {
  * @returns {{ ok: true, deleted: boolean }}
  */
 export function deleteDefaultAiSession(owner, params = {}) {
-    if (loadedDefaultAiService) {
-        return loadedDefaultAiService.deleteSession(owner, params);
+    const existing = getRegisteredDefaultAiService();
+    if (existing) {
+        return existing.deleteSession(owner, params);
     }
     assertOwner(owner);
     const sid = typeof params?.sessionId === 'string' ? params.sessionId.trim() : '';

@@ -188,7 +188,7 @@ describe('backend architecture invariants', () => {
         expect(findSccs(allGraph)).toEqual([]);
     });
 
-    test('src/users/ isolates endpoints imports to static-router.js', () => {
+    test('src/users/ has zero imports from src/endpoints/', () => {
         const usersDir = path.join(SRC_ROOT, 'users');
         expect(fs.existsSync(usersDir)).toBe(true);
 
@@ -215,7 +215,7 @@ describe('backend architecture invariants', () => {
                 }
             });
         }
-        expect([...new Set(endpointsImporters)].sort()).toEqual(['static-router.js']);
+        expect([...new Set(endpointsImporters)].sort()).toEqual([]);
     });
 
     test('src/chats/ leaf feature submodules form an acyclic star-DAG', () => {

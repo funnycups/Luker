@@ -13,7 +13,7 @@ import { InvalidArgumentError } from '../storage/errors.js';
 import { executeVfsBash } from './bash-runner.js';
 import { editVfsFile, readVfsLines, writeVfsFile } from './file-ops.js';
 import { computeBashExecutionLimits } from './memory-limits.js';
-import { registerDefaultAiService } from './lazy-default-service.js';
+import { registerDefaultAiService } from './default-service-registry.js';
 import { defaultAiPageBridgeHub } from './page-bridge.js';
 import { cleanupStaleScratchDirs } from './scratch-cleanup.js';
 import { createTurnLedgerManager } from './turn-ledger.js';
