@@ -2,6 +2,7 @@
 
 import { invalidateResourceReadsByPrefix, invalidateResourceReadsWhere } from '../resource-read.js';
 import { BULK_RESOURCE_READ_CONCURRENCY, mapWithConcurrency } from '../util/concurrent-map.js';
+import { cloneAsJsonWire } from '../util/json-clone.js';
 import { createIdempotencyHeaders } from './idempotency.js';
 
 /**
@@ -27,11 +28,6 @@ function isPlainObject(value) {
     }
     return Object.getPrototypeOf(prototype) === null
         && Object.prototype.toString.call(value) === '[object Object]';
-}
-
-function cloneAsJsonWire(value) {
-    const serialized = JSON.stringify(value);
-    return serialized === undefined ? undefined : JSON.parse(serialized);
 }
 
 function decodeBase64JsonHeader(rawHeader) {
@@ -302,7 +298,7 @@ export function createWorldInfoPersistenceCoordinator({
             return null;
         }
         const snapshot = worldInfoSnapshotCache.get(key);
-        return isPlainObject(snapshot) ? structuredClone(snapshot) : null;
+        return isPlainObject(snapshot) ? cloneAsJsonWire(snapshot) : null;
     }
 
     function getWorldInfoRequestGeneration(name) {
@@ -415,7 +411,7 @@ export function createWorldInfoPersistenceCoordinator({
         }
     }
 
-    async function saveWorldInfoInternal(name, data, options = {}, cacheWriteToken = null) {
+    async function saveWorldInfoInternal(name, data, options = {}, cacheWriteToken = null, { alreadyNormalized = false } = {}) {
         const isDeletedSinceStart = () => Boolean(cacheWriteToken)
             && (worldInfoDeleteEpochs.get(name) || 0) !== cacheWriteToken.deleteEpoch;
         if (isDeletedSinceStart()) {
@@ -424,8 +420,7 @@ export function createWorldInfoPersistenceCoordinator({
 
         let saved = false;
         invalidateWorldInfoRequestCache([name]);
-        const payloadSerialized = JSON.stringify(data);
-        const payload = payloadSerialized === undefined ? undefined : JSON.parse(payloadSerialized);
+        const payload = alreadyNormalized ? data : cloneAsJsonWire(data);
         const previousSnapshot = worldInfoSnapshotCache.get(name);
         const canPatch = isPlainObject(previousSnapshot) && isPlainObject(payload);
         const normalizedOptions = normalizeWorldInfoSaveOptions(options);
@@ -462,9 +457,7 @@ export function createWorldInfoPersistenceCoordinator({
             const fullSaveResult = await fetch('/api/worldinfo/edit', {
                 method: 'POST',
                 headers: getRequestHeaders(),
-                body: payloadSerialized !== undefined
-                    ? `{"name":${JSON.stringify(name)},"data":${payloadSerialized}}`
-                    : JSON.stringify({ name, data: payload }),
+                body: JSON.stringify({ name, data: payload }),
             });
             if (!fullSaveResult.ok) {
                 const detail = await readWorldInfoErrorDetail(fullSaveResult);
@@ -499,7 +492,7 @@ export function createWorldInfoPersistenceCoordinator({
         } else {
             onInvalidateSearch();
         }
-        const updatePayload = payload !== null && typeof payload === 'object' ? structuredClone(payload) : payload;
+        const updatePayload = payload !== null && typeof payload === 'object' ? cloneAsJsonWire(payload) : payload;
         await onWorldInfoUpdated(name, updatePayload);
 
         if (normalizedOptions.refreshEditor) {
@@ -516,7 +509,7 @@ export function createWorldInfoPersistenceCoordinator({
             }
             pendingWorldInfoSaves.delete(name);
             try {
-                await _save(name, entry.data, entry.options, entry.cacheWriteToken);
+                await _save(name, entry.data, entry.options, entry.cacheWriteToken, { alreadyNormalized: entry.alreadyNormalized });
             } catch (error) {
                 restoreWorldInfoCacheIfOwned(name, entry.cacheWriteToken);
                 console.error(`[WI] Failed to save "${name}"`, error);
@@ -524,7 +517,7 @@ export function createWorldInfoPersistenceCoordinator({
         }));
     }, debounceTimeoutMs);
 
-    async function _save(name, data, options = {}, cacheWriteToken = null) {
+    async function _save(name, data, options = {}, cacheWriteToken = null, { alreadyNormalized = false } = {}) {
         const normalizedName = String(name || '').trim();
         if (!normalizedName) {
             return;
@@ -537,7 +530,7 @@ export function createWorldInfoPersistenceCoordinator({
             cancelDebounce(saveWorldDebounced);
         }
 
-        const run = () => saveWorldInfoInternal(normalizedName, data, normalizedOptions, cacheWriteToken);
+        const run = () => saveWorldInfoInternal(normalizedName, data, normalizedOptions, cacheWriteToken, { alreadyNormalized });
         const result = worldInfoSaveChain.then(run);
         worldInfoSaveChain = result.catch(() => {});
         return result;
@@ -552,6 +545,12 @@ export function createWorldInfoPersistenceCoordinator({
         if (!normalizedName) {
             return;
         }
+
+        // Normalize and detach container shells up front (sharing immutable strings)
+        // before mutating optimistic cache or rollback state so invalid values throw
+        // cleanly without leaving stale rollback baselines behind.
+        const isolatedData = data !== null && typeof data === 'object' ? cloneAsJsonWire(data) : data;
+        const alreadyNormalized = true;
 
         invalidateWorldInfoRequestCache([normalizedName]);
 
@@ -570,13 +569,12 @@ export function createWorldInfoPersistenceCoordinator({
         const cacheWriteToken = { deleteEpoch: worldInfoDeleteEpochs.get(normalizedName) || 0 };
         worldInfoCacheWriteTokens.set(normalizedName, cacheWriteToken);
 
-        const isolatedData = data !== null && typeof data === 'object' ? structuredClone(data) : data;
         setCacheOwned(normalizedName, isolatedData);
         const normalizedOptions = normalizeWorldInfoSaveOptions(options);
 
         if (immediately) {
             try {
-                return await _save(normalizedName, isolatedData, normalizedOptions, cacheWriteToken);
+                return await _save(normalizedName, isolatedData, normalizedOptions, cacheWriteToken, { alreadyNormalized });
             } catch (error) {
                 restoreWorldInfoCacheIfOwned(normalizedName, cacheWriteToken);
                 throw error;
@@ -584,7 +582,12 @@ export function createWorldInfoPersistenceCoordinator({
         }
 
         pendingWorldInfoSaves.delete(normalizedName);
-        pendingWorldInfoSaves.set(normalizedName, { data: isolatedData, options: normalizedOptions, cacheWriteToken });
+        pendingWorldInfoSaves.set(normalizedName, {
+            data: isolatedData,
+            options: normalizedOptions,
+            cacheWriteToken,
+            alreadyNormalized,
+        });
         saveWorldDebounced();
     }
 
@@ -611,7 +614,7 @@ export function createWorldInfoPersistenceCoordinator({
                     if (prefetchOnly) {
                         return;
                     }
-                    results.set(name, clone && data && isPlainObject(data) ? structuredClone(data) : data);
+                    results.set(name, clone && data && isPlainObject(data) ? cloneAsJsonWire(data) : data);
                 }));
                 continue;
             }
@@ -657,7 +660,7 @@ export function createWorldInfoPersistenceCoordinator({
                             cacheWorldInfoData(name, data, { alreadyOwned: true });
                         }
                         if (!prefetchOnly) {
-                            batchResults.set(name, clone && data && isPlainObject(data) ? structuredClone(data) : data);
+                            batchResults.set(name, clone && data && isPlainObject(data) ? cloneAsJsonWire(data) : data);
                         }
                         if (worldInfoRequestCache.get(name) === deferred.promise) {
                             worldInfoRequestCache.delete(name);

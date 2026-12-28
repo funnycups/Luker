@@ -91,7 +91,6 @@ describe('JSON Patch shared references', () => {
             sameDate: '2026-01-01T00:00:00.000Z',
             emptyObj: {},
             num: 0,
-            big: '10',
         }));
         const right = {
             keep: left.keep,
@@ -99,11 +98,10 @@ describe('JSON Patch shared references', () => {
             ignoredFn: () => {},
             ignoredSym: Symbol('s'),
             ignoredToJson: { toJSON: () => undefined },
-            arr: [1, undefined, Number.NaN, 4n],
+            arr: [1, undefined, Number.NaN, 4],
             sameDate: new Date('2026-01-01T00:00:00.000Z'),
             emptyObj: new Date('2026-02-02T00:00:00.000Z'),
             num: -0,
-            big: 10n,
             added: { nested: Number.POSITIVE_INFINITY, undef: undefined },
         };
 
@@ -133,7 +131,7 @@ describe('JSON Patch shared references', () => {
         sparse[2] = 'end';
         const input = {
             huge,
-            nested: { flag: true, list: [1, undefined, Number.NaN, -0, 42n] },
+            nested: { flag: true, list: [1, undefined, Number.NaN, -0] },
             dropUndef: undefined,
             dropFn: () => {},
             dropSym: Symbol('x'),
@@ -153,7 +151,7 @@ describe('JSON Patch shared references', () => {
             expect(stringifySpy).not.toHaveBeenCalled();
             expect(cloned).toEqual({
                 huge,
-                nested: { flag: true, list: [1, null, null, 0, '42'] },
+                nested: { flag: true, list: [1, null, null, 0] },
                 date: '2026-03-04T05:06:07.000Z',
                 boxedStr: 'boxed',
                 boxedNum: null,
@@ -176,6 +174,8 @@ describe('JSON Patch shared references', () => {
         const cyclic = { ok: true };
         cyclic.self = cyclic;
         expect(() => cloneJsonStructureSharingPrimitives(cyclic)).toThrow(TypeError);
+        expect(() => cloneJsonStructureSharingPrimitives({ count: 42n })).toThrow(TypeError);
+        expect(() => compare({ count: 1 }, { count: 42n }, { leftAlreadyNormalized: true })).toThrow(TypeError);
     });
 
     test('applyCommittedSnapshotOperations uses path-copying to preserve baseState, share untouched subtrees, and remain atomic on throw', () => {

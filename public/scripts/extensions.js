@@ -2760,8 +2760,8 @@ export async function updateCharacterState(avatar, namespace, updater, options =
         }
         const nextState = cloneAsJsonWire(nextRaw);
         const operations = options?.asyncDiff === false
-            ? buildObjectPatchOperations(currentState, nextState, { maxOperations })
-            : await buildObjectPatchOperationsAsync(currentState, nextState, { maxOperations });
+            ? buildObjectPatchOperations(currentState, nextState, { maxOperations, alreadyNormalized: true })
+            : await buildObjectPatchOperationsAsync(currentState, nextState, { maxOperations, alreadyNormalized: true });
         if (operations.length === 0) {
             return makeStateOk({ state: nextState, updated: false });
         }
@@ -3099,8 +3099,8 @@ export async function updateGlobalState(namespace, updater, options = {}) {
         }
         const nextState = cloneAsJsonWire(nextRaw);
         const operations = options?.asyncDiff === false
-            ? buildObjectPatchOperations(currentState, nextState, { maxOperations })
-            : await buildObjectPatchOperationsAsync(currentState, nextState, { maxOperations });
+            ? buildObjectPatchOperations(currentState, nextState, { maxOperations, alreadyNormalized: true })
+            : await buildObjectPatchOperationsAsync(currentState, nextState, { maxOperations, alreadyNormalized: true });
         if (operations.length === 0) {
             return makeStateOk({ state: nextState, updated: false });
         }

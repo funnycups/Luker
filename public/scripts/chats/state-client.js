@@ -10,9 +10,9 @@ import {
 } from '../lib/chat-integrity-recovery.js';
 import {
     attachObjectPatchTests,
+    buildDiffablePatchOperations,
     buildObjectPatchOperations,
     buildObjectPatchOperationsAsync,
-    buildObjectPatchOperationsWithWorker,
     decodeJsonPointerSegment,
     normalizeJsonObject,
 } from '../lib/object-patch-worker.js';
@@ -31,7 +31,7 @@ import { invalidateResourceReadsByPrefix, invalidateResourceReadsWhere } from '.
 import { invalidateStateResources, normalizeStateNamespace, readStateEnvelope } from '../state-resource.js';
 import { getBoundPresetStateKeyPrefix } from '../lib/bound-preset-state-key.js';
 import { BULK_RESOURCE_READ_CONCURRENCY, mapWithConcurrency } from '../util/concurrent-map.js';
-import { applyPatch as applyJsonPatch, compare as compareJsonPatch } from '../util/fast-json-patch.js';
+import { applyPatch as applyJsonPatch } from '../util/fast-json-patch.js';
 import { cloneAsJsonWire } from '../util/json-clone.js';
 import { findCanonicalNameInList } from '../util/lookup-name.js';
 
@@ -140,49 +140,66 @@ export function attachChatMessagePatchTests(previousMessages, operations) {
     return guardedOperations;
 }
 
-export async function buildChatMessagePatchOperations(previousMessages, nextMessages, { nextIsWireForm = false } = {}) {
+export async function buildChatMessagePatchOperations(
+    previousMessages,
+    nextMessages,
+    { nextIsWireForm = false, previousIsWireForm = false } = {},
+) {
     const previous = Array.isArray(previousMessages) ? previousMessages : [];
     // Wire-form the next side so compare matches what server would see, not
     // the structured shape that mutated chat[] still carries (sparse slots,
     // undefined fields). Callers that already froze a wire-form snapshot via
-    // cloneAsJsonWire can opt out of a second full-chat clone.
+    // cloneAsJsonWire can opt out of a second container-shell clone.
     const next = Array.isArray(nextMessages)
         ? (nextIsWireForm ? nextMessages : cloneAsJsonWire(nextMessages))
         : [];
-    let operations;
-    try {
-        operations = await buildObjectPatchOperationsWithWorker(previous, next, {
-            maxOperations: 2000,
-            attachTests: false,
-        });
-    } catch (error) {
-        console.warn('Falling back to synchronous chat message diff', error);
-        operations = compareJsonPatch(previous, next);
-    }
+    const operations = buildDiffablePatchOperations(previous, next, {
+        maxOperations: 2000,
+        leftAlreadyNormalized: previousIsWireForm,
+        rightAlreadyNormalized: true,
+        attachTests: false,
+    });
     return attachChatMessagePatchTests(previous, operations);
 }
 
-function normalizeChatMetadataForPatch(metadata) {
+function stripIntegrityForMetadataPatch(metadata) {
     // `integrity` is a concurrency token, not business metadata.
-    // Excluding it avoids stale-snapshot JSON-Patch test failures on /integrity.
-    const source = isPlainObject(metadata) ? cloneAsJsonWire(metadata) : {};
-    delete source.integrity;
-    return source;
+    // Excluding it avoids stale-snapshot JSON-Patch test failures on /integrity
+    // without cloning untouched nested metadata subtrees.
+    if (!isPlainObject(metadata)) {
+        return {};
+    }
+    if (!Object.hasOwn(metadata, 'integrity')) {
+        return metadata;
+    }
+    const stripped = { ...metadata };
+    delete stripped.integrity;
+    return stripped;
 }
 
-export function buildChatMetadataPatchOperations(previousMetadata, nextMetadata) {
+export function buildChatMetadataPatchOperations(previousMetadata, nextMetadata, options = {}) {
     return buildObjectPatchOperations(
-        normalizeChatMetadataForPatch(previousMetadata),
-        normalizeChatMetadataForPatch(nextMetadata),
-        { maxOperations: 2000 },
+        stripIntegrityForMetadataPatch(previousMetadata),
+        stripIntegrityForMetadataPatch(nextMetadata),
+        {
+            maxOperations: 2000,
+            leftAlreadyNormalized: options?.leftAlreadyNormalized === true,
+            rightAlreadyNormalized: options?.rightAlreadyNormalized === true,
+            alreadyNormalized: options?.alreadyNormalized === true,
+        },
     );
 }
 
-export async function buildChatMetadataPatchOperationsAsync(previousMetadata, nextMetadata) {
+export async function buildChatMetadataPatchOperationsAsync(previousMetadata, nextMetadata, options = {}) {
     return await buildObjectPatchOperationsAsync(
-        normalizeChatMetadataForPatch(previousMetadata),
-        normalizeChatMetadataForPatch(nextMetadata),
-        { maxOperations: 2000 },
+        stripIntegrityForMetadataPatch(previousMetadata),
+        stripIntegrityForMetadataPatch(nextMetadata),
+        {
+            maxOperations: 2000,
+            leftAlreadyNormalized: options?.leftAlreadyNormalized === true,
+            rightAlreadyNormalized: options?.rightAlreadyNormalized === true,
+            alreadyNormalized: options?.alreadyNormalized === true,
+        },
     );
 }
 
@@ -1065,8 +1082,8 @@ export function createChatStateClient(host) {
 
                 const nextState = normalizeJsonObject(nextStateRaw);
                 const operations = options?.asyncDiff === false
-                    ? buildObjectPatchOperations(currentState, nextState, { maxOperations })
-                    : await buildObjectPatchOperationsAsync(currentState, nextState, { maxOperations });
+                    ? buildObjectPatchOperations(currentState, nextState, { maxOperations, alreadyNormalized: true })
+                    : await buildObjectPatchOperationsAsync(currentState, nextState, { maxOperations, alreadyNormalized: true });
                 if (operations.length === 0) {
                     return makeStateOk({ state: nextState, updated: false });
                 }
@@ -1383,8 +1400,8 @@ export function createChatStateClient(host) {
 
                 const nextState = normalizeJsonObject(nextStateRaw);
                 const operations = options?.asyncDiff === false
-                    ? buildObjectPatchOperations(currentState, nextState, { maxOperations })
-                    : await buildObjectPatchOperationsAsync(currentState, nextState, { maxOperations });
+                    ? buildObjectPatchOperations(currentState, nextState, { maxOperations, alreadyNormalized: true })
+                    : await buildObjectPatchOperationsAsync(currentState, nextState, { maxOperations, alreadyNormalized: true });
                 if (operations.length === 0) {
                     return makeStateOk({ state: nextState, updated: false });
                 }

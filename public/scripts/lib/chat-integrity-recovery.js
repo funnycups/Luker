@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { cloneAsJsonWire } from '../util/json-clone.js';
+
 /**
- * Pure, import-free chat snapshot, payload-validation, and 409 conflict-recovery
- * primitives shared by `public/script.js` and `public/scripts/group-chats.js`.
+ * Pure chat snapshot, payload-validation, and 409 conflict-recovery primitives
+ * shared by `public/script.js` and `public/scripts/group-chats.js`.
  */
 
 export function isPlainObject(value) {
@@ -14,10 +16,7 @@ export function isPlainObject(value) {
 }
 
 export function cloneJsonWire(value) {
-    if (value === undefined) {
-        return undefined;
-    }
-    return JSON.parse(JSON.stringify(value));
+    return cloneAsJsonWire(value);
 }
 
 export function getChatStateTargetKey(target) {

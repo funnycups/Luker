@@ -258,7 +258,10 @@ export async function executeGroupChatSaveAttempt(params) {
     const lukerAckPayload = buildLukerGenerationAckPayload(saveContext);
 
     if (!effectiveForce && Array.isArray(previousMessages)) {
-        const operations = await buildChatMessagePatchOperations(previousMessages, messagesSnapshot, { nextIsWireForm: true });
+        const operations = await buildChatMessagePatchOperations(previousMessages, messagesSnapshot, {
+            nextIsWireForm: true,
+            previousIsWireForm: true,
+        });
         if (operations.length > 0) {
             // Pull live integrity in case a concurrent save advanced it after saveContext was captured.
             refreshSnapshotIntegrityFromActiveLive(target, metadataSnapshot);
@@ -1043,7 +1046,9 @@ export function createChatPersistenceController(host) {
             const effectiveForce = Boolean(forceRecovery);
 
             const previousMetadata = target ? chatIntegrityStore.getRawMetadataSnapshot(target) : null;
-            const operations = await defaultBuildChatMetadataPatchOperationsAsync(previousMetadata, metadata);
+            const operations = await defaultBuildChatMetadataPatchOperationsAsync(previousMetadata, metadata, {
+                leftAlreadyNormalized: true,
+            });
 
             if (operations.length === 0) {
                 return true;
@@ -1363,7 +1368,10 @@ export function createChatPersistenceController(host) {
             });
 
             if (!effectiveForce && Array.isArray(previousMessages)) {
-                const operations = await defaultBuildChatMessagePatchOperations(previousMessages, trimmedChat, { nextIsWireForm: true });
+                const operations = await defaultBuildChatMessagePatchOperations(previousMessages, trimmedChat, {
+                    nextIsWireForm: true,
+                    previousIsWireForm: true,
+                });
 
                 if (operations.length > 0) {
                     refreshSnapshotIntegrityFromActiveLive(writeTarget, metadata);

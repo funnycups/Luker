@@ -97,7 +97,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Deferred loading of heavy backend dependencies and low-frequency routes until first use, bundled mobile server code with per-target runtime pruning, moved mobile bootstrap logging to asynchronous writes with V8 compile caching, and skipped compression on non-immutable direct loopback responses.
 - Added a cross-platform C++20 native core linked into mobile builds with embedded SQLite, SIMD JSONL chat parsing and search, native PNG, JPEG, and WebP image processing with character card chunk handling, native BPE and SentencePiece tokenization, and native S3 sync verification and Git object reads, defaulting fresh mobile installs to SQLite storage.
 - Optimized drag-and-drop sorting in Quick Reply, Tag Management, and Logit Bias lists with compact drag previews, thin drop indicators, and batched handle initialization.
-- Fixed page freezes and browser out-of-memory crashes when loading or saving large settings files.
+- Fixed page freezes and browser out-of-memory crashes when loading or saving large settings, chats, or World Info.
 
 ### Connections & Models
 

@@ -36,7 +36,7 @@ function cloneJsonStructureSharingPrimitivesInternal(value, ancestors) {
         return Number.isFinite(value) ? (Object.is(value, -0) ? 0 : value) : null;
     }
     if (type === 'bigint') {
-        return String(value);
+        throw new TypeError('Do not know how to serialize a BigInt');
     }
     if (type === 'undefined' || type === 'function' || type === 'symbol') {
         return undefined;
@@ -127,7 +127,7 @@ export function cloneJsonStructureSharingPrimitives(value) {
         return /** @type {any} */ (Number.isFinite(value) ? (Object.is(value, -0) ? 0 : value) : null);
     }
     if (typeof value === 'bigint') {
-        return /** @type {any} */ (String(value));
+        throw new TypeError('Do not know how to serialize a BigInt');
     }
     if (typeof value === 'undefined' || typeof value === 'function' || typeof value === 'symbol') {
         return /** @type {any} */ (undefined);
@@ -460,12 +460,7 @@ export function compare(documentA, documentB, options = {}) {
                     return;
                 }
                 if (typeof right === 'bigint') {
-                    const normalized = String(right);
-                    if (left === normalized) {
-                        return;
-                    }
-                    operations.push({ op: 'replace', path: buildPointerFromSegments(pathSegments), value: normalized });
-                    return;
+                    throw new TypeError('Do not know how to serialize a BigInt');
                 }
                 if (isSkippedJsonMember(right)) {
                     const normalized = cloneComparableJsonValue(right);
