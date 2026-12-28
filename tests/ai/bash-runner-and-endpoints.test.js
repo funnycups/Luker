@@ -831,18 +831,55 @@ describe('src/ai/bash-runner, file-ops, service & /api/ai endpoints', () => {
 
             const begunTab1Idle = localSvc.beginTurn(owner, { sessionId: 'sess-t1-idle', turnId: 'turn-t1-idle', tabId: 'tab-1' });
             expect(begunTab1Idle.tabId).toBe('tab-1');
+            localSvc.beginTurn(owner, { sessionId: 'sess-t1-persisted', turnId: 'turn-t1-persisted', tabId: 'tab-1' });
+            await localSvc.editFile(owner, {
+                sessionId: 'sess-t1-persisted',
+                turnId: 'turn-t1-persisted',
+                tabId: 'tab-1',
+                path: '/settings/global_variables.json',
+                old_string: '"alpha": "one"',
+                new_string: '"alpha": "before-disconnect"',
+            });
             localSvc.beginTurn(owner, { sessionId: 'sess-t1-busy', turnId: 'turn-t1-busy', tabId: 'tab-1' });
+            await localSvc.editFile(owner, {
+                sessionId: 'sess-t1-busy',
+                turnId: 'turn-t1-busy',
+                tabId: 'tab-1',
+                path: '/settings/global_variables.json',
+                old_string: '"alpha": "before-disconnect"',
+                new_string: '"alpha": "busy-step"',
+            });
             localLedger.beginTurnOperation(owner.handle, 'turn-t1-busy');
             const begunTab2 = localSvc.beginTurn(owner, { sessionId: 'sess-t2', turnId: 'turn-t2', tabId: 'tab-2' });
             expect(begunTab2.tabId).toBe('tab-2');
-            expect(localLedger.getActiveTurnCount()).toBe(4);
+            expect(localLedger.getActiveTurnCount()).toBe(5);
 
             wsTab1.close();
-            // Tab-1 disconnect reclaims only tab-1's idle turn immediately; plugin turn (null), tab-1 busy turn, and tab-2 turn remain alive
-            await waitForCondition(() => localLedger.getActiveTurnCount() === 3);
+            // Tab-1 disconnect offloads only tab-1's idle persisted turn from RAM; idle zero-mutation turn, busy turn, plugin turn, and tab-2 turn stay active in memory
+            await waitForCondition(() => localLedger.getActiveTurnCount() === 4);
             localLedger.endTurnOperation(owner.handle, 'turn-t1-busy', {
                 isTabConnected: (tid) => Boolean(localHub.getTabContext(owner.handle, tid)),
             });
+            expect(localLedger.getActiveTurnCount()).toBe(3);
+
+            // Offloaded persisted turn resumes seamlessly on finalize without losing its diff
+            const finalizedOffloaded = await localSvc.finalizeTurn(owner, {
+                sessionId: 'sess-t1-persisted',
+                turnId: 'turn-t1-persisted',
+            });
+            expect(finalizedOffloaded.changes).toHaveLength(1);
+            const finalizedBusy = await localSvc.finalizeTurn(owner, {
+                sessionId: 'sess-t1-busy',
+                turnId: 'turn-t1-busy',
+            });
+            expect(finalizedBusy.changes).toHaveLength(1);
+
+            // Idle zero-mutation turn also survived tab-1 disconnect and finalizes cleanly
+            const finalizedIdle = await localSvc.finalizeTurn(owner, {
+                sessionId: 'sess-t1-idle',
+                turnId: 'turn-t1-idle',
+            });
+            expect(finalizedIdle).toEqual({ turnId: 'turn-t1-idle', changes: [] });
             expect(localLedger.getActiveTurnCount()).toBe(2);
 
             // Server-plugin turn survived tab-1 disconnect and finalizes cleanly
@@ -1041,5 +1078,99 @@ describe('src/ai/bash-runner, file-ops, service & /api/ai endpoints', () => {
         expect(revertRes.body.ok).toBe(true);
         const afterRevert = await getSettings(owner);
         expect(afterRevert.extension_settings.variables.global.alpha).toBe('one');
+    });
+
+    test('survives transient WS disconnect mid-turn and rejects persistent writes on finalized turns without mutating disk', async () => {
+        const app = express();
+        app.use(express.json());
+        app.use((req, _res, next) => {
+            req.user = { profile: { handle: owner.handle, admin: true }, directories: owner.directories };
+            next();
+        });
+        app.use('/api/ai', createAiRouter(aiService));
+
+        const ws1 = await connectWs(wsUrl, ['luker-ws-ticket.ticket-tester']);
+        openSockets.push(ws1);
+        ws1.send(JSON.stringify({ type: 'hello', tabId: 'tab-drop', context: { focusedAt: Date.now() } }));
+        await waitForCondition(() => hub.getTabContext(owner.handle, 'tab-drop') !== null);
+
+        await request(app)
+            .post('/api/ai/turns/begin')
+            .send({ sessionId: 'sess-drop', turnId: 'turn-drop-1', tabId: 'tab-drop' })
+            .expect(200);
+
+        // First WS drop while turn has zero mutations (simulating disconnect while waiting for LLM)
+        ws1.close();
+        await waitForCondition(() => hub.getTabContext(owner.handle, 'tab-drop') === null);
+
+        // First write succeeds despite prior WS drop
+        await request(app)
+            .post('/api/ai/vfs/edit')
+            .send({
+                sessionId: 'sess-drop',
+                turnId: 'turn-drop-1',
+                tabId: 'tab-drop',
+                path: '/settings/global_variables.json',
+                old_string: '"alpha": "one"',
+                new_string: '"alpha": "after-drop-1"',
+            })
+            .expect(200);
+
+        // Reconnect WS, then drop a second time after a persisted checkpoint
+        const ws2 = await connectWs(wsUrl, ['luker-ws-ticket.ticket-tester']);
+        openSockets.push(ws2);
+        ws2.send(JSON.stringify({ type: 'hello', tabId: 'tab-drop', context: { focusedAt: Date.now() } }));
+        await waitForCondition(() => hub.getTabContext(owner.handle, 'tab-drop') !== null);
+        ws2.close();
+        await waitForCondition(() => hub.getTabContext(owner.handle, 'tab-drop') === null);
+
+        // Reconnect WS to receive live rehydration broadcast for the resumed write
+        const ws3 = await connectWs(wsUrl, ['luker-ws-ticket.ticket-tester']);
+        openSockets.push(ws3);
+        const frames = [];
+        ws3.on('message', (data) => frames.push(JSON.parse(String(data))));
+        ws3.send(JSON.stringify({ type: 'hello', tabId: 'tab-drop', context: { focusedAt: Date.now() } }));
+        await waitForCondition(() => hub.getTabContext(owner.handle, 'tab-drop') !== null);
+
+        // Second write rehydrates from disk in_progress doc and broadcasts ai_vfs_mutated
+        await request(app)
+            .post('/api/ai/vfs/edit')
+            .send({
+                sessionId: 'sess-drop',
+                turnId: 'turn-drop-1',
+                tabId: 'tab-drop',
+                path: '/settings/global_variables.json',
+                old_string: '"alpha": "after-drop-1"',
+                new_string: '"alpha": "after-drop-2"',
+            })
+            .expect(200);
+
+        await waitForCondition(() => frames.some((f) => f.type === 'ai_vfs_mutated'));
+
+        // Finalize produces coalesced diff from original "one" -> "after-drop-2"
+        const finRes = await request(app)
+            .post('/api/ai/turns/finalize')
+            .send({ sessionId: 'sess-drop', turnId: 'turn-drop-1' })
+            .expect(200);
+        expect(finRes.body.changes).toHaveLength(1);
+        expect(finRes.body.changes[0].unifiedDiff).toContain('-alpha: one');
+        expect(finRes.body.changes[0].unifiedDiff).toContain('+alpha: after-drop-2');
+
+        // Writing with an already-finalized turnId must fail BEFORE mutating disk
+        const staleEdit = await request(app)
+            .post('/api/ai/vfs/edit')
+            .send({
+                sessionId: 'sess-drop',
+                turnId: 'turn-drop-1',
+                tabId: 'tab-drop',
+                path: '/settings/global_variables.json',
+                old_string: '"alpha": "after-drop-2"',
+                new_string: '"alpha": "must-not-write"',
+            });
+        expect(staleEdit.status).toBe(500);
+        expect(staleEdit.body.message).toMatch(/is not active/);
+
+        const liveSettings = await getSettings(owner);
+        expect(liveSettings.extension_settings.variables.global.alpha).toBe('after-drop-2');
     });
 });

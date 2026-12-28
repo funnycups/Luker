@@ -7,6 +7,7 @@ import {
     RESERVED_LEDGER_PREFIX,
     createTurnLedgerManager,
 } from '../../src/ai/turn-ledger.js';
+import { recordVfsMutation } from '../../src/ai/vfs/path-utils.js';
 import {
     getNamedDocRepo,
     getStorageEngine,
@@ -492,5 +493,157 @@ describe.each(['fs', 'sqlite'])('src/ai/turn-ledger (%s engine)', (storageMode) 
         const finNoop = await ledger.finalizeTurn(owner, { sessionId: 'sess-cp', turnId: 'turn-cp-noop' });
         expect(finNoop.changes).toEqual([]);
         expect(await ledger.getTurn(owner, 'turn-cp-noop')).toBeNull();
+    });
+
+    test('transient tab disconnect preserves zero-mutation turns, offloads persisted turns to disk and rehydrates on resume, and blocks reopening reverted in-progress turns', async () => {
+        const ledger = createTurnLedgerManager();
+        ledger.beginTurn(owner, { sessionId: 'sess-reconn-empty', turnId: 'turn-reconn-empty', tabId: 'tab-1' });
+        ledger.beginTurn(owner, { sessionId: 'sess-reconn-cp', turnId: 'turn-reconn-cp', tabId: 'tab-1' });
+
+        ledger.recordMutation(owner, {
+            turnId: 'turn-reconn-cp',
+            resourceId: 'settings:global_variables',
+            path: '/settings/global_variables.json',
+            label: 'Global Variables',
+            kind: 'json',
+            readBefore: { existed: true, value: { count: 0 } },
+            readAfter: { existed: true, value: { count: 1 } },
+        });
+        await ledger.checkpointTurn(owner, { sessionId: 'sess-reconn-cp', turnId: 'turn-reconn-cp' });
+
+        // Transient WS disconnect: persisted turn offloads RAM snapshots; zero-mutation turn stays alive
+        ledger.evictTabActiveTurns(owner.handle, 'tab-1');
+        expect(ledger.hasActiveTurn(owner, 'turn-reconn-empty')).toBe(true);
+        expect(ledger.hasActiveTurn(owner, 'turn-reconn-cp')).toBe(false);
+
+        // Zero-mutation turn can still record its first write after disconnect
+        ledger.recordMutation(owner, {
+            turnId: 'turn-reconn-empty',
+            resourceId: 'settings:global_variables',
+            path: '/settings/global_variables.json',
+            label: 'Global Variables',
+            kind: 'json',
+            readBefore: { existed: true, value: { flag: false } },
+            readAfter: { existed: true, value: { flag: true } },
+        });
+        const emptyFin = await ledger.finalizeTurn(owner, { sessionId: 'sess-reconn-empty', turnId: 'turn-reconn-empty' });
+        expect(emptyFin.changes).toHaveLength(1);
+
+        // Offloaded persisted turn transparently rehydrates from disk preserving original T0 snapshot
+        const admitted = await ledger.enterTurnOperation(owner, {
+            sessionId: 'sess-reconn-cp',
+            turnId: 'turn-reconn-cp',
+        });
+        expect(admitted).toEqual({ active: true, finalizing: false });
+        ledger.recordMutation(owner, {
+            turnId: 'turn-reconn-cp',
+            resourceId: 'settings:global_variables',
+            path: '/settings/global_variables.json',
+            label: 'Global Variables',
+            kind: 'json',
+            readBefore: { existed: true, value: { count: 1 } },
+            readAfter: { existed: true, value: { count: 2 } },
+        });
+        ledger.endTurnOperation(owner.handle, 'turn-reconn-cp');
+
+        const cpFin = await ledger.finalizeTurn(owner, { sessionId: 'sess-reconn-cp', turnId: 'turn-reconn-cp' });
+        expect(cpFin.changes).toHaveLength(1);
+        expect(cpFin.changes[0].unifiedDiff).toContain('-count: 0');
+        expect(cpFin.changes[0].unifiedDiff).toContain('+count: 2');
+        expect(cpFin.changes[0].unifiedDiff).not.toContain('count: 1');
+
+        // Reverting an in_progress turn closes it so it cannot be rehydrated as active
+        ledger.beginTurn(owner, { sessionId: 'sess-rev-inprog', turnId: 'turn-rev-inprog', tabId: 'tab-2' });
+        ledger.recordMutation(owner, {
+            turnId: 'turn-rev-inprog',
+            resourceId: 'settings:global_variables',
+            path: '/settings/global_variables.json',
+            label: 'Global Variables',
+            kind: 'json',
+            readBefore: { existed: true, value: { v: 'a' } },
+            readAfter: { existed: true, value: { v: 'b' } },
+        });
+        await ledger.checkpointTurn(owner, { sessionId: 'sess-rev-inprog', turnId: 'turn-rev-inprog' });
+        let live = { v: 'b' };
+        const rev = await ledger.revertTurn(owner, {
+            turnId: 'turn-rev-inprog',
+            readResourceState: async () => ({ existed: true, kind: 'json', value: live }),
+            applyResourceState: async ({ nextValue }) => { live = nextValue; },
+        });
+        expect(rev.ok).toBe(true);
+        expect(live).toEqual({ v: 'a' });
+        expect(await ledger.enterTurnOperation(owner, { sessionId: 'sess-rev-inprog', turnId: 'turn-rev-inprog' }))
+            .toEqual({ active: false, finalizing: false });
+    });
+
+    test('finalizeTurn waits for in-flight turn operations to drain and includes their mutations', async () => {
+        const ledger = createTurnLedgerManager();
+        ledger.beginTurn(owner, { sessionId: 'sess-drain', turnId: 'turn-drain', tabId: 'tab-drain' });
+
+        const entered = await ledger.enterTurnOperation(owner, {
+            sessionId: 'sess-drain',
+            turnId: 'turn-drain',
+        });
+        expect(entered).toEqual({ active: true, finalizing: false });
+
+        let finalized = false;
+        const finPromise = ledger.finalizeTurn(owner, { sessionId: 'sess-drain', turnId: 'turn-drain' }).then((res) => {
+            finalized = true;
+            return res;
+        });
+
+        // Allow microtasks to run; finalizeTurn must still be waiting on inFlightOps
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(finalized).toBe(false);
+
+        // New operations arriving while finalizing are rejected
+        const rejectedNewOp = await ledger.enterTurnOperation(owner, {
+            sessionId: 'sess-drain',
+            turnId: 'turn-drain',
+        });
+        expect(rejectedNewOp).toEqual({ active: false, finalizing: true });
+
+        // The already-admitted in-flight operation finishes recording and exits
+        ledger.recordMutation(owner, {
+            turnId: 'turn-drain',
+            resourceId: 'settings:global_variables',
+            path: '/settings/global_variables.json',
+            label: 'Global Variables',
+            kind: 'json',
+            readBefore: { existed: true, value: { done: false } },
+            readAfter: { existed: true, value: { done: true } },
+        });
+        ledger.endTurnOperation(owner.handle, 'turn-drain');
+
+        const summary = await finPromise;
+        expect(finalized).toBe(true);
+        expect(summary.changes).toHaveLength(1);
+        expect(summary.changes[0].unifiedDiff).toContain('+done: true');
+    });
+
+    test('recordVfsMutation still delivers onMutated before rethrowing when turnLedger.recordMutation fails', async () => {
+        const ledger = createTurnLedgerManager();
+        const delivered = [];
+        const ctx = {
+            owner,
+            turnLedger: ledger,
+            turnId: 'turn-missing',
+            onMutated: (event) => delivered.push(event),
+        };
+
+        await expect(recordVfsMutation(ctx, {
+            resourceId: 'settings:global_variables',
+            path: '/settings/global_variables.json',
+            label: 'Global Variables',
+            kind: 'json',
+            beforeSnapshot: { existed: true, value: { a: 1 } },
+            afterSnapshot: { existed: true, value: { a: 2 } },
+            event: { domain: 'settings', target: 'global_variables', action: 'write' },
+        })).rejects.toThrow(/is not active/);
+
+        expect(delivered).toEqual([
+            { domain: 'settings', target: 'global_variables', action: 'write' },
+        ]);
     });
 });

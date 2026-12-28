@@ -358,6 +358,11 @@ export function createAiService({
         return ownedScratchRoot;
     }
 
+    if (typeof pageBridgeHub?.addConnectListener === 'function' && typeof turnLedger?.markTabConnected === 'function') {
+        pageBridgeHub.addConnectListener(({ handle, tabId }) => {
+            turnLedger.markTabConnected(handle, tabId);
+        });
+    }
     if (typeof pageBridgeHub?.addDisconnectListener === 'function' && typeof turnLedger?.evictTabActiveTurns === 'function') {
         pageBridgeHub.addDisconnectListener(({ handle, tabId }) => {
             turnLedger.evictTabActiveTurns(handle, tabId);
@@ -520,62 +525,75 @@ export function createAiService({
             : null;
 
         const resolvedOwner = normalizeVfsOwner(owner);
-        const vfs = createLukerVfs({
-            owner: resolvedOwner,
-            sessionId,
-            turnId,
-            activeTabContext,
-            turnLedger,
-            scratchFs,
-            attachments: mountedAttachments,
-            pageRpc,
-            beforeSettingsWrite,
-            onMutated: (event) => {
-                if (event) mutations.push(event);
-            },
-        });
-
-        const hasTurnOp = Boolean(turnId && typeof turnLedger?.beginTurnOperation === 'function');
-        if (hasTurnOp) {
-            turnLedger.beginTurnOperation(owner.handle, turnId);
+        let turnOpAdmitted = null;
+        if (trackMutations && turnId) {
+            if (typeof turnLedger?.enterTurnOperation === 'function') {
+                const admission = await turnLedger.enterTurnOperation(resolvedOwner, {
+                    sessionId,
+                    turnId,
+                });
+                turnOpAdmitted = admission.active;
+            } else if (typeof turnLedger?.beginTurnOperation === 'function') {
+                turnOpAdmitted = turnLedger.beginTurnOperation(owner.handle, turnId) !== false;
+            }
         }
 
         try {
+            const vfs = createLukerVfs({
+                owner: resolvedOwner,
+                sessionId,
+                turnId,
+                turnOpAdmitted,
+                activeTabContext,
+                turnLedger,
+                scratchFs,
+                attachments: mountedAttachments,
+                pageRpc,
+                beforeSettingsWrite,
+                onMutated: (event) => {
+                    if (event) mutations.push(event);
+                },
+            });
             return await vfs.withReadCacheScope(() => fn(vfs, scratchFs));
         } finally {
-            if (
-                trackMutations
-                && mutations.length > 0
-                && turnId
-                && typeof turnLedger?.checkpointTurn === 'function'
-                && (typeof turnLedger.hasActiveTurn !== 'function' || turnLedger.hasActiveTurn(resolvedOwner, turnId))
-            ) {
-                try {
-                    await turnLedger.checkpointTurn(resolvedOwner, { sessionId, turnId });
-                } catch (cpErr) {
-                    console.error('[ai-service] Failed to persist incremental turn checkpoint:', cpErr?.message || cpErr);
-                }
-            }
-            if (hasTurnOp && typeof turnLedger?.endTurnOperation === 'function') {
-                turnLedger.endTurnOperation(owner.handle, turnId, {
-                    isTabConnected: (tid) => Boolean(pageBridgeHub.getTabContext(owner.handle, tid)),
-                });
-            }
-            if (trackMutations && mutations.length > 0) {
-                let settingsDeltaOps = [];
-                if (mutations.some(mayModifySettingsDoc)) {
+            try {
+                if (
+                    trackMutations
+                    && mutations.length > 0
+                    && turnId
+                    && turnOpAdmitted === true
+                    && typeof turnLedger?.checkpointTurn === 'function'
+                    && (typeof turnLedger.hasActiveTurn !== 'function' || turnLedger.hasActiveTurn(resolvedOwner, turnId))
+                    && (typeof turnLedger.isTurnFinalizing !== 'function' || !turnLedger.isTurnFinalizing(resolvedOwner, turnId))
+                ) {
                     try {
-                        const postSettings = (await getSettings(owner)) || {};
-                        settingsDeltaOps = diffJsonPatch(preSettingsSnapshot || {}, postSettings);
-                    } catch (err) {
-                        console.error('[ai-service] Failed to compute settingsDelta for ai_vfs_mutated:', err?.message || err);
+                        await turnLedger.checkpointTurn(resolvedOwner, { sessionId, turnId });
+                    } catch (cpErr) {
+                        console.error('[ai-service] Failed to persist incremental turn checkpoint:', cpErr?.message || cpErr);
                     }
                 }
-                const coalesced = coalesceMutations(mutations, settingsDeltaOps);
-                if (coalesced.length > 0) {
-                    pageBridgeHub.broadcastMutations(owner.handle, {
-                        sourceTabId: tabId || activeTabContext?.tabId || null,
-                        mutations: coalesced,
+                if (trackMutations && mutations.length > 0) {
+                    let settingsDeltaOps = [];
+                    if (mutations.some(mayModifySettingsDoc)) {
+                        try {
+                            const postSettings = (await getSettings(owner)) || {};
+                            settingsDeltaOps = diffJsonPatch(preSettingsSnapshot || {}, postSettings);
+                        } catch (err) {
+                            console.error('[ai-service] Failed to compute settingsDelta for ai_vfs_mutated:', err?.message || err);
+                        }
+                    }
+                    const coalesced = coalesceMutations(mutations, settingsDeltaOps);
+                    if (coalesced.length > 0) {
+                        pageBridgeHub.broadcastMutations(owner.handle, {
+                            sourceTabId: tabId || activeTabContext?.tabId || null,
+                            mutations: coalesced,
+                        });
+                    }
+                }
+            } finally {
+                if (turnOpAdmitted === true && typeof turnLedger?.endTurnOperation === 'function') {
+                    turnLedger.endTurnOperation(owner.handle, turnId, {
+                        isTabConnected: (tid) => Boolean(pageBridgeHub.getTabContext(owner.handle, tid)),
                     });
                 }
             }

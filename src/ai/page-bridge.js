@@ -43,7 +43,25 @@ export function createAiPageBridgeHub() {
     /** @type {Map<string, { callId: string, handle: string, tabId: string, ws: import('ws').WebSocket, resolve: Function, signal: AbortSignal | null, onAbort: Function | null }>} */
     const pendingRpcs = new Map();
     /** @type {Set<(info: { handle: string, tabId: string }) => void>} */
+    const connectListeners = new Set();
+    /** @type {Set<(info: { handle: string, tabId: string }) => void>} */
     const disconnectListeners = new Set();
+
+    function addConnectListener(listener) {
+        if (typeof listener !== 'function') return () => {};
+        connectListeners.add(listener);
+        return () => { connectListeners.delete(listener); };
+    }
+
+    function notifyTabConnected(handle, tabId) {
+        for (const listener of connectListeners) {
+            try {
+                listener({ handle, tabId });
+            } catch (err) {
+                console.error('[ai-page-bridge] connect listener error:', err);
+            }
+        }
+    }
 
     function addDisconnectListener(listener) {
         if (typeof listener !== 'function') return () => {};
@@ -225,6 +243,9 @@ export function createAiPageBridgeHub() {
                 context: { ...rawContext, tabId, focusedAt },
                 focusedAt,
             });
+            if (frame.type === 'hello' || !prev || prev.ws !== ws) {
+                notifyTabConnected(handle, tabId);
+            }
             return;
         }
 
@@ -401,6 +422,7 @@ export function createAiPageBridgeHub() {
         broadcastMutations,
         requestPageAction,
         disconnectUser,
+        addConnectListener,
         addDisconnectListener,
         dispose,
     };

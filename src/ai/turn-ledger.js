@@ -1,5 +1,5 @@
 import { InvalidArgumentError, NotFoundError } from '../storage/errors.js';
-import { getNamedDocRepo } from '../storage/index.js';
+import { getNamedDocRepo, isStorageInitialized } from '../storage/index.js';
 import { assertSafeRepoName, assertSafeRepoNameShape } from '../storage/name-validation.js';
 import { assertWritable } from '../storage/read-only-mode.js';
 import { runGatedWrite } from '../sync/in-progress-gate.js';
@@ -205,8 +205,95 @@ export function createTurnLedgerManager({
         throw new InvalidArgumentError('createTurnLedgerManager: maxStoredTurns must be a positive integer');
     }
 
-    /** @type {Map<string, { handle: string, sessionId: string, turnId: string, tabId: string | null, startedAt: string, inFlightOps: number, evictOnIdle: boolean, mutations: Map<string, any> }>} */
+    /** @type {Map<string, { handle: string, sessionId: string, turnId: string, tabId: string | null, startedAt: string, inFlightOps: number, disconnected: boolean, evictOnSessionDelete: boolean, finalizing: boolean, drainWaiters: Array<() => void>, persistedOnDisk: boolean, mutations: Map<string, any> }>} */
     const activeTurns = new Map();
+
+    function wakeDrainWaiters(entry) {
+        if (!entry || !Array.isArray(entry.drainWaiters) || entry.drainWaiters.length === 0) {
+            return;
+        }
+        const waiters = entry.drainWaiters.splice(0, entry.drainWaiters.length);
+        for (const wake of waiters) {
+            wake();
+        }
+    }
+
+    function offloadEntryIfPersisted(key, entry) {
+        if (!entry || !entry.persistedOnDisk) {
+            return false;
+        }
+        entry.mutations.clear();
+        activeTurns.delete(key);
+        return true;
+    }
+
+    function assertSessionMatch(canonicalTurnId, expectedSessionId, incomingSessionId) {
+        if (incomingSessionId !== undefined && expectedSessionId && String(incomingSessionId) !== String(expectedSessionId)) {
+            throw new InvalidArgumentError(
+                `turn-ledger: sessionId mismatch for turn "${canonicalTurnId}" (expected "${expectedSessionId}", got "${incomingSessionId}")`,
+            );
+        }
+    }
+
+    async function restoreActiveTurnFromDisk(owner, { sessionId, turnId } = {}) {
+        assertValidOwner(owner);
+        const canonicalTurnId = validateTurnId(turnId);
+        const key = activeTurnKey(owner.handle, canonicalTurnId);
+        const existing = activeTurns.get(key);
+        if (existing) {
+            assertSessionMatch(canonicalTurnId, existing.sessionId, sessionId);
+            return existing;
+        }
+
+        if (!isStorageInitialized()) {
+            return null;
+        }
+
+        const turnDoc = await getNamedDocRepo().get(owner.handle, GLOBAL_STATE_BUCKET, turnDocName(canonicalTurnId));
+        if (!turnDoc || turnDoc.status !== 'in_progress' || !Array.isArray(turnDoc.records)) {
+            return null;
+        }
+
+        const persistedSessionId = String(turnDoc.sessionId || '');
+        assertSessionMatch(canonicalTurnId, persistedSessionId, sessionId);
+
+        const raced = activeTurns.get(key);
+        if (raced) {
+            assertSessionMatch(canonicalTurnId, raced.sessionId, sessionId);
+            return raced;
+        }
+
+        const mutations = new Map();
+        for (const rec of turnDoc.records) {
+            if (!rec || typeof rec.resourceId !== 'string' || !rec.resourceId) continue;
+            const kind = rec.kind === 'text' ? 'text' : 'json';
+            mutations.set(rec.resourceId, {
+                resourceId: rec.resourceId,
+                path: String(rec.path || ''),
+                label: String(rec.label || rec.path || rec.resourceId),
+                kind,
+                beforeSnapshot: cloneSnapshot(kind, rec.beforeSnapshot),
+                afterSnapshot: cloneSnapshot(kind, rec.afterSnapshot),
+            });
+        }
+
+        const hydrated = {
+            handle: owner.handle,
+            sessionId: persistedSessionId,
+            turnId: canonicalTurnId,
+            tabId: typeof turnDoc.tabId === 'string' && turnDoc.tabId ? turnDoc.tabId : null,
+            startedAt: turnDoc.startedAt || new Date().toISOString(),
+            inFlightOps: 0,
+            disconnected: false,
+            evictOnSessionDelete: false,
+            finalizing: false,
+            drainWaiters: [],
+            persistedOnDisk: true,
+            mutations,
+        };
+        activeTurns.set(key, hydrated);
+        return hydrated;
+    }
 
     function evictUserActiveTurns(handle) {
         if (typeof handle !== 'string' || !handle) return 0;
@@ -214,6 +301,7 @@ export function createTurnLedgerManager({
         for (const [key, entry] of activeTurns.entries()) {
             if (entry.handle === handle) {
                 activeTurns.delete(key);
+                wakeDrainWaiters(entry);
                 removed += 1;
             }
         }
@@ -222,18 +310,28 @@ export function createTurnLedgerManager({
 
     function evictTabActiveTurns(handle, tabId) {
         if (typeof handle !== 'string' || !handle || typeof tabId !== 'string' || !tabId) return 0;
-        let removed = 0;
+        let offloaded = 0;
         for (const [key, entry] of activeTurns.entries()) {
             if (entry.handle === handle && entry.tabId === tabId) {
-                if (entry.inFlightOps > 0) {
-                    entry.evictOnIdle = true;
-                } else {
-                    activeTurns.delete(key);
-                    removed += 1;
+                entry.disconnected = true;
+                if (entry.inFlightOps === 0 && !entry.finalizing && offloadEntryIfPersisted(key, entry)) {
+                    offloaded += 1;
                 }
             }
         }
-        return removed;
+        return offloaded;
+    }
+
+    function markTabConnected(handle, tabId) {
+        if (typeof handle !== 'string' || !handle || typeof tabId !== 'string' || !tabId) return 0;
+        let reconnected = 0;
+        for (const entry of activeTurns.values()) {
+            if (entry.handle === handle && entry.tabId === tabId && entry.disconnected) {
+                entry.disconnected = false;
+                reconnected += 1;
+            }
+        }
+        return reconnected;
     }
 
     function evictSessionActiveTurns(handle, sessionId) {
@@ -242,9 +340,10 @@ export function createTurnLedgerManager({
         for (const [key, entry] of activeTurns.entries()) {
             if (entry.handle === handle && entry.sessionId === sessionId) {
                 if (entry.inFlightOps > 0) {
-                    entry.evictOnIdle = true;
+                    entry.evictOnSessionDelete = true;
                 } else {
                     activeTurns.delete(key);
+                    wakeDrainWaiters(entry);
                     removed += 1;
                 }
             }
@@ -253,11 +352,48 @@ export function createTurnLedgerManager({
     }
 
     function beginTurnOperation(handle, turnId) {
-        if (typeof handle !== 'string' || !handle || typeof turnId !== 'string' || !turnId) return;
+        if (typeof handle !== 'string' || !handle || typeof turnId !== 'string' || !turnId) return false;
         const entry = activeTurns.get(activeTurnKey(handle, turnId));
-        if (entry) {
-            entry.inFlightOps += 1;
+        if (!entry || entry.finalizing) return false;
+        entry.inFlightOps += 1;
+        return true;
+    }
+
+    async function enterTurnOperation(owner, { sessionId, turnId } = {}) {
+        assertValidOwner(owner);
+        if (typeof turnId !== 'string' || !turnId.trim()) {
+            return { active: false, finalizing: false };
         }
+        const entry = await restoreActiveTurnFromDisk(owner, { sessionId, turnId });
+        if (!entry) {
+            return { active: false, finalizing: false };
+        }
+        if (entry.finalizing) {
+            return { active: false, finalizing: true };
+        }
+        entry.inFlightOps += 1;
+        return { active: true, finalizing: false };
+    }
+
+    function assertActiveTurn(owner, turnId, { allowFinalizing = false } = {}) {
+        assertValidOwner(owner);
+        const canonicalTurnId = validateTurnId(turnId);
+        const entry = activeTurns.get(activeTurnKey(owner.handle, canonicalTurnId));
+        if (!entry || (!allowFinalizing && entry.finalizing)) {
+            throw new Error(`turn-ledger: turn "${canonicalTurnId}" is not active for handle "${owner.handle}"`);
+        }
+    }
+
+    function isTurnFinalizing(owner, turnId) {
+        if (!owner || typeof owner.handle !== 'string' || !owner.handle.trim()) return false;
+        if (typeof turnId !== 'string' || !turnId.trim()) return false;
+        let canonicalTurnId;
+        try {
+            canonicalTurnId = validateTurnId(turnId);
+        } catch {
+            return false;
+        }
+        return Boolean(activeTurns.get(activeTurnKey(owner.handle, canonicalTurnId))?.finalizing);
     }
 
     function listActiveTurnMutationsByPrefix(owner, { turnId, prefix } = {}) {
@@ -289,12 +425,19 @@ export function createTurnLedgerManager({
         const entry = activeTurns.get(key);
         if (!entry) return;
         entry.inFlightOps = Math.max(0, entry.inFlightOps - 1);
-        if (entry.inFlightOps === 0 && entry.evictOnIdle) {
-            if (entry.tabId && typeof isTabConnected === 'function' && isTabConnected(entry.tabId)) {
-                entry.evictOnIdle = false;
+        if (entry.inFlightOps === 0) {
+            wakeDrainWaiters(entry);
+            if (entry.evictOnSessionDelete && !entry.finalizing) {
+                activeTurns.delete(key);
                 return;
             }
-            activeTurns.delete(key);
+            if (entry.disconnected && !entry.finalizing) {
+                if (entry.tabId && typeof isTabConnected === 'function' && isTabConnected(entry.tabId)) {
+                    entry.disconnected = false;
+                    return;
+                }
+                offloadEntryIfPersisted(key, entry);
+            }
         }
     }
 
@@ -312,15 +455,35 @@ export function createTurnLedgerManager({
             throw new Error(`turn-ledger: turn "${canonicalTurnId}" is already active`);
         }
 
+        const normalizedSessionId = String(sessionId ?? '');
+        if (normalizedSessionId) {
+            for (const [staleKey, staleEntry] of activeTurns.entries()) {
+                if (
+                    staleEntry.handle === owner.handle
+                    && staleEntry.sessionId === normalizedSessionId
+                    && staleEntry.disconnected
+                    && staleEntry.inFlightOps === 0
+                    && !staleEntry.finalizing
+                    && !staleEntry.persistedOnDisk
+                    && staleEntry.mutations.size === 0
+                ) {
+                    activeTurns.delete(staleKey);
+                }
+            }
+        }
+
         const startedAt = new Date().toISOString();
         const entry = {
             handle: owner.handle,
-            sessionId: String(sessionId ?? ''),
+            sessionId: normalizedSessionId,
             turnId: canonicalTurnId,
             tabId: tabId ?? null,
             startedAt,
             inFlightOps: 0,
-            evictOnIdle: false,
+            disconnected: false,
+            evictOnSessionDelete: false,
+            finalizing: false,
+            drainWaiters: [],
             persistedOnDisk: false,
             mutations: new Map(),
         };
@@ -532,14 +695,9 @@ export function createTurnLedgerManager({
         assertValidOwner(owner);
         const canonicalTurnId = validateTurnId(turnId);
         const key = activeTurnKey(owner.handle, canonicalTurnId);
-        const activeTurn = activeTurns.get(key);
+        const activeTurn = await restoreActiveTurnFromDisk(owner, { sessionId, turnId: canonicalTurnId });
         if (!activeTurn) {
             throw new Error(`turn-ledger: turn "${canonicalTurnId}" is not active for handle "${owner.handle}"`);
-        }
-        if (sessionId !== undefined && activeTurn.sessionId && String(sessionId) !== activeTurn.sessionId) {
-            throw new InvalidArgumentError(
-                `turn-ledger: sessionId mismatch for turn "${canonicalTurnId}" (expected "${activeTurn.sessionId}", got "${sessionId}")`,
-            );
         }
 
         const { changes, persistedRecords } = buildCoalescedTurnPayload(activeTurn);
@@ -556,11 +714,16 @@ export function createTurnLedgerManager({
             timestamp: new Date().toISOString(),
         });
 
+        if (activeTurn.disconnected && activeTurn.inFlightOps === 0 && !activeTurn.finalizing) {
+            offloadEntryIfPersisted(key, activeTurn);
+        }
+
         return { turnId: canonicalTurnId, status: 'in_progress', changes };
     }
 
     /**
-     * Finalize an active turn, coalescing mutations and dropping net no-ops.
+     * Finalize an active turn, waiting for any in-flight turn operations to drain,
+     * coalescing mutations, and dropping net no-ops.
      * When `changes.length === 0`, performs zero disk writes (or cleans up any
      * earlier in-progress checkpoint that became a net no-op) and emits no sync
      * dirty notifications. When `changes.length > 0`, persists the turn doc and
@@ -574,14 +737,22 @@ export function createTurnLedgerManager({
         assertValidOwner(owner);
         const canonicalTurnId = validateTurnId(turnId);
         const key = activeTurnKey(owner.handle, canonicalTurnId);
-        const activeTurn = activeTurns.get(key);
+        const activeTurn = await restoreActiveTurnFromDisk(owner, { sessionId, turnId: canonicalTurnId });
         if (!activeTurn) {
             throw new Error(`turn-ledger: turn "${canonicalTurnId}" is not active for handle "${owner.handle}"`);
         }
-        if (sessionId !== undefined && activeTurn.sessionId && String(sessionId) !== activeTurn.sessionId) {
-            throw new InvalidArgumentError(
-                `turn-ledger: sessionId mismatch for turn "${canonicalTurnId}" (expected "${activeTurn.sessionId}", got "${sessionId}")`,
-            );
+        if (activeTurn.finalizing) {
+            throw new Error(`turn-ledger: turn "${canonicalTurnId}" is already finalizing for handle "${owner.handle}"`);
+        }
+
+        activeTurn.finalizing = true;
+        if (activeTurn.inFlightOps > 0) {
+            await new Promise((resolve) => {
+                activeTurn.drainWaiters.push(resolve);
+            });
+            if (activeTurns.get(key) !== activeTurn) {
+                throw new Error(`turn-ledger: turn "${canonicalTurnId}" is not active for handle "${owner.handle}"`);
+            }
         }
 
         activeTurns.delete(key);
@@ -695,7 +866,12 @@ export function createTurnLedgerManager({
         if (!turnDoc || !Array.isArray(turnDoc.records)) {
             throw new NotFoundError('turn-ledger', { handle: owner.handle, turnId: canonicalTurnId });
         }
-        activeTurns.delete(activeTurnKey(owner.handle, canonicalTurnId));
+        const turnKey = activeTurnKey(owner.handle, canonicalTurnId);
+        const liveEntry = activeTurns.get(turnKey);
+        if (liveEntry) {
+            activeTurns.delete(turnKey);
+            wakeDrainWaiters(liveEntry);
+        }
 
         const filterSet = Array.isArray(resourceIds) ? new Set(resourceIds) : null;
         const targetRecords = (filterSet
@@ -807,6 +983,27 @@ export function createTurnLedgerManager({
                         }
                         reverted.push(payload.resourceId);
                     }
+
+                    if (conflicts.length === 0 && turnDoc.status === 'in_progress') {
+                        const revertedAt = new Date().toISOString();
+                        await repo.save(owner.handle, GLOBAL_STATE_BUCKET, turnDocName(canonicalTurnId), {
+                            ...turnDoc,
+                            status: 'reverted',
+                            updatedAt: revertedAt,
+                        });
+                        const existingIndex = await repo.get(owner.handle, GLOBAL_STATE_BUCKET, TURN_INDEX_DOC_NAME);
+                        if (Array.isArray(existingIndex?.turns)) {
+                            const nextTurns = existingIndex.turns.map(entry => (
+                                entry && entry.turnId === canonicalTurnId
+                                    ? { ...entry, status: 'reverted', updatedAt: revertedAt }
+                                    : entry
+                            ));
+                            await repo.save(owner.handle, GLOBAL_STATE_BUCKET, TURN_INDEX_DOC_NAME, {
+                                version: 1,
+                                turns: nextTurns,
+                            });
+                        }
+                    }
                 },
             );
         });
@@ -839,11 +1036,15 @@ export function createTurnLedgerManager({
         getTurn,
         getTurnSummary,
         hasActiveTurn,
+        assertActiveTurn,
+        isTurnFinalizing,
         revertTurn,
         evictUserActiveTurns,
         evictTabActiveTurns,
+        markTabConnected,
         evictSessionActiveTurns,
         beginTurnOperation,
+        enterTurnOperation,
         endTurnOperation,
         listActiveTurnMutationsByPrefix,
         getActiveTurnCount: () => activeTurns.size,

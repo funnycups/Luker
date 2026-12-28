@@ -466,19 +466,27 @@ export async function recordVfsMutation(ctx, {
     skipLedger = false,
 }) {
     ctx?.readCache?.clear?.();
+    let ledgerErr = null;
     if (!skipLedger && ctx?.turnLedger && ctx?.turnId) {
-        ctx.turnLedger.recordMutation(ctx.owner, {
-            turnId: ctx.turnId,
-            resourceId,
-            path,
-            label,
-            kind,
-            readBefore: beforeSnapshot,
-            readAfter: afterSnapshot,
-        });
+        try {
+            ctx.turnLedger.recordMutation(ctx.owner, {
+                turnId: ctx.turnId,
+                resourceId,
+                path,
+                label,
+                kind,
+                readBefore: beforeSnapshot,
+                readAfter: afterSnapshot,
+            });
+        } catch (err) {
+            ledgerErr = err;
+        }
     }
     if (event && typeof ctx?.onMutated === 'function') {
         await ctx.onMutated(event);
+    }
+    if (ledgerErr) {
+        throw ledgerErr;
     }
 }
 

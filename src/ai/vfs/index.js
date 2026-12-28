@@ -299,6 +299,7 @@ export function createLukerVfs({
     owner: rawOwner,
     sessionId = '',
     turnId = null,
+    turnOpAdmitted = null,
     activeTabContext = null,
     turnLedger = null,
     scratchFs = null,
@@ -331,6 +332,7 @@ export function createLukerVfs({
         owner,
         sessionId: String(sessionId || ''),
         turnId: turnId ?? null,
+        turnOpAdmitted,
         activeTabContext: activeTabContext ?? null,
         turnLedger: turnLedger ?? null,
         attachments: Array.isArray(attachments) ? attachments : [],
@@ -367,6 +369,19 @@ export function createLukerVfs({
 
     function toScratchSubPath(segs) {
         return segs.length === 0 ? '/' : `/${segs.join('/')}`;
+    }
+
+    function assertActiveTurnForMutation(mountName) {
+        if (!ctx.turnLedger || !ctx.turnId) return;
+        if (mountName === 'runtime' || mountName === 'attachments') return;
+        if (ctx.turnOpAdmitted === false) {
+            throw new Error(`turn-ledger: turn "${ctx.turnId}" is not active for handle "${ctx.owner.handle}"`);
+        }
+        if (typeof ctx.turnLedger.assertActiveTurn === 'function') {
+            ctx.turnLedger.assertActiveTurn(ctx.owner, ctx.turnId, {
+                allowFinalizing: ctx.turnOpAdmitted === true,
+            });
+        }
     }
 
     async function readlinkNoFollow(normalizedPath) {
@@ -1311,6 +1326,7 @@ export function createLukerVfs({
                 }
                 const mount = mounts[segs[0]];
                 if (!mount) throw vfsError('EROFS', `Cannot write outside mounted roots: ${resolved}`);
+                assertActiveTurnForMutation(segs[0]);
                 readCache.clear();
                 try {
                     return await mount.writeFile(segs.slice(1), content, options);
@@ -1363,6 +1379,7 @@ export function createLukerVfs({
             }
             const mount = mounts[segs[0]];
             if (mount && typeof mount.mkdir === 'function') {
+                assertActiveTurnForMutation(segs[0]);
                 await mount.mkdir(segs.slice(1), options);
                 return;
             }
@@ -1438,6 +1455,7 @@ export function createLukerVfs({
                     if (options.force) return;
                     throw vfsError('ENOENT', `No such file or directory: ${resolved}`);
                 }
+                assertActiveTurnForMutation(segs[0]);
                 readCache.clear();
                 try {
                     await mount.rm(segs.slice(1), options);
@@ -1510,6 +1528,7 @@ export function createLukerVfs({
                 if (srcSegs.length >= 1 && srcSegs[0] === dstSegs[0]) {
                     const mount = mounts[srcSegs[0]];
                     if (mount && typeof mount.mv === 'function') {
+                        assertActiveTurnForMutation(srcSegs[0]);
                         readCache.clear();
                         try {
                             const handled = await mount.mv(srcSegs.slice(1), dstSegs.slice(1));
@@ -1531,9 +1550,13 @@ export function createLukerVfs({
                     if (!srcMount || typeof srcMount.assertCanRemoveFile !== 'function') {
                         throw vfsError('EROFS', `Cannot move read-only VFS resource: ${src}`);
                     }
+                    assertActiveTurnForMutation(srcSegs[0]);
                     await srcMount.assertCanRemoveFile(srcSegs.slice(1));
                 } else if (srcSegs.length <= 1) {
                     throw vfsError('EROFS', 'Cannot move /scratch mount root');
+                }
+                if (dstSegs.length >= 1 && dstSegs[0] !== 'scratch') {
+                    assertActiveTurnForMutation(dstSegs[0]);
                 }
 
                 const buf = await vfs.readFileBuffer(resolvedSrc);
