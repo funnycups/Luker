@@ -143,7 +143,7 @@ export function createGenerationRecoveryController(host) {
         };
     }
 
-    function getLukerPersistTargetForCurrentChat() {
+    function getLukerActiveJobTargetForCurrentChat() {
         const selectedGroup = host.getSelectedGroup();
         if (selectedGroup) {
             const group = host.getGroups().find(x => x.id == selectedGroup);
@@ -154,9 +154,6 @@ export function createGenerationRecoveryController(host) {
             return {
                 kind: 'group',
                 id: group.chat_id,
-                char_name: name2,
-                chat_metadata: { ...chat_metadata },
-                integrity: chat_metadata?.integrity,
             };
         }
 
@@ -169,6 +166,17 @@ export function createGenerationRecoveryController(host) {
             kind: 'character',
             avatar_url: character.avatar,
             file_name: character.chat,
+        };
+    }
+
+    function getLukerPersistTargetForCurrentChat() {
+        const locator = getLukerActiveJobTargetForCurrentChat();
+        if (!locator) {
+            return null;
+        }
+
+        return {
+            ...locator,
             char_name: name2,
             chat_metadata: { ...chat_metadata },
             integrity: chat_metadata?.integrity,
@@ -387,7 +395,7 @@ export function createGenerationRecoveryController(host) {
     async function startLukerGenerationRecovery() {
         stopLukerGenerationRecovery();
 
-        const persistTarget = getLukerPersistTargetForCurrentChat();
+        const persistTarget = getLukerActiveJobTargetForCurrentChat();
         if (!persistTarget) {
             return;
         }
