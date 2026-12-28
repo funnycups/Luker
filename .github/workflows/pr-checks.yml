@@ -114,6 +114,39 @@ jobs:
       - name: Run managed native parity & integration tests
         run: npm run test:native --prefix tests
 
+  run-runtime-smoke:
+    name: ✅ Runtime Smoke (${{ matrix.runtime }}) on PR
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        runtime: [bun, deno]
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Setup Bun
+        if: matrix.runtime == 'bun'
+        uses: oven-sh/setup-bun@v2
+
+      - name: Setup Deno
+        if: matrix.runtime == 'deno'
+        uses: denoland/setup-deno@v2
+
+      - name: Install root dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Run black-box server smoke check
+        run: node scripts/smoke-runtime.mjs ${{ matrix.runtime }}
+
   run-storage-sql:
     name: ✅ Run SQL Storage Integration Tests on PR
     runs-on: ubuntu-latest
