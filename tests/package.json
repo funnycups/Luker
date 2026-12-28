@@ -7,6 +7,7 @@
         "test:all": "npm test && npm run test:e2e:desktop && npm run test:e2e:desktop:packaged",
         "test:unit": "node harness/run.js --profile unit",
         "test:unit:serial": "NODE_OPTIONS=--max-old-space-size=8192 node harness/run.js --profile unit --framework jest -- --runInBand",
+        "test:native": "node harness/run.js --profile native",
         "test:storage:local": "node harness/run.js --profile storage-local",
         "test:storage:sql": "node harness/run.js --profile storage-sql -- --maxWorkers=2",
         "test:e2e": "node harness/run.js --profile e2e && node harness/run.js --profile frontend",

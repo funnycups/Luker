@@ -13,6 +13,7 @@ const PLAYWRIGHT_CONFIG = path.join(TESTS_DIR, 'playwright.config.js');
 
 const PROFILES = Object.freeze({
     unit: { framework: 'jest', project: 'unit', requirements: [] },
+    native: { framework: 'jest', project: 'native', requirements: ['native-addon'] },
     'storage-local': { framework: 'jest', project: 'storage-local', requirements: [] },
     'storage-sql': { framework: 'jest', project: 'storage-sql', requirements: ['databases'] },
     e2e: { framework: 'playwright', project: 'e2e', requirements: ['browser'] },
@@ -98,7 +99,28 @@ function validateCompatibilityInput(inputPath, profileName, profile) {
     return null;
 }
 
+function resolveNativeAddonForPreflight() {
+    if (String(process.env.LUKER_NATIVE_DISABLE ?? '').trim() === '1') {
+        throw new Error('Cannot run the native test profile while LUKER_NATIVE_DISABLE=1 is set.');
+    }
+    const explicit = String(process.env.LUKER_NATIVE_ADDON ?? '').trim();
+    const candidate = explicit
+        ? path.resolve(explicit)
+        : path.join(REPO_ROOT, 'native-core', 'build', 'luker_native.node');
+    if (!fs.existsSync(candidate) || !fs.statSync(candidate).isFile()) {
+        const message = explicit
+            ? `Native addon configured via LUKER_NATIVE_ADDON does not exist: ${candidate}. Run "npm run native:build" first.`
+            : `Native addon not found at ${candidate}. Run "npm run native:build" first (or set LUKER_NATIVE_ADDON to an existing .node file).`;
+        throw new Error(message);
+    }
+    return candidate;
+}
+
 async function runPreflight(profile, compatibilityInput) {
+    const envOverrides = {};
+    if (profile.requirements.includes('native-addon')) {
+        envOverrides.LUKER_NATIVE_ADDON = resolveNativeAddonForPreflight();
+    }
     if (profile.requirements.includes('databases')) {
         const { preflightDatabases } = await import('./database.js');
         await preflightDatabases();
@@ -114,6 +136,7 @@ async function runPreflight(profile, compatibilityInput) {
     if (profile.requiresInput && !compatibilityInput) {
         throw new Error(`Profile ${profile.project} requires --input <absolute-directory>`);
     }
+    return envOverrides;
 }
 
 function spawnFramework(command, args, { cwd, env }) {
@@ -165,9 +188,9 @@ export async function runCli(argv = process.argv.slice(2)) {
     }
 
     const compatibilityInput = validateCompatibilityInput(options.input, options.profile, profile);
-    await runPreflight(profile, compatibilityInput);
+    const preflightEnv = await runPreflight(profile, compatibilityInput);
 
-    const env = { ...process.env, LUKER_TEST_PROFILE: profile.project };
+    const env = { ...process.env, ...preflightEnv, LUKER_TEST_PROFILE: profile.project };
     if (compatibilityInput) env.LUKER_REAL_DATA_ROOT = compatibilityInput;
 
     if (profile.framework === 'jest') {

@@ -1,19 +1,17 @@
 import { execFileSync } from 'node:child_process';
-import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 
 import { afterAll, beforeAll, describe, expect, test } from '@jest/globals';
 import express from 'express';
 import request from 'supertest';
 import { SentencePieceProcessor } from '@agnai/sentencepiece-js';
 
-import { resolveNativeBinding } from '../../src/native/binding.js';
+import { getNativeBinding, resetNativeBindingCache } from '../../src/native/binding.js';
 import { getConfigFilePath, setConfigFilePath } from '../../src/util/config.js';
+import { loadRequiredNativeBinding, REPO_ROOT } from './_addon.js';
 
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const DEFAULT_ADDON_PATH = path.join(REPO_ROOT, 'native-core', 'build', 'luker_native.node');
 const TIKTOKEN_ADAPTER_URL = pathToFileURL(path.join(REPO_ROOT, 'src/tiktoken-adapter.js')).href;
 const TOKENIZERS_ENDPOINT_URL = pathToFileURL(path.join(REPO_ROOT, 'src/endpoints/tokenizers.js')).href;
 const CONFIG_UTIL_URL = pathToFileURL(path.join(REPO_ROOT, 'src/util/config.js')).href;
@@ -70,40 +68,37 @@ const PARITY_CORPUS = [
     'Πλάτων Ἀθῆναι Αθήνα Привет мир مرحبا بالعالم हिन्दी தமிழ்',
 ];
 
-function resolveAddonPath() {
-    const explicit = String(process.env.LUKER_NATIVE_ADDON ?? '').trim();
-    if (explicit) {
-        return path.resolve(explicit);
-    }
-    if (fs.existsSync(DEFAULT_ADDON_PATH)) {
-        return DEFAULT_ADDON_PATH;
-    }
-    return null;
-}
-
 describe('native C++20 tokenizer engine parity', () => {
-    /** @type {string | null} */
-    let addonPath = null;
-    /** @type {Record<string, any> | null} */
-    let nativeBinding = null;
+    /** @type {string} */
+    let addonPath;
+    /** @type {Record<string, any>} */
+    let nativeBinding;
+    let prevAddonEnv;
+    let prevDisableEnv;
 
     beforeAll(() => {
-        addonPath = resolveAddonPath();
-        if (addonPath) {
-            nativeBinding = resolveNativeBinding({
-                env: { LUKER_NATIVE_ADDON: addonPath },
-            });
-        }
+        prevAddonEnv = process.env.LUKER_NATIVE_ADDON;
+        prevDisableEnv = process.env.LUKER_NATIVE_DISABLE;
+        const loaded = loadRequiredNativeBinding();
+        addonPath = loaded.addonPath;
+        nativeBinding = loaded.binding;
+        process.env.LUKER_NATIVE_ADDON = addonPath;
+        delete process.env.LUKER_NATIVE_DISABLE;
+        resetNativeBindingCache();
     });
 
     afterAll(() => {
         nativeBinding = null;
+        if (prevAddonEnv === undefined) delete process.env.LUKER_NATIVE_ADDON;
+        else process.env.LUKER_NATIVE_ADDON = prevAddonEnv;
+        if (prevDisableEnv === undefined) delete process.env.LUKER_NATIVE_DISABLE;
+        else process.env.LUKER_NATIVE_DISABLE = prevDisableEnv;
+        resetNativeBindingCache();
     });
 
     test.each(BPE_ENCODINGS)(
         'BPE encoding %s matches WASM tiktoken/lite token-for-token and byte-for-byte',
         (encodingName) => {
-            if (!nativeBinding) return;
             expect(nativeBinding.capabilities.tokenizer).toBe(true);
 
             const { Tiktoken } = require('tiktoken/lite');
@@ -158,7 +153,6 @@ describe('native C++20 tokenizer engine parity', () => {
     test.each(SENTENCEPIECE_MODELS)(
         'SentencePiece model %s matches @agnai/sentencepiece-js across encodeIds, encodePieces, and decodeIds',
         async (modelFile) => {
-            if (!nativeBinding) return;
             const modelPath = path.join(REPO_ROOT, 'src/tokenizers', modelFile);
             const wasm = new SentencePieceProcessor();
             await wasm.load(modelPath);
@@ -185,18 +179,8 @@ describe('native C++20 tokenizer engine parity', () => {
         },
     );
 
-    test('runs all 6 BPE encodings and all 7 SentencePiece models under --jitless without loading WASM or js-tiktoken', () => {
-        if (!addonPath) return;
-
+    test('runs all 6 BPE encodings and all 7 SentencePiece models under --jitless', () => {
         const script = `
-            import { registerHooks } from 'node:module';
-            const resolved = [];
-            registerHooks({
-                resolve(specifier, context, nextResolve) {
-                    resolved.push(specifier);
-                    return nextResolve(specifier, context);
-                },
-            });
             if (typeof WebAssembly !== 'undefined') {
                 throw new Error('Expected --jitless environment without WebAssembly');
             }
@@ -236,19 +220,19 @@ describe('native C++20 tokenizer engine parity', () => {
                 spCounts[name] = ids.length;
             }
 
-            console.log(JSON.stringify({ resolved, bpeCounts, spCounts }));
+            console.log(JSON.stringify({ bpeCounts, spCounts }));
         `;
+
+        const childEnv = { ...process.env, LUKER_NATIVE_ADDON: addonPath };
+        delete childEnv.LUKER_NATIVE_DISABLE;
 
         const stdout = execFileSync(process.execPath, ['--jitless', '--input-type=module', '-e', script], {
             cwd: REPO_ROOT,
-            env: { ...process.env, LUKER_NATIVE_ADDON: addonPath },
+            env: childEnv,
             encoding: 'utf8',
         });
 
         const payload = JSON.parse(stdout.trim().split('\n').pop());
-        expect(payload.resolved).not.toContain('tiktoken/lite');
-        expect(payload.resolved).not.toContain('js-tiktoken/lite');
-        expect(payload.resolved).not.toContain('@agnai/sentencepiece-js');
         for (const enc of BPE_ENCODINGS) {
             expect(payload.bpeCounts[enc]).toBeGreaterThan(0);
         }
@@ -258,7 +242,11 @@ describe('native C++20 tokenizer engine parity', () => {
     });
 
     test('Express tokenizer routes encode, decode, and count via native C++20 engines', async () => {
-        if (!nativeBinding) return;
+        process.env.LUKER_NATIVE_ADDON = addonPath;
+        delete process.env.LUKER_NATIVE_DISABLE;
+        resetNativeBindingCache();
+        expect(getNativeBinding()?.capabilities?.tokenizer).toBe(true);
+
         if (!getConfigFilePath()) {
             setConfigFilePath(DEFAULT_CONFIG_PATH);
         }

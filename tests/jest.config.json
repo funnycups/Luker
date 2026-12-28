@@ -18,10 +18,41 @@
             "testPathIgnorePatterns": [
                 "/node_modules/",
                 "/frontend/",
+                "/tests/native/",
                 "/tests/storage/",
                 "/tests/sync/",
                 "/tests/endpoints/character-export-skills.test.js",
                 "/tests/endpoints/users-admin-global-extensions.test.js"
+            ],
+            "moduleNameMapper": {
+                "^supertest$": "<rootDir>/util/supertest-loopback.cjs",
+                "^(.*/)?public/lib\\.js$": "<rootDir>/util/lib-stub.js",
+                "^(\\.\\./)+lib\\.js$": "<rootDir>/util/lib-stub.js",
+                "^\\.{1,2}/lib\\.core\\.bundle\\.js$": "<rootDir>/util/lib-stub.js",
+                "^\\.{1,2}/lib\\.optional\\.bundle\\.js$": "<rootDir>/util/lib-stub.js",
+                "^/script\\.js$": "<rootDir>/../public/script.js",
+                "^/lib\\.js$": "<rootDir>/util/lib-stub.js",
+                "^/scripts/(.*)$": "<rootDir>/../public/scripts/$1",
+                "^(.*/)?dialog-polyfill\\.esm\\.js$": "<rootDir>/util/dialog-polyfill-stub.js"
+            }
+        },
+        {
+            "displayName": "native",
+            "testEnvironment": "<rootDir>/harness/jest-environment.js",
+            "transform": {},
+            "setupFiles": [
+                "<rootDir>/harness/jest-profile-native.js",
+                "<rootDir>/jest.setup.js"
+            ],
+            "setupFilesAfterEnv": [
+                "<rootDir>/harness/jest-data-root.js",
+                "<rootDir>/harness/jest-storage-hooks.js"
+            ],
+            "testMatch": [
+                "<rootDir>/native/**/?(*.)+(test).js"
+            ],
+            "testPathIgnorePatterns": [
+                "/node_modules/"
             ],
             "moduleNameMapper": {
                 "^supertest$": "<rootDir>/util/supertest-loopback.cjs",

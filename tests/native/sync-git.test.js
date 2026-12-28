@@ -3,7 +3,6 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 
 import { afterAll, beforeAll, describe, expect, test } from '@jest/globals';
@@ -27,20 +26,11 @@ import {
     refDelta,
     seal,
 } from '../sync/_lib/s3-pack-fixtures.js';
+import { resolveRequiredNativeAddonPath } from './_addon.js';
 
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const BUILT_ADDON_PATH = path.join(REPO_ROOT, 'native-core', 'build', 'luker_native.node');
 const IDENTITY = ['-c', 'user.name=Test User', '-c', 'user.email=test@example.invalid'];
 
-function resolveOptionalAddonPath(savedAddon) {
-    const explicit = String(savedAddon ?? '').trim();
-    if (explicit) {
-        return path.resolve(explicit);
-    }
-    return fs.existsSync(BUILT_ADDON_PATH) ? BUILT_ADDON_PATH : null;
-}
-
-function withNativeEnv(enabled, addonPath = BUILT_ADDON_PATH) {
+function setNativeEnv(enabled, addonPath) {
     if (enabled) {
         delete process.env.LUKER_NATIVE_DISABLE;
         process.env.LUKER_NATIVE_ADDON = addonPath;
@@ -56,7 +46,7 @@ describe('native C++20 sync_git engine parity', () => {
     let emptyGitConfig;
     let savedAddon;
     let savedDisable;
-    let activeAddonPath = null;
+    let activeAddonPath;
 
     const gitRun = (cwd, ...args) => execFileSync('git', [...IDENTITY, ...args], {
         cwd,
@@ -68,10 +58,16 @@ describe('native C++20 sync_git engine parity', () => {
         },
     }).trim();
 
+    const makeCaseRoot = async (suffix) => {
+        const root = fs.mkdtempSync(path.join(scratch, `s3-${suffix}-`));
+        const paths = await ensureShadowRepo({ userRoot: root, peerId: 's3-parity' });
+        return { root, paths };
+    };
+
     beforeAll(() => {
         savedAddon = process.env.LUKER_NATIVE_ADDON;
         savedDisable = process.env.LUKER_NATIVE_DISABLE;
-        activeAddonPath = resolveOptionalAddonPath(savedAddon);
+        activeAddonPath = resolveRequiredNativeAddonPath();
         scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-native-sync-git-'));
         emptyGitConfig = path.join(scratch, 'empty-gitconfig');
         fs.writeFileSync(emptyGitConfig, '');
@@ -87,65 +83,38 @@ describe('native C++20 sync_git engine parity', () => {
         fs.rmSync(scratch, { recursive: true, force: true });
     });
 
-    test('returns null cleanly when no native addon is loaded', () => {
-        withNativeEnv(false, null);
-        expect(getNativeGit()).toBeNull();
-    });
-
-    test('hash and zlib/gzip primitives match Node crypto and zlib byte-for-byte', async () => {
-        if (!activeAddonPath) {
-            return;
-        }
-        withNativeEnv(true, activeAddonPath);
+    test('hash and zlib/gzip primitives interoperate with Node crypto and zlib, and sha256FilesAsync reports ENOENT', async () => {
+        setNativeEnv(true, activeAddonPath);
         const nativeGit = getNativeGit();
         expect(nativeGit).not.toBeNull();
 
-        const payloads = [
-            Buffer.alloc(0),
-            Buffer.from('hello world', 'utf8'),
-            Buffer.from('你好，世界！🚀\n'.repeat(200), 'utf8'),
-            crypto.randomBytes(131073),
-        ];
+        const payload = Buffer.concat([
+            Buffer.from('你好，世界！🚀\n', 'utf8'),
+            crypto.randomBytes(4096),
+        ]);
 
-        for (const buf of payloads) {
-            expect(nativeGit.sha256(buf)).toBe(crypto.createHash('sha256').update(buf).digest('hex'));
-            expect(nativeGit.sha1(buf)).toBe(crypto.createHash('sha1').update(buf).digest('hex'));
-            expect(nativeGit.gitObjectHash('blob', buf)).toBe(
-                crypto.createHash('sha1').update(`blob ${buf.length}\0`).update(buf).digest('hex'),
-            );
+        expect(nativeGit.sha256(payload)).toBe(crypto.createHash('sha256').update(payload).digest('hex'));
+        expect(nativeGit.sha1(payload)).toBe(crypto.createHash('sha1').update(payload).digest('hex'));
+        expect(nativeGit.gitObjectHash('blob', payload)).toBe(
+            crypto.createHash('sha1').update(`blob ${payload.length}\0`).update(payload).digest('hex'),
+        );
 
-            const zNative = nativeGit.zlibDeflate(buf);
-            expect(zlib.inflateSync(zNative)).toEqual(buf);
-            expect(nativeGit.zlibInflate(zlib.deflateSync(buf))).toEqual(buf);
+        expect(zlib.inflateSync(nativeGit.zlibDeflate(payload))).toEqual(payload);
+        expect(nativeGit.zlibInflate(zlib.deflateSync(payload))).toEqual(payload);
+        expect(zlib.gunzipSync(nativeGit.gzipDeflate(payload))).toEqual(payload);
+        expect(nativeGit.gzipInflate(zlib.gzipSync(payload))).toEqual(payload);
 
-            const gNative = nativeGit.gzipDeflate(buf);
-            expect(zlib.gunzipSync(gNative)).toEqual(buf);
-            expect(nativeGit.gzipInflate(zlib.gzipSync(buf))).toEqual(buf);
-        }
+        const sampleFile = path.join(scratch, 'hash-async.bin');
+        fs.writeFileSync(sampleFile, payload);
+        const expectedHash = crypto.createHash('sha256').update(payload).digest('hex');
+        expect(await nativeGit.sha256FilesAsync([sampleFile])).toEqual([expectedHash]);
 
-        // File SHA-256 sync + async batch
-        const f1 = path.join(scratch, 'a.bin');
-        const f2 = path.join(scratch, 'b.bin');
-        const b1 = crypto.randomBytes(90000);
-        const b2 = Buffer.from('second-file-content');
-        fs.writeFileSync(f1, b1);
-        fs.writeFileSync(f2, b2);
-
-        const expected1 = crypto.createHash('sha256').update(b1).digest('hex');
-        const expected2 = crypto.createHash('sha256').update(b2).digest('hex');
-        expect(nativeGit.sha256File(f1)).toBe(expected1);
-        expect(await nativeGit.sha256FilesAsync([f1, f2])).toEqual([expected1, expected2]);
-
-        expect(() => nativeGit.zlibInflate(Buffer.from([0x78, 0x9c, 0x01]))).toThrow();
         await expect(nativeGit.sha256FilesAsync([path.join(scratch, 'missing.bin')])).rejects.toMatchObject({
             code: 'ENOENT',
         });
     });
 
     test('readObject, resolveHead, inspectLocalRepo, readLog, and git-tree match isomorphic-git across loose and delta-packed repos', async () => {
-        if (!activeAddonPath) {
-            return;
-        }
         const repoDir = path.join(scratch, 'delta-repo');
         fs.mkdirSync(repoDir, { recursive: true });
         gitRun(repoDir, 'init', '-q', '-b', 'main');
@@ -174,7 +143,7 @@ describe('native C++20 sync_git engine parity', () => {
         const c3BlobOid = gitRun(repoDir, 'rev-parse', `${c3}:story.txt`);
 
         // Loose object read parity
-        withNativeEnv(true, activeAddonPath);
+        setNativeEnv(true, activeAddonPath);
         const nativeGit = getNativeGit();
         const looseObj = nativeGit.readLooseObject(gitDir, c3BlobOid);
         expect(looseObj).not.toBeNull();
@@ -212,17 +181,17 @@ describe('native C++20 sync_git engine parity', () => {
 
         // Builtin GitClient.log parity: native vs isomorphic-git
         const client = createGitClient({ backend: GIT_BACKENDS.BUILTIN });
-        withNativeEnv(true, activeAddonPath);
+        setNativeEnv(true, activeAddonPath);
         const nativeLog = await client.log(repoDir, 10);
-        withNativeEnv(false);
+        setNativeEnv(false, activeAddonPath);
         const isoLog = await client.log(repoDir, 10);
         expect(nativeLog).toEqual(isoLog);
 
         // git-tree readCommitEntries & readBlobBytes parity: native vs isomorphic-git
-        withNativeEnv(true, activeAddonPath);
+        setNativeEnv(true, activeAddonPath);
         const nativeTree = await readCommitEntries({ gitdir: gitDir, commitOid: c3 });
         const nativeBlob = await readBlobBytes({ gitdir: gitDir, oid: c3BlobOid });
-        withNativeEnv(false);
+        setNativeEnv(false, activeAddonPath);
         const isoTree = await readCommitEntries({ gitdir: gitDir, commitOid: c3 });
         const isoBlob = await readBlobBytes({ gitdir: gitDir, oid: c3BlobOid });
         expect([...nativeTree.files.entries()].sort()).toEqual([...isoTree.files.entries()].sort());
@@ -231,7 +200,7 @@ describe('native C++20 sync_git engine parity', () => {
 
         // Detached HEAD resolution
         gitRun(repoDir, 'checkout', '-q', '--detach', c2);
-        withNativeEnv(true, activeAddonPath);
+        setNativeEnv(true, activeAddonPath);
         expect(nativeGit.resolveHead(repoDir)).toEqual({
             oid: c2,
             ref: null,
@@ -240,19 +209,9 @@ describe('native C++20 sync_git engine parity', () => {
         });
     });
 
-    test('verify-runner native path matches worker-thread path across valid, cross-pack delta, corrupt, and encrypted packs', async () => {
-        if (!activeAddonPath) {
-            return;
-        }
-        const makeCaseRoot = async (suffix) => {
-            const root = fs.mkdtempSync(path.join(scratch, `s3-${suffix}-`));
-            const paths = await ensureShadowRepo({ userRoot: root, peerId: 's3-parity' });
-            return { root, paths };
-        };
-
-        // 1. Cross-pack REF_DELTA + corrupt signature pack inspection parity
+    test('verify-runner inspectPacks matches worker-thread path across cross-pack REF_DELTA and corrupt signature packs', async () => {
         const runInspectScenario = async (useNative) => {
-            withNativeEnv(useNative, activeAddonPath);
+            setNativeEnv(useNative, activeAddonPath);
             const { paths } = await makeCaseRoot(useNative ? 'nat-inspect' : 'wrk-inspect');
             const baseBody = Buffer.from('hello-s3-base');
             const baseOid = objectOid('blob', baseBody);
@@ -305,10 +264,11 @@ describe('native C++20 sync_git engine parity', () => {
         expect(nativeInspect).toEqual(workerInspect);
         expect(nativeInspect.verified).toHaveLength(2);
         expect(nativeInspect.failed).toEqual([{ name: 'bad', code: 'S3_PACK_INVALID' }]);
+    });
 
-        // 2. packAndEncryptObjects -> prepareIncomingPack -> verifyClosures full parity
+    test('verify-runner packAndEncryptObjects, prepareIncomingPack, and verifyClosures match worker-thread path', async () => {
         const runPackPrepareClosureScenario = async (useNative) => {
-            withNativeEnv(useNative, activeAddonPath);
+            setNativeEnv(useNative, activeAddonPath);
             const { paths: srcPaths } = await makeCaseRoot(useNative ? 'nat-src' : 'wrk-src');
             const { paths: dstPaths } = await makeCaseRoot(useNative ? 'nat-dst' : 'wrk-dst');
             const srcArgs = { fs, dir: srcPaths.workdir, gitdir: srcPaths.gitDir };

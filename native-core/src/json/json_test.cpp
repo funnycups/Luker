@@ -234,6 +234,33 @@ LUKER_TEST(parse_jsonl_lines_validates_and_normalizes) {
     LUKER_EXPECT_EQ(lines[1], std::string("{\"b\":2}"));
 }
 
+#if !defined(_WIN32)
+LUKER_TEST(inspect_rejects_symlinks_and_non_regular_files) {
+    TempDirGuard tmp;
+    const std::string target = tmp.write_file(
+        "target.jsonl",
+        "{\"chat_metadata\":{}}\n{\"name\":\"User\",\"mes\":\"hello\"}\n");
+    const auto symlink_path = tmp.dir / "link.jsonl";
+    std::filesystem::create_symlink(target, symlink_path);
+
+    JsonlInspectResult res;
+    JsonlError err;
+    LUKER_EXPECT_FALSE(inspect_jsonl_file(symlink_path.string(), &res, &err));
+    LUKER_EXPECT_EQ(static_cast<int>(err.code), static_cast<int>(JsonlErrorCode::NotRegularFile));
+    LUKER_EXPECT_EQ(
+        std::string(jsonl_error_code_name(err.code)),
+        std::string("LUKER_JSONL_NOT_REGULAR_FILE"));
+
+    // Direct directory read must also be rejected as non-regular file.
+    err = JsonlError{};
+    LUKER_EXPECT_FALSE(inspect_jsonl_file(tmp.dir.string(), &res, &err));
+    LUKER_EXPECT_EQ(static_cast<int>(err.code), static_cast<int>(JsonlErrorCode::NotRegularFile));
+    LUKER_EXPECT_EQ(
+        std::string(jsonl_error_code_name(err.code)),
+        std::string("LUKER_JSONL_NOT_REGULAR_FILE"));
+}
+#endif
+
 int main() {
     return luker::test::run_all();
 }

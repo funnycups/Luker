@@ -2,15 +2,14 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 import { afterAll, beforeAll, describe, expect, test } from '@jest/globals';
 import express from 'express';
 import request from 'supertest';
 
 import { AVATAR_HEIGHT, AVATAR_WIDTH } from '../../src/constants.js';
-import { getNativeBinding, resetNativeBindingCache } from '../../src/native/binding.js';
-import { getNativeImageEngine, sniffNativeImageFormat } from '../../src/native/image.js';
+import { resetNativeBindingCache } from '../../src/native/binding.js';
+import { getNativeImageEngine } from '../../src/native/image.js';
 import {
     read as readCard,
     stripCharacterMetadata,
@@ -21,10 +20,9 @@ import { router as avatarsRouter } from '../../src/endpoints/avatars.js';
 import { generateThumbnail } from '../../src/endpoints/thumbnails.js';
 import { generateImageMetadata } from '../../src/endpoints/image-metadata.js';
 import { getConfigFilePath, setConfigFilePath } from '../../src/util/config.js';
+import { REPO_ROOT, resolveRequiredNativeAddonPath, withNativeAddonEnv } from './_addon.js';
 
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const DEFAULT_CONFIG_PATH = path.join(REPO_ROOT, 'default/config.yaml');
-const BUILT_ADDON_PATH = path.join(REPO_ROOT, 'native-core', 'build', 'luker_native.node');
 const SEED_CARD_PNG = fs.readFileSync(path.join(REPO_ROOT, 'default/content/default_Seraphina.png'));
 const TRANSPARENT_PNG = fs.readFileSync(path.join(REPO_ROOT, 'default/content/backgrounds/__transparent.png'));
 
@@ -46,33 +44,37 @@ const WEBP_8X6 = Buffer.from([
     0x00, 0x00,
 ]);
 
-const hasNativeAddon = fs.existsSync(BUILT_ADDON_PATH);
-const describeNative = hasNativeAddon ? describe : describe.skip;
+function makeMediaDirectories(rootDir) {
+    const directories = {
+        root: rootDir,
+        characters: path.join(rootDir, 'characters'),
+        backgrounds: path.join(rootDir, 'backgrounds'),
+        avatars: path.join(rootDir, 'avatars'),
+        thumbnails: path.join(rootDir, 'thumbnails'),
+        thumbnailsBg: path.join(rootDir, 'thumbnails', 'bg'),
+        thumbnailsAvatar: path.join(rootDir, 'thumbnails', 'avatar'),
+        thumbnailsPersona: path.join(rootDir, 'thumbnails', 'persona'),
+    };
+    for (const dir of Object.values(directories)) {
+        fs.mkdirSync(dir, { recursive: true });
+    }
+    return directories;
+}
 
-describe('src/native/image.js format sniffing', () => {
-    test('identifies PNG, JPEG, WebP, GIF, and BMP magic bytes without decoding', () => {
-        expect(sniffNativeImageFormat(SEED_CARD_PNG)).toBe('png');
-        expect(sniffNativeImageFormat(WEBP_8X6)).toBe('webp');
-        expect(sniffNativeImageFormat(Buffer.from([0xFF, 0xD8, 0xFF, 0xE0]))).toBe('jpeg');
-        expect(sniffNativeImageFormat(Buffer.from('GIF89a\x01\x00\x01\x00'))).toBe('gif');
-        expect(sniffNativeImageFormat(Buffer.from('BM\x36\x00\x00\x00'))).toBe('bmp');
-        expect(sniffNativeImageFormat(Buffer.from('II*\x00'))).toBeNull();
-        expect(sniffNativeImageFormat(Buffer.from([]))).toBeNull();
-    });
-});
-
-describeNative('native C++20 image engine parity and integration', () => {
+describe('native C++20 image engine parity and integration', () => {
+    let addonPath;
     let prevAddonEnv;
     let prevDisableEnv;
     let tempDir;
 
     beforeAll(() => {
+        addonPath = resolveRequiredNativeAddonPath();
         if (!getConfigFilePath()) {
             setConfigFilePath(DEFAULT_CONFIG_PATH);
         }
         prevAddonEnv = process.env.LUKER_NATIVE_ADDON;
         prevDisableEnv = process.env.LUKER_NATIVE_DISABLE;
-        process.env.LUKER_NATIVE_ADDON = BUILT_ADDON_PATH;
+        process.env.LUKER_NATIVE_ADDON = addonPath;
         delete process.env.LUKER_NATIVE_DISABLE;
         resetNativeBindingCache();
         tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-native-image-'));
@@ -85,43 +87,6 @@ describeNative('native C++20 image engine parity and integration', () => {
         else process.env.LUKER_NATIVE_DISABLE = prevDisableEnv;
         resetNativeBindingCache();
         fs.rmSync(tempDir, { recursive: true, force: true });
-    });
-
-    test('exposes native image capability and probes PNG, JPEG, and WebP accurately', () => {
-        const binding = getNativeBinding();
-        expect(binding?.capabilities?.image).toBe(true);
-        const nativeImage = getNativeImageEngine();
-        expect(nativeImage).not.toBeNull();
-
-        expect(nativeImage.probeImage(SEED_CARD_PNG)).toEqual({
-            format: 'png',
-            width: 400,
-            height: 600,
-            isAnimated: false,
-        });
-        expect(nativeImage.probeImage(WEBP_8X6)).toEqual({
-            format: 'webp',
-            width: 8,
-            height: 6,
-            isAnimated: false,
-        });
-
-        const jpgRes = nativeImage.processImage(SEED_CARD_PNG, {
-            resize: { width: 100, height: 150, mode: 'exact' },
-            format: 'jpeg',
-            quality: 85,
-        });
-        expect(jpgRes.format).toBe('jpeg');
-        expect(jpgRes.width).toBe(100);
-        expect(jpgRes.height).toBe(150);
-        expect(jpgRes.sourceWidth).toBe(400);
-        expect(jpgRes.sourceHeight).toBe(600);
-        expect(nativeImage.probeImage(jpgRes.buffer)).toEqual({
-            format: 'jpeg',
-            width: 100,
-            height: 150,
-            isAnimated: false,
-        });
     });
 
     test('character card PNG write, read, and strip match pure JS byte-for-byte across all modes', () => {
@@ -149,36 +114,34 @@ describeNative('native C++20 image engine parity and integration', () => {
         const payload = JSON.stringify(card);
 
         for (const mode of ['v3', 'v3-compat', 'v2']) {
-            // Native path
-            process.env.LUKER_NATIVE_ADDON = BUILT_ADDON_PATH;
-            delete process.env.LUKER_NATIVE_DISABLE;
-            resetNativeBindingCache();
-            expect(getNativeImageEngine()).not.toBeNull();
-            const nativeWritten = writeWithMetadata(SEED_CARD_PNG, payload, { parsedData: card, mode });
-            const nativeRead = readCard(nativeWritten.buffer);
-            const nativeStripped = stripCharacterMetadata(nativeWritten.buffer);
+            const nativeResult = withNativeAddonEnv(true, addonPath, () => {
+                expect(getNativeImageEngine()).not.toBeNull();
+                const written = writeWithMetadata(SEED_CARD_PNG, payload, { parsedData: card, mode });
+                return {
+                    written,
+                    read: readCard(written.buffer),
+                    stripped: stripCharacterMetadata(written.buffer),
+                };
+            });
 
-            // Pure JS path
-            process.env.LUKER_NATIVE_DISABLE = '1';
-            resetNativeBindingCache();
-            expect(getNativeImageEngine()).toBeNull();
-            const jsWritten = writeWithMetadata(SEED_CARD_PNG, payload, { parsedData: card, mode });
-            const jsRead = readCard(jsWritten.buffer);
-            const jsStripped = stripCharacterMetadata(jsWritten.buffer);
+            const jsResult = withNativeAddonEnv(false, addonPath, () => {
+                expect(getNativeImageEngine()).toBeNull();
+                const written = writeWithMetadata(SEED_CARD_PNG, payload, { parsedData: card, mode });
+                return {
+                    written,
+                    read: readCard(written.buffer),
+                    stripped: stripCharacterMetadata(written.buffer),
+                };
+            });
 
-            expect(nativeWritten.preferredData).toBe(jsWritten.preferredData);
-            expect(nativeWritten.buffer.equals(jsWritten.buffer)).toBe(true);
-            expect(nativeRead).toBe(jsRead);
-            expect(nativeStripped.equals(jsStripped)).toBe(true);
+            expect(nativeResult.written.preferredData).toBe(jsResult.written.preferredData);
+            expect(nativeResult.written.buffer.equals(jsResult.written.buffer)).toBe(true);
+            expect(nativeResult.read).toBe(jsResult.read);
+            expect(nativeResult.stripped.equals(jsResult.stripped)).toBe(true);
         }
-
-        // Restore native enabled for subsequent tests
-        process.env.LUKER_NATIVE_ADDON = BUILT_ADDON_PATH;
-        delete process.env.LUKER_NATIVE_DISABLE;
-        resetNativeBindingCache();
     });
 
-    test('processImageAsync, generateThumbnail, processAvatarBuffer, and generateImageMetadata handle PNG and WebP natively', async () => {
+    test('media pipeline handles PNG and WebP natively across processImageAsync, avatars, thumbnails, and metadata', async () => {
         const nativeImage = getNativeImageEngine();
         expect(nativeImage).not.toBeNull();
 
@@ -214,19 +177,7 @@ describeNative('native C++20 image engine parity and integration', () => {
         });
 
         // Thumbnails generation for both PNG and WebP
-        const directories = {
-            root: tempDir,
-            characters: path.join(tempDir, 'characters'),
-            backgrounds: path.join(tempDir, 'backgrounds'),
-            avatars: path.join(tempDir, 'avatars'),
-            thumbnails: path.join(tempDir, 'thumbnails'),
-            thumbnailsBg: path.join(tempDir, 'thumbnails', 'bg'),
-            thumbnailsAvatar: path.join(tempDir, 'thumbnails', 'avatar'),
-            thumbnailsPersona: path.join(tempDir, 'thumbnails', 'persona'),
-        };
-        for (const dir of Object.values(directories)) {
-            fs.mkdirSync(dir, { recursive: true });
-        }
+        const directories = makeMediaDirectories(fs.mkdtempSync(path.join(tempDir, 'media-')));
         fs.writeFileSync(path.join(directories.characters, 'card.png'), SEED_CARD_PNG);
         fs.writeFileSync(path.join(directories.backgrounds, 'scene.webp'), WEBP_8X6);
         fs.writeFileSync(path.join(directories.backgrounds, 'trans.png'), TRANSPARENT_PNG);
@@ -253,10 +204,17 @@ describeNative('native C++20 image engine parity and integration', () => {
         const pngMeta = await generateImageMetadata(path.join(directories.backgrounds, 'trans.png'), 'bg');
         expect(pngMeta.aspectRatio).toBe(1);
         expect(pngMeta.dominantColor).toBe('#000000');
+    });
 
-        // Real Express route test for /api/avatars/upload and /api/avatars/copy
-        const uploadsDir = path.join(tempDir, 'uploads');
+    test('Express /api/avatars upload and copy routes process WebP, corrupt uploads, character cards, and thumbnails natively', async () => {
+        const nativeImage = getNativeImageEngine();
+        expect(nativeImage).not.toBeNull();
+
+        const routeRoot = fs.mkdtempSync(path.join(tempDir, 'avatars-route-'));
+        const directories = makeMediaDirectories(routeRoot);
+        const uploadsDir = path.join(routeRoot, 'uploads');
         fs.mkdirSync(uploadsDir, { recursive: true });
+
         const app = express();
         app.use(express.json());
         app.use((req, _res, next) => {
@@ -381,13 +339,12 @@ describeNative('native C++20 image engine parity and integration', () => {
             }
         `;
 
+        const childEnv = { ...process.env, LUKER_NATIVE_ADDON: addonPath };
+        delete childEnv.LUKER_NATIVE_DISABLE;
+
         const output = execFileSync(process.execPath, ['--jitless', '--input-type=module', '-e', script], {
             cwd: REPO_ROOT,
-            env: {
-                ...process.env,
-                LUKER_NATIVE_ADDON: BUILT_ADDON_PATH,
-                LUKER_NATIVE_DISABLE: '',
-            },
+            env: childEnv,
             encoding: 'utf8',
         });
         const parsed = JSON.parse(output.trim().split('\n').pop());

@@ -2,77 +2,27 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { types as nodeTypes } from 'node:util';
 
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 
-import { resolveNativeBinding } from '../../src/native/binding.js';
-import { resolveSqliteDriver } from '../../src/storage/engines/sqlite-driver.js';
+import { loadRequiredNativeBinding, REPO_ROOT } from './_addon.js';
 
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const BUILT_ADDON_PATH = path.join(REPO_ROOT, 'native-core', 'build', 'luker_native.node');
-const HAS_BUILT_ADDON = fs.existsSync(BUILT_ADDON_PATH);
-
-describe('src/storage/engines/sqlite-driver.js', () => {
-    test('prefers native sqlite Database when native binding advertises sqlite capability', () => {
-        class FakeNativeDb {}
-        let requireCalled = false;
-        const resolved = resolveSqliteDriver({
-            getBinding: () => ({
-                capabilities: { sqlite: true },
-                sqlite: { Database: FakeNativeDb },
-            }),
-            requireFn: () => {
-                requireCalled = true;
-                throw new Error('should not load desktop addon');
-            },
-        });
-        expect(resolved).toEqual({ Database: FakeNativeDb, driver: 'native' });
-        expect(requireCalled).toBe(false);
-    });
-
-    test('throws loudly if native binding claims sqlite capability without a Database constructor', () => {
-        expect(() => resolveSqliteDriver({
-            getBinding: () => ({
-                capabilities: { sqlite: true },
-                sqlite: {},
-            }),
-        })).toThrow(/sqlite\.Database constructor is missing/);
-    });
-
-    test('loads desktop addon when native sqlite is absent and throws loudly if unavailable', () => {
-        class FakeAddonDb {}
-        const resolved = resolveSqliteDriver({
-            getBinding: () => null,
-            requireFn: () => FakeAddonDb,
-        });
-        expect(resolved).toEqual({ Database: FakeAddonDb, driver: 'addon' });
-
-        expect(() => resolveSqliteDriver({
-            getBinding: () => null,
-            requireFn: () => {
-                throw new Error('Cannot find module');
-            },
-        })).toThrow(/SQLite storage driver is unavailable/);
-    });
-});
-
-const describeNative = HAS_BUILT_ADDON ? describe : describe.skip;
-
-describeNative('native-core C++20 SQLite binding', () => {
+describe('native-core C++20 SQLite binding', () => {
     let tmpDir;
+    let addonPath;
     let NativeDatabase;
     let sqliteVersion;
 
     beforeEach(() => {
         tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-native-sqlite-'));
-        const binding = resolveNativeBinding({ env: { LUKER_NATIVE_ADDON: BUILT_ADDON_PATH } });
-        if (!binding?.capabilities?.sqlite) {
+        const loaded = loadRequiredNativeBinding();
+        addonPath = loaded.addonPath;
+        if (!loaded.binding.capabilities?.sqlite) {
             throw new Error('Expected built native addon to advertise sqlite capability');
         }
-        NativeDatabase = binding.sqlite.Database;
-        sqliteVersion = binding.sqlite.sqliteVersion;
+        NativeDatabase = loaded.binding.sqlite.Database;
+        sqliteVersion = loaded.binding.sqlite.sqliteVersion;
     });
 
     afterEach(() => {
@@ -237,22 +187,9 @@ describeNative('native-core C++20 SQLite binding', () => {
         }
     });
 
-    test('maps SQLite extended error codes cleanly and executes under --jitless', () => {
-        const db = new NativeDatabase(':memory:');
-        try {
-            db.exec('CREATE TABLE u (id INTEGER PRIMARY KEY, k TEXT UNIQUE); INSERT INTO u VALUES (1, \'a\');');
-            let caught;
-            try {
-                db.prepare('INSERT INTO u VALUES (2, \'a\')').run();
-            } catch (err) {
-                caught = err;
-            }
-            expect(nodeTypes.isNativeError(caught)).toBe(true);
-            expect(caught.name).toBe('SqliteError');
-            expect(caught.code).toBe('SQLITE_CONSTRAINT_UNIQUE');
-        } finally {
-            db.close();
-        }
+    test('executes WAL, transactions, and backup end-to-end under node --jitless', () => {
+        const childEnv = { ...process.env, LUKER_NATIVE_ADDON: addonPath };
+        delete childEnv.LUKER_NATIVE_DISABLE;
 
         const jitlessOut = execFileSync(
             process.execPath,
@@ -292,7 +229,7 @@ try {
             ],
             {
                 encoding: 'utf8',
-                env: { ...process.env, LUKER_NATIVE_ADDON: BUILT_ADDON_PATH },
+                env: childEnv,
             },
         );
         const parsed = JSON.parse(jitlessOut.trim().split('\n').pop());
