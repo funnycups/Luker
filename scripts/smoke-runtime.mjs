@@ -116,8 +116,8 @@ function seedWorkspace(dataRoot) {
 async function waitForReady(baseUrl, child, getLogs) {
     const deadline = Date.now() + 60_000;
     while (Date.now() < deadline) {
-        if (child.exitCode !== null) {
-            throw new Error(`Server exited prematurely with code ${child.exitCode}:\n${getLogs()}`);
+        if (child.exitCode !== null || child.signalCode !== null) {
+            throw new Error(`Server exited prematurely (code=${child.exitCode}, signal=${child.signalCode}):\n${getLogs()}`);
         }
         try {
             const res = await fetch(`${baseUrl}/api/ping`, { method: 'POST' });
@@ -156,6 +156,7 @@ async function main() {
     const serverArgs = [
         '--port', String(port),
         '--dataRoot', tmpRoot,
+        '--configPath', path.join(tmpRoot, 'config.yaml'),
         '--disableCsrf',
         '--browserLaunchEnabled=false',
     ];
@@ -165,7 +166,6 @@ async function main() {
         env: {
             ...process.env,
             NODE_ENV: 'production',
-            SILLYTAVERN_PERFORMANCE_BUNDLEFRONTEND: 'false',
         },
         stdio: ['ignore', 'pipe', 'pipe'],
     });
