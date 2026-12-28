@@ -42,7 +42,7 @@ describeSql('conditional HTTP identity on $name', ({ make }) => {
         h = await make();
         fs.mkdirSync(h.dirs.characters, { recursive: true });
         const url = h.kind === 'mysql' ? h.url : h.engine._pool.options.connectionString;
-        initStorage({ mode: h.kind, [h.kind]: { url } });
+        await initStorage({ mode: h.kind, [h.kind]: { url } });
         worlds = getWorldInfoRepo(); settings = getSettingsRepo();
         const app = express();
         app.use(express.json());
