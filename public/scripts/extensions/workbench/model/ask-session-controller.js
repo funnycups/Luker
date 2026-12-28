@@ -3,8 +3,8 @@
 // Zero-DOM session selection and concurrency-lock state machine for Workbench
 // Ask. Owns `selectionVersion`, `pendingNewSelection`, `pendingSessions`,
 // `activeRuns`, `session`, scope-change invalidation, pre-run send locking,
-// and regenerate strip locking as a single source of truth shared between
-// `pages/ask.js` and headless unit tests.
+// fork locking, and regenerate strip locking as a single source of truth shared
+// between `pages/ask.js` and headless unit tests.
 
 import { titleFrom as defaultTitleFrom, toSessionSummary as defaultToSessionSummary } from './sessions.js';
 
@@ -308,6 +308,61 @@ export function createAskSessionController({
     }
 
     /**
+     * Locks the active session via `pendingSessions`, creates a forked branch
+     * session in `currentScope()`, and selects it only if the active selection
+     * has not changed while async preparation or store creation was awaiting.
+     */
+    async function forkSession({
+        upto,
+        title,
+        prepareTurns = null,
+        onRollback = null,
+        onLockChange = null,
+    }) {
+        if (!session || !store || isBusy()) {
+            return { ok: false, stale: false, created: null, scope: null, version: selectionVersion };
+        }
+        const version = selectionVersion;
+        const src = session;
+        const srcId = src.id;
+        const targetScope = currentScope();
+        pendingSessions.add(srcId);
+        onLockChange?.();
+        try {
+            const turns = typeof prepareTurns === 'function'
+                ? await prepareTurns(src, upto)
+                : (Array.isArray(src.turns) ? src.turns.slice(0, upto).map(t => JSON.parse(JSON.stringify(t))) : []);
+
+            if (version !== selectionVersion || session?.id !== srcId) {
+                await onRollback?.();
+                return { ok: false, stale: true, created: null, scope: targetScope, version: selectionVersion };
+            }
+
+            const created = await store.create({
+                kind: 'ask',
+                title,
+                forkedFrom: src.title,
+                turns,
+            }, targetScope);
+            sessionScopes.set(created.id, { kind: created.kind || 'ask', scopeOpts: targetScope });
+            upsertRecentSummary(created, targetScope);
+
+            if (version !== selectionVersion || session?.id !== srcId) {
+                return { ok: false, stale: true, created, scope: targetScope, version: selectionVersion };
+            }
+
+            const nextVersion = resetSelection({ nextSession: created });
+            return { ok: true, stale: false, created, scope: targetScope, version: nextVersion };
+        } catch (err) {
+            await onRollback?.();
+            throw err;
+        } finally {
+            pendingSessions.delete(srcId);
+            onLockChange?.();
+        }
+    }
+
+    /**
      * Locks the active session via `pendingSessions`, strips the last
      * user+ai exchange via `store.update`, and releases the lock before
      * handing back whether the caller may proceed to re-send.
@@ -396,6 +451,7 @@ export function createAskSessionController({
         selectHistorySession,
         syncScopeChange,
         beginSend,
+        forkSession,
         prepareRegenerate,
         abortAllRuns,
     };

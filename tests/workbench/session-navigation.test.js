@@ -1103,4 +1103,92 @@ describe('Ask page runId isolation across session switch & history cleanup', () 
             globalThis.fetch = origFetch;
         }
     });
+
+    test('rapid double-click on Edit locks fork creation so subsequent send clears the input and renders in the message list', async () => {
+        const sessions = createMemorySessionStore();
+        const baseSession = await sessions.create({
+            kind: 'ask',
+            title: 'Initial Q',
+            turns: [
+                { role: 'user', text: 'Initial Q', at: 1 },
+                { role: 'ai', answer: 'Initial A', at: 2 },
+            ],
+        });
+
+        let createCount = 0;
+        let resolveForkCreate;
+        const origCreate = sessions.create;
+        sessions.create = jest.fn(async (fields, scope) => {
+            createCount += 1;
+            await new Promise((r) => { resolveForkCreate = r; });
+            return origCreate(fields, scope);
+        });
+
+        let resolveAi;
+        const aiRequest = jest.fn(async () => new Promise((r) => { resolveAi = r; }));
+        const app = {
+            sessions,
+            snapshot: () => ({ chat: { chatId: 'c1', label: 'Chat 1', floors: 2 }, card: { name: 'Alice', books: [] }, preset: { name: 'P1' }, connection: 'OpenAI' }),
+            settings: () => ({ ask: {} }),
+            suggestions: () => [],
+            saveSettings: jest.fn(),
+            go: jest.fn(),
+            toast: jest.fn(),
+            source: {
+                listRequests: async () => [],
+                frontendLogCount: async () => 0,
+                debugLoggingOn: () => true,
+                aiRequest,
+            },
+        };
+
+        const page = createAskPage(app);
+        document.body.appendChild(page.el);
+        await page.show();
+        await flushMicrotasks();
+
+        const sel = page.el.querySelector('select.wb-chat-hist');
+        sel.value = baseSession.id;
+        sel.dispatchEvent(new Event('change'));
+        await flushMicrotasks();
+
+        const editBtn = [...page.el.querySelectorAll('.wb-msg-turn .wb-msg-act')]
+            .find(b => b.textContent.trim() === 'Edit');
+        expect(editBtn).toBeDefined();
+
+        // Rapid double-click while store.create is pending: second click is locked out
+        editBtn.click();
+        expect(editBtn.disabled).toBe(true);
+        editBtn.click();
+        await flushMicrotasks();
+        expect(createCount).toBe(1);
+
+        resolveForkCreate();
+        await flushMicrotasks();
+        await flushMicrotasks();
+
+        const textarea = page.el.querySelector('textarea.wb-input');
+        const sendBtn = page.el.querySelector('button.wb-send');
+        expect(textarea.value).toBe('Initial Q');
+        expect(textarea.disabled).toBe(false);
+
+        textarea.value = 'Edited Q';
+        sendBtn.click();
+        await flushMicrotasks();
+        await flushMicrotasks();
+
+        // Sent message cleared from input, entered message list, and reached AI once
+        expect(textarea.value).toBe('');
+        expect(page.el.querySelector('.wb-msg-me')?.textContent).toContain('Edited Q');
+        expect(page.el.querySelector('.wb-reads.is-live')).not.toBeNull();
+        expect(aiRequest).toHaveBeenCalledTimes(1);
+
+        resolveAi({ text: 'Edited A', calls: [] });
+        await flushMicrotasks();
+        await flushMicrotasks();
+        expect(page.el.textContent).toContain('Edited A');
+        expect(textarea.value).toBe('');
+
+        page.destroy();
+    });
 });

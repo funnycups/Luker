@@ -1219,7 +1219,7 @@ export function createAskPage(app) {
                 if (!forkNoteNode || !forkNoteNode.isConnected || !body.contains(forkNoteNode) || renderedForkedFrom !== nextForkedFrom) {
                     if (forkNoteNode) forkNoteNode.remove();
                     forkNoteNode = h('div', { class: 'wb-fork-note', text: i18nFormat('Branched from "${0}"', nextForkedFrom) });
-                    const beforeNode = renderedTurns[0]?.node || liveState?.node || null;
+                    const beforeNode = emptyNode || renderedTurns[0]?.node || liveState?.node || null;
                     body.insertBefore(forkNoteNode, beforeNode);
                 }
             } else if (forkNoteNode) {
@@ -1502,51 +1502,58 @@ export function createAskPage(app) {
     /** New session holding turns [0, upto). */
     async function forkAt(upto) {
         const src = sessionCtrl.getSession();
-        if (!store || !src) return null;
-        const targetScope = currentScope();
-        const rawTurns = src.turns.slice(0, upto).map(t => JSON.parse(JSON.stringify(t)));
+        if (!store || !src || currentBusy()) return null;
         const ctx = getCtx();
-        const sourcePaths = collectAttachmentPathsFromRecords(rawTurns, { filter: isAiAttachmentPath });
         let copyMap = new Map();
-        try {
-            if (sourcePaths.length > 0) {
-                copyMap = await copyChatAttachments(ctx, sourcePaths);
+        const rollbackCopies = async () => {
+            if (copyMap.size === 0) return;
+            const paths = [...copyMap.values()];
+            copyMap = new Map();
+            try {
+                const cleanup = await deleteChatAttachments(ctx, paths);
+                if (Array.isArray(cleanup?.failed) && cleanup.failed.length > 0) {
+                    console.error('[workbench/ask] Partial failure rolling back forked attachments:', cleanup.failed);
+                }
+            } catch (cleanupErr) {
+                console.error('[workbench/ask] Failed to roll back forked attachments:', cleanupErr);
             }
-            const turns = rawTurns.map(t => {
-                let next = t;
-                if (Array.isArray(next.attachments) && next.attachments.length) {
-                    next = { ...next, attachments: rewriteAttachmentsWithCopyMap(next.attachments, copyMap) };
-                }
-                if (Array.isArray(next.toolMessages) && next.toolMessages.length) {
-                    next = {
-                        ...next,
-                        toolMessages: next.toolMessages.map(tm => (
-                            Array.isArray(tm?.attachments) && tm.attachments.length
-                                ? { ...tm, attachments: rewriteAttachmentsWithCopyMap(tm.attachments, copyMap) }
-                                : tm
-                        )),
-                    };
-                }
-                return next;
+        };
+        try {
+            const res = await sessionCtrl.forkSession({
+                upto,
+                title: i18nFormat('${0} (branch)', src.title),
+                onLockChange: () => paintOpts(),
+                onRollback: rollbackCopies,
+                prepareTurns: async (sourceSession, limit) => {
+                    const rawTurns = sourceSession.turns.slice(0, limit).map(t => JSON.parse(JSON.stringify(t)));
+                    const sourcePaths = collectAttachmentPathsFromRecords(rawTurns, { filter: isAiAttachmentPath });
+                    if (sourcePaths.length > 0) {
+                        copyMap = await copyChatAttachments(ctx, sourcePaths);
+                    }
+                    return rawTurns.map(t => {
+                        let next = t;
+                        if (Array.isArray(next.attachments) && next.attachments.length) {
+                            next = { ...next, attachments: rewriteAttachmentsWithCopyMap(next.attachments, copyMap) };
+                        }
+                        if (Array.isArray(next.toolMessages) && next.toolMessages.length) {
+                            next = {
+                                ...next,
+                                toolMessages: next.toolMessages.map(tm => (
+                                    Array.isArray(tm?.attachments) && tm.attachments.length
+                                        ? { ...tm, attachments: rewriteAttachmentsWithCopyMap(tm.attachments, copyMap) }
+                                        : tm
+                                )),
+                            };
+                        }
+                        return next;
+                    });
+                },
             });
-            const created = await store.create({ kind: 'ask', title: i18nFormat('${0} (branch)', src.title), forkedFrom: src.title, turns }, targetScope);
-            sessionCtrl.setSessionScope(created.id, { kind: created.kind || 'ask', scopeOpts: targetScope });
-            sessionCtrl.resetSelection({ nextSession: created });
-            await refreshRecent();
+            if (!res.ok || !res.created) return null;
             paintHead();
             paintBody({ scroll: 'bottom' });
-            return created;
+            return res.created;
         } catch (err) {
-            if (copyMap.size > 0) {
-                try {
-                    const cleanup = await deleteChatAttachments(ctx, [...copyMap.values()]);
-                    if (Array.isArray(cleanup?.failed) && cleanup.failed.length > 0) {
-                        console.error('[workbench/ask] Partial failure rolling back forked attachments:', cleanup.failed);
-                    }
-                } catch (cleanupErr) {
-                    console.error('[workbench/ask] Failed to roll back forked attachments:', cleanupErr);
-                }
-            }
             app.toast(String(err?.message || err), { error: true });
             return null;
         }
@@ -1559,7 +1566,7 @@ export function createAskPage(app) {
         const text = targetTurn?.text || '';
         const origAttachments = normalizeImageAttachments(targetTurn?.attachments);
         const created = await forkAt(i);
-        if (!created) return;
+        if (!created || sessionCtrl.getSession()?.id !== created.id || currentBusy()) return;
         input.value = text;
         if (origAttachments.length > 0) {
             attachmentTray.setManagedItems(origAttachments, { cloneOnCommit: true });
@@ -1583,8 +1590,11 @@ export function createAskPage(app) {
         const reuseAttachments = normalizeImageAttachments(q.attachments);
         let sentResult = null;
         if (readyToSend) {
-            input.value = q.text || '';
-            sentResult = await send({ reuseAttachments, hideSeedFromUi: Boolean(q.hiddenFromUi || q.hidden) });
+            sentResult = await send({
+                overrideQuestion: q.text || '',
+                reuseAttachments,
+                hideSeedFromUi: Boolean(q.hiddenFromUi || q.hidden),
+            });
         }
         if (strippedPersisted && sentResult?.persisted) {
             const removedAiTurns = removedSlice.filter(t => t?.role === 'ai');
@@ -1616,10 +1626,6 @@ export function createAskPage(app) {
                     const restored = await store.update(targetId, { turns: [...(current.turns || []), ...removedSlice] }, scope);
                     if (restored && sessionCtrl.getSession()?.id === targetId) {
                         sessionCtrl.setSession(restored);
-                        if (input.value === (q.text || '')) {
-                            input.value = '';
-                            grow();
-                        }
                         paintBody({ scroll: 'preserve' });
                     }
                 }
@@ -1727,6 +1733,12 @@ export function createAskPage(app) {
         sendBtn.disabled = busy;
         input.disabled = busy;
         attachmentTray.setDisabled(busy);
+        for (const rec of renderedTurns) {
+            if ((rec.role === 'user' || rec.role === 'ai') && rec.actsNode && rec.busy !== busy) {
+                syncActionButtonsDisabled(rec.actsNode, busy);
+                rec.busy = busy;
+            }
+        }
     }
 
     function recordTurnChangesToHistory(turnId, changes) {
@@ -1806,7 +1818,7 @@ export function createAskPage(app) {
             if (hasTrayAttachments && selection === sessionCtrl.getSelectionVersion() && sessionCtrl.getSession()?.id === ownerId) {
                 attachmentTray.clear();
             }
-            if (!hasOverride && sessionCtrl.getSession()?.id === ownerId && input.value.trim() === question) {
+            if (!hasOverride && input.value.trim() === question) {
                 input.value = '';
                 grow();
             }

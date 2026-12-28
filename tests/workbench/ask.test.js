@@ -581,4 +581,126 @@ describe('workbench unified Ask model & request attribution', () => {
         // Persisted capture path must NOT be deleted on subsequent round error
         expect(deletedPaths).toEqual([]);
     });
+
+    test('ask session controller forkSession() locks concurrent forks/sends and discards stale results on navigation', async () => {
+        function deferred() {
+            let resolve;
+            const promise = new Promise((r) => { resolve = r; });
+            return { promise, resolve };
+        }
+
+        const activeScope = { scope: 'global' };
+        const byId = new Map();
+        const original = {
+            id: 'sess_orig',
+            kind: 'ask',
+            title: 'Original',
+            updatedAt: 100,
+            turns: [
+                { role: 'user', text: 'First Q', at: 1 },
+                { role: 'ai', answer: 'First A', at: 2 },
+            ],
+        };
+        const other = {
+            id: 'sess_other',
+            kind: 'ask',
+            title: 'Other',
+            updatedAt: 90,
+            turns: [{ role: 'user', text: 'Other Q', at: 1 }],
+        };
+        byId.set(original.id, structuredClone(original));
+        byId.set(other.id, structuredClone(other));
+
+        let seq = 0;
+        let createGate = null;
+        let createStarted = null;
+        const store = {
+            get: jest.fn(async (id) => (byId.has(id) ? structuredClone(byId.get(id)) : null)),
+            create: jest.fn(async (fields) => {
+                if (createStarted) createStarted.resolve();
+                if (createGate) await createGate.promise;
+                seq += 1;
+                const created = { id: `sess_fork_${seq}`, updatedAt: 200 + seq, turns: [], ...structuredClone(fields) };
+                byId.set(created.id, structuredClone(created));
+                return structuredClone(created);
+            }),
+            update: jest.fn(async (id, patch) => {
+                const cur = byId.get(id);
+                if (!cur) return null;
+                const next = { ...cur, ...structuredClone(patch), updatedAt: Date.now() };
+                byId.set(id, structuredClone(next));
+                return structuredClone(next);
+            }),
+        };
+
+        const ctrl = createAskSessionController({
+            store,
+            currentScope: () => activeScope,
+            activeContextKey: () => 'global',
+            isScopeInCurrentContext: () => true,
+        });
+        await ctrl.selectHistorySession(original.id);
+
+        // 1) Concurrent forkSession() and beginSend() are rejected while forkSession() is awaiting store.create()
+        createStarted = deferred();
+        createGate = deferred();
+        const firstFork = ctrl.forkSession({ upto: 0, title: 'Original (branch)' });
+        await createStarted.promise;
+        expect(ctrl.isBusy()).toBe(true);
+
+        const secondFork = await ctrl.forkSession({ upto: 0, title: 'Duplicate' });
+        const concurrentSend = await ctrl.beginSend({ question: 'Race Q', hasAnyContent: true });
+        expect(secondFork.ok).toBe(false);
+        expect(concurrentSend).toEqual({ ok: false, persisted: false });
+        expect(store.create).toHaveBeenCalledTimes(1);
+
+        createGate.resolve();
+        const firstRes = await firstFork;
+        expect(firstRes.ok).toBe(true);
+        expect(firstRes.created.id).toBe('sess_fork_1');
+        expect(ctrl.getSession()?.id).toBe('sess_fork_1');
+        expect(ctrl.isBusy()).toBe(false);
+
+        // 2) Navigating away during prepareTurns rolls back and skips store.create()
+        await ctrl.selectHistorySession(original.id);
+        const prepGate = deferred();
+        const prepStarted = deferred();
+        const onRollback = jest.fn();
+        createGate = null;
+        createStarted = null;
+        const stalePrepFork = ctrl.forkSession({
+            upto: 0,
+            title: 'Stale prep branch',
+            onRollback,
+            prepareTurns: async () => {
+                prepStarted.resolve();
+                await prepGate.promise;
+                return [];
+            },
+        });
+        await prepStarted.promise;
+        await ctrl.selectHistorySession(other.id);
+        prepGate.resolve();
+
+        const stalePrepRes = await stalePrepFork;
+        expect(stalePrepRes.ok).toBe(false);
+        expect(stalePrepRes.stale).toBe(true);
+        expect(onRollback).toHaveBeenCalledTimes(1);
+        expect(store.create).toHaveBeenCalledTimes(1);
+        expect(ctrl.getSession()?.id).toBe(other.id);
+
+        // 3) Navigating away during store.create() does not hijack active selection
+        await ctrl.selectHistorySession(original.id);
+        createStarted = deferred();
+        createGate = deferred();
+        const staleCreateFork = ctrl.forkSession({ upto: 0, title: 'Stale create branch' });
+        await createStarted.promise;
+        await ctrl.selectHistorySession(other.id);
+        createGate.resolve();
+
+        const staleCreateRes = await staleCreateFork;
+        expect(staleCreateRes.ok).toBe(false);
+        expect(staleCreateRes.stale).toBe(true);
+        expect(ctrl.getSession()?.id).toBe(other.id);
+    });
 });
