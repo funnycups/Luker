@@ -267,7 +267,10 @@ export function createSdSuggestRuleProvider(getContext = () => globalThis.Luker?
                         actions: [{
                             kind: 'ask',
                             label: i18n('Diagnose with AI'),
-                            question: `Image generation is bound to deleted connection profile "${sd.brokenConnectionProfile}". Inspect /settings/extensions/sd.json and /settings/connections.json and explain which connection profile to select.`,
+                            question: i18nFormat(
+                                'Image generation is bound to deleted connection profile "${0}". Inspect /settings/extensions/sd.json and /settings/connections.json and explain which connection profile to select.',
+                                sd.brokenConnectionProfile,
+                            ),
                         }],
                     };
                 },
@@ -294,7 +297,10 @@ export function createSdSuggestRuleProvider(getContext = () => globalThis.Luker?
                         actions: [{
                             kind: 'ask',
                             label: i18n('Diagnose with AI'),
-                            question: `Active image generation reference settings report configuration conflict(s): ${warnings.map(w => w?.code || '').filter(Boolean).join(', ')}. Inspect /settings/extensions/sd.json and explain how to resolve them.`,
+                            question: i18nFormat(
+                                'Active image generation reference settings report configuration conflict(s): ${0}. Inspect /settings/extensions/sd.json and explain how to resolve them.',
+                                warnings.map(w => w?.code || '').filter(Boolean).join(', '),
+                            ),
                         }],
                     };
                 },
@@ -331,7 +337,11 @@ export function createSdSuggestRuleProvider(getContext = () => globalThis.Luker?
                             {
                                 kind: 'ask',
                                 label: i18n('Diagnose with AI'),
-                                question: `Diagnose failed image generation run ${run.runKey} (${run.error || run.status}) and suggest fixes.`,
+                                question: i18nFormat(
+                                    'Diagnose failed image generation run ${0} (${1}) and suggest fixes.',
+                                    run.runKey,
+                                    run.error || run.status,
+                                ),
                             },
                         ],
                     };

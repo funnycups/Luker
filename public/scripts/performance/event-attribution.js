@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { event_types } from '../events.js';
+import { t } from '../i18n.js';
 import { PERF_THRESHOLDS } from './thresholds.js';
 
 /**
@@ -145,9 +146,14 @@ export function createEventAttributionTracker(options = {}) {
             const label = pluginId || listenerName || source || 'unknown';
             const suspectKey = `${eventName}|${label}`;
             const triggerRule = singleHitTriggered ? 'single_hit' : 'sliding_window';
+            const listenerLabel = listenerName || 'anonymous';
+            const syncMsRounded = Math.round(selfSyncMs);
+            const aggMsRounded = Math.round(aggregateSyncMs);
+            const hitCount = hits.length;
+            const windowSec = Math.round(PERF_THRESHOLDS.EVENT_AGGREGATE_WINDOW_MS / 1000);
             const summary = singleHitTriggered
-                ? `Listener ${listenerName || 'anonymous'} (${label}) blocked event ${eventName} synchronously for ${Math.round(selfSyncMs)} ms`
-                : `Listeners for ${label} blocked event ${eventName} for ${Math.round(aggregateSyncMs)} ms across ${hits.length} hits within ${Math.round(PERF_THRESHOLDS.EVENT_AGGREGATE_WINDOW_MS / 1000)} s`;
+                ? t`Listener ${listenerLabel} (${label}) blocked event ${eventName} synchronously for ${syncMsRounded} ms`
+                : t`Listeners for ${label} blocked event ${eventName} for ${aggMsRounded} ms across ${hitCount} hits within ${windowSec} s`;
 
             onAlert({
                 kind: 'event_blocking',

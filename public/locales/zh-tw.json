@@ -10046,5 +10046,22 @@
     "You have unsaved changes in the current connection profile.": "目前連線設定檔有尚未儲存的變更。",
     "Save and switch profile": "儲存並切換設定檔",
     "Discard and switch profile": "放棄並切換設定檔",
-    "Could not save connection profile": "無法儲存連線設定檔"
+    "Could not save connection profile": "無法儲存連線設定檔",
+    "Performance issue detected": "偵測到效能問題",
+    "Investigate a runtime performance alert on platform \"${0}\" (trigger: ${1}).": "請排查平台「${0}」上觸發的執行期效能告警（觸發類型：${1}）。",
+    "Alert summary: ${0}": "告警摘要：${0}",
+    "Required workflow:": "排查要求：",
+    "1. Start with a read-only investigation: inspect /runtime/perf/report.json and call wb_perf_report to examine event hotspots, long frames, DOM trends, regex stats, self-profile data, and native health signals.": "1. 先執行唯讀排查：檢查 /runtime/perf/report.json 並呼叫 wb_perf_report，檢視事件熱點、長影格記錄、DOM 趨勢、正則統計、效能採樣資料與原生健康狀態。",
+    "2. Do not modify any settings, scripts, presets, extensions, or chat data until you present the root cause and proposed fix and receive explicit user confirmation/approval.": "2. 在給出根因分析與修復方案並獲得使用者明確確認前，不要修改任何設定、腳本、預設、擴充套件或聊天資料。",
+    "3. After any approved fix is applied, call wb_perf_report({ mode: 'profile', duration_ms: 3000 }) to verify that the issue is resolved.": "3. 經使用者確認並套用修復後，呼叫 wb_perf_report({ mode: 'profile', duration_ms: 3000 }) 複測驗證問題是否已解決。",
+    "Listener ${0} (${1}) blocked event ${2} synchronously for ${3} ms": "監聽器 ${0}（${1}）同步阻塞事件 ${2} 達 ${3} ms",
+    "Listeners for ${0} blocked event ${1} for ${2} ms across ${3} hits within ${4} s": "${0} 的監聽器在 ${4} 秒內觸發 ${3} 次，累計阻塞事件 ${1} 達 ${2} ms",
+    "Main thread blocked for ${0} ms in a single frame (${1})": "主執行緒單影格阻塞 ${0} ms（${1}）",
+    "Main thread blocked for ${0} ms across ${1} frames within ${2} s": "主執行緒在 ${2} 秒內出現 ${1} 個長影格，累計阻塞 ${0} ms",
+    "Diagnose image generation run ${0}. Inspect /runtime/requests/index.jsonl and /settings/extensions/sd.json (plus /settings/extensions/sd_character_profiles.json if character references are involved) to identify why the run failed or produced unexpected results.": "診斷圖像生成執行 ${0}。請檢查 /runtime/requests/index.jsonl 與 /settings/extensions/sd.json（若涉及角色參考圖，請一併檢查 /settings/extensions/sd_character_profiles.json），查明執行失敗或結果異常的原因。",
+    "Diagnose image generation run ${0} (status: ${1}).": "診斷圖像生成執行 ${0}（狀態：${1}）。",
+    "Inspect /runtime/requests/index.jsonl and /settings/extensions/sd.json to explain the root cause and propose a fix.": "請檢查 /runtime/requests/index.jsonl 與 /settings/extensions/sd.json，說明根因並給出修復方案。",
+    "Image generation is bound to deleted connection profile \"${0}\". Inspect /settings/extensions/sd.json and /settings/connections.json and explain which connection profile to select.": "圖像生成繫結了已刪除的連線設定檔「${0}」。請檢查 /settings/extensions/sd.json 與 /settings/connections.json，說明應改選哪個連線設定檔。",
+    "Active image generation reference settings report configuration conflict(s): ${0}. Inspect /settings/extensions/sd.json and explain how to resolve them.": "目前圖像生成參考圖設定存在設定衝突：${0}。請檢查 /settings/extensions/sd.json 並說明如何解決。",
+    "Diagnose failed image generation run ${0} (${1}) and suggest fixes.": "診斷失敗的圖像生成執行 ${0}（${1}）並給出修復建議。"
 }

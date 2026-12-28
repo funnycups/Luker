@@ -218,13 +218,23 @@ export function createImageActivity({ translate = identity, getChatKey = () => n
 let defaultActivity = null;
 let defaultDockAttached = false;
 
+function resolveSdTranslate(context) {
+    const fn = context?.translate ?? globalThis.Luker?.getContext?.()?.translate;
+    return typeof fn === 'function' ? fn : identity;
+}
+
 export function buildSdDiagnoseDraft(runKey, context) {
+    const translate = resolveSdTranslate(context);
     const recorder = context?.runPanel?.getRunRecorder?.();
     const raw = recorder?.history?.()?.find(item => `${item.source || 'sd'}:${item.runId}` === runKey || item.runId === runKey)
         || recorder?.currents?.()?.find(item => `${item.source || 'sd'}:${item.runId}` === runKey || item.runId === runKey)
         || null;
     if (!raw) {
-        return `Diagnose image generation run ${runKey}. Inspect /runtime/requests/index.jsonl and /settings/extensions/sd.json (plus /settings/extensions/sd_character_profiles.json if character references are involved) to identify why the run failed or produced unexpected results.`;
+        return substitute(
+            translate,
+            'Diagnose image generation run ${0}. Inspect /runtime/requests/index.jsonl and /settings/extensions/sd.json (plus /settings/extensions/sd_character_profiles.json if character references are involved) to identify why the run failed or produced unexpected results.',
+            [runKey],
+        );
     }
     const roundSummaries = (raw.rounds || []).map(round => {
         const errors = (round.sections || [])
@@ -233,7 +243,11 @@ export function buildSdDiagnoseDraft(runKey, context) {
             .join('; ');
         return errors ? `${round.label} (${round.status}): ${errors}` : `${round.label} (${round.status})`;
     }).join('\n');
-    return `Diagnose image generation run ${runKey} (status: ${raw.status}).\n${roundSummaries}\nInspect /runtime/requests/index.jsonl and /settings/extensions/sd.json to explain the root cause and propose a fix.`;
+    return [
+        substitute(translate, 'Diagnose image generation run ${0} (status: ${1}).', [runKey, raw.status]),
+        roundSummaries,
+        String(translate('Inspect /runtime/requests/index.jsonl and /settings/extensions/sd.json to explain the root cause and propose a fix.') ?? 'Inspect /runtime/requests/index.jsonl and /settings/extensions/sd.json to explain the root cause and propose a fix.'),
+    ].filter(Boolean).join('\n');
 }
 
 export function attachImageActivityDock(store, context = globalThis.Luker?.getContext?.()) {

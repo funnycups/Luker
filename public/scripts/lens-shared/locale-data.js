@@ -68,6 +68,8 @@ const ZH_CN = {
     'Generation preset': '生成预设',
     'Follow shared settings': '跟随共用设置',
     'Q&A': '问问',
+    'Help me derive a new chat completion preset (mode: ${0}) based on "${1}".': '请帮我基于「${1}」派生一个新的聊天补全预设（模式：${0}）。',
+    'Help me derive a new chat completion preset (mode: ${0}).': '请帮我派生一个新的聊天补全预设（模式：${0}）。',
 };
 
 const ZH_TW = {
@@ -133,6 +135,8 @@ const ZH_TW = {
     'Generation preset': '生成預設',
     'Follow shared settings': '跟隨共用設定',
     'Q&A': '問問',
+    'Help me derive a new chat completion preset (mode: ${0}) based on "${1}".': '請幫我基於「${1}」派生一個新的聊天補全預設（模式：${0}）。',
+    'Help me derive a new chat completion preset (mode: ${0}).': '請幫我派生一個新的聊天補全預設（模式：${0}）。',
 };
 
 export function registerLensSharedLocaleData(addLocaleData) {

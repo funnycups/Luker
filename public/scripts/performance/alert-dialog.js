@@ -203,17 +203,19 @@ function buildPreliminaryClues(alert, report) {
  */
 export function buildPerformanceSeedPrompt(report) {
     const triggerKind = nonEmptyString(report?.trigger?.kind) ? report.trigger.kind.trim() : 'manual';
-    const triggerSummary = nonEmptyString(report?.trigger?.summary) ? report.trigger.summary.trim() : 'Performance issue detected';
+    const triggerSummary = nonEmptyString(report?.trigger?.summary)
+        ? report.trigger.summary.trim()
+        : t`Performance issue detected`;
     const platform = nonEmptyString(report?.environment?.platform) ? report.environment.platform.trim() : 'web';
 
     return [
-        `Investigate a runtime performance alert on platform "${platform}" (trigger: ${triggerKind}).`,
-        `Alert summary: ${triggerSummary}`,
+        t`Investigate a runtime performance alert on platform "${platform}" (trigger: ${triggerKind}).`,
+        t`Alert summary: ${triggerSummary}`,
         '',
-        'Required workflow:',
-        '1. Start with a read-only investigation: inspect /runtime/perf/report.json and call wb_perf_report to examine event hotspots, long frames, DOM trends, regex stats, self-profile data, and native health signals.',
-        '2. Do not modify any settings, scripts, presets, extensions, or chat data until you present the root cause and proposed fix and receive explicit user confirmation/approval.',
-        '3. After any approved fix is applied, call wb_perf_report({ mode: \'profile\', duration_ms: 3000 }) to verify that the issue is resolved.',
+        t`Required workflow:`,
+        t`1. Start with a read-only investigation: inspect /runtime/perf/report.json and call wb_perf_report to examine event hotspots, long frames, DOM trends, regex stats, self-profile data, and native health signals.`,
+        t`2. Do not modify any settings, scripts, presets, extensions, or chat data until you present the root cause and proposed fix and receive explicit user confirmation/approval.`,
+        t`3. After any approved fix is applied, call wb_perf_report({ mode: 'profile', duration_ms: 3000 }) to verify that the issue is resolved.`,
     ].join('\n');
 }
 

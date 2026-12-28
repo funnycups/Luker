@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { t } from '../i18n.js';
 import { PERF_THRESHOLDS } from './thresholds.js';
 
 function defaultNow() {
@@ -219,9 +220,13 @@ export function createLongFrameObserver(options = {}) {
 
             const suspectSource = resolveSuspectSource(record);
             const triggerRule = singleFrameTriggered ? 'single_frame' : 'sliding_window';
+            const singleMsRounded = Math.round(record.durationMs);
+            const windowMsRounded = Math.round(windowBlockingMs);
+            const frameCount = recentLongFrames.length;
+            const windowSec = Math.round(PERF_THRESHOLDS.LOAF_WINDOW_MS / 1000);
             const summary = singleFrameTriggered
-                ? `Main thread blocked for ${Math.round(record.durationMs)} ms in a single frame (${suspectSource})`
-                : `Main thread blocked for ${Math.round(windowBlockingMs)} ms across ${recentLongFrames.length} frames within ${Math.round(PERF_THRESHOLDS.LOAF_WINDOW_MS / 1000)} s`;
+                ? t`Main thread blocked for ${singleMsRounded} ms in a single frame (${suspectSource})`
+                : t`Main thread blocked for ${windowMsRounded} ms across ${frameCount} frames within ${windowSec} s`;
 
             onAlert({
                 kind: 'sustained_long_frames',

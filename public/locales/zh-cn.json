@@ -10046,5 +10046,22 @@
     "You have unsaved changes in the current connection profile.": "当前连接配置有未保存的更改。",
     "Save and switch profile": "保存并切换配置",
     "Discard and switch profile": "放弃并切换配置",
-    "Could not save connection profile": "无法保存连接配置"
+    "Could not save connection profile": "无法保存连接配置",
+    "Performance issue detected": "检测到性能问题",
+    "Investigate a runtime performance alert on platform \"${0}\" (trigger: ${1}).": "请排查平台「${0}」上触发的运行期性能告警（触发类型：${1}）。",
+    "Alert summary: ${0}": "告警摘要：${0}",
+    "Required workflow:": "排查要求：",
+    "1. Start with a read-only investigation: inspect /runtime/perf/report.json and call wb_perf_report to examine event hotspots, long frames, DOM trends, regex stats, self-profile data, and native health signals.": "1. 先执行只读排查：检查 /runtime/perf/report.json 并调用 wb_perf_report，查看事件热点、长帧记录、DOM 趋势、正则统计、性能采样数据与原生健康状态。",
+    "2. Do not modify any settings, scripts, presets, extensions, or chat data until you present the root cause and proposed fix and receive explicit user confirmation/approval.": "2. 在给出根因分析与修复方案并获得用户明确确认前，不要修改任何设置、脚本、预设、扩展或聊天数据。",
+    "3. After any approved fix is applied, call wb_perf_report({ mode: 'profile', duration_ms: 3000 }) to verify that the issue is resolved.": "3. 经用户确认并应用修复后，调用 wb_perf_report({ mode: 'profile', duration_ms: 3000 }) 复测验证问题是否已解决。",
+    "Listener ${0} (${1}) blocked event ${2} synchronously for ${3} ms": "监听器 ${0}（${1}）同步阻塞事件 ${2} 达 ${3} ms",
+    "Listeners for ${0} blocked event ${1} for ${2} ms across ${3} hits within ${4} s": "${0} 的监听器在 ${4} 秒内触发 ${3} 次，累计阻塞事件 ${1} 达 ${2} ms",
+    "Main thread blocked for ${0} ms in a single frame (${1})": "主线程单帧阻塞 ${0} ms（${1}）",
+    "Main thread blocked for ${0} ms across ${1} frames within ${2} s": "主线程在 ${2} 秒内出现 ${1} 个长帧，累计阻塞 ${0} ms",
+    "Diagnose image generation run ${0}. Inspect /runtime/requests/index.jsonl and /settings/extensions/sd.json (plus /settings/extensions/sd_character_profiles.json if character references are involved) to identify why the run failed or produced unexpected results.": "诊断图像生成运行 ${0}。请检查 /runtime/requests/index.jsonl 与 /settings/extensions/sd.json（若涉及角色参考图，请一并检查 /settings/extensions/sd_character_profiles.json），查明运行失败或结果异常的原因。",
+    "Diagnose image generation run ${0} (status: ${1}).": "诊断图像生成运行 ${0}（状态：${1}）。",
+    "Inspect /runtime/requests/index.jsonl and /settings/extensions/sd.json to explain the root cause and propose a fix.": "请检查 /runtime/requests/index.jsonl 与 /settings/extensions/sd.json，说明根因并给出修复方案。",
+    "Image generation is bound to deleted connection profile \"${0}\". Inspect /settings/extensions/sd.json and /settings/connections.json and explain which connection profile to select.": "图像生成绑定了已删除的连接配置「${0}」。请检查 /settings/extensions/sd.json 与 /settings/connections.json，说明应改选哪个连接配置。",
+    "Active image generation reference settings report configuration conflict(s): ${0}. Inspect /settings/extensions/sd.json and explain how to resolve them.": "当前图像生成参考图设置存在配置冲突：${0}。请检查 /settings/extensions/sd.json 并说明如何解决。",
+    "Diagnose failed image generation run ${0} (${1}) and suggest fixes.": "诊断失败的图像生成运行 ${0}（${1}）并给出修复建议。"
 }
