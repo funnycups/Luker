@@ -14,6 +14,7 @@ import { event_types, eventSource } from '../events.js';
 import { settleMessageDeleted } from '../floor-state.js';
 import { t } from '../i18n.js';
 import { isKnownActivePersonaAvatar } from '../lib/active-personas.js';
+import { ensureIzoomifyLoaded } from '../lib/lazy-classic-libs.js';
 import { isAnyNativePopupOpen } from '../lib/popup-dialog.js';
 import { SimpleMutex } from '../util/SimpleMutex.js';
 import { characters, this_chid } from '../state/character-catalog-store.js';
@@ -948,7 +949,18 @@ export function createChatDomBindings(host) {
                 host.dragElement(newElement);
 
                 if (powerUser.zoomed_avatar_magnification) {
-                    $('.zoomed_avatar_container').izoomify();
+                    const applyIzoomify = () => {
+                        if (newElement[0]?.isConnected && typeof $.fn?.izoomify === 'function') {
+                            $('.zoomed_avatar_container').izoomify();
+                        }
+                    };
+                    if (typeof $.fn?.izoomify === 'function') {
+                        applyIzoomify();
+                    } else {
+                        ensureIzoomifyLoaded()
+                            .then(() => applyIzoomify())
+                            .catch((err) => console.error('[chat-dom-bindings] Failed to load izoomify:', err));
+                    }
                 }
 
                 $('.zoomed_avatar, .zoomed_avatar .dragClose').on('click touchend', (e) => {

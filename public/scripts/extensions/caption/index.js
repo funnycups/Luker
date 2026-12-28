@@ -19,6 +19,7 @@ import {
     resolveActiveConnectionProfileSecretId,
 } from '../../lib/openai-prompt-override.js';
 import { t } from '../../i18n.js';
+import { mountLazyExtensionDrawer, unwrapRenderedDrawerHtml } from '../../lib/lazy-extension-drawer.js';
 import { mountBehaviorSummary } from '../../lens-shared/behavior-summary.js';
 import { buildCaptionSummaryModel } from './behavior-summary-model.js';
 import { createCaptionController } from './caption-controller.js';
@@ -508,9 +509,98 @@ export async function init() {
         });
         refreshCaptionBehaviorSummary();
     }
-    async function addSettings() {
+    async function mountSettingsContent(contentHost, { shellEl }) {
         const html = await renderExtensionTemplateAsync('caption', 'settings', { TEMPLATE_DEFAULT, PROMPT_DEFAULT });
-        $('#caption_container').append(html);
+        unwrapRenderedDrawerHtml(html, contentHost, { shellEl });
+
+        await switchMultimodalBlocks();
+
+        $('#caption_refine_mode').prop('checked', !!(extension_settings.caption.refine_mode));
+        $('#caption_allow_reverse_proxy').prop('checked', !!(extension_settings.caption.allow_reverse_proxy));
+        $('#caption_prompt_ask').prop('checked', !!(extension_settings.caption.prompt_ask));
+        $('#caption_auto_mode').prop('checked', !!(extension_settings.caption.auto_mode));
+        $('#caption_source').val(extension_settings.caption.source);
+        $('#caption_prompt').val(extension_settings.caption.prompt);
+        $('#caption_template').val(extension_settings.caption.template);
+        $('#caption_refine_mode').on('input', onRefineModeInput);
+        $('#caption_source').on('change', async () => {
+            extension_settings.caption.source = String($('#caption_source').val());
+            await switchMultimodalBlocks();
+            saveSettingsDebounced();
+        });
+        $('#caption_prompt').on('input', () => {
+            extension_settings.caption.prompt = String($('#caption_prompt').val());
+            saveSettingsDebounced();
+        });
+        $('#caption_prompt_restore').on('click', () => {
+            extension_settings.caption.prompt = PROMPT_DEFAULT;
+            $('#caption_prompt').val(PROMPT_DEFAULT);
+            saveSettingsDebounced();
+            refreshCaptionBehaviorSummary();
+        });
+        $('#caption_template').on('input', () => {
+            extension_settings.caption.template = String($('#caption_template').val());
+            saveSettingsDebounced();
+        });
+        $('#caption_allow_reverse_proxy').on('input', async () => {
+            extension_settings.caption.allow_reverse_proxy = $('#caption_allow_reverse_proxy').prop('checked');
+            await switchMultimodalBlocks();
+            saveSettingsDebounced();
+        });
+        $('#caption_prompt_ask').on('input', () => {
+            extension_settings.caption.prompt_ask = $('#caption_prompt_ask').prop('checked');
+            saveSettingsDebounced();
+        });
+        $('#caption_auto_mode').on('input', () => {
+            extension_settings.caption.auto_mode = !!$('#caption_auto_mode').prop('checked');
+            saveSettingsDebounced();
+        });
+        $('#caption_ollama_pull').on('click', (e) => {
+            const selectedModel = extension_settings.caption.multimodal_model;
+            const staticModels = { 'ollama_current': textgenerationwebui_settings.ollama_model, 'ollama_custom': extension_settings.caption.ollama_custom_model };
+            const presetModel = staticModels[selectedModel] || selectedModel;
+            e.preventDefault();
+            $('#ollama_download_model').trigger('click');
+            $('.popup .popup-input').val(presetModel);
+        });
+        $('#caption_multimodal_api').on('change', async () => {
+            const api = String($('#caption_multimodal_api').val());
+            extension_settings.caption.multimodal_api = api;
+            extension_settings.caption.multimodal_model = '';
+            await switchMultimodalBlocks();
+            saveSettingsDebounced();
+        });
+        $('#caption_multimodal_model').on('change', () => {
+            extension_settings.caption.multimodal_model = String($('#caption_multimodal_model').val());
+            saveSettingsDebounced();
+        });
+        $('#caption_altEndpoint_url').val(extension_settings.caption.alt_endpoint_url).on('input', () => {
+            extension_settings.caption.alt_endpoint_url = String($('#caption_altEndpoint_url').val());
+            saveSettingsDebounced();
+        });
+        $('#caption_altEndpoint_enabled').prop('checked', !!(extension_settings.caption.alt_endpoint_enabled)).on('input', () => {
+            extension_settings.caption.alt_endpoint_enabled = !!$('#caption_altEndpoint_enabled').prop('checked');
+            saveSettingsDebounced();
+        });
+        $('#caption_show_in_chat').prop('checked', !!(extension_settings.caption.show_in_chat)).on('input', () => {
+            extension_settings.caption.show_in_chat = !!$('#caption_show_in_chat').prop('checked');
+            saveSettingsDebounced();
+        });
+        $('#caption_ollama_custom_model').val(extension_settings.caption.ollama_custom_model || '').on('input', () => {
+            extension_settings.caption.ollama_custom_model = String($('#caption_ollama_custom_model').val()).trim();
+            saveSettingsDebounced();
+        });
+        $('#caption_custom_model').val(extension_settings.caption.custom_model || '').on('input', () => {
+            extension_settings.caption.custom_model = String($('#caption_custom_model').val()).trim();
+            saveSettingsDebounced();
+        });
+        $('#caption_refresh_models').on('click', async () => {
+            extension_settings.caption.multimodal_model = '';
+            await switchMultimodalBlocks();
+            saveSettingsDebounced();
+        });
+
+        mountCaptionBehaviorSummary();
     }
 
     const CAPTION_API_TO_CHAT_SOURCE = Object.freeze({
@@ -653,101 +743,25 @@ export async function init() {
         });
     }
 
-    await addSettings();
     addPictureSendForm();
     addSendPictureButton();
     setImageIcon();
     migrateSettings();
-    await switchMultimodalBlocks();
 
-    $('#caption_refine_mode').prop('checked', !!(extension_settings.caption.refine_mode));
-    $('#caption_allow_reverse_proxy').prop('checked', !!(extension_settings.caption.allow_reverse_proxy));
-    $('#caption_prompt_ask').prop('checked', !!(extension_settings.caption.prompt_ask));
-    $('#caption_auto_mode').prop('checked', !!(extension_settings.caption.auto_mode));
-    $('#caption_source').val(extension_settings.caption.source);
-    $('#caption_prompt').val(extension_settings.caption.prompt);
-    $('#caption_template').val(extension_settings.caption.template);
-    $('#caption_refine_mode').on('input', onRefineModeInput);
-    $('#caption_source').on('change', async () => {
-        extension_settings.caption.source = String($('#caption_source').val());
-        await switchMultimodalBlocks();
-        saveSettingsDebounced();
-    });
-    $('#caption_prompt').on('input', () => {
-        extension_settings.caption.prompt = String($('#caption_prompt').val());
-        saveSettingsDebounced();
-    });
-    $('#caption_prompt_restore').on('click', () => {
-        extension_settings.caption.prompt = PROMPT_DEFAULT;
-        $('#caption_prompt').val(PROMPT_DEFAULT);
-        saveSettingsDebounced();
-        refreshCaptionBehaviorSummary();
-    });
-    $('#caption_template').on('input', () => {
-        extension_settings.caption.template = String($('#caption_template').val());
-        saveSettingsDebounced();
-    });
-    $('#caption_allow_reverse_proxy').on('input', async () => {
-        extension_settings.caption.allow_reverse_proxy = $('#caption_allow_reverse_proxy').prop('checked');
-        await switchMultimodalBlocks();
-        saveSettingsDebounced();
-    });
-    $('#caption_prompt_ask').on('input', () => {
-        extension_settings.caption.prompt_ask = $('#caption_prompt_ask').prop('checked');
-        saveSettingsDebounced();
-    });
-    $('#caption_auto_mode').on('input', () => {
-        extension_settings.caption.auto_mode = !!$('#caption_auto_mode').prop('checked');
-        saveSettingsDebounced();
-    });
-    $('#caption_ollama_pull').on('click', (e) => {
-        const selectedModel = extension_settings.caption.multimodal_model;
-        const staticModels = { 'ollama_current': textgenerationwebui_settings.ollama_model, 'ollama_custom': extension_settings.caption.ollama_custom_model };
-        const presetModel = staticModels[selectedModel] || selectedModel;
-        e.preventDefault();
-        $('#ollama_download_model').trigger('click');
-        $('.popup .popup-input').val(presetModel);
-    });
-    $('#caption_multimodal_api').on('change', async () => {
-        const api = String($('#caption_multimodal_api').val());
-        extension_settings.caption.multimodal_api = api;
-        extension_settings.caption.multimodal_model = '';
-        await switchMultimodalBlocks();
-        saveSettingsDebounced();
-    });
-    $('#caption_multimodal_model').on('change', () => {
-        extension_settings.caption.multimodal_model = String($('#caption_multimodal_model').val());
-        saveSettingsDebounced();
-    });
-    $('#caption_altEndpoint_url').val(extension_settings.caption.alt_endpoint_url).on('input', () => {
-        extension_settings.caption.alt_endpoint_url = String($('#caption_altEndpoint_url').val());
-        saveSettingsDebounced();
-    });
-    $('#caption_altEndpoint_enabled').prop('checked', !!(extension_settings.caption.alt_endpoint_enabled)).on('input', () => {
-        extension_settings.caption.alt_endpoint_enabled = !!$('#caption_altEndpoint_enabled').prop('checked');
-        saveSettingsDebounced();
-    });
-    $('#caption_show_in_chat').prop('checked', !!(extension_settings.caption.show_in_chat)).on('input', () => {
-        extension_settings.caption.show_in_chat = !!$('#caption_show_in_chat').prop('checked');
-        saveSettingsDebounced();
-    });
-    $('#caption_ollama_custom_model').val(extension_settings.caption.ollama_custom_model || '').on('input', () => {
-        extension_settings.caption.ollama_custom_model = String($('#caption_ollama_custom_model').val()).trim();
-        saveSettingsDebounced();
-    });
-    $('#caption_custom_model').val(extension_settings.caption.custom_model || '').on('input', () => {
-        extension_settings.caption.custom_model = String($('#caption_custom_model').val()).trim();
-        saveSettingsDebounced();
-    });
-    $('#caption_refresh_models').on('click', async () => {
-        extension_settings.caption.multimodal_model = '';
-        await switchMultimodalBlocks();
-        saveSettingsDebounced();
+    const settingsDrawer = mountLazyExtensionDrawer({
+        container: '#caption_container',
+        wrapperClass: 'caption_settings',
+        title: 'Image Captioning',
+        titleI18n: 'Image Captioning',
+        mountContent: mountSettingsContent,
     });
 
-    mountCaptionBehaviorSummary();
     if (event_types?.APP_READY) {
-        eventSource.on(event_types.APP_READY, refreshCaptionBehaviorSummary);
+        eventSource.on(event_types.APP_READY, () => {
+            if (settingsDrawer.isMounted()) {
+                refreshCaptionBehaviorSummary();
+            }
+        });
     }
 
     const onMessageEvent = async (/** @type {number} */ messageId) => {

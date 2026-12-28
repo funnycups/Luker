@@ -8,13 +8,13 @@
 import { getRuntimePresetScope } from '../character-overrides.js';
 import { getSettings } from '../main.js';
 import { getActivePreset } from '../preset-library.js';
+import runStore from '../run-state/store.js';
 import { getLatestOrchestrationEntry } from '../snapshot-cache.js';
-import { buildDiagnoseDraft } from './app.js';
 import { i18n } from './i18n.js';
 import { buildFlow } from './model/profile.js';
 import { buildRunView } from './model/run.js';
+import { buildDiagnoseDraft } from './model/diagnose.js';
 import { createOrchAskProvider, createOrchSuggestRuleProvider } from './providers.js';
-import { createLukerSource } from './source-luker.js';
 import { getWorkbenchApi } from '../../../lens-shared/workbench-api.js';
 import { openWorkspaceInPopup } from '../../../lens-shared/workspace-popup.js';
 
@@ -58,9 +58,10 @@ export function createOrchWorkspace(visibilityGate = { isEnabled: () => Boolean(
             let pendingOpts = opts || null;
             let destroyed = false;
             const mounting = Promise.all([
+                getContext()?.eventSource?.emit?.('luker.orchestrator.prepare-tools'),
                 import('./app.js'),
                 import('./source-luker.js'),
-            ]).then(([{ mountOrchestraLens }, { createLukerSource }]) => {
+            ]).then(([, { mountOrchestraLens }, { createLukerSource }]) => {
                 if (destroyed) return;
                 instance = mountOrchestraLens({
                     source: createLukerSource({
@@ -130,10 +131,26 @@ export function initOrchestraLens() {
     }
 
     if (runPanel?.attachDock) {
-        const source = createLukerSource();
         let cachedFlow = null;
+        let sourcePromise = null;
+        const loadSource = () => {
+            if (!sourcePromise) {
+                sourcePromise = import('./source-luker.js')
+                    .then(({ createLukerSource }) => createLukerSource())
+                    .catch((err) => {
+                        sourcePromise = null;
+                        throw err;
+                    });
+            }
+            return sourcePromise;
+        };
         const refreshFlow = async () => {
+            if (!getSettings()?.enabled) {
+                cachedFlow = null;
+                return;
+            }
             try {
+                const source = await loadSource();
                 const snap = await source.load();
                 cachedFlow = buildFlow(snap.profile, { mode: snap.mode, settings: snap.settings });
             } catch (err) {
@@ -141,7 +158,9 @@ export function initOrchestraLens() {
                 cachedFlow = null;
             }
         };
-        void refreshFlow();
+        if (getSettings()?.enabled) {
+            void refreshFlow();
+        }
         const rec = runPanel.getRunRecorder?.();
         const unsubRec = rec?.subscribe?.((kind) => {
             if (kind === 'start') void refreshFlow();
@@ -158,9 +177,19 @@ export function initOrchestraLens() {
             void getWorkbenchApi(getContext())?.open?.({ page: 'ask', ws: 'orch', draft });
         };
 
-        runPanel.attachDock(source.runStore(), {
+        const getRunContext = () => {
+            const c = getContext();
+            const ch = c?.groupId ? null : c?.characters?.[c?.characterId];
+            return {
+                source: 'orchestrator',
+                character: ch ? { name: ch.name || '', avatar: ch.avatar || '' } : null,
+                chatId: typeof c?.getCurrentChatId === 'function' ? String(c.getCurrentChatId() || '') : '',
+            };
+        };
+
+        runPanel.attachDock(runStore, {
             source: 'orchestrator',
-            getRunContext: () => source.runContext('orchestrator'),
+            getRunContext,
             getFlow: () => cachedFlow,
             onInspect: (runKey) => {
                 const wb = getWorkbenchApi(getContext());
@@ -179,7 +208,7 @@ export function initOrchestraLens() {
                 });
             },
             canDiagnose: () => Boolean(getWorkbenchApi(getContext())?.open),
-            onDiagnose: (runKey) => openDiagnose(runKey),
+            onDiagnose: (runKey) => { void openDiagnose(runKey); },
         });
     }
 }

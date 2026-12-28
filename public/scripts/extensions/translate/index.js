@@ -20,6 +20,7 @@ import { enumTypes, SlashCommandEnumValue } from '../../slash-commands/SlashComm
 import { SlashCommandParser } from '../../slash-commands/SlashCommandParser.js';
 import { splitRecursive } from '../../utils.js';
 import { t } from '../../i18n.js';
+import { mountLazyExtensionDrawer, unwrapRenderedDrawerHtml } from '../../lib/lazy-extension-drawer.js';
 import { mountBehaviorSummary } from '../../lens-shared/behavior-summary.js';
 import { syncLukerSelect } from '../../lens-shared/select.js';
 import { buildTranslateSummaryModel } from './behavior-summary-model.js';
@@ -126,6 +127,17 @@ const defaultSettings = {
     auto_mode: autoModeOptions.NONE,
     deepl_endpoint: 'free',
 };
+
+const TRANSLATION_PROVIDERS = Object.freeze([
+    { value: 'libre', label: 'LibreTranslate' },
+    { value: 'google', label: 'Google' },
+    { value: 'lingva', label: 'Lingva' },
+    { value: 'deepl', label: 'DeepL API' },
+    { value: 'deeplx', label: 'DeepLX' },
+    { value: 'bing', label: 'Bing' },
+    { value: 'oneringtranslator', label: 'OneRingTranslator' },
+    { value: 'yandex', label: 'Yandex' },
+]);
 
 const languageCodes = {
     'Afrikaans': 'af',
@@ -248,12 +260,16 @@ function showKeysButton() {
     $('#deepl_api_endpoint').toggle(extension_settings.translate.provider === 'deepl');
 }
 
-function loadSettings() {
+function ensureDefaultSettings() {
     for (const key in defaultSettings) {
         if (!Object.hasOwn(extension_settings.translate, key)) {
             extension_settings.translate[key] = defaultSettings[key];
         }
     }
+}
+
+function loadSettings() {
+    ensureDefaultSettings();
 
     $('#translation_provider').val(extension_settings.translate.provider);
     $('#translation_target_language').val(extension_settings.translate.target_language);
@@ -369,52 +385,69 @@ async function onMessageTranslateClick() {
 globalThis.translate = translate;
 
 export async function init() {
-    const html = await renderExtensionTemplateAsync('translate', 'index');
-    const buttonHtml = await renderExtensionTemplateAsync('translate', 'buttons');
+    ensureDefaultSettings();
 
+    const buttonHtml = await renderExtensionTemplateAsync('translate', 'buttons');
     $('#translate_wand_container').append(buttonHtml);
-    $('#translation_container').append(html);
     $('#translate_chat').on('click', onTranslateChatClick);
     $('#translate_input_message').on('click', onTranslateInputMessageClick);
-    $('#translation_clear').on('click', onTranslationsClearClick);
-
-    for (const [key, value] of Object.entries(languageCodes)) {
-        $('#translation_target_language').append(`<option value="${value}">${key}</option>`);
-    }
-
-    $('#translation_auto_mode').on('change', (event) => {
-        if (!(event.target instanceof HTMLSelectElement)) {
-            return;
-        }
-        extension_settings.translate.auto_mode = event.target.value;
-        saveSettingsDebounced();
-    });
-    $('#translation_provider').on('change', (event) => {
-        if (!(event.target instanceof HTMLSelectElement)) {
-            return;
-        }
-        extension_settings.translate.provider = event.target.value;
-        showKeysButton();
-        saveSettingsDebounced();
-    });
-    $('#translation_target_language').on('change', (event) => {
-        if (!(event.target instanceof HTMLSelectElement)) {
-            return;
-        }
-        extension_settings.translate.target_language = event.target.value;
-        saveSettingsDebounced();
-    });
-    $('#deepl_api_endpoint').on('change', (event) => {
-        if (!(event.target instanceof HTMLSelectElement)) {
-            return;
-        }
-        extension_settings.translate.deepl_endpoint = event.target.value;
-        saveSettingsDebounced();
-    });
     $(document).on('click', '.mes_translate', onMessageTranslateClick);
+
+    const settingsDrawer = mountLazyExtensionDrawer({
+        container: '#translation_container',
+        wrapperClass: 'translation_settings',
+        title: 'Chat Translation',
+        titleI18n: 'ext_translate_title',
+        mountContent: async (contentHost, { shellEl }) => {
+            const html = await renderExtensionTemplateAsync('translate', 'index');
+            unwrapRenderedDrawerHtml(html, contentHost, { shellEl });
+
+            $('#translation_clear').on('click', onTranslationsClearClick);
+
+            for (const [key, value] of Object.entries(languageCodes)) {
+                $('#translation_target_language').append(`<option value="${value}">${key}</option>`);
+            }
+
+            $('#translation_auto_mode').on('change', (event) => {
+                if (!(event.target instanceof HTMLSelectElement)) {
+                    return;
+                }
+                extension_settings.translate.auto_mode = event.target.value;
+                saveSettingsDebounced();
+            });
+            $('#translation_provider').on('change', (event) => {
+                if (!(event.target instanceof HTMLSelectElement)) {
+                    return;
+                }
+                extension_settings.translate.provider = event.target.value;
+                showKeysButton();
+                saveSettingsDebounced();
+            });
+            $('#translation_target_language').on('change', (event) => {
+                if (!(event.target instanceof HTMLSelectElement)) {
+                    return;
+                }
+                extension_settings.translate.target_language = event.target.value;
+                saveSettingsDebounced();
+            });
+            $('#deepl_api_endpoint').on('change', (event) => {
+                if (!(event.target instanceof HTMLSelectElement)) {
+                    return;
+                }
+                extension_settings.translate.deepl_endpoint = event.target.value;
+                saveSettingsDebounced();
+            });
+
+            loadSettings();
+            mountTranslateBehaviorSummary();
+        },
+    });
 
     [event_types.SECRET_WRITTEN, event_types.SECRET_DELETED, event_types.SECRET_ROTATED].forEach((eventType) => {
         eventSource.on(eventType, (/** @type {string} */ key) => {
+            if (!settingsDrawer.isMounted()) {
+                return;
+            }
             if (key === extension_settings.translate.provider) {
                 $('#translate_key_button').toggleClass('success', !!secret_state[extension_settings.translate.provider]);
             }
@@ -425,10 +458,12 @@ export async function init() {
         });
     });
 
-    loadSettings();
-    mountTranslateBehaviorSummary();
     if (event_types?.APP_READY) {
-        eventSource.on(event_types.APP_READY, refreshTranslateBehaviorSummary);
+        eventSource.on(event_types.APP_READY, () => {
+            if (settingsDrawer.isMounted()) {
+                refreshTranslateBehaviorSummary();
+            }
+        });
     }
 
     eventSource.makeFirst(event_types.CHARACTER_MESSAGE_RENDERED, handleIncomingMessage);
@@ -454,7 +489,7 @@ export async function init() {
                 typeList: [ARGUMENT_TYPE.STRING],
                 isRequired: false,
                 acceptsMultiple: false,
-                enumProvider: () => Array.from(document.getElementById('translation_provider').querySelectorAll('option')).map((option) => new SlashCommandEnumValue(option.value, option.text, enumTypes.name, enumIcons.server)),
+                enumProvider: () => TRANSLATION_PROVIDERS.map(({ value, label }) => new SlashCommandEnumValue(value, label, enumTypes.name, enumIcons.server)),
             }),
         ],
         unnamedArgumentList: [

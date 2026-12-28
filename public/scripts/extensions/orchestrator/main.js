@@ -111,12 +111,7 @@ import {
 import {
     sanitizeAgendaWorkingProfile,
 } from './agenda-profile.js';
-import { runAgendaOrchestration } from './agenda-runtime.js';
-import { runSpecOrchestration } from './spec-runtime.js';
-import { runLoopOrchestration, attachNotesFloorState } from './loop-runtime.js';
-import { handleDirectorDispatch } from './director-runtime.js';
 import { createContentPayloadCache } from './director-content-payload.js';
-import { executeLoopTool } from './loop-tools.js';
 import {
     registerOrchestrationTool,
     unregisterOrchestrationTool,
@@ -732,6 +727,7 @@ async function runOrchestration(context, payload, messages, profile) {
         // "no name → no orch-preset filtering" is a valid runtime state; leave activeOrchPresetName = ''
     }
 
+    await context?.eventSource?.emit?.('luker.orchestrator.prepare-tools');
     if (String(profile?.mode || '') === ORCH_EXECUTION_MODE_LOOP) {
         // Loop mode: single-agent tool-call loop. The dispatcher sanitizes
         // here (rather than in the upstream `getEffectiveProfile` pipeline)
@@ -742,6 +738,7 @@ async function runOrchestration(context, payload, messages, profile) {
         // post-run capsule path (`buildCapsule` → `injectCapsuleToPayload`
         // → `storeCompletedOrchestrationSnapshot`) is reused unchanged.
         const loopProfile = sanitizeLoopProfile(profile);
+        const { runLoopOrchestration } = await import('./loop-runtime.js');
         const loopRun = await runLoopOrchestration(context, payload, loopProfile, {
             settings: extension_settings[MODULE_NAME],
             activeOrchPresetName,
@@ -762,8 +759,10 @@ async function runOrchestration(context, payload, messages, profile) {
         };
     }
     if (String(profile?.mode || '') === ORCH_EXECUTION_MODE_AGENDA || String(profile?.source || '') === 'agenda') {
+        const { runAgendaOrchestration } = await import('./agenda-runtime.js');
         return runAgendaOrchestration(context, payload, messages, profile, { activeOrchPresetName });
     }
+    const { runSpecOrchestration } = await import('./spec-runtime.js');
     return runSpecOrchestration(context, payload, messages, profile, { activeOrchPresetName });
 }
 
@@ -1578,6 +1577,17 @@ jQuery(() => {
                         } catch (_) { /* run may already have settled */ }
                     },
                 });
+
+                await context?.eventSource?.emit?.('luker.orchestrator.prepare-tools');
+                const [
+                    { handleDirectorDispatch },
+                    { executeLoopTool },
+                    { attachNotesFloorState },
+                ] = await Promise.all([
+                    import('./director-runtime.js'),
+                    import('./loop-tools.js'),
+                    import('./loop-runtime.js'),
+                ]);
 
                 await handleDirectorDispatch(eventData, {
                     profile,

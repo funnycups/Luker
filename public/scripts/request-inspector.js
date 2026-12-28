@@ -1,16 +1,33 @@
 /**
  * Request Inspector — DevTools-like Network panel for generation requests.
+ *
+ * The heavy inspector UI (`request-inspector-core.js`) is loaded on demand on
+ * first open so first paint only registers the toolbar button.
  */
 
 import { callGenericPopup, POPUP_TYPE } from './popup.js';
 import { getRequestHeaders } from '../script.js';
-import { createRequestInspector } from './request-inspector-core.js';
 
-export { createRequestInspector };
+let inspectorPromise = null;
 
-const inspector = createRequestInspector({ callGenericPopup, POPUP_TYPE, getRequestHeaders });
+function getInspector() {
+    if (!inspectorPromise) {
+        inspectorPromise = import('./request-inspector-core.js')
+            .then(({ createRequestInspector }) => createRequestInspector({
+                callGenericPopup,
+                POPUP_TYPE,
+                getRequestHeaders,
+            }))
+            .catch((error) => {
+                inspectorPromise = null;
+                throw error;
+            });
+    }
+    return inspectorPromise;
+}
 
 export async function openRequestInspector(requestId = '') {
+    const inspector = await getInspector();
     return inspector.openRequestInspector(requestId);
 }
 
@@ -22,7 +39,9 @@ jQuery(() => {
  </div>
  `);
 
-    $btn.on('click', () => openRequestInspector());
+    $btn.on('click', () => {
+        void openRequestInspector();
+    });
 
     const $logsBtn = $('#server_logs_button');
     if ($logsBtn.length) {

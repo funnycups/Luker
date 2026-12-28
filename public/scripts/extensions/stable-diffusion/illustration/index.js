@@ -279,9 +279,9 @@ export async function initIllustration(bridge) {
         if (workspace) openWorkspaceInPopup(workspace, { opts: { subview: 'studio' }, title: t`Image Generation` });
     };
 
+    $(document).off('click.sdWorkbench', '#sd_open_workbench_studio').on('click.sdWorkbench', '#sd_open_workbench_studio', openWorkbenchStudio);
     const studioButton = $('#sd_open_workbench_studio');
-    studioButton.off('click.sdWorkbench').on('click.sdWorkbench', openWorkbenchStudio);
-    if (!getWorkbenchApi(context)) {
+    if (studioButton.length > 0 && !getWorkbenchApi(context)) {
         studioButton.find('span').text(translate('Image Studio', 'sd_illustration_open_studio'));
         setElementVisible(document.getElementById('sd_comfy_iterate_workflow'), false);
     }

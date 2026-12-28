@@ -51,6 +51,10 @@ import {
     isElementInHiddenContainer,
     setElementVisible,
 } from '../../lens-shared/deferred-ui-refresh.js';
+import {
+    mountLazyExtensionDrawer,
+    unwrapRenderedDrawerHtml,
+} from '../../lib/lazy-extension-drawer.js';
 import { SlashCommandParser } from '../../slash-commands/SlashCommandParser.js';
 import { SlashCommand } from '../../slash-commands/SlashCommand.js';
 import {
@@ -1327,7 +1331,9 @@ function bindGenerationPresetControls() {
     });
 }
 
-async function loadSettings() {
+let sdSettingsDrawer = null;
+
+function initializeSdSettingsData() {
     // Initialize settings
     if (Object.keys(extension_settings.sd).length === 0) {
         Object.assign(extension_settings.sd, defaultSettings);
@@ -1376,14 +1382,7 @@ async function loadSettings() {
         delete extension_settings.sd.original_seed;
     }
 
-    applySettingsToUi();
-
-    toggleSourceControls();
-    addPromptTemplates();
     registerFunctionTool();
-
-    await loadSettingOptions();
-    await refreshLoraCatalog();
 }
 
 /**
@@ -1747,6 +1746,9 @@ export function createImageGenerationService() {
         async generate(req = {}) {
             return await generateServiceImage(req);
         },
+        ensureSettingsMounted() {
+            return sdSettingsDrawer ? sdSettingsDrawer.ensureMounted() : Promise.resolve();
+        },
     };
 }
 
@@ -2044,11 +2046,11 @@ async function refinePrompt(prompt, args = null) {
 
 async function onChatChanged() {
     if (this_chid === undefined || selected_group) {
-        setElementVisible(document.getElementById('sd_character_prompt_block'), false);
+        if (sdSettingsDrawer?.isMounted()) {
+            setElementVisible(document.getElementById('sd_character_prompt_block'), false);
+        }
         return;
     }
-
-    setElementVisible(document.getElementById('sd_character_prompt_block'), true);
 
     const key = getCharaFilename(this_chid);
     let characterPrompt = key ? (extension_settings.sd.character_prompts[key] || '') : '';
@@ -2068,6 +2070,11 @@ async function onChatChanged() {
         extension_settings.sd.character_negative_prompts[key] = negativePrompt;
     }
 
+    if (!sdSettingsDrawer?.isMounted()) {
+        return;
+    }
+
+    setElementVisible(document.getElementById('sd_character_prompt_block'), true);
     $('#sd_character_prompt').val(characterPrompt);
     $('#sd_character_negative_prompt').val(negativePrompt);
     $('#sd_character_prompt_share').prop('checked', hasSharedData);
@@ -2707,6 +2714,12 @@ function onStabilityStylePresetChange() {
 }
 
 async function changeComfyWorkflow(_, name) {
+    if (sdSettingsDrawer && !sdSettingsDrawer.isMounted()) {
+        await sdSettingsDrawer.ensureMounted();
+    }
+    if ($('#sd_comfy_workflow > [value]').length === 0) {
+        await loadComfyWorkflows();
+    }
     name = name.replace(/(\.json)?$/i, '.json');
     if ($(`#sd_comfy_workflow > [value="${name}"]`).length > 0) {
         extension_settings.sd.comfy_workflow = name;
@@ -7631,7 +7644,12 @@ export async function init() {
                 typeList: [ARGUMENT_TYPE.STRING],
                 isRequired: false,
                 forceEnum: true,
-                enumProvider: getSelectEnumProvider('sd_source', true),
+                enumProvider: () => {
+                    if (sdSettingsDrawer?.isMounted()) {
+                        return getSelectEnumProvider('sd_source', true)();
+                    }
+                    return Object.values(sources).map(value => new SlashCommandEnumValue(value));
+                },
             }),
         ],
         helpString: 'If an argument is provided, change the source of the image generation, e.g. <code>/imagine-source comfy</code>. Returns the current source.',
@@ -7642,6 +7660,9 @@ export async function init() {
             const isKnownSource = Object.keys(sources).includes(String(name));
             if (!isKnownSource) {
                 throw new Error('The value provided is not a valid image generation source.');
+            }
+            if (sdSettingsDrawer && !sdSettingsDrawer.isMounted()) {
+                await sdSettingsDrawer.ensureMounted();
             }
             const option = document.querySelector(`#sd_source [value="${name}"]`);
             if (!(option instanceof HTMLOptionElement)) {
@@ -7663,13 +7684,16 @@ export async function init() {
                 typeList: [ARGUMENT_TYPE.STRING],
                 isRequired: false,
                 forceEnum: true,
-                enumProvider: getSelectEnumProvider('sd_style', false),
+                enumProvider: () => (extension_settings.sd.styles || []).map(style => new SlashCommandEnumValue(style.name)),
             }),
         ],
         helpString: 'If an argument is provided, change the style of the image generation, e.g. <code>/imagine-style MyStyle</code>. Returns the current style.',
         callback: async (_args, name) => {
             if (!name) {
                 return extension_settings.sd.style;
+            }
+            if (sdSettingsDrawer && !sdSettingsDrawer.isMounted()) {
+                await sdSettingsDrawer.ensureMounted();
             }
             const option = document.querySelector(`#sd_style [value="${name}"]`);
             if (!(option instanceof HTMLOptionElement)) {
@@ -7724,284 +7748,349 @@ export async function init() {
         },
     }));
 
-    const template = await renderExtensionTemplateAsync('stable-diffusion', 'settings', defaultSettings);
-    $('#sd_container').append(template);
-    $('#sd_source').on('change', onSourceChange);
-    $('#sd_scale').on('input', onScaleInput);
-    $('#sd_steps').on('input', onStepsInput);
-    $('#sd_model').on('change', onModelChange);
-    $('#sd_vae').on('change', onVaeChange);
-    $('#sd_sampler').on('change', onSamplerChange);
-    $('#sd_resolution').on('change', onResolutionChange);
-    $('#sd_size_preset').on('change', onSizePresetChange);
-    $('#sd_default_aspect_ratio').on('change', onDefaultAspectRatioChange);
-    $('#sd_resolution_tier').on('change', onResolutionTierChange);
-    $('#sd_fixed_square_size').on('change', onFixedSquareSizeChange);
-    $('#sd_scheduler').on('change', onSchedulerChange);
-    $('#sd_prompt_prefix').on('input', onPromptPrefixInput);
-    $('#sd_negative_prompt').on('input', onNegativePromptInput);
-    $('#sd_width').on('input', onWidthInput);
-    $('#sd_height').on('input', onHeightInput);
-    $('#sd_horde_nsfw').on('input', onHordeNsfwInput);
-    $('#sd_horde_karras').on('input', onHordeKarrasInput);
-    $('#sd_horde_sanitize').on('input', onHordeSanitizeInput);
-    $('#sd_restore_faces').on('input', onRestoreFacesInput);
-    $('#sd_enable_hr').on('input', onHighResFixInput);
-    $('#sd_adetailer_face').on('change', onADetailerFaceChange);
-    $('#sd_refine_mode').on('input', onRefineModeInput);
-    $('#sd_character_prompt').on('input', onCharacterPromptInput);
-    $('#sd_character_negative_prompt').on('input', onCharacterNegativePromptInput);
-    $('#sd_auto_validate').on('click', validateAutoUrl);
-    $('#sd_auto_url').on('input', onAutoUrlInput);
-    $('#sd_auto_auth').on('input', onAutoAuthInput);
-    $('#sd_sdcpp_validate').on('click', validateSdcppUrl);
-    $('#sd_sdcpp_url').on('input', onSdcppUrlInput);
-    $('#sd_drawthings_validate').on('click', validateDrawthingsUrl);
-    $('#sd_drawthings_url').on('input', onDrawthingsUrlInput);
-    $('#sd_drawthings_auth').on('input', onDrawthingsAuthInput);
-    $('#sd_custom_url').on('input', onCustomUrlInput);
-    $('#sd_custom_params').on('input', onCustomParamsInput);
-    $('#sd_vlad_validate').on('click', validateVladUrl);
-    $('#sd_vlad_url').on('input', onVladUrlInput);
-    $('#sd_vlad_auth').on('input', onVladAuthInput);
-    $('#sd_hr_upscaler').on('change', onHrUpscalerChange);
-    $('#sd_hr_scale').on('input', onHrScaleInput);
-    $('#sd_denoising_strength').on('input', onDenoisingStrengthInput);
-    $('#sd_hr_second_pass_steps').on('input', onHrSecondPassStepsInput);
-    $('#sd_novel_anlas_guard').on('input', onNovelAnlasGuardInput);
-    $('#sd_novel_view_anlas').on('click', onViewAnlasClick);
-    $('#sd_novel_sm').on('input', onNovelSmInput);
-    $('#sd_novel_sm_dyn').on('input', onNovelSmDynInput);
-    $('#sd_novel_decrisper').on('input', onNovelDecrisperInput);
-    $('#sd_novel_variety_boost').on('input', onNovelVarietyBoostInput);
-    $('#sd_pollinations_enhance').on('input', onPollinationsEnhanceInput);
-    $('#sd_comfy_type').on('change', onComfyTypeChange);
-    $('#sd_comfy_validate').on('click', validateComfyUrl);
-    $('#sd_comfy_runpod_validate').on('click', validateComfyRunPodUrl);
-    $('#sd_comfy_url').on('input', onComfyUrlInput);
-    $('#sd_comfy_url').on('change', onComfyUrlChange);
-    $('#sd_comfy_runpod_url').on('input', onComfyRunPodUrlInput);
-    $('#sd_comfy_workflow').on('change', onComfyWorkflowChange);
-    $('#sd_comfy_open_workflow_editor').on('click', onComfyOpenWorkflowEditorClick);
-    $('#sd_comfy_iterate_workflow').on('click', onComfyIterateWorkflowClick);
-    $('#sd_comfy_new_workflow').on('click', onComfyNewWorkflowClick);
-    $('#sd_comfy_rename_workflow').on('click', onComfyRenameWorkflowClick);
-    $('#sd_comfy_delete_workflow').on('click', onComfyDeleteWorkflowClick);
-    $('#sd_style').on('change', onStyleSelect);
-    $('#sd_save_style').on('click', onSaveStyleClick);
-    $('#sd_rename_style').on('click', onRenameStyleClick);
-    $('#sd_delete_style').on('click', onDeleteStyleClick);
-    setElementVisible(document.getElementById('sd_character_prompt_block'), false);
-    $('#sd_interactive_mode').on('input', onInteractiveModeInput);
-    $('#sd_openai_style').on('change', onOpenAiStyleSelect);
-    $('#sd_openai_quality').on('change', onOpenAiQualitySelect);
-    $('#sd_openai_duration').on('input', onOpenAiDurationSelect);
-    $('#sd_multimodal_captioning').on('input', onMultimodalCaptioningInput);
-    $('#sd_snap').on('input', onSnapInput);
-    $('#sd_minimal_prompt_processing').on('input', onMinimalPromptProcessing);
-    $('#sd_clip_skip').on('input', onClipSkipInput);
-    $('#sd_seed').on('input', onSeedInput);
-    $('#sd_character_prompt_share').on('input', onCharacterPromptShareInput);
-    $('#sd_free_extend').on('input', onFreeExtendInput);
-    $('#sd_wand_visible').on('input', onWandVisibleInput);
-    $('#sd_command_visible').on('input', onCommandVisibleInput);
-    $('#sd_interactive_visible').on('input', onInteractiveVisibleInput);
-    $('#sd_tool_visible').on('input', onToolVisibleInput);
-    $('#sd_swap_dimensions').on('click', onSwapDimensionsClick);
-    $('#sd_stability_style_preset').on('change', onStabilityStylePresetChange);
-    $('#sd_huggingface_model_id').on('input', onHFModelInput);
-    $('#sd_function_tool').on('input', onFunctionToolInput);
-    $('#sd_bfl_upsampling').on('input', onBflUpsamplingInput);
+    initializeSdSettingsData();
+    generationPresetState.bucket = initializeGenerationPresets();
 
-    $('#sd_minimax_endpoint').on('change', function () {
-        extension_settings.sd.minimax_endpoint = String($(this).val() || 'global');
-        saveSettingsDebounced();
-    });
+    const mountSdSettingsContent = async (contentHost, { shellEl }) => {
+        const template = await renderExtensionTemplateAsync('stable-diffusion', 'settings', defaultSettings);
+        unwrapRenderedDrawerHtml(template, contentHost, { shellEl });
+        $('#sd_source').on('change', onSourceChange);
+        $('#sd_scale').on('input', onScaleInput);
+        $('#sd_steps').on('input', onStepsInput);
+        $('#sd_model').on('change', onModelChange);
+        $('#sd_vae').on('change', onVaeChange);
+        $('#sd_sampler').on('change', onSamplerChange);
+        $('#sd_resolution').on('change', onResolutionChange);
+        $('#sd_size_preset').on('change', onSizePresetChange);
+        $('#sd_default_aspect_ratio').on('change', onDefaultAspectRatioChange);
+        $('#sd_resolution_tier').on('change', onResolutionTierChange);
+        $('#sd_fixed_square_size').on('change', onFixedSquareSizeChange);
+        $('#sd_scheduler').on('change', onSchedulerChange);
+        $('#sd_prompt_prefix').on('input', onPromptPrefixInput);
+        $('#sd_negative_prompt').on('input', onNegativePromptInput);
+        $('#sd_width').on('input', onWidthInput);
+        $('#sd_height').on('input', onHeightInput);
+        $('#sd_horde_nsfw').on('input', onHordeNsfwInput);
+        $('#sd_horde_karras').on('input', onHordeKarrasInput);
+        $('#sd_horde_sanitize').on('input', onHordeSanitizeInput);
+        $('#sd_restore_faces').on('input', onRestoreFacesInput);
+        $('#sd_enable_hr').on('input', onHighResFixInput);
+        $('#sd_adetailer_face').on('change', onADetailerFaceChange);
+        $('#sd_refine_mode').on('input', onRefineModeInput);
+        $('#sd_character_prompt').on('input', onCharacterPromptInput);
+        $('#sd_character_negative_prompt').on('input', onCharacterNegativePromptInput);
+        $('#sd_auto_validate').on('click', validateAutoUrl);
+        $('#sd_auto_url').on('input', onAutoUrlInput);
+        $('#sd_auto_auth').on('input', onAutoAuthInput);
+        $('#sd_sdcpp_validate').on('click', validateSdcppUrl);
+        $('#sd_sdcpp_url').on('input', onSdcppUrlInput);
+        $('#sd_drawthings_validate').on('click', validateDrawthingsUrl);
+        $('#sd_drawthings_url').on('input', onDrawthingsUrlInput);
+        $('#sd_drawthings_auth').on('input', onDrawthingsAuthInput);
+        $('#sd_custom_url').on('input', onCustomUrlInput);
+        $('#sd_custom_params').on('input', onCustomParamsInput);
+        $('#sd_vlad_validate').on('click', validateVladUrl);
+        $('#sd_vlad_url').on('input', onVladUrlInput);
+        $('#sd_vlad_auth').on('input', onVladAuthInput);
+        $('#sd_hr_upscaler').on('change', onHrUpscalerChange);
+        $('#sd_hr_scale').on('input', onHrScaleInput);
+        $('#sd_denoising_strength').on('input', onDenoisingStrengthInput);
+        $('#sd_hr_second_pass_steps').on('input', onHrSecondPassStepsInput);
+        $('#sd_novel_anlas_guard').on('input', onNovelAnlasGuardInput);
+        $('#sd_novel_view_anlas').on('click', onViewAnlasClick);
+        $('#sd_novel_sm').on('input', onNovelSmInput);
+        $('#sd_novel_sm_dyn').on('input', onNovelSmDynInput);
+        $('#sd_novel_decrisper').on('input', onNovelDecrisperInput);
+        $('#sd_novel_variety_boost').on('input', onNovelVarietyBoostInput);
+        $('#sd_pollinations_enhance').on('input', onPollinationsEnhanceInput);
+        $('#sd_comfy_type').on('change', onComfyTypeChange);
+        $('#sd_comfy_validate').on('click', validateComfyUrl);
+        $('#sd_comfy_runpod_validate').on('click', validateComfyRunPodUrl);
+        $('#sd_comfy_url').on('input', onComfyUrlInput);
+        $('#sd_comfy_url').on('change', onComfyUrlChange);
+        $('#sd_comfy_runpod_url').on('input', onComfyRunPodUrlInput);
+        $('#sd_comfy_workflow').on('change', onComfyWorkflowChange);
+        $('#sd_comfy_open_workflow_editor').on('click', onComfyOpenWorkflowEditorClick);
+        $('#sd_comfy_iterate_workflow').on('click', onComfyIterateWorkflowClick);
+        $('#sd_comfy_new_workflow').on('click', onComfyNewWorkflowClick);
+        $('#sd_comfy_rename_workflow').on('click', onComfyRenameWorkflowClick);
+        $('#sd_comfy_delete_workflow').on('click', onComfyDeleteWorkflowClick);
+        $('#sd_style').on('change', onStyleSelect);
+        $('#sd_save_style').on('click', onSaveStyleClick);
+        $('#sd_rename_style').on('click', onRenameStyleClick);
+        $('#sd_delete_style').on('click', onDeleteStyleClick);
+        setElementVisible(document.getElementById('sd_character_prompt_block'), false);
+        $('#sd_interactive_mode').on('input', onInteractiveModeInput);
+        $('#sd_openai_style').on('change', onOpenAiStyleSelect);
+        $('#sd_openai_quality').on('change', onOpenAiQualitySelect);
+        $('#sd_openai_duration').on('input', onOpenAiDurationSelect);
+        $('#sd_multimodal_captioning').on('input', onMultimodalCaptioningInput);
+        $('#sd_snap').on('input', onSnapInput);
+        $('#sd_minimal_prompt_processing').on('input', onMinimalPromptProcessing);
+        $('#sd_clip_skip').on('input', onClipSkipInput);
+        $('#sd_seed').on('input', onSeedInput);
+        $('#sd_character_prompt_share').on('input', onCharacterPromptShareInput);
+        $('#sd_free_extend').on('input', onFreeExtendInput);
+        $('#sd_wand_visible').on('input', onWandVisibleInput);
+        $('#sd_command_visible').on('input', onCommandVisibleInput);
+        $('#sd_interactive_visible').on('input', onInteractiveVisibleInput);
+        $('#sd_tool_visible').on('input', onToolVisibleInput);
+        $('#sd_swap_dimensions').on('click', onSwapDimensionsClick);
+        $('#sd_stability_style_preset').on('change', onStabilityStylePresetChange);
+        $('#sd_huggingface_model_id').on('input', onHFModelInput);
+        $('#sd_function_tool').on('input', onFunctionToolInput);
+        $('#sd_bfl_upsampling').on('input', onBflUpsamplingInput);
 
-    $('#sd_minimax_optimizer').on('input', function () {
-        extension_settings.sd.minimax_optimizer = !!$(this).prop('checked');
-        saveSettingsDebounced();
-    });
-
-    $('#sd_minimax_style_type').on('change', function () {
-        extension_settings.sd.minimax_style_type = String($(this).val() || '漫画');
-        saveSettingsDebounced();
-    });
-
-    $('#sd_google_api').on('input', function () {
-        extension_settings.sd.google_api = String($(this).val());
-        refreshSdConnectionProfileUi();
-        applyCapabilityVisibility({ preserveFocused: true });
-        saveSettingsDebounced();
-        notifySdUiSettingsUpdated();
-    });
-    $('#sd_connection_profile').on('change', async function () {
-        extension_settings.sd.connection_profile = String($(this).val() || '');
-        refreshSdConnectionProfileUi();
-        applyCapabilityVisibility({ preserveFocused: true });
-        syncGenerationPresetFromUi('connection_profile');
-        saveSettingsDebounced();
-        await loadSettingOptions();
-        notifySdUiSettingsUpdated();
-    });
-    $('#sd_novel_url').on('input', function () {
-        extension_settings.sd.novel_url = String($(this).val() || '').trim();
-        saveSettingsDebounced();
-    });
-    $('#sd_chat_image_url').on('input', function () {
-        extension_settings.sd.chat_image_url = String($(this).val() || '').trim();
-        saveSettingsDebounced();
-    });
-    $('#sd_chat_image_custom_model').on('input', function () {
-        const value = String($(this).val() || '').trim();
-        if (extension_settings.sd.source === sources.chat_image) {
-            extension_settings.sd.model = value;
-            if (value && $(`#sd_model option[value="${CSS.escape(value)}"]`).length === 0) {
-                const opt = document.createElement('option');
-                opt.value = value;
-                opt.text = value;
-                $('#sd_model').append(opt);
-            }
-            $('#sd_model').val(value);
-            syncGenerationPresetFromUi('model');
+        $('#sd_minimax_endpoint').on('change', function () {
+            extension_settings.sd.minimax_endpoint = String($(this).val() || 'global');
             saveSettingsDebounced();
+        });
+
+        $('#sd_minimax_optimizer').on('input', function () {
+            extension_settings.sd.minimax_optimizer = !!$(this).prop('checked');
+            saveSettingsDebounced();
+        });
+
+        $('#sd_minimax_style_type').on('change', function () {
+            extension_settings.sd.minimax_style_type = String($(this).val() || '漫画');
+            saveSettingsDebounced();
+        });
+
+        $('#sd_google_api').on('input', function () {
+            extension_settings.sd.google_api = String($(this).val());
+            refreshSdConnectionProfileUi();
             applyCapabilityVisibility({ preserveFocused: true });
-            renderReferenceConfigWarnings();
+            saveSettingsDebounced();
             notifySdUiSettingsUpdated();
-        }
-    });
-    $('#sd_character_reference_enabled').on('input change', function () {
-        const enabled = Boolean($(this).prop('checked'));
-        extension_settings.sd.character_reference_enabled = enabled;
-        syncCharacterReferenceModeRowVisibility(enabled);
-        syncGenerationPresetFromUi('character_reference_enabled');
-        saveSettingsDebounced();
-        renderReferenceConfigWarnings();
-    });
-    $('#sd_character_reference_mode').on('change', function () {
-        const normalized = normalizeReferenceSettings({
-            ...extension_settings.sd,
-            character_reference_mode: String($(this).val() || ''),
         });
-        extension_settings.sd.character_reference_mode = normalized.character_reference_mode;
-        syncGenerationPresetFromUi('character_reference_mode');
-        saveSettingsDebounced();
-        renderReferenceConfigWarnings();
-    });
-    $('#sd_img2img_enabled').on('input change', function () {
-        extension_settings.sd.img2img_enabled = Boolean($(this).prop('checked'));
-        syncGenerationPresetFromUi('img2img_enabled');
-        saveSettingsDebounced();
-        renderReferenceConfigWarnings();
-    });
-    $('#sd_style_references_enabled').on('input change', function () {
-        extension_settings.sd.style_references_enabled = Boolean($(this).prop('checked'));
-        syncStyleReferenceListDisabledState();
-        syncGenerationPresetFromUi('style_references_enabled');
-        saveSettingsDebounced();
-        renderReferenceConfigWarnings();
-    });
-    $('#sd_style_ref_upload').on('click', () => {
-        $('#sd_style_ref_file').trigger('click');
-    });
-    $('#sd_style_ref_file').on('change', async function () {
-        const file = this.files?.[0];
-        this.value = '';
-        if (!file) {
-            return;
-        }
-        try {
-            if (file.name.toLowerCase().endsWith('.naiv4vibe')) {
-                const rawText = await file.text();
-                const response = await fetch('/api/novelai/import-vibe', {
-                    method: 'POST',
-                    headers: getRequestHeaders(),
-                    body: JSON.stringify({ fileName: file.name, content: rawText }),
-                });
-                if (!response.ok) {
-                    throw new Error(await response.text());
+        $('#sd_connection_profile').on('change', async function () {
+            extension_settings.sd.connection_profile = String($(this).val() || '');
+            refreshSdConnectionProfileUi();
+            applyCapabilityVisibility({ preserveFocused: true });
+            syncGenerationPresetFromUi('connection_profile');
+            saveSettingsDebounced();
+            await loadSettingOptions();
+            notifySdUiSettingsUpdated();
+        });
+        $('#sd_novel_url').on('input', function () {
+            extension_settings.sd.novel_url = String($(this).val() || '').trim();
+            saveSettingsDebounced();
+        });
+        $('#sd_chat_image_url').on('input', function () {
+            extension_settings.sd.chat_image_url = String($(this).val() || '').trim();
+            saveSettingsDebounced();
+        });
+        $('#sd_chat_image_custom_model').on('input', function () {
+            const value = String($(this).val() || '').trim();
+            if (extension_settings.sd.source === sources.chat_image) {
+                extension_settings.sd.model = value;
+                if (value && $(`#sd_model option[value="${CSS.escape(value)}"]`).length === 0) {
+                    const opt = document.createElement('option');
+                    opt.value = value;
+                    opt.text = value;
+                    $('#sd_model').append(opt);
                 }
-                const data = await response.json();
-                extension_settings.sd.style_references.push({
-                    imagePath: data.imagePath,
-                    strength: Number.isFinite(Number(data.strength)) ? Number(data.strength) : 0.6,
-                });
-            } else {
-                const reader = new FileReader();
-                const dataUrl = await new Promise((resolve, reject) => {
-                    reader.onload = () => resolve(String(reader.result || ''));
-                    reader.onerror = () => reject(reader.error || new Error('Failed to read image file.'));
-                    reader.readAsDataURL(file);
-                });
-                const match = /^data:image\/([a-zA-Z0-9+.-]+);base64,(.+)$/.exec(dataUrl);
-                if (!match) {
-                    throw new Error('Selected file is not a valid image.');
-                }
-                const format = match[1] === 'jpeg' ? 'jpg' : match[1];
-                const response = await fetch('/api/images/upload', {
-                    method: 'POST',
-                    headers: getRequestHeaders(),
-                    body: JSON.stringify({
-                        image: match[2],
-                        format,
-                        ch_name: '_style_references',
-                    }),
-                });
-                if (!response.ok) {
-                    throw new Error(await response.text());
-                }
-                const data = await response.json();
-                extension_settings.sd.style_references.push({
-                    imagePath: data.path,
-                    strength: 0.6,
-                });
+                $('#sd_model').val(value);
+                syncGenerationPresetFromUi('model');
+                saveSettingsDebounced();
+                applyCapabilityVisibility({ preserveFocused: true });
+                renderReferenceConfigWarnings();
+                notifySdUiSettingsUpdated();
             }
-            if (!extension_settings.sd.style_references_enabled) {
-                extension_settings.sd.style_references_enabled = true;
-                $('#sd_style_references_enabled').prop('checked', true);
-            }
-            renderStyleReferencesList();
-            syncGenerationPresetFromUi('style_references');
+        });
+        $('#sd_character_reference_enabled').on('input change', function () {
+            const enabled = Boolean($(this).prop('checked'));
+            extension_settings.sd.character_reference_enabled = enabled;
+            syncCharacterReferenceModeRowVisibility(enabled);
+            syncGenerationPresetFromUi('character_reference_enabled');
             saveSettingsDebounced();
             renderReferenceConfigWarnings();
-        } catch (error) {
-            toastr.error(String(error?.message || error), t`Image Generation`);
-        }
-    });
-    $('#sd_google_enhance').on('input', function () {
-        extension_settings.sd.google_enhance = $(this).prop('checked');
-        saveSettingsDebounced();
-    });
-    $('#sd_google_duration').on('input', function () {
-        extension_settings.sd.google_duration = Number($(this).val());
-        saveSettingsDebounced();
-    });
-    $('#sd_models_refresh').on('click', async () => {
-        await loadModels();
-    });
-    $('#sd_electronhub_quality').on('change', function () {
-        extension_settings.sd.electronhub_quality = String($(this).val());
-        saveSettingsDebounced();
-    });
-    $('#sd_openai_quality_gpt').on('input', function () {
-        extension_settings.sd.openai_quality_gpt = String($(this).val());
-        saveSettingsDebounced();
-    });
-
-    if (!CSS.supports('field-sizing', 'content')) {
-        $('.sd_settings .inline-drawer-toggle').on('click', function () {
-            initScrollHeight($('#sd_prompt_prefix'));
-            initScrollHeight($('#sd_negative_prompt'));
-            initScrollHeight($('#sd_character_prompt'));
-            initScrollHeight($('#sd_character_negative_prompt'));
         });
-    }
+        $('#sd_character_reference_mode').on('change', function () {
+            const normalized = normalizeReferenceSettings({
+                ...extension_settings.sd,
+                character_reference_mode: String($(this).val() || ''),
+            });
+            extension_settings.sd.character_reference_mode = normalized.character_reference_mode;
+            syncGenerationPresetFromUi('character_reference_mode');
+            saveSettingsDebounced();
+            renderReferenceConfigWarnings();
+        });
+        $('#sd_img2img_enabled').on('input change', function () {
+            extension_settings.sd.img2img_enabled = Boolean($(this).prop('checked'));
+            syncGenerationPresetFromUi('img2img_enabled');
+            saveSettingsDebounced();
+            renderReferenceConfigWarnings();
+        });
+        $('#sd_style_references_enabled').on('input change', function () {
+            extension_settings.sd.style_references_enabled = Boolean($(this).prop('checked'));
+            syncStyleReferenceListDisabledState();
+            syncGenerationPresetFromUi('style_references_enabled');
+            saveSettingsDebounced();
+            renderReferenceConfigWarnings();
+        });
+        $('#sd_style_ref_upload').on('click', () => {
+            $('#sd_style_ref_file').trigger('click');
+        });
+        $('#sd_style_ref_file').on('change', async function () {
+            const file = this.files?.[0];
+            this.value = '';
+            if (!file) {
+                return;
+            }
+            try {
+                if (file.name.toLowerCase().endsWith('.naiv4vibe')) {
+                    const rawText = await file.text();
+                    const response = await fetch('/api/novelai/import-vibe', {
+                        method: 'POST',
+                        headers: getRequestHeaders(),
+                        body: JSON.stringify({ fileName: file.name, content: rawText }),
+                    });
+                    if (!response.ok) {
+                        throw new Error(await response.text());
+                    }
+                    const data = await response.json();
+                    extension_settings.sd.style_references.push({
+                        imagePath: data.imagePath,
+                        strength: Number.isFinite(Number(data.strength)) ? Number(data.strength) : 0.6,
+                    });
+                } else {
+                    const reader = new FileReader();
+                    const dataUrl = await new Promise((resolve, reject) => {
+                        reader.onload = () => resolve(String(reader.result || ''));
+                        reader.onerror = () => reject(reader.error || new Error('Failed to read image file.'));
+                        reader.readAsDataURL(file);
+                    });
+                    const match = /^data:image\/([a-zA-Z0-9+.-]+);base64,(.+)$/.exec(dataUrl);
+                    if (!match) {
+                        throw new Error('Selected file is not a valid image.');
+                    }
+                    const format = match[1] === 'jpeg' ? 'jpg' : match[1];
+                    const response = await fetch('/api/images/upload', {
+                        method: 'POST',
+                        headers: getRequestHeaders(),
+                        body: JSON.stringify({
+                            image: match[2],
+                            format,
+                            ch_name: '_style_references',
+                        }),
+                    });
+                    if (!response.ok) {
+                        throw new Error(await response.text());
+                    }
+                    const data = await response.json();
+                    extension_settings.sd.style_references.push({
+                        imagePath: data.path,
+                        strength: 0.6,
+                    });
+                }
+                if (!extension_settings.sd.style_references_enabled) {
+                    extension_settings.sd.style_references_enabled = true;
+                    $('#sd_style_references_enabled').prop('checked', true);
+                }
+                renderStyleReferencesList();
+                syncGenerationPresetFromUi('style_references');
+                saveSettingsDebounced();
+                renderReferenceConfigWarnings();
+            } catch (error) {
+                toastr.error(String(error?.message || error), t`Image Generation`);
+            }
+        });
+        $('#sd_google_enhance').on('input', function () {
+            extension_settings.sd.google_enhance = $(this).prop('checked');
+            saveSettingsDebounced();
+        });
+        $('#sd_google_duration').on('input', function () {
+            extension_settings.sd.google_duration = Number($(this).val());
+            saveSettingsDebounced();
+        });
+        $('#sd_models_refresh').on('click', async () => {
+            await loadModels();
+        });
+        $('#sd_electronhub_quality').on('change', function () {
+            extension_settings.sd.electronhub_quality = String($(this).val());
+            saveSettingsDebounced();
+        });
+        $('#sd_openai_quality_gpt').on('input', function () {
+            extension_settings.sd.openai_quality_gpt = String($(this).val());
+            saveSettingsDebounced();
+        });
 
-    for (const [key, value] of Object.entries(resolutionOptions)) {
-        const option = document.createElement('option');
-        option.value = key;
-        option.text = value.name;
-        $('#sd_resolution').append(option);
+        if (!CSS.supports('field-sizing', 'content')) {
+            $('.sd_settings .inline-drawer-toggle').on('click', function () {
+                initScrollHeight($('#sd_prompt_prefix'));
+                initScrollHeight($('#sd_negative_prompt'));
+                initScrollHeight($('#sd_character_prompt'));
+                initScrollHeight($('#sd_character_negative_prompt'));
+            });
+        }
+
+        for (const [key, value] of Object.entries(resolutionOptions)) {
+            const option = document.createElement('option');
+            option.value = key;
+            option.text = value.name;
+            $('#sd_resolution').append(option);
+        }
+
+        applySettingsToUi();
+        toggleSourceControls();
+        addPromptTemplates();
+        refreshGenerationPresetOptions();
+        bindGenerationPresetControls();
+        mountSdModeSummary();
+        mountSdSizingAndPrefixSummaries();
+        if (!getContext()?.getExtensionApi?.('workbench')) {
+            $('#sd_open_workbench_studio span').text(translate('Image Studio', 'sd_illustration_open_studio'));
+            setElementVisible(document.getElementById('sd_comfy_iterate_workflow'), false);
+        }
+        $('#sd_legacy_triggers_drawer').on('toggle', () => {
+            sdModeSummary?.refresh();
+        });
+        if (this_chid !== undefined && !selected_group) {
+            const key = getCharaFilename(this_chid);
+            const context = getContext();
+            const character = context?.characters?.[this_chid];
+            const characterPrompt = key ? (extension_settings.sd.character_prompts[key] || '') : '';
+            const negativePrompt = key ? (extension_settings.sd.character_negative_prompts[key] || '') : '';
+            setElementVisible(document.getElementById('sd_character_prompt_block'), true);
+            $('#sd_character_prompt').val(characterPrompt);
+            $('#sd_character_negative_prompt').val(negativePrompt);
+            $('#sd_character_prompt_share').prop('checked', hasSharedCharacterPrompt(character));
+            await adjustElementScrollHeight();
+        }
+        void Promise.all([
+            loadSettingOptions(),
+            refreshLoraCatalog(),
+        ]);
+    };
+
+    if (document.getElementById('sd_container')) {
+        sdSettingsDrawer = mountLazyExtensionDrawer({
+            container: '#sd_container',
+            wrapperClass: 'sd_settings',
+            title: 'Image Generation',
+            titleI18n: 'Image Generation',
+            mountContent: mountSdSettingsContent,
+        });
+        const headerBold = sdSettingsDrawer.drawerEl.querySelector('.inline-drawer-toggle b');
+        if (headerBold) {
+            const titleText = headerBold.textContent || 'Image Generation';
+            headerBold.textContent = '';
+            headerBold.removeAttribute('data-i18n');
+            const titleSpan = document.createElement('span');
+            titleSpan.setAttribute('data-i18n', 'Image Generation');
+            titleSpan.textContent = titleText;
+            const notesLink = document.createElement('a');
+            notesLink.href = 'https://docs.sillytavern.app/extensions/stable-diffusion/';
+            notesLink.className = 'notes-link';
+            notesLink.target = '_blank';
+            const notesSpan = document.createElement('span');
+            notesSpan.className = 'note-link-span';
+            notesSpan.textContent = '?';
+            notesLink.appendChild(notesSpan);
+            headerBold.appendChild(titleSpan);
+            headerBold.appendChild(notesLink);
+        }
     }
 
     eventSource.on(event_types.CHAT_CHANGED, onChatChanged);
@@ -8011,6 +8100,10 @@ export async function init() {
         eventSource.on(event, async (/** @type {string} */ key) => {
             const expectedKey = DIRECT_SECRET_KEY_BY_SOURCE(extension_settings.sd.source, extension_settings.sd);
             if (!expectedKey || expectedKey !== key) {
+                return;
+            }
+            if (!sdSettingsDrawer?.isMounted()) {
+                notifySdCapabilitiesUpdated();
                 return;
             }
             refreshSdConnectionProfileUi({ preserveFocused: true });
@@ -8073,6 +8166,12 @@ export async function init() {
         },
     });
     const scheduleSdUiRefresh = (mask, { notifyCapabilitiesWhenDeferred = false } = {}) => {
+        if (!sdSettingsDrawer?.isMounted()) {
+            if (notifyCapabilitiesWhenDeferred) {
+                notifySdCapabilitiesUpdated();
+            }
+            return;
+        }
         pendingSdRefreshMask |= mask;
         const active = sdUiRefreshController.schedule();
         if (!active && notifyCapabilitiesWhenDeferred) {
@@ -8086,12 +8185,7 @@ export async function init() {
         });
     });
 
-    await loadSettings();
-    generationPresetState.bucket = initializeGenerationPresets();
-    refreshGenerationPresetOptions();
-    bindGenerationPresetControls();
-    mountSdModeSummary();
-    mountSdSizingAndPrefixSummaries();
+    await refreshLoraCatalog();
     [
         event_types.MAIN_API_CHANGED,
         event_types.CHATCOMPLETION_SOURCE_CHANGED,
@@ -8120,14 +8214,14 @@ export async function init() {
         });
     });
     $('.sd_settings .inline-drawer-toggle').on('click', () => {
+        if (!sdSettingsDrawer?.isMounted()) {
+            return;
+        }
         if (sdUiRefreshController.isDirty()) {
             sdUiRefreshController.flushIfDirty();
         } else if (!isElementInHiddenContainer(getSdSettingsContent())) {
             refreshSdSummaries();
         }
-    });
-    $('#sd_legacy_triggers_drawer').on('toggle', () => {
-        sdModeSummary?.refresh();
     });
     $('#openai_function_calling').on('input', () => {
         sdModeSummary?.refresh();

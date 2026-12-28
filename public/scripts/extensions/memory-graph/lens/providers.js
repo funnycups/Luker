@@ -82,9 +82,12 @@ export async function buildMemorySnapshot(ctx, deps = {}) {
         out.types = schema.length;
     }
 
-    if (out.enabled && activeChatId(ctx) && typeof ensureMemoryStoreLoaded === 'function' && typeof getMemoryGraphReadApi === 'function') {
+    if (out.enabled && activeChatId(ctx) && typeof ensureMemoryStoreLoaded === 'function') {
+        const readApiFactory = typeof getMemoryGraphReadApi === 'function'
+            ? getMemoryGraphReadApi
+            : (await import('../read-api.js')).getMemoryGraphReadApi;
         const store = await ensureMemoryStoreLoaded(ctx);
-        const read = store ? getMemoryGraphReadApi(store, ctx) : null;
+        const read = store && typeof readApiFactory === 'function' ? readApiFactory(store, ctx) : null;
         const nodes = read?.listNodes?.({ activeOnly: false }) || [];
         out.nodes = nodes.length;
         const countsByType = {};

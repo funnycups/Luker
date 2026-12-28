@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { DOMPurify, MarkdownIt, hljs, katex } from '../../lib.js';
+import { DOMPurify, MarkdownIt, getKatex, getLoadedKatex, hljs } from '../../lib.js';
 
 const KATEX_TOP_LEVEL_ENVS = new Set([
     'align',
@@ -60,7 +60,68 @@ const KATEX_ROOT_CLASSES = new Set([
     'katex',
     'katex-display',
     'katex-error',
+    'katex-pending',
 ]);
+
+function escapeMathHtml(str) {
+    return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+}
+
+let katexHydrationScheduled = false;
+
+/**
+ * Replaces any `.katex-pending` placeholders in `root` with rendered KaTeX HTML
+ * once the lazy KaTeX chunk is loaded.
+ * @param {ParentNode} [root=globalThis.document]
+ * @param {any} [katexLib=getLoadedKatex()]
+ */
+export function hydratePendingKatexElements(root = globalThis.document, katexLib = getLoadedKatex()) {
+    if (!root || typeof root.querySelectorAll !== 'function' || !katexLib || typeof katexLib.renderToString !== 'function') {
+        return;
+    }
+    const nodes = root.querySelectorAll('.katex-pending[data-katex-tex]');
+    for (const node of nodes) {
+        const tex = node.getAttribute('data-katex-tex') ?? '';
+        const displayMode = node.getAttribute('data-katex-display') === '1';
+        const rendered = katexLib.renderToString(tex, {
+            displayMode,
+            throwOnError: false,
+            strict: 'ignore',
+            trust: false,
+            output: 'htmlAndMathml',
+        });
+        const clean = DOMPurify && typeof DOMPurify.sanitize === 'function'
+            ? DOMPurify.sanitize(rendered, { USE_PROFILES: { html: true, svg: true, mathMl: true } })
+            : rendered;
+        const tpl = (root.ownerDocument || globalThis.document)?.createElement?.('template');
+        if (!tpl) continue;
+        tpl.innerHTML = clean;
+        node.replaceWith(tpl.content);
+    }
+}
+
+function scheduleKatexHydration() {
+    if (katexHydrationScheduled || typeof getKatex !== 'function' || typeof globalThis.document === 'undefined') {
+        return;
+    }
+    katexHydrationScheduled = true;
+    getKatex()
+        .then((mod) => {
+            hydratePendingKatexElements(globalThis.document, mod);
+            // Catch placeholders rendered into microtasks/same frame right after load.
+            if (typeof globalThis.requestAnimationFrame === 'function') {
+                globalThis.requestAnimationFrame(() => hydratePendingKatexElements(globalThis.document, mod));
+            }
+        })
+        .catch((error) => {
+            katexHydrationScheduled = false;
+            console.error('[markdown-renderer] Failed to load KaTeX chunk:', error);
+        });
+}
 
 /**
  * Returns true when `node` is a legitimate KaTeX output element whose class
@@ -91,14 +152,24 @@ export function isKatexSanitizeExemptElement(node, rawClassValue = '') {
 }
 
 /**
- * Renders a LaTeX expression to KaTeX HTML+MathML synchronously.
+ * Renders a LaTeX expression to KaTeX HTML+MathML synchronously when KaTeX is
+ * loaded, or emits a `.katex-pending` placeholder and schedules lazy KaTeX
+ * hydration on first math encounter in the browser.
  *
  * @param {string} tex
- * @param {{ displayMode?: boolean, katexLib?: typeof katex }} [options]
+ * @param {{ displayMode?: boolean, katexLib?: any }} [options]
  * @returns {string}
  */
-export function renderKatexMath(tex, { displayMode = false, katexLib = katex } = {}) {
-    return katexLib.renderToString(String(tex ?? ''), {
+export function renderKatexMath(tex, { displayMode = false, katexLib = null } = {}) {
+    const activeKatex = katexLib || (typeof getLoadedKatex === 'function' ? getLoadedKatex() : null);
+    const rawTex = String(tex ?? '');
+    if (!activeKatex || typeof activeKatex.renderToString !== 'function') {
+        scheduleKatexHydration();
+        const escaped = escapeMathHtml(rawTex);
+        const delim = displayMode ? '$$' : '$';
+        return `<span class="katex-pending" data-katex-tex="${escaped}" data-katex-display="${displayMode ? '1' : '0'}">${delim}${escaped}${delim}</span>`;
+    }
+    return activeKatex.renderToString(rawTex, {
         displayMode: Boolean(displayMode),
         throwOnError: false,
         strict: 'ignore',
@@ -474,7 +545,7 @@ const WORKBENCH_PURIFY_CONFIG = Object.freeze({
  */
 export function createAssistantMarkdownRenderer({
     MarkdownItLib = MarkdownIt,
-    katexLib = katex,
+    katexLib = null,
     hljsLib = hljs,
     DOMPurifyLib = DOMPurify,
     wrapTables = true,
@@ -709,7 +780,7 @@ function pickPlaceholderPrefix(src) {
  * @param {{ katexLib?: typeof katex }} [options]
  * @returns {{ text: string, placeholders: Array<{ token: string, html: string, displayMode: boolean }> }}
  */
-export function extractMathPlaceholders(source, { katexLib = katex } = {}) {
+export function extractMathPlaceholders(source, { katexLib = null } = {}) {
     const src = String(source ?? '');
     if (!src || (!src.includes('$') && !src.includes('\\'))) {
         return { text: src, placeholders: [] };

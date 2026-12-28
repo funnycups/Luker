@@ -13,6 +13,7 @@ import { SettingsUi } from './src/ui/SettingsUi.js';
 import { debounceAsync } from '../../utils.js';
 import { selected_group } from '../../group-chats.js';
 import { loadNamedDocumentCollection } from '../../named-resource-read.js';
+import { mountLazyExtensionDrawer, unwrapRenderedDrawerHtml } from '../../lib/lazy-extension-drawer.js';
 export { debounceAsync };
 
 
@@ -46,6 +47,8 @@ let lastCharId;
 let settings;
 /** @type {SettingsUi} */
 let manager;
+/** @type {ReturnType<typeof mountLazyExtensionDrawer> | null} */
+let settingsDrawer = null;
 /** @type {ButtonUi} */
 let buttons;
 /** @type {AutoExecuteHandler} */
@@ -173,7 +176,27 @@ export async function init() {
     log('settings: ', settings);
 
     manager = new SettingsUi(settings);
-    document.querySelector('#qr_container').append(await manager.render());
+    settingsDrawer = mountLazyExtensionDrawer({
+        container: '#qr_container',
+        drawerId: 'qr--settings',
+        title: 'Quick Reply',
+        titleI18n: 'Quick Reply',
+        titleTag: 'strong',
+        mountContent: async (contentHost, { shellEl }) => {
+            const rendered = await manager.render();
+            if (!rendered) {
+                throw new Error('Failed to render Quick Reply settings template.');
+            }
+            manager.destroyBehaviorSummaries();
+            unwrapRenderedDrawerHtml(rendered, contentHost, { shellEl });
+            manager.dom = shellEl;
+            manager.mountBehaviorSummaries();
+        },
+    });
+    settings.onRequestEditSet = async (qrs) => {
+        await settingsDrawer.ensureMounted();
+        manager.selectQrSet(qrs);
+    };
 
     buttons = new ButtonUi(settings);
     buttons.show();
@@ -226,7 +249,9 @@ const finalizeInit = async () => {
     }
     debug('/executing queue');
     isReady = true;
-    manager?.refreshBehaviorSummaries();
+    if (settingsDrawer?.isMounted()) {
+        manager?.refreshBehaviorSummaries();
+    }
     debug('READY');
 };
 
@@ -266,7 +291,9 @@ const onChatChanged = async (chatIdx) => {
     } else {
         settings.chatConfig = null;
     }
-    manager.rerender();
+    if (settingsDrawer?.isMounted()) {
+        manager.rerender();
+    }
     buttons.refresh();
 
     await autoExec.handleChatChanged();

@@ -17,11 +17,6 @@ const setGlobalWorldInfoSelection = __ctx.worldInfoEntry.setGlobalSelection;
 const world_info_position = __ctx.constants.wiPosition;
 // Register the Layer-1 session API at module load.
 import './api.js';
-// Publishes memory-graph's read + write tools into the orchestrator's
-// Layer-2 extension registry so any orchestration mode (loop / spec /
-// agenda / director) can dispatch them. Silent no-op when orchestrator
-// isn't loaded — memory-graph stays independently functional.
-import { registerMemoryGraphOrchestrationTools } from './orchestrator-tools.js';
 import { i18n, i18nFormat } from './i18n.js';
 import {
     DEFAULT_PER_TYPE_INSTRUCTIONS,
@@ -11054,11 +11049,33 @@ jQuery(async () => {
     });
     void ensureMemoryStoreLoaded(context).catch(() => {});
     void syncPersistentProjectionForCurrentChat();
-    // memory-graph publishes its 15 read/write tools into the
-    // orchestrator's Layer-2 registry so any of the four orchestration
-    // modes can dispatch them. Fire-and-forget — when the orchestrator
-    // extension isn't loaded the call is a silent no-op.
-    void registerMemoryGraphOrchestrationTools();
+    // Publish memory-graph's read/write tools into the orchestrator's Layer-2
+    // registry on demand — loads `orchestrator-tools.js` (~50 KB) when
+    // orchestrator is enabled globally, toggled on, or explicitly prepares
+    // tools for any global/per-character run or workspace view.
+    let orchToolsPromise = null;
+    const ensureOrchestratorToolsRegistered = () => {
+        if (!orchToolsPromise) {
+            orchToolsPromise = import('./orchestrator-tools.js')
+                .then(({ registerMemoryGraphOrchestrationTools }) => registerMemoryGraphOrchestrationTools())
+                .catch((err) => {
+                    orchToolsPromise = null;
+                    console.error(`[${MODULE_NAME}] Failed to load orchestrator tools:`, err);
+                });
+        }
+        return orchToolsPromise;
+    };
+    const maybeRegisterOrchestratorTools = () => {
+        const orchSettings = getContext()?.extensionSettings?.orchestrator;
+        if (!orchSettings?.enabled) return;
+        return ensureOrchestratorToolsRegistered();
+    };
+    void maybeRegisterOrchestratorTools();
+    context.eventSource.on('luker.orchestrator.prepare-tools', ensureOrchestratorToolsRegistered);
+    context.eventSource.on('luker.orchestrator.config-changed', maybeRegisterOrchestratorTools);
+    if (context.eventTypes?.APP_READY) {
+        context.eventSource.on(context.eventTypes.APP_READY, maybeRegisterOrchestratorTools);
+    }
 
     // ORDER MATTERS for the migration path. Floor-state's log is the only
     // persisted source of truth; if a legacy chat (v8 opLog inside the main

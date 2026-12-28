@@ -28,8 +28,6 @@ import {
     syncGenerationVisibleHistoryRuntimeRegexScripts,
     syncGraphVectorsAfterMutation,
 } from '../main.js';
-import { getMemoryGraphReadApi } from '../read-api.js';
-import { getMemoryGraphWriteApi } from '../write-api.js';
 import { startTagFilter } from './filter/filter-runtime.js';
 import { i18n } from './i18n.js';
 import { createMemoryAskProvider, createMemorySuggestRuleProvider } from './providers.js';
@@ -120,8 +118,6 @@ export function initMemoryLens() {
         syncGraphVectorsAfterMutation,
         readChatRange,
         searchGraphSimilarNodes,
-        getMemoryGraphReadApi,
-        getMemoryGraphWriteApi,
         getEffectiveSettings,
         getEffectiveNodeTypeSchema,
         getSchemaScopeInfo,

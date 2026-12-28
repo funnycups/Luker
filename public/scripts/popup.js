@@ -12,6 +12,7 @@ import {
     unregisterOpenPopupDialog,
 } from './lib/popup-dialog.js';
 import { shouldBlockEscapeClose } from './lib/code-editor-core.js';
+import { ensureCropperLoaded } from './lib/lazy-classic-libs.js';
 import { shouldSendOnEnter } from './RossAscends-mods.js';
 import { t } from './i18n.js';
 import { power_user, toastPositionClasses } from './power-user.js';
@@ -537,16 +538,28 @@ export class Popup {
             case POPUP_TYPE.CROP: {
                 this.cropWrap.style.display = 'block';
                 this.cropImage.src = cropImage;
-                $(this.cropImage).cropper({
-                    aspectRatio: cropAspect ?? 2 / 3,
-                    autoCropArea: 1,
-                    viewMode: 2,
-                    rotatable: false,
-                    crop: (event) => {
-                        this.cropData = event.detail;
-                        this.cropData.want_resize = !power_user.never_resize_avatars;
-                    },
-                });
+                const initCropper = () => {
+                    if (!this.cropImage || !this.dlg || this.dlg.dataset.closing === '1') {
+                        return;
+                    }
+                    $(this.cropImage).cropper({
+                        aspectRatio: cropAspect ?? 2 / 3,
+                        autoCropArea: 1,
+                        viewMode: 2,
+                        rotatable: false,
+                        crop: (event) => {
+                            this.cropData = event.detail;
+                            this.cropData.want_resize = !power_user.never_resize_avatars;
+                        },
+                    });
+                };
+                if (typeof $.fn?.cropper === 'function') {
+                    initCropper();
+                } else {
+                    ensureCropperLoaded()
+                        .then(() => initCropper())
+                        .catch((err) => console.error('[popup] Failed to load Cropper.js:', err));
+                }
                 // Crop shows OK if not explicitly set to false, and CANCEL if not explicitly set to false
                 if (okButton === false) this.okButton.style.display = 'none';
                 if (cancelButton === false) this.cancelButton.style.display = 'none';

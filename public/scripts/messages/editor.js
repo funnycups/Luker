@@ -107,7 +107,7 @@ export function createMessageEditorController(host) {
         }
 
         const messageBlock = resolvedMessageElement.find('.mes_block');
-        messageBlock.find('.mes_edit_buttons').css('display', 'none');
+        messageBlock.find('.mes_edit_buttons').css('display', 'none').empty();
         messageBlock.find('.mes_buttons').css('display', '');
         const messageName = message.name || (message.is_user ? name1 : name2);
         const text = message?.extra?.display_text ?? message.mes;
@@ -186,7 +186,21 @@ export function createMessageEditorController(host) {
 
         messageText.empty();
         messageBlock.find('.mes_buttons').css('display', 'none');
-        messageBlock.find('.mes_edit_buttons').css('display', 'inline-flex');
+        const editButtons = messageBlock.find('.mes_edit_buttons');
+        if (editButtons.length > 0 && editButtons[0].childElementCount === 0) {
+            const tpl = document.getElementById('message_edit_buttons_template');
+            if (tpl instanceof HTMLTemplateElement) {
+                editButtons[0].appendChild(tpl.content.cloneNode(true));
+                const savedTitle = messageElement[0]?.dataset?.addReasoningTitle;
+                if (savedTitle) {
+                    const addReasoningBtn = editButtons[0].querySelector('.mes_edit_add_reasoning');
+                    if (addReasoningBtn instanceof HTMLElement) {
+                        addReasoningBtn.title = savedTitle;
+                    }
+                }
+            }
+        }
+        editButtons.css('display', 'inline-flex');
 
         // Also edit reasoning, if it exists
         const reasoningEdit = messageBlock.find('.mes_reasoning_edit:visible');
@@ -241,7 +255,7 @@ export function createMessageEditorController(host) {
         }
 
         const thisMesBlock = thisMesDiv.find('.mes_block');
-        thisMesDiv.find('.mes_edit_buttons').css('display', 'none');
+        thisMesDiv.find('.mes_edit_buttons').css('display', 'none').empty();
         thisMesBlock.find('.mes_buttons').css('display', '');
 
         // Render the message text first so the message editor is gone before the
@@ -342,7 +356,7 @@ export function createMessageEditorController(host) {
         host.clearNativeReplayBlocks(mes);
 
         const messageElement = host.getChatElement().children('.mes').filter(`[mesid="${editedMessageId}"]`);
-        messageElement.find('.mes_edit_buttons').css('display', 'none');
+        messageElement.find('.mes_edit_buttons').css('display', 'none').empty();
         mesBlock.find('.mes_buttons').css('display', '');
 
         // Close the editor before async MESSAGE_EDITED listeners run, so slow listeners

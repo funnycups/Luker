@@ -9,7 +9,6 @@ import { t } from './i18n.js';
 import { POPUP_RESULT, POPUP_TYPE, callGenericPopup } from './popup.js';
 import { debounce } from './utils.js';
 import { downloadFromServer } from './luker-download.js';
-import { openDataWindow } from './data-window.js';
 import { resetResourceReads } from './resource-read.js';
 import { resetLiveReconcileSeqTracking } from './sync-status.js';
 
@@ -1392,10 +1391,12 @@ jQuery(() => {
     $('#logout_button').on('click', () => {
         logout();
     });
-    $('#admin_button').on('click', () => {
+    $('#admin_button').on('click', async () => {
+        const { openDataWindow } = await import('./data-window.js');
         openDataWindow({ tab: 'users' });
     });
-    $('#account_button').on('click', () => {
+    $('#account_button').on('click', async () => {
+        const { openDataWindow } = await import('./data-window.js');
         openDataWindow({ tab: 'profile' });
     });
     $('#server_logs_button').on('click', () => {

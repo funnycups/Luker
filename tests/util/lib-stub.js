@@ -157,13 +157,16 @@ const morphdom = (from, to) => to;
 export async function getReadability() { return { Readability: null, isProbablyReaderable: () => false }; }
 export async function getDiff2Html() { return () => ''; }
 export async function getQrTools() { return { qrcode, jsQR }; }
+export function getLoadedKatex() { return katex; }
+export async function getKatex() { return katex; }
+export async function ensureHljsExtraLanguages() {}
 export function initLibraryShims() {}
 
 const libBundle = {
     lodash, Fuse, DOMPurify, hljs, localforage, Handlebars, css, Bowser,
     DiffMatchPatch, SVGInject, showdown, MarkdownIt, katex, moment, seedrandom, Popper, droll,
     morphdom, slideToggle, chalk, yaml, chevrotain, gzipSync, gzip, sha256,
-    getReadability, getDiff2Html, getQrTools,
+    getReadability, getDiff2Html, getQrTools, getKatex, getLoadedKatex, ensureHljsExtraLanguages,
     initialized: true,
 };
 

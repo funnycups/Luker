@@ -2,7 +2,8 @@
  * Library facade for Luker frontend modules.
  *
  * Core libraries are bundled into /lib.core.bundle.js and loaded synchronously.
- * Heavier or less common libraries live in /lib.optional.bundle.js and are
+ * Heavier or less common libraries (Readability, diff2html, QR tools, KaTeX,
+ * and rare highlight.js grammars) live behind /lib.optional.bundle.js and are
  * loaded on demand via async helpers.
  */
 import coreBundle, {
@@ -18,7 +19,6 @@ import coreBundle, {
     SVGInject,
     showdown,
     MarkdownIt,
-    katex,
     moment,
     seedrandom,
     Popper,
@@ -34,18 +34,117 @@ import coreBundle, {
 } from './lib.core.bundle.js';
 import { installHljsAutoDetectGuard } from './scripts/lib/hljs-auto-detect.js';
 
-installHljsAutoDetectGuard(hljs);
+const KATEX_CSS_ID = 'luker-katex-css';
+const KATEX_CSS_HREF = '/lib/katex/katex.min.css';
 
 let optionalBundlePromise = null;
+let katexLoadPromise = null;
+let loadedKatex = null;
+let hljsExtraPromise = null;
+
+/**
+ * Live ESM binding updated once KaTeX finishes loading on demand.
+ * Prefer `getKatex()` / `getLoadedKatex()` in new code.
+ * @type {any}
+ */
+export let katex = null;
 
 async function loadOptionalBundle() {
-    if (optionalBundlePromise) {
-        return optionalBundlePromise;
+    if (!optionalBundlePromise) {
+        optionalBundlePromise = import('./lib.optional.bundle.js').catch((error) => {
+            optionalBundlePromise = null;
+            throw error;
+        });
     }
-
-    optionalBundlePromise = import('./lib.optional.bundle.js');
     return optionalBundlePromise;
 }
+
+function ensureKatexStylesheet(doc = globalThis.document) {
+    if (!doc?.head) return;
+    if (doc.getElementById(KATEX_CSS_ID)) return;
+    for (const existing of doc.head.querySelectorAll('link[rel="stylesheet"]')) {
+        const href = existing.getAttribute('href') || '';
+        if (href.includes('katex.min.css')) {
+            return;
+        }
+    }
+    const link = doc.createElement('link');
+    link.id = KATEX_CSS_ID;
+    link.rel = 'stylesheet';
+    link.href = KATEX_CSS_HREF;
+    doc.head.appendChild(link);
+}
+
+/**
+ * Synchronously returns the KaTeX library if it has already been loaded, or `null`.
+ * @returns {any | null}
+ */
+export function getLoadedKatex() {
+    return loadedKatex;
+}
+
+/**
+ * Loads KaTeX and its stylesheet on demand (single-flight).
+ * @returns {Promise<any>}
+ */
+export async function getKatex() {
+    if (loadedKatex) {
+        ensureKatexStylesheet();
+        return loadedKatex;
+    }
+    if (!katexLoadPromise) {
+        ensureKatexStylesheet();
+        katexLoadPromise = loadOptionalBundle()
+            .then((opt) => opt.loadKatex())
+            .then((mod) => {
+                loadedKatex = mod;
+                katex = mod;
+                if (typeof window !== 'undefined' && !('katex' in window)) {
+                    // @ts-ignore
+                    window.katex = mod;
+                }
+                return mod;
+            })
+            .catch((error) => {
+                katexLoadPromise = null;
+                throw error;
+            });
+    }
+    return katexLoadPromise;
+}
+
+/**
+ * Loads all remaining highlight.js grammars on demand and registers any
+ * missing grammars into the shared `hljs` instance.
+ * @returns {Promise<void>}
+ */
+export async function ensureHljsExtraLanguages() {
+    if (!hljsExtraPromise) {
+        hljsExtraPromise = loadOptionalBundle()
+            .then((opt) => opt.loadHljsFull())
+            .then((fullHljs) => {
+                if (!fullHljs || fullHljs === hljs || typeof fullHljs.listLanguages !== 'function') {
+                    return;
+                }
+                for (const name of fullHljs.listLanguages()) {
+                    if (hljs.getLanguage(name)) continue;
+                    const def = fullHljs.getLanguage(name);
+                    if (def && typeof def.rawDefinition === 'function') {
+                        hljs.registerLanguage(name, def.rawDefinition);
+                    }
+                }
+            })
+            .catch((error) => {
+                hljsExtraPromise = null;
+                throw error;
+            });
+    }
+    return hljsExtraPromise;
+}
+
+installHljsAutoDetectGuard(hljs, {
+    loadExtraLanguages: ensureHljsExtraLanguages,
+});
 
 export async function getReadability() {
     const { Readability, isProbablyReaderable } = await loadOptionalBundle();
@@ -107,9 +206,9 @@ export function initLibraryShims() {
         // @ts-ignore
         window.MarkdownIt = MarkdownIt;
     }
-    if (!('katex' in window)) {
+    if (loadedKatex && !('katex' in window)) {
         // @ts-ignore
-        window.katex = katex;
+        window.katex = loadedKatex;
     }
     if (!('moment' in window)) {
         // @ts-ignore
@@ -125,8 +224,14 @@ export function initLibraryShims() {
     }
 }
 
-export default {
+const defaultExport = {
     ...coreBundle,
+    get katex() {
+        return loadedKatex;
+    },
+    getKatex,
+    getLoadedKatex,
+    ensureHljsExtraLanguages,
     getReadability,
     getDiff2Html,
     getQrTools,
@@ -134,6 +239,8 @@ export default {
     gzip,
     sha256,
 };
+
+export default defaultExport;
 
 export {
     lodash,
@@ -148,7 +255,6 @@ export {
     SVGInject,
     showdown,
     MarkdownIt,
-    katex,
     moment,
     seedrandom,
     Popper,

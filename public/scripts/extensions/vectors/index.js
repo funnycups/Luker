@@ -53,6 +53,7 @@ import { subscribeBindingLifecycle, syncNamedBinding } from '../../lib/binding-l
 import { EmbeddingService } from '../../embedding-service.js';
 import { initializePromptDefaults, requireStoredPrompt } from '../../lib/prompt-values.js';
 import { t, translate } from '../../i18n.js';
+import { mountLazyExtensionDrawer, unwrapRenderedDrawerHtml } from '../../lib/lazy-extension-drawer.js';
 import { mountBehaviorSummary } from '../../lens-shared/behavior-summary.js';
 import {
     buildVectorsSharedSummary,
@@ -138,6 +139,9 @@ const settings = {
 
 const moduleWorker = new ModuleWorkerWrapper((...args) => synchronizeChat(...args));
 const webllmProvider = new WebLlmVectorProvider();
+/** @type {ReturnType<typeof mountLazyExtensionDrawer> | null} */
+let vectorsSettingsDrawer = null;
+const isVectorsSettingsMounted = () => Boolean(vectorsSettingsDrawer?.isMounted());
 /**
  * Cache for storing summaries of messages by their hash.
  * @type {Map<number, string>}
@@ -1568,6 +1572,9 @@ function mountVectorBehaviorSummaries(containerEl = document.getElementById('vec
 }
 
 function updateProfileButtonStates() {
+    if (!document.getElementById('vectors_rerank_settings')) {
+        return;
+    }
     $('#vectors_rerank_settings').toggle(!!settings.rerank_enabled);
     refreshVectorBehaviorSummaries();
 }
@@ -1575,10 +1582,15 @@ function updateProfileButtonStates() {
 function persistSettings() {
     Object.assign(extension_settings.vectors, settings);
     saveSettingsDebounced();
-    refreshVectorBehaviorSummaries();
+    if (summaryHandles.length > 0) {
+        refreshVectorBehaviorSummaries();
+    }
 }
 
 function toggleSectionVisibility() {
+    if (!document.getElementById('vectors_chats_settings')) {
+        return;
+    }
     $('#vectors_files_settings').toggle(!!settings.enabled_files);
     $('#vectors_chats_settings').toggle(!!settings.enabled_chats);
     $('#vectors_world_info_settings').toggle(!!settings.enabled_world_info);
@@ -1606,223 +1618,240 @@ export async function init() {
     // Coerce removed/renamed sources, just in case the migration runs again.
     if (settings.summary_source === 'extras') settings.summary_source = 'main';
 
-    const template = await renderExtensionTemplateAsync(MODULE_NAME, 'settings');
-    $('#vectors_container').append(template);
+    vectorsSettingsDrawer = mountLazyExtensionDrawer({
+        container: '#vectors_container',
+        wrapperClass: 'vectors_settings',
+        title: 'Vector Storage',
+        titleI18n: 'Vector Storage',
+        mountContent: async (contentHost, { shellEl }) => {
+            const template = await renderExtensionTemplateAsync(MODULE_NAME, 'settings');
+            unwrapRenderedDrawerHtml(template, contentHost, { shellEl });
 
-    // -- Embedding profile picker --
-    refreshEmbeddingProfileSelect();
-    $('#vectors_embedding_profile').on('change', () => {
-        settings.embeddingProfileId = String($('#vectors_embedding_profile').val() || '');
-        persistSettings();
-        updateProfileButtonStates();
-    });
+            // -- Embedding profile picker --
+            refreshEmbeddingProfileSelect();
+            $('#vectors_embedding_profile').on('change', () => {
+                settings.embeddingProfileId = String($('#vectors_embedding_profile').val() || '');
+                persistSettings();
+                updateProfileButtonStates();
+            });
 
-    // -- Rerank profile picker --
-    refreshRerankProfileSelect();
-    $('#vectors_rerank_profile').on('change', () => {
-        settings.rerankProfileId = String($('#vectors_rerank_profile').val() || '');
-        persistSettings();
-        updateProfileButtonStates();
+            // -- Rerank profile picker --
+            refreshRerankProfileSelect();
+            $('#vectors_rerank_profile').on('change', () => {
+                settings.rerankProfileId = String($('#vectors_rerank_profile').val() || '');
+                persistSettings();
+                updateProfileButtonStates();
+            });
+
+            // -- Business policy controls --
+            $('#vectors_enabled_chats').prop('checked', settings.enabled_chats).on('input', () => {
+                settings.enabled_chats = $('#vectors_enabled_chats').prop('checked');
+                persistSettings();
+                toggleSectionVisibility();
+            });
+            $('#vectors_keep_hidden').prop('checked', settings.keep_hidden).on('input', () => {
+                settings.keep_hidden = !!$('#vectors_keep_hidden').prop('checked');
+                persistSettings();
+            });
+            $('#vectors_enabled_files').prop('checked', settings.enabled_files).on('input', () => {
+                settings.enabled_files = $('#vectors_enabled_files').prop('checked');
+                persistSettings();
+                toggleSectionVisibility();
+            });
+
+            $('#vectors_template').val(settings.template).on('input', () => {
+                settings.template = String($('#vectors_template').val());
+                persistSettings();
+            });
+            $('#vectors_depth').val(settings.depth).on('input', () => {
+                settings.depth = Number($('#vectors_depth').val());
+                persistSettings();
+            });
+            $('#vectors_protect').val(settings.protect).on('input', () => {
+                settings.protect = Number($('#vectors_protect').val());
+                persistSettings();
+            });
+            $('#vectors_insert').val(settings.insert).on('input', () => {
+                settings.insert = Number($('#vectors_insert').val());
+                persistSettings();
+            });
+            $('#vectors_query').val(settings.query).on('input', () => {
+                settings.query = Number($('#vectors_query').val());
+                persistSettings();
+            });
+            $(`input[name="vectors_position"][value="${settings.position}"]`).prop('checked', true);
+            $('input[name="vectors_position"]').on('change', () => {
+                settings.position = Number($('input[name="vectors_position"]:checked').val());
+                persistSettings();
+            });
+            $('#vectors_vectorize_all').on('click', onVectorizeAllClick);
+            $('#vectors_purge').on('click', onPurgeClick);
+            $('#vectors_view_stats').on('click', onViewStatsClick);
+            $('#vectors_files_vectorize_all').on('click', onVectorizeAllFilesClick);
+            $('#vectors_files_purge').on('click', onPurgeFilesClick);
+
+            $('#vectors_size_threshold').val(settings.size_threshold).on('input', () => {
+                settings.size_threshold = Number($('#vectors_size_threshold').val());
+                persistSettings();
+            });
+            $('#vectors_chunk_size').val(settings.chunk_size).on('input', () => {
+                settings.chunk_size = Number($('#vectors_chunk_size').val());
+                persistSettings();
+            });
+            $('#vectors_chunk_count').val(settings.chunk_count).on('input', () => {
+                settings.chunk_count = Number($('#vectors_chunk_count').val());
+                persistSettings();
+            });
+            $('#vectors_include_wi').prop('checked', settings.include_wi).on('input', () => {
+                settings.include_wi = !!$('#vectors_include_wi').prop('checked');
+                persistSettings();
+            });
+            $('#vectors_summarize').prop('checked', settings.summarize).on('input', () => {
+                settings.summarize = !!$('#vectors_summarize').prop('checked');
+                persistSettings();
+            });
+            $('#vectors_summarize_user').prop('checked', settings.summarize_sent).on('input', () => {
+                settings.summarize_sent = !!$('#vectors_summarize_user').prop('checked');
+                persistSettings();
+            });
+            $('#vectors_summary_source').val(settings.summary_source).on('change', () => {
+                settings.summary_source = String($('#vectors_summary_source').val());
+                persistSettings();
+            });
+            $('#vectors_summary_prompt').val(settings.summary_prompt).on('input', () => {
+                settings.summary_prompt = String($('#vectors_summary_prompt').val());
+                persistSettings();
+            });
+            $('#vectors_summary_prompt_restore').on('click', () => {
+                settings.summary_prompt = DEFAULT_SUMMARY_PROMPT;
+                $('#vectors_summary_prompt').val(DEFAULT_SUMMARY_PROMPT);
+                persistSettings();
+                refreshVectorBehaviorSummaries();
+            });
+            $('#vectors_summary_retries').val(settings.summary_retries).on('input', () => {
+                const parsed = Number($('#vectors_summary_retries').val());
+                settings.summary_retries = Number.isFinite(parsed) && parsed >= 1 ? Math.floor(parsed) : 1;
+                persistSettings();
+            });
+            $('#vectors_summary_threshold').val(settings.summary_threshold).on('input', () => {
+                const parsed = Number($('#vectors_summary_threshold').val());
+                settings.summary_threshold = Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : 0;
+                persistSettings();
+            });
+            $('#vectors_message_chunk_size').val(settings.message_chunk_size).on('input', () => {
+                settings.message_chunk_size = Number($('#vectors_message_chunk_size').val());
+                persistSettings();
+            });
+            $('#vectors_size_threshold_db').val(settings.size_threshold_db).on('input', () => {
+                settings.size_threshold_db = Number($('#vectors_size_threshold_db').val());
+                persistSettings();
+            });
+            $('#vectors_chunk_size_db').val(settings.chunk_size_db).on('input', () => {
+                settings.chunk_size_db = Number($('#vectors_chunk_size_db').val());
+                persistSettings();
+            });
+            $('#vectors_chunk_count_db').val(settings.chunk_count_db).on('input', () => {
+                settings.chunk_count_db = Number($('#vectors_chunk_count_db').val());
+                persistSettings();
+            });
+            $('#vectors_overlap_percent').val(settings.overlap_percent).on('input', () => {
+                settings.overlap_percent = Number($('#vectors_overlap_percent').val());
+                persistSettings();
+            });
+            $('#vectors_overlap_percent_db').val(settings.overlap_percent_db).on('input', () => {
+                settings.overlap_percent_db = Number($('#vectors_overlap_percent_db').val());
+                persistSettings();
+            });
+            $('#vectors_file_template_db').val(settings.file_template_db).on('input', () => {
+                settings.file_template_db = String($('#vectors_file_template_db').val());
+                persistSettings();
+            });
+            $(`input[name="vectors_file_position_db"][value="${settings.file_position_db}"]`).prop('checked', true);
+            $('input[name="vectors_file_position_db"]').on('change', () => {
+                settings.file_position_db = Number($('input[name="vectors_file_position_db"]:checked').val());
+                persistSettings();
+            });
+            $('#vectors_file_depth_db').val(settings.file_depth_db).on('input', () => {
+                settings.file_depth_db = Number($('#vectors_file_depth_db').val());
+                persistSettings();
+            });
+            $('#vectors_file_depth_role_db').val(settings.file_depth_role_db).on('input', () => {
+                settings.file_depth_role_db = Number($('#vectors_file_depth_role_db').val());
+                persistSettings();
+            });
+            $('#vectors_translate_files').prop('checked', settings.translate_files).on('input', () => {
+                settings.translate_files = !!$('#vectors_translate_files').prop('checked');
+                persistSettings();
+            });
+            $('#vectors_enabled_world_info').prop('checked', settings.enabled_world_info).on('input', () => {
+                settings.enabled_world_info = !!$('#vectors_enabled_world_info').prop('checked');
+                persistSettings();
+                toggleSectionVisibility();
+            });
+            $('#vectors_enabled_for_all').prop('checked', settings.enabled_for_all).on('input', () => {
+                settings.enabled_for_all = !!$('#vectors_enabled_for_all').prop('checked');
+                persistSettings();
+            });
+            $('#vectors_max_entries').val(settings.max_entries).on('input', () => {
+                settings.max_entries = Number($('#vectors_max_entries').val());
+                persistSettings();
+            });
+            $('#vectors_score_threshold').val(settings.score_threshold).on('input', () => {
+                settings.score_threshold = Number($('#vectors_score_threshold').val());
+                persistSettings();
+            });
+            $('#vectors_force_chunk_delimiter').val(settings.force_chunk_delimiter).on('input', () => {
+                settings.force_chunk_delimiter = String($('#vectors_force_chunk_delimiter').val());
+                persistSettings();
+            });
+            $('#vectors_only_custom_boundary').prop('checked', settings.only_custom_boundary).on('input', () => {
+                settings.only_custom_boundary = !!$('#vectors_only_custom_boundary').prop('checked');
+                persistSettings();
+            });
+            $('#vectors_rerank_enabled').prop('checked', settings.rerank_enabled).on('input', () => {
+                settings.rerank_enabled = !!$('#vectors_rerank_enabled').prop('checked');
+                persistSettings();
+                updateProfileButtonStates();
+            });
+
+            toggleSectionVisibility();
+            updateProfileButtonStates();
+            mountVectorBehaviorSummaries();
+        },
     });
 
     subscribeBindingLifecycle(eventSource, event_types, {
         onEmbedProfileDeleted: ({ id }) => {
             if (!id || !syncNamedBinding(settings, 'embeddingProfileId', id, '')) return;
             persistSettings();
-            refreshEmbeddingProfileSelect();
+            if (isVectorsSettingsMounted()) {
+                refreshEmbeddingProfileSelect();
+            }
         },
         onRerankProfileDeleted: ({ id }) => {
             if (!id || !syncNamedBinding(settings, 'rerankProfileId', id, '')) return;
             persistSettings();
-            refreshRerankProfileSelect();
+            if (isVectorsSettingsMounted()) {
+                refreshRerankProfileSelect();
+            }
         },
     });
 
     // Refresh dropdowns when profiles are CRUD'd from any source.
     [event_types.CONNECTION_PROFILE_CREATED, event_types.CONNECTION_PROFILE_UPDATED, event_types.CONNECTION_PROFILE_DELETED].forEach(evt => {
         eventSource.on(evt, () => {
+            if (!isVectorsSettingsMounted()) return;
             refreshEmbeddingProfileSelect();
             refreshRerankProfileSelect();
         });
     });
 
-    // -- Business policy controls --
-    $('#vectors_enabled_chats').prop('checked', settings.enabled_chats).on('input', () => {
-        settings.enabled_chats = $('#vectors_enabled_chats').prop('checked');
-        persistSettings();
-        toggleSectionVisibility();
-    });
-    $('#vectors_keep_hidden').prop('checked', settings.keep_hidden).on('input', () => {
-        settings.keep_hidden = !!$('#vectors_keep_hidden').prop('checked');
-        persistSettings();
-    });
-    $('#vectors_enabled_files').prop('checked', settings.enabled_files).on('input', () => {
-        settings.enabled_files = $('#vectors_enabled_files').prop('checked');
-        persistSettings();
-        toggleSectionVisibility();
-    });
-
-    $('#vectors_template').val(settings.template).on('input', () => {
-        settings.template = String($('#vectors_template').val());
-        persistSettings();
-    });
-    $('#vectors_depth').val(settings.depth).on('input', () => {
-        settings.depth = Number($('#vectors_depth').val());
-        persistSettings();
-    });
-    $('#vectors_protect').val(settings.protect).on('input', () => {
-        settings.protect = Number($('#vectors_protect').val());
-        persistSettings();
-    });
-    $('#vectors_insert').val(settings.insert).on('input', () => {
-        settings.insert = Number($('#vectors_insert').val());
-        persistSettings();
-    });
-    $('#vectors_query').val(settings.query).on('input', () => {
-        settings.query = Number($('#vectors_query').val());
-        persistSettings();
-    });
-    $(`input[name="vectors_position"][value="${settings.position}"]`).prop('checked', true);
-    $('input[name="vectors_position"]').on('change', () => {
-        settings.position = Number($('input[name="vectors_position"]:checked').val());
-        persistSettings();
-    });
-    $('#vectors_vectorize_all').on('click', onVectorizeAllClick);
-    $('#vectors_purge').on('click', onPurgeClick);
-    $('#vectors_view_stats').on('click', onViewStatsClick);
-    $('#vectors_files_vectorize_all').on('click', onVectorizeAllFilesClick);
-    $('#vectors_files_purge').on('click', onPurgeFilesClick);
-
-    $('#vectors_size_threshold').val(settings.size_threshold).on('input', () => {
-        settings.size_threshold = Number($('#vectors_size_threshold').val());
-        persistSettings();
-    });
-    $('#vectors_chunk_size').val(settings.chunk_size).on('input', () => {
-        settings.chunk_size = Number($('#vectors_chunk_size').val());
-        persistSettings();
-    });
-    $('#vectors_chunk_count').val(settings.chunk_count).on('input', () => {
-        settings.chunk_count = Number($('#vectors_chunk_count').val());
-        persistSettings();
-    });
-    $('#vectors_include_wi').prop('checked', settings.include_wi).on('input', () => {
-        settings.include_wi = !!$('#vectors_include_wi').prop('checked');
-        persistSettings();
-    });
-    $('#vectors_summarize').prop('checked', settings.summarize).on('input', () => {
-        settings.summarize = !!$('#vectors_summarize').prop('checked');
-        persistSettings();
-    });
-    $('#vectors_summarize_user').prop('checked', settings.summarize_sent).on('input', () => {
-        settings.summarize_sent = !!$('#vectors_summarize_user').prop('checked');
-        persistSettings();
-    });
-    $('#vectors_summary_source').val(settings.summary_source).on('change', () => {
-        settings.summary_source = String($('#vectors_summary_source').val());
-        persistSettings();
-    });
-    $('#vectors_summary_prompt').val(settings.summary_prompt).on('input', () => {
-        settings.summary_prompt = String($('#vectors_summary_prompt').val());
-        persistSettings();
-    });
-    $('#vectors_summary_prompt_restore').on('click', () => {
-        settings.summary_prompt = DEFAULT_SUMMARY_PROMPT;
-        $('#vectors_summary_prompt').val(DEFAULT_SUMMARY_PROMPT);
-        persistSettings();
-        refreshVectorBehaviorSummaries();
-    });
-    $('#vectors_summary_retries').val(settings.summary_retries).on('input', () => {
-        const parsed = Number($('#vectors_summary_retries').val());
-        settings.summary_retries = Number.isFinite(parsed) && parsed >= 1 ? Math.floor(parsed) : 1;
-        persistSettings();
-    });
-    $('#vectors_summary_threshold').val(settings.summary_threshold).on('input', () => {
-        const parsed = Number($('#vectors_summary_threshold').val());
-        settings.summary_threshold = Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : 0;
-        persistSettings();
-    });
-    $('#vectors_message_chunk_size').val(settings.message_chunk_size).on('input', () => {
-        settings.message_chunk_size = Number($('#vectors_message_chunk_size').val());
-        persistSettings();
-    });
-    $('#vectors_size_threshold_db').val(settings.size_threshold_db).on('input', () => {
-        settings.size_threshold_db = Number($('#vectors_size_threshold_db').val());
-        persistSettings();
-    });
-    $('#vectors_chunk_size_db').val(settings.chunk_size_db).on('input', () => {
-        settings.chunk_size_db = Number($('#vectors_chunk_size_db').val());
-        persistSettings();
-    });
-    $('#vectors_chunk_count_db').val(settings.chunk_count_db).on('input', () => {
-        settings.chunk_count_db = Number($('#vectors_chunk_count_db').val());
-        persistSettings();
-    });
-    $('#vectors_overlap_percent').val(settings.overlap_percent).on('input', () => {
-        settings.overlap_percent = Number($('#vectors_overlap_percent').val());
-        persistSettings();
-    });
-    $('#vectors_overlap_percent_db').val(settings.overlap_percent_db).on('input', () => {
-        settings.overlap_percent_db = Number($('#vectors_overlap_percent_db').val());
-        persistSettings();
-    });
-    $('#vectors_file_template_db').val(settings.file_template_db).on('input', () => {
-        settings.file_template_db = String($('#vectors_file_template_db').val());
-        persistSettings();
-    });
-    $(`input[name="vectors_file_position_db"][value="${settings.file_position_db}"]`).prop('checked', true);
-    $('input[name="vectors_file_position_db"]').on('change', () => {
-        settings.file_position_db = Number($('input[name="vectors_file_position_db"]:checked').val());
-        persistSettings();
-    });
-    $('#vectors_file_depth_db').val(settings.file_depth_db).on('input', () => {
-        settings.file_depth_db = Number($('#vectors_file_depth_db').val());
-        persistSettings();
-    });
-    $('#vectors_file_depth_role_db').val(settings.file_depth_role_db).on('input', () => {
-        settings.file_depth_role_db = Number($('#vectors_file_depth_role_db').val());
-        persistSettings();
-    });
-    $('#vectors_translate_files').prop('checked', settings.translate_files).on('input', () => {
-        settings.translate_files = !!$('#vectors_translate_files').prop('checked');
-        persistSettings();
-    });
-    $('#vectors_enabled_world_info').prop('checked', settings.enabled_world_info).on('input', () => {
-        settings.enabled_world_info = !!$('#vectors_enabled_world_info').prop('checked');
-        persistSettings();
-        toggleSectionVisibility();
-    });
-    $('#vectors_enabled_for_all').prop('checked', settings.enabled_for_all).on('input', () => {
-        settings.enabled_for_all = !!$('#vectors_enabled_for_all').prop('checked');
-        persistSettings();
-    });
-    $('#vectors_max_entries').val(settings.max_entries).on('input', () => {
-        settings.max_entries = Number($('#vectors_max_entries').val());
-        persistSettings();
-    });
-    $('#vectors_score_threshold').val(settings.score_threshold).on('input', () => {
-        settings.score_threshold = Number($('#vectors_score_threshold').val());
-        persistSettings();
-    });
-    $('#vectors_force_chunk_delimiter').val(settings.force_chunk_delimiter).on('input', () => {
-        settings.force_chunk_delimiter = String($('#vectors_force_chunk_delimiter').val());
-        persistSettings();
-    });
-    $('#vectors_only_custom_boundary').prop('checked', settings.only_custom_boundary).on('input', () => {
-        settings.only_custom_boundary = !!$('#vectors_only_custom_boundary').prop('checked');
-        persistSettings();
-    });
-    $('#vectors_rerank_enabled').prop('checked', settings.rerank_enabled).on('input', () => {
-        settings.rerank_enabled = !!$('#vectors_rerank_enabled').prop('checked');
-        persistSettings();
-        updateProfileButtonStates();
-    });
-
-    toggleSectionVisibility();
-    updateProfileButtonStates();
-    mountVectorBehaviorSummaries();
-
     if (event_types?.APP_READY) {
-        eventSource.on(event_types.APP_READY, refreshVectorBehaviorSummaries);
+        eventSource.on(event_types.APP_READY, () => {
+            if (isVectorsSettingsMounted()) {
+                refreshVectorBehaviorSummaries();
+            }
+        });
     }
 
     eventSource.on(event_types.MESSAGE_DELETED, onChatEvent);
@@ -1933,7 +1962,11 @@ export async function init() {
                 toastr.warning(t`Score threshold must be a number between 0 and 1.`);
                 return '';
             }
-            $('#vectors_score_threshold').val(parsed).trigger('input');
+            settings.score_threshold = parsed;
+            if (isVectorsSettingsMounted()) {
+                $('#vectors_score_threshold').val(parsed);
+            }
+            persistSettings();
             return String(settings.score_threshold);
         },
     }));
@@ -1956,7 +1989,11 @@ export async function init() {
                 toastr.warning(t`Query messages must be a number greater than 0.`);
                 return '';
             }
-            $('#vectors_query').val(parsed).trigger('input');
+            settings.query = parsed;
+            if (isVectorsSettingsMounted()) {
+                $('#vectors_query').val(parsed);
+            }
+            persistSettings();
             return String(settings.query);
         },
     }));
@@ -1979,7 +2016,11 @@ export async function init() {
                 toastr.warning(t`Max entries must be a number greater than 0.`);
                 return '';
             }
-            $('#vectors_max_entries').val(parsed).trigger('input');
+            settings.max_entries = parsed;
+            if (isVectorsSettingsMounted()) {
+                $('#vectors_max_entries').val(parsed);
+            }
+            persistSettings();
             return String(settings.max_entries);
         },
     }));
@@ -1999,7 +2040,12 @@ export async function init() {
             const raw = String(value ?? '').trim();
             if (!raw) return String(settings.enabled_chats);
             const parsed = isTrueBoolean(raw);
-            $('#vectors_enabled_chats').prop('checked', parsed).trigger('input');
+            settings.enabled_chats = parsed;
+            if (isVectorsSettingsMounted()) {
+                $('#vectors_enabled_chats').prop('checked', parsed);
+                toggleSectionVisibility();
+            }
+            persistSettings();
             return String(settings.enabled_chats);
         },
     }));
@@ -2019,7 +2065,12 @@ export async function init() {
             const raw = String(value ?? '').trim();
             if (!raw) return String(settings.enabled_files);
             const parsed = isTrueBoolean(raw);
-            $('#vectors_enabled_files').prop('checked', parsed).trigger('input');
+            settings.enabled_files = parsed;
+            if (isVectorsSettingsMounted()) {
+                $('#vectors_enabled_files').prop('checked', parsed);
+                toggleSectionVisibility();
+            }
+            persistSettings();
             return String(settings.enabled_files);
         },
     }));
@@ -2079,7 +2130,12 @@ export async function init() {
             const raw = String(value ?? '').trim();
             if (!raw) return String(settings.enabled_world_info);
             const parsed = isTrueBoolean(raw);
-            $('#vectors_enabled_world_info').prop('checked', parsed).trigger('input');
+            settings.enabled_world_info = parsed;
+            if (isVectorsSettingsMounted()) {
+                $('#vectors_enabled_world_info').prop('checked', parsed);
+                toggleSectionVisibility();
+            }
+            persistSettings();
             return String(settings.enabled_world_info);
         },
     }));

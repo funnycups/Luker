@@ -9,9 +9,11 @@ import showdown from 'showdown';
 import {
     createAssistantMarkdownRenderer,
     extractMathPlaceholders,
+    hydratePendingKatexElements,
     isKatexSanitizeExemptElement,
     restoreMathPlaceholders,
 } from '../../public/scripts/lib/markdown-renderer.js';
+import katex from 'katex';
 
 function createRealDomPurify() {
     return DOMPurifyFactory(window);
@@ -247,5 +249,25 @@ describe('markdown-renderer (Main chat Showdown + KaTeX + DOMPurify)', () => {
         const firstSpan = host.querySelector('span');
         expect(firstSpan?.getAttribute('class')).toBe('custom-katex custom-menu_button');
         expect(host.querySelector('div')?.getAttribute('class')).toBe('custom-btn');
+    });
+
+    test('preserves katex-pending placeholders across chat sanitization and hydrates them once KaTeX loads', () => {
+        const purify = createChatDomPurifyWithPrefixHook();
+        const sanitized = purify.sanitize(
+            '<p>Energy: <span class="katex-pending" data-katex-tex="E = mc^2" data-katex-display="0">$E = mc^2$</span></p>',
+            { MESSAGE_SANITIZE: true, RETURN_DOM: false },
+        );
+        const host = document.createElement('div');
+        host.innerHTML = sanitized;
+
+        const pending = host.querySelector('.katex-pending[data-katex-tex]');
+        expect(pending).not.toBeNull();
+        expect(pending?.getAttribute('class')).toBe('katex-pending');
+        expect(pending?.getAttribute('data-katex-tex')).toBe('E = mc^2');
+
+        hydratePendingKatexElements(host, katex);
+        expect(host.querySelector('.katex-pending')).toBeNull();
+        expect(host.querySelector('.katex')).not.toBeNull();
+        expect(host.textContent).toContain('E');
     });
 });

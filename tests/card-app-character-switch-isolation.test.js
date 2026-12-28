@@ -280,17 +280,19 @@ describe('CardApp character switch isolation (context.js + index.js)', () => {
 
     test('switching to a non-CardApp character while Alice is still loading cancels activation and leaves no container mounted', async () => {
         const aliceModuleDeferred = createDeferred();
+        const loadStarted = createDeferred();
         const aliceInit = jest.fn();
-        loadEntryModuleMock.mockImplementation(() => aliceModuleDeferred.promise);
+        loadEntryModuleMock.mockImplementation(() => {
+            loadStarted.resolve();
+            return aliceModuleDeferred.promise;
+        });
 
         const eventSource = globalThis.Luker.getContext().eventSource;
         activeCharacterId = 0;
         const switchToAlice = eventSource.emit('chat_changed', 'alice-chat');
 
         // Wait until loadEntryModule is in-flight for Alice
-        for (let i = 0; i < 10 && loadEntryModuleMock.mock.calls.length === 0; i++) {
-            await Promise.resolve();
-        }
+        await loadStarted.promise;
         expect(loadEntryModuleMock).toHaveBeenCalledWith('alice', 'index.js');
         expect(mountedContainer).not.toBeNull();
 
@@ -314,6 +316,7 @@ describe('CardApp character switch isolation (context.js + index.js)', () => {
         characters[1].data.extensions.card_app = { enabled: true, entry: 'index.js' };
 
         const aliceInitDeferred = createDeferred();
+        const aliceInitEntered = createDeferred();
         let aliceCtx = null;
         let bobCtx = null;
         const aliceDisposed = jest.fn();
@@ -325,6 +328,7 @@ describe('CardApp character switch isolation (context.js + index.js)', () => {
                     init: async (ctx) => {
                         aliceCtx = ctx;
                         ctx.onDispose(aliceDisposed);
+                        aliceInitEntered.resolve();
                         await aliceInitDeferred.promise;
                     },
                 };
@@ -342,9 +346,7 @@ describe('CardApp character switch isolation (context.js + index.js)', () => {
         const switchToAlice = eventSource.emit('chat_changed', 'alice-chat');
 
         // Wait until Alice enters module.init(ctx)
-        for (let i = 0; i < 6 && !aliceCtx; i++) {
-            await Promise.resolve();
-        }
+        await aliceInitEntered.promise;
         expect(aliceCtx).not.toBeNull();
 
         // Switch to Bob while Alice's init() is still awaiting

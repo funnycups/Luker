@@ -1,6 +1,6 @@
 import { Fuse } from '../lib.js';
 
-import { saveSettingsDebounced as scheduleSettingsSaveDebounced, substituteParams, getRequestHeaders, chat_metadata, this_chid, characters, saveCharacterDebounced, menu_type, eventSource, event_types, getExtensionPromptByName, saveMetadata, getCurrentChatId, extension_prompt_roles, create_save, name1, buildObjectPatchOperationsAsync, requestAsyncDiffForNextSettingsSave, getCharacterName, getOneCharacter, select_selected_character, flushPendingSettingsSave, reconcileServerSettingsDelta, resolveChatStateTarget, applyIntegrityFromWritePayloadToTarget, seedChatMetadataSnapshot } from '../script.js';
+import { animation_duration, saveSettingsDebounced as scheduleSettingsSaveDebounced, substituteParams, getRequestHeaders, chat_metadata, this_chid, characters, saveCharacterDebounced, menu_type, eventSource, event_types, getExtensionPromptByName, saveMetadata, getCurrentChatId, extension_prompt_roles, create_save, name1, buildObjectPatchOperationsAsync, requestAsyncDiffForNextSettingsSave, getCharacterName, getOneCharacter, select_selected_character, flushPendingSettingsSave, reconcileServerSettingsDelta, resolveChatStateTarget, applyIntegrityFromWritePayloadToTarget, seedChatMetadataSnapshot } from '../script.js';
 import { readWorldInfoDocument } from './named-resource-read.js';
 import { createIdempotencyHeaders } from './lib/idempotency.js';
 import { commitTrashToken, restoreTrashToken } from './lib/trash-client.js';
@@ -5448,6 +5448,120 @@ const delegatedWorldEntriesLists = new WeakSet();
  * @type {{ listEl: HTMLElement, name: string, data: any, page: object[], renderPass: number, isCustomOrder: boolean, contextKey: string, defaultCommentPlaceholder: string, templatePrototype: { node: HTMLElement, hasPositionValueEl: boolean }, mountedCount: number, observer: IntersectionObserver | null, mountingBatch: boolean } | null}
  */
 let activeWorldEntriesPageState = null;
+let worldInfoEntriesDetachedOnClose = false;
+let worldInfoRestoreInFlight = false;
+let worldInfoCloseCleanupTimer = null;
+let worldInfoDrawerObserver = null;
+
+function isWorldInfoDrawerOpen(drawerEl) {
+    return drawerEl instanceof HTMLElement
+        && drawerEl.classList.contains('openDrawer')
+        && !drawerEl.classList.contains('closedDrawer');
+}
+
+function isWorldInfoDrawerPinned(drawerEl) {
+    if (drawerEl instanceof HTMLElement && drawerEl.classList.contains('pinnedOpen')) {
+        return true;
+    }
+    const pinEl = document.getElementById('WI_panel_pin');
+    return Boolean(pinEl instanceof HTMLInputElement && pinEl.checked);
+}
+
+function bindWorldInfoDrawerListCleanup() {
+    const worldInfoEl = document.getElementById('WorldInfo');
+    if (!(worldInfoEl instanceof HTMLElement) || typeof MutationObserver !== 'function') {
+        return;
+    }
+
+    worldInfoDrawerObserver?.disconnect();
+    if (worldInfoCloseCleanupTimer !== null) {
+        clearTimeout(worldInfoCloseCleanupTimer);
+        worldInfoCloseCleanupTimer = null;
+    }
+
+    let wasOpen = isWorldInfoDrawerOpen(worldInfoEl);
+
+    const scheduleCloseCleanup = () => {
+        if (worldInfoCloseCleanupTimer !== null) {
+            clearTimeout(worldInfoCloseCleanupTimer);
+            worldInfoCloseCleanupTimer = null;
+        }
+        if (isWorldInfoDrawerPinned(worldInfoEl)) {
+            return;
+        }
+        const closeDelay = Math.max(0, Number(animation_duration) || 0) * 2;
+        worldInfoCloseCleanupTimer = setTimeout(() => {
+            worldInfoCloseCleanupTimer = null;
+            if (isWorldInfoDrawerOpen(worldInfoEl) || isWorldInfoDrawerPinned(worldInfoEl)) {
+                return;
+            }
+            const listEl = document.getElementById('world_popup_entries_list');
+            if (!(listEl instanceof HTMLElement) || listEl.childElementCount === 0) {
+                return;
+            }
+            cleanupEntryList($(listEl), { measure: false });
+            worldInfoEntriesDetachedOnClose = true;
+        }, closeDelay);
+    };
+
+    const restoreDetachedEntriesOnOpen = () => {
+        if (worldInfoCloseCleanupTimer !== null) {
+            clearTimeout(worldInfoCloseCleanupTimer);
+            worldInfoCloseCleanupTimer = null;
+        }
+        if (!worldInfoEntriesDetachedOnClose || worldInfoRestoreInFlight) {
+            return;
+        }
+        const selectedBookName = getSelectedWorldEditorName();
+        if (!selectedBookName) {
+            worldInfoEntriesDetachedOnClose = false;
+            return;
+        }
+        const listEl = document.getElementById('world_popup_entries_list');
+        if (!(listEl instanceof HTMLElement) || listEl.childElementCount > 0) {
+            worldInfoEntriesDetachedOnClose = false;
+            return;
+        }
+
+        worldInfoRestoreInFlight = true;
+        void (async () => {
+            try {
+                const wiData = await loadWorldInfo(selectedBookName);
+                if (!wiData || !isWorldInfoDrawerOpen(worldInfoEl)) {
+                    return;
+                }
+                if (getSelectedWorldEditorName() !== selectedBookName) {
+                    return;
+                }
+                const currentListEl = document.getElementById('world_popup_entries_list');
+                if (!(currentListEl instanceof HTMLElement) || currentListEl.childElementCount > 0) {
+                    worldInfoEntriesDetachedOnClose = false;
+                    return;
+                }
+                await displayWorldEntries(selectedBookName, wiData, navigation_option.previous, false);
+            } catch (error) {
+                console.error('[WI] Failed to restore entries when reopening drawer:', error);
+            } finally {
+                worldInfoRestoreInFlight = false;
+            }
+        })();
+    };
+
+    worldInfoDrawerObserver = new MutationObserver(() => {
+        const isOpen = isWorldInfoDrawerOpen(worldInfoEl);
+        if (wasOpen && !isOpen) {
+            scheduleCloseCleanup();
+        } else if (!wasOpen && isOpen) {
+            restoreDetachedEntriesOnOpen();
+        }
+        wasOpen = isOpen;
+    });
+
+    worldInfoDrawerObserver.observe(worldInfoEl, {
+        attributes: true,
+        attributeFilter: ['class'],
+    });
+}
 
 function disconnectWorldEntriesProgressiveState() {
     if (activeWorldEntriesPageState?.observer) {
@@ -6397,6 +6511,7 @@ async function renderWorldEntriesPage(worldEntriesList, name, data, page, render
 
 //MARK: displayWorldEntries
 async function displayWorldEntries(name, data, navigation = navigation_option.none, flashOnNav = true) {
+    worldInfoEntriesDetachedOnClose = false;
     updateEditor = async (navigation, flashOnNav = true) => await displayWorldEntries(name, data, navigation, flashOnNav);
 
     const worldEntriesList = $('#world_popup_entries_list');
@@ -6484,7 +6599,11 @@ async function displayWorldEntries(name, data, navigation = navigation_option.no
     let startPage = 1;
 
     if (navigation === navigation_option.previous) {
-        startPage = $('#world_info_pagination').pagination('getCurrentPageNum');
+        const currentPageNum = Number($('#world_info_pagination').pagination('getCurrentPageNum'));
+        const totalPages = Math.max(1, Math.ceil(entriesArray.length / perPage));
+        startPage = Number.isInteger(currentPageNum) && currentPageNum >= 1
+            ? Math.min(currentPageNum, totalPages)
+            : 1;
     }
 
     if (typeof navigation === 'number' && Number(navigation) >= 0) {
@@ -12009,6 +12128,8 @@ export function initWorldInfo() {
             });
         });
     });
+
+    bindWorldInfoDrawerListCleanup();
 }
 
 /**

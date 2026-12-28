@@ -37,7 +37,9 @@ export class QuickReplyConfig {
             qrl.isVisible = isVisible;
             this.hookQuickReplyLink(qrl);
             this.setList.push(qrl);
-            this.setListDom.append(qrl.renderSettings(this.setList.length - 1));
+            if (this.setListDom) {
+                this.setListDom.append(qrl.renderSettings(this.setList.length - 1));
+            }
             this.update();
         }
     }
@@ -65,6 +67,9 @@ export class QuickReplyConfig {
         this.updateSetListDom();
     }
     updateSetListDom() {
+        if (!this.setListDom) {
+            return;
+        }
         this.setListDom.innerHTML = '';
         // @ts-ignore
         $(this.setListDom).sortable({

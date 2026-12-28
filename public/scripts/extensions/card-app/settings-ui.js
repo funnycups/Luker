@@ -12,7 +12,10 @@ import { createEmitter } from '../../lens-shared/settings-schema/core.js';
 import { mountExtensionSettings } from '../../lens-shared/settings-schema/index.js';
 import { getWorkbenchApi } from '../../lens-shared/workbench-api.js';
 import { buildCardAppSummaryModel } from './behavior-summary-model.js';
-import { defaultSettings, ensureCardAppSettings } from './defaults.js';
+import {
+    LIGHTWEIGHT_DEFAULT_SETTINGS as defaultSettings,
+    ensureCardAppSettingsLightweight as ensureCardAppSettings,
+} from './settings-defaults.js';
 import { i18n as defaultI18n } from './i18n.js';
 
 export const CARD_APP_SETTINGS_ID = 'card-app';
@@ -200,7 +203,10 @@ export function createCardAppSettingsDef(deps = {}) {
                     {
                         type: 'button',
                         label: T('Reset to default'),
-                        run: () => store.set('cardAppStudioSystemPrompt', defaultSettings.cardAppStudioSystemPrompt),
+                        run: async () => {
+                            const { DEFAULT_CARDAPP_STUDIO_SYSTEM_PROMPT } = await import('./defaults.js');
+                            store.set('cardAppStudioSystemPrompt', DEFAULT_CARDAPP_STUDIO_SYSTEM_PROMPT);
+                        },
                     },
                 ],
             },

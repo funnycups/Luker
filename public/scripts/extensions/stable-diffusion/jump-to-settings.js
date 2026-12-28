@@ -41,12 +41,29 @@ export function openSdExtensionSettings({
         }
     }
 
-    const target = doc.getElementById(targetId);
-    if (!(target instanceof Element)) return false;
+    const focusTarget = () => {
+        const target = doc.getElementById(targetId);
+        if (!(target instanceof Element)) return false;
 
-    const highlightEl = highlightSelector
-        ? (target.closest?.(highlightSelector) || target)
-        : target;
-    const activeFocuser = focuser || sharedFocuser;
-    return Boolean(activeFocuser.focus(target, { highlightEl }));
+        const highlightEl = highlightSelector
+            ? (target.closest?.(highlightSelector) || target)
+            : target;
+        const activeFocuser = focuser || sharedFocuser;
+        return Boolean(activeFocuser.focus(target, { highlightEl }));
+    };
+
+    if (focusTarget()) {
+        return true;
+    }
+
+    const ctx = context || globalThis.Luker?.getContext?.() || null;
+    const sdApi = ctx?.getExtensionApi?.('sd');
+    if (typeof sdApi?.ensureSettingsMounted === 'function') {
+        void sdApi.ensureSettingsMounted().then(() => {
+            focusTarget();
+        });
+        return true;
+    }
+
+    return false;
 }

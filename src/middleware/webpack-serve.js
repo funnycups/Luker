@@ -623,7 +623,13 @@ export default function getWebpackServeMiddleware(options = {}) {
             return;
         }
 
-        if (parsedPath.dir === '/' && LEGACY_VENDOR_FILE_SET.has(parsedPath.base)) {
+        if (
+            parsedPath.dir === '/'
+            && (
+                LEGACY_VENDOR_FILE_SET.has(parsedPath.base)
+                || (!activeState && legacyVendorOutputDir && /^lib\.[a-z0-9._-]+\.js$/i.test(parsedPath.base))
+            )
+        ) {
             if (handleLegacyVendorFile(req, res, parsedPath.base)) {
                 return;
             }

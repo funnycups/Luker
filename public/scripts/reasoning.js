@@ -862,10 +862,14 @@ export class ReasoningHandler {
         }
 
         // Update tooltip for hidden reasoning edit
-        /** @type {HTMLElement} */
+        /** @type {HTMLElement | null} */
         const button = this.messageDom.querySelector('.mes_edit_add_reasoning');
         const isHiddenLikeReasoning = this.state === ReasoningState.Hidden || (hasStoredReasoning && !hasReasoningContent);
-        button.title = isHiddenLikeReasoning ? t`Hidden reasoning - Add reasoning block` : t`Add reasoning block`;
+        const addReasoningTitle = isHiddenLikeReasoning ? t`Hidden reasoning - Add reasoning block` : t`Add reasoning block`;
+        this.messageDom.dataset.addReasoningTitle = addReasoningTitle;
+        if (button) {
+            button.title = addReasoningTitle;
+        }
 
         // Make sure that hidden reasoning headers are collapsed by default, to not show a useless edit button
         if (this.state === ReasoningState.Hidden) {

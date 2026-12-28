@@ -225,11 +225,15 @@ async function loadLocaleData(language) {
 
 /**
  * Fetches the locale data for the given language.
+ * Core locale JSON files (`zh-cn.json` and `zh-tw.json`) maintain complete key
+ * parity, so core boot loads only the active locale by default rather than
+ * downloading and parsing both 850 KB payloads on startup. Scoped extension
+ * dictionaries still use `getLocaleLoadOrder()` for cross-variant fallback.
  * @param {string} language Language code
  * @param {{ withFallback?: boolean }} [options] Options
  * @returns {Promise<Record<string, string>>} Locale data
  */
-async function getLocaleData(language, { withFallback = true } = {}) {
+async function getLocaleData(language, { withFallback = false } = {}) {
     const localeLoadOrder = withFallback ? getLocaleLoadOrder(language) : [language];
     const mergedData = {};
     const localePayloads = await Promise.all(localeLoadOrder.map((localeId) => loadLocaleData(localeId)));

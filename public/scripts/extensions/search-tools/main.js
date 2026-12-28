@@ -21,7 +21,6 @@ import {
     fromEntriesMap,
     loadManagedEntries,
 } from './persistence.js';
-import { registerSearchToolsOrchestrationTools } from './orchestrator-tools.js';
 import {
     SEARCH_PROVIDERS,
     getSearchProviderDefinition,
@@ -2298,18 +2297,29 @@ jQuery(() => {
         if (event?.persisted) return;
         destroySettingsUi();
     });
-    // search-tools publishes its 2 read tools into the orchestrator's
-    // Layer-2 registry so any of the four orchestration modes can
-    // dispatch them. Deferred to APP_READY because search-tools is
-    // loaded at loading_order 109 — before orchestrator (110) — so the
-    // sync `getExtensionApi('orchestrator')` lookup inside
-    // `registerSearchToolsOrchestrationTools` would see no API yet if
-    // invoked from this jQuery ready handler. By APP_READY, every
-    // extension's top-level `registerExtensionApi` has already run.
-    // Silent no-op when orchestrator isn't installed.
-    eventSource.on(event_types.APP_READY, () => {
-        registerSearchToolsOrchestrationTools();
-    });
+    // Publish search-tools' 2 read tools into the orchestrator's Layer-2
+    // registry on demand — loads `orchestrator-tools.js` when orchestrator is
+    // enabled globally, toggled on, or explicitly prepares tools for any run.
+    let orchToolsPromise = null;
+    const ensureSearchOrchestratorTools = () => {
+        if (!orchToolsPromise) {
+            orchToolsPromise = import('./orchestrator-tools.js')
+                .then(({ registerSearchToolsOrchestrationTools }) => registerSearchToolsOrchestrationTools())
+                .catch((err) => {
+                    orchToolsPromise = null;
+                    console.error(`[${MODULE_NAME}] Failed to load orchestrator tools:`, err);
+                });
+        }
+        return orchToolsPromise;
+    };
+    const maybeRegisterSearchOrchestratorTools = () => {
+        const orchSettings = getContext()?.extensionSettings?.orchestrator;
+        if (!orchSettings?.enabled) return;
+        return ensureSearchOrchestratorTools();
+    };
+    eventSource.on('luker.orchestrator.prepare-tools', ensureSearchOrchestratorTools);
+    eventSource.on(event_types.APP_READY, maybeRegisterSearchOrchestratorTools);
+    eventSource.on('luker.orchestrator.config-changed', maybeRegisterSearchOrchestratorTools);
     void loadSearchToolsChatState(context, { force: true })
         .then(() => syncSharedLorebookForCurrentChat(context))
         .catch((error) => {

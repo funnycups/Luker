@@ -2,11 +2,8 @@
  * CardApp Extension - enables character cards to carry custom frontend UI.
  */
 
-import { createContainer, destroyContainer, injectScopedCSS, loadEntryModule, showError } from './loader.js';
-import { buildContext } from './context.js';
-import { activateRendererBridge, deactivateRendererBridge } from './renderer.js';
 import { i18n as t } from './i18n.js';
-import { ensureCardAppSettings } from './defaults.js';
+import { ensureCardAppSettingsLightweight } from './settings-defaults.js';
 import { STUDIO_SESSION_NAMESPACE, STUDIO_SESSION_VERSION, sessionBodyNamespace } from './studio-session-ns.js';
 import { readTaskAiAssignment, writeTaskAiAssignment } from '../../lens-shared/model/task-ai-assignment.js';
 import { subscribeBindingLifecycle, syncNamedBinding } from '../../lib/binding-lifecycle.js';
@@ -31,6 +28,28 @@ let isCardAppActive = false;
 let isContainerMounted = false;
 let activationGeneration = 0;
 let currentCtx = null;
+let loadedCardAppRuntime = null;
+
+async function loadCardAppRuntime() {
+    if (!loadedCardAppRuntime) {
+        const [loaderMod, contextMod, rendererMod] = await Promise.all([
+            import('./loader.js'),
+            import('./context.js'),
+            import('./renderer.js'),
+        ]);
+        loadedCardAppRuntime = {
+            createContainer: loaderMod.createContainer,
+            destroyContainer: loaderMod.destroyContainer,
+            injectScopedCSS: loaderMod.injectScopedCSS,
+            loadEntryModule: loaderMod.loadEntryModule,
+            showError: loaderMod.showError,
+            buildContext: contextMod.buildContext,
+            activateRendererBridge: rendererMod.activateRendererBridge,
+            deactivateRendererBridge: rendererMod.deactivateRendererBridge,
+        };
+    }
+    return loadedCardAppRuntime;
+}
 
 /**
  * Check if the current character has a CardApp enabled.
@@ -74,8 +93,11 @@ async function activateCardApp() {
 
     console.log(`[${MODULE_NAME}] Activating CardApp for character: ${charId}`);
 
+    const runtime = await loadCardAppRuntime();
+    if (!isCurrent()) return;
+
     // 1. Create container and hide default chat UI
-    const container = createContainer();
+    const container = runtime.createContainer();
     isContainerMounted = true;
 
     // 2. Load and inject scoped CSS (if any CSS files exist)
@@ -83,7 +105,7 @@ async function activateCardApp() {
         const cssFiles = await findCSSFiles(charId, config);
         if (!isCurrent()) return;
         for (const cssContent of cssFiles) {
-            injectScopedCSS(cssContent);
+            runtime.injectScopedCSS(cssContent);
         }
     } catch (err) {
         if (!isCurrent()) return;
@@ -91,14 +113,14 @@ async function activateCardApp() {
     }
 
     // 3. Build context object
-    const ctx = buildContext(container, charId, config);
+    const ctx = runtime.buildContext(container, charId, config);
     currentCtx = ctx;
 
     // 4. Load entry JS module and call init(ctx)
     const entry = config.entry || 'index.js';
     let initSucceeded = false;
     try {
-        const module = await loadEntryModule(charId, entry);
+        const module = await runtime.loadEntryModule(charId, entry);
         if (!isCurrent()) return;
 
         if (typeof module.init !== 'function') {
@@ -118,7 +140,7 @@ async function activateCardApp() {
     } catch (err) {
         if (!isCurrent()) return;
         console.error(`[${MODULE_NAME}] Failed to initialize CardApp:`, err);
-        showError(container, err, () => deactivateCardApp());
+        runtime.showError(container, err, () => deactivateCardApp());
         // Record the error so the next CardApp Studio session can read it as a
         // diagnostic system message and self-correct without the user having to
         // copy stack traces out of DevTools.
@@ -155,7 +177,7 @@ async function activateCardApp() {
     }
 
     // 5. Activate renderer bridge to push messages to CardApp
-    activateRendererBridge(ctx);
+    runtime.activateRendererBridge(ctx);
 
     isCardAppActive = true;
 }
@@ -411,7 +433,7 @@ async function deactivateCardApp() {
     uninstallCardAppRuntimeErrorHooks();
 
     // Deactivate renderer bridge
-    deactivateRendererBridge();
+    loadedCardAppRuntime?.deactivateRendererBridge?.();
 
     // Dispose context (cleans up intervals, timeouts, event listeners, user callbacks)
     if (currentCtx) {
@@ -424,7 +446,7 @@ async function deactivateCardApp() {
     }
 
     // Remove container and restore default UI
-    destroyContainer();
+    loadedCardAppRuntime?.destroyContainer?.();
 
     isContainerMounted = false;
     isCardAppActive = false;
@@ -477,7 +499,7 @@ registerExtensionApi('card-app', {
 
 const initSettingsUi = async () => {
     const context = getContext();
-    ensureCardAppSettings(context);
+    ensureCardAppSettingsLightweight(context);
     const { CARD_APP_STUDIO_AI_SLOT_ID, createCardAppSettingsUi } = await import('./settings-ui.js');
     const settingsUi = createCardAppSettingsUi({ getContext });
     settingsUi.ensureUi();
