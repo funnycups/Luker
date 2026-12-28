@@ -6340,8 +6340,8 @@ body:not(.movingUI) .drawer-content.maximized {
 .fillRight {
     /* Positive when the Chat Width is 75% or more, which leaves the side panels too narrow to use, so they go fullscreen like on mobile */
     --fullscreenNavPanels: calc((var(--sheldWidth) - 74.5vw) * 1000);
-    width: max(320px, calc((100vw - var(--sheldWidth) - 2px) /2));
-    width: max(320px, calc((100dvw - var(--sheldWidth) - 2px) /2), min(100dvw, var(--fullscreenNavPanels)));
+    width: calc((100vw - var(--sheldWidth) - 2px) /2);
+    width: max(calc((100dvw - var(--sheldWidth) - 2px) /2), min(100dvw, var(--fullscreenNavPanels)));
     max-height: calc(100vh - var(--topBarBlockSize));
     max-height: calc(100dvh - var(--topBarBlockSize));
     height: 0;
