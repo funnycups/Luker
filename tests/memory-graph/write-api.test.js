@@ -23,13 +23,6 @@ import { attachWorkbench } from '../_wb-ctx.js';
 // -----------------------------------------------------------------------------
 
 const jqueryEnv = installDomReadyJQuery();
-globalThis.window = globalThis.window || globalThis;
-globalThis.document = globalThis.document || {
-    addEventListener: () => {},
-    removeEventListener: () => {},
-    querySelector: () => null,
-    querySelectorAll: () => [],
-};
 
 // -----------------------------------------------------------------------------
 // Module mocks — anything outside memory-graph/ that main.js imports.

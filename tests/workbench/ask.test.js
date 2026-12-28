@@ -13,6 +13,10 @@ import {
     sanitizeReplayableToolMessages,
     UNIFIED_ASK_TOOL_NAMES,
 } from '../../public/scripts/extensions/workbench/model/ask.js';
+import {
+    createAskSessionController,
+    scopeKey,
+} from '../../public/scripts/extensions/workbench/model/ask-session-controller.js';
 import { attribute, groupByGeneration, describeRequest } from '../../public/scripts/lib/request-attribution.js';
 import { aiRequest, listAiChoices } from '../../public/scripts/extensions/workbench/source-luker.js';
 
@@ -296,288 +300,191 @@ describe('workbench unified Ask model & request attribution', () => {
         expect(onStep).not.toHaveBeenCalled();
     });
 
-    test('ask page guards concurrent session deletion in send() and increments selectionVersion on scope change even when session is null', async () => {
-        const { JSDOM } = await import('jsdom');
-        const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/' });
-        const prevWindow = globalThis.window;
-        const prevDocument = globalThis.document;
-        const prevElement = globalThis.Element;
-        const prevHTMLElement = globalThis.HTMLElement;
-        const prevHTMLSelectElement = globalThis.HTMLSelectElement;
-        const prevNode = globalThis.Node;
-        const prevMutationObserver = globalThis.MutationObserver;
-        const prevAbortController = globalThis.AbortController;
-        const prevEvent = globalThis.Event;
-        const prevRAF = globalThis.requestAnimationFrame;
-        const prevLuker = globalThis.Luker;
-        globalThis.window = dom.window;
-        globalThis.document = dom.window.document;
-        globalThis.Element = dom.window.Element;
-        globalThis.HTMLElement = dom.window.HTMLElement;
-        globalThis.HTMLSelectElement = dom.window.HTMLSelectElement;
-        globalThis.Node = dom.window.Node;
-        globalThis.MutationObserver = dom.window.MutationObserver;
-        globalThis.AbortController = dom.window.AbortController;
-        globalThis.Event = dom.window.Event;
-        globalThis.requestAnimationFrame = (cb) => cb();
-        globalThis.fetch = makeAiFetchMock();
-        delete globalThis.Luker;
-        try {
-            const { createAskPage } = await import('../../public/scripts/extensions/workbench/pages/ask.js');
-
-            // 1) Scope change while session === null and store.create is pending:
-            //    syncScopeChange must increment selectionVersion so Chat B isn't stuck busy or hijacked.
-            let activeChat = { chatId: 'chatA.jsonl', label: 'Chat A', floors: 1, target: { is_group: false, avatar_url: 'a.png', file_name: 'chatA.jsonl' } };
-            let resolveCreate;
-            const createdInA = { id: 'sess_A', kind: 'ask', title: 'From A', turns: [], updatedAt: Date.now() };
-            const byId = new Map();
-            const aiRequestSpy = jest.fn(async () => ({ text: 'Reply A', calls: [] }));
-            const app = {
-                sessions: {
-                    list: jest.fn(async () => []),
-                    get: jest.fn(async (id) => byId.get(id) ?? null),
-                    create: jest.fn(async (fields) => {
-                        await new Promise((r) => { resolveCreate = r; });
-                        const s = { ...createdInA, ...fields };
-                        byId.set(s.id, s);
-                        return s;
-                    }),
-                    update: jest.fn(async (id, patch) => {
-                        const cur = byId.get(id);
-                        if (!cur) return null;
-                        const next = { ...cur, ...patch };
-                        byId.set(id, next);
-                        return next;
-                    }),
-                },
-                source: {
-                    listRequests: async () => [],
-                    frontendLogCount: () => 0,
-                    debugLoggingOn: () => true,
-                    aiRequest: aiRequestSpy,
-                },
-                snapshot: () => ({ chat: activeChat, card: { name: 'A', books: [] }, preset: { name: 'P' }, connection: 'C' }),
-                settings: () => ({ ask: {} }),
-                suggestions: () => [],
-                askProviders: () => [],
-                go: jest.fn(),
-                toast: jest.fn(),
-                saveSettings: jest.fn(),
-            };
-
-            const page = createAskPage(app);
-            dom.window.document.body.appendChild(page.el);
-            await page.show();
-
-            const input = page.el.querySelector('textarea.wb-input');
-            const sendBtn = page.el.querySelector('button.wb-send');
-            input.value = 'Question in Chat A';
-            sendBtn.click();
-            await Promise.resolve();
-            expect(sendBtn.disabled).toBe(true);
-
-            // Switch to Chat B while session === null and store.create is still pending
-            activeChat = { chatId: 'chatB.jsonl', label: 'Chat B', floors: 1, target: { is_group: false, avatar_url: 'b.png', file_name: 'chatB.jsonl' } };
-            page.onSnapshot();
-            await new Promise(r => setTimeout(r, 10));
-            expect(sendBtn.disabled).toBe(false);
-
-            // Chat A's send finishes; it must NOT hijack Chat B's empty view
-            resolveCreate();
-            await new Promise(r => setTimeout(r, 20));
-            expect(page.el.textContent).not.toContain('Reply A');
-            page.destroy();
-
-            // 2) Concurrent deletion before store.update(userTurn) returns null -> exits cleanly without calling aiRequest or toasting TypeError
-            const aiSpy2 = jest.fn(async () => ({ text: 'Should not run', calls: [] }));
-            const toastSpy2 = jest.fn();
-            const existing = { id: 'del_sess', kind: 'ask', title: 'Soon deleted', turns: [], updatedAt: Date.now() };
-            const app2 = {
-                ...app,
-                sessions: {
-                    list: jest.fn(async () => [existing]),
-                    get: jest.fn(async () => existing),
-                    create: jest.fn(async () => existing),
-                    update: jest.fn(async () => null),
-                },
-                source: {
-                    ...app.source,
-                    aiRequest: aiSpy2,
-                },
-                toast: toastSpy2,
-            };
-            const page2 = createAskPage(app2);
-            dom.window.document.body.appendChild(page2.el);
-            await page2.show();
-            const hist = page2.el.querySelector('select.wb-chat-hist');
-            hist.value = 'del_sess';
-            hist.dispatchEvent(new dom.window.Event('change'));
-            await new Promise(r => setTimeout(r, 10));
-
-            const input2 = page2.el.querySelector('textarea.wb-input');
-            const sendBtn2 = page2.el.querySelector('button.wb-send');
-            input2.value = 'After delete';
-            sendBtn2.click();
-            await new Promise(r => setTimeout(r, 20));
-            expect(aiSpy2).not.toHaveBeenCalled();
-            expect(toastSpy2).not.toHaveBeenCalled();
-            expect(input2.value).toBe('After delete');
-            page2.destroy();
-        } finally {
-            globalThis.window = prevWindow;
-            globalThis.document = prevDocument;
-            globalThis.Element = prevElement;
-            globalThis.HTMLElement = prevHTMLElement;
-            globalThis.HTMLSelectElement = prevHTMLSelectElement;
-            globalThis.Node = prevNode;
-            globalThis.MutationObserver = prevMutationObserver;
-            globalThis.AbortController = prevAbortController;
-            globalThis.Event = prevEvent;
-            globalThis.requestAnimationFrame = prevRAF;
-            if (prevLuker === undefined) delete globalThis.Luker;
-            else globalThis.Luker = prevLuker;
+    test('ask session controller guards concurrent deletion in beginSend() and increments selectionVersion on scope change even when session is null', async () => {
+        function deferred() {
+            let resolve;
+            const promise = new Promise((r) => { resolve = r; });
+            return { promise, resolve };
         }
-    });
 
-    test('ask page locks existing session pre-run via pendingSessions and bails regenerate() when store.update returns null', async () => {
-        const { JSDOM } = await import('jsdom');
-        const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/' });
-        const prevWindow = globalThis.window;
-        const prevDocument = globalThis.document;
-        const prevElement = globalThis.Element;
-        const prevHTMLElement = globalThis.HTMLElement;
-        const prevHTMLSelectElement = globalThis.HTMLSelectElement;
-        const prevNode = globalThis.Node;
-        const prevMutationObserver = globalThis.MutationObserver;
-        const prevAbortController = globalThis.AbortController;
-        const prevEvent = globalThis.Event;
-        const prevRAF = globalThis.requestAnimationFrame;
-        const prevLuker = globalThis.Luker;
-        globalThis.window = dom.window;
-        globalThis.document = dom.window.document;
-        globalThis.Element = dom.window.Element;
-        globalThis.HTMLElement = dom.window.HTMLElement;
-        globalThis.HTMLSelectElement = dom.window.HTMLSelectElement;
-        globalThis.Node = dom.window.Node;
-        globalThis.MutationObserver = dom.window.MutationObserver;
-        globalThis.AbortController = dom.window.AbortController;
-        globalThis.Event = dom.window.Event;
-        globalThis.requestAnimationFrame = (cb) => cb();
-        globalThis.fetch = makeAiFetchMock();
-        delete globalThis.Luker;
-        try {
-            const { createAskPage } = await import('../../public/scripts/extensions/workbench/pages/ask.js');
-
-            const byId = new Map();
-            const existing = {
-                id: 'ask_existing',
-                kind: 'ask',
-                title: 'Existing Ask',
-                updatedAt: Date.now(),
-                turns: [
-                    { role: 'user', text: 'First Q', at: 1 },
-                    { role: 'ai', answer: 'First A', reads: [], at: 2 },
-                ],
-            };
-            byId.set(existing.id, JSON.parse(JSON.stringify(existing)));
-
-            let resolveGet;
-            let holdNextGet = false;
-            const aiRequestSpy = jest.fn(async () => ({ text: 'Second A', calls: [] }));
-            const updateSpy = jest.fn(async (id, patch) => {
+        // 1) Scope change while session === null and store.create is pending:
+        //    syncScopeChange must increment selectionVersion so Chat B isn't stuck busy or hijacked.
+        let activeScope = { scope: 'chat', target: { is_group: false, avatar_url: 'a.png', file_name: 'chatA.jsonl' } };
+        const createStarted = deferred();
+        const createGate = deferred();
+        const byId = new Map();
+        const storeA = {
+            get: jest.fn(async (id) => (byId.has(id) ? structuredClone(byId.get(id)) : null)),
+            create: jest.fn(async (fields) => {
+                createStarted.resolve();
+                await createGate.promise;
+                const s = { id: 'sess_A', kind: 'ask', title: 'From A', turns: [], updatedAt: Date.now(), ...fields };
+                byId.set(s.id, s);
+                return structuredClone(s);
+            }),
+            update: jest.fn(async (id, patch) => {
                 const cur = byId.get(id);
                 if (!cur) return null;
-                const next = { ...cur, ...JSON.parse(JSON.stringify(patch)), updatedAt: Date.now() };
+                const next = { ...cur, ...structuredClone(patch) };
                 byId.set(id, next);
-                return JSON.parse(JSON.stringify(next));
-            });
+                return structuredClone(next);
+            }),
+        };
 
-            const app = {
-                sessions: {
-                    list: jest.fn(async () => [...byId.values()].map(s => JSON.parse(JSON.stringify(s)))),
-                    get: jest.fn(async (id) => {
-                        if (holdNextGet) {
-                            holdNextGet = false;
-                            await new Promise((resolve) => { resolveGet = resolve; });
-                        }
-                        return byId.has(id) ? JSON.parse(JSON.stringify(byId.get(id))) : null;
-                    }),
-                    create: jest.fn(async (fields) => ({ id: 'unexpected', turns: [], ...fields })),
-                    update: updateSpy,
-                },
-                source: {
-                    listRequests: async () => [],
-                    frontendLogCount: () => 0,
-                    debugLoggingOn: () => true,
-                    aiRequest: aiRequestSpy,
-                },
-                snapshot: () => ({ chat: { label: 'Chat 1', floors: 2 }, card: { name: 'Alice', books: [] }, preset: { name: 'Default' }, connection: 'Main' }),
-                settings: () => ({ ask: {} }),
-                suggestions: () => [],
-                askProviders: () => [],
-                go: jest.fn(),
-                toast: jest.fn(),
-                saveSettings: jest.fn(),
-            };
+        const ctrl = createAskSessionController({
+            store: storeA,
+            currentScope: () => activeScope,
+            activeContextKey: () => scopeKey(activeScope),
+            isScopeInCurrentContext: (sOpts) => scopeKey(sOpts) === scopeKey(activeScope),
+        });
 
-            const page = createAskPage(app);
-            dom.window.document.body.appendChild(page.el);
-            await page.show();
+        const versionBefore = ctrl.getSelectionVersion();
+        const sendPromise = ctrl.beginSend({
+            question: 'Question in Chat A',
+            hasAnyContent: true,
+        });
+        await createStarted.promise;
+        expect(ctrl.isBusy()).toBe(true);
 
-            const hist = page.el.querySelector('select.wb-chat-hist');
-            hist.value = existing.id;
-            hist.dispatchEvent(new dom.window.Event('change'));
-            await new Promise(r => setTimeout(r, 10));
+        // Switch to Chat B while session === null and store.create is still pending
+        activeScope = { scope: 'chat', target: { is_group: false, avatar_url: 'b.png', file_name: 'chatB.jsonl' } };
+        const scopeRes = ctrl.syncScopeChange();
+        expect(scopeRes.changed).toBe(true);
+        expect(ctrl.getSelectionVersion()).toBe(versionBefore + 1);
+        expect(ctrl.isBusy()).toBe(false);
 
-            const input = page.el.querySelector('textarea.wb-input');
-            const sendBtn = page.el.querySelector('button.wb-send');
-            holdNextGet = true;
-            input.value = 'Second Q';
-            sendBtn.click();
+        // Chat A's store.create resolves; it must NOT hijack Chat B's empty view
+        createGate.resolve();
+        const handleA = await sendPromise;
+        expect(handleA.ok).toBe(true);
+        expect(handleA.isViewingOwner()).toBe(false);
+        expect(ctrl.getSession()).toBeNull();
+        expect(ctrl.getRecentSessions()).toEqual([]);
+        expect(ctrl.isBusy()).toBe(false);
+        handleA.finish();
 
-            // Existing session must lock immediately while pre-run store.get() is pending
-            expect(sendBtn.disabled).toBe(true);
-            expect(input.disabled).toBe(true);
+        // 2) Concurrent deletion before store.update(userTurn) returns null -> exits cleanly without acquiring an active run
+        const existing = { id: 'del_sess', kind: 'ask', title: 'Soon deleted', turns: [], updatedAt: Date.now() };
+        const storeDel = {
+            get: jest.fn(async () => structuredClone(existing)),
+            create: jest.fn(async () => structuredClone(existing)),
+            update: jest.fn(async () => null),
+        };
+        const ctrl2 = createAskSessionController({
+            store: storeDel,
+            currentScope: () => activeScope,
+            activeContextKey: () => scopeKey(activeScope),
+            isScopeInCurrentContext: (sOpts) => scopeKey(sOpts) === scopeKey(activeScope),
+        });
+        const picked = await ctrl2.selectHistorySession('del_sess');
+        expect(picked.stale).toBe(false);
+        expect(ctrl2.getSession()?.id).toBe('del_sess');
 
-            // Second click + Enter keydown must NOT trigger a second concurrent send()
-            sendBtn.click();
-            input.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
-            await Promise.resolve();
-            expect(aiRequestSpy).not.toHaveBeenCalled();
+        const sendRes = await ctrl2.beginSend({
+            question: 'After delete',
+            hasAnyContent: true,
+        });
+        expect(sendRes.ok).toBe(false);
+        expect(sendRes.persisted).toBe(false);
+        expect(ctrl2.activeRunForSession('del_sess')).toBeNull();
+        expect(ctrl2.isBusy()).toBe(false);
+    });
 
-            resolveGet();
-            await new Promise(r => setTimeout(r, 20));
-            expect(aiRequestSpy).toHaveBeenCalledTimes(1);
-            expect(sendBtn.disabled).toBe(false);
-            expect(input.disabled).toBe(false);
-            expect(byId.get(existing.id).turns).toHaveLength(4);
-
-            // regenerate() must bail cleanly without overwriting input.value or calling send() when store.update returns null
-            updateSpy.mockResolvedValueOnce(null);
-            aiRequestSpy.mockClear();
-            input.value = 'Unsent draft';
-            const regenBtn = [...page.el.querySelectorAll('.wb-msg-act')].find(b => b.textContent.includes('Answer again'));
-            expect(regenBtn).toBeTruthy();
-            regenBtn.click();
-            await new Promise(r => setTimeout(r, 20));
-            expect(aiRequestSpy).not.toHaveBeenCalled();
-            expect(input.value).toBe('Unsent draft');
-
-            page.destroy();
-        } finally {
-            globalThis.window = prevWindow;
-            globalThis.document = prevDocument;
-            globalThis.Element = prevElement;
-            globalThis.HTMLElement = prevHTMLElement;
-            globalThis.HTMLSelectElement = prevHTMLSelectElement;
-            globalThis.Node = prevNode;
-            globalThis.MutationObserver = prevMutationObserver;
-            globalThis.AbortController = prevAbortController;
-            globalThis.Event = prevEvent;
-            globalThis.requestAnimationFrame = prevRAF;
-            if (prevLuker === undefined) delete globalThis.Luker;
-            else globalThis.Luker = prevLuker;
+    test('ask session controller locks existing session pre-run via pendingSessions and bails prepareRegenerate() when store.update returns null', async () => {
+        function deferred() {
+            let resolve;
+            const promise = new Promise((r) => { resolve = r; });
+            return { promise, resolve };
         }
+
+        const activeScope = { scope: 'chat', target: { is_group: false, avatar_url: 'a.png', file_name: 'chat1.jsonl' } };
+        const byId = new Map();
+        const existing = {
+            id: 'ask_existing',
+            kind: 'ask',
+            title: 'Existing Ask',
+            updatedAt: Date.now(),
+            turns: [
+                { role: 'user', text: 'First Q', at: 1 },
+                { role: 'ai', answer: 'First A', reads: [], at: 2 },
+            ],
+        };
+        byId.set(existing.id, structuredClone(existing));
+
+        const getStarted = deferred();
+        const getGate = deferred();
+        let holdNextGet = false;
+        const updateSpy = jest.fn(async (id, patch) => {
+            const cur = byId.get(id);
+            if (!cur) return null;
+            const next = { ...cur, ...structuredClone(patch), updatedAt: Date.now() };
+            byId.set(id, next);
+            return structuredClone(next);
+        });
+
+        const store = {
+            get: jest.fn(async (id) => {
+                if (holdNextGet) {
+                    holdNextGet = false;
+                    getStarted.resolve();
+                    await getGate.promise;
+                }
+                return byId.has(id) ? structuredClone(byId.get(id)) : null;
+            }),
+            create: jest.fn(async (fields) => ({ id: 'unexpected', turns: [], ...fields })),
+            update: updateSpy,
+        };
+
+        const ctrl = createAskSessionController({
+            store,
+            currentScope: () => activeScope,
+            activeContextKey: () => scopeKey(activeScope),
+            isScopeInCurrentContext: (sOpts) => scopeKey(sOpts) === scopeKey(activeScope),
+        });
+
+        await ctrl.selectHistorySession(existing.id);
+        expect(ctrl.getSession()?.id).toBe(existing.id);
+
+        holdNextGet = true;
+        const firstSendPromise = ctrl.beginSend({
+            question: 'Second Q',
+            hasAnyContent: true,
+        });
+        await getStarted.promise;
+
+        // Existing session must lock immediately while pre-run store.get() is pending
+        expect(ctrl.isBusy()).toBe(true);
+
+        // Concurrent second beginSend() must be rejected without touching the store
+        const concurrentRes = await ctrl.beginSend({
+            question: 'Duplicate Q',
+            hasAnyContent: true,
+        });
+        expect(concurrentRes).toEqual({ ok: false, persisted: false });
+        expect(updateSpy).not.toHaveBeenCalled();
+
+        // Release store.get(): first send persists user turn, promotes lock to activeRuns, and releases on finish()
+        getGate.resolve();
+        const handle = await firstSendPromise;
+        expect(handle.ok).toBe(true);
+        expect(ctrl.isBusy()).toBe(true);
+        expect(ctrl.activeRunForSession(existing.id)).toBe(handle.run);
+        await handle.saveTo({
+            turns: [
+                ...ctrl.getSession().turns,
+                { role: 'ai', status: 'completed', answer: 'Second A', reads: [], at: 4 },
+            ],
+        });
+        handle.finish();
+        expect(ctrl.isBusy()).toBe(false);
+        expect(byId.get(existing.id).turns).toHaveLength(4);
+
+        // prepareRegenerate() must bail cleanly and release pendingSessions when store.update returns null
+        updateSpy.mockResolvedValueOnce(null);
+        const regenRes = await ctrl.prepareRegenerate();
+        expect(regenRes).toEqual({ ok: false, readyToSend: false, strippedPersisted: false });
+        expect(ctrl.isBusy()).toBe(false);
+        expect(ctrl.getSession().turns).toHaveLength(4);
     });
 
     test('sanitizeReplayableToolMessages drops dangling tool calls and buildAskHistory preserves completed tool chains from interrupted/failed turns', () => {

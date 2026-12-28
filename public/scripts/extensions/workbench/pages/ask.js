@@ -38,7 +38,7 @@ import {
     estimateMessageTokens,
     groupExchangeBlocks,
 } from '../model/compaction.js';
-import { titleFrom, toSessionSummary } from '../model/sessions.js';
+import { createAskSessionController, scopeKey } from '../model/ask-session-controller.js';
 import { withActivityLease } from '../model/activity.js';
 import { isPageForeground } from '../../../lib/system-notification.js';
 import {
@@ -89,31 +89,6 @@ export function chips() {
 export function wsName(id) {
     const key = WS_NAME_KEYS[id];
     return key ? i18n(key) : '';
-}
-
-function scopeKey(scope) {
-    const kind = String(scope?.scope || 'global').trim().toLowerCase();
-    if (kind === 'character') {
-        return `character:${String(scope?.avatar || '').trim()}`;
-    }
-    if (kind === 'preset') {
-        const ref = scope?.target ?? null;
-        if (ref && typeof ref === 'object') {
-            const origin = ref.origin && typeof ref.origin === 'object'
-                ? `${String(ref.origin.kind || '')}:${String(ref.origin.avatar || '')}`
-                : '';
-            return `preset:${String(ref.collection || 'openai')}:${String(ref.name || '')}:${origin}`;
-        }
-        return `preset:${String(scope?.collection || 'openai')}`;
-    }
-    if (kind === 'chat') {
-        const t = scope?.target;
-        if (!t) return 'chat:active';
-        return t.is_group
-            ? `chat:group:${String(t.id || '')}`
-            : `chat:${String(t.avatar_url || '')}:${String(t.file_name || '')}`;
-    }
-    return 'global';
 }
 
 function isHiddenUserTurn(t) {
@@ -350,21 +325,10 @@ export function createAskPage(app) {
     syncInputPlaceholder();
     paintChips();
 
-    let session = null;
-    let pendingSessionId = '';
-    let pinnedForeignSessionId = '';
-    let pinnedFromContextKey = '';
-    let recentSessions = [];
-    const sessionScopes = new Map();
-    let selectionVersion = 0;
-    let pendingNewSelection = -1;
     let refreshVersion = 0;
-    const activeRuns = new Map();
-    const pendingSessions = new Set();
     let sideOpen = false;
     let deleting = false;
     let archiving = false;
-    let compacting = false;
     const importFileInput = h('input', {
         type: 'file',
         accept: '.json,.zip,application/json,application/zip',
@@ -484,28 +448,16 @@ export function createAskPage(app) {
         return allActiveContextScopes().some(s => scopeKey(s) === targetKey);
     }
 
-    let activeScopeKey = activeContextKey();
+    const sessionCtrl = createAskSessionController({
+        store,
+        currentScope,
+        activeContextKey,
+        isScopeInCurrentContext,
+    });
 
-    function scopeOf(s) {
-        const entry = s?.id ? sessionScopes.get(s.id) : null;
-        return entry?.scopeOpts || currentScope();
-    }
-
-    function activeRunForSession(sessionId) {
-        if (!sessionId) return null;
-        for (const run of activeRuns.values()) {
-            if (run.sessionId === sessionId) return run;
-        }
-        return null;
-    }
-
-    function currentBusy() {
-        return Boolean(
-            compacting
-            || (session?.id && (activeRunForSession(session.id) || pendingSessions.has(session.id)))
-            || (!session && pendingNewSelection === selectionVersion),
-        );
-    }
+    const scopeOf = (s) => sessionCtrl.scopeOf(s);
+    const activeRunForSession = (sessionId) => sessionCtrl.activeRunForSession(sessionId);
+    const currentBusy = () => sessionCtrl.isBusy();
 
     function getBudgetConfig() {
         const raw = app.source?.resolveAskBudget?.();
@@ -544,6 +496,7 @@ export function createAskPage(app) {
     }
 
     function getCurrentContextStats() {
+        const session = sessionCtrl.getSession();
         const budget = getBudgetConfig();
         const threshold = computeCompactionThreshold(budget);
         const turns = session?.turns || [];
@@ -671,7 +624,7 @@ export function createAskPage(app) {
         const key = activeContextKey();
         const ver = ++refreshVersion;
         if (!store) {
-            recentSessions = [];
+            sessionCtrl.setRecentSessions([]);
             return;
         }
         try {
@@ -679,7 +632,7 @@ export function createAskPage(app) {
                 store.list(null, primaryScope),
                 ...extraScopes.map(sOpts => store.list('iterate', sOpts)),
             ]);
-            if (ver !== refreshVersion || key !== activeScopeKey) return;
+            if (ver !== refreshVersion || key !== sessionCtrl.getActiveScopeKey()) return;
             if (primaryRes.status === 'rejected') {
                 throw primaryRes.reason;
             }
@@ -691,7 +644,7 @@ export function createAskPage(app) {
             for (const s of primaryList) {
                 if (seenIds.has(s.id)) continue;
                 seenIds.add(s.id);
-                sessionScopes.set(s.id, { kind: s.kind || 'ask', scopeOpts: primaryScope });
+                sessionCtrl.setSessionScope(s.id, { kind: s.kind || 'ask', scopeOpts: primaryScope });
                 merged.push(s);
             }
 
@@ -710,13 +663,13 @@ export function createAskPage(app) {
                 for (const s of list) {
                     if (seenIds.has(s.id)) continue;
                     seenIds.add(s.id);
-                    sessionScopes.set(s.id, { kind: 'iterate', scopeOpts: extraScope });
+                    sessionCtrl.setSessionScope(s.id, { kind: 'iterate', scopeOpts: extraScope });
                     merged.push(s);
                 }
             }
 
             merged.sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
-            recentSessions = merged;
+            sessionCtrl.setRecentSessions(merged);
         } catch (err) {
             if (ver === refreshVersion) app.toast(String(err?.message || err), { error: true });
         }
@@ -747,7 +700,7 @@ export function createAskPage(app) {
     }
 
     async function compactCurrentSession() {
-        const target = session;
+        const target = sessionCtrl.getSession();
         if (!store || !target?.id || currentBusy()) return;
         const generateSummary = buildSummaryGenerator();
         if (!generateSummary) {
@@ -762,7 +715,7 @@ export function createAskPage(app) {
         const headMsgs = buildAskHistory(targetTurns.slice(0, splitIdx));
         if (headMsgs.length === 0) return;
 
-        compacting = true;
+        sessionCtrl.setCompacting(true);
         paintHead();
         paintOpts();
         try {
@@ -797,14 +750,14 @@ export function createAskPage(app) {
             ];
             checkpointTurn.afterTokens = estimateMessageTokens(buildAskHistory(nextTurns));
             const updated = await store.update(target.id, { turns: nextTurns }, sOpts);
-            if (updated && session?.id === target.id) {
-                session = updated;
+            if (updated && sessionCtrl.getSession()?.id === target.id) {
+                sessionCtrl.setSession(updated);
             }
             app.toast(i18nFormat('Context compacted (${0} → ${1} tokens)', formatTokens(checkpointTurn.beforeTokens), formatTokens(checkpointTurn.afterTokens)));
         } catch (err) {
             app.toast(i18nFormat('Could not compact context: ${0}', err?.message || err), { error: true });
         } finally {
-            compacting = false;
+            sessionCtrl.setCompacting(false);
             paintHead();
             paintBody({ scroll: 'follow' });
         }
@@ -813,12 +766,13 @@ export function createAskPage(app) {
     let lastHeadSig = '';
 
     function computeHeadSig(recent, stats) {
+        const session = sessionCtrl.getSession();
         const recentSig = recent.map(s => `${s.id}:${s.title || ''}:${s.updatedAt || 0}`).join('|');
         return [
             translate('AI Assistant', 'wb_ai_assistant'),
             session?.id || '',
             Boolean(store),
-            compacting,
+            sessionCtrl.isCompacting(),
             deleting,
             archiving,
             stats.usedTokens,
@@ -830,7 +784,9 @@ export function createAskPage(app) {
     }
 
     function paintHead({ force = false } = {}) {
-        const recent = recentSessions;
+        const session = sessionCtrl.getSession();
+        const compacting = sessionCtrl.isCompacting();
+        const recent = sessionCtrl.getRecentSessions();
         const stats = getCurrentContextStats();
         const sig = computeHeadSig(recent, stats);
         if (!force && sig === lastHeadSig && chatHead.childElementCount > 0) return;
@@ -886,11 +842,7 @@ export function createAskPage(app) {
                 disabled: deleting,
             }) : null,
             button(i18n('New conversation'), () => {
-                selectionVersion++;
-                pendingSessionId = '';
-                pinnedForeignSessionId = '';
-                pinnedFromContextKey = '';
-                session = null;
+                sessionCtrl.resetSelection();
                 paintHead();
                 paintBody({ scroll: 'bottom' });
                 input.focus({ preventScroll: true });
@@ -939,6 +891,8 @@ export function createAskPage(app) {
     }
 
     async function handleExportAskClick() {
+        const session = sessionCtrl.getSession();
+        const recentSessions = sessionCtrl.getRecentSessions();
         if (!store || archiving) return;
         const hasCurrent = Boolean(session?.id);
         const total = recentSessions.length;
@@ -1017,16 +971,12 @@ export function createAskPage(app) {
                     imported: true,
                 }, targetScope);
                 createdIds.push(created.id);
-                sessionScopes.set(created.id, { kind: 'ask', scopeOpts: targetScope });
+                sessionCtrl.setSessionScope(created.id, { kind: 'ask', scopeOpts: targetScope });
                 if (!firstCreated) firstCreated = created;
             }
             await refreshRecent();
             if (firstCreated) {
-                selectionVersion++;
-                pendingSessionId = '';
-                pinnedForeignSessionId = '';
-                pinnedFromContextKey = '';
-                session = firstCreated;
+                sessionCtrl.resetSelection({ nextSession: firstCreated });
             }
             paintHead();
             paintBody({ scroll: 'bottom' });
@@ -1046,7 +996,7 @@ export function createAskPage(app) {
     }
 
     async function deleteCurrentSession() {
-        const target = session;
+        const target = sessionCtrl.getSession();
         if (!store || !target?.id || deleting) return;
         const confirmed = await confirmDialog(app.layer || el, {
             title: i18n('Delete conversation'),
@@ -1063,13 +1013,10 @@ export function createAskPage(app) {
         try {
             activeRunForSession(id)?.abort?.abort();
             await store.remove(id, sOpts);
-            sessionScopes.delete(id);
-            recentSessions = recentSessions.filter(s => s.id !== id);
-            if (session?.id === id) {
-                selectionVersion++;
-                session = null;
-                pinnedForeignSessionId = '';
-                pinnedFromContextKey = '';
+            sessionCtrl.deleteSessionScope(id);
+            sessionCtrl.setRecentSessions(sessionCtrl.getRecentSessions().filter(s => s.id !== id));
+            if (sessionCtrl.getSession()?.id === id) {
+                sessionCtrl.resetSelection();
             }
             paintHead();
             paintBody({ scroll: 'bottom' });
@@ -1094,36 +1041,32 @@ export function createAskPage(app) {
                 { value: '', label: i18n('Earlier chats') },
                 ...recent.map(s => ({ value: s.id, label: formatHistoryLabel(s) })),
             ],
-            session?.id || '',
+            sessionCtrl.getSession()?.id || '',
             async (pickedId) => {
-                const version = ++selectionVersion;
-                pendingSessionId = '';
-                pinnedForeignSessionId = '';
-                pinnedFromContextKey = '';
                 if (!pickedId) {
-                    session = null;
+                    sessionCtrl.resetSelection();
                     paintHead();
                     paintBody({ scroll: 'bottom' });
                     return;
                 }
-                const cached = recentSessions.find(s => s.id === pickedId) || null;
-                if (cached && Array.isArray(cached.turns)) {
-                    session = cached;
-                    if (isVisible()) app.dismissBackgroundNotification?.(`ask:${cached.id}`);
-                    paintBody({ scroll: 'bottom' });
-                }
-                if (!store) return;
+                let pickVersion = -1;
                 try {
-                    const targetScope = sessionScopes.get(pickedId)?.scopeOpts || currentScope();
-                    const loaded = await store.get(pickedId, targetScope);
-                    if (version !== selectionVersion) return;
-                    session = loaded || (Array.isArray(cached?.turns) ? cached : null);
-                    if (session?.id && isVisible()) app.dismissBackgroundNotification?.(`ask:${session.id}`);
+                    const res = await sessionCtrl.selectHistorySession(pickedId, {
+                        onCached: (cached) => {
+                            if (isVisible()) app.dismissBackgroundNotification?.(`ask:${cached.id}`);
+                            paintBody({ scroll: 'bottom' });
+                        },
+                    });
+                    pickVersion = res.version;
+                    if (res.stale) return;
+                    if (res.session?.id && isVisible()) app.dismissBackgroundNotification?.(`ask:${res.session.id}`);
                     paintHead();
                     paintBody({ scroll: 'bottom' });
-                    if (loaded) void reconcileInterruptedTurns(loaded, targetScope);
+                    if (res.loaded) void reconcileInterruptedTurns(res.loaded, res.targetScope);
                 } catch (err) {
-                    if (version === selectionVersion) app.toast(String(err?.message || err), { error: true });
+                    if (pickVersion === -1 || pickVersion === sessionCtrl.getSelectionVersion()) {
+                        app.toast(String(err?.message || err), { error: true });
+                    }
                 }
             },
             { ariaLabel: i18n('Earlier chats'), className: 'wb-chat-hist' },
@@ -1189,11 +1132,12 @@ export function createAskPage(app) {
     }
 
     function updateLiveStatus() {
+        const session = sessionCtrl.getSession();
         const busy = currentBusy();
         const run = session?.id ? activeRunForSession(session.id) : null;
         if (
             busy
-            && !compacting
+            && !sessionCtrl.isCompacting()
             && liveState
             && liveState.runRef === run
             && liveState.textEl?.isConnected
@@ -1208,6 +1152,8 @@ export function createAskPage(app) {
     }
 
     function paintBody({ scroll = 'follow' } = {}) {
+        const session = sessionCtrl.getSession();
+        const compacting = sessionCtrl.isCompacting();
         const busy = currentBusy();
         const run = session?.id ? activeRunForSession(session.id) : null;
         const turns = session?.turns || [];
@@ -1489,7 +1435,7 @@ export function createAskPage(app) {
         const key = histId || turnId;
         const histList = app.history?.list?.() || [];
         const histEntry = histId ? histList.find(e => e?.id === histId) || null : null;
-        const isImported = Boolean(t.imported || session?.imported);
+        const isImported = Boolean(t.imported || sessionCtrl.getSession()?.imported);
         const isUndone = Boolean(histEntry?.undone || (turnId && localUndoneTurnIds.has(turnId)));
         const canUndo = !isImported && !isUndone && Boolean((histId && app.history?.canUndo?.(histId)) || turnId);
         const isUndoing = Boolean(key && (undoingKey === key || (histId && app.history?.isUndoing?.(histId))));
@@ -1548,8 +1494,8 @@ export function createAskPage(app) {
 
     /** New session holding turns [0, upto). */
     async function forkAt(upto) {
-        if (!store || !session) return null;
-        const src = session;
+        const src = sessionCtrl.getSession();
+        if (!store || !src) return null;
         const targetScope = currentScope();
         const rawTurns = src.turns.slice(0, upto).map(t => JSON.parse(JSON.stringify(t)));
         const ctx = getCtx();
@@ -1577,11 +1523,8 @@ export function createAskPage(app) {
                 return next;
             });
             const created = await store.create({ kind: 'ask', title: i18nFormat('${0} (branch)', src.title), forkedFrom: src.title, turns }, targetScope);
-            sessionScopes.set(created.id, { kind: created.kind || 'ask', scopeOpts: targetScope });
-            selectionVersion++;
-            pinnedForeignSessionId = '';
-            pinnedFromContextKey = '';
-            session = created;
+            sessionCtrl.setSessionScope(created.id, { kind: created.kind || 'ask', scopeOpts: targetScope });
+            sessionCtrl.resetSelection({ nextSession: created });
             await refreshRecent();
             paintHead();
             paintBody({ scroll: 'bottom' });
@@ -1603,6 +1546,7 @@ export function createAskPage(app) {
     }
 
     async function editQuestion(i) {
+        const session = sessionCtrl.getSession();
         if (!session || currentBusy()) return;
         const targetTurn = session.turns[i];
         const text = targetTurn?.text || '';
@@ -1620,47 +1564,16 @@ export function createAskPage(app) {
     }
 
     async function regenerate() {
-        if (!session || !store) return;
-        const version = selectionVersion;
-        const targetId = session.id;
-        const turns = Array.isArray(session.turns) ? session.turns : [];
-        if (currentBusy() || turns.length < 2) return;
-        if (turns[turns.length - 1]?.role !== 'ai') return;
-
-        let userIdx = -1;
-        for (let idx = turns.length - 1; idx >= 0; idx -= 1) {
-            if (turns[idx]?.role === 'user') {
-                userIdx = idx;
-                break;
-            }
-            if (turns[idx]?.role === 'compaction' && turns[idx]?.placement === 'manual') {
-                // Do not strip past a manual compaction checkpoint that already folded earlier user turns.
-                break;
-            }
-        }
-        if (userIdx < 0) return;
-        const q = turns[userIdx];
-        const removedSlice = turns.slice(userIdx);
-        const scope = scopeOf(session);
-        const reuseAttachments = normalizeImageAttachments(q.attachments);
-        pendingSessions.add(targetId);
-        paintOpts();
-        let readyToSend = false;
-        let strippedPersisted = false;
+        let prep;
         try {
-            const updated = await store.update(targetId, { turns: turns.slice(0, userIdx) }, scope);
-            if (!updated) return;
-            strippedPersisted = true;
-            if (version === selectionVersion && session?.id === targetId) {
-                session = updated;
-                readyToSend = true;
-            }
+            prep = await sessionCtrl.prepareRegenerate({ onLockChange: () => paintOpts() });
         } catch (err) {
             app.toast(String(err?.message || err), { error: true });
-        } finally {
-            pendingSessions.delete(targetId);
-            paintOpts();
+            return;
         }
+        if (!prep.ok) return;
+        const { readyToSend, strippedPersisted, userTurn: q, removedSlice, targetId, scope } = prep;
+        const reuseAttachments = normalizeImageAttachments(q.attachments);
         let sentResult = null;
         if (readyToSend) {
             input.value = q.text || '';
@@ -1675,7 +1588,7 @@ export function createAskPage(app) {
                     const latest = await store.get(targetId, scope);
                     survivingPaths = new Set(collectAttachmentPathsFromRecords(latest?.turns || [], { filter: isAiAttachmentPath }));
                 } catch {
-                    survivingPaths = new Set(collectAttachmentPathsFromRecords(session?.turns || [], { filter: isAiAttachmentPath }));
+                    survivingPaths = new Set(collectAttachmentPathsFromRecords(sessionCtrl.getSession()?.turns || [], { filter: isAiAttachmentPath }));
                 }
                 const orphanPaths = candidatePaths.filter(p => !survivingPaths.has(p));
                 if (orphanPaths.length > 0) {
@@ -1694,8 +1607,8 @@ export function createAskPage(app) {
                 const current = await store.get(targetId, scope);
                 if (current) {
                     const restored = await store.update(targetId, { turns: [...(current.turns || []), ...removedSlice] }, scope);
-                    if (restored && session?.id === targetId) {
-                        session = restored;
+                    if (restored && sessionCtrl.getSession()?.id === targetId) {
+                        sessionCtrl.setSession(restored);
                         if (input.value === (q.text || '')) {
                             input.value = '';
                             grow();
@@ -1837,16 +1750,8 @@ export function createAskPage(app) {
         const hasAnyAttachments = (hasReuseAttachments && sendOpts.reuseAttachments.length > 0) || hasTrayAttachments;
         if ((!question && !hasAnyAttachments) || currentBusy() || !store) return { persisted: false };
 
-        const selection = selectionVersion;
-        const startingSession = session;
-        const ownerScope = startingSession ? scopeOf(startingSession) : currentScope();
-        const stillViewingStart = () => selection === selectionVersion && session === startingSession;
-        let ownerId = startingSession?.id || '';
-        if (ownerId) pendingSessions.add(ownerId);
-        else pendingNewSelection = selection;
-        paintOpts();
-
-        let runId = '';
+        let sendHandle = null;
+        let ownerId = '';
         let controller = null;
         let newlyCreatedAttachmentPaths = [];
         let turnPersisted = false;
@@ -1856,11 +1761,8 @@ export function createAskPage(app) {
         let completionNotice = null;
         const ctx = getCtx();
         try {
-            let attachments = [];
-            if (hasReuseAttachments) {
-                attachments = normalizeImageAttachments(sendOpts.reuseAttachments);
-            } else if (hasTrayAttachments) {
-                attachments = await attachmentTray.commit(
+            const commitAttachments = hasTrayAttachments
+                ? () => attachmentTray.commit(
                     async (files) => {
                         const uploaded = await uploadChatAttachments(ctx, files, { allowFiles: true });
                         for (const item of uploaded) newlyCreatedAttachmentPaths.push(item.path);
@@ -1874,68 +1776,35 @@ export function createAskPage(app) {
                         },
                         clearAfter: false,
                     },
-                );
+                )
+                : null;
+
+            const beginResult = await sessionCtrl.beginSend({
+                question,
+                attachments: hasReuseAttachments ? normalizeImageAttachments(sendOpts.reuseAttachments) : [],
+                hasAnyContent: Boolean(question || hasAnyAttachments),
+                hideSeedFromUi,
+                commitAttachments,
+                onLockChange: () => paintOpts(),
+            });
+            if (!beginResult.ok) {
+                return { persisted: false };
             }
 
-            const explicitSessionId = !startingSession && pendingSessionId ? pendingSessionId : '';
-            if (explicitSessionId) pendingSessionId = '';
-            const owner = startingSession || await store.create({
-                ...(explicitSessionId ? { id: explicitSessionId } : {}),
-                kind: 'ask',
-                title: titleFrom(question, attachments),
-            }, ownerScope);
-            ownerId = owner.id;
-            pendingSessions.add(ownerId);
-            sessionScopes.set(ownerId, { kind: owner.kind || 'ask', scopeOpts: ownerScope });
-            if (pendingNewSelection === selection) pendingNewSelection = -1;
-            if (!startingSession && stillViewingStart()) session = owner;
-
-            const started = await store.get(ownerId, ownerScope);
-            if (!started) return { persisted: false };
-            const saveTo = async (patch) => {
-                const updated = await store.update(ownerId, patch, ownerScope);
-                if (updated) {
-                    if (session?.id === ownerId) session = updated;
-                    if (isScopeInCurrentContext(ownerScope)) {
-                        const summary = toSessionSummary(updated);
-                        const idx = recentSessions.findIndex(r => r.id === ownerId);
-                        if (idx >= 0) recentSessions[idx] = summary;
-                        else recentSessions = [summary, ...recentSessions];
-                    }
-                }
-                return updated;
-            };
-
-            const priorTurns = Array.isArray(started.turns) ? started.turns : [];
-            const userTurnAt = Date.now();
-            const saved = await saveTo({
-                turns: [
-                    ...priorTurns,
-                    {
-                        role: 'user',
-                        text: question,
-                        ...(hideSeedFromUi ? { hiddenFromUi: true } : {}),
-                        ...(attachments.length ? { attachments } : {}),
-                        at: userTurnAt,
-                    },
-                ],
-            });
-            if (!saved) return { persisted: false };
+            sendHandle = beginResult;
+            ownerId = beginResult.ownerId;
+            controller = beginResult.controller;
+            const { run, ownerScope, selection, priorTurns, userTurnAt, attachments, saveTo } = beginResult;
             turnPersisted = true;
-            if (hasTrayAttachments && selection === selectionVersion && session?.id === ownerId) {
+            if (hasTrayAttachments && selection === sessionCtrl.getSelectionVersion() && sessionCtrl.getSession()?.id === ownerId) {
                 attachmentTray.clear();
             }
-            if (!hasOverride && session?.id === ownerId && input.value.trim() === question) {
+            if (!hasOverride && sessionCtrl.getSession()?.id === ownerId && input.value.trim() === question) {
                 input.value = '';
                 grow();
             }
 
-            runId = `ask_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-            controller = new AbortController();
-            const run = { runId, sessionId: ownerId, turnId: '', abort: controller, steps: [], estimatedTokens: 0 };
-            activeRuns.set(runId, run);
-            pendingSessions.delete(ownerId);
-            if (session?.id === ownerId) {
+            if (sessionCtrl.getSession()?.id === ownerId) {
                 paintHead();
                 paintBody({ scroll: 'bottom' });
             }
@@ -2016,11 +1885,11 @@ export function createAskPage(app) {
                     }),
                     onStep: (step) => {
                         run.steps.push(step);
-                        if (session?.id === ownerId) updateLiveStatus();
+                        if (sessionCtrl.getSession()?.id === ownerId) updateLiveStatus();
                     },
                     onUsage: (info) => {
                         run.estimatedTokens = Number(info?.estimatedTokens) || 0;
-                        if (session?.id === ownerId) paintHead();
+                        if (sessionCtrl.getSession()?.id === ownerId) paintHead();
                     },
                     onTurnBegin: (tid) => {
                         run.turnId = tid;
@@ -2120,7 +1989,7 @@ export function createAskPage(app) {
             return { persisted: turnPersisted };
         } catch (err) {
             const errMsg = String(err?.message || err);
-            const inViewNow = Boolean(isVisible() && ownerId && session?.id === ownerId);
+            const inViewNow = Boolean(isVisible() && ownerId && sessionCtrl.getSession()?.id === ownerId);
             const foregroundNow = isPageForeground(el.ownerDocument || globalThis.document);
             if (ownerId && turnPersisted && !controller?.signal?.aborted) {
                 if (inViewNow) {
@@ -2165,12 +2034,10 @@ export function createAskPage(app) {
                     }
                 }
             }
-            if (pendingNewSelection === selection) pendingNewSelection = -1;
-            if (ownerId) pendingSessions.delete(ownerId);
-            if (runId) activeRuns.delete(runId);
+            sendHandle?.finish();
             await refreshRecent();
             paintHead();
-            const viewingOwner = ownerId ? session?.id === ownerId : stillViewingStart();
+            const viewingOwner = sendHandle ? sendHandle.isViewingOwner() : Boolean(ownerId && sessionCtrl.getSession()?.id === ownerId);
             if (viewingOwner) {
                 paintBody({ scroll: 'follow' });
             } else {
@@ -2178,7 +2045,7 @@ export function createAskPage(app) {
             }
             if (completionNotice && ownerId && (aiTurnSaved || completionNotice.error)) {
                 const targetSessionId = ownerId;
-                const inView = Boolean(isVisible() && session?.id === targetSessionId);
+                const inView = Boolean(isVisible() && sessionCtrl.getSession()?.id === targetSessionId);
                 app.notifyBackgroundResult?.({
                     ...completionNotice,
                     inView,
@@ -2193,7 +2060,7 @@ export function createAskPage(app) {
     const isVisible = () => Boolean(el.isConnected && app.isOpen?.() !== false);
     const unsubHistory = app.history?.subscribe?.(() => {
         if (!isVisible()) return;
-        const turns = session?.turns || [];
+        const turns = sessionCtrl.getSession()?.turns || [];
         const hasDiffChange = renderedTurns.some((rec) => {
             if (rec.role !== 'ai') return false;
             const nextDiffSig = getDiffCardState(turns[rec.index])?.sig || '';
@@ -2203,35 +2070,20 @@ export function createAskPage(app) {
     }) || (() => {});
 
     async function syncScopeChange({ fetchRecent = true } = {}) {
-        const nextKey = activeContextKey();
-        const isPinnedInSameContext = Boolean(
-            session
-            && session.id === pinnedForeignSessionId
-            && pinnedFromContextKey
-            && nextKey === pinnedFromContextKey,
-        );
-        if (nextKey === activeScopeKey) return;
-        activeScopeKey = nextKey;
-        if (isPinnedInSameContext) {
-            recentSessions = [];
+        const res = sessionCtrl.syncScopeChange();
+        if (!res.changed) return;
+        if (res.pinned) {
             if (!fetchRecent) return;
             paintHead();
             await refreshRecent();
-            if (activeScopeKey === nextKey) paintHead();
+            if (sessionCtrl.getActiveScopeKey() === res.nextKey) paintHead();
             return;
         }
-        pinnedForeignSessionId = '';
-        pinnedFromContextKey = '';
-        selectionVersion++;
-        if (session && !isScopeInCurrentContext(scopeOf(session))) {
-            session = null;
-        }
-        recentSessions = [];
         if (!fetchRecent) return;
         paintBody({ scroll: 'bottom' });
         paintHead();
         await refreshRecent();
-        if (activeScopeKey === nextKey) paintHead();
+        if (sessionCtrl.getActiveScopeKey() === res.nextKey) paintHead();
     }
 
     async function reconcileInterruptedTurns(loadedSession, sOpts) {
@@ -2274,8 +2126,8 @@ export function createAskPage(app) {
         if (activeRunForSession(targetId)) return;
         try {
             const updated = await store.update(targetId, { turns: reconciledTurns }, sOpts);
-            if (updated && session?.id === targetId) {
-                session = updated;
+            if (updated && sessionCtrl.getSession()?.id === targetId) {
+                sessionCtrl.setSession(updated);
                 paintHead();
                 paintBody({ scroll: 'preserve' });
             }
@@ -2296,13 +2148,13 @@ export function createAskPage(app) {
                 candidates.push(sOpts);
             }
         };
-        add(sessionScopes.get(requestedId)?.scopeOpts);
+        add(sessionCtrl.getSessionScope(requestedId)?.scopeOpts);
         for (const sOpts of allActiveContextScopes()) add(sOpts);
         for (const sOpts of candidates) {
             try {
                 const found = await store.get(requestedId, sOpts);
                 if (found) {
-                    sessionScopes.set(found.id, { kind: found.kind || 'ask', scopeOpts: sOpts });
+                    sessionCtrl.setSessionScope(found.id, { kind: found.kind || 'ask', scopeOpts: sOpts });
                     return found;
                 }
             } catch {
@@ -2316,61 +2168,42 @@ export function createAskPage(app) {
         el,
         flush: true,
         async show(o = {}) {
-            const prevKey = activeScopeKey;
+            const prevKey = sessionCtrl.getActiveScopeKey();
             const nextKey = activeContextKey();
-            activeScopeKey = nextKey;
+            sessionCtrl.setActiveScopeKey(nextKey);
             const hasExplicitSessionId = typeof o.sessionId === 'string' && o.sessionId.trim().length > 0;
-            const keepPinnedForeign = Boolean(
-                session
-                && session.id === pinnedForeignSessionId
-                && pinnedFromContextKey
-                && nextKey === pinnedFromContextKey,
-            );
+            const keepPinnedForeign = sessionCtrl.isPinnedInContext(nextKey);
+            const currentSession = sessionCtrl.getSession();
             if (
                 !hasExplicitSessionId
                 && !keepPinnedForeign
-                && ((prevKey && prevKey !== nextKey) || (session && !isScopeInCurrentContext(scopeOf(session))))
+                && ((prevKey && prevKey !== nextKey) || (currentSession && !isScopeInCurrentContext(scopeOf(currentSession))))
             ) {
-                selectionVersion++;
-                session = null;
-                pendingSessionId = '';
-                pinnedForeignSessionId = '';
-                pinnedFromContextKey = '';
-                recentSessions = [];
+                sessionCtrl.resetSelection();
+                sessionCtrl.setRecentSessions([]);
             }
             if (o.newSession) {
-                selectionVersion++;
-                session = null;
-                pendingSessionId = hasExplicitSessionId ? o.sessionId.trim() : '';
-                pinnedForeignSessionId = '';
-                pinnedFromContextKey = '';
+                sessionCtrl.resetSelection({ pendingId: hasExplicitSessionId ? o.sessionId.trim() : '' });
             } else if (hasExplicitSessionId) {
                 const requestedId = o.sessionId.trim();
                 const loaded = await loadSessionAcrossContext(requestedId);
                 if (loaded) {
-                    selectionVersion++;
-                    session = loaded;
-                    pendingSessionId = '';
                     const liveKeyAfterLoad = activeContextKey();
-                    activeScopeKey = liveKeyAfterLoad;
-                    if (isScopeInCurrentContext(scopeOf(loaded))) {
-                        pinnedForeignSessionId = '';
-                        pinnedFromContextKey = '';
-                    } else {
-                        pinnedForeignSessionId = loaded.id;
-                        pinnedFromContextKey = liveKeyAfterLoad;
-                    }
+                    sessionCtrl.setActiveScopeKey(liveKeyAfterLoad);
+                    const inContext = isScopeInCurrentContext(scopeOf(loaded));
+                    sessionCtrl.resetSelection({
+                        nextSession: loaded,
+                        pinnedForeignId: inContext ? '' : loaded.id,
+                        pinnedContextKey: inContext ? '' : liveKeyAfterLoad,
+                    });
                     void reconcileInterruptedTurns(loaded, scopeOf(loaded));
                 } else {
-                    selectionVersion++;
-                    session = null;
-                    pendingSessionId = requestedId;
-                    pinnedForeignSessionId = '';
-                    pinnedFromContextKey = '';
+                    sessionCtrl.resetSelection({ pendingId: requestedId });
                 }
             }
-            if (session?.id && isVisible()) {
-                app.dismissBackgroundNotification?.(`ask:${session.id}`);
+            const shownSession = sessionCtrl.getSession();
+            if (shownSession?.id && isVisible()) {
+                app.dismissBackgroundNotification?.(`ask:${shownSession.id}`);
             }
             syncInputPlaceholder();
             paintChips();
@@ -2422,7 +2255,8 @@ export function createAskPage(app) {
         },
         onEscape() {
             if (sideOpen) { sideOpen = false; paintSide(); return true; }
-            const run = session?.id ? activeRunForSession(session.id) : null;
+            const current = sessionCtrl.getSession();
+            const run = current?.id ? activeRunForSession(current.id) : null;
             if (run) { run.abort?.abort(); return true; }
             return false;
         },
@@ -2434,9 +2268,7 @@ export function createAskPage(app) {
             unsubHistory();
             bodyScroll.destroy();
             attachmentTray.destroy();
-            for (const run of activeRuns.values()) run.abort?.abort();
-            activeRuns.clear();
-            pendingSessions.clear();
+            sessionCtrl.abortAllRuns();
         },
     };
 }

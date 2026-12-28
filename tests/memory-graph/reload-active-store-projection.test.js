@@ -4,13 +4,6 @@ import { describe, test, expect, jest, beforeAll, afterAll, beforeEach } from '@
 import { installBrowserModuleContext, installDomReadyJQuery } from '../util/browser-module-context.js';
 
 const jqueryEnv = installDomReadyJQuery();
-globalThis.window = globalThis.window || globalThis;
-globalThis.document = globalThis.document || {
-    addEventListener: () => {},
-    removeEventListener: () => {},
-    querySelector: () => null,
-    querySelectorAll: () => [],
-};
 
 const extensionSettingsMock = { memory_graph: {} };
 const browserEnv = installBrowserModuleContext({

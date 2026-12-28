@@ -1,19 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { describe, test, expect, jest, beforeAll, beforeEach } from '@jest/globals';
+import { describe, test, expect, jest, beforeAll, afterAll, beforeEach } from '@jest/globals';
 import { createTestResolveTaskAi } from '../_mock-task-ai.js';
 import { createActivityGuardRegistry } from '../../public/scripts/activity-guard.js';
 import {
     createExtensionRegistry,
     installBrowserModuleContext,
+    installDomReadyJQuery,
     loadStateErrorsApi,
 } from '../util/browser-module-context.js';
-
-globalThis.window = globalThis.window || globalThis;
-globalThis.document = globalThis.document || {
-    addEventListener: () => {}, removeEventListener: () => {},
-    querySelector: () => null, querySelectorAll: () => [],
-};
 
 function deferred() {
     let resolve;
@@ -25,27 +20,7 @@ function deferred() {
     return { promise, resolve, reject };
 }
 
-const domReadyCallbacks = [];
-const jqChain = { length: 0 };
-for (const method of ['on', 'off', 'one', 'val', 'text', 'html', 'attr', 'prop', 'css', 'addClass', 'removeClass', 'toggleClass', 'show', 'hide', 'toggle', 'append', 'prepend', 'empty', 'remove', 'find', 'closest', 'children', 'parent', 'filter', 'first', 'last', 'eq', 'each', 'trigger', 'focus', 'blur', 'click', 'data']) {
-    jqChain[method] = () => jqChain;
-}
-jqChain.is = () => false;
-jqChain.hasClass = () => false;
-globalThis.jQuery = Object.assign(
-    function (selectorOrFn) {
-        if (typeof selectorOrFn === 'function') {
-            domReadyCallbacks.push(selectorOrFn);
-            return;
-        }
-        return jqChain;
-    },
-    {
-        __chain: jqChain,
-        escapeSelector: (s) => String(s),
-    },
-);
-globalThis.$ = globalThis.jQuery;
+const jqueryEnv = installDomReadyJQuery();
 
 const extensionSettingsMock = { memory_graph: {} };
 const toastrErrors = [];
@@ -135,8 +110,12 @@ const customLukerCtx = {
     },
     stateErrors,
     regex: {
+        SCRIPT_TYPES: {},
+        placement: { USER_INPUT: 1, AI_OUTPUT: 2, SLASH_COMMAND: 3, WORLD_INFO: 5, REASONING: 6 },
         getScripts: () => [],
+        getScriptsByType: () => [],
         saveScripts: () => {},
+        registerRegexProvider: () => ({ refresh: () => {}, unregister: () => {} }),
         registerManagedRegexProvider: () => ({ setScripts: () => {}, clear: () => {}, dispose: () => {} }),
     },
     getExtensionApi: extensionRegistry.getExtensionApi,
@@ -201,7 +180,7 @@ const customLukerCtx = {
     },
 };
 
-installBrowserModuleContext(() => customLukerCtx);
+const browserEnv = installBrowserModuleContext(() => customLukerCtx);
 
 let main;
 let resetFloorStateInstance;
@@ -219,9 +198,14 @@ beforeAll(async () => {
     normalizeAdvancedSettings = adv.normalizeAdvancedSettings;
     main = await import('../../public/scripts/extensions/memory-graph/main.js');
     normalizeNodeTypeSchema = main.normalizeNodeTypeSchema;
-    for (const cb of domReadyCallbacks) {
+    for (const cb of jqueryEnv.readyCallbacks) {
         await cb();
     }
+});
+
+afterAll(() => {
+    browserEnv.restore();
+    jqueryEnv.restore();
 });
 
 beforeEach(() => {
@@ -315,16 +299,18 @@ function doneEventResponse(summary = 'Event recorded') {
 
 describe('memory-graph activity guard leases', () => {
     test('runRebuildGraph acquires memory-graph:update chat lease and aborts cleanly on chat switch cancel', async () => {
+        const entered = deferred();
         const gate = deferred();
         let capturedSignal = null;
         const { context } = makeHarness(makeSampleChat(), async (opts) => {
             capturedSignal = opts.abortSignal;
             opts.abortSignal?.addEventListener('abort', () => gate.reject(makeAbortError()), { once: true });
+            entered.resolve();
             return gate.promise;
         });
 
         const promise = main.runRebuildGraph(context, extensionSettingsMock.memory_graph);
-        await new Promise(r => setTimeout(r, 20));
+        await entered.promise;
 
         expect(registry.hasChatSwitchGuard()).toBe(true);
         expect(registry.hasUnloadGuard()).toBe(true);
@@ -349,12 +335,16 @@ describe('memory-graph activity guard leases', () => {
     });
 
     test('runRebuildRecent holds memory-graph:update chat lease until completion and releases', async () => {
+        const entered = deferred();
         const gate = deferred();
-        const { context } = makeHarness(makeSampleChat(), async () => gate.promise);
+        const { context } = makeHarness(makeSampleChat(), async () => {
+            entered.resolve();
+            return gate.promise;
+        });
         await main.ensureMemoryStoreLoaded(context);
 
         const promise = main.runRebuildRecent(context, 1, extensionSettingsMock.memory_graph);
-        await new Promise(r => setTimeout(r, 20));
+        await entered.promise;
 
         expect(registry.getActiveActivities()).toEqual([
             expect.objectContaining({ source: 'memory-graph:update', scope: 'chat' }),
@@ -368,16 +358,18 @@ describe('memory-graph activity guard leases', () => {
     });
 
     test('runFillGraph holds memory-graph:update chat lease and aborts on cancel', async () => {
+        const entered = deferred();
         const gate = deferred();
         let capturedSignal = null;
         const { context } = makeHarness(makeSampleChat(), async (opts) => {
             capturedSignal = opts.abortSignal;
             opts.abortSignal?.addEventListener('abort', () => gate.reject(makeAbortError()), { once: true });
+            entered.resolve();
             return gate.promise;
         });
 
         const promise = main.runFillGraph(context, extensionSettingsMock.memory_graph);
-        await new Promise(r => setTimeout(r, 20));
+        await entered.promise;
 
         expect(registry.getActiveActivities()).toEqual([
             expect.objectContaining({ source: 'memory-graph:update', scope: 'chat' }),
@@ -409,11 +401,13 @@ describe('memory-graph activity guard leases', () => {
             },
             edges: [],
         };
+        const entered = deferred();
         const gate = deferred();
         let capturedSignal = null;
         const { context } = makeHarness(makeSampleChat(), async (opts) => {
             capturedSignal = opts.abortSignal;
             opts.abortSignal?.addEventListener('abort', () => gate.reject(makeAbortError()), { once: true });
+            entered.resolve();
             return gate.promise;
         }, { initialStore });
 
@@ -423,7 +417,7 @@ describe('memory-graph activity guard leases', () => {
             scope: 'all',
             maxRoundsPerType: 1,
         });
-        await new Promise(r => setTimeout(r, 20));
+        await entered.promise;
 
         expect(registry.getActiveActivities()).toEqual([
             expect.objectContaining({ source: 'memory-graph:update', scope: 'chat' }),
@@ -437,17 +431,19 @@ describe('memory-graph activity guard leases', () => {
     });
 
     test('runScheduledExtractionPass holds memory-graph:update chat lease and aborts on cancel', async () => {
+        const entered = deferred();
         const gate = deferred();
         let capturedSignal = null;
         const { context } = makeHarness(makeSampleChat(), async (opts) => {
             capturedSignal = opts.abortSignal;
             opts.abortSignal?.addEventListener('abort', () => gate.reject(makeAbortError()), { once: true });
+            entered.resolve();
             return gate.promise;
         });
         const chatKey = main.getChatKey(context);
 
         const promise = main.runScheduledExtractionPass(chatKey);
-        await new Promise(r => setTimeout(r, 20));
+        await entered.promise;
 
         expect(registry.getActiveActivities()).toEqual([
             expect.objectContaining({ source: 'memory-graph:update', scope: 'chat' }),
@@ -472,18 +468,20 @@ describe('memory-graph activity guard leases', () => {
             },
             edges: [],
         };
+        const entered = deferred();
         const gate = deferred();
         let receivedSignal = null;
         fakeEmbeddingService.insert.mockImplementation(async ({ signal }) => {
             receivedSignal = signal;
             signal?.addEventListener('abort', () => gate.reject(makeAbortError()), { once: true });
+            entered.resolve();
             return gate.promise;
         });
 
         const { context, chatStateUpdates } = makeHarness(makeSampleChat(), async () => doneEventResponse(), { initialStore });
 
         const promise = main.runVectorRecomputeForChat(context, 'incremental', extensionSettingsMock.memory_graph);
-        await new Promise(r => setTimeout(r, 20));
+        await entered.promise;
 
         expect(receivedSignal).toBeDefined();
         expect(receivedSignal.aborted).toBe(false);
@@ -519,17 +517,19 @@ describe('memory-graph activity guard leases', () => {
             },
             edges: [],
         };
+        const entered = deferred();
         const gate = deferred();
         let receivedSignal = null;
         fakeEmbeddingService.insert.mockImplementation(async ({ signal }) => {
             receivedSignal = signal;
             signal?.addEventListener('abort', () => gate.reject(makeAbortError()), { once: true });
+            entered.resolve();
             return gate.promise;
         });
 
         const { context } = makeHarness(makeSampleChat(), async () => doneEventResponse(), { initialStore });
         const promise = main.runVectorRecomputeForChat(context, 'incremental', extensionSettingsMock.memory_graph);
-        await new Promise(r => setTimeout(r, 20));
+        await entered.promise;
 
         expect(receivedSignal?.aborted).toBe(false);
         await fakeEventSource.emit(customLukerCtx.eventTypes.CHAT_CHANGED);

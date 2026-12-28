@@ -20,7 +20,9 @@ import {
     buildSandboxWorkerSource,
     createSandboxWorkerSession,
     runSingleSampleInWorker,
-} from './sandbox-core.js';
+    runCandidateVerification as runCandidateVerificationCore,
+    runBaselineComparison as runBaselineComparisonCore,
+} from './redos-ai-fixer-core.js';
 
 export {
     parseRegexLiteral,
@@ -47,15 +49,6 @@ export function preprocessScriptForSandbox(script, deps = {}) {
  * Verifies a candidate regex across all samples using a single reused Web
  * Worker. No automatic timeout kills execution; `signal` aborts and terminates
  * the Worker immediately.
- * @param {{
- *   originalScript: object,
- *   candidate: { findRegex: string, replaceString: string },
- *   samples: Array<{ label: string, text: string, isTrigger?: boolean }>,
- *   signal?: AbortSignal | null,
- *   onSampleProgress?: (info: { index: number, total: number, label: string }) => void,
- *   createWorker?: (() => any) | null,
- *   macroDeps?: object,
- * }} params
  */
 export async function runCandidateVerification({
     originalScript,
@@ -66,103 +59,20 @@ export async function runCandidateVerification({
     createWorker = null,
     macroDeps = {},
 }) {
-    const preparedCandidate = preprocessScriptForSandbox(
-        {
-            ...originalScript,
-            findRegex: candidate.findRegex,
-            replaceString: candidate.replaceString,
+    return runCandidateVerificationCore({
+        originalScript,
+        candidate,
+        samples,
+        signal,
+        onSampleProgress,
+        createWorker,
+        macroDeps: {
+            substituteExtended: macroDeps.substituteExtended ?? substituteParamsExtended,
+            substitutePlain: macroDeps.substitutePlain ?? substituteParams,
         },
-        macroDeps,
-    );
-
-    const syntaxCheck = parseRegexLiteral(preparedCandidate.findRegex);
-    if (!syntaxCheck.regex) {
-        return {
-            ok: false,
-            status: 'syntax_error',
-            failKind: 'syntax_error',
-            errorCode: syntaxCheck.errorCode || 'syntax_error',
-            errorFlags: syntaxCheck.errorFlags || '',
-            failReason: syntaxCheck.error || 'Invalid regular expression syntax',
-            candidatePeakMs: 0,
-            candidateTotalMs: 0,
-            candidateOutputs: [],
-            sampleTimings: [],
-            totalSamples: samples.length,
-            isSyntheticProbe: samples.length === 0,
-            hasReplaceMacros: preparedCandidate.hasReplaceMacros,
-        };
-    }
-
-    const isSyntheticProbe = samples.length === 0;
-    const effectiveSamples = isSyntheticProbe
-        ? [{ label: t`Synthetic probe`, text: 'Hello world.\n<thought>sample content</thought>\nEnd of message.', isTrigger: false }]
-        : samples;
-
-    const session = createSandboxWorkerSession({ createWorker });
-    const candidateOutputs = [];
-    const sampleTimings = [];
-    let candidatePeakMs = 0;
-    let candidateTotalMs = 0;
-
-    try {
-        for (let i = 0; i < effectiveSamples.length; i++) {
-            const sample = effectiveSamples[i];
-            onSampleProgress?.({ index: i, total: effectiveSamples.length, label: sample.label });
-            const res = await session.runSample({
-                findRegex: preparedCandidate.findRegex,
-                replaceString: preparedCandidate.replaceString,
-                trimStrings: preparedCandidate.trimStrings,
-                sampleText: sample.text,
-                signal,
-            });
-            if (res.aborted) {
-                throw new DOMException('Aborted', 'AbortError');
-            }
-            if (!res.ok) {
-                return {
-                    ok: false,
-                    status: 'error',
-                    failKind: res.kind || 'runtime_error',
-                    errorCode: res.errorCode || res.kind || 'runtime_error',
-                    errorFlags: res.errorFlags || '',
-                    failReason: res.error || 'Candidate failed sandbox verification',
-                    candidatePeakMs: Math.max(candidatePeakMs, res.elapsedMs || 0),
-                    candidateTotalMs: candidateTotalMs + (res.elapsedMs || 0),
-                    candidateOutputs,
-                    sampleTimings,
-                    totalSamples: effectiveSamples.length,
-                    isSyntheticProbe,
-                    hasReplaceMacros: preparedCandidate.hasReplaceMacros,
-                };
-            }
-            candidateOutputs.push(res.output ?? '');
-            sampleTimings.push(res.elapsedMs);
-            candidatePeakMs = Math.max(candidatePeakMs, res.elapsedMs);
-            candidateTotalMs += res.elapsedMs;
-        }
-    } finally {
-        session.terminate();
-    }
-
-    const exceedsSlowThreshold = candidatePeakMs >= REGEX_HARD_THRESHOLD_MS;
-    return {
-        ok: true,
-        status: exceedsSlowThreshold ? 'slow' : 'ok',
-        failKind: exceedsSlowThreshold ? 'slow' : null,
-        errorCode: exceedsSlowThreshold ? 'candidate_slow' : null,
-        errorFlags: '',
-        failReason: exceedsSlowThreshold
-            ? `Candidate took ${Math.round(candidatePeakMs)}ms, exceeding Luker's ${REGEX_HARD_THRESHOLD_MS}ms slow-script threshold.`
-            : null,
-        candidatePeakMs,
-        candidateTotalMs,
-        candidateOutputs,
-        sampleTimings,
-        totalSamples: effectiveSamples.length,
-        isSyntheticProbe,
-        hasReplaceMacros: preparedCandidate.hasReplaceMacros,
-    };
+        hardThresholdMs: REGEX_HARD_THRESHOLD_MS,
+        syntheticProbeLabel: t`Synthetic probe`,
+    });
 }
 
 /**
@@ -170,25 +80,6 @@ export async function runCandidateVerification({
  * Worker. Designed to run asynchronously without blocking the diagnosis result
  * or apply controls; `signal` stops the Worker cleanly and returns all partial
  * progress collected so far.
- * @param {{
- *   originalScript: object,
- *   candidateOutputs: string[],
- *   samples: Array<{ label: string, text: string, isTrigger?: boolean }>,
- *   reportedPeakMs?: number,
- *   signal?: AbortSignal | null,
- *   onProgress?: (state: {
- *     status: 'running',
- *     currentIndex: number,
- *     currentLabel: string,
- *     totalSamples: number,
- *     comparedSamples: number,
- *     matchedSamples: number,
- *     baselinePeakMs: number | null,
- *     diffSamples: Array<{ label: string, input: string, oldOutput: string, newOutput: string }>,
- *   }) => void,
- *   createWorker?: (() => any) | null,
- *   macroDeps?: object,
- * }} params
  */
 export async function runBaselineComparison({
     originalScript,
@@ -200,114 +91,18 @@ export async function runBaselineComparison({
     createWorker = null,
     macroDeps = {},
 }) {
-    const effectiveSamples = samples.length > 0
-        ? samples
-        : [{ label: t`Synthetic probe`, text: 'Hello world.\n<thought>sample content</thought>\nEnd of message.', isTrigger: false }];
-
-    const preparedOriginal = preprocessScriptForSandbox(originalScript, macroDeps);
-    const originalCheck = parseRegexLiteral(preparedOriginal.findRegex);
-
-    let baselinePeakMs = reportedPeakMs > 0 ? reportedPeakMs : 0;
-    if (!originalCheck.regex) {
-        return {
-            status: 'invalid_original',
-            stoppedByUser: false,
-            baselinePeakMs: baselinePeakMs > 0 ? baselinePeakMs : null,
-            stoppedSampleElapsedMs: 0,
-            totalSamples: effectiveSamples.length,
-            comparedSamples: 0,
-            matchedSamples: 0,
-            diffSamples: [],
-            errorCode: originalCheck.errorCode || 'syntax_error',
-            error: originalCheck.error || null,
-        };
-    }
-
-    const session = createSandboxWorkerSession({ createWorker });
-    let comparedSamples = 0;
-    let matchedSamples = 0;
-    let stoppedByUser = false;
-    let stoppedSampleElapsedMs = 0;
-    /** @type {Array<{ label: string, input: string, oldOutput: string, newOutput: string }>} */
-    const diffSamples = [];
-
-    try {
-        for (let i = 0; i < effectiveSamples.length; i++) {
-            if (signal?.aborted) {
-                stoppedByUser = true;
-                break;
-            }
-            const sample = effectiveSamples[i];
-            const newOut = candidateOutputs[i] ?? '';
-            onProgress?.({
-                status: 'running',
-                currentIndex: i,
-                currentLabel: sample.label,
-                totalSamples: effectiveSamples.length,
-                comparedSamples,
-                matchedSamples,
-                baselinePeakMs: baselinePeakMs > 0 ? baselinePeakMs : null,
-                diffSamples: [...diffSamples],
-            });
-
-            const baseRes = await session.runSample({
-                findRegex: preparedOriginal.findRegex,
-                replaceString: preparedOriginal.replaceString,
-                trimStrings: preparedOriginal.trimStrings,
-                sampleText: sample.text,
-                signal,
-            });
-
-            if (baseRes.aborted) {
-                stoppedByUser = true;
-                stoppedSampleElapsedMs = baseRes.elapsedMs || 0;
-                baselinePeakMs = Math.max(baselinePeakMs, stoppedSampleElapsedMs);
-                break;
-            }
-
-            if (!baseRes.ok) {
-                return {
-                    status: 'error',
-                    stoppedByUser: false,
-                    baselinePeakMs: baselinePeakMs > 0 ? baselinePeakMs : null,
-                    stoppedSampleElapsedMs: 0,
-                    totalSamples: effectiveSamples.length,
-                    comparedSamples,
-                    matchedSamples,
-                    diffSamples,
-                    errorCode: baseRes.errorCode || baseRes.kind || 'runtime_error',
-                    error: baseRes.error || 'Baseline worker execution failed',
-                };
-            }
-
-            baselinePeakMs = Math.max(baselinePeakMs, baseRes.elapsedMs);
-            comparedSamples += 1;
-            const oldOut = baseRes.output ?? '';
-            if (oldOut === newOut) {
-                matchedSamples += 1;
-            } else {
-                diffSamples.push({
-                    label: sample.label,
-                    input: sample.text,
-                    oldOutput: oldOut,
-                    newOutput: newOut,
-                });
-            }
-        }
-    } finally {
-        session.terminate();
-    }
-
-    return {
-        status: stoppedByUser ? 'stopped' : 'done',
-        stoppedByUser,
-        baselinePeakMs: baselinePeakMs > 0 ? baselinePeakMs : null,
-        stoppedSampleElapsedMs,
-        totalSamples: effectiveSamples.length,
-        comparedSamples,
-        matchedSamples,
-        diffSamples,
-        errorCode: null,
-        error: null,
-    };
+    return runBaselineComparisonCore({
+        originalScript,
+        candidateOutputs,
+        samples,
+        reportedPeakMs,
+        signal,
+        onProgress,
+        createWorker,
+        macroDeps: {
+            substituteExtended: macroDeps.substituteExtended ?? substituteParamsExtended,
+            substitutePlain: macroDeps.substitutePlain ?? substituteParams,
+        },
+        syntheticProbeLabel: t`Synthetic probe`,
+    });
 }

@@ -114,12 +114,33 @@ function chatLabelOf(ctx) {
     return ctx.name2 || '';
 }
 
-export function createLukerSource({ onError = null } = {}) {
+export function createLukerSource({ onError = null, deps = {} } = {}) {
     let api = null;
     let tokenCache = { at: 0, core: 0, focus: 0 };
 
+    const d = {
+        getContext: deps.getContext ?? getContext,
+        getSettings: deps.getSettings ?? getSettings,
+        getEffectiveSettings: deps.getEffectiveSettings ?? getEffectiveSettings,
+        getEffectiveNodeTypeSchema: deps.getEffectiveNodeTypeSchema ?? getEffectiveNodeTypeSchema,
+        getDefaultNodeTypeSchema: deps.getDefaultNodeTypeSchema ?? getDefaultNodeTypeSchema,
+        normalizeNodeTypeSchema: deps.normalizeNodeTypeSchema ?? normalizeNodeTypeSchema,
+        invalidateLatestRecallSnapshot: deps.invalidateLatestRecallSnapshot ?? invalidateLatestRecallSnapshot,
+        getChatKey: deps.getChatKey ?? getChatKey,
+        ensureStoreSyncedWithChat: deps.ensureStoreSyncedWithChat ?? ensureStoreSyncedWithChat,
+        ensureMemoryStoreLoaded: deps.ensureMemoryStoreLoaded ?? ensureMemoryStoreLoaded,
+        commitGraphUiMutation: deps.commitGraphUiMutation ?? commitGraphUiMutation,
+        createNode: deps.createNode ?? createNode,
+        syncGraphVectorsAfterMutation: deps.syncGraphVectorsAfterMutation ?? syncGraphVectorsAfterMutation,
+        getMemoryGraphReadApi: deps.getMemoryGraphReadApi ?? getMemoryGraphReadApi,
+        getMemoryGraphWriteApi: deps.getMemoryGraphWriteApi ?? getMemoryGraphWriteApi,
+        countTokens: deps.countTokens ?? countTokens,
+        readEntries: deps.readEntries ?? readEntries,
+        clearEntries: deps.clearEntries ?? clearEntries,
+    };
+
     const resolveApi = () => {
-        const ctx = getContext();
+        const ctx = d.getContext();
         api = ctx.getExtensionApi('memory-graph');
         return { ctx, api };
     };
@@ -137,19 +158,19 @@ export function createLukerSource({ onError = null } = {}) {
             const { ctx, api: mg } = resolveApi();
             const chatId = typeof ctx.getCurrentChatId === 'function' ? ctx.getCurrentChatId() : ctx.chatId;
             if (!chatId) throw new SourceError('no-chat');
-            const store = (await ensureStoreSyncedWithChat(ctx)) || (await ensureMemoryStoreLoaded(ctx));
+            const store = (await d.ensureStoreSyncedWithChat(ctx)) || (await d.ensureMemoryStoreLoaded(ctx));
             if (!store) throw new SourceError('no-chat');
-            const read = getMemoryGraphReadApi(store, ctx);
+            const read = d.getMemoryGraphReadApi(store, ctx);
             const nodes = read.listNodes({ activeOnly: false });
             const edges = read.listEdges({});
 
             let schema = null;
             if (typeof mg?.getSchemaScopeInfo === 'function') {
-                const info = mg.getSchemaScopeInfo(ctx, getSettings());
+                const info = mg.getSchemaScopeInfo(ctx, d.getSettings());
                 if (Array.isArray(info?.schema)) schema = { types: structuredClone(info.schema) };
             }
             if (!schema) {
-                schema = { types: structuredClone(getEffectiveNodeTypeSchema(ctx, getSettings())) };
+                schema = { types: structuredClone(d.getEffectiveNodeTypeSchema(ctx, d.getSettings())) };
             }
 
             const rawLabels = ctx.extensionSettings?.[LABEL_KEY]?.columnLabels;
@@ -160,18 +181,18 @@ export function createLukerSource({ onError = null } = {}) {
             const at = Number(lastRecall?.at || 0);
             if (at && tokenCache.at !== at) {
                 const [core, focus] = await Promise.all([
-                    countTokens(ctx, lastRecall.blocks?.corePacket),
-                    countTokens(ctx, lastRecall.blocks?.focusPacket),
+                    d.countTokens(ctx, lastRecall.blocks?.corePacket),
+                    d.countTokens(ctx, lastRecall.blocks?.focusPacket),
                 ]);
                 tokenCache = { at, core, focus };
             }
             const tokens = {
                 current: at ? { ...tokenCache } : null,
-                entries: structuredClone(readEntries(ctx)),
+                entries: structuredClone(d.readEntries(ctx)),
             };
 
             return {
-                chatKey: getChatKey(ctx),
+                chatKey: d.getChatKey(ctx),
                 chatLabel: chatLabelOf(ctx),
                 loadedAt: Date.now(),
                 nodes,
@@ -186,14 +207,14 @@ export function createLukerSource({ onError = null } = {}) {
 
         /** Clears this chat's token log; returns the old entries for undo. */
         clearTokens() {
-            const ctx = getContext();
-            const previous = structuredClone(readEntries(ctx));
-            clearEntries(ctx);
+            const ctx = d.getContext();
+            const previous = structuredClone(d.readEntries(ctx));
+            d.clearEntries(ctx);
             return previous;
         },
 
         restoreTokens(entries) {
-            const ctx = getContext();
+            const ctx = d.getContext();
             if (!ctx.chatMetadata) return;
             ctx.chatMetadata[TOKENS_META_KEY] = { v: 1, entries: structuredClone(entries || []) };
             ctx.saveMetadataDebounced?.();
@@ -236,12 +257,12 @@ export function createLukerSource({ onError = null } = {}) {
             };
         },
 
-        schema: createSchemaAccess(resolveApi),
-        ai: createFilterAiAccess(resolveApi),
-        edit: { forChat: key => createEditAccess(resolveApi, key, reportError) },
-        filter: createFilterAccess(),
-        settings: createSettingsAccess(resolveApi),
-        ops: createOperationsAccess(),
+        schema: createSchemaAccess(resolveApi, d),
+        ai: createFilterAiAccess(resolveApi, d),
+        edit: { forChat: key => createEditAccess(resolveApi, key, reportError, d) },
+        filter: createFilterAccess(d),
+        settings: createSettingsAccess(resolveApi, d),
+        ops: createOperationsAccess(d),
     };
 }
 
@@ -249,11 +270,11 @@ export function createLukerSource({ onError = null } = {}) {
 // Tag filter: settings + sample replies + AI diagnosis
 // ---------------------------------------------------------------------------
 
-function createFilterAiAccess(resolveApi) {
+function createFilterAiAccess(resolveApi, d) {
     return {
         async diagnoseFilter(sample) {
             const { ctx } = resolveApi();
-            const settings = getSettings();
+            const settings = d.getSettings();
             // Resolve via shared Workbench default -> global auxiliary model -> built-in plugin-only.
             const { apiPresetName, llmPresetName } = resolveTaskAiForRole('default', {}, ctx);
             const maxRetries = normalizeToolCallRetryMax(settings?.toolCallRetryMax, 0);
@@ -323,13 +344,13 @@ function createFilterAiAccess(resolveApi) {
     };
 }
 
-function createFilterAccess() {
+function createFilterAccess(d) {
     return {
-        read: () => readFilterSettings(getContext()),
-        write: (settings) => writeFilterSettings(getContext(), settings),
+        read: () => readFilterSettings(d.getContext()),
+        write: (settings) => writeFilterSettings(d.getContext(), settings),
         /** Latest AI replies, newest first: { floor, text }. */
         recentReplies(limit = 8) {
-            const chat = Array.isArray(getContext().chat) ? getContext().chat : [];
+            const chat = Array.isArray(d.getContext().chat) ? d.getContext().chat : [];
             const out = [];
             for (let i = chat.length - 1; i >= 0 && out.length < limit; i--) {
                 const m = chat[i];
@@ -339,7 +360,7 @@ function createFilterAccess() {
             return out;
         },
         /** What memory-graph reads for that floor: before / after `plan`. */
-        preview: (floor, plan) => previewFloor(getContext(), floor, plan),
+        preview: (floor, plan) => previewFloor(d.getContext(), floor, plan),
         status: () => filterStatus(),
     };
 }
@@ -348,33 +369,33 @@ function createFilterAccess() {
 // Editing stored memories
 // ---------------------------------------------------------------------------
 
-function createEditAccess(resolveApi, expectedChat, reportError) {
+function createEditAccess(resolveApi, expectedChat, reportError, d) {
     const context = () => resolveApi().ctx;
     function checkTarget() {
         const ctx = context();
-        if (!expectedChat || expectedChat === 'invalid_target' || getChatKey(ctx) !== expectedChat) {
+        if (!expectedChat || expectedChat === 'invalid_target' || d.getChatKey(ctx) !== expectedChat) {
             throw new SourceError('chat-changed', i18n('The active chat has changed.'));
         }
         return ctx;
     }
     const mutator = createMutator({
         normalize: normalizeStoreForRuntime,
-        getLive: () => ensureStoreSyncedWithChat(checkTarget()),
+        getLive: () => d.ensureStoreSyncedWithChat(checkTarget()),
         async commit(beforeStore, afterStore) {
             const ctx = checkTarget();
-            const chatKey = String(getChatKey(ctx) || '').trim();
+            const chatKey = String(d.getChatKey(ctx) || '').trim();
             if (!chatKey) throw new SourceError('no-chat');
-            const skipped = commitSkipMessage(await commitGraphUiMutation(ctx, chatKey, { beforeStore, afterStore, replaceGraph: false, seq: null }));
+            const skipped = commitSkipMessage(await d.commitGraphUiMutation(ctx, chatKey, { beforeStore, afterStore, replaceGraph: false, seq: null }));
             if (skipped) throw new SourceError('write-skipped', skipped);
             try {
-                await syncGraphVectorsAfterMutation(ctx, chatKey, afterStore);
+                await d.syncGraphVectorsAfterMutation(ctx, chatKey, afterStore);
             } catch (err) {
                 console.error('[memory-graph/lens] vector sync after edit failed', err);
                 reportError(i18nFormat('Vector recompute failed: ${0}', String(err?.message || err)));
             }
         },
     });
-    const writeApi = (working) => getMemoryGraphWriteApi(working, context(), { onCommit: null, useInFlightAnchor: false, preserveSeqOnEdit: true });
+    const writeApi = (working) => d.getMemoryGraphWriteApi(working, context(), { onCommit: null, useInFlightAnchor: false, preserveSeqOnEdit: true });
     const check = (result) => {
         if (result && result.ok === false) throw new SourceError('write-failed', result.error?.message || result.error?.code || 'edit failed');
         return result;
@@ -382,7 +403,7 @@ function createEditAccess(resolveApi, expectedChat, reportError) {
     return {
         /** @param {{ fields?: object, title?: string, type?: string, level?: string, seqTo?: number|null, archived?: boolean, parentId?: string }} patch */
         updateNode: (node, patch) => mutator.mutate(working => patchNode(working, node.id, patch)),
-        createNode: (spec) => mutator.mutate(working => createNode(working, spec).id),
+        createNode: (spec) => mutator.mutate(working => d.createNode(working, spec).id),
         removeNode: (id) => mutator.mutate(async working => check(await writeApi(working).deleteNode({ id }))),
         addEdge: (edge) => mutator.mutate(working => addExactEdge(working, edge)),
         updateEdge: (edge, next) => mutator.mutate(working => replaceExactEdge(working, edge, next)),
@@ -395,20 +416,20 @@ function createEditAccess(resolveApi, expectedChat, reportError) {
 // Settings page and graph operations
 // ---------------------------------------------------------------------------
 
-function createSettingsAccess(resolveApi) {
+function createSettingsAccess(resolveApi, d) {
     return {
         read() {
-            const view = getMemorySettingsView(getContext());
+            const view = getMemorySettingsView(d.getContext());
             const brief = ({ id, name }) => ({ id, name });
-            const profiles = getContext().connectionProfiles;
+            const profiles = d.getContext().connectionProfiles;
             view.options.embeddingProfiles = profiles.embedding.list().map(brief);
             view.options.rerankProfiles = profiles.rerank.list().map(brief);
             view.options.connections = (profiles.list() || []).map(p => p.name).filter(Boolean);
             return view;
         },
         set: (key, value) => setMemorySetting(key, value),
-        saveAdvanced: (values, scope, avatar) => saveMemoryAdvancedSettings(getContext(), values, scope, avatar),
-        clearAdvanced: avatar => clearMemoryAdvancedOverride(getContext(), avatar),
+        saveAdvanced: (values, scope, avatar) => saveMemoryAdvancedSettings(d.getContext(), values, scope, avatar),
+        clearAdvanced: avatar => clearMemoryAdvancedOverride(d.getContext(), avatar),
         subscribe(onChange) {
             const { ctx } = resolveApi();
             return subscribeSettingsSignals(ctx, onChange, { useEventName: true });
@@ -416,8 +437,8 @@ function createSettingsAccess(resolveApi) {
     };
 }
 
-function createOperationsAccess() {
-    const ctx = getContext;
+function createOperationsAccess(d) {
+    const ctx = d.getContext;
     return {
         status: getMemoryStatus,
         onStatus: addMemoryStatusListener,
@@ -429,7 +450,7 @@ function createOperationsAccess() {
         rebuild: () => runRebuildGraph(ctx()),
         rebuildRecent: (turns) => runRebuildRecent(ctx(), turns),
         rebuildFromFloor: (floor) => runRebuildFromFloor(ctx(), floor),
-        compress: (values) => runManualCompression(ctx(), getEffectiveSettings(ctx(), getSettings()), values),
+        compress: (values) => runManualCompression(ctx(), d.getEffectiveSettings(ctx(), d.getSettings()), values),
         reset: () => resetMemoryGraphForChat(ctx()),
         vectors: (mode) => runVectorRecomputeForChat(ctx(), mode),
         exportGraph: () => exportMemoryGraph(ctx()),
@@ -439,13 +460,13 @@ function createOperationsAccess() {
         },
         recallDebug: (query) => runRecallDebug(ctx(), query),
         async rawJson() {
-            await ensureMemoryStoreLoaded(ctx());
+            await d.ensureMemoryStoreLoaded(ctx());
             return getRawGraphJson(ctx());
         },
         async readRawEdit() {
-            const chatKey = getChatKey(ctx());
-            await ensureStoreSyncedWithChat(ctx());
-            if (getChatKey(ctx()) !== chatKey || chatKey === 'invalid_target') throw new SourceError('chat-changed', i18n('The active chat has changed.'));
+            const chatKey = d.getChatKey(ctx());
+            await d.ensureStoreSyncedWithChat(ctx());
+            if (d.getChatKey(ctx()) !== chatKey || chatKey === 'invalid_target') throw new SourceError('chat-changed', i18n('The active chat has changed.'));
             return { chatKey, text: getRawGraphJson(ctx()) };
         },
         applyRawJson: (text, base) => applyRawGraphJson(ctx(), text, base),
@@ -458,7 +479,7 @@ function createOperationsAccess() {
 // Memory structure (node-type schema) read / write
 // ---------------------------------------------------------------------------
 
-function createSchemaAccess(resolveApi) {
+function createSchemaAccess(resolveApi, d) {
     const labelStore = (ctx) => {
         const all = ctx.extensionSettings || {};
         all[LABEL_KEY] ||= {};
@@ -469,16 +490,16 @@ function createSchemaAccess(resolveApi) {
     return {
         async read() {
             const { ctx, api: mg } = resolveApi();
-            const settings = getSettings();
-            const effective = getEffectiveSettings(ctx, settings) || settings;
+            const settings = d.getSettings();
+            const effective = d.getEffectiveSettings(ctx, settings) || settings;
             const info = mg.getSchemaScopeInfo(ctx, settings);
             return {
                 scope: info.hasOverride ? 'character' : 'global',
                 avatar: String(info.avatar || ''),
                 hasCharacter: Boolean(info.hasAvatar),
                 characterName: info.characterName || '',
-                types: structuredClone(normalizeNodeTypeSchema(info.schema)),
-                defaults: structuredClone(normalizeNodeTypeSchema(getDefaultNodeTypeSchema() || null)),
+                types: structuredClone(d.normalizeNodeTypeSchema(info.schema)),
+                defaults: structuredClone(d.normalizeNodeTypeSchema(d.getDefaultNodeTypeSchema() || null)),
                 labels: sanitizeMemoryLensLabels(labelStore(ctx)),
                 globalSettings: {
                     autoCompressionEnabled: Boolean(settings.autoCompressionEnabled),
@@ -496,8 +517,8 @@ function createSchemaAccess(resolveApi) {
          */
         async write(types, { scope, labels = null, expectedAvatar = undefined }) {
             const { ctx, api: mg } = resolveApi();
-            const settings = getSettings();
-            const normalized = normalizeNodeTypeSchema(types);
+            const settings = d.getSettings();
+            const normalized = d.normalizeNodeTypeSchema(types);
             const info = mg.getSchemaScopeInfo(ctx, settings);
             if (expectedAvatar !== undefined && String(info.avatar || '') !== String(expectedAvatar || '')) {
                 throw new SourceError('character-changed', i18n('The active character has changed.'));
@@ -533,7 +554,7 @@ function createSchemaAccess(resolveApi) {
                 for (const key of Object.keys(store)) delete store[key];
                 Object.assign(store, cleanLabels);
             }
-            invalidateLatestRecallSnapshot();
+            d.invalidateLatestRecallSnapshot();
             const rollback = async () => {
                 settings.nodeTypeSchema = previous.globalTypes;
                 if (labels) {
@@ -550,7 +571,7 @@ function createSchemaAccess(resolveApi) {
                         await mg.removeCharacterSchemaOverride(ctx, info.avatar);
                     }
                 }
-                invalidateLatestRecallSnapshot();
+                d.invalidateLatestRecallSnapshot();
             };
             let outcome;
             try {
@@ -569,7 +590,7 @@ function createSchemaAccess(resolveApi) {
         /** Restores a snapshot returned by write(). */
         async restore(previous) {
             const { ctx, api: mg } = resolveApi();
-            const settings = getSettings();
+            const settings = d.getSettings();
             const info = mg.getSchemaScopeInfo(ctx, settings);
             const expectedAvatar = previous?.expectedAvatar !== undefined ? previous.expectedAvatar : previous?.avatar;
             if (expectedAvatar !== undefined && String(info.avatar || '') !== String(expectedAvatar || '')) {
@@ -594,7 +615,7 @@ function createSchemaAccess(resolveApi) {
             const store = labelStore(ctx);
             for (const key of Object.keys(store)) delete store[key];
             Object.assign(store, sanitizeMemoryLensLabels(previous.labels || {}));
-            invalidateLatestRecallSnapshot();
+            d.invalidateLatestRecallSnapshot();
             const rollback = async () => {
                 settings.nodeTypeSchema = beforeRestore.globalTypes;
                 const currentStore = labelStore(ctx);
@@ -607,7 +628,7 @@ function createSchemaAccess(resolveApi) {
                         await mg.removeCharacterSchemaOverride(ctx, info.avatar);
                     }
                 }
-                invalidateLatestRecallSnapshot();
+                d.invalidateLatestRecallSnapshot();
             };
             let outcome;
             try {
@@ -624,10 +645,10 @@ function createSchemaAccess(resolveApi) {
 
         async clearCharacter() {
             const { ctx, api: mg } = resolveApi();
-            const info = mg.getSchemaScopeInfo(ctx, getSettings());
+            const info = mg.getSchemaScopeInfo(ctx, d.getSettings());
             if (!info.hasAvatar) return false;
             const removed = Boolean(await mg.removeCharacterSchemaOverride(ctx, info.avatar));
-            if (removed) invalidateLatestRecallSnapshot();
+            if (removed) d.invalidateLatestRecallSnapshot();
             return removed;
         },
 
@@ -638,8 +659,8 @@ function createSchemaAccess(resolveApi) {
 
         async exportFile(types, labels = {}) {
             const { ctx, api: mg } = resolveApi();
-            const info = mg.getSchemaScopeInfo(ctx, getSettings());
-            const payload = buildSchemaExportPayload(types, info, normalizeNodeTypeSchema);
+            const info = mg.getSchemaScopeInfo(ctx, d.getSettings());
+            const payload = buildSchemaExportPayload(types, info, d.normalizeNodeTypeSchema);
             const cleanLabels = sanitizeMemoryLensLabels(labels);
             if (Object.keys(cleanLabels).length) payload.memoryLensLabels = cleanLabels;
             const fileName = getSchemaExportFileName(info);
@@ -655,7 +676,7 @@ function createSchemaAccess(resolveApi) {
             let parsed;
             try { parsed = JSON.parse(text); } catch { throw new SourceError('bad-file', i18n('The file is not valid JSON')); }
             let types;
-            try { types = parseSchemaImportPayload(parsed, normalizeNodeTypeSchema); } catch { throw new SourceError('bad-file', i18n('This is not a memory structure file')); }
+            try { types = parseSchemaImportPayload(parsed, d.normalizeNodeTypeSchema); } catch { throw new SourceError('bad-file', i18n('This is not a memory structure file')); }
             const labels = sanitizeMemoryLensLabels(parsed?.memoryLensLabels);
             return { types: structuredClone(types), labels };
         },

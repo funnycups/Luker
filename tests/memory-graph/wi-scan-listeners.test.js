@@ -24,13 +24,6 @@ import {
 } from '../util/browser-module-context.js';
 
 const jqueryEnv = installDomReadyJQuery();
-globalThis.window = globalThis.window || globalThis;
-globalThis.document = globalThis.document || {
-    addEventListener: () => {},
-    removeEventListener: () => {},
-    querySelector: () => null,
-    querySelectorAll: () => [],
-};
 globalThis.toastr = {
     info: () => null,
     success: () => null,

@@ -11,13 +11,6 @@ import { installBrowserModuleContext, installDomReadyJQuery } from '../../util/b
 import { createTestResolveTaskAi } from '../../_mock-task-ai.js';
 
 installDomReadyJQuery();
-globalThis.window = globalThis.window || globalThis;
-globalThis.document = globalThis.document || {
-    addEventListener: () => {},
-    removeEventListener: () => {},
-    querySelector: () => null,
-    querySelectorAll: () => [],
-};
 
 const extensionSettingsMock = { memory_graph: {} };
 

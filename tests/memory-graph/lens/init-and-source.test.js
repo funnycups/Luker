@@ -2,130 +2,106 @@
  * @jest-environment jsdom
  */
 import './_mocks/luker-zh.js';
-import { describe, test, expect, beforeEach, jest } from '@jest/globals';
+import { describe, test, expect, beforeEach, afterAll, jest } from '@jest/globals';
 import { attachWorkbench } from '../../_wb-ctx.js';
+import { installBrowserModuleContext, installDomReadyJQuery } from '../../util/browser-module-context.js';
+
+const jqueryEnv = installDomReadyJQuery();
+const baseLocaleCtx = globalThis.Luker.getContext();
 
 const invalidateMock = jest.fn();
 const persistCharSchemaMock = jest.fn(async () => true);
 const removeCharSchemaMock = jest.fn(async () => true);
-const saveSettingsMock = jest.fn(async () => {});
+const saveSettingsMock = jest.fn(async () => ({ ok: true, status: 'saved' }));
 const syncVectorsMock = jest.fn(async () => { throw new Error('vector down'); });
 const commitGraphUiMock = jest.fn(async () => ({ skipped: false }));
-const startTagFilterMock = jest.fn(() => () => {});
-const startRecorderMock = jest.fn(() => () => {});
 
 let currentAvatar = 'alice.png';
 let currentHasOverride = false;
 let currentListExtensions = ['memory-graph'];
 let disabledExtensions = [];
+let extensionSettings = { disabledExtensions, memory_graph: {} };
+let registeredWorkspaces = [];
+let registeredAsk = [];
+let registeredSuggest = [];
+let registeredRegexProviders = [];
+let subscribedEvents = [];
+let toastrWarnSpy = jest.fn();
+let toastrErrorSpy = jest.fn();
 
-jest.unstable_mockModule('../../../public/scripts/extensions/memory-graph/main.js', () => ({
-    addMemoryStatusListener: () => () => {},
-    applyRawGraphJson: async () => true,
-    clearMemoryAdvancedOverride: async () => true,
-    commitGraphUiMutation: commitGraphUiMock,
-    createNode: () => ({ id: 'n_1' }),
-    ensureMemoryStoreLoaded: async () => ({ nodes: {}, edges: [] }),
-    ensureStoreSyncedWithChat: async () => ({ nodes: {}, edges: [] }),
-    exportMemoryGraph: async () => {},
-    getChatKey: () => 'char:alice.png:chat1',
-    getDefaultNodeTypeSchema: () => [{ id: 'event', tableColumns: ['summary'], compression: { mode: 'hierarchical' } }],
-    getMemoryGraphStats: () => ({ nodeCount: 0, edgeCount: 0, messageCount: 0, sourceMessageCount: 0, levelCount: { semantic: 0 } }),
-    getMemorySettingsView: () => ({ values: {}, options: { connections: [], presets: [], positions: {}, roles: {}, compressibleTypes: [] }, advanced: { values: {}, defaults: {} } }),
-    getMemoryStatus: () => '',
-    getRawGraphJson: () => '{}',
-    getRebuildableLatestSeq: () => 0,
-    getRebuildableRange: () => ({ latestSeq: 0, minFloor: 0, maxFloor: -1, assistantFloors: [] }),
-    getSettings: () => ({ nodeTypeSchema: [{ id: 'event', tableColumns: ['summary'] }] }),
-    importMemoryGraphFile: async () => {},
-    invalidateLatestRecallSnapshot: invalidateMock,
-    normalizeNodeTypeSchema: (s) => Array.isArray(s) ? s : [{ id: 'event', tableColumns: ['summary'] }],
-    openMemoryConfigStudio: async () => {},
-    openMemoryGraphStudio: async () => {},
-    resetMemoryGraphForChat: async () => {},
-    runFillGraph: async () => {},
-    runManualCompression: async () => {},
-    runRebuildFromFloor: async () => {},
-    runRebuildGraph: async () => {},
-    runRebuildRecent: async () => {},
-    runRecallDebug: async () => null,
-    runVectorRecomputeForChat: async () => {},
-    saveMemoryAdvancedSettings: async () => {},
-    setMemorySetting: (_k, v) => v,
-    stopMemoryExtraction: () => {},
-    syncGenerationVisibleHistoryRuntimeRegexScripts: () => {},
-    syncGraphVectorsAfterMutation: syncVectorsMock,
-    readChatRange: () => [],
-    searchGraphSimilarNodes: async () => [],
-}));
+const eventTypes = {
+    GENERATION_ENDED: 'generation_ended',
+    GENERATION_STOPPED: 'generation_stopped',
+};
 
-jest.unstable_mockModule('../../../public/scripts/extensions/memory-graph/character-overrides.js', () => ({
-    getCharacterAdvancedOverrideByAvatar: () => null,
-    getCharacterSchemaOverrideByAvatar: () => null,
-    getEffectiveNodeTypeSchema: (_ctx, s) => s?.nodeTypeSchema || [],
-    getSchemaScopeInfo: () => ({ avatar: 'alice.png', hasAvatar: true, characterName: 'Alice', hasOverride: false, scope: 'global', schema: [] }),
-    persistCharacterAdvancedOverridePatch: async () => true,
-    persistCharacterSchemaOverride: async () => true,
-    removeCharacterSchemaOverride: async () => true,
-    getEffectiveSettings: (_ctx, s) => s,
-}));
-
-jest.unstable_mockModule('../../../public/scripts/extensions/connection-manager/profile-resolver.js', () => ({
-    getChatCompletionConnectionProfiles: () => [],
-}));
-
-jest.unstable_mockModule('../../../public/scripts/extensions/connection-manager/embed-rerank.js', () => ({
-    listEmbeddingProfiles: () => [],
-    listRerankProfiles: () => [],
-    getEmbeddingProfileById: () => null,
-    getRerankProfileById: () => null,
-}));
-
-jest.unstable_mockModule('../../../public/scripts/extensions/memory-graph/lens/filter/filter-runtime.js', () => ({
-    FILTER_CHANGED_EVENT: 'memory-lens:tagfilter',
-    startTagFilter: startTagFilterMock,
-    readFilterSettings: () => ({ enabled: false, active: 'default', presets: [{ id: 'default', name: 'Default', black: '', white: '' }] }),
-    writeFilterSettings: () => {},
-    previewFloor: () => ({ before: '', after: '', real: false }),
-    filterStatus: () => ({ registered: true, active: 0, mirrored: [], userRules: [] }),
-}));
-
-jest.unstable_mockModule('../../../public/scripts/extensions/memory-graph/lens/token-stats.js', () => ({
-    META_KEY: 'memory_lens_tokens',
-    TOKENS_EVENT: 'memory-lens:tokens',
-    countTokens: async () => 0,
-    readEntries: () => [],
-    clearEntries: () => {},
-    summarize: () => ({ total: 0, count: 0, average: 0, max: 0, recent: [] }),
-    startRecorder: startRecorderMock,
-}));
-
-jest.unstable_mockModule('../../../public/scripts/extensions/memory-graph/read-api.js', () => ({
-    getMemoryGraphReadApi: () => ({
-        listNodes: () => [],
-        listEdges: () => [],
-        getSchema: () => ({ types: [] }),
-        getInjectionState: () => null,
-    }),
-}));
-
-jest.unstable_mockModule('../../../public/scripts/extensions/memory-graph/write-api.js', () => ({
-    getMemoryGraphWriteApi: () => ({
-        deleteNode: async () => ({ ok: true }),
-    }),
+const browserEnv = installBrowserModuleContext(() => attachWorkbench({
+    ...baseLocaleCtx,
+    constants: {
+        promptRoles: { SYSTEM: 0, USER: 1, ASSISTANT: 2 },
+        promptTypes: { NONE: 0, IN_PROMPT: 1, IN_CHAT: 2 },
+        wiPosition: { before: 0, after: 1, ANTop: 2, ANBottom: 3, EMTop: 4, EMBottom: 5, atDepth: 6 },
+        unset: Symbol('UNSET_VALUE'),
+    },
+    resolveChatStateTarget: () => ({ is_group: false, avatar_url: currentAvatar, file_name: 'chat1' }),
+    download: () => {},
+    getFileText: async () => '',
+    getStringHash: () => '',
+    worldInfoEntry: {
+        template: {},
+        setGlobalSelection: async () => false,
+    },
+    extensionSettings,
+    saveSettings: saveSettingsMock,
+    saveSettingsDebounced: () => {},
+    listExtensionNames: () => currentListExtensions,
+    getCurrentChatId: () => 'chat1',
+    eventTypes,
+    eventSource: {
+        on: (event, fn) => { subscribedEvents.push({ event, fn }); },
+        removeListener: () => {},
+    },
+    regex: {
+        ...baseLocaleCtx.regex,
+        registerRegexProvider: (owner, fn) => {
+            registeredRegexProviders.push({ owner, fn });
+            return { refresh: () => {}, unregister: () => {} };
+        },
+    },
+    registerExtensionApi: () => {},
+    getExtensionApi: (name) => (name === 'memory-graph' ? {
+        getSchemaScopeInfo: () => ({
+            avatar: currentAvatar,
+            hasAvatar: Boolean(currentAvatar),
+            characterName: currentAvatar,
+            hasOverride: currentHasOverride,
+            scope: currentHasOverride ? 'character' : 'global',
+            schema: [{ id: 'event', tableColumns: ['summary'] }],
+        }),
+        persistCharacterSchemaOverride: persistCharSchemaMock,
+        removeCharacterSchemaOverride: removeCharSchemaMock,
+        getCurrentInjection: () => null,
+        getLastRecallProjection: async () => null,
+        onStoreCommit: () => () => {},
+        onInjectionChanged: () => () => {},
+    } : null),
+    workbench: {
+        registerWorkspace: (def) => { registeredWorkspaces.push(def); return () => {}; },
+        registerAskProvider: (def) => { registeredAsk.push(def); return () => {}; },
+        registerSuggestRuleProvider: (def) => { registeredSuggest.push(def); return () => {}; },
+    },
 }));
 
 const { createLukerSource } = await import('../../../public/scripts/extensions/memory-graph/lens/source-luker.js');
 const { initMemoryLens } = await import('../../../public/scripts/extensions/memory-graph/lens/index.js');
 const { mountMemoryLens } = await import('../../../public/scripts/extensions/memory-graph/lens/app.js');
 
-describe('lens index registration & source-luker fixes', () => {
-    let registeredWorkspaces;
-    let registeredAsk;
-    let registeredSuggest;
-    let toastrWarnSpy;
-    let toastrErrorSpy;
+function deferred() {
+    let resolve;
+    const promise = new Promise((r) => { resolve = r; });
+    return { promise, resolve };
+}
 
+describe('lens index registration & source-luker fixes', () => {
     beforeEach(() => {
         if (typeof globalThis.structuredClone !== 'function') {
             globalThis.structuredClone = (v) => (v == null ? v : JSON.parse(JSON.stringify(v)));
@@ -136,53 +112,33 @@ describe('lens index registration & source-luker fixes', () => {
         saveSettingsMock.mockClear();
         syncVectorsMock.mockClear();
         commitGraphUiMock.mockClear();
-        startTagFilterMock.mockClear();
-        startRecorderMock.mockClear();
         currentAvatar = 'alice.png';
         currentHasOverride = false;
         currentListExtensions = ['memory-graph'];
         disabledExtensions = [];
+        extensionSettings = {
+            disabledExtensions,
+            memory_graph: {
+                nodeTypeSchema: [{ id: 'event', tableColumns: ['summary'] }],
+                autoCompressionEnabled: false,
+                persistentInjectionMaxSeqDistance: 0,
+                recallMethod: 'llm',
+                ragDefaultPerTypeK: 0,
+            },
+        };
         registeredWorkspaces = [];
         registeredAsk = [];
         registeredSuggest = [];
+        registeredRegexProviders = [];
+        subscribedEvents = [];
         toastrWarnSpy = jest.fn();
         toastrErrorSpy = jest.fn();
         globalThis.toastr = { warning: toastrWarnSpy, error: toastrErrorSpy };
+    });
 
-        const prevCtx = globalThis.Luker.getContext();
-        globalThis.Luker = {
-            getContext: () => (attachWorkbench({
-                ...prevCtx,
-                extensionSettings: { disabledExtensions },
-                saveSettings: saveSettingsMock,
-                saveSettingsDebounced: () => {},
-                listExtensionNames: () => currentListExtensions,
-                getCurrentChatId: () => 'chat1',
-                eventTypes: {},
-                eventSource: { on: () => {}, removeListener: () => {} },
-                getExtensionApi: (name) => name === 'memory-graph' ? {
-                    getSchemaScopeInfo: () => ({
-                        avatar: currentAvatar,
-                        hasAvatar: Boolean(currentAvatar),
-                        characterName: currentAvatar,
-                        hasOverride: currentHasOverride,
-                        scope: currentHasOverride ? 'character' : 'global',
-                        schema: [{ id: 'event', tableColumns: ['summary'] }],
-                    }),
-                    persistCharacterSchemaOverride: persistCharSchemaMock,
-                    removeCharacterSchemaOverride: removeCharSchemaMock,
-                    getCurrentInjection: () => null,
-                    getLastRecallProjection: async () => null,
-                    onStoreCommit: () => () => {},
-                    onInjectionChanged: () => () => {},
-                } : null,
-                workbench: {
-                    registerWorkspace: (def) => { registeredWorkspaces.push(def); return () => {}; },
-                    registerAskProvider: (def) => { registeredAsk.push(def); return () => {}; },
-                    registerSuggestRuleProvider: (def) => { registeredSuggest.push(def); return () => {}; },
-                },
-            })),
-        };
+    afterAll(() => {
+        browserEnv.restore();
+        jqueryEnv.restore();
     });
 
     test('initMemoryLens registers workspace, AskProvider, SuggestRuleProvider and starts background tasks', () => {
@@ -190,13 +146,21 @@ describe('lens index registration & source-luker fixes', () => {
         expect(registeredWorkspaces.map(w => w.id)).toEqual(['memory']);
         expect(registeredAsk.map(a => a.id)).toEqual(['memory']);
         expect(registeredSuggest.map(s => s.id)).toEqual(['memory']);
-        expect(startTagFilterMock).toHaveBeenCalledTimes(1);
-        expect(startRecorderMock).toHaveBeenCalledTimes(1);
+        expect(registeredRegexProviders.map(p => p.owner)).toContain('memory-lens-tag-filter');
+        expect(subscribedEvents.map(e => e.event)).toEqual(
+            expect.arrayContaining([eventTypes.GENERATION_ENDED, eventTypes.GENERATION_STOPPED]),
+        );
         expect(toastrWarnSpy).not.toHaveBeenCalled();
     });
 
     test('schema.write checks expectedAvatar and calls invalidateLatestRecallSnapshot', async () => {
-        const source = createLukerSource();
+        const source = createLukerSource({
+            deps: {
+                invalidateLatestRecallSnapshot: invalidateMock,
+                getSettings: () => extensionSettings.memory_graph,
+                getEffectiveSettings: (_ctx, s) => s,
+            },
+        });
         const readInfo = await source.schema.read();
         expect(readInfo.avatar).toBe('alice.png');
         expect(readInfo.globalSettings).toEqual({
@@ -221,7 +185,13 @@ describe('lens index registration & source-luker fixes', () => {
     });
 
     test('schema.write checks expectedAvatar when switching character override back to global, and schema.restore checks avatar when previous.scope is global', async () => {
-        const source = createLukerSource();
+        const source = createLukerSource({
+            deps: {
+                invalidateLatestRecallSnapshot: invalidateMock,
+                getSettings: () => extensionSettings.memory_graph,
+                getEffectiveSettings: (_ctx, s) => s,
+            },
+        });
 
         // 1) Switching Alice's character override back to global fails if active character switched to Bob
         currentAvatar = 'alice.png';
@@ -259,6 +229,7 @@ describe('lens index registration & source-luker fixes', () => {
         try {
             let shouldFailLoad = false;
             let updateEveryValue = 2;
+            const initialLoadDone = deferred();
             const readSettingsSpy = jest.fn(() => ({
                 values: {
                     enabled: true,
@@ -297,7 +268,7 @@ describe('lens index registration & source-luker fixes', () => {
                         err.code = 'no-chat';
                         throw err;
                     }
-                    return {
+                    const payload = {
                         chatKey: 'c1',
                         chatLabel: 'Chat 1',
                         loadedAt: Date.now(),
@@ -309,6 +280,8 @@ describe('lens index registration & source-luker fixes', () => {
                         lastRecall: null,
                         tokens: { current: null, entries: [] },
                     };
+                    queueMicrotask(() => initialLoadDone.resolve());
+                    return payload;
                 }),
                 settings: {
                     read: readSettingsSpy,
@@ -325,7 +298,7 @@ describe('lens index registration & source-luker fixes', () => {
             const host = document.createElement('div');
             document.body.appendChild(host);
             const lens = mountMemoryLens({ source: fakeSource, container: host, opts: { subview: 'settings' } });
-            await new Promise(r => setTimeout(r, 0));
+            await initialLoadDone.promise;
             const callsBeforeFail = readSettingsSpy.mock.calls.length;
             expect(callsBeforeFail).toBeGreaterThanOrEqual(1);
 
@@ -347,11 +320,25 @@ describe('lens index registration & source-luker fixes', () => {
     });
 
     test('edit commit surfaces vector sync errors via onError / toast', async () => {
-        const onError = jest.fn();
-        const source = createLukerSource({ onError });
-        const edit = source.edit.forChat('char:alice.png:chat1');
-        await edit.createNode({ type: 'event', title: 'Test', fields: { summary: 'Hello' } });
-        expect(onError).toHaveBeenCalledWith(expect.stringContaining('vector down'));
+        const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+            const onError = jest.fn();
+            const source = createLukerSource({
+                onError,
+                deps: {
+                    getChatKey: () => 'char:alice.png:chat1',
+                    ensureStoreSyncedWithChat: async () => ({ version: 2, nodes: {}, edges: [] }),
+                    commitGraphUiMutation: commitGraphUiMock,
+                    syncGraphVectorsAfterMutation: syncVectorsMock,
+                },
+            });
+            const edit = source.edit.forChat('char:alice.png:chat1');
+            await edit.createNode({ type: 'event', title: 'Test', fields: { summary: 'Hello' } });
+            expect(commitGraphUiMock).toHaveBeenCalledTimes(1);
+            expect(onError).toHaveBeenCalledWith(expect.stringContaining('vector down'));
+        } finally {
+            errorSpy.mockRestore();
+        }
     });
 
     test('mountMemoryLens preserves cached model and surfaces toast on transient reload error', async () => {
@@ -362,6 +349,7 @@ describe('lens index registration & source-luker fixes', () => {
         const hostToast = jest.fn();
         try {
             let failTransient = false;
+            const initialLoadDone = deferred();
             const fakeSource = {
                 load: jest.fn(async () => {
                     if (failTransient) {
@@ -369,7 +357,7 @@ describe('lens index registration & source-luker fixes', () => {
                         err.code = 'read-failed';
                         throw err;
                     }
-                    return {
+                    const payload = {
                         chatKey: 'c1',
                         chatLabel: 'Chat 1',
                         loadedAt: Date.now(),
@@ -381,6 +369,8 @@ describe('lens index registration & source-luker fixes', () => {
                         lastRecall: null,
                         tokens: { current: null, entries: [] },
                     };
+                    queueMicrotask(() => initialLoadDone.resolve());
+                    return payload;
                 }),
                 settings: { read: () => ({ values: {}, options: { connections: [], presets: [], positions: {}, roles: {}, compressibleTypes: [] }, advanced: { values: {}, defaults: {} } }), subscribe: () => () => {} },
                 ops: { status: () => '', onStatus: () => () => {}, stats: () => ({ nodeCount: 1, edgeCount: 0 }) },
@@ -388,7 +378,7 @@ describe('lens index registration & source-luker fixes', () => {
             const host = document.createElement('div');
             document.body.appendChild(host);
             const lens = mountMemoryLens({ source: fakeSource, container: host, hostApp: { toast: hostToast } });
-            await new Promise(r => setTimeout(r, 0));
+            await initialLoadDone.promise;
             expect(lens.app.model()?.nodes.has('n1')).toBe(true);
 
             failTransient = true;

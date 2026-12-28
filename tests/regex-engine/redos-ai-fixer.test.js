@@ -1,172 +1,77 @@
 /**
- * Unit tests for regex ReDoS AI diagnosis, isolated Web Worker sandbox,
- * non-blocking baseline comparison, scope persistence, and disabled backups.
+ * Unit tests for regex ReDoS AI diagnosis, isolated Web Worker sandbox
+ * orchestration, non-blocking baseline comparison, scope persistence, and
+ * disabled backups — zero module mocks, zero eval/Function runtime shims.
  */
 
-import { describe, test, expect, beforeAll, beforeEach, jest } from '@jest/globals';
+import { describe, test, expect, beforeEach, jest } from '@jest/globals';
+import {
+    REGEX_SCRIPT_TYPES,
+    REGEX_SCRIPT_TYPE_UNKNOWN,
+    parseRegexLiteral,
+    preprocessRegexScript,
+    runSingleSampleInWorker,
+    runCandidateVerification,
+    runBaselineComparison,
+    collectRegressionSamples,
+    selectPromptSamples,
+    parseAiFixResponse,
+    buildBackupScriptName,
+    locateRegexScriptById,
+    applyRegexScriptPatch,
+    requestAiDiagnosis,
+} from '../../public/scripts/extensions/regex/redos-ai-fixer-core.js';
 
-const mockAccountStore = new Map();
-const mockChat = [
+const sampleChat = [
     { mes: 'First normal message without tags.' },
     { mes: '<thought>internal plan</thought>Visible reply body with enough characters to stay intact.' },
     { mes: 'Unclosed <thought> trailing paragraph that should not wipe everything out.' },
 ];
 
-let mockProfiles = [
-    { id: 'prof-1', name: 'Fast Fixer', api: 'openai', model: 'gpt-4.1-mini' },
-];
-let mockProfilesError = null;
-let mockIdSeq = 0;
-
-const mockSendRequest = jest.fn();
-const mockConstructPrompt = jest.fn((messages) => messages);
-const mockGenerateRaw = jest.fn();
-const mockResolveTaskAi = jest.fn(() => ({
-    apiPresetName: 'Aux Fast',
-    llmPresetName: 'user:Aux Preset',
-    connectionSource: 'global',
-    presetSource: 'global',
-}));
-const mockGenerateTask = jest.fn();
-const mockSaveSettingsNow = jest.fn(async () => ({ ok: true, status: 'saved' }));
-const mockSaveScriptsByType = jest.fn(async () => {});
-const mockUpdateScopedRegexScripts = jest.fn();
-const mockGetScriptsByType = jest.fn(() => []);
-const mockCaptureRegexTarget = jest.fn((type) => ({ type, characterId: 0, avatar: 'char.png', presetApiId: 'openai', presetName: 'Default' }));
-const mockGetRuntimeRegexScripts = jest.fn(() => []);
-const mockResetRegexScriptState = jest.fn();
-
-jest.unstable_mockModule('../../public/script.js', () => ({
-    chat: mockChat,
-    generateRaw: mockGenerateRaw,
-    saveSettings: mockSaveSettingsNow,
-    substituteParams: (text) => String(text ?? '').replaceAll('{{char}}', 'Alice').replaceAll('{{user}}', 'Bob'),
-    substituteParamsExtended: (text, _extra, postProcessFn) => {
+const macroDeps = {
+    substitutePlain: (text) => String(text ?? '').replaceAll('{{char}}', 'Alice').replaceAll('{{user}}', 'Bob'),
+    substituteExtended: (text, _extra, postProcessFn) => {
         const sub = (val) => (typeof postProcessFn === 'function' ? postProcessFn(val) : val);
         return String(text ?? '')
             .replaceAll('{{char}}', sub('Alice+Bot'))
             .replaceAll('{{user}}', sub('Bob'));
     },
-}));
+};
 
-jest.unstable_mockModule('../../public/scripts/extensions.js', () => ({
-    getContext: () => ({
-        resolveTaskAi: mockResolveTaskAi,
-        generateTask: mockGenerateTask,
-    }),
-}));
-
-jest.unstable_mockModule('../../public/scripts/i18n.js', () => ({
-    t: (strings, ...values) => strings.reduce((acc, part, i) => acc + part + (i < values.length ? String(values[i]) : ''), ''),
-    getCurrentLocale: () => 'zh-cn',
-}));
-
-jest.unstable_mockModule('../../public/scripts/util/AccountStorage.js', () => ({
-    accountStorage: {
-        getItem: (key) => (mockAccountStore.has(key) ? mockAccountStore.get(key) : null),
-        setItem: (key, val) => mockAccountStore.set(key, String(val)),
-        removeItem: (key) => mockAccountStore.delete(key),
-    },
-}));
-
-jest.unstable_mockModule('../../public/scripts/utils.js', () => ({
-    uuidv4: () => `uuid-backup-${++mockIdSeq}`,
-}));
-
-jest.unstable_mockModule('../../public/scripts/extensions/shared.js', () => ({
-    ConnectionManagerRequestService: {
-        getSupportedProfiles: () => {
-            if (mockProfilesError) {
-                throw mockProfilesError;
-            }
-            return mockProfiles;
-        },
-        sendRequest: mockSendRequest,
-        constructPrompt: mockConstructPrompt,
-    },
-}));
-
-jest.unstable_mockModule('../../public/scripts/iteration-library/text-diff.js', () => ({
-    ensureStylesheetInjected: jest.fn(),
-    renderInlineTextDiffElement: () => ({}),
-}));
-
-const SCRIPT_TYPES = { GLOBAL: 0, SCOPED: 1, PRESET: 2 };
-const SCRIPT_TYPE_UNKNOWN = -1;
-
-jest.unstable_mockModule('../../public/scripts/extensions/regex/engine.js', () => ({
-    SCRIPT_TYPES,
-    SCRIPT_TYPE_UNKNOWN,
-    captureRegexTarget: mockCaptureRegexTarget,
-    getRuntimeRegexScripts: mockGetRuntimeRegexScripts,
-    getScriptsByType: mockGetScriptsByType,
-    saveScriptsByType: mockSaveScriptsByType,
-    substitute_find_regex: { NONE: 0, RAW: 1, ESCAPED: 2 },
-    updateScopedRegexScripts: mockUpdateScopedRegexScripts,
-}));
-
-jest.unstable_mockModule('../../public/scripts/extensions/regex/redos-reporter.js', () => ({
-    REGEX_HARD_THRESHOLD_MS: 500,
-    resetRegexScriptState: mockResetRegexScriptState,
-}));
-
-let fixer;
+function deferred() {
+    let resolve;
+    const promise = new Promise((r) => { resolve = r; });
+    return { promise, resolve };
+}
 
 /**
- * Executes the real `buildSandboxWorkerSource()` worker code over an in-memory
- * postMessage/terminate channel to verify compilation, capture groups, trimStrings,
- * Worker reuse across samples, and immediate `AbortSignal` termination.
+ * Explicit controllable fake Worker implementing the sandbox message protocol
+ * (`onmessage` / `onerror` / `postMessage` / `terminate`) without `new Function`.
  */
-function createRealLogicWorkerFactory({ hangWhenPatternIncludes = null, fakeElapsedWhenPatternIncludes = null } = {}) {
-    const workerSource = fixer.buildSandboxWorkerSource();
+function createControllableWorkerFactory(handler) {
     const createdWorkers = [];
     const terminatedWorkers = [];
 
     const createWorker = () => {
-        let terminated = false;
-        const fakeSelf = {
-            onmessage: null,
-            postMessage: (msg) => {
-                setTimeout(() => {
-                    if (!terminated && typeof workerObj.onmessage === 'function') {
-                        workerObj.onmessage({ data: msg });
-                    }
-                }, 0);
-            },
-        };
-        const fakePerf = {
-            _tick: 0,
-            now() {
-                return performance.now();
-            },
-        };
         const workerObj = {
             onmessage: null,
             onerror: null,
             terminated: false,
             terminate() {
-                terminated = true;
+                if (this.terminated) return;
                 this.terminated = true;
                 terminatedWorkers.push(this);
             },
             postMessage(payload) {
-                if (hangWhenPatternIncludes && String(payload.findRegex).includes(hangWhenPatternIncludes)) {
-                    return;
+                const reply = handler(payload, workerObj);
+                if (reply === null) {
+                    return; // Simulate hanging Worker until aborted
                 }
-                if (!fakeSelf.onmessage) {
-                    const fn = new Function('self', 'performance', workerSource);
-                    fn(fakeSelf, fakePerf);
-                }
-                if (fakeElapsedWhenPatternIncludes && String(payload.findRegex).includes(fakeElapsedWhenPatternIncludes.match)) {
-                    let calls = 0;
-                    fakePerf.now = () => {
-                        calls += 1;
-                        return calls === 1 ? 0 : fakeElapsedWhenPatternIncludes.ms;
-                    };
-                } else {
-                    fakePerf.now = () => performance.now();
-                }
-                fakeSelf.onmessage({ data: payload });
+                queueMicrotask(() => {
+                    if (!workerObj.terminated && typeof workerObj.onmessage === 'function') {
+                        workerObj.onmessage({ data: { taskId: payload.taskId, ...reply } });
+                    }
+                });
             },
         };
         createdWorkers.push(workerObj);
@@ -176,37 +81,14 @@ function createRealLogicWorkerFactory({ hangWhenPatternIncludes = null, fakeElap
     return { createWorker, createdWorkers, terminatedWorkers };
 }
 
-beforeAll(async () => {
-    fixer = await import('../../public/scripts/extensions/regex/redos-ai-fixer.js');
-});
+let idSeq = 0;
 
 beforeEach(() => {
-    mockAccountStore.clear();
-    mockProfiles = [
-        { id: 'prof-1', name: 'Fast Fixer', api: 'openai', model: 'gpt-4.1-mini' },
-    ];
-    mockProfilesError = null;
-    mockIdSeq = 0;
-    mockSendRequest.mockReset();
-    mockConstructPrompt.mockClear();
-    mockGenerateRaw.mockReset();
-    mockResolveTaskAi.mockReset().mockReturnValue({
-        apiPresetName: 'Aux Fast',
-        llmPresetName: 'user:Aux Preset',
-        connectionSource: 'global',
-        presetSource: 'global',
-    });
-    mockGenerateTask.mockReset();
-    mockSaveSettingsNow.mockClear();
-    mockSaveScriptsByType.mockReset();
-    mockUpdateScopedRegexScripts.mockReset();
-    mockGetScriptsByType.mockReset();
-    mockGetRuntimeRegexScripts.mockReset();
-    mockResetRegexScriptState.mockReset();
+    idSeq = 0;
 });
 
 describe('parseRegexLiteral and runtime flag alignment', () => {
-    test('rejects unsupported (d/v/y), duplicate (gg), empty (//), raw multiline, and surrounding whitespace literals in both parser and Worker', async () => {
+    test('rejects unsupported (d/v/y), duplicate (gg), empty (//), raw multiline, and surrounding whitespace literals', () => {
         const invalidCases = [
             { pattern: '/foo/gv', code: 'invalid_flags' },
             { pattern: '/foo/gy', code: 'invalid_flags' },
@@ -219,50 +101,55 @@ describe('parseRegexLiteral and runtime flag alignment', () => {
             { pattern: ' /foo/g ', code: 'surrounding_whitespace' },
         ];
 
-        const { createWorker } = createRealLogicWorkerFactory();
         for (const { pattern, code } of invalidCases) {
-            const parsed = fixer.parseRegexLiteral(pattern);
+            const parsed = parseRegexLiteral(pattern);
             expect(parsed.regex).toBeNull();
             expect(parsed.errorCode).toBe(code);
-
-            const workerRes = await fixer.runSingleSampleInWorker({
-                findRegex: pattern,
-                replaceString: 'bar',
-                trimStrings: [],
-                sampleText: 'foo',
-                createWorker,
-            });
-            expect(workerRes.ok).toBe(false);
-            expect(workerRes.kind).toBe('syntax_error');
-            expect(workerRes.errorCode).toBe(code);
         }
 
-        const valid = fixer.parseRegexLiteral('/foo\\nbar/gimsu');
+        const valid = parseRegexLiteral('/foo\\nbar/gimsu');
         expect(valid.regex).toBeInstanceOf(RegExp);
         expect(valid.flags).toBe('gimsu');
         expect(valid.errorCode).toBeNull();
+    });
+
+    test('runCandidateVerification rejects invalid candidate literal before spawning a Worker', async () => {
+        const createWorker = jest.fn();
+        const res = await runCandidateVerification({
+            originalScript: { id: 's1', findRegex: '/foo/g', replaceString: 'bar', trimStrings: [] },
+            candidate: { findRegex: '/foo/gg', replaceString: 'bar' },
+            samples: [{ label: 'Sample 1', text: 'foo' }],
+            createWorker,
+            macroDeps,
+        });
+        expect(res.ok).toBe(false);
+        expect(res.status).toBe('syntax_error');
+        expect(res.errorCode).toBe('invalid_flags');
+        expect(createWorker).not.toHaveBeenCalled();
     });
 });
 
 describe('collectRegressionSamples and parseAiFixResponse', () => {
     test('retains full untruncated samples and respects includeChatSamples toggle', () => {
         const longTrigger = 'HEAD_' + 'x'.repeat(12000) + '_TAIL';
-        const withChat = fixer.collectRegressionSamples({
+        const withChat = collectRegressionSamples({
             triggerSample: longTrigger,
+            chatMessages: sampleChat,
             includeChatSamples: true,
         });
         expect(withChat[0].text).toBe(longTrigger);
         expect(withChat[0].text).not.toContain('truncated');
         expect(withChat.length).toBe(4);
 
-        const withoutChat = fixer.collectRegressionSamples({
+        const withoutChat = collectRegressionSamples({
             triggerSample: longTrigger,
+            chatMessages: sampleChat,
             includeChatSamples: false,
         });
         expect(withoutChat).toHaveLength(1);
         expect(withoutChat[0].text).toBe(longTrigger);
 
-        const promptSamples = fixer.selectPromptSamples(withChat);
+        const promptSamples = selectPromptSamples(withChat);
         expect(promptSamples[0].text).toBe(longTrigger);
         expect(promptSamples).toHaveLength(3);
     });
@@ -281,23 +168,36 @@ describe('collectRegressionSamples and parseAiFixResponse', () => {
             '```',
         ].join('\n');
 
-        const parsed = fixer.parseAiFixResponse(raw, 'ORIGINAL_REPLACE');
+        const parsed = parseAiFixResponse(raw, 'ORIGINAL_REPLACE');
         expect(parsed.findRegex).toBe('/<thought>[^<]*<\\/thought>/g');
         expect(parsed.replaceString).toBe('');
         expect(parsed.notes).toEqual(manyNotes);
 
-        const fallback = fixer.parseAiFixResponse('prefix {"diagnosis":"ok","findRegex":"/foo/g"} suffix', '<b>$1</b>');
+        const fallback = parseAiFixResponse('prefix {"diagnosis":"ok","findRegex":"/foo/g"} suffix', '<b>$1</b>');
         expect(fallback.replaceString).toBe('<b>$1</b>');
 
-        expect(() => fixer.parseAiFixResponse('')).toThrow(expect.objectContaining({ code: 'empty_response' }));
-        expect(() => fixer.parseAiFixResponse('not json')).toThrow(expect.objectContaining({ code: 'invalid_json' }));
-        expect(() => fixer.parseAiFixResponse('{"diagnosis":"missing"}')).toThrow(expect.objectContaining({ code: 'missing_find_regex' }));
+        expect(() => parseAiFixResponse('')).toThrow(expect.objectContaining({ code: 'empty_response' }));
+        expect(() => parseAiFixResponse('not json')).toThrow(expect.objectContaining({ code: 'invalid_json' }));
+        expect(() => parseAiFixResponse('{"diagnosis":"missing"}')).toThrow(expect.objectContaining({ code: 'missing_find_regex' }));
     });
 });
 
 describe('sandbox verification and non-blocking baseline comparison', () => {
-    test('reuses a single Worker across all samples and reproduces capture groups, trimStrings, and escaped macros', async () => {
-        const { createWorker, createdWorkers, terminatedWorkers } = createRealLogicWorkerFactory();
+    test('reuses a single Worker across all samples, compares baseline outputs, and preprocesses escaped macros', async () => {
+        const seenPayloads = [];
+        const { createWorker, createdWorkers, terminatedWorkers } = createControllableWorkerFactory((payload) => {
+            seenPayloads.push(payload);
+            const parsed = parseRegexLiteral(payload.findRegex);
+            const output = payload.sampleText.replace(parsed.regex, (_full, cap1 = '') => {
+                let cleaned = cap1;
+                for (const needle of payload.trimStrings || []) {
+                    cleaned = cleaned.split(needle).join('');
+                }
+                return payload.replaceString.replace('$1', cleaned);
+            });
+            return { ok: true, output, matched: output !== payload.sampleText, matchCount: 1, elapsedMs: 1.5 };
+        });
+
         const originalScript = {
             id: 's1',
             scriptName: 'Tag cleaner',
@@ -316,11 +216,12 @@ describe('sandbox verification and non-blocking baseline comparison', () => {
             { label: 'Sample 3', text: '<tag>TRIMMEworld</tag>' },
         ];
 
-        const candRes = await fixer.runCandidateVerification({
+        const candRes = await runCandidateVerification({
             originalScript,
             candidate,
             samples,
             createWorker,
+            macroDeps,
         });
         expect(candRes.ok).toBe(true);
         expect(candRes.status).toBe('ok');
@@ -333,12 +234,13 @@ describe('sandbox verification and non-blocking baseline comparison', () => {
         expect(createdWorkers).toHaveLength(1);
         expect(terminatedWorkers).toHaveLength(1);
 
-        const baseRes = await fixer.runBaselineComparison({
+        const baseRes = await runBaselineComparison({
             originalScript,
             candidateOutputs: candRes.candidateOutputs,
             samples,
             reportedPeakMs: 620,
             createWorker,
+            macroDeps,
         });
         expect(baseRes.status).toBe('done');
         expect(baseRes.comparedSamples).toBe(3);
@@ -346,50 +248,64 @@ describe('sandbox verification and non-blocking baseline comparison', () => {
         expect(baseRes.diffSamples).toEqual([]);
         expect(createdWorkers).toHaveLength(2);
         expect(terminatedWorkers).toHaveLength(2);
+        expect(seenPayloads).toHaveLength(6);
 
-        const prepared = fixer.preprocessScriptForSandbox({
-            findRegex: '/{{char}}: (.*)/g',
-            replaceString: '{{user}} says $1',
-            trimStrings: ['{{user}}:'],
-            substituteRegex: 2,
-        });
+        const prepared = preprocessRegexScript(
+            {
+                findRegex: '/{{char}}: (.*)/g',
+                replaceString: '{{user}} says $1',
+                trimStrings: ['{{user}}:'],
+                substituteRegex: 2,
+            },
+            macroDeps,
+        );
         expect(prepared.findRegex).toBe('/Alice\\+Bot: (.*)/g');
         expect(prepared.trimStrings).toEqual(['Bob:']);
         expect(prepared.hasReplaceMacros).toBe(true);
     });
 
     test('terminates hanging baseline Worker immediately on AbortSignal and preserves partial comparison progress', async () => {
-        const { createWorker, terminatedWorkers } = createRealLogicWorkerFactory({ hangWhenPatternIncludes: 'OLD_HANG' });
+        const entered = deferred();
+        const { createWorker, terminatedWorkers } = createControllableWorkerFactory(() => {
+            entered.resolve();
+            return null;
+        });
         const controller = new AbortController();
 
-        const baselinePromise = fixer.runBaselineComparison({
+        const baselinePromise = runBaselineComparison({
             originalScript: { id: 's-hang', findRegex: '/OLD_HANG/g', replaceString: '', trimStrings: [] },
             candidateOutputs: ['output'],
             samples: [{ label: 'Trigger', text: 'sample text' }],
             reportedPeakMs: 910,
             signal: controller.signal,
             createWorker,
+            macroDeps,
         });
 
-        await new Promise(resolve => setTimeout(resolve, 10));
+        await entered.promise;
         controller.abort();
 
         const res = await baselinePromise;
         expect(res.status).toBe('stopped');
         expect(res.stoppedByUser).toBe(true);
         expect(res.comparedSamples).toBe(0);
-        expect(terminatedWorkers.length).toBeGreaterThanOrEqual(1);
+        expect(terminatedWorkers).toHaveLength(1);
     });
 
     test('marks candidate as slow when measured execution reaches REGEX_HARD_THRESHOLD_MS', async () => {
-        const { createWorker } = createRealLogicWorkerFactory({
-            fakeElapsedWhenPatternIncludes: { match: 'STILL_SLOW', ms: 650 },
-        });
-        const res = await fixer.runCandidateVerification({
+        const { createWorker } = createControllableWorkerFactory(() => ({
+            ok: true,
+            output: '',
+            matched: true,
+            matchCount: 1,
+            elapsedMs: 650,
+        }));
+        const res = await runCandidateVerification({
             originalScript: { id: 's-slow', findRegex: '/old/g', replaceString: '', trimStrings: [] },
             candidate: { findRegex: '/STILL_SLOW/g', replaceString: '' },
             samples: [{ label: 'Trigger', text: 'STILL_SLOW' }],
             createWorker,
+            macroDeps,
         });
         expect(res.ok).toBe(true);
         expect(res.status).toBe('slow');
@@ -408,7 +324,7 @@ describe('sandbox verification and non-blocking baseline comparison', () => {
         });
 
         try {
-            const res = await fixer.runSingleSampleInWorker({
+            const res = await runSingleSampleInWorker({
                 findRegex: '/a/',
                 replaceString: '',
                 trimStrings: [],
@@ -431,14 +347,31 @@ describe('applyRegexScriptPatch, disabled backup copies, and safe runtime script
         const globalScripts = [
             { id: 'g1', scriptName: 'Thought Stripper', findRegex: '/old/g', replaceString: 'a', allowSlow: true },
         ];
-        mockGetScriptsByType.mockImplementation((type) => (type === SCRIPT_TYPES.GLOBAL ? globalScripts : []));
+        const getScriptsByTypeFn = jest.fn((type) => (type === REGEX_SCRIPT_TYPES.GLOBAL ? globalScripts : []));
+        const saveScriptsByTypeFn = jest.fn(async () => {});
+        const updateScopedRegexScriptsFn = jest.fn();
+        const captureRegexTargetFn = jest.fn((type) => ({ type, characterId: 0, avatar: 'char.png', presetApiId: 'openai', presetName: 'Default' }));
+        const resetRegexScriptStateFn = jest.fn();
+        const persistGlobal = jest.fn(async () => ({ ok: true, status: 'saved' }));
+        const createIdFn = () => `uuid-backup-${++idSeq}`;
 
-        const globalRes = await fixer.applyRegexScriptPatch({
+        const baseDeps = {
+            getScriptsByTypeFn,
+            saveScriptsByTypeFn,
+            updateScopedRegexScriptsFn,
+            captureRegexTargetFn,
+            resetRegexScriptStateFn,
+            createIdFn,
+            persistGlobal,
+        };
+
+        const globalRes = await applyRegexScriptPatch({
             scriptId: 'g1',
-            scriptType: SCRIPT_TYPES.GLOBAL,
+            scriptType: REGEX_SCRIPT_TYPES.GLOBAL,
             findRegex: '/new/g',
             replaceString: 'b',
             createDisabledBackup: true,
+            deps: baseDeps,
         });
 
         expect(globalRes.ok).toBe(true);
@@ -453,33 +386,34 @@ describe('applyRegexScriptPatch, disabled backup copies, and safe runtime script
         expect(globalRes.backupScript.id).not.toBe('g1');
         expect(globalRes.backupScript.allowSlow).toBeUndefined();
 
-        const [savedGlobalList, savedGlobalType, saveGlobalOpts] = mockSaveScriptsByType.mock.calls[0];
-        expect(savedGlobalType).toBe(SCRIPT_TYPES.GLOBAL);
+        const [savedGlobalList, savedGlobalType, saveGlobalOpts] = saveScriptsByTypeFn.mock.calls[0];
+        expect(savedGlobalType).toBe(REGEX_SCRIPT_TYPES.GLOBAL);
         expect(savedGlobalList).toHaveLength(2);
         expect(savedGlobalList[0].id).toBe('g1');
         expect(savedGlobalList[1].id).toBe(globalRes.backupScript.id);
         expect(typeof saveGlobalOpts.persistGlobal).toBe('function');
         await saveGlobalOpts.persistGlobal();
-        expect(mockSaveSettingsNow).toHaveBeenCalledTimes(1);
-        expect(mockResetRegexScriptState).toHaveBeenCalledWith('g1');
+        expect(persistGlobal).toHaveBeenCalledTimes(1);
+        expect(resetRegexScriptStateFn).toHaveBeenCalledWith('g1');
 
         // Backup naming deduplicates and strips prior "(Backup)" suffix
-        expect(fixer.buildBackupScriptName('Rule (Backup)', ['Rule (Backup)'])).toBe('Rule (Backup 2)');
-        expect(fixer.buildBackupScriptName('Rule (Backup 2)', ['Rule (Backup)', 'Rule (Backup 2)'])).toBe('Rule (Backup 3)');
+        expect(buildBackupScriptName('Rule (Backup)', ['Rule (Backup)'])).toBe('Rule (Backup 2)');
+        expect(buildBackupScriptName('Rule (Backup 2)', ['Rule (Backup)', 'Rule (Backup 2)'])).toBe('Rule (Backup 3)');
 
         // SCOPED scope without backup when createDisabledBackup is false
         const scopedScripts = [{ id: 'sc1', scriptName: 'SC1', findRegex: '/slow/g', replaceString: '$1', allowSlow: true }];
-        mockUpdateScopedRegexScripts.mockImplementation(async (updater) => {
+        updateScopedRegexScriptsFn.mockImplementation(async (updater) => {
             const next = await updater(scopedScripts);
             return { changed: Boolean(next), scripts: next || scopedScripts };
         });
 
-        const scopedRes = await fixer.applyRegexScriptPatch({
+        const scopedRes = await applyRegexScriptPatch({
             scriptId: 'sc1',
-            scriptType: SCRIPT_TYPES.SCOPED,
+            scriptType: REGEX_SCRIPT_TYPES.SCOPED,
             findRegex: '/fast/g',
             replaceString: '$1',
             createDisabledBackup: false,
+            deps: baseDeps,
         });
         expect(scopedRes.ok).toBe(true);
         expect(scopedRes.backupScript).toBeNull();
@@ -487,41 +421,44 @@ describe('applyRegexScriptPatch, disabled backup copies, and safe runtime script
 
         // PRESET scope
         const presetScripts = [{ id: 'p1', scriptName: 'P1', findRegex: '/p-old/g', replaceString: '' }];
-        mockGetScriptsByType.mockImplementation((type) => (type === SCRIPT_TYPES.PRESET ? presetScripts : []));
-        const presetRes = await fixer.applyRegexScriptPatch({
+        getScriptsByTypeFn.mockImplementation((type) => (type === REGEX_SCRIPT_TYPES.PRESET ? presetScripts : []));
+        const presetRes = await applyRegexScriptPatch({
             scriptId: 'p1',
-            scriptType: SCRIPT_TYPES.PRESET,
+            scriptType: REGEX_SCRIPT_TYPES.PRESET,
             findRegex: '/p-new/g',
             replaceString: '',
+            deps: baseDeps,
         });
         expect(presetRes.ok).toBe(true);
         expect(presetRes.backupScript?.disabled).toBe(true);
 
         // Read-only / unknown scope rejects persistence
-        await expect(fixer.applyRegexScriptPatch({
+        await expect(applyRegexScriptPatch({
             scriptId: 'rt1',
-            scriptType: SCRIPT_TYPE_UNKNOWN,
+            scriptType: REGEX_SCRIPT_TYPE_UNKNOWN,
             findRegex: '/x/g',
             replaceString: '',
+            deps: baseDeps,
         })).rejects.toThrow(/Read-only/i);
     });
 
     test('safely clones runtime plugin scripts containing non-cloneable function properties', () => {
-        mockGetScriptsByType.mockReturnValue([]);
-        mockGetRuntimeRegexScripts.mockReturnValue([
-            {
-                id: 'rt-fn',
-                scriptName: 'Plugin Rule',
-                findRegex: '/a+/',
-                replaceString: '',
-                trimStrings: [],
-                placement: [2],
-                __runtime_owner: 'custom-plugin',
-                helperFn: () => 'cannot structuredClone',
-            },
-        ]);
-
-        const located = fixer.locateRegexScriptById('rt-fn');
+        const located = locateRegexScriptById('rt-fn', {
+            getScriptsByTypeFn: () => [],
+            captureRegexTargetFn: (type) => ({ type }),
+            getRuntimeRegexScriptsFn: () => [
+                {
+                    id: 'rt-fn',
+                    scriptName: 'Plugin Rule',
+                    findRegex: '/a+/',
+                    replaceString: '',
+                    trimStrings: [],
+                    placement: [2],
+                    __runtime_owner: 'custom-plugin',
+                    helperFn: () => 'cannot structuredClone',
+                },
+            ],
+        });
         expect(located).toBeTruthy();
         expect(located.readOnly).toBe(true);
         expect(located.runtimeOwner).toBe('custom-plugin');
@@ -531,23 +468,25 @@ describe('applyRegexScriptPatch, disabled backup copies, and safe runtime script
 });
 
 describe('requestAiDiagnosis', () => {
-    test('defaults maxTokens to 8192 and passes messages + signal directly to ConnectionManagerRequestService', async () => {
-        mockSendRequest.mockResolvedValue({ content: '{"diagnosis":"ok","findRegex":"/a/g","replaceString":"","notes":[]}' });
+    test('defaults maxTokens to 8192 and passes messages + signal directly to sendRequestFn', async () => {
+        const sendRequestFn = jest.fn().mockResolvedValue({
+            content: '{"diagnosis":"ok","findRegex":"/a/g","replaceString":"","notes":[]}',
+        });
         const messages = [
             { role: 'system', content: 'sys' },
             { role: 'user', content: 'usr' },
         ];
         const controller = new AbortController();
 
-        const result = await fixer.requestAiDiagnosis({
+        const result = await requestAiDiagnosis({
             profileId: 'prof-1',
             messages,
             signal: controller.signal,
+            deps: { sendRequestFn },
         });
 
         expect(result).toContain('"/a/g"');
-        expect(mockConstructPrompt).not.toHaveBeenCalled();
-        expect(mockSendRequest).toHaveBeenCalledWith(
+        expect(sendRequestFn).toHaveBeenCalledWith(
             'prof-1',
             messages,
             8192,
@@ -563,7 +502,13 @@ describe('requestAiDiagnosis', () => {
     });
 
     test('resolves Background auxiliary model via context.resolveTaskAi and dispatches through context.generateTask when profileId is empty', async () => {
-        mockGenerateTask.mockResolvedValue({
+        const resolveTaskAi = jest.fn(() => ({
+            apiPresetName: 'Aux Fast',
+            llmPresetName: 'user:Aux Preset',
+            connectionSource: 'global',
+            presetSource: 'global',
+        }));
+        const generateTask = jest.fn().mockResolvedValue({
             assistantText: '{"diagnosis":"ok","findRegex":"/x/g","replaceString":"","notes":[]}',
         });
         const controller = new AbortController();
@@ -572,17 +517,17 @@ describe('requestAiDiagnosis', () => {
             { role: 'user', content: 'Sample has {{char}}, {{getvar::hp}}, and {{{nested}}}.' },
         ];
 
-        const output = await fixer.requestAiDiagnosis({
+        const output = await requestAiDiagnosis({
             profileId: '',
             messages,
             signal: controller.signal,
+            context: { resolveTaskAi, generateTask },
         });
 
         expect(output).toContain('"/x/g"');
-        expect(mockGenerateRaw).not.toHaveBeenCalled();
-        expect(mockResolveTaskAi).toHaveBeenCalledWith({ role: 'auxiliary' });
-        expect(mockGenerateTask).toHaveBeenCalledTimes(1);
-        expect(mockGenerateTask).toHaveBeenCalledWith({
+        expect(resolveTaskAi).toHaveBeenCalledWith({ role: 'auxiliary' });
+        expect(generateTask).toHaveBeenCalledTimes(1);
+        expect(generateTask).toHaveBeenCalledWith({
             taskMessages: messages,
             includeCharacterCard: false,
             worldInfoSource: 'none',
@@ -595,15 +540,18 @@ describe('requestAiDiagnosis', () => {
 
     test('normalizes GenerateTaskError(aborted) into AbortError when diagnosis is cancelled', async () => {
         const taskAbortErr = Object.assign(new Error('request aborted'), { code: 'aborted' });
-        mockGenerateTask.mockRejectedValue(taskAbortErr);
+        const context = {
+            resolveTaskAi: () => ({ apiPresetName: 'Aux Fast', llmPresetName: 'user:Aux Preset' }),
+            generateTask: jest.fn().mockRejectedValue(taskAbortErr),
+        };
 
-        await expect(fixer.requestAiDiagnosis({
+        await expect(requestAiDiagnosis({
             profileId: '',
             messages: [
                 { role: 'system', content: 'sys' },
                 { role: 'user', content: 'usr' },
             ],
+            context,
         })).rejects.toMatchObject({ name: 'AbortError' });
     });
 });
-
