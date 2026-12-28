@@ -1064,7 +1064,7 @@ const ZH_CN = {
     'Built into Luker · ${0}': 'Luker 内置 · ${0}',
     'Changed the global settings': '改的是全局设置',
     'Changed the settings for this character only': '改的是当前角色单独的设置',
-    'Could not undo: ${0}': '没撤销成功：${0}',
+    'Could not undo: ${0}': '撤销失败：${0}',
     'Create a new memory type': '帮我新建一个记忆类型',
     'Custom structure': '自定义结构',
     'Failed to write to the character card': '写入角色卡失败',
