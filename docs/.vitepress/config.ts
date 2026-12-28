@@ -1078,6 +1078,38 @@ export default defineConfig({
   markdown: {
     config: (md) => {
       registerDocModeContainers(md)
+      let tableDepth = 0
+      const defaultTableOpen = md.renderer.rules.table_open
+      const defaultTableClose = md.renderer.rules.table_close
+      const defaultCodeInline = md.renderer.rules.code_inline
+      md.renderer.rules.table_open = (tokens, idx, options, env, self) => {
+        tableDepth++
+        return (
+          '<div class="luker-table-wrap">' +
+          (defaultTableOpen
+            ? defaultTableOpen(tokens, idx, options, env, self)
+            : self.renderToken(tokens, idx, options))
+        )
+      }
+      md.renderer.rules.table_close = (tokens, idx, options, env, self) => {
+        tableDepth = Math.max(0, tableDepth - 1)
+        return (
+          (defaultTableClose
+            ? defaultTableClose(tokens, idx, options, env, self)
+            : self.renderToken(tokens, idx, options)) + '</div>'
+        )
+      }
+      md.renderer.rules.code_inline = (tokens, idx, options, env, self) => {
+        const rendered = defaultCodeInline
+          ? defaultCodeInline(tokens, idx, options, env, self)
+          : self.renderToken(tokens, idx, options)
+        if (tableDepth <= 0) return rendered
+        return rendered.replace(
+          /(<code[^>]*>)([\s\S]*?)(<\/code>)/,
+          (_, open, inner, close) =>
+            open + inner.replace(/([./=])(?=[A-Za-z0-9_[\]])/g, '$1<wbr>') + close,
+        )
+      }
       const defaultFence = md.renderer.rules.fence
       diagrams.configureMarkdown(md)
       const diagramFence = md.renderer.rules.fence

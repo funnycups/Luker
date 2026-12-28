@@ -197,6 +197,18 @@
 }
 
 /* ===== Tables ===== */
+.vp-doc .luker-table-wrap {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  margin: 20px 0;
+}
+
+.vp-doc .luker-table-wrap table {
+  margin: 0;
+}
+
 .vp-doc table {
   border-radius: 4px;
   border: 1px solid var(--vp-c-divider);
@@ -207,18 +219,20 @@
   table-layout: auto;
 }
 
-@media (max-width: 768px) {
-  .vp-doc table {
-    display: block;
-    overflow-x: auto;
-    -webkit-overflow-scrolling: touch;
-    width: 100%;
-  }
-}
-
 .vp-doc table th,
 .vp-doc table td {
   white-space: normal;
+  vertical-align: top;
+}
+
+.vp-doc table th {
+  word-break: keep-all;
+}
+
+.vp-doc table td code,
+.vp-doc table th code {
+  overflow-wrap: break-word;
+  word-break: normal;
 }
 
 .vp-doc th {
@@ -228,6 +242,10 @@
   font-size: 0.8rem;
   letter-spacing: 0.04em;
   color: var(--vp-c-text-2);
+}
+
+.vp-doc th code {
+  text-transform: none;
 }
 
 .vp-doc tr:hover td {
