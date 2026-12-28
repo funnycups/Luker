@@ -12,6 +12,7 @@ import {
     chat_metadata,
     characters,
     cloneAsJsonWire,
+    doNavbarIconClick,
     event_types,
     eventSource,
     extension_prompt_roles,
@@ -129,6 +130,7 @@ import {
 import { peekPresetSlot, readPresetDocumentSync, setPresetSlotHydrated } from './util/lazy-preset-slots.js';
 import { clearPresetDeleted, hydrateIndexedPresetEntries } from './util/preset-hydration.js';
 import { enhanceLukerSelect, refreshOpenLukerSelect, syncLukerSelect, syncLukerSelectsIn } from './lens-shared/select.js';
+import { createExternalFieldFocuser } from './lens-shared/behavior-summary.js';
 import { isElementInHiddenContainer, setElementVisible } from './lens-shared/deferred-ui-refresh.js';
 import {
     areLookupNamesEqual,
@@ -11929,6 +11931,37 @@ export function initOpenAI() {
         customConnectionEdited('custom_prompt_post_processing');
         updateFeatureSupportFlags();
         saveSettingsDebounced();
+    });
+
+    const presetFieldFocuser = createExternalFieldFocuser();
+    let isOpeningFunctionCallingSetting = false;
+    $('#prompt_post_processing_open_fc').on('click', async function () {
+        if (isOpeningFunctionCallingSetting) return;
+        const target = document.getElementById('openai_function_calling');
+        if (!target) return;
+
+        isOpeningFunctionCallingSetting = true;
+        try {
+            const leftNavPanel = document.getElementById('left-nav-panel');
+            const wasClosed = Boolean(leftNavPanel?.classList.contains('closedDrawer'));
+            if (wasClosed) {
+                const drawerToggle = $('#ai-config-button > .drawer-toggle');
+                if (drawerToggle.length) {
+                    await doNavbarIconClick.call(drawerToggle);
+                }
+                await new Promise(resolve => requestAnimationFrame(resolve));
+                if (typeof leftNavPanel?.getAnimations === 'function') {
+                    const running = leftNavPanel.getAnimations().filter(anim => anim.playState === 'running');
+                    if (running.length) {
+                        await Promise.allSettled(running.map(anim => anim.finished));
+                    }
+                }
+            }
+            const highlightEl = target.closest('.range-block') || target;
+            presetFieldFocuser.focus(target, { highlightEl, block: 'center' });
+        } finally {
+            isOpeningFunctionCallingSetting = false;
+        }
     });
 
     $('#names_behavior').on('input', function () {

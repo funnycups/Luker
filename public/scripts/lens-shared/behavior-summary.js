@@ -127,7 +127,7 @@ function expandCollapsedAncestors(targetEl) {
  * scrolls the target control into view, focuses it, and plays the shared
  * `luker-bsum-field-pulse` highlight animation with automatic timer cleanup.
  *
- * @returns {{ focus: (targetEl: Element | null, options?: { highlightEl?: Element | null, select?: boolean }) => boolean, clear: () => void }}
+ * @returns {{ focus: (targetEl: Element | null, options?: { highlightEl?: Element | null, select?: boolean, block?: 'nearest' | 'center' | 'start' }) => boolean, clear: () => void }}
  */
 export function createExternalFieldFocuser() {
     let pulseTarget = null;
@@ -144,7 +144,7 @@ export function createExternalFieldFocuser() {
         }
     }
 
-    function focus(targetEl, { highlightEl = null, select = false } = {}) {
+    function focus(targetEl, { highlightEl = null, select = false, block = 'nearest' } = {}) {
         if (!(targetEl instanceof Element)) return false;
         expandCollapsedAncestors(targetEl);
         const wrapper = highlightEl instanceof Element ? highlightEl : targetEl;
@@ -153,12 +153,12 @@ export function createExternalFieldFocuser() {
         if (scroller) {
             scrollChildIntoView(scroller, wrapper, {
                 behavior: prefersReducedMotion() ? 'auto' : 'smooth',
-                block: 'nearest',
+                block,
             });
         } else if (typeof wrapper.scrollIntoView === 'function') {
             wrapper.scrollIntoView({
                 behavior: prefersReducedMotion() ? 'auto' : 'smooth',
-                block: 'nearest',
+                block,
             });
         }
         const focusable = resolveFocusable(targetEl) || targetEl;

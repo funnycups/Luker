@@ -7523,3 +7523,38 @@ html[data-theme-luminance="light"] .avatar img[src="/img/logo.png"] {
     border-left: 3px solid var(--golden);
     font-size: 0.9em;
 }
+
+.prompt_post_processing_fc_hint {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px 10px;
+    margin: 6px 0 4px;
+    padding: 6px 10px;
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 6px;
+    background-color: var(--black30a);
+    font-size: calc(var(--mainFontSize) * 0.85);
+    line-height: 1.4;
+    color: var(--SmartThemeEmColor);
+}
+
+.prompt_post_processing_fc_hint_body {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    flex: 1 1 200px;
+    min-width: 0;
+}
+
+.prompt_post_processing_fc_hint_body > i {
+    flex-shrink: 0;
+}
+
+.prompt_post_processing_fc_btn {
+    margin: 0;
+    font-size: 1em;
+    flex-shrink: 0;
+    white-space: nowrap;
+}
