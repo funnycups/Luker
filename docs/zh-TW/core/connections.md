@@ -221,7 +221,7 @@ Luker 支援從 OpenAI、Claude、Vertex AI 以及各類 OpenAI 相容服務即�
 
 Luker 將單一快取斷點固定在穩定的歷史邊界並在重用前校驗前綴；超過五分鐘，或發生訊息編輯、切換回覆、摘要替換、上下文裁剪、系統提示變動或工具變更時，重新選取新邊界。短對話可使用**快取 system prompt**；啟用歷史快取時僅發出歷史斷點，並優先保留擴充功能提供的顯式標記。
 
-上述設定隨連線設定檔儲存，也可透過 `/gemini-enable-history-cache` 與 `/gemini-cache-keep-recent-turns` 讀寫，或在 `config.yaml` 中設定 `gemini.enableHistoryCache` 與 `gemini.cacheKeepRecentTurns`。
+上述設定隨連線設定檔儲存，也可透過 `/gemini-enable-history-cache` 與 `/gemini-cache-keep-recent-turns` 讀寫，或在**管理面板 → 後端 → 設定 → AI 提供商 → Gemini**中調整伺服端預設值，詳見[管理面板](/zh-TW/getting-started/deployment/admin-panel#visual-config-center)，亦可在 `config.yaml` 中設定 `gemini.enableHistoryCache` 與 `gemini.cacheKeepRecentTurns`。
 
 在[請求檢查器](/zh-TW/operations/diagnostics/request-inspector)中檢查發出請求，確認選中歷史訊息的最後一個文字區塊包含 `cache_control: { "type": "ephemeral" }`，並跨回合核對 OpenRouter 回傳的 `usage.prompt_tokens_details.cached_tokens`。顯式快取的寫入與儲存依供應商規則計費，詳見 [OpenRouter Gemini 快取文件](https://openrouter.ai/docs/guides/best-practices/prompt-caching#google-gemini)。
 

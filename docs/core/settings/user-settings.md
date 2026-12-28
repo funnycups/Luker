@@ -30,7 +30,7 @@ Configure themes, reading typography, chat display, backgrounds, input behavior,
 
 1. **Search, batch-hide, batch-delete, or insert messages**: click the chat options menu beside the message input box, select **Current chat tools**, type a keyword to jump with **Previous match** / **Next match**, or mark messages with **Select all** before clicking **Hide message** or **Delete message**.
 2. **Enter fullscreen reading**: open **User Settings** and click **Enter immersive mode** in the header. Press `Esc` or click the on-screen exit control to return.
-3. **Download a full ZIP backup**: open **User Settings → Account → Backup & Restore**, click **Select All**, and click **Download Backup ZIP**.
+3. **Download a full ZIP backup**: open **User Settings → Account → Backup**, click **Select all**, and click **Download backup**.
 
 ## Verify {#quick-verify}
 
@@ -126,13 +126,14 @@ Header actions in **User Settings** provide troubleshooting tools:
 
 ## Backup, migration and storage {#backup-migration-and-storage}
 
-Click **Account** in the **User Settings** header to manage backups, migration, sync, and storage:
+Click **Account** in the **User Settings** header to open the unified **Account** window for backups, migration, sync, snapshots, storage, and (for administrators) user and server management:
 
-- **Backup & Restore** — select **Data Categories** (**Settings**, **API Keys / Secrets**, **Characters / Avatars**, **Chats / Groups**, **Lorebooks**, **Presets / UI Layout**, **Assets / Files**, **User Extensions**, **Global Extensions (Admin)**, and **Vector Indexes**) via individual toggles or **Select All** / **Use Defaults** / **Clear**. Click **Download Backup ZIP** to export, or use **Select ZIP** and **Restore Backup** in **Incremental Update** (merges backup files while preserving untouched files) or **Overwrite Update** (clears selected categories before restoring). Cross-storage-engine ZIP restores prompt for a temporary staging database connection.
-- **LAN Migration** — performs a single-use transfer to a new device via **Create Migration Link** on the source device and **Migrate from Link** on the target device, honoring the chosen category list and restore mode. For continuous multi-device sync, use [Sync](/operations/sync/) via [LAN Sync](/operations/sync/lan-sync) or [S3 Sync](/operations/sync/s3-sync).
-- **Sync** — open **User Settings → Account → Backup & Restore → Sync → Open Sync**. See [Sync Overview](/operations/sync/).
-- **Storage Inspector** and **Browser Storage** — inspect server storage breakdown and quota via [Storage Inspector](/operations/sync/storage-inspector), or inspect and delete individual `localStorage`, `sessionStorage`, IndexedDB, and Cache Storage entries in **Browser Storage**.
-- **Data directory** — displayed in native apps running the local backend:
+- **Backup** and **Restore** — select categories under **Backup** or **Restore** via individual toggles or **Select all** / **Default**, click **Download backup** to export a ZIP archive, or restore an archive in **Incremental** or **Replace** mode (cross-storage-engine restores prompt for a temporary staging database connection). Administrators can also click **Backup Settings** in the **Backup** header to configure automatic backup retention and prune old backups; see [Admin Panel › Backup Settings](/getting-started/deployment/admin-panel#backup-settings).
+- **Migrate** — performs a single-use LAN transfer to a new device from **User Settings → Account → Migrate**. For continuous multi-device sync, use [Sync](/operations/sync/) via [LAN Sync](/operations/sync/lan-sync) or [S3 Sync](/operations/sync/s3-sync).
+- **Sync** — open **User Settings → Account → Sync**. See [Sync Overview](/operations/sync/).
+- **Storage** — switch between **Server storage** ([Storage Inspector](/operations/sync/storage-inspector)) and **Browser Storage** (`localStorage`, `sessionStorage`, IndexedDB, and Cache Storage).
+- **User management** — opens the [Admin Panel](/getting-started/deployment/admin-panel) (**Users** and **Server**, including visual `config.yaml` configuration, **Raw YAML**, **Backup Settings**, **Server Plugins**, and **Storage Backend**).
+- **Data directory** — displayed under **Account → Storage → Server storage** in native apps running the local backend:
   - **Desktop** — click **Change** to move data to a writable folder or switch to an existing Luker data folder. See [Changing the Data Directory](/getting-started/clients/desktop#changing-the-data-directory).
   - **Android Full** — click **Change** to relocate data between shared storage folders and app private storage. See [Data Directory](/getting-started/clients/android#data-directory).
   - **iOS Full** — shows the shared folder in the system **Files** app with **Open in Files**. See [Data directory](/getting-started/clients/ios#data-directory).
@@ -151,6 +152,7 @@ Under **User Settings → Notifications & Runtime**:
 
 ## Related Pages
 
+- [Admin Panel](/getting-started/deployment/admin-panel)
 - [Themes](/core/settings/themes)
 - [Chat Management](/core/chat/management)
 - [Logging](/operations/diagnostics/logging)

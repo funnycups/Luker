@@ -6,7 +6,7 @@
 
 ## 第一步：開啟多使用者模式並以管理員登入
 
-1. 開啟 Luker 目錄下的 `config.yaml`，開啟多使用者模式並儲存：
+1. 開啟**使用者設定 → 管理面板 → 後端 → 設定 → 安全與存取 → 帳號與工作階段**，詳見[管理面板](/zh-TW/getting-started/deployment/admin-panel#visual-config-center)，開啟**啟用多使用者帳號**並點擊**儲存**；也可在 `config.yaml` 中設定：
 
 ```yaml
 enableUserAccounts: true
@@ -18,7 +18,7 @@ enableUserAccounts: true
 node recover.js default-user replace-with-a-strong-password
 ```
 
-3. 使用 `default-user` 或其他管理員帳戶登入，開啟**使用者設定 → 管理面板 → 認證與限額**。
+3. 使用 `default-user` 或其他管理員帳戶登入，開啟**使用者設定 → 管理面板 → 後端 → 認證與限額**。
 
 ## 第二步：設定登入驗證
 
@@ -30,21 +30,21 @@ node recover.js default-user replace-with-a-strong-password
 
 1. 前往 [GitHub Developer Settings → OAuth Apps](https://github.com/settings/developers) 點擊 **New OAuth App**。
 2. 將 **Authorization callback URL** 填寫為 `https://your-domain/api/users/oauth/callback/github`，Luker 依目前存取主機自動推導回呼位址。
-3. 將產生的 **Client ID** 與 **Client Secret** 貼上到**管理面板 → 認證與限額**的 GitHub 設定項中，開啟開關並儲存。
+3. 將產生的 **Client ID** 與 **Client Secret** 貼上到**管理面板 → 後端 → 認證與限額**的 GitHub 設定項中，開啟開關並儲存。
 4. 可依需切換自動建立本機帳戶選項；關閉後僅允許既有本機帳號透過 GitHub 登入。
 
 ### Discord OAuth 登入
 
 1. 前往 [Discord Developer Portal](https://discord.com/developers/applications) 建立應用並進入 **OAuth2** 頁面。
 2. 新增回呼網址 `https://your-domain/api/users/oauth/callback/discord`。
-3. 將 **Client ID** 與 **Client Secret** 貼上到**管理面板 → 認證與限額**的 Discord 設定項中，依需填寫允許的伺服器 ID 與身分組 ID 實現社群准入控制，儲存生效。
+3. 將 **Client ID** 與 **Client Secret** 貼上到**管理面板 → 後端 → 認證與限額**的 Discord 設定項中，依需填寫允許的伺服器 ID 與身分組 ID 實現社群准入控制，儲存生效。
 
 開啟 OAuth 同時保留使用者名稱與密碼登入方式。OAuth 密鑰屬於敏感憑證，請限制伺服端資料目錄的存取權限。
 
 ## 第三步：設定使用者儲存配額
 
 1. 在**認證與限額**中填寫預設單一使用者儲存配額如 `500 MB` 或 `2 GB` 並儲存，新建立帳戶自動繼承該上限。
-2. 在**管理面板**的使用者清單中可隨時調整單一帳戶的儲存配額，新限額立即生效。
+2. 在**管理面板 → 使用者**的清單中可隨時調整單一帳戶的儲存配額，詳見[使用者管理](/zh-TW/getting-started/deployment/admin-panel#user-management)，新限額立即生效。
 
 - 配額統計該使用者上傳與儲存的全部檔案佔用空間。
 - 達到上限後新寫入會被拒絕，既有資料保持完整。
@@ -58,6 +58,7 @@ node recover.js default-user replace-with-a-strong-password
 
 ## 相關頁面
 
+- [管理面板](/zh-TW/getting-started/deployment/admin-panel) —— 視覺化設定中心、原始 YAML 編輯器與使用者管理
 - [驗證與安全](/zh-TW/getting-started/deployment/authentication) —— Basic Auth、多使用者、密碼重設與 SSO
 - [基礎設定](/zh-TW/getting-started/deployment/configuration) —— 監聽位址、HTTPS 與帳戶設定
 - [日誌系統](/zh-TW/operations/diagnostics/logging) —— 檢視與匯出前端與伺服端日誌

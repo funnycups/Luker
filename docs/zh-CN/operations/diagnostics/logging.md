@@ -18,7 +18,7 @@
 
 将来源切换至**后端**即可查看服务端启动信息、API 连接报错与运行时事件，并按时间范围或条数筛选、搜索、复制与清空；服务端日志面向管理员可见。
 
-缓冲区位于内存并在服务重启后清空。如需长期保留日志，将服务端控制台输出重定向至文件。
+缓冲区位于内存并在服务重启后清空。如需长期保留日志，将服务端控制台输出重定向至文件。如需开关访问日志 `logging.enableAccessLog` 或即时调整最低日志级别 `logging.minLogLevel`，打开**用户设置 → 管理员面板 → 后端 → 配置 → 媒体、性能与日志 → 日志**，详见[管理员面板](/zh-CN/getting-started/deployment/admin-panel#visual-config-center)。
 
 ## 前端日志
 
@@ -44,6 +44,7 @@
 
 ## 相关页面
 
+- [管理员面板](/zh-CN/getting-started/deployment/admin-panel#visual-config-center) —— 可视化调整访问日志与最低日志级别
 - [用户设置与界面](/zh-CN/core/settings/user-settings) —— **日志**、**诊断**与**导出调试日志**入口
 - [基础配置](/zh-CN/getting-started/deployment/configuration) —— 服务端日志相关配置
 - [认证与配额](/zh-CN/getting-started/deployment/auth-and-quota) —— 认证、权限与存储配额

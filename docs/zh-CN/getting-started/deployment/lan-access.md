@@ -6,9 +6,10 @@
 
 ::: quick
 
-## 第一步：修改宿主机的 `config.yaml` {#quick-config}
+## 第一步：开启外部监听并放行局域网网段 {#quick-config}
 
-打开宿主机 Luker 目录下的 `config.yaml`；桌面端 App 位于数据目录，Windows 按 `Win + R` 输入 `%APPDATA%\Luker` 查找，macOS 点击菜单栏 **Luker → 打开数据目录**。将 `listen` 改为 `true` 并在 `whitelist` 中追加私有局域网网段后保存：
+- **管理员面板修改**：打开**用户设置 → 管理员面板 → 后端 → 配置**，详见[管理员面板](/zh-CN/getting-started/deployment/admin-panel#visual-config-center)，在**网络与代理 → 服务监听**中开启**监听外部网络接口**并保存，再进入**安全与访问 → IP 白名单**，在**允许的 IP 规则**中粘贴 `10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16` 点击**添加**并保存。
+- **直接编辑 `config.yaml`**：无界面部署可修改宿主机 `config.yaml` 中的 `listen` 与 `whitelist` 后保存：
 
 ```yaml
 listen: true
@@ -95,7 +96,7 @@ Luker 以 Web 服务的形式运行，默认仅接受本机连接，同一网络
 
 ## 开启监听
 
-打开 Luker 根目录下的 `config.yaml`，设置：
+打开**用户设置 → 管理员面板 → 后端 → 配置 → 网络与代理 → 服务监听**，详见[管理员面板](/zh-CN/getting-started/deployment/admin-panel#visual-config-center)，开启**监听外部网络接口**并点击**保存**；也可在 `config.yaml` 中设置：
 
 ```yaml
 listen: true
@@ -118,7 +119,7 @@ protocol:
 
 ### 方式一：将局域网加入白名单
 
-保持 `whitelistMode: true`，把设备所在的网段加入列表：
+在**管理员面板 → 后端 → 配置 → 安全与访问 → IP 白名单**中保持**启用 IP 白名单**开启，向**允许的 IP 规则**批量添加设备所在网段并保存；也可在 `config.yaml` 中设置：
 
 ```yaml
 whitelistMode: true
@@ -206,6 +207,7 @@ iPhone 与 iPad 可安装自签名应用在本机运行，也可通过浏览器�
 
 ## 相关页面
 
+- [管理员面板](/zh-CN/getting-started/deployment/admin-panel) —— 可视化配置中心与原始 YAML 编辑器
 - [基础配置](/zh-CN/getting-started/deployment/configuration) —— 完整的配置项说明
 - [鉴权与安全](/zh-CN/getting-started/deployment/authentication) —— Basic Auth、账户与白名单
 - [局域网同步](/zh-CN/operations/sync/lan-sync) —— 在两台 Luker 之间同步数据

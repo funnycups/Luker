@@ -1,7 +1,7 @@
 # Migrating from Termux SillyTavern to the Luker APK
 
 ::: tip Import Termux Data into the Luker APK
-Package your Termux SillyTavern data as a ZIP archive and import it through the Luker APK first-launch wizard or **Backup & Restore**, avoiding `Android/data` directory restrictions.
+Package your Termux SillyTavern data as a ZIP archive and import it through the Luker APK first-launch wizard or **Account → Restore**, avoiding `Android/data` directory restrictions.
 :::
 
 ::: info Scope
@@ -78,21 +78,20 @@ Enter a username for your default persona and confirm to enter the main interfac
 
 ## Importing After First Launch
 
-If the welcome dialog was dismissed or Luker is already in use, run the same import from account management:
+If the welcome dialog was dismissed or Luker is already in use, run the same import from the **Account** window:
 
-1. Open **User Settings → Account**.
-2. Click **Backup & Restore** on your user card.
-3. Click **Select All**, or enable only the desired data categories.
-4. Click **Select ZIP** and select `Download/sillytavern-data.zip`.
-5. Select **Incremental Update** to overlay files by path while preserving untouched files, or **Overwrite Update** to clear selected categories before restoring.
-6. Click **Restore Backup**.
+1. Open **User Settings → Account → Restore**.
+2. Click **Choose a backup ZIP, or drop it here** and select `Download/sillytavern-data.zip`.
+3. Select **Incremental** to overlay files by path while preserving untouched files, or **Replace** to clear selected categories before restoring.
+4. Click **Select all**, or enable only the desired categories.
+5. Click **Start restore** (or **Replace and restore**).
 
 ## LAN Migration Between Luker Installations
 
 When the source side already runs Luker (another Luker APK or Luker server in Termux), transfer directly over your local network:
 
-1. On the source device, open **User Settings → Account → Backup & Restore** and click **Create Migration Link**.
-2. On the target device, paste the single-use link into **Migrate from Link** and start the import.
+1. On the source device, open **User Settings → Account → Migrate → Migrate out of this device**, select categories, and click **Generate migration link**.
+2. On the target device, open **User Settings → Account → Migrate → Migrate into this device**, paste the single-use link, and click **Start migration**.
 
 Original SillyTavern lacks this transfer endpoint, so an initial SillyTavern-to-APK migration uses the ZIP workflow above; subsequent moves between Luker installations can use LAN Migration.
 
@@ -122,7 +121,7 @@ Luker APK stores runtime persistence files in `luker-data/_runtime-persist/`. Do
 
 ### Accessing `Android/data` on Android 11+
 
-Android 11 and later (especially Android 13, Android 14, and newer releases) enforce strict Scoped Storage restrictions on `Android/data` that block most built-in file managers from direct read/write access. Prefer the **First-Launch Import Wizard** or **Backup & Restore** ZIP import above.
+Android 11 and later (especially Android 13, Android 14, and newer releases) enforce strict Scoped Storage restrictions on `Android/data` that block most built-in file managers from direct read/write access. Prefer the **First-Launch Import Wizard** or **Account → Restore** ZIP import above.
 
 When manual copying is necessary, use one of the following methods:
 
@@ -153,7 +152,7 @@ In single-user mode `<user>` is `default-user`; in multi-user mode each account 
 
 **Welcome dialog did not appear**
 
-The welcome wizard appears only on the first launch of a fresh data directory. Use **User Settings → Account → Backup & Restore**, click **Select All**, pick `Download/sillytavern-data.zip`, choose **Incremental Update**, and click **Restore Backup**.
+The welcome wizard appears only on the first launch of a fresh data directory. Use **User Settings → Account → Restore**, pick `Download/sillytavern-data.zip`, choose **Incremental**, click **Select all**, and click **Start restore**.
 
 **Restore reports that the archive lacks matching categories**
 

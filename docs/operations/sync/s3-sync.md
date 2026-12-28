@@ -14,7 +14,7 @@ Encrypt and synchronize Luker data through an S3-compatible bucket with conditio
 
 ## Step 1: Connect the First Device {#quick-first-device}
 
-1. Open **User Settings → Account → Backup & Restore → Sync → Open Sync** and click **Add S3 backend**.
+1. Open **User Settings → Account → Sync** and click **Add S3 backend**.
 2. Fill in each field on the form:
    - **Backend label**: display name such as `Shared archive`
    - **Categories to sync**: keep defaults or adjust selections
@@ -30,7 +30,7 @@ Encrypt and synchronize Luker data through an S3-compatible bucket with conditio
 
 ## Step 2: Join From Additional Devices {#quick-second-device}
 
-1. On the second device, open **User Settings → Account → Backup & Restore → Sync → Open Sync** and click **Add S3 backend**.
+1. On the second device, open **User Settings → Account → Sync** and click **Add S3 backend**.
 2. Enter the exact same **S3 endpoint**, **Region**, **Bucket**, **Prefix**, access credentials, and **Encryption passphrase** used in Step 1.
 3. Select **Categories to sync** and click **Save** to decrypt and pull synchronized data.
 
@@ -58,7 +58,7 @@ Read the [Sync overview](/operations/sync/) for scheduling, categories, conflict
 
 ## Add storage
 
-Open **User Settings → Account → Backup & Restore → Sync → Open Sync**, then choose **Add S3 backend**.
+Open **User Settings → Account → Sync**, then choose **Add S3 backend**.
 
 | Field | What to enter |
 | --- | --- |

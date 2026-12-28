@@ -71,7 +71,7 @@ Choose **Option A** (graphical file manager, no command line required) or **Opti
 ## Step 4: Carry Over Custom `config.yaml` Values {#quick-config}
 
 1. Open `SillyTavern/config.yaml` and Luker's default `config.yaml` in a text editor.
-2. Copy only settings you previously customized—such as `port`, `requestProxy`, `basicAuthMode`, `enableUserAccounts`, or `whitelist`—into Luker's `config.yaml` and save.
+2. Copy only settings you previously customized—such as `port`, `requestProxy`, `basicAuthMode`, `enableUserAccounts`, or `whitelist`—into Luker's `config.yaml` and save. You can also launch Luker first and configure them visually under **User Settings → Admin Panel → Server → Config** (see [Admin Panel](/getting-started/deployment/admin-panel#visual-config-center)).
 
 ## Step 5: Launch Luker {#quick-launch}
 
@@ -171,7 +171,7 @@ Original SillyTavern data files stay unmodified. When moving data back to SillyT
 
 1. **Node.js Version**: Luker requires Node.js >= 24.0. Verify your runtime version before migrating.
 2. **Third-Party Extensions**: Luker loads global third-party extensions from `public/scripts/extensions/third-party/` using the same loader as SillyTavern.
-3. **Configuration File**: SillyTavern's `config.yaml` format is compatible with Luker, while Luker adds configuration sections such as `sso` and `hostWhitelist`. Existing fields like `requestProxy` carry over directly. Start from Luker's default `config.yaml` and copy custom entries over; see [Configuration](/getting-started/deployment/configuration).
+3. **Configuration File**: SillyTavern's `config.yaml` format is compatible with Luker, while Luker adds configuration sections such as `sso` and `hostWhitelist`. Existing fields like `requestProxy` carry over directly. Start from Luker's default `config.yaml` and copy custom entries over, or adjust them in **Admin Panel → Server → Config** after launch; see [Admin Panel](/getting-started/deployment/admin-panel#visual-config-center) and [Configuration](/getting-started/deployment/configuration).
 4. **Preset Decoupling**: Luker separates API connection parameters from chat completion presets during loading; migrated presets load and apply normally.
 5. **Switching Back**: Because original SillyTavern data formats remain intact, you can move `data/` back to SillyTavern at any time. Data produced by Luker-exclusive features such as Memory Graph and Orchestrator is specific to Luker.
 6. **Docker Deployment**: Mount your migrated `data/`, `config/`, `plugins/`, and `extensions/` directories as volumes following the `docker-compose.yml` template in [Quick Start](/getting-started/quick-start).

@@ -33,7 +33,7 @@ Luker 的插件系统支持运行在浏览器中的前端扩展与运行在 Node
 
 ## 启用后端插件
 
-后端插件默认处于禁用状态。在 `config.yaml` 中启用：
+后端插件默认处于禁用状态。可在**用户设置 → 管理员面板 → 后端 → 配置 → 扩展与插件 → 服务端插件**中开启**启用服务端插件**，详见[管理员面板](/zh-CN/getting-started/deployment/admin-panel#visual-config-center)，或在 `config.yaml` 中启用：
 
 ```yaml
 enableServerPlugins: true
@@ -564,7 +564,7 @@ router.post('/save', async (req, res, next) => {
 
 ### 从管理员面板安装
 
-管理员可在管理员面板的「服务端插件」标签页从 Git 地址安装插件。Luker 将仓库克隆到插件目录，并在安装或更新后提示安装插件声明的 npm 依赖。
+管理员可在**用户设置 → 管理员面板 → 后端 → 服务端插件**中从 Git 地址安装插件。Luker 将仓库克隆到插件目录，并在安装或更新后提示安装插件声明的 npm 依赖。
 
 ### 手动安装
 

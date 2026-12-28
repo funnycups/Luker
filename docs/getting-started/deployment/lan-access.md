@@ -6,9 +6,10 @@ Allows phones, tablets, and other computers on the same local network to connect
 
 ::: quick
 
-## Step 1: Update `config.yaml` on the Host Computer {#quick-config}
+## Step 1: Enable Listening and Add LAN Ranges {#quick-config}
 
-Open `config.yaml` in your Luker folder (Desktop App: `%APPDATA%\Luker\config.yaml` on Windows, `~/Library/Application Support/Luker/config.yaml` on macOS). Change `listen` to `true` and add the private LAN ranges to `whitelist`, then save:
+- **In the Admin Panel (recommended)**: open **User Settings → Admin Panel → Server → Config** (see [Admin Panel](/getting-started/deployment/admin-panel#visual-config-center)), enable **Network & Proxy → Server Listening → Listen on external interfaces** and click **Save**, then open **Security & Access → IP Whitelist**, paste `10.0.0.0/8`, `172.16.0.0/12`, and `192.168.0.0/16` into **Allowed IP patterns**, click **Add**, and click **Save**.
+- **Or edit `config.yaml` directly**: update `listen` and `whitelist` in `config.yaml` and save:
 
 ```yaml
 listen: true
@@ -95,7 +96,7 @@ To allow LAN access, change both the listening setting and the whitelist.
 
 ## Step 1: Enable listening
 
-Open `config.yaml` in the Luker root directory and set:
+Open **User Settings → Admin Panel → Server → Config → Network & Proxy → Server Listening** (see [Admin Panel](/getting-started/deployment/admin-panel#visual-config-center)), turn on **Listen on external interfaces**, and click **Save**—or set `listen: true` in `config.yaml`:
 
 ```yaml
 listen: true
@@ -118,7 +119,7 @@ On startup the console prints `Luker is listening on IPv4: 0.0.0.0:8000` instead
 
 ### Option A: Add your network to the whitelist
 
-Keep `whitelistMode: true` and add the subnet your devices use:
+Open **Admin Panel → Server → Config → Security & Access → IP Whitelist**, keep **Enable IP whitelist** on, add your LAN subnet to **Allowed IP patterns** (supports pasting multiple comma- or newline-separated ranges), and click **Save**—or set in `config.yaml`:
 
 ```yaml
 whitelistMode: true
@@ -206,6 +207,7 @@ iPhone and iPad can install Luker as a self-signed app and run it locally, or us
 
 ## Related pages
 
+- [Admin Panel](/getting-started/deployment/admin-panel) — Visual Server Config Center and Raw YAML editor
 - [Configuration](/getting-started/deployment/configuration) — complete config reference
 - [Authentication & Security](/getting-started/deployment/authentication) — Basic Auth, accounts, whitelist
 - [LAN Sync](/operations/sync/lan-sync) — keep two Luker installs in sync

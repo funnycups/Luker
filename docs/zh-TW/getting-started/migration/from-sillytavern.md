@@ -71,7 +71,7 @@ Luker 直接讀取 SillyTavern 的角色卡、聊天記錄、世界書、預設�
 ## 第四步：遷入 `config.yaml` 自訂設定 {#quick-config}
 
 1. 用文字編輯器並排開啟原 `SillyTavern/config.yaml` 與 Luker 預設 `config.yaml`。
-2. 僅將先前修改過的欄位如 `port`、`requestProxy`、`basicAuthMode`、`enableUserAccounts` 或 `whitelist` 填入 Luker 的 `config.yaml` 並儲存。
+2. 僅將先前修改過的欄位如 `port`、`requestProxy`、`basicAuthMode`、`enableUserAccounts` 或 `whitelist` 填入 Luker 的 `config.yaml` 並儲存；也可先啟動 Luker，在**使用者設定 → 管理面板 → 後端 → 設定**中視覺化調整，詳見[管理面板](/zh-TW/getting-started/deployment/admin-panel#visual-config-center)。
 
 ## 第五步：啟動 Luker {#quick-launch}
 
@@ -171,7 +171,7 @@ Luker 直接相容 SillyTavern 資料格式，以下資料類型均可直接使�
 
 1. **Node.js 版本**：Luker 要求 Node.js >= 24.0，遷移前先確認執行環境版本。
 2. **第三方擴充功能**：Luker 從 `public/scripts/extensions/third-party/` 載入全域第三方擴充功能，載入機制與 SillyTavern 一致。
-3. **設定檔**：SillyTavern 的 `config.yaml` 與 Luker 格式相容，Luker 新增了 `sso`、`hostWhitelist` 等設定段，`requestProxy` 等原有欄位直接沿用。建議基於 Luker 預設 `config.yaml` 遷入自訂項目，詳見[基礎設定](/zh-TW/getting-started/deployment/configuration)。
+3. **設定檔**：SillyTavern 的 `config.yaml` 與 Luker 格式相容，Luker 新增了 `sso`、`hostWhitelist` 等設定段，`requestProxy` 等原有欄位直接沿用。建議基於 Luker 預設 `config.yaml` 遷入自訂項目，或啟動後在**管理面板 → 後端 → 設定**中調整，詳見[管理面板](/zh-TW/getting-started/deployment/admin-panel#visual-config-center)與[基礎設定](/zh-TW/getting-started/deployment/configuration)。
 4. **預設解耦**：Luker 將 API 連線參數與聊天補全預設分離，遷移後的預設在載入時自動分類並照常生效。
 5. **遷回 SillyTavern**：原 SillyTavern 資料格式未被改寫，隨時可將 `data/` 遷回 SillyTavern；記憶圖與多 Agent 編排等 Luker 獨有功能產生的資料僅在 Luker 中可用。
 6. **Docker 部署**：參照[快速開始](/zh-TW/getting-started/quick-start)中的 `docker-compose.yml` 範本，將遷移後的 `data/`、`config/`、`plugins/` 與 `extensions/` 掛載為資料卷。

@@ -8,8 +8,8 @@ Protect your Luker instance with Basic Auth, multi-user accounts, self-service r
 
 ## Option A: Protect a Single-User Instance with Basic Auth {#quick-single}
 
-1. Open `config.yaml` in your Luker root directory (or data directory for Desktop App: `%APPDATA%\Luker\config.yaml` on Windows, `~/Library/Application Support/Luker/config.yaml` on macOS).
-2. Find and update the `basicAuthMode` and `basicAuthUser` keys, then save:
+1. Open **User Settings → Admin Panel → Server → Config → Security & Access → HTTP Basic Auth** (see [Admin Panel](/getting-started/deployment/admin-panel#visual-config-center)), enable **Enable HTTP Basic Auth**, enter **Basic Auth username** and **Basic Auth password**, and click **Save**.
+2. Headless or disk alternative: edit `config.yaml` in your Luker root or data directory (`%APPDATA%\Luker\config.yaml` on Windows, `~/Library/Application Support/Luker/config.yaml` on macOS) and save:
 
 ```yaml
 basicAuthMode: true
@@ -22,7 +22,7 @@ basicAuthUser:
 
 ## Option B: Enable Multi-User Accounts and Admin Login {#quick-multi}
 
-1. Open `config.yaml`, set `enableUserAccounts: true`, and save:
+1. Open **User Settings → Admin Panel → Server → Config → Security & Access → Accounts & Sessions**, turn on **Enable multi-user accounts**, and click **Save** (or set `enableUserAccounts: true` in `config.yaml` on disk):
 
 ```yaml
 enableUserAccounts: true
@@ -37,7 +37,7 @@ node recover.js default-user replace-with-a-strong-password
 
 Confirm the terminal prints that the password for `default-user` has been updated.
 3. Restart Luker, open `http://localhost:8000`, and sign in as `default-user` with the password you set.
-4. Open **User Settings → Admin Panel** to create users, or follow [Auth and Quotas](/getting-started/deployment/auth-and-quota) for step-by-step setup of GitHub/Discord OAuth login, self-registration, and per-user disk quotas.
+4. Open **User Settings → Admin Panel → Users** to create users (see [Admin Panel](/getting-started/deployment/admin-panel#user-management)), or follow [Auth and Quotas](/getting-started/deployment/auth-and-quota) for GitHub/Discord OAuth login, self-registration, and per-user disk quotas.
 
 ## Verify {#quick-verify}
 
@@ -52,7 +52,7 @@ Luker provides multi-layered access control and security mechanisms, from simple
 
 ## Basic Auth Mode
 
-The simplest form of access protection. When enabled, accessing Luker requires a username and password:
+The simplest form of access protection. Enable it visually in **User Settings → Admin Panel → Server → Config → Security & Access → HTTP Basic Auth** (see [Admin Panel](/getting-started/deployment/admin-panel#visual-config-center)), or set it in `config.yaml`:
 
 ```yaml
 basicAuthMode: true
@@ -69,7 +69,7 @@ Basic Auth is HTTP-level authentication — the browser will display a native lo
 
 ## Multi-User Account System
 
-With multi-user mode enabled, each user gets an independent data directory and login credentials:
+Enable multi-user mode in **User Settings → Admin Panel → Server → Config → Security & Access → Accounts & Sessions → Enable multi-user accounts**, or set it in `config.yaml` so each user gets an independent data directory and login credentials:
 
 ```yaml
 enableUserAccounts: true
@@ -77,7 +77,7 @@ enableUserAccounts: true
 
 ### Creating and Managing Users
 
-Once multi-user mode is enabled, administrators can create, edit, and delete user accounts from the frontend admin panel. Each user's data (character cards, chat logs, presets, etc.) is stored in a separate subdirectory, fully isolated from other users.
+Once multi-user mode is enabled, administrators can create, edit, and delete user accounts under **User Settings → Admin Panel → Users** (see [User Management](/getting-started/deployment/admin-panel#user-management)). Each user's data (character cards, chat logs, presets, etc.) is stored in a separate subdirectory, isolated from other users.
 
 ### Default User
 
@@ -112,6 +112,8 @@ The recovery code is only output to the server console. Make sure only trusted a
 
 ### Discreet Login Mode
 
+Toggle **Discreet login** under **Admin Panel → Server → Config → Security & Access → Accounts & Sessions** (applies immediately), or set it in `config.yaml`:
+
 ```yaml
 enableDiscreetLogin: true
 ```
@@ -120,7 +122,7 @@ When enabled, the login page stops listing existing accounts. Users type their h
 
 ## Self-Service Registration
 
-The login page can optionally show a "Create account" form so visitors can register themselves without administrator intervention. This is **disabled by default** — toggle it from the admin panel under "Auth & Limits → Account Registration".
+The login page can optionally show a "Create account" form so visitors can register themselves without administrator intervention. This is **disabled by default** — toggle it under **User Settings → Admin Panel → Server → Auth & Limits → Account Registration**.
 
 New accounts created via self-registration:
 
@@ -138,7 +140,7 @@ Self-service registration is intended for trusted networks or invite-gated deplo
 
 Luker supports logging in with a GitHub account. Users are redirected to GitHub's authorization page, and upon completion, a local user account is automatically created or linked.
 
-Configuration: Set up GitHub OAuth App credentials (`clientId` and `clientSecret`) in the Admin Panel. OAuth settings are persisted via `node-persist` in the `data/_storage` directory, not in `config.yaml`.
+Configuration: Set up GitHub OAuth App credentials (`clientId` and `clientSecret`) under **User Settings → Admin Panel → Server → Auth & Limits**. OAuth settings are persisted in server storage under `data/_storage`, separate from `config.yaml`.
 
 You'll need to create an OAuth App on GitHub first, setting the callback URL to `https://your-domain/api/users/oauth/callback/github`.
 
@@ -148,7 +150,7 @@ Accounts created through OAuth have no local password, and the password login pa
 
 Luker also supports Discord OAuth login with finer-grained access control — it can verify whether a user is a member of a specific Discord server and whether they hold specific roles.
 
-Discord OAuth credentials (`clientId`, `clientSecret`) are also configured in the Admin Panel. You can set `allowedGuildIds` and `requiredRoleIds` to restrict access. The callback URL is `https://your-domain/api/users/oauth/callback/discord`.
+Discord OAuth credentials (`clientId`, `clientSecret`) are also configured under **User Settings → Admin Panel → Server → Auth & Limits**, alongside allowed server IDs and required role IDs to restrict access. The callback URL is `https://your-domain/api/users/oauth/callback/discord`.
 
 This is particularly useful for community-shared Luker instances — only specific members of your Discord server can log in and use it.
 
@@ -158,7 +160,7 @@ If you don't need OAuth login, there's no need to enable it in the Admin Panel. 
 
 ## SSO
 
-With multi-user accounts enabled, Luker can auto-login a user whose identity a reverse proxy has already verified:
+With multi-user accounts enabled, Luker can auto-login a user whose identity a reverse proxy has already verified. Configure `sso` in **User Settings → Admin Panel → Server → Config → Raw YAML** (see [Raw YAML Editor](/getting-started/deployment/admin-panel#raw-yaml)) or in `config.yaml` on disk:
 
 ```yaml
 sso:
@@ -182,19 +184,19 @@ In multi-user deployments, administrators can set storage quotas for each user t
 
 When a user's storage usage exceeds the quota, file upload and save operations will be rejected until the user cleans up data or the administrator adjusts the quota.
 
-Administrators can set quotas individually for each user in the frontend admin panel.
+Administrators can set quotas individually for each user under **User Settings → Admin Panel → Users** and configure the default quota under **Admin Panel → Server → Auth & Limits**.
 
 ## Whitelist
 
-Luker enables IP whitelist mode by default, and `listen` defaults to `false` (only listening on the loopback address), so LAN devices cannot connect directly. To allow LAN access, you need to do two things:
+Luker enables IP whitelist mode by default, and `listen` defaults to `false` (only listening on the loopback address), so LAN devices cannot connect directly. Configure both visually in **User Settings → Admin Panel → Server → Config** (see [Admin Panel](/getting-started/deployment/admin-panel#visual-config-center)) or in `config.yaml`:
 
-1. **Enable listening** — Set `listen` to `true` so that Luker listens on all network interfaces:
+1. **Enable listening** — Turn on **Network & Proxy → Server Listening → Listen on external interfaces** (or set `listen: true` in `config.yaml`):
 
 ```yaml
 listen: true
 ```
 
-2. **Configure the whitelist** — Add the corresponding IPs to the `whitelist` list, or disable `whitelistMode`:
+2. **Configure the whitelist** — Add LAN ranges under **Security & Access → IP Whitelist → Allowed IP patterns**, or turn off **Enable IP whitelist** alongside authentication:
 
 ```yaml
 whitelistMode: true
@@ -204,7 +206,7 @@ whitelist:
 - 192.168.1.0/24  # your LAN subnet
 ```
 
-Luker also supports a host whitelist (`hostWhitelist`) that can restrict allowed host addresses and supports automatic LAN host scanning.
+Luker also supports a host header whitelist (`hostWhitelist`) under **Config → Security & Access → Host Whitelist** to restrict allowed hostnames and log suspicious `Host` headers.
 
 ## Security Best Practices
 
@@ -213,7 +215,7 @@ If you need to expose Luker to the public internet, make sure to implement the f
 1. **Use a Reverse Proxy + HTTPS** — Use a reverse proxy like Nginx or Caddy to provide HTTPS encryption, preventing data from being intercepted in transit
 2. **Enable Authentication** — Turn on Basic Auth or the multi-user account system to prevent unauthorized access
 3. **Configure Whitelists** — If only specific IPs need access, keep whitelist mode enabled
-4. **Protect Configuration Files** — `config.yaml` contains sensitive information such as OAuth secrets; never commit it to public repositories
+4. **Protect Configuration and Storage Files** — `config.yaml` can contain sensitive credentials (Basic Auth passwords, proxy URLs, database connection strings, TLS key passphrases) and `data/_storage` holds OAuth secrets; never commit them to public repositories
 5. **Keep Updated** — Update Luker regularly to get the latest security fixes
 
 ::: warning
@@ -222,6 +224,7 @@ Never expose Luker to the public internet without any authentication mechanism. 
 
 ## Related Pages
 
+- [Admin Panel](/getting-started/deployment/admin-panel) — Visual Server Config Center, Raw YAML editor, and user management
 - [Configuration](/getting-started/deployment/configuration) — Complete configuration reference
 - [Auth and Quotas](/getting-started/deployment/auth-and-quota) — Step-by-step setup for GitHub/Discord OAuth, self-registration, and per-user storage quotas
 

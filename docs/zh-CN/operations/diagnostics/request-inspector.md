@@ -98,7 +98,7 @@ in_progress -- note: {style.stroke-dash: 3}
 
 由于记录包含完整请求与响应体及内联图片转换前后的字节，请求检查器同时在全部用户范围内执行堆内存字节预算：超出预算后优先淘汰最早完成的记录，进行中的请求与单条超出整体预算的记录予以保留。
 
-所有保留参数可在 `config.yaml` 中调整：
+保留参数可在**用户设置 → 管理员面板 → 后端 → 配置 → 原始 YAML**中调整，详见[原始 YAML 编辑器](/zh-CN/getting-started/deployment/admin-panel#raw-yaml)，或直接编辑 `config.yaml`：
 
 ```yaml
 requestInspector:

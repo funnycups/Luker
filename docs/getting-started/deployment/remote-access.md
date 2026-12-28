@@ -6,9 +6,10 @@ Exposes a self-hosted Luker server safely outside your local network over HTTPS 
 
 ::: quick
 
-## Step 1: Prepare `config.yaml` and Enable Login {#quick-config}
+## Step 1: Configure Listening, Authentication, and Host Whitelist {#quick-config}
 
-Open `config.yaml` in your Luker directory, set listening, disable the IP whitelist, enable login authentication (Basic Auth shown below, or `enableUserAccounts: true` with an admin password), trust forwarded IP headers, and restrict `hostWhitelist` to your public hostname, then save:
+- **In the Admin Panel (recommended)**: open **User Settings → Admin Panel → Server → Config** (see [Admin Panel](/getting-started/deployment/admin-panel#visual-config-center)). Under **Security & Access**, turn off **Enable IP whitelist**, enable **Enable HTTP Basic Auth** (or **Enable multi-user accounts** with an admin password), and enable **Enforce Host header whitelist** with your public domain in **Allowed Host patterns**; under **Network & Proxy**, turn on **Listen on external interfaces** (and **Trust CF-Connecting-IP header** if using Cloudflare Tunnel); then open **Raw YAML** (see [Raw YAML Editor](/getting-started/deployment/admin-panel#raw-yaml)) to set `rateLimiting.preferRealIpHeader: true`.
+- **Or edit `config.yaml` directly**:
 
 ```yaml
 listen: true
@@ -199,7 +200,7 @@ A tunnel that terminates HTTPS for you, such as Cloudflare Tunnel, still needs t
 
 ## Luker settings
 
-These apply whether the proxy or tunnel runs on the same machine or elsewhere.
+These apply whether the proxy or tunnel runs on the same machine or elsewhere. Configure listening, authentication, forwarded headers, and the host whitelist visually under **User Settings → Admin Panel → Server → Config** (see [Admin Panel](/getting-started/deployment/admin-panel#visual-config-center)), and set `rateLimiting.preferRealIpHeader` in **Config → Raw YAML** (or edit `config.yaml` directly on disk).
 
 ### Listening
 
@@ -251,6 +252,7 @@ Luker builds some absolute URLs — OAuth callback links, LAN Sync pairing links
 
 ## Related pages
 
+- [Admin Panel](/getting-started/deployment/admin-panel) — Visual Server Config Center and Raw YAML editor
 - [LAN Access](/getting-started/deployment/lan-access) — reach Luker from devices on the same network
 - [Authentication & Security](/getting-started/deployment/authentication) — Basic Auth, accounts, and whitelists
 - [Configuration](/getting-started/deployment/configuration) — complete config reference

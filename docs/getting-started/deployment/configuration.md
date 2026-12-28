@@ -1,121 +1,132 @@
 # Configuration
 
 ::: tip What Configuration Controls
-Sets server networking, authentication, IP/host whitelists, proxies, automatic backups, storage engines (`fs`, `sqlite`, `mysql`, `postgres`), and plugin directories in `config.yaml`.
+Control network access, login protection, outbound proxies, automatic backups, storage engines, and server defaults through the [Admin Panel](/getting-started/deployment/admin-panel#visual-config-center), the built-in **Raw YAML** editor, or `config.yaml` on disk.
 :::
 
 ::: quick
 
-## Step 1: Check Whether You Need to Edit `config.yaml` {#quick-scenarios}
+## Step 1: Check Whether Configuration Changes Are Needed {#quick-scenarios}
 
-Pick the scenario that matches your setup:
+For single-device local use, no configuration changes are required—start Luker and use it directly.
 
-| Scenario | Edit `config.yaml`? | What to Do |
-| --- | --- | --- |
-| **Local personal use on one computer** | No | Keep the default settings as shipped—skip straight to launching Luker. |
-| **Access from your phone or tablet on the same Wi-Fi** | Yes | Apply **Scenario A** below (`listen: true` + LAN `whitelist`). |
-| **Self-hosting on a VPS or public domain** | Yes | Apply **Scenario B** below (`listen: true`, `whitelistMode: false`, login auth, `hostWhitelist`) plus an HTTPS reverse proxy. |
-| **Routing API calls through a local proxy** | Yes | Apply **Scenario C** below (`requestProxy`). |
-| **Large chat and character library (SQLite / MySQL / PostgreSQL)** | No manual YAML needed | Open **User Settings → Admin Panel → Storage Backend** to migrate users to `sqlite`, `mysql`, or `postgres` in one click. |
+To adjust network access, an outbound proxy, or login protection, open **User Settings → Admin Panel → Server → Config** (see [Admin Panel](/getting-started/deployment/admin-panel)).
 
-## Step 2: Locate and Open `config.yaml` {#quick-locate}
+![Visual Config center showing search bar, Raw YAML button, and six setting categories](/images/admin-panel/02-config-center-hub.png)
 
-Luker creates `config.yaml` automatically on first launch. Open it in any plain-text editor (Notepad, VS Code, or TextEdit):
+## Step 2: Configure Common Settings {#quick-edit}
 
-- **npm / Git installation**: `config.yaml` inside your Luker project folder
-- **Desktop App (Windows)**: `%APPDATA%\Luker\config.yaml` (press `Win + R`, paste `%APPDATA%\Luker`, press Enter)
-- **Desktop App (macOS)**: `~/Library/Application Support/Luker/config.yaml` (menu bar **Luker → Open data directory**)
-- **Desktop App (Linux)**: `~/.config/Luker/config.yaml`
-- **Docker**: the mounted `config.yaml` mapped to `/home/node/app/config/config.yaml`
+### Allow Phones or Tablets on the Same LAN {#quick-lan}
 
-## Step 3: Update Only the Target Keys in `config.yaml` {#quick-edit}
+1. In **Config**, open **Network & Proxy**, enable **Listen on external interfaces**, and click **Save**.
+2. Return to **Config**, open **Security & Access**, paste `192.168.0.0/16` (or `10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16`) into **Allowed IP patterns**, click **Add**, and click **Save**.
 
-Locate the matching keys inside your existing `config.yaml` and update their values (append a key only if it is absent). Keep all other existing fields untouched—never replace the whole file with a partial snippet—and keep 2-space YAML indentation before saving.
+For finding the host LAN IP and configuring Docker port mappings, see [LAN Access](/getting-started/deployment/lan-access).
 
-### Scenario A: LAN Phone / Tablet Access {#quick-lan}
+### Route AI API Calls Through a Local Proxy {#quick-proxy}
 
-```yaml
-port: 8000
-listen: true
-whitelistMode: true
-whitelist:
-  - ::1
-  - 127.0.0.1
-  - 10.0.0.0/8
-  - 172.16.0.0/12
-  - 192.168.0.0/16
-```
+1. In **Config**, open **Network & Proxy** and enable **Enable outbound proxy**.
+2. Enter the local proxy address in **Proxy URL** (for example `http://127.0.0.1:7890` or `socks5://127.0.0.1:1080`), then click **Save**.
 
-### Scenario B: Public Internet / VPS Deployment {#quick-vps}
+### Enable Login Password Protection {#quick-auth}
 
-Enable either multi-user accounts (`enableUserAccounts: true`, shown below) or single-user `basicAuthMode: true`, then place HTTPS termination in front of port `8000` (see [Remote Access](/getting-started/deployment/remote-access)):
+1. In **Config**, open **Security & Access** and enable **Enable HTTP Basic Auth**.
+2. Set **Basic Auth username** and **Basic Auth password**, then click **Save**.
 
-```yaml
-listen: true
-whitelistMode: false
-enableUserAccounts: true
+For multi-user accounts or public HTTPS access, see [Authentication and Security](/getting-started/deployment/authentication) and [Remote Access](/getting-started/deployment/remote-access).
 
-rateLimiting:
-  preferRealIpHeader: true
+## Step 3: Restart Luker and Verify {#quick-verify}
 
-hostWhitelist:
-  enabled: true
-  hosts:
-    - luker.example.com
-```
+The network and authentication options above are marked **Restart required**. Restart Luker for them to take effect:
 
-Open a terminal in the Luker folder and set the administrator password for `default-user` before restarting:
+- **Desktop App**: quit completely (**Luker → Quit** on macOS, or right-click the system tray icon → **Quit** on Windows) and relaunch it.
+- **Terminal (`npm` / Git)**: press `Ctrl + C`, then run `luker` or `npm start`.
+- **Docker**: run `docker compose restart`.
 
-```bash
-node recover.js default-user replace-with-a-strong-password
-```
+Reopen Luker and confirm the pending-restart banner in **Config** is gone.
 
-### Scenario C: Route Outbound API Requests Through a Proxy {#quick-proxy}
-
-```yaml
-requestProxy:
-  enabled: true
-  url: http://127.0.0.1:7890
-  bypass:
-    - localhost
-    - 127.0.0.1
-```
-
-## Step 4: Restart Luker and Verify {#quick-verify}
-
-Restart Luker so the updated file takes effect:
-- **Desktop App**: quit completely (**Luker → Quit** on macOS, or right-click the system tray icon → **Quit** on Windows) and relaunch.
-- **Terminal (`npm` / Git)**: press `Ctrl + C`, then run `luker` (or `npm start`).
-- **Docker**: run `docker compose restart` in your compose folder.
-
-Confirm the startup console prints the expected listen address, authentication mode, and storage backend without warnings, and open your Luker URL in a browser to verify access.
+::: tip Manual Editing When the Browser UI Is Unreachable
+Edit `config.yaml` directly on disk in a plain-text editor:
+- **npm / Git**: `config.yaml` in the Luker directory (or data directory for the global `luker` CLI)
+- **Windows Desktop**: `%APPDATA%\Luker\config.yaml`
+- **macOS Desktop**: `~/Library/Application Support/Luker/config.yaml`
+- **Linux Desktop**: `~/.config/Luker/config.yaml`
+- **Docker**: the host file mounted to `/home/node/app/config/config.yaml`
+:::
 
 :::
 
 ::: full
 
-Luker's configuration file is `config.yaml` in the project root directory. On first launch, Luker copies a default configuration from `default/config.yaml` when the file is absent.
+Luker stores server configuration in `config.yaml` and copies defaults from `default/config.yaml` on first launch when absent.
 
-## Core Settings
+## Editing Methods and File Locations
+
+### Editing in the Admin Panel
+
+When Luker is running, edit settings under **User Settings → Admin Panel → Server**:
+
+- [Visual Config Center](/getting-started/deployment/admin-panel#visual-config-center) (**Config**) — structured forms, cross-category search, lossless YAML writes, startup safety validation, live reload, and pending-restart tracking.
+- [Raw YAML Editor](/getting-started/deployment/admin-panel#raw-yaml) (**Config → Raw YAML**) — full-file YAML editor with syntax and safety validation for advanced keys.
+- [Backup Settings](/getting-started/deployment/admin-panel#backup-settings) and [Storage Backend](/getting-started/deployment/admin-panel#storage-backend) — dedicated management pages for backup retention/pruning and database migration.
+
+### `config.yaml` Locations on Disk
+
+Use direct file editing for pre-launch provisioning, headless setups, or recovering from a misconfiguration:
+
+| Install Method | Default `config.yaml` Path |
+| --- | --- |
+| **Git Clone** | `<luker-repo>/config.yaml` |
+| **npm Global CLI (`luker`)** | macOS: `~/Library/Application Support/Luker/config.yaml`<br>Windows: `%LOCALAPPDATA%\Luker\Data\config.yaml`<br>Linux: `~/.local/share/Luker/config.yaml` |
+| **Desktop App** | macOS: `~/Library/Application Support/Luker/config.yaml`<br>Windows: `%APPDATA%\Luker\config.yaml`<br>Linux: `~/.config/Luker/config.yaml` |
+| **Docker** | Host file mounted to `/home/node/app/config/config.yaml` |
+
+## Environment Variables and CLI Arguments
+
+Every `config.yaml` key can be overridden without modifying the file. Precedence from highest to lowest:
+
+1. **CLI launch flags**
+2. **`LUKER_*` environment variables** (compact or snake_case)
+3. **`SILLYTAVERN_*` environment variables** (compact or snake_case)
+4. **`config.yaml` on disk**
+
+Dot-separated keys convert dots to underscores and uppercase all letters; camelCase boundaries can be written compactly or split with underscores. For example, `disableUpdateCheck` accepts `LUKER_DISABLEUPDATECHECK`, `LUKER_DISABLE_UPDATE_CHECK`, `SILLYTAVERN_DISABLEUPDATECHECK`, and `SILLYTAVERN_DISABLE_UPDATE_CHECK` in that precedence order; `requestProxy.enabled` maps to `LUKER_REQUESTPROXY_ENABLED` or `LUKER_REQUEST_PROXY_ENABLED`. Array values accept JSON arrays such as `LUKER_WHITELIST='["::1","127.0.0.1","192.168.0.0/16"]'`.
+
+Common CLI launch flags:
+
+| Flag | Equivalent Key | Example |
+| --- | --- | --- |
+| `--port` | `port` | `--port=9000` |
+| `--listen` | `listen` | `--listen` |
+| `--dataRoot` | `dataRoot` | `--dataRoot=./my-data` |
+| `--configPath` | — | `--configPath=./custom-config.yaml` |
+| `--whitelist` | `whitelistMode` | `--whitelist=false` |
+| `--basicAuthMode` | `basicAuthMode` | `--basicAuthMode` |
+| `--requestProxyEnabled` | `requestProxy.enabled` | `--requestProxyEnabled` |
+| `--requestProxyUrl` | `requestProxy.url` | `--requestProxyUrl=http://127.0.0.1:7890` |
+| `--browserLaunchEnabled` | `browserLaunch.enabled` | `--browserLaunchEnabled=false` |
+
+Active environment and CLI overrides are displayed beneath affected fields in the [Admin Panel](/getting-started/deployment/admin-panel#live-vs-restart).
+
+## Core Server & Networking
 
 ### Data Directory
+
+**Admin Panel:** **Config → Raw YAML** (restart required).
 
 ```yaml
 dataRoot: ./data
 ```
 
-The root directory for all user data (character cards, chat logs, presets, world info, etc.). In multi-user mode, each user's data is stored in a `<dataRoot>/<username>/` subdirectory.
+Root directory for all user data (character cards, chats, presets, world info, backups). In multi-user mode, each user lives in `<dataRoot>/<handle>/`.
 
-### Port Settings
+### Port, Listening, and Protocols
+
+**Admin Panel:** **Config → Network & Proxy → Server Listening** (restart required).
 
 ```yaml
 port: 8000
-```
-
-The port the server listens on. To allow LAN access, also set `listen` to `true`:
-
-```yaml
-listen: true
+listen: false
 listenAddress:
   ipv4: 0.0.0.0
   ipv6: "[::]"
@@ -124,7 +135,40 @@ protocol:
   ipv6: false
 ```
 
+`listen: true` accepts connections beyond localhost. At least one of `protocol.ipv4` or `protocol.ipv6` must be `true` or `auto`.
+
+### Low-Level HTTP & DNS Options
+
+**Admin Panel:** **Config → Raw YAML** (restart required).
+
+```yaml
+dnsPreferIPv6: false
+heartbeatInterval: 0
+enableKeepAlive: false
+```
+
+- `dnsPreferIPv6`: prefers IPv6 DNS resolution results.
+- `heartbeatInterval`: interval in seconds for writing a heartbeat file used by Docker healthchecks (`0` disables).
+- `enableKeepAlive`: enables global HTTP/HTTPS keep-alive.
+
+### Browser Auto-Launch
+
+**Admin Panel:** **Config → Network & Proxy → Browser Launch** (restart required).
+
+```yaml
+browserLaunch:
+  enabled: true
+  browser: default
+  hostname: auto
+  port: -1
+  avoidLocalhost: false
+```
+
+`browser` accepts `default`, `chrome`, `firefox`, or `edge`. `port: -1` reuses the server port.
+
 ### SSL/TLS
+
+**Admin Panel:** **Config → Raw YAML** (restart required).
 
 ```yaml
 ssl:
@@ -134,11 +178,11 @@ ssl:
   keyPassphrase: ""
 ```
 
-To enable HTTPS, set `enabled` to `true` and provide the certificate and private key paths. If the private key is password-protected, fill in `keyPassphrase`.
+Enables direct HTTPS in Luker. For passphrase security, prefer `LUKER_SSL_KEYPASSPHRASE` / `SILLYTAVERN_SSL_KEYPASSPHRASE`.
 
-### Proxy Settings
+### Outbound Proxy
 
-SillyTavern supports forwarding outbound requests (such as API calls) through HTTP, HTTPS, or SOCKS proxies, and Luker inherits this feature:
+**Admin Panel:** **Config → Network & Proxy → Outbound Proxy** (restart required).
 
 ```yaml
 requestProxy:
@@ -149,20 +193,50 @@ requestProxy:
     - 127.0.0.1
 ```
 
-- `url`: Proxy server address, supporting `http://`, `https://`, `socks://`, `socks4://`, `socks4a://`, `socks5://`, `socks5h://`, and `pac+*://` protocols
-- `bypass`: List of addresses that bypass the proxy
+`url` supports `http://`, `https://`, `socks://`, `socks4://`, `socks4a://`, `socks5://`, `socks5h://`, and `pac+*://`.
 
-### CORS Proxy
+### Forwarded IP Headers
+
+**Admin Panel:** **Config → Network & Proxy → Forwarded IP Headers** (live reload).
+
+```yaml
+forwardedHeaders:
+  xRealIp: true
+  xForwardedFor: true
+  cfConnectingIp: false
+  requireTrustedProxy: true
+  trustedProxies:
+    - ::1
+    - 127.0.0.1
+```
+
+Controls which reverse-proxy headers Luker trusts when resolving client IP addresses for whitelisting, rate limiting, and access logs. Enable `cfConnectingIp` behind Cloudflare Tunnel; add remote proxy or container subnets to `trustedProxies` when `requireTrustedProxy: true`.
+
+### CORS & CORS Proxy
+
+**Admin Panel:** **Config → Raw YAML** (restart required).
 
 ```yaml
 enableCorsProxy: false
+cors:
+  enabled: true
+  origin:
+    - "null"
+  methods:
+    - "OPTIONS"
+  allowedHeaders: []
+  exposedHeaders: []
+  credentials: false
+  maxAge: null
 ```
 
-When enabled, Luker provides a CORS proxy endpoint for frontend cross-origin request forwarding.
+`enableCorsProxy` exposes a server CORS forwarding endpoint; `cors` configures global route CORS headers.
 
 ## Authentication and Multi-User
 
 ### Basic Authentication
+
+**Admin Panel:** **Config → Security & Access → HTTP Basic Auth** (`basicAuthMode` and `perUserBasicAuth` require restart; `basicAuthUser` applies immediately).
 
 ```yaml
 basicAuthMode: false
@@ -171,25 +245,23 @@ basicAuthUser:
   password: password
 ```
 
-When enabled, accessing Luker requires a username and password. Suitable for single-user scenarios.
-
 ### Multi-User Mode
 
+**Admin Panel:** **Config → Security & Access → Accounts & Sessions** (`enableUserAccounts` requires restart; `enableDiscreetLogin` applies immediately).
+
 ```yaml
-enableUserAccounts: true
+enableUserAccounts: false
 enableDiscreetLogin: false
 perUserBasicAuth: false
 ```
 
-- `enableUserAccounts`: Enables the multi-user account system, giving each user an independent data directory
-- `enableDiscreetLogin`: Hides the account list on the login page; users enter their handle manually
-- `perUserBasicAuth`: Enables independent HTTP Basic authentication for each user
+- `enableUserAccounts`: enables per-user login accounts and isolated `<dataRoot>/<handle>/` folders.
+- `enableDiscreetLogin`: hides the account list on the login screen.
+- `perUserBasicAuth`: validates HTTP Basic Auth credentials against each Luker account's handle and password.
 
-The multi-user system also provides self-service registration, GitHub OAuth and Discord OAuth. Configure them in the admin panel under "Auth & Limits"; see [Authentication and Security](/getting-started/deployment/authentication).
+Configure self-registration, GitHub OAuth, and Discord OAuth in **Admin Panel → Server → Auth & Limits**; see [Auth and Quotas](/getting-started/deployment/auth-and-quota) and [Authentication and Security](/getting-started/deployment/authentication).
 
 ### Password Reset
-
-If you forget a user's password, you can reset it via the command-line tool:
 
 ```bash
 # Reset user password
@@ -202,21 +274,26 @@ node recover.js default-user myNewPassword
 node recover.js default-user
 ```
 
-::: tip
-This command must be run from the Luker project root directory. The server does not need to be running.
-:::
+Run from the Luker project root directory; the server can be stopped while running it.
 
 ### SSO (Single Sign-On)
+
+**Admin Panel:** **Config → Raw YAML** (restart required).
 
 ```yaml
 sso:
   autheliaAuth: false
   authentikAuth: false
+  trustedProxies:
+    - ::1
+    - 127.0.0.1
 ```
 
-Luker supports single sign-on through reverse proxy authentication solutions like Authelia or Authentik. For detailed configuration, see [Authentication and Security](/getting-started/deployment/authentication).
+Auto-signs in existing accounts from `Remote-User` (Authelia) or `X-Authentik-Username` (Authentik) when requests come from `sso.trustedProxies`. See [Authentication and Security](/getting-started/deployment/authentication#sso).
 
 ### Host Whitelist
+
+**Admin Panel:** **Config → Security & Access → Host Whitelist** (restart required).
 
 ```yaml
 hostWhitelist:
@@ -225,11 +302,13 @@ hostWhitelist:
   hosts: []
 ```
 
-Restricts which host addresses are allowed to access the server. When `scan` is enabled, it logs warnings about requests from untrusted hosts not in the whitelist, without blocking them (unless `enabled` is also set to `true`).
+Restricts allowed `Host` header values using bare hostnames (`luker.example.com`) or leading-dot subdomain suffixes (`.example.com`).
 
 ## Security Settings
 
 ### IP Whitelist
+
+**Admin Panel:** **Config → Security & Access → IP Whitelist** (restart required).
 
 ```yaml
 whitelistMode: true
@@ -240,64 +319,109 @@ whitelist:
 whitelistDockerHosts: true
 ```
 
-Whitelist mode is enabled by default, allowing only local access. To allow LAN access, add the corresponding IPs to the `whitelist` list, or disable `whitelistMode`.
-
 ::: warning Disabling the whitelist can cause the process to exit
-If you set `whitelistMode: false`, Luker requires another protection layer. Otherwise it will detect an insecure setup at startup and terminate the process (in Docker, this manifests as the container restarting in a loop). To expose the server safely, do at least one of the following:
+Setting `listen: true` with `whitelistMode: false` requires another protection layer or Luker exits on startup (the Admin Panel blocks saving unsafe combinations before writing):
 
-- Enable `basicAuthMode` and configure `basicAuthUser` — see [Authentication](/getting-started/deployment/authentication)
-- Enable multi-user mode (`enableUserAccounts: true`) **and** set a password for every admin user via `node recover.js default-user <password>` — see [Authentication › Password Reset](/getting-started/deployment/authentication#password-reset). Both are required: enabling accounts alone still fails the check while admin users have no password, and setting a password alone still fails while accounts are disabled.
-- Set `securityOverride: true` (debugging only — **never** use this on a public network)
+- Enable `basicAuthMode` and configure `basicAuthUser` — see [Authentication and Security](/getting-started/deployment/authentication).
+- Enable `enableUserAccounts: true` **and** set a password for every admin user via `node recover.js default-user <password>`.
+- Set `securityOverride: true` (local debugging only; never use on public networks).
 :::
 
-### Session and CSRF
+### Session, CSRF, and Rate Limiting
+
+**Admin Panel:** `sessionTimeout` in **Config → Security & Access → Accounts & Sessions**; `disableCsrfProtection`, `securityOverride`, and `rateLimiting` in **Config → Raw YAML** (restart required).
 
 ```yaml
 sessionTimeout: -1
 disableCsrfProtection: false
 securityOverride: false
+
+rateLimiting:
+  preferRealIpHeader: false
+  basicAuthMaxAttempts: 5
+  accountsLoginMaxAttempts: 5
+  accountsRecoverMaxAttempts: 5
+  accountsResetMaxAttempts: 5
 ```
 
-- `sessionTimeout`: Session timeout in seconds; `-1` means no timeout
-- `disableCsrfProtection`: Disables CSRF protection (not recommended)
-- `securityOverride`: Security override switch (for debugging only)
+- `sessionTimeout`: `-1` never expires, `0` expires when browser closes, positive integer = seconds of inactivity.
+- `rateLimiting.preferRealIpHeader`: set to `true` behind a reverse proxy so rate limits count by real client IP instead of proxy IP; set any `*MaxAttempts` key to `0` to disable that limiter.
+
+### Private Address Access (SSRF Protection)
+
+**Admin Panel:** **Config → Security & Access → Private Address Access** (restart required).
+
+```yaml
+privateAddressWhitelist:
+  mode: auto
+  allowUnresolvedHosts: false
+  allowedRanges:
+    - 127.0.0.0/8
+    - ::1/128
+```
+
+In `auto` mode, SSRF blocking activates whenever `listen: true` or `enableUserAccounts: true`. Add LAN or overlay CIDRs (such as `192.168.0.0/16` or `100.64.0.0/10`) to `allowedRanges` to reach private-network model servers.
 
 ### Sync Private Addresses {#sync-private-addresses}
+
+**Admin Panel:** **Config → Security & Access → Private Address Access → Allow private sync targets for non-admins** (live reload).
 
 ```yaml
 sync:
   allowPrivateAddressesForUsers: false
 ```
 
-By default, non-admin accounts on multi-user installations cannot make outbound LAN or S3 sync connections to private, loopback or link-local destinations. Administrators and single-user mode with user accounts disabled are exempt.
+Permits non-admin accounts on multi-user installs to point LAN or S3 sync at private, loopback, or link-local targets. Administrators and single-user installs are exempt. See [Sync](/operations/sync/), [LAN Sync](/operations/sync/lan-sync), and [S3 Sync](/operations/sync/s3-sync).
 
-Setting `allowPrivateAddressesForUsers: true` permits those users to reach private destinations through sync. Enable it only for users who should have access to the server's private network. It does not enable LAN listening or replace firewall, whitelist or authentication settings.
+### Import Domain Whitelist and API Key Exposure
 
-See [Sync](/operations/sync/), [LAN setup](/operations/sync/lan-sync) and [S3 setup](/operations/sync/s3-sync).
+**Admin Panel:** **Config → Imports & Resources** (live reload; `skipContentCheck` requires restart).
+
+```yaml
+whitelistImportDomains:
+  - cdn.discordapp.com
+  - files.catbox.moe
+  - raw.githubusercontent.com
+enableDownloadableTokenizers: true
+allowKeysExposure: false
+skipContentCheck: false
+```
+
+`whitelistImportDomains` governs URL imports and redirect hops; administrators can also approve unlisted domains inline during import via **Allow once** or **Always allow**.
 
 ## Backup and Storage
 
+**Admin Panel:** **Admin Panel → Server → Backup Settings** (live reload + **Clean up old backups**). See [Admin Panel › Backup Settings](/getting-started/deployment/admin-panel#backup-settings).
+
 ```yaml
 backups:
+  allowFullDataBackup: true
   common:
     numberOfBackups: 50
   chat:
     enabled: true
     checkIntegrity: true
     maxTotalBackups: -1
-    throttleInterval: 10000
-  allowFullDataBackup: true
+    throttleInterval: 600000
 ```
 
-- `checkIntegrity`: Enables chat file integrity checks to prevent concurrent write conflicts
-- `throttleInterval`: Backup throttle interval in milliseconds to avoid excessive backups
-- `maxTotalBackups`: Maximum number of chat backups; `-1` means unlimited
+- `numberOfBackups`: backups kept per chat and settings file.
+- `maxTotalBackups`: per-user total chat backup cap (`-1` = unlimited).
+- `throttleInterval`: minimum milliseconds between automatic chat backups per user (`600000` = 10 minutes).
+- `checkIntegrity`: validates chat integrity before saving.
+- `allowFullDataBackup`: permits full-data ZIP downloads.
 
 ## Storage Backend
+
+**Admin Panel:** **Admin Panel → Server → Storage Backend** (connection pool/retry tuning keys in **Raw YAML**). See [Admin Panel › Storage Backend](/getting-started/deployment/admin-panel#storage-backend).
 
 ```yaml
 storage:
   mode: fs
+  acquireTimeoutMs: 30000
+  failFast: false
+  retries:
+    transient: 3
   mysql:
     url: mysql://user:pass@host:3306/luker
     poolSize: 10
@@ -306,35 +430,52 @@ storage:
     poolSize: 10
 ```
 
-Luker can persist user data through one of several backends. The `mode` key chooses which one; the matching sub-block is only consulted when its mode is selected.
+- `fs` (default): per-file storage under `<dataRoot>/<handle>/`.
+- `sqlite`: per-user `luker-storage.sqlite` under `<dataRoot>/<handle>/`.
+- `mysql`: shared MySQL 8.0+ database keyed by `handle`.
+- `postgres`: shared PostgreSQL 14+ database keyed by `handle`.
+- `acquireTimeoutMs`, `failFast`, `retries.transient`: pool acquisition timeout (ms), startup DB connectivity check, and exponential-backoff retries on transient SQL errors for `mysql` / `postgres`.
 
-- `fs` (default): one file per chat / preset / world / etc. under `<dataRoot>/<handle>/`. Recommended for single-user installs and the easiest backend to inspect by hand.
-- `sqlite`: one self-contained `luker-storage.sqlite` file per user under `<dataRoot>/<handle>/`. Suits installs that want a single transactional file without operating a separate database service.
-- `mysql`: one shared MySQL 8.0+ database. Suitable for multi-user deployments that already run MySQL.
-- `postgres`: one shared PostgreSQL 14+ database; same shape as MySQL but using PostgreSQL.
+Use **Admin Panel → Server → Storage Backend** or `node scripts/storage-migrate.js --from fs --to mysql --mysql-url <url>` to migrate existing users before switching engines. The desktop app supports `fs`, `mysql`, and `postgres`; in Termux, run `npm run storage:install-sqlite` before enabling `sqlite`.
 
-Switching backends requires running the migration tool first. In the admin panel's Storage Backend tab, pick the target backend; Luker migrates every user, then switches the storage engine and writes `mode` to `config.yaml`. Data is read-only during the migration. If one user fails, that user's snapshot stays under `<dataRoot>/_storage-migrations/` and re-running resumes the migration.
+## Performance, Media, and Logs
 
-The command-line script accepts any source and target pair; pass the connection string for the engines involved, for example `node scripts/storage-migrate.js --from fs --to mysql --mysql-url <url>`.
-
-The desktop app supports only the `fs`, `mysql`, and `postgres` backends.
-
-In Termux, run `npm run storage:install-sqlite` before enabling the `sqlite` backend.
-
-## Other Settings
+**Admin Panel:** **Config → Media, Performance & Logs** (`thumbnails.*`, `performance.requestCompression.*`, and `logging.minLogLevel` apply immediately; `uploads.maxFileSizeMb`, character caches, frontend bundling, and `logging.enableAccessLog` require restart). `thumbnails.dimensions`, `thumbnails.imageVariants`, `cacheBuster`, `requestInspector`, and `generationAckGraceMs` are edited in **Raw YAML**.
 
 ```yaml
-logging:
-  enableAccessLog: true
-  minLogLevel: 0
-
-rateLimiting:
-  preferRealIpHeader: false
+uploads:
+  maxFileSizeMb: 500
 
 thumbnails:
   enabled: true
   format: jpg
   quality: 95
+  dimensions:
+    bg: [160, 90]
+    avatar: [96, 144]
+    persona: [96, 144]
+  imageVariants:
+    enabled: true
+    webpQuality: 84
+
+performance:
+  lazyLoadCharacters: true
+  memoryCacheCapacity: auto
+  useDiskCache: true
+  bundleFrontend: true
+  requestCompression:
+    enabled: false
+    minPayloadSize: 256kb
+    maxPayloadSize: 8mb
+    timeout: 4000
+
+cacheBuster:
+  enabled: false
+  userAgentPattern: ""
+
+logging:
+  enableAccessLog: true
+  minLogLevel: 0
 
 requestInspector:
   ttlMs: 7200000
@@ -345,21 +486,85 @@ disableUpdateCheck: false
 generationAckGraceMs: 15000
 ```
 
-- `logging`: Log configuration; `minLogLevel` controls the minimum log level
-- `rateLimiting`: Rate limiting; `preferRealIpHeader` uses the real IP behind a reverse proxy
-- `thumbnails`: Thumbnail generation configuration
-- `requestInspector`: In-memory request record retention; see [Request Inspector](/operations/diagnostics/request-inspector#record-retention)
-- `disableUpdateCheck`: Skips the startup and client update check for installs whose version is managed elsewhere, such as Nix or a system package manager
-- `generationAckGraceMs`: Grace period in milliseconds before a completed generation is persisted when the client has not acknowledged it yet; minimum 1000
+- `uploads.maxFileSizeMb`: single-file upload limit in MB (`0` = unlimited).
+- `thumbnails.imageVariants`: enables on-the-fly WebP negotiation and width resizing for static user images.
+- `performance.memoryCacheCapacity`: `auto`, byte size (e.g. `100mb`), or `0` to disable.
+- `performance.requestCompression`: gzip-compresses large client-to-server request bodies.
+- `logging.minLogLevel`: `0` DEBUG, `1` INFO, `2` WARN, `3` ERROR.
+- `requestInspector`: in-memory request record retention; see [Request Inspector](/operations/diagnostics/request-inspector#record-retention).
+- `disableUpdateCheck`: disables startup and client version checks (also in **Config → Extensions & Plugins**).
+- `generationAckGraceMs`: grace period in milliseconds before persisting an unacknowledged generation (`>= 1000`).
 
-## Plugin and Extension Paths
+## AI Provider Defaults
+
+**Admin Panel:** **Config → AI Providers** (all fields live except `nanogpt.useDirectApi`, which requires restart); `requestOverrides` in **Config → Raw YAML** (live).
 
 ```yaml
+promptPlaceholder: "[Start a new chat]"
+
+claude:
+  enableSystemPromptCache: false
+  cachingAtDepth: -1
+  extendedTTL: false
+  enableAdaptiveThinking: false
+
+gemini:
+  apiVersion: v1beta
+  thoughtSignatures: true
+  enableSystemPromptCache: false
+  enableHistoryCache: false
+  cacheKeepRecentTurns: 2
+  image:
+    personGeneration: allow_adult
+
+ollama:
+  keepAlive: -1
+  batchSize: -1
+
+openai:
+  randomizeUserId: false
+  captionSystemPrompt: ""
+
+mistral:
+  enablePrefix: false
+
+nanogpt:
+  useDirectApi: false
+
+deepl:
+  formality: default
+
+requestOverrides: []
+```
+
+For full field descriptions and sentinel values (`-1`, `0`), see [Admin Panel › AI Providers](/getting-started/deployment/admin-panel#ai-providers). Per-profile settings in [API Connections](/core/connections) take precedence where supported.
+
+## Plugin and Extension Settings
+
+**Admin Panel:** `extensions.*`, `git.backend`, `enableServerPlugins`, and `enableServerPluginsAutoUpdate` in **Config → Extensions & Plugins**; directory paths in **Config → Raw YAML** (restart required).
+
+```yaml
+extensions:
+  enabled: true
+  autoUpdate: true
+  models:
+    autoDownload: true
+
+git:
+  backend: auto
+
+enableServerPlugins: false
+enableServerPluginsAutoUpdate: true
 serverPluginsPath: ./plugins
 globalExtensionsPath: ./public/scripts/extensions/third-party
 ```
 
-- `serverPluginsPath`: Server-side plugin directory
-- `globalExtensionsPath`: Global frontend extension directory (where third-party extensions are installed)
+## Related Pages
+
+- [Admin Panel](/getting-started/deployment/admin-panel) — Full field-by-field reference for the Visual Config Center, Raw YAML editor, Backup Settings, and Storage Backend
+- [Authentication and Security](/getting-started/deployment/authentication) — Basic Auth, multi-user accounts, password reset, and SSO
+- [LAN Access](/getting-started/deployment/lan-access) — Reaching Luker from devices on the same network
+- [Remote Access](/getting-started/deployment/remote-access) — Reverse proxies and tunnels for public access
+- [Server Plugins](/getting-started/deployment/server-plugins) — Enabling and managing backend plugins
 
 :::

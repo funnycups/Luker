@@ -6,7 +6,7 @@ Enables self-registration, GitHub and Discord OAuth login with optional server/r
 
 ## Step 1: Enable Multi-User Mode and Sign In as Admin
 
-1. Open `config.yaml` in your Luker folder, ensure multi-user mode is turned on, and save:
+1. Open **User Settings → Admin Panel → Server → Config → Security & Access → Accounts & Sessions** (see [Admin Panel](/getting-started/deployment/admin-panel#visual-config-center)), turn on **Enable multi-user accounts**, and click **Save**—or set `enableUserAccounts: true` in `config.yaml`:
 
 ```yaml
 enableUserAccounts: true
@@ -18,7 +18,7 @@ enableUserAccounts: true
 node recover.js default-user replace-with-a-strong-password
 ```
 
-3. Sign in to Luker as `default-user` (or another administrator account) and open **User Settings → Admin Panel → Auth & Limits**.
+3. Sign in to Luker as `default-user` (or another administrator account) and open **User Settings → Admin Panel → Server → Auth & Limits**.
 
 ## Step 2: Configure Authentication
 
@@ -30,21 +30,21 @@ Toggle **Account Registration** on under **Auth & Limits** to show a **Create ac
 
 1. Open [GitHub Developer Settings → OAuth Apps](https://github.com/settings/developers) and click **New OAuth App**.
 2. Set **Authorization callback URL** to `https://your-domain/api/users/oauth/callback/github` (Luker derives the callback URL from the active host).
-3. Copy **Client ID** and **Client Secret** into the GitHub OAuth fields under **Admin Panel → Auth & Limits**, toggle it on, and save.
+3. Copy **Client ID** and **Client Secret** into the GitHub OAuth fields under **Admin Panel → Server → Auth & Limits**, toggle it on, and save.
 4. Optionally control automatic account creation: when turned off, only existing local accounts can sign in through GitHub.
 
 ### Discord OAuth Login
 
 1. Open [Discord Developer Portal](https://discord.com/developers/applications) → **New Application** → **OAuth2**.
 2. Add Redirect URL `https://your-domain/api/users/oauth/callback/discord`.
-3. Copy **Client ID** and **Client Secret** into the Discord OAuth fields under **Admin Panel → Auth & Limits**, optionally enter allowed Discord Server IDs and Role IDs for membership gating, and save.
+3. Copy **Client ID** and **Client Secret** into the Discord OAuth fields under **Admin Panel → Server → Auth & Limits**, optionally enter allowed Discord Server IDs and Role IDs for membership gating, and save.
 
 Username and password login remains available alongside OAuth. OAuth credentials are stored on the server; restrict filesystem access to the Luker data directory.
 
 ## Step 3: Set Per-User Storage Quotas
 
 1. Under **Auth & Limits**, enter a default per-user storage limit (for example `500 MB` or `2 GB`) and save so every newly created account inherits it.
-2. To assign a custom limit to an individual account, edit that user in the **Admin Panel** user list—the updated limit applies immediately.
+2. To assign a custom limit to an individual account, edit that user under **Admin Panel → Users** (see [User Management](/getting-started/deployment/admin-panel#user-management))—the updated limit applies immediately.
 
 - Quotas track files uploaded and saved by that account.
 - When an account reaches its limit, new writes are rejected while existing files stay intact.
@@ -58,6 +58,7 @@ Username and password login remains available alongside OAuth. OAuth credentials
 
 ## Related Pages
 
+- [Admin Panel](/getting-started/deployment/admin-panel) — Visual Server Config Center, Raw YAML editor, and user management
 - [Authentication and Security](/getting-started/deployment/authentication) — Basic Auth, multi-user accounts, password reset, and SSO
 - [Configuration](/getting-started/deployment/configuration) — Listen address, HTTPS, and accounts
 - [Logging](/operations/diagnostics/logging) — Viewing and exporting server and browser logs

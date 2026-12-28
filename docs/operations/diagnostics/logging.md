@@ -18,7 +18,7 @@ On startup, Luker collects server console output into a fixed-size in-memory buf
 
 Switch the source to **Server** to inspect backend startup output, API connection errors, and runtime events. Server logs are available to administrators.
 
-Because the buffer resides in memory, entries clear on server restart. Redirect console output to a file when long-term log retention is needed.
+Because the buffer resides in memory, entries clear on server restart. Redirect console output to a file when long-term log retention is needed. To toggle the access log (`logging.enableAccessLog`) or adjust the minimum log level (`logging.minLogLevel`, applies immediately), open **User Settings → Admin Panel → Server → Config → Media, Performance & Logs → Logging** (see [Admin Panel](/getting-started/deployment/admin-panel#visual-config-center)).
 
 ## Browser Logs
 
@@ -44,6 +44,7 @@ Logs and Request Inspector records can contain API keys, URLs, and chat excerpts
 
 ## Related Pages
 
+- [Admin Panel](/getting-started/deployment/admin-panel#visual-config-center) — visual settings for access log and minimum log level
 - [User Settings & Interface](/core/settings/user-settings) — entry points for **Logs**, **Diagnostics**, and **Export Debug Logs**
 - [Configuration](/getting-started/deployment/configuration) — server logging configuration
 - [Auth & Quota](/getting-started/deployment/auth-and-quota) — authentication, permissions, and storage quotas

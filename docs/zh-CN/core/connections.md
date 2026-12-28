@@ -221,7 +221,7 @@ Luker 支持从 OpenAI、Claude、Vertex AI 以及各类 OpenAI 兼容服务实�
 
 Luker 将单一缓存断点固定在稳定的历史边界并在复用前校验前缀；超过五分钟，或发生消息编辑、切换回复、总结替换、上下文裁剪、系统提示变动或工具变更时，重新选择新边界。短对话可使用**缓存 system prompt**；启用历史缓存时仅发出历史断点，并优先保留扩展提供的显式标记。
 
-上述设置随连接配置保存，也可通过 `/gemini-enable-history-cache` 与 `/gemini-cache-keep-recent-turns` 读写，或在 `config.yaml` 中配置 `gemini.enableHistoryCache` 与 `gemini.cacheKeepRecentTurns`。
+上述设置随连接配置保存，也可通过 `/gemini-enable-history-cache` 与 `/gemini-cache-keep-recent-turns` 读写，或在**管理员面板 → 后端 → 配置 → AI 提供商 → Gemini**中调整服务端默认值，详见[管理员面板](/zh-CN/getting-started/deployment/admin-panel#visual-config-center)，亦可在 `config.yaml` 中配置 `gemini.enableHistoryCache` 与 `gemini.cacheKeepRecentTurns`。
 
 在[请求检查器](/zh-CN/operations/diagnostics/request-inspector)中检查发出请求，确认选中历史消息的最后一个文本块包含 `cache_control: { "type": "ephemeral" }`，并跨回合核对 OpenRouter 返回的 `usage.prompt_tokens_details.cached_tokens`。显式缓存的写入与存储按提供商规则计费，详见 [OpenRouter Gemini 缓存文档](https://openrouter.ai/docs/guides/best-practices/prompt-caching#google-gemini)。
 

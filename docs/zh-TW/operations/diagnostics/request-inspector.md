@@ -98,7 +98,7 @@ in_progress -- note: {style.stroke-dash: 3}
 
 由於記錄包含完整請求與回應內容及內嵌圖片轉換前後的位元組，請求檢查器同時在全部使用者範圍內執行堆積記憶體位元組預算：超出預算後優先淘汰最早完成的記錄，進行中的請求與單筆超出整體預算的記錄予以保留。
 
-所有保留參數可在 `config.yaml` 中調整：
+保留參數可在**使用者設定 → 管理面板 → 後端 → 設定 → 原始 YAML**中調整，詳見[原始 YAML 編輯器](/zh-TW/getting-started/deployment/admin-panel#raw-yaml)，或直接編輯 `config.yaml`：
 
 ```yaml
 requestInspector:

@@ -8,8 +8,8 @@
 
 ## 方案 A：单用户快速开启 Basic Auth 密码保护 {#quick-single}
 
-1. 打开 Luker 根目录的 `config.yaml`；桌面端 App 位于数据目录，Windows 可按 `Win + R` 输入 `%APPDATA%\Luker` 找到该文件，macOS 点击菜单栏 **Luker → 打开数据目录**。
-2. 修改 `basicAuthMode` 与 `basicAuthUser` 配置段并保存：
+1. 打开**用户设置 → 管理员面板 → 后端 → 配置 → 安全与访问 → HTTP Basic Auth**，详见[管理员面板](/zh-CN/getting-started/deployment/admin-panel#visual-config-center)，开启**启用 HTTP Basic Auth**，填写 **Basic Auth 用户名**与 **Basic Auth 密码**后点击**保存**。
+2. 无界面部署也可直接编辑 `config.yaml` 并保存：
 
 ```yaml
 basicAuthMode: true
@@ -22,7 +22,7 @@ basicAuthUser:
 
 ## 方案 B：开启多用户账户体系与管理员登录 {#quick-multi}
 
-1. 打开 `config.yaml`，开启 `enableUserAccounts` 并保存：
+1. 打开**用户设置 → 管理员面板 → 后端 → 配置 → 安全与访问 → 账户与会话**，开启**启用多用户账户**并点击**保存**，或在磁盘 `config.yaml` 中设置：
 
 ```yaml
 enableUserAccounts: true
@@ -37,7 +37,7 @@ node recover.js default-user replace-with-a-strong-password
 
 确认终端提示 `default-user` 密码已更新。
 3. 重启 Luker，在浏览器访问 `http://localhost:8000`，使用 `default-user` 与刚设置的密码登录。
-4. 点击**用户设置 → 管理员面板**创建其他用户；如需配置 GitHub / Discord OAuth 登录、自助注册与单用户存储配额，前往[认证与配额](/zh-CN/getting-started/deployment/auth-and-quota)按步骤操作。
+4. 点击**用户设置 → 管理员面板 → 用户**创建其他用户，详见[用户管理](/zh-CN/getting-started/deployment/admin-panel#user-management)；如需配置 GitHub / Discord OAuth 登录、自助注册与单用户存储配额，前往[认证与配额](/zh-CN/getting-started/deployment/auth-and-quota)按步骤操作。
 
 ## 验证效果 {#quick-verify}
 
@@ -52,7 +52,7 @@ Luker 提供了多层次的访问控制和安全机制，从简单的密码保�
 
 ## Basic Auth 模式
 
-最简单的访问保护方式。启用后，访问 Luker 时需要输入用户名和密码：
+最简单的访问保护方式。在**用户设置 → 管理员面板 → 后端 → 配置 → 安全与访问 → HTTP Basic Auth**中可视化开启，详见[管理员面板](/zh-CN/getting-started/deployment/admin-panel#visual-config-center)，或直接在 `config.yaml` 中设置：
 
 ```yaml
 basicAuthMode: true
@@ -69,7 +69,7 @@ Basic Auth 是 HTTP 层面的认证，浏览器会弹出原生的登录对话框
 
 ## 多用户账户系统
 
-启用多用户模式后，每个用户拥有独立的数据目录和登录凭据：
+在**用户设置 → 管理员面板 → 后端 → 配置 → 安全与访问 → 账户与会话**中开启**启用多用户账户**，或在 `config.yaml` 中启用多用户模式，使每位用户拥有独立的数据目录和登录凭据：
 
 ```yaml
 enableUserAccounts: true
@@ -77,7 +77,7 @@ enableUserAccounts: true
 
 ### 创建和管理用户
 
-启用多用户模式后，管理员可以在前端管理面板中创建、编辑和删除用户账户。每个用户的数据（角色卡、聊天记录、预设等）存储在独立的子目录中，互不干扰。
+启用多用户模式后，管理员在**用户设置 → 管理员面板 → 用户**中创建、编辑和删除用户账户，详见[用户管理](/zh-CN/getting-started/deployment/admin-panel#user-management)。每位用户的角色卡、聊天记录与预设均存储在独立的子目录中。
 
 ### 默认用户
 
@@ -112,6 +112,8 @@ node recover.js default-user
 
 ### 隐蔽登录模式
 
+在**管理员面板 → 后端 → 配置 → 安全与访问 → 账户与会话**中切换**隐秘登录**并即时生效，或在 `config.yaml` 中设置：
+
 ```yaml
 enableDiscreetLogin: true
 ```
@@ -120,7 +122,7 @@ enableDiscreetLogin: true
 
 ## 自助注册
 
-登录页面可以选择性地展示「创建账户」表单，让访客无需管理员介入即可自行注册账户。该功能**默认关闭**，可在管理面板「认证与限额 → 账户注册」中切换开关。
+登录页面可以选择性地展示「创建账户」表单，让访客无需管理员介入即可自行注册账户。该功能**默认关闭**，可在**用户设置 → 管理员面板 → 后端 → 认证与限额 → 账户注册**中切换开关。
 
 通过自助注册创建的新账户：
 
@@ -138,7 +140,7 @@ enableDiscreetLogin: true
 
 Luker 支持通过 GitHub 账号登录。用户点击登录后会被重定向到 GitHub 授权页面，授权完成后自动创建或关联本地用户账户。
 
-配置方式：在管理面板（Admin Panel）中配置 GitHub OAuth App 凭据，包括 `clientId` 和 `clientSecret`。OAuth 相关设置通过 `node-persist` 持久化存储在 `data/_storage` 目录中，而非 `config.yaml`。
+配置方式：在**用户设置 → 管理员面板 → 后端 → 认证与限额**中填写 GitHub OAuth 凭据。OAuth 设置独立保存在服务端 `data/_storage` 目录中，不写入 `config.yaml`。
 
 你需要先在 GitHub 上创建一个 OAuth App，将回调地址设置为 `https://your-domain/api/users/oauth/callback/github`。
 
@@ -148,7 +150,7 @@ Luker 支持通过 GitHub 账号登录。用户点击登录后会被重定向到
 
 Luker 同样支持 Discord OAuth 登录，并提供更细粒度的访问控制——可以校验用户是否为指定 Discord 服务器的成员，以及是否拥有特定身份组（Role）。
 
-同样在管理面板中配置 Discord OAuth 凭据（`clientId`、`clientSecret`），并可设置 `allowedGuildIds` 和 `requiredRoleIds` 来限制访问权限。回调地址为 `https://your-domain/api/users/oauth/callback/discord`。
+同样在**用户设置 → 管理员面板 → 后端 → 认证与限额**中填写 Discord OAuth 凭据，并可设置允许的服务器 ID 与必需的身份组 ID 限制访问权限。回调地址为 `https://your-domain/api/users/oauth/callback/discord`。
 
 这对于社区共享的 Luker 实例特别有用——只有你 Discord 服务器中的特定成员才能登录使用。
 
@@ -158,7 +160,7 @@ Luker 同样支持 Discord OAuth 登录，并提供更细粒度的访问控制�
 
 ## SSO 单点登录
 
-启用多用户账户后，Luker 可以自动登录由反向代理完成认证的用户：
+启用多用户账户后，Luker 可以自动登录由反向代理完成认证的用户。在**用户设置 → 管理员面板 → 后端 → 配置 → 原始 YAML**中编辑 `sso` 配置段，详见[原始 YAML 编辑器](/zh-CN/getting-started/deployment/admin-panel#raw-yaml)，或直接修改磁盘 `config.yaml`：
 
 ```yaml
 sso:
@@ -182,19 +184,19 @@ sso:
 
 当用户的存储使用量超过配额时，相关的文件上传和保存操作会被拒绝，直到用户清理数据或管理员调整配额。
 
-管理员可以在前端管理面板中为每个用户单独设置配额。
+管理员在**用户设置 → 管理员面板 → 用户**中为每位用户单独设置配额，并在**管理员面板 → 后端 → 认证与限额**中设置新用户默认配额。
 
 ## 白名单
 
-Luker 默认启用 IP 白名单模式，且 `listen` 默认为 `false`（仅监听本机回环地址），局域网无法直接访问。如需局域网访问，需要同时做两件事：
+Luker 默认启用 IP 白名单模式，且 `listen` 默认为 `false`，局域网设备无法直接访问。可在**用户设置 → 管理员面板 → 后端 → 配置**中可视化调整，详见[管理员面板](/zh-CN/getting-started/deployment/admin-panel#visual-config-center)，或在 `config.yaml` 中设置：
 
-1. **开启监听** —— 将 `listen` 设为 `true`，使 Luker 监听所有网络接口：
+1. **开启监听** —— 在**网络与代理 → 服务监听**中开启**监听外部网络接口**，或在 `config.yaml` 中设置 `listen: true`：
 
 ```yaml
 listen: true
 ```
 
-2. **配置白名单** —— 将对应 IP 加入 `whitelist` 列表，或关闭 `whitelistMode`：
+2. **配置白名单** —— 在**安全与访问 → IP 白名单**的**允许的 IP 规则**中添加网段，或在开启登录认证后关闭**启用 IP 白名单**：
 
 ```yaml
 whitelistMode: true
@@ -204,7 +206,7 @@ whitelist:
 - 192.168.1.0/24  # 你的局域网网段
 ```
 
-此外，Luker 还支持主机白名单（`hostWhitelist`），可以限制允许访问的主机地址，并支持自动扫描局域网主机。
+此外，**配置 → 安全与访问 → Host 白名单**支持限制允许访问的 `Host` 请求头并记录可疑主机头告警。
 
 ## 安全最佳实践
 
@@ -213,7 +215,7 @@ whitelist:
 1. **使用反向代理 + HTTPS** —— 通过 Nginx、Caddy 等反向代理提供 HTTPS 加密，防止数据在传输过程中被窃听
 2. **启用登录机制** —— 开启 Basic Auth 或多用户账户系统，防止未授权访问
 3. **配置白名单** —— 如果只需要特定 IP 访问，保持白名单模式开启
-4. **保护配置文件** —— `config.yaml` 中包含 OAuth 密钥等敏感信息，请勿提交到公开仓库
+4. **保护配置文件与凭据存储** —— `config.yaml` 包含 Basic Auth 密码、代理地址凭据、数据库连接串与 TLS 私钥口令等敏感信息，`data/_storage` 存放 OAuth 密钥，切勿提交到公开仓库
 5. **定期更新** —— 及时更新 Luker 以获取最新的安全修复
 
 ::: warning
@@ -222,6 +224,7 @@ whitelist:
 
 ## 相关页面
 
+- [管理员面板](/zh-CN/getting-started/deployment/admin-panel) —— 可视化配置中心、原始 YAML 编辑器与用户管理
 - [基础配置](/zh-CN/getting-started/deployment/configuration) —— 完整的配置项说明
 - [认证与配额](/zh-CN/getting-started/deployment/auth-and-quota) —— GitHub / Discord OAuth 登录、自助注册与用户存储配额配置指南
 

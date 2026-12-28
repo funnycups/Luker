@@ -33,7 +33,7 @@ Use a frontend extension for browser UI and client-side workflows; use a server 
 
 ## Enabling Server Plugins
 
-Server plugins are disabled by default. Enable them in `config.yaml`:
+Server plugins are disabled by default. Turn on **Enable server plugins** under **User Settings → Admin Panel → Server → Config → Extensions & Plugins → Server Plugins** (see [Admin Panel](/getting-started/deployment/admin-panel#visual-config-center)), or set it in `config.yaml`:
 
 ```yaml
 enableServerPlugins: true
@@ -564,7 +564,7 @@ router.post('/save', async (req, res, next) => {
 
 ### Installing from the Admin Panel
 
-Administrators can install a plugin from a Git URL in the Admin Panel. Luker clones the repository into the plugins directory and offers to install declared npm dependencies after installation or update.
+Administrators can install a plugin from a Git URL under **User Settings → Admin Panel → Server → Server Plugins**. Luker clones the repository into the plugins directory and offers to install declared npm dependencies after installation or update.
 
 ### Manual Installation
 

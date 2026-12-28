@@ -6,9 +6,10 @@
 
 ::: quick
 
-## 第一步：修改主機的 `config.yaml` {#quick-config}
+## 第一步：開啟外部監聽並放行區域網路網段 {#quick-config}
 
-開啟主機 Luker 目錄下的 `config.yaml`；桌面端 App 位於資料目錄，Windows 按 `Win + R` 輸入 `%APPDATA%\Luker` 尋找，macOS 點擊選單列 **Luker → 開啟資料目錄**。將 `listen` 改為 `true` 並在 `whitelist` 中追加私有區域網路網段後儲存：
+- **管理面板修改**：開啟**使用者設定 → 管理面板 → 後端 → 設定**，詳見[管理面板](/zh-TW/getting-started/deployment/admin-panel#visual-config-center)，在**網路與代理 → 服務監聽**中開啟**監聽外部網路介面**並儲存，再進入**安全與存取 → IP 白名單**，在**允許的 IP 規則**中貼上 `10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16` 點擊**新增**並儲存。
+- **直接編輯 `config.yaml`**：無介面部署可修改主機 `config.yaml` 中的 `listen` 與 `whitelist` 後儲存：
 
 ```yaml
 listen: true
@@ -95,7 +96,7 @@ Luker 以 Web 服務的形式執行，預設僅接受本機連線，同一網路
 
 ## 開啟監聽
 
-開啟 Luker 根目錄下的 `config.yaml`，設定：
+開啟**使用者設定 → 管理面板 → 後端 → 設定 → 網路與代理 → 服務監聽**，詳見[管理面板](/zh-TW/getting-started/deployment/admin-panel#visual-config-center)，開啟**監聽外部網路介面**並點擊**儲存**；也可在 `config.yaml` 中設定：
 
 ```yaml
 listen: true
@@ -118,7 +119,7 @@ protocol:
 
 ### 方式一：將區域網路加入白名單
 
-保持 `whitelistMode: true`，把裝置所在的網段加入列表：
+在**管理面板 → 後端 → 設定 → 安全與存取 → IP 白名單**中保持**啟用 IP 白名單**開啟，向**允許的 IP 規則**批次新增裝置所在網段並儲存；也可在 `config.yaml` 中設定：
 
 ```yaml
 whitelistMode: true
@@ -206,6 +207,7 @@ iPhone 與 iPad 可安裝自簽名應用在本機執行，也可透過瀏覽器�
 
 ## 相關頁面
 
+- [管理面板](/zh-TW/getting-started/deployment/admin-panel) —— 視覺化設定中心與原始 YAML 編輯器
 - [基礎設定](/zh-TW/getting-started/deployment/configuration) —— 完整的設定項說明
 - [驗證與安全](/zh-TW/getting-started/deployment/authentication) —— Basic Auth、帳號與白名單
 - [區域網路同步](/zh-TW/operations/sync/lan-sync) —— 在兩台 Luker 之間同步資料

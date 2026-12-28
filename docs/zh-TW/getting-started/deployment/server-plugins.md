@@ -6,9 +6,10 @@
 
 ::: quick
 
-## 第一步：在 `config.yaml` 中啟用伺服端外掛 {#quick-enable}
+## 第一步：啟用伺服端外掛 {#quick-enable}
 
-1. 開啟 Luker 根目錄或桌面端資料目錄下的 `config.yaml`，開啟 `enableServerPlugins` 並儲存：
+1. 開啟**使用者設定 → 管理面板 → 後端 → 設定 → 擴充功能與外掛 → 伺服端外掛**，詳見[管理面板](/zh-TW/getting-started/deployment/admin-panel#visual-config-center)，開啟**啟用伺服端外掛**並點擊**儲存**；在未啟用時直接進入**伺服端外掛**頁，頂部提示橫幅也提供**設定**按鈕直達該開關。
+   無介面部署可直接編輯 `config.yaml` 並儲存：
 
 ```yaml
 enableServerPlugins: true
@@ -18,7 +19,7 @@ enableServerPlugins: true
 
 ## 第二步：開啟伺服端外掛頁並從 Git 安裝 {#quick-install}
 
-1. 使用管理員帳號登入，開啟**使用者設定 → 管理面板 → 伺服端外掛**。
+1. 開啟**使用者設定 → 管理面板 → 後端 → 伺服端外掛**。
 
 ![管理面板中的伺服端外掛分頁](/images/server-plugins/01-server-plugins-tab.png)
 
@@ -64,7 +65,7 @@ curl http://localhost:8000/api/plugins/<plugin-id>/<route>
 
 ## 啟用伺服端外掛
 
-伺服端外掛預設關閉，於 `config.yaml` 中開啟：
+伺服端外掛預設關閉。可在**使用者設定 → 管理面板 → 後端 → 設定 → 擴充功能與外掛 → 伺服端外掛**中開啟**啟用伺服端外掛**，詳見[管理面板](/zh-TW/getting-started/deployment/admin-panel#visual-config-center)，或點擊**伺服端外掛**頁頂部橫幅中的**設定**按鈕直達該開關。無介面部署可於 `config.yaml` 中開啟：
 
 ```yaml
 enableServerPlugins: true
@@ -72,13 +73,13 @@ enableServerPlugins: true
 
 修改後重新啟動 Luker。
 
-## 開啟伺服端外掛分頁
+## 開啟伺服端外掛頁
 
-該分頁位於管理面板，僅管理員可見。
+該頁面位於管理面板，僅管理員可見。
 
 1. 開啟**使用者設定**。
 2. 選擇**管理面板**。
-3. 選擇**伺服端外掛**分頁。
+3. 切換至**後端**，選擇**伺服端外掛**。
 
 ![管理面板中的伺服端外掛分頁](/images/server-plugins/01-server-plugins-tab.png)
 
@@ -144,6 +145,7 @@ curl http://localhost:8000/api/plugins/hello-world/hello
 
 ## 相關頁面
 
+- [管理面板](/zh-TW/getting-started/deployment/admin-panel) —— 視覺化設定中心與原始 YAML 編輯器
 - [伺服端外掛開發](/zh-TW/development/server-plugin) —— 為 Luker 建置伺服端外掛
 - [基礎配置](/zh-TW/getting-started/deployment/configuration) —— 配置參考
 

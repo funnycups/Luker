@@ -6,9 +6,10 @@
 
 ::: quick
 
-## 第一步：修改 `config.yaml` 並開啟登入驗證 {#quick-config}
+## 第一步：設定監聽、登入驗證與主機白名單 {#quick-config}
 
-開啟 Luker 目錄下的 `config.yaml`，開啟網路監聽、關閉 IP 白名單、設定登入驗證，並開啟真實 IP 識別與主機名稱白名單後儲存。如採用多使用者模式，將 Basic Auth 區段改為 `enableUserAccounts: true` 並為管理員設定密碼。
+- **管理面板修改**：開啟**使用者設定 → 管理面板 → 後端 → 設定**，詳見[管理面板](/zh-TW/getting-started/deployment/admin-panel#visual-config-center)。在**安全與存取**中關閉**啟用 IP 白名單**，開啟**啟用 HTTP Basic Auth** 或**啟用多使用者帳號**，並開啟**強制驗證 Host 標頭白名單**同時將對外網域加入**允許的 Host 規則**；在**網路與代理**中開啟**監聽外部網路介面**，若使用 Cloudflare Tunnel 同時開啟**信任 CF-Connecting-IP 標頭**；隨後點擊右上角**原始 YAML**，詳見[原始 YAML 編輯器](/zh-TW/getting-started/deployment/admin-panel#raw-yaml)，將 `rateLimiting.preferRealIpHeader` 設為 `true`。
+- **直接編輯 `config.yaml`**：無介面部署可直接修改以下欄位並儲存，若採用多使用者模式將 Basic Auth 區段改為 `enableUserAccounts: true` 並為管理員設定密碼：
 
 ```yaml
 listen: true
@@ -199,7 +200,7 @@ server {
 
 ## Luker 設定
 
-無論代理或隧道是否執行在同一台機器上，以下設定都適用。
+無論代理或隧道是否執行在同一台機器上，以下設定均適用。監聽、存取控制、轉發 IP 標頭與主機白名單可在**使用者設定 → 管理面板 → 後端 → 設定**中視覺化調整，詳見[管理面板](/zh-TW/getting-started/deployment/admin-panel#visual-config-center)；`rateLimiting.preferRealIpHeader` 在**設定 → 原始 YAML**或磁碟 `config.yaml` 中修改。
 
 ### 監聽
 
@@ -251,6 +252,7 @@ Luker 會根據 `X-Forwarded-Proto` 與 `X-Forwarded-Host` 建構部分絕對 UR
 
 ## 相關頁面
 
+- [管理面板](/zh-TW/getting-started/deployment/admin-panel) —— 視覺化設定中心與原始 YAML 編輯器
 - [區域網路存取](/zh-TW/getting-started/deployment/lan-access) —— 讓同一網路內的裝置存取 Luker
 - [驗證與安全](/zh-TW/getting-started/deployment/authentication) —— 基本認證、帳戶與白名單
 - [基礎設定](/zh-TW/getting-started/deployment/configuration) —— 完整設定參考

@@ -102,6 +102,7 @@ const zhCNSidebar = [
         text: '部署、访问与安全',
         collapsed: true,
         items: [
+          { text: '管理员面板', link: '/zh-CN/getting-started/deployment/admin-panel' },
           { text: '基础配置', link: '/zh-CN/getting-started/deployment/configuration' },
           { text: '鉴权与安全', link: '/zh-CN/getting-started/deployment/authentication' },
           { text: '局域网访问', link: '/zh-CN/getting-started/deployment/lan-access' },
@@ -372,6 +373,7 @@ const zhTWSidebar = [
         text: '部署、存取與安全',
         collapsed: true,
         items: [
+          { text: '管理面板', link: '/zh-TW/getting-started/deployment/admin-panel' },
           { text: '基礎配置', link: '/zh-TW/getting-started/deployment/configuration' },
           { text: '驗證與安全', link: '/zh-TW/getting-started/deployment/authentication' },
           { text: '區域網路存取', link: '/zh-TW/getting-started/deployment/lan-access' },
@@ -642,6 +644,7 @@ const enSidebar = [
         text: 'Deployment, Access & Security',
         collapsed: true,
         items: [
+          { text: 'Admin Panel', link: '/getting-started/deployment/admin-panel' },
           { text: 'Configuration', link: '/getting-started/deployment/configuration' },
           { text: 'Authentication & Security', link: '/getting-started/deployment/authentication' },
           { text: 'LAN Access', link: '/getting-started/deployment/lan-access' },

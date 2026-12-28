@@ -6,17 +6,17 @@ Allows administrators on multi-user instances to broadcast Markdown notices to a
 
 ## Step 1: Enable Multi-User Mode
 
-Announcements require the multi-user account system. Confirm `config.yaml` includes:
+Announcements require the multi-user account system. Enable **Enable multi-user accounts** under **User Settings → Admin Panel → Server → Config → Security & Access → Accounts & Sessions** (see [Admin Panel](/getting-started/deployment/admin-panel#visual-config-center)), or set it in `config.yaml`:
 
 ```yaml
 enableUserAccounts: true
 ```
 
-Restart Luker if you updated `config.yaml`, then sign in with an administrator account. Only admin accounts can create, edit, or delete announcements; every authenticated user receives them.
+Restart Luker if you changed this setting, then sign in with an administrator account. Only admin accounts can create, edit, or delete announcements; every authenticated user receives them.
 
 ## Step 2: Create and Publish an Announcement
 
-1. Open **User Settings → Admin Panel** and switch to the **Announcements** tab.
+1. Open **User Settings → Admin Panel → Server → Announcements**.
 2. Click **New announcement**.
 3. Fill in the form fields:
    - **Level**: select `Info`, `Warning`, or `Critical` (see [Levels](#levels)).
@@ -45,7 +45,7 @@ All three levels count toward the red unread badge (`9+` past nine) on the welco
 
 1. Close any open chat (click the **×** button above the chat) to return to the welcome screen and confirm the **Announcements** shortcut displays the unread badge. Clicking it opens the inbox newest first; clicking a row expands the body and marks it read.
 2. Sign in with a test account or reload to verify **Critical** opens a login modal and **Warning** appears as a top banner.
-3. In **Admin Panel → Announcements**:
+3. In **Admin Panel → Server → Announcements**:
    - Click the pencil icon to edit an announcement (edits preserve existing users' read state).
    - Click the trash icon and confirm to permanently delete an announcement from every account's inbox.
 

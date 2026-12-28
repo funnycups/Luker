@@ -6,9 +6,10 @@
 
 ::: quick
 
-## 第一步：在 `config.yaml` 中启用服务端插件 {#quick-enable}
+## 第一步：启用服务端插件 {#quick-enable}
 
-1. 打开 Luker 根目录或桌面端数据目录下的 `config.yaml`，开启 `enableServerPlugins` 并保存：
+1. 打开**用户设置 → 管理员面板 → 后端 → 配置 → 扩展与插件 → 服务端插件**，详见[管理员面板](/zh-CN/getting-started/deployment/admin-panel#visual-config-center)，开启**启用服务端插件**并点击**保存**；在未启用时直接进入**服务端插件**页，顶部提示横幅也提供**配置**按钮直达该开关。
+   无界面部署可直接编辑 `config.yaml` 并保存：
 
 ```yaml
 enableServerPlugins: true
@@ -18,7 +19,7 @@ enableServerPlugins: true
 
 ## 第二步：打开服务端插件页并从 Git 安装 {#quick-install}
 
-1. 使用管理员账号登录，打开**用户设置 → 管理员面板 → 服务端插件**。
+1. 打开**用户设置 → 管理员面板 → 后端 → 服务端插件**。
 
 ![管理员面板中的服务端插件标签页](/images/server-plugins/01-server-plugins-tab.png)
 
@@ -64,7 +65,7 @@ curl http://localhost:8000/api/plugins/<plugin-id>/<route>
 
 ## 启用服务端插件
 
-服务端插件默认关闭，在 `config.yaml` 中开启：
+服务端插件默认关闭。可在**用户设置 → 管理员面板 → 后端 → 配置 → 扩展与插件 → 服务端插件**中开启**启用服务端插件**，详见[管理员面板](/zh-CN/getting-started/deployment/admin-panel#visual-config-center)，或点击**服务端插件**页顶部横幅中的**配置**按钮直达该开关。无界面部署可在 `config.yaml` 中开启：
 
 ```yaml
 enableServerPlugins: true
@@ -72,13 +73,13 @@ enableServerPlugins: true
 
 修改后重启 Luker。
 
-## 打开服务端插件标签页
+## 打开服务端插件页
 
-该标签页位于管理员面板，仅管理员可见。
+该页面位于管理员面板，仅管理员可见。
 
 1. 打开**用户设置**。
 2. 选择**管理员面板**。
-3. 选择**服务端插件**标签页。
+3. 切换至**后端**，选择**服务端插件**。
 
 ![管理员面板中的服务端插件标签页](/images/server-plugins/01-server-plugins-tab.png)
 
@@ -144,6 +145,7 @@ curl http://localhost:8000/api/plugins/hello-world/hello
 
 ## 相关页面
 
+- [管理员面板](/zh-CN/getting-started/deployment/admin-panel) —— 可视化配置中心与原始 YAML 编辑器
 - [服务端插件开发](/zh-CN/development/server-plugin) —— 为 Luker 构建服务端插件
 - [基础配置](/zh-CN/getting-started/deployment/configuration) —— 配置参考
 

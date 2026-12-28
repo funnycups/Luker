@@ -14,7 +14,7 @@ Keep character cards, chats, world info, presets, and assets synchronized across
 
 ## Step 1: Open Sync and Name This Device {#quick-open}
 
-1. Click **User Settings → Account → Backup & Restore → Sync → Open Sync**.
+1. Click **User Settings → Account → Sync**.
 2. In **Sync backends**, enter a recognizable name in **This device's label** (such as `Laptop` or `Phone`) and click **Save device label** so future conflict cards show where edits came from.
 
 ![Empty Sync backends tab with device label and schedule controls](/images/sync/01-panel-empty.png)
@@ -29,7 +29,7 @@ Choose **Option A** for direct local-network sync or **Option B** for encrypted 
 
 ![Pair new device form with Tablet and selected categories](/images/sync/02-pair-new-form-filled.png)
 
-2. On Device B, open **User Settings → Account → Backup & Restore → Sync → Open Sync**, click **Add → Connect to another device**, and choose **Scan QR code** (or type the **Pairing words** into **Pairing code or link** and click **Pair and sync**). See [LAN Sync](/operations/sync/lan-sync) for VPN/firewall options.
+2. On Device B, open **User Settings → Account → Sync**, click **Add → Connect to another device**, and choose **Scan QR code** (or type the **Pairing words** into **Pairing code or link** and click **Pair and sync**). See [LAN Sync](/operations/sync/lan-sync) for VPN/firewall options.
 
 ### Option B: Connect an Encrypted S3 Bucket {#quick-option-s3}
 
@@ -58,7 +58,7 @@ Keep Luker data synchronized through paired LAN devices or encrypted S3 storage.
 
 ## Open Sync and choose a backend
 
-Open **User Settings → Account → Backup & Restore → Sync → Open Sync**. Choose **Sync backends** to view connections, the device label, and the schedule.
+Open **User Settings → Account → Sync**. Choose **Sync backends** to view connections, the device label, and the schedule.
 
 ![Empty Sync backends tab with device label and schedule controls](/images/sync/01-panel-empty.png)
 

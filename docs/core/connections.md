@@ -221,7 +221,7 @@ Under **Connection Profile → Advanced → OpenRouter Gemini Prompt Caching**, 
 
 Luker anchors one breakpoint at a fixed history boundary across requests and verifies the prefix before reuse. After five minutes, or when edits, swipes, summary updates, context trimming, system prompt changes, or tool changes alter the prefix, Luker selects a fresh boundary. **Cache system prompt** remains available for short chats; when history caching is active, Luker emits the single history breakpoint while honoring explicit markers supplied by extensions.
 
-Settings save with the connection profile and can be read or updated via `/gemini-enable-history-cache` and `/gemini-cache-keep-recent-turns` (or `gemini.enableHistoryCache` and `gemini.cacheKeepRecentTurns` in `config.yaml`).
+Settings save with the connection profile and can be read or updated via `/gemini-enable-history-cache` and `/gemini-cache-keep-recent-turns`, or configured as server defaults in **Admin Panel → Server → Config → AI Providers → Gemini** (see [Admin Panel](/getting-started/deployment/admin-panel#visual-config-center)) or `config.yaml` (`gemini.enableHistoryCache` and `gemini.cacheKeepRecentTurns`).
 
 To verify cache markers, inspect the outbound payload in [Request Inspector](/operations/diagnostics/request-inspector) for `cache_control: { "type": "ephemeral" }` on the last text block of the anchored history message, and review OpenRouter's `usage.prompt_tokens_details.cached_tokens` across turns. Explicit cache writes and storage incur provider charges; see [OpenRouter Gemini prompt caching documentation](https://openrouter.ai/docs/guides/best-practices/prompt-caching#google-gemini).
 

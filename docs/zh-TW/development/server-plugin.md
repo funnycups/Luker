@@ -33,7 +33,7 @@ Luker 的外掛系統支援執行在瀏覽器中的前端擴展與執行在 Node
 
 ## 啟用後端外掛
 
-後端外掛預設處於停用狀態。在 `config.yaml` 中啟用：
+後端外掛預設處於停用狀態。可在**使用者設定 → 管理面板 → 後端 → 設定 → 擴充功能與外掛 → 伺服端外掛**中開啟**啟用伺服端外掛**，詳見[管理面板](/zh-TW/getting-started/deployment/admin-panel#visual-config-center)，或在 `config.yaml` 中啟用：
 
 ```yaml
 enableServerPlugins: true
@@ -564,7 +564,7 @@ router.post('/save', async (req, res, next) => {
 
 ### 從管理面板安裝
 
-管理員可在管理面板的「伺服端外掛」分頁從 Git 位址安裝外掛。Luker 將儲存庫克隆到外掛目錄，並在安裝或更新後提示安裝外掛宣告的 npm 依賴。
+管理員可在**使用者設定 → 管理面板 → 後端 → 伺服端外掛**中從 Git 位址安裝外掛。Luker 將儲存庫克隆到外掛目錄，並在安裝或更新後提示安裝外掛宣告的 npm 依賴。
 
 ### 手動安裝
 

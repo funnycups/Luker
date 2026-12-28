@@ -6,9 +6,10 @@
 
 ::: quick
 
-## 第一步：修改 `config.yaml` 并开启登录认证 {#quick-config}
+## 第一步：配置监听、登录认证与主机白名单 {#quick-config}
 
-打开 Luker 目录下的 `config.yaml`，开启网络监听、关闭 IP 白名单、配置登录认证，并开启真实 IP 识别与主机名白名单后保存。如采用多用户模式，将 Basic Auth 段改为 `enableUserAccounts: true` 并为管理员设置密码。
+- **管理员面板修改**：打开**用户设置 → 管理员面板 → 后端 → 配置**，详见[管理员面板](/zh-CN/getting-started/deployment/admin-panel#visual-config-center)。在**安全与访问**中关闭**启用 IP 白名单**，开启**启用 HTTP Basic Auth** 或**启用多用户账户**，并开启**强制校验 Host 请求头白名单**同时将对外域名加入**允许的 Host 规则**；在**网络与代理**中开启**监听外部网络接口**，若使用 Cloudflare Tunnel 同时开启**信任 CF-Connecting-IP 请求头**；随后点击右上角**原始 YAML**，详见[原始 YAML 编辑器](/zh-CN/getting-started/deployment/admin-panel#raw-yaml)，将 `rateLimiting.preferRealIpHeader` 设为 `true`。
+- **直接编辑 `config.yaml`**：无界面部署可直接修改以下字段并保存，若采用多用户模式将 Basic Auth 段改为 `enableUserAccounts: true` 并为管理员设置密码：
 
 ```yaml
 listen: true
@@ -199,7 +200,7 @@ server {
 
 ## Luker 设置
 
-无论代理或隧道是否运行在同一台机器上，以下设置都适用。
+无论代理或隧道是否运行在同一台机器上，以下设置均适用。监听、访问控制、转发 IP 请求头与主机白名单可在**用户设置 → 管理员面板 → 后端 → 配置**中可视化调整，详见[管理员面板](/zh-CN/getting-started/deployment/admin-panel#visual-config-center)；`rateLimiting.preferRealIpHeader` 在**配置 → 原始 YAML**或磁盘 `config.yaml` 中修改。
 
 ### 监听
 
@@ -251,6 +252,7 @@ Luker 会根据 `X-Forwarded-Proto` 和 `X-Forwarded-Host` 构造部分绝对 UR
 
 ## 相关页面
 
+- [管理员面板](/zh-CN/getting-started/deployment/admin-panel) —— 可视化配置中心与原始 YAML 编辑器
 - [局域网访问](/zh-CN/getting-started/deployment/lan-access) —— 让同一网络内的设备访问 Luker
 - [鉴权与安全](/zh-CN/getting-started/deployment/authentication) —— 基本认证、账户与白名单
 - [基础配置](/zh-CN/getting-started/deployment/configuration) —— 完整配置参考

@@ -6,9 +6,10 @@ Extend the Luker backend with trusted Node.js modules mounted under `/api/plugin
 
 ::: quick
 
-## Step 1: Enable Server Plugins in `config.yaml` {#quick-enable}
+## Step 1: Enable Server Plugins {#quick-enable}
 
-1. Open `config.yaml` in your Luker root directory (or data directory for Desktop App), set `enableServerPlugins` to `true`, and save:
+1. Open **User Settings → Admin Panel → Server → Config → Extensions & Plugins → Server Plugins** (see [Admin Panel](/getting-started/deployment/admin-panel#visual-config-center)), turn on **Enable server plugins**, and click **Save**. When opening **Server Plugins** while disabled, the top warning banner also provides a **Configure** button that jumps straight to this switch.
+   Headless or disk alternative: set `enableServerPlugins: true` in `config.yaml` and save:
 
 ```yaml
 enableServerPlugins: true
@@ -16,9 +17,9 @@ enableServerPlugins: true
 
 2. Restart Luker so the backend enables the plugin loader.
 
-## Step 2: Open the Server Plugins Tab and Install from Git {#quick-install}
+## Step 2: Open Server Plugins and Install from Git {#quick-install}
 
-1. Sign in as an administrator and open **User Settings → Admin Panel → Server Plugins**.
+1. Open **User Settings → Admin Panel → Server → Server Plugins**.
 
 ![Admin Panel with the Server Plugins tab open](/images/server-plugins/01-server-plugins-tab.png)
 
@@ -64,21 +65,21 @@ Server plugins have no sandbox. A plugin runs with the same privileges as the Lu
 
 ## Enabling Server Plugins
 
-Server plugins are off by default. Turn them on in `config.yaml`:
+Server plugins are off by default. Enable **Enable server plugins** under **User Settings → Admin Panel → Server → Config → Extensions & Plugins → Server Plugins** (see [Admin Panel](/getting-started/deployment/admin-panel#visual-config-center)), or click **Configure** in the disabled banner on the **Server Plugins** page. On headless installs, set it in `config.yaml`:
 
 ```yaml
 enableServerPlugins: true
 ```
 
-Restart Luker after changing the file.
+Restart Luker after changing the setting.
 
-## Opening the Server Plugins Tab
+## Opening Server Plugins
 
-The tab is located in the Admin Panel and is available to administrators.
+This page is located in the Admin Panel and is available to administrators.
 
 1. Open **User Settings**.
 2. Select **Admin Panel**.
-3. Select the **Server Plugins** tab.
+3. Switch to **Server** and select **Server Plugins**.
 
 ![Admin Panel with the Server Plugins tab open](/images/server-plugins/01-server-plugins-tab.png)
 
@@ -144,6 +145,7 @@ When the system Git is unavailable, Luker clones HTTP(S) addresses with a bundle
 
 ## Related Pages
 
+- [Admin Panel](/getting-started/deployment/admin-panel) — Visual Server Config Center and Raw YAML editor
 - [Server Plugin Development](/development/server-plugin) — Build a server plugin for Luker
 - [Configuration](/getting-started/deployment/configuration) — Configuration reference
 

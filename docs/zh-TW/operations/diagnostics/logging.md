@@ -18,7 +18,7 @@
 
 將來源切換至**後端**即可檢視伺服端啟動資訊、API 連線報錯與執行期事件，並依時間範圍或筆數篩選、搜尋、複製與清空；伺服端日誌面向管理員可見。
 
-緩衝區位於記憶體並在服務重啟後清空。如需長期保留日誌，將伺服端主控台輸出重新導向至檔案。
+緩衝區位於記憶體並在服務重啟後清空。如需長期保留日誌，將伺服端主控台輸出重新導向至檔案。如需開關存取日誌 `logging.enableAccessLog` 或即時調整最低日誌層級 `logging.minLogLevel`，開啟**使用者設定 → 管理面板 → 後端 → 設定 → 媒體、效能與日誌 → 日誌**，詳見[管理面板](/zh-TW/getting-started/deployment/admin-panel#visual-config-center)。
 
 ## 前端日誌
 
@@ -44,6 +44,7 @@
 
 ## 相關頁面
 
+- [管理面板](/zh-TW/getting-started/deployment/admin-panel#visual-config-center) —— 視覺化調整存取日誌與最低日誌層級
 - [使用者設定與介面](/zh-TW/core/settings/user-settings) —— **日誌**、**診斷**與**匯出除錯日誌**入口
 - [基礎設定](/zh-TW/getting-started/deployment/configuration) —— 伺服端日誌相關設定
 - [認證與配額](/zh-TW/getting-started/deployment/auth-and-quota) —— 認證、權限與儲存配額

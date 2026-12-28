@@ -98,7 +98,7 @@ Completed records remain available for two hours before removal. In-progress req
 
 Because records store full request and response payloads—including inlined images before and after provider conversion—the inspector also enforces a global heap byte budget across all users. Once retained memory exceeds the budget, the oldest completed records are evicted first. In-progress records and any single record exceeding the entire budget are retained.
 
-Tune retention parameters in `config.yaml`:
+Tune retention parameters in **User Settings → Admin Panel → Server → Config → Raw YAML** (see [Raw YAML Editor](/getting-started/deployment/admin-panel#raw-yaml)) or in `config.yaml`:
 
 ```yaml
 requestInspector:

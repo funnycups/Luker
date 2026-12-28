@@ -1,121 +1,132 @@
 # 基础配置
 
 ::: tip 基础配置的作用
-通过根目录的 `config.yaml` 统一配置监听端口、登录认证、白名单、出站代理、自动备份、存储后端与服务端插件路径。
+通过[管理员面板](/zh-CN/getting-started/deployment/admin-panel#visual-config-center)的可视化配置页、内置**原始 YAML** 编辑器或磁盘上的 `config.yaml`，管理网络访问、登录保护、出站代理、自动备份、存储后端与服务端默认参数。
 :::
 
 ::: quick
 
-## 第一步：按使用场景判断是否需要修改 `config.yaml` {#quick-scenarios}
+## 第一步：确认是否需要修改配置 {#quick-scenarios}
 
-对照下方场景决定是否需要编辑配置文件：
+仅在当前本机个人使用时无需修改配置，直接启动即可。
 
-| 使用场景 | 是否需要改 `config.yaml` | 对应操作 |
-| --- | --- | --- |
-| **仅在本机个人使用** | 不需要 | 保持默认配置直接启动，无需改动任何文件。 |
-| **同一 Wi-Fi 下手机或平板访问** | 需要 | 套用下方**场景 A**，开启 `listen: true` 与局域网白名单。 |
-| **公网服务器或 VPS 部署** | 需要 | 套用下方**场景 B**，开启 `listen: true`、关闭 IP 白名单、启用登录认证与主机名白名单，并在前方配置 HTTPS 反向代理。 |
-| **通过本地代理转发模型 API 请求** | 需要 | 套用下方**场景 C**，配置 `requestProxy`。 |
-| **数据量较大，需要切换 SQLite / MySQL / PostgreSQL** | 无需手改 YAML | 打开**用户设置 → 管理员面板 → 存储后端**一键迁移。 |
+需要调整网络访问、出站代理或登录保护时，打开**用户设置 → 管理员面板 → 后端 → 配置**进行可视化修改，详见[管理员面板](/zh-CN/getting-started/deployment/admin-panel)。
 
-## 第二步：找到并打开 `config.yaml` {#quick-locate}
+![可视化配置中心总览，展示搜索栏、原始 YAML 入口与配置分类卡片](/images/admin-panel/02-config-center-hub.png)
 
-Luker 首次启动后会自动生成 `config.yaml`，使用记事本或 VS Code 打开对应路径的文件：
+## 第二步：按需调整常用配置 {#quick-edit}
 
-- **npm 或 Git 安装**：Luker 项目根目录下的 `config.yaml`
-- **Windows 桌面端 App**：按 `Win + R`，输入 `%APPDATA%\Luker` 并回车，打开目录中的 `config.yaml`
-- **macOS 桌面端 App**：点击顶部菜单栏 **Luker → 打开数据目录**，打开目录中的 `config.yaml`
-- **Linux 桌面端 App**：`~/.config/Luker/config.yaml`
-- **Docker 部署**：宿主机挂载到 `/home/node/app/config/config.yaml` 的 `config.yaml` 文件
+### 允许同一局域网下的手机或平板访问 {#quick-lan}
 
-## 第三步：在现有 `config.yaml` 中定位并更新对应字段 {#quick-edit}
+1. 在**配置**中打开**网络与代理**，开启**监听外部网络接口**并点击**保存**。
+2. 返回**配置**并打开**安全与访问**，在**允许的 IP 规则**中粘贴 `192.168.0.0/16` 或 `10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16`，点击**添加**后再点击**保存**。
 
-在已打开的 `config.yaml` 中搜索下方对应的键名并修改其值，仅在原文件缺少某一项时追加，切勿用下方片段直接覆盖整份文件或删去原有其他配置项；保持 YAML 的 2 空格缩进后保存。
+宿主机局域网 IP 查询与 Docker 端口映射见[局域网访问](/zh-CN/getting-started/deployment/lan-access)。
 
-### 场景 A：局域网手机或平板访问 {#quick-lan}
+### 通过本地代理转发 AI 接口请求 {#quick-proxy}
 
-```yaml
-port: 8000
-listen: true
-whitelistMode: true
-whitelist:
-  - ::1
-  - 127.0.0.1
-  - 10.0.0.0/8
-  - 172.16.0.0/12
-  - 192.168.0.0/16
-```
+1. 在**配置**中打开**网络与代理**，开启**启用出站代理**。
+2. 在**代理地址**中填写本地代理地址，例如 `http://127.0.0.1:7890` 或 `socks5://127.0.0.1:1080`，点击**保存**。
 
-### 场景 B：公网服务器与 VPS 部署 {#quick-vps}
+### 启用登录密码保护 {#quick-auth}
 
-启用多用户账户 `enableUserAccounts: true` 或单用户 `basicAuthMode: true`，并在端口 `8000` 前方接入 HTTPS 反向代理，配置方式见[远程访问](/zh-CN/getting-started/deployment/remote-access)：
+1. 在**配置**中打开**安全与访问**，开启**启用 HTTP Basic Auth**。
+2. 填写 **Basic Auth 用户名**与 **Basic Auth 密码**，点击**保存**。
 
-```yaml
-listen: true
-whitelistMode: false
-enableUserAccounts: true
+配置多用户账户或 HTTPS 公网访问，参阅[鉴权与安全](/zh-CN/getting-started/deployment/authentication)与[远程访问](/zh-CN/getting-started/deployment/remote-access)。
 
-rateLimiting:
-  preferRealIpHeader: true
+## 第三步：重启服务并验证 {#quick-verify}
 
-hostWhitelist:
-  enabled: true
-  hosts:
-    - luker.example.com
-```
+上述网络与认证选项均标注**需要重启**，保存后重启 Luker 即可生效：
 
-在 Luker 根目录打开终端为默认管理员 `default-user` 设置密码后再重启：
+- **桌面端 App**：完全退出应用后重新启动，Windows 右键托盘图标选择退出，macOS 按 `Cmd + Q` 退出。
+- **终端运行**：按 `Ctrl + C` 停止服务，再重新执行 `luker` 或 `npm start`。
+- **Docker 部署**：执行 `docker compose restart`。
 
-```bash
-node recover.js default-user replace-with-a-strong-password
-```
+重新打开 Luker，进入**配置**确认顶部待重启提示条已消失。
 
-### 场景 C：通过本地代理转发模型 API 请求 {#quick-proxy}
-
-```yaml
-requestProxy:
-  enabled: true
-  url: http://127.0.0.1:7890
-  bypass:
-    - localhost
-    - 127.0.0.1
-```
-
-## 第四步：重启 Luker 并验证 {#quick-verify}
-
-修改保存后重启服务使配置生效：
-- **桌面端 App**：完全退出应用后重新打开，Windows 请右键系统托盘图标选择退出，macOS 按 `Cmd + Q` 退出。
-- **终端运行**：在终端按 `Ctrl + C` 停止进程，再执行 `luker` 或 `npm start` 重新启动。
-- **Docker 部署**：在 compose 目录执行 `docker compose restart`。
-
-检查启动日志并打开对应访问地址，确认监听地址、登录校验与存储后端均符合预期且无告警。
+::: tip 无法通过浏览器访问时手动编辑
+使用文本编辑器直接修改磁盘上的 `config.yaml`：
+- **npm 或 Git 安装**：Luker 项目目录或全局 CLI 数据目录下的 `config.yaml`
+- **Windows 桌面端**：`%APPDATA%\Luker\config.yaml`
+- **macOS 桌面端**：`~/Library/Application Support/Luker/config.yaml`
+- **Linux 桌面端**：`~/.config/Luker/config.yaml`
+- **Docker**：宿主机挂载到 `/home/node/app/config/config.yaml` 的文件
+:::
 
 :::
 
 ::: full
 
-Luker 的配置文件为项目根目录下的 `config.yaml`。首次启动若缺少该文件，Luker 自动从 `default/config.yaml` 复制默认配置。
+Luker 的服务端配置文件为 `config.yaml`，首次启动若缺少该文件则自动从 `default/config.yaml` 复制默认配置。
 
-## 核心配置项
+## 编辑方式与文件路径
+
+### 在管理员面板中编辑
+
+服务运行时通过**用户设置 → 管理员面板 → 后端**修改配置：
+
+- [可视化配置中心](/zh-CN/getting-started/deployment/admin-panel#visual-config-center)：**配置**页按分类组织常用项并提供跨分类搜索，支持无损保留注释写回、启动安全校验、即时热加载与待重启追踪。
+- [原始 YAML 编辑器](/zh-CN/getting-started/deployment/admin-panel#raw-yaml)：**配置 → 原始 YAML** 提供完整代码编辑器与语法、安全校验，用于编辑高级键。
+- [备份设置](/zh-CN/getting-started/deployment/admin-panel#backup-settings)与[存储后端](/zh-CN/getting-started/deployment/admin-panel#storage-backend)：专项管理自动备份保留策略、立即清理旧备份与数据库存储迁移。
+
+### 磁盘 `config.yaml` 路径速查
+
+无界面预配置、容器挂载或启动失败排查时可直接编辑磁盘文件：
+
+| 安装方式 | 默认 `config.yaml` 路径 |
+| --- | --- |
+| **Git Clone** | `<luker-repo>/config.yaml` |
+| **npm 全局命令 `luker`** | macOS：`~/Library/Application Support/Luker/config.yaml`<br>Windows：`%LOCALAPPDATA%\Luker\Data\config.yaml`<br>Linux：`~/.local/share/Luker/config.yaml` |
+| **桌面端 App** | macOS：`~/Library/Application Support/Luker/config.yaml`<br>Windows：`%APPDATA%\Luker\config.yaml`<br>Linux：`~/.config/Luker/config.yaml` |
+| **Docker** | 宿主机挂载到 `/home/node/app/config/config.yaml` 的文件 |
+
+## 环境变量与启动参数覆盖
+
+所有 `config.yaml` 键均可在不改文件的前提下通过外部参数覆盖，优先级由高到低为：
+
+1. **命令行启动参数**
+2. **`LUKER_*` 环境变量**
+3. **`SILLYTAVERN_*` 环境变量**
+4. **磁盘 `config.yaml`**
+
+点分键将点号替换为下划线并转全大写；驼峰词边界同时支持紧凑拼写与下划线分词，以 `disableUpdateCheck` 为例，按优先级依次识别 `LUKER_DISABLEUPDATECHECK`、`LUKER_DISABLE_UPDATE_CHECK`、`SILLYTAVERN_DISABLEUPDATECHECK` 与 `SILLYTAVERN_DISABLE_UPDATE_CHECK`；`requestProxy.enabled` 对应 `LUKER_REQUESTPROXY_ENABLED` 或 `LUKER_REQUEST_PROXY_ENABLED`。数组类型传入 JSON 数组，例如 `LUKER_WHITELIST='["::1","127.0.0.1","192.168.0.0/16"]'`。
+
+常用命令行启动参数：
+
+| 启动参数 | 对应配置键 | 示例 |
+| --- | --- | --- |
+| `--port` | `port` | `--port=9000` |
+| `--listen` | `listen` | `--listen` |
+| `--dataRoot` | `dataRoot` | `--dataRoot=./my-data` |
+| `--configPath` | — | `--configPath=./custom-config.yaml` |
+| `--whitelist` | `whitelistMode` | `--whitelist=false` |
+| `--basicAuthMode` | `basicAuthMode` | `--basicAuthMode` |
+| `--requestProxyEnabled` | `requestProxy.enabled` | `--requestProxyEnabled` |
+| `--requestProxyUrl` | `requestProxy.url` | `--requestProxyUrl=http://127.0.0.1:7890` |
+| `--browserLaunchEnabled` | `browserLaunch.enabled` | `--browserLaunchEnabled=false` |
+
+生效中的环境变量与启动参数覆盖会在[管理员面板](/zh-CN/getting-started/deployment/admin-panel#live-vs-restart)对应字段下方明确提示。
+
+## 核心服务与网络配置
 
 ### 数据目录
+
+**管理员面板入口**：**配置 → 原始 YAML**，修改后需要重启。
 
 ```yaml
 dataRoot: ./data
 ```
 
-所有用户数据（角色卡、聊天记录、预设、世界书等）的根目录。多用户模式下，每个用户的数据存储在 `<dataRoot>/<用户名>/` 子目录中。
+所有用户数据如角色卡、聊天记录、预设、世界书与备份的根目录。多用户模式下，每位用户的数据存放在 `<dataRoot>/<handle>/` 子目录中。
 
-### 端口设置
+### 端口、监听与协议
+
+**管理员面板入口**：**配置 → 网络与代理 → 服务监听**，修改后需要重启。
 
 ```yaml
 port: 8000
-```
-
-服务监听端口。如需从局域网访问，还需将 `listen` 设为 `true`：
-
-```yaml
-listen: true
+listen: false
 listenAddress:
   ipv4: 0.0.0.0
   ipv6: "[::]"
@@ -124,7 +135,40 @@ protocol:
   ipv6: false
 ```
 
+`listen: true` 允许本机以外的设备连接。`protocol.ipv4` 与 `protocol.ipv6` 至少保留一项为 `true` 或 `auto`。
+
+### 底层 HTTP 与 DNS 选项
+
+**管理员面板入口**：**配置 → 原始 YAML**，修改后需要重启。
+
+```yaml
+dnsPreferIPv6: false
+heartbeatInterval: 0
+enableKeepAlive: false
+```
+
+- `dnsPreferIPv6`：DNS 解析优先选用 IPv6 结果。
+- `heartbeatInterval`：写入 Docker 健康检查心跳文件的间隔秒数，`0` 为关闭。
+- `enableKeepAlive`：全局开启 HTTP/HTTPS Keep-Alive。
+
+### 启动时自动打开浏览器
+
+**管理员面板入口**：**配置 → 网络与代理 → 浏览器启动**，修改后需要重启。
+
+```yaml
+browserLaunch:
+  enabled: true
+  browser: default
+  hostname: auto
+  port: -1
+  avoidLocalhost: false
+```
+
+`browser` 可选 `default`、`chrome`、`firefox` 或 `edge`；`port: -1` 沿用服务端监听端口。
+
 ### SSL/TLS
+
+**管理员面板入口**：**配置 → 原始 YAML**，修改后需要重启。
 
 ```yaml
 ssl:
@@ -134,11 +178,11 @@ ssl:
   keyPassphrase: ""
 ```
 
-启用 HTTPS 时，将 `enabled` 设为 `true` 并提供证书和私钥路径。如果私钥有密码，填入 `keyPassphrase`。
+由 Luker 直接提供 HTTPS 服务。私钥口令建议改由 `LUKER_SSL_KEYPASSPHRASE` 或 `SILLYTAVERN_SSL_KEYPASSPHRASE` 环境变量注入。
 
-### 代理设置
+### 出站代理
 
-SillyTavern 支持通过 HTTP、HTTPS 或 SOCKS 代理转发出站请求（如 API 调用），Luker 继承了这一功能：
+**管理员面板入口**：**配置 → 网络与代理 → 出站代理**，修改后需要重启。
 
 ```yaml
 requestProxy:
@@ -149,20 +193,50 @@ requestProxy:
     - 127.0.0.1
 ```
 
-- `url`：代理服务器地址，支持 `http://`、`https://`、`socks://`、`socks4://`、`socks4a://`、`socks5://`、`socks5h://` 和 `pac+*://` 协议
-- `bypass`：不经过代理的地址列表
+`url` 支持 `http://`、`https://`、`socks://`、`socks4://`、`socks4a://`、`socks5://`、`socks5h://` 与 `pac+*://` 协议。
 
-### CORS 代理
+### 转发 IP 请求头
+
+**管理员面板入口**：**配置 → 网络与代理 → 转发 IP 请求头**，保存后即时生效。
+
+```yaml
+forwardedHeaders:
+  xRealIp: true
+  xForwardedFor: true
+  cfConnectingIp: false
+  requireTrustedProxy: true
+  trustedProxies:
+    - ::1
+    - 127.0.0.1
+```
+
+控制 Luker 在白名单校验、限流与访问日志中信任哪些反向代理转发的客户端 IP 请求头。经由 Cloudflare Tunnel 访问时开启 `cfConnectingIp`；反向代理位于独立主机或容器网段时，将代理地址加入 `trustedProxies`。
+
+### CORS 与 CORS 代理
+
+**管理员面板入口**：**配置 → 原始 YAML**，修改后需要重启。
 
 ```yaml
 enableCorsProxy: false
+cors:
+  enabled: true
+  origin:
+    - "null"
+  methods:
+    - "OPTIONS"
+  allowedHeaders: []
+  exposedHeaders: []
+  credentials: false
+  maxAge: null
 ```
 
-启用后，Luker 会提供一个 CORS 代理端点，用于前端跨域请求转发。
+`enableCorsProxy` 开启服务端跨域转发端点，`cors` 控制全局路由响应头策略。
 
 ## 认证与多用户
 
 ### 基础认证
+
+**管理员面板入口**：**配置 → 安全与访问 → HTTP Basic Auth**，其中 `basicAuthMode` 与 `perUserBasicAuth` 需要重启，用户名与密码保存后即时生效。
 
 ```yaml
 basicAuthMode: false
@@ -171,25 +245,23 @@ basicAuthUser:
   password: password
 ```
 
-启用后，访问 Luker 需要输入用户名和密码。适用于单用户场景。
-
 ### 多用户模式
 
+**管理员面板入口**：**配置 → 安全与访问 → 账户与会话**，其中 `enableUserAccounts` 需要重启，`enableDiscreetLogin` 保存后即时生效。
+
 ```yaml
-enableUserAccounts: true
+enableUserAccounts: false
 enableDiscreetLogin: false
 perUserBasicAuth: false
 ```
 
-- `enableUserAccounts`：启用多用户账户系统，每个用户拥有独立的数据目录
-- `enableDiscreetLogin`：登录页不列出账户，用户手动输入账号
-- `perUserBasicAuth`：为每个用户启用独立的 HTTP Basic 认证
+- `enableUserAccounts`：启用独立登录账号与 `<dataRoot>/<handle>/` 隔离目录。
+- `enableDiscreetLogin`：隐藏登录页账户列表，由用户手动输入账号标识。
+- `perUserBasicAuth`：按每个 Luker 用户的账号标识与密码执行 HTTP Basic 认证。
 
-多用户模式下还提供登录页自助注册、GitHub OAuth 与 Discord OAuth，配置入口在管理面板的「认证与限额」，详见[认证与安全](/zh-CN/getting-started/deployment/authentication)。
+自助注册、GitHub OAuth 与 Discord OAuth 在**管理员面板 → 后端 → 认证与限额**中配置，详见[认证与配额](/zh-CN/getting-started/deployment/auth-and-quota)与[鉴权与安全](/zh-CN/getting-started/deployment/authentication)。
 
 ### 密码重置
-
-如果你忘记了用户密码，可以通过命令行工具重置：
 
 ```bash
 # 重置用户密码
@@ -202,21 +274,26 @@ node recover.js default-user myNewPassword
 node recover.js default-user
 ```
 
-::: tip
-此命令需要在 Luker 项目根目录下执行，且服务无需处于运行状态。
-:::
+在 Luker 项目根目录执行，服务停止状态下亦可运行。
 
 ### SSO 单点登录
+
+**管理员面板入口**：**配置 → 原始 YAML**，修改后需要重启。
 
 ```yaml
 sso:
   autheliaAuth: false
   authentikAuth: false
+  trustedProxies:
+    - ::1
+    - 127.0.0.1
 ```
 
-Luker 支持通过 Authelia 或 Authentik 等反向代理认证方案实现单点登录。详细配置请参阅[认证与安全](/zh-CN/getting-started/deployment/authentication)。
+当请求来自 `sso.trustedProxies` 时，通过 Authelia 的 `Remote-User` 或 Authentik 的 `X-Authentik-Username` 自动登录已有账号，详见[鉴权与安全](/zh-CN/getting-started/deployment/authentication#sso-单点登录)。
 
 ### 主机白名单
+
+**管理员面板入口**：**配置 → 安全与访问 → Host 白名单**，修改后需要重启。
 
 ```yaml
 hostWhitelist:
@@ -225,11 +302,13 @@ hostWhitelist:
   hosts: []
 ```
 
-限制允许访问的主机地址。启用 `scan` 后会记录来自不在白名单中的不受信任主机的请求警告，但不会阻止它们（除非同时将 `enabled` 设置为 `true`）。
+通过裸域名如 `luker.example.com` 或前导点子域通配如 `.example.com` 限制允许访问的 `Host` 请求头。
 
 ## 安全设置
 
 ### IP 白名单
+
+**管理员面板入口**：**配置 → 安全与访问 → IP 白名单**，修改后需要重启。
 
 ```yaml
 whitelistMode: true
@@ -240,64 +319,109 @@ whitelist:
 whitelistDockerHosts: true
 ```
 
-默认启用白名单模式，仅允许本机访问。如需局域网访问，将对应 IP 加入 `whitelist` 列表，或关闭 `whitelistMode`。
-
 ::: warning 关闭白名单可能导致进程退出
-设置 `whitelistMode: false` 后，Luker 要求至少存在另一种保护机制，否则启动时会判定为不安全配置并直接终止进程（Docker 下表现为容器反复重启）。安全暴露服务时，请至少满足以下任一条件：
+同时开启 `listen: true` 与关闭 `whitelistMode: false` 时，Luker 要求至少存在一层登录保护，否则启动时直接终止进程；管理员面板也会在保存前拦截不安全组合：
 
-- 启用 `basicAuthMode` 并配置 `basicAuthUser` —— 详见 [鉴权](/zh-CN/getting-started/deployment/authentication)
-- 启用多用户模式（`enableUserAccounts: true`），**并且**通过 `node recover.js default-user <密码>` 给所有 admin 用户设置密码 —— 详见 [鉴权 › 密码重置](/zh-CN/getting-started/deployment/authentication#密码重置)。两步缺一不可：只开多用户但 admin 没密码仍会被拦下，只设密码但没开多用户同样会被拦下。
-- 设置 `securityOverride: true`，仅用于调试，**严禁**用于公网部署
+- 启用 `basicAuthMode` 并配置 `basicAuthUser`，详见[鉴权与安全](/zh-CN/getting-started/deployment/authentication)。
+- 启用 `enableUserAccounts: true` 并通过 `node recover.js default-user <密码>` 为所有管理员设置密码。
+- 设置 `securityOverride: true`，仅限本机调试，严禁用于公网环境。
 :::
 
-### 会话与 CSRF
+### 会话、CSRF 与限流
+
+**管理员面板入口**：`sessionTimeout` 在**配置 → 安全与访问 → 账户与会话**；`disableCsrfProtection`、`securityOverride` 与 `rateLimiting` 在**配置 → 原始 YAML**，均需重启生效。
 
 ```yaml
 sessionTimeout: -1
 disableCsrfProtection: false
 securityOverride: false
+
+rateLimiting:
+  preferRealIpHeader: false
+  basicAuthMaxAttempts: 5
+  accountsLoginMaxAttempts: 5
+  accountsRecoverMaxAttempts: 5
+  accountsResetMaxAttempts: 5
 ```
 
-- `sessionTimeout`：会话超时时间（秒），`-1` 表示不超时
-- `disableCsrfProtection`：禁用 CSRF 保护（不推荐）
-- `securityOverride`：安全覆盖开关（仅用于调试）
+- `sessionTimeout`：`-1` 永不过期，`0` 关闭浏览器过期，正整数为无操作过期秒数。
+- `rateLimiting.preferRealIpHeader`：反向代理后设为 `true` 以按真实客户端 IP 计数；任一 `*MaxAttempts` 设为 `0` 即关闭对应限流。
+
+### 私有出站地址防护
+
+**管理员面板入口**：**配置 → 安全与访问 → 私有地址访问**，修改后需要重启。
+
+```yaml
+privateAddressWhitelist:
+  mode: auto
+  allowUnresolvedHosts: false
+  allowedRanges:
+    - 127.0.0.0/8
+    - ::1/128
+```
+
+`mode: auto` 在开启外部监听或启用多用户账户时自动拦截未列入 `allowedRanges` 的私有出站请求。如需访问局域网或私有组网中其他机器上的推理服务，将对应网段如 `192.168.0.0/16` 或 `100.64.0.0/10` 加入 `allowedRanges`。
 
 ### 同步私有地址 {#sync-private-addresses}
+
+**管理员面板入口**：**配置 → 安全与访问 → 私有地址访问 → 允许非管理员使用私有同步目标**，保存后即时生效。
 
 ```yaml
 sync:
   allowPrivateAddressesForUsers: false
 ```
 
-多用户安装默认禁止非管理员帐户向私有、环回或链路本地目标发起局域网及 S3 同步连接。管理员与未启用用户帐户的单用户模式不受限制。
+放行多用户环境下的非管理员帐户向私有、环回或链路本地目标发起局域网及 S3 同步连接；管理员与单用户模式默认豁免。参阅[同步概览](/zh-CN/operations/sync/)、[局域网同步](/zh-CN/operations/sync/lan-sync)与 [S3 同步](/zh-CN/operations/sync/s3-sync)。
 
-设置 `allowPrivateAddressesForUsers: true` 后，允许这些用户通过同步访问私有目标。仅对需要访问服务端私有网络的用户启用。局域网监听由其他设置控制，访问控制仍需防火墙、白名单或认证。
+### 导入域名白名单与 API 密钥暴露
 
-参阅[同步概览](/zh-CN/operations/sync/)、[局域网配对](/zh-CN/operations/sync/lan-sync)与 [S3 配置](/zh-CN/operations/sync/s3-sync)。
+**管理员面板入口**：**配置 → 导入与资源**，除 `skipContentCheck` 需要重启外其余项均即时生效。
+
+```yaml
+whitelistImportDomains:
+  - cdn.discordapp.com
+  - files.catbox.moe
+  - raw.githubusercontent.com
+enableDownloadableTokenizers: true
+allowKeysExposure: false
+skipContentCheck: false
+```
+
+`whitelistImportDomains` 管控外部 URL 导入与重定向目标域名；管理员导入未列入白名单的链接时也可在弹窗中选择**仅本次允许**或**永久允许**。
 
 ## 备份与存储
 
+**管理员面板入口**：**管理员面板 → 后端 → 备份设置**，保存后即时生效并提供**清理旧备份**，详见[管理员面板 › 备份设置](/zh-CN/getting-started/deployment/admin-panel#backup-settings)。
+
 ```yaml
 backups:
+  allowFullDataBackup: true
   common:
     numberOfBackups: 50
   chat:
     enabled: true
     checkIntegrity: true
     maxTotalBackups: -1
-    throttleInterval: 10000
-  allowFullDataBackup: true
+    throttleInterval: 600000
 ```
 
-- `checkIntegrity`：启用聊天文件完整性校验，防止并发写入冲突
-- `throttleInterval`：备份节流间隔（毫秒），避免频繁备份
-- `maxTotalBackups`：聊天备份最大数量，`-1` 表示不限制
+- `numberOfBackups`：每个聊天与设置文件保留的备份数量。
+- `maxTotalBackups`：每位用户保留的聊天备份总量上限，`-1` 表示不限制。
+- `throttleInterval`：每位用户两次自动聊天备份的最小间隔毫秒数，`600000` 为 10 分钟。
+- `checkIntegrity`：保存聊天前校验文件完整性。
+- `allowFullDataBackup`：允许用户下载完整数据备份 ZIP。
 
 ## 存储后端
+
+**管理员面板入口**：**管理员面板 → 后端 → 存储后端**，连接池与重试调优项在**原始 YAML** 中修改，详见[管理员面板 › 存储后端](/zh-CN/getting-started/deployment/admin-panel#storage-backend)。
 
 ```yaml
 storage:
   mode: fs
+  acquireTimeoutMs: 30000
+  failFast: false
+  retries:
+    transient: 3
   mysql:
     url: mysql://user:pass@host:3306/luker
     poolSize: 10
@@ -306,35 +430,52 @@ storage:
     poolSize: 10
 ```
 
-Luker 支持多种用户数据持久化后端，由 `mode` 选择；只有匹配的子块会被读取。
+- `fs`：默认模式，单文件存放在 `<dataRoot>/<handle>/`。
+- `sqlite`：每位用户独立的 `<dataRoot>/<handle>/luker-storage.sqlite`。
+- `mysql`：全部用户共享一个 MySQL 8.0+ 数据库，按 `handle` 隔离。
+- `postgres`：全部用户共享一个 PostgreSQL 14+ 数据库，按 `handle` 隔离。
+- `acquireTimeoutMs`、`failFast`、`retries.transient`：MySQL 与 PostgreSQL 的连接池获取超时毫秒数、启动探活快速失败开关与瞬态错误指数退避重试次数。
 
-- `fs`（默认）：每条聊天/预设/世界书等均为 `<dataRoot>/<handle>/` 下的一个文件。最适合单用户安装，也是最方便手动查看的后端。
-- `sqlite`：每个用户一个独立的 `luker-storage.sqlite` 文件，位于 `<dataRoot>/<handle>/`。适合希望使用单文件事务存储、又不想运行独立数据库服务的安装。
-- `mysql`：所有用户共享一个 MySQL 8.0+ 数据库。适合已经运行 MySQL 的多用户部署。
-- `postgres`：所有用户共享一个 PostgreSQL 14+ 数据库，结构与 MySQL 相同，使用 PostgreSQL。
+切换存储引擎前，通过**管理员面板 → 后端 → 存储后端**或命令行 `node scripts/storage-migrate.js --from fs --to mysql --mysql-url <url>` 迁移已有用户数据。桌面版支持 `fs`、`mysql` 与 `postgres`；Termux 启用 `sqlite` 前先执行 `npm run storage:install-sqlite`。
 
-切换后端前需先运行迁移工具。在管理面板的「存储后端」标签页选择目标后端，Luker 会迁移全部用户数据，完成后切换存储引擎并把 `mode` 写入 `config.yaml`。迁移期间数据只读；某个用户迁移失败时，其快照保留在 `<dataRoot>/_storage-migrations/`，重新执行即可接着迁移。
+## 性能、媒体与日志
 
-命令行脚本支持任意来源与目标组合，需按引擎提供连接串，例如 `node scripts/storage-migrate.js --from fs --to mysql --mysql-url <url>`。
-
-桌面版仅支持 `fs`、`mysql`、`postgres` 后端。
-
-在 Termux 中使用 `sqlite` 后端前，先运行 `npm run storage:install-sqlite`。
-
-## 其他配置
+**管理员面板入口**：**配置 → 媒体、性能与日志**，其中缩略图、请求压缩与最低日志级别即时生效，单文件上传上限、角色缓存、前端打包与访问日志开关需要重启；`thumbnails.dimensions`、`thumbnails.imageVariants`、`cacheBuster`、`requestInspector` 与 `generationAckGraceMs` 在**原始 YAML** 中修改。
 
 ```yaml
-logging:
-  enableAccessLog: true
-  minLogLevel: 0
-
-rateLimiting:
-  preferRealIpHeader: false
+uploads:
+  maxFileSizeMb: 500
 
 thumbnails:
   enabled: true
   format: jpg
   quality: 95
+  dimensions:
+    bg: [160, 90]
+    avatar: [96, 144]
+    persona: [96, 144]
+  imageVariants:
+    enabled: true
+    webpQuality: 84
+
+performance:
+  lazyLoadCharacters: true
+  memoryCacheCapacity: auto
+  useDiskCache: true
+  bundleFrontend: true
+  requestCompression:
+    enabled: false
+    minPayloadSize: 256kb
+    maxPayloadSize: 8mb
+    timeout: 4000
+
+cacheBuster:
+  enabled: false
+  userAgentPattern: ""
+
+logging:
+  enableAccessLog: true
+  minLogLevel: 0
 
 requestInspector:
   ttlMs: 7200000
@@ -345,21 +486,85 @@ disableUpdateCheck: false
 generationAckGraceMs: 15000
 ```
 
-- `logging`：日志配置，`minLogLevel` 控制最低日志级别
-- `rateLimiting`：速率限制，`preferRealIpHeader` 在反向代理后使用真实 IP
-- `thumbnails`：缩略图生成配置
-- `requestInspector`：请求记录的内存保留，见[请求检查器](/zh-CN/operations/diagnostics/request-inspector#记录保留)
-- `disableUpdateCheck`：跳过启动时与前端的更新检查，适用于版本由 Nix 或系统包管理器等外部渠道管理的安装
-- `generationAckGraceMs`：前端未确认生成结果时的持久化宽限期，单位为毫秒，最小 1000
+- `uploads.maxFileSizeMb`：单文件上传体积上限，单位 MB，`0` 表示不限制。
+- `thumbnails.imageVariants`：静态用户图像的按需 WebP 协商与宽度缩放。
+- `performance.memoryCacheCapacity`：填 `auto`、字节大小如 `100mb` 或 `0` 禁用。
+- `performance.requestCompression`：大体积客户端请求体的 gzip 压缩参数。
+- `logging.minLogLevel`：`0` DEBUG、`1` INFO、`2` WARN、`3` ERROR。
+- `requestInspector`：请求记录的内存保留参数，见[请求检查器](/zh-CN/operations/diagnostics/request-inspector#记录保留)。
+- `disableUpdateCheck`：跳过启动时与前端更新检查，亦可在**配置 → 扩展与插件**中切换。
+- `generationAckGraceMs`：前端未确认生成结果时的持久化宽限期，单位毫秒，最小 `1000`。
 
-## 插件与扩展路径
+## AI 提供商默认配置
+
+**管理员面板入口**：**配置 → AI 提供商**，除 `nanogpt.useDirectApi` 需要重启外其余项均即时生效；`requestOverrides` 在**配置 → 原始 YAML** 中编辑并即时生效。
 
 ```yaml
+promptPlaceholder: "[Start a new chat]"
+
+claude:
+  enableSystemPromptCache: false
+  cachingAtDepth: -1
+  extendedTTL: false
+  enableAdaptiveThinking: false
+
+gemini:
+  apiVersion: v1beta
+  thoughtSignatures: true
+  enableSystemPromptCache: false
+  enableHistoryCache: false
+  cacheKeepRecentTurns: 2
+  image:
+    personGeneration: allow_adult
+
+ollama:
+  keepAlive: -1
+  batchSize: -1
+
+openai:
+  randomizeUserId: false
+  captionSystemPrompt: ""
+
+mistral:
+  enablePrefix: false
+
+nanogpt:
+  useDirectApi: false
+
+deepl:
+  formality: default
+
+requestOverrides: []
+```
+
+各项取值含义与 `-1`、`0` 等特殊值说明见[管理员面板 › AI 提供商](/zh-CN/getting-started/deployment/admin-panel#ai-提供商)。在受支持服务商中，[API 连接](/zh-CN/core/connections)单配置内的独立选项优先级高于服务端默认值。
+
+## 插件与扩展设置
+
+**管理员面板入口**：`extensions.*`、`git.backend`、`enableServerPlugins` 与 `enableServerPluginsAutoUpdate` 在**配置 → 扩展与插件**中修改；下方目录路径在**配置 → 原始 YAML** 中修改，需要重启生效。
+
+```yaml
+extensions:
+  enabled: true
+  autoUpdate: true
+  models:
+    autoDownload: true
+
+git:
+  backend: auto
+
+enableServerPlugins: false
+enableServerPluginsAutoUpdate: true
 serverPluginsPath: ./plugins
 globalExtensionsPath: ./public/scripts/extensions/third-party
 ```
 
-- `serverPluginsPath`：服务端插件目录
-- `globalExtensionsPath`：全局前端扩展目录（第三方扩展安装位置）
+## 相关页面
+
+- [管理员面板](/zh-CN/getting-started/deployment/admin-panel) —— 可视化配置中心逐项参考、原始 YAML 编辑器、备份设置与存储后端
+- [鉴权与安全](/zh-CN/getting-started/deployment/authentication) —— Basic Auth、多用户账户、密码重置与 SSO
+- [局域网访问](/zh-CN/getting-started/deployment/lan-access) —— 让同一网络下的设备访问 Luker
+- [远程访问](/zh-CN/getting-started/deployment/remote-access) —— 反向代理与隧道公网接入
+- [服务端插件](/zh-CN/getting-started/deployment/server-plugins) —— 启用与管理后端插件
 
 :::

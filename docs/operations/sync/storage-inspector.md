@@ -8,19 +8,19 @@ View a categorized breakdown of your account's server storage and inspect or cle
 
 ## Part 1: Check Account Disk Usage on the Server {#quick-server}
 
-1. Click **User Settings** in the top bar, click **Account**, and open **Storage Inspector**.
+1. Click **User Settings → Account → Storage** and keep the top toggle on **Server storage**.
 2. Read the quota bar and category breakdown (Chats, Characters, Worldbooks, Images, Attachments, Presets, Extensions, Vectors, Backups, and Other).
 
 ![Server storage overview](/images/storage-inspector/01-self-l1.png)
 
 3. Click any large category such as **Chats** to drill down into individual files and sizes. To free space, delete unneeded items inside their matching panels (chats in Chat History, characters in Character Management).
-4. Administrators inspecting all users can open **Admin Panel → Storage Management**.
+4. Administrators inspecting all users can open **User Settings → Admin Panel → Server → Storage Management** (see [Admin Panel](/getting-started/deployment/admin-panel#server-tools)).
 
 ![Chats drill-down](/images/storage-inspector/02-self-chats-drilldown.png)
 
 ## Part 2: Inspect or Clean Browser Storage {#quick-browser}
 
-1. Click **User Settings → Account → Browser Storage**.
+1. Click **User Settings → Account → Storage** and switch the top toggle to **Browser Storage**.
 2. Inspect the browser quota estimate and click `localStorage`, `sessionStorage`, `IndexedDB`, or `Cache Storage` to drill down into individual keys, databases, object stores, or caches.
 
 ![Browser storage overview](/images/browser-storage-inspector/01-browser-l1.png)
@@ -41,13 +41,13 @@ Luker provides two storage inspectors under **User Settings → Account**: one f
 
 ## Server-Side Storage Inspector
 
-**Entry:** **User Settings → Account → Storage Inspector**
+**Entry:** **User Settings → Account → Storage → Server storage**
 
 Groups an account's disk usage into Chats, Characters, Worldbooks, Images, Attachments, Presets, Extensions, Vectors, Backups, and Other. Click a category to inspect individual files.
 
 This view is read-only. Delete items through their corresponding UI panels such as chat management or the character list. Sensitive files such as `secrets.json` display size only.
 
-Administrators can inspect any individual account or an aggregate across all accounts under **Admin Panel → Storage Management**.
+Administrators can inspect any individual account or an aggregate across all accounts under **User Settings → Admin Panel → Server → Storage Management**.
 
 ![Server storage overview](/images/storage-inspector/01-self-l1.png)
 
@@ -57,7 +57,7 @@ Administrators can inspect any individual account or an aggregate across all acc
 
 ## Browser Storage Inspector
 
-**Entry:** **User Settings → Account → Browser Storage**
+**Entry:** **User Settings → Account → Storage → Browser Storage**
 
 Displays storage allocated to the current origin across `localStorage`, `sessionStorage`, `IndexedDB`, `Cache Storage`, and browser storage quota. Click a category to view keys, databases, object stores, or caches.
 
