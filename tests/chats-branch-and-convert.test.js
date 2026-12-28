@@ -133,6 +133,7 @@ describe.each(ENDPOINT_HARNESSES)('atomic chat branch, checkpoint, and solo-to-g
             newChatFile: 'main-chat - Branch #1',
             updatedGroup: null,
             sourceIntegrity: expect.stringMatching(UUID_RE),
+            branchIntegrity: expect.stringMatching(UUID_RE),
             sourceMessageExtra: {
                 token: 'z0',
                 existingFlag: true,
@@ -140,6 +141,7 @@ describe.each(ENDPOINT_HARNESSES)('atomic chat branch, checkpoint, and solo-to-g
             },
         });
         expect(branchRes.body.sourceIntegrity).toBe(savedSource.integrity);
+        expect(branchRes.body.branchIntegrity).not.toBe(savedSource.integrity);
 
         // Replay returns identical response without duplicate writes.
         const replayRes = await request(harness.server)

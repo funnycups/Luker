@@ -624,6 +624,7 @@ export interface ServerPluginChatsApi {
         newChatFile: string;
         updatedGroup: Record<string, unknown> | null;
         sourceIntegrity: string;
+        branchIntegrity: string;
         sourceMessageExtra: Record<string, unknown>;
     }>;
     convertSoloChatToGroup(

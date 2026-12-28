@@ -301,6 +301,7 @@ async function executeAtomicChatBranch({
     }
 
     const sourceIntegrity = typeof data?.sourceIntegrity === 'string' ? data.sourceIntegrity.trim() : '';
+    const branchIntegrity = typeof data?.branchIntegrity === 'string' ? data.branchIntegrity.trim() : '';
     if (sourceIntegrity) {
         const activeTarget = resolveChatStateTarget();
         applyIntegrityFromWritePayloadToTarget({ integrity: sourceIntegrity }, activeTarget, chat_metadata);
@@ -309,10 +310,14 @@ async function executeAtomicChatBranch({
     } else {
         await refreshChatWriteSnapshotsFromServer();
     }
-    return createdName;
+    return {
+        createdName,
+        sourceIntegrity,
+        branchIntegrity,
+    };
 }
 
-async function emitBranchCreatedEvent(mesId, createdName) {
+async function emitBranchCreatedEvent(mesId, createdName, { sourceIntegrity = '', branchIntegrity = '' } = {}) {
     const { sourceTarget, targetTarget } = buildBranchChatStateTarget(createdName);
     const assistantMessageCount = countAssistantMessagesThroughIndex(mesId);
     if (sourceTarget && targetTarget) {
@@ -322,6 +327,8 @@ async function emitBranchCreatedEvent(mesId, createdName) {
             assistantMessageCount,
             sourceTarget,
             targetTarget,
+            ...(sourceIntegrity ? { sourceIntegrity } : {}),
+            ...(branchIntegrity ? { branchIntegrity } : {}),
         };
         await settleBranchCreated(branchPayload);
         await eventSource.emit(event_types.CHAT_BRANCH_CREATED, branchPayload);
@@ -348,19 +355,19 @@ export async function createBranch(mesId, { swipeId = null } = {}) {
         return;
     }
 
-    const name = await executeAtomicChatBranch({
+    const branchResult = await executeAtomicChatBranch({
         mesId,
         mode: 'branch',
         swipeId: selectedSwipeId,
         title: 'Branch creation failed',
         fallbackErrorMessage: 'Could not create branch.',
     });
-    if (!name) {
+    if (!branchResult?.createdName) {
         return;
     }
 
-    await emitBranchCreatedEvent(mesId, name);
-    return name;
+    await emitBranchCreatedEvent(mesId, branchResult.createdName, branchResult);
+    return branchResult.createdName;
 }
 
 /**
@@ -398,7 +405,7 @@ export async function createNewBookmark(mesId, { forceName = null } = {}) {
         return null;
     }
 
-    const createdName = await executeAtomicChatBranch({
+    const branchResult = await executeAtomicChatBranch({
         mesId,
         mode: 'checkpoint',
         targetChatFile: name,
@@ -406,12 +413,13 @@ export async function createNewBookmark(mesId, { forceName = null } = {}) {
         title: 'Create Checkpoint',
         fallbackErrorMessage: 'Checkpoint could not be created.',
     });
-    if (!createdName) {
+    if (!branchResult?.createdName) {
         return null;
     }
 
+    const { createdName } = branchResult;
     await saveItemizedPrompts(createdName);
-    await emitBranchCreatedEvent(mesId, createdName);
+    await emitBranchCreatedEvent(mesId, createdName, branchResult);
 
     const mes = $(`.mes[mesid="${mesId}"]`);
     updateBookmarkDisplay(mes, createdName);

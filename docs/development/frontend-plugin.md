@@ -275,6 +275,8 @@ The second argument `type` of `MESSAGE_RECEIVED` indicates the source of the mes
     avatar_url?: string,
     file_name?: string,
   },
+  sourceIntegrity?: string,       // Source chat integrity UUID when available
+  branchIntegrity?: string,       // Newly minted branch or checkpoint integrity UUID when available
 }
 ```
 

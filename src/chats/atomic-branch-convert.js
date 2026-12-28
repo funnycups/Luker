@@ -506,6 +506,7 @@ export async function branchChatAtomic(
                     newChatFile,
                     updatedGroup,
                     sourceIntegrity: savedSourceIntegrity,
+                    branchIntegrity: savedBranchIntegrity,
                     sourceMessageExtra: cloneJsonRecord(nextExtra),
                 };
             }),

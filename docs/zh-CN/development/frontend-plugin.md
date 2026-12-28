@@ -269,6 +269,8 @@ Luker 的事件监听器按以下优先级顺序**串行**执行（每个监听�
     avatar_url?: string,
     file_name?: string,
   },
+  sourceIntegrity?: string,       // 源聊天的 integrity UUID
+  branchIntegrity?: string,       // 新分支或检查点的 integrity UUID
 }
 ```
 

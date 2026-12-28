@@ -832,6 +832,9 @@ describe.each([
         expect(branched.newChatFile).toBe('scene-branch');
         expect(typeof branched.sourceIntegrity).toBe('string');
         expect(branched.sourceIntegrity.length).toBeGreaterThan(0);
+        expect(typeof branched.branchIntegrity).toBe('string');
+        expect(branched.branchIntegrity.length).toBeGreaterThan(0);
+        expect(branched.branchIntegrity).not.toBe(branched.sourceIntegrity);
 
         const renamedChat = await context.chats.renameChatAtomic(owner, {
             avatarUrl: 'Aria.png',
