@@ -29,6 +29,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Persisted intermediate tool execution progress and undo diffs incrementally during AI Assistant, Image Studio, and CardApp Studio runs so follow-up messages continue from saved steps after errors or disconnects.
 - Added conversation export and import for AI Assistant, Image Studio, and CardApp Studio, exporting text-only sessions as JSON and bundling attached files or generated studio images as self-contained ZIP archives.
 - Expanded AI Assistant's virtual filesystem and live interface sync to cover user and built-in themes, custom CSS, cross-character and group chat histories, editable chat logs, floor-state commit logs, character creation and deletion with Trash-backed undo, CardApp workspace files, atomic world book renaming, fonts, backgrounds, avatars, sprites, runtime source views, and administrator server configuration.
+- Stored AI Assistant conversations in global state across chat switches while keeping legacy chat, character, and preset conversations readable in their original context.
 
 ### CardApp Studio
 

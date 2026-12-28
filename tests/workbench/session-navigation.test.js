@@ -194,13 +194,21 @@ describe('Ask page runId isolation across session switch & history cleanup', () 
         expect(lastMessages.some(m => m.role === 'assistant' && m.content === 'Old A')).toBe(true);
     });
 
-    test('switching away from a brand-new session while store.create is awaiting and switching Luker chats mid-flight isolate targets and views', async () => {
-        const byChat = new Map();
-        const keyOf = (scope) => (scope?.target ? `${scope.target.avatar_url}:${scope.target.file_name}` : 'active');
+    test('switching away from a brand-new session while store.create is awaiting isolates views and keeps global Ask sessions across chat switches', async () => {
+        const byScope = new Map();
+        const keyOf = (scope) => {
+            const kind = String(scope?.scope || 'global');
+            if (kind === 'chat') {
+                return scope?.target ? `chat:${scope.target.avatar_url}:${scope.target.file_name}` : 'chat:active';
+            }
+            if (kind === 'character') return `character:${scope?.avatar || ''}`;
+            if (kind === 'preset') return `preset:${scope?.target?.name || ''}`;
+            return 'global';
+        };
         const ensureBucket = (scope) => {
             const k = keyOf(scope);
-            if (!byChat.has(k)) byChat.set(k, []);
-            return byChat.get(k);
+            if (!byScope.has(k)) byScope.set(k, []);
+            return byScope.get(k);
         };
 
         let resolveCreate;
@@ -214,8 +222,8 @@ describe('Ask page runId isolation across session switch & history cleanup', () 
 
         const chat1Existing = { id: 's_c1_existing', kind: 'ask', title: 'Existing C1', createdAt: 1, updatedAt: 10, turns: [{ role: 'user', text: 'Existing Q', at: 1 }, { role: 'ai', answer: 'Existing A', at: 2 }] };
         const chat2Existing = { id: 's_c2_existing', kind: 'ask', title: 'Existing C2', createdAt: 1, updatedAt: 20, turns: [{ role: 'user', text: 'C2 Q', at: 1 }, { role: 'ai', answer: 'C2 A', at: 2 }] };
-        byChat.set('alice.png:chat1.jsonl', [chat1Existing]);
-        byChat.set('alice.png:chat2.jsonl', [chat2Existing]);
+        byScope.set('chat:alice.png:chat1.jsonl', [chat1Existing]);
+        byScope.set('chat:alice.png:chat2.jsonl', [chat2Existing]);
 
         const sessions = {
             list: jest.fn(async (kind = null, scope = {}) => ensureBucket(scope).filter(s => !kind || s.kind === kind).map(s => JSON.parse(JSON.stringify(s)))),
@@ -224,7 +232,7 @@ describe('Ask page runId isolation across session switch & history cleanup', () 
                 return hit ? JSON.parse(JSON.stringify(hit)) : null;
             }),
             create: jest.fn(async (fields, scope = {}) => {
-                const created = { id: 's_new_c1', title: '', createdAt: 2, updatedAt: 30, turns: [], ...fields };
+                const created = { id: 's_new_global', title: '', createdAt: 2, updatedAt: 30, turns: [], ...fields };
                 await new Promise((r) => { resolveCreate = r; });
                 ensureBucket(scope).unshift(JSON.parse(JSON.stringify(created)));
                 return JSON.parse(JSON.stringify(created));
@@ -262,14 +270,14 @@ describe('Ask page runId isolation across session switch & history cleanup', () 
         await page.show();
         await flushMicrotasks();
 
-        // Start a brand-new conversation (session === null) on Chat 1
+        // Start a brand-new conversation (session === null) while on Chat 1; it persists to global scope
         const textarea = page.el.querySelector('textarea.wb-input');
         const sendBtn = page.el.querySelector('button.wb-send');
         textarea.value = 'New question on Chat 1';
         sendBtn.click();
         await flushMicrotasks();
 
-        // While store.create is still awaiting, switch to chat1Existing
+        // While store.create is still awaiting, switch to legacy chat1Existing
         const sel = page.el.querySelector('select.wb-chat-hist');
         sel.value = chat1Existing.id;
         sel.dispatchEvent(new Event('change'));
@@ -294,21 +302,23 @@ describe('Ask page runId isolation across session switch & history cleanup', () 
         await flushMicrotasks();
         await flushMicrotasks();
 
-        // Session resets off Chat 1's old session and history dropdown now lists Chat 2's session
+        // Legacy Chat 1 session resets off view; dropdown now lists the new global session + legacy Chat 2 session (not legacy Chat 1)
         expect(page.el.textContent).not.toContain('Existing A');
         const optionsAfterSwitch = [...page.el.querySelectorAll('select.wb-chat-hist option')].map(o => o.value);
+        expect(optionsAfterSwitch).toContain('s_new_global');
         expect(optionsAfterSwitch).toContain('s_c2_existing');
         expect(optionsAfterSwitch).not.toContain('s_c1_existing');
 
-        // Complete the in-flight AI request from Chat 1: must persist to Chat 1's explicit target, never Chat 2, and leave Chat 2 view clean
-        resolveAi({ text: 'Answer for Chat 1', calls: [] });
+        // Complete the in-flight AI request: persists to global bucket and does not hijack the empty view
+        resolveAi({ text: 'Answer saved globally', calls: [] });
         await flushMicrotasks();
         await flushMicrotasks();
 
-        const chat1Stored = byChat.get('alice.png:chat1.jsonl').find(s => s.id === 's_new_c1');
-        expect(chat1Stored?.turns?.at(-1)?.answer).toBe('Answer for Chat 1');
-        expect(byChat.get('alice.png:chat2.jsonl').some(s => s.id === 's_new_c1')).toBe(false);
-        expect(page.el.textContent).not.toContain('Answer for Chat 1');
+        const globalStored = (byScope.get('global') || []).find(s => s.id === 's_new_global');
+        expect(globalStored?.turns?.at(-1)?.answer).toBe('Answer saved globally');
+        expect((byScope.get('chat:alice.png:chat1.jsonl') || []).some(s => s.id === 's_new_global')).toBe(false);
+        expect((byScope.get('chat:alice.png:chat2.jsonl') || []).some(s => s.id === 's_new_global')).toBe(false);
+        expect(page.el.textContent).not.toContain('Answer saved globally');
     });
 
     test('syncScopeChange clears stale recentSessions before refreshRecent resolves', async () => {
@@ -680,6 +690,14 @@ describe('Ask page runId isolation across session switch & history cleanup', () 
                     { role: 'ai', text: 'Global reply', reads: 1, at: 2 },
                 ],
             }, { scope: 'global' });
+            const globalAsk = await sessions.create({
+                kind: 'ask',
+                title: 'Global Ask',
+                turns: [
+                    { role: 'user', text: 'Global Q', at: 1 },
+                    { role: 'ai', answer: 'Global ask reply', at: 2 },
+                ],
+            }, { scope: 'global' });
 
             const sentMessages = [];
             const app = {
@@ -713,8 +731,9 @@ describe('Ask page runId isolation across session switch & history cleanup', () 
             await page.show();
             await flushMicrotasks();
 
-            // 1. All 4 buckets appear in the history dropdown while chat is open
+            // 1. All 4 buckets (including global ask + legacy chat ask + legacy iterate buckets) appear in the history dropdown while chat is open
             const optionIds = [...page.el.querySelectorAll('select.wb-chat-hist option')].map(o => o.value);
+            expect(optionIds).toContain(globalAsk.id);
             expect(optionIds).toContain(chatAsk.id);
             expect(optionIds).toContain(charIter.id);
             expect(optionIds).toContain(presetIter.id);
@@ -761,7 +780,7 @@ describe('Ask page runId isolation across session switch & history cleanup', () 
         }
     });
 
-    test('forking (Branch from here / Edit and ask) a character-bucket legacy iterate session writes the new ask branch into current primary chat scope, stays visible after refreshRecent, supports follow-up, and reclaims cloned attachments on delete', async () => {
+    test('forking (Branch from here / Edit and ask) a character-bucket legacy iterate session writes the new ask branch into global scope, stays visible after refreshRecent, supports follow-up, and reclaims cloned attachments on delete', async () => {
         const buckets = {
             global: new Map(),
             character: new Map(),
@@ -906,7 +925,7 @@ describe('Ask page runId isolation across session switch & history cleanup', () 
             branchBtn.click();
             await new Promise(r => setTimeout(r, 30));
 
-            // 1. Cloned attachment was created, and the new ask branch lives in the active chat bucket (never stranded in character bucket)
+            // 1. Cloned attachment was created, and the new ask branch lives in global scope (never stranded in character or chat bucket)
             expect(copiedAttachments).toEqual(['/user/images/_ai_attachments/fork_copy_1.png']);
             const branchedId = selectEl().value;
             expect(branchedId).toBeTruthy();
@@ -917,34 +936,35 @@ describe('Ask page runId isolation across session switch & history cleanup', () 
             expect(optionValuesAfterFork).toContain(charIter.id);
 
             expect(buckets.character.has(`alice.png::${sessionBodyNamespace(branchedId)}`)).toBe(false);
-            const chatBodyKey = `${JSON.stringify(chatTarget)}::${sessionBodyNamespace(branchedId)}`;
-            expect(buckets.chat.has(chatBodyKey)).toBe(true);
-            expect(buckets.chat.get(chatBodyKey).kind).toBe('ask');
-            expect(buckets.chat.get(chatBodyKey).turns[0].attachments[0].path).toBe('/user/images/_ai_attachments/fork_copy_1.png');
+            expect(buckets.chat.has(`${JSON.stringify(chatTarget)}::${sessionBodyNamespace(branchedId)}`)).toBe(false);
+            const globalBodyKey = sessionBodyNamespace(branchedId);
+            expect(buckets.global.has(globalBodyKey)).toBe(true);
+            expect(buckets.global.get(globalBodyKey).kind).toBe('ask');
+            expect(buckets.global.get(globalBodyKey).turns[0].attachments[0].path).toBe('/user/images/_ai_attachments/fork_copy_1.png');
 
-            // 2. Follow-up question on the forked branch succeeds and persists to the active chat bucket
+            // 2. Follow-up question on the forked branch succeeds and persists to global bucket
             const textarea = page.el.querySelector('textarea.wb-input');
             const sendBtn = page.el.querySelector('button.wb-send');
-            textarea.value = 'Continue in new chat-scoped branch';
+            textarea.value = 'Continue in new global branch';
             sendBtn.click();
             await new Promise(r => setTimeout(r, 30));
 
             expect(sentMessages).toHaveLength(1);
             expect(sentMessages[0].some(m => m.role === 'assistant' && m.content === 'Original character-bucket iterate answer')).toBe(true);
-            expect(buckets.chat.get(chatBodyKey).turns.some(t => t.answer === 'Reply on forked ask branch')).toBe(true);
+            expect(buckets.global.get(globalBodyKey).turns.some(t => t.answer === 'Reply on forked ask branch')).toBe(true);
 
             // Both branch and original remain visible in dropdown after follow-up refreshRecent()
             const optionValuesAfterFollowUp = [...selectEl().querySelectorAll('option')].map(o => o.value);
             expect(optionValuesAfterFollowUp).toContain(branchedId);
             expect(optionValuesAfterFollowUp).toContain(charIter.id);
 
-            // 3. Deleting the forked branch deletes it from chat bucket and reclaims its cloned attachment, leaving original iterate session & attachment untouched
+            // 3. Deleting the forked branch deletes it from global bucket and reclaims its cloned attachment, leaving original iterate session & attachment untouched
             page.el.querySelector('.wb-chat-del').click();
             await flushMicrotasks();
             document.body.querySelector('.lw-dialog-foot .lw-btn.is-danger').click();
             await new Promise(r => setTimeout(r, 30));
 
-            expect(buckets.chat.has(chatBodyKey)).toBe(false);
+            expect(buckets.global.has(globalBodyKey)).toBe(false);
             expect(deletedAttachments).toEqual(['/user/images/_ai_attachments/fork_copy_1.png']);
             expect(buckets.character.has(`alice.png::${sessionBodyNamespace(charIter.id)}`)).toBe(true);
 
@@ -955,7 +975,7 @@ describe('Ask page runId isolation across session switch & history cleanup', () 
         }
     });
 
-    test('Ask page show() resets stale session when character or chat changed while hidden', async () => {
+    test('Ask page show() keeps global sessions across chat changes while resetting out-of-context legacy chat sessions', async () => {
         const origFetch = globalThis.fetch;
         globalThis.fetch = jest.fn(async (url, init = {}) => {
             const body = init.body ? JSON.parse(init.body) : {};
@@ -972,6 +992,21 @@ describe('Ask page runId isolation across session switch & history cleanup', () 
             let activeChatFile = 'alice-chat-1';
             const byScope = new Map();
             const scopeKeyOf = (opts) => JSON.stringify(opts || {});
+
+            const legacyAliceChatScope = {
+                scope: 'chat',
+                target: { is_group: false, avatar_url: 'alice.png', file_name: 'alice-chat-1' },
+            };
+            byScope.set(scopeKeyOf(legacyAliceChatScope), [{
+                id: 'legacy_alice_chat_sess',
+                kind: 'ask',
+                title: 'Legacy Alice Chat Session',
+                updatedAt: 50,
+                turns: [
+                    { role: 'user', text: 'Legacy chat Q', at: 1 },
+                    { role: 'ai', answer: 'Legacy reply bound to Alice chat', at: 2 },
+                ],
+            }]);
 
             const page = createAskPage({
                 sessions: {
@@ -1032,6 +1067,7 @@ describe('Ask page runId isolation across session switch & history cleanup', () 
             });
             document.body.appendChild(page.el);
 
+            // 1. New global Ask session stays active when switching character/chat while hidden
             await page.show({});
             await flush();
             page.el.querySelector('textarea.wb-input').value = 'Question on Alice';
@@ -1043,8 +1079,25 @@ describe('Ask page runId isolation across session switch & history cleanup', () 
             activeChatFile = 'bob-chat-1';
             await page.show({});
             await flush();
+            expect(page.el.textContent).toContain('Answer for alice.png');
 
-            expect(page.el.textContent).not.toContain('Answer for alice.png');
+            // 2. Selecting a legacy chat-scoped session and switching chats resets it once out of context
+            activeAvatar = 'alice.png';
+            activeChatFile = 'alice-chat-1';
+            await page.show({});
+            await flush();
+            const sel = page.el.querySelector('select.wb-chat-hist');
+            sel.value = 'legacy_alice_chat_sess';
+            sel.dispatchEvent(new Event('change'));
+            await flush();
+            expect(page.el.textContent).toContain('Legacy reply bound to Alice chat');
+
+            activeAvatar = 'bob.png';
+            activeChatFile = 'bob-chat-1';
+            await page.show({});
+            await flush();
+            expect(page.el.textContent).not.toContain('Legacy reply bound to Alice chat');
+
             page.destroy();
         } finally {
             globalThis.fetch = origFetch;

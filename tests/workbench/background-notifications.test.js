@@ -573,11 +573,11 @@ describe('workbench AI Assistant background notifications', () => {
         }
     });
 
-    test('C1 & I1: cross-chat View jump survives a slower loadSnapshot() and unpins when user later switches to Chat C', async () => {
+    test('C1 & I1: cross-chat View jump survives a slower loadSnapshot() and keeps global session active across further chat switches, while unpinning legacy chat-scoped sessions on Chat C', async () => {
         let resolveAi;
         let pendingLoadResolvers = [];
         let holdLoadSnapshot = false;
-        const { wb, source, switchChat } = mountAskWorkbench({
+        const { wb, source, sessions, switchChat } = mountAskWorkbench({
             aiRequestImpl: () => new Promise((resolve) => { resolveAi = resolve; }),
         });
         const origLoad = source.loadSnapshot;
@@ -589,6 +589,7 @@ describe('workbench AI Assistant background notifications', () => {
         });
 
         try {
+            // Part 1: New global Ask session survives slower loadSnapshot() and remains open across Chat C
             await wb.open({ page: 'ask' });
             await flushMicrotasks();
 
@@ -596,12 +597,11 @@ describe('workbench AI Assistant background notifications', () => {
             document.querySelector('.wb-send').click();
             await flushMicrotasks();
 
-            // Collapse and switch to Chat B; hold loadSnapshot so store.get() beats loadSnapshot()
             wb.collapse();
             switchChat('chat-b.jsonl', 'bob.png');
             holdLoadSnapshot = true;
 
-            resolveAi({ text: 'Chat A surviving reply.', calls: [] });
+            resolveAi({ text: 'Global surviving reply.', calls: [] });
             await flushMicrotasks();
             await flushMicrotasks();
 
@@ -611,22 +611,62 @@ describe('workbench AI Assistant background notifications', () => {
             await flushMicrotasks();
             await flushMicrotasks();
 
-            // Chat A reply is visible while loadSnapshot is still pending
-            expect(document.querySelector('.wb-chat-body')?.textContent).toContain('Chat A surviving reply.');
+            expect(document.querySelector('.wb-chat-body')?.textContent).toContain('Global surviving reply.');
 
-            // Now release the delayed loadSnapshot() for Chat B -> must NOT wipe Chat A
             holdLoadSnapshot = false;
             for (const r of pendingLoadResolvers.splice(0)) r();
             await flushMicrotasks();
             await flushMicrotasks();
-            expect(document.querySelector('.wb-chat-body')?.textContent).toContain('Chat A surviving reply.');
+            expect(document.querySelector('.wb-chat-body')?.textContent).toContain('Global surviving reply.');
 
-            // Now user switches to Chat C -> must unpin Chat A and reset to Chat C empty view
             switchChat('chat-c.jsonl', 'carol.png');
             await wb.reload();
             await flushMicrotasks();
             await flushMicrotasks();
-            expect(document.querySelector('.wb-chat-body')?.textContent).not.toContain('Chat A surviving reply.');
+            expect(document.querySelector('.wb-chat-body')?.textContent).toContain('Global surviving reply.');
+
+            // Part 2: Legacy chat-scoped session pinned on Chat B unpins when switching to Chat C
+            switchChat('chat-a.jsonl', 'alice.png');
+            const legacyChatA = await sessions.create({
+                kind: 'ask',
+                title: 'Legacy Chat A Session',
+                turns: [
+                    { role: 'user', text: 'Old Chat A question', at: 1 },
+                    { role: 'ai', answer: 'Old Chat A answer', at: 2 },
+                ],
+            }, { scope: 'chat', target: { is_group: false, avatar_url: 'alice.png', file_name: 'chat-a.jsonl' } });
+            await wb.open({ page: 'ask', sessionId: legacyChatA.id });
+            await flushMicrotasks();
+            document.querySelector('.wb-input').value = 'Follow up on legacy Chat A';
+            document.querySelector('.wb-send').click();
+            await flushMicrotasks();
+
+            wb.collapse();
+            switchChat('chat-b.jsonl', 'bob.png');
+            holdLoadSnapshot = true;
+
+            resolveAi({ text: 'Legacy Chat A reply.', calls: [] });
+            await flushMicrotasks();
+            await flushMicrotasks();
+
+            const legacyNotice = document.querySelector('.wb-notice[data-notice-kind="ask"]');
+            expect(legacyNotice).not.toBeNull();
+            legacyNotice.querySelector('[data-wb-notice-action="open"]').click();
+            await flushMicrotasks();
+            await flushMicrotasks();
+            expect(document.querySelector('.wb-chat-body')?.textContent).toContain('Legacy Chat A reply.');
+
+            holdLoadSnapshot = false;
+            for (const r of pendingLoadResolvers.splice(0)) r();
+            await flushMicrotasks();
+            await flushMicrotasks();
+            expect(document.querySelector('.wb-chat-body')?.textContent).toContain('Legacy Chat A reply.');
+
+            switchChat('chat-c.jsonl', 'carol.png');
+            await wb.reload();
+            await flushMicrotasks();
+            await flushMicrotasks();
+            expect(document.querySelector('.wb-chat-body')?.textContent).not.toContain('Legacy Chat A reply.');
         } finally {
             wb.close();
         }

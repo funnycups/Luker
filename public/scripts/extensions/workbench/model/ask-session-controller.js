@@ -65,6 +65,7 @@ export function createAskSessionController({
     const sessionScopes = new Map();
     let selectionVersion = 0;
     let pendingNewSelection = -1;
+    let pendingNewScope = null;
     const activeRuns = new Map();
     const pendingSessions = new Set();
     let compacting = false;
@@ -148,21 +149,34 @@ export function createAskSessionController({
         const nextKey = activeContextKey();
         const pinned = isPinnedInContext(nextKey);
         if (nextKey === activeScopeKey) {
-            return { changed: false, pinned, nextKey };
+            return { changed: false, pinned, sessionCleared: false, nextKey };
         }
         activeScopeKey = nextKey;
+        const keepSession = Boolean(
+            pinned
+            || (session && isScopeInCurrentContext(scopeOf(session))),
+        );
+        const keepPendingNew = Boolean(
+            !session
+            && pendingNewSelection === selectionVersion
+            && pendingNewScope
+            && isScopeInCurrentContext(pendingNewScope),
+        );
+        recentSessions = recentSessions.filter(s => isScopeInCurrentContext(scopeOf(s)));
         if (pinned) {
-            recentSessions = [];
-            return { changed: true, pinned: true, nextKey };
+            return { changed: true, pinned: true, sessionCleared: false, nextKey };
         }
         pinnedForeignSessionId = '';
         pinnedFromContextKey = '';
-        selectionVersion += 1;
-        if (session && !isScopeInCurrentContext(scopeOf(session))) {
-            session = null;
+        let sessionCleared = false;
+        if (!keepSession && !keepPendingNew) {
+            selectionVersion += 1;
+            if (session) {
+                session = null;
+                sessionCleared = true;
+            }
         }
-        recentSessions = [];
-        return { changed: true, pinned: false, nextKey };
+        return { changed: true, pinned: false, sessionCleared, nextKey };
     }
 
     /**
@@ -193,13 +207,19 @@ export function createAskSessionController({
         const releaseLocks = () => {
             if (released) return;
             released = true;
-            if (pendingNewSelection === selection) pendingNewSelection = -1;
+            if (pendingNewSelection === selection) {
+                pendingNewSelection = -1;
+                pendingNewScope = null;
+            }
             if (ownerId) pendingSessions.delete(ownerId);
             if (runId) activeRuns.delete(runId);
         };
 
         if (ownerId) pendingSessions.add(ownerId);
-        else pendingNewSelection = selection;
+        else {
+            pendingNewSelection = selection;
+            pendingNewScope = ownerScope;
+        }
         onLockChange?.();
 
         try {
@@ -217,7 +237,10 @@ export function createAskSessionController({
             ownerId = owner.id;
             pendingSessions.add(ownerId);
             sessionScopes.set(ownerId, { kind: owner.kind || 'ask', scopeOpts: ownerScope });
-            if (pendingNewSelection === selection) pendingNewSelection = -1;
+            if (pendingNewSelection === selection) {
+                pendingNewSelection = -1;
+                pendingNewScope = null;
+            }
             if (!startingSession && stillViewingStart()) session = owner;
 
             const started = await store.get(ownerId, ownerScope);

@@ -370,7 +370,13 @@ export function createAskPage(app) {
         return null;
     }
 
+    const GLOBAL_SCOPE = Object.freeze({ scope: 'global' });
+
     function currentScope() {
+        return GLOBAL_SCOPE;
+    }
+
+    function currentChatScope() {
         const snap = app.snapshot?.();
         const ctx = getCtx();
         const resolved = validChatTarget(ctx?.resolveChatStateTarget?.()) || validChatTarget(snap?.chat?.target);
@@ -388,7 +394,7 @@ export function createAskPage(app) {
         }
         const rawChatId = ctx?.getCurrentChatId?.();
         const hasChatId = Boolean(snap?.chat?.chatId || (typeof rawChatId === 'string' && rawChatId));
-        return hasChatId ? { scope: 'chat' } : { scope: 'global' };
+        return hasChatId ? { scope: 'chat' } : null;
     }
 
     function currentCharAvatar() {
@@ -415,7 +421,7 @@ export function createAskPage(app) {
         return null;
     }
 
-    function relatedLegacyIterateScopes(primaryScope = currentScope()) {
+    function relatedLegacyScopes(primaryScope = currentScope()) {
         const seen = new Set([scopeKey(primaryScope)]);
         const extras = [];
         const addIfNew = (candidate) => {
@@ -426,17 +432,18 @@ export function createAskPage(app) {
                 extras.push(candidate);
             }
         };
+        const chatScope = currentChatScope();
+        if (chatScope) addIfNew(chatScope);
         const avatar = currentCharAvatar();
         if (avatar) addIfNew({ scope: 'character', avatar });
         const ref = currentPresetRef();
         if (ref) addIfNew({ scope: 'preset', target: ref });
-        addIfNew({ scope: 'global' });
         return extras;
     }
 
     function allActiveContextScopes() {
         const primary = currentScope();
-        return [primary, ...relatedLegacyIterateScopes(primary)];
+        return [primary, ...relatedLegacyScopes(primary)];
     }
 
     function activeContextKey() {
@@ -620,7 +627,7 @@ export function createAskPage(app) {
 
     async function refreshRecent() {
         const primaryScope = currentScope();
-        const extraScopes = relatedLegacyIterateScopes(primaryScope);
+        const extraScopes = relatedLegacyScopes(primaryScope);
         const key = activeContextKey();
         const ver = ++refreshVersion;
         if (!store) {
@@ -630,7 +637,7 @@ export function createAskPage(app) {
         try {
             const [primaryRes, ...extraResults] = await Promise.allSettled([
                 store.list(null, primaryScope),
-                ...extraScopes.map(sOpts => store.list('iterate', sOpts)),
+                ...extraScopes.map(sOpts => store.list(null, sOpts)),
             ]);
             if (ver !== refreshVersion || key !== sessionCtrl.getActiveScopeKey()) return;
             if (primaryRes.status === 'rejected') {
@@ -654,16 +661,16 @@ export function createAskPage(app) {
                 if (res.status === 'rejected') {
                     const err = res.reason;
                     if (err?.code !== 'unsupported' && err?.code !== 'unavailable') {
-                        console.error(`[workbench/ask] Failed to list legacy iterate sessions for scope "${scopeKey(extraScope)}":`, err);
+                        console.error(`[workbench/ask] Failed to list legacy sessions for scope "${scopeKey(extraScope)}":`, err);
                     }
                     continue;
                 }
                 const list = (Array.isArray(res.value) ? res.value : [])
-                    .filter(s => s && s.id && s.kind === 'iterate');
+                    .filter(s => s && s.id && (!s.kind || s.kind === 'ask' || s.kind === 'iterate'));
                 for (const s of list) {
                     if (seenIds.has(s.id)) continue;
                     seenIds.add(s.id);
-                    sessionCtrl.setSessionScope(s.id, { kind: 'iterate', scopeOpts: extraScope });
+                    sessionCtrl.setSessionScope(s.id, { kind: s.kind || 'ask', scopeOpts: extraScope });
                     merged.push(s);
                 }
             }
@@ -2072,15 +2079,10 @@ export function createAskPage(app) {
     async function syncScopeChange({ fetchRecent = true } = {}) {
         const res = sessionCtrl.syncScopeChange();
         if (!res.changed) return;
-        if (res.pinned) {
-            if (!fetchRecent) return;
-            paintHead();
-            await refreshRecent();
-            if (sessionCtrl.getActiveScopeKey() === res.nextKey) paintHead();
-            return;
-        }
         if (!fetchRecent) return;
-        paintBody({ scroll: 'bottom' });
+        if (res.sessionCleared) {
+            paintBody({ scroll: 'bottom' });
+        }
         paintHead();
         await refreshRecent();
         if (sessionCtrl.getActiveScopeKey() === res.nextKey) paintHead();
@@ -2177,10 +2179,15 @@ export function createAskPage(app) {
             if (
                 !hasExplicitSessionId
                 && !keepPinnedForeign
-                && ((prevKey && prevKey !== nextKey) || (currentSession && !isScopeInCurrentContext(scopeOf(currentSession))))
+                && currentSession
+                && !isScopeInCurrentContext(scopeOf(currentSession))
             ) {
                 sessionCtrl.resetSelection();
-                sessionCtrl.setRecentSessions([]);
+            }
+            if (!hasExplicitSessionId && prevKey && prevKey !== nextKey) {
+                sessionCtrl.setRecentSessions(
+                    sessionCtrl.getRecentSessions().filter(s => isScopeInCurrentContext(scopeOf(s))),
+                );
             }
             if (o.newSession) {
                 sessionCtrl.resetSelection({ pendingId: hasExplicitSessionId ? o.sessionId.trim() : '' });
