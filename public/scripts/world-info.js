@@ -67,6 +67,8 @@ import {
     computeNextBatchRange,
     getProgressiveObserverAnchorIndex,
     computeReorderedPageUids,
+    hasCrossedDragActivationDistance,
+    resolveWorldInfoIndicatorDropTarget,
     batchResizeTextareas,
     runAfterPaintOrWhenHidden,
 } from './lib/world-info-render-helpers.js';
@@ -3103,15 +3105,32 @@ async function resetWorldInfoTextareaHeights(textareas, { preserveScroll = true 
     });
 }
 
-function getWorldInfoPointerXY(event) {
-    const touches = event?.touches;
-    if (touches?.length) {
-        return { x: touches[0].clientX, y: touches[0].clientY };
+function findMatchingTouch(touchList, identifier) {
+    if (!touchList?.length) {
+        return null;
     }
 
-    const changedTouches = event?.changedTouches;
-    if (changedTouches?.length) {
-        return { x: changedTouches[0].clientX, y: changedTouches[0].clientY };
+    if (identifier === null || identifier === undefined) {
+        return touchList[0];
+    }
+
+    for (let i = 0; i < touchList.length; i++) {
+        if (touchList[i].identifier === identifier) {
+            return touchList[i];
+        }
+    }
+
+    return null;
+}
+
+function getWorldInfoPointerXY(event, touchIdentifier = null) {
+    if (String(event?.type || '').startsWith('touch')) {
+        const touch = findMatchingTouch(event.touches, touchIdentifier)
+            || findMatchingTouch(event.changedTouches, touchIdentifier);
+        if (!touch) {
+            return null;
+        }
+        return { x: touch.clientX, y: touch.clientY };
     }
 
     return {
@@ -3147,42 +3166,27 @@ function createWorldInfoDropIndicator(listRect, topPx) {
     indicator.style.background = 'var(--SmartThemeQuoteColor)';
     indicator.style.opacity = '0.75';
     indicator.style.pointerEvents = 'none';
+    indicator.style.display = 'none';
     indicator.style.zIndex = String(WORLD_INFO_INDICATOR_DRAG_Z_INDEX);
     document.body.appendChild(indicator);
     return indicator;
 }
 
-function getWorldInfoEntryAtPoint(listEl, draggedEl, x, y) {
-    let hit = null;
-    try {
-        hit = document.elementFromPoint(x, y);
-    } catch {
-        hit = null;
+function getWorldInfoListEntries(listEl) {
+    const entries = [];
+    for (const child of listEl.children) {
+        if (child instanceof HTMLElement && child.classList.contains('world_entry')) {
+            entries.push(child);
+        }
     }
-
-    if (!(hit instanceof Element)) {
-        return null;
-    }
-
-    const entry = hit.closest('.world_entry');
-    if (!(entry instanceof HTMLElement) || entry === draggedEl) {
-        return null;
-    }
-
-    return entry.closest('#world_popup_entries_list') === listEl ? entry : null;
-}
-
-function getWorldInfoFirstLastEntry(listEl, draggedEl) {
-    const allEntries = Array.from(listEl.querySelectorAll('.world_entry'))
-        .filter(entry => entry instanceof HTMLElement && entry !== draggedEl);
-
-    return {
-        first: allEntries[0] || null,
-        last: allEntries.length ? allEntries[allEntries.length - 1] : null,
-    };
+    return entries;
 }
 
 function updateWorldInfoIndicatorTarget(drag) {
+    if (!drag.started || !drag.indicatorEl) {
+        return;
+    }
+
     try {
         drag.listRect = drag.listEl.getBoundingClientRect();
         drag.viewportRect = drag.viewportEl.getBoundingClientRect();
@@ -3190,64 +3194,35 @@ function updateWorldInfoIndicatorTarget(drag) {
         // Ignore stale layout reads while the popup is closing.
     }
 
+    const entries = getWorldInfoListEntries(drag.listEl);
+    const draggedIndex = entries.indexOf(drag.draggedEl);
+    const target = resolveWorldInfoIndicatorDropTarget({
+        entryCount: entries.length,
+        draggedIndex,
+        pointerY: drag.lastY,
+        getEntryBounds: (index) => entries[index].getBoundingClientRect(),
+    });
+
+    if (!target.changed || target.refIndex < 0 || target.refIndex >= entries.length) {
+        drag.refEl = null;
+        drag.hasTargetChange = false;
+        drag.indicatorEl.style.display = 'none';
+        return;
+    }
+
+    drag.refEl = entries[target.refIndex];
+    drag.insertBefore = target.insertBefore;
+    drag.hasTargetChange = true;
+
+    const clampedTop = Math.max(drag.viewportRect.top, Math.min(drag.viewportRect.bottom, target.indicatorY));
     drag.indicatorEl.style.left = `${Math.round(drag.listRect.left)}px`;
     drag.indicatorEl.style.width = `${Math.round(drag.listRect.width)}px`;
-
-    const hitEntry = getWorldInfoEntryAtPoint(drag.listEl, drag.draggedEl, drag.lastX, drag.lastY);
-    if (hitEntry) {
-        const rect = hitEntry.getBoundingClientRect();
-        drag.insertBefore = drag.lastY < (rect.top + (rect.height / 2));
-        drag.refEl = hitEntry;
-        drag.indicatorEl.style.top = `${Math.round(drag.insertBefore ? rect.top : rect.bottom)}px`;
-        return;
-    }
-
-    const { first, last } = getWorldInfoFirstLastEntry(drag.listEl, drag.draggedEl);
-    if (!first || !last) {
-        drag.refEl = null;
-        drag.insertBefore = true;
-        drag.indicatorEl.style.top = `${Math.round(drag.viewportRect.top)}px`;
-        return;
-    }
-
-    if (drag.lastY < drag.viewportRect.top) {
-        const rect = first.getBoundingClientRect();
-        drag.refEl = first;
-        drag.insertBefore = true;
-        drag.indicatorEl.style.top = `${Math.round(rect.top)}px`;
-        return;
-    }
-
-    if (drag.lastY > drag.viewportRect.bottom) {
-        const rect = last.getBoundingClientRect();
-        drag.refEl = last;
-        drag.insertBefore = false;
-        drag.indicatorEl.style.top = `${Math.round(rect.bottom)}px`;
-        return;
-    }
-
-    if (drag.refEl && drag.refEl !== drag.draggedEl && drag.refEl.isConnected) {
-        const rect = drag.refEl.getBoundingClientRect();
-        drag.indicatorEl.style.top = `${Math.round(drag.insertBefore ? rect.top : rect.bottom)}px`;
-        return;
-    }
-
-    const mid = drag.viewportRect.top + (drag.viewportRect.height / 2);
-    if (drag.lastY < mid) {
-        const rect = first.getBoundingClientRect();
-        drag.refEl = first;
-        drag.insertBefore = true;
-        drag.indicatorEl.style.top = `${Math.round(rect.top)}px`;
-    } else {
-        const rect = last.getBoundingClientRect();
-        drag.refEl = last;
-        drag.insertBefore = false;
-        drag.indicatorEl.style.top = `${Math.round(rect.bottom)}px`;
-    }
+    drag.indicatorEl.style.top = `${Math.round(clampedTop)}px`;
+    drag.indicatorEl.style.display = '';
 }
 
 function tickWorldInfoIndicatorDrag() {
-    if (!activeWorldInfoIndicatorDrag?.active) {
+    if (!activeWorldInfoIndicatorDrag?.active || !activeWorldInfoIndicatorDrag.started) {
         return;
     }
 
@@ -3286,6 +3261,42 @@ function tickWorldInfoIndicatorDrag() {
     updateWorldInfoIndicatorTarget(drag);
 }
 
+function activateWorldInfoIndicatorDrag(drag) {
+    if (drag.started || !drag.active) {
+        return;
+    }
+
+    const viewportEl = findWorldInfoScrollContainer(drag.listEl);
+    const listRect = drag.listEl.getBoundingClientRect();
+    const viewportRect = viewportEl.getBoundingClientRect();
+    const dragRect = drag.draggedEl.getBoundingClientRect();
+
+    const ghost = createWorldInfoDragGhost(drag.draggedEl);
+    const offsetX = Math.max(0, Math.min(dragRect.width, drag.startX - dragRect.left));
+    const offsetY = Math.max(0, Math.min(dragRect.height, drag.startY - dragRect.top));
+    ghost.css({
+        width: dragRect.width > 0 ? `${Math.round(dragRect.width)}px` : '',
+        transform: `translate3d(${Math.round(drag.lastX - offsetX)}px, ${Math.round(drag.lastY - offsetY)}px, 0)`,
+    });
+    document.body.appendChild(ghost[0]);
+
+    const indicator = createWorldInfoDropIndicator(listRect, dragRect.top);
+    drag.originalOpacity = drag.draggedEl.style.opacity;
+    drag.draggedEl.style.opacity = '0.35';
+
+    drag.viewportEl = viewportEl;
+    drag.listRect = listRect;
+    drag.viewportRect = viewportRect;
+    drag.offsetX = offsetX;
+    drag.offsetY = offsetY;
+    drag.ghostEl = ghost[0];
+    drag.indicatorEl = indicator;
+    drag.started = true;
+
+    updateWorldInfoIndicatorTarget(drag);
+    drag.rafId = requestAnimationFrame(tickWorldInfoIndicatorDrag);
+}
+
 async function endWorldInfoIndicatorDrag({ commit }) {
     if (!activeWorldInfoIndicatorDrag) {
         return;
@@ -3299,32 +3310,44 @@ async function endWorldInfoIndicatorDrag({ commit }) {
         try { cancelAnimationFrame(drag.rafId); } catch { /* ignore */ }
     }
 
-    try { drag.ghostEl.remove(); } catch { /* ignore */ }
-    try { drag.indicatorEl.remove(); } catch { /* ignore */ }
-
-    drag.draggedEl.style.opacity = drag.originalOpacity;
+    if (drag.ghostEl) {
+        try { drag.ghostEl.remove(); } catch { /* ignore */ }
+    }
+    if (drag.indicatorEl) {
+        try { drag.indicatorEl.remove(); } catch { /* ignore */ }
+    }
+    if (drag.started) {
+        drag.draggedEl.style.opacity = drag.originalOpacity;
+    }
 
     window.removeEventListener('mousemove', drag.onMove, true);
     window.removeEventListener('mouseup', drag.onUp, true);
     window.removeEventListener('touchmove', drag.onMove, true);
     window.removeEventListener('touchend', drag.onUp, true);
-    window.removeEventListener('touchcancel', drag.onUp, true);
+    window.removeEventListener('touchcancel', drag.onCancel, true);
+    window.removeEventListener('keydown', drag.onKeyDown, true);
+    window.removeEventListener('blur', drag.onCancel, true);
 
-    if (!commit) {
+    if (!commit || !drag.started || !drag.hasTargetChange) {
         return;
     }
 
     const ref = drag.refEl;
-    if (ref && ref !== drag.draggedEl && ref.parentElement === drag.listEl) {
-        if (drag.insertBefore) {
-            drag.listEl.insertBefore(drag.draggedEl, ref);
-        } else {
-            drag.listEl.insertBefore(drag.draggedEl, ref.nextSibling);
-        }
-    } else {
-        drag.listEl.appendChild(drag.draggedEl);
+    if (
+        drag.draggedEl.parentElement !== drag.listEl
+        || !ref
+        || ref === drag.draggedEl
+        || ref.parentElement !== drag.listEl
+    ) {
+        return;
     }
 
+    const nextNode = drag.insertBefore ? ref : ref.nextSibling;
+    if (drag.draggedEl.nextSibling === nextNode) {
+        return;
+    }
+
+    drag.listEl.insertBefore(drag.draggedEl, nextNode);
     await persistWorldInfoEntryOrder($(drag.listEl), drag.name, drag.data);
 }
 
@@ -3333,82 +3356,129 @@ function startWorldInfoIndicatorDrag(startEvent, listEl, draggedEl, name, data) 
         return;
     }
 
-    const viewportEl = findWorldInfoScrollContainer(listEl);
-    const listRect = listEl.getBoundingClientRect();
-    const viewportRect = viewportEl.getBoundingClientRect();
-    const dragRect = draggedEl.getBoundingClientRect();
-    const pointer = getWorldInfoPointerXY(startEvent);
-
-    const ghost = createWorldInfoDragGhost(draggedEl);
-    ghost.css({
-        width: dragRect.width > 0 ? `${Math.round(dragRect.width)}px` : '',
-        transform: `translate3d(${Math.round(dragRect.left)}px, ${Math.round(dragRect.top)}px, 0)`,
-    });
-    document.body.appendChild(ghost[0]);
-
-    const indicator = createWorldInfoDropIndicator(listRect, dragRect.top);
-    const offsetX = Math.max(0, Math.min(dragRect.width, pointer.x - dragRect.left));
-    const offsetY = Math.max(0, Math.min(dragRect.height, pointer.y - dragRect.top));
-    const originalOpacity = draggedEl.style.opacity;
-    draggedEl.style.opacity = '0.35';
+    const isTouch = String(startEvent?.type || '').startsWith('touch');
+    const touchIdentifier = isTouch
+        ? (startEvent.touches?.[0]?.identifier ?? startEvent.changedTouches?.[0]?.identifier ?? null)
+        : null;
+    const pointer = getWorldInfoPointerXY(startEvent, touchIdentifier);
+    if (!pointer) {
+        return;
+    }
 
     const onMove = (event) => {
-        if (!activeWorldInfoIndicatorDrag?.active) {
+        const drag = activeWorldInfoIndicatorDrag;
+        if (!drag?.active) {
             return;
         }
 
-        if (String(event?.type || '').startsWith('touch')) {
+        if (isTouch) {
+            const nextPointer = getWorldInfoPointerXY(event, drag.touchIdentifier);
+            if (!nextPointer) {
+                return;
+            }
             try { event.preventDefault?.(); } catch { /* ignore */ }
+            drag.lastX = nextPointer.x;
+            drag.lastY = nextPointer.y;
+        } else {
+            const nextPointer = getWorldInfoPointerXY(event);
+            drag.lastX = nextPointer.x;
+            drag.lastY = nextPointer.y;
         }
 
-        const nextPointer = getWorldInfoPointerXY(event);
-        activeWorldInfoIndicatorDrag.lastX = nextPointer.x;
-        activeWorldInfoIndicatorDrag.lastY = nextPointer.y;
+        if (!drag.started && hasCrossedDragActivationDistance(drag.startX, drag.startY, drag.lastX, drag.lastY)) {
+            activateWorldInfoIndicatorDrag(drag);
+        }
     };
 
     const onUp = async (event) => {
-        stopWorldInfoDragEvent(event);
-        try {
-            if (activeWorldInfoIndicatorDrag?.active) {
-                updateWorldInfoIndicatorTarget(activeWorldInfoIndicatorDrag);
-            }
-        } catch {
-            // Ignore stale layout reads on drag end.
+        const drag = activeWorldInfoIndicatorDrag;
+        if (!drag?.active) {
+            return;
         }
-        await endWorldInfoIndicatorDrag({ commit: true });
+
+        if (isTouch && drag.touchIdentifier !== null && !findMatchingTouch(event.changedTouches, drag.touchIdentifier)) {
+            return;
+        }
+
+        stopWorldInfoDragEvent(event);
+        if (drag.started) {
+            try {
+                updateWorldInfoIndicatorTarget(drag);
+            } catch {
+                // Ignore stale layout reads on drag end.
+            }
+            await endWorldInfoIndicatorDrag({ commit: true });
+        } else {
+            await endWorldInfoIndicatorDrag({ commit: false });
+        }
+    };
+
+    const onCancel = (event) => {
+        const drag = activeWorldInfoIndicatorDrag;
+        if (!drag?.active) {
+            return;
+        }
+
+        if (
+            event?.type === 'touchcancel'
+            && drag.touchIdentifier !== null
+            && event.changedTouches?.length
+            && !findMatchingTouch(event.changedTouches, drag.touchIdentifier)
+        ) {
+            return;
+        }
+
+        void endWorldInfoIndicatorDrag({ commit: false });
+    };
+
+    const onKeyDown = (event) => {
+        if (!activeWorldInfoIndicatorDrag?.active || event.key !== 'Escape') {
+            return;
+        }
+        stopWorldInfoDragEvent(event);
+        void endWorldInfoIndicatorDrag({ commit: false });
     };
 
     activeWorldInfoIndicatorDrag = {
         listEl,
-        viewportEl,
-        listRect,
-        viewportRect,
+        viewportEl: null,
+        listRect: null,
+        viewportRect: null,
         draggedEl,
-        offsetX,
-        offsetY,
+        touchIdentifier,
+        startX: pointer.x,
+        startY: pointer.y,
+        offsetX: 0,
+        offsetY: 0,
         lastX: pointer.x,
         lastY: pointer.y,
         refEl: null,
         insertBefore: true,
-        ghostEl: ghost[0],
-        indicatorEl: indicator,
+        hasTargetChange: false,
+        started: false,
+        ghostEl: null,
+        indicatorEl: null,
         rafId: null,
         active: true,
         onMove,
         onUp,
-        originalOpacity,
+        onCancel,
+        onKeyDown,
+        originalOpacity: '',
         name,
         data,
     };
 
-    window.addEventListener('mousemove', onMove, true);
-    window.addEventListener('mouseup', onUp, true);
-    window.addEventListener('touchmove', onMove, { capture: true, passive: false });
-    window.addEventListener('touchend', onUp, { capture: true, passive: false });
-    window.addEventListener('touchcancel', onUp, { capture: true, passive: false });
-
-    updateWorldInfoIndicatorTarget(activeWorldInfoIndicatorDrag);
-    activeWorldInfoIndicatorDrag.rafId = requestAnimationFrame(tickWorldInfoIndicatorDrag);
+    if (isTouch) {
+        window.addEventListener('touchmove', onMove, { capture: true, passive: false });
+        window.addEventListener('touchend', onUp, { capture: true, passive: false });
+        window.addEventListener('touchcancel', onCancel, { capture: true, passive: false });
+    } else {
+        window.addEventListener('mousemove', onMove, true);
+        window.addEventListener('mouseup', onUp, true);
+    }
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('blur', onCancel, true);
 }
 
 function uninstallWorldInfoIndicatorDrag(worldEntriesList) {
@@ -3453,6 +3523,10 @@ function installWorldInfoIndicatorDrag(worldEntriesList, name, data) {
         }
 
         if (event.type === 'mousedown' && typeof event.button === 'number' && event.button !== 0) {
+            return;
+        }
+
+        if (event.type === 'touchstart' && event.touches && event.touches.length > 1) {
             return;
         }
 

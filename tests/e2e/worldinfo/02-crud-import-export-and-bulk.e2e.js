@@ -290,3 +290,184 @@ test.describe.serial('#30 — WI bulk edit via the real toolbar', () => {
         }
     });
 });
+
+test.describe.serial('#31 — WI custom-order drag handle click and reorder', () => {
+    const ORDER_ENTRIES = Array.from({ length: 8 }, (_, index) => ({
+        key: [`beacon-${index}`],
+        comment: `beacon-${index}`,
+        content: `Harbor beacon station number ${index}.`,
+        order: 100 + index,
+    }));
+
+    const BOOK_NAME = 'custom-order-drag';
+    let scope;
+    let server;
+    let mock;
+
+    function readBookFromDisk(dataRoot, bookName, handle = 'default-user') {
+        const path = resolve(dataRoot, handle, 'worlds', `${bookName}.json`);
+        return JSON.parse(readFileSync(path, 'utf8'));
+    }
+
+    async function readEditorComments(page) {
+        return page.evaluate(() => {
+            const rows = Array.from(document.querySelectorAll('#world_popup_entries_list .world_entry'));
+            return rows.map(r => r.querySelector('input[name="comment"], textarea[name="comment"]')?.value || '');
+        });
+    }
+
+    async function switchToCustomSort(page) {
+        const customValue = await page.evaluate(() => {
+            const opt = document.querySelector('#world_info_sort_order option[data-rule="custom"]');
+            return opt ? opt.value : null;
+        });
+        expect(customValue, 'expected custom sort option in #world_info_sort_order').toBeTruthy();
+        await page.evaluate((value) => {
+            const jq = window.jQuery || window.$;
+            if (!jq) throw new Error('jQuery missing');
+            jq('#world_info_sort_order').val(value).trigger('change');
+        }, customValue);
+        await page.locator('#world_popup_entries_list .world_entry .drag-handle').first().waitFor({ state: 'visible', timeout: 5000 });
+    }
+
+    test.beforeAll(async ({ workerResources }) => {
+        scope = await workerResources.child({ kind: 'scenario', label: 'worldinfo/custom-order-drag' });
+        mock = await startMockLLM();
+        server = await startServer({ scope, batchKey: 'worldinfo', scenarioId: 'custom-order-drag' });
+        markOnboarded({ dataRoot: server.dataRoot });
+        bootstrapCustomBackend({ dataRoot: server.dataRoot, baseURL: mock.baseURL });
+        appendConnectionProfile({ dataRoot: server.dataRoot, baseURL: mock.baseURL });
+        writeWorldBook({ dataRoot: server.dataRoot, name: BOOK_NAME, entries: ORDER_ENTRIES });
+    });
+
+    test.afterAll(async () => {
+        await mock?.stop();
+        await scope?.dispose();
+    });
+
+    test('clicking drag handles does not jump entries to top or bottom', async ({ page }) => {
+        await awaitMainUI(page, server.baseURL);
+        await openBookInEditor(page, BOOK_NAME);
+        await switchToCustomSort(page);
+
+        const initialOrder = ORDER_ENTRIES.map(e => e.comment);
+        expect(await readEditorComments(page)).toEqual(initialOrder);
+
+        // Click a handle in the upper half and a handle in the lower half of the list.
+        for (const index of [2, 5]) {
+            const handle = page.locator('#world_popup_entries_list .world_entry .drag-handle').nth(index);
+            await handle.scrollIntoViewIfNeeded();
+            await handle.click();
+            await expect(page.locator('.world-info-drag-ghost')).toHaveCount(0);
+            await expect(page.locator('.world-info-drop-indicator')).toHaveCount(0);
+            expect(await readEditorComments(page), `clicking drag handle at index ${index} must keep order`).toEqual(initialOrder);
+        }
+
+        // Dragging away and returning onto the original row before releasing also keeps order.
+        const handle1 = page.locator('#world_popup_entries_list .world_entry .drag-handle').nth(1);
+        const row3 = page.locator('#world_popup_entries_list .world_entry').nth(3);
+        await handle1.scrollIntoViewIfNeeded();
+        const box1 = await handle1.boundingBox();
+        const box3 = await row3.boundingBox();
+        expect(box1 && box3).toBeTruthy();
+
+        await page.mouse.move(box1.x + box1.width / 2, box1.y + box1.height / 2);
+        await page.mouse.down();
+        await page.mouse.move(box1.x + box1.width / 2, box3.y + box3.height * 0.85, { steps: 6 });
+        await page.mouse.move(box1.x + box1.width / 2, box1.y + box1.height / 2, { steps: 6 });
+        await page.mouse.up();
+        await expect(page.locator('.world-info-drag-ghost')).toHaveCount(0);
+        await expect(page.locator('.world-info-drop-indicator')).toHaveCount(0);
+        expect(await readEditorComments(page), 'dropping back onto original slot must keep order').toEqual(initialOrder);
+    });
+
+    test('dragging onto another entry reorders and persists, while Escape cancels without closing drawer', async ({ page }) => {
+        await awaitMainUI(page, server.baseURL);
+        await openBookInEditor(page, BOOK_NAME);
+        await switchToCustomSort(page);
+
+        const initialOrder = ORDER_ENTRIES.map(e => e.comment);
+        expect(await readEditorComments(page)).toEqual(initialOrder);
+
+        // Start dragging beacon-2 toward beacon-0, then cancel with Escape.
+        const handle2 = page.locator('#world_popup_entries_list .world_entry .drag-handle').nth(2);
+        const row0 = page.locator('#world_popup_entries_list .world_entry').nth(0);
+        const box2 = await handle2.boundingBox();
+        const box0 = await row0.boundingBox();
+        expect(box2 && box0).toBeTruthy();
+
+        await page.mouse.move(box2.x + box2.width / 2, box2.y + box2.height / 2);
+        await page.mouse.down();
+        await page.mouse.move(box2.x + box2.width / 2, box0.y + 4, { steps: 6 });
+        await page.keyboard.press('Escape');
+        await page.mouse.up();
+        await expect(page.locator('.world-info-drag-ghost')).toHaveCount(0);
+        await expect(page.locator('.world-info-drop-indicator')).toHaveCount(0);
+
+        expect(await readEditorComments(page), 'Escape during drag must preserve original order').toEqual(initialOrder);
+        await expect(page.locator('#world_popup_entries_list')).toBeVisible();
+
+        // Drag beacon-1 down past beacon-2's lower half (mid-viewport, away from edge auto-scroll).
+        const handle1 = page.locator('#world_popup_entries_list .world_entry .drag-handle').nth(1);
+        const row2 = page.locator('#world_popup_entries_list .world_entry').nth(2);
+        const box1 = await handle1.boundingBox();
+        const box2Target = await row2.boundingBox();
+        expect(box1 && box2Target).toBeTruthy();
+
+        await page.mouse.move(box1.x + box1.width / 2, box1.y + box1.height / 2);
+        await page.mouse.down();
+        await page.mouse.move(box1.x + box1.width / 2, box2Target.y + box2Target.height * 0.85, { steps: 6 });
+        await page.mouse.up();
+
+        const expectedAfterDown = [
+            'beacon-0',
+            'beacon-2',
+            'beacon-1',
+            'beacon-3',
+            'beacon-4',
+            'beacon-5',
+            'beacon-6',
+            'beacon-7',
+        ];
+        expect(await readEditorComments(page)).toEqual(expectedAfterDown);
+
+        // Wait for persisted displayIndex on disk.
+        await expect.poll(() => {
+            const saved = readBookFromDisk(server.dataRoot, BOOK_NAME);
+            return Object.values(saved.entries)
+                .sort((a, b) => a.displayIndex - b.displayIndex)
+                .map(e => e.comment);
+        }, { timeout: 10_000 }).toEqual(expectedAfterDown);
+
+        // Drag beacon-1 back up above beacon-0's upper half.
+        const movedHandle = page.locator('#world_popup_entries_list .world_entry .drag-handle').nth(2);
+        const firstRow = page.locator('#world_popup_entries_list .world_entry').nth(0);
+        const movedBox = await movedHandle.boundingBox();
+        const firstBox = await firstRow.boundingBox();
+        expect(movedBox && firstBox).toBeTruthy();
+
+        await page.mouse.move(movedBox.x + movedBox.width / 2, movedBox.y + movedBox.height / 2);
+        await page.mouse.down();
+        await page.mouse.move(movedBox.x + movedBox.width / 2, firstBox.y + firstBox.height * 0.15, { steps: 6 });
+        await page.mouse.up();
+
+        const expectedAfterUp = [
+            'beacon-1',
+            'beacon-0',
+            'beacon-2',
+            'beacon-3',
+            'beacon-4',
+            'beacon-5',
+            'beacon-6',
+            'beacon-7',
+        ];
+        expect(await readEditorComments(page)).toEqual(expectedAfterUp);
+
+        await expect.poll(() => {
+            const saved = readBookFromDisk(server.dataRoot, BOOK_NAME);
+            return Object.values(saved.entries)
+                .sort((a, b) => a.displayIndex - b.displayIndex)
+                .map(e => e.comment);
+        }, { timeout: 10_000 }).toEqual(expectedAfterUp);
+    });
+});

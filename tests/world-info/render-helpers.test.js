@@ -4,12 +4,15 @@ import { describe, test, expect } from '@jest/globals';
 import {
     WORLD_INFO_PROGRESSIVE_BATCH_SIZE,
     WORLD_INFO_PROGRESSIVE_PREFETCH_OFFSET,
+    WORLD_INFO_DRAG_ACTIVATION_DISTANCE_PX,
     buildWorldEntryHeaderSignature,
     updateWorldEntryKeyOptionsIndex,
     computeInitialMountCount,
     computeNextBatchRange,
     getProgressiveObserverAnchorIndex,
     computeReorderedPageUids,
+    hasCrossedDragActivationDistance,
+    resolveWorldInfoIndicatorDropTarget,
     batchResizeTextareas,
     runAfterPaintOrWhenHidden,
 } from '../../public/scripts/lib/world-info-render-helpers.js';
@@ -294,6 +297,111 @@ describe('world-info-render-helpers', () => {
             expect(cancelledIds).toEqual([99]);
             expect(ran).toBe(1);
             expect(doc.listeners.size).toBe(0);
+        });
+    });
+
+    describe('custom-order indicator drag helpers', () => {
+        test('hasCrossedDragActivationDistance filters stationary clicks and activates once movement reaches deadzone', () => {
+            expect(WORLD_INFO_DRAG_ACTIVATION_DISTANCE_PX).toBeGreaterThan(0);
+            expect(hasCrossedDragActivationDistance(100, 200, 100, 200)).toBe(false);
+            expect(hasCrossedDragActivationDistance(100, 200, 102, 202)).toBe(false);
+            expect(hasCrossedDragActivationDistance(100, 200, 100, 204)).toBe(true);
+            expect(hasCrossedDragActivationDistance(100, 200, 103, 203)).toBe(true);
+        });
+
+        test('resolveWorldInfoIndicatorDropTarget keeps original slot across dragged row and adjacent half-rows', () => {
+            // 5 rows with 40px height and 4px vertical gap:
+            // 0: [100, 140] mid 120
+            // 1: [144, 184] mid 164
+            // 2: [188, 228] mid 208 (dragged)
+            // 3: [232, 272] mid 252
+            // 4: [276, 316] mid 296
+            const rows = [
+                { top: 100, bottom: 140 },
+                { top: 144, bottom: 184 },
+                { top: 188, bottom: 228 },
+                { top: 232, bottom: 272 },
+                { top: 276, bottom: 316 },
+            ];
+            const getEntryBounds = (i) => rows[i];
+
+            // Stationary click on dragged row, gaps around it, lower half of row 1, upper half of row 3 => no-op.
+            for (const pointerY of [164, 180, 186, 188, 208, 228, 230, 251]) {
+                expect(resolveWorldInfoIndicatorDropTarget({
+                    entryCount: rows.length,
+                    draggedIndex: 2,
+                    pointerY,
+                    getEntryBounds,
+                })).toEqual({ changed: false, refIndex: -1, insertBefore: true, indicatorY: null });
+            }
+
+            // Crossing above row 1's midpoint inserts before row 1.
+            expect(resolveWorldInfoIndicatorDropTarget({
+                entryCount: rows.length,
+                draggedIndex: 2,
+                pointerY: 163,
+                getEntryBounds,
+            })).toEqual({ changed: true, refIndex: 1, insertBefore: true, indicatorY: 144 });
+
+            // Dragging above row 0 inserts before row 0.
+            expect(resolveWorldInfoIndicatorDropTarget({
+                entryCount: rows.length,
+                draggedIndex: 2,
+                pointerY: 50,
+                getEntryBounds,
+            })).toEqual({ changed: true, refIndex: 0, insertBefore: true, indicatorY: 100 });
+
+            // Crossing past row 3's midpoint inserts after row 3.
+            expect(resolveWorldInfoIndicatorDropTarget({
+                entryCount: rows.length,
+                draggedIndex: 2,
+                pointerY: 252,
+                getEntryBounds,
+            })).toEqual({ changed: true, refIndex: 3, insertBefore: false, indicatorY: 272 });
+
+            // Dragging below last row inserts after row 4.
+            expect(resolveWorldInfoIndicatorDropTarget({
+                entryCount: rows.length,
+                draggedIndex: 2,
+                pointerY: 500,
+                getEntryBounds,
+            })).toEqual({ changed: true, refIndex: 4, insertBefore: false, indicatorY: 316 });
+        });
+
+        test('resolveWorldInfoIndicatorDropTarget handles first, last, single-row, and O(log N) layout reads', () => {
+            const rows = Array.from({ length: 500 }, (_, i) => ({ top: i * 44, bottom: i * 44 + 40 }));
+            let reads = 0;
+            const getEntryBounds = (i) => {
+                reads++;
+                return rows[i];
+            };
+
+            // First row above itself stays put.
+            expect(resolveWorldInfoIndicatorDropTarget({
+                entryCount: rows.length,
+                draggedIndex: 0,
+                pointerY: -20,
+                getEntryBounds,
+            })).toEqual({ changed: false, refIndex: -1, insertBefore: true, indicatorY: null });
+
+            // Binary search over 500 rows reads only O(log N) rows.
+            expect(reads).toBeLessThanOrEqual(12);
+
+            // Last row below itself stays put.
+            expect(resolveWorldInfoIndicatorDropTarget({
+                entryCount: rows.length,
+                draggedIndex: 499,
+                pointerY: 99_999,
+                getEntryBounds,
+            })).toEqual({ changed: false, refIndex: -1, insertBefore: true, indicatorY: null });
+
+            // Single-row list never changes order.
+            expect(resolveWorldInfoIndicatorDropTarget({
+                entryCount: 1,
+                draggedIndex: 0,
+                pointerY: 0,
+                getEntryBounds: () => ({ top: 0, bottom: 40 }),
+            })).toEqual({ changed: false, refIndex: -1, insertBefore: true, indicatorY: null });
         });
     });
 });

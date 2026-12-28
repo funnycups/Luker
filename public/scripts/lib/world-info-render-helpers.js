@@ -190,6 +190,116 @@ export function getProgressiveObserverAnchorIndex({
 }
 
 /**
+ * Pointer-movement deadzone separating a stationary click/tap jitter on a
+ * World Info drag handle from an intentional reorder drag gesture.
+ */
+export const WORLD_INFO_DRAG_ACTIVATION_DISTANCE_PX = 4;
+
+/**
+ * Returns whether the pointer has moved far enough from its press point to
+ * activate custom-order dragging.
+ *
+ * @param {number} startX
+ * @param {number} startY
+ * @param {number} currentX
+ * @param {number} currentY
+ * @param {number} [thresholdPx=WORLD_INFO_DRAG_ACTIVATION_DISTANCE_PX]
+ * @returns {boolean}
+ */
+export function hasCrossedDragActivationDistance(
+    startX,
+    startY,
+    currentX,
+    currentY,
+    thresholdPx = WORLD_INFO_DRAG_ACTIVATION_DISTANCE_PX,
+) {
+    return Math.hypot(currentX - startX, currentY - startY) >= thresholdPx;
+}
+
+/**
+ * Resolves the target drop slot for a vertical indicator drag over a monotonic
+ * list of entry bounds using binary search (`O(log N)` layout reads).
+ *
+ * Returns `{ changed: false }` whenever the pointer remains within the dragged
+ * entry's no-op slot (between the previous entry's midpoint and the next
+ * entry's midpoint), so clicking or returning to the original slot never jumps
+ * an entry to the top or bottom of the list.
+ *
+ * @param {object} params
+ * @param {number} params.entryCount - Total mounted `.world_entry` rows in DOM order.
+ * @param {number} params.draggedIndex - Zero-based index of the dragged row.
+ * @param {number} params.pointerY - Current pointer `clientY`.
+ * @param {(index: number) => { top: number, bottom: number }} params.getEntryBounds - Lazily measures row `index`.
+ * @returns {{ changed: boolean, refIndex: number, insertBefore: boolean, indicatorY: number | null }}
+ */
+export function resolveWorldInfoIndicatorDropTarget({
+    entryCount,
+    draggedIndex,
+    pointerY,
+    getEntryBounds,
+}) {
+    if (
+        !Number.isInteger(entryCount)
+        || entryCount <= 1
+        || !Number.isInteger(draggedIndex)
+        || draggedIndex < 0
+        || draggedIndex >= entryCount
+        || !Number.isFinite(pointerY)
+        || typeof getEntryBounds !== 'function'
+    ) {
+        return { changed: false, refIndex: -1, insertBefore: true, indicatorY: null };
+    }
+
+    const boundsCache = new Map();
+    const readBounds = (index) => {
+        let cached = boundsCache.get(index);
+        if (!cached) {
+            cached = getEntryBounds(index);
+            boundsCache.set(index, cached);
+        }
+        return cached;
+    };
+
+    // Lower bound: first index whose vertical midpoint is strictly below pointerY.
+    let lo = 0;
+    let hi = entryCount;
+    while (lo < hi) {
+        const midIdx = (lo + hi) >>> 1;
+        const bounds = readBounds(midIdx);
+        const midY = (bounds.top + bounds.bottom) / 2;
+        if (pointerY < midY) {
+            hi = midIdx;
+        } else {
+            lo = midIdx + 1;
+        }
+    }
+
+    const pos = lo;
+    if (pos === draggedIndex || pos === draggedIndex + 1) {
+        return { changed: false, refIndex: -1, insertBefore: true, indicatorY: null };
+    }
+
+    if (pos < draggedIndex) {
+        const refBounds = readBounds(pos);
+        return {
+            changed: true,
+            refIndex: pos,
+            insertBefore: true,
+            indicatorY: refBounds.top,
+        };
+    }
+
+    const refIndex = pos - 1;
+    const refBounds = readBounds(refIndex);
+    return {
+        changed: true,
+        refIndex,
+        insertBefore: false,
+        indicatorY: refBounds.bottom,
+    };
+}
+
+/**
  * Combines the DOM-reordered mounted prefix with the unmounted remainder of
  * the current page so custom-order drag-and-drop never drops or collides with
  * unmounted entries.
