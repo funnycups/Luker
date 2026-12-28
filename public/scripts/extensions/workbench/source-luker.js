@@ -418,10 +418,11 @@ export async function promptInfo(role, registry = defaultRegistry) {
         const settings = readSettings(ctx);
         const customOverride = String(settings.ask?.systemPrompt || '').trim();
         const visibleSkills = await resolveWorkbenchVisibleSkills(ctx, settings);
+        const uiLocale = typeof ctx?.getCurrentLocale === 'function' ? String(ctx.getCurrentLocale() || '').trim() : '';
         return {
             from: i18n('Workbench built-in'),
             custom: Boolean(customOverride),
-            text: askSystemPrompt(customOverride, visibleSkills),
+            text: askSystemPrompt(customOverride, visibleSkills, { uiLocale }),
         };
     }
     for (const entry of registry.getAskProviders()) {

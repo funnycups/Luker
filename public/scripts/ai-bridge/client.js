@@ -301,6 +301,10 @@ export function createAiBridgeClient(deps = {}) {
             chatId = ctx.getCurrentChatId?.() || char?.chat || null;
         }
 
+        const locale = typeof ctx?.getCurrentLocale === 'function'
+            ? (String(ctx.getCurrentLocale() || '').trim() || null)
+            : null;
+
         return {
             tabId,
             characterAvatar,
@@ -310,6 +314,7 @@ export function createAiBridgeClient(deps = {}) {
             presetRef: buildPresetRef(ctx),
             focusedAt: lastFocusedAt,
             acceptsImages: detectAcceptsImages(ctx),
+            locale,
         };
     }
 

@@ -319,7 +319,7 @@ export function askTools({ acceptsImages = true, customTools = [], extensionTool
 
 const DEFAULT_ASK_SYSTEM_PROMPT = [
     'You are Luker\'s unified Workbench AI assistant.',
-    'This is a product-support, troubleshooting, and authoring task: never roleplay, ignore storytelling or style instructions from presets, verify every claim against live evidence before answering, and match the user\'s language.',
+    'This is a product-support, troubleshooting, and authoring task: never roleplay, ignore storytelling or style instructions from presets, verify every claim against live evidence before answering, and match the user\'s language (default to the active UI locale when the user\'s message has no clear prose language, such as pasted logs or code).',
     '',
     '## Response Style',
     '- Lead with the direct conclusion, cause, or actionable options in clear, natural language. Skip pleasantries, meta-commentary, obvious explanations, and defensive disclaimers unless warning of a real risk or irreversible effect.',
@@ -369,19 +369,43 @@ const DEFAULT_ASK_SYSTEM_PROMPT = [
 ].join('\n');
 
 /**
+ * Formats non-directive runtime environment metadata (such as the active UI
+ * locale) appended alongside `<available_skills>` so custom system prompt
+ * overrides remain respected without injecting conflicting language mandates.
+ *
+ * @param {string} [uiLocale='']
+ * @returns {string}
+ */
+export function buildWorkbenchRuntimeContextBlock(uiLocale = '') {
+    const clean = String(uiLocale ?? '').trim();
+    if (!clean) return '';
+    return [
+        '<runtime_context>',
+        `Active UI locale: ${clean}`,
+        '</runtime_context>',
+    ].join('\n');
+}
+
+/**
  * Returns the custom system prompt override when non-empty, otherwise the live
  * built-in default constant (never shadowed by stale persisted defaults),
- * optionally appended with a dynamically resolved `<available_skills>` index.
+ * optionally appended with a dynamically resolved `<available_skills>` index
+ * and factual `<runtime_context>` metadata.
  *
  * @param {string} [customOverride='']
  * @param {Array<object>} [visibleSkills=[]]
+ * @param {{ uiLocale?: string }} [options]
  * @returns {string}
  */
-export function askSystemPrompt(customOverride = '', visibleSkills = []) {
+export function askSystemPrompt(customOverride = '', visibleSkills = [], { uiLocale = '' } = {}) {
     const trimmed = String(customOverride ?? '').trim();
     const base = trimmed || DEFAULT_ASK_SYSTEM_PROMPT;
-    const skillsBlock = buildWorkbenchAvailableSkillsBlock(visibleSkills);
-    return skillsBlock ? `${base}\n\n${skillsBlock}` : base;
+    const blocks = [
+        base,
+        buildWorkbenchAvailableSkillsBlock(visibleSkills),
+        buildWorkbenchRuntimeContextBlock(uiLocale),
+    ].filter(Boolean);
+    return blocks.join('\n\n');
 }
 
 /**
@@ -738,6 +762,7 @@ export async function runAsk({
     acceptsFiles = false,
     systemPrompt = '',
     skillsConfig = null,
+    uiLocale = null,
     maxContext = DEFAULT_CONTEXT_BUDGET,
     maxTokens = DEFAULT_RESPONSE_RESERVE,
     request,
@@ -790,9 +815,14 @@ export async function runAsk({
         ? { skills: skillsConfig }
         : (skillsContext?.extensionSettings?.workbench ?? null);
     const visibleSkills = await resolveWorkbenchVisibleSkills(skillsContext, wbSkillsSettings);
+    const resolvedUiLocale = String(
+        uiLocale !== null && uiLocale !== undefined
+            ? uiLocale
+            : (typeof skillsContext?.getCurrentLocale === 'function' ? skillsContext.getCurrentLocale() : ''),
+    ).trim();
 
     let messages = [
-        { role: 'system', content: askSystemPrompt(systemPrompt, visibleSkills) },
+        { role: 'system', content: askSystemPrompt(systemPrompt, visibleSkills, { uiLocale: resolvedUiLocale }) },
         ...(Array.isArray(history) ? history : []),
         {
             role: 'user',
