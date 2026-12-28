@@ -123,7 +123,7 @@ export function wrapAsyncButtonAction(getBtn, handler, { autoLock = true } = {})
             if (!btn) return;
             delete btn.dataset.lwBusy;
             btn.removeAttribute('aria-busy');
-            if (btn.isConnected && btn.dataset.lwExtDisabled !== 'true') {
+            if (btn.dataset.lwExtDisabled !== 'true') {
                 btn.disabled = false;
             }
         });
@@ -254,7 +254,7 @@ export function segmented(options, value, onChange, {
                         for (const b of lockedHere) {
                             delete b.dataset.lwBusy;
                             b.removeAttribute('aria-busy');
-                            if (b.isConnected && b.dataset.lwExtDisabled !== 'true') {
+                            if (b.dataset.lwExtDisabled !== 'true') {
                                 b.disabled = false;
                             }
                         }
