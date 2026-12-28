@@ -89,9 +89,11 @@ export function resolveNativeBinding({
     }
 
     if (typeof linkedBinding === 'function') {
+        let linked;
+        let hasLinked = false;
         try {
-            const linked = linkedBinding(NATIVE_BINDING_NAME);
-            return validateNativeBinding(linked, `linkedBinding:${NATIVE_BINDING_NAME}`);
+            linked = linkedBinding(NATIVE_BINDING_NAME);
+            hasLinked = linked !== undefined && linked !== null;
         } catch (error) {
             if (!isMissingLinkedBindingError(error)) {
                 throw new Error(
@@ -99,6 +101,9 @@ export function resolveNativeBinding({
                     { cause: error },
                 );
             }
+        }
+        if (hasLinked) {
+            return validateNativeBinding(linked, `linkedBinding:${NATIVE_BINDING_NAME}`);
         }
     }
 
