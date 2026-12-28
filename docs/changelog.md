@@ -6,7 +6,7 @@ outline: 2
 
 This changelog covers every Luker release, from v1.0.0 to the current development version.
 
-## Unreleased
+## v2.11.0-beta.2 (2026-12-28)
 
 - **Unified AI Assistant & Workbench**: Consolidated Q&A, AI Iteration, Completion Preset Assistant, and Character Editor Assistant into AI Assistant with a sandboxed virtual filesystem, live UI sync, inline diffs, cross-reload undo, context compaction, custom tools, file attachments, completion notices, automatic performance diagnostics, and conversation import and export.
 - **Performance, Memory & Load Optimization**: Switched SQLite, MySQL, and PostgreSQL storage for chats, settings, and World Info to incremental records, linked a native core into mobile builds with SQLite as the default for fresh mobile installs, and added memory-budgeted caches, on-demand WebP delivery, off-screen image hibernation, deferred automatic backups, on-demand loading for heavy frontend and backend modules, and drag-and-drop sorting optimizations.
@@ -243,6 +243,13 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Moved Android diagnostics package export onto a background thread with live performance sampling and renderer-exit metadata, hardened Android popup WebViews and iOS main-frame bridge origin checks, fixed backslash URL origin bypasses in Android and HarmonyOS external link checks alongside HarmonyOS runtime update bundle cleanup and validation, and restricted desktop data directory migration cleanup to Luker-managed entries.
 
 </details>
+
+### New Contributors
+
+* @Sylfloria made their first contribution in https://github.com/funnycups/Luker/commit/60c5a9e32
+* @wasdwx made their first contribution in https://github.com/funnycups/Luker/pull/120
+
+**Full Changelog**: https://github.com/funnycups/Luker/compare/v2.11.0-beta.1...v2.11.0-beta.2
 
 ## v2.11.0-beta.1 (2026-12-15)
 
