@@ -858,8 +858,16 @@ test.describe('Mobile chat IME scroll stability', () => {
 
         const waitForViewportResizeToSettle = async (expectedHeight) => {
             await page.waitForFunction(
-                (h) => document.documentElement.style.getPropertyValue('--doc-height') === `${h}px`
-                    && document.documentElement.style.position === '',
+                (h) => {
+                    const chatEl = document.getElementById('chat');
+                    if (!chatEl) return false;
+                    const rootRect = document.documentElement.getBoundingClientRect();
+                    const chatRect = chatEl.getBoundingClientRect();
+                    return Math.abs(window.innerHeight - h) <= 1
+                        && Math.abs(rootRect.height - h) <= 2
+                        && chatRect.height > 0
+                        && chatRect.bottom <= h + 2;
+                },
                 expectedHeight,
                 { timeout: 5_000 },
             );
@@ -872,7 +880,7 @@ test.describe('Mobile chat IME scroll stability', () => {
         await page.setViewportSize({ width: 390, height: 480 });
         await waitForViewportResizeToSettle(480);
 
-        await page.evaluate(() => document.getElementById('send_textarea')?.blur());
+        await page.locator('#send_textarea').blur();
         await page.setViewportSize({ width: 390, height: 844 });
         await waitForViewportResizeToSettle(844);
 

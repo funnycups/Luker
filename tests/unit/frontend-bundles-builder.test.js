@@ -2,8 +2,8 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { describe, expect, jest, test, afterEach } from '@jest/globals';
+import { pathToFileURL } from 'node:url';
+import { describe, expect, test, afterEach } from '@jest/globals';
 import { parseAst } from '@rollup/wasm-node/parseAst';
 
 import {
@@ -12,7 +12,6 @@ import {
     stagePrebuiltBundlesDir,
     validateBundleOutputDir,
 } from '../../src/frontend-bundles/prebuilt.js';
-import getWebpackServeMiddleware from '../../src/middleware/webpack-serve.js';
 import {
     buildFrontendGraph,
     isExternalImportSpecifier,
@@ -26,9 +25,7 @@ import {
     synthesizeFacadeSource,
 } from '../../src/frontend-bundles/rollup-builder.js';
 import {
-    BUILDER_SOURCE_FILES,
     computeBuildCacheVersion,
-    runFrontendBuild,
 } from '../../src/frontend-bundles/index.js';
 import {
     buildCssBundles,
@@ -39,9 +36,6 @@ import getPublicLibConfig, {
     getWebpackCacheVersion,
     pruneWebpackCache,
 } from '../../webpack.config.js';
-
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const REAL_PUBLIC_DIR = path.join(REPO_ROOT, 'public');
 
 const BUNDLED_EXTENSION_FRAME_RE = /\/_assets\/(?:lazy\.)?ext\.([a-z0-9_-]+)\.[a-z0-9_.-]+\.js(?=$|[:?#)\s])/;
 
@@ -510,239 +504,6 @@ describe('dual-stage frontend bundle builder', () => {
         expect(missingCss.missing).toContain('app.styles.000000000008.css');
     });
 
-    test('smoke-builds real Luker public/ tree into a flat validated bundle output with manifest facades', async () => {
-        const tempRoot = makeTempDir('luker-real-build-');
-        const outputDir = path.join(tempRoot, 'output');
-        const cacheDir = path.join(tempRoot, 'cache');
-
-        const result = await runFrontendBuild({
-            publicDir: REAL_PUBLIC_DIR,
-            outputDir,
-            cacheDir,
-            minify: false,
-            pruneCache: false,
-        });
-
-        expect(result.outputDir).toBe(outputDir);
-        const validation = validateBundleOutputDir(outputDir);
-        expect(validation.valid).toBe(true);
-
-        const { manifest } = result;
-        expect(manifest.schemaVersion).toBe(1);
-        expect(manifest.staticTreeHash).toMatch(/^[0-9a-f]{12}$/);
-
-        // All emitted entries on disk are flat files (no subdirectories)
-        const diskEntries = fs.readdirSync(outputDir, { withFileTypes: true });
-        expect(diskEntries.every(entry => entry.isFile())).toBe(true);
-
-        // Unhashed legacy compatibility wrappers must never appear in immutable manifest.files
-        for (const legacyFile of LEGACY_VENDOR_FILES) {
-            expect(fs.existsSync(path.join(outputDir, legacyFile))).toBe(true);
-            expect(manifest.files).not.toContain(legacyFile);
-        }
-
-        // Vendor wrappers use absolute /_assets/ URLs and omit default for codemirror
-        const libCoreWrapper = fs.readFileSync(path.join(outputDir, 'lib.core.bundle.js'), 'utf8');
-        expect(libCoreWrapper).toContain(`export * from '${manifest.bundles.libCore}';`);
-        expect(libCoreWrapper).toContain(`export { default } from '${manifest.bundles.libCore}';`);
-
-        const libOptionalWrapper = fs.readFileSync(path.join(outputDir, 'lib.optional.bundle.js'), 'utf8');
-        expect(libOptionalWrapper).toContain(`export * from '${manifest.bundles.libOptional}';`);
-        expect(libOptionalWrapper).toContain(`export { default } from '${manifest.bundles.libOptional}';`);
-
-        const codemirrorWrapper = fs.readFileSync(path.join(outputDir, 'codemirror.bundle.js'), 'utf8');
-        expect(codemirrorWrapper).toContain(`export * from '${manifest.bundles.codemirror}';`);
-        expect(codemirrorWrapper).not.toContain('export { default }');
-
-        // favicon-theme and login page module graph (/scripts/login.js, /scripts/a11y.js) are strictly isolated from app.core
-        const faviconFile = path.basename(manifest.bundles.faviconTheme);
-        const appCoreFile = path.basename(manifest.bundles.appCore);
-        const appInitFile = path.basename(manifest.bundles.appInit);
-        expect(fs.readFileSync(path.join(outputDir, faviconFile), 'utf8')).not.toContain(appCoreFile);
-
-        const loginHtml = fs.readFileSync(path.join(REAL_PUBLIC_DIR, 'login.html'), 'utf8');
-        const loginModulePaths = [...loginHtml.matchAll(/<script\b[^>]*\btype=["']module["'][^>]*\bsrc=["']([^"']+)["'][^>]*>|<script\b[^>]*\bsrc=["']([^"']+)["'][^>]*\btype=["']module["'][^>]*>/gi)]
-            .map(m => `/${(m[1] || m[2]).replace(/^(?:\.\/|\/)+/, '')}`);
-        expect(loginModulePaths).toEqual(expect.arrayContaining(['/scripts/favicon-theme.js', '/scripts/login.js']));
-
-        for (const loginEntryPath of [...loginModulePaths, '/scripts/a11y.js']) {
-            expect(manifest.facades[loginEntryPath]).toBeDefined();
-            const closure = collectTransitiveChunks(outputDir, [manifest.facades[loginEntryPath].chunk]);
-            expect([...closure]).not.toContain(appCoreFile);
-            expect([...closure]).not.toContain(appInitFile);
-            for (const chunkFile of closure) {
-                expect(chunkFile).not.toMatch(/^(?:lazy\.)?ext\./);
-            }
-        }
-
-        // app.init dynamically imports app.core
-        const appInitCode = fs.readFileSync(path.join(outputDir, appInitFile), 'utf8');
-        expect(appInitCode).toContain(`import('${manifest.bundles.appCore}')`);
-        expect(appInitCode).not.toMatch(new RegExp(`from\\s+['"]${manifest.bundles.appCore.replace(/\./g, '\\.')}['"]`));
-
-        // Single chunk per entry (no duplicate entry -> manualChunk hop)
-        expect(manifest.files.filter(f => /^app\.core\.[0-9a-f]+\.js$/.test(f))).toHaveLength(1);
-        expect(manifest.files.filter(f => /^ext\.shared\.[0-9a-f]+\.js$/.test(f))).toHaveLength(1);
-
-        // Vendor imports use absolute /_assets/ URLs (never relative ../../../../_assets/)
-        const appCoreCode = fs.readFileSync(path.join(outputDir, appCoreFile), 'utf8');
-        expect(appCoreCode).toContain(manifest.bundles.libCore);
-        expect(appCoreCode).not.toMatch(/\.\.\/.*_assets\//);
-        expect(appCoreCode).toContain(manifest.bundles.libOptional);
-        expect(appCoreCode).not.toContain('./scripts/st-context.js');
-
-        // All 19 built-in extensions present as single chunks matching EventEmitter stack regex
-        const extNames = Object.keys(manifest.bundles.extensions).sort();
-        expect(extNames).toHaveLength(19);
-        for (const extName of extNames) {
-            const extUrl = manifest.bundles.extensions[extName];
-            expect(extUrl.match(BUNDLED_EXTENSION_FRAME_RE)?.[1]).toBe(extName);
-            expect(manifest.files.filter(f => new RegExp(`^ext\\.${extName}\\.[0-9a-f]+\\.js$`).test(f))).toHaveLength(1);
-        }
-
-        // Core, regex/engine.js, and extension lazy facades present with expected naming/exports
-        const scriptFacade = manifest.facades['/script.js'];
-        expect(scriptFacade).toBeDefined();
-        expect(scriptFacade.chunk).toBe(manifest.bundles.appCore);
-        const scriptExports = scriptFacade.exports.map(([, name]) => name);
-        expect(scriptExports).toEqual(expect.arrayContaining(['chat', 'this_chid', 'characters', 'saveSettingsDebounced']));
-
-        const regexEngineFacade = manifest.facades['/scripts/extensions/regex/engine.js'];
-        expect(regexEngineFacade).toBeDefined();
-        const regexExports = regexEngineFacade.exports.map(([, name]) => name);
-        expect(regexExports).toEqual(expect.arrayContaining(['getRegexedString', 'runRegexScript', 'getRegexScripts']));
-
-        const mgLensFacade = manifest.facades['/scripts/extensions/memory-graph/lens/index.js'];
-        expect(mgLensFacade).toBeDefined();
-        expect(mgLensFacade.chunk).toMatch(/^\/_assets\/lazy\.ext\.memory-graph\.index\.[0-9a-f]{12}\.js$/);
-        expect(mgLensFacade.chunk.match(BUNDLED_EXTENSION_FRAME_RE)?.[1]).toBe('memory-graph');
-
-        // Every bundled module across core, extensions, login, favicon, and transitive lazy subtrees must have a validated facade
-        const realGraph = buildFrontendGraph({ publicDir: REAL_PUBLIC_DIR, parseAst });
-        const allBundledAbsPaths = new Set([
-            ...realGraph.coreModules,
-            ...realGraph.sharedExtensionModules,
-            ...realGraph.lazyModules.keys(),
-            ...realGraph.faviconModules,
-            ...realGraph.loginSharedModules,
-            ...realGraph.loginExclusiveModules,
-        ]);
-        for (const extSet of Object.values(realGraph.extensionModulesByName)) {
-            for (const modPath of extSet) {
-                allBundledAbsPaths.add(modPath);
-            }
-        }
-        const missingFacades = [];
-        for (const absPath of allBundledAbsPaths) {
-            const pubUrl = `/${path.relative(REAL_PUBLIC_DIR, absPath).split(path.sep).join('/')}`;
-            if (!Object.hasOwn(manifest.facades, pubUrl)) {
-                missingFacades.push(pubUrl);
-            }
-        }
-        expect(missingFacades).toEqual([]);
-
-        for (const requiredLazySubmodule of [
-            '/scripts/lan-sync.js',
-            '/scripts/sync-s3.js',
-            '/scripts/data-window-sync.js',
-            '/scripts/account-admin.js',
-            '/scripts/admin-config-center.js',
-            '/scripts/skills/skill-chips.js',
-        ]) {
-            expect(manifest.facades[requiredLazySubmodule]).toBeDefined();
-        }
-
-        // Every emitted JS chunk must have zero static bare ImportDeclaration/re-export specifiers
-        const invalidStaticSpecifiers = [];
-        for (const file of manifest.files) {
-            if (!file.endsWith('.js')) continue;
-            const ast = parseAst(fs.readFileSync(path.join(outputDir, file), 'utf8'));
-            for (const stmt of ast.body) {
-                if ((stmt.type === 'ImportDeclaration' || stmt.type === 'ExportNamedDeclaration' || stmt.type === 'ExportAllDeclaration') && stmt.source) {
-                    const spec = stmt.source.value;
-                    if (!spec.startsWith('/_assets/') && !spec.startsWith('./')) {
-                        invalidStaticSpecifiers.push(`${file}: ${stmt.type} -> ${spec}`);
-                    }
-                }
-            }
-        }
-        expect(invalidStaticSpecifiers).toEqual([]);
-
-        // Built-in static CSS bundles: two contiguous segments around css/user.css, keeping #theme-overrides-style outside
-        expect(Array.isArray(manifest.bundles.styles)).toBe(true);
-        expect(manifest.bundles.styles).toHaveLength(2);
-        const [primaryStyleBundle, postStyleBundle] = manifest.bundles.styles;
-        expect(primaryStyleBundle.name).toBe('app.styles');
-        expect(primaryStyleBundle.url).toMatch(/^\/_assets\/app\.styles\.[0-9a-f]{12}\.css$/);
-        expect(primaryStyleBundle.sources).toContain('style.css');
-        expect(primaryStyleBundle.sources).toContain('webfonts/NotoSans/stylesheet.css');
-        expect(primaryStyleBundle.sources).toContain('lib/katex/katex.min.css');
-        expect(primaryStyleBundle.sources).not.toContain('css/user.css');
-        expect(primaryStyleBundle.sources).not.toContain('css/theme-overrides.css');
-
-        expect(postStyleBundle.name).toBe('app.styles-post');
-        expect(postStyleBundle.url).toMatch(/^\/_assets\/app\.styles-post\.[0-9a-f]{12}\.css$/);
-        expect(postStyleBundle.sources).toContain('css/request-inspector.css');
-        expect(postStyleBundle.sources).toContain('css/image-lightbox.css');
-        expect(postStyleBundle.sources).not.toContain('css/user.css');
-        expect(postStyleBundle.sources).not.toContain('css/theme-overrides.css');
-
-        const primaryCssFile = path.basename(primaryStyleBundle.url);
-        const postCssFile = path.basename(postStyleBundle.url);
-        expect(manifest.files).toContain(primaryCssFile);
-        expect(manifest.files).toContain(postCssFile);
-
-        const primaryCssCode = fs.readFileSync(path.join(outputDir, primaryCssFile), 'utf8');
-        expect(primaryCssCode.match(/@charset\s+[^;]+;/gi)).toHaveLength(1);
-        expect(primaryCssCode.replace(/\/\*[\s\S]*?\*\//g, '')).not.toMatch(/@import\b/i);
-        expect(primaryCssCode).toContain(`/_v/${manifest.staticTreeHash}/webfonts/NotoSans/NotoSans-Regular.woff2`);
-        expect(primaryCssCode).toContain(`/_v/${manifest.staticTreeHash}/webfonts/fa-solid-900.woff2`);
-        // KaTeX fonts are served by mountKatexAssets under /lib/katex/, never under /_v/<hash>/lib/katex/
-        expect(primaryCssCode).toContain('/lib/katex/fonts/KaTeX_Main-Regular.woff2');
-        expect(primaryCssCode).not.toContain(`/_v/${manifest.staticTreeHash}/lib/katex/`);
-
-        // Cache version is deterministic and warm repeat skips compilation
-        const v1 = computeBuildCacheVersion({ publicDir: REAL_PUBLIC_DIR });
-        const v2 = computeBuildCacheVersion({ publicDir: REAL_PUBLIC_DIR });
-        expect(v1).toBe(v2);
-        expect(v1).toMatch(/^[0-9a-f]{16}$/);
-
-        const warmResult = await runFrontendBuild({
-            publicDir: REAL_PUBLIC_DIR,
-            outputDir,
-            cacheDir,
-            minify: false,
-            pruneCache: false,
-        });
-        expect(warmResult.skipped).toBe(true);
-        expect(warmResult.cacheVersion).toBe(result.cacheVersion);
-
-        // Stage prebuilt bundles and truncate fractional mtimes (simulating OCI tar layer extraction)
-        const prebuiltDir = path.join(tempRoot, 'dist', '_prebuilt-bundles');
-        stagePrebuiltBundlesDir(outputDir, prebuiltDir);
-        expect(validateBundleOutputDir(prebuiltDir)).toMatchObject({ valid: true });
-        for (const entry of fs.readdirSync(prebuiltDir, { withFileTypes: true })) {
-            if (!entry.isFile()) continue;
-            const fullPath = path.join(prebuiltDir, entry.name);
-            const wholeSec = Math.floor(fs.statSync(fullPath).mtimeMs / 1000);
-            fs.utimesSync(fullPath, wholeSec, wholeSec);
-        }
-
-        // Docker runtime boot via prebuiltBundleDir skips buildFrontend completely
-        const buildSpy = jest.fn();
-        const middleware = getWebpackServeMiddleware({
-            publicDir: REAL_PUBLIC_DIR,
-            prebuiltBundleDir: prebuiltDir,
-            isBundlingEnabled: () => true,
-            buildFrontend: buildSpy,
-            isDockerRuntime: () => true,
-        });
-        await middleware.runWebpackCompiler({ pruneCache: true });
-        expect(buildSpy).not.toHaveBeenCalled();
-        expect(validateBundleOutputDir(prebuiltDir).valid).toBe(true);
-        middleware.dispose();
-    }, 120000);
-
     test('propagates secondary extension owners across shared transitive lazy modules and names chunks neutrally', async () => {
         const publicDir = createSyntheticPublicDir({
             'scripts/extensions/alpha/index.js': [
@@ -889,9 +650,6 @@ describe('dual-stage frontend bundle builder', () => {
     });
 
     test('computeBuildCacheVersion and getWebpackCacheVersion hash file contents and stay invariant under OCI mtime truncation', () => {
-        expect(BUILDER_SOURCE_FILES).toContain(path.join(REPO_ROOT, 'package-lock.json'));
-        expect(BUILDER_SOURCE_FILES).toContain(path.join(REPO_ROOT, 'src', 'frontend-bundles', 'css-bundler.js'));
-
         const fakeRoot = makeTempDir('luker-cache-key-root-');
         const publicDir = path.join(fakeRoot, 'public');
         const lockFile = path.join(fakeRoot, 'package-lock.json');

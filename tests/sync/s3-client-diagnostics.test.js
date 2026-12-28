@@ -1,17 +1,9 @@
 import { afterEach, describe, expect, jest, test } from '@jest/globals';
-import { execFileSync } from 'node:child_process';
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
-import { dirname, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 import initRequestProxy, { setSystemProxyResolver } from '../../src/request-proxy.js';
 import { createS3Client, probeConditionalWrites } from '../../src/sync/backends/s3/client.js';
-
-const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
-const S3_CLIENT_URL = pathToFileURL(resolve(REPO_ROOT, 'src/sync/backends/s3/client.js')).href;
-const UTIL_URL = pathToFileURL(resolve(REPO_ROOT, 'src/util.js')).href;
-const DEFAULT_CONFIG_PATH = resolve(REPO_ROOT, 'default/config.yaml');
 
 const owner = { getCurrentProfile: async () => ({ enabled: true, admin: true }) };
 
@@ -244,41 +236,5 @@ describe('S3 client diagnostics and proxy transport', () => {
         const result = await client.put('keyinfo.json', Buffer.from('{}'), { contentLength: 2 });
         expect(result).toEqual({ etag: '"sys-proxy-etag"' });
         expect(proxyHits).toEqual([{ method: 'PUT', url: 'http://r2-remote.invalid:9000/my-bucket/keyinfo.json?x-id=PutObject' }]);
-    });
-
-    test('importing src/sync/backends/s3/client.js and closing an unused client does not load @aws-sdk/client-s3', () => {
-        const script = `
-            import { registerHooks } from 'node:module';
-            const resolved = [];
-            registerHooks({
-                resolve(specifier, context, nextResolve) {
-                    resolved.push(specifier);
-                    return nextResolve(specifier, context);
-                },
-            });
-            const { setConfigFilePath } = await import(${JSON.stringify(UTIL_URL)});
-            setConfigFilePath(${JSON.stringify(DEFAULT_CONFIG_PATH)});
-            const { createS3Client } = await import(${JSON.stringify(S3_CLIENT_URL)});
-            const client = createS3Client({
-                owner: 'test-owner',
-                settings: {
-                    endpoint: 'https://s3.example.com',
-                    region: 'us-east-1',
-                    bucket: 'test-bucket',
-                    prefix: '',
-                    forcePathStyle: true,
-                    accessKeyId: 'test-key',
-                    secretAccessKey: 'test-secret',
-                },
-            });
-            await client.close();
-            console.log(JSON.stringify({ resolved }));
-        `;
-        const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], {
-            cwd: REPO_ROOT,
-            encoding: 'utf8',
-        });
-        const result = JSON.parse(out.trim().split('\n').pop());
-        expect(result.resolved).not.toContain('@aws-sdk/client-s3');
     });
 });

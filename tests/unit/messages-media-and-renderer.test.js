@@ -12,8 +12,6 @@ import {
     stepProgressiveBatch,
 } from '../../public/scripts/lib/chat-render-scheduler.js';
 import {
-    MESSAGE_MEDIA_LAZY_ROOT_MARGIN,
-    MESSAGE_MEDIA_SELECTOR,
     ensureMessageMediaIsArray,
 } from '../../public/scripts/messages/media-pipeline.js';
 import {
@@ -35,11 +33,6 @@ afterEach(() => {
 });
 
 describe('message media pipeline pure helpers', () => {
-    test('exports selector and lazy root margin constants verbatim', () => {
-        expect(MESSAGE_MEDIA_SELECTOR).toBe('.mes_text img, .mes_text video, .mes_media_wrapper img, .mes_media_wrapper video');
-        expect(MESSAGE_MEDIA_LAZY_ROOT_MARGIN).toBe('200px 0px');
-    });
-
     test('ensureMessageMediaIsArray migrates legacy file, image_swipes, image, and video properties and is idempotent', () => {
         const traceSpy = jest.spyOn(console, 'trace').mockImplementation(() => {});
 

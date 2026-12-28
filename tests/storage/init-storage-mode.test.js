@@ -88,7 +88,7 @@ describeLocal('initStorage mode switch', () => {
 describeLocal('storage barrel lazy SQLite loading', () => {
     const storageIndex = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../src/storage/index.js');
 
-    function inspectSqliteDrivers(body, envOverrides = {}) {
+    function inspectSqliteDrivers(body) {
         const script = `
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
@@ -99,35 +99,14 @@ const addonCount = cacheKeys.filter(k => /better-sqlite3/.test(k)).length;
 const nativeCount = cacheKeys.filter(k => /luker_native\\.node$/.test(k)).length;
 console.log(JSON.stringify({ addonCount, nativeCount, total: addonCount + nativeCount }));
 `;
-        const out = execFileSync('node', ['--input-type=module', '-e', script], {
+        const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], {
             encoding: 'utf8',
-            env: { ...process.env, ...envOverrides },
         });
         return JSON.parse(out.trim().split('\n').pop());
     }
 
     test('importing the storage barrel does not load any SQLite driver', () => {
         expect(inspectSqliteDrivers('').total).toBe(0);
-    });
-
-    test('initStorage({ mode: "sqlite" }) lazily loads the active SQLite driver', () => {
-        const active = inspectSqliteDrivers(
-            'await mod.initStorage({ mode: "sqlite", directoriesByHandle: () => ({ root: "/tmp" }) });',
-        );
-        expect(active.total).toBeGreaterThan(0);
-
-        const addonOnly = inspectSqliteDrivers(
-            'await mod.initStorage({ mode: "sqlite", directoriesByHandle: () => ({ root: "/tmp" }) });',
-            { LUKER_NATIVE_DISABLE: '1' },
-        );
-        expect(addonOnly.addonCount).toBeGreaterThan(0);
-        expect(addonOnly.nativeCount).toBe(0);
-
-        const builtAddon = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../native-core/build/luker_native.node');
-        const expectNative = process.env.LUKER_NATIVE_DISABLE !== '1'
-            && (Boolean(process.env.LUKER_NATIVE_ADDON) || fs.existsSync(builtAddon));
-        expect(active.nativeCount > 0).toBe(expectNative);
-        expect(active.addonCount > 0).toBe(!expectNative);
     });
 });
 

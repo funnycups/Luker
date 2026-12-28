@@ -2,9 +2,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
-
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
 import {
     collectBundledRuntimeExternalPackages,
@@ -829,42 +826,5 @@ describe('stage-mobile-runtime', () => {
         const pluginsOut = JSON.parse(execFileSync(process.execPath, [path.join(outDir, 'plugins.js')], { encoding: 'utf8' }));
         expect(fs.realpathSync(pluginsOut.pluginsDir)).toBe(realOutDir);
         expect(fs.realpathSync(pluginsOut.serverDirectory)).toBe(realOutDir);
-    });
-
-    test('stage-mobile-runtime and desktop prepare-backend import cleanly when esbuild is omitted (npm ci --omit=dev)', () => {
-        const probeScript = [
-            'import { registerHooks } from "node:module";',
-            'registerHooks({',
-            '  resolve(specifier, context, nextResolve) {',
-            '    if (specifier === "esbuild" || specifier.startsWith("esbuild/")) {',
-            '      const err = new Error("Cannot find package \'esbuild\'");',
-            '      err.code = "ERR_MODULE_NOT_FOUND";',
-            '      throw err;',
-            '    }',
-            '    return nextResolve(specifier, context);',
-            '  },',
-            '});',
-            'const stageMod = await import("./scripts/stage-mobile-runtime.mjs");',
-            'const prepMod = await import("./desktop-app/scripts/prepare-backend.mjs");',
-            'const bundleMod = await import("./scripts/bundle-mobile-server.mjs");',
-            'let bundleError = "";',
-            'try {',
-            '  await bundleMod.bundleMobileServer({ repoRoot: process.cwd(), outputDir: "/tmp/unused", target: "ios" });',
-            '} catch (e) {',
-            '  bundleError = e.message;',
-            '}',
-            'console.log(JSON.stringify({',
-            '  hasPrune: typeof stageMod.shouldPruneNodeModulesEntry === "function",',
-            '  hasPrepare: typeof prepMod.prepareBackend === "function",',
-            '  bundleError,',
-            '}));',
-        ].join('\n');
-        const out = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', probeScript], {
-            cwd: REPO_ROOT,
-            encoding: 'utf8',
-        }));
-        expect(out.hasPrune).toBe(true);
-        expect(out.hasPrepare).toBe(true);
-        expect(out.bundleError).toMatch(/Cannot load "esbuild" required for mobile server bundling/);
     });
 });

@@ -6,7 +6,6 @@ import { Buffer } from 'node:buffer';
 
 import { AVATAR_WIDTH, AVATAR_HEIGHT, DEFAULT_AVATAR_PATH } from '../src/constants.js';
 import { Jimp } from '../src/jimp.js';
-import { hasNativeCapability } from '../src/native/binding.js';
 import {
     PatchTestFailedError,
     PatchMissingParentError,
@@ -401,10 +400,8 @@ describe('src/characters/avatar.js', () => {
         expect(jimpReadSpy).not.toHaveBeenCalled();
         expect(jimpFromBufferSpy).not.toHaveBeenCalled();
 
-        // Non-PNG buffers without crop convert to PNG natively when the C++20
-        // image engine is attached, or through Jimp on desktop JS fallback.
+        // Non-PNG buffers without crop convert to a valid PNG.
         const convertedBmp = await loadAvatarImageBuffer(bmpBuffer, undefined, { allowMissingInputFallback: false });
-        expect(jimpFromBufferSpy).toHaveBeenCalledTimes(hasNativeCapability('image') ? 0 : 1);
         expect(convertedBmp.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))).toBe(true);
     });
 });

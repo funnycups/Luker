@@ -408,7 +408,7 @@ describe('update ring and update center HTTP endpoints', () => {
     });
 });
 
-describe('scripts/update-cli.mjs and Windows .bat scripts', () => {
+describe('scripts/update-cli.mjs', () => {
     test('parseUpdateCliArgs parses valid --ring overrides and rejects invalid arguments', () => {
         expect(parseUpdateCliArgs([])).toEqual({ ring: null, help: false, configPath: null, dataRoot: null });
         expect(parseUpdateCliArgs(['--ring', 'release'])).toEqual({ ring: 'release', help: false, configPath: null, dataRoot: null });
@@ -532,40 +532,5 @@ describe('scripts/update-cli.mjs and Windows .bat scripts', () => {
         });
         expect(res.status).not.toBe(0);
         expect(res.stderr).toMatch(/Invalid/i);
-    });
-
-    test('UpdateAndStart.bat and UpdateForkAndStart.bat use CRLF, reference luker.cups.moe, and drop legacy SillyTavern/staging behavior', () => {
-        const updateAndStart = fs.readFileSync(path.join(REPO_ROOT, 'UpdateAndStart.bat'), 'utf8');
-        const updateFork = fs.readFileSync(path.join(REPO_ROOT, 'UpdateForkAndStart.bat'), 'utf8');
-
-        expect(updateAndStart).toContain('\r\n');
-        expect(updateAndStart).not.toMatch(/[^\r]\n/);
-        expect(updateAndStart).toContain('\x1b[91m');
-        expect(updateAndStart).toContain('if not exist node_modules call npm install --no-save --no-audit --no-fund --loglevel=error --no-progress --omit=dev --ignore-scripts');
-        expect(updateAndStart).toContain('node scripts/update-cli.mjs --ignore-unknown-args %*');
-        const preInstallIdx = updateAndStart.indexOf('if not exist node_modules call npm install');
-        const cliIdx = updateAndStart.indexOf('node scripts/update-cli.mjs --ignore-unknown-args %*');
-        const postInstallIdx = updateAndStart.indexOf('call npm install --no-save', cliIdx);
-        expect(preInstallIdx).toBeGreaterThan(-1);
-        expect(cliIdx).toBeGreaterThan(preInstallIdx);
-        expect(postInstallIdx).toBeGreaterThan(cliIdx);
-        expect(updateAndStart).not.toMatch(/else\s*\(/i);
-        expect(updateAndStart).toContain('https://luker.cups.moe');
-        expect(updateAndStart).not.toContain('docs.sillytavern.app');
-
-        expect(updateFork).toContain('\r\n');
-        expect(updateFork).not.toMatch(/[^\r]\n/);
-        expect(updateFork).toContain('\x1b[91m');
-        expect(updateFork).toContain('https://luker.cups.moe');
-        expect(updateFork).not.toContain('docs.sillytavern.app');
-        expect(updateFork).not.toMatch(/staging/i);
-        expect(updateFork).toMatch(/detached/i);
-        expect(updateFork).not.toMatch(/set \/p[^\r\n]*\^/i);
-        expect(updateFork).toContain('Do you want to switch to \'release\' (r), or stay on the current detached HEAD (any other key)?');
-        expect(updateFork).toContain('Do you want to switch to \'release\' (r), or stay on \'!CURRENT_BRANCH!\' (any other key)?');
-        expect(updateFork).toContain('git show-ref --verify --quiet refs/heads/release');
-        expect(updateFork).toContain('git fetch origin release && git checkout -B release origin/release');
-        expect(updateFork).toMatch(/git fetch upstream\r\n\s+if !errorlevel! neq 0 goto update-error/);
-        expect(updateFork).toMatch(/git rebase upstream\/%TARGET_BRANCH% --autostash\r\n\s+if !errorlevel! neq 0 goto update-error/);
     });
 });

@@ -2,6 +2,7 @@
 
 import { jest } from '@jest/globals';
 import { EventEmitter } from '../../public/lib/eventemitter.js';
+import { createDomProbe } from '../../public/scripts/performance/dom-probe.js';
 import { createLongFrameObserver } from '../../public/scripts/performance/long-frame-observer.js';
 import { createNativeHealthBridge } from '../../public/scripts/performance/native-health-bridge.js';
 import { createPerformanceWatchdog } from '../../public/scripts/performance/watchdog.js';
@@ -776,7 +777,7 @@ describe('PerformanceWatchdog coordinator', () => {
         expect(subsequentReport.selfProfile).toEqual(firstRun.report.selfProfile);
     });
 
-    test('captures post-event DOM trend into lastAlertSnapshot after event_blocking without emitting a separate DOM alert', async () => {
+    test('captures latest domTrend and freezes it into lastAlertSnapshot when event_blocking fires', async () => {
         let clock = 50_000;
         let mainNodes = 1_000;
         const fakeDoc = {
@@ -785,12 +786,14 @@ describe('PerformanceWatchdog coordinator', () => {
             removeEventListener: () => {},
             getElementsByTagName: (tag) => (tag === '*' ? { length: mainNodes } : []),
         };
+        const domProbe = createDomProbe({ documentRef: fakeDoc, now: () => clock });
         const shownAlerts = [];
         const emitter = new EventEmitter();
         const watchdog = createPerformanceWatchdog({
             now: () => clock,
             eventSource: emitter,
             documentRef: fakeDoc,
+            domProbe,
             onShowAlert: (alert) => {
                 shownAlerts.push({ kind: alert.kind, latestAtCall: watchdog.getLatestAlert()?.kind });
             },
@@ -802,19 +805,10 @@ describe('PerformanceWatchdog coordinator', () => {
         watchdog.start();
         try {
             await watchdog.onAppReady();
+            domProbe.sampleNow();
 
-            // Seed 3 increasing DOM samples via post-event probes during the startup grace period.
-            emitter.on('message_sent', () => { clock += 600; }, { pluginId: 'ext-seed' });
-            emitter.emitAndWait('message_sent');
-            mainNodes = 3_000;
-            emitter.emitAndWait('message_sent');
-            mainNodes = 5_000;
-            emitter.emitAndWait('message_sent');
-            expect(shownAlerts).toHaveLength(0);
-
-            // After startup grace period, a blocking event triggers post-event DOM probe #4 (7000 nodes -> +6000 net growth).
             clock += 20_000;
-            mainNodes = 7_000;
+            mainNodes = 2_500;
             emitter.on('worldinfo_updated', () => { clock += 600; }, { pluginId: 'ext-culprit' });
             emitter.emitAndWait('worldinfo_updated');
 
@@ -823,9 +817,18 @@ describe('PerformanceWatchdog coordinator', () => {
             ]);
             expect(watchdog.getLatestAlert()?.kind).toBe('event_blocking');
             expect(watchdog.getLastAlertSnapshot()?.domTrend).toMatchObject({
-                mainNodes: 7_000,
-                totalNodes: 7_000,
-                netGrowthNodes: 6_000,
+                mainNodes: 2_500,
+                totalNodes: 2_500,
+                netGrowthNodes: 1_500,
+            });
+
+            // Subsequent DOM sampling must not mutate the frozen alert snapshot.
+            mainNodes = 4_000;
+            domProbe.sampleNow();
+            expect(watchdog.getLastAlertSnapshot()?.domTrend).toMatchObject({
+                mainNodes: 2_500,
+                totalNodes: 2_500,
+                netGrowthNodes: 1_500,
             });
         } finally {
             watchdog.stop();

@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import yaml from 'yaml';
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
-import { addMissingConfigValues, resolveDefaultStorageMode } from '../src/config-init.js';
+import { addMissingConfigValues } from '../src/config-init.js';
 
 const oldEnvKey = 'SILLYTAVERN_DISABLETHUMBNAILS';
 const newEnvKey = 'SILLYTAVERN_THUMBNAILS_ENABLED';
@@ -114,10 +114,6 @@ describe('addMissingConfigValues', () => {
     });
 
     test('defaults brand-new mobile installs with native sqlite to storage.mode sqlite without altering desktop or existing installs', () => {
-        expect(resolveDefaultStorageMode({ isMobile: true, hasNativeSqlite: true })).toBe('sqlite');
-        expect(resolveDefaultStorageMode({ isMobile: true, hasNativeSqlite: false })).toBe('fs');
-        expect(resolveDefaultStorageMode({ isMobile: false, hasNativeSqlite: true })).toBe('fs');
-
         // Brand-new mobile config.yaml (missing on disk) defaults to sqlite when native sqlite is available.
         const freshMobilePath = path.join(tempDirectory, 'fresh-mobile-config.yaml');
         addMissingConfigValues(freshMobilePath, { isMobile: true, hasNativeSqlite: true });

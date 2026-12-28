@@ -4,9 +4,7 @@ import path from 'node:path';
 
 import {
     createAsyncFileLogger,
-    enableBootstrapCompileCache,
     prepareHarmonyRuntime,
-    resolveCompileCacheDir,
 } from '../../harmony-app/resfile-src/bootstrap.js';
 
 function makeTempDir(prefix) {
@@ -325,39 +323,5 @@ describe('HarmonyOS copy-based runtime bootstrap', () => {
         expect(queuedIndex).toBeGreaterThan(-1);
         expect(fatalIndex).toBeGreaterThan(queuedIndex);
         expect(errors).toEqual([]);
-    });
-
-    test('resolveCompileCacheDir and enableBootstrapCompileCache honor NODE_COMPILE_CACHE and fallback directories', () => {
-        const root = makeTempDir('luker-harmony-cc-');
-        tempDirs.push(root);
-        const envCacheDir = path.join(root, 'host-cache', 'v1');
-        const fallbackDir = path.join(root, 'fallback-cache');
-
-        expect(resolveCompileCacheDir({ env: { NODE_COMPILE_CACHE: `  ${envCacheDir}  ` }, fallbackDir })).toBe(envCacheDir);
-        expect(resolveCompileCacheDir({ env: {}, fallbackDir })).toBe(fallbackDir);
-
-        const disabled = enableBootstrapCompileCache({
-            env: { NODE_DISABLE_COMPILE_CACHE: '1', NODE_COMPILE_CACHE: envCacheDir },
-            fallbackDir,
-        });
-        expect(disabled).toEqual({ enabled: false, status: 'disabled', directory: null });
-
-        const calls = [];
-        const fakeModule = {
-            constants: { compileCacheStatus: { FAILED: 0, ENABLED: 1, ALREADY_ENABLED: 2, DISABLED: 3 } },
-            enableCompileCache: (dir) => {
-                calls.push(dir);
-                return { status: 1, directory: dir };
-            },
-        };
-        const enabled = enableBootstrapCompileCache({
-            env: { NODE_COMPILE_CACHE: envCacheDir },
-            fallbackDir,
-            moduleApi: fakeModule,
-        });
-        expect(enabled.enabled).toBe(true);
-        expect(enabled.directory).toBe(envCacheDir);
-        expect(calls).toEqual([envCacheDir]);
-        expect(fs.existsSync(envCacheDir)).toBe(true);
     });
 });

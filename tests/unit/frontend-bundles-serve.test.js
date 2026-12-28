@@ -2,7 +2,6 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { afterEach, describe, expect, jest, test } from '@jest/globals';
 
@@ -13,8 +12,36 @@ import { renderBundledIndexHtml } from '../../src/frontend-bundles/index-html-re
 import { computeFacadeHash } from '../../src/frontend-bundles/rollup-builder.js';
 import getWebpackServeMiddleware from '../../src/middleware/webpack-serve.js';
 
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const REAL_INDEX_HTML = fs.readFileSync(path.join(REPO_ROOT, 'public', 'index.html'), 'utf8');
+const SYNTHETIC_INDEX_HTML = [
+    '<!DOCTYPE html>',
+    '<html>',
+    '<head>',
+    '    <link rel="preload" as="style" href="style.css">',
+    '    <link rel="manifest" crossorigin="use-credentials" href="manifest.json">',
+    '    <link rel="icon" href="img/favicon.ico">',
+    '    <link rel="apple-touch-icon" href="img/apple-touch-icon.png">',
+    '    <link rel="stylesheet" type="text/css" href="webfonts/NotoSans/stylesheet.css">',
+    '    <link rel="stylesheet" type="text/css" href="style.css">',
+    '    <link rel="stylesheet" type="text/css" href="css/user.css">',
+    '    <link rel="stylesheet" type="text/css" href="css/request-inspector.css">',
+    '    <link rel="stylesheet" type="text/css" href="css/image-lightbox.css">',
+    '    <link id="theme-overrides-style" rel="stylesheet" type="text/css" href="css/theme-overrides.css">',
+    '    <script type="module" src="scripts/favicon-theme.js"></script>',
+    '</head>',
+    '<body>',
+    '    <script src="lib/polyfill.js"></script>',
+    '    <script src="lib/jquery-3.5.1.min.js"></script>',
+    '    <script type="module" src="lib/structured-clone/monkey-patch.js"></script>',
+    '    <script type="module" src="lib/swiped-events.js"></script>',
+    '    <script type="module" src="lib/eventemitter.js"></script>',
+    '    <script type="module" src="scripts/luker-toast.js"></script>',
+    '    <script type="module" src="scripts/i18n.js"></script>',
+    '    <script type="module" src="scripts/request-inspector.js"></script>',
+    '    <script type="module" src="init.js"></script>',
+    '</body>',
+    '</html>',
+    '',
+].join('\n');
 const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, immutable';
 
 /** @type {string[]} */
@@ -42,7 +69,7 @@ function createFixture() {
     const treeHash = '0123456789ab';
 
     writeFiles(publicDir, {
-        'index.html': REAL_INDEX_HTML,
+        'index.html': SYNTHETIC_INDEX_HTML,
         'style.css': 'body { color: #111; }\n',
         'webfonts/NotoSans/stylesheet.css': '@font-face { font-family: "NotoSans"; }\n',
         'locales/lang.json': '{"en":"English"}\n',
@@ -63,11 +90,11 @@ function createFixture() {
     const stylesMainFile = 'app.styles.888888888888.css';
     const stylesPostFile = 'app.styles-post.999999999999.css';
 
-    const realHeadHtml = REAL_INDEX_HTML.slice(0, REAL_INDEX_HTML.indexOf('</head>'));
-    const realStyleGroups = extractHeadStylesheetGroups(realHeadHtml);
+    const syntheticHeadHtml = SYNTHETIC_INDEX_HTML.slice(0, SYNTHETIC_INDEX_HTML.indexOf('</head>'));
+    const syntheticStyleGroups = extractHeadStylesheetGroups(syntheticHeadHtml);
     const stylesBundles = [
-        { name: realStyleGroups[0].name, url: `/_assets/${stylesMainFile}`, sources: realStyleGroups[0].sources },
-        { name: realStyleGroups[1].name, url: `/_assets/${stylesPostFile}`, sources: realStyleGroups[1].sources },
+        { name: syntheticStyleGroups[0].name, url: `/_assets/${stylesMainFile}`, sources: syntheticStyleGroups[0].sources },
+        { name: syntheticStyleGroups[1].name, url: `/_assets/${stylesPostFile}`, sources: syntheticStyleGroups[1].sources },
     ];
 
     const scriptFacadeBase = {
@@ -184,7 +211,53 @@ function rawHttpGet(port, rawPath, headers = {}) {
     });
 }
 
+function spyRealFsWatch() {
+    const originalWatch = fs.watch.bind(fs);
+    /** @type {string[]} */
+    const deliveredFiles = [];
+    /** @type {Array<{ matcher: (relPath: string) => boolean, resolve: () => void }>} */
+    const waiters = [];
+
+    const spy = jest.spyOn(fs, 'watch').mockImplementation((...args) => {
+        const listenerIndex = typeof args[1] === 'function' ? 1 : 2;
+        const originalListener = args[listenerIndex];
+        if (typeof originalListener === 'function') {
+            args[listenerIndex] = (eventType, filename) => {
+                originalListener(eventType, filename);
+                const normalized = filename ? String(filename).replace(/\\/g, '/') : '';
+                deliveredFiles.push(normalized);
+                for (let i = waiters.length - 1; i >= 0; i -= 1) {
+                    if (waiters[i].matcher(normalized)) {
+                        const [matched] = waiters.splice(i, 1);
+                        matched.resolve();
+                    }
+                }
+            };
+        }
+        return originalWatch(...args);
+    });
+
+    function writeAndAwaitWatch(filePath, content, expectedRelPath) {
+        const cursor = deliveredFiles.length;
+        const expected = expectedRelPath.replace(/\\/g, '/');
+        const matches = (rel) => rel === expected || rel.endsWith(`/${expected}`);
+        const delivered = new Promise((resolve) => {
+            if (deliveredFiles.slice(cursor).some(matches)) {
+                resolve();
+                return;
+            }
+            waiters.push({ matcher: matches, resolve });
+        });
+        fs.mkdirSync(path.dirname(filePath), { recursive: true });
+        fs.writeFileSync(filePath, content, 'utf8');
+        return delivered;
+    }
+
+    return { spy, writeAndAwaitWatch };
+}
+
 afterEach(async () => {
+    jest.restoreAllMocks();
     while (activeServers.length > 0) {
         const entry = activeServers.pop();
         entry.middleware.dispose();
@@ -222,7 +295,7 @@ describe('frontend bundle serving, virtual thin facades, and index.html renderer
         const { manifest, treeHash } = createFixture();
         manifest.bundles.extensions['evil</script>'] = '/_assets/ext.evil.999999999999.js';
 
-        const { html, etag } = renderBundledIndexHtml({ rawHtml: REAL_INDEX_HTML, manifest });
+        const { html, etag } = renderBundledIndexHtml({ rawHtml: SYNTHETIC_INDEX_HTML, manifest });
 
         expect(etag).toMatch(/^W\/"[0-9a-f]{64}"$/);
 
@@ -276,14 +349,19 @@ describe('frontend bundle serving, virtual thin facades, and index.html renderer
         ]);
 
         // Non-stylesheet head links (icons, manifest, preload, modulepreload) remain intact and properly rewritten
-        const linkMatches = [...headHtml.matchAll(/<link\b[^>]*\bhref="([^"]+)"[^>]*>/gi)];
-        expect(linkMatches.length).toBeGreaterThanOrEqual(14);
-        for (const [, href] of linkMatches) {
-            if (href === 'css/user.css' || href === 'manifest.json' || href.startsWith('/_assets/')) {
-                continue;
-            }
-            expect(href.startsWith(`/_v/${treeHash}/`)).toBe(true);
-        }
+        const linkHrefs = [...headHtml.matchAll(/<link\b[^>]*\bhref="([^"]+)"[^>]*>/gi)].map(m => m[1]);
+        expect(linkHrefs).toEqual([
+            mainStyleUrl,
+            'manifest.json',
+            `/_v/${treeHash}/img/favicon.ico`,
+            `/_v/${treeHash}/img/apple-touch-icon.png`,
+            mainStyleUrl,
+            'css/user.css',
+            postStyleUrl,
+            `/_v/${treeHash}/css/theme-overrides.css`,
+            manifest.bundles.libCore,
+            manifest.bundles.appCore,
+        ]);
 
         // Legacy manifests without bundles.styles keep per-link /_v/ rewriting without throwing
         const legacyManifest = {
@@ -291,13 +369,13 @@ describe('frontend bundle serving, virtual thin facades, and index.html renderer
             bundles: { ...manifest.bundles },
         };
         delete legacyManifest.bundles.styles;
-        const legacyRendered = renderBundledIndexHtml({ rawHtml: REAL_INDEX_HTML, manifest: legacyManifest });
+        const legacyRendered = renderBundledIndexHtml({ rawHtml: SYNTHETIC_INDEX_HTML, manifest: legacyManifest });
         expect(legacyRendered.html).toContain(`/_v/${treeHash}/style.css`);
         expect(legacyRendered.html).toContain('<link rel="stylesheet" type="text/css" href="css/user.css">');
 
         // Stale or mismatched bundles.styles fails fast instead of silently dropping stylesheets
         expect(() => renderBundledIndexHtml({
-            rawHtml: REAL_INDEX_HTML,
+            rawHtml: SYNTHETIC_INDEX_HTML,
             manifest: {
                 ...manifest,
                 bundles: {
@@ -311,14 +389,13 @@ describe('frontend bundle serving, virtual thin facades, and index.html renderer
         expect(html).toContain(`<script type="module" src="${manifest.bundles.faviconTheme}"></script>`);
         expect(html).not.toContain('src="scripts/favicon-theme.js"');
 
-        // All classic lib scripts rewritten to /_v/<treeHash>/lib/... (legacy Select2 is lazy-loaded on demand)
+        // Classic lib scripts rewritten to /_v/<treeHash>/lib/...
         const bodyHtml = html.slice(html.indexOf('</head>'));
-        const classicLibMatches = [...bodyHtml.matchAll(/<script\s+src="([^"]+)"><\/script>/gi)];
-        expect(classicLibMatches.length).toBeGreaterThanOrEqual(11);
-        for (const [, src] of classicLibMatches) {
-            expect(src.startsWith(`/_v/${treeHash}/lib/`)).toBe(true);
-            expect(src).not.toContain('select2');
-        }
+        const classicLibSrcs = [...bodyHtml.matchAll(/<script\s+src="([^"]+)"><\/script>/gi)].map(m => m[1]);
+        expect(classicLibSrcs).toEqual([
+            `/_v/${treeHash}/lib/polyfill.js`,
+            `/_v/${treeHash}/lib/jquery-3.5.1.min.js`,
+        ]);
 
         // All 7 body-end module script tags replaced with single app.init bundle
         const bodyModuleMatches = [...bodyHtml.matchAll(/<script\b[^>]*type="module"[^>]*>/gi)];
@@ -560,6 +637,7 @@ describe('frontend bundle serving, virtual thin facades, and index.html renderer
 
     test('runs incremental rebuild on GET / after built-in file edits while ignoring user.css and third-party, and cleans up watcher on dispose', async () => {
         const { publicDir, bundleDir, manifest } = createFixture();
+        const { writeAndAwaitWatch } = spyRealFsWatch();
         const buildFrontend = jest.fn(async ({ cache }) => ({
             outputDir: bundleDir,
             manifest: {
@@ -582,17 +660,21 @@ describe('frontend bundle serving, virtual thin facades, and index.html renderer
         const { port } = await startTestServer(middleware, publicDir);
 
         // Ignored files must not trigger a rebuild
-        fs.writeFileSync(path.join(publicDir, 'css/user.css'), 'body { color: #0f0; }\n', 'utf8');
-        fs.writeFileSync(path.join(publicDir, 'scripts/extensions/third-party/any/index.js'), 'export const tp = false;\n', 'utf8');
-        await new Promise((resolve) => setTimeout(resolve, 150));
+        await Promise.all([
+            writeAndAwaitWatch(path.join(publicDir, 'css/user.css'), 'body { color: #0f0; }\n', 'css/user.css'),
+            writeAndAwaitWatch(
+                path.join(publicDir, 'scripts/extensions/third-party/any/index.js'),
+                'export const tp = false;\n',
+                'scripts/extensions/third-party/any/index.js',
+            ),
+        ]);
         const firstIndex = await rawHttpGet(port, '/');
         expect(firstIndex.status).toBe(200);
         expect(firstIndex.body).toContain(`window.__LUKER_ASSET_BASE__ = "/_v/${manifest.staticTreeHash}"`);
         expect(buildFrontend).toHaveBeenCalledTimes(1);
 
         // Built-in edit triggers incremental rebuild with previous rollupCache before serving index.html
-        fs.writeFileSync(path.join(publicDir, 'style.css'), 'body { color: #222; }\n', 'utf8');
-        await new Promise((resolve) => setTimeout(resolve, 150));
+        await writeAndAwaitWatch(path.join(publicDir, 'style.css'), 'body { color: #222; }\n', 'style.css');
         const rebuiltIndex = await rawHttpGet(port, '/');
         expect(rebuiltIndex.status).toBe(200);
         expect(buildFrontend).toHaveBeenCalledTimes(2);
@@ -665,6 +747,7 @@ describe('frontend bundle serving, virtual thin facades, and index.html renderer
         expect(indexRes.body).toContain(manifest.bundles.appInit);
 
         // 2. Docker runtime with prebuilt explicitly opted out: lifecycle's `{ pruneCache: true }` defaults to `forceDist: true, minify: true` and does not start dev watcher.
+        const { spy: watchSpy } = spyRealFsWatch();
         const fallbackBuildSpy = jest.fn(async () => ({
             outputDir: bundleDir,
             manifest,
@@ -685,10 +768,10 @@ describe('frontend bundle serving, virtual thin facades, and index.html renderer
             pruneCache: true,
             minify: true,
         });
+        expect(watchSpy).not.toHaveBeenCalled();
 
         const { port: nonPrebuiltPort } = await startTestServer(nonPrebuiltDockerMiddleware, publicDir);
         fs.writeFileSync(path.join(publicDir, 'style.css'), 'body { color: #999; }\n', 'utf8');
-        await new Promise((resolve) => setTimeout(resolve, 150));
         const afterEditRes = await rawHttpGet(nonPrebuiltPort, '/');
         expect(afterEditRes.status).toBe(200);
         expect(fallbackBuildSpy).toHaveBeenCalledTimes(1);
@@ -747,6 +830,7 @@ describe('frontend bundle serving, virtual thin facades, and index.html renderer
 
     test('awaits incremental rebuild when dirty dev state receives virtual facade, bundle asset, or /login requests', async () => {
         const { publicDir, bundleDir, manifest } = createFixture();
+        const { writeAndAwaitWatch } = spyRealFsWatch();
         let buildStep = 0;
 
         const nextCoreV2 = 'app.core.999999999999.js';
@@ -808,8 +892,11 @@ describe('frontend bundle serving, virtual thin facades, and index.html renderer
         const { port } = await startTestServer(middleware, publicDir);
 
         // 1. Edit built-in JS (including adding a new module) and request virtual facade directly WITHOUT visiting GET /
-        fs.writeFileSync(path.join(publicDir, 'scripts/newly-added.js'), 'export const fresh = 1;\n', 'utf8');
-        await new Promise((resolve) => setTimeout(resolve, 150));
+        await writeAndAwaitWatch(
+            path.join(publicDir, 'scripts/newly-added.js'),
+            'export const fresh = 1;\n',
+            'scripts/newly-added.js',
+        );
 
         // Unrelated API request must not trigger frontend rebuild
         const apiRes = await rawHttpGet(port, '/api/health');
@@ -830,8 +917,7 @@ describe('frontend bundle serving, virtual thin facades, and index.html renderer
         expect(buildFrontend).toHaveBeenCalledTimes(2);
 
         // 2. Edit again and hit /login directly WITHOUT visiting GET / — must refresh active manifest
-        fs.writeFileSync(path.join(publicDir, 'style.css'), 'body { color: #333; }\n', 'utf8');
-        await new Promise((resolve) => setTimeout(resolve, 150));
+        await writeAndAwaitWatch(path.join(publicDir, 'style.css'), 'body { color: #333; }\n', 'style.css');
 
         const loginRes = await rawHttpGet(port, '/login');
         expect(loginRes.status).toBe(200);
