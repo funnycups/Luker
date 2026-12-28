@@ -33,8 +33,12 @@ import {
     listEmbeddingSourceDefs,
     listRerankSourceDefs,
     compactProfile,
-    normalizeEmbedRerankProfile,
 } from './embed-rerank-core.js';
+import {
+    applyInlineProfileChanges,
+    applySourceSwitchToProfile,
+    deleteEmbedRerankProfileTransaction,
+} from './embed-rerank-model.js';
 
 export {
     getEmbeddingSourceDef,
@@ -261,19 +265,9 @@ function buildFormHtml(mode, initial = {}) {
     </div>`;
 }
 
-function readSecretsForKey(secretKey) {
-    const list = secret_state?.[secretKey];
-    if (!Array.isArray(list)) return [];
-    return list.map(item => ({
-        id: String(item?.id || ''),
-        label: String(item?.label || ''),
-        active: Boolean(item?.active),
-    })).filter(item => item.id);
-}
-
-function refreshSecretSelect($select, sourceDef, currentValue, { allowOrphan = false } = {}) {
+function refreshSecretSelect($select, selection) {
     $select.empty();
-    if (!sourceDef?.secretKey) {
+    if (!selection.hasSecretKey) {
         $select.append('<option value=""></option>');
         $select.val('');
         return;
@@ -281,21 +275,17 @@ function refreshSecretSelect($select, sourceDef, currentValue, { allowOrphan = f
 
     $select.append(`<option value="">${escapeHtml(t`Use active (default)`)}</option>`);
 
-    const items = readSecretsForKey(sourceDef.secretKey);
-    for (const item of items) {
+    for (const item of selection.items) {
         const labelText = item.label || (item.active ? `(${item.id.slice(0, 6)}…) ★` : `(${item.id.slice(0, 6)}…)`);
-        $select.append(`<option value="${escapeHtml(item.id)}"${currentValue === item.id ? ' selected' : ''}>${escapeHtml(labelText)}</option>`);
+        $select.append(`<option value="${escapeHtml(item.id)}"${selection.selectedValue === item.id ? ' selected' : ''}>${escapeHtml(labelText)}</option>`);
     }
 
-    if (currentValue && items.some(i => i.id === currentValue)) {
-        $select.val(currentValue);
-    } else if (allowOrphan && currentValue) {
+    if (selection.orphanValue) {
         // Same-source orphan reference on initial open: preserve so user can inspect or replace it.
-        $select.append(`<option value="${escapeHtml(currentValue)}" selected>${escapeHtml(currentValue.slice(0, 12))}…</option>`);
-        $select.val(currentValue);
-    } else {
-        $select.val('');
+        $select.append(`<option value="${escapeHtml(selection.orphanValue)}" selected>${escapeHtml(selection.orphanValue.slice(0, 12))}…</option>`);
     }
+
+    $select.val(selection.selectedValue);
 }
 
 function applySourceVisibility($form, mode, sourceId) {
@@ -425,26 +415,26 @@ export function mountInlineProfileEditor(container, mode, profileId, opts = {}) 
 
     let activeSourceId = String(profile.source || '');
     const syncSourceView = (isSourceSwitch) => {
-        const sourceId = String($sourceSelect.val() || '');
-        const sourceChanged = isSourceSwitch && sourceId !== activeSourceId;
-        activeSourceId = sourceId;
-        const def = mode === EMBED_MODE ? getEmbeddingSourceDef(sourceId) : getRerankSourceDef(sourceId);
-        applySourceVisibility($form, mode, sourceId);
-        if (sourceChanged) {
+        const transition = applySourceSwitchToProfile({
+            mode,
+            profile,
+            previousSourceId: activeSourceId,
+            nextSourceId: String($sourceSelect.val() || ''),
+            currentModel: String($modelInput.val() || ''),
+            secretState: secret_state,
+            isSourceSwitch,
+        });
+        activeSourceId = transition.sourceId;
+        applySourceVisibility($form, mode, transition.sourceId);
+        if (transition.sourceChanged) {
             fetchSeq += 1;
             resetFetchUi();
             clearModelPicker();
-            // Clear stale cross-source secret reference before saveChanges reads the form.
-            refreshSecretSelect($secretSelect, def, profile['secret-id'] || '', { allowOrphan: false });
-            if (!String($secretSelect.val() || '').trim()) {
-                delete profile['secret-id'];
-            }
-        } else {
-            refreshSecretSelect($secretSelect, def, profile['secret-id'] || '', { allowOrphan: true });
         }
+        refreshSecretSelect($secretSelect, transition.secretSelection);
         syncLukerSelect(/** @type {HTMLSelectElement | undefined} */ ($secretSelect[0]));
-        if (def && !String($modelInput.val() || '').trim() && def.defaultModel) {
-            $modelInput.val(def.defaultModel);
+        if (transition.defaultModelToFill) {
+            $modelInput.val(transition.defaultModelToFill);
         }
         syncModelPickerSelection();
     };
@@ -454,36 +444,23 @@ export function mountInlineProfileEditor(container, mode, profileId, opts = {}) 
 
     const saveChanges = () => {
         const values = readFormValues($form);
-        const newName = String(values.name || '').trim();
-        if (!newName) {
-            $form.find('[data-field="name"]').val(profile.name);
-            return;
-        }
-        const conflict = ensureProfilesArray().some(p => p && p.id !== profile.id && p.name === newName);
-        if (conflict) {
-            toastr.error(t`A profile with this name already exists.`);
-            $form.find('[data-field="name"]').val(profile.name);
-            return;
-        }
-
-        const next = normalizeEmbedRerankProfile(mode, {
-            ...values,
-            name: newName,
-            source: String(values.source || '').trim(),
+        const result = applyInlineProfileChanges({
+            mode,
+            profile,
+            values,
+            existingProfiles: ensureProfilesArray(),
         });
-
-        const oldProfile = structuredClone(profile);
-        if (!oldProfile.mode) oldProfile.mode = mode;
-        for (const k of Object.keys(profile)) {
-            if (k !== 'id' && k !== 'mode' && !Object.hasOwn(next, k)) {
-                delete profile[k];
+        if (!result.ok) {
+            if (result.reason === 'duplicate_name') {
+                toastr.error(t`A profile with this name already exists.`);
             }
+            $form.find('[data-field="name"]').val(profile.name);
+            return;
         }
-        Object.assign(profile, next);
 
         saveSettingsDebounced();
-        eventSource.emit(event_types.CONNECTION_PROFILE_UPDATED, oldProfile, profile);
-        if (typeof opts.onChange === 'function') opts.onChange(profile);
+        eventSource.emit(event_types.CONNECTION_PROFILE_UPDATED, result.oldProfile, result.profile);
+        if (typeof opts.onChange === 'function') opts.onChange(result.profile);
     };
 
     $form.find('[data-field]').on('change', saveChanges);
@@ -716,28 +693,15 @@ export function createRerankProfileStub() {
  * @returns {Promise<boolean>}
  */
 async function deleteProfile(mode, profileId, { skipConfirm = false } = {}) {
-    const profile = ensureProfilesArray().find(p => p && p.id === profileId && String(p.mode || '') === mode);
-    if (!profile) return false;
-    const confirmed = skipConfirm === true
-        ? true
-        : await Popup.show.confirm(t`Delete profile "${profile.name}"?`, '');
-    const list = ensureProfilesArray();
-    const idx = list.indexOf(profile);
-    if (!confirmed || idx < 0) return false;
-
-    list.splice(idx, 1);
-    let saved;
-    try {
-        saved = await saveSettings();
-    } catch {
-        saved = { ok: false };
-    }
-    if (!saved?.ok) {
-        list.splice(idx, 0, profile);
-        return false;
-    }
-    await eventSource.emit(event_types.CONNECTION_PROFILE_DELETED, profile);
-    return true;
+    return deleteEmbedRerankProfileTransaction({
+        getProfiles: ensureProfilesArray,
+        mode,
+        profileId,
+        skipConfirm,
+        confirmDelete: (profile) => Popup.show.confirm(t`Delete profile "${profile.name}"?`, ''),
+        saveSettings,
+        onDeleted: (profile) => eventSource.emit(event_types.CONNECTION_PROFILE_DELETED, profile),
+    });
 }
 
 export const deleteEmbeddingProfile = (profileId, options) => deleteProfile(EMBED_MODE, profileId, options);

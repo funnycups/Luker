@@ -15,77 +15,25 @@ import { textgen_types } from './textgen-settings.js';
 import { getCurrentUserHandle } from './user.js';
 import { copyText, escapeHtml, isTrueBoolean, uuidv4 } from './utils.js';
 import { accountStorage } from './util/AccountStorage.js';
+import {
+    HOST_SECRET_PREFIX,
+    SECRET_KEYS,
+    buildSecretSummaryEntries,
+    executeSecretDeleteCommand,
+    executeSecretWriteCommand,
+    findSecretLabelById,
+    formatSecretValueForLabel,
+    getActiveSecretLabelFromState,
+    getHostSecretKey,
+    isHostSecretKey,
+    isValidSecretKey,
+} from './lib/secrets-core.js';
 
-export const SECRET_KEYS = {
-    HORDE: 'api_key_horde',
-    MANCER: 'api_key_mancer',
-    VLLM: 'api_key_vllm',
-    APHRODITE: 'api_key_aphrodite',
-    TABBY: 'api_key_tabby',
-    OPENAI: 'api_key_openai',
-    NOVEL: 'api_key_novel',
-    CLAUDE: 'api_key_claude',
-    DEEPL: 'deepl',
-    LIBRE: 'libre',
-    LIBRE_URL: 'libre_url',
-    LINGVA_URL: 'lingva_url',
-    OPENROUTER: 'api_key_openrouter',
-    AI21: 'api_key_ai21',
-    ONERING_URL: 'oneringtranslator_url',
-    DEEPLX_URL: 'deeplx_url',
-    MAKERSUITE: 'api_key_makersuite',
-    VERTEXAI: 'api_key_vertexai',
-    SERPAPI: 'api_key_serpapi',
-    MISTRALAI: 'api_key_mistralai',
-    TOGETHERAI: 'api_key_togetherai',
-    INFERMATICAI: 'api_key_infermaticai',
-    DREAMGEN: 'api_key_dreamgen',
-    CUSTOM: 'api_key_custom',
-    OOBA: 'api_key_ooba',
-    NOMICAI: 'api_key_nomicai',
-    KOBOLDCPP: 'api_key_koboldcpp',
-    LLAMACPP: 'api_key_llamacpp',
-    COHERE: 'api_key_cohere',
-    JINA: 'api_key_jina',
-    PERPLEXITY: 'api_key_perplexity',
-    GROQ: 'api_key_groq',
-    AZURE_TTS: 'api_key_azure_tts',
-    AZURE_OPENAI: 'api_key_azure_openai',
-    FEATHERLESS: 'api_key_featherless',
-    HUGGINGFACE: 'api_key_huggingface',
-    STABILITY: 'api_key_stability',
-    CUSTOM_OPENAI_TTS: 'api_key_custom_openai_tts',
-    CUSTOM_OPENAI_SD: 'api_key_custom_openai_sd',
-    CHUTES: 'api_key_chutes',
-    ELECTRONHUB: 'api_key_electronhub',
-    NANOGPT: 'api_key_nanogpt',
-    TAVILY: 'api_key_tavily',
-    BFL: 'api_key_bfl',
-    COMFY_RUNPOD: 'api_key_comfy_runpod',
-    GENERIC: 'api_key_generic',
-    DEEPSEEK: 'api_key_deepseek',
-    DEEPSEEK_SEARCH: 'api_key_deepseek_search',
-    SERPER: 'api_key_serper',
-    BRAVE_SEARCH: 'api_key_brave_search',
-    EXA: 'api_key_exa',
-    AIMLAPI: 'api_key_aimlapi',
-    FALAI: 'api_key_falai',
-    XAI: 'api_key_xai',
-    FIREWORKS: 'api_key_fireworks',
-    VERTEXAI_SERVICE_ACCOUNT: 'vertexai_service_account_json',
-    MINIMAX: 'api_key_minimax',
-    MINIMAX_GROUP_ID: 'minimax_group_id',
-    MOONSHOT: 'api_key_moonshot',
-    ZAI: 'api_key_zai',
-    ZAI_SEARCH: 'api_key_zai_search',
-    SILICONFLOW: 'api_key_siliconflow',
-    ELEVENLABS: 'api_key_elevenlabs',
-    FISH_AUDIO: 'api_key_fish_audio',
-    POLLINATIONS: 'api_key_pollinations',
-    VOLCENGINE_APP_ID: 'volcengine_app_id',
-    VOLCENGINE_ACCESS_KEY: 'volcengine_access_key',
-    WORKERS_AI: 'api_key_workers_ai',
-    OPENAI_RESPONSES: 'api_key_openai_responses',
+export {
+    HOST_SECRET_PREFIX,
+    SECRET_KEYS,
+    formatSecretValueForLabel,
+    getHostSecretKey,
 };
 
 const FRIENDLY_NAMES = {
@@ -252,62 +200,12 @@ export function resolveSecretKey() {
 }
 
 /**
- * Formats a secret value into a short masked suffix safe for summary UIs.
- * Multi-line or structured JSON credentials (e.g. service account JSON) are
- * never echoed inline, and single-line raw values are masked down to the
- * trailing characters even when allowKeysExposure is enabled.
- * @param {unknown} value
- * @returns {string}
- */
-export function formatSecretValueForLabel(value) {
-    const raw = String(value ?? '').trim();
-    if (!raw) {
-        return '';
-    }
-    if (raw.includes('\n') || raw.includes('\r') || raw.startsWith('{') || raw.startsWith('[')) {
-        return '';
-    }
-    if (/^\*{4,}/.test(raw)) {
-        return raw;
-    }
-    const threshold = 10;
-    const exposedChars = 3;
-    if (raw.length <= threshold) {
-        return '*'.repeat(threshold);
-    }
-    return `${'*'.repeat(threshold - exposedChars)}${raw.slice(-exposedChars)}`;
-}
-
-function formatSecretSummaryLabel(secret) {
-    if (!secret || typeof secret !== 'object') {
-        return '';
-    }
-    const label = String(secret.label || '').trim();
-    const masked = formatSecretValueForLabel(secret.value);
-    if (label && masked) {
-        return `${label} (${masked})`;
-    }
-    return label || masked || t`[No label]`;
-}
-
-/**
  * Gets the display label of a secret by its ID.
  * @param {string} id The ID of the secret to find.
  * @returns {string} The display label of the secret with the given ID, or an empty string if not found.
  */
 export function getSecretLabelById(id) {
-    const keys = new Set([...Object.values(SECRET_KEYS), ...Object.keys(secret_state || {})]);
-    for (const key of keys) {
-        const secrets = secret_state && Object.hasOwn(secret_state, key) ? secret_state[key] : undefined;
-        if (!Array.isArray(secrets)) {
-            continue;
-        }
-        const secret = secrets.find(s => s.id === id);
-        if (secret) {
-            return formatSecretSummaryLabel(secret);
-        }
-    }
-    return '';
+    return findSecretLabelById(secret_state, id, t`[No label]`);
 }
 
 export function updateSecretDisplay() {
@@ -333,15 +231,7 @@ export function updateSecretDisplay() {
  * @returns {string} The label of the active secret, or '[No label]' if none is active.
  */
 function getActiveSecretLabel(key) {
-    const selectedSecret = secret_state[key];
-    if (Array.isArray(selectedSecret)) {
-        const activeSecret = selectedSecret.find(x => x.active);
-        if (!activeSecret) {
-            return '';
-        }
-        return formatSecretSummaryLabel(activeSecret);
-    }
-    return '';
+    return getActiveSecretLabelFromState(secret_state, key, t`[No label]`);
 }
 
 /**
@@ -399,30 +289,6 @@ async function viewSecrets() {
  */
 export let secret_state = {};
 let primedSecretState = null;
-
-/**
- * Prefix of the keys that are saved for one host. The rest of the name is the host.
- * The server only ever sends such a key to that host.
- */
-export const HOST_SECRET_PREFIX = 'api_key_host_';
-
-/**
- * Gets the name of the secret that holds the key for a host.
- * @param {string} host Host name, with the port if there is one
- * @returns {string} Secret key name
- */
-export function getHostSecretKey(host) {
-    return HOST_SECRET_PREFIX + String(host).toLowerCase();
-}
-
-/**
- * Checks if a secret key name is a key that is saved for one host.
- * @param {string} key Secret key name
- * @returns {boolean} True if it is a host key
- */
-function isHostSecretKey(key) {
-    return typeof key === 'string' && key.startsWith(HOST_SECRET_PREFIX) && key.length > HOST_SECRET_PREFIX.length;
-}
 
 export function primeSecretStateSnapshot(snapshot) {
     primedSecretState = snapshot && typeof snapshot === 'object'
@@ -779,15 +645,15 @@ function updateInputDataLists() {
         // Clear existing options
         dataList.innerHTML = '';
 
-        const secrets = secret_state[key];
-        if (!Array.isArray(secrets)) {
+        const entries = buildSecretSummaryEntries(secret_state, key, t`[No label]`);
+        if (entries.length === 0) {
             continue;
         }
 
-        for (const secret of secrets) {
+        for (const entry of entries) {
             const option = document.createElement('option');
-            option.value = secret.id;
-            option.textContent = formatSecretSummaryLabel(secret);
+            option.value = entry.id;
+            option.textContent = entry.label;
             dataList.appendChild(option);
         }
 
@@ -905,8 +771,8 @@ function registerSecretSlashCommands() {
             return [];
         }
 
-        return secret_state[key].map(secret => {
-            return new SlashCommandEnumValue(secret.id, formatSecretSummaryLabel(secret), enumTypes.name, enumIcons.key);
+        return buildSecretSummaryEntries(secret_state, key, t`[No label]`).map(entry => {
+            return new SlashCommandEnumValue(entry.id, entry.label, enumTypes.name, enumIcons.key);
         });
     };
 
@@ -1026,55 +892,38 @@ function registerSecretSlashCommands() {
             }),
         ],
         callback: async (args, value) => {
-            const quiet = isTrueBoolean(args?.quiet?.toString());
-            let id = value?.toString()?.trim();
-            let key = args?.key?.toString()?.trim() || resolveSecretKey();
-
             const context = SillyTavern.getContext();
-            const binding = !args?.key && context.mainApi === 'openai' && oai_settings.chat_completion_source === 'custom'
+            const customBinding = !args?.key && context.mainApi === 'openai' && oai_settings.chat_completion_source === 'custom'
                 ? oai_settings.custom_provider_state?.active?.credential
                 : null;
-            if (binding) {
-                key = binding.mode === 'reference' && binding.key ? binding.key : (key || SECRET_KEYS.CUSTOM);
-                if (!id && binding.id) {
-                    id = binding.id;
-                }
-            }
-
-            if (!key) {
-                if (!quiet) {
-                    toastr.error(t`No secret key provided, and the key can't be resolved for the currently selected API type.`);
-                }
-                return '';
-            }
-
-            const secrets = Object.hasOwn(secret_state, key) ? secret_state[key] : undefined;
-            if (!Array.isArray(secrets) || secrets.length === 0) {
-                if (!quiet) {
-                    toastr.error(t`No saved secrets found for the key: ${key}`);
-                }
-                return '';
-            }
-
-            const savedSecret = id
-                ? (secrets.find(s => s.id === id) ?? secrets.find(s => s.label === id))
-                : secrets.find(s => s.active);
-            if (!savedSecret) {
-                if (!quiet) {
-                    toastr.error(id
-                        ? t`No secret found with ID: ${id} for the key: ${key}`
-                        : t`No active secret found for the key: ${key}`);
+            const outcome = await executeSecretDeleteCommand({
+                args,
+                value,
+                secretState: secret_state,
+                resolveSecretKey,
+                customBinding,
+                deleteSecret,
+            });
+            if (!outcome.ok) {
+                if (!outcome.quiet) {
+                    if (outcome.reason === 'missing_key') {
+                        toastr.error(t`No secret key provided, and the key can't be resolved for the currently selected API type.`);
+                    } else if (outcome.reason === 'no_saved_secrets') {
+                        toastr.error(t`No saved secrets found for the key: ${outcome.key}`);
+                    } else if (outcome.reason === 'secret_not_found') {
+                        toastr.error(t`No secret found with ID: ${outcome.requestedId} for the key: ${outcome.key}`);
+                    } else if (outcome.reason === 'no_active_secret') {
+                        toastr.error(t`No active secret found for the key: ${outcome.key}`);
+                    }
                 }
                 return '';
             }
 
-            // Delete the secret
-            await deleteSecret(key, savedSecret.id);
-            if (!quiet) {
-                toastr.success(t`Secret with ID: ${savedSecret.id} has been deleted for the key: ${key}`);
+            if (!outcome.quiet) {
+                toastr.success(t`Secret with ID: ${outcome.id} has been deleted for the key: ${outcome.key}`);
             }
 
-            return savedSecret.id;
+            return outcome.id;
         },
     }));
 
@@ -1119,46 +968,34 @@ function registerSecretSlashCommands() {
             }),
         ],
         callback: async (args, value) => {
-            const quiet = isTrueBoolean(args?.quiet?.toString());
-            const allowEmpty = isTrueBoolean(args?.empty?.toString());
-            const key = args?.key?.toString()?.trim() || resolveSecretKey();
+            const outcome = await executeSecretWriteCommand({
+                args,
+                value,
+                resolveSecretKey,
+                getDefaultLabel: getLabel,
+                writeSecret,
+            });
 
-            if (!key) {
-                if (!quiet) {
-                    toastr.error(t`No secret key provided, and the key can't be resolved for the currently selected API type.`);
+            if (!outcome.ok) {
+                if (!outcome.quiet) {
+                    if (outcome.reason === 'missing_key') {
+                        toastr.error(t`No secret key provided, and the key can't be resolved for the currently selected API type.`);
+                    } else if (outcome.reason === 'invalid_key') {
+                        toastr.error(t`Invalid secret key: ${outcome.key}`);
+                    } else if (outcome.reason === 'missing_value') {
+                        toastr.error(t`No value provided for the secret key: ${outcome.key}`);
+                    } else if (outcome.reason === 'write_failed') {
+                        toastr.error(t`Failed to write secret for the key: ${outcome.key}`);
+                    }
                 }
                 return '';
             }
 
-            if (!Object.values(SECRET_KEYS).includes(key) && !isHostSecretKey(key)) {
-                if (!quiet) {
-                    toastr.error(t`Invalid secret key: ${key}`);
-                }
-                return '';
+            if (!outcome.quiet) {
+                toastr.success(t`Secret has been written for the key: ${outcome.key}`);
             }
 
-            const valueStr = value?.toString()?.trim() ?? '';
-            if (!valueStr && !allowEmpty) {
-                if (!quiet) {
-                    toastr.error(t`No value provided for the secret key: ${key}`);
-                }
-                return '';
-            }
-
-            const label = args?.label?.toString()?.trim() || getLabel();
-            const id = await writeSecret(key, valueStr, label, { allowEmpty });
-            if (!id) {
-                if (!quiet) {
-                    toastr.error(t`Failed to write secret for the key: ${key}`);
-                }
-                return '';
-            }
-
-            if (!quiet) {
-                toastr.success(t`Secret has been written for the key: ${key}`);
-            }
-
-            return id;
+            return outcome.id;
         },
     }));
 
@@ -1322,7 +1159,7 @@ export async function initSecrets() {
     $('#viewSecrets').on('click', viewSecrets);
     $(document).on('click', '.manage-api-keys', async function () {
         const key = $(this).attr('data-key') || $(this).data('key');
-        if (!key || !(Object.values(SECRET_KEYS).includes(key) || isHostSecretKey(key))) {
+        if (!key || !isValidSecretKey(key)) {
             console.error('Invalid key for manage-api-keys:', key);
             return;
         }
