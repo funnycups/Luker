@@ -202,6 +202,119 @@ function stripVitePressVPre(line) {
     return openTag !== null ? out + openTag + inner + tail : out + tail;
 }
 
+const LIST_RE = /^\s*([-*•]|\d+[.)、])\s+/;
+const HEADING_RE = /^#{1,4}\s+/;
+const DETAILS_OPEN_RE = /^\s*<details>\s*$/i;
+const DETAILS_CLOSE_RE = /^\s*<\/details>\s*$/i;
+const SUMMARY_SINGLE_RE = /^\s*<summary>([\s\S]*?)<\/summary>\s*$/i;
+const SUMMARY_OPEN_RE = /^\s*<summary>\s*$/i;
+const SUMMARY_CLOSE_RE = /^\s*<\/summary>\s*$/i;
+
+/**
+ * Finds the matching `</details>` line index for a `<details>` block starting at `startIdx`.
+ * Returns `-1` when no balanced closing tag exists.
+ * @param {string[]} lines
+ * @param {number} startIdx
+ * @returns {number}
+ */
+function findDetailsClose(lines, startIdx) {
+    let depth = 0;
+    for (let idx = startIdx; idx < lines.length; idx++) {
+        if (DETAILS_OPEN_RE.test(lines[idx])) {
+            depth += 1;
+        } else if (DETAILS_CLOSE_RE.test(lines[idx])) {
+            depth -= 1;
+            if (depth === 0) return idx;
+        }
+    }
+    return -1;
+}
+
+/**
+ * Renders normalized changelog Markdown lines into `container` using DOM nodes only.
+ * Supports headings, lists, paragraphs, and attribute-free `<details>` / `<summary>` blocks.
+ * @param {string[]} lines
+ * @param {HTMLElement} container
+ */
+function renderMarkdownLines(lines, container) {
+    let i = 0;
+    while (i < lines.length) {
+        const line = lines[i];
+        if (!line.trim()) {
+            i++;
+            continue;
+        }
+        if (DETAILS_OPEN_RE.test(line)) {
+            const closeIdx = findDetailsClose(lines, i);
+            if (closeIdx !== -1) {
+                const innerLines = lines.slice(i + 1, closeIdx);
+                let cursor = 0;
+                while (cursor < innerLines.length && !innerLines[cursor].trim()) {
+                    cursor++;
+                }
+
+                let summaryText = null;
+                if (cursor < innerLines.length) {
+                    const singleSummary = innerLines[cursor].match(SUMMARY_SINGLE_RE);
+                    if (singleSummary) {
+                        summaryText = singleSummary[1].trim();
+                        cursor++;
+                    } else if (SUMMARY_OPEN_RE.test(innerLines[cursor])) {
+                        let summaryEnd = cursor + 1;
+                        while (summaryEnd < innerLines.length && !SUMMARY_CLOSE_RE.test(innerLines[summaryEnd])) {
+                            summaryEnd++;
+                        }
+                        if (summaryEnd < innerLines.length) {
+                            summaryText = innerLines
+                                .slice(cursor + 1, summaryEnd)
+                                .map(part => part.trim())
+                                .filter(Boolean)
+                                .join(' ');
+                            cursor = summaryEnd + 1;
+                        }
+                    }
+                }
+
+                const detailsEl = h('details', { class: 'wn-details' });
+                if (summaryText !== null) {
+                    detailsEl.appendChild(h('summary', { class: 'wn-details-summary' }, renderInline(summaryText)));
+                }
+                const bodyEl = h('div', { class: 'wn-details-body' });
+                renderMarkdownLines(innerLines.slice(cursor), bodyEl);
+                detailsEl.appendChild(bodyEl);
+                container.appendChild(detailsEl);
+                i = closeIdx + 1;
+                continue;
+            }
+        }
+        if (HEADING_RE.test(line)) {
+            container.appendChild(h('h4', null, renderInline(line.replace(HEADING_RE, '').trim())));
+            i++;
+            continue;
+        }
+        if (LIST_RE.test(line)) {
+            const ordered = /^\s*\d/.test(line);
+            const items = [];
+            while (i < lines.length && LIST_RE.test(lines[i])) {
+                items.push(lines[i++].replace(LIST_RE, ''));
+            }
+            container.appendChild(h(ordered ? 'ol' : 'ul', null, items.map(item => h('li', null, renderInline(item)))));
+            continue;
+        }
+        const para = [];
+        while (
+            i < lines.length
+            && lines[i].trim()
+            && !HEADING_RE.test(lines[i])
+            && !LIST_RE.test(lines[i])
+            && !(DETAILS_OPEN_RE.test(lines[i]) && findDetailsClose(lines, i) !== -1)
+        ) {
+            para.push(lines[i++].trim());
+        }
+        container.appendChild(h('p', null, renderInline(para.join(' '))));
+    }
+}
+
 /**
  * Renders a changelog section's Markdown safely into DOM nodes.
  * @param {string} source
@@ -210,37 +323,7 @@ function stripVitePressVPre(line) {
 export function renderChangelogMarkdown(source) {
     const lines = String(source || '').replace(/\r\n?/g, '\n').split('\n').map(stripVitePressVPre);
     const root = h('div', { class: 'wn-md' });
-    const listRe = /^\s*([-*•]|\d+[.)、])\s+/;
-    const headingRe = /^#{1,4}\s+/;
-
-    let i = 0;
-    while (i < lines.length) {
-        const line = lines[i];
-        if (!line.trim()) {
-            i++;
-            continue;
-        }
-        if (headingRe.test(line)) {
-            root.appendChild(h('h4', null, renderInline(line.replace(headingRe, '').trim())));
-            i++;
-            continue;
-        }
-        if (listRe.test(line)) {
-            const ordered = /^\s*\d/.test(line);
-            const items = [];
-            while (i < lines.length && listRe.test(lines[i])) {
-                items.push(lines[i++].replace(listRe, ''));
-            }
-            root.appendChild(h(ordered ? 'ol' : 'ul', null, items.map(item => h('li', null, renderInline(item)))));
-            continue;
-        }
-        const para = [];
-        while (i < lines.length && lines[i].trim() && !headingRe.test(lines[i]) && !listRe.test(lines[i])) {
-            para.push(lines[i++].trim());
-        }
-        root.appendChild(h('p', null, renderInline(para.join(' '))));
-    }
-
+    renderMarkdownLines(lines, root);
     return root;
 }
 

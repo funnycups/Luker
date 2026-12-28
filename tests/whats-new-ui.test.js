@@ -109,6 +109,51 @@ describe('renderChangelogMarkdown', () => {
         expect(items[1].querySelectorAll('span')).toHaveLength(0);
         expect(items[1].textContent).toContain('<span>other</span>');
     });
+
+    test('renders collapsible <details>/<summary> blocks with nested headings and lists while rejecting attributed or unclosed tags', () => {
+        const md = [
+            '- **Performance**: Reduced memory footprint.',
+            '',
+            '<details>',
+            '<summary>Detailed changes</summary>',
+            '',
+            '### Platform',
+            '',
+            '- Deferred heavy scripts.',
+            '- Fixed `<script>alert(1)</script>` escaping.',
+            '',
+            '</details>',
+            '',
+            '<details onclick="alert(1)">',
+            '<summary>Unsafe</summary>',
+            '</details>',
+            '',
+            '<details>',
+            '<summary>Unclosed</summary>',
+            'Remains plain text.',
+        ].join('\n');
+
+        const root = renderChangelogMarkdown(md);
+        const topLists = Array.from(root.children).filter(el => el.tagName === 'UL');
+        expect(topLists).toHaveLength(1);
+        expect(topLists[0].querySelector('strong')?.textContent).toBe('Performance');
+
+        const detailsList = root.querySelectorAll('details.wn-details');
+        expect(detailsList).toHaveLength(1);
+        const details = detailsList[0];
+        expect(details.hasAttribute('open')).toBe(false);
+        expect(details.querySelector('summary.wn-details-summary')?.textContent).toBe('Detailed changes');
+        expect(details.querySelector('.wn-details-body > h4')?.textContent).toBe('Platform');
+        const nestedItems = details.querySelectorAll('.wn-details-body ul > li');
+        expect(nestedItems).toHaveLength(2);
+        expect(nestedItems[0].textContent).toBe('Deferred heavy scripts.');
+        expect(nestedItems[1].querySelector('code')?.textContent).toBe('<script>alert(1)</script>');
+
+        expect(root.querySelectorAll('script')).toHaveLength(0);
+        expect(root.textContent).toContain('<details onclick="alert(1)">');
+        expect(root.textContent).toContain('<details>');
+        expect(root.textContent).toContain('Unclosed');
+    });
 });
 
 describe('initWhatsNew coordination', () => {

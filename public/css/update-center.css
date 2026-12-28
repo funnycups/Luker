@@ -344,6 +344,59 @@ dialog.popup.uc-dialog .uc-commit-sha:hover {
     filter: none;
 }
 
+dialog.popup.uc-dialog .wn-md details.wn-details {
+    margin-top: 2px;
+    border-radius: var(--popup-r-sm);
+    border: 1px solid var(--popup-border);
+    background: var(--popup-surface);
+}
+
+dialog.popup.uc-dialog .wn-md summary.wn-details-summary {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    cursor: pointer;
+    list-style: none;
+    font-size: var(--popup-fs-sm);
+    font-weight: 600;
+    color: var(--popup-muted);
+    user-select: none;
+    transition: background var(--popup-dur) var(--popup-ease), color var(--popup-dur) var(--popup-ease);
+}
+
+dialog.popup.uc-dialog .wn-md summary.wn-details-summary::-webkit-details-marker {
+    display: none;
+}
+
+dialog.popup.uc-dialog .wn-md summary.wn-details-summary::before {
+    content: '';
+    width: 6px;
+    height: 6px;
+    flex: none;
+    border-right: 1.5px solid currentColor;
+    border-bottom: 1.5px solid currentColor;
+    transform: rotate(-45deg);
+    transition: transform var(--popup-dur) var(--popup-ease);
+}
+
+dialog.popup.uc-dialog .wn-md details.wn-details[open] > summary.wn-details-summary::before {
+    transform: rotate(45deg);
+}
+
+dialog.popup.uc-dialog .wn-md summary.wn-details-summary:hover {
+    background: var(--popup-hover);
+    color: var(--popup-text);
+}
+
+dialog.popup.uc-dialog .wn-md .wn-details-body {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 12px 12px;
+    border-top: 1px solid var(--popup-border);
+}
+
 dialog.popup.uc-dialog .uc-empty-note,
 dialog.popup.uc-dialog .uc-note {
     margin: 0;
