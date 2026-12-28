@@ -244,6 +244,10 @@ export async function executeDeleteCharacterChatFlow(
             return true;
         }
 
+        if (deps.eventTypes?.CHAT_TRASHED) {
+            await deps.emitEvent(deps.eventTypes.CHAT_TRASHED, fileName);
+        }
+
         deps.showUndoToast({
             message: deps.t`Chat deleted.`,
             onUndo: async () => {
@@ -277,6 +281,9 @@ export async function executeDeleteCharacterChatFlow(
                     }
 
                     await deps.refreshVisibleDeletedChatViews(fileName);
+                    if (deps.eventTypes?.CHAT_RESTORED) {
+                        await deps.emitEvent(deps.eventTypes.CHAT_RESTORED, fileName);
+                    }
                 } catch (error) {
                     console.error('Failed to restore chat from server trash', error);
                     notifyTrashRestoreError(error, deps, deps.t`Failed to restore chat.`);
@@ -449,6 +456,10 @@ export async function executeDeleteGroupChatFlow(
             return true;
         }
 
+        if (deps.eventTypes?.GROUP_CHAT_TRASHED) {
+            await deps.emitEvent(deps.eventTypes.GROUP_CHAT_TRASHED, chatId);
+        }
+
         deps.showUndoToast({
             message: deps.t`Group chat deleted.`,
             onUndo: async () => {
@@ -483,6 +494,9 @@ export async function executeDeleteGroupChatFlow(
                     }
 
                     await deps.refreshWelcomeScreenIfVisible?.();
+                    if (deps.eventTypes?.GROUP_CHAT_RESTORED) {
+                        await deps.emitEvent(deps.eventTypes.GROUP_CHAT_RESTORED, chatId);
+                    }
                 } catch (error) {
                     console.error('Failed to restore group chat from server trash', error);
                     notifyTrashRestoreError(error, deps, deps.t`Failed to restore group chat.`);
@@ -590,6 +604,12 @@ export async function executeDeleteGroupFlow(deps, id) {
         return true;
     }
 
+    if (deps.eventTypes?.GROUP_CHAT_TRASHED) {
+        for (const chatId of deletedChatIds) {
+            await deps.emitEvent(deps.eventTypes.GROUP_CHAT_TRASHED, chatId);
+        }
+    }
+
     deps.showUndoToast({
         message: deps.t`Group deleted.`,
         onUndo: async () => {
@@ -606,6 +626,11 @@ export async function executeDeleteGroupFlow(deps, id) {
 
                 if (wasSelectedGroup && !deps.getSelectedGroup() && deps.getThisChid() === undefined) {
                     await deps.openGroupById(id, { skipSwitchGuard: true });
+                }
+                if (deps.eventTypes?.GROUP_CHAT_RESTORED) {
+                    for (const chatId of deletedChatIds) {
+                        await deps.emitEvent(deps.eventTypes.GROUP_CHAT_RESTORED, chatId);
+                    }
                 }
             } catch (error) {
                 console.error('Failed to restore group from server trash', error);

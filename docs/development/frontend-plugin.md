@@ -189,7 +189,13 @@ Luker's event listeners execute **serially** in the following priority order (ea
 |-------|----------------|--------------------|
 | `CHAT_CHANGED` | Chat switch completed | `(chatId)` |
 | `CHAT_CREATED` | New chat created | `(chatId)` |
+| `CHAT_TRASHED` | Chat moved to short-term trash pending undo | `(chatId)` |
+| `CHAT_RESTORED` | Chat restored from short-term trash via undo | `(chatId)` |
+| `CHAT_DELETED` | Chat permanently deleted | `(chatId)` |
 | `GROUP_CHAT_CREATED` | Group chat created | `(chatId)` |
+| `GROUP_CHAT_TRASHED` | Group chat moved to short-term trash pending undo | `(chatId)` |
+| `GROUP_CHAT_RESTORED` | Group chat restored from short-term trash via undo | `(chatId)` |
+| `GROUP_CHAT_DELETED` | Group chat permanently deleted | `(chatId)` |
 | `CHAT_BRANCH_CREATED` | Chat branch or checkpoint created | `(payload)` — see below |
 
 ### Message Events

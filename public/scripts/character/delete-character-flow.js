@@ -481,6 +481,15 @@ export async function executeDeleteCharactersFlow(deps, characterKey, { deleteCh
                 return true;
             }
 
+            if (deps.eventTypes?.CHAT_TRASHED) {
+                for (const avatar of undoableDeletedList) {
+                    const chatNames = Array.isArray(undoableDeletedChats?.[avatar]) ? undoableDeletedChats[avatar] : [];
+                    for (const chatName of chatNames) {
+                        await deps.emitEvent(deps.eventTypes.CHAT_TRASHED, chatName);
+                    }
+                }
+            }
+
             const deletedCharacterCount = undoableDeletedList.length;
             deps.showUndoToast({
                 message: deletedCharacterCount > 1 ? deps.t`Characters deleted.` : deps.t`Character deleted.`,
@@ -560,6 +569,14 @@ export async function executeDeleteCharactersFlow(deps, characterKey, { deleteCh
                         }
 
                         await deps.printCharacters(false);
+                        if (deps.eventTypes?.CHAT_RESTORED) {
+                            for (const avatar of undoableDeletedList) {
+                                const chatNames = Array.isArray(undoableDeletedChats?.[avatar]) ? undoableDeletedChats[avatar] : [];
+                                for (const chatName of chatNames) {
+                                    await deps.emitEvent(deps.eventTypes.CHAT_RESTORED, chatName);
+                                }
+                            }
+                        }
                     } catch (error) {
                         console.error('Failed to restore deleted characters from server trash', error);
                         if (error?.status === 409 || error?.code === 'restore_collision') {

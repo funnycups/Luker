@@ -189,7 +189,13 @@ Luker 的事件监听器按以下优先级顺序**串行**执行（每个监听�
 |------|----------|----------|
 | `CHAT_CHANGED` | 聊天切换完成 | `(chatId)` |
 | `CHAT_CREATED` | 新聊天创建 | `(chatId)` |
+| `CHAT_TRASHED` | 聊天移入短期回收站等待撤销 | `(chatId)` |
+| `CHAT_RESTORED` | 从短期回收站撤销恢复聊天 | `(chatId)` |
+| `CHAT_DELETED` | 聊天永久删除 | `(chatId)` |
 | `GROUP_CHAT_CREATED` | 群组聊天创建 | `(chatId)` |
+| `GROUP_CHAT_TRASHED` | 群组聊天移入短期回收站等待撤销 | `(chatId)` |
+| `GROUP_CHAT_RESTORED` | 从短期回收站撤销恢复群组聊天 | `(chatId)` |
+| `GROUP_CHAT_DELETED` | 群组聊天永久删除 | `(chatId)` |
 | `CHAT_BRANCH_CREATED` | 聊天分支或检查点创建 | `(payload)` —— 见下文 |
 
 ### 消息事件
