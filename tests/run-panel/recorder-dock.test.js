@@ -306,32 +306,37 @@ describe('run-panel recorder & dock', () => {
     });
 
     test('attachDock, openRunDock, toggleRunDock, getRunRecorder load styles idempotently and render safely without innerHTML', async () => {
-        const store = createRunStore();
-        attachDock(store, { source: 'test-source' });
-        attachDock(store, { source: 'test-source' });
+        jest.useFakeTimers();
+        try {
+            const store = createRunStore();
+            attachDock(store, { source: 'test-source' });
+            attachDock(store, { source: 'test-source' });
 
-        expect(document.querySelectorAll('link[href*="tokens.css"]')).toHaveLength(1);
-        expect(document.querySelectorAll('link[href*="dock.css"]')).toHaveLength(1);
+            expect(document.querySelectorAll('link[href*="tokens.css"]')).toHaveLength(1);
+            expect(document.querySelectorAll('link[href*="dock.css"]')).toHaveLength(1);
 
-        const recorder = getRunRecorder();
-        expect(recorder.hasSource('test-source')).toBe(true);
+            const recorder = getRunRecorder();
+            expect(recorder.hasSource('test-source')).toBe(true);
 
-        await openRunDock();
-        const dockEl = document.querySelector('.rp-dock');
-        expect(dockEl).not.toBeNull();
-        expect(dockEl.dataset.state).toBe('open');
+            await openRunDock();
+            const dockEl = document.querySelector('.rp-dock');
+            expect(dockEl).not.toBeNull();
+            expect(dockEl.dataset.state).toBe('open');
 
-        const runId = store.startRun({ mode: 'loop' });
-        store.finishRun({ runId, status: 'committed', finalText: '<img src=x onerror="alert(1)"><script>boom()</script>' });
-        await new Promise((r) => setTimeout(r, 80));
-        expect(dockEl.querySelector('img')).toBeNull();
-        expect(dockEl.querySelector('script')).toBeNull();
-        expect(dockEl.textContent).toContain('<img src=x onerror="alert(1)"><script>boom()</script>');
+            const runId = store.startRun({ mode: 'loop' });
+            store.finishRun({ runId, status: 'committed', finalText: '<img src=x onerror="alert(1)"><script>boom()</script>' });
+            jest.advanceTimersByTime(100);
+            expect(dockEl.querySelector('img')).toBeNull();
+            expect(dockEl.querySelector('script')).toBeNull();
+            expect(dockEl.textContent).toContain('<img src=x onerror="alert(1)"><script>boom()</script>');
 
-        await toggleRunDock();
-        expect(dockEl.dataset.state).toBe('closed');
-        await toggleRunDock();
-        expect(dockEl.dataset.state).toBe('open');
+            await toggleRunDock();
+            expect(dockEl.dataset.state).toBe('closed');
+            await toggleRunDock();
+            expect(dockEl.dataset.state).toBe('open');
+        } finally {
+            jest.useRealTimers();
+        }
     });
 
     test('createDock before sign-in lazily reloads prefs on handle change and does not clobber signed-in prefs', () => {
@@ -446,7 +451,7 @@ describe('run-panel recorder & dock', () => {
 
             const run1 = store.startRun({ mode: 'spec' });
             store.finishRun({ runId: run1, status: 'committed', finalText: 'done' });
-            jest.advanceTimersByTime(60); // flush renderSoon so finalEl + copy button render
+            jest.advanceTimersByTime(100); // flush renderSoon so finalEl + copy button render
 
             // Click copy button to schedule toastTimer (1600ms)
             const copyBtn = document.querySelector('.rp-dock-final .lw-ibtn');
@@ -474,56 +479,66 @@ describe('run-panel recorder & dock', () => {
         }
     });
 
-    test('dock renders sd round labels, live partial images, prompts, and errors without dropping completed image sections', async () => {
+    test('dock renders sd round labels, live partial images, prompts, and errors without dropping completed image sections', () => {
+        jest.useFakeTimers();
         const sdStore = createRunStore();
         const recorder = createRecorder({ storage: accountLocalStorage() });
         recorder.attach(sdStore, 'sd');
         const dock = createDock({ recorder });
-        dock.open();
+        try {
+            dock.open();
 
-        const runId = sdStore.startRun({ mode: 'image' });
-        const roundId = sdStore.appendRound({ runId, round: { id: 'image-job-1', label: 'Message #4' } });
-        const p0 = sdStore.ensureSection({ runId, roundId, section: { id: 'p0', kind: 'prompt', title: 'Prompt 1' } });
-        sdStore.appendToSection({ runId, roundId, sectionId: p0, delta: '1girl, harbor lantern' });
-        sdStore.setSectionStatus({ runId, roundId, sectionId: p0, status: 'done' });
-        const img0 = sdStore.ensureSection({ runId, roundId, section: { id: 'img0', kind: 'image', title: 'Image 1' } });
-        const img1 = sdStore.ensureSection({ runId, roundId, section: { id: 'img1', kind: 'image', title: 'Image 2' } });
-        const unsafeImg = sdStore.ensureSection({ runId, roundId, section: { id: 'img2', kind: 'image', title: 'Image 3' } });
+            const runId = sdStore.startRun({ mode: 'image' });
+            const roundId = sdStore.appendRound({ runId, round: { id: 'image-job-1', label: 'Message #4' } });
+            const p0 = sdStore.ensureSection({ runId, roundId, section: { id: 'p0', kind: 'prompt', title: 'Prompt 1' } });
+            sdStore.appendToSection({ runId, roundId, sectionId: p0, delta: '1girl, harbor lantern' });
+            sdStore.setSectionStatus({ runId, roundId, sectionId: p0, status: 'done' });
+            const img0 = sdStore.ensureSection({ runId, roundId, section: { id: 'img0', kind: 'image', title: 'Image 1' } });
+            const img1 = sdStore.ensureSection({ runId, roundId, section: { id: 'img1', kind: 'image', title: 'Image 2' } });
+            const unsafeImg = sdStore.ensureSection({ runId, roundId, section: { id: 'img2', kind: 'image', title: 'Image 3' } });
 
-        await new Promise(r => setTimeout(r, 90));
-        expect(document.querySelector('.rp-dock-agent-name')?.textContent).toBe('Message #4');
+            jest.advanceTimersByTime(100);
+            expect(document.querySelector('.rp-dock-agent-name')?.textContent).toBe('Message #4');
 
-        // Complete Image 1 while Image 2 is still running; Image 3 gets an unsafe URL scheme
-        sdStore.setSectionStatus({ runId, roundId, sectionId: img0, status: 'done', meta: { imageUrl: '/user/images/harbor-1.png' } });
-        sdStore.setSectionStatus({ runId, roundId, sectionId: unsafeImg, status: 'done', meta: { imageUrl: 'javascript:alert(1)' } });
-        await new Promise(r => setTimeout(r, 90));
+            // Complete Image 1 while Image 2 is still running; Image 3 gets an unsafe URL scheme
+            sdStore.setSectionStatus({ runId, roundId, sectionId: img0, status: 'done', meta: { imageUrl: '/user/images/harbor-1.png' } });
+            sdStore.setSectionStatus({ runId, roundId, sectionId: unsafeImg, status: 'done', meta: { imageUrl: 'javascript:alert(1)' } });
+            jest.advanceTimersByTime(100);
 
-        // Expand row and verify Image 1 renders <img> while Image 2 still shows Running and unsafe URL is ignored
-        document.querySelector('.rp-dock-agent-head')?.click();
-        const renderedImgs = [...document.querySelectorAll('.rp-dock-detail img.rp-step-image')];
-        expect(renderedImgs.map(el => el.getAttribute('src'))).toEqual(['/user/images/harbor-1.png']);
-        expect(document.querySelector('.rp-dock-detail')?.textContent).toContain('1girl, harbor lantern');
-        expect(document.querySelector('.rp-dock-detail')?.textContent).toContain('Image 2');
+            // Expand row and verify Image 1 renders <img> while Image 2 still shows Running and unsafe URL is ignored
+            document.querySelector('.rp-dock-agent-head')?.click();
+            const renderedImgs = [...document.querySelectorAll('.rp-dock-detail img.rp-step-image')];
+            expect(renderedImgs.map(el => el.getAttribute('src'))).toEqual(['/user/images/harbor-1.png']);
+            expect(document.querySelector('.rp-dock-detail')?.textContent).toContain('1girl, harbor lantern');
+            expect(document.querySelector('.rp-dock-detail')?.textContent).toContain('Image 2');
 
-        // Fail Image 2 and append Error 2
-        sdStore.setSectionStatus({ runId, roundId, sectionId: img1, status: 'failed' });
-        const err1 = sdStore.ensureSection({ runId, roundId, section: { id: 'err1', kind: 'error', title: 'Error 2' } });
-        sdStore.appendToSection({ runId, roundId, sectionId: err1, delta: 'connection reset' });
-        sdStore.setSectionStatus({ runId, roundId, sectionId: err1, status: 'failed' });
-        sdStore.setRoundStatus({ runId, roundId, status: 'failed' });
-        sdStore.finishRun({ runId, status: 'error' });
-        await new Promise(r => setTimeout(r, 90));
+            // Fail Image 2 and append Error 2
+            sdStore.setSectionStatus({ runId, roundId, sectionId: img1, status: 'failed' });
+            const err1 = sdStore.ensureSection({ runId, roundId, section: { id: 'err1', kind: 'error', title: 'Error 2' } });
+            sdStore.appendToSection({ runId, roundId, sectionId: err1, delta: 'connection reset' });
+            sdStore.setSectionStatus({ runId, roundId, sectionId: err1, status: 'failed' });
+            sdStore.setRoundStatus({ runId, roundId, status: 'failed' });
+            sdStore.finishRun({ runId, status: 'error' });
+            jest.advanceTimersByTime(100);
 
-        expect(document.querySelector('.rp-dock-detail img.rp-step-image')?.getAttribute('src')).toBe('/user/images/harbor-1.png');
-        expect(document.querySelector('.rp-dock-detail .rp-step-err')?.textContent).toContain('connection reset');
-
-        dock.destroy();
-        recorder.detach();
+            expect(document.querySelector('.rp-dock-detail img.rp-step-image')?.getAttribute('src')).toBe('/user/images/harbor-1.png');
+            expect(document.querySelector('.rp-dock-detail .rp-step-err')?.textContent).toContain('connection reset');
+        } finally {
+            dock.destroy();
+            recorder.detach();
+            jest.useRealTimers();
+        }
     });
 
 });
 
 describe('run-panel locale-data and theme contracts', () => {
+    beforeEach(() => {
+        document.head.innerHTML = '';
+        document.body.innerHTML = '';
+        globalThis.localStorage.clear();
+        setAccountContext({ accountsEnabled: true, handle: 'alice', settingsReady: true });
+    });
     test('registerRunPanelLocaleData registers matching zh-cn and zh-tw key sets without unescaped semicolons', () => {
         const captured = {};
         registerRunPanelLocaleData((locale, data) => {
