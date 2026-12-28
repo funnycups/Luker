@@ -25,12 +25,13 @@ import { renderMarkdown } from '../ui/markdown.js';
 import {
     AI_VFS_TURN_UNDO_KIND,
     buildAskHistory,
+    extractAskProcessRounds,
     fetchAiVfsTurnSummary,
+    formatAskTurnCopyText,
     readLabel,
     readsSummary,
     revertAiVfsTurn,
     runAsk,
-    sanitizeReplayableToolMessages,
 } from '../model/ask.js';
 import {
     DEFAULT_CONTEXT_BUDGET,
@@ -187,32 +188,12 @@ function mergeTurnWithCheckpoints(baseTurns, {
     return next;
 }
 
-function summarizeToolTraceSteps(toolMessages) {
-    const valid = sanitizeReplayableToolMessages(toolMessages);
-    if (!valid.length) return [];
-    const resultsById = new Map();
-    for (const m of valid) {
-        if (m.role === 'tool' && m.tool_call_id) {
-            const raw = typeof m.content === 'string'
-                ? m.content
-                : (Array.isArray(m.content) ? m.content.map(p => (p?.type === 'text' ? p.text : '[Attachment]')).join(' ') : JSON.stringify(m.content ?? ''));
-            resultsById.set(m.tool_call_id, raw);
-        }
+function countProcessTools(rounds) {
+    let count = 0;
+    for (const r of rounds) {
+        count += Array.isArray(r?.tools) ? r.tools.length : 0;
     }
-    const steps = [];
-    for (const m of valid) {
-        if (m.role !== 'assistant' || !Array.isArray(m.tool_calls)) continue;
-        for (const call of m.tool_calls) {
-            const name = String(call?.function?.name || call?.name || '').trim();
-            if (!name) continue;
-            const argsText = typeof call?.function?.arguments === 'string'
-                ? call.function.arguments
-                : JSON.stringify(call?.function?.arguments ?? {});
-            const resultText = resultsById.get(call.id) || '';
-            steps.push({ name, argsText, resultText });
-        }
-    }
-    return steps;
+    return count;
 }
 
 function renderUnifiedDiffPre(diffText) {
@@ -1130,8 +1111,10 @@ export function createAskPage(app) {
         if (t?.role === 'user') {
             return `user:${index}:${t.at || ''}:${String(t.text || '')}:${JSON.stringify(t.attachments || [])}`;
         }
+        const rounds = extractAskProcessRounds(t);
+        const roundsSig = rounds.map(r => `${r.text.length}:${r.text}:${r.tools.length}:${r.interrupted ? 1 : 0}`).join('|');
         const traceLen = Array.isArray(t?.toolMessages) ? t.toolMessages.length : 0;
-        return `ai:${index}:${String(t?.turnId || '')}:${String(t?.status || '')}:${String(t?.historyId || '')}:${t?.at || ''}:${String(t?.error || '')}:${aiDisplayText(t)}:${readsSummary(t?.reads)}:${traceLen}:${JSON.stringify(t?.requestIds || [])}:${JSON.stringify(t?.changes || [])}`;
+        return `ai:${index}:${String(t?.turnId || '')}:${String(t?.status || '')}:${String(t?.historyId || '')}:${t?.at || ''}:${String(t?.error || '')}:${aiDisplayText(t)}:${String(t?.partialAnswer || '')}:${readsSummary(t?.reads)}:${traceLen}:${roundsSig}:${JSON.stringify(t?.requestIds || [])}:${JSON.stringify(t?.changes || [])}`;
     }
 
     function syncActionButtonsDisabled(actsNode, busy) {
@@ -1139,6 +1122,39 @@ export function createAskPage(app) {
         for (let b = 1; b < actsNode.children.length; b += 1) {
             setButtonExternalDisabled(actsNode.children[b], busy);
         }
+    }
+
+    function renderLiveProgressContent(container, timeline) {
+        clear(container);
+        if (!Array.isArray(timeline) || timeline.length === 0) {
+            container.hidden = true;
+            return;
+        }
+        const nodes = [];
+        let pendingTools = [];
+        const flushTools = () => {
+            if (!pendingTools.length) return;
+            const summary = readsSummary(pendingTools);
+            if (summary) {
+                nodes.push(h('div', { class: 'wb-reads wb-iter-live-tools' }, icon('eye', { size: 12 }), h('span', { text: i18nFormat('Used ${0}', summary) })));
+            }
+            pendingTools = [];
+        };
+        for (const item of timeline) {
+            if (item?.kind === 'text' && String(item.text || '').trim()) {
+                flushTools();
+                nodes.push(h('div', { class: 'wb-iter-round-text' }, renderMarkdown(item.text)));
+            } else if (item?.kind === 'tool' && item.name) {
+                pendingTools.push(item);
+            }
+        }
+        flushTools();
+        if (!nodes.length) {
+            container.hidden = true;
+            return;
+        }
+        container.hidden = false;
+        put(container, nodes);
     }
 
     function resetRenderedBody() {
@@ -1165,6 +1181,11 @@ export function createAskPage(app) {
             && body.contains(liveState.textEl)
         ) {
             bodyScroll.paint(() => {
+                const timeline = run?.timeline || [];
+                if (liveState.progressEl && liveState.timelineLen !== timeline.length) {
+                    renderLiveProgressContent(liveState.progressEl, timeline);
+                    liveState.timelineLen = timeline.length;
+                }
                 liveState.textEl.textContent = formatLiveStatusText(run?.steps || []);
             }, { scroll: 'follow' });
             return;
@@ -1343,21 +1364,29 @@ export function createAskPage(app) {
             }
 
             if (wantLive) {
+                const timeline = run?.timeline || [];
                 if (
                     liveState
                     && liveState.runRef === run
                     && liveState.node.isConnected
                     && body.contains(liveState.node)
                 ) {
+                    if (liveState.progressEl && liveState.timelineLen !== timeline.length) {
+                        renderLiveProgressContent(liveState.progressEl, timeline);
+                        liveState.timelineLen = timeline.length;
+                    }
                     liveState.textEl.textContent = liveText;
                 } else {
                     if (liveState) liveState.node.remove();
+                    const progressEl = h('div', { class: 'wb-iter-rounds is-live', hidden: true });
+                    renderLiveProgressContent(progressEl, timeline);
                     const textEl = h('span', { text: liveText });
                     const node = h('div', { class: 'wb-msg-ai' },
+                        progressEl,
                         h('div', { class: 'wb-reads is-live' }, h('span', { class: 'wb-spinner', 'aria-hidden': 'true' }), textEl),
                         run ? button(i18n('Stop answering'), () => run.abort?.abort(), { iconName: 'stop', className: 'is-ghost is-sm' }) : null);
                     body.appendChild(node);
-                    liveState = { node, textEl, runRef: run };
+                    liveState = { node, textEl, progressEl, timelineLen: timeline.length, runRef: run };
                 }
             } else if (liveState) {
                 liveState.node.remove();
@@ -1387,7 +1416,7 @@ export function createAskPage(app) {
     }
 
     function answerText(t) {
-        return String(t?.error || aiDisplayText(t)).trim();
+        return formatAskTurnCopyText(t);
     }
 
     async function undoTurnDiff(turnObj) {
@@ -1665,15 +1694,11 @@ export function createAskPage(app) {
         ]);
     }
 
-    function renderSavedToolTrace(t) {
-        const steps = summarizeToolTraceSteps(t?.toolMessages);
-        if (!steps.length) return null;
-        return h('details', { class: 'wb-saved-trace' },
-            h('summary', {
-                class: 'wb-saved-trace-sum',
-                text: i18nFormat('Saved intermediate progress (${0} step(s))', steps.length),
-            }),
-            h('div', { class: 'wb-saved-trace-list' }, steps.map((step, idx) => h('div', { class: 'wb-saved-trace-item' },
+    function renderToolStepsDetails(tools, summaryNode, className = 'wb-saved-trace') {
+        if (!Array.isArray(tools) || tools.length === 0) return null;
+        return h('details', { class: className },
+            summaryNode,
+            h('div', { class: 'wb-saved-trace-list' }, tools.map((step, idx) => h('div', { class: 'wb-saved-trace-item' },
                 h('div', { class: 'wb-saved-trace-head', text: `${idx + 1}. ${readLabel(step.name)} (${step.name})` }),
                 step.argsText && step.argsText !== '{}'
                     ? h('pre', { class: 'wb-saved-trace-pre', text: step.argsText })
@@ -1683,8 +1708,54 @@ export function createAskPage(app) {
                     : null))));
     }
 
-    function answerBlock(t, i, busy, last) {
+    function renderProcessSection(t, { isInterruptedOrError = false } = {}) {
+        const rounds = extractAskProcessRounds(t);
+        const hasRoundText = rounds.some(r => Boolean(r.text));
+        if (hasRoundText) {
+            return h('div', { class: 'wb-iter-rounds' }, rounds.map((round) => {
+                const toolSummary = round.tools.length > 0 ? readsSummary(round.tools) : '';
+                const toolDetails = round.tools.length > 0
+                    ? renderToolStepsDetails(
+                        round.tools,
+                        h('summary', { class: 'wb-saved-trace-sum is-pill' },
+                            icon('eye', { size: 12 }),
+                            h('span', { text: i18nFormat('Used ${0}', toolSummary) })),
+                        'wb-saved-trace is-round',
+                    )
+                    : null;
+                return h('div', { class: 'wb-iter-round' },
+                    round.text ? h('div', { class: 'wb-iter-round-text' }, renderMarkdown(round.text)) : null,
+                    toolDetails);
+            }));
+        }
+
+        const allTools = rounds.flatMap(r => r.tools);
+        if (allTools.length > 0) {
+            if (isInterruptedOrError) {
+                return renderToolStepsDetails(
+                    allTools,
+                    h('summary', {
+                        class: 'wb-saved-trace-sum',
+                        text: i18nFormat('Saved intermediate progress (${0} step(s))', allTools.length),
+                    }),
+                    'wb-saved-trace',
+                );
+            }
+            const summary = readsSummary(allTools) || readsSummary(t.reads);
+            return renderToolStepsDetails(
+                allTools,
+                h('summary', { class: 'wb-saved-trace-sum is-pill' },
+                    icon('eye', { size: 12 }),
+                    h('span', { text: i18nFormat('Used ${0}', summary) })),
+                'wb-saved-trace is-compact',
+            );
+        }
+
         const reads = readsSummary(t.reads);
+        return reads ? h('div', { class: 'wb-reads' }, icon('eye', { size: 12 }), h('span', { text: i18nFormat('Used ${0}', reads) })) : null;
+    }
+
+    function answerBlock(t, i, busy, last) {
         const actsNode = buildAnswerActions(t, i, busy, last);
         const reqIds = Array.isArray(t.requestIds) ? [...new Set(t.requestIds.map(String).filter(Boolean))] : [];
         const openReq = async (reqId) => {
@@ -1703,8 +1774,9 @@ export function createAskPage(app) {
         };
 
         const isInterrupted = !t.error && (t.status === 'in_progress' || t.status === 'interrupted') && !aiDisplayText(t).trim();
-        const savedStepsCount = summarizeToolTraceSteps(t.toolMessages).length;
-        const showSavedTrace = Boolean((t.error || isInterrupted) && savedStepsCount > 0);
+        const rounds = extractAskProcessRounds(t);
+        const savedStepsCount = countProcessTools(rounds);
+        const processNode = renderProcessSection(t, { isInterruptedOrError: Boolean(t.error || isInterrupted) });
         const interruptedNode = isInterrupted
             ? h('div', { class: 'wb-msg-interrupted' },
                 icon('alert', { size: 13 }),
@@ -1720,15 +1792,13 @@ export function createAskPage(app) {
                 text: i18nFormat('${0} intermediate step(s) saved — your next message will continue from here.', savedStepsCount),
             })
             : null;
-        const traceNode = showSavedTrace ? renderSavedToolTrace(t) : null;
         const diffNode = renderDiffCard(t);
         const node = h('div', { class: 'wb-msg-ai' },
-            reads ? h('div', { class: 'wb-reads' }, icon('eye', { size: 12 }), h('span', { text: i18nFormat('Used ${0}', reads) })) : null,
+            processNode,
             t.error
                 ? h('div', { class: 'wb-msg-error', text: t.error })
                 : (interruptedNode || renderMarkdown(aiDisplayText(t))),
             errorContinuationHint,
-            traceNode,
             reqIds.length ? h('div', { class: 'wb-req-links' },
                 reqIds.map((id) => {
                     let reqBtn = null;
@@ -1873,6 +1943,8 @@ export function createAskPage(app) {
                         answer: '',
                         reads: Array.isArray(cp.reads) ? cp.reads : [],
                         toolMessages: Array.isArray(cp.toolMessages) ? cp.toolMessages : [],
+                        ...(cp.partialAnswer ? { partialAnswer: cp.partialAnswer } : {}),
+                        ...(cp.partialReasoning ? { partialReasoning: cp.partialReasoning } : {}),
                         ...(Array.isArray(cp.changes) && cp.changes.length ? { changes: cp.changes } : {}),
                         ...(cp.usage ? { usage: cp.usage } : {}),
                         ...(Number.isFinite(cp.estimatedTokens) ? { estimatedTokens: cp.estimatedTokens } : {}),
@@ -1930,8 +2002,15 @@ export function createAskPage(app) {
                         signal: controller.signal,
                         ...(meta?.requestSource ? { requestSource: meta.requestSource } : {}),
                     }),
+                    onAssistantText: (evt) => {
+                        const text = String(evt?.text || '').trim();
+                        if (!text) return;
+                        run.timeline.push({ kind: 'text', text });
+                        if (sessionCtrl.getSession()?.id === ownerId) updateLiveStatus();
+                    },
                     onStep: (step) => {
                         run.steps.push(step);
+                        run.timeline.push({ kind: 'tool', ...step });
                         if (sessionCtrl.getSession()?.id === ownerId) updateLiveStatus();
                     },
                     onUsage: (info) => {
@@ -2002,6 +2081,8 @@ export function createAskPage(app) {
                     ...(historyId ? { historyId } : {}),
                     reads: Array.isArray(err?.reads) ? err.reads : run.steps.slice(),
                     ...(partialToolMessages.length ? { toolMessages: partialToolMessages } : {}),
+                    ...(err?.partialAnswer ? { partialAnswer: err.partialAnswer } : {}),
+                    ...(err?.partialReasoning ? { partialReasoning: err.partialReasoning } : {}),
                     ...(err?.usage ? { usage: err.usage } : {}),
                     ...(Number.isFinite(err?.estimatedTokens) ? { estimatedTokens: err.estimatedTokens } : {}),
                     ...(Number.isFinite(err?.sent) ? { sent: err.sent } : {}),

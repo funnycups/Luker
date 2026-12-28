@@ -279,7 +279,7 @@ export function createAskSessionController({
 
             runId = createRunId();
             const controller = new AbortController();
-            const run = { runId, sessionId: ownerId, turnId: '', abort: controller, steps: [], estimatedTokens: 0 };
+            const run = { runId, sessionId: ownerId, turnId: '', abort: controller, steps: [], timeline: [], estimatedTokens: 0 };
             activeRuns.set(runId, run);
             pendingSessions.delete(ownerId);
 

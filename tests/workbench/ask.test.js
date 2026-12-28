@@ -10,6 +10,8 @@ import {
     readsSummary,
     readLabel,
     buildAskHistory,
+    extractAskProcessRounds,
+    formatAskTurnCopyText,
     sanitizeReplayableToolMessages,
     UNIFIED_ASK_TOOL_NAMES,
 } from '../../public/scripts/extensions/workbench/model/ask.js';
@@ -702,5 +704,95 @@ describe('workbench unified Ask model & request attribution', () => {
         expect(staleCreateRes.ok).toBe(false);
         expect(staleCreateRes.stale).toBe(true);
         expect(ctrl.getSession()?.id).toBe(other.id);
+    });
+
+    test('runAsk emits onAssistantText for intermediate tool rounds and preserves partialAnswer if aborted mid-tool', async () => {
+        const ac = new AbortController();
+        const emittedTexts = [];
+        const checkpoints = [];
+        let toolCallNum = 0;
+
+        const fetchFn = makeAiFetchMock({
+            onRead: async (body) => {
+                toolCallNum += 1;
+                if (toolCallNum === 2) {
+                    ac.abort();
+                }
+                return { path: body.path, content: 'content-ok', truncated: false };
+            },
+        });
+
+        let round = 0;
+        let caught = null;
+        try {
+            await runAsk({
+                question: 'Diagnose and fix',
+                sessionId: 'sess_iter_txt',
+                turnId: 'turn_iter_txt',
+                signal: ac.signal,
+                fetchFn,
+                onAssistantText: (evt) => emittedTexts.push(evt.text),
+                onCheckpoint: async (cp) => checkpoints.push(cp),
+                request: async () => {
+                    round += 1;
+                    if (round === 1) {
+                        return {
+                            text: 'Round 1 analysis before reading.',
+                            calls: [{ id: 'c1', name: 'wb_read', args: { path: '/a.json' } }],
+                        };
+                    }
+                    return {
+                        text: 'Round 2 plan before second read.',
+                        calls: [{ id: 'c2', name: 'wb_read', args: { path: '/b.json' } }],
+                    };
+                },
+            });
+        } catch (err) {
+            caught = err;
+        }
+
+        expect(caught).toBeTruthy();
+        expect(emittedTexts).toEqual([
+            'Round 1 analysis before reading.',
+            'Round 2 plan before second read.',
+        ]);
+        expect(checkpoints.map(cp => cp.event)).toEqual(['assistant_text', 'tool_turn', 'assistant_text']);
+        expect(checkpoints[0].partialAnswer).toBe('Round 1 analysis before reading.');
+        expect(checkpoints[1].partialAnswer).toBeUndefined();
+        expect(checkpoints[2].partialAnswer).toBe('Round 2 plan before second read.');
+        expect(caught.partialAnswer).toBe('Round 2 plan before second read.');
+
+        const rounds = extractAskProcessRounds({
+            toolMessages: caught.toolMessages,
+            partialAnswer: caught.partialAnswer,
+        });
+        expect(rounds).toHaveLength(2);
+        expect(rounds[0].text).toBe('Round 1 analysis before reading.');
+        expect(rounds[0].tools).toHaveLength(1);
+        expect(rounds[0].tools[0].name).toBe('wb_read');
+        expect(rounds[1].text).toBe('Round 2 plan before second read.');
+        expect(rounds[1].interrupted).toBe(true);
+
+        const copied = formatAskTurnCopyText({
+            toolMessages: caught.toolMessages,
+            partialAnswer: caught.partialAnswer,
+            error: 'Stopped.',
+        });
+        expect(copied).toContain('Round 1 analysis before reading.');
+        expect(copied).toContain('Round 2 plan before second read.');
+
+        const replayed = buildAskHistory([
+            { role: 'user', text: 'Diagnose and fix' },
+            {
+                role: 'ai',
+                status: 'stopped',
+                answer: '',
+                error: 'Stopped.',
+                toolMessages: caught.toolMessages,
+                partialAnswer: caught.partialAnswer,
+            },
+        ]);
+        expect(replayed[replayed.length - 1].role).toBe('assistant');
+        expect(replayed[replayed.length - 1].content).toContain('Round 2 plan before second read.');
     });
 });

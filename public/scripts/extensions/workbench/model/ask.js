@@ -667,17 +667,113 @@ export function sanitizeReplayableToolMessages(toolMessages) {
 }
 
 function buildInterruptedClosureText(t) {
+    const partial = String(t?.partialAnswer || '').trim();
     const err = String(t?.error || '').trim();
-    if (err) {
-        return `[Previous turn stopped before final reply: ${err}]`;
+    const note = err
+        ? `[Previous turn stopped before final reply: ${err}]`
+        : '[Previous turn was interrupted before final reply]';
+    return partial ? `${partial}\n\n${note}` : note;
+}
+
+function serializeToolResultForDisplay(content) {
+    if (typeof content === 'string') return content;
+    if (Array.isArray(content)) {
+        return content.map(p => (p?.type === 'text' ? String(p.text ?? '') : '[Attachment]')).join(' ');
     }
-    return '[Previous turn was interrupted before final reply]';
+    return JSON.stringify(content ?? '');
+}
+
+/**
+ * Extracts chronological iteration rounds from a persisted or checkpointed Ask
+ * AI turn, preserving every intermediate assistant text output alongside its
+ * paired tool calls and results, plus any trailing `partialAnswer` captured
+ * before an interruption or tool failure.
+ *
+ * @param {object | null | undefined} turn
+ * @returns {Array<{ text: string, reasoning: string, tools: Array<{ id: string, name: string, argsText: string, resultText: string }>, interrupted: boolean }>}
+ */
+export function extractAskProcessRounds(turn) {
+    const valid = sanitizeReplayableToolMessages(turn?.toolMessages);
+    const resultsById = new Map();
+    for (const m of valid) {
+        if (m.role === 'tool' && m.tool_call_id) {
+            resultsById.set(m.tool_call_id, serializeToolResultForDisplay(m.content));
+        }
+    }
+
+    const rounds = [];
+    for (const m of valid) {
+        if (m.role !== 'assistant') continue;
+        const text = extractTextContent(m.content).trim();
+        const reasoning = typeof m.reasoning === 'string' ? m.reasoning.trim() : '';
+        const tools = [];
+        if (Array.isArray(m.tool_calls)) {
+            for (const call of m.tool_calls) {
+                const name = String(call?.function?.name || call?.name || '').trim();
+                if (!name) continue;
+                const argsText = typeof call?.function?.arguments === 'string'
+                    ? call.function.arguments
+                    : JSON.stringify(call?.function?.arguments ?? {});
+                const id = String(call?.id || '').trim();
+                tools.push({
+                    id,
+                    name,
+                    argsText,
+                    resultText: id ? (resultsById.get(id) || '') : '',
+                });
+            }
+        }
+        if (text || tools.length > 0) {
+            rounds.push({ text, reasoning, tools, interrupted: false });
+        }
+    }
+
+    const partial = String(turn?.partialAnswer || '').trim();
+    if (partial) {
+        const lastRound = rounds[rounds.length - 1];
+        if (!lastRound || lastRound.text !== partial || lastRound.tools.length > 0) {
+            rounds.push({
+                text: partial,
+                reasoning: String(turn?.partialReasoning || '').trim(),
+                tools: [],
+                interrupted: true,
+            });
+        }
+    }
+
+    return rounds;
+}
+
+/**
+ * Builds the copyable plain text for an Ask AI turn by joining intermediate
+ * model text outputs (when present) and the final answer or error in order.
+ *
+ * @param {object | null | undefined} turn
+ * @returns {string}
+ */
+export function formatAskTurnCopyText(turn) {
+    const parts = [];
+    for (const round of extractAskProcessRounds(turn)) {
+        if (round.text) parts.push(round.text);
+    }
+    const finalText = aiTurnText(turn);
+    if (finalText && parts[parts.length - 1] !== finalText) {
+        parts.push(finalText);
+    }
+    const errText = String(turn?.error || '').trim();
+    if (errText && parts[parts.length - 1] !== errText) {
+        parts.push(errText);
+    }
+    return parts.join('\n\n').trim();
 }
 
 function isReplayableAiTurn(t) {
     if (!t || t.role !== 'ai') return false;
     const answer = aiTurnText(t);
     if (!t.error && answer && t.status !== 'in_progress' && t.status !== 'interrupted') {
+        return true;
+    }
+    if (String(t?.partialAnswer || '').trim()) {
         return true;
     }
     return sanitizeReplayableToolMessages(t.toolMessages).length > 0;
@@ -775,6 +871,7 @@ export async function runAsk({
     runPageAction = null,
     deleteAttachments = null,
     loadDataUrl = null,
+    onAssistantText = null,
     onStep = null,
     onUsage = null,
     onCompacted = null,
@@ -845,6 +942,8 @@ export async function runAsk({
     let latestChanges = [];
     let finalizedChanges = [];
     let loopSucceeded = false;
+    let pendingRoundText = '';
+    let pendingRoundReasoning = '';
 
     const compactionThreshold = computeCompactionThreshold({ maxContext, maxTokens });
 
@@ -865,6 +964,8 @@ export async function runAsk({
             turnId: effectiveTurnId,
             reads: reads.map(r => ({ ...r })),
             toolMessages: turnAgentMessages.map(m => JSON.parse(JSON.stringify(m))),
+            ...(pendingRoundText ? { partialAnswer: pendingRoundText } : {}),
+            ...(pendingRoundReasoning ? { partialReasoning: pendingRoundReasoning } : {}),
             changes: latestChanges.map(c => ({ ...c })),
             usage: lastUsage ? { ...lastUsage } : null,
             estimatedTokens: currentTokenEstimate(),
@@ -1016,10 +1117,27 @@ export async function runAsk({
                 : (Array.isArray(resp?.toolCalls) ? resp.toolCalls : []);
 
             if (!calls.length) {
+                pendingRoundText = '';
+                pendingRoundReasoning = '';
                 finalAnswer = text.trim() || i18n('(The AI gave no answer)');
                 finalReasoningMeta = extractNativeReasoningMeta(resp);
                 loopSucceeded = true;
                 break;
+            }
+
+            const roundText = text.trim();
+            const roundReasoning = String(resp?.reasoning || '').trim();
+            pendingRoundText = roundText;
+            pendingRoundReasoning = roundReasoning;
+            if (roundText) {
+                onAssistantText?.({
+                    text: roundText,
+                    reasoning: roundReasoning,
+                    calls: calls.map(c => ({ id: c.id, name: c.name, args: c.args || {} })),
+                });
+                if (typeof onCheckpoint === 'function') {
+                    await emitCheckpoint('assistant_text');
+                }
             }
 
             const pendingCaptureAttachments = new Map();
@@ -1187,6 +1305,8 @@ export async function runAsk({
             deltaTokensSinceUsage += estimateMessageTokens([executedTurn.assistantMessage, ...enrichedToolMessages]);
             messages.push(executedTurn.assistantMessage, ...enrichedToolMessages);
             turnAgentMessages.push(executedTurn.assistantMessage, ...enrichedToolMessages);
+            pendingRoundText = '';
+            pendingRoundReasoning = '';
 
             if (typeof onCheckpoint === 'function') {
                 const mayHaveMutatedVfs = executedTurn.outcomes.some(o => (
@@ -1259,6 +1379,8 @@ export async function runAsk({
             loopError.changes = finalizedChanges;
             loopError.reads = reads;
             loopError.toolMessages = turnAgentMessages;
+            if (pendingRoundText) loopError.partialAnswer = pendingRoundText;
+            if (pendingRoundReasoning) loopError.partialReasoning = pendingRoundReasoning;
             loopError.usage = lastUsage;
             loopError.estimatedTokens = currentTokenEstimate();
             loopError.compactionEvents = compactionEvents;

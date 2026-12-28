@@ -608,6 +608,155 @@ describe('Unified Workbench Agent loop, tools, turn lifecycle, and inline diff/u
         expect(toolMsg.content).toContain('EINVAL: Invalid or empty JSON for mounted resource /preset/openai/Test.json');
     });
 
+    test('Ask page displays intermediate model text live and after completion, and locks chips/undo controls across concurrent writes', async () => {
+        const origFetch = globalThis.fetch;
+        let resolveReadGate;
+        let readStartedResolve;
+        const readStarted = new Promise((r) => { readStartedResolve = r; });
+        let resolveRevertGate;
+        let revertCalls = 0;
+
+        globalThis.fetch = jest.fn(async (url, init = {}) => {
+            const body = init.body ? JSON.parse(init.body) : {};
+            if (url === '/api/ai/turns/begin') {
+                return { ok: true, status: 200, json: async () => ({ ok: true, turnId: body.turnId }) };
+            }
+            if (url === '/api/ai/vfs/read') {
+                readStartedResolve();
+                await new Promise((r) => { resolveReadGate = r; });
+                return { ok: true, status: 200, json: async () => ({ path: body.path, content: '{"ok":true}', truncated: false }) };
+            }
+            if (url === '/api/ai/turns/finalize') {
+                return {
+                    ok: true,
+                    status: 200,
+                    json: async () => ({
+                        ok: true,
+                        turnId: body.turnId,
+                        changes: [{ resourceId: 'r1', path: '/a.json', label: 'A', action: 'modify', unifiedDiff: '@@ -1 +1 @@\n-old\n+new' }],
+                    }),
+                };
+            }
+            if (url === '/api/ai/turns/revert') {
+                revertCalls += 1;
+                await new Promise((r) => { resolveRevertGate = r; });
+                return { ok: true, status: 200, json: async () => ({ ok: true, reverted: ['r1'], skippedNoop: [], conflicts: [] }) };
+            }
+            return { ok: true, status: 200, json: async () => ({ ok: true }) };
+        });
+
+        try {
+            const storedSessions = new Map();
+            const sessions = {
+                list: jest.fn(async () => [...storedSessions.values()].map(s => JSON.parse(JSON.stringify(s)))),
+                get: jest.fn(async (id) => (storedSessions.has(id) ? JSON.parse(JSON.stringify(storedSessions.get(id))) : null)),
+                create: jest.fn(async (fields) => {
+                    const s = { id: `s_${storedSessions.size + 1}`, turns: [], updatedAt: Date.now(), ...fields };
+                    storedSessions.set(s.id, JSON.parse(JSON.stringify(s)));
+                    return JSON.parse(JSON.stringify(s));
+                }),
+                update: jest.fn(async (id, patch) => {
+                    const cur = storedSessions.get(id);
+                    if (!cur) return null;
+                    const next = { ...cur, ...patch, updatedAt: Date.now() };
+                    storedSessions.set(id, JSON.parse(JSON.stringify(next)));
+                    return JSON.parse(JSON.stringify(next));
+                }),
+                remove: jest.fn(async (id) => { storedSessions.delete(id); }),
+            };
+            const writeBusyListeners = new Set();
+            let writeBusy = false;
+            const setWriteBusy = (val) => {
+                writeBusy = val;
+                for (const fn of writeBusyListeners) fn(val);
+            };
+
+            let round = 0;
+            const app = {
+                sessions,
+                snapshot: () => ({ chat: { chatId: 'c1', label: 'Chat 1', floors: 2 }, card: { name: 'Alice', books: [] }, preset: { name: 'P1' }, connection: 'OpenAI' }),
+                settings: () => ({ ask: {} }),
+                suggestions: () => [],
+                saveSettings: jest.fn(),
+                go: jest.fn(),
+                toast: jest.fn(),
+                isWriteBusy: () => writeBusy,
+                subscribeWriteBusy: (fn) => {
+                    writeBusyListeners.add(fn);
+                    return () => writeBusyListeners.delete(fn);
+                },
+                runExclusiveWrite: async (fn) => {
+                    if (writeBusy) return { busy: true, value: null };
+                    setWriteBusy(true);
+                    try {
+                        return { busy: false, value: await fn() };
+                    } finally {
+                        setWriteBusy(false);
+                    }
+                },
+                source: {
+                    listRequests: async () => [],
+                    frontendLogCount: async () => 0,
+                    debugLoggingOn: () => true,
+                    aiRequest: jest.fn(async () => {
+                        round += 1;
+                        if (round === 1) {
+                            return {
+                                text: 'Checking config before applying fix.',
+                                calls: [{ id: 'r_1', name: 'wb_read', args: { path: '/a.json' } }],
+                            };
+                        }
+                        return { text: 'All done with the config fix.', calls: [] };
+                    }),
+                },
+            };
+
+            const page = createAskPage(app);
+            document.body.appendChild(page.el);
+            await page.show();
+            await flushMicrotasks();
+
+            const textarea = page.el.querySelector('textarea.wb-input');
+            const sendBtn = page.el.querySelector('button.wb-send');
+            textarea.value = 'Fix config';
+            sendBtn.click();
+
+            await readStarted;
+            await flushMicrotasks();
+
+            expect(page.el.querySelector('.wb-iter-rounds.is-live')?.textContent).toContain('Checking config before applying fix.');
+            expect(sendBtn.disabled).toBe(true);
+            expect(textarea.disabled).toBe(true);
+            const chips = [...page.el.querySelectorAll('.wb-chip')];
+            expect(chips.length).toBeGreaterThan(0);
+            expect(chips.every(c => c.disabled)).toBe(true);
+
+            resolveReadGate();
+            await waitFor(() => page.el.textContent.includes('All done with the config fix.') && !page.el.querySelector('.wb-reads.is-live'));
+
+            expect(page.el.textContent).toContain('Checking config before applying fix.');
+            expect(page.el.textContent).toContain('All done with the config fix.');
+            expect(page.el.querySelector('.wb-saved-trace.is-round')).not.toBeNull();
+            expect(chips.every(c => !c.disabled)).toBe(true);
+
+            const undoBtn = page.el.querySelector('.wb-diff-undo-btn');
+            expect(undoBtn).not.toBeNull();
+            undoBtn.click();
+            const liveUndoBtn = page.el.querySelector('.wb-diff-undo-btn');
+            expect(liveUndoBtn?.disabled).toBe(true);
+            liveUndoBtn?.click();
+            await flushMicrotasks();
+            expect(revertCalls).toBe(1);
+
+            resolveRevertGate();
+            await waitFor(() => page.el.querySelector('.wb-diff-card')?.classList.contains('is-undone'));
+
+            page.destroy();
+        } finally {
+            globalThis.fetch = origFetch;
+        }
+    });
+
     test('shared button and segmented primitives auto-lock async clicks and respect external disabled locks', async () => {
         let resolveBtn;
         let btnClicks = 0;
