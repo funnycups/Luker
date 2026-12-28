@@ -38,6 +38,7 @@ import {
 } from './text-stream-parser.js';
 import {
     attachChatPersistence,
+    captureChatBodyAnchor,
     clearPersistedTaskLiveMask,
     completePersistedTask,
     syncPersistedTaskPreview,
@@ -90,7 +91,7 @@ export function createTextDispatchPipeline({
     postProcessMessages = null,
 } = {}) {
     return {
-        prepareRequest(request) {
+        async prepareRequest(request, { session = null } = {}) {
             const rawIncomingBody = request.body && typeof request.body === 'object' ? request.body : {};
             const streamingToolReply = normalizeStreamingToolReplyConfig(rawIncomingBody.luker_streaming_tool_reply);
             if (Object.hasOwn(rawIncomingBody, 'luker_streaming_tool_reply')) {
@@ -121,8 +122,16 @@ export function createTextDispatchPipeline({
                 };
             }
 
+            const rawPersistTarget = request.body?.luker_generation?.persist_target || null;
+            const persistTarget = !session && rawPersistTarget && typeof rawPersistTarget === 'object'
+                ? rawPersistTarget
+                : null;
+            const bodyAnchor = persistTarget
+                ? await captureChatBodyAnchor({ request, persistTarget })
+                : null;
+
             return {
-                prepState: { plainTextSession, streamingToolReply },
+                prepState: { plainTextSession, streamingToolReply, bodyAnchor },
                 streamingToolReply,
             };
         },
@@ -132,7 +141,11 @@ export function createTextDispatchPipeline({
             const persistTarget = !session && rawPersistTarget && typeof rawPersistTarget === 'object'
                 ? rawPersistTarget
                 : null;
-            const hasPersistence = Boolean(persistTarget && attachChatPersistence(task, { request, persistTarget }));
+            const hasPersistence = Boolean(persistTarget && attachChatPersistence(task, {
+                request,
+                persistTarget,
+                bodyAnchor: prepState?.bodyAnchor ?? null,
+            }));
 
             const initialIsStream = Boolean(request.body?.stream || request.body?.streaming);
             const apiSource = String(request.body?.chat_completion_source || request.body?.api_type || request.body?.api || '');

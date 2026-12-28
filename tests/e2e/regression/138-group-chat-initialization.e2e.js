@@ -324,7 +324,7 @@ test('fresh group acknowledges its complete greeting before the first real user 
         expect(payload.force).toBe(false);
         expect(payload.chat.slice(1)).toEqual(initial.messages);
         expect(acknowledged.metadataSnapshot).toEqual({ ...payload.chat[0].chat_metadata, integrity: acknowledged.metadata.integrity });
-        expect(payload.chat[0].chat_metadata.integrity).not.toBe((await state(page)).metadata.integrity);
+        expect(payload.chat[0].chat_metadata.integrity).toBe((await state(page)).metadata.integrity);
         await command(page, `/send ${TURN}`);
         await expect(page.locator('#chat .mes[mesid="1"] .mes_text')).toContainText('Keep every word');
         await assertComplete(scope, page, initial.id, [initial.messages[0].mes, TURN]);
@@ -413,7 +413,7 @@ for (const kind of ['existing', 'headerless legacy', 'header-only']) {
                 const after = file(scope.server, id);
                 expect(after[1].mes).toBe(EDIT);
                 expect(after[2]).toEqual(loaded[2]);
-                expect(after[0].chat_metadata.integrity).not.toBe(loaded[0].chat_metadata.integrity);
+                expect(after[0].chat_metadata.integrity).toBe(loaded[0].chat_metadata.integrity);
             }
             if (kind !== 'headerless legacy') expect(file(scope.server, id)[0].chat_metadata.note_prompt).toBe(HEADER.chat_metadata.note_prompt);
             await command(page, '/send Imported follow-up stays last.');
@@ -753,6 +753,9 @@ test('a failed same-target reload cannot remove a queued write token or accept c
         const unroute = await scope.route(page, '/api/chats/group/get', route => route.abort('failed'));
         await triggerFailedReload(page, id);
         await editMessageViaUI(other, 0, 'The concurrent conversation must survive the failed reload.');
+        const replacedLines = file(scope.server, id);
+        replacedLines[0].chat_metadata.integrity = 'replaced-chat-identity-after-reload';
+        fs.writeFileSync(storedPath(scope.server, id), `${replacedLines.map(line => JSON.stringify(line)).join('\n')}\n`, 'utf8');
         const concurrent = stored(scope.server, id);
         const start = scope.network.length;
         await hold.release();
@@ -785,8 +788,8 @@ for (const kind of ['success', 'HTTP', 'network', 'invalid JSON', 'non-array']) 
             const other = await scope.page();
             await openGroup(other, group);
             await openChatByName(other, id);
-            await command(other, '/setvar key=competing_metadata retained');
-            await expect.poll(() => file(scope.server, id)[0].chat_metadata.variables?.competing_metadata).toBe('retained');
+            await command(other, '/setvar key=retry_metadata competing');
+            await expect.poll(() => file(scope.server, id)[0].chat_metadata.variables?.retry_metadata).toBe('competing');
             let unroute;
             if (kind !== 'success') unroute = await scope.route(page, '/api/chats/group/get', route => fault(route, kind, scope.server.baseURL, scope.network));
             const start = scope.network.length;

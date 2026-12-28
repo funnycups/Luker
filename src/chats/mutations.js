@@ -36,46 +36,6 @@ import {
     stripLukerGenerationIdFromMessage,
 } from './transforms.js';
 
-const metadataIntegrityRotationListeners = new Set();
-
-/**
- * Registers a listener invoked whenever a metadata-only chat write (`updateMetadata`
- * or `patchMetadata`) rotates an existing chat's integrity without changing its body.
- */
-export function registerMetadataIntegrityRotationListener(listener) {
-    if (typeof listener !== 'function') {
-        return () => {};
-    }
-    metadataIntegrityRotationListeners.add(listener);
-    return () => {
-        metadataIntegrityRotationListeners.delete(listener);
-    };
-}
-
-function notifyMetadataIntegrityRotation(resolved, previousIntegrity, nextIntegrity) {
-    const prev = typeof previousIntegrity === 'string' ? previousIntegrity.trim() : '';
-    const next = typeof nextIntegrity === 'string' ? nextIntegrity.trim() : '';
-    if (!prev || !next || prev === next || metadataIntegrityRotationListeners.size === 0) {
-        return;
-    }
-    const event = {
-        handle: resolved.handle,
-        isGroup: resolved.isGroup,
-        charDir: resolved.charDir,
-        name: resolved.name,
-        groupId: resolved.groupId,
-        previousIntegrity: prev,
-        nextIntegrity: next,
-    };
-    for (const listener of [...metadataIntegrityRotationListeners]) {
-        try {
-            listener(event);
-        } catch (error) {
-            console.error('[chats/mutations] metadata integrity rotation listener failed:', error);
-        }
-    }
-}
-
 /**
  * Saves a full chat payload with integrity checking, backup scheduling, and index refresh.
  */
@@ -259,7 +219,16 @@ export async function saveChat(
 export async function appendMessages(
     owner,
     target,
-    { messages, chatMetadata = {}, integrity = '', force = false, incomingGenerationId = '', syncGate = true } = {},
+    {
+        messages,
+        chatMetadata = {},
+        integrity = '',
+        force = false,
+        incomingGenerationId = '',
+        expectedMessageCount = null,
+        expectedTailMessage = undefined,
+        syncGate = true,
+    } = {},
 ) {
     const resolved = resolveChatTarget(owner, target);
     if (!Array.isArray(messages) || messages.length === 0) {
@@ -267,6 +236,9 @@ export async function appendMessages(
     }
 
     const cleanedMessages = messages.map(m => stripLukerGenerationIdFromMessage(_.cloneDeep(m)));
+    const cleanedExpectedTail = expectedTailMessage === undefined || expectedTailMessage === null
+        ? expectedTailMessage
+        : stripLukerGenerationIdFromMessage(_.cloneDeep(expectedTailMessage));
     const slugRaw = typeof integrity === 'string' ? integrity.trim() : '';
     const incomingId = typeof incomingGenerationId === 'string' ? incomingGenerationId.trim() : '';
     const genIdKey = getGenerationIdCacheKey(resolved);
@@ -292,6 +264,8 @@ export async function appendMessages(
                     force,
                     incomingGenerationId: incomingId,
                     matchesCachedGenerationId: matchesCached,
+                    expectedMessageCount,
+                    expectedTailMessage: cleanedExpectedTail,
                     isEqualTailMessage: (lastStored, candidate) => {
                         if (!isChatMessageLike(lastStored) || !isChatMessageLike(candidate)) return false;
                         const stripped = stripLukerGenerationIdFromMessage(_.cloneDeep(lastStored));
@@ -301,6 +275,10 @@ export async function appendMessages(
                 },
             );
         } catch (err) {
+            const classified = classifyChatPatchError(err);
+            if (classified) {
+                throw classified;
+            }
             throwIfIntegrityConflict(err, slugRaw);
         }
 
@@ -363,6 +341,7 @@ export async function patchMessages(
         incomingGenerationId = '',
         allowMissing = true,
         allowDocumentPointers = false,
+        expectedMessageCount = null,
         syncGate = true,
     } = {},
 ) {
@@ -444,6 +423,7 @@ export async function patchMessages(
                     },
                     headerSeed: mergeChatMetadataIntoHeader,
                     createHeaderIfMissing: allowMissing ? () => mergeChatMetadataIntoHeader(null) : null,
+                    expectedMessageCount: force ? null : expectedMessageCount,
                     validateResult: (patchedDoc) => {
                         if (!_.isObjectLike(patchedDoc) || Array.isArray(patchedDoc)) {
                             throw new ChatPatchValidationError('Document patch must produce an object root.');
@@ -525,10 +505,6 @@ export async function updateMetadata(
             throwIfIntegrityConflict(err, expected ?? '');
         }
 
-        if (!result.created) {
-            notifyMetadataIntegrityRotation(resolved, result.previousIntegrity, result.integrity);
-        }
-
         await afterChatWrite(owner, resolved, {
             integrity: result.integrity,
             contextLabel: resolved.isGroup ? 'group/meta' : 'meta',
@@ -591,10 +567,6 @@ export async function patchMetadata(
                 throw classified;
             }
             throwIfIntegrityConflict(err, expected ?? '');
-        }
-
-        if (!result.created) {
-            notifyMetadataIntegrityRotation(resolved, result.previousIntegrity, result.integrity);
         }
 
         await afterChatWrite(owner, resolved, {

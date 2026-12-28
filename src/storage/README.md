@@ -80,7 +80,7 @@ router.post('/something', async function (req, res) {
 | Method | Purpose | Throws |
 |---|---|---|
 | `get(handle, charDir, name)` | Read full chat (header + body + integrity). Returns null if missing. | — |
-| `save(handle, charDir, name, header, body, expectedIntegrity)` | Full write. OCC via `expectedIntegrity` (null = unconditional). Rotates integrity, returns new value. | `ConflictError` if integrity mismatch; `NotFoundError` if integrity was supplied but the chat is missing |
+| `save(handle, charDir, name, header, body, expectedIntegrity)` | Full write. Verifies `expectedIntegrity` when supplied (null = unconditional). Preserves stable chat identity integrity (mints once if absent), returns stored value. | `ConflictError` if integrity mismatch; `NotFoundError` if integrity was supplied but the chat is missing |
 | `append(handle, charDir, name, newMessages, expectedIntegrity)` | Append messages, dedup by `extra.gen_id`. | `NotFoundError` if chat missing; `ConflictError` on integrity mismatch |
 | `patch(handle, charDir, name, ops, expectedIntegrity)` | RFC 6902 JSON Patch over `{header, body}`. Rewrites `add /body/<idx>` as `test` when target equals value (idempotent retries). | `NotFoundError`, `ConflictError`, `PatchTestFailedError`, `PatchMissingParentError`, `UnsupportedPatchOpError` |
 | `delete(handle, charDir, name)` | Delete chat and cascade all `chat_state` sidecars. No-op on missing. | — |
@@ -119,7 +119,7 @@ Conditional deletion errors report observed `resourceState` as `present`, `missi
 - Chat: `<chats>/<charDir>/<name>.jsonl`
 - Group chat: `<groupChats>/<groupId|name>.jsonl`
 - Sidecar (chats + presets): `<dir>/<base>.luker-state.<namespace>.json` — uses the `SIDECAR_INFIX = '.luker-state.'` constant from `engines/sidecar-naming.js`; matches the existing Luker convention so vanilla SillyTavern and rsync / Syncthing setups stay compatible
-- Integrity slug: stored in `chat_metadata.integrity` of the first JSONL line; rotated by every write through ChatRepo
+- Integrity slug: stored in `chat_metadata.integrity` of the first JSONL line; stable per chat instance (minted once when missing or on branch/split/merge, never rotated on regular saves)
 - Pretty-print convention: most resources (settings, presets, worlds, named-docs, groups) write `JSON.stringify(doc, null, 4)`. `StatsRepo` writes compact JSON to match legacy. `ChatRepo` writes JSONL.
 
 ## What FS mode does NOT provide
@@ -180,7 +180,7 @@ One table per resource kind (`chats`, `chat_states`, `settings`, `presets`, `pre
 - The Repo API (every `getXxxRepo()` accessor returns the same Repo class regardless of engine).
 - Engine observable contract: each Repo method's pre/post conditions match across engines, enforced by the parameterized contract tests under `tests/storage/repositories/*.contract.js`.
 - Typed errors (`ConflictError`, `NotFoundError`, `PatchTestFailedError`, …) are thrown identically.
-- OCC: chat saves still rotate `integrity` and reject on mismatch.
+- Integrity verification: chat writes verify `expectedIntegrity` when supplied and reject on mismatch while keeping `chat_metadata.integrity` stable across saves; concurrent message/metadata edits rely on RFC 6902 `test` guards.
 - Sidecar semantics: chats / presets still expose `getState`, `setState`, `deleteState`, `getStateBatch`, etc. with the same return shapes.
 
 ## What's intentionally different across engines
@@ -294,7 +294,7 @@ Reads `./config.yaml` from the CWD (so the script assumes you ran it from the re
 ### Migration semantics
 
 - **Timestamps reset on migration.** FS uses `mtimeMs`; SQLite stores `Date.now()` at save. The destination's `updatedAt` will reflect "when migrated", not "when originally saved". `/api/chats/recent` ordering is scrambled until users save chats again.
-- **Chat integrity slug rotates per engine.** The runner's verification strips integrity (both top-level and embedded in the header) before equality check. End users will see new integrity values after migration; OCC retries on the next save are normal.
+- **Chat integrity slugs are preserved across migration.** The runner copies records verbatim via `ChatRepo.saveRaw` and asserts integrity equality outside the payload comparison.
 - **`chat_size` in `/api/groups/all` is approximate in SQLite mode.** FS uses `fs.statSync().size`; SQLite uses `length(doc)` of the JSON string. Numbers differ; both are "rough size indicators" for the UI.
 - **Preset state sidecars stay permissive on both engines** (no FK on `preset_states`). Migrating an orphan preset state (parent preset deleted but state file remained) copies as-is.
 

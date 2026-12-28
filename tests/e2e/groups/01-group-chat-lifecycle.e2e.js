@@ -1018,7 +1018,7 @@ test.describe('group chat rename and LAN propagation', () => {
             await expect.poll(() => storedGroupJsonl(device.server, id).at(-1).mes).toBe('Keep the complete new-address reply.');
             const edited = await assertRenameComplete(scope, device, id);
             expect(edited.slice(1).map(m => m.mes)).toEqual(['Edited greeting: 渡口 🌙.', 'Keep the complete new-address reply.']);
-            expect(edited[0].chat_metadata.integrity).not.toBe(original[0].chat_metadata.integrity);
+            expect(edited[0].chat_metadata.integrity).toBe(original[0].chat_metadata.integrity);
             await openChatByName(page, id);
             expect(await assertRenameComplete(scope, device, id)).toEqual(edited);
             await sendRenameCommand(page, '/closechat');

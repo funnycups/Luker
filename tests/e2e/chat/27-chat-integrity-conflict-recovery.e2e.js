@@ -56,9 +56,9 @@ test.describe('chat integrity 409 conflict auto-recovery', () => {
         });
         expect(avatarUrl).toBeTruthy();
 
-        // Simulate a concurrent writer (second tab/device) committing the same chat
-        // via the real HTTP API so the stored integrity token rotates out from under
-        // this browser tab and its next UI edit trips a genuine 409 conflict.
+        // Simulate a concurrent writer (second tab/device) editing the same message
+        // via the real HTTP API while keeping the chat's stable integrity identity
+        // intact, so this tab's next UI edit trips a genuine 409 patch conflict.
         const csrfRes = await page.request.get(`${server.baseURL}/csrf-token`);
         expect(csrfRes.ok()).toBe(true);
         const { token: csrfToken } = await csrfRes.json();
@@ -73,6 +73,10 @@ test.describe('chat integrity 409 conflict auto-recovery', () => {
         expect(getRes.ok()).toBe(true);
         const serverChat = await getRes.json();
         expect(Array.isArray(serverChat)).toBe(true);
+        serverChat[userIdx + 1] = {
+            ...serverChat[userIdx + 1],
+            mes: 'Concurrent edit from another tab before this tab saves.',
+        };
         const saveRes = await page.request.post(`${server.baseURL}/api/chats/save`, {
             headers,
             data: {
@@ -80,13 +84,12 @@ test.describe('chat integrity 409 conflict auto-recovery', () => {
                 avatar_url: avatarUrl,
                 file_name: initialSnap.chatId,
                 chat: serverChat,
-                force: true,
+                force: false,
             },
         });
         expect(saveRes.ok()).toBe(true);
         const { integrity: externalIntegrity } = await saveRes.json();
-        expect(externalIntegrity).toBeTruthy();
-        expect(externalIntegrity).not.toBe(initialIntegrity);
+        expect(externalIntegrity).toBe(initialIntegrity);
 
         // Observe real network requests during the user UI edit.
         const seenRequests = [];
@@ -115,11 +118,9 @@ test.describe('chat integrity 409 conflict auto-recovery', () => {
         const getCalls = seenRequests.filter((r) => r.path === '/api/chats/get');
         expect(getCalls.length).toBeLessThanOrEqual(1);
 
-        // Client integrity stayed populated and rotated past externalIntegrity.
+        // Client integrity stayed stable across the conflict and recovery.
         const recoveredSnap = await getChatSnapshot(page);
-        expect(recoveredSnap.metadata?.integrity).toBeTruthy();
-        expect(recoveredSnap.metadata?.integrity).not.toBe(initialIntegrity);
-        expect(recoveredSnap.metadata?.integrity).not.toBe(externalIntegrity);
+        expect(recoveredSnap.metadata?.integrity).toBe(initialIntegrity);
 
         // Reload and verify the edited text survived on disk and renders cleanly.
         await reloadAndAwait(page, server.baseURL);

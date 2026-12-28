@@ -40,11 +40,11 @@ describe.each(CONTRACT_HARNESSES)('ChatRepo on $name — basic CRUD', ({ make })
         await expect(repo.save(h.handle, 'Alice', 'c1', { x: 2 }, [], 'WRONG-INT')).rejects.toThrow(ConflictError);
     });
 
-    test('save with correct expectedIntegrity rotates integrity', async () => {
+    test('save with correct expectedIntegrity preserves stable integrity', async () => {
         const { integrity: int1 } = await repo.save(h.handle, 'Alice', 'c1', {}, [], null);
         const { integrity: int2 } = await repo.save(h.handle, 'Alice', 'c1', {}, [{ mes: 'x' }], int1);
-        expect(int2).not.toBe(int1);
-        expect((await repo.get(h.handle, 'Alice', 'c1')).integrity).toBe(int2);
+        expect(int2).toBe(int1);
+        expect((await repo.get(h.handle, 'Alice', 'c1')).integrity).toBe(int1);
     });
 
     test('save with expectedIntegrity on a non-existent chat throws NotFoundError', async () => {
@@ -105,15 +105,15 @@ describe.each(CONTRACT_HARNESSES)('ChatRepo on $name — append', ({ make }) => 
         await expect(repo.append(h.handle, 'Alice', 'ghost', [{ mes: 'x' }], 'INT')).rejects.toThrow();
     });
 
-    test('append adds messages and rotates integrity', async () => {
+    test('append adds messages and preserves stable integrity', async () => {
         const { integrity: int1 } = await repo.save(h.handle, 'A', 'c', {}, [{ mes: 'm0' }], null);
         const { integrity: int2, accepted } = await repo.append(h.handle, 'A', 'c', [{ mes: 'm1' }, { mes: 'm2' }], int1);
         expect(accepted).toBe(2);
-        expect(int2).not.toBe(int1);
+        expect(int2).toBe(int1);
 
         const read = await repo.get(h.handle, 'A', 'c');
         expect(read.body.map((m) => m.mes)).toEqual(['m0', 'm1', 'm2']);
-        expect(read.integrity).toBe(int2);
+        expect(read.integrity).toBe(int1);
     });
 
     test('append with wrong integrity throws ConflictError', async () => {
@@ -155,12 +155,12 @@ describe.each(CONTRACT_HARNESSES)('ChatRepo on $name — patch', ({ make }) => {
         return integrity;
     }
 
-    test('patch replaces a message field and rotates integrity', async () => {
+    test('patch replaces a message field and preserves stable integrity', async () => {
         const int1 = await setup([{ name: 'C', mes: 'old' }]);
         const { integrity: int2 } = await repo.patch(h.handle, 'A', 'c', [
             { op: 'replace', path: '/body/0/mes', value: 'new' },
         ], int1);
-        expect(int2).not.toBe(int1);
+        expect(int2).toBe(int1);
         expect((await repo.get(h.handle, 'A', 'c')).body[0].mes).toBe('new');
     });
 
@@ -180,7 +180,7 @@ describe.each(CONTRACT_HARNESSES)('ChatRepo on $name — patch', ({ make }) => {
         const read = await repo.get(h.handle, 'A', 'c');
         expect(read.body).toHaveLength(1);
         expect(read.body[0].mes).toBe('hi');
-        expect(int2).not.toBe(int1);
+        expect(int2).toBe(int1);
     });
 
     test('add op targeting a fresh index appends', async () => {
@@ -332,7 +332,7 @@ describe.each(CONTRACT_HARNESSES)('ChatRepo on $name — rename, listRecent & ex
 
         await expect(repo.updateChatMetadata(h.handle, 'Alice', 'main', { x: 1 }, 'wrong-integrity')).rejects.toThrow(ConflictError);
         const result = await repo.updateChatMetadata(h.handle, 'Alice', 'main', { lorebook: 'B', new_field: 'x' }, saved.integrity);
-        expect(result.integrity).not.toBe(saved.integrity);
+        expect(result.integrity).toBe(saved.integrity);
 
         const chat = await repo.get(h.handle, 'Alice', 'main');
         expect(chat.header.chat_metadata).toMatchObject({ lorebook: 'B', stale: 1, new_field: 'x' });

@@ -457,6 +457,7 @@ function buildDerivedChatHeader(sourceHeader, nowIso) {
         ? baseHeader.chat_metadata
         : {};
     delete meta.main_chat;
+    delete meta.integrity;
     meta.branches = [];
     baseHeader.chat_metadata = meta;
     baseHeader.create_date = nowIso;

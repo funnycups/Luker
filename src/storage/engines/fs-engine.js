@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import fsPromises from 'node:fs/promises';
 import path from 'node:path';
 
@@ -17,15 +18,42 @@ export class FsEngine {
         }
         this.kind = 'fs';
         this._directoriesByHandle = directoriesByHandle;
+        this._txTail = new Map();
+        this._txContext = new AsyncLocalStorage();
     }
 
-    // `handle` is accepted but unused by FsTransaction — its per-kind handlers
-    // extract `handle` from key.handle / filter.handle themselves. SqliteEngine
-    // *does* need it to pick the per-user DB before the transaction begins, so
-    // the engine contract takes (handle, fn) uniformly.
+    // Serialize in-process transactions per handle (reentrancy-safe via
+    // AsyncLocalStorage) so concurrent read-modify-write operations on the same
+    // user directory cannot interleave across `await` boundaries and lose updates.
     async withTransaction(handle, fn) {
-        const tx = new FsTransaction({ directoriesByHandle: this._directoriesByHandle });
-        return fn(tx);
+        const key = String(handle ?? '');
+        const activeHandles = this._txContext.getStore();
+        if (activeHandles && activeHandles.has(key)) {
+            const tx = new FsTransaction({ directoriesByHandle: this._directoriesByHandle });
+            return await fn(tx);
+        }
+
+        const prev = this._txTail.get(key) || Promise.resolve();
+        const nextActive = new Set(activeHandles || []);
+        nextActive.add(key);
+
+        const run = prev.then(() => this._txContext.run(nextActive, async () => {
+            try {
+                const tx = new FsTransaction({ directoriesByHandle: this._directoriesByHandle });
+                return await fn(tx);
+            } finally {
+                nextActive.delete(key);
+            }
+        }));
+        const tail = run.catch(() => {});
+        this._txTail.set(key, tail);
+        try {
+            return await run;
+        } finally {
+            if (this._txTail.get(key) === tail) {
+                this._txTail.delete(key);
+            }
+        }
     }
 
     async ping(handle) { /* nothing to do */ }

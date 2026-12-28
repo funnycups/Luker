@@ -92,11 +92,11 @@
  * @property {(key: ResourceKey, criteria: {genIds?: string[], lukerGenIds?: string[]}) => Promise<{matchedGenIds: Set<string>, matchedLukerGenIds: Set<string>}>} findChatMessagesByGenIds
  *   Check whether any stored message matches the supplied generation IDs.
  * @property {(key: ResourceKey, update: {header: object, integrity: string, messages: object[], updatedAt: number, expectedIntegrity?: string | null}) => Promise<void>} appendChatMessages
- *   Append new message rows to an existing chat and rotate header/integrity in place.
+ *   Append new message rows to an existing chat and update header/stats in place.
  * @property {(key: ResourceKey, update: {header: object, integrity: string, updatedAt: number, expectedIntegrity?: string | null}) => Promise<void>} updateChatHeader
- *   Update only chat header metadata and integrity without touching message rows.
+ *   Update only chat header metadata without touching message rows.
  * @property {(key: ResourceKey, update: {header: object, integrity: string, updatedAt: number, upserts?: Array<{seq: number, doc: object}>, deleteFromSeq?: number | null, messageCount: number, byteDelta?: number | null, expectedIntegrity?: string | null}) => Promise<void>} applyChatMessageMutations
- *   Apply targeted per-seq message upserts and/or tail truncation alongside header rotation.
+ *   Apply targeted per-seq message upserts and/or tail truncation alongside header updates.
  * @property {(handle: string) => Promise<boolean>} hasSettingsResource
  *   Check whether a settings record exists for `handle`.
  * @property {(handle: string, scope: {rootKeys?: string[], extKeys?: string[], loadAllExt?: boolean}) => Promise<{exists: boolean, rows: Array<{section: string, entryKey: string, doc: unknown}>, hasOtherExtKeys: boolean}>} getSettingsEntries

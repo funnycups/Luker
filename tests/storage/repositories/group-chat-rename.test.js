@@ -31,15 +31,15 @@ describe.each(CONTRACT_HARNESSES)('group rename repository on $name', ({ make })
         expectMoved(await capture(repo, h, 'new'), original, h.kind);
     });
 
-    test('ordinary save append patch and metadata writes continue inserting and rotating integrity', async () => {
+    test('ordinary save append patch and metadata writes continue inserting while preserving stable integrity', async () => {
         const saved = await repo.save(h.handle, '', 'old', { retained: true }, MESSAGES, null, opts('old'));
         const appended = await repo.append(h.handle, '', 'old', [{ mes: 'tail' }], saved.integrity, opts('old'));
         const patched = await repo.patch(h.handle, '', 'old', [{ op: 'add', path: '/header/extra', value: 'retained' }], appended.integrity, opts('old'));
         const metadata = await repo.updateChatMetadata(h.handle, '', 'old', { note: 'retained' }, patched.integrity, opts('old'));
-        expect(new Set([saved.integrity, appended.integrity, patched.integrity, metadata.integrity]).size).toBe(4);
+        expect(new Set([saved.integrity, appended.integrity, patched.integrity, metadata.integrity]).size).toBe(1);
         const actual = await repo.get(h.handle, '', 'old', opts('old'));
         expect(actual.header).toEqual({ retained: true, extra: 'retained', chat_metadata: { integrity: metadata.integrity, note: 'retained' } });
-        expect(actual.integrity).toBe(metadata.integrity);
+        expect(actual.integrity).toBe(saved.integrity);
         expect(actual.body).toEqual([...MESSAGES, { mes: 'tail' }]);
     });
 
@@ -97,7 +97,7 @@ describe.each(CONTRACT_HARNESSES)('group rename repository on $name', ({ make })
         expect(await rawResources(h)).toEqual(bytes);
     });
 
-    test('new identity remains writable with rotated integrity and complete state after edits', async () => {
+    test('new identity remains writable with stable integrity and complete state after edits', async () => {
         const original = await seed(repo, h);
         await repo.rename(h.handle, '', 'old', 'new', opts('old'));
         const edited = { ...MESSAGES[0], mes: 'Edited after rename', extra: { ...MESSAGES[0].extra, edited: true } };
@@ -107,7 +107,7 @@ describe.each(CONTRACT_HARNESSES)('group rename repository on $name', ({ make })
         const after = await capture(repo, h, 'new');
         expect(after.chat.body).toEqual([edited, MESSAGES[1], tail]);
         expect(after.chat.header.unknown_header).toEqual(HEADER.unknown_header);
-        expect(after.chat.integrity).not.toBe(patch.integrity); expect(after.states).toEqual(original.states);
+        expect(after.chat.integrity).toBe(original.chat.integrity); expect(after.states).toEqual(original.states);
     });
 
     test('all namespace records round-trip without scalar coercion or prototype aliases', async () => {

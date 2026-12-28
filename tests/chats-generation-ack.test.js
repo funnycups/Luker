@@ -573,13 +573,14 @@ describe('chats endpoint generation ACK and dedup precision', () => {
             await completePersistedTask(groupJob, { text: 'group server persisted' });
             expect(await persistTaskIfUnacked(groupJob)).toBe(true);
 
-            // Client races with STALE integrity (force: false) and SAME luker_generation_id -> 200 idempotent dedup!
+            // Client races with MISMATCHED integrity (force: false) and SAME luker_generation_id -> 200 idempotent dedup!
+            const mismatchedSoloIntegrity = 'mismatched-solo-integrity';
             const racingSoloAppend = await request(app)
                 .post('/api/chats/append')
                 .send({
                     avatar_url: 'Hero.png',
                     file_name: chatFile,
-                    integrity: staleSoloIntegrity,
+                    integrity: mismatchedSoloIntegrity,
                     force: false,
                     luker_generation_id: soloJobId,
                     messages: [{ name: 'Hero', is_user: false, is_system: false, mes: 'solo server persisted', extra: {} }],
@@ -588,14 +589,14 @@ describe('chats endpoint generation ACK and dedup precision', () => {
             expect(racingSoloAppend.body.appended).toBe(0);
             expect(racingSoloAppend.body.skipped).toBe(1);
             expect(racingSoloAppend.body.matched_existing_generation_id).toBe(true);
-            expect(racingSoloAppend.body.integrity).toBeTruthy();
-            expect(racingSoloAppend.body.integrity).not.toBe(staleSoloIntegrity);
+            expect(racingSoloAppend.body.integrity).toBe(staleSoloIntegrity);
 
+            const mismatchedGroupIntegrity = 'mismatched-group-integrity';
             const racingGroupAppend = await request(app)
                 .post('/api/chats/group/append')
                 .send({
                     id: groupId,
-                    integrity: staleGroupIntegrity,
+                    integrity: mismatchedGroupIntegrity,
                     force: false,
                     luker_generation_id: groupJobId,
                     messages: [{ name: 'Hero', is_user: false, is_system: false, mes: 'group server persisted', extra: {} }],
@@ -604,16 +605,15 @@ describe('chats endpoint generation ACK and dedup precision', () => {
             expect(racingGroupAppend.body.appended).toBe(0);
             expect(racingGroupAppend.body.skipped).toBe(1);
             expect(racingGroupAppend.body.matched_existing_generation_id).toBe(true);
-            expect(racingGroupAppend.body.integrity).toBeTruthy();
-            expect(racingGroupAppend.body.integrity).not.toBe(staleGroupIntegrity);
+            expect(racingGroupAppend.body.integrity).toBe(staleGroupIntegrity);
 
-            // Non-duplicate append with stale integrity and DIFFERENT generation id MUST still fail with 409!
+            // Non-duplicate append with mismatched integrity and DIFFERENT generation id MUST still fail with 409!
             const conflictingSoloAppend = await request(app)
                 .post('/api/chats/append')
                 .send({
                     avatar_url: 'Hero.png',
                     file_name: chatFile,
-                    integrity: staleSoloIntegrity,
+                    integrity: mismatchedSoloIntegrity,
                     force: false,
                     luker_generation_id: 'other-gen-id',
                     messages: [{ name: 'Hero', is_user: false, is_system: false, mes: 'unrelated new message', extra: {} }],

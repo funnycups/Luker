@@ -510,6 +510,25 @@ router.post('/split', validateAvatarUrlMiddleware, async (request, response) => 
     }
 });
 
+function parseExpectedMessageCount(raw) {
+    if (raw === null || raw === undefined || raw === '') {
+        return null;
+    }
+    const parsed = Number(raw);
+    return Number.isInteger(parsed) && parsed >= 0 ? parsed : null;
+}
+
+function parseExpectedTailMessage(body) {
+    if (!body || typeof body !== 'object' || !Object.hasOwn(body, 'expected_tail_message')) {
+        return undefined;
+    }
+    const raw = body.expected_tail_message;
+    if (raw === null) {
+        return null;
+    }
+    return (_.isObjectLike(raw) && !Array.isArray(raw)) ? raw : undefined;
+}
+
 router.post('/append', validateAvatarUrlMiddleware, async function (request, response) {
     try {
         const messages = extractMessages(request.body);
@@ -526,6 +545,8 @@ router.post('/append', validateAvatarUrlMiddleware, async function (request, res
                 integrity: typeof request.body?.integrity === 'string' ? request.body.integrity : '',
                 force: Boolean(request.body?.force),
                 incomingGenerationId: typeof request.body?.luker_generation_id === 'string' ? request.body.luker_generation_id : '',
+                expectedMessageCount: parseExpectedMessageCount(request.body?.expected_message_count),
+                expectedTailMessage: parseExpectedTailMessage(request.body),
                 syncGate: false,
             },
         );
@@ -559,6 +580,7 @@ router.post('/patch', validateAvatarUrlMiddleware, async function (request, resp
                 incomingGenerationId,
                 allowMissing: true,
                 allowDocumentPointers: false,
+                expectedMessageCount: parseExpectedMessageCount(request.body?.expected_message_count),
                 syncGate: false,
             },
         );
@@ -1428,6 +1450,8 @@ router.post('/group/append', async function (request, response) {
                 integrity: typeof request.body.integrity === 'string' ? request.body.integrity : '',
                 force: Boolean(request.body.force),
                 incomingGenerationId: typeof request.body.luker_generation_id === 'string' ? request.body.luker_generation_id : '',
+                expectedMessageCount: parseExpectedMessageCount(request.body.expected_message_count),
+                expectedTailMessage: parseExpectedTailMessage(request.body),
                 syncGate: false,
             },
         );
@@ -1465,6 +1489,7 @@ router.post('/group/patch', async function (request, response) {
                 incomingGenerationId,
                 allowMissing: false,
                 allowDocumentPointers: true,
+                expectedMessageCount: parseExpectedMessageCount(request.body.expected_message_count),
                 syncGate: false,
             },
         );

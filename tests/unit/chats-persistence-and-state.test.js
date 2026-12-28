@@ -843,9 +843,9 @@ describe('executeGroupChatSaveAttempt', () => {
         expect(metaChanged.chatMetadata.integrity).toBe('g-int-meta');
     });
 
-    test('patch 409 falls straight through to /api/chats/group/save and full-save 409 triggers single loadGroupChat retry', async () => {
+    test('patch 409 enters conflict resolution directly without blind /api/chats/group/save fallback and retries once after loadGroupChat', async () => {
         const requests = [];
-        let fullSaveAttempts = 0;
+        let patchAttempts = 0;
         const { params, store, target, chatMetadata } = createGroupSaveParams({
             chat: [{ mes: 'new-content' }],
             chatMetadata: { integrity: 'g-int-1' },
@@ -863,14 +863,11 @@ describe('executeGroupChatSaveAttempt', () => {
                 fetchImpl: jest.fn(async (url, init) => {
                     requests.push({ url, body: JSON.parse(init.body) });
                     if (url === '/api/chats/group/patch') {
-                        return createJsonResponse({ error: 'integrity' }, { status: 409 });
-                    }
-                    if (url === '/api/chats/group/save') {
-                        fullSaveAttempts += 1;
-                        if (fullSaveAttempts === 1) {
+                        patchAttempts += 1;
+                        if (patchAttempts === 1) {
                             return createJsonResponse({ error: 'integrity' }, { status: 409 });
                         }
-                        return createJsonResponse({ ok: true, integrity: 'g-int-recovered' });
+                        return createJsonResponse({ ok: true, integrity: 'g-int-server' });
                     }
                     throw new Error(`Unexpected URL: ${url}`);
                 }),
@@ -882,15 +879,12 @@ describe('executeGroupChatSaveAttempt', () => {
         await expect(executeGroupChatSaveAttempt(params)).resolves.toBe(true);
         expect(requests.map((r) => r.url)).toEqual([
             '/api/chats/group/patch',
-            '/api/chats/group/save',
             '/api/chats/group/patch',
-            '/api/chats/group/save',
         ]);
         expect(params.resolveChatWriteConflictForTarget).toHaveBeenCalledTimes(1);
         expect(params.loadGroupChat).toHaveBeenCalledTimes(1);
-        expect(requests[2].body.integrity).toBe('g-int-server');
-        expect(requests[3].body.chat[0].chat_metadata.integrity).toBe('g-int-server');
-        expect(chatMetadata.integrity).toBe('g-int-recovered');
+        expect(requests[1].body.integrity).toBe('g-int-server');
+        expect(chatMetadata.integrity).toBe('g-int-server');
     });
 
     test('invalid group ack throws plain Error without useGenericSaveToast', async () => {

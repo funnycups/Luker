@@ -106,7 +106,16 @@ export function classifyChatPatchError(error) {
         return error;
     }
 
+    const code = typeof error?.code === 'string' ? error.code : '';
     const message = String(error?.message || error || '');
+
+    if (code === 'patch_test_failed' || code === 'patch_missing_parent') {
+        return new ChatPatchConflictError(message || 'Chat patch conflict.');
+    }
+    if (code === 'patch_unsupported_op' || code === 'patch_unsafe_path') {
+        return new ChatPatchValidationError(message || 'Invalid chat patch payload.');
+    }
+
     if (!message) {
         return null;
     }

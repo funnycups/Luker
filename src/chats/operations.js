@@ -454,20 +454,23 @@ export async function renameCharacterChats(
                     continue;
                 }
 
-                let changed = false;
-                const nextBody = existing.body.map((message) => {
+                const namePatchOps = [];
+                existing.body.forEach((message, index) => {
                     if (!message || typeof message !== 'object') {
-                        return message;
+                        return;
                     }
                     if (message.is_user || message.is_system || message.extra?.type === 'narrator') {
-                        return message;
+                        return;
                     }
                     if (message.name === undefined || message.name === targetName) {
-                        return message;
+                        return;
                     }
-                    changed = true;
-                    return { ...message, name: targetName };
+                    namePatchOps.push(
+                        { op: 'test', path: `/body/${index}/name`, value: message.name },
+                        { op: 'replace', path: `/body/${index}/name`, value: targetName },
+                    );
                 });
+                const changed = namePatchOps.length > 0;
 
                 const shouldRenameFile = Boolean(oldPrefix && chatName.startsWith(oldPrefix));
                 const renamedBase = shouldRenameFile
@@ -477,12 +480,11 @@ export async function renameCharacterChats(
                 let savedIntegrity = existing.integrity ?? '';
 
                 if (changed) {
-                    const saved = await repo.save(
+                    const saved = await repo.patch(
                         handle,
                         charDir,
                         chatName,
-                        existing.header,
-                        nextBody,
+                        namePatchOps,
                         existing.integrity || null,
                         { isGroup: false },
                     );
@@ -499,8 +501,6 @@ export async function renameCharacterChats(
                         fileName: chatName,
                     });
                     await afterChatWrite(owner, targetMeta, {
-                        header: existing.header,
-                        body: nextBody,
                         integrity: savedIntegrity,
                         contextLabel: 'rename-character',
                         skipBackup: true,

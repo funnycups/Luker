@@ -121,13 +121,13 @@ describe('saveChat integrity check (FsEngine + ChatRepo)', () => {
         expect(loaded.body).toEqual([{ name: 'Char', is_user: false, mes: 'Hello' }]);
     });
 
-    test('overwrites when the integrity slug matches and rotates integrity', async () => {
+    test('overwrites when the integrity slug matches and preserves stable integrity', async () => {
         fs.writeFileSync(chatFile, toJsonl(makeChat(SLUG)));
         const { integrity } = await save(makeChat(SLUG, 'Updated'));
-        expect(integrity).not.toBe(SLUG);
+        expect(integrity).toBe(SLUG);
 
         const loaded = await getChat(owner, { charDir, name: chatName });
-        expect(loaded.integrity).toBe(integrity);
+        expect(loaded.integrity).toBe(SLUG);
         expect(loaded.body[0].mes).toBe('Updated');
     });
 
@@ -191,7 +191,7 @@ describe('saveChat integrity check (FsEngine + ChatRepo)', () => {
     test('handles leading UTF-8 BOM on matching overwrite and mismatching refusal', async () => {
         fs.writeFileSync(chatFile, BOM + toJsonl(makeChat(SLUG)));
         const { integrity } = await save(makeChat(SLUG, 'Updated behind BOM'));
-        expect(integrity).not.toBe(SLUG);
+        expect(integrity).toBe(SLUG);
         expect((await getChat(owner, { charDir, name: chatName })).body[0].mes).toBe('Updated behind BOM');
 
         const originalWithBom = BOM + toJsonl(makeChat(SLUG));

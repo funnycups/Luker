@@ -3,17 +3,16 @@ import _ from 'lodash';
 /**
  * Strip the chat record fields whose values are engine-internal and not part
  * of the user payload, so two chat records compared after a save can still be
- * equal under deep-equality even when one engine rotated integrity or stamped
- * a fresh timestamp.
+ * equal under deep-equality even when one engine auto-minted an initial
+ * integrity UUID for an empty header or stamped a fresh timestamp.
  *
  * Stripped fields:
- *   - `integrity` (rotated by ChatRepo.save in EACH engine)
+ *   - `integrity` (auto-minted once if absent on first save)
  *   - `updatedAt` / `createdAt` (FS reflects filesystem mtime/birthtime which
  *     don't survive a write; DB engines stamp on insert)
  *   - `key` (engine fills this from the lookup key)
- *   - `header.chat_metadata.integrity` (both engines write the rotated
- *     integrity into chat_metadata on save and read it back out on get — so
- *     post-rotation the value differs across engines)
+ *   - `header.chat_metadata.integrity` (stored in chat_metadata on save and
+ *     read back out on get)
  *
  * What remains — `header` (minus the embedded integrity) and `body` — is what
  * must round-trip identically.

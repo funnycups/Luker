@@ -59,7 +59,7 @@ export async function runLukerDispatch(request, response, { endpoint, select, pi
     let prepared = { prepState: null, streamingToolReply: null };
     if (pipeline && typeof pipeline.prepareRequest === 'function') {
         try {
-            prepared = pipeline.prepareRequest(request) || prepared;
+            prepared = (await pipeline.prepareRequest(request, { session })) || prepared;
         } catch (error) {
             response.status(error.status || 400).json({ error: error.message });
             return;

@@ -25,6 +25,19 @@ import {
     buildChatMetadataPatchOperationsAsync as defaultBuildChatMetadataPatchOperationsAsync,
 } from './state-client.js';
 
+function hasTopLevelMessageAddOp(operations) {
+    if (!Array.isArray(operations)) {
+        return false;
+    }
+    return operations.some((op) => (
+        op
+        && typeof op === 'object'
+        && String(op.op || '').trim().toLowerCase() === 'add'
+        && typeof op.path === 'string'
+        && /^\/(?:0|[1-9]\d*|-)$/.test(op.path)
+    ));
+}
+
 function summarizeLukerGenerationIdsForMessages(messages) {
     if (!Array.isArray(messages) || messages.length === 0) {
         return [];
@@ -270,6 +283,9 @@ export async function executeGroupChatSaveAttempt(params) {
             // snapshot reflects what BE will hold once it applies our ops, not whatever chat[]
             // has been mutated into by plugins while we await.
             seedChatMessageSnapshot(target, messagesSnapshot, { takeOwnership: true });
+            const patchExpectedCount = hasTopLevelMessageAddOp(operations)
+                ? { expected_message_count: previousMessages.length }
+                : {};
             response = await fetchImpl('/api/chats/group/patch', {
                 method: 'POST',
                 headers: getRequestHeaders(),
@@ -279,6 +295,7 @@ export async function executeGroupChatSaveAttempt(params) {
                     chat_metadata: { ...metadataSnapshot },
                     integrity: metadataSnapshot?.integrity,
                     force: effectiveForce,
+                    ...patchExpectedCount,
                     ...lukerAckPayload,
                 }),
             });
@@ -305,7 +322,7 @@ export async function executeGroupChatSaveAttempt(params) {
         }
     }
 
-    if (!response || !response.ok) {
+    if (!response || (!response.ok && response.status !== 409)) {
         // Refresh + rebuild chatHeader so the embedded chat_metadata.integrity
         // (which trySaveChat reads from chatData[0]) matches the live token.
         refreshSnapshotIntegrityFromActiveLive(target, metadataSnapshot);
@@ -555,6 +572,12 @@ export function createChatPersistenceController(host) {
             if (target?.is_group && !Array.isArray(previousMessages)) {
                 return false;
             }
+            const appendAnchorPayload = Array.isArray(previousMessages)
+                ? {
+                    expected_message_count: previousMessages.length,
+                    expected_tail_message: previousMessages.length > 0 ? previousMessages[previousMessages.length - 1] : null,
+                }
+                : {};
             if (Array.isArray(previousMessages) && target) {
                 // rememberChatMessageSnapshot deep-clones internally, so spreading
                 // raw references is safe here — they get frozen on `.set`.
@@ -575,6 +598,7 @@ export function createChatPersistenceController(host) {
                         messages: messages,
                         chat_metadata: { ...metadata },
                         integrity: metadata.integrity,
+                        ...appendAnchorPayload,
                         ...lukerAckPayload,
                     }),
                 });
@@ -646,6 +670,7 @@ export function createChatPersistenceController(host) {
                     avatar_url: avatar,
                     chat_metadata: { ...metadata },
                     integrity: metadata.integrity,
+                    ...appendAnchorPayload,
                     ...lukerAckPayload,
                 }),
             });
@@ -776,6 +801,10 @@ export function createChatPersistenceController(host) {
 
             const lukerAckPayload = buildLukerGenerationAckPayload(context);
 
+            const patchExpectedCount = Array.isArray(previousMessages) && hasTopLevelMessageAddOp(guardedOperations)
+                ? { expected_message_count: previousMessages.length }
+                : {};
+
             if (target?.is_group) {
                 const groupChatId = target.id;
                 refreshSnapshotIntegrityFromActiveLive(target, metadata);
@@ -788,6 +817,7 @@ export function createChatPersistenceController(host) {
                         operations: guardedOperations,
                         chat_metadata: { ...metadata },
                         integrity: metadata.integrity,
+                        ...patchExpectedCount,
                         ...lukerAckPayload,
                     }),
                 });
@@ -830,6 +860,7 @@ export function createChatPersistenceController(host) {
                     avatar_url: avatar,
                     chat_metadata: { ...metadata },
                     integrity: metadata.integrity,
+                    ...patchExpectedCount,
                     ...lukerAckPayload,
                 }),
             });
@@ -1111,6 +1142,11 @@ export function createChatPersistenceController(host) {
                         metadataSnapshot: cloneAsJsonWire(metadata) ?? metadata,
                     });
                 }
+                if (response.status === 409) {
+                    const conflictErr = new Error('Chat metadata conflict could not be resolved.');
+                    conflictErr.exhaustedConflict = true;
+                    throw conflictErr;
+                }
             } else {
                 const characters = getCharacters();
                 const thisChid = getThisChid();
@@ -1176,6 +1212,11 @@ export function createChatPersistenceController(host) {
                         metadataSnapshot: cloneAsJsonWire(metadata) ?? metadata,
                     });
                 }
+                if (response.status === 409) {
+                    const conflictErr = new Error('Chat metadata conflict could not be resolved.');
+                    conflictErr.exhaustedConflict = true;
+                    throw conflictErr;
+                }
             }
 
             return false;
@@ -1183,6 +1224,9 @@ export function createChatPersistenceController(host) {
             if (resolvedTarget) {
                 invalidateChatWriteSnapshot(resolvedTarget);
                 consumePendingForceOverwrite(resolvedTarget);
+            }
+            if (error?.exhaustedConflict) {
+                throw error;
             }
             console.warn('Incremental chat metadata save failed', error);
             return false;
@@ -1375,6 +1419,9 @@ export function createChatPersistenceController(host) {
 
                 if (operations.length > 0) {
                     refreshSnapshotIntegrityFromActiveLive(writeTarget, metadata);
+                    const patchExpectedCount = hasTopLevelMessageAddOp(operations)
+                        ? { expected_message_count: previousMessages.length }
+                        : {};
                     rememberChatMessageSnapshot(writeTarget, trimmedChat, { takeOwnership: true });
                     const patchResult = await doFetch('/api/chats/patch', {
                         method: 'POST',
@@ -1388,6 +1435,7 @@ export function createChatPersistenceController(host) {
                             chat_metadata: metadata,
                             integrity: metadata?.integrity,
                             force: effectiveForce,
+                            ...patchExpectedCount,
                             ...lukerAckPayload,
                         }),
                     });

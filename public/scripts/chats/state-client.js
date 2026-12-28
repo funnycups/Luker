@@ -14,6 +14,7 @@ import {
     buildObjectPatchOperations,
     buildObjectPatchOperationsAsync,
     decodeJsonPointerSegment,
+    getJsonPointerValue,
     normalizeJsonObject,
 } from '../lib/object-patch-worker.js';
 import { STATE_ERROR_REASONS, makeStateError, makeStateOk } from '../lib/state-errors.js';
@@ -92,7 +93,11 @@ export function attachChatMessagePatchTests(previousMessages, operations) {
         }
 
         const index = extractTopMessageIndexFromPath(operation.path);
-        const shouldAddTest = (opName === 'replace' || opName === 'remove')
+        const isExistingMessagePropertyAdd = opName === 'add'
+            && Number.isInteger(index)
+            && typeof operation.path === 'string'
+            && operation.path.startsWith(`/${index}/`);
+        const shouldAddTest = (opName === 'replace' || opName === 'remove' || isExistingMessagePropertyAdd)
             && Number.isInteger(index)
             && index >= 0
             && index < workingMessages.length
@@ -163,9 +168,8 @@ export async function buildChatMessagePatchOperations(
 }
 
 function stripIntegrityForMetadataPatch(metadata) {
-    // `integrity` is a concurrency token, not business metadata.
-    // Excluding it avoids stale-snapshot JSON-Patch test failures on /integrity
-    // without cloning untouched nested metadata subtrees.
+    // `integrity` is the chat's immutable identity UUID; excluding it from
+    // metadata diffs prevents patch operations from mutating or clearing it.
     if (!isPlainObject(metadata)) {
         return {};
     }
@@ -177,9 +181,37 @@ function stripIntegrityForMetadataPatch(metadata) {
     return stripped;
 }
 
+function attachAbsentKeyGuardsForObjectAdds(previousMetadata, operations) {
+    if (!Array.isArray(operations) || operations.length === 0) {
+        return operations;
+    }
+    const base = isPlainObject(previousMetadata) ? previousMetadata : {};
+    const guarded = [];
+    for (const op of operations) {
+        if (
+            op
+            && typeof op === 'object'
+            && String(op.op || '').trim().toLowerCase() === 'add'
+            && typeof op.path === 'string'
+            && op.path.startsWith('/')
+        ) {
+            const lastSlash = op.path.lastIndexOf('/');
+            const parentPath = lastSlash === 0 ? '' : op.path.slice(0, lastSlash);
+            const parentResolved = getJsonPointerValue(base, parentPath);
+            const targetResolved = getJsonPointerValue(base, op.path);
+            if (parentResolved.found && isPlainObject(parentResolved.value) && !targetResolved.found) {
+                guarded.push({ op: 'test', path: op.path });
+            }
+        }
+        guarded.push(op);
+    }
+    return guarded;
+}
+
 export function buildChatMetadataPatchOperations(previousMetadata, nextMetadata, options = {}) {
-    return buildObjectPatchOperations(
-        stripIntegrityForMetadataPatch(previousMetadata),
+    const strippedPrev = stripIntegrityForMetadataPatch(previousMetadata);
+    const ops = buildObjectPatchOperations(
+        strippedPrev,
         stripIntegrityForMetadataPatch(nextMetadata),
         {
             maxOperations: 2000,
@@ -188,11 +220,13 @@ export function buildChatMetadataPatchOperations(previousMetadata, nextMetadata,
             alreadyNormalized: options?.alreadyNormalized === true,
         },
     );
+    return attachAbsentKeyGuardsForObjectAdds(strippedPrev, ops);
 }
 
 export async function buildChatMetadataPatchOperationsAsync(previousMetadata, nextMetadata, options = {}) {
-    return await buildObjectPatchOperationsAsync(
-        stripIntegrityForMetadataPatch(previousMetadata),
+    const strippedPrev = stripIntegrityForMetadataPatch(previousMetadata);
+    const ops = await buildObjectPatchOperationsAsync(
+        strippedPrev,
         stripIntegrityForMetadataPatch(nextMetadata),
         {
             maxOperations: 2000,
@@ -201,6 +235,7 @@ export async function buildChatMetadataPatchOperationsAsync(previousMetadata, ne
             alreadyNormalized: options?.alreadyNormalized === true,
         },
     );
+    return attachAbsentKeyGuardsForObjectAdds(strippedPrev, ops);
 }
 
 /**

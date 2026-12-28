@@ -426,6 +426,8 @@ export interface ServerPluginChatsApi {
             integrity?: string;
             force?: boolean;
             incomingGenerationId?: string;
+            expectedMessageCount?: number | null;
+            expectedTailMessage?: Record<string, unknown> | null;
             syncGate?: boolean;
         },
     ): Promise<{
@@ -446,6 +448,7 @@ export interface ServerPluginChatsApi {
             incomingGenerationId?: string;
             allowMissing?: boolean;
             allowDocumentPointers?: boolean;
+            expectedMessageCount?: number | null;
             syncGate?: boolean;
         },
     ): Promise<{ applied: number; total_messages: number; integrity: string }>;

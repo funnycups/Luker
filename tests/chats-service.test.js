@@ -276,7 +276,7 @@ describe.each([
         });
         expect(appended.appended).toBe(1);
         expect(appended.created).toBe(false);
-        expect(appended.integrity).not.toBe(saved.integrity);
+        expect(appended.integrity).toBe(saved.integrity);
 
         const patched = await patchMessages(owner, target, {
             operations: [{ op: 'replace', path: '/1/mes', value: 'Hello User (edited)' }],
@@ -284,14 +284,14 @@ describe.each([
         });
         expect(patched.applied).toBe(1);
         expect(patched.total_messages).toBe(2);
-        expect(patched.integrity).not.toBe(appended.integrity);
+        expect(patched.integrity).toBe(saved.integrity);
 
         const metaUpdated = await updateMetadata(owner, target, {
             chatMetadata: { note: 'v1', extraFlag: true },
             integrity: patched.integrity,
         });
         expect(metaUpdated).toMatchObject({ updated: true, total_messages: 2, created: false });
-        expect(metaUpdated.integrity).not.toBe(patched.integrity);
+        expect(metaUpdated.integrity).toBe(saved.integrity);
 
         const metaPatched = await patchMetadata(owner, target, {
             operations: [{ op: 'add', path: '/patchedKey', value: 42 }],
@@ -299,7 +299,7 @@ describe.each([
         });
         expect(metaPatched).toMatchObject({ applied: 1, total_messages: 2, created: false });
         const latestIntegrity = metaPatched.integrity;
-        expect(latestIntegrity).not.toBe(metaUpdated.integrity);
+        expect(latestIntegrity).toBe(saved.integrity);
 
         // No .luker-state.*.chat_sync.json sidecar files may ever be created.
         const diskFiles = [
@@ -926,18 +926,27 @@ describe.each([
         if (appendOutcomes[0].status === 'fulfilled') expectedMessages.push('concurrent first');
         if (appendOutcomes[1].status === 'fulfilled') expectedMessages.push('concurrent second');
         expect(afterAppendRace.body.map(m => m.mes).sort()).toEqual(expectedMessages.sort());
+        expect(afterAppendRace.integrity).toBe(initialAppend.integrity);
 
-        const staleAppendErr = await captureError(() => appendMessages(owner, appendTarget, {
+        const staleCountErr = await captureError(() => appendMessages(owner, appendTarget, {
             integrity: initialAppend.integrity,
+            expectedMessageCount: 1,
             messages: [makeMessage('User', 'stale loser')],
         }));
-        expect(staleAppendErr).toBeInstanceOf(ChatIntegrityConflictError);
-        expect(staleAppendErr.status).toBe(409);
-        expect(staleAppendErr.expectedIntegrity).toBe(initialAppend.integrity);
-        expect(staleAppendErr.currentIntegrity).toBe(afterAppendRace.integrity);
+        expect(staleCountErr).toBeInstanceOf(ChatPatchConflictError);
+        expect(staleCountErr.status).toBe(409);
 
-        // 2) Concurrent patchMetadata calls with omitted integrity never silently lose updates:
-        // serialized engines (sqlite) commit both; lock-free fs rejects the loser with 409 conflict.
+        const wrongIntegrityAppendErr = await captureError(() => appendMessages(owner, appendTarget, {
+            integrity: 'wrong-chat-integrity',
+            messages: [makeMessage('User', 'wrong chat loser')],
+        }));
+        expect(wrongIntegrityAppendErr).toBeInstanceOf(ChatIntegrityConflictError);
+        expect(wrongIntegrityAppendErr.status).toBe(409);
+        expect(wrongIntegrityAppendErr.expectedIntegrity).toBe('wrong-chat-integrity');
+        expect(wrongIntegrityAppendErr.currentIntegrity).toBe(afterAppendRace.integrity);
+
+        // 2) Concurrent patchMetadata calls with omitted integrity never silently lose updates,
+        // and RFC 6902 test guards reject stale metadata edits while keeping integrity stable.
         const metaTarget = { charDir: 'Alice', name: 'toctou-meta' };
         const initialMeta = await saveChat(owner, metaTarget, {
             chatData: [
@@ -967,15 +976,26 @@ describe.each([
         if (metaOutcomes[0].status === 'fulfilled') expectedMeta.branchA = 1;
         if (metaOutcomes[1].status === 'fulfilled') expectedMeta.branchB = 2;
         expect(afterMetaRace.header.chat_metadata).toMatchObject(expectedMeta);
+        expect(afterMetaRace.integrity).toBe(initialMeta.integrity);
 
-        const staleMetaErr = await captureError(() => patchMetadata(owner, metaTarget, {
+        const staleTestMetaErr = await captureError(() => patchMetadata(owner, metaTarget, {
             integrity: initialMeta.integrity,
+            operations: [
+                { op: 'test', path: '/branchA', value: 999 },
+                { op: 'add', path: '/staleKey', value: true },
+            ],
+        }));
+        expect(staleTestMetaErr).toBeInstanceOf(ChatPatchConflictError);
+        expect(staleTestMetaErr.status).toBe(409);
+
+        const wrongIntegrityMetaErr = await captureError(() => patchMetadata(owner, metaTarget, {
+            integrity: 'wrong-meta-integrity',
             operations: [{ op: 'add', path: '/staleKey', value: true }],
         }));
-        expect(staleMetaErr).toBeInstanceOf(ChatIntegrityConflictError);
-        expect(staleMetaErr.status).toBe(409);
-        expect(staleMetaErr.expectedIntegrity).toBe(initialMeta.integrity);
-        expect(staleMetaErr.currentIntegrity).toBe(afterMetaRace.integrity);
+        expect(wrongIntegrityMetaErr).toBeInstanceOf(ChatIntegrityConflictError);
+        expect(wrongIntegrityMetaErr.status).toBe(409);
+        expect(wrongIntegrityMetaErr.expectedIntegrity).toBe('wrong-meta-integrity');
+        expect(wrongIntegrityMetaErr.currentIntegrity).toBe(afterMetaRace.integrity);
         expect((await getChat(owner, metaTarget)).header.chat_metadata.staleKey).toBeUndefined();
     });
 

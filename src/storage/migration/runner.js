@@ -441,10 +441,9 @@ export class MigrationRunner {
                 if (chat == null) continue;
                 if (!this._dryRun) {
                     // Use saveRaw to preserve the source's integrity, createdAt,
-                    // and updatedAt — ChatRepo.save() would rotate integrity to a
-                    // new UUID and stamp updatedAt = now, which silently breaks
-                    // any client caching the old integrity and reorders the
-                    // recency index after migration.
+                    // and updatedAt verbatim — ChatRepo.save() stamps
+                    // updatedAt = now, which would reorder the recency index
+                    // after migration.
                     await this._dst.chat.saveRaw(
                         dstHandle, key.charDir, key.name,
                         {

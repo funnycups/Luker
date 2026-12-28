@@ -840,29 +840,27 @@ export async function renameWorldInfo(owner, {
                                     }
 
                                     if (chatWorldChanged) {
-                                        const prevChatRecord = cloneJsonRecord(existingChat);
-                                        const nextHeader = {
-                                            ...(existingChat.header ?? {}),
-                                            chat_metadata: {
-                                                ...(existingChat.header?.chat_metadata ?? {}),
-                                                world_info: nextChatWorld,
-                                            },
-                                        };
-                                        const savedChat = await chatRepo.save(
+                                        const prevChatWorld = cloneJsonRecord(currentChatWorld);
+                                        const savedChat = await chatRepo.patch(
                                             handle,
                                             activeChatRef.charDir,
                                             activeChatRef.chatName,
-                                            nextHeader,
-                                            existingChat.body ?? [],
+                                            [
+                                                { op: 'test', path: '/header/chat_metadata/world_info', value: prevChatWorld },
+                                                { op: 'replace', path: '/header/chat_metadata/world_info', value: cloneJsonRecord(nextChatWorld) },
+                                            ],
                                             existingChat.integrity ?? null,
                                             activeChatRef.repoOptions,
                                         );
                                         activeChatIntegrity = savedChat?.integrity ?? null;
-                                        rollbacks.push(() => chatRepo.saveRaw(
+                                        rollbacks.push(() => chatRepo.patch(
                                             handle,
                                             activeChatRef.charDir,
                                             activeChatRef.chatName,
-                                            prevChatRecord,
+                                            [
+                                                { op: 'replace', path: '/header/chat_metadata/world_info', value: prevChatWorld },
+                                            ],
+                                            savedChat?.integrity ?? null,
                                             activeChatRef.repoOptions,
                                         ));
                                         updatedActiveChat = true;

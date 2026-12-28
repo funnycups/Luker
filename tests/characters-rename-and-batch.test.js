@@ -627,12 +627,12 @@ describe.each(ENDPOINT_HARNESSES)('atomic character rename & batch mutations on 
             null,
         );
 
-        const origSave = chatRepo.save.bind(chatRepo);
-        jest.spyOn(chatRepo, 'save').mockImplementation(async (h, charDir, chatName, header, body, integrity, opts) => {
+        const origPatch = chatRepo.patch.bind(chatRepo);
+        jest.spyOn(chatRepo, 'patch').mockImplementation(async (h, charDir, chatName, ops, integrity, opts) => {
             if (charDir === 'FailChatRenamed' && chatName === 'broken') {
                 throw new Error('corrupt chat write');
             }
-            return origSave(h, charDir, chatName, header, body, integrity, opts);
+            return origPatch(h, charDir, chatName, ops, integrity, opts);
         });
 
         const res = await request(harness.server)

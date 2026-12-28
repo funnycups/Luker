@@ -280,22 +280,23 @@ function buildCharacterRenameSettingsOps(
 
 function rewriteGroupChatMessages(body, { oldAvatarName, newAvatarName, newDisplayName }) {
     if (!Array.isArray(body) || body.length === 0) {
-        return { changed: false, nextBody: body };
+        return { changed: false, patchOps: [], rollbackOps: [] };
     }
 
     const encodedOld = encodeURIComponent(oldAvatarName);
     const encodedNew = encodeURIComponent(newAvatarName);
-    let changed = false;
+    const patchOps = [];
+    const rollbackOps = [];
 
-    const nextBody = body.map((message) => {
+    body.forEach((message, index) => {
         if (!message || typeof message !== 'object' || Object.hasOwn(message, 'chat_metadata')) {
-            return message;
+            return;
         }
         if (message.is_user || message.is_system) {
-            return message;
+            return;
         }
         if (typeof message.original_avatar === 'string' && message.original_avatar.length > 0 && message.original_avatar !== oldAvatarName) {
-            return message;
+            return;
         }
 
         const hasForceAvatar = typeof message.force_avatar === 'string' && message.force_avatar.length > 0;
@@ -303,7 +304,7 @@ function rewriteGroupChatMessages(body, { oldAvatarName, newAvatarName, newDispl
         const matchesRaw = hasForceAvatar && encodedOld !== oldAvatarName && message.force_avatar.includes(oldAvatarName);
         const matchesOriginal = message.original_avatar === oldAvatarName;
         if (!matchesEncoded && !matchesRaw && !matchesOriginal) {
-            return message;
+            return;
         }
 
         let nextForceAvatar = message.force_avatar;
@@ -317,19 +318,26 @@ function rewriteGroupChatMessages(body, { oldAvatarName, newAvatarName, newDispl
             || nextForceAvatar !== message.force_avatar
             || message.original_avatar !== newAvatarName;
         if (!msgChanged) {
-            return message;
+            return;
         }
 
-        changed = true;
-        return {
-            ...message,
+        const beforeMessage = cloneJsonRecord(message);
+        const afterMessage = {
+            ...beforeMessage,
             name: newDisplayName,
             ...(nextForceAvatar !== undefined ? { force_avatar: nextForceAvatar } : {}),
             original_avatar: newAvatarName,
         };
+        patchOps.push(
+            { op: 'test', path: `/body/${index}`, value: beforeMessage },
+            { op: 'replace', path: `/body/${index}`, value: afterMessage },
+        );
+        rollbackOps.push(
+            { op: 'replace', path: `/body/${index}`, value: beforeMessage },
+        );
     });
 
-    return { changed, nextBody };
+    return { changed: patchOps.length > 0, patchOps, rollbackOps };
 }
 
 async function captureSoloChatSnapshots(chatRepo, handle, charDir) {
@@ -575,7 +583,7 @@ export async function renameCharacterAtomic(
                                 if (!existingChat || !Array.isArray(existingChat.body)) {
                                     continue;
                                 }
-                                const { changed, nextBody } = rewriteGroupChatMessages(existingChat.body, {
+                                const { changed, patchOps, rollbackOps } = rewriteGroupChatMessages(existingChat.body, {
                                     oldAvatarName,
                                     newAvatarName,
                                     newDisplayName: sanitizedNewName,
@@ -583,8 +591,9 @@ export async function renameCharacterAtomic(
                                 if (changed) {
                                     groupChatPlans.push({
                                         chatId: cleanChatId,
-                                        existingChat: cloneJsonRecord(existingChat),
-                                        nextBody,
+                                        integrity: existingChat.integrity || null,
+                                        patchOps,
+                                        rollbackOps,
                                     });
                                 }
                             }
@@ -722,20 +731,20 @@ export async function renameCharacterAtomic(
                             }
 
                             for (const plan of groupChatPlans) {
-                                await chatRepo.save(
+                                await chatRepo.patch(
                                     handle,
                                     '',
                                     plan.chatId,
-                                    plan.existingChat.header,
-                                    plan.nextBody,
-                                    plan.existingChat.integrity || null,
+                                    plan.patchOps,
+                                    plan.integrity,
                                     { isGroup: true, groupId: plan.chatId },
                                 );
-                                rollbacks.push(() => chatRepo.saveRaw(
+                                rollbacks.push(() => chatRepo.patch(
                                     handle,
                                     '',
                                     plan.chatId,
-                                    plan.existingChat,
+                                    plan.rollbackOps,
+                                    plan.integrity,
                                     { isGroup: true, groupId: plan.chatId },
                                 ));
                             }

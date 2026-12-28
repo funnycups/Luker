@@ -139,7 +139,7 @@ describe.each(ENDPOINT_HARNESSES)('atomic chat branch, checkpoint, and solo-to-g
                 branches: ['main-chat - Branch #1'],
             },
         });
-        expect(branchRes.body.sourceIntegrity).not.toBe(savedSource.integrity);
+        expect(branchRes.body.sourceIntegrity).toBe(savedSource.integrity);
 
         // Replay returns identical response without duplicate writes.
         const replayRes = await request(harness.server)
@@ -336,15 +336,9 @@ describe.each(ENDPOINT_HARNESSES)('atomic chat branch, checkpoint, and solo-to-g
             .send({ isGroup: true, groupId: 'grp-rb', sourceChatFile: 'grp-src', mesId: 0, swipeId: 3, targetChatFile: 'BadSwipe2', mode: 'branch' })
             .expect(400);
 
-        // Inject failure on source chat write-back (second save call).
-        const origSave = chatRepo.save.bind(chatRepo);
-        let saveCount = 0;
-        jest.spyOn(chatRepo, 'save').mockImplementation(async (...args) => {
-            saveCount += 1;
-            if (saveCount === 2) {
-                throw new Error('simulated source write-back failure');
-            }
-            return origSave(...args);
+        // Inject failure on source chat write-back (patch call).
+        jest.spyOn(chatRepo, 'patch').mockImplementationOnce(async () => {
+            throw new Error('simulated source write-back failure');
         });
 
         await request(harness.server)

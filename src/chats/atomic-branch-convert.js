@@ -5,7 +5,7 @@ import sanitize from 'sanitize-filename';
 import { readCharacterChatPointer, resolveCharacterCardPath } from '../characters/chat-pointer.js';
 import { CharacterValidationError } from '../characters/errors.js';
 import { withCharacterFileLocks } from '../characters/locks.js';
-import { ConflictError } from '../storage/errors.js';
+import { ConflictError, PatchMissingParentError, PatchTestFailedError } from '../storage/errors.js';
 import { getChatRepo, getGroupRepo, getSettingsRepo, getStorageEngine } from '../storage/index.js';
 import { cloneJsonRecord, encodeJsonPointerSegment, isPlainRecord } from '../storage/json-utils.js';
 import { assertSafeRepoName, MAX_NAME_LEN, stripJsonlExt } from '../storage/name-validation.js';
@@ -387,11 +387,11 @@ export async function branchChatAtomic(
                     }
                 }
 
-                const nextSourceBody = cloneJsonRecord(sourceBody);
-                const targetSourceMessage = isPlainRecord(nextSourceBody[mesId]) ? nextSourceBody[mesId] : {};
-                nextSourceBody[mesId] = targetSourceMessage;
-                const nextExtra = isPlainRecord(targetSourceMessage.extra) ? targetSourceMessage.extra : {};
-                targetSourceMessage.extra = nextExtra;
+                const rawSourceMessage = sourceBody[mesId];
+                const targetSourceMessage = isPlainRecord(rawSourceMessage) ? cloneJsonRecord(rawSourceMessage) : {};
+                const hasExistingExtra = isPlainRecord(rawSourceMessage)
+                    && Object.prototype.hasOwnProperty.call(rawSourceMessage, 'extra');
+                const nextExtra = isPlainRecord(targetSourceMessage.extra) ? cloneJsonRecord(targetSourceMessage.extra) : {};
 
                 if (mode === 'checkpoint') {
                     nextExtra.bookmark_link = newChatFile;
@@ -403,6 +403,15 @@ export async function branchChatAtomic(
                         nextExtra.branches.push(newChatFile);
                     }
                 }
+
+                const sourcePatchOps = [
+                    { op: 'test', path: `/body/${mesId}`, value: cloneJsonRecord(rawSourceMessage) },
+                    ...(hasExistingExtra
+                        ? [{ op: 'replace', path: `/body/${mesId}/extra`, value: cloneJsonRecord(nextExtra) }]
+                        : (isPlainRecord(rawSourceMessage)
+                            ? [{ op: 'add', path: `/body/${mesId}/extra`, value: cloneJsonRecord(nextExtra) }]
+                            : [{ op: 'replace', path: `/body/${mesId}`, value: { ...targetSourceMessage, extra: cloneJsonRecord(nextExtra) } }])),
+                ];
 
                 const prevGroupSnapshot = groupMode ? cloneJsonRecord(liveGroup) : null;
                 let updatedGroup = null;
@@ -438,12 +447,11 @@ export async function branchChatAtomic(
                         rollbacks.push(() => groupRepo.save(handle, safeGroupId, prevGroupSnapshot));
                     }
 
-                    const savedSource = await chatRepo.save(
+                    const savedSource = await chatRepo.patch(
                         handle,
                         resolvedCharDir,
                         safeSourceName,
-                        sourceChat.header,
-                        nextSourceBody,
+                        sourcePatchOps,
                         sourceChat.integrity || null,
                         sourceRepoOpts,
                     );
@@ -455,6 +463,9 @@ export async function branchChatAtomic(
                         } catch (rollbackErr) {
                             console.error('[chats] failed to roll back atomic branch step:', rollbackErr);
                         }
+                    }
+                    if (err instanceof PatchTestFailedError || err instanceof PatchMissingParentError) {
+                        throw new ConflictError('source_changed', { path: err.path });
                     }
                     throwIfIntegrityConflict(err, sourceChat.integrity || '');
                 }
@@ -482,8 +493,6 @@ export async function branchChatAtomic(
                         : { isGroup: false, charDir: resolvedCharDir, avatarUrl, fileName: safeSourceName },
                 );
                 await afterChatWrite(owner, sourceTargetMeta, {
-                    header: sourceChat.header,
-                    body: nextSourceBody,
                     integrity: savedSourceIntegrity,
                     contextLabel: groupMode ? 'group/branch-source' : 'branch-source',
                     skipBackup: true,
