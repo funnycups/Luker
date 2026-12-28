@@ -3,13 +3,16 @@
 import { resolvePublicAssetUrl } from './asset-url.js';
 import { isPlainObject } from './chat-integrity-recovery.js';
 import { createPatchTestOperation } from './json-fingerprint.js';
-import { applyPatch as applyJsonPatch, compare as compareJsonPatch } from '../util/fast-json-patch.js';
+import {
+    applyPatch as applyJsonPatch,
+    cloneJsonStructureSharingPrimitives,
+    compare as compareJsonPatch,
+} from '../util/fast-json-patch.js';
 import { cloneAsJsonWire } from '../util/json-clone.js';
 
 let objectPatchWorker = null;
 let objectPatchWorkerSequence = 0;
 const objectPatchWorkerPending = new Map();
-const objectPatchWorkerResetListeners = new Set();
 
 export function normalizeJsonObject(value) {
     const normalized = cloneAsJsonWire(value);
@@ -149,16 +152,25 @@ function isDiffableContainer(value) {
     return isPlainObject(value) || Array.isArray(value);
 }
 
-function buildDiffablePatchOperations(previousState, nextState, { maxOperations = 2000, alreadyNormalized = false, attachTests = true } = {}) {
+function buildDiffablePatchOperations(previousState, nextState, {
+    maxOperations = 2000,
+    alreadyNormalized = false,
+    leftAlreadyNormalized = false,
+    attachTests = true,
+} = {}) {
     if (!isDiffableContainer(nextState)) {
         return [];
     }
     const previous = isDiffableContainer(previousState)
         ? previousState
         : (Array.isArray(nextState) ? [] : {});
-    const operations = compareJsonPatch(previous, nextState, { alreadyNormalized });
+    const operations = compareJsonPatch(previous, nextState, { alreadyNormalized, leftAlreadyNormalized, maxOperations });
     if (operations.length > maxOperations) {
-        return [{ op: 'replace', path: '', value: alreadyNormalized ? nextState : cloneAsJsonWire(nextState) }];
+        return [{
+            op: 'replace',
+            path: '',
+            value: alreadyNormalized ? nextState : cloneJsonStructureSharingPrimitives(nextState),
+        }];
     }
     return attachTests ? attachDiffPatchTests(previous, operations) : operations;
 }
@@ -168,26 +180,18 @@ export function buildObjectPatchOperations(previousState, nextState, options = {
         ? options.maxOperations
         : 2000;
     const alreadyNormalized = options?.alreadyNormalized === true;
+    const leftAlreadyNormalized = options?.leftAlreadyNormalized === true;
     const attachTests = options?.attachTests !== false;
     if (!isPlainObject(nextState)) {
         return [];
     }
     const previous = isPlainObject(previousState) ? previousState : {};
-    return buildDiffablePatchOperations(previous, nextState, { maxOperations, alreadyNormalized, attachTests });
-}
-
-export function getActiveObjectPatchWorker() {
-    return objectPatchWorker;
-}
-
-export function registerObjectPatchWorkerResetListener(listener) {
-    if (typeof listener !== 'function') {
-        return () => {};
-    }
-    objectPatchWorkerResetListeners.add(listener);
-    return () => {
-        objectPatchWorkerResetListeners.delete(listener);
-    };
+    return buildDiffablePatchOperations(previous, nextState, {
+        maxOperations,
+        alreadyNormalized,
+        leftAlreadyNormalized,
+        attachTests,
+    });
 }
 
 export function cleanupObjectPatchWorker(error = null) {
@@ -204,22 +208,6 @@ export function cleanupObjectPatchWorker(error = null) {
             clearTimeout(request.timeoutId);
             request.reject(rejectionError);
         }
-    }
-
-    let hasListenerError = false;
-    let firstListenerError;
-    for (const listener of objectPatchWorkerResetListeners) {
-        try {
-            listener();
-        } catch (listenerError) {
-            if (!hasListenerError) {
-                hasListenerError = true;
-                firstListenerError = listenerError;
-            }
-        }
-    }
-    if (hasListenerError) {
-        throw firstListenerError;
     }
 }
 
@@ -278,10 +266,16 @@ export async function buildObjectPatchOperationsWithWorker(previousState, nextSt
         : 15000;
     const attachTests = options?.attachTests !== false;
     const alreadyNormalized = options?.alreadyNormalized === true;
+    const leftAlreadyNormalized = options?.leftAlreadyNormalized === true;
 
     const worker = ensureObjectPatchWorker();
     if (!worker) {
-        return buildDiffablePatchOperations(previousState, nextState, { maxOperations, alreadyNormalized, attachTests });
+        return buildDiffablePatchOperations(previousState, nextState, {
+            maxOperations,
+            alreadyNormalized,
+            leftAlreadyNormalized,
+            attachTests,
+        });
     }
 
     return await new Promise((resolve, reject) => {
@@ -294,7 +288,15 @@ export async function buildObjectPatchOperationsWithWorker(previousState, nextSt
         objectPatchWorkerPending.set(id, { resolve, reject, timeoutId });
 
         try {
-            worker.postMessage({ id, previousState, nextState, maxOperations, attachTests, alreadyNormalized });
+            worker.postMessage({
+                id,
+                previousState,
+                nextState,
+                maxOperations,
+                attachTests,
+                alreadyNormalized,
+                leftAlreadyNormalized,
+            });
         } catch (error) {
             clearTimeout(timeoutId);
             objectPatchWorkerPending.delete(id);
@@ -308,6 +310,7 @@ export async function buildObjectPatchOperationsAsync(previousState, nextState, 
         ? options.maxOperations
         : 2000;
     const alreadyNormalized = options?.alreadyNormalized === true;
+    const leftAlreadyNormalized = options?.leftAlreadyNormalized === true;
     const attachTests = options?.attachTests !== false;
     const next = isPlainObject(nextState) ? nextState : null;
     if (!next) {
@@ -317,75 +320,19 @@ export async function buildObjectPatchOperationsAsync(previousState, nextState, 
     const previous = isPlainObject(previousState) ? previousState : {};
 
     try {
-        return await buildObjectPatchOperationsWithWorker(previous, next, { ...options, attachTests });
+        return await buildObjectPatchOperationsWithWorker(previous, next, {
+            ...options,
+            attachTests,
+            alreadyNormalized,
+            leftAlreadyNormalized,
+        });
     } catch (error) {
         console.warn('Falling back to synchronous object patch diff', error);
-        return buildObjectPatchOperations(previous, next, { maxOperations, alreadyNormalized, attachTests });
+        return buildObjectPatchOperations(previous, next, {
+            maxOperations,
+            alreadyNormalized,
+            leftAlreadyNormalized,
+            attachTests,
+        });
     }
-}
-
-export async function diffSerializedSettingsWithWorker(previousSnapshot, nextSerialized, options = {}) {
-    const maxOperations = Number.isInteger(options?.maxOperations) && options.maxOperations > 0
-        ? options.maxOperations
-        : 4000;
-    const timeoutMs = Number.isInteger(options?.timeoutMs) && options.timeoutMs > 0
-        ? options.timeoutMs
-        : 15000;
-    const snapshotStore = options?.snapshotStore;
-
-    const worker = ensureObjectPatchWorker();
-    if (!worker) {
-        return null;
-    }
-
-    const seedEpoch = typeof snapshotStore?.getEpoch === 'function' ? snapshotStore.getEpoch() : null;
-    const seedPayload = snapshotStore.getWorkerSeedPayload(previousSnapshot);
-    const id = ++objectPatchWorkerSequence;
-    const operations = await new Promise((resolve, reject) => {
-        const timeoutId = setTimeout(() => {
-            objectPatchWorkerPending.delete(id);
-            reject(new Error('Object patch worker timeout'));
-        }, timeoutMs);
-
-        objectPatchWorkerPending.set(id, { resolve, reject, timeoutId });
-
-        try {
-            worker.postMessage({
-                id,
-                action: 'diffSerializedSnapshot',
-                snapshotKey: 'settings',
-                nextSerialized,
-                maxOperations,
-                attachTests: true,
-                ...seedPayload,
-            });
-        } catch (error) {
-            clearTimeout(timeoutId);
-            objectPatchWorkerPending.delete(id);
-            reject(error);
-        }
-    });
-
-    const isSameStoreEpoch = () => seedEpoch === null
-        || typeof snapshotStore?.getEpoch !== 'function'
-        || snapshotStore.getEpoch() === seedEpoch;
-
-    if (objectPatchWorker === worker && isSameStoreEpoch()) {
-        snapshotStore.markWorkerSeeded();
-    }
-    return {
-        operations,
-        commit() {
-            if (objectPatchWorker === worker && isSameStoreEpoch()) {
-                worker.postMessage({ action: 'commitSnapshot', stageId: id });
-                return true;
-            }
-            return false;
-        },
-        discard() {
-            if (objectPatchWorker === worker) {
-                worker.postMessage({ action: 'discardSnapshot', stageId: id });
-            }
-        },
-    };
 }

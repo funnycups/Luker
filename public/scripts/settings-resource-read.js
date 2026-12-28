@@ -296,7 +296,7 @@ export async function loadSettingsEnvelope({ bootstrap = false, signal } = {}) {
 
     return {
         ...presetData,
-        settings: JSON.stringify(settingsDocument),
+        settingsDocument,
         world_names,
         ...(bootstrap ? { world_info_items: catalog.worldInfo.items } : {}),
         themes,

@@ -1,7 +1,5 @@
-import { applyCommittedSnapshotOperations, compare as compareJsonPatch } from '../util/fast-json-patch.js';
+import { cloneJsonStructureSharingPrimitives, compare as compareJsonPatch } from '../util/fast-json-patch.js';
 import { createPatchTestOperation } from '../lib/json-fingerprint.js';
-
-export { applyCommittedSnapshotOperations };
 
 function isPlainObject(value) {
     if (value === null || typeof value !== 'object' || Array.isArray(value)) {
@@ -9,11 +7,6 @@ function isPlainObject(value) {
     }
     const prototype = Object.getPrototypeOf(value);
     return prototype === Object.prototype || prototype === null || Object.prototype.toString.call(value) === '[object Object]';
-}
-
-function cloneAsJsonWire(value) {
-    const serialized = JSON.stringify(value);
-    return serialized === undefined ? undefined : JSON.parse(serialized);
 }
 
 function decodeJsonPointerSegment(segment) {
@@ -108,6 +101,7 @@ function buildObjectPatchOperations(previousState, nextState, options = {}) {
         : 2000;
     const attachTests = options?.attachTests !== false;
     const alreadyNormalized = options?.alreadyNormalized === true;
+    const leftAlreadyNormalized = options?.leftAlreadyNormalized === true;
 
     if (!isDiffableContainer(nextState)) {
         return [];
@@ -116,88 +110,23 @@ function buildObjectPatchOperations(previousState, nextState, options = {}) {
     const previous = isDiffableContainer(previousState)
         ? previousState
         : (Array.isArray(nextState) ? [] : {});
-    const operations = compareJsonPatch(previous, nextState, { alreadyNormalized });
+    const operations = compareJsonPatch(previous, nextState, {
+        alreadyNormalized,
+        leftAlreadyNormalized,
+        maxOperations,
+    });
     if (operations.length > maxOperations) {
-        return [{ op: 'replace', path: '', value: alreadyNormalized ? nextState : cloneAsJsonWire(nextState) }];
+        return [{
+            op: 'replace',
+            path: '',
+            value: alreadyNormalized ? nextState : cloneJsonStructureSharingPrimitives(nextState),
+        }];
     }
 
     return attachTests ? attachObjectPatchTests(previous, operations) : operations;
 }
 
-export function createObjectPatchWorkerState() {
-    return {
-        snapshots: new Map(),
-        staged: new Map(),
-        epochs: new Map(),
-    };
-}
-
-function nextWorkerSnapshotEpoch(workerState, snapshotKey) {
-    const epochs = workerState.epochs instanceof Map ? workerState.epochs : null;
-    if (!epochs) {
-        return 0;
-    }
-    const next = (epochs.get(snapshotKey) || 0) + 1;
-    epochs.set(snapshotKey, next);
-    return next;
-}
-
-function getWorkerSnapshotEpoch(workerState, snapshotKey) {
-    return workerState.epochs instanceof Map ? (workerState.epochs.get(snapshotKey) || 0) : 0;
-}
-
-function clearStagedSnapshotsForKey(workerState, snapshotKey) {
-    for (const [stageId, entry] of workerState.staged.entries()) {
-        if (entry.snapshotKey === snapshotKey) {
-            workerState.staged.delete(stageId);
-        }
-    }
-}
-
-export function handleObjectPatchWorkerMessage(workerState, data) {
-    const action = typeof data?.action === 'string' ? data.action : '';
-
-    if (action === 'setSnapshot') {
-        const snapshotKey = String(data?.snapshotKey || '');
-        if (!snapshotKey) {
-            return null;
-        }
-        nextWorkerSnapshotEpoch(workerState, snapshotKey);
-        clearStagedSnapshotsForKey(workerState, snapshotKey);
-        if (typeof data?.serialized === 'string') {
-            const parsed = JSON.parse(data.serialized);
-            if (isDiffableContainer(parsed)) {
-                workerState.snapshots.set(snapshotKey, parsed);
-            } else {
-                workerState.snapshots.delete(snapshotKey);
-            }
-        } else if (isDiffableContainer(data?.state)) {
-            workerState.snapshots.set(snapshotKey, data.state);
-        } else {
-            workerState.snapshots.delete(snapshotKey);
-        }
-        return null;
-    }
-
-    if (action === 'commitSnapshot') {
-        const stageId = Number(data?.stageId);
-        const staged = workerState.staged.get(stageId);
-        if (staged) {
-            workerState.staged.delete(stageId);
-            if (staged.baseEpoch === undefined || getWorkerSnapshotEpoch(workerState, staged.snapshotKey) === staged.baseEpoch) {
-                nextWorkerSnapshotEpoch(workerState, staged.snapshotKey);
-                workerState.snapshots.set(staged.snapshotKey, staged.state);
-            }
-        }
-        return null;
-    }
-
-    if (action === 'discardSnapshot') {
-        const stageId = Number(data?.stageId);
-        workerState.staged.delete(stageId);
-        return null;
-    }
-
+export function handleObjectPatchWorkerMessage(data) {
     const id = Number(data?.id);
     if (!Number.isInteger(id)) {
         return null;
@@ -207,41 +136,12 @@ export function handleObjectPatchWorkerMessage(workerState, data) {
     const normalizedMaxOperations = Number.isInteger(maxOperations) && maxOperations > 0 ? maxOperations : 2000;
     const attachTests = data?.attachTests !== false;
 
-    if (action === 'diffSerializedSnapshot') {
-        try {
-            const snapshotKey = String(data?.snapshotKey || '');
-            if (!snapshotKey) {
-                return { id, ok: false, error: 'Missing snapshotKey' };
-            }
-            if (!workerState.snapshots.has(snapshotKey) && typeof data?.previousSerialized === 'string') {
-                const seeded = JSON.parse(data.previousSerialized);
-                if (isDiffableContainer(seeded)) {
-                    nextWorkerSnapshotEpoch(workerState, snapshotKey);
-                    workerState.snapshots.set(snapshotKey, seeded);
-                }
-            }
-            if (!workerState.snapshots.has(snapshotKey)) {
-                return { id, ok: false, code: 'missing_snapshot', error: `Missing worker snapshot for ${snapshotKey}` };
-            }
-            const baseEpoch = getWorkerSnapshotEpoch(workerState, snapshotKey);
-            const nextState = JSON.parse(String(data?.nextSerialized ?? 'null'));
-            const operations = buildObjectPatchOperations(workerState.snapshots.get(snapshotKey), nextState, {
-                maxOperations: normalizedMaxOperations,
-                attachTests,
-                alreadyNormalized: true,
-            });
-            workerState.staged.set(id, { snapshotKey, state: nextState, baseEpoch });
-            return { id, ok: true, operations };
-        } catch (error) {
-            return { id, ok: false, error: String(error?.message || error) };
-        }
-    }
-
     try {
         const operations = buildObjectPatchOperations(data?.previousState, data?.nextState, {
             maxOperations: normalizedMaxOperations,
             attachTests,
             alreadyNormalized: data?.alreadyNormalized === true,
+            leftAlreadyNormalized: data?.leftAlreadyNormalized === true,
         });
         return { id, ok: true, operations };
     } catch (error) {
@@ -249,11 +149,9 @@ export function handleObjectPatchWorkerMessage(workerState, data) {
     }
 }
 
-const defaultWorkerState = createObjectPatchWorkerState();
-
 if (typeof WorkerGlobalScope !== 'undefined' && typeof self !== 'undefined' && self instanceof WorkerGlobalScope) {
     self.addEventListener('message', (event) => {
-        const reply = handleObjectPatchWorkerMessage(defaultWorkerState, event?.data);
+        const reply = handleObjectPatchWorkerMessage(event?.data);
         if (reply) {
             self.postMessage(reply);
         }

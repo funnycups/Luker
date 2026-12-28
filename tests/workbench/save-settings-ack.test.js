@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, test, expect, beforeEach, afterEach, jest } from '@jest/globals';
-import { compare, applyPatch } from '../../public/scripts/util/fast-json-patch.js';
+import { applyCommittedSnapshotOperations, compare } from '../../public/scripts/util/fast-json-patch.js';
+import { buildObjectPatchOperations } from '../../public/scripts/lib/object-patch-worker.js';
 import { createSettingsSaveCoordinator, createSettingsSnapshotStore } from '../../public/scripts/lib/settings-save-coordinator.js';
 import { saveSettingsChecked } from '../../public/scripts/lens-shared/model/patch.js';
 
@@ -51,55 +52,56 @@ describe('settings-save-coordinator saveSettings onSaved ack chain', () => {
         })).rejects.toMatchObject({ code: 'write-failed' });
     });
 
-    test('serializes overlapping saveSettings attempts and invokes each onSaved callback in completion order', async () => {
+    test('coalesces overlapping saveSettings attempts into one trailing batch and invokes each onSaved callback in completion order', async () => {
         const deferred = [];
-        const started = Array.from({ length: 3 }, () => Promise.withResolvers());
-        const fetchUrls = [];
-        globalThis.fetch = jest.fn((url) => {
-            fetchUrls.push(url);
+        const started = Array.from({ length: 2 }, () => Promise.withResolvers());
+        const fetchCalls = [];
+        globalThis.fetch = jest.fn((url, init) => {
+            fetchCalls.push({ url, body: JSON.parse(init.body) });
             let resolve;
             const promise = new Promise((r) => { resolve = r; });
             deferred.push({ resolve });
-            started[deferred.length - 1].resolve();
+            started[deferred.length - 1]?.resolve();
             return promise;
         });
 
         const order = [];
         const p1 = coordinator.saveSettings(0, { directSave: true, onSaved: () => order.push('ack1') });
-        expect(fetchUrls).toHaveLength(1);
+        expect(fetchCalls).toHaveLength(1);
 
         extensionSettings.wb_queued = { step: 2 };
         const p2 = coordinator.saveSettings(0, { directSave: true, onSaved: () => order.push('ack2') });
         extensionSettings.wb_queued = { step: 3 };
         const p3 = coordinator.saveSettings(0, { directSave: true, onSaved: () => order.push('ack3') });
 
-        expect(fetchUrls).toHaveLength(1);
+        expect(fetchCalls).toHaveLength(1);
 
         deferred[0].resolve({ ok: true, status: 200, statusText: 'OK' });
         await p1;
         await started[1].promise;
         expect(order).toEqual(['ack1']);
-        expect(fetchUrls).toHaveLength(2);
+        expect(fetchCalls).toHaveLength(2);
+        expect(fetchCalls[1].body.extension_settings.wb_queued).toEqual({ step: 3 });
 
         deferred[1].resolve({ ok: true, status: 200, statusText: 'OK' });
-        await p2;
-        await started[2].promise;
-        expect(order).toEqual(['ack1', 'ack2']);
-        expect(fetchUrls).toHaveLength(3);
-
-        deferred[2].resolve({ ok: true, status: 200, statusText: 'OK' });
-        await Promise.all([p1, p2, p3]);
+        const [r1, r2, r3] = await Promise.all([p1, p2, p3]);
         expect(order).toEqual(['ack1', 'ack2', 'ack3']);
+        expect(fetchCalls).toHaveLength(2);
+        expect(r1.ok).toBe(true);
+        expect(r2.ok).toBe(true);
+        expect(r3.ok).toBe(true);
+        expect(r2.payload.extension_settings.wb_queued).toEqual({ step: 3 });
+        expect(r3.payload.extension_settings.wb_queued).toEqual({ step: 3 });
     });
 
-    test('queued save failure does not invoke failed attempt onSaved callbacks', async () => {
+    test('coalesced trailing batch failure does not invoke any waiter onSaved callbacks', async () => {
         const deferred = [];
-        const started = Array.from({ length: 3 }, () => Promise.withResolvers());
+        const started = Array.from({ length: 2 }, () => Promise.withResolvers());
         globalThis.fetch = jest.fn(() => {
             let resolve;
             const promise = new Promise((r) => { resolve = r; });
             deferred.push({ resolve });
-            started[deferred.length - 1].resolve();
+            started[deferred.length - 1]?.resolve();
             return promise;
         });
 
@@ -115,13 +117,11 @@ describe('settings-save-coordinator saveSettings onSaved ack chain', () => {
         expect(order).toEqual(['ack1']);
 
         deferred[1].resolve({ ok: false, status: 500, statusText: 'Server Error' });
-        await p2;
-        await started[2].promise;
+        const [r1, r2, r3] = await Promise.all([p1, p2, p3]);
         expect(order).toEqual(['ack1']);
-
-        deferred[2].resolve({ ok: false, status: 500, statusText: 'Server Error' });
-        await Promise.all([p1, p2, p3]);
-        expect(order).toEqual(['ack1']);
+        expect(r1.ok).toBe(true);
+        expect(r2).toMatchObject({ ok: false, status: 'failed' });
+        expect(r3).toMatchObject({ ok: false, status: 'failed' });
     });
 });
 
@@ -169,8 +169,8 @@ describe('settings-save-coordinator patch authority, deferrals, and refusal cont
             onSettingsPersisted: (next) => {
                 persisted = next;
             },
-            buildObjectPatchOperations: (prev, next) => compare(prev, next),
-            applyCommittedSnapshotOperations: (prev, ops) => applyPatch(JSON.parse(JSON.stringify(prev)), ops, true, false).newDocument,
+            buildObjectPatchOperations: (prev, next) => compare(prev, next, { leftAlreadyNormalized: true }),
+            applyCommittedSnapshotOperations,
             shouldUseSettingsPatch: (ops) => ops.length > 0,
             getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
             incrementReadPublication: () => { readPublications += 1; },
@@ -354,25 +354,19 @@ describe('settings-save-coordinator patch authority, deferrals, and refusal cont
         expect(h.notifications).toHaveLength(notificationsBeforeConflict + 1);
     });
 
-    test('mixed queued patch/direct and async/sync saves retain per-call options and allow recursive SETTINGS_UPDATED saves', async () => {
-        const workerCalls = [];
+    test('coalesces mixed patch/direct options with OR directSave semantics, preserves unowned cardPresetSave captures, and allows recursive SETTINGS_UPDATED saves', async () => {
         let triggeredNested = false;
         let nestedOutcome = null;
         const h = createStatefulHarness({
-            diffSerializedSettingsWithWorker: async (prev, serialized) => {
-                workerCalls.push(JSON.parse(serialized).extension_settings.ledger.value);
-                const next = JSON.parse(serialized);
-                return {
-                    operations: compare(prev, next),
-                    commit: () => {},
-                    discard: () => {},
-                };
-            },
+            captureCharacterBoundSettingsSave: (oai, owner) => ({
+                body: { marker: h.live.extension_settings.ledger.value },
+                owner: owner ?? null,
+            }),
             onEmitSettingsUpdated: async () => {
                 if (triggeredNested) return;
                 triggeredNested = true;
                 h.live.extension_settings.ledger = { value: 'nested' };
-                nestedOutcome = await h.coord.saveSettings(0, { asyncDiff: false });
+                nestedOutcome = await h.coord.saveSettings(0);
             },
         });
 
@@ -390,6 +384,7 @@ describe('settings-save-coordinator patch authority, deferrals, and refusal cont
 
         // Queue mixed options while first write is in flight.
         urls.length = 0;
+        h.events.length = 0;
         const gates = [];
         globalThis.fetch = jest.fn((url) => {
             urls.push(url);
@@ -398,30 +393,37 @@ describe('settings-save-coordinator patch authority, deferrals, and refusal cont
             return gate.promise;
         });
 
-        h.live.extension_settings.ledger = { value: 'async-patch' };
-        const p1 = h.coord.saveSettings(0, { directSave: false, asyncDiff: true });
-        h.live.extension_settings.ledger = { value: 'sync-full' };
-        const p2 = h.coord.saveSettings(0, { directSave: true, asyncDiff: false });
-        h.live.extension_settings.ledger = { value: 'sync-patch' };
-        const p3 = h.coord.saveSettings(0, { directSave: false, asyncDiff: false });
-        h.live.extension_settings.ledger = { value: 'async-full' };
-        const p4 = h.coord.saveSettings(0, { directSave: true, asyncDiff: true });
+        h.live.extension_settings.ledger = { value: 'first-patch' };
+        const p1 = h.coord.saveSettings(0, { directSave: false });
+        h.live.extension_settings.ledger = { value: 'queued-patch' };
+        const p2 = h.coord.saveSettings(0, { directSave: false, cardPresetOwner: { source: 'owner-2' } });
+        h.live.extension_settings.ledger = { value: 'queued-direct' };
+        const p3 = h.coord.saveSettings(0, { directSave: true });
+        h.live.extension_settings.ledger = { value: 'coalesced-final' };
+        const p4 = h.coord.saveSettings(0, { directSave: false, cardPresetOwner: { source: 'owner-4' } });
 
-        for (let i = 0; i < 4; i++) {
+        for (let i = 0; i < 2; i++) {
             while (gates.length <= i) await Promise.resolve();
             gates[i].resolve({ ok: true, status: 200, statusText: 'OK' });
             await Promise.resolve();
         }
         const results = await Promise.all([p1, p2, p3, p4]);
-        expect(urls).toEqual(['/api/settings/patch', '/api/settings/save', '/api/settings/patch', '/api/settings/save']);
-        expect(results.map(r => r.payload.extension_settings.ledger.value)).toEqual(['async-patch', 'sync-full', 'sync-patch', 'async-full']);
-        expect(workerCalls).toEqual(['async-patch']);
+        expect(urls).toEqual(['/api/settings/patch', '/api/settings/save']);
+        expect(results.map(r => r.payload.extension_settings.ledger.value)).toEqual([
+            'first-patch',
+            'coalesced-final',
+            'coalesced-final',
+            'coalesced-final',
+        ]);
+        // Waiter p3's unowned cardPresetSave must still be emitted even though p4 had an owner.
+        expect(h.events.some(evt => evt.cardPresetSave?.body?.marker === 'queued-direct' && evt.cardPresetSave?.owner === null)).toBe(true);
     });
 
-    test('incremental patch saves transfer snapshot ownership, patch persisted view incrementally, and materialize outcome.payload lazily', async () => {
+    test('incremental patch saves transfer path-copied snapshot ownership, avoid full JSON serialization/parsing, and materialize outcome.payload lazily', async () => {
+        const largeBlob = 'x'.repeat(10_000);
         const live = {
             extension_settings: {
-                large: { content: 'x'.repeat(10_000) },
+                large: { content: largeBlob },
                 counter: 0,
             },
             oai_settings: { extensions: {} },
@@ -445,17 +447,10 @@ describe('settings-save-coordinator patch authority, deferrals, and refusal cont
             },
             applyPersistedSettingsPatch: (ops) => {
                 patchUpdates.push(ops);
-                persisted = applyPatch(persisted, ops, false, true).newDocument;
+                persisted = applyCommittedSnapshotOperations(persisted, ops);
             },
-            diffSerializedSettingsWithWorker: async (prev, serialized) => {
-                const next = JSON.parse(serialized);
-                return {
-                    operations: compare(prev, next, { alreadyNormalized: true }),
-                    commit: () => {},
-                    discard: () => {},
-                };
-            },
-            applyCommittedSnapshotOperations: (prev, ops) => applyPatch(prev, ops, false, true).newDocument,
+            buildObjectPatchOperations,
+            applyCommittedSnapshotOperations,
             shouldUseSettingsPatch: (ops) => ops.length > 0,
             getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
         });
@@ -466,31 +461,32 @@ describe('settings-save-coordinator patch authority, deferrals, and refusal cont
         const first = await coord.saveSettings(0, { directSave: true });
         expect(first.ok).toBe(true);
         expect(fullUpdates).toHaveLength(1);
-        expect(rememberMeta[0]).toMatchObject({ takeOwnership: true, syncWorker: true });
+        expect(rememberMeta[0]).toEqual({ takeOwnership: true });
 
-        // Incremental patch save: mutating live after invoking saveSettings must not leak into frozen snapshot.
+        // Incremental patch save: mutating live after invoking saveSettings must not leak into frozen snapshot,
+        // and neither JSON.parse nor full-document JSON.stringify runs on the hot path.
         const parseSpy = jest.spyOn(JSON, 'parse');
+        const stringifySpy = jest.spyOn(JSON, 'stringify');
         live.extension_settings.counter = 1;
-        const p2 = coord.saveSettings(0, { asyncDiff: true });
+        const p2 = coord.saveSettings(0);
         live.extension_settings.counter = 999;
         const second = await p2;
 
         expect(second.ok).toBe(true);
         expect(patchUpdates).toHaveLength(1);
         expect(fullUpdates).toHaveLength(1);
-        expect(rememberMeta[1]).toMatchObject({ takeOwnership: true, syncWorker: false });
+        expect(rememberMeta[1]).toEqual({ takeOwnership: true });
         expect(persisted.extension_settings.counter).toBe(1);
         expect(snapshot.extension_settings.counter).toBe(1);
         expect(persisted).not.toBe(snapshot);
+        expect(parseSpy).not.toHaveBeenCalled();
+        expect(stringifySpy.mock.calls.some(([arg]) => arg === live || arg === snapshot)).toBe(false);
 
-        // Only the worker stub parsed the full serialized payload; coordinator did not eagerly parse outcome.payload.
-        const fullParses = () => parseSpy.mock.calls.filter(([arg]) => typeof arg === 'string' && arg.length > 5000).length;
-        expect(fullParses()).toBe(1);
-
-        // Reading outcome.payload lazily parses this attempt's frozen snapshot once and stays isolated from baseline.
+        // Reading outcome.payload lazily builds structure-sharing shells with zero JSON.parse,
+        // sharing the large string pointer while remaining mutation-isolated from baseline.
         expect(second.payload.extension_settings.counter).toBe(1);
-        expect(second.payload.extension_settings.counter).toBe(1);
-        expect(fullParses()).toBe(2);
+        expect(second.payload.extension_settings.large.content).toBe(largeBlob);
+        expect(parseSpy).not.toHaveBeenCalled();
         second.payload.extension_settings.counter = -1;
         expect(snapshot.extension_settings.counter).toBe(1);
         expect(persisted.extension_settings.counter).toBe(1);
@@ -531,52 +527,30 @@ describe('createSettingsSnapshotStore', () => {
         jest.restoreAllMocks();
     });
 
-    test('retains serialized baseline when worker is not created yet so first worker diff skips JSON.stringify', () => {
+    test('isolates container shells while sharing immutable strings, supports takeOwnership, and clears on null', () => {
         const store = createSettingsSnapshotStore();
-        const baseline = { power_user: { message_complete_notification: false }, large: 'x'.repeat(2000) };
-        const rawSerialized = JSON.stringify(baseline);
-
-        store.remember(baseline, { serialized: rawSerialized, syncWorker: true, worker: null });
-
-        // Snapshot is isolated from caller mutations.
-        baseline.power_user.message_complete_notification = true;
-        expect(store.get().power_user.message_complete_notification).toBe(false);
+        const largeText = 'x'.repeat(20_000);
+        const baseline = { power_user: { message_complete_notification: false }, large: largeText };
 
         const stringifySpy = jest.spyOn(JSON, 'stringify');
-        const firstSeed = store.getWorkerSeedPayload(store.get());
-        expect(firstSeed).toEqual({ previousSerialized: rawSerialized });
+        store.remember(baseline);
         expect(stringifySpy).not.toHaveBeenCalled();
+        expect(store.getEpoch()).toBe(1);
 
-        // Once seeded into the worker, cached string is released and subsequent diffs omit previousSerialized.
-        store.markWorkerSeeded();
-        expect(store.getWorkerSeedPayload(store.get())).toEqual({});
+        // Snapshot container shells are isolated from caller mutations while string values stay shared.
+        baseline.power_user.message_complete_notification = true;
+        expect(store.get().power_user.message_complete_notification).toBe(false);
+        expect(store.get().large).toBe(largeText);
 
-        // After worker crash/reset, falls back to serializing current snapshot (not stale boot string).
-        store.markWorkerReset();
-        const reSeed = store.getWorkerSeedPayload({ power_user: { message_complete_notification: true } });
-        expect(reSeed).toEqual({ previousSerialized: JSON.stringify({ power_user: { message_complete_notification: true } }) });
-    });
+        // Ownership transfer stores the reference directly without re-cloning.
+        const owned = { a: 1, large: largeText };
+        store.remember(owned, { takeOwnership: true });
+        expect(store.get()).toBe(owned);
+        expect(store.getEpoch()).toBe(2);
 
-    test('syncs immediately to existing worker, drops cached serialized on syncWorker=false, and clears on null', () => {
-        const posted = [];
-        const worker = { postMessage: (msg) => posted.push(msg) };
-        const store = createSettingsSnapshotStore();
-
-        const first = { a: 1 };
-        store.remember(first, { serialized: JSON.stringify(first), syncWorker: true, takeOwnership: true, worker });
-        expect(store.get()).toBe(first);
-        expect(posted).toEqual([{ action: 'setSnapshot', snapshotKey: 'settings', serialized: '{"a":1}' }]);
-        expect(store.getWorkerSeedPayload(first)).toEqual({});
-
-        // Worker-committed incremental save clears any stale cached string and keeps worker seeded.
-        const second = { a: 2 };
-        store.remember(second, { serialized: '{"a":2}', syncWorker: false, takeOwnership: true, worker });
-        expect(store.get()).toBe(second);
-        expect(store.getWorkerSeedPayload(second)).toEqual({});
-
-        // Invalidating snapshot clears worker state too.
-        store.remember(null, { syncWorker: true, worker });
+        // Invalidating snapshot clears stored baseline and advances epoch.
+        store.remember(null);
         expect(store.get()).toBeNull();
-        expect(posted.at(-1)).toEqual({ action: 'setSnapshot', snapshotKey: 'settings', state: null });
+        expect(store.getEpoch()).toBe(3);
     });
 });

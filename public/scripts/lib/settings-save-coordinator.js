@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { applyCommittedSnapshotOperations as defaultApplyCommittedSnapshotOperations } from '../util/fast-json-patch.js';
+import {
+    applyCommittedSnapshotOperations as defaultApplyCommittedSnapshotOperations,
+    cloneJsonStructureSharingPrimitives,
+} from '../util/fast-json-patch.js';
 
 /**
- * Pure serialized settings persistence coordinator, delta reconciliation,
+ * Single-flight coalesced settings persistence coordinator, delta reconciliation,
  * live mirror patcher, and first-run completion rollback helper extracted
  * from `public/script.js`.
  */
@@ -66,15 +69,7 @@ function cloneDeltaValue(value) {
     if (!isObjectLike(value)) {
         return value;
     }
-    if (typeof structuredClone === 'function') {
-        try {
-            return structuredClone(value);
-        } catch {
-            // Fall through to JSON normalization for non-cloneable shapes.
-        }
-    }
-    const serialized = JSON.stringify(value);
-    return serialized === undefined ? undefined : JSON.parse(serialized);
+    return cloneJsonStructureSharingPrimitives(value);
 }
 
 function parseSafeJsonPointer(pointer) {
@@ -513,15 +508,7 @@ export function applySettingsDeltaToLiveMirrors(operations, targets = {}) {
     return prepareSettingsDeltaToLiveMirrors(operations, targets).commit();
 }
 
-function parseNormalizedSettingsObject(serialized) {
-    if (typeof serialized !== 'string' || !serialized) {
-        return {};
-    }
-    const parsed = JSON.parse(serialized);
-    return isPlainObject(parsed) ? parsed : {};
-}
-
-function buildSavedOutcome(serialized) {
+function buildSavedOutcome(committedSnapshot) {
     let cachedPayload;
     let hasCachedPayload = false;
     return {
@@ -529,7 +516,9 @@ function buildSavedOutcome(serialized) {
         status: 'saved',
         get payload() {
             if (!hasCachedPayload) {
-                cachedPayload = parseNormalizedSettingsObject(serialized);
+                cachedPayload = isPlainObject(committedSnapshot)
+                    ? cloneJsonStructureSharingPrimitives(committedSnapshot)
+                    : {};
                 hasCachedPayload = true;
             }
             return cachedPayload;
@@ -570,9 +559,16 @@ export async function persistFirstRunCompletion({ setFirstRun, saveSettings }) {
 }
 
 /**
- * Create a serialized settings save coordinator managing patch-vs-full-save
- * transport, snapshot authority invalidation, `onSaved` acknowledgement order,
- * and post-save `SETTINGS_UPDATED` emission after releasing the in-flight lock.
+ * Create a single-flight coalesced settings save coordinator managing
+ * patch-vs-full-save transport, snapshot authority invalidation, `onSaved`
+ * acknowledgement order, and post-save `SETTINGS_UPDATED` emission after
+ * releasing the in-flight lock.
+ *
+ * Durability invariant: callers arriving while a write is already in flight
+ * never piggyback on that in-flight write; they coalesce into one trailing
+ * `pendingBatch` that reads fresh live state only after the in-flight write
+ * settles, so every resolved `{ ok: true }` guarantees prior mutations have
+ * been acknowledged by the server.
  *
  * @param {object} deps
  */
@@ -586,16 +582,15 @@ export function createSettingsSaveCoordinator({
     restoreTempResponseLength = () => {},
     normalizeOptions = (options = null) => ({
         onSaved: options?.onSaved,
-        asyncDiff: options?.asyncDiff !== false && options?.diffMode !== 'sync',
         directSave: options?.directSave === true,
     }),
     buildSettingsPayload,
-    captureCharacterBoundSettingsSave = () => null,
+    getOaiSettings = null,
+    captureCharacterBoundSettingsSave = null,
     getSettingsSnapshot = () => null,
     rememberSettingsSnapshot = () => {},
     onSettingsPersisted = () => {},
     applyPersistedSettingsPatch = null,
-    diffSerializedSettingsWithWorker = null,
     buildObjectPatchOperations = () => [],
     applyCommittedSnapshotOperations = defaultApplyCommittedSnapshotOperations,
     shouldUseSettingsPatch = () => false,
@@ -605,7 +600,9 @@ export function createSettingsSaveCoordinator({
     emitSettingsUpdated = async () => {},
     notifySaveError = () => {},
 }) {
-    let settingsSaveInFlight = null;
+    let activeBatchPromise = null;
+    /** @type {{ directSave: boolean, waiters: Array<{ onSaved?: Function, cardPresetSave: any, resolve: Function, reject: Function }> } | null} */
+    let pendingBatch = null;
     const activeSaves = new Set();
     const activeEmitLifecycles = new Set();
     let syncEmitDepth = 0;
@@ -615,7 +612,7 @@ export function createSettingsSaveCoordinator({
     const inFlightReconcileLog = [];
 
     function pruneInFlightReconcileLogIfIdle() {
-        if (!settingsSaveInFlight && activeSaves.size === 0 && inFlightReconcileLog.length > 0) {
+        if (!activeBatchPromise && !pendingBatch && activeSaves.size === 0 && inFlightReconcileLog.length > 0) {
             inFlightReconcileLog.length = 0;
         }
     }
@@ -633,7 +630,17 @@ export function createSettingsSaveCoordinator({
         return merged;
     }
 
-    async function saveSettingsInternal(payloadOrSerialized, options = {}, capturedEpoch = snapshotEpoch) {
+    function captureCardPreset(options) {
+        if (typeof captureCharacterBoundSettingsSave !== 'function') {
+            return null;
+        }
+        const oaiSettings = typeof getOaiSettings === 'function'
+            ? getOaiSettings()
+            : buildSettingsPayload()?.oai_settings;
+        return captureCharacterBoundSettingsSave(oaiSettings, options?.cardPresetOwner);
+    }
+
+    async function executeBatchWrite(directSave) {
         async function parseConflictPayload(response) {
             if (typeof response?.json !== 'function') {
                 return null;
@@ -675,52 +682,29 @@ export function createSettingsSaveCoordinator({
             );
         }
 
-        let workerDiff = null;
         try {
-            let effectiveSerializedPayload = typeof payloadOrSerialized === 'string'
-                ? payloadOrSerialized
-                : JSON.stringify(payloadOrSerialized);
-            if (!options.directSave && snapshotEpoch > capturedEpoch) {
-                const queuedReconcileOps = collectReconcileOperationsSince(capturedEpoch, snapshotEpoch);
-                if (queuedReconcileOps.length > 0) {
-                    const rebasedPayload = applyCommittedSnapshotOperations(
-                        parseNormalizedSettingsObject(effectiveSerializedPayload),
-                        queuedReconcileOps,
-                    );
-                    effectiveSerializedPayload = JSON.stringify(rebasedPayload);
-                }
+            const rawPayload = buildSettingsPayload();
+            if (rawPayload === undefined) {
+                throw new TypeError('Settings payload is not JSON serializable');
             }
 
             const epochBeforeWrite = snapshotEpoch;
             let nextSnapshot = null;
             let committedPatchOperations = null;
             let saved = false;
-            let reconciledInFlight = false;
             const previousSnapshot = getSettingsSnapshot();
 
-            if (!options.directSave && isPlainObject(previousSnapshot)) {
-                if (options.asyncDiff && typeof diffSerializedSettingsWithWorker === 'function') {
-                    try {
-                        workerDiff = await diffSerializedSettingsWithWorker(previousSnapshot, effectiveSerializedPayload, { maxOperations: 4000 });
-                    } catch (error) {
-                        console.warn('Falling back to synchronous object patch diff', error);
-                        workerDiff = null;
-                    }
-                }
-
-                let operations;
-                if (workerDiff) {
-                    operations = workerDiff.operations;
-                } else {
-                    nextSnapshot = parseNormalizedSettingsObject(effectiveSerializedPayload);
-                    operations = buildObjectPatchOperations(previousSnapshot, nextSnapshot, { maxOperations: 4000 });
-                }
+            if (!directSave && isPlainObject(previousSnapshot)) {
+                const operations = buildObjectPatchOperations(previousSnapshot, rawPayload, {
+                    maxOperations: 4000,
+                    leftAlreadyNormalized: true,
+                });
 
                 if (operations.length === 0) {
-                    workerDiff?.discard();
-                    workerDiff = null;
-                    return buildSavedOutcome(effectiveSerializedPayload);
-                } else if (shouldUseSettingsPatch(operations)) {
+                    return { ok: true, committedSnapshot: previousSnapshot };
+                }
+
+                if (shouldUseSettingsPatch(operations)) {
                     incrementReadPublication();
                     const patchResult = await fetch('/api/settings/patch', {
                         method: 'POST',
@@ -734,35 +718,28 @@ export function createSettingsSaveCoordinator({
                     saved = patchResult.ok;
                     if (saved) {
                         committedPatchOperations = operations;
-                        reconciledInFlight = snapshotEpoch !== epochBeforeWrite;
-                        if (reconciledInFlight) {
-                            workerDiff?.discard();
-                            workerDiff = null;
-                            const latestSnapshot = getSettingsSnapshot();
-                            const baseSnapshot = isPlainObject(latestSnapshot)
-                                ? structuredClone(latestSnapshot)
-                                : structuredClone(previousSnapshot);
-                            nextSnapshot = applyCommittedSnapshotOperations(baseSnapshot, operations);
-                        } else {
-                            const workerCommitted = workerDiff ? workerDiff.commit() !== false : false;
-                            if (!workerCommitted) {
-                                workerDiff = null;
-                            }
-                            nextSnapshot = nextSnapshot ?? applyCommittedSnapshotOperations(previousSnapshot, operations);
-                        }
-                    } else {
-                        workerDiff?.discard();
-                        workerDiff = null;
+                        const reconciledInFlight = snapshotEpoch !== epochBeforeWrite;
+                        const latestSnapshot = reconciledInFlight ? getSettingsSnapshot() : previousSnapshot;
+                        const baseSnapshot = isPlainObject(latestSnapshot) ? latestSnapshot : previousSnapshot;
+                        nextSnapshot = applyCommittedSnapshotOperations(baseSnapshot, operations);
                     }
                 }
             }
 
             if (!saved) {
+                // Stage container shells before awaiting fetch (zero string byte
+                // duplication) so concurrent live mutations cannot contaminate the
+                // committed baseline and wire bytes match the staged snapshot.
+                const stagedFullSnapshot = cloneJsonStructureSharingPrimitives(rawPayload);
+                const serializedBody = JSON.stringify(stagedFullSnapshot);
+                if (typeof serializedBody !== 'string') {
+                    throw new TypeError('Settings payload is not JSON serializable');
+                }
                 incrementReadPublication();
                 const plainSaveRequest = {
                     method: 'POST',
                     headers: getRequestHeaders(),
-                    body: effectiveSerializedPayload,
+                    body: serializedBody,
                     cache: 'no-cache',
                 };
                 const maybeCompressed = typeof compressRequest === 'function'
@@ -772,43 +749,37 @@ export function createSettingsSaveCoordinator({
                     ? await maybeCompressed
                     : maybeCompressed;
                 const result = await fetch('/api/settings/save', saveRequest);
-                if (result.status === 409) await rejectDeletedWorldReference(result);
-                if (!result.ok) throw new Error(`Failed to save settings: HTTP ${result.status} ${result.statusText}`);
-                reconciledInFlight = snapshotEpoch !== epochBeforeWrite;
+                if (result.status === 409) {
+                    await rejectDeletedWorldReference(result);
+                }
+                if (!result.ok) {
+                    throw new Error(`Failed to save settings: HTTP ${result.status} ${result.statusText}`);
+                }
+                const reconciledInFlight = snapshotEpoch !== epochBeforeWrite;
                 if (reconciledInFlight) {
-                    workerDiff?.discard();
-                    workerDiff = null;
                     const concurrentOps = collectReconcileOperationsSince(epochBeforeWrite, snapshotEpoch);
-                    const savedBase = parseNormalizedSettingsObject(effectiveSerializedPayload);
                     nextSnapshot = concurrentOps.length > 0
-                        ? applyCommittedSnapshotOperations(savedBase, concurrentOps)
-                        : savedBase;
+                        ? applyCommittedSnapshotOperations(stagedFullSnapshot, concurrentOps)
+                        : stagedFullSnapshot;
                 } else {
-                    const workerCommitted = workerDiff ? workerDiff.commit() !== false : false;
-                    if (!workerCommitted) {
-                        workerDiff = null;
-                    }
-                    nextSnapshot = nextSnapshot ?? parseNormalizedSettingsObject(effectiveSerializedPayload);
+                    nextSnapshot = stagedFullSnapshot;
                 }
             }
 
-            const finalSerialized = reconciledInFlight
-                ? JSON.stringify(nextSnapshot)
-                : effectiveSerializedPayload;
+            rememberSettingsSnapshot(nextSnapshot, { takeOwnership: true });
 
             if (committedPatchOperations && typeof applyPersistedSettingsPatch === 'function') {
-                applyPersistedSettingsPatch(committedPatchOperations, finalSerialized);
-            } else {
-                onSettingsPersisted(parseNormalizedSettingsObject(finalSerialized));
+                applyPersistedSettingsPatch(committedPatchOperations, nextSnapshot);
+            } else if (typeof onSettingsPersisted === 'function') {
+                onSettingsPersisted(
+                    onSettingsPersisted.length > 0
+                        ? cloneJsonStructureSharingPrimitives(nextSnapshot)
+                        : undefined,
+                );
             }
-            rememberSettingsSnapshot(nextSnapshot, {
-                serialized: finalSerialized,
-                syncWorker: reconciledInFlight || !workerDiff,
-                takeOwnership: true,
-            });
-            return buildSavedOutcome(finalSerialized);
+
+            return { ok: true, committedSnapshot: nextSnapshot };
         } catch (error) {
-            workerDiff?.discard();
             if (error?.code !== 'world_deleted' && error?.code !== 'world_deletion_unknown') {
                 rememberSettingsSnapshot(null);
             }
@@ -816,6 +787,93 @@ export function createSettingsSaveCoordinator({
             notifySaveError(error);
             return { ok: false, status: 'failed', error: String(error?.message || error) };
         }
+    }
+
+    function startBatch(batch) {
+        const writePromise = executeBatchWrite(batch.directSave);
+        activeBatchPromise = writePromise;
+
+        const batchLifecycle = (async () => {
+            const writeResult = await writePromise;
+
+            // Release the active slot and promote any coalesced trailing batch
+            // before awaiting SETTINGS_UPDATED listeners so queued callers start
+            // promptly and recursive saves inside listeners never deadlock.
+            if (activeBatchPromise === writePromise) {
+                activeBatchPromise = null;
+            }
+            if (pendingBatch) {
+                const nextBatch = pendingBatch;
+                pendingBatch = null;
+                startBatch(nextBatch);
+            }
+
+            if (!writeResult.ok) {
+                for (const waiter of batch.waiters) {
+                    waiter.resolve(writeResult);
+                }
+                return;
+            }
+
+            const { committedSnapshot } = writeResult;
+            const waiterOnSavedErrors = new Map();
+            for (const waiter of batch.waiters) {
+                try {
+                    waiter.onSaved?.();
+                } catch (error) {
+                    waiterOnSavedErrors.set(waiter, error);
+                }
+            }
+
+            const unownedCardSaves = [];
+            let lastCardPresetSave = null;
+            for (const waiter of batch.waiters) {
+                if (waiter.cardPresetSave !== undefined) {
+                    lastCardPresetSave = waiter.cardPresetSave;
+                }
+                if (waiter.cardPresetSave && !waiter.cardPresetSave.owner) {
+                    unownedCardSaves.push(waiter.cardPresetSave);
+                }
+            }
+            const emitPayloads = unownedCardSaves.length > 0
+                ? unownedCardSaves.map((cardPresetSave) => ({ cardPresetSave }))
+                : [{ cardPresetSave: lastCardPresetSave ?? null }];
+
+            activeEmitLifecycles.add(batchLifecycle);
+            try {
+                for (const payload of emitPayloads) {
+                    let emitPromise;
+                    syncEmitDepth += 1;
+                    try {
+                        emitPromise = Promise.resolve(emitSettingsUpdated(payload));
+                    } finally {
+                        syncEmitDepth -= 1;
+                    }
+                    await emitPromise;
+                }
+            } catch (error) {
+                for (const waiter of batch.waiters) {
+                    waiter.reject(waiterOnSavedErrors.get(waiter) ?? error);
+                }
+                return;
+            } finally {
+                activeEmitLifecycles.delete(batchLifecycle);
+            }
+
+            for (const waiter of batch.waiters) {
+                if (waiterOnSavedErrors.has(waiter)) {
+                    waiter.reject(waiterOnSavedErrors.get(waiter));
+                } else {
+                    waiter.resolve(buildSavedOutcome(committedSnapshot));
+                }
+            }
+        })();
+
+        activeSaves.add(batchLifecycle);
+        batchLifecycle.finally(() => {
+            activeSaves.delete(batchLifecycle);
+            pruneInFlightReconcileLogIfIdle();
+        });
     }
 
     async function saveSettings(loopCounter = 0, options = null) {
@@ -844,58 +902,37 @@ export function createSettingsSaveCoordinator({
             restoreTempResponseLength();
         }
 
-        let serializedPayload;
         let cardPresetSave;
         try {
-            const rawPayload = buildSettingsPayload();
-            cardPresetSave = captureCharacterBoundSettingsSave(rawPayload?.oai_settings, options?.cardPresetOwner);
-            serializedPayload = JSON.stringify(rawPayload);
-            if (typeof serializedPayload !== 'string') {
-                throw new TypeError('Settings payload is not JSON serializable');
-            }
+            cardPresetSave = captureCardPreset(options);
         } catch (error) {
             console.error('Error capturing settings:', error);
             notifySaveError(error);
             return { ok: false, status: 'failed', error: String(error?.message || error) };
         }
 
-        const capturedEpoch = snapshotEpoch;
-        const previous = settingsSaveInFlight;
-        const attempt = (async () => {
-            if (previous) await previous;
-            return saveSettingsInternal(serializedPayload, normalizedOptions, capturedEpoch);
-        })();
-        settingsSaveInFlight = attempt;
-
-        const lifecycle = (async () => {
-            const outcome = await attempt;
-            if (settingsSaveInFlight === attempt) settingsSaveInFlight = null;
-            if (outcome.ok) {
-                normalizedOptions.onSaved?.();
-                activeEmitLifecycles.add(lifecycle);
-                let emitPromise;
-                syncEmitDepth += 1;
-                try {
-                    emitPromise = Promise.resolve(emitSettingsUpdated({ cardPresetSave }));
-                } finally {
-                    syncEmitDepth -= 1;
-                }
-                try {
-                    await emitPromise;
-                } finally {
-                    activeEmitLifecycles.delete(lifecycle);
-                }
+        return await new Promise((resolve, reject) => {
+            const waiter = {
+                onSaved: normalizedOptions.onSaved,
+                cardPresetSave,
+                resolve,
+                reject,
+            };
+            if (!activeBatchPromise) {
+                startBatch({
+                    directSave: normalizedOptions.directSave,
+                    waiters: [waiter],
+                });
+            } else if (!pendingBatch) {
+                pendingBatch = {
+                    directSave: normalizedOptions.directSave,
+                    waiters: [waiter],
+                };
+            } else {
+                pendingBatch.directSave = pendingBatch.directSave || normalizedOptions.directSave;
+                pendingBatch.waiters.push(waiter);
             }
-            return outcome;
-        })();
-
-        activeSaves.add(lifecycle);
-        try {
-            return await lifecycle;
-        } finally {
-            activeSaves.delete(lifecycle);
-            pruneInFlightReconcileLogIfIdle();
-        }
+        });
     }
 
     function getTrackedSavesToAwait({ includeEmitLifecycles }) {
@@ -906,7 +943,7 @@ export function createSettingsSaveCoordinator({
     }
 
     function hasPendingOrActiveSaves({ includeEmitLifecycles }) {
-        if (settingsSaveInFlight) {
+        if (activeBatchPromise || pendingBatch) {
             return true;
         }
         if (includeEmitLifecycles) {
@@ -921,7 +958,7 @@ export function createSettingsSaveCoordinator({
     }
 
     /**
-     * Flushes any pending debounced save and awaits every in-flight or chained
+     * Flushes any pending debounced save and awaits every in-flight or coalesced
      * save attempt before resolving so subsequent atomic server mutations do not
      * race with stale browser writes. External callers wait for independent
      * `SETTINGS_UPDATED` listeners to settle while re-entrant calls from inside
@@ -939,8 +976,8 @@ export function createSettingsSaveCoordinator({
             const flushedOutcome = flushed && typeof flushed.then === 'function' ? await flushed : flushed;
             const hadActiveAfterFlush = hasPendingOrActiveSaves({ includeEmitLifecycles });
 
-            if (settingsSaveInFlight) {
-                await settingsSaveInFlight;
+            if (activeBatchPromise) {
+                await activeBatchPromise;
             }
             const trackedSaves = getTrackedSavesToAwait({ includeEmitLifecycles });
             if (trackedSaves.length > 0) {
@@ -963,8 +1000,8 @@ export function createSettingsSaveCoordinator({
 
     /**
      * Validates server delta operations and stages the reconciled snapshot
-     * update without mutating `previousSnapshot` or syncing the diff worker
-     * until the returned commit callback is invoked.
+     * update via path-copying without mutating `previousSnapshot` until the
+     * returned commit callback is invoked.
      *
      * @param {Array<object> | null | undefined} operations
      * @returns {() => void}
@@ -982,24 +1019,24 @@ export function createSettingsSaveCoordinator({
         if (!isPlainObject(previousSnapshot)) {
             return () => {
                 snapshotEpoch += 1;
-                if (settingsSaveInFlight || activeSaves.size > 0) {
+                if (activeBatchPromise) {
                     inFlightReconcileLog.push({ epoch: snapshotEpoch, operations: clonedOperations });
                 }
             };
         }
-        const nextSnapshot = applyCommittedSnapshotOperations(structuredClone(previousSnapshot), clonedOperations);
+        const nextSnapshot = applyCommittedSnapshotOperations(previousSnapshot, clonedOperations);
         return () => {
             snapshotEpoch += 1;
-            if (settingsSaveInFlight || activeSaves.size > 0) {
+            if (activeBatchPromise) {
                 inFlightReconcileLog.push({ epoch: snapshotEpoch, operations: clonedOperations });
             }
-            rememberSettingsSnapshot(nextSnapshot, { syncWorker: true, takeOwnership: true });
+            rememberSettingsSnapshot(nextSnapshot, { takeOwnership: true });
         };
     }
 
     /**
      * Applies server-returned RFC 6902 settings delta operations to the stored
-     * baseline snapshot and re-seeds the diff worker without triggering a save.
+     * baseline snapshot without triggering a save.
      *
      * @param {Array<object> | null | undefined} operations
      * @returns {void}
@@ -1010,8 +1047,7 @@ export function createSettingsSaveCoordinator({
 
     return {
         saveSettings,
-        saveSettingsInternal,
-        getInFlightPromise: () => settingsSaveInFlight,
+        getInFlightPromise: () => activeBatchPromise,
         getSnapshotEpoch: () => snapshotEpoch,
         flushPendingSettingsSave,
         prepareServerSettingsDelta,
@@ -1072,8 +1108,8 @@ export function createFlushableDebouncedSave(fn, delayMs) {
 
 /**
  * Composes atomic server delta reconciliation across the coordinator snapshot,
- * diff worker, live in-memory mirrors, `selected_world_info`, and persisted
- * `settings` object so any mid-batch validation or path failure leaves all
+ * live in-memory mirrors, `selected_world_info`, and optional persisted
+ * `settings` view so any mid-batch validation or path failure leaves all
  * stores unchanged.
  *
  * @param {{
@@ -1086,6 +1122,7 @@ export function createFlushableDebouncedSave(fn, delayMs) {
  *   getPersistedSettings?: () => any,
  *   setPersistedSettings?: (next: any) => void,
  *   isPersistedSettingsSynced?: () => boolean,
+ *   onReconciled?: (() => void) | null,
  *   applyCommittedSnapshotOperations?: (baseState: any, operations: Array<object>) => any,
  * }} deps
  */
@@ -1099,6 +1136,7 @@ export function createLiveSettingsDeltaController({
     getPersistedSettings = () => null,
     setPersistedSettings = () => {},
     isPersistedSettingsSynced = () => false,
+    onReconciled = null,
     applyCommittedSnapshotOperations = defaultApplyCommittedSnapshotOperations,
 }) {
     function buildLiveTargetsAndSelectionSync() {
@@ -1165,7 +1203,7 @@ export function createLiveSettingsDeltaController({
         let nextPersistedSettings;
         const currentPersisted = getPersistedSettings();
         if (isPersistedSettingsSynced() && isPlainObject(currentPersisted)) {
-            nextPersistedSettings = applyCommittedSnapshotOperations(structuredClone(currentPersisted), operations);
+            nextPersistedSettings = applyCommittedSnapshotOperations(currentPersisted, operations);
             shouldUpdatePersisted = true;
         }
 
@@ -1177,6 +1215,9 @@ export function createLiveSettingsDeltaController({
         if (shouldUpdatePersisted) {
             setPersistedSettings(nextPersistedSettings);
         }
+        if (typeof onReconciled === 'function') {
+            onReconciled();
+        }
     }
 
     return {
@@ -1186,86 +1227,30 @@ export function createLiveSettingsDeltaController({
 }
 
 /**
- * Owns the detached persisted-settings snapshot and its lazy diff-worker seed
- * string so boot and first-full-save baselines hand off directly to the worker
- * without re-running `JSON.stringify` on the main thread.
+ * Owns the detached persisted-settings baseline snapshot using
+ * structure-sharing container shells so immutable primitive/string leaves are
+ * shared by pointer reference without duplicating string bytes.
  */
 export function createSettingsSnapshotStore() {
     let snapshot = null;
-    let pendingSerialized = null;
-    let workerSeeded = false;
     let epoch = 0;
 
-    function remember(nextSettings = null, { serialized = null, syncWorker = true, takeOwnership = false, worker = null } = {}) {
+    function remember(nextSettings = null, { takeOwnership = false } = {}) {
         epoch += 1;
         if (!isPlainObject(nextSettings)) {
             snapshot = null;
-            pendingSerialized = null;
-            workerSeeded = false;
-            if (syncWorker && worker) {
-                try {
-                    worker.postMessage({ action: 'setSnapshot', snapshotKey: 'settings', state: null });
-                } catch {
-                    workerSeeded = false;
-                }
-            }
             return;
         }
-
-        snapshot = takeOwnership ? nextSettings : structuredClone(nextSettings);
-        if (!syncWorker) {
-            pendingSerialized = null;
-            return;
-        }
-
-        const serializedValue = typeof serialized === 'string' ? serialized : null;
-        if (worker) {
-            try {
-                worker.postMessage({
-                    action: 'setSnapshot',
-                    snapshotKey: 'settings',
-                    serialized: serializedValue ?? JSON.stringify(nextSettings),
-                });
-                workerSeeded = true;
-                pendingSerialized = null;
-            } catch {
-                workerSeeded = false;
-                pendingSerialized = serializedValue;
-            }
-        } else {
-            workerSeeded = false;
-            pendingSerialized = serializedValue;
-        }
+        snapshot = takeOwnership ? nextSettings : cloneJsonStructureSharingPrimitives(nextSettings);
     }
 
     function get() {
         return isPlainObject(snapshot) ? snapshot : null;
     }
 
-    function getWorkerSeedPayload(previousSnapshot) {
-        if (workerSeeded) {
-            return {};
-        }
-        return {
-            previousSerialized: pendingSerialized ?? JSON.stringify(previousSnapshot),
-        };
-    }
-
-    function markWorkerSeeded() {
-        workerSeeded = true;
-        pendingSerialized = null;
-    }
-
-    function markWorkerReset() {
-        workerSeeded = false;
-    }
-
     return {
         remember,
         get,
         getEpoch: () => epoch,
-        getWorkerSeedPayload,
-        markWorkerSeeded,
-        markWorkerReset,
     };
 }

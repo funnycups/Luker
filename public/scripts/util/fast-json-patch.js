@@ -21,38 +21,10 @@ function isPlainJsonCandidate(value) {
         return false;
     }
     const proto = Object.getPrototypeOf(value);
-    return proto === Object.prototype || proto === null;
+    return proto === Object.prototype || proto === null || Object.getPrototypeOf(proto) === null;
 }
 
-function resolveMemberForJsonCompare(value) {
-    if (isSkippedJsonMember(value)) {
-        return { present: false, value: undefined, normalized: true };
-    }
-    if (hasCustomToJson(value)) {
-        const normalized = cloneComparableJsonValue(value);
-        return normalized === undefined
-            ? { present: false, value: undefined, normalized: true }
-            : { present: true, value: normalized, normalized: true };
-    }
-    return { present: true, value, normalized: false };
-}
-
-function cloneJsonValue(value) {
-    if (!isObjectLike(value)) {
-        return value;
-    }
-    if (typeof structuredClone === 'function') {
-        try {
-            return structuredClone(value);
-        } catch {
-            // Normalize non-cloneable values as JSON below.
-        }
-    }
-
-    return cloneComparableJsonValue(value);
-}
-
-function cloneComparableJsonValue(value) {
+function cloneJsonStructureSharingPrimitivesInternal(value, ancestors) {
     if (value === null) {
         return null;
     }
@@ -70,21 +42,105 @@ function cloneComparableJsonValue(value) {
         return undefined;
     }
 
-    // Two siblings may legitimately share one object (the runtime character
-    // aliases root `tags` to `data.tags`); JSON transport serializes that
-    // value at both positions, while native `JSON.stringify` rejects a true
-    // ancestor cycle with `TypeError`.
-    const serialized = JSON.stringify(value, function replacer(key, nextValue) {
-        if (typeof nextValue === 'function' || typeof nextValue === 'symbol') {
-            return undefined;
+    if (typeof value.toJSON === 'function') {
+        return cloneJsonStructureSharingPrimitivesInternal(value.toJSON(), ancestors);
+    }
+    if (!Array.isArray(value)) {
+        const proto = Object.getPrototypeOf(value);
+        if (proto !== Object.prototype && proto !== null && Object.getPrototypeOf(proto) !== null) {
+            const tag = Object.prototype.toString.call(value);
+            if (tag === '[object String]') {
+                return String(value);
+            }
+            if (tag === '[object Number]') {
+                const primitive = Number(value);
+                return Number.isFinite(primitive) ? (Object.is(primitive, -0) ? 0 : primitive) : null;
+            }
+            if (tag === '[object Boolean]') {
+                return value.valueOf();
+            }
         }
-        if (typeof nextValue === 'bigint') {
-            return String(nextValue);
-        }
-        return nextValue;
-    });
+    }
 
-    return serialized === undefined ? undefined : JSON.parse(serialized);
+    if (ancestors.has(value)) {
+        throw new TypeError('Converting circular structure to JSON');
+    }
+    ancestors.add(value);
+    try {
+        if (Array.isArray(value)) {
+            const len = value.length;
+            const out = new Array(len);
+            for (let i = 0; i < len; i++) {
+                if (!(i in value)) {
+                    out[i] = null;
+                    continue;
+                }
+                const cloned = cloneJsonStructureSharingPrimitivesInternal(value[i], ancestors);
+                out[i] = cloned === undefined ? null : cloned;
+            }
+            return out;
+        }
+
+        const out = {};
+        const keys = Object.keys(value);
+        for (let i = 0; i < keys.length; i++) {
+            const key = keys[i];
+            const cloned = cloneJsonStructureSharingPrimitivesInternal(value[key], ancestors);
+            if (cloned === undefined) {
+                continue;
+            }
+            if (key === '__proto__') {
+                Object.defineProperty(out, key, {
+                    value: cloned,
+                    enumerable: true,
+                    writable: true,
+                    configurable: true,
+                });
+            } else {
+                out[key] = cloned;
+            }
+        }
+        return out;
+    } finally {
+        ancestors.delete(value);
+    }
+}
+
+/**
+ * Recursively clones JSON container shells (objects and arrays) with exact JSON
+ * wire normalization while sharing immutable primitive values (including
+ * strings) by pointer reference — zero string byte duplication and zero
+ * intermediate JSON serialization buffers.
+ *
+ * Throws `TypeError` on ancestor cycles while expanding legitimate sibling
+ * shared references identically to JSON transport.
+ *
+ * @template T
+ * @param {T} value
+ * @returns {T}
+ */
+export function cloneJsonStructureSharingPrimitives(value) {
+    if (value === null || typeof value === 'string' || typeof value === 'boolean') {
+        return value;
+    }
+    if (typeof value === 'number') {
+        return /** @type {any} */ (Number.isFinite(value) ? (Object.is(value, -0) ? 0 : value) : null);
+    }
+    if (typeof value === 'bigint') {
+        return /** @type {any} */ (String(value));
+    }
+    if (typeof value === 'undefined' || typeof value === 'function' || typeof value === 'symbol') {
+        return /** @type {any} */ (undefined);
+    }
+    return cloneJsonStructureSharingPrimitivesInternal(value, new Set());
+}
+
+function cloneJsonValue(value) {
+    return cloneJsonStructureSharingPrimitives(value);
+}
+
+function cloneComparableJsonValue(value) {
+    return cloneJsonStructureSharingPrimitives(value);
 }
 
 function isSameJsonValue(left, right) {
@@ -168,10 +224,6 @@ function parsePath(path) {
             }
             return segment;
         });
-}
-
-function joinPath(basePath, segment) {
-    return `${basePath}/${escapePathSegment(segment)}`;
 }
 
 function normalizeArrayIndex(indexToken, length, { allowEnd = false } = {}) {
@@ -277,6 +329,21 @@ function applyRemove(document, segments) {
     return document;
 }
 
+function buildPointerFromSegments(segments) {
+    if (segments.length === 0) {
+        return '';
+    }
+    let path = '';
+    for (let i = 0; i < segments.length; i++) {
+        const raw = String(segments[i]);
+        const escaped = (raw.indexOf('~') === -1 && raw.indexOf('/') === -1)
+            ? raw
+            : escapePathSegment(raw);
+        path += `/${escaped}`;
+    }
+    return path;
+}
+
 /**
  * fast-json-patch compatible compare operation subset.
  * Generates RFC6902 operations using add/remove/replace.
@@ -291,22 +358,38 @@ export function compare(documentA, documentB, options = {}) {
     const alreadyNormalized = options?.alreadyNormalized === true;
     const leftAlreadyNormalized = alreadyNormalized || options?.leftAlreadyNormalized === true;
     const rightAlreadyNormalized = alreadyNormalized || options?.rightAlreadyNormalized === true;
+    const maxOperations = Number.isInteger(options?.maxOperations) && options.maxOperations > 0
+        ? options.maxOperations
+        : Infinity;
 
-    const walkNormalized = (left, right, path = '') => {
-        if (isSameJsonValue(left, right)) {
+    const pathSegments = [];
+    const reachedCap = () => operations.length > maxOperations;
+
+    const walkNormalized = (left, right) => {
+        if (reachedCap() || left === right) {
             return;
         }
 
         if (Array.isArray(left) && Array.isArray(right)) {
             const shared = Math.min(left.length, right.length);
             for (let i = 0; i < shared; i++) {
-                walkNormalized(left[i], right[i], joinPath(path, i));
+                if (reachedCap()) return;
+                if (left[i] === right[i]) continue;
+                pathSegments.push(i);
+                walkNormalized(left[i], right[i]);
+                pathSegments.pop();
             }
             for (let i = left.length - 1; i >= right.length; i--) {
-                operations.push({ op: 'remove', path: joinPath(path, i) });
+                if (reachedCap()) return;
+                pathSegments.push(i);
+                operations.push({ op: 'remove', path: buildPointerFromSegments(pathSegments) });
+                pathSegments.pop();
             }
             for (let i = shared; i < right.length; i++) {
-                operations.push({ op: 'add', path: joinPath(path, i), value: cloneComparableJsonValue(right[i]) });
+                if (reachedCap()) return;
+                pathSegments.push(i);
+                operations.push({ op: 'add', path: buildPointerFromSegments(pathSegments), value: cloneComparableJsonValue(right[i]) });
+                pathSegments.pop();
             }
             return;
         }
@@ -315,38 +398,55 @@ export function compare(documentA, documentB, options = {}) {
         const rightObject = isObjectLike(right) && !Array.isArray(right);
 
         if (leftObject && rightObject) {
-            for (const key of Object.keys(left)) {
+            for (const key in left) {
+                if (!Object.hasOwn(left, key)) continue;
+                if (reachedCap()) return;
                 if (!Object.hasOwn(right, key)) {
-                    operations.push({ op: 'remove', path: joinPath(path, key) });
+                    pathSegments.push(key);
+                    operations.push({ op: 'remove', path: buildPointerFromSegments(pathSegments) });
+                    pathSegments.pop();
                 }
             }
-            for (const key of Object.keys(right)) {
+            for (const key in right) {
+                if (!Object.hasOwn(right, key)) continue;
+                if (reachedCap()) return;
                 if (!Object.hasOwn(left, key)) {
-                    operations.push({ op: 'add', path: joinPath(path, key), value: cloneComparableJsonValue(right[key]) });
+                    pathSegments.push(key);
+                    operations.push({ op: 'add', path: buildPointerFromSegments(pathSegments), value: cloneComparableJsonValue(right[key]) });
+                    pathSegments.pop();
                 }
             }
-            for (const key of Object.keys(right)) {
+            for (const key in right) {
+                if (!Object.hasOwn(right, key)) continue;
+                if (reachedCap()) return;
                 if (Object.hasOwn(left, key)) {
-                    walkNormalized(left[key], right[key], joinPath(path, key));
+                    const leftVal = left[key];
+                    const rightVal = right[key];
+                    if (leftVal === rightVal) continue;
+                    pathSegments.push(key);
+                    walkNormalized(leftVal, rightVal);
+                    pathSegments.pop();
                 }
             }
             return;
         }
 
-        operations.push({ op: 'replace', path, value: cloneComparableJsonValue(right) });
+        operations.push({ op: 'replace', path: buildPointerFromSegments(pathSegments), value: cloneComparableJsonValue(right) });
     };
 
     if (leftAlreadyNormalized && !rightAlreadyNormalized) {
+        const rightAncestors = new Set();
+
         const normalizeArrayElementForAdd = (element) => {
             if (isSkippedJsonMember(element)) {
                 return null;
             }
-            const cloned = cloneComparableJsonValue(element);
+            const cloned = cloneJsonStructureSharingPrimitivesInternal(element, rightAncestors);
             return cloned === undefined ? null : cloned;
         };
 
-        const walkUnnormalizedRight = (left, right, path = '') => {
-            if (left === right) {
+        const walkUnnormalizedRight = (left, right) => {
+            if (reachedCap() || left === right) {
                 return;
             }
 
@@ -356,7 +456,7 @@ export function compare(documentA, documentB, options = {}) {
                     if (left === normalized) {
                         return;
                     }
-                    operations.push({ op: 'replace', path, value: normalized });
+                    operations.push({ op: 'replace', path: buildPointerFromSegments(pathSegments), value: normalized });
                     return;
                 }
                 if (typeof right === 'bigint') {
@@ -364,7 +464,7 @@ export function compare(documentA, documentB, options = {}) {
                     if (left === normalized) {
                         return;
                     }
-                    operations.push({ op: 'replace', path, value: normalized });
+                    operations.push({ op: 'replace', path: buildPointerFromSegments(pathSegments), value: normalized });
                     return;
                 }
                 if (isSkippedJsonMember(right)) {
@@ -372,101 +472,155 @@ export function compare(documentA, documentB, options = {}) {
                     if (left === normalized) {
                         return;
                     }
-                    operations.push({ op: 'replace', path, value: normalized });
+                    operations.push({ op: 'replace', path: buildPointerFromSegments(pathSegments), value: normalized });
                     return;
                 }
-                operations.push({ op: 'replace', path, value: right });
+                operations.push({ op: 'replace', path: buildPointerFromSegments(pathSegments), value: right });
                 return;
+            }
+
+            if (rightAncestors.has(right)) {
+                throw new TypeError('Converting circular structure to JSON');
             }
 
             if (Array.isArray(right)) {
                 if (!Array.isArray(left)) {
-                    operations.push({ op: 'replace', path, value: cloneComparableJsonValue(right) });
+                    operations.push({
+                        op: 'replace',
+                        path: buildPointerFromSegments(pathSegments),
+                        value: cloneJsonStructureSharingPrimitivesInternal(right, rightAncestors),
+                    });
                     return;
                 }
-                const shared = Math.min(left.length, right.length);
-                for (let i = 0; i < shared; i++) {
-                    const element = right[i];
-                    if (isSkippedJsonMember(element)) {
-                        walkNormalized(left[i], null, joinPath(path, i));
-                    } else if (hasCustomToJson(element)) {
-                        const normalized = cloneComparableJsonValue(element);
-                        walkNormalized(left[i], normalized === undefined ? null : normalized, joinPath(path, i));
-                    } else {
-                        walkUnnormalizedRight(left[i], element, joinPath(path, i));
+                rightAncestors.add(right);
+                try {
+                    const shared = Math.min(left.length, right.length);
+                    for (let i = 0; i < shared; i++) {
+                        if (reachedCap()) return;
+                        const element = i in right ? right[i] : undefined;
+                        if (left[i] === element) continue;
+                        pathSegments.push(i);
+                        if (isSkippedJsonMember(element)) {
+                            walkNormalized(left[i], null);
+                        } else if (hasCustomToJson(element)) {
+                            const normalized = cloneJsonStructureSharingPrimitivesInternal(element, rightAncestors);
+                            walkNormalized(left[i], normalized === undefined ? null : normalized);
+                        } else {
+                            walkUnnormalizedRight(left[i], element);
+                        }
+                        pathSegments.pop();
                     }
-                }
-                for (let i = left.length - 1; i >= right.length; i--) {
-                    operations.push({ op: 'remove', path: joinPath(path, i) });
-                }
-                for (let i = shared; i < right.length; i++) {
-                    operations.push({ op: 'add', path: joinPath(path, i), value: normalizeArrayElementForAdd(right[i]) });
+                    for (let i = left.length - 1; i >= right.length; i--) {
+                        if (reachedCap()) return;
+                        pathSegments.push(i);
+                        operations.push({ op: 'remove', path: buildPointerFromSegments(pathSegments) });
+                        pathSegments.pop();
+                    }
+                    for (let i = shared; i < right.length; i++) {
+                        if (reachedCap()) return;
+                        pathSegments.push(i);
+                        const element = i in right ? right[i] : undefined;
+                        operations.push({ op: 'add', path: buildPointerFromSegments(pathSegments), value: normalizeArrayElementForAdd(element) });
+                        pathSegments.pop();
+                    }
+                } finally {
+                    rightAncestors.delete(right);
                 }
                 return;
             }
 
             if (isPlainJsonCandidate(right)) {
                 if (!isObjectLike(left) || Array.isArray(left)) {
-                    operations.push({ op: 'replace', path, value: cloneComparableJsonValue(right) });
+                    operations.push({
+                        op: 'replace',
+                        path: buildPointerFromSegments(pathSegments),
+                        value: cloneJsonStructureSharingPrimitivesInternal(right, rightAncestors),
+                    });
                     return;
                 }
 
-                const rightKeys = Object.keys(right);
-                let resolvedToJson = null;
-                const presentRightKeys = [];
-                for (let i = 0; i < rightKeys.length; i++) {
-                    const key = rightKeys[i];
-                    const member = resolveMemberForJsonCompare(right[key]);
-                    if (!member.present) {
-                        continue;
-                    }
-                    presentRightKeys.push(key);
-                    if (member.normalized) {
-                        resolvedToJson ??= new Map();
-                        resolvedToJson.set(key, member.value);
-                    }
-                }
-
-                for (const key of Object.keys(left)) {
-                    const hasInRight = Object.hasOwn(right, key)
-                        && !isSkippedJsonMember(right[key])
-                        && (!hasCustomToJson(right[key]) || (resolvedToJson !== null && resolvedToJson.has(key)));
-                    if (!hasInRight) {
-                        operations.push({ op: 'remove', path: joinPath(path, key) });
-                    }
-                }
-                for (let i = 0; i < presentRightKeys.length; i++) {
-                    const key = presentRightKeys[i];
-                    if (!Object.hasOwn(left, key)) {
-                        const value = resolvedToJson !== null && resolvedToJson.has(key)
-                            ? resolvedToJson.get(key)
-                            : cloneComparableJsonValue(right[key]);
-                        operations.push({ op: 'add', path: joinPath(path, key), value });
-                    }
-                }
-                for (let i = 0; i < presentRightKeys.length; i++) {
-                    const key = presentRightKeys[i];
-                    if (Object.hasOwn(left, key)) {
-                        if (resolvedToJson !== null && resolvedToJson.has(key)) {
-                            walkNormalized(left[key], resolvedToJson.get(key), joinPath(path, key));
-                        } else {
-                            walkUnnormalizedRight(left[key], right[key], joinPath(path, key));
+                rightAncestors.add(right);
+                try {
+                    let resolvedToJson = null;
+                    for (const key in right) {
+                        if (!Object.hasOwn(right, key)) continue;
+                        const rawVal = right[key];
+                        if (hasCustomToJson(rawVal)) {
+                            const normalized = cloneJsonStructureSharingPrimitivesInternal(rawVal, rightAncestors);
+                            if (normalized !== undefined) {
+                                resolvedToJson ??= new Map();
+                                resolvedToJson.set(key, normalized);
+                            }
                         }
                     }
+
+                    for (const key in left) {
+                        if (!Object.hasOwn(left, key)) continue;
+                        if (reachedCap()) return;
+                        const hasInRight = Object.hasOwn(right, key)
+                            && !isSkippedJsonMember(right[key])
+                            && (!hasCustomToJson(right[key]) || (resolvedToJson !== null && resolvedToJson.has(key)));
+                        if (!hasInRight) {
+                            pathSegments.push(key);
+                            operations.push({ op: 'remove', path: buildPointerFromSegments(pathSegments) });
+                            pathSegments.pop();
+                        }
+                    }
+
+                    for (const key in right) {
+                        if (!Object.hasOwn(right, key)) continue;
+                        if (reachedCap()) return;
+                        const rawVal = right[key];
+                        if (isSkippedJsonMember(rawVal)) continue;
+                        const isToJson = hasCustomToJson(rawVal);
+                        if (isToJson && (resolvedToJson === null || !resolvedToJson.has(key))) continue;
+
+                        if (!Object.hasOwn(left, key)) {
+                            const value = isToJson
+                                ? resolvedToJson.get(key)
+                                : cloneJsonStructureSharingPrimitivesInternal(rawVal, rightAncestors);
+                            pathSegments.push(key);
+                            operations.push({ op: 'add', path: buildPointerFromSegments(pathSegments), value });
+                            pathSegments.pop();
+                        }
+                    }
+
+                    for (const key in right) {
+                        if (!Object.hasOwn(right, key)) continue;
+                        if (reachedCap()) return;
+                        const rawVal = right[key];
+                        if (isSkippedJsonMember(rawVal)) continue;
+                        const isToJson = hasCustomToJson(rawVal);
+                        if (isToJson && (resolvedToJson === null || !resolvedToJson.has(key))) continue;
+                        if (!Object.hasOwn(left, key)) continue;
+
+                        const leftVal = left[key];
+                        if (!isToJson && leftVal === rawVal) continue;
+
+                        pathSegments.push(key);
+                        if (isToJson) {
+                            walkNormalized(leftVal, resolvedToJson.get(key));
+                        } else {
+                            walkUnnormalizedRight(leftVal, rawVal);
+                        }
+                        pathSegments.pop();
+                    }
+                } finally {
+                    rightAncestors.delete(right);
                 }
                 return;
             }
 
-            walkNormalized(left, cloneComparableJsonValue(right), path);
+            walkNormalized(left, cloneJsonStructureSharingPrimitivesInternal(right, rightAncestors));
         };
 
-        walkUnnormalizedRight(documentA, documentB, '');
+        walkUnnormalizedRight(documentA, documentB);
         return operations;
     }
 
     const leftRoot = leftAlreadyNormalized ? documentA : cloneComparableJsonValue(documentA);
     const rightRoot = rightAlreadyNormalized ? documentB : cloneComparableJsonValue(documentB);
-    walkNormalized(leftRoot, rightRoot, '');
+    walkNormalized(leftRoot, rightRoot);
     return operations;
 }
 
@@ -542,6 +696,57 @@ export function applyPatch(document, patch, validateOperation = true, mutateDocu
     return results;
 }
 
+function shallowCloneNode(node, clonedContainers) {
+    if (!isObjectLike(node) || clonedContainers.has(node)) {
+        return node;
+    }
+    const copy = Array.isArray(node)
+        ? node.slice()
+        : (Object.getPrototypeOf(node) === null
+            ? Object.assign(Object.create(null), node)
+            : { ...node });
+    clonedContainers.add(copy);
+    return copy;
+}
+
+function resolvePersistentContainerAndKey(root, segments, clonedContainers) {
+    const nextRoot = shallowCloneNode(root, clonedContainers);
+    let cursor = nextRoot;
+    for (let i = 0; i < segments.length - 1; i++) {
+        const segment = segments[i];
+        if (Array.isArray(cursor)) {
+            const index = normalizeArrayIndex(segment, cursor.length);
+            const child = cursor[index];
+            if (isObjectLike(child)) {
+                cursor[index] = shallowCloneNode(child, clonedContainers);
+            }
+            cursor = cursor[index];
+            continue;
+        }
+        if (!isObjectLike(cursor)) {
+            throw new Error('Invalid JSON Patch path: encountered non-container object.');
+        }
+        const child = cursor[segment];
+        if (isObjectLike(child)) {
+            cursor[segment] = shallowCloneNode(child, clonedContainers);
+        }
+        cursor = cursor[segment];
+    }
+    return {
+        nextRoot,
+        container: cursor,
+        key: segments[segments.length - 1],
+    };
+}
+
+/**
+ * Applies committed RFC 6902 mutation operations (skipping `test`) using
+ * structural path-copying so `baseState` is never mutated and untouched
+ * subtrees are shared by reference without full-tree cloning.
+ *
+ * Atomicity: if any operation in the batch throws (invalid path, out-of-bounds
+ * index, missing parent), `baseState` remains completely unchanged.
+ */
 export function applyCommittedSnapshotOperations(baseState, operations) {
     if (!isObjectLike(baseState) || !Array.isArray(operations) || operations.length === 0) {
         return baseState;
@@ -555,5 +760,83 @@ export function applyCommittedSnapshotOperations(baseState, operations) {
     if (mutationOperations.length === 0) {
         return baseState;
     }
-    return applyPatch(baseState, mutationOperations, false, true).newDocument;
+
+    const clonedContainers = new WeakSet();
+    let nextDocument = baseState;
+
+    for (const rawOperation of mutationOperations) {
+        const op = String(rawOperation.op || '').trim().toLowerCase();
+        const segments = parsePath(rawOperation.path);
+
+        if (op === 'add') {
+            if (!Object.hasOwn(rawOperation, 'value')) {
+                throw new Error('JSON Patch add operation requires value.');
+            }
+            if (segments.length === 0) {
+                nextDocument = cloneJsonValue(rawOperation.value);
+                if (isObjectLike(nextDocument)) {
+                    clonedContainers.add(nextDocument);
+                }
+                continue;
+            }
+            const { nextRoot, container, key } = resolvePersistentContainerAndKey(nextDocument, segments, clonedContainers);
+            if (Array.isArray(container)) {
+                const index = normalizeArrayIndex(key, container.length, { allowEnd: true });
+                container.splice(index, 0, cloneJsonValue(rawOperation.value));
+            } else if (isObjectLike(container)) {
+                container[key] = cloneJsonValue(rawOperation.value);
+            } else {
+                throw new Error('Invalid JSON Patch add path.');
+            }
+            nextDocument = nextRoot;
+            continue;
+        }
+
+        if (op === 'replace') {
+            if (!Object.hasOwn(rawOperation, 'value')) {
+                throw new Error('JSON Patch replace operation requires value.');
+            }
+            if (segments.length === 0) {
+                nextDocument = cloneJsonValue(rawOperation.value);
+                if (isObjectLike(nextDocument)) {
+                    clonedContainers.add(nextDocument);
+                }
+                continue;
+            }
+            const { nextRoot, container, key } = resolvePersistentContainerAndKey(nextDocument, segments, clonedContainers);
+            if (Array.isArray(container)) {
+                const index = normalizeArrayIndex(key, container.length);
+                container[index] = cloneJsonValue(rawOperation.value);
+            } else if (isObjectLike(container) && Object.hasOwn(container, key)) {
+                container[key] = cloneJsonValue(rawOperation.value);
+            } else {
+                throw new Error('Invalid JSON Patch replace path.');
+            }
+            nextDocument = nextRoot;
+            continue;
+        }
+
+        if (op === 'remove') {
+            if (segments.length === 0) {
+                nextDocument = {};
+                clonedContainers.add(nextDocument);
+                continue;
+            }
+            const { nextRoot, container, key } = resolvePersistentContainerAndKey(nextDocument, segments, clonedContainers);
+            if (Array.isArray(container)) {
+                const index = normalizeArrayIndex(key, container.length);
+                container.splice(index, 1);
+            } else if (isObjectLike(container)) {
+                delete container[key];
+            } else {
+                throw new Error('Invalid JSON Patch remove path.');
+            }
+            nextDocument = nextRoot;
+            continue;
+        }
+
+        throw new Error(`Unsupported JSON Patch operation: ${op}`);
+    }
+
+    return nextDocument;
 }

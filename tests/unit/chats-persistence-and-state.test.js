@@ -8,11 +8,8 @@ import {
     buildObjectPatchOperationsWithWorker,
     cleanupObjectPatchWorker,
     decodeJsonPointerSegment,
-    diffSerializedSettingsWithWorker,
-    getActiveObjectPatchWorker,
     getJsonPointerValue,
     normalizeJsonObject,
-    registerObjectPatchWorkerResetListener,
 } from '../../public/scripts/lib/object-patch-worker.js';
 import {
     buildChatMessagePatchOperations,
@@ -230,7 +227,6 @@ describe('object-patch-worker leaf', () => {
             { op: 'test', path: '/name', value: expect.anything() },
             { op: 'replace', path: '/name', value: 'new' },
         ]);
-        expect(getActiveObjectPatchWorker()).toBeNull();
     });
 
     test('buildObjectPatchOperationsWithWorker handles attachTests and maxOperations uniformly for objects and arrays without Worker', async () => {
@@ -320,88 +316,25 @@ describe('object-patch-worker leaf', () => {
         }
     });
 
-    test('cleanupObjectPatchWorker rejects pending requests, clears timers, runs all listeners, and rethrows the first listener error', async () => {
-        const { FakeWorker } = createFakeWorkerClass();
-        globalThis.Worker = FakeWorker;
-
-        const clearTimeoutSpy = jest.spyOn(globalThis, 'clearTimeout');
-        const listenerError = new Error('listener 1 boom');
-        const listener1 = jest.fn(() => {
-            throw listenerError;
-        });
-        const listener2 = jest.fn();
-        const unsubscribe1 = registerObjectPatchWorkerResetListener(listener1);
-        const unsubscribe2 = registerObjectPatchWorkerResetListener(listener2);
-
-        const snapshotStore = {
-            getWorkerSeedPayload: jest.fn(() => ({ previousSerialized: '{"a":1}' })),
-            markWorkerSeeded: jest.fn(),
-        };
-
-        try {
-            const pendingPromise = diffSerializedSettingsWithWorker({ a: 1 }, '{"a":2}', { snapshotStore });
-            expect(() => cleanupObjectPatchWorker(new Error('worker reset'))).toThrow(listenerError);
-
-            await expect(pendingPromise).rejects.toThrow('worker reset');
-            expect(clearTimeoutSpy).toHaveBeenCalledTimes(1);
-            expect(listener1).toHaveBeenCalledTimes(1);
-            expect(listener2).toHaveBeenCalledTimes(1);
-            expect(getActiveObjectPatchWorker()).toBeNull();
-        } finally {
-            unsubscribe1();
-            unsubscribe2();
-            clearTimeoutSpy.mockRestore();
-        }
-    });
-
-    test('diffSerializedSettingsWithWorker tracks worker lifecycle and notifies reset listeners on cleanup', async () => {
+    test('cleanupObjectPatchWorker terminates worker, rejects pending requests, and clears timers', async () => {
         const { FakeWorker, instances } = createFakeWorkerClass();
         globalThis.Worker = FakeWorker;
 
-        const resetListener = jest.fn();
-        const unsubscribe = registerObjectPatchWorkerResetListener(resetListener);
-
-        const snapshotStore = {
-            getWorkerSeedPayload: jest.fn(() => ({ previousSerialized: '{"a":1}' })),
-            markWorkerSeeded: jest.fn(),
-        };
-
+        const clearTimeoutSpy = jest.spyOn(globalThis, 'clearTimeout');
         try {
-            const diffPromise = diffSerializedSettingsWithWorker({ a: 1 }, '{"a":2}', { snapshotStore });
+            const pendingPromise = buildObjectPatchOperationsWithWorker({ a: 1 }, { a: 2 });
             expect(instances).toHaveLength(1);
             const worker = instances[0];
-            expect(getActiveObjectPatchWorker()).toBe(worker);
             expect(worker.url).toBe('/scripts/workers/object-patch-worker.js');
             expect(worker.options).toEqual({ type: 'module' });
-            expect(worker.messages[0]).toMatchObject({
-                action: 'diffSerializedSnapshot',
-                snapshotKey: 'settings',
-                nextSerialized: '{"a":2}',
-                previousSerialized: '{"a":1}',
-                maxOperations: 4000,
-                attachTests: true,
-            });
 
-            const expectedOps = [{ op: 'replace', path: '/a', value: 2 }];
-            worker.emitMessage({ id: worker.messages[0].id, ok: true, operations: expectedOps });
-            const handle = await diffPromise;
-
-            expect(snapshotStore.markWorkerSeeded).toHaveBeenCalledTimes(1);
-            expect(handle.operations).toEqual(expectedOps);
-            handle.commit();
-            handle.discard();
-            expect(worker.messages[1]).toEqual({ action: 'commitSnapshot', stageId: worker.messages[0].id });
-            expect(worker.messages[2]).toEqual({ action: 'discardSnapshot', stageId: worker.messages[0].id });
-
-            const pendingPromise = diffSerializedSettingsWithWorker({ a: 2 }, '{"a":3}', { snapshotStore });
             cleanupObjectPatchWorker(new Error('worker reset'));
-            await expect(pendingPromise).rejects.toThrow('worker reset');
 
+            await expect(pendingPromise).rejects.toThrow('worker reset');
             expect(worker.terminated).toBe(true);
-            expect(getActiveObjectPatchWorker()).toBeNull();
-            expect(resetListener).toHaveBeenCalledTimes(1);
+            expect(clearTimeoutSpy).toHaveBeenCalledTimes(1);
         } finally {
-            unsubscribe();
+            clearTimeoutSpy.mockRestore();
         }
     });
 });

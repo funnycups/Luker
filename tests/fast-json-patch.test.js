@@ -1,6 +1,11 @@
 import { describe, expect, jest, test } from '@jest/globals';
 
-import { applyPatch, compare } from '../public/scripts/util/fast-json-patch.js';
+import {
+    applyCommittedSnapshotOperations,
+    applyPatch,
+    cloneJsonStructureSharingPrimitives,
+    compare,
+} from '../public/scripts/util/fast-json-patch.js';
 import { fingerprintJsonValue } from '../public/scripts/lib/json-fingerprint.js';
 
 describe('JSON Patch shared references', () => {
@@ -119,5 +124,90 @@ describe('JSON Patch shared references', () => {
         const cyclic = { name: 'loop' };
         cyclic.self = cyclic;
         expect(() => compare({ a: 1 }, { a: cyclic }, { leftAlreadyNormalized: true })).toThrow(TypeError);
+    });
+
+    test('cloneJsonStructureSharingPrimitives shares immutable strings while isolating containers and normalizing JSON wire semantics', () => {
+        const huge = 'B'.repeat(20_000);
+        const shared = { tag: 'shared' };
+        const sparse = [];
+        sparse[2] = 'end';
+        const input = {
+            huge,
+            nested: { flag: true, list: [1, undefined, Number.NaN, -0, 42n] },
+            dropUndef: undefined,
+            dropFn: () => {},
+            dropSym: Symbol('x'),
+            dropToJson: { toJSON: () => undefined },
+            date: new Date('2026-03-04T05:06:07.000Z'),
+            boxedStr: new String('boxed'),
+            boxedNum: new Number(Number.POSITIVE_INFINITY),
+            boxedBool: new Boolean(false),
+            sparse,
+            a: shared,
+            b: shared,
+        };
+
+        const stringifySpy = jest.spyOn(JSON, 'stringify');
+        try {
+            const cloned = cloneJsonStructureSharingPrimitives(input);
+            expect(stringifySpy).not.toHaveBeenCalled();
+            expect(cloned).toEqual({
+                huge,
+                nested: { flag: true, list: [1, null, null, 0, '42'] },
+                date: '2026-03-04T05:06:07.000Z',
+                boxedStr: 'boxed',
+                boxedNum: null,
+                boxedBool: false,
+                sparse: [null, null, 'end'],
+                a: { tag: 'shared' },
+                b: { tag: 'shared' },
+            });
+            // Container shells are detached while immutable strings are shared directly.
+            expect(cloned).not.toBe(input);
+            expect(cloned.nested).not.toBe(input.nested);
+            expect(cloned.a).not.toBe(cloned.b);
+            expect(Object.is(cloned.nested.list[3], -0)).toBe(false);
+            cloned.nested.flag = false;
+            expect(input.nested.flag).toBe(true);
+        } finally {
+            stringifySpy.mockRestore();
+        }
+
+        const cyclic = { ok: true };
+        cyclic.self = cyclic;
+        expect(() => cloneJsonStructureSharingPrimitives(cyclic)).toThrow(TypeError);
+    });
+
+    test('applyCommittedSnapshotOperations uses path-copying to preserve baseState, share untouched subtrees, and remain atomic on throw', () => {
+        const untouchedBranch = { blob: 'x'.repeat(10_000), nested: { ok: true } };
+        const base = {
+            power_user: { theme: 'Default', font_scale: 1 },
+            extension_settings: { heavy: untouchedBranch },
+            list: ['a', 'b'],
+        };
+
+        const next = applyCommittedSnapshotOperations(base, [
+            { op: 'test', path: '/power_user/theme', value: 'Default' },
+            { op: 'replace', path: '/power_user/theme', value: 'Midnight' },
+            { op: 'add', path: '/list/-', value: 'c' },
+        ]);
+
+        expect(next).not.toBe(base);
+        expect(next.power_user).not.toBe(base.power_user);
+        expect(next.list).not.toBe(base.list);
+        expect(next.extension_settings).toBe(base.extension_settings);
+        expect(next.extension_settings.heavy).toBe(untouchedBranch);
+        expect(base.power_user.theme).toBe('Default');
+        expect(base.list).toEqual(['a', 'b']);
+        expect(next.power_user.theme).toBe('Midnight');
+        expect(next.list).toEqual(['a', 'b', 'c']);
+
+        // Mid-batch failure leaves base completely unmutated.
+        expect(() => applyCommittedSnapshotOperations(base, [
+            { op: 'replace', path: '/power_user/theme', value: 'PartialMutation' },
+            { op: 'remove', path: '/list/99' },
+        ])).toThrow();
+        expect(base.power_user.theme).toBe('Default');
+        expect(base.list).toEqual(['a', 'b']);
     });
 });
