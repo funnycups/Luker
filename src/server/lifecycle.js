@@ -482,8 +482,23 @@ export function createServerLifecycle({
      * @returns {Promise<void>}
      */
     function startServer() {
-        // User storage module needs to be initialized before starting the server
-        return initUserStorageFn(resolvedDataRoot)
+        // Keep the event loop referenced until HTTP listeners bind (or startup
+        // rejects) so asynchronous startup work that does not hold an active
+        // loop handle (such as streaming WebAssembly compilation) cannot exit
+        // the process prematurely with code 0.
+        const startupKeepAlive = setInterval(() => {}, 2147483647);
+        const releaseKeepAlive = () => clearInterval(startupKeepAlive);
+
+        let startupPromise;
+        try {
+            // User storage module needs to be initialized before starting the server
+            startupPromise = initUserStorageFn(resolvedDataRoot);
+        } catch (error) {
+            releaseKeepAlive();
+            throw error;
+        }
+
+        return startupPromise
             .then(() => setDnsResolutionOrderFn(cliArgs))
             .then(ensurePublicDirectoriesExistFn)
             .then(migrateUserDataFn)
@@ -542,7 +557,8 @@ export function createServerLifecycle({
                 const serverStartup = new ServerStartupImpl(app, cliArgs);
                 const result = await serverStartup.start();
                 return postSetupTasks(result, serverStartup);
-            });
+            })
+            .finally(releaseKeepAlive);
     }
 
     return {
