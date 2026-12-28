@@ -13,10 +13,12 @@ import {
     selectInput,
     confirmDialog,
     promptDialog,
+    setButtonExternalDisabled,
+    wrapAsyncButtonAction,
 } from '../../../lens-shared/ui.js';
 import { icon } from '../icons.js';
 
-export { confirmDialog, promptDialog };
+export { confirmDialog, promptDialog, setButtonExternalDisabled, wrapAsyncButtonAction };
 
 const TONE_KEYS = {
     memory: 'Memory graph',
@@ -36,8 +38,8 @@ export function getTones() {
     return Object.fromEntries(Object.entries(TONE_KEYS).map(([k, v]) => [k, i18n(v)]));
 }
 
-export function iconButton(name, label, onClick, { className = '', disabled = false, pressed, size = 16 } = {}) {
-    return sharedIconButton(name, label, onClick, { className, disabled, pressed, size, renderIcon: icon });
+export function iconButton(name, label, onClick, { className = '', disabled = false, autoLock = true, pressed, size = 16 } = {}) {
+    return sharedIconButton(name, label, onClick, { className, disabled, autoLock, pressed, size, renderIcon: icon });
 }
 
 export function button(label, onClick, {
@@ -48,6 +50,7 @@ export function button(label, onClick, {
     ghost = false,
     small = false,
     disabled = false,
+    autoLock = true,
     title = '',
     ariaLabel = '',
 } = {}) {
@@ -59,6 +62,7 @@ export function button(label, onClick, {
         ghost,
         small,
         disabled,
+        autoLock,
         title,
         ariaLabel,
         renderIcon: icon,
@@ -67,31 +71,41 @@ export function button(label, onClick, {
 
 /**
  * Small action row under a chat message.
- * items: { iconName, label, onClick, disabled?, done? }
+ * items: { iconName, label, onClick, disabled?, autoLock?, done? }
  */
 export function msgActions(items) {
     return h('div', { class: 'wb-msg-acts' }, items.filter(Boolean).map((it) => {
         const label = h('span', { text: it.label });
-        const btn = h('button', {
+        let btn = null;
+        btn = h('button', {
             type: 'button',
             class: 'wb-msg-act',
             title: it.title || it.label,
             disabled: it.disabled,
-            onClick: async () => {
+            onClick: wrapAsyncButtonAction(() => btn, async () => {
                 const ok = await it.onClick();
                 if (it.done && ok !== false) {
                     label.textContent = it.done;
                     btn.classList.add('is-done');
                     setTimeout(() => { label.textContent = it.label; btn.classList.remove('is-done'); }, 1400);
                 }
-            },
+            }, { autoLock: it.autoLock !== false }),
         }, icon(it.iconName, { size: 13 }), label);
+        if (it.disabled) btn.dataset.lwExtDisabled = 'true';
         return btn;
     }));
 }
 
-export function link(label, onClick, { iconName = '' } = {}) {
-    return h('button', { type: 'button', class: 'wb-link', onClick }, iconName ? icon(iconName, { size: 12 }) : null, h('span', { text: label }));
+export function link(label, onClick, { iconName = '', disabled = false, autoLock = true } = {}) {
+    let btn = null;
+    btn = h('button', {
+        type: 'button',
+        class: 'wb-link',
+        disabled,
+        onClick: wrapAsyncButtonAction(() => btn, onClick, { autoLock }),
+    }, iconName ? icon(iconName, { size: 12 }) : null, h('span', { text: label }));
+    if (disabled) btn.dataset.lwExtDisabled = 'true';
+    return btn;
 }
 
 /** Coloured square for a workbench (memory / orch / preset / card / …). */

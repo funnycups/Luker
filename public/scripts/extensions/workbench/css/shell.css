@@ -218,7 +218,8 @@
 }
 .wbench .wb-toast.is-warn .wb-toast-btn { background: var(--wb-amber-soft); color: var(--wb-amber); }
 .wbench .wb-toast-btn { display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 10px; border: 0; border-radius: 999px; background: var(--wb-accent-soft); color: var(--wb-accent); font-weight: 600; cursor: pointer; white-space: nowrap; }
-.wbench .wb-toast-btn:hover { filter: brightness(1.08); }
+.wbench .wb-toast-btn:hover:not(:disabled) { filter: brightness(1.08); }
+.wbench .wb-toast-btn:disabled { opacity: 0.45; cursor: not-allowed; }
 
 .wbench .wb-notice {
     pointer-events: auto;

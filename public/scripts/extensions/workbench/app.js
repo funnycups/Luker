@@ -485,6 +485,12 @@ export function mountWorkbench({
     const workspaceViews = new Map();
     const mountingWorkspaces = new Set();
     let exclusiveWriteBusy = false;
+    const writeBusyListeners = new Set();
+    function notifyWriteBusy() {
+        for (const fn of [...writeBusyListeners]) {
+            try { fn(exclusiveWriteBusy); } catch (err) { console.error('[workbench] writeBusy listener failed:', err); }
+        }
+    }
 
     async function runGuardedWrite(fn, busyFallback = null) {
         const run = await app.runExclusiveWrite(fn);
@@ -554,14 +560,21 @@ export function mountWorkbench({
             return handle;
         },
         isWriteBusy: () => exclusiveWriteBusy,
+        subscribeWriteBusy(fn) {
+            if (typeof fn !== 'function') return () => {};
+            writeBusyListeners.add(fn);
+            return () => writeBusyListeners.delete(fn);
+        },
         async runExclusiveWrite(fn) {
             if (exclusiveWriteBusy) return { busy: true, value: null };
             exclusiveWriteBusy = true;
+            notifyWriteBusy();
             try {
                 const value = await fn();
                 return { busy: false, value };
             } finally {
                 exclusiveWriteBusy = false;
+                notifyWriteBusy();
             }
         },
         refreshBadges() {
@@ -1223,13 +1236,26 @@ export function mountWorkbench({
         clear(toast);
         toast.classList.toggle('is-error', Boolean(error));
         toast.classList.toggle('is-warn', Boolean(warn) && !error);
+        let toastActionBtn = null;
+        if (action) {
+            let toastActionClicked = false;
+            toastActionBtn = h('button', {
+                type: 'button',
+                class: 'wb-toast-btn',
+                onClick: () => {
+                    if (toastActionClicked || toastActionBtn.disabled) return;
+                    toastActionClicked = true;
+                    toastActionBtn.disabled = true;
+                    toast.hidden = true;
+                    onAction?.();
+                },
+            }, actionIcon ? icon(actionIcon, { size: 13 }) : null, h('span', { text: action }));
+        }
         put(
             toast,
             icon(error || warn ? 'alert' : 'check', { size: 15 }),
             h('span', { text }),
-            action
-                ? h('button', { type: 'button', class: 'wb-toast-btn', onClick: () => { toast.hidden = true; onAction?.(); } }, actionIcon ? icon(actionIcon, { size: 13 }) : null, h('span', { text: action }))
-                : null,
+            toastActionBtn,
         );
         toast.hidden = false;
         win.refresh({ immediate: true });

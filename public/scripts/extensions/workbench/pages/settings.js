@@ -314,14 +314,12 @@ export function createSettingsPage(app) {
             }
         };
 
-        const addBtn = button(i18n('Add custom tool'), () => { void openEditorFor(null); }, { primary: true, small: true });
+        const addBtn = button(i18n('Add custom tool'), () => openEditorFor(null), { primary: true, small: true });
         addBtn.dataset.wbCtAdd = 'true';
-        const restoreBtn = button(i18n('Restore built-in example tools'), () => {
-            void persistCustomToolsEdit((n) => {
-                const outcome = restoreDefaultCustomTools(n.customTools, { overwrite: true });
-                n.customTools = outcome.customTools;
-            }, { toastMessage: i18n('Restored built-in example tools') });
-        }, { ghost: true, small: true });
+        const restoreBtn = button(i18n('Restore built-in example tools'), () => persistCustomToolsEdit((n) => {
+            const outcome = restoreDefaultCustomTools(n.customTools, { overwrite: true });
+            n.customTools = outcome.customTools;
+        }, { toastMessage: i18n('Restored built-in example tools') }), { ghost: true, small: true });
         restoreBtn.dataset.wbCtRestore = 'true';
 
         const headerActions = h('div', { class: 'wb-ct-head-acts' }, restoreBtn, addBtn);
@@ -331,25 +329,21 @@ export function createSettingsPage(app) {
                 checked: tool.enabled !== false,
                 ariaLabel: i18nFormat('Toggle ${0}', tool.name),
                 className: 'wb-ct-toggle',
-                onChange: (checked) => {
-                    void persistCustomToolsEdit((n) => {
-                        const list = sanitizeCustomTools(n.customTools);
-                        const idx = list.findIndex(item => item.name === tool.name);
-                        if (idx >= 0) list[idx].enabled = Boolean(checked);
-                        n.customTools = list;
-                    });
-                },
+                onChange: (checked) => persistCustomToolsEdit((n) => {
+                    const list = sanitizeCustomTools(n.customTools);
+                    const idx = list.findIndex(item => item.name === tool.name);
+                    if (idx >= 0) list[idx].enabled = Boolean(checked);
+                    n.customTools = list;
+                }),
             });
             toggle.dataset.wbCtToggle = tool.name;
 
-            const editBtn = button(i18n('Edit'), () => { void openEditorFor(tool); }, { ghost: true, small: true });
+            const editBtn = button(i18n('Edit'), () => openEditorFor(tool), { ghost: true, small: true });
             editBtn.dataset.wbCtEdit = tool.name;
 
-            const delBtn = button(i18n('Delete'), () => {
-                void persistCustomToolsEdit((n) => {
-                    n.customTools = sanitizeCustomTools(n.customTools).filter(item => item.name !== tool.name);
-                }, { toastMessage: i18nFormat('Deleted custom tool "${0}"', tool.name) });
-            }, { ghost: true, danger: true, small: true });
+            const delBtn = button(i18n('Delete'), () => persistCustomToolsEdit((n) => {
+                n.customTools = sanitizeCustomTools(n.customTools).filter(item => item.name !== tool.name);
+            }, { toastMessage: i18nFormat('Deleted custom tool "${0}"', tool.name) }), { ghost: true, danger: true, small: true });
             delBtn.dataset.wbCtDelete = tool.name;
 
             return h('div', { class: 'wb-ct-row', dataset: { wbCtRow: tool.name } },

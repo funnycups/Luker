@@ -17,6 +17,8 @@ import {
     helpButton,
     msgActions,
     select,
+    setButtonExternalDisabled,
+    wrapAsyncButtonAction,
 } from '../ui/components.js';
 import { createChatScrollController } from '../ui/chat-scroll.js';
 import { renderMarkdown } from '../ui/markdown.js';
@@ -284,7 +286,7 @@ export function createAskPage(app) {
         placeholder: i18n('Ask anything, for example: why did she suddenly forget yesterday?'),
         'aria-label': translate('AI Assistant', 'wb_ai_assistant'),
     });
-    const sendBtn = button(i18n('Send'), () => send(), { iconName: 'send', className: 'is-primary wb-send' });
+    const sendBtn = button(i18n('Send'), () => send(), { iconName: 'send', className: 'is-primary wb-send', autoLock: false });
     const chipsRow = h('div', { class: 'wb-chips' });
     const opts = h('div', { class: 'wb-composer-opts' });
     const composer = h('div', { class: 'wb-composer' });
@@ -312,10 +314,13 @@ export function createAskPage(app) {
 
     function paintChips() {
         clear(chipsRow);
+        const busy = currentBusy();
         put(chipsRow, chips().map(c => h('button', {
             type: 'button',
             class: 'wb-chip',
+            disabled: busy,
             onClick: () => {
+                if (currentBusy()) return;
                 input.value = c;
                 grow();
                 input.focus({ preventScroll: true });
@@ -323,7 +328,6 @@ export function createAskPage(app) {
         }, c)));
     }
     syncInputPlaceholder();
-    paintChips();
 
     let refreshVersion = 0;
     let sideOpen = false;
@@ -465,6 +469,7 @@ export function createAskPage(app) {
     const scopeOf = (s) => sessionCtrl.scopeOf(s);
     const activeRunForSession = (sessionId) => sessionCtrl.activeRunForSession(sessionId);
     const currentBusy = () => sessionCtrl.isBusy();
+    paintChips();
 
     function getBudgetConfig() {
         const raw = app.source?.resolveAskBudget?.();
@@ -547,7 +552,9 @@ export function createAskPage(app) {
     input.addEventListener('keydown', (event) => {
         if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && !globalThis.matchMedia?.('(hover: none)').matches) {
             event.preventDefault();
-            send();
+            if (!input.disabled && !currentBusy()) {
+                void send();
+            }
         }
     });
 
@@ -605,7 +612,13 @@ export function createAskPage(app) {
                 c?.debug === false ? h('div', { class: 'wb-src-warn' },
                     h('div', { text: i18n('"Frontend debug logging" is off, so API request logs are not being kept.') }),
                     button(i18n('Turn it on'), () => {
-                        try { app.source.enableDebugLogging(); app.toast(i18n('Frontend debug logging is on')); loadCounts(); } catch (err) { app.toast(String(err?.message || err), { error: true }); }
+                        try {
+                            app.source.enableDebugLogging();
+                            app.toast(i18n('Frontend debug logging is on'));
+                            return loadCounts();
+                        } catch (err) {
+                            app.toast(String(err?.message || err), { error: true });
+                        }
                     }, { className: 'is-sm' })) : null,
                 h('div', { class: 'wb-src-group', text: i18n('Current content') }),
                 item(i18n('This chat'), snap?.chat?.label ? i18nFormat('${0} floors', snap.chat.floors) : i18n('Not open')),
@@ -779,6 +792,7 @@ export function createAskPage(app) {
             translate('AI Assistant', 'wb_ai_assistant'),
             session?.id || '',
             Boolean(store),
+            currentBusy(),
             sessionCtrl.isCompacting(),
             deleting,
             archiving,
@@ -793,6 +807,7 @@ export function createAskPage(app) {
     function paintHead({ force = false } = {}) {
         const session = sessionCtrl.getSession();
         const compacting = sessionCtrl.isCompacting();
+        const busy = currentBusy();
         const recent = sessionCtrl.getRecentSessions();
         const stats = getCurrentContextStats();
         const sig = computeHeadSig(recent, stats);
@@ -812,13 +827,13 @@ export function createAskPage(app) {
         const compactBtn = stats.canCompact || compacting
             ? button(
                 compacting ? i18n('Compacting…') : i18n('Compact context now'),
-                () => { void compactCurrentSession(); },
-                { className: 'is-ghost is-sm wb-compact-btn', disabled: compacting },
+                () => compactCurrentSession(),
+                { className: 'is-ghost is-sm wb-compact-btn', disabled: compacting || busy },
             )
             : null;
 
         const canExport = Boolean(store && !archiving && (session?.id || recent.length > 0));
-        const exportBtn = store ? iconButton('download', i18n('Export chat history'), () => { void handleExportAskClick(); }, {
+        const exportBtn = store ? iconButton('download', i18n('Export chat history'), () => handleExportAskClick(), {
             className: 'wb-chat-export',
             size: 15,
             disabled: !canExport,
@@ -843,7 +858,7 @@ export function createAskPage(app) {
             recent.length ? historyMenu(recent) : null,
             exportBtn,
             importBtn,
-            session?.id && store ? iconButton('trash', i18n('Delete conversation'), () => { void deleteCurrentSession(); }, {
+            session?.id && store ? iconButton('trash', i18n('Delete conversation'), () => deleteCurrentSession(), {
                 className: 'wb-chat-del',
                 size: 15,
                 disabled: deleting,
@@ -903,21 +918,20 @@ export function createAskPage(app) {
         if (!store || archiving) return;
         const hasCurrent = Boolean(session?.id);
         const total = recentSessions.length;
-        let mode = '';
-        if (hasCurrent && total > 1) {
-            mode = await chooseExportScope(total);
-            if (!mode) return;
-        } else if (hasCurrent) {
-            mode = 'current';
-        } else if (total > 0) {
-            mode = 'all';
-        } else {
-            return;
-        }
+        if (!hasCurrent && total === 0) return;
 
         archiving = true;
         paintHead();
         try {
+            let mode = '';
+            if (hasCurrent && total > 1) {
+                mode = await chooseExportScope(total);
+                if (!mode) return;
+            } else if (hasCurrent) {
+                mode = 'current';
+            } else {
+                mode = 'all';
+            }
             const fullSessions = [];
             if (mode === 'current') {
                 const loaded = await store.get(session.id, scopeOf(session));
@@ -1005,19 +1019,19 @@ export function createAskPage(app) {
     async function deleteCurrentSession() {
         const target = sessionCtrl.getSession();
         if (!store || !target?.id || deleting) return;
-        const confirmed = await confirmDialog(app.layer || el, {
-            title: i18n('Delete conversation'),
-            message: i18nFormat('Delete "${0}"? This cannot be undone.', target.title || i18n('New conversation')),
-            okLabel: i18n('Delete'),
-            danger: true,
-        });
-        if (!confirmed) return;
-
-        const id = target.id;
-        const sOpts = scopeOf(target);
         deleting = true;
         paintHead();
         try {
+            const confirmed = await confirmDialog(app.layer || el, {
+                title: i18n('Delete conversation'),
+                message: i18nFormat('Delete "${0}"? This cannot be undone.', target.title || i18n('New conversation')),
+                okLabel: i18n('Delete'),
+                danger: true,
+            });
+            if (!confirmed) return;
+
+            const id = target.id;
+            const sOpts = scopeOf(target);
             activeRunForSession(id)?.abort?.abort();
             await store.remove(id, sOpts);
             sessionCtrl.deleteSessionScope(id);
@@ -1123,7 +1137,7 @@ export function createAskPage(app) {
     function syncActionButtonsDisabled(actsNode, busy) {
         if (!actsNode) return;
         for (let b = 1; b < actsNode.children.length; b += 1) {
-            actsNode.children[b].disabled = busy;
+            setButtonExternalDisabled(actsNode.children[b], busy);
         }
     }
 
@@ -1380,7 +1394,7 @@ export function createAskPage(app) {
         const histId = String(turnObj?.historyId || '');
         const turnId = String(turnObj?.turnId || '');
         const key = histId || turnId;
-        if (!key || undoingKey) return;
+        if (!key || undoingKey || currentBusy() || app.isWriteBusy?.()) return;
         diffCardErrors.delete(key);
         undoingKey = key;
         paintBody({ scroll: 'preserve' });
@@ -1446,15 +1460,16 @@ export function createAskPage(app) {
         const isUndone = Boolean(histEntry?.undone || (turnId && localUndoneTurnIds.has(turnId)));
         const canUndo = !isImported && !isUndone && Boolean((histId && app.history?.canUndo?.(histId)) || turnId);
         const isUndoing = Boolean(key && (undoingKey === key || (histId && app.history?.isUndoing?.(histId))));
+        const isUndoLocked = Boolean(isUndoing || undoingKey || currentBusy() || app.isWriteBusy?.());
         const errState = key ? diffCardErrors.get(key) : null;
-        const sig = `${isUndone ? 1 : 0}:${canUndo ? 1 : 0}:${isUndoing ? 1 : 0}:${errState ? `${errState.message}|${JSON.stringify(errState.conflicts || [])}` : ''}`;
-        return { changes, isUndone, canUndo, isUndoing, errState, sig };
+        const sig = `${isUndone ? 1 : 0}:${canUndo ? 1 : 0}:${isUndoing ? 1 : 0}:${isUndoLocked ? 1 : 0}:${errState ? `${errState.message}|${JSON.stringify(errState.conflicts || [])}` : ''}`;
+        return { changes, isUndone, canUndo, isUndoing, isUndoLocked, errState, sig };
     }
 
     function renderDiffCard(t) {
         const state = getDiffCardState(t);
         if (!state) return null;
-        const { changes, isUndone, canUndo, isUndoing, errState } = state;
+        const { changes, isUndone, canUndo, isUndoing, isUndoLocked, errState } = state;
 
         const items = changes.map((chg) => {
             const action = String(chg?.action || 'modify');
@@ -1477,11 +1492,11 @@ export function createAskPage(app) {
                             : i18nFormat('${0} changes', changes.length),
                     })),
                 (canUndo || isUndoing)
-                    ? button(translate('Undo', 'wb_undo'), () => { void undoTurnDiff(t); }, {
+                    ? button(translate('Undo', 'wb_undo'), () => undoTurnDiff(t), {
                         iconName: 'undo',
                         ghost: true,
                         small: true,
-                        disabled: isUndoing,
+                        disabled: isUndoLocked,
                         className: 'wb-diff-undo-btn',
                     })
                     : null),
@@ -1715,12 +1730,16 @@ export function createAskPage(app) {
             errorContinuationHint,
             traceNode,
             reqIds.length ? h('div', { class: 'wb-req-links' },
-                reqIds.map(id => h('button', {
-                    type: 'button',
-                    class: 'wb-req-link',
-                    title: i18nFormat('Inspect request ${0}', id),
-                    onClick: () => void openReq(id),
-                }, icon('eye', { size: 11 }), h('span', { class: 'wb-req-link-id', text: id })))) : null,
+                reqIds.map((id) => {
+                    let reqBtn = null;
+                    reqBtn = h('button', {
+                        type: 'button',
+                        class: 'wb-req-link',
+                        title: i18nFormat('Inspect request ${0}', id),
+                        onClick: wrapAsyncButtonAction(() => reqBtn, () => openReq(id)),
+                    }, icon('eye', { size: 11 }), h('span', { class: 'wb-req-link-id', text: id }));
+                    return reqBtn;
+                })) : null,
             diffNode,
             actsNode);
         return { node, diffNode, actsNode };
@@ -1730,15 +1749,24 @@ export function createAskPage(app) {
         clear(opts);
         const busy = currentBusy();
         opts.hidden = true;
-        sendBtn.disabled = busy;
+        setButtonExternalDisabled(sendBtn, busy);
         input.disabled = busy;
         attachmentTray.setDisabled(busy);
+        for (const chip of chipsRow.children) {
+            chip.disabled = busy;
+        }
+        const undoBlocked = Boolean(undoingKey || busy || app.isWriteBusy?.());
         for (const rec of renderedTurns) {
             if ((rec.role === 'user' || rec.role === 'ai') && rec.actsNode && rec.busy !== busy) {
                 syncActionButtonsDisabled(rec.actsNode, busy);
                 rec.busy = busy;
             }
+            if (rec.role === 'ai' && rec.diffNode) {
+                const undoBtn = rec.diffNode.querySelector('.wb-diff-undo-btn');
+                if (undoBtn) setButtonExternalDisabled(undoBtn, undoBlocked);
+            }
         }
+        paintHead();
     }
 
     function recordTurnChangesToHistory(turnId, changes) {
@@ -2087,6 +2115,10 @@ export function createAskPage(app) {
         });
         if (hasDiffChange) paintBody({ scroll: 'preserve' });
     }) || (() => {});
+    const unsubWriteBusy = app.subscribeWriteBusy?.(() => {
+        if (!isVisible()) return;
+        paintBody({ scroll: 'preserve' });
+    }) || (() => {});
 
     async function syncScopeChange({ fetchRecent = true } = {}) {
         const res = sessionCtrl.syncScopeChange();
@@ -2285,6 +2317,7 @@ export function createAskPage(app) {
             historySelectControl?.destroy?.();
             historySelectControl = null;
             unsubHistory();
+            unsubWriteBusy();
             bodyScroll.destroy();
             attachmentTray.destroy();
             sessionCtrl.abortAllRuns();

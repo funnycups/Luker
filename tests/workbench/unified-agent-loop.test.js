@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, test, expect, beforeEach, afterEach, jest } from '@jest/globals';
+import { button, segmented, setButtonExternalDisabled } from '../../public/scripts/lens-shared/ui.js';
 import {
     askTools,
     askSystemPrompt,
@@ -605,5 +606,53 @@ describe('Unified Workbench Agent loop, tools, turn lifecycle, and inline diff/u
         const toolMsg = seenMessages[1].find(m => m.role === 'tool' && m.tool_call_id === 'w1');
         expect(toolMsg.content).toContain('invalid_argument');
         expect(toolMsg.content).toContain('EINVAL: Invalid or empty JSON for mounted resource /preset/openai/Test.json');
+    });
+
+    test('shared button and segmented primitives auto-lock async clicks and respect external disabled locks', async () => {
+        let resolveBtn;
+        let btnClicks = 0;
+        const b = button('Apply', () => new Promise((r) => {
+            btnClicks += 1;
+            resolveBtn = r;
+        }));
+        document.body.appendChild(b);
+
+        b.click();
+        expect(btnClicks).toBe(1);
+        expect(b.disabled).toBe(true);
+        expect(b.getAttribute('aria-busy')).toBe('true');
+        b.click();
+        expect(btnClicks).toBe(1);
+
+        setButtonExternalDisabled(b, true);
+        resolveBtn();
+        await flushMicrotasks();
+        expect(b.disabled).toBe(true);
+        setButtonExternalDisabled(b, false);
+        expect(b.disabled).toBe(false);
+        b.remove();
+
+        let resolveSeg;
+        let segCalls = 0;
+        const seg = segmented(
+            [{ value: 'off', label: 'Off' }, { value: 'on', label: 'On' }],
+            'off',
+            () => new Promise((r) => {
+                segCalls += 1;
+                resolveSeg = r;
+            }),
+        );
+        document.body.appendChild(seg);
+        const segBtns = [...seg.querySelectorAll('.lw-seg-btn')];
+        segBtns[1].click();
+        expect(segCalls).toBe(1);
+        expect(segBtns.every(el => el.disabled)).toBe(true);
+        segBtns[1].click();
+        expect(segCalls).toBe(1);
+
+        resolveSeg();
+        await flushMicrotasks();
+        expect(segBtns.every(el => !el.disabled)).toBe(true);
+        seg.remove();
     });
 });

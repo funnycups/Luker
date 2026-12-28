@@ -45,6 +45,9 @@ export function createSimpleHomePage(app) {
     }
 
     async function handleToastUndo(historyId) {
+        if (!historyId || busyKey || app.isWriteBusy?.()) return;
+        busyKey = `undo:${historyId}`;
+        if (el.isConnected) paint();
         try {
             const run = await runExclusive(() => app.history?.undo?.(historyId));
             if (run?.busy === true) {
@@ -59,9 +62,11 @@ export function createSimpleHomePage(app) {
                 ? i18nFormat('Undone · ${0} item(s) changed again later were kept', skippedCount)
                 : i18n('Undone'));
             app.reload?.();
-            if (el.isConnected) paint();
         } catch (err) {
             app.toast?.(i18nFormat('Could not undo: ${0}', err?.message || err), { error: true });
+        } finally {
+            busyKey = '';
+            if (el.isConnected) paint();
         }
     }
 
@@ -75,7 +80,7 @@ export function createSimpleHomePage(app) {
     }
 
     async function handleApplyBundle(bundle) {
-        if (busyKey) return;
+        if (busyKey || app.isWriteBusy?.()) return;
         busyKey = `bundle:${bundle.id}`;
         paint();
         try {
@@ -91,7 +96,7 @@ export function createSimpleHomePage(app) {
     }
 
     async function handleApplyModule(def, { tier = undefined, facets = null } = {}) {
-        if (busyKey) return;
+        if (busyKey || app.isWriteBusy?.()) return;
         busyKey = `module:${def.id}`;
         paint();
         try {
@@ -108,7 +113,9 @@ export function createSimpleHomePage(app) {
     }
 
     async function enableFunctionCallingFromHealth() {
-        if (typeof app.setFunctionCalling !== 'function') return;
+        if (typeof app.setFunctionCalling !== 'function' || busyKey || app.isWriteBusy?.()) return;
+        busyKey = 'fc';
+        if (el.isConnected) paint();
         try {
             const run = await runExclusive(async () => {
                 const ctx = liveCtx();
@@ -148,14 +155,18 @@ export function createSimpleHomePage(app) {
             if (run?.value) {
                 app.toast?.(i18n('Function calling enabled'));
             }
-            if (el.isConnected) paint();
         } catch (err) {
-            if (el.isConnected) paint();
             app.toast?.(String(err?.message || err), { error: true });
+        } finally {
+            busyKey = '';
+            if (el.isConnected) paint();
         }
     }
 
-    async function handleModuleAlertAction(action) {
+    async function handleModuleAlertAction(action, alertId = '') {
+        if (busyKey || app.isWriteBusy?.()) return;
+        busyKey = `alert:${alertId || action?.label || 'run'}`;
+        if (el.isConnected) paint();
         try {
             const run = await runExclusive(() => action.run());
             if (run?.busy === true) {
@@ -163,14 +174,20 @@ export function createSimpleHomePage(app) {
                 return;
             }
             app.reload?.();
-            if (el.isConnected) paint();
         } catch (err) {
-            if (el.isConnected) paint();
             app.toast?.(String(err?.message || err), { error: true });
+        } finally {
+            busyKey = '';
+            if (el.isConnected) paint();
         }
     }
 
+    function isLocked() {
+        return Boolean(busyKey || app.isWriteBusy?.());
+    }
+
     function renderStatusStrip(health) {
+        const locked = isLocked();
         const matchedBundle = SIMPLE_PRESET_BUNDLES.find(b => b.id === health.matchedBundleId) || null;
         const statusPill = matchedBundle
             ? pillTag(i18n(matchedBundle.titleKey), 'ok')
@@ -185,11 +202,11 @@ export function createSimpleHomePage(app) {
             ? i18n('Simple keeps everyday setups up front. Switching modes never changes your feature settings')
             : i18n('Fine-tuned settings preserved — switching modes never overwrites them');
 
-        const advBtn = button(i18n('Switch to Advanced'), () => {
-            void Promise.resolve(app.setUiMode?.('advanced')).catch((err) => {
+        const advBtn = button(i18n('Switch to Advanced'), () => (
+            Promise.resolve(app.setUiMode?.('advanced')).catch((err) => {
                 app.toast?.(String(err?.message || err), { error: true });
-            });
-        }, { ghost: true, small: true, iconName: 'gear', className: 'wb-sh-switch-adv' });
+            })
+        ), { ghost: true, small: true, iconName: 'gear', className: 'wb-sh-switch-adv' });
         advBtn.dataset.action = 'switch-advanced';
 
         const healthItems = health.issues.map((issue) => {
@@ -200,9 +217,10 @@ export function createSimpleHomePage(app) {
                 },
                 icon('alert', { size: 14 }),
                 h('span', { class: 'wb-sh-health-text', text: issue.title }),
-                button(i18n('Enable function calling'), () => { void enableFunctionCallingFromHealth(); }, {
+                button(i18n('Enable function calling'), () => enableFunctionCallingFromHealth(), {
                     small: true,
                     primary: true,
+                    disabled: locked,
                 }));
             }
             if (issue.action === 'open-api') {
@@ -265,12 +283,12 @@ export function createSimpleHomePage(app) {
             const title = i18n(bundle.titleKey);
             const applyBtn = button(
                 isActive ? i18n('Active') : (isBusy ? i18n('Applying…') : i18n('Apply')),
-                () => { void handleApplyBundle(bundle); },
+                () => handleApplyBundle(bundle),
                 {
                     primary: !isActive,
                     ghost: isActive,
                     small: true,
-                    disabled: isActive || Boolean(busyKey),
+                    disabled: isActive || isLocked(),
                     className: 'wb-sh-apply-btn',
                 },
             );
@@ -321,6 +339,7 @@ export function createSimpleHomePage(app) {
                 h('p', { class: 'wb-note', text: i18n('No quick controls available') }));
         }
 
+        const locked = isLocked();
         const cards = quickDefs.map((def) => {
             const qt = def.quickTiers;
             const title = resolveText(qt.label || def.title);
@@ -332,7 +351,7 @@ export function createSimpleHomePage(app) {
             };
             const tierChoices = listQuickTierChoices(def).map((choice) => {
                 const req = tierRequirements(def.id, choice.value, ctx, reg);
-                if (req.ok) return choice;
+                if (req.ok) return { ...choice, disabled: Boolean(choice.disabled || locked) };
                 const missingNames = req.missing.map(formatMissingLabel).join(listSeparator());
                 return {
                     ...choice,
@@ -351,12 +370,10 @@ export function createSimpleHomePage(app) {
                 const activeFacet = detectQuickTierOf(def, facet.id);
                 const opts = (facet.options || [])
                     .filter(o => !o.hidden)
-                    .map(o => ({ value: o.id, label: resolveText(o.label || o.id) }));
+                    .map(o => ({ value: o.id, label: resolveText(o.label || o.id), disabled: locked }));
                 return h('div', { class: 'wb-sh-facet-row', dataset: { facetId: facet.id } },
                     h('span', { class: 'wb-sh-facet-label', text: facetLabel }),
-                    segmented(opts, activeFacet, (nextOpt) => {
-                        void handleApplyModule(def, { facets: { [facet.id]: nextOpt } });
-                    }, { ariaLabel: facetLabel, className: 'wb-sh-facet-seg' }));
+                    segmented(opts, activeFacet, (nextOpt) => handleApplyModule(def, { facets: { [facet.id]: nextOpt } }), { ariaLabel: facetLabel, className: 'wb-sh-facet-seg' }));
             });
 
             const alerts = (app.moduleAlerts?.(def.id) || []).map(alert => h('div', {
@@ -366,7 +383,7 @@ export function createSimpleHomePage(app) {
             icon('alert', { size: 13 }),
             h('span', { class: 'wb-sh-alert-text', text: alert.text }),
             alert.action
-                ? button(alert.action.label, () => { void handleModuleAlertAction(alert.action); }, { small: true, ghost: true })
+                ? button(alert.action.label, () => handleModuleAlertAction(alert.action, alert.id), { small: true, ghost: true, disabled: locked })
                 : null));
 
             const detailsBtn = button(i18n('Open detailed settings'), () => {
@@ -401,9 +418,7 @@ export function createSimpleHomePage(app) {
                     h('span', { class: 'wb-sh-feat-title', text: title }),
                     qt.help ? helpButton(title, () => [resolveText(qt.help)]) : null),
                 statusBadge),
-            segmented(tierChoices, info.hidden ? '' : info.tierId, (nextTier) => {
-                void handleApplyModule(def, { tier: nextTier });
-            }, { ariaLabel: title, className: 'wb-sh-tier-seg' }),
+            segmented(tierChoices, info.hidden ? '' : info.tierId, (nextTier) => handleApplyModule(def, { tier: nextTier }), { ariaLabel: title, className: 'wb-sh-tier-seg' }),
             facetRows.length > 0 ? h('div', { class: 'wb-sh-facets' }, facetRows) : null,
             alerts.length > 0 ? h('div', { class: 'wb-sh-alerts' }, alerts) : null,
             h('div', { class: 'wb-sh-feat-foot' }, wsBtn, detailsBtn));
@@ -425,11 +440,18 @@ export function createSimpleHomePage(app) {
         );
     }
 
+    const unsubWriteBusy = app.subscribeWriteBusy?.(() => {
+        if (el.isConnected) paint();
+    }) || (() => {});
+
     return {
         el,
         show: paint,
         onSnapshot: () => { if (el.isConnected && app.isOpen?.() !== false) paint(); },
         onRegistryUpdate: () => { if (el.isConnected && app.isOpen?.() !== false) paint(); },
         onUiModeChange: () => { if (el.isConnected && app.isOpen?.() !== false) paint(); },
+        destroy() {
+            unsubWriteBusy();
+        },
     };
 }

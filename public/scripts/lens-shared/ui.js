@@ -73,6 +73,63 @@ function resolveIcon(nameOrNode, size, renderIcon = sharedIcon) {
     return renderIcon(nameOrNode, { size });
 }
 
+/**
+ * Synchronizes an external disabled flag on a button that may also carry an
+ * in-flight async click lock (`dataset.lwBusy === 'true'`). Keeps the button
+ * disabled while either lock is active.
+ *
+ * @param {HTMLButtonElement | null | undefined} btn
+ * @param {boolean} disabled
+ */
+export function setButtonExternalDisabled(btn, disabled) {
+    if (!btn) return;
+    const locked = Boolean(disabled);
+    if (locked) {
+        btn.dataset.lwExtDisabled = 'true';
+        btn.disabled = true;
+    } else {
+        delete btn.dataset.lwExtDisabled;
+        btn.disabled = btn.dataset.lwBusy === 'true';
+    }
+}
+
+/**
+ * Wraps a click handler so returning a Promise automatically disables the
+ * button with `aria-busy="true"` until settled, preventing rapid double-clicks
+ * from firing concurrent requests. Synchronous handlers run with zero overhead.
+ *
+ * @param {() => HTMLButtonElement | null} getBtn
+ * @param {Function | null | undefined} handler
+ * @param {{ autoLock?: boolean }} [options]
+ */
+export function wrapAsyncButtonAction(getBtn, handler, { autoLock = true } = {}) {
+    if (typeof handler !== 'function') return handler;
+    let inFlight = false;
+    return (event) => {
+        const btn = typeof getBtn === 'function' ? getBtn() : getBtn;
+        if (inFlight || btn?.disabled) return undefined;
+        const result = handler(event);
+        if (!autoLock || !result || typeof result.then !== 'function') {
+            return result;
+        }
+        inFlight = true;
+        if (btn) {
+            btn.dataset.lwBusy = 'true';
+            btn.setAttribute('aria-busy', 'true');
+            btn.disabled = true;
+        }
+        return Promise.resolve(result).finally(() => {
+            inFlight = false;
+            if (!btn) return;
+            delete btn.dataset.lwBusy;
+            btn.removeAttribute('aria-busy');
+            if (btn.isConnected && btn.dataset.lwExtDisabled !== 'true') {
+                btn.disabled = false;
+            }
+        });
+    };
+}
+
 export function button(label, onClick, {
     iconName = '',
     icon = null,
@@ -83,6 +140,7 @@ export function button(label, onClick, {
     ghost = false,
     small = false,
     disabled = false,
+    autoLock = true,
     title = '',
     ariaLabel = '',
 } = {}) {
@@ -95,54 +153,62 @@ export function button(label, onClick, {
         className,
     ].filter(Boolean).join(' ');
     const iconEl = icon instanceof Node ? icon : (iconName ? resolveIcon(iconName, 14, renderIcon) : null);
-    return h('button', {
+    let btn = null;
+    btn = h('button', {
         type: 'button',
         class: classes,
         disabled,
         title: title || null,
         'aria-label': ariaLabel || null,
-        onClick,
+        onClick: wrapAsyncButtonAction(() => btn, onClick, { autoLock }),
     },
     iconEl,
     h('span', { text: label }));
+    if (disabled) btn.dataset.lwExtDisabled = 'true';
+    return btn;
 }
 
 export function iconButton(name, label, onClick, {
     className = '',
     pressed,
     disabled = false,
+    autoLock = true,
     renderIcon = sharedIcon,
     icon = null,
     size = 16,
 } = {}) {
-    const btn = h('button', {
+    let btn = null;
+    btn = h('button', {
         type: 'button',
         class: `lw-ibtn ${className}`.trim(),
         title: label,
         'aria-label': label,
         disabled,
-        onClick,
+        onClick: wrapAsyncButtonAction(() => btn, onClick, { autoLock }),
     }, resolveIcon(icon || name, size, renderIcon));
+    if (disabled) btn.dataset.lwExtDisabled = 'true';
     if (pressed !== undefined) btn.setAttribute('aria-pressed', String(Boolean(pressed)));
     return btn;
 }
 
-export function switchControl(label, checked, onChange, { className = '', disabled = false } = {}) {
-    const btn = h('button', {
+export function switchControl(label, checked, onChange, { className = '', disabled = false, autoLock = true } = {}) {
+    let btn = null;
+    btn = h('button', {
         type: 'button',
         role: 'switch',
         class: `lw-switch ${className}`.trim(),
         'aria-checked': String(Boolean(checked)),
         disabled,
-        onClick: () => {
+        onClick: wrapAsyncButtonAction(() => btn, () => {
             const next = btn.getAttribute('aria-checked') !== 'true';
             btn.setAttribute('aria-checked', String(next));
-            onChange?.(next);
-        },
+            return onChange?.(next);
+        }, { autoLock }),
     },
     h('span', { class: 'lw-switch-label', text: label }),
     h('span', { class: 'lw-switch-track', 'aria-hidden': 'true' },
         h('span', { class: 'lw-switch-thumb' })));
+    if (disabled) btn.dataset.lwExtDisabled = 'true';
     return btn;
 }
 
@@ -154,24 +220,57 @@ export function segmented(options, value, onChange, {
     className = '',
     renderIcon = sharedIcon,
     iconOnlyMobile = false,
+    autoLock = true,
 } = {}) {
     const classes = ['lw-seg', iconOnlyMobile ? 'lw-seg-compact' : '', className].filter(Boolean).join(' ');
-    return h('div', { class: classes, role: 'group', 'aria-label': ariaLabel || null },
-        options.filter(o => !o.hidden).map(o => h('button', {
-            type: 'button',
-            class: 'lw-seg-btn',
-            disabled: o.disabled,
-            dataset: o.dirty ? { dirty: 'true' } : null,
-            'aria-pressed': String(o.value === value),
-            'aria-label': o.ariaLabel || (iconOnlyMobile ? o.label : null),
-            title: o.title || (iconOnlyMobile ? o.label : null),
-            onClick: () => { if (o.value !== value) onChange?.(o.value); },
-        },
-        o.tone ? h('span', { class: 'lw-dot', style: { '--tone': `var(--lw-t-${o.tone}, var(--lw-faint))` }, 'aria-hidden': 'true' }) : null,
-        (o.icon || o.iconName) ? resolveIcon(o.icon || o.iconName, 14, renderIcon) : null,
-        h('span', { class: 'lw-seg-label', text: o.label }),
-        o.badge !== undefined ? h('span', { class: 'lw-seg-badge', text: String(o.badge) }) : null,
-        o.dirty ? h('span', { class: 'lw-dirty-dot', 'aria-hidden': 'true' }) : null)));
+    let groupInFlight = false;
+    const buttons = [];
+    const group = h('div', { class: classes, role: 'group', 'aria-label': ariaLabel || null },
+        options.filter(o => !o.hidden).map((o) => {
+            const btn = h('button', {
+                type: 'button',
+                class: 'lw-seg-btn',
+                disabled: o.disabled,
+                dataset: o.dirty ? { dirty: 'true' } : null,
+                'aria-pressed': String(o.value === value),
+                'aria-label': o.ariaLabel || (iconOnlyMobile ? o.label : null),
+                title: o.title || (iconOnlyMobile ? o.label : null),
+                onClick: () => {
+                    if (groupInFlight || btn.disabled || o.value === value) return;
+                    const result = onChange?.(o.value);
+                    if (!autoLock || !result || typeof result.then !== 'function') return;
+                    groupInFlight = true;
+                    const lockedHere = [];
+                    for (const b of buttons) {
+                        if (!b.disabled) {
+                            b.dataset.lwBusy = 'true';
+                            b.setAttribute('aria-busy', 'true');
+                            b.disabled = true;
+                            lockedHere.push(b);
+                        }
+                    }
+                    Promise.resolve(result).finally(() => {
+                        groupInFlight = false;
+                        for (const b of lockedHere) {
+                            delete b.dataset.lwBusy;
+                            b.removeAttribute('aria-busy');
+                            if (b.isConnected && b.dataset.lwExtDisabled !== 'true') {
+                                b.disabled = false;
+                            }
+                        }
+                    });
+                },
+            },
+            o.tone ? h('span', { class: 'lw-dot', style: { '--tone': `var(--lw-t-${o.tone}, var(--lw-faint))` }, 'aria-hidden': 'true' }) : null,
+            (o.icon || o.iconName) ? resolveIcon(o.icon || o.iconName, 14, renderIcon) : null,
+            h('span', { class: 'lw-seg-label', text: o.label }),
+            o.badge !== undefined ? h('span', { class: 'lw-seg-badge', text: String(o.badge) }) : null,
+            o.dirty ? h('span', { class: 'lw-dirty-dot', 'aria-hidden': 'true' }) : null);
+            if (o.disabled) btn.dataset.lwExtDisabled = 'true';
+            buttons.push(btn);
+            return btn;
+        }));
+    return group;
 }
 
 export function checkRow({
@@ -180,23 +279,25 @@ export function checkRow({
     note = '',
     onChange,
     disabled = false,
+    autoLock = true,
     ariaLabel = '',
     className = '',
     renderIcon = sharedIcon,
 }) {
     let value = Boolean(checked);
-    const row = h('button', {
+    let row = null;
+    row = h('button', {
         type: 'button',
         role: 'checkbox',
         class: `lw-check ${className}`.trim(),
         disabled,
         'aria-checked': String(value),
         'aria-label': ariaLabel || null,
-        onClick: () => {
+        onClick: wrapAsyncButtonAction(() => row, () => {
             value = !value;
             row.setAttribute('aria-checked', String(value));
-            onChange?.(value);
-        },
+            return onChange?.(value);
+        }, { autoLock }),
     },
     h('span', { class: 'lw-check-box', 'aria-hidden': 'true' }, resolveIcon('check', 11, renderIcon)),
     label || note
@@ -204,6 +305,7 @@ export function checkRow({
             label ? h('span', { class: 'lw-check-label', text: label }) : null,
             note ? h('span', { class: 'lw-check-note', text: note }) : null)
         : null);
+    if (disabled) row.dataset.lwExtDisabled = 'true';
     return row;
 }
 

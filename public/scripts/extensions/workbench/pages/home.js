@@ -13,6 +13,7 @@ export function createHomePage(app) {
     const el = h('div', { class: 'wb-page' });
     const openWhy = new Set();
     let moreOpen = false;
+    let togglingFeatureId = '';
     let lastPaintSignature = null;
 
     function computePaintSignature(snap) {
@@ -26,6 +27,8 @@ export function createHomePage(app) {
             ws: wsPart,
             feat: featPart,
             uiMode: app.uiMode?.() || 'simple',
+            writeBusy: Boolean(app.isWriteBusy?.()),
+            togglingFeatureId,
             err: app.loadError() || '',
         });
     }
@@ -51,11 +54,11 @@ export function createHomePage(app) {
                 h('h2', { class: 'wb-h2', text: i18n('Overview') }),
                 h('div', { class: 'wb-header-actions' },
                     typeof app.setUiMode === 'function'
-                        ? link(i18n('Switch to Simple mode'), () => {
-                            void Promise.resolve(app.setUiMode('simple')).catch((err) => {
+                        ? link(i18n('Switch to Simple mode'), () => (
+                            Promise.resolve(app.setUiMode('simple')).catch((err) => {
                                 app.toast?.(String(err?.message || err), { error: true });
-                            });
-                        })
+                            })
+                        ))
                         : null,
                     packsBtn)),
             h('p', { class: 'wb-sub', text: chat?.label ? i18nFormat('${0}. What takes up space and what needs attention are all here.', chat.label) : i18n('No chat open. Open one to see prompt usage and suggestions here.') })));
@@ -108,7 +111,11 @@ export function createHomePage(app) {
         const why = h('details', { class: 'wb-why', open: openWhy.has(s.id) || null, onToggle: (e) => { if (e.target.open) openWhy.add(s.id); else openWhy.delete(s.id); } },
             h('summary', null, icon('info', { size: 12 }), h('span', { text: i18n('Why this suggestion') })),
             h('div', { class: 'wb-why-body' }, h('div', { text: s.why }), h('span', { class: 'wb-why-src', text: i18nFormat('Rule check · ${0}. No AI was called', s.source) })));
-        const acts = (s.actions || []).map(a => button(a.label, () => runAction(s, a), { className: a.primary ? 'is-primary' : '' }));
+        const writeBusy = Boolean(app.isWriteBusy?.());
+        const acts = (s.actions || []).map(a => button(a.label, () => runAction(s, a), {
+            className: a.primary ? 'is-primary' : '',
+            disabled: typeof a.run === 'function' && writeBusy,
+        }));
         acts.push(button(i18n('Ignore'), () => dismiss(s), { className: 'is-ghost' }));
         return h('div', { class: 'wb-tip', style: { '--tone': `var(--wb-t-${s.tone || 'other'})` } },
             dot(s.tone || 'other'),
@@ -201,6 +208,7 @@ export function createHomePage(app) {
     function moreFeaturesSection() {
         const features = app.quickFeatures?.() || [];
         if (!features.length) return null;
+        const toggleLocked = Boolean(togglingFeatureId || app.isWriteBusy?.());
         return h('section', { class: 'wb-home-more-sec' },
             h('details', {
                 class: 'wb-home-more',
@@ -225,11 +233,22 @@ export function createHomePage(app) {
                     checkRow({
                         checked: f.enabled,
                         ariaLabel: f.label,
+                        disabled: toggleLocked,
                         onChange: (v) => {
-                            void Promise.resolve(app.toggleQuickFeature?.(f.id, v)).finally(() => paint({ force: true }));
+                            if (togglingFeatureId || app.isWriteBusy?.()) return;
+                            togglingFeatureId = f.id;
+                            paint({ force: true });
+                            return Promise.resolve(app.toggleQuickFeature?.(f.id, v)).finally(() => {
+                                togglingFeatureId = '';
+                                if (el.isConnected) paint({ force: true });
+                            });
                         },
                     })))))));
     }
+
+    const unsubWriteBusy = app.subscribeWriteBusy?.(() => {
+        if (el.isConnected && app.isOpen?.() !== false) paint({ force: false });
+    }) || (() => {});
 
     return {
         el,
@@ -245,6 +264,9 @@ export function createHomePage(app) {
         onUiModeChange: () => {
             if (!el.isConnected || app.isOpen?.() === false) return;
             paint({ force: true });
+        },
+        destroy() {
+            unsubWriteBusy();
         },
     };
 }

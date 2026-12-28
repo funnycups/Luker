@@ -160,20 +160,20 @@ export function createHistoryPage(app) {
     }
 
     async function handleRestoreBackup(snap) {
-        if (!snap || !app.backups || backupBusy) return;
-        const host = app.layer || el.closest?.('.wbench') || document.body;
-        const confirmed = await confirmDialog(host, {
-            title: i18n('Restore config snapshot'),
-            message: i18n('Restore settings from this snapshot in place? A safety snapshot of your current configuration will be created first, and your local API keys, endpoints, and connection profiles are preserved.'),
-            okLabel: i18n('Restore'),
-            cancelLabel: i18n('Cancel'),
-        });
-        if (!confirmed) return;
-
+        if (!snap || !app.backups || backupBusy || undoingId || resettingRecommended || app.isWriteBusy?.()) return;
         backupBusy = `restore:${snap.id}`;
         backupsError = '';
         safePaint();
         try {
+            const host = app.layer || el.closest?.('.wbench') || document.body;
+            const confirmed = await confirmDialog(host, {
+                title: i18n('Restore config snapshot'),
+                message: i18n('Restore settings from this snapshot in place? A safety snapshot of your current configuration will be created first, and your local API keys, endpoints, and connection profiles are preserved.'),
+                okLabel: i18n('Restore'),
+                cancelLabel: i18n('Cancel'),
+            });
+            if (!confirmed) return;
+
             const runExclusive = typeof app.runExclusiveWrite === 'function'
                 ? app.runExclusiveWrite.bind(app)
                 : async (fn) => ({ busy: false, value: await fn() });
@@ -196,6 +196,8 @@ export function createHistoryPage(app) {
 
     async function handleExportBackup(snap) {
         if (!snap || !app.backups || backupBusy) return;
+        backupBusy = `export:${snap.id}`;
+        safePaint();
         try {
             const json = await app.backups.exportJson(snap.id);
             const ts = String(snap.createdAt || '').replace(/[:.]/g, '-').slice(0, 19) || snap.id;
@@ -203,6 +205,9 @@ export function createHistoryPage(app) {
             app.toast?.(i18n('Backup snapshot exported'));
         } catch (err) {
             app.toast?.(i18nFormat('Could not export backup: ${0}', err?.message || err), { error: true });
+        } finally {
+            backupBusy = '';
+            safePaint();
         }
     }
 
@@ -230,8 +235,9 @@ export function createHistoryPage(app) {
         }
     }
 
-    function renderBackupsSection() {
+    function renderBackupsSection(writeBusy = false) {
         if (!app.backups) return null;
+        const backupLocked = Boolean(backupBusy || undoingId || resettingRecommended || writeBusy);
 
         const fileInput = h('input', {
             type: 'file',
@@ -247,7 +253,7 @@ export function createHistoryPage(app) {
             ghost: true,
             small: true,
             iconName: 'upload',
-            disabled: Boolean(backupBusy),
+            disabled: backupLocked,
         });
         importBtn.dataset.wbBackupImport = 'true';
 
@@ -265,10 +271,10 @@ export function createHistoryPage(app) {
                 }
             },
         });
-        const saveBtn = button(i18n('Save snapshot'), () => { void handleCreateManualBackup(); }, {
+        const saveBtn = button(i18n('Save snapshot'), () => handleCreateManualBackup(), {
             primary: true,
             small: true,
-            disabled: Boolean(backupBusy),
+            disabled: backupLocked,
         });
         saveBtn.dataset.wbBackupCreate = 'true';
 
@@ -293,28 +299,28 @@ export function createHistoryPage(app) {
                         ...backupList.map((snap) => {
                             const isArmed = armedBackupDeleteId === snap.id;
                             const triggerText = i18n(TRIGGER_LABELS[snap.trigger] || 'Manual');
-                            const restoreBtn = button(i18n('Restore'), () => { void handleRestoreBackup(snap); }, {
+                            const restoreBtn = button(i18n('Restore'), () => handleRestoreBackup(snap), {
                                 primary: true,
                                 small: true,
-                                disabled: Boolean(backupBusy),
+                                disabled: backupLocked,
                             });
                             restoreBtn.dataset.wbBackupRestore = snap.id;
 
-                            const exportBtn = button(i18n('Export'), () => { void handleExportBackup(snap); }, {
+                            const exportBtn = button(i18n('Export'), () => handleExportBackup(snap), {
                                 ghost: true,
                                 small: true,
-                                disabled: Boolean(backupBusy),
+                                disabled: backupLocked,
                             });
                             exportBtn.dataset.wbBackupExport = snap.id;
 
                             const delBtn = button(
                                 isArmed ? i18n('Confirm delete') : i18n('Delete'),
-                                () => { void handleDeleteBackup(snap.id); },
+                                () => handleDeleteBackup(snap.id),
                                 {
                                     small: true,
                                     ghost: !isArmed,
                                     danger: isArmed,
-                                    disabled: Boolean(backupBusy),
+                                    disabled: backupLocked,
                                     className: isArmed ? 'is-danger' : '',
                                 },
                             );
@@ -364,19 +370,19 @@ export function createHistoryPage(app) {
     }
 
     async function handleRestoreRecommended() {
-        if (resettingRecommended || typeof app.restoreRecommended !== 'function') return;
-        const host = app.layer || el.closest?.('.wbench') || document.body;
-        const confirmed = await confirmDialog(host, {
-            title: i18n('Restore recommended setup'),
-            message: i18n('Switch to "Long story memory" (balanced Memory Graph) and turn other helpers back to Off? Your previous configuration is saved in Change history and can be undone.'),
-            okLabel: i18n('Confirm'),
-            cancelLabel: i18n('Cancel'),
-        });
-        if (!confirmed) return;
-
+        if (resettingRecommended || undoingId || backupBusy || app.isWriteBusy?.() || typeof app.restoreRecommended !== 'function') return;
         resettingRecommended = true;
         safePaint();
         try {
+            const host = app.layer || el.closest?.('.wbench') || document.body;
+            const confirmed = await confirmDialog(host, {
+                title: i18n('Restore recommended setup'),
+                message: i18n('Switch to "Long story memory" (balanced Memory Graph) and turn other helpers back to Off? Your previous configuration is saved in Change history and can be undone.'),
+                okLabel: i18n('Confirm'),
+                cancelLabel: i18n('Cancel'),
+            });
+            if (!confirmed) return;
+
             const res = await app.restoreRecommended();
             if (res === null) {
                 app.toast?.(i18n('Another change is in progress — please wait a moment'), { warn: true });
@@ -411,15 +417,18 @@ export function createHistoryPage(app) {
         const storageErr = app.history.getStorageError?.();
         const isSimple = (app.uiMode?.() || 'advanced') === 'simple';
 
+        const writeBusy = Boolean(app.isWriteBusy?.());
+        const actionLocked = Boolean(undoingId || resettingRecommended || backupBusy || writeBusy);
+
         const recommendedBtn = isSimple && typeof app.restoreRecommended === 'function'
             ? button(
                 i18n('Restore recommended setup'),
-                () => { void handleRestoreRecommended(); },
+                () => handleRestoreRecommended(),
                 {
                     iconName: 'undo',
                     small: true,
                     ghost: true,
-                    disabled: resettingRecommended || Boolean(undoingId),
+                    disabled: actionLocked,
                 },
             )
             : null;
@@ -427,7 +436,7 @@ export function createHistoryPage(app) {
 
         put(
             el,
-            renderBackupsSection(),
+            renderBackupsSection(writeBusy),
             h('section', { class: 'wb-hist-sec', dataset: { historySection: 'changes' } },
                 h('div', { class: 'wb-bk-head wb-hist-head' },
                     h('div', { class: 'wb-title-with-help' },
@@ -464,11 +473,11 @@ export function createHistoryPage(app) {
                                 h('div', { class: 'wb-hist-title', text: e.title }),
                                 e.undone
                                     ? h('span', { class: 'wb-note', text: i18n('Undone') })
-                                    : (app.history.canUndo(e.id) || undoingId === e.id
+                                    : (app.history.canUndo(e.id) || undoingId === e.id || app.history.isUndoing?.(e.id)
                                         ? button(translate('Undo', 'wb_undo'), () => undo(e), {
                                             iconName: 'undo',
                                             className: 'is-ghost is-sm',
-                                            disabled: Boolean(undoingId),
+                                            disabled: actionLocked || Boolean(app.history.isUndoing?.(e.id)),
                                         })
                                         : null)),
                             h('div', {
@@ -505,7 +514,7 @@ export function createHistoryPage(app) {
     }
 
     async function undoById(id) {
-        if (!id || undoingId) return;
+        if (!id || undoingId || resettingRecommended || backupBusy || app.isWriteBusy?.()) return;
         undoingId = id;
         safePaint();
         try {
@@ -542,6 +551,9 @@ export function createHistoryPage(app) {
     const unsubBackups = app.backups?.subscribe?.(() => {
         if (el.isConnected && !backupBusy) void refreshBackups();
     }) || (() => {});
+    const unsubWriteBusy = app.subscribeWriteBusy?.(() => {
+        safePaint();
+    }) || (() => {});
 
     return {
         el,
@@ -555,6 +567,7 @@ export function createHistoryPage(app) {
         destroy() {
             unsubHistory();
             unsubBackups();
+            unsubWriteBusy();
         },
     };
 }
