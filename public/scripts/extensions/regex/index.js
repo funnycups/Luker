@@ -10,6 +10,11 @@ import { SlashCommandParser } from '../../slash-commands/SlashCommandParser.js';
 import { download, equalsIgnoreCaseAndAccents, escapeHtml, getFileText, getSortableDelay, isFalseBoolean, isTrueBoolean, regexFromString, setInfoBlock, uuidv4 } from '../../utils.js';
 import { allowPresetScripts, allowScopedScripts, captureRegexTarget, disallowPresetScripts, disallowScopedScripts, getCurrentPresetAPI, getCurrentPresetName, getCurrentPresetOrigin, getPluginLanes, getRegexScripts, getRuntimeRegexScripts, getScriptsByType, isPresetScriptsAllowed, isScopedScriptsAllowed, regex_placement, RegexProvider, REGEX_RUNTIME_SCRIPTS_CHANGED_EVENT, registerPanelRefresher, runRegexScript, saveScriptsByType, SCRIPT_TYPE_UNKNOWN, SCRIPT_TYPES, substitute_find_regex, updateScopedRegexScripts } from './engine.js';
 import { getCharacterPresetRegexAllowPrefix, getPresetRegexAllowKey } from '../../lib/preset-ref-codec.js';
+import {
+    ensureSortableHandleClassBatching,
+    resolveSortableAppendTarget,
+    styleCompactSortablePlaceholder,
+} from '../../lib/sortable-helpers.js';
 import { getAllRegexScriptStats, getRegexScriptStats, REGEX_AI_FIX_SCRIPT_EVENT, REGEX_ALLOW_SLOW_SCRIPT_EVENT, REGEX_HARD_THRESHOLD_MS, REGEX_OPEN_SCRIPT_EVENT, resetAllRegexScriptState, resetRegexScriptState } from './redos-reporter.js';
 import { applyRegexScriptPatch, extractErrorMessage, locateRegexScriptById, mountRegexAiFixPanel, renderRegexAiFixErrorState } from './redos-ai-fixer.js';
 import { getCurrentLocale, t, translate } from '../../i18n.js';
@@ -74,24 +79,6 @@ function buildRegexDragHelper(item) {
         transform: 'rotate(1deg)',
     });
     return helper;
-}
-
-function styleRegexDragPlaceholder(ui) {
-    const placeholder = ui?.placeholder;
-    if (!placeholder?.length) {
-        return;
-    }
-
-    placeholder.css({
-        height: '4px',
-        'min-height': '4px',
-        visibility: 'visible',
-        border: '0',
-        'border-radius': '999px',
-        background: 'var(--SmartThemeQuoteColor)',
-        opacity: '0.7',
-        margin: '8px 0',
-    });
 }
 
 function getRegexSortableDelay() {
@@ -3481,6 +3468,7 @@ function setupRegexSortable() {
             scriptType: SCRIPT_TYPES.PRESET,
         },
     ];
+    ensureSortableHandleClassBatching();
     for (const { selector, scriptType } of sortableDatas) {
         const $el = $(selector);
         // @ts-ignore
@@ -3493,7 +3481,7 @@ function setupRegexSortable() {
             delay: getRegexSortableDelay(),
             handle: '.regex-script-handle',
             helper: (_event, ui) => buildRegexDragHelper(ui),
-            appendTo: document.body,
+            appendTo: resolveSortableAppendTarget($el[0]),
             tolerance: 'pointer',
             forcePlaceholderSize: false,
             placeholder: 'regex-sortable-placeholder',
@@ -3502,7 +3490,7 @@ function setupRegexSortable() {
             scrollSensitivity: 60,
             scrollSpeed: 18,
             start: (_event, ui) => {
-                styleRegexDragPlaceholder(ui);
+                styleCompactSortablePlaceholder(ui);
             },
             stop: async function () {
                 const target = captureRegexTarget(scriptType);

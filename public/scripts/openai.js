@@ -119,6 +119,13 @@ import {
 } from './lib/preset-resource-invalidation.js';
 import { deletePresetsBatch } from './presets/batch-delete-client.js';
 import { commitTrashToken, restoreTrashToken } from './lib/trash-client.js';
+import {
+    buildCompactSortableDragHelper,
+    ensureSortableHandleClassBatching,
+    formatLogitBiasDragTitle,
+    resolveSortableAppendTarget,
+    styleCompactSortablePlaceholder,
+} from './lib/sortable-helpers.js';
 import { peekPresetSlot, readPresetDocumentSync, setPresetSlotHydrated } from './util/lazy-preset-slots.js';
 import { clearPresetDeleted, hydrateIndexedPresetEntries } from './util/preset-hydration.js';
 import { enhanceLukerSelect, refreshOpenLukerSelect, syncLukerSelect, syncLukerSelectsIn } from './lens-shared/select.js';
@@ -8039,6 +8046,7 @@ async function saveOpenAIPreset(name, settings, triggerUi = true) {
 }
 
 function initLogitBiasListSortable(list, preset) {
+    ensureSortableHandleClassBatching();
     if (list.sortable('instance') !== undefined) {
         list.sortable('destroy');
     }
@@ -8048,6 +8056,27 @@ function initLogitBiasListSortable(list, preset) {
     list.sortable({
         delay: getSortableDelay(),
         handle: '.drag-handle',
+        helper: (_event, ui) => {
+            const itemEl = ui?.get?.(0) || ui?.[0];
+            const text = itemEl?.querySelector?.('.openai_logit_bias_text')?.value;
+            const value = itemEl?.querySelector?.('.openai_logit_bias_value')?.value;
+            return buildCompactSortableDragHelper(ui, {
+                className: 'logit-bias-drag-helper',
+                title: formatLogitBiasDragTitle(text, value),
+                fallbackTitle: 'Logit Bias',
+            });
+        },
+        appendTo: resolveSortableAppendTarget(list[0]),
+        tolerance: 'pointer',
+        forcePlaceholderSize: false,
+        placeholder: 'logit-bias-sortable-placeholder',
+        cursor: 'grabbing',
+        scroll: true,
+        scrollSensitivity: 60,
+        scrollSpeed: 18,
+        start: (_event, ui) => {
+            styleCompactSortablePlaceholder(ui);
+        },
         stop: function () {
             const order = [];
             list.children().each(function () {
@@ -8095,6 +8124,8 @@ function createNewLogitBiasEntry() {
     const list = $('.openai_logit_bias_list');
     if (list.sortable('instance') === undefined) {
         initLogitBiasListSortable(list, preset);
+    } else {
+        list.sortable('refresh');
     }
     saveSettingsDebounced();
 }

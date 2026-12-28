@@ -5,6 +5,12 @@ import {
 } from '../../../../../script.js';
 import { t } from '../../../../i18n.js';
 import { commitTrashToken, restoreTrashToken } from '../../../../lib/trash-client.js';
+import {
+    buildCompactSortableDragHelper,
+    ensureSortableHandleClassBatching,
+    resolveSortableAppendTarget,
+    styleCompactSortablePlaceholder,
+} from '../../../../lib/sortable-helpers.js';
 import { Popup } from '../../../../popup.js';
 import { invalidateResourceReadsByPrefix } from '../../../../resource-read.js';
 import { showUndoToast } from '../../../../undo-toast.js';
@@ -350,10 +356,39 @@ export class SettingsUi {
         this.qrList.innerHTML = '';
         const qrsDom = this.currentQrSet.renderSettings();
         this.qrList.append(qrsDom);
+        ensureSortableHandleClassBatching();
+        const $qrsDom = $(qrsDom);
         // @ts-ignore
-        $(qrsDom).sortable({
+        if ($qrsDom.sortable('instance') !== undefined) {
+            // @ts-ignore
+            $qrsDom.sortable('destroy');
+        }
+        // @ts-ignore
+        $qrsDom.sortable({
             delay: getSortableDelay(),
             handle: '.drag-handle',
+            helper: (_event, ui) => {
+                const itemEl = ui?.get?.(0) || ui?.[0];
+                const label = itemEl?.querySelector?.('.qr--set-itemLabel')?.value;
+                const messageFirstLine = String(itemEl?.querySelector?.('.qr--set-itemMessage')?.value ?? '')
+                    .split(/\r?\n/, 1)[0];
+                return buildCompactSortableDragHelper(ui, {
+                    className: 'qr-drag-helper',
+                    title: String(label ?? '').trim() || messageFirstLine,
+                    fallbackTitle: 'Quick Reply',
+                });
+            },
+            appendTo: resolveSortableAppendTarget(qrsDom),
+            tolerance: 'pointer',
+            forcePlaceholderSize: false,
+            placeholder: 'qr-sortable-placeholder',
+            cursor: 'grabbing',
+            scroll: true,
+            scrollSensitivity: 60,
+            scrollSpeed: 18,
+            start: (_event, ui) => {
+                styleCompactSortablePlaceholder(ui);
+            },
             stop: () => this.onQrListSort(),
         });
         this.refreshBehaviorSummaries();

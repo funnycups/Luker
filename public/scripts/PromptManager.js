@@ -17,58 +17,11 @@ import { estimateTotalTokensFromCache } from './util/prompt-token-estimate.js';
 import { INJECTION_POSITION, getPromptInjectionPosition } from './prompt-injections.js';
 import { createSingleFlightCoalescer } from './lib/prompt-dry-run-coalescer.js';
 import { applyFilteredPromptDrag } from './lib/prompt-order-drag.js';
-
-const SORTABLE_HANDLE_BATCH_PATCHED = Symbol('lukerSortableHandleBatchPatched');
-
-/**
- * Patches jQuery UI Sortable's `_setHandleClassName` once so handle class
- * tracking adds all handles in a single batch instead of invoking
- * `this._addClass` per item (which calls `jQuery.uniqueSort` /
- * `compareDocumentPosition` O(n^2 log n) times and runs twice inside `_create`).
- */
-function ensureSortableHandleClassBatching() {
-    const $fn = globalThis.jQuery ?? (typeof $ === 'function' ? $ : null);
-    const sortableProto = $fn?.ui?.sortable?.prototype;
-    if (!sortableProto || sortableProto[SORTABLE_HANDLE_BATCH_PATCHED]) {
-        return;
-    }
-    sortableProto[SORTABLE_HANDLE_BATCH_PATCHED] = true;
-    sortableProto._setHandleClassName = function batchedSetHandleClassName() {
-        const handles = [];
-        const seen = new Set();
-        for (let i = 0; i < this.items.length; i += 1) {
-            const entry = this.items[i];
-            const handleSelector = entry.instance?.options?.handle;
-            const matched = handleSelector ? entry.item.find(handleSelector) : entry.item;
-            for (let j = 0; j < matched.length; j += 1) {
-                const node = matched[j];
-                if (node && !seen.has(node)) {
-                    seen.add(node);
-                    handles.push(node);
-                }
-            }
-        }
-        const existing = this.element.find('.ui-sortable-handle');
-        if (existing.length === handles.length) {
-            let identical = true;
-            for (let i = 0; i < handles.length; i += 1) {
-                if (existing[i] !== handles[i]) {
-                    identical = false;
-                    break;
-                }
-            }
-            if (identical) {
-                return;
-            }
-        }
-        if (existing.length > 0) {
-            this._removeClass(existing, 'ui-sortable-handle');
-        }
-        if (handles.length > 0) {
-            this._addClass($fn(handles), 'ui-sortable-handle');
-        }
-    };
-}
+import {
+    ensureSortableHandleClassBatching,
+    resolveSortableAppendTarget,
+    styleCompactSortablePlaceholder,
+} from './lib/sortable-helpers.js';
 
 function debouncePromise(func, delay) {
     let timeoutId;
@@ -98,24 +51,6 @@ function buildPromptManagerDragHelper(item) {
         transform: 'rotate(1deg)',
     });
     return helper;
-}
-
-function stylePromptManagerDragPlaceholder(ui) {
-    const placeholder = ui?.placeholder;
-    if (!placeholder?.length) {
-        return;
-    }
-
-    placeholder.css({
-        height: '4px',
-        'min-height': '4px',
-        visibility: 'visible',
-        border: '0',
-        'border-radius': '999px',
-        background: 'var(--SmartThemeQuoteColor)',
-        opacity: '0.7',
-        margin: '8px 0',
-    });
 }
 
 function setInjectionDepthOrderDisplay(depthBlock, orderBlock, isVisible) {
@@ -5295,6 +5230,19 @@ class PromptManager {
         // on stop unless the user actually dropped into that group.
         let dragAutoExpandedGroupIds = null;
         let dragStartedInSearchMode = false;
+        let activeDropTargetGroupEl = null;
+        const setDropTargetGroup = (groupId) => {
+            const safeId = groupId ? String(groupId).replace(/"/g, '\\"') : '';
+            const nextEl = safeId
+                ? listNode.querySelector(`li.prompt-manager-group[data-pm-group-id="${safeId}"]`)
+                : null;
+            if (nextEl === activeDropTargetGroupEl) {
+                return;
+            }
+            activeDropTargetGroupEl?.classList.remove('is-drop-target');
+            nextEl?.classList.add('is-drop-target');
+            activeDropTargetGroupEl = nextEl;
+        };
 
         $(listSelector).sortable({
             delay: this.configuration.sortableDelay,
@@ -5302,7 +5250,7 @@ class PromptManager {
             // Measuring display:none rows makes jQuery temporarily change their styles.
             items: `.${this.configuration.prefix}prompt_manager_prompt_draggable:not(.prompt-manager-group-child-hidden)`,
             helper: (_event, ui) => buildPromptManagerDragHelper(ui),
-            appendTo: document.body,
+            appendTo: resolveSortableAppendTarget(listNode),
             tolerance: 'pointer',
             forcePlaceholderSize: false,
             placeholder: 'prompt-manager-sortable-placeholder',
@@ -5312,7 +5260,7 @@ class PromptManager {
             scrollSpeed: 18,
             start: (_event, ui) => {
                 this._isDragging = true;
-                stylePromptManagerDragPlaceholder(ui);
+                styleCompactSortablePlaceholder(ui);
                 dragStartedInSearchMode = Boolean(String(this.promptListSearchQuery || '').trim());
 
                 // Auto-expand every collapsed group so the sortable can
@@ -5344,25 +5292,13 @@ class PromptManager {
                 // Highlight the group whose body currently contains the
                 // placeholder so the user has a clear "you are dropping
                 // into this group" affordance.
-                const groupId = this._resolvePlaceholderGroupId(ui.placeholder);
-                const $list = $(listSelector);
-                $list.find('li.prompt-manager-group.is-drop-target').removeClass('is-drop-target');
-                if (groupId) {
-                    const safeId = String(groupId).replace(/"/g, '\\"');
-                    $list.find(`li.prompt-manager-group[data-pm-group-id="${safeId}"]`).addClass('is-drop-target');
-                }
+                setDropTargetGroup(this._resolvePlaceholderGroupId(ui.placeholder));
             },
             change: (_event, ui) => {
                 // Same as `over` but fires whenever the placeholder moves
                 // (including within the same connected list), which is
                 // what actually happens in a single flat sortable.
-                const groupId = this._resolvePlaceholderGroupId(ui.placeholder);
-                const $list = $(listSelector);
-                $list.find('li.prompt-manager-group.is-drop-target').removeClass('is-drop-target');
-                if (groupId) {
-                    const safeId = String(groupId).replace(/"/g, '\\"');
-                    $list.find(`li.prompt-manager-group[data-pm-group-id="${safeId}"]`).addClass('is-drop-target');
-                }
+                setDropTargetGroup(this._resolvePlaceholderGroupId(ui.placeholder));
             },
             beforeStop: (_event, ui) => {
                 // Snapshot which group the drop landed in *before* the
@@ -5373,8 +5309,7 @@ class PromptManager {
             stop: () => {
                 this._isDragging = false;
                 this.#clearDragHold();
-                const $list = $(listSelector);
-                $list.find('li.prompt-manager-group.is-drop-target').removeClass('is-drop-target');
+                setDropTargetGroup(null);
 
                 const shouldRerender = Boolean(this._dragDidMutate);
 

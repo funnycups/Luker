@@ -19,6 +19,12 @@ import { FILTER_TYPES, FILTER_STATES, DEFAULT_FILTER_STATE, isFilterState, Filte
 
 import { groupCandidatesFilter, groupMembersFilter, groups, selected_group } from './group-chats.js';
 import { download, onlyUnique, parseJsonFile, uuidv4, getSortableDelay, flashHighlight, equalsIgnoreCaseAndAccents, includesIgnoreCaseAndAccents, removeFromArray, getFreeName, debounce, findChar, escapeHtml } from './utils.js';
+import {
+    buildCompactSortableDragHelper,
+    ensureSortableHandleClassBatching,
+    resolveSortableAppendTarget,
+    styleCompactSortablePlaceholder,
+} from './lib/sortable-helpers.js';
 import { destroyLukerSelect, enhanceLukerSelect, syncLukerSelect } from './lens-shared/select.js';
 import { power_user } from './power-user.js';
 import { SlashCommandParser } from './slash-commands/SlashCommandParser.js';
@@ -1735,9 +1741,15 @@ async function onViewTagsListClick() {
     });
 
     printViewTagList(tagContainer);
-    makeTagListDraggable(tagContainer);
 
-    await callGenericPopup(html, POPUP_TYPE.TEXT, null, { allowVerticalScrolling: true, wide: true, large: true });
+    const popup = new Popup(html, POPUP_TYPE.TEXT, null, {
+        allowVerticalScrolling: true,
+        wide: true,
+        large: true,
+    });
+    const popupPromise = popup.show();
+    makeTagListDraggable(tagContainer);
+    await popupPromise;
 }
 
 function makeTagListDraggable(tagContainer) {
@@ -1762,11 +1774,41 @@ function makeTagListDraggable(tagContainer) {
         saveSettingsDebounced();
     };
 
+    ensureSortableHandleClassBatching();
+    const $tagContainer = $(tagContainer);
     // @ts-ignore
-    $(tagContainer).sortable({
+    if ($tagContainer.sortable('instance') !== undefined) {
+        // @ts-ignore
+        $tagContainer.sortable('destroy');
+    }
+
+    // @ts-ignore
+    $tagContainer.sortable({
         delay: getSortableDelay(),
-        stop: () => onTagsSort(),
         handle: '.drag-handle',
+        helper: (_event, ui) => {
+            const itemEl = ui?.get?.(0) || ui?.[0];
+            const nameEl = itemEl?.querySelector?.('.tag_view_name');
+            return buildCompactSortableDragHelper(ui, {
+                className: 'tag-drag-helper',
+                title: nameEl?.textContent,
+                fallbackTitle: 'Tag',
+                badgeBackground: nameEl?.style?.backgroundColor || '',
+                badgeColor: nameEl?.style?.color || '',
+            });
+        },
+        appendTo: resolveSortableAppendTarget($tagContainer[0]),
+        tolerance: 'pointer',
+        forcePlaceholderSize: false,
+        placeholder: 'tag-sortable-placeholder',
+        cursor: 'grabbing',
+        scroll: true,
+        scrollSensitivity: 60,
+        scrollSpeed: 18,
+        start: (_event, ui) => {
+            styleCompactSortablePlaceholder(ui);
+        },
+        stop: () => onTagsSort(),
     });
 }
 

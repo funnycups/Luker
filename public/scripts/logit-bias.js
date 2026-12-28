@@ -1,6 +1,13 @@
 import { saveSettingsDebounced } from '../script.js';
 import { getTextTokens } from './tokenizers.js';
 import { getSortableDelay, uuidv4 } from './utils.js';
+import {
+    buildCompactSortableDragHelper,
+    ensureSortableHandleClassBatching,
+    formatLogitBiasDragTitle,
+    resolveSortableAppendTarget,
+    styleCompactSortablePlaceholder,
+} from './lib/sortable-helpers.js';
 
 export const BIAS_CACHE = new Map();
 
@@ -25,6 +32,8 @@ export function displayLogitBias(logitBias, containerSelector) {
         }
     }
 
+    ensureSortableHandleClassBatching();
+
     // Check if a sortable instance exists
     if (list.sortable('instance') !== undefined) {
         // Destroy the instance
@@ -35,6 +44,27 @@ export function displayLogitBias(logitBias, containerSelector) {
     list.sortable({
         delay: getSortableDelay(),
         handle: '.drag-handle',
+        helper: (_event, ui) => {
+            const itemEl = ui?.get?.(0) || ui?.[0];
+            const text = itemEl?.querySelector?.('.logit_bias_text')?.value;
+            const value = itemEl?.querySelector?.('.logit_bias_value')?.value;
+            return buildCompactSortableDragHelper(ui, {
+                className: 'logit-bias-drag-helper',
+                title: formatLogitBiasDragTitle(text, value),
+                fallbackTitle: 'Logit Bias',
+            });
+        },
+        appendTo: resolveSortableAppendTarget(list[0]),
+        tolerance: 'pointer',
+        forcePlaceholderSize: false,
+        placeholder: 'logit-bias-sortable-placeholder',
+        cursor: 'grabbing',
+        scroll: true,
+        scrollSensitivity: 60,
+        scrollSpeed: 18,
+        start: (_event, ui) => {
+            styleCompactSortablePlaceholder(ui);
+        },
         stop: function () {
             const order = [];
             list.children().each(function () {
@@ -59,6 +89,10 @@ export function createNewLogitBiasEntry(logitBias, containerSelector) {
     logitBias.push(entry);
     BIAS_CACHE.delete(containerSelector);
     createLogitBiasListItem(entry, logitBias, containerSelector);
+    const list = $(containerSelector).find('.logit_bias_list');
+    if (list.sortable('instance') !== undefined) {
+        list.sortable('refresh');
+    }
     saveSettingsDebounced();
 }
 

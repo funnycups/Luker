@@ -94,6 +94,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Merged built-in head stylesheets into immutable bundles, deferred collapsed settings drawer selector enhancement alongside Workbench, TTS provider, and Image Generation studio module loading, and optimized long-chat progressive rendering, off-screen message isolation, and over-budget streaming frame throttling.
 - Deferred loading of heavy backend dependencies and low-frequency routes until first use, bundled mobile server code with per-target runtime pruning, moved mobile bootstrap logging to asynchronous writes with V8 compile caching, and skipped compression on non-immutable direct loopback responses.
 - Added a cross-platform C++20 native core linked into mobile builds with embedded SQLite, SIMD JSONL chat parsing and search, native PNG, JPEG, and WebP image processing with character card chunk handling, native BPE and SentencePiece tokenization, and native S3 sync verification and Git object reads, defaulting fresh mobile installs to SQLite storage.
+- Optimized drag-and-drop sorting in Quick Reply, Tag Management, and Logit Bias lists with compact drag previews, thin drop indicators, and batched handle initialization.
 
 ### Connections & Models
 
