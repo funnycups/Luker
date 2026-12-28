@@ -42,7 +42,6 @@ const SETTINGS_PREFIXES = [
     'movingUI/',
     'QuickReplies/',
     'backgrounds/',
-    'states/',
     'extensions/',
 ];
 
@@ -70,6 +69,7 @@ function classifyReconcileCategories(owner, touched) {
         directoryRelativePrefix(root, dirs.worlds, 'worlds/'),
     ];
     const groupPrefix = directoryRelativePrefix(root, dirs.groups, 'groups/');
+    const globalStatesPrefix = directoryRelativePrefix(root, dirs.states, 'states/');
     const chatPrefixes = [
         directoryRelativePrefix(root, dirs.chats, 'chats/'),
         directoryRelativePrefix(root, dirs.groupChats, 'group chats/'),
@@ -88,7 +88,6 @@ function classifyReconcileCategories(owner, touched) {
         directoryRelativePrefix(root, dirs.movingUI, 'movingUI/'),
         directoryRelativePrefix(root, dirs.quickreplies, 'QuickReplies/'),
         directoryRelativePrefix(root, dirs.backgrounds, 'backgrounds/'),
-        directoryRelativePrefix(root, dirs.states, 'states/'),
         directoryRelativePrefix(root, dirs.extensions, 'extensions/'),
     ];
 
@@ -104,6 +103,8 @@ function classifyReconcileCategories(owner, touched) {
             categories.add('groups');
         } else if (chatPrefixes.some(prefix => matchesPrefix(normalized, prefix))) {
             categories.add('chats');
+        } else if (matchesPrefix(normalized, globalStatesPrefix) || matchesPrefix(normalized, 'states/')) {
+            categories.add('global-states');
         } else if (settingsPrefixes.some(prefix => matchesPrefix(normalized, prefix))) {
             categories.add('settings');
         } else {

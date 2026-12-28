@@ -19,7 +19,7 @@ import { createMemoryIndex } from '../../../src/skills/memory-index.js';
 import { setSkillMemoryIndexInvalidator } from '../../../src/skills/index-invalidation.js';
 import { ensureRecentChatIndex } from '../../../src/chats/recent-index.js';
 import { runSyncCycle } from '../../../src/sync/pipeline/cycle.js';
-import { runAfterReconcile, runBeforeSnapshot } from '../../../src/sync/pipeline/sync-hooks.js';
+import { getLiveReconcileState, resetLiveReconcileState, runAfterReconcile, runBeforeSnapshot } from '../../../src/sync/pipeline/sync-hooks.js';
 import { withWriterLock, setDirtyListener, getGateState } from '../../../src/sync/in-progress-gate.js';
 import { readBlobBytes, readCommitFiles } from '../../../src/sync/pipeline/git-tree.js';
 import { DirectoryBackend } from '../_lib/directory-backend.js';
@@ -122,6 +122,25 @@ describe('character cache and skill memory index invalidation across sync', () =
             await runSyncCycle(makeSyncCtx(harness, remote, owner, ['skills']));
             await pendingRebuild;
             expect(memoryIndex.getVisible({})).toEqual([]);
+        } finally {
+            peer.cleanup();
+        }
+    });
+
+    test('reconciled global state updates classify as global-states rather than settings', async () => {
+        resetLiveReconcileState(harness.handle);
+        const peer = makeDevice({ remoteDir: remote.remoteDir, categories: ['global-states'] });
+        try {
+            const payload = JSON.stringify({ version: 2, sessions: [{ id: 's1', kind: 'ask', title: 'Synced ask', updatedAt: 100 }] });
+            peer.write('states/workbench_sessions.json', payload);
+            await runSyncCycle(peer.ctx);
+
+            const beforeSeq = getLiveReconcileState(harness.handle).liveReconcileSeq;
+            await runSyncCycle(makeSyncCtx(harness, remote, owner, ['global-states']));
+
+            const liveState = getLiveReconcileState(harness.handle);
+            expect(liveState.liveReconcileSeq).toBe(beforeSeq + 1);
+            expect(liveState.lastReconcileCategories).toEqual(['global-states']);
         } finally {
             peer.cleanup();
         }
