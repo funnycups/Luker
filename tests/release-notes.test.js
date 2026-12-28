@@ -98,6 +98,39 @@ describe('release-notes.sh', () => {
         expect(result.stdout).toContain('Luker-3.0.1-rc.1-ios-lite-unsigned.ipa');
     });
 
+    it('preserves overview bullets and shifts headings inside collapsible <details> blocks', () => {
+        const changelog = createTempChangelog([
+            '---',
+            'outline: 2',
+            '---',
+            '',
+            '# Changelog',
+            '',
+            '## v2.12.0 (2026-12-28)',
+            '',
+            '- **Performance**: Reduced startup latency and memory usage.',
+            '',
+            '<details>',
+            '<summary>Detailed changes</summary>',
+            '',
+            '### Platform',
+            '',
+            '- Deferred heavy scripts.',
+            '',
+            '</details>',
+            '',
+            '**Full Changelog**: https://github.com/funnycups/Luker/compare/v2.11.0...v2.12.0',
+            '',
+        ].join('\n'));
+
+        const result = runReleaseNotes(['v2.12.0', changelog]);
+
+        expect(result.status).toBe(0);
+        expect(result.stdout).toContain('- **Performance**: Reduced startup latency and memory usage.');
+        expect(result.stdout).toContain('<details>\n<summary>Detailed changes</summary>\n\n## Platform\n\n- Deferred heavy scripts.\n\n</details>');
+        expect(result.stdout).toContain('**Full Changelog**: https://github.com/funnycups/Luker/compare/v2.11.0...v2.12.0');
+    });
+
     it('exits with code 2 when no arguments are passed', () => {
         const result = runReleaseNotes([]);
 

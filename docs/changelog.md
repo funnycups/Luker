@@ -1,8 +1,24 @@
+---
+outline: 2
+---
+
 # Changelog
 
 This changelog covers every Luker release, from v1.0.0 to the current development version.
 
 ## Unreleased
+
+- **Unified AI Assistant & Workbench**: Consolidated Q&A, AI Iteration, Completion Preset Assistant, and Character Editor Assistant into AI Assistant with a sandboxed virtual filesystem, live UI sync, inline diffs, cross-reload undo, context compaction, custom tools, file attachments, completion notices, automatic performance diagnostics, and conversation import and export.
+- **Performance, Memory & Load Optimization**: Switched SQLite, MySQL, and PostgreSQL storage for chats, settings, and World Info to incremental records, linked a C++20 native core into mobile builds with SQLite as the default, added memory-budgeted caches, on-demand WebP delivery, off-screen image hibernation, deferred automatic backups, and on-demand loading for heavy frontend and backend modules.
+- **UI, Themes & Authoring Refresh**: Reorganized User Settings by task and separated theme styles from per-role reading typography with font management and live previews, added offline LaTeX math rendering, tool-based multi-draft Impersonate, pinch-to-zoom image previews, single-chunk Character Card V3 storage and export dialogs, and a visual server config center.
+- **Connections, Models & Multimodal Support**: Added image tool results, native main-chat document attachments, unified custom Base URLs and keyless endpoints across providers, and a synced global Background auxiliary tab while fixing reasoning replay, tool signatures, proxy isolation, and profile switching.
+- **Image Generation Upgrades**: Redesigned Image Generation settings by backend capability, added native resolution tiers alongside NovelAI Diffusion V5 and Precise Reference, and fixed aspect ratio handling, background aborts, and Workbench freezes.
+- **Atomic Storage, Sync & Trash Recovery**: Moved core character, chat, World Info, preset, and theme lifecycle operations to atomic server actions with short-term trash undo, enhanced LAN pairing and keyed sync conflict merging, and resolved database backup, Clean-Up, and sync stall bugs.
+- **Client App Improvements**: Added selectable data directories and stronger background keep-alive for Android Full, exposed iOS Full data in the Files app and USB sharing, and fixed system bar theming, popup windows, and authenticated iOS downloads.
+- **World Info, Presets & Upstream Sync**: Tracked SillyTavern 1.20.1, redesigned lorebook binding dialogs, tightened multi-user static asset and hidden-file access, and fixed Prompt Manager filter dragging, card-bound preset conflicts, and preset-switch lag.
+
+<details>
+<summary>Detailed changes</summary>
 
 ### Documentation
 
@@ -220,7 +236,18 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Fixed file downloads in the iOS app failing on HTTP-authenticated servers, clearing saved HTTP authentication credentials on subsequent requests, opening downloadable attachments in place of the page, saving error responses as files, or overwriting concurrent downloads with identical filenames.
 - Strengthened Android background keep-alive during active generations and background tasks with non-intrusive silent audio playback, CPU and Wi-Fi wake locks, persistent renderer priority, and paused background animations.
 
+</details>
+
 ## v2.11.0-beta.1 (2026-12-15)
+
+- **Modular Workbench & Easy Onboarding**: Extracted Workbench into a toggleable built-in extension with Easy and Expert modes, first-launch onboarding, Quick Setup, Feature quick controls across Orchestration, Memory Graph, Web Search, and Image Generation, and Q&A Proposed changes cards.
+- **Config Management, Preset Packs & Built-In Presets**: Added the API & Presets page with inline connection editing, the Feature presets library, transactional Config snapshot backups, sanitized Preset Packs, read-only built-in presets, and collapsible preset groups.
+- **Client Apps & Lite Editions**: Launched remote-only Lite editions for Android, iOS, and HarmonyOS alongside iOS Lock Screen and Dynamic Island Live Activities, iPad multi-size window support, desktop context menus, and unified diagnostics capture.
+- **Connection, Media & UI Reliability**: Simplified Connection Profile dialogs and fixed stale parameters on switch, dropped media attachments, Gemini web search with function calling errors, mobile keyboard reflow lag, out-of-bounds floating windows, and blocking preset loads.
+- **Orchestration & Memory Graph Integration**: Added quick tier switching with automatic background task handoff between Orchestrator and Memory Graph and fixed director preset interference, loop replay loss, and plain-text tool injection.
+
+<details>
+<summary>Detailed changes</summary>
 
 ### Documentation
 
@@ -357,9 +384,22 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Added per-generation read-only Chat Completion preset overrides via `llmPresetName` and `llmPresetOverride` on `Generate`, `generateQuietPrompt`, `sendOpenAIRequest`, and `GENERATION_AFTER_COMMANDS` parameters.
 - Added `resolveTaskAi`, `getFrontendLogsSnapshot`, `getLastItemizedPromptParams`, `wasFirstRunAtBoot`, `registerStartupOnboardingPrompt`, `completeOnboardingPrompt`, `themes.list`, `themes.getActive`, and `themes.delete` on `Luker.getContext`.
 
+</details>
+
 **Full Changelog**: https://github.com/funnycups/Luker/compare/v2.10.0...v2.11.0-beta.1
 
 ## v2.10.0 (2026-12-01)
+
+- **Unified Update Channels & System Proxy Forwarding**: Unified stable, beta, and dev update channels with in-app release notes across web, Docker, desktop, and mobile, added desktop install and data directory setup, and forwarded host system proxies across platforms.
+- **Performance & Memory Efficiency**: Migrated to lightweight on-demand tokenizers across server and browser, optimized character cards, large World Info, Prompt Manager, settings saves, macro lexing, S3 sync, and bounded caches, and trimmed mobile bundle sizes.
+- **Connection, Streaming & Tool-Calling Fixes**: Added ultra-high reasoning effort for Google AI Studio and Vertex AI and fixed streaming truncation, thought signatures, stale native blocks, and structured JSON parsing across Claude, Gemini, and Cohere.
+- **Themes, Visuals & Notifications**: Added a dark-adaptive Luker logo, set Lens with automatic color scheme as the default theme, refined auto-expanding input and toast countdown bars, and upgraded the chat illustration lightbox.
+- **Regex Diagnostics, Memory Graph & Extensions**: Added in-place AI diagnosis with sandbox testing for slow regexes, enabled multi-turn tool continuation in Memory Graph, and fixed hidden-floor state drift plus Git and non-Git extension update handling.
+- **Storage, Clean-Up & Secret Hardening**: Added keep-latest and cap-based backup clean-up actions and fixed leftover database files, concurrent chat overwrites, lost extension Git metadata on restore, and secret leakage in logs.
+- **Server Plugin Host API**: Introduced a typed host context API for server plugins covering users, chats, character cards, storage, and secrets.
+
+<details>
+<summary>Detailed changes</summary>
 
 ### Documentation
 
@@ -510,9 +550,22 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Optimized macro lexing by coalescing consecutive non-delimiter text runs and fixed stack overflows when evaluating very long macro variable values.
 - Replaced inline-style CSS parent selectors with explicit state hooks to reduce interface style recalculation overhead.
 
+</details>
+
 **Full Changelog**: https://github.com/funnycups/Luker/compare/v2.9.0...v2.10.0
 
 ## v2.9.0 (2026-11-28)
+
+- **New Workbench & Shared Run Panel**: Launched the floating Workbench window with read-only Q&A, unified AI iteration workspaces, live behavior summaries, and a shared Run panel while embedding Multi-Agent Orchestrator and Memory Graph management.
+- **AI Illustration & Image Studio**: Added automatic and manual chat illustrations, freeform Image Studio, a global character library, cross-backend reference images, and ComfyUI workflow AI iteration while removing ComfyUI timeouts.
+- **Native Clients & Unified Account Center**: Launched native iOS, HarmonyOS, and desktop apps alongside encrypted S3 Sync, global state storage, a unified Account window, npm CLI distribution, and SillyTavern 1.19.1 alignment.
+- **Connections, Models & Streaming Tool Previews**: Added support for new flagship models, decoupled reasoning effort from thought visibility, unified plain-text function calling on the server, and added live streaming tool-argument previews, Claude server-tool auto-continue, and additional search providers.
+- **Memory Graph & Request Inspector Overhaul**: Consolidated Memory Graph compression into a single summary tier with redesigned extraction cadence and concurrent mode, and upgraded Request Inspector with strict protocol parsing, plain-text tool diagnostics, abort controls, and image previews.
+- **Themes, Notifications, Keep-Alive & Startup Speed**: Added declarative theme palettes with Lens, a stackable notification engine, Picture-in-Picture keep-alive, and a post-update modal while accelerating startup via ETag caching and deferred loading.
+- **Reliability & Security Hardening**: Resolved data consistency and security bugs across backups, SQL and LAN sync, group chats, character replacement, World Info, presets, skills, regexes, and third-party extensions while blocking oversized unauthenticated payloads.
+
+<details>
+<summary>Detailed changes</summary>
 
 ### Documentation
 
@@ -728,6 +781,8 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Fixed <span v-pre>`{{each}}`</span> rendering nothing for inline JSON literals containing <span v-pre>`}}`</span> or ending right before closing braces, such as <span v-pre>`{{each::{"a":1,"b":2}}}`</span>, and fixed token count estimation erroring when a tokenizer fails to load.
 - Fixed built-in extension translations overriding core UI and other extensions, aligned Chinese UI names for Memory Graph and Multi-Agent Orchestrator, fixed missing content in long mobile extension drawers, and fixed **Auth & Limits** admin tab alignment, while skipping empty blur layers when Blur Strength is set to zero.
 
+</details>
+
 ### New Contributors
 * @MCSeekeri made their first contribution in https://github.com/funnycups/Luker/pull/44
 * @AX995 made their first contribution in https://github.com/funnycups/Luker/pull/49
@@ -739,6 +794,16 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 **Full Changelog**: https://github.com/funnycups/Luker/compare/v2.8.0...v2.9.0
 
 ## v2.8.0 (2026-10-01)
+
+- **SQL Storage Engines & LAN Sync**: Added SQLite, MySQL, and PostgreSQL storage engines with resumable migration, cross-mode backup conversion, Storage Inspector, and incremental LAN Sync with per-file conflict resolution.
+- **Orchestrator & Memory Graph Expansion**: Added built-in director presets, preset-scoped skills, custom tool authoring in Iteration Studio, a graph revision workbench, plotline nodes, crawl extraction mode, and persistent injection lookback controls.
+- **Unified Generation & Protocol Support**: Added OpenAI Responses, unified generation pipelines and cross-turn thinking replay, moved token counting to background workers, and added per-profile timeouts and retries, auto-continue on truncation, WebSocket auto-reconnect, and TTS NPC dialogue attribution.
+- **Iteration Studio & Card Management**: Added durable tool-call replay, diff cards, on-demand field reads, and explicit errors in Iteration Studio alongside multi-preset card bindings, message-anchored prompts, local-binding preservation on card replace, and chat merge and split.
+- **Request Inspector, World Info & Auth Polish**: Displayed reasoning blocks, signatures, embedding, and rerank traffic with automatic retention clean-up in Request Inspector, redesigned mobile World Info editing, and refined OAuth initialization and translations.
+- **Mobile Keep-Alive, Crash Diagnostics & Upstream Sync**: Added Android crash diagnostics bundles, crash-loop safe mode, native downloads, and mobile Picture-in-Picture and audio keep-alive alongside SillyTavern 1.19.0 alignment.
+
+<details>
+<summary>Detailed changes</summary>
 
 ### Multi-Agent Orchestrator
 
@@ -960,6 +1025,8 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Fixed chat metadata assignment and chat-scoped variable persistence.
 - Floor state now exposes a log size accessor.
 
+</details>
+
 ### New Contributors
 * @hershalakenya519-arch made their first contribution in https://github.com/funnycups/Luker/pull/17
 * @Illustar0 made their first contribution in https://github.com/funnycups/Luker/pull/25
@@ -973,6 +1040,13 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 **Full Changelog**: https://github.com/funnycups/Luker/compare/v2.7.0...v2.8.0
 
 ## v2.7.0 (2026-06-13)
+
+- **Orchestrator Preset Libraries & Run Panel**: Added global and character-scoped preset libraries across all orchestration modes, replaced trace popups with the live streaming Run panel, and added subagent regex search, global lorebook editing, and immediate stop handling.
+- **Performance & Startup Responsiveness**: Moved long-prompt token counting off the blocking path, made startup version checks non-blocking, and improved chat view and Prompt Manager responsiveness.
+- **Diagnostics & Stability Fixes**: Moved debug export bundling to the server with full Request Inspector history, hardened floor-state corruption recovery, and fixed Memory Graph floor anchoring, Claude prompt caching, and World Info drawer resets.
+
+<details>
+<summary>Detailed changes</summary>
 
 ### Multi-Agent Orchestration
 
@@ -1024,6 +1098,8 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Added documentation on authoring custom orchestration tools.
 - Added a recipe "Customize per-card orchestration" walking through three actions — generate a card-specific orchestration from one sentence, use simulation and annotation to mark clichés and unexpected output so the studio can refine the orchestration, and have the AI write a custom tool that validates output format.
 
+</details>
+
 ### New Contributors
 * @1362278443 made their first contribution in https://github.com/funnycups/Luker/pull/12
 
@@ -1038,6 +1114,15 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 **Full Changelog**: https://github.com/funnycups/Luker/compare/v2.6.0...v2.6.1
 
 ## v2.6.0 (2026-06-07)
+
+- **Skills Subsystem & Custom Orchestrator Tools**: Introduced global, character, and preset-scoped skills with bundled writing skills, opened custom tool registration and per-agent tool overrides across all orchestration modes, and added World Info diff editing in Iteration Studio.
+- **Sandboxed Simulation Review**: Added silent generation simulation across Multi-Agent Orchestrator and card and preset assistants with full chain inspection, triggered lorebooks, and inline annotations fed back into AI iteration.
+- **Client-Side Tokenizers & Performance**: Moved major JSON and SentencePiece tokenizers to the browser for instant counting, freed detached list DOM nodes, and made regex sections independently collapsible.
+- **Immersive Mode, Mobile & Backup UX**: Synced immersive mode state across devices with an on-screen exit control, improved Android back navigation, crash stack capture, and authenticated streaming downloads, and added per-file backup restore progress.
+- **Core Stability Fixes**: Fixed multi-source streaming state crosstalk, takeover swipes, variable shorthand logging, Memory Graph corruption recovery, and extension load ordering.
+
+<details>
+<summary>Detailed changes</summary>
 
 ### Highlights
 
@@ -1111,6 +1196,8 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 - Added trilingual extension-API docs under docs/development/extension-api/ covering character-overrides, the Skill iteration-studio surface, and the full character-editor-assistant API; the repo also picked up a lint that forbids plugins from importing each other or the core directly — they must go through the three-layer getContext() / getExtensionApi() surface.
 
+</details>
+
 **Full Changelog**: https://github.com/funnycups/Luker/compare/v2.5.1...v2.6.0
 
 ## v2.5.1 (2026-05-27)
@@ -1126,6 +1213,13 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 **Full Changelog**: https://github.com/funnycups/Luker/compare/v2.5.0...v2.5.1
 
 ## v2.5.0 (2026-05-27)
+
+- **Built-In plugin-only Preset & Guides**: Added the plugin-only preset decoupling roleplay context from plugin tasks alongside quick import and help buttons next to preset selectors.
+- **Memory Graph & Orchestrator Summary Quality**: Rewrote event summary and topic merging guidelines, added pre-creation node deduplication checks, and fixed Memory Graph branch tracking and director trace chat binding.
+- **Preset Iteration, Performance & Mobile UX**: Expanded editable preset fields for Iteration AI, synced Android system bar colors with themes, added backup upload progress, and fixed mobile iteration dialog layout and long macro argument freezes.
+
+<details>
+<summary>Detailed changes</summary>
 
 ### Presets & help guides
 
@@ -1169,6 +1263,8 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 - Fixed long stuttering when STscript parses long parameters (extremely long base64, commands containing many pipes).
 
+</details>
+
 **Full Changelog**: https://github.com/funnycups/Luker/compare/v2.4.1...v2.5.0
 
 ## v2.4.1 (2026-05-26)
@@ -1180,6 +1276,13 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 **Full Changelog**: https://github.com/funnycups/Luker/compare/v2.4.0...v2.4.1
 
 ## v2.4.0 (2026-05-25)
+
+- **Multi-Agent Recipes & Tool Permissions**: Launched the Recipes walkthrough section for end-to-end multi-agent setup, added independent per-agent tool permissions, and refined the split-pane trace modal.
+- **Iteration Dialog & Preset Assistant Upgrades**: Fixed post-approval stalls and missing edit feedback in iteration dialogs, added identifier-targeted prompt editing in Preset Assistant, refined orchestration optimization guidance, and fixed preset cloning.
+- **Memory Graph Persistence Fixes**: Resolved silent state rollback after reloads across extraction, compaction, and editor writes, surfaced persistence failure toasts, and enabled incremental vector index syncing across reloads.
+
+<details>
+<summary>Detailed changes</summary>
 
 ### Documentation
 
@@ -1215,9 +1318,19 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Fixed an occasional "Chat patch conflict" on chat save that previously needed an auto-retry to go through.
 - Fixed the CardApp third-party `sendMessage` silent option not actually being silent — messages still entered chat history; it now genuinely runs quietly and returns the AI's reply as a string to the caller.
 
+</details>
+
 **Full Changelog**: https://github.com/funnycups/Luker/compare/v2.3.0...v2.4.0
 
 ## v2.3.0 (2026-05-25)
+
+- **Unified AI Iteration Dialog**: Shipped a shared split-pane AI iteration dialog across Preset Assistant, Memory Graph, Multi-Agent Orchestrator, Character Editor, and CardApp Studio with inline diffs, tool toggles, lorebook reads, and automatic continuation.
+- **Orchestrator & Memory Graph Advances**: Redesigned orchestration notes, added an intent scout subagent, exposed Memory Graph read, write, and compaction APIs, refined extraction prompts, and sped up mobile Memory Graph imports.
+- **CardApp, Announcements & Self-Registration**: Added path-based variable operations, World Info viewing and recursion editing in Character Editor, administrator in-app announcements, and optional user self-registration.
+- **Reliability, Observability & UX Fixes**: Hardened chat saving, added per-profile automatic request retries, full frontend log capture, Request Inspector endpoint fingerprints, and Claude and Gemini prompt cache toggles while fixing layout and localization bugs.
+
+<details>
+<summary>Detailed changes</summary>
 
 ### AI iteration popup
 
@@ -1286,6 +1399,8 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Fix backdrop bleed-through making popup content blurry while scrolling.
 - Fix script-set reverse proxy being overridden by the base URL.
 
+</details>
+
 **Full Changelog**: https://github.com/funnycups/Luker/compare/v2.2.2...v2.3.0
 
 ## v2.2.2 (2026-05-18)
@@ -1304,6 +1419,16 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 **Full Changelog**: https://github.com/funnycups/Luker/compare/v2.2.0...v2.2.1
 
 ## v2.2.0 (2026-05-17)
+
+- **Director Mode & Cascading Tools**: Introduced Director orchestration mode bypassing main LLM dispatch, added layered tool permissions across all orchestration modes, expanded runtime traces, and fixed tool-name compatibility and mode override bugs.
+- **Connection Manager & Model Picker Overhaul**: Unified Base URL and reverse proxy settings into the API Endpoint drawer, added per-profile RPM rate limiting with live countdowns, dedicated Embedding and Rerank tabs, and input-driven model pickers.
+- **Character, CardApp & Iteration Framework APIs**: Added data-driven character updates, strict extension field replacement, the reusable Iteration Studio shell, public message takeover APIs, floor-scoped variable writes, auto-apply toggles, and auxiliary lorebook reads.
+- **Streaming Tasks & Recovery Improvements**: Added streaming task generation for OpenAI-family sources with per-plugin toggles, enabled default macro substitution for task messages, upgraded generation recovery to SSE streaming with inline reply previews, and fixed multi-provider non-streaming responses.
+- **Save, Memory Graph & Backup Safety**: Surfaced chat write conflicts with debounced metadata saves, added per-type Memory Graph extraction cadence, protected overwrite backup restores with snapshot rollback, and validated server configs before save.
+- **Server & Android Hardening**: Prevented silent backend crashes from log serialization and unhandled rejections, parallelized extension activation, added Android crash exit capture, and fixed Windows updater execution.
+
+<details>
+<summary>Detailed changes</summary>
 
 ### Multi-Agent Orchestrator
 
@@ -1431,6 +1556,8 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Documentation: five new extension-API reference pages (World Info, Characters, Slash Commands, Macros & Variables, UI & Popups), with existing pages expanded across chat lifecycle, swipe API, extension prompts, media helpers, prompt envelope inspection, reasoning helpers, settings views, low-level generation primitives, service classes, i18n, settings storage, debug and scraper registration, tokenization, utilities, and symbols / constants. A new basics/macros guide ships across en / zh-CN / zh-TW. All changes mirrored to all three locales.
 - Documentation: clicking the top nav on a zh-CN / zh-TW docs page no longer drops the reader on the English version — nav, sidebar, doc footer, outline, search labels, footer, and UI strings now live in per-locale `themeConfig`. A full triple-language audit also caught and fixed `changelog.md` being entirely zh-CN under an English title, plus four cross-language internal links in `memory-graph.md`.
 
+</details>
+
 **Full Changelog**: https://github.com/funnycups/Luker/compare/v2.1.2...v2.2.0
 
 ## v2.1.2 (2026-05-10)
@@ -1448,6 +1575,13 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 **Full Changelog**: https://github.com/funnycups/Luker/compare/v2.1.0...v2.1.1
 
 ## v2.1.0 (2026-05-09)
+
+- **Full-Stack CardApp Studio Editing**: Enabled character-scoped regex, Memory Graph, and Multi-Agent Orchestrator editing inside CardApp Studio alongside error logs, session history, and chat World Info APIs.
+- **Unified Vector Config & Memory Graph Tools**: Added shared Embedding and retrieval settings in the API drawer for Vector Storage and Memory Graph, manual vector recomputation, and web search tools in loop mode.
+- **Macros, Token Estimation & Performance Fixes**: Added object traversal in variable macros and frontend token estimation, reduced extension update check traffic, and fixed preset editing lag, plain-text function calling, and mobile preset group rendering.
+
+<details>
+<summary>Detailed changes</summary>
 
 - **Variable macros support iterating over objects**
 - **CardApp Studio allows operations on regex, memory-graph data, and multi-agent orchestration at the character card level.**
@@ -1468,9 +1602,22 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Loop orchestration mode can now call search tools from the search plugin
 - Added a front-end token estimation feature
 
+</details>
+
 **Full Changelog**: https://github.com/funnycups/Luker/compare/v2.0.0...v2.1.0
 
 ## v2.0.0 (2026-05-07)
+
+- **Official Documentation Site**: Launched the official Luker documentation site covering core guides, built-in plugins, CardApp authoring, and frontend and server plugin references.
+- **CardApp, Studio & Preset Assistant**: Introduced the CardApp frontend character card standard, the AI-assisted CardApp Studio editor, and Completion Preset Assistant for guided preset and lorebook maintenance.
+- **Floor State, Per-Message Variables & Memory Graph**: Added floor-aligned state and per-message variable tracking that rewind with deletes and swipes, upgraded Memory Graph with hybrid recall and schema migration, and added Orchestrator loop mode.
+- **Presets, Prompts & World Info Overhaul**: Added collapsible nested preset and prompt groups, multi-lorebook binding, a bulk World Info field editor, deletion undo toasts, and decoupled presets from connection profiles.
+- **WebSocket Proxy, Diagnostics & Security**: Added an auto-retrying WebSocket proxy tunnel, Request Inspector, reranking and Jina AI embeddings, redacted debug log exports, slow-regex protection, and random initial admin passwords.
+- **UI, Performance & Mobile Refinements**: Modernized dialogs and drawers, added frontend performance sampling, smoothed long-chat and preset editing responsiveness, and improved mobile keyboards, small-screen modals, and the Android client.
+- **Upstream Sync & Architecture Cleanup**: Synced with SillyTavern 1.18, moved character storage to V2-first with a unified generation layer, removed deprecated extensions and fallbacks, and fixed major save and streaming bugs.
+
+<details>
+<summary>Detailed changes</summary>
 
 ### ★ Documentation
 
@@ -1721,6 +1868,8 @@ https://luker.cups.moe/guide/authentication.html
 - Drop the world-info string fallback in favor of entry arrays
 - Split monolithic extensions into internal modules
 
+</details>
+
 ### New Contributors
 
 * @Youzini-afk made their first contribution in https://github.com/funnycups/Luker/pull/1
@@ -1968,6 +2117,14 @@ https://luker.cups.moe/guide/authentication.html
 
 ## v1.21.0 (2026-03-07)
 
+- **Unified Plain-Text Function Calling Runtime**: Standardized core and extension function calling with a main-chat plain-text toggle in the API drawer and consistent streaming and multi-tool replay.
+- **Decoupled Web Search & Orchestrator Upgrades**: Separated web search from Orchestrator with DuckDuckGo support and Character Editor integration, and added node search, research viewers, and editable orchestration results.
+- **Memory Graph Persistence & Stability**: Added incremental operation logs, chat baseline import, default character traits, configurable recall injection depth, and stronger rollback and abort handling.
+- **LAN Migration & Core Polish**: Added secure LAN backup migration alongside World Info hook improvements, shared plugin lorebooks, regex list refreshes, and post-abort generation continuation.
+
+<details>
+<summary>Detailed changes</summary>
+
 - Refresh regex script list when opening the drawer
 - Stabilize image generation tracking and clear the generation toast after the last active job stops.
 - Keep API profile stable when switching chat presets
@@ -1997,6 +2154,8 @@ https://luker.cups.moe/guide/authentication.html
 - Use shared plugin lorebooks and refresh lorebook list after runtime creation
 - Add a safe LAN migration flow for user backup, and clear the progress toast before download.
 - Continue generation after plugin aborts and abort in-flight backend requests on client cancel
+
+</details>
 
 **Full Changelog**: https://github.com/funnycups/Luker/compare/v1.20.0...v1.21.0
 
@@ -2106,6 +2265,14 @@ https://luker.cups.moe/guide/authentication.html
 
 ## v1.12.0 (2026-02-23)
 
+- **Macros 2.0 Migration & Large-Chat Rendering**: Completed the Macros 2.0 engine migration and significantly improved message rendering, batch prepending, and edit performance in large chats.
+- **Image & Media Pipeline Expansion**: Added Z.AI GLM-Image and stable-diffusion.cpp backends, generation progress and abort improvements, updated Pollinations APIs, and upgraded background media metadata and sorting.
+- **Model, Vector & Compatibility Additions**: Added Claude Opus 4.6, NanoGPT and Moonshot reasoning controls, configurable Gemini thought signatures, vector storage slash commands, and plugin authentication fixes.
+- **Upstream SillyTavern Sync**: Integrated upstream SillyTavern updates including pinned recent chats, HTTP Basic Auth fixes, configurable CORS, character update APIs, and improved cross-message search.
+
+<details>
+<summary>Detailed changes</summary>
+
 - Improve orchestrator character-scope handling.
 - Stay compatible with scripts and plugins that rely on the old timing.
 - Fix authentication issues in API preset used by plugins
@@ -2206,6 +2373,8 @@ https://luker.cups.moe/guide/authentication.html
 - https://github.com/SillyTavern/SillyTavern/commit/26d495f45
 - https://github.com/SillyTavern/SillyTavern/commit/6f5032f20
 - https://github.com/SillyTavern/SillyTavern/commit/bee4d9a81
+
+</details>
 
 **Full Changelog**: https://github.com/funnycups/Luker/compare/v1.11.0...v1.12.0
 
@@ -2345,6 +2514,14 @@ https://luker.cups.moe/guide/authentication.html
 
 ## v1.0.0 (2026-02-20)
 
+- **Incremental Patch Storage & Card-Scoped Bindings**: Switched core saves and World Info to patch-first updates to save bandwidth and prevent overwrites, decoupled chat completion and API presets, and added portable character-scoped persona and preset bindings.
+- **Built-In Authoring & Memory Suite**: Launched Multi-Agent Orchestrator, Memory Graph, Character Editor Assistant, post-replace World Info merge guidance, and World Info activation tracing.
+- **Android Client & Mobile Capabilities**: Added Luker Android app support with native file picking, download handling, permission bridges, and in-app extension installation.
+- **Multi-User Auth & Backup**: Added GitHub and Discord OAuth sign-in, user storage quotas, and selective category backup and restore.
+
+<details>
+<summary>Detailed changes</summary>
+
 ### Core optimizations
 
 - Switched major save flows to a patch-first model (RFC 6902), significantly reducing repeated full-file rewrites and network traffic usage.
@@ -2377,3 +2554,5 @@ https://luker.cups.moe/guide/authentication.html
 ### Backup & restore
 
 - Added built-in Backup/Restore with selectable data categories.
+
+</details>
