@@ -4,15 +4,18 @@ import path from 'node:path';
 import express from 'express';
 
 import { PUBLIC_DIRECTORIES } from '../constants.js';
+import { tryServeImageVariant } from '../media/image-variants.js';
 import { extensionsEnabledFeatureGuard } from '../middleware/extensions-enabled-guard.js';
 import { invalidateFirefoxCache, isPathUnderParent, resolveExtensionFile, setUserFileHeaders } from '../util.js';
 
 /**
  * Creates a route handler for serving files from a specific directory.
  * @param {(req: import('express').Request) => string} directoryFn A function that returns the directory path to serve files from
+ * @param {object} [options]
+ * @param {string | null} [options.imageVariantScope=null] Route scope for transparent WebP/width variant negotiation (`null` bypasses negotiation)
  * @returns {import('express').RequestHandler}
  */
-function createRouteHandler(directoryFn) {
+function createRouteHandler(directoryFn, { imageVariantScope = null } = {}) {
     return async (req, res) => {
         if (req.method !== 'GET' && req.method !== 'HEAD') {
             return res.sendStatus(405);
@@ -27,6 +30,17 @@ function createRouteHandler(directoryFn) {
             const exists = fs.existsSync(fullPath);
             if (!exists) {
                 return res.sendStatus(404);
+            }
+
+            if (imageVariantScope) {
+                const served = await tryServeImageVariant(req, res, {
+                    fullPath,
+                    relPath: filePath,
+                    scope: imageVariantScope,
+                });
+                if (served) {
+                    return;
+                }
             }
 
             invalidateFirefoxCache(filePath, req, res);
@@ -80,11 +94,11 @@ function createExtensionsRouteHandler(directoryFn) {
  * Express router for serving files from the user's directories.
  */
 export const router = express.Router();
-router.use('/backgrounds/*', createRouteHandler(req => req.user.directories.backgrounds));
+router.use('/backgrounds/*', createRouteHandler(req => req.user.directories.backgrounds, { imageVariantScope: 'backgrounds' }));
 router.use('/characters/*', createRouteHandler(req => req.user.directories.characters));
-router.use('/User%20Avatars/*', createRouteHandler(req => req.user.directories.avatars));
-router.use('/assets/*', createRouteHandler(req => req.user.directories.assets));
-router.use('/user/images/*', createRouteHandler(req => req.user.directories.userImages));
+router.use('/User%20Avatars/*', createRouteHandler(req => req.user.directories.avatars, { imageVariantScope: 'avatars' }));
+router.use('/assets/*', createRouteHandler(req => req.user.directories.assets, { imageVariantScope: 'assets' }));
+router.use('/user/images/*', createRouteHandler(req => req.user.directories.userImages, { imageVariantScope: 'userImages' }));
 router.use('/user/files/*', createRouteHandler(req => req.user.directories.files));
 router.use('/user/fonts/*', createRouteHandler(req => req.user.directories.fonts));
 router.use('/scripts/extensions/third-party/*', extensionsEnabledFeatureGuard, createExtensionsRouteHandler(req => req.user.directories.extensions));

@@ -12,6 +12,7 @@ import { humanizedDateTime } from './RossAscends-mods.js';
 import { deleteMediaFromServer } from './chats.js';
 import { createIdempotencyHeaders } from './lib/idempotency.js';
 import { setElementVisible } from './lens-shared/deferred-ui-refresh.js';
+import { buildDisplayImageUrl } from './util/image-variant-url.js';
 
 const BG_METADATA_KEY = 'custom_background';
 const LIST_METADATA_KEY = 'chat_backgrounds';
@@ -75,6 +76,67 @@ const THUMBNAIL_STORAGE = localforage.createInstance({ name: 'SillyTavern_Thumbn
  * @type {Map<string, string>}
  */
 const THUMBNAIL_BLOBS = new Map();
+
+/**
+ * Stores a thumbnail blob URL in the in-memory cache, revoking any previously
+ * cached object URL for the same background key.
+ * @param {string} key Background key
+ * @param {string} blobUrl Object URL to cache
+ * @returns {string} Cached object URL
+ */
+function setThumbnailBlob(key, blobUrl) {
+    const previousUrl = THUMBNAIL_BLOBS.get(key);
+    if (previousUrl && previousUrl !== blobUrl) {
+        URL.revokeObjectURL(previousUrl);
+    }
+    THUMBNAIL_BLOBS.set(key, blobUrl);
+    return blobUrl;
+}
+
+/**
+ * Revokes and removes a cached thumbnail blob URL for a background key.
+ * @param {string} key Background key
+ */
+function revokeThumbnailBlob(key) {
+    const previousUrl = THUMBNAIL_BLOBS.get(key);
+    if (!previousUrl) {
+        return;
+    }
+    URL.revokeObjectURL(previousUrl);
+    THUMBNAIL_BLOBS.delete(key);
+}
+
+const CSS_SINGLE_URL_RE = /^\s*url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s'"]+))\s*\)\s*$/i;
+
+/**
+ * Applies viewport-sized `?w=` display variant parameters to the URL inside a
+ * single CSS `url(...)` value for `#bg1`, leaving non-URL values and ineligible
+ * sources untouched.
+ * @param {string} cssValue CSS `background-image` value
+ * @returns {string}
+ */
+function buildBackgroundDisplayCssValue(cssValue) {
+    if (typeof cssValue !== 'string') {
+        return cssValue;
+    }
+    const match = CSS_SINGLE_URL_RE.exec(cssValue);
+    if (!match) {
+        return cssValue;
+    }
+    const rawUrl = match[1] ?? match[2] ?? match[3] ?? '';
+    const maxCssWidth = Math.max(window.innerWidth || 0, window.innerHeight || 0);
+    if (maxCssWidth <= 0) {
+        return cssValue;
+    }
+    const displayUrl = buildDisplayImageUrl(rawUrl, {
+        maxCssWidth,
+        dpr: window.devicePixelRatio || 1,
+    });
+    if (displayUrl === rawUrl) {
+        return cssValue;
+    }
+    return `url("${displayUrl}")`;
+}
 
 const THUMBNAIL_CONFIG = {
     width: 160,
@@ -318,7 +380,7 @@ async function forceSetBackground(backgroundInfo) {
  * @param {string} url CSS `url()` value of the background
  */
 function showBackgroundImage(url) {
-    $('#bg1').css('background-image', url);
+    $('#bg1').css('background-image', buildBackgroundDisplayCssValue(url));
     if (url !== shownBackgroundUrl) {
         shownBackgroundUrl = url;
         eventSource.emit(event_types.BACKGROUND_CHANGED, url);
@@ -499,6 +561,8 @@ async function onCopyToSystemBackgroundClick(e) {
 
         const result = await response.json();
         const copiedName = result?.name || bgNames.newBg;
+        revokeThumbnailBlob(copiedName);
+        revokeThumbnailBlob(bgNames.oldBg);
         setBackground(copiedName, generateUrlParameter(copiedName, false));
         await refreshBackgrounds();
         highlightNewBackground(copiedName);
@@ -533,8 +597,7 @@ async function getThumbnailFromStorage(bg, isCustom) {
     const savedBlob = await THUMBNAIL_STORAGE.getItem(bg);
     if (savedBlob) {
         const savedBlobUrl = URL.createObjectURL(savedBlob);
-        THUMBNAIL_BLOBS.set(bg, savedBlobUrl);
-        return savedBlobUrl;
+        return setThumbnailBlob(bg, savedBlobUrl);
     }
 
     try {
@@ -549,14 +612,12 @@ async function getThumbnailFromStorage(bg, isCustom) {
         const thumbnailBlob = await fetch(thumbnailBase64).then(res => res.blob());
         await THUMBNAIL_STORAGE.setItem(bg, thumbnailBlob);
         const blobUrl = URL.createObjectURL(thumbnailBlob);
-        THUMBNAIL_BLOBS.set(bg, blobUrl);
-        return blobUrl;
+        return setThumbnailBlob(bg, blobUrl);
     } catch (error) {
         console.error('Error fetching thumbnail, fallback image will be used:', error);
         const fallbackBlob = PNG_PIXEL_BLOB;
         const fallbackBlobUrl = URL.createObjectURL(fallbackBlob);
-        THUMBNAIL_BLOBS.set(bg, fallbackBlobUrl);
-        return fallbackBlobUrl;
+        return setThumbnailBlob(bg, fallbackBlobUrl);
     }
 }
 
@@ -613,6 +674,9 @@ async function onRenameBackgroundClick(e) {
     });
 
     if (response.ok) {
+        await THUMBNAIL_STORAGE.removeItem(bgNames.oldBg);
+        revokeThumbnailBlob(bgNames.oldBg);
+        revokeThumbnailBlob(bgNames.newBg);
         await refreshBackgrounds();
         highlightNewBackground(bgNames.newBg);
     } else {
@@ -712,6 +776,8 @@ async function onDeleteBackgroundClick(e) {
         }
 
         if (isCustom) {
+            await THUMBNAIL_STORAGE.removeItem(bg);
+            revokeThumbnailBlob(bg);
             if (deleteFromServer) {
                 await deleteMediaFromServer(bg);
             }
@@ -1000,8 +1066,13 @@ export async function getBackgrounds() {
         if (response.ok) {
             const { images, config } = await response.json();
             Object.assign(THUMBNAIL_CONFIG, config);
-            cachedSystemBackgrounds = images;
             const existingFiles = new Set(images.map(x => x.filename));
+            for (const prev of cachedSystemBackgrounds) {
+                if (!existingFiles.has(prev.filename)) {
+                    revokeThumbnailBlob(prev.filename);
+                }
+            }
+            cachedSystemBackgrounds = images;
             for (const selectedFile of selectedSystemBackgroundFiles) {
                 if (!existingFiles.has(selectedFile)) {
                     selectedSystemBackgroundFiles.delete(selectedFile);
@@ -1054,6 +1125,12 @@ async function refreshBackgrounds() {
             const { images, config } = await response.json();
             Object.assign(THUMBNAIL_CONFIG, config);
 
+            const nextFiles = new Set(images.map(x => x.filename));
+            for (const prev of cachedSystemBackgrounds) {
+                if (!nextFiles.has(prev.filename)) {
+                    revokeThumbnailBlob(prev.filename);
+                }
+            }
             cachedSystemBackgrounds = images;
 
             await metadataPromise;
@@ -1787,10 +1864,7 @@ export async function delBackground(bg) {
     }
 
     await THUMBNAIL_STORAGE.removeItem(bg);
-    if (THUMBNAIL_BLOBS.has(bg)) {
-        URL.revokeObjectURL(THUMBNAIL_BLOBS.get(bg));
-        THUMBNAIL_BLOBS.delete(bg);
-    }
+    revokeThumbnailBlob(bg);
 }
 
 /**
@@ -1894,6 +1968,8 @@ async function uploadBackground(formData) {
         }
 
         const bg = await response.text();
+        await THUMBNAIL_STORAGE.removeItem(bg);
+        revokeThumbnailBlob(bg);
         setBackground(bg, generateUrlParameter(bg, false));
         await refreshBackgrounds();
         highlightNewBackground(bg);

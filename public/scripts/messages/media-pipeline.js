@@ -9,9 +9,23 @@ import {
     shouldSoftWrapCodeBlock,
 } from '../lib/code-block-wrap.js';
 import { encodeRelativeMediaUrl } from '../lib/media-inlining.js';
+import {
+    buildDisplayImageUrl,
+    isVariantEligibleImageUrl,
+    stripImageVariantParams,
+} from '../util/image-variant-url.js';
 
 export const MESSAGE_MEDIA_SELECTOR = '.mes_text img, .mes_text video, .mes_media_wrapper img, .mes_media_wrapper video';
 export const MESSAGE_MEDIA_LAZY_ROOT_MARGIN = '200px 0px';
+// Keep decoded RGBA bitmaps resident across 2.5 scroll viewports above and below
+// the visible chat window so fast scrolling stays smooth while older offscreen
+// chat images release decoded bitmap memory.
+export const MESSAGE_MEDIA_HIBERNATION_ROOT_MARGIN = '250% 0px';
+
+const NON_HIBERNATABLE_SCHEME_RE = /^(?:blob|data):/i;
+// Typical narrow mobile viewport width used only when #chat and window report
+// no positive layout width yet (e.g. detached/hidden container during first render).
+const FALLBACK_CHAT_VIEWPORT_CSS_WIDTH = 480;
 
 const CODE_WRAP_ICON_SVG = '<svg class="code-action-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4h11"/><path d="M2.5 8h8a2.25 2.25 0 0 1 0 4.5H8.5"/><path d="M10.25 10.75L8.25 12.5l2 1.75"/><path d="M2.5 12.5h3.25"/></svg>';
 /**
@@ -181,6 +195,9 @@ export function getMediaIndex(mes) {
  */
 export function createMessageMediaPipeline(host) {
     let messageMediaObserver = null;
+    let observedLazyRoot = null;
+    let messageMediaHibernationObserver = null;
+    let observedHibernationRoot = null;
     let messageMediaMutationObserver = null;
 
     /**
@@ -198,7 +215,7 @@ export function createMessageMediaPipeline(host) {
      * @returns {boolean}
      */
     function isMessageMediaLazyLoadEnabled() {
-        return host.getPowerUser().message_media_lazy_load && typeof globalThis.IntersectionObserver === 'function';
+        return Boolean(host.getPowerUser().message_media_lazy_load && typeof globalThis.IntersectionObserver === 'function');
     }
 
     /**
@@ -208,6 +225,263 @@ export function createMessageMediaPipeline(host) {
      */
     function shouldSkipMessageMediaLazyLoad(element) {
         return Boolean(element.closest?.('[data-no-lazy-media]'));
+    }
+
+    /**
+     * Determines whether an element resides inside an iframe context rather than
+     * the main document.
+     * @param {Element} element Media element
+     * @returns {boolean}
+     */
+    function isInsideIframe(element) {
+        if (element.closest?.('iframe')) {
+            return true;
+        }
+        const ownerDoc = element.ownerDocument;
+        if (ownerDoc && typeof document !== 'undefined' && ownerDoc !== document) {
+            return true;
+        }
+        const ownerWin = ownerDoc?.defaultView;
+        if (ownerWin && typeof globalThis.window !== 'undefined' && ownerWin !== globalThis.window) {
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Resolves the current chat container display CSS width for variant bucketing.
+     * @returns {number}
+     */
+    function getChatDisplayCssWidth() {
+        const chatEl = host.getChatElement()?.get?.(0) || null;
+        return chatEl?.clientWidth || globalThis.window?.innerWidth || FALLBACK_CHAT_VIEWPORT_CSS_WIDTH;
+    }
+
+    /**
+     * Resolves the width-bucketed display URL for an eligible message image and
+     * preserves the normalized original URL in `dataset.originalSrc` without
+     * overwriting an existing value.
+     * @param {HTMLImageElement} imageElement
+     * @param {string} rawSource
+     * @returns {string}
+     */
+    function resolveImageDisplaySource(imageElement, rawSource) {
+        if (!rawSource || shouldSkipMessageMediaLazyLoad(imageElement) || isInsideIframe(imageElement)) {
+            return rawSource;
+        }
+        if (!isVariantEligibleImageUrl(rawSource)) {
+            return rawSource;
+        }
+
+        const originalUrl = stripImageVariantParams(rawSource);
+        if (!imageElement.dataset.originalSrc) {
+            imageElement.dataset.originalSrc = originalUrl;
+        }
+
+        return buildDisplayImageUrl(originalUrl, {
+            maxCssWidth: getChatDisplayCssWidth(),
+            dpr: globalThis.window?.devicePixelRatio || 1,
+        });
+    }
+
+    /**
+     * Restores any temporary inline aspect-ratio/width placeholder box applied
+     * during offscreen bitmap hibernation.
+     * @param {HTMLImageElement} imageElement
+     */
+    function clearHibernationPlaceholderBox(imageElement) {
+        if (imageElement.dataset.lukerHibernatedBox !== '1') {
+            return;
+        }
+        imageElement.style.aspectRatio = imageElement.dataset.lukerPrevAspectRatio || '';
+        imageElement.style.width = imageElement.dataset.lukerPrevWidth || '';
+        delete imageElement.dataset.lukerPrevAspectRatio;
+        delete imageElement.dataset.lukerPrevWidth;
+        delete imageElement.dataset.lukerHibernatedBox;
+    }
+
+    /**
+     * Checks all four safety guards required before releasing an offscreen
+     * image's decoded bitmap.
+     * @param {HTMLImageElement} imageElement
+     * @returns {boolean}
+     */
+    function canHibernateImage(imageElement) {
+        if (!(imageElement instanceof HTMLImageElement) || !imageElement.isConnected) {
+            return false;
+        }
+        if (shouldSkipMessageMediaLazyLoad(imageElement) || isInsideIframe(imageElement)) {
+            return false;
+        }
+        if (imageElement.dataset.lukerHibernatedSrc || imageElement.dataset.lazyMediaSource) {
+            return false;
+        }
+        const currentAttrSrc = imageElement.getAttribute('src');
+        if (!currentAttrSrc) {
+            return false;
+        }
+        if (NON_HIBERNATABLE_SCHEME_RE.test(currentAttrSrc) || NON_HIBERNATABLE_SCHEME_RE.test(imageElement.currentSrc || '')) {
+            return false;
+        }
+        return Boolean(imageElement.complete && imageElement.naturalWidth > 0 && imageElement.naturalHeight > 0);
+    }
+
+    /**
+     * Releases the browser's decoded RGBA bitmap for a far-offscreen image while
+     * preserving layout geometry to prevent scroll jump.
+     * @param {HTMLImageElement} imageElement
+     */
+    function hibernateOffscreenImage(imageElement) {
+        if (!canHibernateImage(imageElement)) {
+            return;
+        }
+
+        const currentSrc = imageElement.getAttribute('src');
+        if (!currentSrc) {
+            return;
+        }
+
+        if (imageElement.dataset.lukerHibernatedBox !== '1') {
+            imageElement.dataset.lukerPrevAspectRatio = imageElement.style.aspectRatio || '';
+            imageElement.dataset.lukerPrevWidth = imageElement.style.width || '';
+            imageElement.dataset.lukerHibernatedBox = '1';
+
+            if (!imageElement.style.aspectRatio) {
+                imageElement.style.aspectRatio = `${imageElement.naturalWidth} / ${imageElement.naturalHeight}`;
+            }
+            if (!imageElement.style.width) {
+                const rect = imageElement.getBoundingClientRect?.();
+                if (rect && rect.width > 0) {
+                    imageElement.style.width = `${Math.round(rect.width)}px`;
+                }
+            }
+        }
+
+        imageElement.dataset.lukerHibernatedSrc = currentSrc;
+        imageElement.removeAttribute('src');
+    }
+
+    /**
+     * Restores a hibernated image immediately once it re-enters the buffer zone.
+     * @param {HTMLImageElement} imageElement
+     */
+    function restoreHibernatedImage(imageElement) {
+        const hibernatedSrc = imageElement.dataset.lukerHibernatedSrc;
+        if (!hibernatedSrc) {
+            return;
+        }
+
+        delete imageElement.dataset.lukerHibernatedSrc;
+        imageElement.setAttribute('src', hibernatedSrc);
+
+        if (imageElement.dataset.lukerHibernatedBox === '1') {
+            const releasePlaceholder = () => {
+                if (!imageElement.dataset.lukerHibernatedSrc) {
+                    clearHibernationPlaceholderBox(imageElement);
+                }
+            };
+            if (imageElement.complete && imageElement.naturalWidth > 0) {
+                releasePlaceholder();
+            } else {
+                imageElement.addEventListener('load', releasePlaceholder, { once: true });
+                imageElement.addEventListener('error', releasePlaceholder, { once: true });
+            }
+        }
+    }
+
+    /**
+     * Gets the shared wide-margin observer responsible for offscreen bitmap
+     * hibernation and restoration when lazy loading is enabled.
+     * @returns {IntersectionObserver|null}
+     */
+    function getMessageMediaHibernationObserver() {
+        const IntersectionObserverCtor = globalThis.IntersectionObserver;
+        if (!isMessageMediaLazyLoadEnabled() || typeof IntersectionObserverCtor !== 'function') {
+            if (messageMediaHibernationObserver) {
+                messageMediaHibernationObserver.disconnect();
+                messageMediaHibernationObserver = null;
+                observedHibernationRoot = null;
+            }
+            return null;
+        }
+
+        const chatRoot = host.getChatElement()?.get?.(0) || null;
+        if (messageMediaHibernationObserver && observedHibernationRoot === chatRoot) {
+            return messageMediaHibernationObserver;
+        }
+
+        if (messageMediaHibernationObserver) {
+            messageMediaHibernationObserver.disconnect();
+        }
+
+        observedHibernationRoot = chatRoot;
+        messageMediaHibernationObserver = new IntersectionObserverCtor((entries, activeObserver) => {
+            for (const entry of entries) {
+                const target = entry.target;
+                if (!(target instanceof HTMLImageElement)) {
+                    continue;
+                }
+                if (!target.isConnected) {
+                    activeObserver.unobserve(target);
+                    continue;
+                }
+                if (entry.isIntersecting) {
+                    restoreHibernatedImage(target);
+                } else {
+                    hibernateOffscreenImage(target);
+                }
+            }
+        }, {
+            root: chatRoot,
+            rootMargin: MESSAGE_MEDIA_HIBERNATION_ROOT_MARGIN,
+            threshold: 0,
+        });
+
+        return messageMediaHibernationObserver;
+    }
+
+    /**
+     * Registers an eligible connected image with the offscreen hibernation observer.
+     * @param {HTMLImageElement} imageElement
+     */
+    function observeImageForHibernation(imageElement) {
+        if (!imageElement.isConnected || shouldSkipMessageMediaLazyLoad(imageElement) || isInsideIframe(imageElement)) {
+            return;
+        }
+        getMessageMediaHibernationObserver()?.observe(imageElement);
+    }
+
+    /**
+     * Unobserves any managed media nodes detached from the chat DOM.
+     * @param {Node} node
+     */
+    function unobserveRemovedMediaTree(node) {
+        if (!(node instanceof Element)) {
+            return;
+        }
+        if (!messageMediaObserver && !messageMediaHibernationObserver) {
+            return;
+        }
+        for (const mediaEl of getMessageMediaTargets(node)) {
+            messageMediaObserver?.unobserve(mediaEl);
+            messageMediaHibernationObserver?.unobserve(mediaEl);
+        }
+    }
+
+    /**
+     * Disconnects all observers owned by this media pipeline instance.
+     */
+    function disconnectObservers() {
+        messageMediaObserver?.disconnect();
+        messageMediaObserver = null;
+        observedLazyRoot = null;
+
+        messageMediaHibernationObserver?.disconnect();
+        messageMediaHibernationObserver = null;
+        observedHibernationRoot = null;
+
+        messageMediaMutationObserver?.disconnect();
+        messageMediaMutationObserver = null;
     }
 
     /**
@@ -251,9 +525,11 @@ export function createMessageMediaPipeline(host) {
         }
 
         if (isImage) {
-            if (target.getAttribute('src') !== sourceUrl) {
-                target.setAttribute('src', sourceUrl);
+            const displaySource = resolveImageDisplaySource(target, sourceUrl);
+            if (target.getAttribute('src') !== displaySource) {
+                target.setAttribute('src', displaySource);
             }
+            observeImageForHibernation(target);
         } else {
             target.preload = target.dataset.lazyMediaPreload || 'metadata';
             if (target.getAttribute('src') !== sourceUrl) {
@@ -277,18 +553,32 @@ export function createMessageMediaPipeline(host) {
      */
     function getMessageMediaObserver() {
         const IntersectionObserverCtor = globalThis.IntersectionObserver;
-        if (messageMediaObserver || typeof IntersectionObserverCtor !== 'function') {
+        if (typeof IntersectionObserverCtor !== 'function') {
+            return null;
+        }
+
+        const chatRoot = host.getChatElement()?.get?.(0) || null;
+        if (messageMediaObserver && observedLazyRoot === chatRoot) {
             return messageMediaObserver;
         }
 
-        messageMediaObserver = new IntersectionObserverCtor((entries) => {
+        if (messageMediaObserver) {
+            messageMediaObserver.disconnect();
+        }
+
+        observedLazyRoot = chatRoot;
+        messageMediaObserver = new IntersectionObserverCtor((entries, activeObserver) => {
             for (const entry of entries) {
+                if (!entry.target.isConnected) {
+                    activeObserver.unobserve(entry.target);
+                    continue;
+                }
                 if (entry.isIntersecting) {
                     activateDeferredMessageMedia(entry.target);
                 }
             }
         }, {
-            root: host.getChatElement().get(0) || null,
+            root: chatRoot,
             rootMargin: MESSAGE_MEDIA_LAZY_ROOT_MARGIN,
             threshold: 0.01,
         });
@@ -306,6 +596,8 @@ export function createMessageMediaPipeline(host) {
         delete element.dataset.lazyMediaActive;
 
         if (element instanceof HTMLImageElement) {
+            delete element.dataset.lukerHibernatedSrc;
+            clearHibernationPlaceholderBox(element);
             element.removeAttribute('src');
         } else {
             element.dataset.lazyMediaPreload = 'metadata';
@@ -334,24 +626,61 @@ export function createMessageMediaPipeline(host) {
 
         applyMessageMediaHints(target);
 
-        const resolvedSource = sourceUrl || target.dataset.lazyMediaSource || target.getAttribute('src') || target.currentSrc;
-        if (!resolvedSource) {
+        if (isImage && target.dataset.lukerHibernatedSrc && !sourceUrl) {
+            if (!shouldSkipMessageMediaLazyLoad(target) && isMessageMediaLazyLoadEnabled()) {
+                observeImageForHibernation(target);
+                return;
+            }
+            restoreHibernatedImage(target);
+        }
+
+        const rawSource = sourceUrl
+            || target.dataset.lazyMediaSource
+            || (isImage ? target.dataset.src : '')
+            || target.getAttribute('src')
+            || target.currentSrc;
+        if (!rawSource) {
             return;
         }
 
+        const resolvedSource = isImage
+            ? resolveImageDisplaySource(target, rawSource)
+            : rawSource;
+
+        if (isImage && target.dataset.src && !sourceUrl && !target.getAttribute('src')) {
+            target.dataset.src = resolvedSource;
+        }
+
         if (shouldSkipMessageMediaLazyLoad(target) || !isMessageMediaLazyLoadEnabled()) {
+            if (!isMessageMediaLazyLoadEnabled() && messageMediaHibernationObserver) {
+                messageMediaHibernationObserver.disconnect();
+                messageMediaHibernationObserver = null;
+                observedHibernationRoot = null;
+            }
             activateDeferredMessageMedia(target);
             if (isImage) {
-                target.setAttribute('src', resolvedSource);
+                delete target.dataset.lukerHibernatedSrc;
+                clearHibernationPlaceholderBox(target);
+                if (target.getAttribute('src') !== resolvedSource) {
+                    target.setAttribute('src', resolvedSource);
+                }
             } else {
                 target.preload = 'metadata';
-                target.setAttribute('src', resolvedSource);
+                if (target.getAttribute('src') !== resolvedSource) {
+                    target.setAttribute('src', resolvedSource);
+                }
                 target.load();
             }
             return;
         }
 
         if (preserveExistingSource && (target.getAttribute('src') || target.currentSrc)) {
+            if (isImage) {
+                if (target.getAttribute('src') !== resolvedSource) {
+                    target.setAttribute('src', resolvedSource);
+                }
+                observeImageForHibernation(target);
+            }
             return;
         }
 
@@ -407,6 +736,9 @@ export function createMessageMediaPipeline(host) {
 
         messageMediaMutationObserver = new MutationObserverCtor((mutations) => {
             for (const mutation of mutations) {
+                for (const node of mutation.removedNodes) {
+                    unobserveRemovedMediaTree(node);
+                }
                 for (const node of mutation.addedNodes) {
                     if (node instanceof Element) {
                         enhanceMessageMediaTree(node, { preserveExistingSource: true });
@@ -813,6 +1145,10 @@ export function createMessageMediaPipeline(host) {
         applyMessageMediaHints,
         activateDeferredMessageMedia,
         getMessageMediaObserver,
+        getMessageMediaHibernationObserver,
+        hibernateOffscreenImage,
+        restoreHibernatedImage,
+        disconnectObservers,
         deferMessageMediaLoad,
         prepareMessageMediaElement,
         getMessageMediaTargets,

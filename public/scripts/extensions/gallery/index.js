@@ -20,6 +20,7 @@ import { t, translate } from '../../i18n.js';
 import { Popup } from '../../popup.js';
 import { deleteMediaFromServer } from '../../chats.js';
 import { MEDIA_REQUEST_TYPE, VIDEO_EXTENSIONS } from '../../constants.js';
+import { buildDisplayImageUrl } from '../../util/image-variant-url.js';
 
 const isVideo = (/** @type {string} */ url) => VIDEO_EXTENSIONS.some(ext => new RegExp(`.${ext}$`, 'i').test(url));
 const extensionName = 'gallery';
@@ -143,6 +144,12 @@ async function getGalleryItems(url) {
             } catch (error) {
                 console.error('Failed to generate video thumbnail for gallery:', error);
             }
+        } else {
+            // Gallery tiles render at 150px height; 160px CSS width targets the 320px bucket at up to 2x DPR.
+            item.srct = buildDisplayImageUrl(item.src, {
+                maxCssWidth: 160,
+                dpr: globalThis.window?.devicePixelRatio || 1,
+            });
         }
 
         items.push(item);

@@ -7,6 +7,7 @@ import { openNativePopupDialog, getTopmostNativePopupDialog } from './popup-dial
 import { attachImageZoomPan } from './image-zoom-pan.js';
 import { translate } from '../i18n.js';
 import { findLoadedStylesheetLink, resolvePublicAssetUrl } from '../util/asset-url.js';
+import { stripImageVariantParams } from '../util/image-variant-url.js';
 
 const LIGHTBOX_CSS_ID = 'luker-image-lightbox-css';
 const ZOOM_STEP_FACTOR = 1.35;
@@ -112,8 +113,9 @@ export function openImageLightbox({
     host = null,
     onClose = null,
 } = {}) {
-    const url = String(src || '').trim();
-    if (!url) return null;
+    const rawUrl = String(src || '').trim();
+    if (!rawUrl) return null;
+    const url = stripImageVariantParams(rawUrl);
 
     const targetHost = host || globalThis.document?.body;
     const doc = targetHost?.ownerDocument || globalThis.document;
@@ -211,6 +213,8 @@ export function openImageLightbox({
         cleanedUp = true;
         doc.removeEventListener('keydown', onKeydown);
         zoomPan?.destroy();
+        img.src = '';
+        img.removeAttribute('src');
         onClose?.();
     };
 

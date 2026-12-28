@@ -15,6 +15,7 @@ import { resolveReplayLoras } from '../lora/tool.js';
 import { filterReplayReferences } from '../capabilities.js';
 import { attachImageZoomPan } from '../../../lib/image-zoom-pan.js';
 import { createZoomResetBadge } from '../../../lib/image-lightbox.js';
+import { stripImageVariantParams } from '../../../util/image-variant-url.js';
 
 export { filterReplayReferences };
 
@@ -430,6 +431,13 @@ export function createIllustrationActions({ context, pipeline, imageService, set
         };
 
         const initial = getActiveEntry();
+        const resolveFullResUrl = (entry) => {
+            const isClickedEntry = entry.messageId === messageId && entry.record.id === record.id;
+            const clickedOriginalSrc = isClickedEntry
+                ? String(resolved.element?.dataset?.originalSrc || '').trim()
+                : '';
+            return stripImageVariantParams(clickedOriginalSrc || String(entry.record.imageUrl || '').trim());
+        };
         const hasMultiple = !isFailed && items.length > 1;
         const lockLabel = initial.record.locked ? t`Unlock illustration` : t`Lock illustration`;
         // Failed badges are session-only and have no persisted version tree.
@@ -475,7 +483,7 @@ export function createIllustrationActions({ context, pipeline, imageService, set
                         ${counterHtml}
                         ${prevBtnHtml}
                         <div id="sd_illustration_viewer_media" class="sd_illustration_viewer_media">
-                            <img id="sd_illustration_viewer_img" class="sd_illustration_viewer_img" src="${escapeHtml(initial.record.imageUrl)}" alt="${escapeHtml(initial.record.prompt)}" />
+                            <img id="sd_illustration_viewer_img" class="sd_illustration_viewer_img" src="${escapeHtml(resolveFullResUrl(initial))}" alt="${escapeHtml(initial.record.prompt)}" />
                         </div>
                         ${nextBtnHtml}
                     </div>
@@ -489,6 +497,7 @@ export function createIllustrationActions({ context, pipeline, imageService, set
         let cleanedUp = false;
         let onKeydown = null;
         let zoomPan = null;
+        let viewerImgEl = null;
         const cleanup = () => {
             if (cleanedUp) {
                 return;
@@ -499,6 +508,11 @@ export function createIllustrationActions({ context, pipeline, imageService, set
             }
             zoomPan?.destroy();
             zoomPan = null;
+            if (viewerImgEl) {
+                viewerImgEl.src = '';
+                viewerImgEl.removeAttribute('src');
+                viewerImgEl = null;
+            }
         };
 
         const popupOptions = isFailed
@@ -513,6 +527,7 @@ export function createIllustrationActions({ context, pipeline, imageService, set
             const stageEl = rootEl.querySelector('#sd_illustration_viewer_stage');
             const mediaEl = rootEl.querySelector('#sd_illustration_viewer_media');
             const imgEl = rootEl.querySelector('#sd_illustration_viewer_img');
+            viewerImgEl = imgEl;
             const counterEl = rootEl.querySelector('#sd_illustration_viewer_counter');
             const prevBtnEl = rootEl.querySelector('#sd_illustration_viewer_prev');
             const nextBtnEl = rootEl.querySelector('#sd_illustration_viewer_next');
@@ -551,7 +566,7 @@ export function createIllustrationActions({ context, pipeline, imageService, set
                 const active = getActiveEntry();
                 setZoomed(false);
                 if (imgEl) {
-                    imgEl.setAttribute('src', active.record.imageUrl);
+                    imgEl.setAttribute('src', resolveFullResUrl(active));
                     imgEl.setAttribute('alt', active.record.prompt);
                 }
                 if (promptEl) {
@@ -670,7 +685,7 @@ export function createIllustrationActions({ context, pipeline, imageService, set
                 messageId: active.messageId,
                 record: active.record,
                 prompt: instruction,
-                overrideReferences: [{ imagePath: active.record.imageUrl, role: 'source' }],
+                overrideReferences: [{ imagePath: stripImageVariantParams(active.record.imageUrl), role: 'source' }],
             });
         });
 

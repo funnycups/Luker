@@ -301,12 +301,17 @@ thumbnails:
   # Image format of avatar thumbnails:
   # * "jpg": best compression with adjustable quality, no transparency
   # * "png": preserves transparency but increases filesize by about 100%
+  # * "webp": compact lossy compression with transparency support
   # Changing this only affects new thumbnails. To recreate the old ones, clear out /thumbnails folder in your user data.
   format: "jpg"
-  # JPG thumbnail quality (0-100)
+  # JPG/WebP thumbnail quality (0-100)
   quality: 95
   # Maximum thumbnail dimensions per type [width, height]
   dimensions: { 'bg': [160, 90], 'avatar': [96, 144], 'persona': [96, 144] }
+  # On-the-fly WebP negotiation and discrete width resizing for static user images (zero disk cache)
+  imageVariants:
+    enabled: true
+    webpQuality: 84
 
 # PERFORMANCE-RELATED CONFIGURATION
 performance:
