@@ -1552,17 +1552,12 @@ body .panelControlBar {
 }
 
 /* Defer off-screen layout and paint for historical chat messages while keeping
- * the active tail, animated swipes, search targets, editors, and open action
- * menus uncontained. */
+ * the active tail, animated swipes, and search targets uncontained. Keep
+ * content-visibility steady across inline edits and action menu toggles so
+ * toggling visible -> auto does not reset off-screen skipping on WebKit. */
 #chat > .mes:where(:not(.last_mes):not(.slide):not(.chat_tools_match_active)) {
     content-visibility: auto;
     contain-intrinsic-size: auto 180px;
-}
-
-#chat > .mes:has(.edit_textarea),
-#chat > .mes:has(.reasoning_edit_textarea),
-#chat > .mes:has(.extraMesButtons.visible) {
-    content-visibility: visible;
 }
 
 #chat .mes.selected {
