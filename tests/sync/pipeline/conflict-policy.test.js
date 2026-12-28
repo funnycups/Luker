@@ -316,6 +316,74 @@ describe('conflict policy', () => {
         expect(out.conflicts).toEqual([]);
     });
 
+    test('workbench, CardApp, and AI turn state index conflicts with disjoint additions merge without records', async () => {
+        const wb = sessions => JSON.stringify({ version: 2, sessions }, null, 4);
+        const ca = sessions => JSON.stringify({ version: 2, sessions }, null, 4);
+        const turns = list => JSON.stringify({ version: 1, turns: list }, null, 4);
+        const out = await run(
+            {
+                'states/workbench_sessions.json': wb([{ id: 's0', kind: 'ask', title: 'Base', createdAt: 1, updatedAt: 10 }]),
+                'characters/Seraphina.state.cardapp_studio_sessions.json': ca([{ id: 'c0', summary: 'Base', createdAt: 1, updatedAt: 10 }]),
+                'states/__luker_ai_turn_index.json': turns([{ turnId: 't0', sessionId: 's0', status: 'finalized', updatedAt: '2026-10-01T00:00:00.000Z' }]),
+            },
+            {
+                'states/workbench_sessions.json': wb([
+                    { id: 's1', kind: 'ask', title: 'Desk', createdAt: 2, updatedAt: 20 },
+                    { id: 's0', kind: 'ask', title: 'Base', createdAt: 1, updatedAt: 10 },
+                ]),
+                'characters/Seraphina.state.cardapp_studio_sessions.json': ca([
+                    { id: 'c1', summary: 'Desk', createdAt: 2, updatedAt: 20 },
+                    { id: 'c0', summary: 'Base', createdAt: 1, updatedAt: 10 },
+                ]),
+                'states/__luker_ai_turn_index.json': turns([
+                    { turnId: 't0', sessionId: 's0', status: 'finalized', updatedAt: '2026-10-01T00:00:00.000Z' },
+                    { turnId: 't1', sessionId: 's1', status: 'finalized', updatedAt: '2026-10-01T00:01:00.000Z' },
+                ]),
+            },
+            {
+                'states/workbench_sessions.json': wb([
+                    { id: 's2', kind: 'ask', title: 'Phone', createdAt: 3, updatedAt: 30 },
+                    { id: 's0', kind: 'ask', title: 'Base', createdAt: 1, updatedAt: 10 },
+                ]),
+                'characters/Seraphina.state.cardapp_studio_sessions.json': ca([
+                    { id: 'c2', summary: 'Phone', createdAt: 3, updatedAt: 30 },
+                    { id: 'c0', summary: 'Base', createdAt: 1, updatedAt: 10 },
+                ]),
+                'states/__luker_ai_turn_index.json': turns([
+                    { turnId: 't0', sessionId: 's0', status: 'finalized', updatedAt: '2026-10-01T00:00:00.000Z' },
+                    { turnId: 't2', sessionId: 's2', status: 'finalized', updatedAt: '2026-10-01T00:02:00.000Z' },
+                ]),
+            },
+        );
+        const mergedWb = JSON.parse((await readBlobBytes({ gitdir, oid: out.files.get('states/workbench_sessions.json').oid })).toString('utf8'));
+        expect(mergedWb.sessions.map(s => s.id)).toEqual(['s2', 's1', 's0']);
+        const mergedCa = JSON.parse((await readBlobBytes({ gitdir, oid: out.files.get('characters/Seraphina.state.cardapp_studio_sessions.json').oid })).toString('utf8'));
+        expect(mergedCa.sessions.map(s => s.id)).toEqual(['c2', 'c1', 'c0']);
+        const mergedTurns = JSON.parse((await readBlobBytes({ gitdir, oid: out.files.get('states/__luker_ai_turn_index.json').oid })).toString('utf8'));
+        expect(mergedTurns.turns.map(t => t.turnId)).toEqual(['t0', 't1', 't2']);
+        expect(await records(out.files)).toEqual({});
+        expect(out.conflicts).toEqual([]);
+    });
+
+    test('sd_studio_sessions keeps merged non-conflicting entries in kept and records a conflict when the same ID diverges', async () => {
+        const doc = sessions => JSON.stringify({ version: 1, sessions }, null, 4);
+        const oursStr = doc({ s1: { id: 's1', title: 'Ours' }, s2: { id: 's2', title: 'Desk' } });
+        const theirsStr = doc({ s1: { id: 's1', title: 'Theirs' }, s3: { id: 's3', title: 'Phone' } });
+        const out = await run(
+            { 'states/sd_studio_sessions.json': doc({ s1: { id: 's1', title: 'Base' } }) },
+            { 'states/sd_studio_sessions.json': oursStr },
+            { 'states/sd_studio_sessions.json': theirsStr },
+        );
+        const conflictRecord = (await records(out.files))['states/sd_studio_sessions.json'];
+        expect(conflictRecord).toMatchObject({ ours: oid(oursStr), theirs: oid(theirsStr) });
+        const kept = JSON.parse((await readBlobBytes({ gitdir, oid: conflictRecord.kept })).toString('utf8'));
+        expect(kept.sessions).toEqual({
+            s1: { id: 's1', title: 'Ours' },
+            s2: { id: 's2', title: 'Desk' },
+            s3: { id: 's3', title: 'Phone' },
+        });
+    });
+
     test('a chat ours deleted and the merge restored for a surviving companion is kept whole without a branch', async () => {
         const base = await commitFiles(gitdir, { 'chats/S/c.jsonl': `${header}\nB`, 'chats/S/c.luker-state.mg.json': 'S0' });
         const ours = await commitFiles(gitdir, { 'worlds/w.json': 'W' }, [base], authorForDevice('Desk'));

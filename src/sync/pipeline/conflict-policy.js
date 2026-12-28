@@ -8,6 +8,7 @@ import { CONFLICTS_PATH, NOTICES_PATH, mergeEntryMaps, readEntries, writeEntries
 import { readBlobBytes, readCommitFiles } from './git-tree.js';
 import { mergeStatsDocuments, STATS_PATH } from './stats-merge.js';
 import { IMAGE_METADATA_PATH, mergeImageMetadataDocuments } from './image-metadata-merge.js';
+import { classifyStateIndexPath, mergeStateIndexDocument } from './state-index-merge.js';
 import { serializeImageMetadataIndex } from '../../image-metadata-index.js';
 import { deviceLabelForCommit } from './commit-provenance.js';
 import { buildPresetIdentityView } from '../preset-projection.js';
@@ -105,6 +106,12 @@ export function createConflictPolicy({ directories, now }) {
             } else if (filepath === IMAGE_METADATA_PATH) {
                 const doc = mergeImageMetadataDocuments(...sides.map(parseJson));
                 if (doc) merged = { bytes: Buffer.from(serializeImageMetadataIndex(doc.value)), conflicted: doc.conflicted };
+            } else {
+                const stateKind = classifyStateIndexPath(directories, filepath);
+                if (stateKind) {
+                    const doc = mergeStateIndexDocument(stateKind, ...sides.map(parseJson));
+                    if (doc) merged = { bytes: Buffer.from(JSON.stringify(doc.value, null, 4)), conflicted: doc.conflicted };
+                }
             }
             if (!merged) return false;
             files.set(filepath, { oid: await git.writeBlob({ fs: atomicFs, gitdir, blob: merged.bytes }), mode: oursFiles.get(filepath).mode });

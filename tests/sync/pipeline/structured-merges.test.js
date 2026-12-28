@@ -13,6 +13,9 @@ import { mergeImageMetadataDocuments } from '../../../src/sync/pipeline/image-me
 import { serializeImageMetadataIndex } from '../../../src/image-metadata-index.js';
 import { cleanupOrphanedMetadata, METADATA_CACHE_FILE } from '../../../src/endpoints/image-metadata.js';
 import { mergeStatsDocuments } from '../../../src/sync/pipeline/stats-merge.js';
+import { classifyStateIndexPath, mergeStateIndexDocument } from '../../../src/sync/pipeline/state-index-merge.js';
+import { encodePresetRecordPath } from '../../../src/sync/preset-projection.js';
+import { makeUserDirs } from '../_lib/user-dirs.js';
 
 const SEED_PNG = fs.readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../default/content/default_Seraphina.png'));
 
@@ -291,5 +294,254 @@ describe('stats.json merge', () => {
         expect(Object.keys(protoMerged)).toEqual(['__proto__', 'timestamp']);
         expect(Object.getPrototypeOf(protoMerged)).toBe(Object.prototype);
         expect(protoMerged.__proto__).toEqual(char());
+    });
+});
+
+describe('state index & keyed collection merge', () => {
+    test('classifies known global, character, and preset state index paths and ignores others', () => {
+        const root = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-state-classify-'));
+        try {
+            const dirs = makeUserDirs(root);
+            expect(classifyStateIndexPath(dirs, 'states/workbench_sessions.json')).toBe('workbench-sessions');
+            expect(classifyStateIndexPath(dirs, 'states/__luker_ai_turn_index.json')).toBe('ai-turn-index');
+            expect(classifyStateIndexPath(dirs, 'states/sd_studio_sessions.json')).toBe('sd-studio-sessions');
+            expect(classifyStateIndexPath(dirs, 'states/sd_character_profiles.json')).toBe('sd-character-profiles');
+            expect(classifyStateIndexPath(dirs, 'states/workbench_config_backups.json')).toBe('workbench-config-backups');
+            expect(classifyStateIndexPath(dirs, 'states/workbench_preset_packs.json')).toBe('workbench-preset-packs');
+
+            expect(classifyStateIndexPath(dirs, 'characters/Seraphina.state.workbench_sessions.json')).toBe('workbench-sessions');
+            expect(classifyStateIndexPath(dirs, 'characters/Seraphina.state.cardapp_studio_sessions.json')).toBe('cardapp-studio-sessions');
+
+            expect(classifyStateIndexPath(dirs, 'OpenAI Settings/Default.luker-state.workbench_sessions.json')).toBe('workbench-sessions');
+            const canonicalPresetState = encodePresetRecordPath(dirs, {
+                kind: 'preset-state',
+                dirKey: 'openAI_Settings',
+                name: 'Name/With/Slash',
+                namespace: 'workbench_sessions',
+            });
+            expect(classifyStateIndexPath(dirs, canonicalPresetState)).toBe('workbench-sessions');
+
+            expect(classifyStateIndexPath(dirs, 'states/workbench_session_abc.json')).toBeNull();
+            expect(classifyStateIndexPath(dirs, 'states/custom_plugin.json')).toBeNull();
+            expect(classifyStateIndexPath(dirs, 'characters/Seraphina.state.memory_graph.json')).toBeNull();
+            expect(classifyStateIndexPath(dirs, 'OpenAI Settings/Default.json')).toBeNull();
+            expect(classifyStateIndexPath(dirs, 'chats/Seraphina/c1.luker-state.workbench_sessions.json')).toBeNull();
+        } finally {
+            fs.rmSync(root, { recursive: true, force: true });
+        }
+    });
+
+    test('merges workbench and CardApp session indexes across disjoint adds, deletions, v1->v2 migrations, and inline conflicts', () => {
+        const wbBase = { version: 2, sessions: [{ id: 's1', kind: 'ask', title: 'Base', createdAt: 1, updatedAt: 10 }] };
+        const wbOurs = {
+            version: 2,
+            sessions: [
+                { id: 's2', kind: 'ask', title: 'Ours new', createdAt: 2, updatedAt: 30 },
+                { id: 's1', kind: 'ask', title: 'Base', createdAt: 1, updatedAt: 10 },
+            ],
+        };
+        const wbTheirs = {
+            version: 2,
+            sessions: [
+                { id: 's3', kind: 'ask', title: 'Theirs new', createdAt: 3, updatedAt: 40 },
+                { id: 's1', kind: 'ask', title: 'Base updated', createdAt: 1, updatedAt: 25 },
+            ],
+        };
+        expect(mergeStateIndexDocument('workbench-sessions', wbBase, wbOurs, wbTheirs)).toEqual({
+            conflicted: false,
+            value: {
+                version: 2,
+                sessions: [
+                    { id: 's3', kind: 'ask', title: 'Theirs new', createdAt: 3, updatedAt: 40 },
+                    { id: 's2', kind: 'ask', title: 'Ours new', createdAt: 2, updatedAt: 30 },
+                    { id: 's1', kind: 'ask', title: 'Base updated', createdAt: 1, updatedAt: 25 },
+                ],
+            },
+        });
+
+        // One-sided deletion of an unchanged session drops it cleanly; concurrent v2 summary edit picks newer updatedAt without conflict.
+        const wbDel = mergeStateIndexDocument(
+            'workbench-sessions',
+            wbBase,
+            { version: 2, sessions: [] },
+            { version: 2, sessions: [wbBase.sessions[0], { id: 's4', kind: 'ask', title: 'Added', createdAt: 4, updatedAt: 50 }] },
+        );
+        expect(wbDel).toEqual({
+            conflicted: false,
+            value: { version: 2, sessions: [{ id: 's4', kind: 'ask', title: 'Added', createdAt: 4, updatedAt: 50 }] },
+        });
+        const wbBothSummary = mergeStateIndexDocument(
+            'workbench-sessions',
+            wbBase,
+            { version: 2, sessions: [{ id: 's1', kind: 'ask', title: 'Ours title', createdAt: 1, updatedAt: 15 }] },
+            { version: 2, sessions: [{ id: 's1', kind: 'ask', title: 'Theirs title', createdAt: 1, updatedAt: 20 }] },
+        );
+        expect(wbBothSummary).toEqual({
+            conflicted: false,
+            value: { version: 2, sessions: [{ id: 's1', kind: 'ask', title: 'Theirs title', createdAt: 1, updatedAt: 20 }] },
+        });
+
+        // v1 inline -> v2 summary migration on one side with deletion on the other drops cleanly; concurrent inline body edits conflict.
+        const v1Base = { version: 1, sessions: [{ id: 's1', kind: 'ask', title: 'Legacy', createdAt: 1, updatedAt: 10, turns: [{ role: 'user', text: 'hi' }] }] };
+        const v1Migrated = { version: 2, sessions: [{ id: 's1', kind: 'ask', title: 'Legacy', createdAt: 1, updatedAt: 10 }] };
+        expect(mergeStateIndexDocument('workbench-sessions', v1Base, v1Migrated, { version: 1, sessions: [] })).toEqual({
+            conflicted: false,
+            value: { version: 2, sessions: [] },
+        });
+        const v1InlineConflict = mergeStateIndexDocument(
+            'workbench-sessions',
+            v1Base,
+            { version: 1, sessions: [{ id: 's1', kind: 'ask', title: 'Legacy', createdAt: 1, updatedAt: 15, turns: [{ role: 'user', text: 'ours' }] }] },
+            { version: 1, sessions: [{ id: 's1', kind: 'ask', title: 'Legacy', createdAt: 1, updatedAt: 20, turns: [{ role: 'user', text: 'theirs' }] }] },
+        );
+        expect(v1InlineConflict.conflicted).toBe(true);
+        expect(v1InlineConflict.value.sessions[0].turns[0].text).toBe('ours');
+
+        // CardApp studio session index merges disjoint additions and v2 recency updates.
+        const caBase = { version: 2, sessions: [{ id: 'c1', summary: 'Init', createdAt: 1, updatedAt: 10 }] };
+        const caMerged = mergeStateIndexDocument(
+            'cardapp-studio-sessions',
+            caBase,
+            { version: 2, sessions: [{ id: 'c1', summary: 'Init', createdAt: 1, updatedAt: 10 }, { id: 'c2', summary: 'Desk', createdAt: 2, updatedAt: 20 }] },
+            { version: 2, sessions: [{ id: 'c1', summary: 'Updated', createdAt: 1, updatedAt: 30 }, { id: 'c3', summary: 'Phone', createdAt: 3, updatedAt: 25 }] },
+        );
+        expect(caMerged).toEqual({
+            conflicted: false,
+            value: {
+                version: 2,
+                sessions: [
+                    { id: 'c1', summary: 'Updated', createdAt: 1, updatedAt: 30 },
+                    { id: 'c3', summary: 'Phone', createdAt: 3, updatedAt: 25 },
+                    { id: 'c2', summary: 'Desk', createdAt: 2, updatedAt: 20 },
+                ],
+            },
+        });
+
+        expect(mergeStateIndexDocument('workbench-sessions', null, { version: 2, sessions: ['bad'] }, wbOurs)).toBeNull();
+    });
+
+    test('merges AI turn index cleanly in oldest-first order without flagging eviction conflicts', () => {
+        const t = (turnId, status, updatedAt) => ({ turnId, sessionId: 's1', status, updatedAt });
+        const merged = mergeStateIndexDocument(
+            'ai-turn-index',
+            { version: 1, turns: [t('t0', 'finalized', '2026-10-01T00:00:00.000Z'), t('t1', 'running', '2026-10-01T00:01:00.000Z')] },
+            { version: 1, turns: [t('t1', 'finalized', '2026-10-01T00:02:00.000Z'), t('t2', 'finalized', '2026-10-01T00:03:00.000Z')] },
+            { version: 1, turns: [t('t0', 'undone', '2026-10-01T00:00:30.000Z'), t('t1', 'undone', '2026-10-01T00:05:00.000Z'), t('t3', 'finalized', '2026-10-01T00:04:00.000Z')] },
+        );
+        expect(merged).toEqual({
+            conflicted: false,
+            value: {
+                version: 1,
+                turns: [
+                    t('t2', 'finalized', '2026-10-01T00:03:00.000Z'),
+                    t('t3', 'finalized', '2026-10-01T00:04:00.000Z'),
+                    t('t1', 'undone', '2026-10-01T00:05:00.000Z'),
+                ],
+            },
+        });
+    });
+
+    test('merges keyed ID-map collections (sd_studio_sessions and sd_character_profiles) and flags same-ID divergence', () => {
+        const sdMerged = mergeStateIndexDocument(
+            'sd-studio-sessions',
+            { version: 1, sessions: { a: { id: 'a', title: 'A0' } } },
+            { version: 1, sessions: { a: { id: 'a', title: 'A1' }, b: { id: 'b', title: 'B' } } },
+            { version: 1, sessions: { a: { id: 'a', title: 'A0' }, c: { id: 'c', title: 'C' } } },
+        );
+        expect(sdMerged).toEqual({
+            conflicted: false,
+            value: { version: 1, sessions: { a: { id: 'a', title: 'A1' }, b: { id: 'b', title: 'B' }, c: { id: 'c', title: 'C' } } },
+        });
+
+        const sdConflict = mergeStateIndexDocument(
+            'sd-studio-sessions',
+            { version: 1, sessions: { a: { id: 'a', title: 'A0' } } },
+            { version: 1, sessions: { a: { id: 'a', title: 'Ours' }, b: { id: 'b', title: 'B' } } },
+            { version: 1, sessions: { a: { id: 'a', title: 'Theirs' }, c: { id: 'c', title: 'C' } } },
+        );
+        expect(sdConflict).toEqual({
+            conflicted: true,
+            value: { version: 1, sessions: { a: { id: 'a', title: 'Ours' }, b: { id: 'b', title: 'B' }, c: { id: 'c', title: 'C' } } },
+        });
+
+        const profMerged = mergeStateIndexDocument(
+            'sd-character-profiles',
+            { version: 1, profiles: { Alice: { appearance: 'silver hair' } } },
+            { version: 1, profiles: { Alice: { appearance: 'silver hair' }, Bob: { appearance: 'scarf' } } },
+            { version: 1, profiles: { Alice: { appearance: 'gold eyes' } } },
+        );
+        expect(profMerged).toEqual({
+            conflicted: false,
+            value: { version: 1, profiles: { Alice: { appearance: 'gold eyes' }, Bob: { appearance: 'scarf' } } },
+        });
+        expect(mergeStateIndexDocument('sd-character-profiles', null, { version: 1, profiles: {} }, { version: 2, profiles: {} })).toBeNull();
+    });
+
+    test('merges ordered ID-map collections (config backups and preset packs) including activePackIds cleanup', () => {
+        const backups = mergeStateIndexDocument(
+            'workbench-config-backups',
+            { version: 1, order: ['b1'], items: { b1: { id: 'b1', createdAt: '2026-10-01T00:00:00.000Z' } } },
+            {
+                version: 1,
+                order: ['b2', 'b1'],
+                items: {
+                    b1: { id: 'b1', createdAt: '2026-10-01T00:00:00.000Z' },
+                    b2: { id: 'b2', createdAt: '2026-10-02T00:00:00.000Z' },
+                },
+            },
+            {
+                version: 1,
+                order: ['b3', 'b1'],
+                items: {
+                    b1: { id: 'b1', createdAt: '2026-10-01T00:00:00.000Z' },
+                    b3: { id: 'b3', createdAt: '2026-10-03T00:00:00.000Z' },
+                },
+            },
+        );
+        expect(backups).toEqual({
+            conflicted: false,
+            value: {
+                version: 1,
+                order: ['b3', 'b2', 'b1'],
+                items: {
+                    b1: { id: 'b1', createdAt: '2026-10-01T00:00:00.000Z' },
+                    b2: { id: 'b2', createdAt: '2026-10-02T00:00:00.000Z' },
+                    b3: { id: 'b3', createdAt: '2026-10-03T00:00:00.000Z' },
+                },
+            },
+        });
+
+        const packs = mergeStateIndexDocument(
+            'workbench-preset-packs',
+            { version: 1, order: ['p1'], items: { p1: { id: 'p1', name: 'One' } }, activePackIds: { bundle: 'p1' } },
+            { version: 1, order: ['p2'], items: { p2: { id: 'p2', name: 'Two' } }, activePackIds: { bundle: 'p2' } },
+            { version: 1, order: ['p1', 'p3'], items: { p1: { id: 'p1', name: 'One' }, p3: { id: 'p3', name: 'Three' } }, activePackIds: { bundle: 'p1', sd: 'p3' } },
+        );
+        expect(packs).toEqual({
+            conflicted: false,
+            value: {
+                version: 1,
+                order: ['p2', 'p3'],
+                items: { p2: { id: 'p2', name: 'Two' }, p3: { id: 'p3', name: 'Three' } },
+                activePackIds: { bundle: 'p2', sd: 'p3' },
+            },
+        });
+
+        // Removing the referenced active pack drops the dangling activePackIds pointer cleanly.
+        const packsDroppedActive = mergeStateIndexDocument(
+            'workbench-preset-packs',
+            { version: 1, order: ['p1'], items: { p1: { id: 'p1', name: 'One' } }, activePackIds: { bundle: 'p1' } },
+            { version: 1, order: [], items: {}, activePackIds: {} },
+            { version: 1, order: ['p1', 'p2'], items: { p1: { id: 'p1', name: 'One' }, p2: { id: 'p2', name: 'Two' } }, activePackIds: { bundle: 'p1' } },
+        );
+        expect(packsDroppedActive).toEqual({
+            conflicted: false,
+            value: {
+                version: 1,
+                order: ['p2'],
+                items: { p2: { id: 'p2', name: 'Two' } },
+                activePackIds: {},
+            },
+        });
     });
 });
