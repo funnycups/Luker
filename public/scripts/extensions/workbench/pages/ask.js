@@ -1099,7 +1099,7 @@ export function createAskPage(app) {
         return [
             i18n('Copy'),
             i18n('Copied'),
-            i18n('Edit and ask'),
+            translate('Edit', 'wb_edit_message'),
             i18n('Answer again'),
             i18n('Branch from here'),
             translate('Undo', 'wb_undo'),
@@ -1362,7 +1362,7 @@ export function createAskPage(app) {
         const attGrid = renderMessageAttachments(t.attachments);
         const actsNode = msgActions([
             { iconName: 'copy', label: i18n('Copy'), done: i18n('Copied'), disabled: !t.text, onClick: () => copyText(t.text) },
-            { iconName: 'edit', label: i18n('Edit and ask'), title: i18n('Edit this question in a new branch — the original chat stays as it is'), disabled: busy, onClick: () => editQuestion(i) },
+            { iconName: 'edit', label: translate('Edit', 'wb_edit_message'), title: i18n('Edit this question in a new branch — the original chat stays as it is'), disabled: busy, onClick: () => editQuestion(i) },
         ]);
         const node = h('div', { class: 'wb-msg-turn' },
             h('div', { class: 'wb-msg-me' },
