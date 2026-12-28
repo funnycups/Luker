@@ -76,7 +76,7 @@ LUKER_TEST(webp_probe_decode_resize_and_encode_png_jpeg) {
     jpg_opts.crop = CropRect{true, 1.0, 1.0, 6.0, 4.0};
     jpg_opts.resize = ResizeSpec{true, 12, 12, ResizeMode::Contain};
     jpg_opts.format = OutputFormat::Jpeg;
-    jpg_opts.jpeg_quality = 90;
+    jpg_opts.quality = 90;
     const auto jpg_res = process_image(kWebp8x6, jpg_opts);
     LUKER_EXPECT_EQ(jpg_res.format, std::string("jpeg"));
     LUKER_EXPECT_EQ(jpg_res.width, 12);
@@ -162,6 +162,83 @@ LUKER_TEST(average_color_hex_returns_valid_rgb_hex) {
     const int r = std::stoi(hex.substr(1, 2), nullptr, 16);
     const int b = std::stoi(hex.substr(5, 2), nullptr, 16);
     LUKER_EXPECT_TRUE(b > r);
+}
+
+// Valid 2x2 RGBA PNG fixture:
+//   (0,0) = transparent (0,0,0,0)
+//   (1,0) = semi-transparent red (255,0,0,128)
+//   (0,1) = opaque green (0,255,0,255)
+//   (1,1) = opaque blue (0,0,255,255)
+constexpr std::array<uint8_t, 78> kTransparentPng2x2 = {
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
+    0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x02,
+    0x08, 0x06, 0x00, 0x00, 0x00, 0x72, 0xB6, 0x0D, 0x24, 0x00, 0x00, 0x00,
+    0x15, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x60, 0x00, 0x82, 0xFF,
+    0x0C, 0x0C, 0x0D, 0x20, 0x12, 0x48, 0xFF, 0xFF, 0x0F, 0x00, 0x20, 0xF6,
+    0x05, 0x7C, 0x16, 0xC1, 0x6A, 0xE6, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45,
+    0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+};
+
+LUKER_TEST(webp_encode_opaque_and_transparent_rgba_with_resize_roundtrip) {
+    // 1. Opaque PNG -> resized WebP -> probe & decode roundtrip
+    const auto opaque_png = make_test_png(32, 24);
+    ProcessOptions webp_opts;
+    webp_opts.resize = ResizeSpec{true, 16, 12, ResizeMode::Exact};
+    webp_opts.format = OutputFormat::Webp;
+    webp_opts.quality = 84;
+    const auto webp_res = process_image(opaque_png, webp_opts);
+    LUKER_EXPECT_EQ(webp_res.format, std::string("webp"));
+    LUKER_EXPECT_EQ(webp_res.width, 16);
+    LUKER_EXPECT_EQ(webp_res.height, 12);
+    LUKER_EXPECT_EQ(webp_res.source_width, 32);
+    LUKER_EXPECT_EQ(webp_res.source_height, 24);
+    LUKER_EXPECT_TRUE(webp_res.buffer.size() >= 12);
+    LUKER_EXPECT_TRUE(std::memcmp(webp_res.buffer.data(), "RIFF", 4) == 0);
+    LUKER_EXPECT_TRUE(std::memcmp(webp_res.buffer.data() + 8, "WEBP", 4) == 0);
+
+    const auto probed_webp = probe_image(webp_res.buffer);
+    LUKER_EXPECT_EQ(probed_webp.format, std::string("webp"));
+    LUKER_EXPECT_EQ(probed_webp.width, 16);
+    LUKER_EXPECT_EQ(probed_webp.height, 12);
+    LUKER_EXPECT_FALSE(probed_webp.is_animated);
+
+    // Roundtrip decode WebP -> PNG succeeds and preserves dimensions.
+    ProcessOptions roundtrip_opts;
+    roundtrip_opts.format = OutputFormat::Png;
+    const auto roundtrip_png = process_image(webp_res.buffer, roundtrip_opts);
+    LUKER_EXPECT_TRUE(is_valid_png(roundtrip_png.buffer));
+    LUKER_EXPECT_EQ(roundtrip_png.width, 16);
+    LUKER_EXPECT_EQ(roundtrip_png.height, 12);
+
+    // 2. Transparent RGBA PNG -> WebP preserves alpha channel (VP8X + ALPH) and decodes cleanly.
+    LUKER_EXPECT_TRUE(is_valid_png(kTransparentPng2x2));
+    ProcessOptions alpha_opts;
+    alpha_opts.resize = ResizeSpec{true, 8, 8, ResizeMode::Exact};
+    alpha_opts.format = OutputFormat::Webp;
+    alpha_opts.quality = 90;
+    const auto alpha_webp = process_image(kTransparentPng2x2, alpha_opts);
+    LUKER_EXPECT_EQ(alpha_webp.format, std::string("webp"));
+    LUKER_EXPECT_EQ(alpha_webp.width, 8);
+    LUKER_EXPECT_EQ(alpha_webp.height, 8);
+    LUKER_EXPECT_EQ(alpha_webp.source_width, 2);
+    LUKER_EXPECT_EQ(alpha_webp.source_height, 2);
+
+    const auto probed_alpha = probe_image(alpha_webp.buffer);
+    LUKER_EXPECT_EQ(probed_alpha.format, std::string("webp"));
+    LUKER_EXPECT_EQ(probed_alpha.width, 8);
+    LUKER_EXPECT_EQ(probed_alpha.height, 8);
+    LUKER_EXPECT_FALSE(probed_alpha.is_animated);
+
+    // Alpha WebP uses VP8X container with alpha flag (bit 4 of VP8X flags byte at offset 20).
+    LUKER_EXPECT_TRUE(alpha_webp.buffer.size() > 20);
+    LUKER_EXPECT_TRUE(std::memcmp(alpha_webp.buffer.data() + 12, "VP8X", 4) == 0);
+    LUKER_EXPECT_TRUE((alpha_webp.buffer[20] & 0x10u) != 0);
+
+    // Decode the encoded transparent WebP back to PNG to confirm decoder interoperability.
+    const auto decoded_alpha = process_image(alpha_webp.buffer, roundtrip_opts);
+    LUKER_EXPECT_TRUE(is_valid_png(decoded_alpha.buffer));
+    LUKER_EXPECT_EQ(decoded_alpha.width, 8);
+    LUKER_EXPECT_EQ(decoded_alpha.height, 8);
 }
 
 int main() {

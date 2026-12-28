@@ -45,6 +45,7 @@ enum class ResizeMode {
 enum class OutputFormat {
     Png,
     Jpeg,
+    Webp,
 };
 
 struct CropRect {
@@ -66,7 +67,7 @@ struct ProcessOptions {
     CropRect crop;
     ResizeSpec resize;
     OutputFormat format = OutputFormat::Png;
-    int32_t jpeg_quality = 95;
+    int32_t quality = 95;
 };
 
 struct ProcessResult {
@@ -90,7 +91,7 @@ ImageProbeResult probe_image(std::span<const uint8_t> data);
 // Pixel decode + average RGB hex color (#rrggbb).
 std::string average_color_hex(std::span<const uint8_t> data);
 
-// Full decode (PNG/JPEG/WebP/BMP/GIF) -> optional crop -> optional resize -> encode (PNG/JPEG).
+// Full decode (PNG/JPEG/WebP/BMP/GIF) -> optional crop -> optional resize -> encode (PNG/JPEG/WebP).
 ProcessResult process_image(std::span<const uint8_t> input, const ProcessOptions& options);
 
 }  // namespace luker::native::image

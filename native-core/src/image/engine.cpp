@@ -24,6 +24,7 @@
 #include "stb_image_write.h"
 
 #include "src/webp/decode.h"
+#include "src/webp/encode.h"
 
 namespace luker::native {
 
@@ -949,10 +950,56 @@ ProcessResult process_image(std::span<const uint8_t> input, const ProcessOptions
         if (ok == 0 || encoded.empty()) {
             throw ImageError("IMAGE_ENCODE_FAILED", "Failed to encode PNG output");
         }
+    } else if (options.format == OutputFormat::Webp) {
+        fmt_name = "webp";
+        // downstream-limit(protocol): WebP lossy encoder quality range is 1..100 per libwebp API specification.
+        const int quality = std::clamp(options.quality, 1, 100);
+        const size_t pixel_count = static_cast<size_t>(img.width) * static_cast<size_t>(img.height);
+        const uint8_t* src = img.pixels.data();
+        bool has_transparency = false;
+        for (size_t i = 0; i < pixel_count; ++i) {
+            if (src[i * 4 + 3] != 0xFFu) {
+                has_transparency = true;
+                break;
+            }
+        }
+
+        uint8_t* raw_webp = nullptr;
+        size_t webp_size = 0;
+        if (has_transparency) {
+            webp_size = WebPEncodeRGBA(
+                src,
+                img.width,
+                img.height,
+                img.width * 4,
+                static_cast<float>(quality),
+                &raw_webp);
+        } else {
+            const size_t rgb_bytes = checked_pixel_bytes(img.width, img.height, 3);
+            std::vector<uint8_t> rgb(rgb_bytes);
+            uint8_t* dst = rgb.data();
+            for (size_t i = 0; i < pixel_count; ++i) {
+                dst[i * 3] = src[i * 4];
+                dst[i * 3 + 1] = src[i * 4 + 1];
+                dst[i * 3 + 2] = src[i * 4 + 2];
+            }
+            webp_size = WebPEncodeRGB(
+                rgb.data(),
+                img.width,
+                img.height,
+                img.width * 3,
+                static_cast<float>(quality),
+                &raw_webp);
+        }
+        std::unique_ptr<uint8_t, decltype(&WebPFree)> webp_guard(raw_webp, &WebPFree);
+        if (webp_size == 0 || raw_webp == nullptr) {
+            throw ImageError("IMAGE_ENCODE_FAILED", "Failed to encode WebP output");
+        }
+        encoded.assign(raw_webp, raw_webp + webp_size);
     } else {
         fmt_name = "jpeg";
         // downstream-limit(protocol): JPEG encoder quality range is 1..100 per JFIF/JPEG spec.
-        const int quality = std::clamp(options.jpeg_quality, 1, 100);
+        const int quality = std::clamp(options.quality, 1, 100);
         const size_t rgb_bytes = checked_pixel_bytes(img.width, img.height, 3);
         std::vector<uint8_t> rgb(rgb_bytes);
         const uint8_t* src = img.pixels.data();

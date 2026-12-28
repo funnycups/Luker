@@ -207,7 +207,11 @@ targets:
       - path: ../native-core/third_party/image/libwebp/src
         excludes:
           - "**/*.h"
-          - "enc/**"
+        compilerFlags:
+          - "-w"
+      - path: ../native-core/third_party/image/libwebp/sharpyuv
+        excludes:
+          - "**/*.h"
         compilerFlags:
           - "-w"
 

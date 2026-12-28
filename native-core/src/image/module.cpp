@@ -221,6 +221,8 @@ bool parse_process_options(napi_env env, napi_value opts_val, image::ProcessOpti
             out->format = image::OutputFormat::Png;
         } else if (fmt == "jpeg" || fmt == "jpg") {
             out->format = image::OutputFormat::Jpeg;
+        } else if (fmt == "webp") {
+            out->format = image::OutputFormat::Webp;
         } else {
             napi::throw_type_error(env, "IMAGE_INVALID_FORMAT", "Unsupported output format: " + fmt);
             return false;
@@ -235,7 +237,7 @@ bool parse_process_options(napi_env env, napi_value opts_val, image::ProcessOpti
         if (!napi::check_status(env, napi_get_value_double(env, quality_val, &q), "napi_get_value_double")) {
             return false;
         }
-        out->jpeg_quality = static_cast<int32_t>(q);
+        out->quality = static_cast<int32_t>(q);
     }
 
     return true;
