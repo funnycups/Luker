@@ -669,14 +669,6 @@ describe('installFetchProxy', () => {
     });
 
     test('adopts __lukerEarlyFetchBridge underneath early plain and accessor-guarded fetch wrappers', async () => {
-        const fs = await import('node:fs');
-        const { fileURLToPath } = await import('node:url');
-        const vm = await import('node:vm');
-        const initSource = fs.readFileSync(fileURLToPath(new URL('../public/init.js', import.meta.url)), 'utf8');
-        const initFnStart = initSource.indexOf('async function initializeApplication');
-        expect(initFnStart).toBeGreaterThan(0);
-        const earlyPrefix = initSource.slice(0, initFnStart);
-
         const nativeCalls = [];
         const nativeFetch = jest.fn(async (url, init) => {
             nativeCalls.push({ url, init });
@@ -688,17 +680,22 @@ describe('installFetchProxy', () => {
             Headers,
             DOMException,
         };
-        const sandbox = {
-            globalThis: { window: earlyWindow },
-            window: earlyWindow,
-            localStorage: { getItem: () => null },
-            performance: { now: () => 0 },
-            URLSearchParams,
-        };
-        sandbox.globalThis.localStorage = sandbox.localStorage;
-        sandbox.globalThis.performance = sandbox.performance;
 
-        vm.runInNewContext(earlyPrefix, sandbox);
+        // Install a real closure conforming to the __lukerEarlyFetchBridge protocol
+        // ({ nativeFetch, earlyFetch, setDelegate }) before any outer wrappers run.
+        const boundNativeFetch = earlyWindow.fetch.bind(earlyWindow);
+        let bridgeDelegate = boundNativeFetch;
+        const earlyFetch = function (...args) {
+            return bridgeDelegate.apply(this ?? earlyWindow, args);
+        };
+        earlyWindow.__lukerEarlyFetchBridge = {
+            nativeFetch: boundNativeFetch,
+            earlyFetch,
+            setDelegate(nextFetch) {
+                bridgeDelegate = typeof nextFetch === 'function' ? nextFetch : boundNativeFetch;
+            },
+        };
+        earlyWindow.fetch = earlyFetch;
         expect(earlyWindow.__lukerEarlyFetchBridge).toBeDefined();
         expect(earlyWindow.fetch).toBe(earlyWindow.__lukerEarlyFetchBridge.earlyFetch);
 

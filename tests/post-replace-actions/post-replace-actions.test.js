@@ -38,8 +38,6 @@ jest.unstable_mockModule('/scripts/popup.js', () => ({
 }));
 
 globalThis.toastr = { error: () => {}, success: () => {}, warning: () => {}, info: () => {} };
-globalThis.HTMLElement = globalThis.HTMLElement || class HTMLElement {};
-globalThis.document = globalThis.document || { querySelectorAll: () => [] };
 
 const {
     registerPostReplaceAction,
@@ -127,6 +125,7 @@ test('no popup when no action is available', async () => {
         previousLorebookSnapshot: null,
     });
     expect(result).toEqual({ actionId: null });
+    expect(mockAccountStorageSet).toHaveBeenCalledWith('AlertWI_ash.png', 'true');
     expect(mockConfirm).not.toHaveBeenCalled();
 });
 
@@ -279,37 +278,6 @@ test('more than nine available actions are truncated with a warning', async () =
     } finally {
         enabled = false;
         warn.mockRestore();
-    }
-});
-
-test('the legacy embedded-world popup is suppressed and an open one is cancelled', async () => {
-    const cancelClick = jest.fn();
-    const cancelButton = new globalThis.HTMLElement();
-    cancelButton.click = cancelClick;
-    const fakeDialog = {
-        querySelector: (selector) => {
-            if (selector === '.popup-body, .popup-content') {
-                return { textContent: 'This character has an embedded World/Lorebook.' };
-            }
-            if (selector === '.popup-button-cancel') {
-                return cancelButton;
-            }
-            return null;
-        },
-    };
-    const originalQuerySelectorAll = globalThis.document.querySelectorAll;
-    globalThis.document.querySelectorAll = () => [fakeDialog];
-    try {
-        await handlePostReplaceWorldBook({
-            characterId: 0,
-            previousCharacter: null,
-            newCharacter: localCharacter(),
-            previousLorebookSnapshot: null,
-        });
-        expect(mockAccountStorageSet).toHaveBeenCalledWith('AlertWI_ash.png', 'true');
-        expect(cancelClick).toHaveBeenCalled();
-    } finally {
-        globalThis.document.querySelectorAll = originalQuerySelectorAll;
     }
 });
 

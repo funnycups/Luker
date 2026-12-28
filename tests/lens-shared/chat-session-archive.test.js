@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { describe, test, expect, jest } from '@jest/globals';
-import fs from 'node:fs';
-import path from 'node:path';
-import vm from 'node:vm';
-import { fileURLToPath } from 'node:url';
+import { afterAll, describe, test, expect, jest } from '@jest/globals';
 
 import {
     CHAT_ARCHIVE_FORMAT,
@@ -15,30 +11,10 @@ import {
     importChatSessionArchive,
 } from '../../public/scripts/lens-shared/chat-session-archive.js';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const JSZIP_PATH = path.resolve(__dirname, '../../public/lib/jszip.min.js');
-
-function loadRealJsZip() {
-    const code = fs.readFileSync(JSZIP_PATH, 'utf8');
-    const sandbox = {
-        window: {},
-        self: {},
-        globalThis: {},
-        setTimeout,
-        clearTimeout,
-        Uint8Array,
-        ArrayBuffer,
-        Buffer,
-    };
-    sandbox.window = sandbox;
-    sandbox.self = sandbox;
-    sandbox.globalThis = sandbox;
-    vm.runInNewContext(code, sandbox);
-    return sandbox.JSZip;
-}
-
 describe('lens-shared/chat-session-archive', () => {
-    const realJsZip = loadRealJsZip();
+    afterAll(() => {
+        delete globalThis.JSZip;
+    });
 
     test('exports text-only sessions as .json and round-trips cleanly while sanitizing Workbench Ask Undo metadata', async () => {
         const askSession = {
@@ -65,7 +41,6 @@ describe('lens-shared/chat-session-archive', () => {
             kind: CHAT_ARCHIVE_KINDS.WORKBENCH_ASK,
             sessions: [askSession],
             baseFilename: 'ask-text',
-            loadJsZip: async () => realJsZip,
         });
 
         expect(exported.format).toBe('json');
@@ -80,7 +55,6 @@ describe('lens-shared/chat-session-archive', () => {
         const imported = await importChatSessionArchive({
             file: exported.blob,
             expectedKind: CHAT_ARCHIVE_KINDS.WORKBENCH_ASK,
-            loadJsZip: async () => realJsZip,
         });
 
         expect(imported.warnings).toEqual([]);
@@ -147,7 +121,6 @@ describe('lens-shared/chat-session-archive', () => {
             sessions: [studioSession],
             baseFilename: 'studio-bundle',
             fetchFn,
-            loadJsZip: async () => realJsZip,
         });
 
         expect(exported.format).toBe('zip');
@@ -161,7 +134,6 @@ describe('lens-shared/chat-session-archive', () => {
         const imported = await importChatSessionArchive({
             file: exported.blob,
             expectedKind: CHAT_ARCHIVE_KINDS.SD_STUDIO,
-            loadJsZip: async () => realJsZip,
             uploadAttachment,
             uploadStudioImage,
         });
@@ -203,7 +175,6 @@ describe('lens-shared/chat-session-archive', () => {
             kind: CHAT_ARCHIVE_KINDS.CARDAPP_STUDIO,
             sessions: [cardSession],
             fetchFn,
-            loadJsZip: async () => realJsZip,
         });
         expect(exported.format).toBe('zip');
 
@@ -211,7 +182,6 @@ describe('lens-shared/chat-session-archive', () => {
         await expect(importChatSessionArchive({
             file: exported.blob,
             expectedKind: CHAT_ARCHIVE_KINDS.WORKBENCH_ASK,
-            loadJsZip: async () => realJsZip,
         })).rejects.toThrow(/type mismatch/i);
 
         // Partial upload failure rolls back already-uploaded attachment
@@ -230,7 +200,6 @@ describe('lens-shared/chat-session-archive', () => {
         await expect(importChatSessionArchive({
             file: exported.blob,
             expectedKind: CHAT_ARCHIVE_KINDS.CARDAPP_STUDIO,
-            loadJsZip: async () => realJsZip,
             uploadAttachment,
             deleteAttachments,
         })).rejects.toThrow(/disk full/);

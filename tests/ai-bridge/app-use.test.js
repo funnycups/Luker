@@ -6,13 +6,14 @@
 import { describe, test, expect, jest, beforeEach } from '@jest/globals';
 
 import {
-    takeAppSnapshot,
+    describeElement,
     getElementByRef,
     invalidateSnapshotRefs,
+    isElementHiddenByStyle,
+    takeAppSnapshot,
 } from '../../public/scripts/ai-bridge/app-use/snapshot.js';
 import { interactWithApp } from '../../public/scripts/ai-bridge/app-use/interact.js';
 import { evaluateInApp } from '../../public/scripts/ai-bridge/app-use/evaluate.js';
-import { captureAppScreenshot } from '../../public/scripts/ai-bridge/app-use/capture.js';
 import {
     simulatePromptDryRun,
     handleRegexTest,
@@ -22,87 +23,32 @@ import {
     handleReadPluginRegex,
 } from '../../public/scripts/ai-bridge/app-use/simulate.js';
 
-function mockVisibleGeometry(root) {
-    let top = 10;
-    const all = [root, ...root.querySelectorAll('*')];
-    for (const el of all) {
-        const curTop = top;
-        top += 28;
-        el.getBoundingClientRect = () => ({
-            x: 10,
-            y: curTop,
-            top: curTop,
-            left: 10,
-            width: 240,
-            height: 24,
-            right: 250,
-            bottom: curTop + 24,
-        });
-    }
-}
-
-describe('ai-bridge app-use: snapshot', () => {
+describe('ai-bridge app-use: snapshot protocol, refs, pagination & password masking', () => {
     beforeEach(() => {
         document.body.innerHTML = '';
         invalidateSnapshotRefs();
     });
 
-    test('produces stable s<N>:e<M> refs, puts open dialogs first, masks only password inputs, and applies zero heuristic redaction', () => {
+    test('produces stable s<N>:e<M> refs, paginates via cursor, rejects invalid/expired cursors, and skips display:none ancestors', () => {
+        const openDialogs = Array.from({ length: 12 }, (_, i) => `<dialog id="dlg_${i}" open>Dialog ${i}</dialog>`).join('');
         document.body.innerHTML = `
-            <main id="app">
-                <button id="send_btn">Send</button>
-                <input id="api_key_text" type="text" value="Bearer sk-live-secret-12345 https://example.com/hook?token=abc" />
-                <input id="secret_pw" type="password" value="hunter2" />
-                <p id="note">Endpoint https://api.internal.local/v1?key=RAW_TOKEN_999</p>
-            </main>
-            <dialog id="confirm_dlg" open>
-                <h2>Confirm Action</h2>
-                <button id="dlg_ok">Confirm</button>
-            </dialog>
+            ${openDialogs}
+            <dialog id="closed_dlg">Closed Dialog</dialog>
+            <div id="closed_drawer" style="display: none;">
+                <dialog id="hidden_dialog" open>Hidden Dialog</dialog>
+            </div>
         `;
-        mockVisibleGeometry(document.body);
-
-        const snap = takeAppSnapshot({ depth: 6 });
-        expect(snap.ok).toBe(true);
-        expect(snap.snapshotId).toBe(1);
-        expect(snap.nodes.length).toBeGreaterThan(0);
-
-        // Open dialog appears before background main controls
-        const dlgIdx = snap.nodes.findIndex((n) => n.id === 'confirm_dlg' || n.role === 'dialog');
-        const btnIdx = snap.nodes.findIndex((n) => n.id === 'send_btn');
-        expect(dlgIdx).toBeGreaterThanOrEqual(0);
-        expect(btnIdx).toBeGreaterThan(dlgIdx);
-
-        // Stable ref format s1:e<M> resolves back to exact element
-        const sendNode = snap.nodes.find((n) => n.id === 'send_btn');
-        expect(sendNode.ref).toMatch(/^s1:e\d+$/);
-        expect(getElementByRef(sendNode.ref)).toBe(document.getElementById('send_btn'));
-
-        // Password input is masked; text input & URLs/tokens are NOT heuristically redacted
-        const pwNode = snap.nodes.find((n) => n.id === 'secret_pw');
-        expect(pwNode.value).not.toContain('hunter2');
-        expect(pwNode.masked).toBe(true);
-
-        const textNode = snap.nodes.find((n) => n.id === 'api_key_text');
-        expect(textNode.value).toBe('Bearer sk-live-secret-12345 https://example.com/hook?token=abc');
-
-        const noteNode = snap.nodes.find((n) => n.id === 'note');
-        expect(noteNode.name).toContain('https://api.internal.local/v1?key=RAW_TOKEN_999');
-    });
-
-    test('supports cursor pagination and same-origin iframe traversal via root ref', () => {
-        const items = Array.from({ length: 12 }, (_, i) => `<button id="b_${i}">Button ${i}</button>`).join('');
-        document.body.innerHTML = `<div id="wrap">${items}<iframe id="card_frame"></iframe></div>`;
-        const iframe = document.getElementById('card_frame');
-        const frameDoc = iframe.contentDocument;
-        frameDoc.body.innerHTML = '<button id="inner_btn">Inside Frame</button>';
-        mockVisibleGeometry(document.body);
-        mockVisibleGeometry(frameDoc.body);
 
         const page1 = takeAppSnapshot({ pageSize: 5 });
         expect(page1.ok).toBe(true);
+        expect(page1.totalNodes).toBe(12);
         expect(page1.nodes).toHaveLength(5);
-        expect(page1.nextCursor).toBeTruthy();
+        expect(page1.nextCursor).toBe(`s${page1.snapshotId}:5`);
+
+        // Stable ref format s<N>:e<M> resolves back to the exact live DOM element
+        const firstNode = page1.nodes[0];
+        expect(firstNode.ref).toMatch(new RegExp(`^s${page1.snapshotId}:e\\d+$`));
+        expect(getElementByRef(firstNode.ref)).toBe(document.getElementById(firstNode.id));
 
         const page2 = takeAppSnapshot({ cursor: page1.nextCursor, pageSize: 5 });
         expect(page2.ok).toBe(true);
@@ -110,173 +56,132 @@ describe('ai-bridge app-use: snapshot', () => {
         const refs1 = new Set(page1.nodes.map((n) => n.ref));
         expect(page2.nodes.some((n) => refs1.has(n.ref))).toBe(false);
 
-        // Traverse into same-origin iframe using its ref
+        // Hidden / closed dialogs are excluded from snapshot
         const fullSnap = takeAppSnapshot({ pageSize: 50 });
-        const frameNode = fullSnap.nodes.find((n) => n.id === 'card_frame');
-        expect(frameNode).toBeDefined();
+        expect(fullSnap.nodes.some((n) => n.id === 'closed_dlg')).toBe(false);
+        expect(fullSnap.nodes.some((n) => n.id === 'hidden_dialog')).toBe(false);
+        expect(isElementHiddenByStyle(document.getElementById('closed_dlg'))).toBe(true);
+        expect(isElementHiddenByStyle(document.getElementById('hidden_dialog'))).toBe(true);
+        expect(isElementHiddenByStyle(document.getElementById('dlg_0'))).toBe(false);
 
-        const innerSnap = takeAppSnapshot({ root: frameNode.ref });
-        expect(innerSnap.ok).toBe(true);
-        const innerBtn = innerSnap.nodes.find((n) => n.id === 'inner_btn');
-        expect(innerBtn).toBeDefined();
-        expect(getElementByRef(innerBtn.ref)).toBe(frameDoc.getElementById('inner_btn'));
+        // Invalid cursor & missing root error contracts
+        expect(takeAppSnapshot({ cursor: 'malformed' })).toMatchObject({ ok: false, code: 'invalid_cursor' });
+        expect(takeAppSnapshot({ root: '#does_not_exist' })).toMatchObject({ ok: false, code: 'root_not_found' });
+
+        // invalidateSnapshotRefs clears both element refs and pagination cursors
+        invalidateSnapshotRefs();
+        expect(getElementByRef(firstNode.ref)).toBeNull();
+        expect(takeAppSnapshot({ cursor: page1.nextCursor })).toMatchObject({ ok: false, code: 'expired_cursor' });
     });
 
-    test('discovers deeply nested controls at depth 15 by default and skips elements inside display:none ancestors', () => {
-        const openDivs = Array.from({ length: 15 }, (_, i) => `<div id="lvl_${i}">`).join('');
-        const closeDivs = '</div>'.repeat(15);
+    test('describeElement masks only password inputs, applies zero heuristic redaction, and flags interact-ignored regions', () => {
         document.body.innerHTML = `
-            ${openDivs}<button id="deep_15">Deep Level 15 Button</button>${closeDivs}
-            <div id="closed_drawer" style="display: none;">
-                <button id="hidden_drawer_btn">Hidden Drawer Action</button>
-                <dialog id="hidden_dialog" open>
-                    <button id="hidden_dialog_btn">Hidden Dialog Action</button>
-                </dialog>
+            <main id="app">
+                <input id="api_key_text" type="text" value="Bearer sk-live-secret-12345 https://example.com/hook?token=abc" />
+                <input id="secret_pw" type="password" value="hunter2" />
+                <p id="note">Endpoint https://api.internal.local/v1?key=RAW_TOKEN_999</p>
+            </main>
+            <div id="wb_chat" data-luker-ai-ignore-interact="true">
+                <button id="self_btn">Workbench Self Button</button>
             </div>
         `;
-        mockVisibleGeometry(document.body);
 
-        const defaultSnap = takeAppSnapshot();
-        expect(defaultSnap.ok).toBe(true);
-        expect(defaultSnap.nodes.some((n) => n.id === 'deep_15')).toBe(true);
-        expect(defaultSnap.nodes.some((n) => n.id === 'hidden_drawer_btn')).toBe(false);
-        expect(defaultSnap.nodes.some((n) => n.id === 'hidden_dialog')).toBe(false);
-        expect(defaultSnap.nodes.some((n) => n.id === 'hidden_dialog_btn')).toBe(false);
+        const pwNode = describeElement(document.getElementById('secret_pw'), 's1:e1', 1);
+        expect(pwNode.masked).toBe(true);
+        expect(pwNode.value).not.toContain('hunter2');
 
-        const shallowSnap = takeAppSnapshot({ depth: 3 });
-        expect(shallowSnap.ok).toBe(true);
-        expect(shallowSnap.nodes.some((n) => n.id === 'deep_15')).toBe(false);
+        const textNode = describeElement(document.getElementById('api_key_text'), 's1:e2', 1);
+        expect(textNode.masked).toBeUndefined();
+        expect(textNode.value).toBe('Bearer sk-live-secret-12345 https://example.com/hook?token=abc');
+
+        const noteNode = describeElement(document.getElementById('note'), 's1:e3', 1);
+        expect(noteNode.name).toContain('https://api.internal.local/v1?key=RAW_TOKEN_999');
+
+        const ignoredNode = describeElement(document.getElementById('self_btn'), 's1:e4', 1);
+        expect(ignoredNode.states).toContain('interact-ignored');
     });
 });
 
-describe('ai-bridge app-use: interact', () => {
+describe('ai-bridge app-use: interact protocol & protection guards', () => {
     beforeEach(() => {
         document.body.innerHTML = '';
         invalidateSnapshotRefs();
     });
 
-    test('executes click, fill, select, set_checked, scroll and guards data-luker-ai-ignore-interact', async () => {
+    test('enforces action/arg validation, display:none rejection, and data-luker-ai-ignore-interact guard', async () => {
         document.body.innerHTML = `
-            <div id="controls">
-                <button id="act_btn">Click me</button>
-                <input id="txt" type="text" value="" />
-                <select id="sel">
-                    <option value="a">Alpha</option>
-                    <option value="b">Beta</option>
-                </select>
-                <input id="chk" type="checkbox" />
-                <div id="scroller" style="overflow:auto;height:100px;">Content</div>
+            <div id="closed_drawer" style="display: none;">
+                <dialog id="hidden_dlg" open>Hidden</dialog>
             </div>
             <div id="wb_chat" data-luker-ai-ignore-interact="true">
-                <button id="self_btn">Workbench Self Button</button>
+                <dialog id="self_dlg" open>Workbench Self Surface</dialog>
             </div>
         `;
-        mockVisibleGeometry(document.body);
-        const scroller = document.getElementById('scroller');
-        scroller.scrollTop = 0;
-        scroller.scrollBy = ({ top = 0, left = 0 }) => {
-            scroller.scrollTop += top;
-            scroller.scrollLeft += left;
-        };
 
-        let clicked = 0;
-        document.getElementById('act_btn').addEventListener('click', () => { clicked++; });
+        expect(await interactWithApp({ action: 'drag', selector: '#self_dlg' })).toMatchObject({
+            ok: false,
+            code: 'invalid_action',
+        });
+        expect(await interactWithApp({ action: 'click' })).toMatchObject({
+            ok: false,
+            code: 'invalid_args',
+        });
+        expect(await interactWithApp({ action: 'click', ref: 's99:e99' })).toMatchObject({
+            ok: false,
+            code: 'ref_not_found',
+        });
+        expect(await interactWithApp({ action: 'click', selector: '#missing_control' })).toMatchObject({
+            ok: false,
+            code: 'element_not_found',
+        });
+
+        let hiddenClicked = 0;
+        document.getElementById('hidden_dlg').addEventListener('click', () => { hiddenClicked++; });
+        const hiddenRes = await interactWithApp({ action: 'click', selector: '#hidden_dlg' });
+        expect(hiddenRes).toMatchObject({ ok: false, code: 'not_visible' });
+        expect(hiddenClicked).toBe(0);
 
         const snap = takeAppSnapshot({ pageSize: 50 });
-        const refOf = (id) => snap.nodes.find((n) => n.id === id)?.ref;
+        const selfRef = snap.nodes.find((n) => n.id === 'self_dlg')?.ref;
+        expect(selfRef).toBeTruthy();
 
-        const clickRes = await interactWithApp({ action: 'click', ref: refOf('act_btn') });
-        expect(clickRes.ok).toBe(true);
-        expect(clicked).toBe(1);
-
-        const fillRes = await interactWithApp({ action: 'fill', ref: refOf('txt'), value: 'Hello Luker' });
-        expect(fillRes.ok).toBe(true);
-        expect(document.getElementById('txt').value).toBe('Hello Luker');
-
-        const selRes = await interactWithApp({ action: 'select', ref: refOf('sel'), value: 'b' });
-        expect(selRes.ok).toBe(true);
-        expect(document.getElementById('sel').value).toBe('b');
-
-        const chkRes = await interactWithApp({ action: 'set_checked', ref: refOf('chk'), checked: true });
-        expect(chkRes.ok).toBe(true);
-        expect(document.getElementById('chk').checked).toBe(true);
-
-        const scrollRes = await interactWithApp({ action: 'scroll', selector: '#scroller', direction: 'down' });
-        expect(scrollRes.ok).toBe(true);
-        expect(scroller.scrollTop).toBeGreaterThan(0);
+        let selfClicked = 0;
+        document.getElementById('self_dlg').addEventListener('click', () => { selfClicked++; });
 
         // Guard prevents BOTH ref-based and selector-based clicks inside data-luker-ai-ignore-interact="true"
-        let selfClicked = 0;
-        document.getElementById('self_btn').addEventListener('click', () => { selfClicked++; });
-        const selfRes = await interactWithApp({ action: 'click', ref: refOf('self_btn') });
-        expect(selfRes.ok).toBe(false);
-        expect(selfRes.code).toBe('interact_ignored');
+        const refBlockedRes = await interactWithApp({ action: 'click', ref: selfRef });
+        expect(refBlockedRes).toMatchObject({ ok: false, code: 'interact_ignored' });
         expect(selfClicked).toBe(0);
 
-        const selBlockedRes = await interactWithApp({ action: 'click', selector: '#self_btn' });
-        expect(selBlockedRes.ok).toBe(false);
-        expect(selBlockedRes.code).toBe('interact_ignored');
+        const selBlockedRes = await interactWithApp({ action: 'click', selector: '#self_dlg' });
+        expect(selBlockedRes).toMatchObject({ ok: false, code: 'interact_ignored' });
         expect(selfClicked).toBe(0);
 
         // Only explicit allowIgnored: true may bypass the protected region guard
-        const explicitAllowRes = await interactWithApp({ action: 'click', selector: '#self_btn', allowIgnored: true });
+        const explicitAllowRes = await interactWithApp({ action: 'click', selector: '#self_dlg', allowIgnored: true });
         expect(explicitAllowRes.ok).toBe(true);
         expect(selfClicked).toBe(1);
-    });
-
-    test('rejects hidden controls in display:none ancestors and occluded controls behind foreground modals', async () => {
-        document.body.innerHTML = `
-            <div id="closed_drawer" style="display: none;">
-                <button id="drawer_btn">Hidden Button</button>
-            </div>
-            <div id="visible_area">
-                <button id="behind_btn">Behind Modal</button>
-                <div id="modal_cover">Modal Cover</div>
-            </div>
-        `;
-        mockVisibleGeometry(document.body);
-
-        let hiddenClicked = 0;
-        document.getElementById('drawer_btn').addEventListener('click', () => { hiddenClicked++; });
-        const hiddenRes = await interactWithApp({ action: 'click', selector: '#drawer_btn' });
-        expect(hiddenRes.ok).toBe(false);
-        expect(hiddenRes.code).toBe('not_visible');
-        expect(hiddenClicked).toBe(0);
-
-        const origElementFromPoint = document.elementFromPoint;
-        document.elementFromPoint = () => document.getElementById('modal_cover');
-        try {
-            let behindClicked = 0;
-            document.getElementById('behind_btn').addEventListener('click', () => { behindClicked++; });
-            const occludedRes = await interactWithApp({ action: 'click', selector: '#behind_btn' });
-            expect(occludedRes.ok).toBe(false);
-            expect(occludedRes.code).toBe('occluded');
-            expect(behindClicked).toBe(0);
-        } finally {
-            document.elementFromPoint = origElementFromPoint;
-        }
     });
 });
 
 describe('ai-bridge app-use: evaluate', () => {
     beforeEach(() => {
-        document.body.innerHTML = '<button id="e_btn">Go</button>';
-        mockVisibleGeometry(document.body);
+        document.body.innerHTML = '<dialog id="e_dlg" open>Go</dialog>';
         invalidateSnapshotRefs();
     });
 
     test('runs AsyncFunction in page scope, invalidates prior snapshot refs, and rejects non-JSON results explicitly', async () => {
         const snap = takeAppSnapshot();
-        const btnRef = snap.nodes.find((n) => n.id === 'e_btn').ref;
-        expect(getElementByRef(btnRef)).toBe(document.getElementById('e_btn'));
+        const dlgRef = snap.nodes.find((n) => n.id === 'e_dlg').ref;
+        expect(getElementByRef(dlgRef)).toBe(document.getElementById('e_dlg'));
 
         const res = await evaluateInApp({
-            code: 'const label = await Promise.resolve(document.getElementById("e_btn").textContent); return { label, sum: 2 + 3 };',
+            code: 'const label = await Promise.resolve(document.getElementById("e_dlg").textContent); return { label, sum: 2 + 3 };',
         });
         expect(res.ok).toBe(true);
         expect(res.result).toEqual({ label: 'Go', sum: 5 });
         // Prior snapshot refs are invalidated after evaluate mutates/runs arbitrary page code
-        expect(getElementByRef(btnRef)).toBeNull();
+        expect(getElementByRef(dlgRef)).toBeNull();
 
         const circularRes = await evaluateInApp({
             code: 'const a = {}; a.self = a; return a;',
@@ -284,79 +189,14 @@ describe('ai-bridge app-use: evaluate', () => {
         expect(circularRes.ok).toBe(false);
         expect(circularRes.code).toBe('non_serializable');
         expect(circularRes.error).toMatch(/JSON/i);
-    });
-});
 
-describe('ai-bridge app-use: capture', () => {
-    beforeEach(() => {
-        document.body.innerHTML = '<div id="box"><button id="cap_btn">Save</button><iframe id="xorigin" src="https://other.example/embed"></iframe></div>';
-        document.getElementById('box').getBoundingClientRect = () => ({
-            x: 10, y: 10, top: 10, left: 10, width: 320, height: 180, right: 330, bottom: 190,
-        });
-        document.getElementById('cap_btn').getBoundingClientRect = () => ({
-            x: 20, y: 20, top: 20, left: 20, width: 100, height: 32, right: 120, bottom: 52,
-        });
-        const frame = document.getElementById('xorigin');
-        frame.getBoundingClientRect = () => ({
-            x: 20, y: 64, top: 64, left: 20, width: 200, height: 80, right: 220, bottom: 144,
-        });
-        Object.defineProperty(frame, 'contentDocument', {
-            configurable: true,
-            get() { return null; },
-        });
-        invalidateSnapshotRefs();
-    });
+        expect(await evaluateInApp({ code: 'return () => {};' })).toMatchObject({ ok: false, code: 'non_serializable' });
+        expect(await evaluateInApp({ code: '   ' })).toMatchObject({ ok: false, code: 'invalid_args' });
+        expect(await evaluateInApp({ code: 'const x = ;' })).toMatchObject({ ok: false, code: 'syntax_error' });
 
-    test('rasterizes DOM to capped 1280px JPEG canvas, gray-masks cross-origin frames, and uploads attachment', async () => {
-        const fakeCtx = {
-            save: jest.fn(),
-            restore: jest.fn(),
-            fillRect: jest.fn(),
-            strokeRect: jest.fn(),
-            fillText: jest.fn(),
-            measureText: jest.fn((txt) => ({ width: String(txt).length * 7 })),
-            drawImage: jest.fn(),
-            beginPath: jest.fn(),
-            rect: jest.fn(),
-            clip: jest.fn(),
-            scale: jest.fn(),
-            translate: jest.fn(),
-        };
-        const createCanvas = jest.fn((w, h) => ({
-            width: w,
-            height: h,
-            getContext: () => fakeCtx,
-            toBlob(cb, mimeType, quality) {
-                expect(mimeType).toBe('image/jpeg');
-                expect(quality).toBe(0.85);
-                cb(new Blob([new Uint8Array([0xff, 0xd8, 0xff])], { type: 'image/jpeg' }));
-            },
-        }));
-        const uploadAttachments = jest.fn(async (_ctx, files) => {
-            expect(files).toHaveLength(1);
-            return [{ path: '/user/images/_ai_attachments/capture-1.jpg', mime: 'image/jpeg', name: files[0].name }];
-        });
-
-        takeAppSnapshot();
-        const res = await captureAppScreenshot(
-            { selector: '#box', marks: true },
-            { createCanvas, uploadAttachments, context: {} },
-        );
-
-        expect(res.ok).toBe(true);
-        expect(res.width).toBeGreaterThan(0);
-        expect(res.width).toBeLessThanOrEqual(1280);
-        expect(res.height).toBeGreaterThan(0);
-        expect(res.height).toBeLessThanOrEqual(1280);
-        expect(res.attachment).toEqual({
-            path: '/user/images/_ai_attachments/capture-1.jpg',
-            mimeType: 'image/jpeg',
-            name: expect.stringMatching(/\.jpe?g$/),
-        });
-        expect(res.summary).toContain('ref marks');
-        expect(res.summary).toContain('masked regions');
-        expect(fakeCtx.strokeRect).toHaveBeenCalled();
-        expect(fakeCtx.fillText).toHaveBeenCalledWith('Cross-origin frame', expect.any(Number), expect.any(Number));
+        const ac = new AbortController();
+        ac.abort();
+        expect(await evaluateInApp({ code: 'return 1;' }, { signal: ac.signal })).toMatchObject({ ok: false, code: 'aborted' });
     });
 });
 

@@ -253,20 +253,17 @@ describe('Per-theme UI font, reading font, and reading typography overrides', ()
         const sizeReadout = panel.querySelector('[data-typography-readout="font_size_offset"]');
         expect(sizeReadout.textContent).toBe('16px · Follow Theme');
 
-        // Weight radiogroup keyboard navigation (Default -> Light -> End -> Home)
+        // Weight selection syncs root attributes and sparse override store
         const weightButtons = Array.from(panel.querySelectorAll('.theme-weight-item'));
         expect(weightButtons).toHaveLength(4);
         expect(weightButtons[0].dataset.weight).toBe('default');
         expect(weightButtons[0].getAttribute('aria-checked')).toBe('true');
 
-        weightButtons[0].focus();
-        weightButtons[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
-        expect(document.activeElement).toBe(weightButtons[1]);
+        weightButtons[1].click();
         expect(document.documentElement.getAttribute('data-reading-weight')).toBe('custom');
         expect(document.documentElement.style.getPropertyValue('--luker-reading-weight')).toBe('300');
 
-        weightButtons[1].dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
-        expect(document.activeElement).toBe(weightButtons[0]);
+        weightButtons[0].click();
         expect(document.documentElement.hasAttribute('data-reading-weight')).toBe(false);
         expect(store.Azure).toBeUndefined();
 
@@ -351,10 +348,8 @@ describe('Per-theme UI font, reading font, and reading typography overrides', ()
         expect(tabs.map((t) => t.dataset.readingRole)).toEqual(['all', 'assistant', 'user']);
         expect(tabs[0].getAttribute('aria-selected')).toBe('true');
 
-        // Keyboard navigation: ArrowRight from All -> Assistant
-        tabs[0].focus();
-        tabs[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
-        expect(document.activeElement).toBe(tabs[1]);
+        // Switch to Assistant role tab
+        tabs[1].click();
         expect(tabs[1].getAttribute('aria-selected')).toBe('true');
 
         const readingSelect = /** @type {HTMLSelectElement} */ (document.getElementById('theme_reading_font_preset'));

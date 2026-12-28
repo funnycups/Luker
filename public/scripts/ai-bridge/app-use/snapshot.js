@@ -257,7 +257,7 @@ function isOpenDialog(el) {
     return false;
 }
 
-function describeElement(el, ref, depth) {
+export function describeElement(el, ref, depth) {
     const rect = getElementRect(el);
     const role = computeRole(el);
     const name = computeAccessibleName(el);

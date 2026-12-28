@@ -10,15 +10,22 @@ import {
     describeToolChoice,
     buildToolParamRows,
     countToolParams,
-    normalizeRequestId,
 } from './lib/request-inspector-tools.js';
+import {
+    buildRequestInspectorAbortUrl,
+    buildRequestInspectorExportUrl,
+    createRequestInspectorListStore,
+    extractWireMessages,
+    fetchRequestInspectorDetail,
+    filterInspectorItems,
+    formatMessage,
+} from './lib/request-inspector-state.js';
 import {
     extractMessageReasoning,
     renderReasoningItem,
     renderReasoningItems,
 } from './request-inspector-reasoning.js';
 import {
-    describeImagePart,
     elideBase64Json,
     extractMessageImages,
     imageToHtml,
@@ -29,12 +36,11 @@ export function createRequestInspector({ callGenericPopup, POPUP_TYPE, getReques
     const MODULE_NAME = 'RequestInspector';
     const SEARCH_DEBOUNCE_MS = 200;
     const SSE_SEARCH_REFRESH_DEBOUNCE_MS = 250;
-    let cachedList = [];
+    const listStore = createRequestInspectorListStore();
     let cachedDetail = null;
     let currentFilter = 'all'; // 'all' | 'chat' | 'image' | 'embedding'
     let currentSearch = '';
     let currentDetailSearch = '';
-    let listRequestSeq = 0;
     let detailRequestSeq = 0;
     let activeSessionCleanup = null;
     const rowCellsCache = new WeakMap();
@@ -105,151 +111,12 @@ export function createRequestInspector({ callGenericPopup, POPUP_TYPE, getReques
         return safe.replace(re, m => `<mark class="ri-hl">${m}</mark>`);
     }
 
-    function formatToolCallArgs(rawArgs) {
-        if (typeof rawArgs === 'string') {
-            try { return JSON.stringify(JSON.parse(rawArgs), null, 2); } catch { return rawArgs; }
-        }
-        return JSON.stringify(rawArgs ?? {}, null, 2);
+    function fetchList(query = currentSearch) {
+        return listStore.fetchList(query);
     }
 
-    function formatMessage(msg) {
-        const sections = [];
-
-        if (msg?.role === 'tool' && msg?.tool_call_id) {
-            sections.push(`[tool_result: ${msg.tool_call_id}]`);
-        }
-
-        const content = formatMessageContent(msg?.content);
-        if (content) sections.push(content);
-
-        if (Array.isArray(msg?.tool_calls)) {
-            for (const tc of msg.tool_calls) {
-                const name = tc?.function?.name || tc?.name || '?';
-                const id = tc?.id || '';
-                const args = formatToolCallArgs(tc?.function?.arguments ?? tc?.arguments);
-                sections.push(`[tool_call: ${name} (id=${id})]\n${args}`);
-            }
-        }
-
-        if (msg?.function_call) {
-            const fc = msg.function_call;
-            const name = fc?.name || '?';
-            const args = formatToolCallArgs(fc?.arguments);
-            sections.push(`[function_call: ${name}]\n${args}`);
-        }
-
-        return sections.join('\n\n');
-    }
-
-    function formatMessageContent(content) {
-        if (typeof content === 'string') return content;
-        if (content == null) return '';
-        if (!Array.isArray(content)) return JSON.stringify(content, null, 2);
-
-        const parts = [];
-        for (const part of content) {
-            if (typeof part === 'string') { parts.push(part); continue; }
-            if (part == null) continue;
-
-            if (part.type === 'text' || typeof part.text === 'string') {
-                parts.push(String(part.text ?? ''));
-                continue;
-            }
-            // Image parts across every provider dialect (OpenAI image_url /
-            // input_image, Claude image+source, Gemini inlineData / fileData)
-            // render as a compact marker; the actual previews are lazy-mounted
-            // onto the enclosing details element by bindLazyImagePreviews.
-            const imageDesc = describeImagePart(part);
-            if (imageDesc) {
-                parts.push(imageDesc);
-                continue;
-            }
-            if (part.type === 'tool_use') {
-                const name = part.name || '?';
-                const input = JSON.stringify(part.input ?? {}, null, 2);
-                parts.push(`[tool_use: ${name}]\n${input}`);
-                continue;
-            }
-            if (part.type === 'tool_result') {
-                const inner = formatMessageContent(part.content);
-                parts.push(`[tool_result: ${part.tool_use_id || ''}]\n${inner}`);
-                continue;
-            }
-            if (part.functionResponse) {
-                const fr = part.functionResponse;
-                const response = fr.response && typeof fr.response === 'object'
-                    ? (typeof fr.response.content === 'string' ? fr.response.content : JSON.stringify(fr.response, null, 2))
-                    : String(fr.response ?? '');
-                const media = formatMessageContent(Array.isArray(fr.parts) ? fr.parts : []);
-                const body = [response, media].filter(Boolean).join('\n\n');
-                parts.push(`[function_response: ${fr.name || '?'}]${body ? `\n${body}` : ''}`);
-                continue;
-            }
-            // Skip thinking/redacted_thinking here — they render as separate reasoning
-            // blocks in renderMessageItem via extractMessageReasoning(). Falling back
-            // to raw JSON dump would duplicate them and swamp the content pre.
-            if (part.type === 'thinking' || part.type === 'redacted_thinking') {
-                continue;
-            }
-            parts.push(JSON.stringify(part, null, 2));
-        }
-        return parts.join('\n\n');
-    }
-
-    async function fetchList(query = currentSearch) {
-        const seq = ++listRequestSeq;
-        const q = String(query || '').trim();
-        const url = q
-            ? `/api/request-inspector/list?q=${encodeURIComponent(q)}`
-            : '/api/request-inspector/list';
-        try {
-            const res = await fetch(url);
-            if (!res.ok) {
-                const error = `HTTP ${res.status}`;
-                console.error(`[${MODULE_NAME}] Failed to fetch list:`, error);
-                return { status: seq !== listRequestSeq ? 'stale' : 'error', items: null, error };
-            }
-            const data = await res.json();
-            if (!Array.isArray(data)) {
-                const error = 'Invalid response payload';
-                console.error(`[${MODULE_NAME}] Failed to fetch list:`, error);
-                return { status: seq !== listRequestSeq ? 'stale' : 'error', items: null, error };
-            }
-            if (seq !== listRequestSeq) {
-                return { status: 'stale', items: null, error: '' };
-            }
-            cachedList = data;
-            return { status: 'ok', items: data, error: '' };
-        } catch (err) {
-            console.error(`[${MODULE_NAME}] Failed to fetch list:`, err);
-            return { status: seq !== listRequestSeq ? 'stale' : 'error', items: null, error: String(err?.message || err) };
-        }
-    }
-
-    async function fetchDetail(id) {
-        const safeId = normalizeRequestId(id);
-        if (!safeId) return { status: 'not_found', detail: null, error: '' };
-        try {
-            const res = await fetch(`/api/request-inspector/${encodeURIComponent(safeId)}`);
-            if (res.status === 404) {
-                return { status: 'not_found', detail: null, error: '' };
-            }
-            if (!res.ok) {
-                const error = `HTTP ${res.status}`;
-                console.error(`[${MODULE_NAME}] Failed to fetch detail:`, error);
-                return { status: 'error', detail: null, error };
-            }
-            const data = await res.json();
-            if (!data || typeof data !== 'object' || Array.isArray(data)) {
-                const error = 'Invalid response payload';
-                console.error(`[${MODULE_NAME}] Failed to fetch detail:`, error);
-                return { status: 'error', detail: null, error };
-            }
-            return { status: 'ok', detail: data, error: '' };
-        } catch (err) {
-            console.error(`[${MODULE_NAME}] Failed to fetch detail:`, err);
-            return { status: 'error', detail: null, error: String(err?.message || err) };
-        }
+    function fetchDetail(id) {
+        return fetchRequestInspectorDetail(id);
     }
 
     function buildFilterBar() {
@@ -265,31 +132,7 @@ export function createRequestInspector({ callGenericPopup, POPUP_TYPE, getReques
     }
 
     function getFilteredItems(items) {
-        return currentFilter === 'all'
-            ? items
-            : items.filter(item => (item.type || 'chat') === currentFilter);
-    }
-
-    function applySseUpsert(items, summary) {
-        if (!summary || typeof summary !== 'object' || !summary.id) return items;
-        const next = items.slice();
-        const idx = next.findIndex(item => item.id === summary.id);
-        if (idx !== -1) {
-            next[idx] = summary;
-        } else {
-            next.unshift(summary);
-        }
-        next.sort((a, b) => (Number(b.timestamp) || 0) - (Number(a.timestamp) || 0));
-        return next;
-    }
-
-    function applySseRemove(items, id) {
-        if (!id) return items;
-        const idx = items.findIndex(item => item.id === id);
-        if (idx === -1) return items;
-        const next = items.slice();
-        next.splice(idx, 1);
-        return next;
+        return filterInspectorItems(items, currentFilter);
     }
 
     function buildEmptyListHtml() {
@@ -779,88 +622,6 @@ export function createRequestInspector({ callGenericPopup, POPUP_TYPE, getReques
      ${contentPre}
      ${escapedImgKey ? `\n <div class="ri-msg-images" data-ri-imgkey="${escapedImgKey}"></div>` : ''}
      </details>`;
-    }
-
-    // Pull a `{ systemText, items, otherKeys }` view out of a wire request body.
-    // Handles four known shapes:
-    //   - Claude:  { system: [{type,text}] | string, messages: [{role,content}], ... }
-    //   - OpenAI:  { messages: [{role,content}], ... }   (system rides inside messages)
-    //   - Gemini:  { contents: [{role,parts:[{text}]}], systemInstruction: {parts}, ... }
-    //   - OpenAI Responses: { instructions: string, input: [{role,content}|{type:'function_call'|'function_call_output'}], ... }
-    function extractWireMessages(wr) {
-        let systemText = null;
-        if (typeof wr.system === 'string') {
-            systemText = wr.system;
-        } else if (Array.isArray(wr.system)) {
-            systemText = wr.system.map(s => typeof s === 'string' ? s : (s?.text ?? '')).join('\n\n');
-        } else if (typeof wr.instructions === 'string') {
-            systemText = wr.instructions;
-        } else if (Array.isArray(wr.instructions)) {
-            systemText = wr.instructions.map(s => typeof s === 'string' ? s : (s?.text ?? '')).join('\n\n');
-        } else {
-            const si = wr.systemInstruction || wr.system_instruction;
-            if (typeof si === 'string') {
-                systemText = si;
-            } else if (Array.isArray(si?.parts)) {
-                systemText = si.parts.map(p => p?.text ?? '').join('\n\n');
-            } else if (typeof si?.text === 'string') {
-                systemText = si.text;
-            }
-        }
-
-        const items = [];
-        const rawMessages = Array.isArray(wr.messages) ? wr.messages : (Array.isArray(wr.contents) ? wr.contents : (Array.isArray(wr.input) ? wr.input : []));
-        for (const m of rawMessages) {
-            if (!m) continue;
-            if (m.type === 'function_call') {
-                items.push({
-                    role: 'assistant',
-                    content: '',
-                    tool_calls: [{
-                        id: String(m.call_id || m.id || ''),
-                        type: 'function',
-                        function: { name: String(m.name || ''), arguments: String(m.arguments || '{}') },
-                    }],
-                });
-                continue;
-            }
-            if (m.type === 'function_call_output') {
-                items.push({
-                    role: 'tool',
-                    tool_call_id: String(m.call_id || ''),
-                    content: m.output != null ? m.output : '',
-                });
-                continue;
-            }
-            const role = m.role || (m.type === 'message' ? (m.role || 'assistant') : '?');
-            // Claude/OAI carry `content`; Gemini carries `parts` — pass through, formatMessageContent handles both.
-            const content = (m.content != null) ? m.content : (Array.isArray(m.parts) ? m.parts : '');
-            const item = { role, content };
-            // Preserve reasoning-shaped fields verbatim so renderMessageItem →
-            // extractMessageReasoning() can surface them as styled blocks. Without
-            // these, DeepSeek `reasoning_content`, OpenRouter `reasoning_details`,
-            // Anthropic `reasoning_blocks`, and per-message `signature` would be
-            // stripped and never appear in the UI.
-            if (typeof m.reasoning_content === 'string') item.reasoning_content = m.reasoning_content;
-            if (typeof m.reasoning === 'string') item.reasoning = m.reasoning;
-            if (Array.isArray(m.reasoning_blocks)) item.reasoning_blocks = m.reasoning_blocks;
-            if (Array.isArray(m.reasoning_details)) item.reasoning_details = m.reasoning_details;
-            if (typeof m.signature === 'string') item.signature = m.signature;
-            if (Array.isArray(m.tool_calls)) item.tool_calls = m.tool_calls;
-            if (typeof m.tool_call_id === 'string') item.tool_call_id = m.tool_call_id;
-            if (typeof m.name === 'string') item.name = m.name;
-            items.push(item);
-        }
-
-        const consumedKeys = new Set(['messages', 'contents', 'input', 'system', 'instructions', 'systemInstruction', 'system_instruction']);
-        // Tools are rendered by buildToolsSectionHtml(). Only claim the tool keys
-        // when there is something to render, so a bare `tool_choice` with no tools
-        // still shows up under Other Params instead of silently disappearing.
-        if (normalizeWireTools(wr).tools.length) {
-            for (const key of ['tools', 'functions', 'tool_choice', 'toolChoice', 'function_call']) consumedKeys.add(key);
-        }
-        const otherKeys = Object.keys(wr).filter(k => !consumedKeys.has(k));
-        return { systemText, items, otherKeys };
     }
 
     // Surface the reasoning-effort value actually sent upstream. The wire body is
@@ -1770,7 +1531,9 @@ export function createRequestInspector({ callGenericPopup, POPUP_TYPE, getReques
             return;
         }
         if (abortKind === 'request') {
-            const res = await fetch(`/api/request-inspector/${encodeURIComponent(id)}/abort`, {
+            const abortUrl = buildRequestInspectorAbortUrl(id);
+            if (!abortUrl) throw new Error('invalid_request_id');
+            const res = await fetch(abortUrl, {
                 method: 'POST',
                 headers: getRequestHeaders(),
             });
@@ -1864,13 +1627,12 @@ export function createRequestInspector({ callGenericPopup, POPUP_TYPE, getReques
             if (closed) return;
             closed = true;
             clearTimers();
-            ++listRequestSeq;
+            listStore.reset();
             ++detailRequestSeq;
             navTransitionKind = 'none';
             openingDetailTargetId = '';
             detailUpdatedDuringOpen = false;
             listDirtyDuringTransition = false;
-            cachedList = [];
             cachedDetail = null;
             savedListScroll = null;
             clearAllPendingImages();
@@ -1936,20 +1698,19 @@ export function createRequestInspector({ callGenericPopup, POPUP_TYPE, getReques
             if (currentSearch.trim()) {
                 scheduleSseSearchRefresh();
             } else {
-                renderTableBodyInPlace(content, cachedList);
+                renderTableBodyInPlace(content, listStore.getCachedList());
             }
         }
 
         function handleLiveEvent(kind, payload) {
             if (closed) return;
             if (kind === 'remove') {
-                const next = applySseRemove(cachedList, payload?.id);
-                if (next !== cachedList) {
-                    cachedList = next;
+                const { changed, items } = listStore.applyRemove(payload?.id);
+                if (changed) {
                     if (navTransitionKind !== 'none') {
                         listDirtyDuringTransition = true;
                     } else if (!cachedDetail) {
-                        renderTableBodyInPlace(content, cachedList);
+                        renderTableBodyInPlace(content, items);
                     }
                 }
                 return;
@@ -1957,7 +1718,7 @@ export function createRequestInspector({ callGenericPopup, POPUP_TYPE, getReques
             if (kind === 'upsert') {
                 if (navTransitionKind === 'opening-detail') {
                     if (!currentSearch.trim()) {
-                        cachedList = applySseUpsert(cachedList, payload);
+                        listStore.applyUpsert(payload);
                     }
                     listDirtyDuringTransition = true;
                     if (payload?.id && payload.id === openingDetailTargetId) {
@@ -1967,14 +1728,14 @@ export function createRequestInspector({ callGenericPopup, POPUP_TYPE, getReques
                 }
                 if (navTransitionKind === 'returning-to-list') {
                     if (!currentSearch.trim()) {
-                        cachedList = applySseUpsert(cachedList, payload);
+                        listStore.applyUpsert(payload);
                     }
                     listDirtyDuringTransition = true;
                     return;
                 }
                 if (cachedDetail) {
                     if (!currentSearch.trim()) {
-                        cachedList = applySseUpsert(cachedList, payload);
+                        listStore.applyUpsert(payload);
                     }
                     if (payload?.id && payload.id === cachedDetail.id) {
                         void refreshActiveDetailInPlace(cachedDetail.id);
@@ -1985,8 +1746,8 @@ export function createRequestInspector({ callGenericPopup, POPUP_TYPE, getReques
                     scheduleSseSearchRefresh();
                     return;
                 }
-                cachedList = applySseUpsert(cachedList, payload);
-                renderTableBodyInPlace(content, cachedList);
+                const nextItems = listStore.applyUpsert(payload);
+                renderTableBodyInPlace(content, nextItems);
             }
         }
 
@@ -2035,7 +1796,7 @@ export function createRequestInspector({ callGenericPopup, POPUP_TYPE, getReques
             content[0]?.querySelectorAll?.('.ri-filter-btn').forEach((btn) => {
                 btn.classList.toggle('active', btn.getAttribute('data-filter') === currentFilter);
             });
-            renderTableBodyInPlace(content, cachedList, { preserveScrollAnchor: false });
+            renderTableBodyInPlace(content, listStore.getCachedList(), { preserveScrollAnchor: false });
         });
 
         content.on('input', '.ri-search-input', function () {
@@ -2186,10 +1947,10 @@ export function createRequestInspector({ callGenericPopup, POPUP_TYPE, getReques
         });
 
         content.on('click', '.ri-export', function () {
-            const id = normalizeRequestId($(this).data('id'));
-            if (!id) return;
+            const exportUrl = buildRequestInspectorExportUrl($(this).data('id'));
+            if (!exportUrl) return;
             const a = document.createElement('a');
-            a.href = `/api/request-inspector/${encodeURIComponent(id)}/export`;
+            a.href = exportUrl;
             a.download = '';
             document.body.appendChild(a);
             a.click();

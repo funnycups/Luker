@@ -6,6 +6,7 @@ import {
     BUILTIN_THEME_STYLE_ID,
     CUSTOM_STYLE_ID,
     RETIRED_THEME_PREFERENCE_KEYS,
+    THEME_OVERRIDES_STYLE_ID,
     buildThemeDraftStoragePayload,
     createThemeManager,
     extractThemeBaseScalars,
@@ -490,6 +491,55 @@ describe('Theme backward compatibility: sparse import, drafts, coexistence & res
         expect(manager.hasNameCollision('Lens')).toBe(false);
         expect(manager.hasBuiltinTheme('Lens')).toBe(true);
         expect(manager.getThemeKey('Lens', 'builtin')).toBe('Lens');
+    });
+
+    test('maintains #builtin-theme-style -> #custom-style -> #theme-overrides-style tail anchor order and cleans up on link load error', async () => {
+        const overridesLink = document.createElement('link');
+        overridesLink.id = THEME_OVERRIDES_STYLE_ID;
+        overridesLink.rel = 'stylesheet';
+        overridesLink.href = 'css/theme-overrides.css';
+        document.head.appendChild(overridesLink);
+
+        const onStylesheetLoaded = jest.fn();
+        const manager = createThemeManager({
+            invalidateReads: jest.fn(),
+            onStylesheetLoaded,
+        });
+
+        const mount1 = manager.mountBuiltinStylesheet('css/themes/lens.css');
+        const builtinEl = document.getElementById(BUILTIN_THEME_STYLE_ID);
+        expect(builtinEl).not.toBeNull();
+        expect(builtinEl.getAttribute('href')).toBe('css/themes/lens.css');
+        builtinEl.dispatchEvent(new Event('load'));
+        await mount1;
+        expect(onStylesheetLoaded).toHaveBeenCalledTimes(1);
+
+        manager.applyCustomStyleTag('body { color: white; }');
+        const customEl = document.getElementById(CUSTOM_STYLE_ID);
+        const idxOf = (el) => Array.from(document.head.children).indexOf(el);
+        expect(idxOf(builtinEl)).toBeLessThan(idxOf(customEl));
+        expect(idxOf(customEl)).toBeLessThan(idxOf(overridesLink));
+
+        // Even if #custom-style is appended after #theme-overrides-style, mounting restores tail order
+        document.head.appendChild(customEl);
+        expect(idxOf(customEl)).toBeGreaterThan(idxOf(overridesLink));
+        await manager.mountBuiltinStylesheet('css/themes/lens.css');
+        expect(idxOf(builtinEl)).toBeLessThan(idxOf(customEl));
+        expect(idxOf(customEl)).toBeLessThan(idxOf(overridesLink));
+
+        // Clearing built-in stylesheet removes #builtin-theme-style cleanly
+        await manager.mountBuiltinStylesheet('');
+        expect(document.getElementById(BUILTIN_THEME_STYLE_ID)).toBeNull();
+
+        // Failing stylesheet link rejects, removes the broken <link>, and does not invoke onStylesheetLoaded
+        onStylesheetLoaded.mockClear();
+        const failedMount = manager.mountBuiltinStylesheet('css/themes/broken.css');
+        const brokenLink = document.getElementById(BUILTIN_THEME_STYLE_ID);
+        expect(brokenLink).not.toBeNull();
+        brokenLink.dispatchEvent(new Event('error'));
+        await expect(failedMount).rejects.toThrow('Failed to load built-in theme stylesheet');
+        expect(document.getElementById(BUILTIN_THEME_STYLE_ID)).toBeNull();
+        expect(onStylesheetLoaded).not.toHaveBeenCalled();
     });
 
     test('named-resource-read and settings-resource-read propagate user directory and theme_source across bootstrap and full loads', async () => {
