@@ -772,6 +772,24 @@ static const char *startEmbeddedNode(const char *params) {
       }
     }
   }
+  {
+    const char *tmpDir = getenv("TMPDIR");
+    char derivedTmp[MAX_LINE * 2];
+    if ((!tmpDir || !tmpDir[0]) && cfg.cacheDir[0]) {
+      int tn = snprintf(derivedTmp, sizeof(derivedTmp), "%s/tmp", cfg.cacheDir);
+      if (tn > 0 && (size_t)tn < sizeof(derivedTmp)) {
+        setenv("TMPDIR", derivedTmp, 1);
+        tmpDir = getenv("TMPDIR");
+      }
+    }
+    if (tmpDir && tmpDir[0]) {
+      if (ensureDirRecursive(tmpDir) != 0) {
+        logWrite("[embed] TMPDIR mkdir failed (%s): %s", tmpDir, strerror(errno));
+      } else {
+        logWrite("[embed] TMPDIR=%s", tmpDir);
+      }
+    }
+  }
 
   /* Guarantee fds 0/1/2 are open before anything node-related runs. libuv's
    * uv__close() asserts fd > STDERR_FILENO — if the app process was spawned

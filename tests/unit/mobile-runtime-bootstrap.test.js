@@ -32,12 +32,15 @@ function runAndroidBootstrap(runtimeRoot, { extraEnv = {}, serverSource } = {}) 
         serverSource ?? [
             'import fs from \'node:fs\';',
             'import module from \'node:module\';',
+            'import os from \'node:os\';',
             'console.log(\'boot-hello-1\');',
             'console.info(\'boot-hello-2\');',
             `fs.writeFileSync(${JSON.stringify(capturePath)}, JSON.stringify({`,
             '  prebuilt: process.env.LUKER_PREBUILT_BUNDLES_DIR ?? null,',
             '  compileCacheEnv: process.env.NODE_COMPILE_CACHE ?? null,',
             '  compileCacheDir: typeof module.getCompileCacheDir === \'function\' ? module.getCompileCacheDir() ?? null : null,',
+            '  tmpDirEnv: process.env.TMPDIR ?? null,',
+            '  osTmpDir: os.tmpdir(),',
             '}));',
         ].join('\n'),
     );
@@ -45,6 +48,13 @@ function runAndroidBootstrap(runtimeRoot, { extraEnv = {}, serverSource } = {}) 
     delete env.LUKER_PREBUILT_BUNDLES_DIR;
     if (!Object.prototype.hasOwnProperty.call(extraEnv, 'NODE_COMPILE_CACHE')) {
         delete env.NODE_COMPILE_CACHE;
+    }
+    for (const key of ['TMPDIR', 'TMP', 'TEMP']) {
+        if (!Object.prototype.hasOwnProperty.call(extraEnv, key)) {
+            delete env[key];
+        } else if (extraEnv[key] === undefined) {
+            delete env[key];
+        }
     }
     execFileSync(process.execPath, [path.join(runtimeRoot, 'bootstrap.js')], { env });
     return JSON.parse(fs.readFileSync(capturePath, 'utf8'));
@@ -91,6 +101,26 @@ describe('Android/iOS runtime bootstrap', () => {
         expect(logText).toContain('[INFO] boot-hello-2');
         expect(logText).toContain('[BOOT] server.js import resolved');
         expect(logText).toContain('[EXIT] code=0');
+    });
+
+    test('Android/iOS bootstrap configures a writable TMPDIR fallback when unset and preserves host TMPDIR', () => {
+        const unsetRuntime = makeTempDir('luker-android-boot-tmp-unset-');
+        const configuredRuntime = makeTempDir('luker-android-boot-tmp-set-');
+        const hostTmp = path.join(makeTempDir('luker-android-host-tmp-'), 'tmp');
+        tempDirs.push(unsetRuntime, configuredRuntime, path.dirname(hostTmp));
+
+        const unsetCaptured = runAndroidBootstrap(unsetRuntime);
+        const expectedFallback = path.join(unsetRuntime, 'data', '.tmp');
+        expect(fs.existsSync(expectedFallback)).toBe(true);
+        expect(fs.realpathSync(unsetCaptured.tmpDirEnv)).toBe(fs.realpathSync(expectedFallback));
+        expect(fs.realpathSync(unsetCaptured.osTmpDir)).toBe(fs.realpathSync(expectedFallback));
+
+        const configuredCaptured = runAndroidBootstrap(configuredRuntime, {
+            extraEnv: { TMPDIR: hostTmp },
+        });
+        expect(fs.existsSync(hostTmp)).toBe(true);
+        expect(configuredCaptured.tmpDirEnv).toBe(hostTmp);
+        expect(fs.realpathSync(configuredCaptured.osTmpDir)).toBe(fs.realpathSync(hostTmp));
     });
 
     test('Android/iOS bootstrap runs when imported via symlink shim as on iOS', () => {

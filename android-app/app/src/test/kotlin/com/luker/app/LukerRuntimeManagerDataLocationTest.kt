@@ -289,4 +289,14 @@ class LukerRuntimeManagerDataLocationTest {
         assertTrue(activeDir.isDirectory)
         assertFalse(staleDir.exists())
     }
+
+    @Test
+    fun prepare_temp_dir_creates_cache_tmp_directory() {
+        val cacheRoot = temp.newFolder("temp-dir-root")
+
+        val tempDir = LukerRuntimeManager.prepareTempDir(cacheRoot)
+
+        assertEquals(File(cacheRoot, "tmp"), tempDir)
+        assertTrue(tempDir.isDirectory)
+    }
 }

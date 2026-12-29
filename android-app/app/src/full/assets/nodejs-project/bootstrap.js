@@ -153,6 +153,36 @@ export function enableBootstrapCompileCache({
   };
 }
 
+/**
+ * Ensures Node's `os.tmpdir()` resolves to a writable directory on mobile
+ * runtimes whose OS sandbox does not expose `/tmp` or populate `TMPDIR`.
+ * @param {{ env?: Record<string, string | undefined>, fallbackDir?: string | null, log?: (level: string, ...args: unknown[]) => void }} [options]
+ * @returns {string | null}
+ */
+export function ensureBootstrapTempDir({
+  env = process.env,
+  fallbackDir = null,
+  log,
+} = {}) {
+  const configured = ['TMPDIR', 'TMP', 'TEMP']
+    .map((key) => (typeof env?.[key] === 'string' ? env[key].trim() : ''))
+    .find((value) => value.length > 0);
+  const targetDir = configured || fallbackDir || null;
+  if (!targetDir) {
+    return null;
+  }
+  try {
+    fs.mkdirSync(targetDir, { recursive: true });
+  } catch (error) {
+    log?.('WARN', `temp dir creation failed (${targetDir}): ${error?.message ?? error}`);
+    return null;
+  }
+  if (!configured && env) {
+    env.TMPDIR = targetDir;
+  }
+  return targetDir;
+}
+
 function readArgValue(argv, flag) {
   const index = argv.indexOf(flag);
   if (index !== -1 && index + 1 < argv.length) {
@@ -242,6 +272,12 @@ async function runMain() {
     'BOOT',
     `compileCache enabled=${compileCache.enabled} status=${compileCache.status} dir=${compileCache.directory ?? '<none>'}`,
   );
+
+  const tmpDir = ensureBootstrapTempDir({
+    fallbackDir: path.join(effectiveDataRoot, '.tmp'),
+    log: appendLog,
+  });
+  appendLog('BOOT', `tmpDir=${tmpDir ?? '<none>'}`);
 
   // The packager releases prebuilt frontend bundles into runtime root under
   // _prebuilt-bundles/. Hand the directory path straight to the server so
