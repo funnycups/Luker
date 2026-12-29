@@ -43,7 +43,9 @@ function createRouteHandler(directoryFn, { imageVariantScope = null } = {}) {
                 }
             }
 
-            res.setHeader('Cache-Control', 'private, no-cache');
+            if (!res.getHeader('Cache-Control')) {
+                res.setHeader('Cache-Control', 'private, no-cache');
+            }
             setUserFileHeaders(filePath, res);
             return res.sendFile(filePath, { root: directory });
         } catch (error) {

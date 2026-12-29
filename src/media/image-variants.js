@@ -463,6 +463,9 @@ export async function tryServeImageVariant(req, res, { fullPath, relPath = '', s
     if (req.query?.original === '1') {
         return false;
     }
+    if (String(res.getHeader('Cache-Control') || '').toLowerCase().includes('no-store')) {
+        return false;
+    }
 
     const ext = path.extname(fullPath || relPath).toLowerCase();
     if (!CONVERTIBLE_IMAGE_EXTENSIONS.has(ext)) {
