@@ -18,23 +18,6 @@ globalThis.CSS ??= { supports: () => false, escape: (s) => String(s).replace(/([
 const require = createRequire(import.meta.url);
 jest.unstable_mockModule('fflate', () => require('fflate'));
 
-const EXTRA_SCRIPT_EXPORTS = [
-    'completeOnboardingPrompt',
-    'getPerformanceWatchdog',
-    'handleBeforeUnload',
-    'isChatTransitionInProgress',
-    'isRunningInLukerAndroidApp',
-    'isRunningInLukerHarmonyApp',
-    'listPresetDocuments',
-    'maybeApplyCharacterBoundPreset',
-    'readPresetDocument',
-    'registerStartupOnboardingPrompt',
-    'shouldWarnBeforeUnload',
-    'syncAfterBatchLorebooksMutated',
-    'wasFirstRunAtBoot',
-    'whenFirstRunOnboardingDone',
-];
-
 let firstRunAtBootFlag = false;
 const wasFirstRunAtBootSpy = jest.fn(() => firstRunAtBootFlag);
 const registerStartupOnboardingPromptSpy = jest.fn((spec) => () => spec);
@@ -62,7 +45,7 @@ function installJQuery() {
 installJQuery();
 
 jest.unstable_mockModule('../public/script.js', () => ({
-    ...Object.fromEntries([...SCRIPT_EXPORT_NAMES, ...EXTRA_SCRIPT_EXPORTS].map((name) => [name, () => {}])),
+    ...Object.fromEntries(SCRIPT_EXPORT_NAMES.map((name) => [name, () => {}])),
     CONNECT_API_MAP: {},
     EXTENSIONS_CLIENT_VERSION: 'SillyTavern:1.12.0',
     animation_duration: 0,
